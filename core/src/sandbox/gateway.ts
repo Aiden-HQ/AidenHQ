@@ -1,0 +1,305 @@
+import { createParser } from "eventsource-parser";
+import { z } from "zod";
+import { GENERATION, OPENROUTER, ZDR_ROUTING, type CatalogModel } from "../models/index.ts";
+import { chargeChild, releaseChild, settleChild, stampChild, type Limits, type SpendRef, type TrueUp } from "../policy/index.ts";
+import type { Store } from "../store/index.ts";
+
+// A box's harness calls, passed through to OpenRouter with ZDR forced and billed as children of the session's spend
+// envelope. Only `model` and the output bound are read; the rest of the body goes on as the harness wrote it, minus
+// what could change who serves the call or what it costs outside the reservation.
+
+export type ModelRoute = "responses" | "chat/completions" | "messages";
+export type GatewayDeps = {
+  store: Store;
+  limits(): Limits;
+  // OpenRouter's list price for a model: `cold` before the list loads (the dear default is reserved), `unlisted` for
+  // one the loaded list lacks.
+  price(model: string): CatalogModel | "cold" | "unlisted";
+  openrouterKey(): string | undefined;
+  trueUp?: TrueUp;
+  upstream?: string;
+  idleMs?: number;
+};
+
+/** The Anthropic-format body fields a call may carry (what Claude Code sends); any other is dropped (legacy MESSAGE_FIELDS). */
+const MESSAGE_FIELDS = new Set(["model", "messages", "system", "tools", "tool_choice", "metadata", "max_tokens", "thinking", "context_management", "output_config", "stream", "stop_sequences", "temperature", "top_p", "top_k", "cache_control"]);
+/** The anthropic-beta values passed upstream (Claude Code's; none changes the price); any other is dropped. */
+const ANTHROPIC_BETAS = new Set(["interleaved-thinking-2025-05-14", "context-management-2025-06-27", "claude-code-20250219", "mid-conversation-tool-changes-2026-07-01", "thinking-token-count-2026-05-13", "effort-2025-11-24", "thinking-display-updates-2026-08-18"]);
+// OpenRouter fields that pick another model or upstream, or buy something the reservation does not price.
+// Also the fields that ask for non-text output (images, audio), which the token prices do not cover: a box gets text.
+const ROUTING_FIELDS = ["provider", "models", "route", "preset", "plugins", "transforms", "service_tier", "modalities", "image_config", "audio"];
+// Each route's output bound, as its upstream reads it. Chat's two spellings collapse to `max_tokens`.
+const OUTPUT_FIELD: Record<ModelRoute, string> = { responses: "max_output_tokens", "chat/completions": "max_tokens", messages: "max_tokens" };
+// Tools the harness runs itself, per route; any other (a vendor's web search, code interpreter, MCP connector) is
+// billed per use outside the reservation, so it is refused.
+const CLIENT_TOOLS: Record<ModelRoute, Set<string>> = { responses: new Set(["function", "custom", "local_shell"]), "chat/completions": new Set(["function"]), messages: new Set(["custom"]) };
+const DEFAULT_TOOL: Record<ModelRoute, string | undefined> = { responses: undefined, "chat/completions": undefined, messages: "custom" };
+const STREAM_IDLE_MS = 120_000;
+const JSON_MAX = 8 * 1024 * 1024;
+const UNCONNECTED = new Set(["ConnectionRefused", "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "FailedToOpenSocket"]);
+
+const error = (status: number, type: string, message: string) => Response.json({ error: { code: status, type, message } }, { status });
+const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
+
+// What one answer billed, read as it passes: the generation id from its envelope, the usage from its final event (or
+// the whole JSON body), across the Responses, Chat and Messages shapes.
+type Usage = { input: number; cached: number; output: number; cost?: number };
+function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>) {
+  let gen: string | undefined;
+  let usage: Usage | undefined;
+  let anthropic: Record<string, unknown> | undefined;
+  let body = "";
+  let ended: Promise<{ gen: string | undefined; usage: Usage | undefined }> | undefined;
+  const pending: string[] = [];
+  const parser = createParser({ onEvent: (e) => void pending.push(e.data) });
+  const dec = new TextDecoder();
+  const read = (u: Record<string, unknown>, cumulative = false): Usage => {
+    // A later event's null field never erases a count an earlier one reported.
+    const merged = cumulative ? { ...anthropic, ...Object.fromEntries(Object.entries(u).filter(([, v]) => v !== null && v !== undefined)) } : u;
+    if (cumulative) anthropic = merged;
+    const details = isMap(merged["input_tokens_details"]) ? merged["input_tokens_details"] : isMap(merged["prompt_tokens_details"]) ? merged["prompt_tokens_details"] : {};
+    const isAnthropic = "cache_read_input_tokens" in merged || "cache_creation_input_tokens" in merged;
+    const cached = isAnthropic ? num(merged["cache_read_input_tokens"]) : num(details["cached_tokens"]);
+    const input = num(merged["input_tokens"] ?? merged["prompt_tokens"]) + (isAnthropic ? cached + num(merged["cache_creation_input_tokens"]) : 0);
+    const cost = merged["cost"];
+    return { input: Math.max(0, input - cached), cached, output: num(merged["output_tokens"] ?? merged["completion_tokens"]), ...(typeof cost === "number" && cost >= 0 ? { cost } : {}) };
+  };
+  // `whole`: the answer's whole JSON body (a call without `stream`), whose usage is top-level whatever its shape.
+  const take = async (data: string, whole = false) => {
+    if (!data.includes('"id"') && !data.includes('"usage"')) return;
+    let j: unknown;
+    try {
+      j = JSON.parse(data);
+    } catch {
+      return;
+    }
+    if (!isMap(j)) return;
+    const inner = isMap(j["response"]) ? j["response"] : isMap(j["message"]) ? j["message"] : undefined;
+    for (const id of [j["id"], inner?.["id"]]) {
+      if (!gen && typeof id === "string" && GENERATION.test(id)) {
+        gen = id;
+        await onGeneration(id);
+      }
+    }
+    if (whole) {
+      if (isMap(j["usage"])) usage = read(j["usage"]);
+    } else if (j["type"] === "message_start" && isMap(inner?.["usage"])) read(inner["usage"], true);
+    else if (j["type"] === "message_delta" && isMap(j["usage"])) usage = read(j["usage"], true);
+    else if ((j["type"] === "response.completed" || j["type"] === "response.incomplete") && isMap(inner?.["usage"])) usage = read(inner["usage"]);
+    else if (isMap(j["usage"]) && j["type"] === undefined) usage = read(j["usage"]);
+  };
+  return {
+    async feed(chunk: Uint8Array) {
+      const text = dec.decode(chunk, { stream: true });
+      if (!sse) {
+        if (body.length < JSON_MAX) body += text;
+        return;
+      }
+      parser.feed(text);
+      while (pending.length) await take(pending.shift() ?? "");
+    },
+    // A stream's final usage has arrived (the answer's billing is known before its last event goes on).
+    reported: () => usage !== undefined,
+    end(): Promise<{ gen: string | undefined; usage: Usage | undefined }> {
+      return (ended ??= (async () => {
+        if (!sse) await take(body + dec.decode(), true);
+        return { gen, usage };
+      })());
+    },
+  };
+}
+
+const Body = z.looseObject({ model: z.string().min(1).max(200) });
+
+const positive = (v: unknown) => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : undefined);
+
+// The request as it goes upstream, and what it may cost: its input at the list price (bytes / 3 as tokens) plus its
+// output bound, which is always written into the body (the model's ceiling when the request sets none), so the upstream
+// never generates more than was reserved. ZDR is written last, so nothing in the body can unset it.
+function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>, p: CatalogModel): { body: Record<string, unknown>; usd: number } | Response {
+  const body: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(parsed)) {
+    if (ROUTING_FIELDS.includes(k) || k === "web_search_options") continue;
+    if (route === "messages" && !MESSAGE_FIELDS.has(k)) continue;
+    body[k] = v;
+  }
+  const client = (t: unknown): boolean => isMap(t) && CLIENT_TOOLS[route].has(String(t["type"] ?? DEFAULT_TOOL[route]));
+  // Codex groups MCP tools as a Responses `namespace` of functions: allowed when every member is one the harness runs.
+  const allowed = (t: unknown) => client(t) || (route === "responses" && isMap(t) && t["type"] === "namespace" && Array.isArray(t["tools"]) && t["tools"].every(client));
+  const tools = body["tools"];
+  if (tools !== undefined && (!Array.isArray(tools) || !tools.every(allowed))) {
+    return error(403, "not_allowed", "only tools the harness runs itself may be sent: a vendor's own tool is billed outside the call's reservation");
+  }
+  const field = OUTPUT_FIELD[route];
+  const given = route === "chat/completions" ? (body["max_completion_tokens"] ?? body["max_tokens"]) : body[field];
+  // A bound the harness set must be one the upstream accepts; absent, the model's listed ceiling is written.
+  if (given !== undefined && positive(given) === undefined) return error(400, "bad_request", `${field} must be a positive whole number`);
+  delete body["max_completion_tokens"];
+  const out = Math.min(positive(given) ?? p.output, p.output);
+  body[field] = out;
+  if (route === "responses") body["store"] = false;
+  body["provider"] = ZDR_ROUTING;
+  return { body, usd: (Math.ceil(Buffer.byteLength(raw) / 3) * p.in + out * p.out) / 1e6 };
+}
+
+// `env` is the session's envelope and `models` its allowed list, both from the sandbox's own record.
+export async function forwardModel(call: { env: SpendRef; models: readonly string[]; route: ModelRoute; req: Request }, d: GatewayDeps): Promise<Response> {
+  const { env, models, route, req } = call;
+  const raw = await req.text();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return error(400, "bad_request", "the body is not JSON");
+  }
+  const head = Body.safeParse(parsed);
+  if (!head.success || !isMap(parsed)) return error(400, "bad_request", "the body names no model");
+  const model = head.data.model;
+  if (!models.includes(model)) return error(400, "model_not_allowed", `this session may not call ${model}`);
+  const listed = d.price(model);
+  if (listed === "unlisted") return error(400, "model_not_allowed", `OpenRouter lists no model ${model}`);
+  // Before the list loads there is no known output ceiling to send: the harness retries shortly.
+  if (listed === "cold") return error(503, "prices_loading", "the model list is still loading; retry shortly");
+  const prepared = prepare(route, raw, parsed, listed);
+  if (prepared instanceof Response) return prepared;
+  const { body, usd } = prepared;
+  const sse = body["stream"] === true;
+
+  const child = await chargeChild(d.store, env, usd, model, d.limits());
+  if ("kind" in child) return error(child.code === "envelope_closed" ? 409 : 402, child.code, child.why);
+  const c: SpendRef = { ws: env.ws, id: child.id };
+  const key = d.openrouterKey();
+  if (!key) {
+    await releaseChild(d.store, c);
+    return error(503, "no_upstream_key", "no OpenRouter key is set for this install");
+  }
+
+  const headers: Record<string, string> = { "content-type": "application/json", accept: sse ? "text/event-stream" : "application/json", authorization: `Bearer ${key}` };
+  if (route === "messages") {
+    const version = req.headers.get("anthropic-version");
+    if (version) headers["anthropic-version"] = version;
+    const betas = (req.headers.get("anthropic-beta") ?? "").split(",").map((b) => b.trim()).filter((b) => ANTHROPIC_BETAS.has(b));
+    if (betas.length) headers["anthropic-beta"] = betas.join(",");
+  }
+  // The upstream call has its own abort, never the box's: a box that hangs up leaves the answer read to its end and billed.
+  const cut = new AbortController();
+  const idleMs = d.idleMs ?? STREAM_IDLE_MS;
+  let idle: ReturnType<typeof setTimeout> | undefined;
+  const poke = () => {
+    clearTimeout(idle);
+    idle = setTimeout(() => cut.abort(new Error("the model's stream went quiet")), idleMs);
+  };
+  let generation: string | undefined;
+  const stamp = async (id: string) => {
+    if (generation) return;
+    generation = id;
+    await stampChild(d.store, c, id);
+  };
+
+  poke();
+  let res: Response;
+  try {
+    res = await fetch(`${d.upstream ?? OPENROUTER}/${route}`, { method: "POST", headers, body: JSON.stringify(body), signal: cut.signal });
+  } catch (e) {
+    clearTimeout(idle);
+    // Only a refused connection proves nothing reached the vendor; any other failure keeps the hold for the reconciler.
+    if (e instanceof Error && "code" in e && typeof e.code === "string" && UNCONNECTED.has(e.code)) await releaseChild(d.store, c);
+    return error(502, "upstream_unreachable", "OpenRouter could not be reached");
+  }
+  const header = res.headers.get("x-generation-id") ?? "";
+  if (GENERATION.test(header)) await stamp(header);
+
+  if (!res.ok || !res.body) {
+    let whole = true;
+    const text = await res.text().catch(() => ((whole = false), ""));
+    clearTimeout(idle);
+    const tap = usageTap(false, stamp);
+    await tap.feed(new TextEncoder().encode(text));
+    await tap.end();
+    // Only a whole refusal naming no generation proves nothing ran; a body cut off keeps the hold for the reconciler.
+    if (!generation && whole && res.status >= 400) await releaseChild(d.store, c);
+    return new Response(text, { status: res.ok ? 502 : res.status, headers: { "content-type": res.headers.get("content-type") ?? "application/json" } });
+  }
+
+  const tap = usageTap(sse, stamp);
+  const finish = async () => {
+    const { usage } = await tap.end();
+    if (usage) {
+      const p = d.price(model);
+      const cost = usage.cost ?? (typeof p === "string" ? undefined : (usage.input * p.in + usage.cached * p.cachedIn + usage.output * p.out) / 1e6);
+      await settleChild(d.store, c, { ...(cost === undefined ? {} : { costUsd: cost }), ...(generation ? { generationId: generation } : {}), tokens: { input: usage.input, cached: usage.cached, output: usage.output } });
+      return;
+    }
+    // Cut off before its usage: OpenRouter's record of the generation says what it cost; without one the reconciler
+    // trues it up when the envelope closes.
+    const cost = generation && d.trueUp ? await d.trueUp(generation).catch(() => undefined) : undefined;
+    if (generation && cost !== undefined) await settleChild(d.store, c, { costUsd: cost, generationId: generation, tokens: {} });
+  };
+  const reader = res.body.getReader();
+  // One upstream read: the idle timer, the tap (the generation is stamped before the chunk that named it goes on), and
+  // the settlement once the answer ends or breaks, exactly once.
+  let settled: Promise<void> | undefined;
+  const settle = () => (settled ??= (clearTimeout(idle), finish().catch((e) => console.error("sandbox gateway: settling a harness call failed", e))));
+  // The idle timer runs only while an upstream read is pending, never while the box is slow to take what was read.
+  const next = async (): Promise<Uint8Array | undefined> => {
+    try {
+      poke();
+      const { done, value } = await reader.read();
+      clearTimeout(idle);
+      // An answer that reported its usage is settled before the box sees its end, so its next call is judged on the real
+      // cost; one that did not settles beside it (a true-up may take a while).
+      if (done) {
+        const reported = (await tap.end().catch(() => ({ usage: undefined }))).usage !== undefined;
+        const s = settle();
+        if (reported) await s;
+        return undefined;
+      }
+      await tap.feed(value);
+      // The chunk that carries final usage goes on only once it is settled.
+      if (sse && tap.reported()) await settle();
+      return value;
+    } catch (e) {
+      void settle();
+      throw e;
+    }
+  };
+  // Read at the box's pace while it is there; once it hangs up, the rest of the answer is read on to its end and billed.
+  let pulling: Promise<unknown> = Promise.resolve();
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const read = next();
+      pulling = read.catch(() => undefined);
+      try {
+        const chunk = await read;
+        if (chunk) controller.enqueue(chunk);
+        else controller.close();
+      } catch (e) {
+        controller.error(e);
+      }
+    },
+    cancel() {
+      void (async () => {
+        try {
+          // The read in flight goes through the tap first, so no event is skipped.
+          await pulling;
+          while (await next());
+        } catch {
+          // the stream broke: settle() has already run
+        }
+      })();
+    },
+  });
+  return new Response(stream, { status: res.status, headers: { "content-type": res.headers.get("content-type") ?? (sse ? "text/event-stream" : "application/json"), "cache-control": "no-cache" } });
+}
+
+// `GET /api/v1/models` for a harness sizing its context: the session's own models, as the loaded list prices them.
+export function modelList(models: readonly string[], price: GatewayDeps["price"]): Response {
+  return Response.json({
+    object: "list",
+    data: models.map((id) => {
+      const p = price(id);
+      return { id, object: "model", ...(typeof p === "string" ? {} : { max_completion_tokens: p.output }) };
+    }),
+  });
+}

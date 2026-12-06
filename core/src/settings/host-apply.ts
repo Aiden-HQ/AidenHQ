@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { append } from "../events/index.ts";
-import { Actor, Authority, WorkspaceId } from "../kinds/index.ts";
+import { Actor, Authority, WorkspaceId, type ModuleServiceSpec } from "../kinds/index.ts";
+import { moduleServices } from "../modhost/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { SettingsPorts } from "./kinds.ts";
 import { ctxOf, HOST_KEYS, hostSubject, save } from "./revisions.ts";
@@ -14,7 +15,10 @@ export type HostConfig = {
   domain?: unknown;
   board_hostname?: unknown;
   deadman_url?: unknown;
+  // Official modules' foreign runtimes on (the release's `foreign`), by module name.
   foreign_enabled: string[];
+  // Local and third-party modules' own containers, placed by the updater (phase 3b Task 10).
+  module_services: ModuleServiceSpec[];
 };
 export type HostResult = { revision: string; state: "applied" | "failed"; detail?: string };
 /** Phase 7's updater client: the kernel pushes; the updater never calls the kernel. */
@@ -48,18 +52,21 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
   async function body(tx: Tx, r: Pending): Promise<HostConfig> {
     const ws = r.workspace_id;
     const ctx = ctxOf(ws, ports, now());
-    const out: Record<string, unknown> = {};
-    for (const key of HOST_KEYS) {
+    // A setting as of r: its latest change at or before r, leaving out failed and superseded ones, else the default.
+    const asOf = async (key: string) => {
       const { rows } = await tx.query(
         `select c.after from core.revision_changes c join core.revisions v on v.workspace_id = c.workspace_id and v.id = c.revision_id
          where c.workspace_id = $1 and c.subject_key = $2 and v.seq <= $3 and coalesce(v.host_state, '') not in ('failed', 'superseded') order by v.seq desc limit 1`,
         [ws, `setting:${key}`, r.seq],
       );
-      out[key] = rows[0]?.after ?? ctx.catalog.decl(key)?.decl.default ?? null;
-    }
+      return rows[0]?.after ?? ctx.catalog.decl(key)?.decl.default ?? null;
+    };
+    const out: Record<string, unknown> = {};
+    for (const key of HOST_KEYS) out[key] = await asOf(key);
     // Each foreign-runtime module as of r too: its latest change at or before r that did not fail, else what the host ran
     // before the module's first change (never a later revision's `before`, which may be a failed switch), else its row now.
     const foreign: string[] = [];
+    const own: string[] = [];
     for (const m of ports.modules(ws).filter((x) => x.foreign)) {
       const key = `module:${m.name}`;
       const asOf = await tx.query(
@@ -77,11 +84,13 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
       const seeded = async () => (await tx.query("select seeded from core.subject_revs where workspace_id = $1 and subject_key = $2", [ws, key])).rows[0]?.seeded;
       const was = asOf.rows[0] ? (asOf.rows[0].after ?? (await seeded())) : first?.rows[0]?.before;
       const on = asOf.rows[0] || first?.rows[0] ? On.parse(was ?? {}).on : now$?.rows[0]?.enabled === true;
-      if (on) foreign.push(m.name);
+      if (on) (m.tier === "official" ? foreign : own).push(m.name);
     }
     foreign.sort();
+    // A module's own service reads only settings the catalog gives that module, as of r.
+    const services = await moduleServices(tx, ws, own, async (module, key) => (ctx.catalog.decl(key)?.module === module ? asOf(key) : undefined));
     const opt = (k: string) => (out[k] === null || out[k] === undefined ? {} : { [k]: out[k] });
-    return { revision: r.id, auto_update: out.auto_update, timezone: out.timezone, exposure: out.exposure, ...opt("domain"), ...opt("board_hostname"), ...opt("deadman_url"), foreign_enabled: foreign };
+    return { revision: r.id, auto_update: out.auto_update, timezone: out.timezone, exposure: out.exposure, ...opt("domain"), ...opt("board_hostname"), ...opt("deadman_url"), foreign_enabled: foreign, module_services: services };
   }
 
   // What the host last ran for a subject: its latest change applied before r, else its value before the first change.

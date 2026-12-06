@@ -227,7 +227,7 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpt
     const names = declared.map(([n]) => n);
     const taken = await tx.query("select name, module from core.connections where workspace_id = $1 and name = any($2) and module <> $3", [ws, names, m.name]);
     if (taken.rows[0]) return { refused: `connection ${String(taken.rows[0].name)} belongs to module ${String(taken.rows[0].module)}` };
-    await upsertModule(tx, ws, m.name, { tier: m.tier, digest: m.digest, why: null, later: m.later });
+    await upsertModule(tx, ws, m.name, { tier: m.tier, digest: m.digest, why: null, later: m.later, services: m.manifest.services ?? {} });
     for (const [name, c] of declared) {
       // Ownership is the upsert's own condition, so a racing publisher of the same name loses here, not silently.
       // A problem the loader set (a refusal, hanging) clears with a good revision; an owner's `disabled` stays.
@@ -269,11 +269,12 @@ async function upsertTool(tx: Tx, ws: WorkspaceId, connection: string, c: Connec
   );
 }
 
-async function upsertModule(tx: Tx, ws: WorkspaceId, name: string, r: { tier: Tier; digest: string; why: string | null; later: Record<string, unknown> }) {
+async function upsertModule(tx: Tx, ws: WorkspaceId, name: string, r: { tier: Tier; digest: string; why: string | null; later: Record<string, unknown>; services: Record<string, unknown> }) {
   await tx.query(
-    `insert into core.modules (workspace_id, name, tier, digest, state, why, later) values ($1, $2, $3, $4, $5, $6, $7)
-     on conflict (workspace_id, name) do update set tier = excluded.tier, digest = excluded.digest, state = excluded.state, why = excluded.why, later = excluded.later, loaded_at = now()`,
-    [ws, name, r.tier, r.digest, r.why === null ? "loaded" : "refused", r.why, JSON.stringify(r.later)],
+    `insert into core.modules (workspace_id, name, tier, digest, state, why, later, services) values ($1, $2, $3, $4, $5, $6, $7, $8)
+     on conflict (workspace_id, name) do update set tier = excluded.tier, digest = excluded.digest, state = excluded.state, why = excluded.why, later = excluded.later,
+       services = excluded.services, loaded_at = now()`,
+    [ws, name, r.tier, r.digest, r.why === null ? "loaded" : "refused", r.why, JSON.stringify(r.later), JSON.stringify(r.services)],
   );
 }
 
@@ -282,7 +283,7 @@ async function upsertModule(tx: Tx, ws: WorkspaceId, name: string, r: { tier: Ti
 // again. The others load on.
 async function refuseModule(store: Store, ws: WorkspaceId, name: string, tier: Tier, why: string, digest = "") {
   await store.tx(async (tx) => {
-    await upsertModule(tx, ws, name, { tier, digest, why, later: {} });
+    await upsertModule(tx, ws, name, { tier, digest, why, later: {}, services: {} });
     await tx.query("update core.connections set status = 'problem', problem = $3 where workspace_id = $1 and module = $2 and status <> 'disabled'", [ws, name, `module refused: ${why}`.slice(0, 2000)]);
     await tx.query("delete from core.tools t using core.connections c where c.workspace_id = $1 and c.module = $2 and t.workspace_id = c.workspace_id and t.connection = c.name", [ws, name]);
     await retractDeclarations(tx, ws, name);
@@ -427,7 +428,31 @@ function publishOrder(mods: LoadedModule[]): LoadedModule[] {
   return out;
 }
 
+// A module's setting as the install holds it now; phase 5 binds the live rows, until then the declared default.
+export type SettingsView = { get(module: string, key: string): string | undefined };
+
+const SETTING_REF = /\$\{settings\.([A-Za-z0-9_.-]+)\}/g;
+/** Whether `text` still holds a `${settings.x}` placeholder, which is not an address or a header value yet. */
+export const hasSettingRef = (text: string): boolean => new RegExp(SETTING_REF.source).test(text);
+
+/** The module with every `${settings.x}` of a connection's address, base and headers replaced by the setting's value; a setting with no value stays a placeholder, which no request is sent for. */
+function withSettings(m: LoadedModule, view: SettingsView): LoadedModule {
+  const conns = m.manifest.connections;
+  if (!conns) return m;
+  const sub = (text: string) => text.replace(SETTING_REF, (all, key: string) => view.get(m.name, key) ?? all);
+  const connections = Object.fromEntries(
+    Object.entries(conns).map(([name, c]) => {
+      const t = c.transport;
+      if (t.kind === "mcp") return [name, { ...c, transport: { ...t, url: sub(t.url), ...(t.headers ? { headers: Object.fromEntries(Object.entries(t.headers).map(([k, v]) => [k, sub(v)])) } : {}) } }];
+      if (t.kind === "http") return [name, { ...c, transport: { ...t, base: sub(t.base) } }];
+      return [name, c];
+    }),
+  );
+  return { ...m, manifest: { ...m.manifest, connections } };
+}
+
 export type LoadOpts = {
+  settings: SettingsView;
   bundles: Bundles;
   sandbox: Sandbox | { unavailable: string };
   decl: DeclOpts;
@@ -528,7 +553,10 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
     await refreshRecipes(settled);
   });
   // Read from the live map, so a published revision's connections are served at once.
-  const ownerOf = (c: string) => [...modules.values()].find((m) => m.manifest.connections && Object.hasOwn(m.manifest.connections, c));
+  const ownerOf = (c: string) => {
+    const m = [...modules.values()].find((x) => x.manifest.connections && Object.hasOwn(x.manifest.connections, c));
+    return m && withSettings(m, o.settings);
+  };
   return {
     ws,
     modules,

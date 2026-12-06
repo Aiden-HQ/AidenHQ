@@ -1,0 +1,168 @@
+import { createSign } from "node:crypto";
+import { existsSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { z } from "zod";
+
+// Where a session's repos come from: the install's GitHub App (the kernel's own mint, ported from legacy
+// `codehost.ts` appToken and `github-app.ts`), or the bare repos of org `local` for installs without GitHub. No token
+// ever leaves the kernel: bundles and pushes are made here, never in a box.
+export type CodeHost = {
+  reach(repo: string): Promise<boolean>;
+  defaultBranch(repo: string): Promise<string>;
+  token(repo: string, access: "read" | "write"): Promise<{ token: string; expiresAt: Date }>;
+  remote(repo: string): string;
+};
+
+// `owner/repo`, each part a name GitHub accepts: no `..`, no leading dash or dot.
+const PART = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/;
+export function repoParts(repo: string): [string, string] {
+  const [owner, name, ...rest] = repo.split("/");
+  if (rest.length || !owner || !name || !PART.test(owner) || !PART.test(name) || name.endsWith(".git")) throw new Error(`not a repository: ${repo.slice(0, 200)}`);
+  return [owner, name];
+}
+
+const API = "https://api.github.com";
+const LOOKUP_MS = 10 * 60_000;
+// A cached installation token is used until this long before GitHub expires it.
+const TOKEN_SLACK_MS = 5 * 60_000;
+const b64url = (v: unknown) => Buffer.from(typeof v === "string" ? v : JSON.stringify(v)).toString("base64url");
+
+/** RS256 App JWT: issued 60 s in the past (clock drift), valid 9 minutes (GitHub's cap is 10). */
+function appJwt(appId: string, key: string, now: number): string {
+  const iat = Math.floor(now / 1000) - 60;
+  const body = `${b64url({ alg: "RS256", typ: "JWT" })}.${b64url({ iat, exp: iat + 540, iss: appId })}`;
+  return `${body}.${createSign("RSA-SHA256").update(body).sign(key, "base64url")}`;
+}
+
+const Installation = z.looseObject({ id: z.number().int() });
+const Token = z.looseObject({ token: z.string().min(1), expires_at: z.string() });
+const Repo = z.looseObject({ default_branch: z.string().min(1) });
+
+// The App's id and key are read from the credential store on every mint (`github-app/app_id`, `github-app/key.pem`),
+// so a new App works without a restart. The key is used only to sign here and is never logged.
+export function githubCodeHost(secret: (name: string) => string | undefined, o: { fetchImpl?: typeof fetch; now?: () => number; api?: string } = {}): CodeHost {
+  const fetchImpl = o.fetchImpl ?? fetch;
+  const now = o.now ?? Date.now;
+  const api = o.api ?? API;
+  const installs = new Map<string, { id: number | null; at: number }>();
+  const tokens = new Map<string, { token: string; expiresAt: Date }>();
+  const creds = () => {
+    const id = secret("github-app/app_id")?.trim();
+    const key = secret("github-app/key.pem");
+    if (!id || !/^[0-9]{1,12}$/.test(id) || !key?.includes("PRIVATE KEY")) throw new Error("the GitHub App is not set up: its id or key is missing");
+    return { id, key };
+  };
+  const call = async (method: string, path: string, auth: string, body?: unknown) => {
+    const res = await fetchImpl(`${api}${path}`, {
+      method,
+      headers: { authorization: `Bearer ${auth}`, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "aidenhq", ...(body ? { "content-type": "application/json" } : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+      signal: AbortSignal.timeout(20_000),
+    });
+    const json: unknown = await res.json().catch(() => ({}));
+    return { status: res.status, json };
+  };
+  const installation = async (repo: string): Promise<number | null> => {
+    const [owner, name] = repoParts(repo);
+    // Keyed by the App too, so a replaced App takes effect without a restart.
+    const c = creds();
+    const k = `${c.id}:${repo.toLowerCase()}`;
+    const hit = installs.get(k);
+    if (hit && now() - hit.at < LOOKUP_MS) return hit.id;
+    const r = await call("GET", `/repos/${owner}/${name}/installation`, appJwt(c.id, c.key, now()));
+    if (r.status !== 200 && r.status !== 404) throw new Error(`the GitHub App could not look up ${repo}'s installation (GitHub said ${r.status})`);
+    const id = r.status === 200 ? Installation.parse(r.json).id : null;
+    installs.set(k, { id, at: now() });
+    return id;
+  };
+  const token = async (repo: string, access: "read" | "write") => {
+    const [, name] = repoParts(repo);
+    const k = `${creds().id}:${repo.toLowerCase()}:${access}`;
+    const hit = tokens.get(k);
+    if (hit && hit.expiresAt.getTime() - now() > TOKEN_SLACK_MS) return hit;
+    const id = await installation(repo);
+    if (id === null) throw new Error(`the GitHub App is not installed on ${repo}`);
+    const c = creds();
+    // Narrowed to this one repository and to its contents only.
+    const r = await call("POST", `/app/installations/${id}/access_tokens`, appJwt(c.id, c.key, now()), { repositories: [name], permissions: { contents: access } });
+    if (r.status !== 201) throw new Error(`the GitHub App could not mint a token for ${repo} (GitHub said ${r.status})`);
+    const t = Token.parse(r.json);
+    const minted = { token: t.token, expiresAt: new Date(Date.parse(t.expires_at) || now() + 3_600_000) };
+    tokens.set(k, minted);
+    return minted;
+  };
+  return {
+    reach: async (repo) => (await installation(repo)) !== null,
+    token,
+    async defaultBranch(repo) {
+      const [owner, name] = repoParts(repo);
+      const r = await call("GET", `/repos/${owner}/${name}`, (await token(repo, "read")).token);
+      if (r.status !== 200) throw new Error(`GitHub could not read ${repo} (it said ${r.status})`);
+      return Repo.parse(r.json).default_branch;
+    },
+    remote: (repo) => `https://github.com/${repoParts(repo).join("/")}.git`,
+  };
+}
+
+// Org `local`: the bare repos `codehost-local` keeps under the data directory (`<dir>/<repo>.git`). No credential exists.
+export function localCodeHost(dir: string): CodeHost {
+  const path = (repo: string) => {
+    const [owner, name] = repoParts(repo);
+    if (owner !== "local") throw new Error(`${repo} is not a local repository`);
+    return join(dir, `${name}.git`);
+  };
+  const git = async (repo: string, args: string[]) => {
+    const p = Bun.spawn(["git", "--git-dir", path(repo), ...args], { stdout: "pipe", stderr: "pipe", env: { PATH: process.env.PATH ?? "", GIT_CONFIG_NOSYSTEM: "1", HOME: dir } });
+    const [out, code] = await Promise.all([new Response(p.stdout).text(), p.exited]);
+    if (code !== 0) throw new Error(`git could not read ${repo}`);
+    return out.trim();
+  };
+  return {
+    reach: async (repo) => {
+      try {
+        return statSync(path(repo)).isDirectory() && existsSync(join(path(repo), "HEAD"));
+      } catch {
+        return false;
+      }
+    },
+    async defaultBranch(repo) {
+      const head = await git(repo, ["symbolic-ref", "HEAD"]);
+      if (!head.startsWith("refs/heads/")) throw new Error(`${repo}'s HEAD names no branch`);
+      return head.slice("refs/heads/".length);
+    },
+    token: async () => ({ token: "", expiresAt: new Date(8.64e15) }),
+    remote: path,
+  };
+}
+
+// One path for every repo: org `local` goes to the local arm, everything else to the code host the install has.
+export function codeHostFor(o: { local: CodeHost; github?: CodeHost }): CodeHost {
+  const pick = (repo: string): CodeHost => {
+    if (repoParts(repo)[0] === "local") return o.local;
+    if (!o.github) throw new Error(`no code host serves ${repo}: the install has no GitHub App`);
+    return o.github;
+  };
+  return {
+    reach: async (repo) => (repoParts(repo)[0] === "local" || o.github ? pick(repo).reach(repo) : false),
+    defaultBranch: (repo) => pick(repo).defaultBranch(repo),
+    token: (repo, access) => pick(repo).token(repo, access),
+    remote: (repo) => pick(repo).remote(repo),
+  };
+}
+
+// Coverage alone grants nothing: a repo is in a session's scope only when the code host reaches it and the caller's
+// `listed` says it is in legacy's scope (`jobtools.ts` gitToken: the agents orgs, the product repo, the repos the owner
+// listed for the Maintainer or Ship, and `local/*`; never the instance repo, wherever it lives).
+export async function repoScope(repo: string, d: { codeHost: CodeHost; listed(repo: string): boolean }): Promise<boolean> {
+  try {
+    repoParts(repo);
+  } catch {
+    return false;
+  }
+  if (!d.listed(repo)) return false;
+  try {
+    return await d.codeHost.reach(repo);
+  } catch {
+    return false;
+  }
+}

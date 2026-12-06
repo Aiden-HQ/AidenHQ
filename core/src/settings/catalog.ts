@@ -15,6 +15,9 @@ export type ModuleFacts = {
   safeguard: boolean;
   // Runs a foreign-runtime service, so turning it on or off is pushed to the updater.
   foreign: boolean;
+  // The module's own settings its local or third-party services read (`${settings.<key>}` in their env), so saving one is
+  // pushed to the updater too.
+  serviceSettings?: string[];
   // Declares `hook:validate`, the module's own check of its settings and secrets.
   validates: boolean;
   secrets: Record<string, { shape?: SecretShape }>;

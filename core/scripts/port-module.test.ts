@@ -244,7 +244,8 @@ contributes:
     expect(get(m, "settings", "demo_setting", "writers", 0)).toContain(PORT_TODO);
     expect(get(m, "settings", "demo_setting", "writers", 1)).toBe("owner");
     expect(get(m, "worker", "entry")).toContain(PORT_TODO);
-    expect(get(m, "services", "engine")).toEqual({ memory: "1g", image: expect.stringContaining(PORT_TODO) });
+    // The strict services shape: an image to publish, the port and the limits (memory without cpus is half of them) are a person's.
+    expect(get(m, "services", "engine")).toEqual({ image: expect.stringContaining(PORT_TODO), port: expect.stringContaining(PORT_TODO), limits: expect.stringContaining(PORT_TODO) });
     expect(get(m, "services", "demo-svc")).toBeUndefined();
     expect(get(m, "migrations")).toBe(true);
     expect(get(m, "agents", "bot")).toEqual({ name: "Bot", effort: "high", connections: { vendor: "read" } });
@@ -264,6 +265,73 @@ contributes:
     const notes = r.findings.filter((f) => f.level === "note").map((f) => f.path);
     for (const p of ["roles.requests", "facts", "stages", "writes", "agents.bot.timeout_sec", "agents.bot.heartbeat", "agents.bot.roles", "prompts[0].lane", "checks[0]", "contributes.warehouse.sources"]) expect(notes).toContain(p);
     expect(exitCode([r])).toBe(2);
+  });
+
+  test("built-in connections become core tools, and retired names drop with a note", () => {
+    const root = checkout({
+      helper: `
+name: helper
+description: A helper agent.
+requires: [ owner-channel, engine, other ]
+agents:
+  helper:
+    name: Helper
+    connections:
+      paperclip_tasks: [ task_create, task_update, change_settings ]
+      owner_channel: [ notify ]
+      fleet_steward?: [ fleet_status ]
+      glean?: read
+prompts:
+  - { id: p, text: hello, when: { tools: [ paperclip_tasks.task_create, owner_channel.notify, glean.search ] } }
+  - { id: q, text: hello, when: { tools: [ paperclip_tasks.task_update ] } }
+`,
+      digest: `
+name: digest
+description: A recipe.
+kind: recipe
+requires: [ helper ]
+uses:
+  paperclip_tasks: [ task_list, task_finish, task_files ]
+  owner_channel: [ notify ]
+  glean: [ search ]
+routines:
+  digest: { title: Digest, agent: helper, description: Digest. }
+`,
+    });
+    const helper = portModule({ root, module: "helper" });
+    const m = manifestOf(root, "helper");
+    expect(get(m, "requires")).toEqual(["other"]);
+    expect(get(m, "agents", "helper", "connections")).toEqual({ "core?": ["change_settings"], "glean?": "read" });
+    expect(get(m, "prompts", 0, "when", "tools")).toEqual(["core.task_create", "core.notify", "glean.search"]);
+    // A built-in tool with no core counterpart is left for a person.
+    expect(String(get(m, "prompts", 1, "when", "tools", 0))).toStartWith(PORT_TODO);
+    expect(helper.findings.filter((f) => f.level === "note").map((f) => f.message)).toEqual(
+      expect.arrayContaining([expect.stringContaining("owner-channel is dropped"), expect.stringContaining("paperclip_tasks is the core tools now"), expect.stringContaining("fleet_steward is dropped")]),
+    );
+    const digest = portModule({ root, module: "digest" });
+    expect(get(manifestOf(root, "digest"), "uses")).toEqual({ glean: ["search"], core: ["notify", "task_list"] });
+    expect(digest.findings.map((f) => f.message)).toContainEqual(expect.stringContaining("paperclip_tasks.task_files has no core tool"));
+  });
+
+  test("owner review keeps a setting-switched send and a plain owner list", () => {
+    const root = checkout({
+      mailer: `name: mailer
+title: Mailer
+description: Sends mail.
+connections:
+  mail:
+    upstream: { url: https://mcp.mailer.test/mcp, auth: oauth }
+    tools:
+      read: [ look ]
+      destructive: [ send, wipe, tidy ]
+      owner: { send: "\${settings.send_needs_owner}", wipe: owner }
+      unreviewed: [ tidy ]
+      signed: { send: body }
+`,
+    });
+    const r = portModule({ root, module: "mailer" });
+    expect(r.findings.filter((f) => f.level === "unmapped" || f.level === "invalid")).toEqual([]);
+    expect(get(manifestOf(root, "mailer"), "connections", "mail", "tools", "review")).toEqual({ tidy: "none", send: "\${settings.send_needs_owner}", wipe: "owner" });
   });
 
   test("an unfinished step is refused by the loader with the key and the fix", () => {

@@ -71,7 +71,6 @@ const SETTING_KEYS = new Set(["title", "type", "default", "pattern", "min", "max
 const SIGNIN_KEYS = new Set(["id", "label", "status_url", "connect_url", "callback", "redirect", "missing", "stopped", "secrets", "connection", "named_host", "mode", "disconnect", "also_loopback", "redirect_when", "phone"]);
 const FLOW_KEYS = new Set(["order", "title", "why", "effort", "steps", "signin", "choose", "secrets", "pair_url", "connect_url", "status_url", "console_scopes", "before_connect", "ways", "admin", "console_url", "pair", "when", "app", "mode", "capabilities"]);
 const SERVICE_KEYS = new Set(["build", "tmp", "port", "egress", "state", "env", "data", "when", "ui_port", "share", "read_only", "healthcheck", "links", "join", "on_demand", "user", "entrypoint", "cpus", "memory", "pids", "secrets", "points", "connector", "workspaces", "command", "host_mounts", "image"]);
-const SERVICE_KEEP = ["image", "command", "entrypoint", "env", "port", "ui_port", "tmp", "user", "read_only", "data", "egress", "cpus", "memory", "pids", "healthcheck", "on_demand", "share", "when"] as const;
 const SERVICE_DROPPED: Record<string, string> = {
   state: "a module service has no vault directory: connections go through the kernel's tools",
   secrets: "a module service holds no credentials",
@@ -144,6 +143,34 @@ function classify(src: Source, f: Findings): Map<string, Svc> {
   return out;
 }
 
+// The strict services shape (a pinned image, its port, literal or settings env, its own volume and its limits): what
+// the legacy entry has that shape cannot carry is noted, and what only a person knows is left as a step.
+const SERVICE_NOT_CARRIED: Record<string, string> = {
+  entrypoint: "a service runs its image's entrypoint: put the arguments in command", user: "the placement picks the service's user",
+  read_only: "the placement decides the root filesystem", egress: "outbound is open by design for every placed service, which gets its own network instead of this switch", tmp: "the placement gives every service a /tmp",
+  healthcheck: "the image's own healthcheck runs", on_demand: "a placed service runs while its module is on", share: "a service is reached only by its own module",
+  when: "a service runs while its module is on", ui_port: "a service is reached only by its own module through services.call",
+};
+function strictService(name: string, spec: Obj, at: (string | number)[], f: Findings): Obj {
+  for (const [k, why] of Object.entries({ ...SERVICE_DROPPED, ...SERVICE_NOT_CARRIED })) if (spec[k] !== undefined) f.note([...at, k], `${k} is dropped: ${why}`, "nothing to do unless the service needs it, then redesign that access as a kernel tool");
+  const out: Obj = {};
+  out.image = str(spec.image) ?? todo(`${name} builds from ${str(spec.build) ?? "a folder"}: publish the image and write its digest here (repo@sha256:...)`);
+  if (typeof out.image === "string" && !out.image.startsWith(PORT_TODO) && !/@sha256:[0-9a-f]{64}$/.test(out.image)) out.image = todo(`pin ${String(out.image)} by its digest (repo@sha256:...)`);
+  out.port = typeof spec.port === "number" ? spec.port : todo(`the port ${name} listens on, which its module's worker reaches through services.call`);
+  if (Array.isArray(spec.command)) out.command = strs(spec.command);
+  else if (typeof spec.command === "string") out.command = spec.command.split(/\s+/).filter(Boolean);
+  if (isObj(spec.env)) {
+    const env = Object.fromEntries(Object.entries(spec.env).filter(([k, v]) => !/(^|_)(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|CREDENTIALS?)(_|$)/i.test(k) && !(typeof v === "string" && /\$\{(?!settings\.)/.test(v))).map(([k, v]) => [k, String(v)]));
+    if (Object.keys(env).length !== Object.keys(spec.env).length) f.note([...at, "env"], "environment values that name a secret are dropped: a module service holds no credentials", "pass such a value through a kernel tool, or remove it");
+    if (Object.keys(env).length) out.env = env;
+  }
+  if (spec.data !== undefined) out.volume = true;
+  const memory = typeof spec.memory === "string" && /^[1-9][0-9]*[mg]$/i.test(spec.memory) ? spec.memory.toLowerCase() : undefined;
+  const cpus = typeof spec.cpus === "number" ? spec.cpus : typeof spec.cpus === "string" && Number(spec.cpus) > 0 ? Number(spec.cpus) : undefined;
+  out.limits = memory && cpus ? { memory, cpus, ...(typeof spec.pids === "number" ? { pids: spec.pids } : {}) } : todo(`${name}'s limits: { memory: <like 512m>, cpus: <number> }`);
+  return out;
+}
+
 function mapServices(services: Map<string, Svc>, conns: Obj, moduleName: string, f: Findings, out: Obj): void {
   const foreign: Obj = {};
   let node = false;
@@ -159,17 +186,8 @@ function mapServices(services: Map<string, Svc>, conns: Obj, moduleName: string,
       f.note(at, `${name} is Node code (${str(spec.build) ?? "its image"}) and becomes worker tools, hooks and plans`, "port its src into the module's src/worker.ts, then set worker.entry");
       continue;
     }
-    const kept: Obj = pick(spec, SERVICE_KEEP);
-    if (isObj(kept.env)) {
-      const env = Object.fromEntries(Object.entries(kept.env).filter(([, v]) => !(typeof v === "string" && v.includes("${secrets."))));
-      if (Object.keys(env).length !== Object.keys(kept.env).length) f.note([...at, "env"], "environment values naming a ${secrets.…} file are dropped: a module service holds no credentials", "pass such a value through a kernel tool, or remove it");
-      kept.env = env;
-    }
-    for (const [k, why] of Object.entries(SERVICE_DROPPED)) if (spec[k] !== undefined) f.note([...at, k], `${k} is dropped: ${why}`, "nothing to do unless the service needs it, then redesign that access as a kernel tool");
-    if (str(spec.image) === undefined) {
-      kept.image = todo(`${name} builds from ${str(spec.build) ?? "a folder"}: publish the image and write its digest here (repo@sha256:...)`);
-    }
-    foreign[name] = kept;
+    foreign[name] = strictService(name, spec, at, f);
+    continue;
   }
   if (Object.keys(foreign).length) out.services = foreign;
   if (node) {
@@ -234,7 +252,9 @@ function mapConnection(name: string, c: Obj, ctx: Ctx, signinFor: Obj | undefine
   for (const k of ["named", "app"] as const) if (strs(tools[k]).length) out[k] = strs(tools[k]);
   const review: Obj = {};
   for (const t of strs(tools.unreviewed)) review[t] = "none";
+  // `owner` is a list of tools every call of which waits for the owner, or a map from a tool to a setting that decides it.
   for (const t of strs(tools.owner)) review[t] = "owner";
+  for (const [t, v] of entries(tools.owner)) review[t] = typeof v === "string" && /^\$\{settings\.[A-Za-z0-9_.-]+\}$/.test(v) ? v : "owner";
   if (Object.keys(review).length) out.review = review;
   conn.tools = out;
   const sends: Obj = {};
@@ -337,12 +357,84 @@ function mapRoles(L: Obj, f: Findings): Set<string> {
   return ids;
 }
 
+// The legacy built-in connections whose tools are core tools now (phase 2): every run has them, so a grant on one is
+// dropped, a recipe's `uses` on one becomes `uses.core`, and a selector naming one names the core tool.
+const CORE_CONNECTIONS = new Set(["paperclip_tasks", "owner_channel"]);
+const CORE_TOOL: Record<string, string> = {
+  task_create: "task_create", task_comment: "task_comment",
+  task_get: "task_get", task_current: "task_get", task_list: "task_list", task_search: "task_search", task_team: "team",
+  fanout_map: "fanout_map", advisor_ask: "advisor_ask", memory_note: "memory_note", memory_forget: "memory_forget", notify: "notify",
+};
+// Legacy built-in tools that are grant-checked core tools now (connection `core`, installed by settings): kept as grants.
+const CORE_GRANTED: Record<string, string> = { change_settings: "change_settings" };
+// Legacy tools a recipe's scope never lists now: every run is offered `task_close` for its own task, and listing it in
+// `uses.core` would let the run close other tasks.
+const CORE_IMPLIED = new Set(["task_finish"]);
+// Connections of retired modules (the roadmap's phase 9 list): nothing serves them on the new core.
+const RETIRED_CONNECTIONS: Record<string, string> = { fleet_steward: "the Fleet Steward is retired (roadmap)", chat_lane: "the chat lane is retired (phase 2)" };
+
+/** A selector's tool `<connection>.<tool>` with a built-in connection names the core tool, or a step for a person. */
+const coreToolRef = (t: string): string => {
+  const [c = "", tool = ""] = t.split(/\.(.*)/s);
+  if (!CORE_CONNECTIONS.has(c)) return t;
+  const core = CORE_TOOL[tool];
+  return core ? `core.${core}` : todo(`${t} has no core tool: select on another tool, or drop the selector`);
+};
+
 /** A prompt's or default grant's selector: the legacy `roles` test has no key, so it becomes a tools test to complete. */
 function selector(sel: unknown, at: (string | number)[], f: Findings): unknown {
   if (!isObj(sel)) return sel;
   const { roles, ...rest } = sel;
-  if (roles === undefined) return sel;
-  return { ...rest, tools: [...strs(rest.tools), todo(`list the tools held by agents with ${strs(roles).join(", ")}`)] };
+  const mapped = { ...rest, ...(rest.tools === undefined ? {} : { tools: strs(rest.tools).map(coreToolRef) }), ...(rest.tools_any === undefined ? {} : { tools_any: strs(rest.tools_any).map(coreToolRef) }) };
+  if (roles === undefined) return mapped;
+  return { ...mapped, tools: [...strs(mapped.tools), todo(`list the tools held by agents with ${strs(roles).join(", ")}`)] };
+}
+
+// Names a legacy `requires` may hold that nothing on the new core is: retired modules and the legacy provider capabilities.
+const GONE_REQUIRES: Record<string, string> = {
+  "owner-channel": "the owner channel is core notify now (phase 2)", "fleet-steward": "the Fleet Steward is retired (roadmap)", dispatch: "dispatch is retired (roadmap)",
+  "chat-lane": "the chat lane is retired (phase 2)", sessions: "Sessions are retired (owner decision 1)", "engine-opencode": "opencode is retired (owner decision 1)",
+  warehouse: "the warehouse is the one Postgres now (spec 11.5)", engine: "a provider capability: there is one executor, code_session (phase 6)", codehost: "a provider capability: the code host is core (phase 6)",
+};
+function mapRequires(L: Obj, f: Findings): string[] {
+  return strs(L.requires).filter((r) => {
+    const why = GONE_REQUIRES[optional(r)];
+    if (why) f.note(["requires"], `${r} is dropped: ${why}`, "nothing to do");
+    return !why;
+  });
+}
+
+/** An agent's grants without the built-in and retired connections: core tools come with every run. */
+function coreGrants(grants: Obj, at: (string | number)[], f: Findings): Obj {
+  const out: Obj = {};
+  for (const [raw, g] of Object.entries(grants)) {
+    const c = optional(raw);
+    if (CORE_CONNECTIONS.has(c)) {
+      const granted = strs(g).map((t) => CORE_GRANTED[t]).filter((t): t is string => t !== undefined);
+      // `core?`: held while the settings' core tools are installed.
+      if (granted.length) out["core?"] = [...new Set([...strs(out["core?"]), ...granted])].sort();
+      f.note([...at, raw], `${c} is the core tools now: every run has them${granted.length ? ` (${granted.join(", ")} stays a grant on core)` : ""}`, "nothing to grant");
+    }
+    else if (RETIRED_CONNECTIONS[c]) f.note([...at, raw], `${c} is dropped: ${RETIRED_CONNECTIONS[c]}`, "nothing to grant");
+    else out[raw] = g;
+  }
+  return out;
+}
+
+/** A recipe's `uses`: built-in connections become `uses.core` (tools with no core counterpart are noted), retired ones drop. */
+function coreUses(uses: Obj, f: Findings): Obj {
+  const core = new Set<string>();
+  const kept = coreGrants(Object.fromEntries(Object.entries(uses).filter(([raw]) => !CORE_CONNECTIONS.has(optional(raw)))), ["uses"], f);
+  for (const [raw, g] of Object.entries(uses)) {
+    if (!CORE_CONNECTIONS.has(optional(raw))) continue;
+    for (const t of strs(g)) {
+      const mapped = CORE_TOOL[t];
+      if (mapped) core.add(mapped);
+      else if (CORE_IMPLIED.has(t)) continue;
+      else f.note(["uses", raw], `${optional(raw)}.${t} has no core tool and is dropped from the run's scope`, "nothing to do, or name a core tool in uses.core");
+    }
+  }
+  return { ...kept, ...(core.size ? { core: [...core].sort() } : {}) };
 }
 
 function mapSignins(entriesIn: unknown[], conns: Obj, moduleName: string, f: Findings): Obj[] {
@@ -455,6 +547,7 @@ function mapAgents(L: Obj, f: Findings, out: Obj, assets: string[]): void {
     for (const [k, why] of Object.entries(AGENT_DROPPED)) {
       if (a[k] !== undefined) f.note(["agents", key, k], `${k} is dropped: ${why}`, "re-express it as a routine, a grant or a prompt when the agent needs the behaviour");
     }
+    if (isObj(copy.connections)) copy.connections = coreGrants(copy.connections, ["agents", key, "connections"], f);
     agents[key] = copy;
     assets.push(`agents/${key}`);
   }
@@ -525,7 +618,8 @@ function mapSubscribes(L: Obj, f: Findings, out: Obj): void {
 
 function mapMisc(L: Obj, f: Findings, out: Obj): void {
   for (const k of ["journeys", "codehost", "isolation", "summon", "provides", "apps", "kind", "needs", "uses", "web_search", "group", "sample", "labels", "points", "default_grants", "calls"]) {
-    if (L[k] !== undefined) out[k] = k === "default_grants" ? list(L[k]).map((g, i) => (isObj(g) ? { ...g, ...(g.when === undefined ? {} : { when: selector(g.when, ["default_grants", i, "when"], f) }), ...(g.unless === undefined ? {} : { unless: selector(g.unless, ["default_grants", i, "unless"], f) }) } : g)) : L[k];
+    if (k === "uses" && isObj(L.uses)) out.uses = coreUses(L.uses, f);
+    else if (L[k] !== undefined) out[k] = k === "default_grants" ? list(L[k]).map((g, i) => (isObj(g) ? { ...g, ...(g.when === undefined ? {} : { when: selector(g.when, ["default_grants", i, "when"], f) }), ...(g.unless === undefined ? {} : { unless: selector(g.unless, ["default_grants", i, "unless"], f) }) } : g)) : L[k];
   }
   if (L.journeys !== undefined) f.note(["journeys"], "journeys correlate by subject, head and parent fields now", "add the head and parent field names each journey reads (code host task)");
   if (L.apps !== undefined) f.note(["apps"], "apps are carried as declared; their code folder moves with the apps platform port", "port the app folder with the apps platform");
@@ -595,7 +689,9 @@ export function mapModule(src: Source): Mapped {
   if (mapped.migrations === true) f.note(["data_version"], "data_version becomes migrations: true (the mod_<module> schema)", "write core/modules/<module>/migrations/*.sql for its state; phase 8 imports the legacy data");
   if (src.exists("skills")) assets.push("skills");
   const order = ["protocol", "name", "title", "description", "license", "replaces", "requires", "kind", "needs", "uses", "web_search", "group", "sample", "connections", "secrets", "settings", "signins", "setup_flows", "events", "calls", "migrations", "worker", "services", "agents", "routines", "prompts", "default_grants", "labels", "points", "contributes", "pages", "subscribes", "checks", "journeys", "codehost", "isolation", "apps", "summon", "provides"];
-  const base: Obj = { protocol: 2, ...pick(L, ["name", "title", "description", "license", "replaces", "requires"]) };
+  const base: Obj = { protocol: 2, ...pick(L, ["name", "title", "description", "license", "replaces"]) };
+  const requires = mapRequires(L, f);
+  if (requires.length) base.requires = requires;
   base.title ??= L.name;
   const merged = { ...base, ...mapped };
   const manifest: Obj = Object.fromEntries(order.filter((k) => merged[k] !== undefined).map((k) => [k, merged[k]]));

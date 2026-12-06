@@ -269,7 +269,7 @@ export function startWorkers(d: WorkersDeps): Workers {
 
   // One worker for the official and local modules with code, one per third-party module.
   const wanted = () => {
-    const withCode = [...d.registry.modules.values()].filter((m) => m.bundle).sort((a, b) => a.name.localeCompare(b.name));
+    const withCode = [...d.registry.modules.values()].filter((m) => m.bundle);
     const trusted = withCode.filter((m) => m.tier !== "third-party");
     const want = new Map<string, LoadedModule[]>();
     if (trusted.length) want.set("official", trusted);

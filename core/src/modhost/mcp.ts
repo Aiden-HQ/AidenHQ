@@ -5,6 +5,7 @@ import { createParser } from "eventsource-parser";
 import { z } from "zod";
 import type { Credentials } from "./host-api.ts";
 import type { NetPolicy } from "./netpolicy.ts";
+import { hasSettingRef } from "./registry.ts";
 
 // The kernel's one MCP client: the SDK's `Client` over Streamable HTTP, one session per (connection, account), created
 // lazily. Its fetch is the net policy with the kernel-held credential, so no module ever holds it. The SDK says only that
@@ -218,6 +219,8 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
         }
       };
       let auth: Record<string, string> = {};
+      // A tenant address still a `${settings.x}` placeholder is not an address yet: nothing is sent.
+      if (!URL.canParse(target.url) || hasSettingRef(target.url) || Object.values(target.headers).some(hasSettingRef)) return { kind: "not_sent", why: `${connection} has a setting still to fill in: set it in Settings → Connections` };
       if (target.credential) {
         // A credential goes only over https (tests' net policy may allow plain http).
         if (new URL(target.url).protocol !== "https:" && !d.net.allowHttp) return { kind: "not_sent", why: `${connection}'s server is not https, so its credential is not sent` };

@@ -15,22 +15,30 @@
     "image": "bun image/build.ts",
     "launcher": "bun launcher/main.ts",
     "test:sandbox": "bun test --timeout 180000 ./test/sandbox/",
-    "test:modules": "bun test ./scripts/ ./test/gate/"
+    "test:modules": "bun test ./scripts/ ./test/gate/",
+    "bench": "bun test ./test/bench/",
+    "eval": "bun run evals/run.ts"
   },
   "dependencies": {
     "@aidenhq/core-sdk": "workspace:*",
+    "@better-auth/cimd": "1.7.28",
+    "@better-auth/oauth-provider": "1.7.28",
     "@modelcontextprotocol/sdk": "1.32.2",
     "absurd-sdk": "0.5.1",
     "better-auth": "1.7.28",
     "croner": "11.0.1",
     "eventsource-parser": "3.1.1",
+    "openid-client": "6.9.1",
     "pg": "8.23.1",
+    "postal-mime": "4.2.1",
+    "web-push": "3.6.7",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@better-auth/utils": "0.5.1",
     "@types/bun": "1.4.5",
     "@types/pg": "8.23.1",
+    "@types/web-push": "3.6.4",
     "typescript": "7.0.2",
     "yaml": "2.9.1"
   },

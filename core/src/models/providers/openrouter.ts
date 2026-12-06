@@ -6,6 +6,8 @@ export const OPENROUTER = "https://openrouter.ai/api/v1";
 // One upstream answers DeepSeek Flash's tool calls with `arguments: {}` often enough to break every parameterized tool
 // (49 of 60 sampled empty calls came from it; 0 of 60 normal ones): never route a call there.
 export const IGNORED_UPSTREAMS = ["sail-research"] as const;
+/** The one OpenRouter routing every call carries: zero data retention, and never an ignored upstream. */
+export const ZDR_ROUTING: Readonly<{ zdr: true; ignore: readonly string[] }> = Object.freeze({ zdr: true, ignore: Object.freeze([...IGNORED_UPSTREAMS]) });
 export const OPENROUTER_PICKS: Picks = {
   default: { model: "~deepseek/deepseek-flash-latest", effort: "high" },
   checker: { model: "~openai/gpt-luna-latest", effort: "" },
@@ -92,7 +94,7 @@ export function createOpenRouter(o: { secret: SecretPort; upstream?: string }): 
     send(body: RequestBody, x) {
       const model = String(body["model"]);
       // ZDR and the ignore list are written last, so nothing in the body can unset them.
-      const b: RequestBody = { ...body, provider: { zdr: true, ignore: [...IGNORED_UPSTREAMS] } };
+      const b: RequestBody = { ...body, provider: ZDR_ROUTING };
       // Anthropic caches only at explicit breakpoints; a body marking its own is left alone (one more passes the limit of 4).
       if (/^~?anthropic\//.test(model) && !marksCache(b)) b["cache_control"] = { type: "ephemeral" };
       // OpenRouter keeps its prompt cache per upstream host: one session id keeps one agent on one host. Not for its router
@@ -102,6 +104,14 @@ export function createOpenRouter(o: { secret: SecretPort; upstream?: string }): 
         method: "POST",
         headers: { "content-type": "application/json", accept: "text/event-stream", ...sticky, authorization: `Bearer ${key()}` },
         body: JSON.stringify(b),
+        signal: x.signal,
+      });
+    },
+    embed(model, texts, x) {
+      return fetch(`${upstream}/embeddings`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${key()}` },
+        body: JSON.stringify({ model, input: texts, provider: { zdr: true, ignore: [...IGNORED_UPSTREAMS] } }),
         signal: x.signal,
       });
     },

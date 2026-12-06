@@ -183,7 +183,7 @@ test("a failed apply rolls back to what the host last ran, never a skipped value
 
 test("a failed foreign switch is never pushed again inside an unrelated revision", async () => {
   const x = (w = await settingsWorld());
-  await x.addModule(moduleFacts("ext", { tier: "local", foreign: true }), false);
+  await x.addModule(moduleFacts("ext", { foreign: true }), false);
   const u = fakeUpdater();
   const host = startHostApply(x.core.store, { modules: () => x.facts, ceilingOf: async (_tx, _ws, _a, tools) => tools }, u.client, { pollMs: 3_600_000 });
   cleanups.push(() => host.close());
@@ -201,7 +201,7 @@ test("a failed foreign switch is never pushed again inside an unrelated revision
 
 test("an unrelated revision keeps a running foreign module on", async () => {
   const x = (w = await settingsWorld());
-  await x.addModule(moduleFacts("ext", { tier: "local", foreign: true }), true);
+  await x.addModule(moduleFacts("ext", { foreign: true }), true);
   const u = fakeUpdater();
   const host = startHostApply(x.core.store, { modules: () => x.facts, ceilingOf: async (_tx, _ws, _a, tools) => tools }, u.client, { pollMs: 3_600_000 });
   cleanups.push(() => host.close());
