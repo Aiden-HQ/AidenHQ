@@ -72,6 +72,7 @@ export function flowGuide(f: SetupFlowPoint, orgListed = false) {
     why: f.why,
     effort: f.effort,
     page,
+    ...(f.console_url ? { console_url: f.console_url } : {}),
     secrets: f.secrets ?? [],
     steps: fill(f.steps),
     ways: (f.ways ?? []).filter((w) => !w.organisation || orgListed).map((w) => ({ id: w.id, title: w.title, detail: w.detail, ...(w.effort ? { effort: w.effort } : {}), ...(w.domains ? { for_addresses_ending: w.domains } : {}), ...(w.steps ? { steps: fill(w.steps) } : {}) })),
