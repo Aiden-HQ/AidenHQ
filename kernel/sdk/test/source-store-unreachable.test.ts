@@ -198,3 +198,29 @@ test("a callback connect hands the caller pg's release, so a checked-out client 
     console.warn = warning;
   }
 });
+
+test("a probe that throws synchronously frees the probe slot instead of refusing every later call", async () => {
+  const warning = console.warn;
+  console.warn = () => undefined;
+  try {
+    let at = 1_000_000, mode: "down" | "throws" | "up" = "down";
+    const pool = {
+      query: (): Promise<unknown> => {
+        if (mode === "throws") throw new Error("ingest pass was abandoned at its deadline; its warehouse use is refused");
+        return mode === "down" ? Promise.reject(Object.assign(new Error("getaddrinfo ENOTFOUND x"), { code: "ENOTFOUND" })) : Promise.resolve({ rows: [] });
+      },
+      on: () => undefined,
+    };
+    const store = new SourceStore("src_x", pool as unknown as pg.Pool, { now: () => at });
+    await assert.rejects(store.pool.query("select 1"), /ENOTFOUND/);
+    at += 61_000;
+    mode = "throws";
+    assert.throws(() => store.pool.query("select 1"), /abandoned/);
+    // The warehouse is back and the next call is due its probe: it reaches the pool, not the cached refusal.
+    mode = "up";
+    assert.deepEqual(await store.pool.query("select 1"), { rows: [] });
+    assert.equal(store.down, false);
+  } finally {
+    console.warn = warning;
+  }
+});

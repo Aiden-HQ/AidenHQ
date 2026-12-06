@@ -12,7 +12,7 @@ export function Dialog({ open, onClose, title, children, actions, wide }: { open
     if (!open && d.open) d.close();
   }, [open]);
   return (
-    <dialog ref={ref} className={`ui-dialog${wide ? " wide" : ""}`} aria-label={title} onClose={onClose} onPointerDown={(e) => (pressed.current = e.target)} onClick={(e) => e.target === e.currentTarget && pressed.current === e.currentTarget && onClose()}>
+    <dialog ref={ref} className={`ui-dialog${wide ? " wide" : ""}`} aria-label={title} onClose={(e) => e.target === e.currentTarget && onClose()} onPointerDown={(e) => (pressed.current = e.target)} onClick={(e) => e.target === e.currentTarget && pressed.current === e.currentTarget && onClose()}>
       {open && (
         <div className="ui-dialog-body">
           <header className="ui-dialog-head">

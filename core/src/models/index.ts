@@ -1,0 +1,234 @@
+import { COLD_PRICE, MIN_OUTPUT, createPriceCache, type PriceCache } from "./prices.ts";
+import { buildRequest } from "./request.ts";
+import { agentPick, resolveId } from "./roles.ts";
+import { GENERATION, StreamCut, StreamFailure, envelopeId, readStream } from "./stream.ts";
+import {
+  ModelError,
+  type AgentModels,
+  type CatalogModel,
+  type Log,
+  type ModelPick,
+  type Picks,
+  type Provider,
+  type Receipt,
+  type Role,
+  type Tokens,
+  type Turn,
+  type TurnRequest,
+} from "./types.ts";
+
+export { buildRequest } from "./request.ts";
+export { createOpenRouter, IGNORED_UPSTREAMS, OPENROUTER_PICKS } from "./providers/openrouter.ts";
+export { createChatGPT } from "./providers/chatgpt.ts";
+export { createClaude, CLAUDE_PICKS, startClaudeBox } from "./providers/claude.ts";
+export { MAX_OUTPUT, MIN_OUTPUT } from "./prices.ts";
+export { AgentModels, ModelError, ModelErrorKind, ROLES, Turn } from "./types.ts";
+export type {
+  CatalogModel,
+  Classified,
+  Item,
+  ModelPick,
+  Picks,
+  Provider,
+  ProviderId,
+  Receipt,
+  RequestBody,
+  Role,
+  SaveSecretPort,
+  SecretPort,
+  ToolSchema,
+  TurnRequest,
+} from "./types.ts";
+
+/** Ported from the gateway: a stream silent this long, before or after its first event, is cut as `transient`. */
+const STREAM_IDLE_MS = 120_000;
+const REFRESH_MS = 3_600_000;
+
+type TurnPorts = {
+  signal: AbortSignal;
+  effectKey: string;
+  /** Names the generation on this try's reservation, before the first delta. */
+  stamp(gen: string): Promise<void>;
+  /** Settles this try's reservation at 0: only for a failure before any generation started. */
+  release(): Promise<void>;
+  onText?(d: string): void;
+};
+
+export type Models = {
+  turn(r: TurnRequest, x: TurnPorts): Promise<{ value: Turn; receipt: Receipt }>;
+  estimateUsd(r: TurnRequest, room: number): { usd: number; maxOutput: number };
+  trueUp(gen: string): Promise<number | undefined>;
+  resolve(modelOrRole: string): ModelPick;
+  /** An agent's model for a workload on the active provider. */
+  resolveAgent(models: AgentModels, role: Role): ModelPick;
+  /** Loads the active provider's price list now (start-up and tests). */
+  refresh(): Promise<void>;
+  close(): void;
+};
+
+/** The model step's `call` for one request; `release` is the try's `releaseUnstarted`, bound by the caller. */
+export function modelCall(models: Models, r: TurnRequest, o: { release(): Promise<void>; onText?: (d: string) => void }) {
+  return (signal: AbortSignal, effectKey: string, generation: (id: string) => Promise<void>) =>
+    models.turn(r, { signal, effectKey, stamp: generation, release: o.release, ...(o.onText ? { onText: o.onText } : {}) });
+}
+
+type ModelsOptions = {
+  providers: Provider[];
+  /** The install's one active provider (a setting from phase 5); unset is OpenRouter with its own picks. */
+  active(): { provider: string; picks?: Partial<Picks> } | undefined;
+  log: Log;
+  streamIdleMs?: number;
+  refreshMs?: number;
+};
+
+class IdleCut extends Error {}
+
+const UNCONNECTED = new Set(["ConnectionRefused", "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "FailedToOpenSocket"]);
+const unconnected = (e: unknown) => e instanceof Error && "code" in e && typeof e.code === "string" && UNCONNECTED.has(e.code);
+
+export function createModels(o: ModelsOptions): Models {
+  const caches = new Map<string, PriceCache>(o.providers.map((p) => [p.id, createPriceCache(p, o.log)]));
+  const current = (): { p: Provider; prices: PriceCache; override: Partial<Picks> } => {
+    const a = o.active();
+    const id = a?.provider ?? "openrouter";
+    const p = o.providers.find((x) => x.id === id);
+    const prices = caches.get(id);
+    if (!p || !prices) throw new ModelError("refused", `no model provider ${id} is installed`);
+    return { p, prices, override: a?.picks ?? {} };
+  };
+  const priceOf = (prices: PriceCache, model: string): CatalogModel => {
+    const m = prices.lookup(model);
+    if (m === "unlisted") throw new ModelError("unlisted", `the active provider lists no model ${model.slice(0, 120)}`);
+    return m === "cold" ? COLD_PRICE : m;
+  };
+  const listed = (prices: PriceCache, pick: ModelPick): ModelPick => {
+    if (prices.lookup(pick.model) === "unlisted") throw new ModelError("unlisted", `the active provider lists no model ${pick.model.slice(0, 120)}`);
+    return pick;
+  };
+  const costOf = (prices: PriceCache, model: string, t: Tokens): number | undefined => {
+    const m = prices.lookup(model);
+    if (typeof m === "string") return undefined;
+    return (t.input * m.in + t.cached * m.cachedIn + t.output * m.out) / 1e6;
+  };
+
+  void current().prices.refresh();
+  const timer = setInterval(() => void current().prices.refresh(), o.refreshMs ?? REFRESH_MS);
+  timer.unref();
+
+  async function turn(r: TurnRequest, x: TurnPorts): Promise<{ value: Turn; receipt: Receipt }> {
+    const { p, prices } = current();
+    const { body, affinity } = buildRequest(r);
+    const idleMs = p.idleMs ?? o.streamIdleMs ?? STREAM_IDLE_MS;
+    const idle = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poke = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => idle.abort(new IdleCut("the model's stream went quiet")), idleMs);
+    };
+    const signal = AbortSignal.any([x.signal, idle.signal]);
+    poke();
+    try {
+      let res: Response;
+      try {
+        res = await p.send(body, { signal, affinity });
+      } catch (e) {
+        // Only a refused connection proves nothing reached the vendor; any other transport failure keeps the hold.
+        if (!signal.aborted && unconnected(e)) await x.release();
+        throw e;
+      }
+      poke();
+      const header = res.headers.get("x-generation-id") ?? "";
+      const gen = GENERATION.test(header) ? header : undefined;
+      if (gen) await x.stamp(gen);
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        // A body that went quiet says nothing about the refusal: it is a passing failure, and the hold stays.
+        if (idle.signal.aborted) throw new ModelError("transient", "the model's error answer went quiet");
+        const bodyGen = gen ? undefined : envelopeId(text);
+        if (bodyGen) await x.stamp(bodyGen);
+        if (!gen && !bodyGen) await x.release();
+        const c = p.classify(res.status, text);
+        throw new ModelError(c.kind, c.message, c.resetAt);
+      }
+      if (!res.body) throw new ModelError("transient", "the model call answered without a body");
+      let streamGen: string | undefined;
+      const s = await readStream(res.body, {
+        model: r.model,
+        onBytes: poke,
+        generation: async (id) => {
+          if (gen) return;
+          streamGen = id;
+          await x.stamp(id);
+        },
+        ...(x.onText ? { onText: x.onText } : {}),
+      });
+      const generationId = gen ?? streamGen;
+      // No usage reported means the cost is unknown: the reservation's estimate stands, never a zero.
+      const costUsd = s.costUsd ?? (s.usage ? costOf(prices, r.model, s.tokens) : undefined);
+      const receipt: Receipt = { model: s.model, tokens: s.tokens, ...(generationId ? { generationId } : {}), ...(costUsd === undefined ? {} : { costUsd }) };
+      return { value: s.turn, receipt };
+    } catch (e) {
+      if (e instanceof ModelError) throw e;
+      if (idle.signal.aborted && !x.signal.aborted) throw new ModelError("transient", "the model's stream went quiet");
+      if (x.signal.aborted) throw e;
+      if (e instanceof StreamFailure) {
+        const c = p.classify(200, e.data);
+        throw new ModelError(c.kind, c.message, c.resetAt);
+      }
+      if (e instanceof StreamCut) throw new ModelError("transient", e.message);
+      throw new ModelError("transient", `the model call failed: ${String(e instanceof Error ? e.message : e).slice(0, 300)}`);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return {
+    turn,
+    estimateUsd(r, room) {
+      const { p, prices } = current();
+      const price = priceOf(prices, r.model);
+      const raw = JSON.stringify({ instructions: r.instructions, input: r.input, tools: r.tools });
+      const inUsd = (Math.ceil(Buffer.byteLength(raw) / 3) * price.in) / 1e6;
+      const perOut = price.out / 1e6;
+      const ceiling = r.maxOutput > 0 ? Math.min(r.maxOutput, price.output) : price.output;
+      // A provider that can't bound output may write its whole ceiling, so that is what is reserved.
+      if (!p.boundsOutput) return { usd: inUsd + perOut * price.output, maxOutput: price.output };
+      const fits = perOut > 0 ? Math.floor((room - inUsd) / perOut) : ceiling;
+      const maxOutput = Math.min(ceiling, Math.max(MIN_OUTPUT, fits));
+      return { usd: inUsd + perOut * maxOutput, maxOutput };
+    },
+    async trueUp(gen) {
+      // Generation ids are issued by the one provider that reads them back, whichever is active now.
+      const p = o.providers.find((x) => x.trueUp);
+      return p?.trueUp ? p.trueUp(gen) : undefined;
+    },
+    resolve(modelOrRole) {
+      const { p, prices, override } = current();
+      const r = resolveId(modelOrRole, p.picks(), override);
+      switch (r.kind) {
+        case "pick":
+          return r.pick;
+        case "literal":
+          return listed(prices, { model: r.model, effort: p.picks().default.effort });
+        case "bad_role":
+          throw new ModelError("refused", `no model role ${r.role.slice(0, 60)}`);
+        default: {
+          const never: never = r;
+          return never;
+        }
+      }
+    },
+    resolveAgent(models, role) {
+      const { p, prices, override } = current();
+      const a = agentPick(models, role, { provider: p.id, picks: p.picks(), override });
+      return a.own ? listed(prices, a.pick) : a.pick;
+    },
+    async refresh() {
+      await current().prices.refresh();
+    },
+    close() {
+      clearInterval(timer);
+      for (const p of o.providers) p.close?.();
+    },
+  };
+}
