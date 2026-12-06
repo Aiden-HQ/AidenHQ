@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { TOOL_NAME } from "../kinds/index.ts";
 import { cap, fence, head, stripHidden } from "./fence.ts";
 
 // Pure: context → request. Everything stable per (agent, prompts, handbook, module prompts, skills, tools) goes in the
@@ -7,8 +8,6 @@ import { cap, fence, head, stripHidden } from "./fence.ts";
 
 export type Item = Record<string, unknown>;
 
-/** A tool name as the model sees it: `<connection>__<tool>`. */
-export const TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/;
 export const TASK_MAX = 12_000;
 
 // A tool as offered and persisted: the request's function schema plus what the loop needs to run it on replay.

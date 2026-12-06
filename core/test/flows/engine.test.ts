@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { loadConfig } from "../../src/config/index.ts";
-import { handler, startEngine, type Handler } from "../../src/engine/index.ts";
+import { handler, startEngine, waitName, type Handler } from "../../src/engine/index.ts";
 import { migrate, openStore, type Store } from "../../src/store/index.ts";
 import { emptyDb, migrationsDir, withDb } from "../harness.ts";
 import { until } from "../until.ts";
@@ -32,6 +32,12 @@ async function engineOn(s: Store, handlers: Record<string, Handler>, o: { backst
   return e.engine;
 }
 const spec = (kind: string, key: string, input: unknown = {}) => ({ kind, key, input, contract: 1 });
+
+// In-flight runs wait on these exact bytes across an upgrade; the scheduler's retention matches the `<origin key>:` prefix.
+test("wait names keep their stored bytes", () => {
+  expect(waitName("attempt:t1", "decision", "d1")).toBe("attempt:t1:decision:d1");
+  expect(waitName("attempt:t1", "delivery", "w1:escalated")).toBe("attempt:t1:delivery:w1:escalated");
+});
 
 test("migration matches Absurd 0.5.1", async () => {
   expect(createHash("sha256").update(readFileSync(new URL("0004_engine_vendor.sql", migrationsDir))).digest("hex")).toBe(VENDOR_SHA256);
