@@ -6,7 +6,8 @@ import type { WorkspaceId } from "../kinds/index.ts";
 import { loginPool as storeLogin, type Store } from "../store/index.ts";
 import type { LoadedModule } from "./registry.ts";
 
-export type Vault = { get(name: string): string | undefined; put(name: string, value: string): void; remove(name: string): void };
+// `list`: every secret's name, which the share scan reads to keep each value out of a shared module.
+export type Vault = { get(name: string): string | undefined; put(name: string, value: string): void; remove(name: string): void; list(): string[] };
 export type ModDb = {
   // One parameterised statement, confined to the module's schema and ending by the call's absolute deadline (epoch ms).
   // `alive` is asked before committing, so a call that ended meanwhile leaves nothing behind.

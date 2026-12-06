@@ -95,7 +95,7 @@ const INVENTORY: Record<string, Row> = {
 const NEW_MODULES: Record<string, Row> = { "library-hub": row("Tasks 11 and 12", "3b") };
 
 /** The 3b rows whose port has landed: each is checked for a manifest that loads. A port adds its module here in the PR that adds its manifest; at phase 3b's exit every 3b row is here. */
-const LANDED = new Set<string>();
+const LANDED = new Set<string>(["library-hub"]);
 const pending = (m: string): boolean => !LANDED.has(m);
 
 /** The phase 9 deletion list's module folders: every retired row is on it. */

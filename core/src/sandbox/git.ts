@@ -1,5 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { TreeEntry } from "../kinds/index.ts";
 import { repoParts, type CodeHost } from "./codehost.ts";
 
 // The kernel's bare cache of each repo a session uses (`<dir>/git/<owner>/<repo>.git`), fetched with a read token
@@ -12,6 +13,9 @@ export type GitCache = {
   bundle(repo: string, refs: string[], o?: { have?: string; extra?: string[] }): Promise<{ file: string; done(): void }>;
   has(repo: string, ref: string): Promise<boolean>;
   readFile(repo: string, sha: string, path: string): Promise<Buffer | undefined>;
+  // Every entry under the folder `dir` at `sha` (fetched first if the cache lacks it), with its path inside `dir`, its
+  // git mode, and its bytes when it is a regular file; undefined when the commit has no such folder.
+  tree(repo: string, sha: string, dir: string): Promise<TreeEntry[] | undefined>;
 };
 
 export const SHA = /^[0-9a-f]{40}$/;
@@ -82,19 +86,21 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
   };
   const has = async (repo: string, rev: string) => (await git(repo, ["rev-parse", "--verify", "-q", `${rev}^{commit}`])).code === 0;
 
+  const fetchRepo = (repo: string, want?: string) =>
+    serial(repo, async () => {
+      mkdirSync(pathOf(repo), { recursive: true, mode: 0o700 });
+      await ok(repo, ["init", "-q", "--bare"]);
+      const defaultBranch = await codeHost.defaultBranch(repo);
+      if (defaultBranch.startsWith("-") || (await git(repo, ["check-ref-format", `refs/heads/${defaultBranch}`])).code !== 0) throw new Error(`${repo}'s default branch has a name git refuses`);
+      const { token } = await codeHost.token(repo, "read");
+      await ok(repo, ["fetch", "-q", "--prune", "--no-tags", "--", codeHost.remote(repo), "+refs/heads/*:refs/heads/*"], token);
+      if (want && SHA.test(want) && !(await has(repo, want))) await git(repo, ["fetch", "-q", "--no-tags", "--", codeHost.remote(repo), want], token);
+      await ok(repo, ["symbolic-ref", "HEAD", `refs/heads/${defaultBranch}`]);
+      return { head: await ok(repo, ["rev-parse", "HEAD"]), defaultBranch };
+    });
+
   return {
-    fetch: (repo, want) =>
-      serial(repo, async () => {
-        mkdirSync(pathOf(repo), { recursive: true, mode: 0o700 });
-        await ok(repo, ["init", "-q", "--bare"]);
-        const defaultBranch = await codeHost.defaultBranch(repo);
-        if (defaultBranch.startsWith("-") || (await git(repo, ["check-ref-format", `refs/heads/${defaultBranch}`])).code !== 0) throw new Error(`${repo}'s default branch has a name git refuses`);
-        const { token } = await codeHost.token(repo, "read");
-        await ok(repo, ["fetch", "-q", "--prune", "--no-tags", "--", codeHost.remote(repo), "+refs/heads/*:refs/heads/*"], token);
-        if (want && SHA.test(want) && !(await has(repo, want))) await git(repo, ["fetch", "-q", "--no-tags", "--", codeHost.remote(repo), want], token);
-        await ok(repo, ["symbolic-ref", "HEAD", `refs/heads/${defaultBranch}`]);
-        return { head: await ok(repo, ["rev-parse", "HEAD"]), defaultBranch };
-      }),
+    fetch: fetchRepo,
     has: (repo, ref) => has(repo, ref),
     bundle: (repo, refs, o = {}) =>
       serial(repo, async () => {
@@ -126,6 +132,29 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
         await ok(repo, ["bundle", "create", "-q", file, ...all, ...exclude]);
         return { file, done: () => rmSync(d, { recursive: true, force: true }) };
       }),
+    async tree(repo, sha, dir) {
+      if (!SHA.test(sha) || dir.startsWith("-") || dir.startsWith("/") || dir.split("/").includes("..")) return undefined;
+      if (!(await has(repo, sha))) await fetchRepo(repo, sha);
+      const prefix = `${dir.replace(/\/+$/, "")}/`;
+      const listed = await git(repo, ["--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree", sha, "--", prefix]);
+      if (listed.code !== 0) throw new Error(`git ls-tree on ${repo} failed: ${listed.err.trim().slice(0, 300)}`);
+      const lines = listed.out.toString("utf8").split("\0").filter(Boolean);
+      if (!lines.length) return undefined;
+      const out: TreeEntry[] = [];
+      for (const line of lines) {
+        const tab = line.indexOf("\t");
+        const [mode = "", type = "", oid = ""] = line.slice(0, tab).split(" ");
+        const path = line.slice(tab + 1).slice(prefix.length);
+        if (type !== "blob" || (mode !== "100644" && mode !== "100755")) {
+          out.push({ path, mode });
+          continue;
+        }
+        const blob = await git(repo, ["cat-file", "blob", oid]);
+        if (blob.code !== 0) throw new Error(`git cat-file on ${repo} failed: ${blob.err.trim().slice(0, 300)}`);
+        out.push({ path, mode, bytes: blob.out });
+      }
+      return out;
+    },
     async readFile(repo, sha, path) {
       if (!SHA.test(sha) || path.startsWith("-")) return undefined;
       const r = await git(repo, ["cat-file", "blob", `${sha}:${path}`]);

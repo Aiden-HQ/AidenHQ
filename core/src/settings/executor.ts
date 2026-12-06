@@ -31,7 +31,7 @@ const changesSchema = {
         type: "object",
         required: ["subject", "value", "base"],
         properties: {
-          subject: { type: "object", description: "{ kind: setting, key } | { kind: agent, agent, field } | { kind: grant, agent, connection } | { kind: schedule, schedule, field } | { kind: module, module }" },
+          subject: { type: "object", description: "{ kind: setting, key } | { kind: agent, agent, field } | { kind: grant, agent, connection } | { kind: schedule, schedule, field } | { kind: module, module } | { kind: marketplace, name }" },
           value: { description: "the new value; null resets the subject to its default" },
           base: { type: "integer", description: "the subject's revision you read" },
         },

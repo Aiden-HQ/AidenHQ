@@ -1,4 +1,4 @@
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { append } from "../events/index.ts";
@@ -17,6 +17,7 @@ import { pointEntries, writeHome, type Seed } from "./declarations.ts";
 import { loadModules, publishModule, type LoadedModule, type ModuleDirs, type Registry, type SettingsView } from "./registry.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { signins, type Signin } from "./signin.ts";
+import { shareFns, type MarketplaceHeads, type RepoTrees } from "./share.ts";
 import { createToolHost } from "./tools.ts";
 import { HostRefused, opNamespaces, startWorkers, type HostFn, type LiveCall, type Workers } from "./workers.ts";
 
@@ -32,6 +33,7 @@ export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route,
 export { bwrapSandbox, detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 export { describeCron, isRefusal as isScheduleRefusal, minGapOf, MIN_GAP_MINUTES, parseSchedule } from "./schedule.ts";
 export { mountSignin, type Signin } from "./signin.ts";
+export { exportTree, MODULE_LIMITS, type Exported, type Finding, type MarketplaceHeads, type RepoTrees, type Sensitive } from "./share.ts";
 export { oversized } from "./tools.ts";
 export { normaliseToolSchema } from "./tool-schema.ts";
 export { HostRefused, type HostFn, type InvokeResult, type LiveCall, type Workers } from "./workers.ts";
@@ -62,6 +64,10 @@ export type ModuleHostOpts = {
   // A module's setting as the install holds it now (a connection's `${settings.x}` address or header is read through it
   // on every call); default: the manifest's declared default. Call `settingsChanged()` after a change.
   settings?: SettingsView;
+  // The instance repo read at a commit (the git cache), for the library's share export; absent, nothing is shared.
+  repos?: RepoTrees;
+  // Marketplace heads for advisories (phase 5's pinned fetch binds it); absent, every marketplace reads as unread.
+  marketplaces?: MarketplaceHeads;
 };
 export type ModuleHost = {
   registry: Registry;
@@ -97,8 +103,9 @@ const SDK = new URL("../../sdk/src/", import.meta.url);
 // A vault directory of files, one per secret, written in place: containers bind-mount each file, so a rename would
 // leave them holding the old one.
 export function fileVault(dir: string): Vault {
+  const named = (name: string) => /^[A-Za-z0-9_][A-Za-z0-9_./-]*$/.test(name) && !name.split("/").includes("..");
   const path = (name: string) => {
-    if (!/^[A-Za-z0-9_][A-Za-z0-9_./-]*$/.test(name) || name.split("/").includes("..")) throw new Error(`bad secret name ${name}`);
+    if (!named(name)) throw new Error(`bad secret name ${name}`);
     return join(dir, name);
   };
   return {
@@ -118,6 +125,18 @@ export function fileVault(dir: string): Vault {
     },
     remove(name) {
       rmSync(path(name), { force: true });
+    },
+    list() {
+      const out: string[] = [];
+      const walk = (rel: string) => {
+        for (const e of existsSync(join(dir, rel)) ? readdirSync(join(dir, rel), { withFileTypes: true }) : []) {
+          const name = rel ? `${rel}/${e.name}` : e.name;
+          if (e.isDirectory()) walk(name);
+          else if (e.isFile() && named(name)) out.push(name);
+        }
+      };
+      walk("");
+      return out.sort();
     },
   };
 }
@@ -244,6 +263,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     notify,
     callTool,
   })) fns.set(k, f);
+  for (const [k, f] of shareFns({ store, ws: o.ws, vault: o.vault, ...(o.repos ? { repos: o.repos } : {}), ...(o.marketplaces ? { marketplaces: o.marketplaces } : {}) })) fns.set(k, f);
   // The entries other modules contribute to one of the calling module's own points.
   fns.set("points.read", {
     args: z.object({ point: z.string() }),
