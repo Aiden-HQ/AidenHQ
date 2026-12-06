@@ -294,7 +294,7 @@ test("tier 1 pushes go to the reviewer", async () => {
 test("security work publishes only where security fixes open PRs", async () => {
   const r = await setup({ securityPrs: (repo) => (repo === "local/instance" ? true : false) });
   const sec = await r.x.agent("security-watch");
-  await r.x.tx((x) => grant(x, sec, "security", "fixes"));
+  await r.x.tx((x) => grant(x, sec, "security", "finding_verdict"));
   const p = await pusher(r);
   // A child of a task the security agent created: security work, whoever does it.
   const parent = await r.x.tx((x) => createTask(x, { title: "finding", assignee: { agent: p.agent }, by: { kind: "agent", agent: sec, attempt: AttemptId.parse("a-1") }, authority: "owner" }));

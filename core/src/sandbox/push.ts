@@ -33,8 +33,10 @@ export type PushScope = {
 };
 export type PushDeps = { store: Store; git: GitCache; codeHost: CodeHost; launcher: LauncherClient; facts: PublishFacts; scope: PushScope };
 
-// The security module's fix role: an agent granted it, or a task it created or holds, makes the task security work.
-const SECURITY_TOOL = { connection: "security", tool: "fixes" };
+// Security work is a task created or held (itself or an ancestor) by the security module's agent: the one granted
+// `security.finding_verdict`, which the port gives Security Watch for legacy's `security-verdict` and
+// `kernel.security-fixes` roles alike.
+const SECURITY_TOOL = { connection: "security", tool: "finding_verdict" };
 const MAX_DEPTH = 25;
 const PushArgs = z.object({ session: SandboxId }).strict();
 // A reviewed push carries the diff it publishes, so the reviewer reads the code itself; `cut` marks one past DIFF_MAX.
@@ -203,7 +205,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     async execute(w) {
       const notAfter = Date.now() + PREFLIGHT_MS;
       // Until git.push runs nothing can have reached the remote, so any refusal or error before it is a definite failure.
-      let ready: { p: z.infer<typeof Prepared>; task: string; token: string };
+      let ready: { p: z.infer<typeof Prepared>; task: string; token: string; owner: { task: string; agent: string } };
       try {
         // The stored request, as authorized: its tool and digest, then its own arguments (never the caller's copy).
         const { rows } = await store.pool.query("select task_id, agent_id, connection, tool, account, args, rendered, digest from core.writes where workspace_id = $1 and id = $2", [w.ws, w.writeId]);
@@ -230,19 +232,22 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
         } finally {
           await git.dropRef(repo, id).catch(() => undefined);
         }
-        // The task's provenance and the security rule, after the slow work: what holds at the send.
-        const last = await standing(w.ws, id, owner);
-        if ("kind" in last) return { outcome: "failed", error: last.why };
         const { token } = await d.codeHost.token(repo, p.data.workflows ? "workflows" : "write");
         if (Date.now() > notAfter) return { outcome: "failed", error: "the checks before sending took too long, so nothing was pushed: push again" };
-        ready = { p: p.data, task: r.task_id, token };
+        ready = { p: p.data, task: r.task_id, token, owner };
       } catch (e) {
         return { outcome: "failed", error: `nothing was pushed: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}` };
       }
       const { session: id, repo, branch, head, remoteBefore } = ready.p;
-      // Lands only while the remote still holds the tip checked above, and never starts past the preflight window.
-      const out = await git.push(repo, head, branch, ready.token, remoteBefore, notAfter);
+      // Lands only while the remote still holds the tip checked above, never starts past the preflight window, and
+      // reads the task's provenance and the security rule once more inside the repo's queue, just before git runs.
+      const gate = async () => {
+        const s = await standing(w.ws, id, ready.owner);
+        return "kind" in s ? s.why : undefined;
+      };
+      const out = await git.push(repo, head, branch, ready.token, remoteBefore, notAfter, gate);
       if (out !== "pushed") {
+        if ("refused" in out) return { outcome: "failed", error: out.refused };
         if ("rejected" in out) return { outcome: "failed", error: `the push was refused, so nothing landed: continue the session from the remote head or push again` };
         const proven = await git.remoteTip(repo, branch).catch(() => undefined);
         if (proven !== head) return { outcome: "unknown", why: "the push's answer was lost" };

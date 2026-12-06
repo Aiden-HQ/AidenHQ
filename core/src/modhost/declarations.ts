@@ -64,8 +64,8 @@ export const writeHome: Seed = async (tx, ws, s, value) => {
 
 // The web connection's search tool, which a recipe's `web_search: true` adds to its run's tools.
 export const WEB_SEARCH = "web.search";
-// Code-host powers an untrusted (third-party) module's agent never holds (phase 6 grants them).
-const NEVER_UNTRUSTED = new Set(["code.session", "code.push"]);
+// The coding tools (the core's `code` connection, sandbox/session.ts) an untrusted (third-party) module's agent never holds.
+const NEVER_UNTRUSTED = new Set(["code.code_session", "code.push", "code.push_reviewed", "code.propose_module"]);
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const bare = (key: string) => key.replace(/\?$/, "");

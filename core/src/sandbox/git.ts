@@ -37,8 +37,9 @@ export type GitCache = {
   // Pushes `sha` onto the branch only while the remote still holds `expected` there (null: the branch must not exist).
   // The caller has checked `sha` descends from `expected`, so the update is a fast-forward of exactly the tip it checked.
   // `rejected`: the remote refused it and took nothing; `lost`: no definite answer.
-  // `notAfter`: a push still queued then is not started (rejected, nothing sent).
-  push(repo: string, sha: string, branch: string, token: string, expected: string | null, notAfter: number): Promise<"pushed" | { rejected: string } | { lost: string }>;
+  // `notAfter`: a push still queued then is not started (rejected, nothing sent). `gate`: run inside the repo's queue just
+  // before git; a reason refuses the push with nothing sent.
+  push(repo: string, sha: string, branch: string, token: string, expected: string | null, notAfter: number, gate?: () => Promise<string | undefined>): Promise<"pushed" | { refused: string } | { rejected: string } | { lost: string }>;
 };
 
 export const SHA = /^[0-9a-f]{40}$/;
@@ -262,10 +263,12 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
       }
       return null;
     },
-    push: (repo, sha, branch, token, expected, notAfter) =>
+    push: (repo, sha, branch, token, expected, notAfter, gate) =>
       serial(repo, async () => {
         if (!SHA.test(sha) || (expected !== null && !SHA.test(expected))) return { rejected: "not a commit" };
         if (Date.now() > notAfter) return { rejected: "waited too long to start" };
+        const stop = gate ? await gate() : undefined;
+        if (stop) return { refused: stop };
         const ref = `refs/heads/${branch}`;
         const r = await git(repo, ["push", "--porcelain", `--force-with-lease=${ref}:${expected ?? ""}`, "--", codeHost.remote(repo), `${sha}:${ref}`], token);
         const said = (r.out.toString("utf8") + r.err).replaceAll(token || "\u0000", "***");
