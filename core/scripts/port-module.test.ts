@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PORT_TODO, parseManifest } from "@aidenhq/core-sdk";
@@ -289,5 +289,66 @@ contributes:
     expect(invalid[0]?.message).toContain("tag it under tools.destructive");
     expect(invalid[0]?.line).toBeGreaterThan(1);
     expect(exitCode([r])).toBe(2);
+  });
+
+  test("a missing copied asset is restored, an edited one is kept until --force", () => {
+    const root = checkout({ assets: "name: assets\ndescription: A.\nprompts:\n  - { id: p, file: prompts/p.md }\n" }, { "assets/prompts/p.md": "one\n" });
+    expect(portModule({ root, module: "assets" }).status).toBe("written");
+    const copy = join(root, "core/modules/assets/prompts/p.md");
+    writeFileSync(copy, "edited\n");
+    expect(portModule({ root, module: "assets" }).status).toBe("unchanged");
+    expect(readFileSync(copy, "utf8")).toBe("edited\n");
+    rmSync(copy);
+    expect(portModule({ root, module: "assets", check: true }).status).toBe("stale");
+    expect(portModule({ root, module: "assets" }).status).toBe("written");
+    expect(readFileSync(copy, "utf8")).toBe("one\n");
+    writeFileSync(join(root, "modules/assets/prompts/p.md"), "two\n");
+    portModule({ root, module: "assets", force: true });
+    expect(readFileSync(copy, "utf8")).toBe("two\n");
+  });
+
+  test("a service runs on its last Dockerfile stage, and an unresolvable one is left for a person", () => {
+    const yaml = (svc: string) => `name: svc\ndescription: S.\nservices:\n  run:\n    ${svc}: { build: ./${svc} }\n`;
+    const root = checkout(
+      { svc: `${yaml("runner")}    helper: { build: ./helper }\n    weird: { build: ./weird }\n` },
+      {
+        "svc/runner/Dockerfile": "FROM node:24 AS build\nRUN x\nFROM ghcr.io/actions/actions-runner:2.1\nCOPY --from=build /a /a\n",
+        "svc/helper/Dockerfile": "FROM python:3 AS base\nFROM base\n",
+        "svc/weird/Dockerfile": "ARG BASE\nFROM ${BASE}\n",
+      },
+    );
+    const r = portModule({ root, module: "svc" });
+    const m = manifestOf(root, "svc");
+    expect(Object.keys(get(m, "services") as object).sort()).toEqual(["helper", "runner", "weird"]);
+    expect(get(m, "services", "weird", "image")).toContain("does not name its runtime image");
+    expect(get(m, "worker")).toBeUndefined();
+    expect(exitCode([r])).toBe(2);
+  });
+
+  test("a linked destination is refused and nothing is written through it", () => {
+    const root = checkout({ link: "name: link\ndescription: L.\n" });
+    const outside = join(tmp, "outside");
+    mkdirSync(outside, { recursive: true });
+    mkdirSync(join(root, "core/modules"), { recursive: true });
+    symlinkSync(outside, join(root, "core/modules/link"));
+    const r = portModule({ root, module: "link" });
+    expect(r.status).toBe("refused");
+    expect(r.message).toContain("is a link");
+    expect(readdirSync(outside)).toEqual([]);
+  });
+
+  test("an unknown key inside an event declaration stops the port", () => {
+    const root = checkout({ ev: "name: ev\ndescription: E.\nconnections:\n  c:\n    url: http://ev:1/mcp\n    events: { kinds: [ a.b ], extra: 1 }\n    tools: { read: [ r ] }\n" });
+    const r = portModule({ root, module: "ev" });
+    expect(r.status).toBe("refused");
+    expect(r.findings.filter((f) => f.level === "unmapped").map((f) => f.path)).toEqual(["connections.c.events.extra"]);
+  });
+
+  test("a reported manifest line is the line in the written file", () => {
+    const root = checkout({ lines: "name: lines\ndescription: L.\nconnections:\n  c:\n    url: http://lines-c:1/mcp\n    tools: { write: [ post ] }\n" });
+    const r = portModule({ root, module: "lines" });
+    const found = r.findings.find((f) => f.level === "todo" && f.path === "connections.c.sends.post.none");
+    const text = readFileSync(join(root, "core/modules/lines/manifest.yaml"), "utf8").split("\n");
+    expect(text[(found?.line ?? 0) - 1]).toContain("none:");
   });
 });

@@ -94,8 +94,9 @@ const INVENTORY: Record<string, Row> = {
 /** Modules with no legacy folder: new official modules the plan adds. */
 const NEW_MODULES: Record<string, Row> = { "library-hub": row("Tasks 11 and 12", "3b") };
 
-/** The 3b rows whose port has not landed yet. A port deletes its entries here in the PR that adds its manifest; Task 15 empties the set. */
-const PENDING = new Set(Object.entries({ ...INVENTORY, ...NEW_MODULES }).filter(([, r]) => r.dispositions.includes("3b")).map(([m]) => m));
+/** The 3b rows whose port has landed: each is checked for a manifest that loads. A port adds its module here in the PR that adds its manifest; at phase 3b's exit every 3b row is here. */
+const LANDED = new Set<string>();
+const pending = (m: string): boolean => !LANDED.has(m);
 
 /** The phase 9 deletion list's module folders: every retired row is on it. */
 const PHASE_9_FOLDERS = new Set(["engine-opencode", "sessions", "dispatch", "chat-lane", "fleet-steward", "owner-channel", "warehouse"]);
@@ -109,7 +110,7 @@ function inventoryProblems(found: string[], inventory: Record<string, Row> = INV
   const problems: string[] = [];
   for (const m of found) {
     if (!(m in inventory) && !(m in NEW_MODULES)) {
-      problems.push(`${m} has no row: add it to INVENTORY in core/test/flows/modules-complete.test.ts as 3b (with its port task), owned:<phase> or retired`);
+      problems.push(`${m} has no row: add it to INVENTORY in core/test/gate/modules-complete.test.ts as 3b (with its port task), owned:<phase> or retired`);
     }
   }
   for (const m of Object.keys(inventory)) {
@@ -156,16 +157,16 @@ describe("phase 3b completeness gate", () => {
     for (const m of PHASE_9_FOLDERS) expect(INVENTORY[m]?.dispositions).toEqual(["retired"]);
   });
 
-  test("a ported row has a loading manifest and a pending row is still pending", () => {
+  test("a landed row has a loading manifest and a pending row has none", () => {
     for (const [m, r] of Object.entries({ ...INVENTORY, ...NEW_MODULES })) {
       if (!r.dispositions.includes("3b")) continue;
       const file = manifestOf(m);
-      if (PENDING.has(m)) {
+      if (pending(m)) {
         // A row owned by 3a too may have its 3a manifest before the 3b part lands.
-        if (r.dispositions.length === 1 && existsSync(file)) throw new Error(`${m} has a manifest: delete it from PENDING in core/test/flows/modules-complete.test.ts (${r.task} landed)`);
+        if (r.dispositions.length === 1 && existsSync(file)) throw new Error(`${m} has a manifest: add it to LANDED in core/test/gate/modules-complete.test.ts (${r.task} landed)`);
         continue;
       }
-      if (!existsSync(file)) throw new Error(`${m} is a 3b row with no core/modules/${m}/manifest.yaml: run bun core/scripts/port-module.ts ${m}, or list it in PENDING`);
+      if (!existsSync(file)) throw new Error(`${m} is in LANDED but has no core/modules/${m}/manifest.yaml: run bun core/scripts/port-module.ts ${m}`);
       const parsed = parseManifest(Bun.YAML.parse(readFileSync(file, "utf8")), "official");
       expect(parsed.ok ? [] : parsed.errors).toEqual([]);
     }
@@ -195,6 +196,7 @@ describe("phase 3b completeness gate", () => {
     expect(regex("to").test("core/modules/ship/src/worker.ts")).toBe(true);
     expect(regex("from").test("core/modules/ship/src/worker.ts")).toBe(false);
     expect(regex("to").test("core/src/loop/index.ts")).toBe(false);
+    expect(rule.severity).toBe("error");
     expect(rule.comment).toContain("Fix");
   });
 });

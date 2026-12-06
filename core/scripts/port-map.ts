@@ -110,7 +110,7 @@ class Findings {
   }
 }
 
-type Svc = { kind: "node" | "foreign"; spec: Obj };
+type Svc = { kind: "node" | "foreign" | "unknown"; spec: Obj };
 
 /** The host a legacy connection url names, and the service of this module it points at. */
 function ownService(url: string, services: Map<string, Svc>, moduleName: string): string | undefined {
@@ -137,7 +137,8 @@ function classify(src: Source, f: Findings): Map<string, Svc> {
     if (str(spec.image) === undefined && build !== undefined && base === undefined) {
       f.note(["services", "run", name], `no Dockerfile found at ${build}: treated as a Node service`, `if it is a foreign runtime, publish its image and declare it under services with the digest`);
     }
-    out.set(name, { kind: str(spec.image) !== undefined || (base !== undefined && !NODE_BASE.test(base)) ? "foreign" : "node", spec });
+    const kind = str(spec.image) !== undefined ? "foreign" : base === "?" ? "unknown" : base !== undefined && !NODE_BASE.test(base) ? "foreign" : "node";
+    out.set(name, { kind, spec });
   }
   return out;
 }
@@ -147,6 +148,10 @@ function mapServices(services: Map<string, Svc>, f: Findings, out: Obj): void {
   let node = false;
   for (const [name, { kind, spec }] of services) {
     const at = ["services", "run", name];
+    if (kind === "unknown") {
+      foreign[name] = { image: todo(`${name}'s Dockerfile does not name its runtime image: if it is Node code, port it to worker tools and remove this entry, else write the image digest (repo@sha256:...)`) };
+      continue;
+    }
     if (kind === "node") {
       node = true;
       f.note(at, `${name} is Node code (${str(spec.build) ?? "its image"}) and becomes worker tools, hooks and plans`, "port its src into the module's src/worker.ts, then set worker.entry");
@@ -215,6 +220,7 @@ function mapConnection(name: string, c: Obj, ctx: Ctx, signinFor: Obj | undefine
   if (probes.length > 1) f.note([...at, "health_probes"], `health takes one probe: ${first?.[0]} kept, ${probes.slice(1).map(([k]) => k).join(", ")} dropped`, "keep the probe that best shows the sign-in works");
   const ev = c.events;
   if (isObj(ev)) {
+    f.closed([...at, "events"], ev, new Set(["resource", "kinds", "filter", "reads"]));
     for (const k of ["resource", "filter", "reads"] as const) if (ev[k] !== undefined) f.note([...at, "events", k], `events.${k} moves to the connection's source declaration (phase 4)`, "declare it under sources: with its required scopes");
   }
   const tools = isObj(c.tools) ? c.tools : {};
