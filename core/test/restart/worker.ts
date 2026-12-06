@@ -1,0 +1,128 @@
+import pg from "pg";
+import { z } from "zod";
+import { loadConfig } from "../../src/config/index.ts";
+import { pingParent } from "../../src/engine/index.ts";
+import { UserId } from "../../src/kinds/index.ts";
+import { startCore } from "../../src/runtime/index.ts";
+import type { AttemptBody } from "../../src/work/index.ts";
+import type { Executor, ToolPorts } from "../../src/writes/index.ts";
+import { inStep } from "./latch.ts";
+
+// A worker process for the restart gate, started only through `startCore`. The scripted body picks its script from the
+// task title; every step bumps a counter, then waits at its latch, so a kill lands inside a step.
+const env = z
+  .object({
+    DATABASE_URL: z.string(),
+    VENDOR_URL: z.string(),
+    WORKER: z.string().default("w"),
+    LEASE_SECONDS: z.coerce.number().default(2),
+    DELIVERY_EXPIRY: z.coerce.number().default(2),
+    DECISION_EXPIRY: z.coerce.number().default(3600),
+    STATUS: z.enum(["", "failed"]).default(""),
+    BLOCK_MS: z.coerce.number().default(0),
+    ASYNC_MS: z.coerce.number().default(0),
+  })
+  .parse(process.env);
+const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 4 });
+const count = (name: string) => pool.query("insert into public.test_counts values ($1, 1) on conflict (name) do update set n = test_counts.n + 1", [name]);
+const at = async (name: string) => {
+  await count(name);
+  await inStep(pool, `${env.WORKER}:${name}`);
+};
+const Args = z.object({ step: z.string() });
+
+const executor: Executor = {
+  async execute(w) {
+    await inStep(pool, `${env.WORKER}:after-claim:${w.tool}`);
+    const res = await fetch(env.VENDOR_URL, { method: "POST", headers: { "x-effect-key": w.effectKey }, body: JSON.stringify(w.args) });
+    const out = z.object({ result: z.unknown() }).parse(await res.json());
+    await inStep(pool, `${env.WORKER}:after-vendor:${w.tool}`);
+    return { outcome: "delivered", result: out.result };
+  },
+  ...(env.STATUS ? { status: async () => "failed" as const } : {}),
+};
+const tools: ToolPorts = {
+  prepare: async (_ref, c) => ({ args: c.args }),
+  async read(_ref, c) {
+    await at(Args.parse(c.args).step);
+    return { kind: "ok", result: null };
+  },
+};
+
+const scripts: Record<string, AttemptBody> = {
+  async steps5(a) {
+    for (const [i, name] of ["model#1", "read#1", "model#2", "read#2", "model#3"].entries()) {
+      if (name.startsWith("read")) await a.tool(name, { connection: "t", tool: "read", args: { step: name } });
+      else await a.model(name, { schema: z.number(), estimateUsd: 0.01, call: async () => (await at(name), { value: i, receipt: { model: "fake", costUsd: 0.01, tokens: {} } }) });
+    }
+    return {};
+  },
+  async send(a) {
+    const r = await a.tool("send", { connection: "t", tool: "send", args: { text: "hello" } });
+    await a.step("after-send", () => at("after-send"));
+    return { reply: JSON.stringify(r) };
+  },
+  async reply(a) {
+    if (!a.inputs.some((n) => z.object({ kind: z.literal("comment") }).safeParse(n.body).success)) return {};
+    return { reply: JSON.stringify(await a.tool("send", { connection: "t", tool: "send", args: { text: "as asked" } })) };
+  },
+  async drop(a) {
+    const r = await a.tool("drop", { connection: "t", tool: "drop", args: { text: "drop it" } });
+    await a.step("after-send", () => at("after-send"));
+    return { reply: JSON.stringify(r) };
+  },
+  async last(a) {
+    await a.step("work", () => at("work"));
+    return { reply: "finished" };
+  },
+  async block(a) {
+    await a.step("before-block", () => count("before-block"));
+    await a.step("block", async () => {
+      await count("block");
+      if (env.BLOCK_MS) {
+        await pool.query("insert into public.test_markers (name) values ('in:block')");
+        Bun.sleepSync(env.BLOCK_MS);
+      }
+      if (env.ASYNC_MS) {
+        for (let t = 0; t < env.ASYNC_MS; t += 1000) {
+          await Bun.sleep(1000);
+          await a.heartbeat();
+        }
+      }
+    });
+    await a.createTask("after", { title: "after the block", assignee: { user: UserId.parse(process.env.OWNER) } });
+    return {};
+  },
+  async intake(a) {
+    for (const n of a.inputs) {
+      const e = z.object({ kind: z.literal("event"), body: z.object({ text: z.string() }) }).safeParse(n.body);
+      if (e.success) await a.createTask("dispatch", { title: e.data.body.text, assignee: { user: UserId.parse(process.env.OWNER) } });
+    }
+    return {};
+  },
+};
+
+const body: AttemptBody = async (a) => {
+  const { rows } = await pool.query("select title from core.tasks where id = $1", [a.task]);
+  const script = scripts[z.string().parse(rows[0]?.title).split(" ")[0] ?? ""];
+  return script ? script(a) : {};
+};
+
+const stopPing = pingParent();
+const core = await startCore(loadConfig({ DATABASE_URL: env.DATABASE_URL }), {
+  body,
+  secret: () => "test-secret-0123456789-0123456789-0123456789",
+  leaseSeconds: env.LEASE_SECONDS,
+  retry: { attempts: 20, baseSeconds: 0 },
+  limits: () => ({ dayUsd: 100, monthUsd: 1000 }),
+  executor,
+  review: async () => ({ decision: "escalate", reason: "destructive" }),
+  tools,
+  decisionExpiry: env.DECISION_EXPIRY,
+  deliveryExpiry: env.DELIVERY_EXPIRY,
+});
+process.on("SIGTERM", () => {
+  stopPing();
+  void core.close().then(() => pool.end()).then(() => process.exit(0));
+});
+await pool.query("insert into public.test_markers (name) values ($1)", [`ready:${env.WORKER}:${process.pid}`]);
