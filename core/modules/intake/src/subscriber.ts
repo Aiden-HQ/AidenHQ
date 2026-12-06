@@ -105,7 +105,6 @@ export async function settleItem(q: Query, it: { ev: Ev; s: Settled; c: Ctx; eff
   }
   if (s.action === "close" && s.task) {
     await queueItem(q, { id: `${ev.connection}:${ev.id}`, ev, c, hint: { action: "close", task: s.task, why: s.why } });
-    await q("update markers set open = false where task = $1", [s.task]);
     queued = true;
   } else if (s.action === "close" && s.source) {
     // Labelled and unlabelled before its task was filed: the filing still waiting is dropped.

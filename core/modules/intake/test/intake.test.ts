@@ -109,7 +109,7 @@ test("each label change on a thread is its own item, and the label back after a 
   expect(await sql(h, "select count(*)::int as n from intake.processed")).toEqual([{ n: 3 }]);
 }, 60_000);
 
-test("two runs never read the same item: each claims what it reads", async () => {
+test("two tasks' runs never read the same item; a retry on the same task takes its claims over", async () => {
   h = await intakeWorld();
   await seedItem(h, "slack:c1", { connection: "slack", resource: "C1", id: "C1:1", kind: "message", author: "U1", at: T0 }, "slack:C1:1");
   const run = (attempt: string): Ref => ({ ws: h?.ws ?? "", agent: randomUUID(), task: randomUUID(), attempt, fence: 1, authority: "external" });
@@ -118,6 +118,8 @@ test("two runs never read the same item: each claims what it reads", async () =>
   expect((await tool(h, "intake_items", {}, run("run-b"))).ok).toMatchObject({ items: [], done: true });
   expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:c1", outcome: "nothing" }] }, run("run-b"))).ok).toMatchObject({ decided: 0, already: ["slack:c1"] });
   expect((await tool(h, "intake_items", {}, a)).ok).toMatchObject({ items: [expect.objectContaining({ item: "slack:c1" })] });
+  // The task's retry after run-a ended takes its claims over at once.
+  expect((await tool(h, "intake_items", {}, { ...a, attempt: "run-a-retry", fence: 2 })).ok).toMatchObject({ items: [expect.objectContaining({ item: "slack:c1" })] });
 }, 60_000);
 
 test("a sender rule routes to a teammate through the keyed task writer; a target that can't take it goes to judgment with the reason", async () => {

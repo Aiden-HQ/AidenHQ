@@ -53,7 +53,7 @@ export default {
     manifest: `connections:
   google_workspace:
     transport: { kind: worker }
-    tools: { read: [gmail_search, gmail_read_thread], write: [gmail_label] }
+    tools: { read: [gmail_search, gmail_read_thread], write: [], destructive: [gmail_label], review: { gmail_label: none } }
     sends: { gmail_label: { none: "changes a label on the owner's own mail" } }
 worker: { entry: src/main.ts }`,
     main: `export const labels = [];

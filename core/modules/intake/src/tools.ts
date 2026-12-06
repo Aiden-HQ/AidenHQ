@@ -42,14 +42,16 @@ async function answeredAfter(q: Query, c: string, self: Ev): Promise<string | un
   return later.length ? new Date(Math.max(...later)).toISOString() : undefined;
 }
 
-// Held by another run: claimed by it within the last 30 minutes.
+// Who holds a claim: the run's task. A task runs one attempt at a time, so a retry of an ended attempt takes its claims over.
+const claimOf = (ctx: HostApi): string => ctx.call.ref?.task ?? "owner";
+// Held by another task's run: claimed by it within the last 30 minutes.
 const HELD = "claim is not null and claim <> $2 and claim_at >= now() - interval '30 minutes'";
 
 async function items(a: Record<string, unknown>, ctx: HostApi) {
   const after = typeof a.after === "string" && /^\d+$/.test(a.after) ? a.after : "0";
   // The items this run may act on: unclaimed, its own, or held by a run that went quiet. Only the items it returns are
   // claimed for it, in the same transaction that picks them, so two runs never read the same one.
-  const claim = ctx.call.ref?.attempt ?? "owner";
+  const claim = claimOf(ctx);
   return ctx.db.tx(async ({ query: q }) => {
     const { rows } = await q(
       `select i.id, i.seq, i.conv, i.ev, i.hint, (select m.task from markers m where m.conv = i.conv and m.open) as task from items i
@@ -123,7 +125,7 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
     const keys: string[] = [];
     const now = Date.now();
     for (const d of ds) {
-      const row = (await q(`select conv, ev, state, (${HELD}) as held from items where id = $1 for update`, [d.item, ctx.call.ref?.attempt ?? "owner"])).rows[0];
+      const row = (await q(`select conv, ev, state, (${HELD}) as held from items where id = $1 for update`, [d.item, claimOf(ctx)])).rows[0];
       const ev = row ? asEv(row.ev) : undefined;
       if (!row || !ev) {
         out.unknown.push(d.item);

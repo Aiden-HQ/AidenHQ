@@ -74,11 +74,20 @@ test("subscriber writes go through Intake's own agent: the label clear needs inb
   await settledOn(x, "the label clear is written", async () => (await labelled()).length === 1);
   expect((await labelled())[0]?.origin).toMatchObject({ kind: "module", module: "intake", agent: "inbox-agent" });
 
+  // gmail_label is destructive and declared to need no review, so the module's own write runs it; a destructive tool
+  // the reviewer would read is refused, since no review can run outside an agent's attempt.
+  await x.db.owner.pool.query("update core.tools set review = 'ai' where workspace_id = $1 and connection = 'google_workspace' and tool = 'gmail_label'", [x.ws]);
+  const r = await thread("t8");
+  await x.tx((w) => close(w, r.id, "done", { kind: "user", user: x.ownerId }));
+  await settledOn(x, "the reviewed clear is refused", async () => (await x.q("select 1 from core.dispositions where why like '%gmail_label is destructive%'")).length === 1);
+  expect((await labelled()).length).toBe(1);
+  await x.db.owner.pool.query("update core.tools set review = 'none' where workspace_id = $1 and tool = 'gmail_label'", [x.ws]);
+
   // An owner-only tool, and a close whose event carries external authority: refused, nothing written.
   await x.db.owner.pool.query("update core.tools set needs_owner = true where workspace_id = $1 and connection = 'google_workspace' and tool = 'gmail_label'", [x.ws]);
   const b = await thread("t6");
   await x.tx((w) => close(w, b.id, "done", { kind: "agent", agent: AgentId.parse(randomUUID()), attempt: AttemptId.parse("not-an-attempt") }));
-  await settledOn(x, "the external close is refused", async () => (await x.q("select 1 from core.dispositions where why like '%gmail_label%'")).length >= 1);
+  await settledOn(x, "the external close is refused", async () => (await x.q("select 1 from core.dispositions where why like '%gmail_label%'")).length >= 2);
   expect((await labelled()).length).toBe(1);
 
   // Without inbox-agent's grant the clear is refused too, even for the owner's close.
@@ -86,7 +95,7 @@ test("subscriber writes go through Intake's own agent: the label clear needs inb
   await x.db.owner.pool.query("delete from core.grants g using core.agents a where g.agent_id = a.id and a.key = 'inbox-agent' and g.tool = 'gmail_label'");
   const c = await thread("t7");
   await x.tx((w) => close(w, c.id, "done", { kind: "user", user: x.ownerId }));
-  await settledOn(x, "the ungranted clear is refused", async () => (await x.q("select 1 from core.dispositions where why like '%gmail_label%'")).length >= 2);
+  await settledOn(x, "the ungranted clear is refused", async () => (await x.q("select 1 from core.dispositions where why like '%gmail_label%'")).length >= 3);
   expect((await labelled()).length).toBe(1);
 }, 120_000);
 

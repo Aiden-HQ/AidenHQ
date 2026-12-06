@@ -651,7 +651,8 @@ export function createWrites(d: WriteDeps) {
 
   // A module's own write outside an attempt (E8: a subscriber's returned call effect), as its `calls.as` agent through
   // the same grant check, record, effect key and executor. Nothing here can wait on a review or a decision, so a
-  // destructive tool is refused: an agent's attempt makes it.
+  // destructive tool is refused (an agent's attempt makes it) unless its declared review is none and the autonomy lets
+  // the reviewer decide: that reviewer approves it unread, so the write goes as a reversible one would.
   async function moduleWrite(ws: WorkspaceId, w: ToolCall & { module: string; agent: string; authority: Authority; key: string }): Promise<ToolResult> {
     const call = { connection: w.connection, tool: w.tool, args: w.args };
     const authorizeAgent = d.authorizeAgent;
@@ -661,9 +662,9 @@ export function createWrites(d: WriteDeps) {
       const v = await authorizeAgent(tx, ws, { module: w.module, agent: w.agent }, call, w.authority);
       if (v.kind === "refused") return v;
       if (v.access === "read") return refuse("not_a_write", `${w.connection} ${w.tool} is a read`);
-      if (v.access === "destructive") return refuse("needs_review", `${w.connection} ${w.tool} is destructive: an agent's attempt makes it, where it is reviewed`);
-      // No owner can be asked here: while the install's autonomy holds reversible writes, a module's own write waits for an agent's attempt.
-      if (d.route && (await d.route(tx, ws, "write")) !== "run") return refuse("autonomy_holds", `the install's autonomy holds ${w.connection} ${w.tool} for the owner: an agent's attempt makes it`);
+      if (v.access === "destructive" && v.rule !== "none") return refuse("needs_review", `${w.connection} ${w.tool} is destructive: an agent's attempt makes it, where it is reviewed`);
+      // No owner can be asked here: while the install's autonomy holds the write for the owner, a module's own write waits for an agent's attempt.
+      if (d.route && (await d.route(tx, ws, v.access)) === "review_then_owner") return refuse("autonomy_holds", `the install's autonomy holds ${w.connection} ${w.tool} for the owner: an agent's attempt makes it`);
       return undefined;
     };
     return unattended(ws, owner, sha256(`module:${w.module}:${w.key}`), call, check);
