@@ -106,7 +106,7 @@ export function openOwnerWait(task: string, facts: LegacyFact[]): OwnerWait | un
   const data = WaitData.safeParse(wait.data);
   if (!data.success || data.data.reason !== "owner_wait") return undefined;
   const ended = mine.some(
-    (f) => factOrder(f, wait) > 0 && (f.type === "job.started" || (f.type === "work.resumed" && f.subject === `wait:${task}`) || (f.type === "task.commented" && f.actor.startsWith("account:") && f.at > wait.at)),
+    (f) => factOrder(f, wait) > 0 && ((f.type === "work.resumed" && f.subject === `wait:${task}`) || (f.type === "task.commented" && f.actor.startsWith("account:") && f.at > wait.at)),
   );
   if (ended) return undefined;
   return { question: data.data.question ?? data.data.note ?? "", asker: wait.actor, at: new Date(wait.at) };

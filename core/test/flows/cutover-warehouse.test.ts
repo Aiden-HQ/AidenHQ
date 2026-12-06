@@ -108,6 +108,11 @@ describe("warehouse", () => {
     expect(await rowsOf({ store: next.owner }, `select conname from pg_constraint where contype = 'f' and connamespace = '${app}'::regnamespace`)).toHaveLength(1);
     const [owner] = await rowsOf({ store: next.owner }, `select pg_get_userbyid(nspowner) as o from pg_namespace where nspname = '${app}'`);
     expect(owner).toEqual({ o: app });
+    // A re-run after the keys were restored sets them aside again and puts them back.
+    await legacy.store.pool.query(`delete from ${app}.vote where feedback = 30; delete from ${app}.feedback where id = 30`);
+    await stage("tail");
+    expect(await rowsOf({ store: next.owner }, `select count(*)::int n from ${app}.feedback`)).toEqual([{ n: 30 }]);
+    expect(await rowsOf({ store: next.owner }, `select conname from pg_constraint where contype = 'f' and connamespace = '${app}'::regnamespace`)).toHaveLength(1);
     // The sequence continues after legacy's last id, so the app's next insert does not collide.
     const [nextId] = await rowsOf({ store: next.owner }, `insert into ${app}.feedback (note) values ('new core') returning id::int`);
     expect(nextId).toEqual({ id: 32 });

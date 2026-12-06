@@ -125,10 +125,7 @@ async function watermark(wh: ReadOnlyPg): Promise<bigint> {
 }
 
 const Fk = z.object({ tbl: z.string(), name: z.string(), def: z.string() });
-/**
- * Brings each legacy `app_*` schema into the new database once, with its DDL, owned by its own role. Its foreign keys
- * are set aside in `cutover.deferred_fks` until `tail` has every row in (tables copy one at a time, in name order).
- */
+/** Brings each legacy `app_*` schema into the new database once, with its DDL, owned by its own role. */
 async function ensureAppSchemas(owner: Store, ws: WorkspaceId, legacyUrl: string, schemas: string[], dump: DumpSchema) {
   for (const schema of schemas) {
     const exists = await owner.pool.query("select 1 from pg_namespace where nspname = $1", [schema]);
@@ -158,17 +155,29 @@ async function ensureAppSchemas(owner: Store, ws: WorkspaceId, legacyUrl: string
         }
         await tx.query(`alter ${what} ${ident(schema)}.${ident(r.name)} owner to ${ident(schema)}`);
       }
-      const fks = await tx.query(
-        `select c.conrelid::regclass::text as tbl, c.conname as name, pg_get_constraintdef(c.oid) as def from pg_constraint c
-         join pg_namespace n on n.oid = c.connamespace where n.nspname = $1 and c.contype = 'f'`,
-        [schema],
-      );
-      for (const f of fks.rows.map((x) => Fk.parse(x))) {
-        await tx.query("insert into cutover.deferred_fks (workspace_id, schema, tbl, name, def) values ($1, $2, $3, $4, $5)", [ws, schema, f.tbl, f.name, f.def]);
-        await tx.query(`alter table ${f.tbl} drop constraint ${ident(f.name)}`);
-      }
+      // A schema made again (after drift) starts with no foreign keys set aside from its earlier copy.
+      await tx.query("delete from cutover.deferred_fks where workspace_id = $1 and schema = $2", [ws, schema]);
     });
   }
+}
+
+/**
+ * Sets aside every live foreign key of the app schemas in `cutover.deferred_fks` (tables copy one at a time, in name
+ * order, so a key would refuse a child before its parent), on every run: a re-run after `tail` restored them too. Only
+ * keys declared on their own table; a partition's inherited copy follows its parent.
+ */
+async function deferForeignKeys(owner: Store, ws: WorkspaceId, schemas: string[]) {
+  await owner.tx(async (tx) => {
+    const fks = await tx.query(
+      `select c.conrelid::regclass::text as tbl, c.conname as name, pg_get_constraintdef(c.oid) as def, n.nspname as schema from pg_constraint c
+       join pg_namespace n on n.oid = c.connamespace where n.nspname = any($1::text[]) and c.contype = 'f' and c.conparentid = 0`,
+      [schemas],
+    );
+    for (const f of fks.rows.map((x) => Fk.extend({ schema: z.string() }).parse(x))) {
+      await tx.query("insert into cutover.deferred_fks (workspace_id, schema, tbl, name, def) values ($1, $2, $3, $4, $5) on conflict do nothing", [ws, f.schema, f.tbl, f.name, f.def]);
+      await tx.query(`alter table ${f.tbl} drop constraint ${ident(f.name)}`);
+    }
+  });
 }
 
 /** Puts back every app foreign key set aside at `pre`, validating it against the copied rows. */
@@ -186,7 +195,9 @@ export async function warehousePre(ctx: StepCtx, dump: DumpSchema): Promise<Coun
   try {
     const mark = await watermark(wh);
     const tables = await legacyTables(wh);
-    await ensureAppSchemas(ctx.owner, ctx.ws, ctx.src.warehouseUrl, [...new Set(tables.filter((t) => APP.test(t.schema)).map((t) => t.schema))], dump);
+    const apps = [...new Set(tables.filter((t) => APP.test(t.schema)).map((t) => t.schema))];
+    await ensureAppSchemas(ctx.owner, ctx.ws, ctx.src.warehouseUrl, apps, dump);
+    await deferForeignKeys(ctx.owner, ctx.ws, apps);
     let legacy = 0;
     for (const t of tables) {
       if (!t.key.length || (SRC.test(t.schema) && !t.seq)) continue;
@@ -303,7 +314,9 @@ export async function warehouseTail(ctx: StepCtx, dump: DumpSchema): Promise<Cou
   const wh = readOnlyPg(ctx.src.warehouseUrl, SESSION);
   try {
     const tables = await legacyTables(wh);
-    await ensureAppSchemas(ctx.owner, ctx.ws, ctx.src.warehouseUrl, [...new Set(tables.filter((t) => APP.test(t.schema)).map((t) => t.schema))], dump);
+    const apps = [...new Set(tables.filter((t) => APP.test(t.schema)).map((t) => t.schema))];
+    await ensureAppSchemas(ctx.owner, ctx.ws, ctx.src.warehouseUrl, apps, dump);
+    await deferForeignKeys(ctx.owner, ctx.ws, apps);
     let missing = 0;
     for (const t of tables) {
       const n = await ctx.owner.tx((tx) => targetOf(tx, t));

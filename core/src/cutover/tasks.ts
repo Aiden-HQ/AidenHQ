@@ -136,7 +136,7 @@ async function importTasks(ctx: StepCtx): Promise<Counts> {
   const waits = await withSqlite(ctx.src.root, ["data/kernel/kernel.db"], async (dbs) => {
     const db = dbs.get("data/kernel/kernel.db");
     if (!db) return [];
-    return db.rows(Fact, "select seq, type, subject, task, at, actor, data from facts where type in ('work.waiting', 'work.resumed', 'task.commented', 'task.status_changed', 'job.started')");
+    return db.rows(Fact, "select seq, type, subject, task, at, actor, data from facts where type in ('work.waiting', 'work.resumed', 'task.commented', 'task.status_changed')");
   });
   const facts: LegacyFact[] = waits.map((f) => ({ ...f, data: safeJson(f.data) }));
   const factsByTask = new Map<string, LegacyFact[]>();
