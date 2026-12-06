@@ -34,6 +34,7 @@ export type WorldOpts = {
   leaseSeconds?: number;
   modules?: Omit<ModuleHostOpts, "ws">;
   sources?: Omit<NonNullable<Parameters<typeof startCore>[1]["sources"]>, "ws">;
+  sourceNeeds?: Parameters<typeof startCore>[1]["sourceNeeds"];
   http?: { port: number };
   consumer?: Parameters<typeof startCore>[1]["consumer"];
   board?: Omit<BoardOpts, "ws">;
@@ -76,6 +77,7 @@ export async function world(o: WorldOpts = {}) {
     ...(o.systemTools ? { systemTools: o.systemTools } : {}),
     ...(o.modules ? { modules: { ...o.modules, ws } } : {}),
     ...(o.sources ? { sources: { ...o.sources, ws } } : {}),
+    ...(o.sourceNeeds ? { sourceNeeds: o.sourceNeeds } : {}),
     ...(o.http ? { http: o.http } : {}),
     ...(o.consumer ? { consumer: o.consumer } : {}),
     ...(o.board ? { board: { ...o.board, ws } } : {}),

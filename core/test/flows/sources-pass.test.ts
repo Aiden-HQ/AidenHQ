@@ -24,8 +24,8 @@ async function setup(o: Opts = {}) {
       loaded: [{ module: "test", connection: "test", decl }],
       calls: vendor.calls,
       vault: memVault(),
-      needs: { bulkIngest: async () => needs.bulk, enabled: async () => ({ features: [...needs.features], appSources: needs.appSources }) },
     },
+    sourceNeeds: { bulkIngest: async () => needs.bulk, enabled: async () => ({ features: [...needs.features], appSources: needs.appSources }) },
   });
   ref.w = w;
   await w.db.owner.tx(async (tx) => {

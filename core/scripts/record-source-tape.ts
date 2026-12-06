@@ -6,8 +6,10 @@
 //
 // Flags: --module <folder under core/modules>, --source <name>, --account <account>, --header <credential header,
 // default authorization>, --out <path> (default ~/Development/Aiden/.private/core-rebuild-fixtures/tapes/<source>/<date>.ndjson.gz).
+// Beside the tape, <out>.json keeps the recording's frozen clock (a replay passes it as `now`: requests carry it).
 // The run covers the source's own history window. A source that holds a vendor connection (`listen`) is refused:
 // push sources replay their envelope corpora instead. DATABASE_URL names the scratch Postgres (default: the dev one).
+import { writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -24,4 +26,5 @@ const now = new Date();
 const out = values.out ?? join(homedir(), "Development/Aiden/.private/core-rebuild-fixtures/tapes", values.source, `${now.toISOString().slice(0, 10)}.ndjson.gz`);
 const dir = new URL(`../modules/${values.module}`, import.meta.url).pathname;
 const r = await runPorted({ dir, source: values.source, account: values.account, tape: { record: out }, now, credential: { [values.header]: auth }, timeoutMs: 30 * 60_000 });
-console.log(JSON.stringify({ tape: out, counts: counts(r.output) }));
+writeFileSync(`${out}.json`, JSON.stringify({ module: values.module, source: values.source, account: values.account, now: now.toISOString() }), { mode: 0o600 });
+console.log(JSON.stringify({ tape: out, now: now.toISOString(), counts: counts(r.output) }));

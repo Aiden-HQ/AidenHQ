@@ -45,6 +45,8 @@ export async function runPorted(o: RunOpts): Promise<{ output: Output; unused: s
     dirs: { official },
     net: { ...base, request: withTape(o.vendor ?? base.request, tape) },
     credentials: { [`${connection}/${o.account}`]: o.credential ?? { authorization: "Bearer tape" } },
+    // Bulk ingest on: a tape covers every stream the source has, not just those the loaded features need.
+    sourceNeeds: { bulkIngest: async () => true, enabled: async () => ({ features: [], appSources: [] }) },
   });
   try {
     h.clock.frozenAt = o.now.getTime();
@@ -70,9 +72,11 @@ export async function runPorted(o: RunOpts): Promise<{ output: Output; unused: s
       o.timeoutMs ?? 60_000,
     );
     const tables = await tableRows(h.db.owner.pool, schemaOf(o.source), decl.tables.map((t) => ({ name: t.name, key: t.key })), h.ws);
-    return { output: { tables, events: await portedEvents(h.db.owner.pool, h.ws, connection) }, unused: tape.unused() };
-  } finally {
+    const output = { tables, events: await portedEvents(h.db.owner.pool, h.ws, connection) };
+    // Written only after a full pass: a failed recording never replaces a good tape.
     tape.close();
+    return { output, unused: tape.unused() };
+  } finally {
     await h.close();
     await dropModuleRoles(h.db.url);
   }

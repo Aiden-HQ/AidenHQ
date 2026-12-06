@@ -15,3 +15,12 @@ create view src_meta.scopes as
   from core.source_scopes;
 comment on view src_meta.scopes is 'Each source scope''s cursor and state, one row per account and scope.';
 grant select on src_meta.scopes to aidenhq_app;
+
+-- The per-schema copies go: nothing writes them any more.
+do $$
+declare s text;
+begin
+  for s in select schemaname from pg_tables where tablename = 'scope' and schemaname like 'src\_%' and schemaname <> 'src_meta' loop
+    execute format('drop table %I.scope', s);
+  end loop;
+end $$;

@@ -234,7 +234,7 @@ export async function replayCapture(cap: Capture, o: { faults: Faults; mid?: boo
     listen: (src, ...a) => feed(src.decl.name).vendor.calls.listen(src, ...a),
   };
 
-  const w = await world({ sources: { loaded, calls, vault: memVault(), needs: { bulkIngest: async () => true, enabled: async () => ({ features: [], appSources: [] }) } } });
+  const w = await world({ sources: { loaded, calls, vault: memVault() }, sourceNeeds: { bulkIngest: async () => true, enabled: async () => ({ features: [], appSources: [] }) } });
   try {
     w.clock.offsetMs = clock.offsetMs;
     const api = w.core.sources;
@@ -272,7 +272,9 @@ export async function replayCapture(cap: Capture, o: { faults: Faults; mid?: boo
       injected.late += late.length;
       add(f, future.filter((i) => !late.includes(i)));
       if (o.faults.dupPush && name !== ROWS) {
-        for (const i of future.filter(() => random() < 0.05)) {
+        // At or after the scope's own cutoff: between the account's connect and the scope's `live_since` a push is news the
+        // poll never lists, which the oracle does not model.
+        for (const i of future.filter((x) => x.at >= cutoffOf(name) && random() < 0.05)) {
           for (let n = 0; n < 2; n++) {
             const r = await api.push(w.ws, { source: name }, { type: "event", payload: { id: i.id } }, { via: "webhook" });
             if (!("committed" in r)) throw new Error(`push of ${i.id} was refused: ${r.why}`);
