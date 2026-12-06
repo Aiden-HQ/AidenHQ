@@ -40,7 +40,7 @@ const SNAPSHOT = `select n.sender, n.authority, n.body, wi.to_rev from core.work
 const notWired = (what: string) => () => Promise.reject(new Error(`${what} is not wired in this phase`));
 
 // Every transaction that touches an attempt locks its task first, the order assign and close use, so they never deadlock.
-export const lockTask = (tx: Tx, ref: { ws: string; task: string }) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for update", [ref.ws, ref.task]);
+const lockTask = (tx: Tx, ref: { ws: string; task: string }) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for update", [ref.ws, ref.task]);
 
 // AUTH(run): the attempt still runs at this fence and its agent is still the enabled assignee of an open task.
 async function auth(tx: Tx, ref: AttemptRef): Promise<void> {
