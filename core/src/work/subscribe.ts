@@ -601,9 +601,12 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
               : e.wait === undefined && waitingOn?.kind === "reply"
                 ? `task ${e.task} waits on a question this reply does not name`
                 : undefined;
+        // One reply per event and ordinal, whoever delivers it: a replay of an event whose reply already landed adds nothing.
+        const rk = `sub:${s.id}:${e.position}:${n}:reply`;
+        if ((await w.tx.query("select 1 from core.effects where workspace_id = $1 and effect_key = $2", [w.ws, rk])).rowCount) break;
         // The module hears how its reply ended (its own emitted event), so it can show it where the owner answered.
         const outcome = (o: { outcome: "applied" } | { outcome: "refused"; why: string }) =>
-          append(w.tx, w.ws, { source: s.module, sourceId: `${k}:outcome`, kind: RECEIPT, actor: { kind: "system" }, body: { position: e.position, task: e.task, ...o } });
+          append(w.tx, w.ws, { source: s.module, sourceId: `${rk}:${o.outcome}`, kind: RECEIPT, actor: { kind: "system" }, body: { position: e.position, task: e.task, ...o } });
         if (why) {
           await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: reply refused: ${why}`, position: BigInt(e.position) });
           await outcome({ outcome: "refused", why });
@@ -611,7 +614,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         }
         const assignee = AgentId.nullable().parse(row.rows[0]?.assignee_agent_id ?? null);
         if (assignee) targets.set(`${assignee}:${e.task}`, { agent: assignee, task: e.task });
-        await comment(w, e.task, { body: e.body, by: ev.actor, effect: { key: k, item }, hold: true });
+        await comment(w, e.task, { body: e.body, by: ev.actor, effect: { key: rk, item }, hold: true });
         await outcome({ outcome: "applied" });
         break;
       }

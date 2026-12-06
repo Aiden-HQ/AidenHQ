@@ -440,6 +440,10 @@ test("a reply speaks only for an attested owner's event and only to the wait it 
     ]);
     expect(outcomes.every((o) => o.actor.kind === "system")).toBe(true);
     expect(outcomes[1]?.body.why).toContain("no longer waits on o:reply:old");
+    // The owner replaying the event whose reply landed adds no second reply and no second receipt.
+    expect(await s.w.core.subscriptions.replay(s.w.ws, sub, await s.position("o1"), s.w.owner)).toBeUndefined();
+    expect((await s.w.q("select 1 from core.comments where task_id = $1", [task])).length).toBe(1);
+    expect((await s.w.q("select 1 from events.log where kind = 'reply.outcome'")).length).toBe(4);
   }));
 
 test("an unbound reply never answers a pending question, and its receipt reaches only its own module", () =>
