@@ -45,6 +45,7 @@ export type Meeting = {
   deleted: boolean;
   rev: number;
   changed_at: string;
+  pub_rev?: number;
 };
 
 const STATUSES: readonly Status[] = ["pending", "matched", "needs_review", "unmatched", "processed", "failed", "superseded", "ignored"];
@@ -99,6 +100,7 @@ export function meetingOf(r: Dict): Meeting {
     deleted: r.deleted === true,
     rev: Number(r.rev),
     changed_at: iso(r.changed_at),
+    ...(r.pub_rev !== null && r.pub_rev !== undefined ? { pub_rev: Number(r.pub_rev) } : {}),
   };
 }
 
@@ -166,8 +168,14 @@ export async function lockRevs(q: Query): Promise<void> {
   await q("select pg_advisory_xact_lock(hashtext('mod_meetings.meetings_rev'))");
 }
 
+/** Serializes the writes about one Drive file (registering a revision, publishing one) to the end of the transaction. */
+export async function lockFile(q: Query, fileId: string): Promise<void> {
+  await q("select pg_advisory_xact_lock(hashtext('mod_meetings.file:' || $1))", [fileId]);
+}
+
 async function orphan(q: Query, meetingId: string): Promise<void> {
-  const left = await q("select 1 from meeting_sources where meeting_id = $1 limit 1", [meetingId]);
+  // A superseded or ignored revision's link no longer holds the meeting up.
+  const left = await q("select 1 from meeting_sources l join sources s on s.id = l.source_id where l.meeting_id = $1 and s.status not in ('superseded', 'ignored') limit 1", [meetingId]);
   if (!left.rowCount) await lockRevs(q);
   if (!left.rowCount) await q("update meetings set deleted = true, rev = nextval('meetings_rev'), changed_at = now() where id = $1 and published_at is not null and not deleted", [meetingId]);
 }

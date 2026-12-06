@@ -57,7 +57,10 @@ create table meetings (
   -- Bumped on every change: the `meetings` source reads rows past the last revision it committed.
   rev bigint not null default nextval('meetings_rev'),
   -- When `rev` last moved: the source stamps each row with it, so a note published or corrected now is news.
-  changed_at timestamptz not null default now()
+  changed_at timestamptz not null default now(),
+  -- The revision of the publication that wrote the current note (its `publications` row); `rev` also moves for a calendar
+  -- refresh or a new link, which publish nothing.
+  pub_rev bigint
 );
 create index meetings_rev_idx on meetings (rev);
 
@@ -67,6 +70,16 @@ create table meeting_sources (
   primary key (meeting_id, source_id)
 );
 create index meeting_sources_source on meeting_sources (source_id);
+
+-- Each publication's actions, by the revision it gave the meeting: the `meeting_published` event names that revision, so
+-- the actions it announced stay readable after a later publication replaces the meeting's extraction.
+create table publications (
+  meeting_id text not null references meetings,
+  rev bigint not null,
+  actions jsonb not null,
+  at timestamptz not null default now(),
+  primary key (meeting_id, rev)
+);
 
 -- The owner's action items Nora filed as tasks, by the action's stable key: a re-published meeting files none again.
 create table actions_filed (

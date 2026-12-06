@@ -101,7 +101,7 @@ export const DECLARED = {
       input_schema: obj({ meeting_id: id, offset }, ["meeting_id"]),
     },
     meeting_actions: {
-      description: "A published meeting's action items, each with its key, its task marker, and the task it was already filed as (if any). Read on with offset = next_offset and the rev it answered until there is no next_offset; restarted means the meeting changed and these are its first actions again.",
+      description: "A published meeting's action items, each with its key, its task marker, and the task it was already filed as (if any). Pass the event's data.rev as rev to read what that publication announced (without it, the latest). Read on with offset = next_offset and the same rev until there is no next_offset.",
       input_schema: obj({ meeting_id: id, offset, rev: { type: "integer", minimum: 0 } }, ["meeting_id"]),
     },
     meeting_action_filed: {

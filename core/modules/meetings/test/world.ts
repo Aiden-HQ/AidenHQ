@@ -1,4 +1,4 @@
-// Loads the real Meetings module beside stand-ins for the modules it names (google, tasks and the chief of staff), whose own
+// Loads the real Meetings module beside stand-ins for the modules it names (google and the chief of staff), whose own
 // ports land in their phases. Google's stand-in serves synthetic Meet documents: `doc-1` in two pages, and `doc-rev`,
 // whose text changes after its first read.
 import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -25,6 +25,7 @@ const read = () => ({ events: [] });
 export default { tools: { google_workspace: {
   calendar_list_events: read,
   calendar_get_event: read,
+  drive_list_meeting_documents: () => ({ files: [] }),
   drive_read_file: (a) => {
     if (a.id === "doc-1") return a.offset === 0
       ? { file: file("doc-1", ${JSON.stringify(DOC_TITLE)}), revision: "r1", text: T.slice(0, half), truncated: true, next_offset: half }
@@ -48,11 +49,10 @@ const STUBS: Record<string, { manifest: string; main?: string; agent?: string; s
     manifest: `connections:
   google_workspace:
     transport: { kind: worker }
-    tools: { read: [calendar_list_events, calendar_get_event, drive_read_file] }
+    tools: { read: [calendar_list_events, calendar_get_event, drive_list_meeting_documents, drive_read_file] }
 worker: { entry: src/main.ts }`,
     main: GOOGLE_MAIN,
   },
-  tasks: { manifest: "", skills: ["owner-triage"] },
   "chief-of-staff": { manifest: `agents:\n  chief-of-staff: { name: Aiden }`, agent: "chief-of-staff" },
 };
 

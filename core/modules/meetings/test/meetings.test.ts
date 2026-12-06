@@ -290,3 +290,31 @@ test("a running notes document keeping last week's title never overwrites last w
   expect(m2).toMatchObject({ status: "matched", event_id: "evt-1" });
   expect(p2).toMatchObject({ meeting_id: "evt-1", actions: 2 });
 }, 60_000);
+
+test("each publication's actions stay readable by the revision its event named, and ignoring the last revision retires the note", async () => {
+  h = await meetingsWorld();
+  const [first] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-rev" } }]);
+  const v1 = String(first?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: v1, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: v1, extraction: EXTRACTION } },
+  ]);
+  const [{ rev: rev1 } = {}] = await store(h, "select rev from mod_meetings.publications");
+  // The next revision's notes leave the owner's action out.
+  const [second] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-rev" } }]);
+  const v2 = String(second?.source_id);
+  const without = { ...EXTRACTION, actions: [EXTRACTION.actions[1]] };
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: v2, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: v2, extraction: without } },
+  ]);
+  const [then, now] = await run(h, [
+    { tool: "meeting_actions", args: { meeting_id: "evt-1", rev: Number(rev1) } },
+    { tool: "meeting_actions", args: { meeting_id: "evt-1" } },
+  ]);
+  expect(((then?.actions ?? []) as Dict[]).map((a) => a.owner)).toEqual(["Sam Owner", "Dana Example"]);
+  expect(((now?.actions ?? []) as Dict[]).map((a) => a.owner)).toEqual(["Dana Example"]);
+  // The superseded first revision no longer holds the meeting up: ignoring the latest retires it.
+  await run(h, [{ tool: "meeting_resolve", args: { source_id: v2, choice: "ignore" } }]);
+  expect(await store(h, "select deleted from mod_meetings.meetings")).toEqual([{ deleted: true }]);
+}, 60_000);

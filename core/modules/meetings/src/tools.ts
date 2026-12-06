@@ -8,7 +8,7 @@ import { type Action, type Extraction, hasUsableText, inline, keyedActions, stub
 import { renderNote } from "./note.ts";
 import { parseMeetDocTitle } from "./parse.ts";
 import { dateRulesOut, decide, fitsWindow, MATCHING, type MatchConfig, scoreCandidates } from "./score.ts";
-import { decision, isMap, link, lockRevs, meeting, meetingOfSource, type Meeting, type Query, saveDecision, setStatus, source, sourceOf, type Source, type StoredCandidate, unlink, upsertMeeting } from "./store.ts";
+import { decision, isMap, link, lockFile, lockRevs, meeting, meetingOfSource, type Meeting, type Query, saveDecision, setStatus, source, sourceOf, type Source, type StoredCandidate, unlink, upsertMeeting } from "./store.ts";
 import { localParts, MINUTE, toIso } from "./time.ts";
 import type { CalendarEvent, MatchHints, ScoredCandidate, SourceEvidence } from "./types.ts";
 
@@ -17,6 +17,8 @@ const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const str = (v: unknown): string | undefined => (typeof v === "string" && v !== "" ? v : undefined);
 // as: the kernel checked these arguments against the tool's declared input schema (worker.ts) before calling.
 const checked = <T>(v: unknown): T => v as T;
+// as: a publication's actions are the keyed actions this module wrote (saveNote), never another writer's.
+const stored = <T>(v: unknown): T => v as T;
 
 /** A write that does nothing and says why: the agent reads it as the tool's answer, and the write settles as done. */
 class Refused extends Error {}
@@ -202,6 +204,7 @@ async function register(input: unknown, ctx: HostApi): Promise<Dict> {
   const hints = parseMeetDocTitle(title, cfg.timezone);
   const hash = sha256(doc.text);
   return ctx.db.tx(async ({ query: q }) => {
+    await lockFile(q, a.file_id);
     const id = `${a.file_id}@${hash.slice(0, 12)}`;
     const ins = await q(
       `insert into sources (id, file_id, version, account, title, modified_at, web_link, content, content_hash, hints) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
@@ -232,9 +235,9 @@ async function read(input: unknown, ctx: HostApi): Promise<Dict> {
 }
 
 /** The window an earlier revision of this file was matched to still fits this revision's edit: it carries forward. */
-async function carried(q: Query, s: Source): Promise<{ id: string; title: string } | undefined> {
+async function carried(q: Query, s: Source): Promise<{ id: string; title: string; series_id?: string } | undefined> {
   const { rows } = await q(
-    `select m.id, m.title, m.start_at, m.end_at from meetings m join meeting_sources l on l.meeting_id = m.id join sources o on o.id = l.source_id
+    `select m.id, m.title, m.series_id, m.start_at, m.end_at from meetings m join meeting_sources l on l.meeting_id = m.id join sources o on o.id = l.source_id
      where o.file_id = $1 and o.id <> $2 and not m.deleted order by o.seq desc limit 1`,
     [s.file_id, s.id],
   );
@@ -242,7 +245,7 @@ async function carried(q: Query, s: Source): Promise<{ id: string; title: string
   if (!r) return undefined;
   const edit = Date.parse(s.modified_at);
   const start = Date.parse(String(r.start_at instanceof Date ? r.start_at.toISOString() : r.start_at));
-  return edit >= start && edit <= start + FIRST_WRITE_MAX_LAG_MS ? { id: String(r.id), title: String(r.title) } : undefined;
+  return edit >= start && edit <= start + FIRST_WRITE_MAX_LAG_MS ? { id: String(r.id), title: String(r.title), ...(typeof r.series_id === "string" ? { series_id: r.series_id } : {}) } : undefined;
 }
 
 async function match(input: unknown, ctx: HostApi): Promise<Dict> {
@@ -256,7 +259,12 @@ async function match(input: unknown, ctx: HostApi): Promise<Dict> {
     // The owner's choice, and a match already made, stand for this revision.
     if (prior && (prior.decided_by === "owner" || prior.status === "matched")) return { source_id: s.id, status: prior.status, event_id: prior.event_id, explanation: prior.explanation };
     const carry = await carried(q, s);
-    if (carry) {
+    // The same meeting's next occurrence (its series, or its title) that the edit time fits takes precedence: the document
+    // moved on to it. Any other event in the window says nothing about this document.
+    const edit = Date.parse(s.modified_at);
+    const sameMeeting = (e: CalendarEvent) => (carry?.series_id !== undefined && e.series_id === carry.series_id) || e.title.trim().toLowerCase() === carry?.title.trim().toLowerCase();
+    const moved = carry && a.events.some((e) => e.id !== carry.id && sameMeeting(e) && fitsWindow(edit, Date.parse(e.start), Date.parse(e.end), cfg));
+    if (carry && !moved) {
       await link(q, s.id, carry.id);
       await saveDecision(q, { source_id: s.id, status: "matched", score: null, event_id: carry.id, candidates: [], explanation: `A later revision of the document of "${carry.title}", written while it still fits that meeting.`, decided_by: "matcher" });
       await setStatus(q, s.id, "matched", "carried forward from the document's earlier revision");
@@ -403,6 +411,9 @@ async function publish(input: unknown, ctx: HostApi): Promise<Dict> {
   const a = checked<{ source_id: string; extraction?: Extraction; title?: string }>(input);
   const { cfg } = await owner(ctx);
   return ctx.db.tx(async ({ query: q }) => {
+    // The file's lock before any read: a registration or another publish of the same file waits, so the checks below hold.
+    const { rows: f } = await q("select file_id from sources where id = $1", [a.source_id]);
+    if (f[0]) await lockFile(q, String(f[0].file_id));
     const s = await source(q, a.source_id);
     if (!s) refuse(`no source ${a.source_id}`);
     const d = await decision(q, s.id);
@@ -448,10 +459,12 @@ async function saveNote(q: Query, m: Meeting, title: string, x: Extraction, time
   // The extraction carries what the note leaves out (each action's quote): a change to it is a change too.
   if (hash === m.note_hash && m.published_at && canonicalJson(x) === canonicalJson(m.extraction ?? null) && title === m.title) return false;
   await lockRevs(q);
-  await q(
-    "update meetings set title = $2, extraction = $3, note = $4, note_hash = $5, published_at = coalesce(published_at, now()), deleted = false, rev = nextval('meetings_rev'), changed_at = now() where id = $1",
+  const { rows: up } = await q(
+    "update meetings set title = $2, extraction = $3, note = $4, note_hash = $5, published_at = coalesce(published_at, now()), deleted = false, rev = nextval('meetings_rev'), changed_at = now() where id = $1 returning rev",
     [m.id, title, JSON.stringify(x), note, hash],
   );
+  await q("update meetings set pub_rev = rev where id = $1", [m.id]);
+  await q("insert into publications (meeting_id, rev, actions) values ($1, $2, $3)", [m.id, up[0]?.rev, JSON.stringify(x.actions)]);
   return true;
 }
 
@@ -525,13 +538,19 @@ async function actions(input: unknown, ctx: HostApi): Promise<Dict> {
   const { rows } = await q("select key, task from actions_filed where meeting_id = $1", [m.id]);
   const filed = new Map(rows.map((r) => [String(r.key), String(r.task)]));
   const { name } = await owner(ctx);
-  const all = (m.extraction?.actions ?? []).map((x: Action) => ({ key: x.key, marker: `meeting:${m.id}:${x.key ?? ""}`, owner: x.owner, action: fence(x.action, "action"), deadline: x.deadline, ...(x.source_quote ? { source_quote: fence(x.source_quote, "quote") } : {}), ...(x.key && filed.has(x.key) ? { filed: filed.get(x.key) } : {}) }));
-  // `rev` binds the pages to one revision of the meeting: republished in between, reading starts again from the first page
-  // (the filed markers keep that from filing anything twice).
-  const restarted = a.rev !== undefined && a.rev !== m.rev;
-  const head = { meeting_id: m.id, rev: m.rev, title: m.title, start_at: m.start_at, deleted: m.deleted, ...(name ? { owner_name: name } : {}), ...(restarted ? { restarted: true } : {}), notice: UNTRUSTED };
+  // The actions of the publication the event named (`rev`), else of the latest: a later publication never hides what an
+  // earlier one announced, and pages of one publication never shift under the reader.
+  const { rows: pub } = await q(
+    `select rev, actions from publications where meeting_id = $1 and ($2::bigint is null or rev = $2) order by rev desc limit 1`,
+    [m.id, a.rev ?? null],
+  );
+  if (!pub[0]) refuse(`meeting ${m.id} has no publication ${String(a.rev ?? "")}`.trim());
+  const rev = Number(pub[0].rev);
+  const listed = Array.isArray(pub[0].actions) ? stored<Action[]>(pub[0].actions) : [];
+  const all = listed.map((x: Action) => ({ key: x.key, marker: `meeting:${m.id}:${x.key ?? ""}`, owner: x.owner, action: fence(x.action, "action"), deadline: x.deadline, ...(x.source_quote ? { source_quote: fence(x.source_quote, "quote") } : {}), ...(x.key && filed.has(x.key) ? { filed: filed.get(x.key) } : {}) }));
+  const head = { meeting_id: m.id, rev, title: m.title, start_at: m.start_at, deleted: m.deleted, ...(name ? { owner_name: name } : {}), notice: UNTRUSTED };
   // Paged to the reply budget, so no action falls past what the model is shown.
-  const start = restarted ? 0 : (a.offset ?? 0);
+  const start = a.offset ?? 0;
   const page: typeof all = [];
   for (const x of all.slice(start)) {
     if (page.length && JSON.stringify({ ...head, actions: [...page, x] }).length > PAGE_BUDGET) break;

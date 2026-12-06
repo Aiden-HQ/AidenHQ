@@ -121,7 +121,8 @@ function itemOf(r: Record<string, unknown>): unknown {
   // Stamped with when the revision moved, so a note published or corrected after the source went live is news.
   if (m.deleted) return { at: m.changed_at, table: "meeting", row, tombstone: true };
   // One event per note revision: a re-publish that changed nothing has the same id and announces nothing new.
-  const event = { id: `${m.id}:${m.note_hash ?? ""}`, kind: "meeting_published", resource: m.id, object: m.id, revision: m.note_hash ?? "", text: m.title, ...(m.html_link ? { url: m.html_link } : {}) };
+  // `data.rev` names the publication, whose actions stay readable (meeting_actions) after a later one replaces them.
+  const event = { id: `${m.id}:${m.note_hash ?? ""}`, kind: "meeting_published", resource: m.id, object: m.id, revision: m.note_hash ?? "", text: m.title, data: { rev: m.pub_rev ?? m.rev }, ...(m.html_link ? { url: m.html_link } : {}) };
   return { at: m.changed_at, table: "meeting", row, events: [event] };
 }
 

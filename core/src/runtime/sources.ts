@@ -85,7 +85,8 @@ export async function connectBuiltinSources(host: ModuleHost, d: SourcesDeps, ws
     if (kind !== "worker") continue;
     const held = await d.store.pool.query("select 1 from core.source_accounts where workspace_id = $1 and source = $2 and account = $3", [ws, src.decl.name, BUILTIN_ACCOUNT]);
     if (held.rowCount) continue;
-    const r = await connectAccount(d, ws, src.decl.name, BUILTIN_ACCOUNT);
+    // One source failing (a worker that times out listing its scopes) never stops the kernel starting; the periodic scope reconcile retries it.
+    const r = await connectAccount(d, ws, src.decl.name, BUILTIN_ACCOUNT).catch((err: unknown) => ({ why: err instanceof Error ? err.message : String(err) }));
     if (r) console.error(`sources: built-in source ${src.decl.name} not connected`, r.why);
   }
 }
