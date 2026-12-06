@@ -1,0 +1,203 @@
+import { expect, test } from "bun:test";
+import { sseRoutes, startHub, type StreamBus } from "../../src/board/index.ts";
+import { append, prune } from "../../src/events/index.ts";
+import { TaskId, WorkspaceId } from "../../src/kinds/index.ts";
+import { withDb } from "../harness.ts";
+import { until } from "../until.ts";
+
+const sys = { kind: "system" } as const;
+const req = () => {
+  const ac = new AbortController();
+  return { r: new Request("http://x/api/events", { signal: ac.signal }), abort: () => ac.abort() };
+};
+
+// Reads a Response body as text frames; `until` returns once the wanted frames have arrived.
+function tap(res: Response) {
+  const reader = res.body!.getReader();
+  const dec = new TextDecoder();
+  let text = "";
+  void (async () => {
+    for (;;) {
+      const { done, value } = await reader.read().catch(() => ({ done: true, value: undefined }));
+      if (done) return;
+      text += dec.decode(value);
+    }
+  })();
+  const frames = () => text.split("\n\n").filter((f) => f && !f.startsWith("event: ping")).map((f) => Object.fromEntries(f.split("\n").map((l) => [l.slice(0, l.indexOf(": ")), l.slice(l.indexOf(": ") + 2)])));
+  return { frames, raw: () => text, stop: () => void reader.cancel() };
+}
+
+async function setup() {
+  const db = await withDb();
+  const ws = WorkspaceId.parse(crypto.randomUUID());
+  const user = crypto.randomUUID();
+  await db.owner.tx(async (tx) => {
+    await tx.query("insert into core.workspaces (id) values ($1)", [ws]);
+    await tx.query("insert into core.users (workspace_id, id, email, name, role) values ($1, $2, 'o@x.test', 'O', 'owner')", [ws, user]);
+  });
+  const task = async () => {
+    const id = TaskId.parse(crypto.randomUUID());
+    await db.owner.tx((tx) => tx.query(
+      "insert into core.tasks (workspace_id, id, number, title, assignee_user_id, created_by, created_authority) values ($1, $2, (select coalesce(max(number), 0) + 1 from core.tasks where workspace_id = $1), 't', $3, '{\"kind\":\"system\"}', 'owner')",
+      [ws, id, user],
+    ));
+    return id;
+  };
+  const emit = (kind: string, sourceId: string, taskId?: TaskId) =>
+    db.store.tx((tx) => append(tx, ws, { source: "test", sourceId, kind, actor: sys, ...(taskId ? { taskId } : {}), body: null }));
+  return { db, ws, task, emit };
+}
+
+test("a comment reaches an open stream as tasks and home", async () => {
+  const { db, ws, task, emit } = await setup();
+  const hub = startHub(db.store, { pingMs: 50 });
+  const t = await task();
+  const a = req();
+  const s = tap(hub.stream(a.r, ws));
+  try {
+    await hub.ready;
+    await emit("comment.added", "c1", t);
+    await emit("test.other", "o1");
+    const got = await until("frames", async () => (s.frames().length >= 2 ? s.frames() : undefined));
+    expect(got).toEqual([
+      { id: "1", event: "tasks", data: JSON.stringify({ task: t }) },
+      { id: "1", event: "home", data: JSON.stringify({ task: t }) },
+    ]);
+    await until("ping", async () => (s.raw().includes("event: ping") ? true : undefined));
+    expect(s.frames().length).toBe(2);
+  } finally {
+    s.stop();
+    a.abort();
+    await hub.close();
+    await db.drop();
+  }
+});
+
+test("reconnect resumes from Last-Event-ID", async () => {
+  const { db, ws, emit } = await setup();
+  const hub = startHub(db.store);
+  const first = req();
+  const s1 = tap(hub.stream(first.r, ws));
+  try {
+    await hub.ready;
+    await emit("attempt.started", "a1");
+    await emit("attempt.done", "a2");
+    await until("two", async () => (s1.frames().filter((f) => f.event === "fleet").length === 2 ? true : undefined));
+    expect(s1.frames().filter((f) => f.event === "fleet").map((f) => f.id)).toEqual(["1", "2"]);
+    s1.stop();
+    first.abort();
+    await emit("attempt.done", "a3");
+    await emit("agent.updated", "a4");
+
+    const second = req();
+    const s2 = tap(hub.stream(second.r, ws, 2n));
+    await emit("attempt.done", "a5");
+    const got = await until("resumed", async () => (s2.frames().filter((f) => f.event === "fleet").length === 3 ? s2.frames() : undefined));
+    expect(got.filter((f) => f.event === "fleet").map((f) => f.id)).toEqual(["3", "4", "5"]);
+    expect(got.some((f) => f.event === "reset")).toBe(false);
+    // Ids across the gap are exactly 3, 4, 5: nothing missed, nothing repeated.
+    expect(new Set(got.map((f) => f.id)).size).toBe(3);
+    s2.stop();
+    second.abort();
+  } finally {
+    await hub.close();
+    await db.drop();
+  }
+});
+
+test("pruned gap sends reset", async () => {
+  const { db, ws, emit } = await setup();
+  const hub = startHub(db.store);
+  try {
+    await emit("task.created", "a");
+    await emit("task.created", "b");
+    await emit("task.created", "c");
+    await db.owner.tx((tx) => tx.query("update events.log set at = at - interval '1 day' where position <= 2"));
+    expect(await prune(db.store, ws, new Date(Date.now() - 3_600_000))).toBe(2);
+
+    const old = req();
+    const s = tap(hub.stream(old.r, ws, 1n));
+    const got = await until("reset", async () => (s.frames().length >= 3 ? s.frames() : undefined));
+    expect(got[0]?.event).toBe("reset");
+    expect(got.slice(1).map((f) => f.id)).toEqual(["3", "3"]);
+    s.stop();
+
+    const ahead = req();
+    const s2 = tap(hub.stream(ahead.r, ws, 99n));
+    await until("reset ahead", async () => (s2.frames().length >= 1 ? true : undefined));
+    expect(s2.frames()).toEqual([{ event: "reset", data: "{}" }]);
+    s2.stop();
+    old.abort();
+    ahead.abort();
+  } finally {
+    await hub.close();
+    await db.drop();
+  }
+});
+
+test("one listener serves many streams", async () => {
+  const { db, ws, emit } = await setup();
+  const listeners = async () => {
+    const { rows } = await db.owner.tx((tx) => tx.query("select count(*)::int as n from pg_stat_activity where datname = current_database() and query = 'listen \"events\"'"));
+    return z_n(rows[0]);
+  };
+  const before = await listeners();
+  const hub = startHub(db.store);
+  const taps = Array.from({ length: 50 }, () => tap(hub.stream(req().r, ws)));
+  try {
+    await hub.ready;
+    // A stream joins at the head it finds, so keep emitting until the last one has joined.
+    let n = 0;
+    await until("every stream got an event", async () => {
+      await emit("task.created", `x${n++}`);
+      return taps.every((t) => t.frames().length >= 2) ? true : undefined;
+    });
+    expect(await listeners()).toBe(before + 1);
+  } finally {
+    for (const t of taps) t.stop();
+    await hub.close();
+    expect(await listeners()).toBe(before);
+    await db.drop();
+  }
+}, 30_000);
+
+function z_n(row: unknown): number {
+  if (typeof row === "object" && row !== null && "n" in row && typeof row.n === "number") return row.n;
+  throw new Error("no count");
+}
+
+test("progress deltas reach only that task's stream", async () => {
+  const { db, ws, task } = await setup();
+  const hub = startHub(db.store);
+  const subs = new Map<string, (e: { attempt: string; delta: string } | { attempt: string; done: true }) => void>();
+  const bus: StreamBus = {
+    subscribe(_ws, t, fn) {
+      subs.set(t, fn);
+      return () => void subs.delete(t);
+    },
+  };
+  const [one, two] = [await task(), await task()];
+  const route = sseRoutes(db.store, hub, bus).find((r) => r.path === "/api/tasks/:id/stream")!;
+  const open = async (t: string) => { const r = req().r; return tap(await route.raw(r, { ws, via: "board", params: { id: t }, req: r })); };
+  const a = await open(one);
+  const b = await open(two);
+  try {
+    await until("both subscribed", async () => (subs.size === 2 ? true : undefined));
+    subs.get(one)?.({ attempt: "at1", delta: "hel" });
+    subs.get(one)?.({ attempt: "at1", done: true });
+    subs.get(two)?.({ attempt: "at2", delta: "other" });
+    await until("a", async () => (a.frames().length >= 2 ? true : undefined));
+    await until("b", async () => (b.frames().length >= 1 ? true : undefined));
+    expect(a.frames()).toEqual([{ event: "delta", data: JSON.stringify({ attempt: "at1", delta: "hel" }) }, { event: "done", data: JSON.stringify({ attempt: "at1" }) }]);
+    expect(b.frames()).toEqual([{ event: "delta", data: JSON.stringify({ attempt: "at2", delta: "other" }) }]);
+
+    const r = req().r;
+    const missing = await route.raw(r, { ws, via: "board", params: { id: crypto.randomUUID() }, req: r });
+    expect(missing.status).toBe(404);
+  } finally {
+    a.stop();
+    b.stop();
+    await hub.close();
+    await db.drop();
+  }
+});
