@@ -12,11 +12,13 @@ import { asEv, markers, moduleRules, sourceDecls, storedRules } from "./store.ts
 
 type Query = HostApi["db"]["query"];
 export const AGENT = "inbox-agent";
+// The event routine whose standing task Intake's work lands on (inbox-agent has more than one).
+export const ROUTINE = "intake.intake-work";
 const CANCEL_WINDOW_MS = 48 * 3_600_000;
 const AIDEN = "Aiden";
 
 export type Delivered = { position: string; source: string; connection?: string; kind: string; actor: unknown; body: unknown; taskId?: string; route?: "held" | "pending" };
-type Out = { kind: "enqueue"; agent: string; body: Record<string, unknown> } | { kind: "comment"; task: string; body: string } | { kind: "call"; connection: string; tool: string; args: Record<string, unknown> };
+type Out = { kind: "enqueue"; agent: string; routine: string; body: Record<string, unknown> } | { kind: "comment"; task: string; body: string } | { kind: "call"; connection: string; tool: string; args: Record<string, unknown> };
 export type Effect = { position: string } & Out;
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -111,11 +113,11 @@ async function onItem(q: Query, b: Base, e: Delivered): Promise<Out[]> {
   if ((await q("select 1 from processed where object = $1", [objectOf(ev)])).rowCount) return [];
   const out: Out[] = [];
   const first = await q("insert into day0 (connection, first) values ($1, now()) on conflict do nothing returning connection", [ev.connection]);
-  if (first.rowCount) out.push({ kind: "enqueue", agent: AGENT, body: { kind: "intake.day0", connection: ev.connection, text: `Follow your skill day0 for ${ev.connection}, then finish with a count line.` } });
+  if (first.rowCount) out.push({ kind: "enqueue", agent: AGENT, routine: ROUTINE, body: { kind: "intake.day0", connection: ev.connection, text: `Follow your skill day0 for ${ev.connection}, then finish with a count line.` } });
   const c = await contextFor(q, b, ev);
   const r = await settleItem(q, ev, settle(ev, c), c);
   out.push(...r.out);
-  if (r.queued) out.push({ kind: "enqueue", agent: AGENT, body: JUDGE });
+  if (r.queued) out.push({ kind: "enqueue", agent: AGENT, routine: ROUTINE, body: JUDGE });
   return out;
 }
 
@@ -152,7 +154,7 @@ async function onTask(q: Query, e: Delivered): Promise<Out[]> {
 }
 
 function asOut(v: Record<string, unknown>): Out[] {
-  if (v.kind === "enqueue" && typeof v.agent === "string" && isMap(v.body)) return [{ kind: "enqueue", agent: v.agent, body: v.body }];
+  if (v.kind === "enqueue" && typeof v.agent === "string" && typeof v.routine === "string" && isMap(v.body)) return [{ kind: "enqueue", agent: v.agent, routine: v.routine, body: v.body }];
   if (v.kind === "comment" && typeof v.task === "string" && typeof v.body === "string") return [{ kind: "comment", task: v.task, body: v.body }];
   if (v.kind === "call" && typeof v.connection === "string" && typeof v.tool === "string" && isMap(v.args)) return [{ kind: "call", connection: v.connection, tool: v.tool, args: v.args }];
   return [];

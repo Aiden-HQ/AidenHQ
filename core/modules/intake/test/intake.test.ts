@@ -63,14 +63,14 @@ test("a batch settles in code: rows written once, effects bound to positions and
     { object: "google_workspace:owner@example.com:m3", action: "drop" },
     { object: "slack:C1:1765000000.000100", action: "judge" },
   ]);
-  const judge = { kind: "enqueue", agent: "inbox-agent", body: expect.objectContaining({ kind: "intake.judgment" }) };
+  const judge = { kind: "enqueue", agent: "inbox-agent", routine: "intake.intake-work", body: expect.objectContaining({ kind: "intake.judgment" }) };
   expect(first).toEqual([
     { position: m1, ...judge },
     // The note names who wrote and where, never the words.
     { position: m2, kind: "comment", task: task41, body: "In a conversation with an open task. Dana wrote: https://mail.test/t2." },
     { position: m2, ...judge },
     { position: lab, ...judge },
-    { position: sl, kind: "enqueue", agent: "inbox-agent", body: expect.objectContaining({ kind: "intake.day0", connection: "slack" }) },
+    { position: sl, kind: "enqueue", agent: "inbox-agent", routine: "intake.intake-work", body: expect.objectContaining({ kind: "intake.day0", connection: "slack" }) },
     { position: sl, ...judge },
   ]);
   expect(first.filter((e) => e.position === events[2]?.position)).toEqual([]);

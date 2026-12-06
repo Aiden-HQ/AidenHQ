@@ -62,8 +62,8 @@ agents:
       microsoft_365?: [outlook_search, outlook_read_thread]
       intake: [intake_items, intake_rules, intake_decide, intake_day0, intake_rule_learn]
 routines:
-  # The agent's standing task: the subscriber's judgment and day-0 work is enqueued onto it (an enqueue without a task
-  # goes to the agent's one event-routine task). Its own filter matches nothing else.
+  # The standing task Intake's judgment and day-0 work is enqueued onto (`routine: intake.intake-work`). Its own filter
+  # matches nothing: the work arrives only as enqueued input.
   intake-work:
     title: Intake
     agent: inbox-agent
