@@ -175,3 +175,26 @@ test("a refused warehouse backs off the same way, and a statement-level failure 
     console.warn = warning;
   }
 });
+
+test("a callback connect hands the caller pg's release, so a checked-out client is returned", async () => {
+  const warning = console.warn;
+  console.warn = () => undefined;
+  try {
+    let released = 0;
+    const client = { query: async () => ({ rows: [] }), release: () => void released++ };
+    // pg's callback form: `connect(cb)` calls `cb(null, client, release)`, and a caller uses that third argument.
+    const pool = { query: async () => ({ rows: [] }), connect: (cb: (err: unknown, c?: unknown, release?: () => void) => void) => void queueMicrotask(() => cb(null, client, client.release)), on: () => undefined };
+    const store = new SourceStore("src_x", pool as unknown as pg.Pool);
+    await new Promise<void>((resolve, reject) => {
+      (store.pool.connect as (cb: (err: unknown, c?: unknown, release?: (err?: Error) => void) => void) => void)((err, c, release) => {
+        if (err) return reject(err);
+        if (typeof release !== "function") return reject(new Error("the wrapper dropped pg's release callback"));
+        release();
+        resolve();
+      });
+    });
+    assert.equal(released, 1, "the store fed the client back to the pool");
+  } finally {
+    console.warn = warning;
+  }
+});

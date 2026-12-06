@@ -12,15 +12,6 @@ type HealthState = { lastPass(key: string): number | undefined; gapOpen(key: str
 const HEALTH_EVERY_MS = 5 * 60_000;
 const keyOf = (source: string, account: string) => `${source}\0${account}`;
 
-/** A connect-level failure: the warehouse is not deployed (or not up) yet, and SourceStore itself already said so once. */
-const UNREACHABLE = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED"]);
-/** A thrown value's message, cut short for a log line. */
-const messageOf = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 200);
-const isUnreachable = (err: unknown) => {
-  const code = err && typeof err === "object" && "code" in err ? err.code : undefined;
-  return typeof code === "string" && UNREACHABLE.has(code);
-};
-
 export function feedHealth(o: { sources?: HealthWrites; state: HealthState; log: { warn: (o: object, msg: string) => void }; now?: () => number; everyMs?: number }) {
   const now = o.now ?? Date.now, every = o.everyMs ?? HEALTH_EVERY_MS;
   return {
@@ -34,7 +25,7 @@ export function feedHealth(o: { sources?: HealthWrites; state: HealthState; log:
         // written in state either, so no later pass can clear a gap that was never recorded.
         o.state.markGap(keyOf(source, account));
       } catch (err) {
-        if (!isUnreachable(err)) o.log.warn({ source, account, err: messageOf(err) }, "feed gap row not written; recorded again if the gap recurs");
+        o.log.warn({ source, account, err: String((err as Error).message).slice(0, 200) }, "feed gap row not written; recorded again if the gap recurs");
       }
     },
     /** Records a normal pass: always after a gap (that row is the recovery), else at most once per `everyMs`. */
@@ -46,9 +37,7 @@ export function feedHealth(o: { sources?: HealthWrites; state: HealthState; log:
         await o.sources.run(source, account, async () => 0);
         o.state.markPass(key, at);
       } catch (err) {
-        // No mark: the row did not land, so a gap it would have cleared stays open until a poll can write it. An unreachable
-        // warehouse stays quiet here; the store warned once and probes on its own.
-        if (!isUnreachable(err)) o.log.warn({ source, account, err: messageOf(err) }, "feed health row not written; retried next poll");
+        o.log.warn({ source, account, err: String((err as Error).message).slice(0, 200) }, "feed health row not written; retried next poll");
       }
     },
   };

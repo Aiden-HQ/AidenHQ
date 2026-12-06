@@ -272,7 +272,7 @@ export class SourceStore {
       }
     };
     /** The gate: during an outage a call is refused with the cached failure, unless it is the one outstanding probe. */
-    const admit = (cb?: (err: Error) => void): { ok: true } | { ok: false; value: unknown } => {
+    const admit = (cb?: (...a: unknown[]) => void): { ok: true } | { ok: false; value: unknown } => {
       const open = this.unreachable;
       if (!open) return { ok: true };
       const wait = open.probeAt - this.now();
@@ -292,13 +292,15 @@ export class SourceStore {
     const dispatch = (method: unknown, args: unknown[]): unknown => {
       const last = args.at(-1);
       // as: `pg`'s callback form puts its callback as the trailing argument; any other trailing value is a query parameter.
-      const cb = typeof last === "function" ? (last as (err: unknown, res?: unknown) => void) : undefined;
+      const cb = typeof last === "function" ? (last as (...a: unknown[]) => void) : undefined;
       const begunIn = this.unreachable;
       const gate = admit(cb);
       if (!gate.ok) return gate.value;
-      const settled = (err: unknown, res?: unknown) => {
-        settle(err, begunIn);
-        if (cb) cb(err, res);
+      // Keep every argument `pg` hands the callback: `connect(cb)`'s `(err, client, release)` carries a third, and a caller
+      // that checks out a client releases it through that one.
+      const settled = (...a: unknown[]) => {
+        settle(a[0], begunIn);
+        if (cb) cb(...a);
       };
       const invoke = (a: unknown[]) => {
         // as: the proxy returned only functions here, and `pg`'s method is called with the pool as `this`.
@@ -536,10 +538,13 @@ export class SourceStore {
     }
   }
 
-  /** A gap marker: a stretch the feed may have missed, for `<source>`'s `<scope>`. Not a failure (`error` stays NULL), not `retired`; the scope's next normal pass row (status null) is its recovery and is what a reader's newest-row query clears on. Best effort: never throws into the caller. */
-  async gap(source: string, scope: string, whyText: string): Promise<void> {
-    // ignore: a gap marker is best effort; the pass it describes already failed and the next pass records its own recovery
-    await passRuns.exit(() => this.pool.query(`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, status, detail) VALUES ($1, $2, now(), 0, NULL, 'gap', $3)`, [source, scope, whyText])).catch(() => undefined);
+  /** A gap marker: a stretch the feed may have missed, for `<source>`'s `<scope>`. Not a failure (`error` stays NULL), not `retired`; the scope's next normal pass row (status null) is its recovery and is what a reader's newest-row query clears on. Resolves `true` only when the row landed: an absent warehouse makes it `false` without throwing, so a caller that keeps a local gap flag (feedHealth) knows not to advance it. */
+  async gap(source: string, scope: string, whyText: string): Promise<boolean> {
+    // A gap marker is best effort; the pass it describes already failed and the next pass records its own recovery. What the
+    // caller needs is whether it landed, not why it did not (an unreachable store already warned once).
+    let landed = true;
+    await passRuns.exit(() => this.pool.query(`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, status, detail) VALUES ($1, $2, now(), 0, NULL, 'gap', $3)`, [source, scope, whyText])).catch(() => void (landed = false));
+    return landed;
   }
 
   /**
