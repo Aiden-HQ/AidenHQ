@@ -82,7 +82,9 @@ const Transport = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("worker") }),
 ]);
 
-const Pointer = z.strictObject({ arg: text, at: text });
+// `each`: the value at `at` is a list of objects, read as the list of each one's value at `each` (Graph's
+// `toRecipients: [{ emailAddress: { address } }]` against a list of addresses).
+const Pointer = z.strictObject({ arg: text, at: text, each: text.optional() });
 // `recipient` lists several pointers for a message with To, Cc and Bcc; `raw` names the JSON body field that carries a
 // `mime` message as base64url; `related` is a multipart/related upload ({ metadata, media } as base64); a `fixed` key
 // `?name` pins a query parameter.

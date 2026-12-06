@@ -34,7 +34,7 @@ connections:
         - telegram_block_user
     sends:
       telegram_save_draft:
-        signs: text
+        none: a draft stays in the owner's own chat until the owner sends it; it carries no signature
       telegram_send:
         signs: text
       telegram_reply:

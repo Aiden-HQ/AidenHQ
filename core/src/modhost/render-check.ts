@@ -10,7 +10,12 @@ import { hostMatches } from "./host-api.ts";
 // `verify.format`. Hashing the worker's output alone would also preserve a wrongly rendered request. The `webpush`
 // renderer lives here too: its endpoint and keys come from the kernel's subscription rows, never from the worker.
 
-const Pointer = z.object({ arg: z.string(), at: z.string() });
+const Pointer = z.object({ arg: z.string(), at: z.string(), each: z.string().optional() });
+/** The value a pointer reads: with `each`, the list at `at` mapped to each item's value there. */
+const pointed = (doc: unknown, pt: { at: string; each?: string | undefined }): unknown => {
+  const got = pointerGet(doc, pt.at);
+  return pt.each !== undefined && Array.isArray(got) ? got.map((x) => pointerGet(x, pt.each ?? "")) : got;
+};
 /** A tool's declared `verify`, as stored in `core.tools.sends`. `recipient` may list several pointers (To, Cc, Bcc);
  *  `raw` names the JSON body field that carries a `mime` message as base64url (Gmail's `{ raw, threadId }`). */
 export const Verify = z.object({
@@ -273,8 +278,15 @@ async function checkRequest(v: Verify, req: PlanRequest, args: Record<string, un
       if (hasRef(d.doc)) return `the agent gave no ${pt.arg}, so the request may hold no response reference that could fill it`;
       continue;
     }
-    if (fieldAt(args, pt.arg) === undefined) return `${name}: the tool has no argument ${pt.arg}`;
-    const got = pointerGet(d.doc, pt.at);
+    if (fieldAt(args, pt.arg) === undefined) {
+      // An optional recipient list left out sends to no one there: the request holds none at its place.
+      if (name === "recipient" && pt.each !== undefined) {
+        const held = pointerGet(d.doc, pt.at);
+        if (held === undefined || (Array.isArray(held) && held.length === 0)) continue;
+      }
+      return `${name}: the tool has no argument ${pt.arg}`;
+    }
+    const got = pointed(d.doc, pt);
     if (!same(got, fieldAt(args, pt.arg), v.format === "form")) return `the ${name} in the request (${pt.at}) is not the argument ${pt.arg} the agent gave`;
     // A response reference inside a checked value is replaced at send time, so what was checked is not what is sent.
     if (hasRef(got)) return `the ${name} (${pt.at}) may not hold a response reference`;

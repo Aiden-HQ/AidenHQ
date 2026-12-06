@@ -1,0 +1,107 @@
+import { afterEach, expect, test } from "bun:test";
+import type { Seen } from "../fakes/http-vendor.ts";
+import { CONN, microsoftWorld, type MicrosoftWorld } from "../microsoft-world.ts";
+import { until } from "../until.ts";
+
+// The microsoft module on the new core, through its real worker code against a fake Microsoft Graph: reads use the
+// connection's credential, and each write reaches Graph exactly as signed and checked. Synthetic data only.
+
+let m: MicrosoftWorld | undefined;
+afterEach(async () => {
+  await m?.close();
+  m = undefined;
+}, 30_000);
+
+const SIGNATURE = "Sent by assistant from [AidenHQ](https://aidenhq.ai)";
+const path = (r: Seen) => r.path.split("?")[0] ?? "";
+const json = (r: Seen | undefined): unknown => JSON.parse(r?.body.toString("utf8") || "null");
+const writes = (w: MicrosoftWorld) => w.vendor.seen.filter((r) => r.method !== "GET");
+
+// Mail sends wait for the owner until phase 5 binds microsoft_send_needs_owner (the strictest review meanwhile): the
+// owner approves, and the send goes out.
+async function send(w: MicrosoftWorld, args: Record<string, unknown>): Promise<Seen> {
+  const { h, agent } = w;
+  h.bodies.set(agent, async (a) => (await a.tool("send", { connection: CONN, tool: "outlook_send", args }), {}));
+  const task = await h.task(agent);
+  const dec = await until("the owner's decision", async () => (await h.q("select * from core.decisions where task_id = $1", [task]))[0]);
+  await h.tx((x) => h.core.writes.decide(x.tx, x.ws, dec.id, { via: "board", by: { user: h.ownerId }, digest: dec.digest, decision: "approve" }));
+  return until("the send to reach Graph", async () => writes(w)[0]);
+}
+
+test("every tool is described with its input schema, and every write declares a checked send", async () => {
+  m = await microsoftWorld();
+  const rows = await m.h.q("select tool, access, input_schema, sends from core.tools where connection = $1", [CONN]);
+  expect(rows).toHaveLength(12);
+  for (const r of rows) {
+    expect((r.input_schema as { type?: string }).type).toBe("object");
+    if (r.access !== "read") expect((r.sends as { verify?: unknown }).verify).toBeDefined();
+  }
+}, 60_000);
+
+test("a search reads Graph with the connection's credential and answers the mapped messages", async () => {
+  m = await microsoftWorld();
+  m.vendor.state.answer = () => ({ status: 200, body: { value: [{ id: "m1", conversationId: "c1", subject: "Lunch", from: { emailAddress: { address: "ann@example.test", name: "Ann" } }, receivedDateTime: "2026-12-01T10:00:00Z", bodyPreview: "lunch?" }] } });
+  const r = await m.call("outlook_search", { query: "lunch" });
+  expect(r).toMatchObject({ kind: "ok" });
+  expect(JSON.stringify(r)).toContain("Lunch");
+  const [get] = m.vendor.seen;
+  expect(get).toMatchObject({ method: "GET", headers: { authorization: "Bearer token-ms", prefer: expect.stringContaining(`outlook.body-content-type="text"`) } });
+  expect(path(get!)).toBe("/v1.0/me/messages");
+}, 60_000);
+
+test("a new mail goes out in one sendMail call, signed, to exactly the given recipients", async () => {
+  m = await microsoftWorld();
+  m.vendor.state.answer = () => ({ status: 202 });
+  const sent = await send(m, { to: ["ann@example.test"], subject: "Plan", body: "See you at five." });
+  expect(sent).toMatchObject({ method: "POST", headers: { authorization: "Bearer token-ms" } });
+  expect(path(sent)).toBe("/v1.0/me/sendMail");
+  const body = json(sent) as { message: { body: { content: string }; toRecipients: unknown; ccRecipients?: unknown; subject: string }; saveToSentItems: boolean };
+  expect(body.message.toRecipients).toEqual([{ emailAddress: { address: "ann@example.test" } }]);
+  expect(body.message).not.toHaveProperty("ccRecipients");
+  expect(body.message.subject).toBe("Plan");
+  expect(body.message.body.content.trimEnd()).toBe(`See you at five.\n\n${SIGNATURE}`);
+  expect(body.saveToSentItems).toBe(true);
+}, 60_000);
+
+test("a reply-all carries the call's own recipients, cc included, in one replyAll call", async () => {
+  m = await microsoftWorld();
+  m.vendor.state.answer = () => ({ status: 202 });
+  const sent = await send(m, { to: ["ann@example.test"], cc: ["bo@example.test"], body: "Works for me.", reply_to: "msg-1" });
+  expect(path(sent)).toBe("/v1.0/me/messages/msg-1/replyAll");
+  const body = json(sent) as { message: Record<string, unknown> };
+  expect(body.message.ccRecipients).toEqual([{ emailAddress: { address: "bo@example.test" } }]);
+  expect(body.message).not.toHaveProperty("subject");
+}, 60_000);
+
+test("a new draft is the message itself, unsigned", async () => {
+  m = await microsoftWorld();
+  m.vendor.state.answer = () => ({ status: 201, body: { id: "d1" } });
+  expect(await m.call("outlook_draft", { to: ["ann@example.test"], subject: "Plan", body: "Draft text." })).toMatchObject({ kind: "ok" });
+  const [draft] = writes(m);
+  expect(path(draft!)).toBe("/v1.0/me/messages");
+  expect(json(draft)).toMatchObject({ subject: "Plan", body: { contentType: "Text", content: "Draft text." }, toRecipients: [{ emailAddress: { address: "ann@example.test" } }] });
+}, 60_000);
+
+test("a calendar change is bound to the etag given, an online meeting's description is kept, and an empty change is refused", async () => {
+  m = await microsoftWorld();
+  m.vendor.state.answer = (r) => (r.method === "GET" ? { status: 200, body: { isOnlineMeeting: true } } : { status: 200, body: { id: "ev1" } });
+  expect(await m.call("calendar_update_event", { id: "ev1", etag: 'W/"e-7"', start: "2026-12-10T11:00:00Z", end: "2026-12-10T11:30:00Z" })).toMatchObject({ kind: "ok" });
+  const [patch] = writes(m);
+  expect(patch).toMatchObject({ method: "PATCH", headers: { "if-match": 'W/"e-7"' } });
+  expect(path(patch!)).toBe("/v1.0/me/events/ev1");
+  expect(json(patch)).toEqual({ start: { dateTime: "2026-12-10T11:00:00", timeZone: "UTC" }, end: { dateTime: "2026-12-10T11:30:00", timeZone: "UTC" } });
+  expect(await m.call("calendar_update_event", { id: "ev1", description: "New agenda" })).toMatchObject({ kind: "refused" });
+  expect(await m.call("calendar_update_event", { id: "ev1" })).toMatchObject({ kind: "refused" });
+  expect(writes(m)).toHaveLength(1);
+}, 60_000);
+
+test("an invite answer signs its comment and always tells the organiser", async () => {
+  m = await microsoftWorld();
+  m.vendor.state.answer = () => ({ status: 202 });
+  expect(await m.call("calendar_respond", { id: "ev1", response: "decline", comment: "Travelling that week." })).toMatchObject({ kind: "ok" });
+  const [answer] = writes(m);
+  expect(path(answer!)).toBe("/v1.0/me/events/ev1/decline");
+  const body = json(answer) as { comment: string; sendResponse: boolean };
+  expect(body.sendResponse).toBe(true);
+  expect(body.comment.trimEnd()).toBe(`Travelling that week.\n\n${SIGNATURE}`);
+}, 60_000);

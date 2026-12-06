@@ -5,6 +5,13 @@ title: Microsoft 365
 description: "Microsoft 365: Outlook mail and calendar and OneDrive as you, on Microsoft Graph. Reads, Outlook mail as events Intake triages, and reviewed sends, drafts and calendar changes."
 requires:
   - board
+worker:
+  entry: src/main.ts
+# OneDrive's pre-authenticated download links (fetched with no credential) live on Microsoft's file hosts.
+http:
+  hosts:
+    - "*.sharepoint.com"
+    - "*.files.1drv.com"
 connections:
   microsoft_365:
     transport:
@@ -56,16 +63,53 @@ connections:
     sends:
       outlook_send:
         signs: body
+        verify:
+          format: json
+          routes:
+            - POST /v1\.0/me/sendMail
+            - POST /v1\.0/me/messages/[^/]+/replyAll
+          recipient:
+            - { arg: to, at: /message/toRecipients, each: /emailAddress/address }
+            - { arg: cc, at: /message/ccRecipients, each: /emailAddress/address }
+          content: { arg: body, at: /message/body/content }
+          fixed:
+            /message/body/contentType: Text
       outlook_draft:
         none: a draft stays in the owner's own Drafts until the owner sends it; it reaches no one
+        verify:
+          format: json
+          routes:
+            - POST /v1\.0/me/messages
+            - POST /v1\.0/me/messages/[^/]+/createReplyAll
       calendar_create_event:
         signs: description
+        verify:
+          format: json
+          routes:
+            - POST /v1\.0/me/events
+          content: { arg: description, at: /body/content }
       calendar_update_event:
         signs: description
+        verify:
+          format: json
+          routes:
+            - PATCH /v1\.0/me/events/[^/]+
+          content: { arg: description, at: /body/content }
       calendar_delete_event:
         none: cancelling sends Outlook's standard notice, which carries no text of the agent's
+        verify:
+          format: json
+          routes:
+            - DELETE /v1\.0/me/events/[^/]+
       calendar_respond:
-        none: accepts or declines an invitation; its optional note is signed once a signed field may be left out (PR 2)
+        signs: comment
+        verify:
+          format: json
+          routes:
+            - POST /v1\.0/me/events/[^/]+/(accept|tentativelyAccept|decline)
+          content: { arg: comment, at: /comment }
+          fixed:
+            /sendResponse: true
     attests: true
 settings:
   microsoft_send_needs_owner:

@@ -5,6 +5,8 @@ title: Chat with Aiden on Telegram
 description: "Chat with Aiden in Telegram through a bot you make with BotFather: type, send photos and files, and decide approvals with one tap. Telegram itself is optional."
 requires:
   - board
+worker:
+  entry: src/worker.ts
 connections:
   telegram_bot:
     transport:
@@ -12,6 +14,12 @@ connections:
       base: https://api.telegram.org
       auth:
         path_token: telegram_notify_bot_token
+    # The Bot API's documented refusals that change nothing; a 401 or 403 (a revoked token, the bot blocked) is failed
+    # already, so the notice queue tries the next channel.
+    no_effect:
+      - status: [400]
+        error: "chat not found|chat_id is empty|message is too long|bot was kicked|PEER_ID_INVALID"
+        doc: https://core.telegram.org/bots/api#making-requests
     tools:
       read: []
       write:
@@ -20,8 +28,16 @@ connections:
     sends:
       send_notice:
         none: notices to the owner's own paired chat
+        verify:
+          format: json
+          routes:
+            - POST /bot%3Ctoken%3E/sendMessage
+          only:
+            body: [chat_id, text, disable_web_page_preview]
     channel:
       send: send_notice
+    # The kernel's code pairing records the owner's private chat on this connection (`pairing.owner`).
+    attests: true
 setup_flows:
   - id: phone
     label: Aiden on your phone
