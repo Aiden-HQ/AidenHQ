@@ -122,7 +122,7 @@ test("ClickHouse holds a query to one read inside the database before it leaves,
 
 
 test("Grafana Cloud's hosted server is told the owner's stack on every call", async () => {
-  const vendor = await fakeMcp({ tools: [{ name: "user_info", inputSchema: { type: "object" } }] });
+  const vendor = await fakeMcp({ tools: [{ name: "user_info", inputSchema: { type: "object" } }], headers: true });
   try {
     h = await hostWorld({
       dirs: { official: modules },

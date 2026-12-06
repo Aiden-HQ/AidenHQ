@@ -1,6 +1,7 @@
 # Ported from modules/grafana/module.yaml: Grafana Cloud through Grafana's hosted MCP server, signed in on the board. The
 # local Grafana on this host is the monitoring module's mcp_grafana connection (the same mcp-grafana server), so it is not
-# declared again here.
+# declared again here. The sign-in asks only read and query access, so Grafana's write tools (alert routing, raw API
+# requests) are not listed.
 protocol: 2
 name: grafana
 title: Grafana
@@ -80,7 +81,6 @@ connections:
         - query_loki_stats
         - query_pyroscope
         - query_tempo_metrics
-        - render_grafana_app
         - search_docs
         - search_folders
         - search_plugin_information
@@ -90,8 +90,7 @@ connections:
         - validate_provisioning_file
       write: []
       destructive:
-        - alerting_manage_routing
-        - grafana_api_request
+        - render_grafana_app
       named:
         - alerting_silences_read
         - analyze_loki_labels
@@ -134,7 +133,6 @@ connections:
         - query_loki_stats
         - query_pyroscope
         - query_tempo_metrics
-        - render_grafana_app
         - search_docs
         - search_folders
         - search_plugin_information
@@ -143,10 +141,9 @@ connections:
         - user_info
         - validate_provisioning_file
     sends:
-      alerting_manage_routing:
-        none: "changes Grafana's own alert routing; it sends no message to anyone"
-      grafana_api_request:
-        none: "an API request to the owner's own Grafana stack; it sends no message to anyone"
+      # It may run a query on any of the stack's data sources, and a data source's own credential may allow writes.
+      render_grafana_app:
+        none: "renders a chart or alert app from a data-source query; it sends no message to anyone"
 signins:
   - id: grafana
     label: Grafana
