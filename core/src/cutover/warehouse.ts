@@ -25,7 +25,8 @@ const SESSION = { timezone: "UTC", datestyle: "ISO", intervalstyle: "postgres", 
 // Legacy rows the new tables cannot hold: a pass's start marker (`status = 'running'`); its finished row is carried.
 const ROW_FILTER: Record<string, string> = { "src_meta.ingest_run": "status is distinct from 'running'" };
 
-type Table = { schema: string; name: string; key: string[]; cols: string[]; seq: boolean };
+// `json`: the columns of type json or jsonb, whose JSON `null` must stay apart from SQL NULL in the row encoding.
+type Table = { schema: string; name: string; key: string[]; cols: string[]; json: string[]; seq: boolean };
 // `ws`: a core-scoped table (a `src_*` one), whose `workspace_id` and `baseline` the copy fills; an app's own columns of
 // those names are its data.
 type Target = { cols: Set<string>; key: string[]; ws: boolean; baseline: boolean };
@@ -37,8 +38,18 @@ const SRC = /^src_[a-z0-9_]+$/;
 const APP = /^app_[a-z0-9_]+$/;
 const filterOf = (t: Table) => ROW_FILTER[`${t.schema}.${t.name}`] ?? "true";
 const jsonArray = (items: string[]) => `[${items.join(",")}]`;
+const lit = (s: string) => `'${s.replaceAll("'", "''")}'`;
+// A legacy row as JSON text; each json/jsonb value is boxed as `{"v": value}`, so a JSON `null` is not SQL NULL.
+// Boxes go in groups of 40 columns: a function takes at most 100 arguments.
+const rowJson = (t: Table, alias: string) => {
+  const box = (c: string) => `${lit(c)}, case when ${alias}.${ident(c)} is null then null else jsonb_build_object('v', ${alias}.${ident(c)}) end`;
+  const groups = Array.from({ length: Math.ceil(t.json.length / 40) }, (_, i) => `jsonb_build_object(${t.json.slice(i * 40, i * 40 + 40).map(box).join(", ")})`);
+  return `(${[`to_jsonb(${alias})`, ...groups].join(" || ")})::text`;
+};
+// The value to insert for a column of a decoded row: a boxed json/jsonb value is unboxed.
+const valueOf = (t: Table, c: string) => (t.json.includes(c) ? `(r.${ident(c)} -> 'v')` : `r.${ident(c)}`);
 
-const TableRow = z.object({ schema: z.string(), name: z.string(), key: z.array(z.string()).nullable(), cols: z.array(z.string()) });
+const TableRow = z.object({ schema: z.string(), name: z.string(), key: z.array(z.string()).nullable(), cols: z.array(z.string()), json: z.array(z.string()) });
 async function legacyTables(wh: ReadOnlyPg): Promise<Table[]> {
   const rows = await wh.rows(
     TableRow,
@@ -46,12 +57,14 @@ async function legacyTables(wh: ReadOnlyPg): Promise<Table[]> {
             (select array_agg(a.attname::text order by k.ord) from pg_constraint p cross join unnest(p.conkey) with ordinality k(att, ord)
                join pg_attribute a on a.attrelid = c.oid and a.attnum = k.att where p.conrelid = c.oid and p.contype = 'p') as key,
             array(select a.attname::text from pg_attribute a where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped and a.attgenerated = ''
-                  order by a.attnum)::text[] as cols
+                  order by a.attnum)::text[] as cols,
+            array(select a.attname::text from pg_attribute a where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped and a.attgenerated = ''
+                  and a.atttypid in ('json'::regtype, 'jsonb'::regtype))::text[] as json
      from pg_class c join pg_namespace n on n.oid = c.relnamespace
      where c.relkind in ('r', 'p') and (n.nspname ~ '^src_[a-z0-9_]+$' or n.nspname ~ '^app_[a-z0-9_]+$')
      order by 1, 2`,
   );
-  return rows.map((r) => ({ schema: r.schema, name: r.name, key: r.key ?? [], cols: r.cols, seq: r.cols.includes("seq") }));
+  return rows.map((r) => ({ schema: r.schema, name: r.name, key: r.key ?? [], cols: r.cols, json: r.json, seq: r.cols.includes("seq") }));
 }
 
 const Col = z.object({ name: z.string(), key: z.boolean() });
@@ -84,7 +97,7 @@ async function upsert(tx: Tx, ws: WorkspaceId, t: Table, n: Target, rows: string
   const cols = sharedCols(t, n);
   const extra = [...(n.ws ? [["workspace_id", "$2::uuid"]] : []), ...(n.baseline && !t.cols.includes("baseline") ? [["baseline", "true"]] : [])];
   const into = [...cols.map(ident), ...extra.map(([c]) => ident(c ?? ""))];
-  const from = [...cols.map((c) => `r.${ident(c)}`), ...extra.map(([, v]) => v)];
+  const from = [...cols.map((c) => valueOf(t, c)), ...extra.map(([, v]) => v)];
   const set = cols.filter((c) => !n.key.includes(c)).map((c) => `${ident(c)} = excluded.${ident(c)}`);
   await tx.query(
     `insert into ${qual(t)} (${into.join(", ")}) overriding system value
@@ -125,7 +138,7 @@ async function watermark(wh: ReadOnlyPg): Promise<bigint> {
 }
 
 const Fk = z.object({ tbl: z.string(), name: z.string(), def: z.string() });
-/** Brings each legacy `app_*` schema into the new database once, with its DDL, owned by its own role. */
+/** Brings each legacy `app_*` schema into the new database once, with its DDL, created by its own role. */
 async function ensureAppSchemas(owner: Store, ws: WorkspaceId, legacyUrl: string, schemas: string[], dump: DumpSchema) {
   for (const schema of schemas) {
     const exists = await owner.pool.query("select 1 from pg_namespace where nspname = $1", [schema]);
@@ -136,25 +149,16 @@ async function ensureAppSchemas(owner: Store, ws: WorkspaceId, legacyUrl: string
       .filter((l) => !l.startsWith("\\"))
       .join("\n");
     await owner.tx(async (tx) => {
+      // Every app object is created by the app's own role, so nothing in it (a security definer function) runs with
+      // more than the app has. The schema is made first, owned by that role; the dump's own `CREATE SCHEMA` is left out.
       await tx.query(`do $$ begin if not exists (select 1 from pg_roles where rolname = ${pg.escapeLiteral(schema)}) then create role ${ident(schema)} nologin; end if; end $$`);
-      await tx.query(ddl);
+      await tx.query(`grant ${ident(schema)} to current_user`);
+      await tx.query(`create schema ${ident(schema)} authorization ${ident(schema)}`);
+      await tx.query(`set local role ${ident(schema)}`);
+      await tx.query(ddl.replace(new RegExp(`^CREATE SCHEMA ${schema};$`, "m"), ""));
+      await tx.query("reset role");
       // pg_dump's `set_config('search_path', '', false)` outlives the statement; put it back for the rest of this session.
       await tx.query("reset search_path");
-      await tx.query(`alter schema ${ident(schema)} owner to ${ident(schema)}`);
-      const { rows } = await tx.query(
-        `select c.relname as name, c.relkind as kind from pg_class c join pg_namespace n on n.oid = c.relnamespace
-         where n.nspname = $1 and c.relkind in ('r', 'p', 'v', 'm', 'S', 'f')`,
-        [schema],
-      );
-      for (const r of rows.map((x) => z.object({ name: z.string(), kind: z.string() }).parse(x))) {
-        const what = r.kind === "S" ? "sequence" : r.kind === "v" ? "view" : r.kind === "m" ? "materialized view" : r.kind === "f" ? "foreign table" : "table";
-        // A sequence owned by a column moves with its table.
-        if (r.kind === "S") {
-          const owned = await tx.query("select 1 from pg_depend d join pg_class s on s.oid = d.objid where s.relname = $1 and s.relnamespace = $2::regnamespace and d.deptype in ('a', 'i')", [r.name, schema]);
-          if (owned.rowCount) continue;
-        }
-        await tx.query(`alter ${what} ${ident(schema)}.${ident(r.name)} owner to ${ident(schema)}`);
-      }
       // A schema made again (after drift) starts with no foreign keys set aside from its earlier copy.
       await tx.query("delete from cutover.deferred_fks where workspace_id = $1 and schema = $2", [ws, schema]);
     });
@@ -204,7 +208,7 @@ export async function warehousePre(ctx: StepCtx, dump: DumpSchema): Promise<Coun
       const n = await ctx.owner.tx((tx) => targetOf(tx, t));
       if (!n) continue;
       const [where, params] = t.seq && SRC.test(t.schema) ? ["seq <= $1", [mark.toString()]] : ["true", []];
-      for await (const page of pages(wh, t, { where, params, select: "to_jsonb(x)::text", size: BATCH })) {
+      for await (const page of pages(wh, t, { where, params, select: rowJson(t, "x"), size: BATCH })) {
         legacy += page.length;
         await ctx.owner.tx(async (tx) => (await session(tx), upsert(tx, ctx.ws, t, n, page.map((p) => p.v))));
       }
@@ -253,7 +257,7 @@ async function reconcile(owner: Store, wh: ReadOnlyPg, ws: WorkspaceId, t: Table
     for (let i = 0; i < keys.length; i += BATCH) {
       const rows = await wh.rows(
         z.object({ row: z.string() }),
-        `select to_jsonb(x)::text as row from (select ${t.cols.map(ident).join(", ")} from ${qual(t)}
+        `select ${rowJson(t, "x")} as row from (select ${t.cols.map(ident).join(", ")} from ${qual(t)}
            where (${key}) in (select ${key} from jsonb_populate_recordset(null::${qual(t)}, $1::jsonb))) x`,
         [jsonArray(keys.slice(i, i + BATCH))],
       );
@@ -269,12 +273,12 @@ async function copyWhole(owner: Store, wh: ReadOnlyPg, ws: WorkspaceId, t: Table
   return owner.tx(async (tx) => {
     await session(tx);
     await tx.query(`delete from ${qual(t)}${n.ws ? " where workspace_id = $1" : ""}`, n.ws ? [ws] : []);
-    const rows = await wh.rows(z.object({ row: z.string() }), `select to_jsonb(x)::text as row from (select ${t.cols.map(ident).join(", ")} from ${qual(t)} where ${filterOf(t)}) x`);
+    const rows = await wh.rows(z.object({ row: z.string() }), `select ${rowJson(t, "x")} as row from (select ${t.cols.map(ident).join(", ")} from ${qual(t)} where ${filterOf(t)}) x`);
     const cols = sharedCols(t, n);
     for (let i = 0; i < rows.length; i += BATCH)
       await tx.query(
         `insert into ${qual(t)} (${[...cols, ...(n.ws ? ["workspace_id"] : [])].map(ident).join(", ")}) overriding system value
-         select ${[...cols.map((c) => `r.${ident(c)}`), ...(n.ws ? ["$2::uuid"] : [])].join(", ")} from jsonb_populate_recordset(null::${qual(t)}, $1::jsonb) r`,
+         select ${[...cols.map((c) => valueOf(t, c)), ...(n.ws ? ["$2::uuid"] : [])].join(", ")} from jsonb_populate_recordset(null::${qual(t)}, $1::jsonb) r`,
         [jsonArray(rows.slice(i, i + BATCH).map((r) => r.row)), ...(n.ws ? [ws] : [])],
       );
     return rows.length;
@@ -309,6 +313,20 @@ async function sequences(owner: Store, wh: ReadOnlyPg) {
   }
 }
 
+/** Fills each app materialized view legacy had filled (the schema-only dump makes it `WITH NO DATA`), once its tables are in. */
+async function refreshViews(owner: Store, wh: ReadOnlyPg) {
+  const views = await wh.rows(z.object({ schema: z.string(), name: z.string() }), "select schemaname as schema, matviewname as name from pg_matviews where schemaname ~ '^app_[a-z0-9_]+$' and ispopulated order by 1, 2");
+  // A view that reads another view waits for it: each pass refreshes what it can, until a pass makes no progress.
+  let left = views;
+  while (left.length) {
+    const failed: typeof left = [];
+    let last: unknown;
+    for (const v of left) await owner.pool.query(`refresh materialized view ${qual(v)}`).catch((e: unknown) => (failed.push(v), (last = e)));
+    if (failed.length === left.length) throw new Error(`warehouse: materialized views ${failed.map((v) => `${v.schema}.${v.name}`).join(", ")} could not be refreshed: ${String(last)}`);
+    left = failed;
+  }
+}
+
 /** `tail`, on the quiesced warehouse: every carried table made equal to legacy, the app keys restored, the sequences set. */
 export async function warehouseTail(ctx: StepCtx, dump: DumpSchema): Promise<Counts> {
   const wh = readOnlyPg(ctx.src.warehouseUrl, SESSION);
@@ -320,6 +338,8 @@ export async function warehouseTail(ctx: StepCtx, dump: DumpSchema): Promise<Cou
     let missing = 0;
     for (const t of tables) {
       const n = await ctx.owner.tx((tx) => targetOf(tx, t));
+      // An app table made after the pre-copy has no DDL here yet; the cutover stops rather than leave its rows behind.
+      if (!n && APP.test(t.schema)) throw new Error(`warehouse: ${t.schema}.${t.name} appeared after the pre-copy; drop the new core's ${t.schema} and run pre again`);
       if (!n) {
         missing++;
         await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, { kind: "warehouse_table", ref: `${t.schema}.${t.name}`, why: "no table of that name in the new core" }));
@@ -333,6 +353,7 @@ export async function warehouseTail(ctx: StepCtx, dump: DumpSchema): Promise<Cou
     }
     await restoreForeignKeys(ctx.owner, ctx.ws);
     await sequences(ctx.owner, wh);
+    await refreshViews(ctx.owner, wh);
     return { legacy: tables.length, imported: tables.length - missing, dropped: missing ? { no_table: missing } : {} };
   } finally {
     await wh.end();

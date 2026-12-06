@@ -131,7 +131,7 @@ export const STORE_PREFIXES: { prefix: string; fate: Fate }[] = [
 ];
 
 /** Legacy record requester kinds (`records.requester.kind`); a kind not named here fails the census (Decision 6). */
-export const REQUESTER_KINDS = ["run", "module", "runner", "kernel"] as const;
+export const REQUESTER_KINDS = ["run", "module", "runner", "kernel", "app"] as const;
 
 /** Legacy event release values (`events.release`): `""` an original, `reoffer` a released copy (Task 5). */
 export const EVENT_RELEASES = ["", "reoffer"] as const;

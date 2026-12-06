@@ -226,7 +226,9 @@ async function importTasks(ctx: StepCtx): Promise<Counts> {
     const parent = issue.parent_id ? await mapped(tx, ws, KIND.task, issue.parent_id) : undefined;
     if (issue.project && !projects.has(issue.project))
       await listed(tx, ws, ctx.stage, { kind: "task.project", ref: ref(issue), why: `project "${issue.project}" has no core.projects row; imported without a project` });
-    const wait = status === "open" ? openOwnerWait(issue.id, factsByTask.get(issue.id) ?? []) : undefined;
+    const found = status === "open" ? openOwnerWait(issue.id, factsByTask.get(issue.id) ?? []) : undefined;
+    // The frozen thread may hold an owner reply the kernel had not yet recorded as a fact: that reply answers the wait.
+    const wait = found && !comments.some((c) => c.authority === "owner" && c.by.kind === "user" && c.at > found.at) ? found : undefined;
     const base = {
       number: issue.issue_number,
       title: issue.title,

@@ -5,20 +5,22 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { importLegacy, warehouseDiff, type DumpSchema } from "../../src/cutover/index.ts";
+import { importLegacy, pgDumpSchema, warehouseDiff, type DumpSchema } from "../../src/cutover/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { tableDdl } from "../../src/sources/index.ts";
 import { emptyDb, withDb } from "../harness.ts";
 
 const run = promisify(execFile);
-// The release's pg_dump, here the one inside the Postgres container that serves the test database (found by its
-// published port, so a lane's own container works as well as CI's).
+// The release's pg_dump against the test database's own URL when this machine has one new enough (Postgres 18);
+// otherwise the one inside the container that publishes the test database's port (local dev and CI).
 const dockerDump: DumpSchema = async (url, schema) => {
+  const native = await run("pg_dump", ["--version"]).then((r) => Number(/(\d+)\./.exec(r.stdout)?.[1] ?? 0) >= 18, () => false);
+  if (native) return pgDumpSchema(url, schema);
   const u = new URL(url);
   const { stdout: name } = await run("docker", ["ps", "--filter", `publish=${u.port || "5432"}`, "--format", "{{.Names}}"]);
   const container = name.trim().split("\n")[0];
-  if (!container) throw new Error(`no container publishes port ${u.port}`);
+  if (!container) throw new Error(`no pg_dump 18 on PATH and no container publishes port ${u.port}`);
   const out = await run("docker", ["exec", container, "pg_dump", "-U", u.username || "postgres", "-d", u.pathname.slice(1), "--schema-only", "--no-owner", "--no-privileges", "--schema", schema], { maxBuffer: 64 << 20 });
   return out.stdout;
 };
@@ -90,6 +92,11 @@ describe("warehouse", () => {
     await legacy.store.tx((tx) =>
       tx.query(`create schema ${app};
         create table ${app}.feedback (id bigserial primary key, note text not null, at timestamptz not null default now());
+        create table ${app}.doc (id int primary key, body jsonb not null, extra jsonb);
+        insert into ${app}.doc values (1, 'null', null), (2, '{"a": null}', 'null');
+        create materialized view ${app}.z_base as select id from ${app}.feedback;
+        create materialized view ${app}.counts as select count(*) as n from ${app}.z_base;
+        create function ${app}.who() returns text language sql security definer as 'select current_user::text';
         create table ${app}.vote (big bigint primary key, feedback bigint not null references ${app}.feedback (id), workspace_id text not null, amount numeric not null);
         create table ${app}.ci_run (repo text, ms int);
         create view ${app}.recent as select id, note from ${app}.feedback order by id desc;
@@ -102,8 +109,11 @@ describe("warehouse", () => {
     await legacy.store.pool.query(`insert into ${app}.feedback (note) values ('after pre'); delete from ${app}.ci_run where repo = 'a'`);
     await stage("tail");
 
-    for (const q of [`select id, note, at from ${app}.feedback order by id`, `select * from ${app}.recent`, `select * from ${app}.ci_run order by repo`, `select big::text, feedback, workspace_id, amount::text from ${app}.vote order by big`])
+    for (const q of [`select id, note, at from ${app}.feedback order by id`, `select * from ${app}.recent`, `select * from ${app}.ci_run order by repo`, `select big::text, feedback, workspace_id, amount::text from ${app}.vote order by big`, `select id, body, extra, extra is null as sql_null from ${app}.doc order by id`])
       expect(await rowsOf({ store: next.owner }, q)).toEqual(await rowsOf(legacy, q));
+    // The materialized view is filled, and the app's function runs as the app's own role.
+    expect(await rowsOf({ store: next.owner }, `select n::int from ${app}.counts`)).toEqual([{ n: 31 }]);
+    expect(await rowsOf({ store: next.owner }, `select ${app}.who() as w`)).toEqual([{ w: app }]);
     // The app's foreign key is back once every row is in.
     expect(await rowsOf({ store: next.owner }, `select conname from pg_constraint where contype = 'f' and connamespace = '${app}'::regnamespace`)).toHaveLength(1);
     const [owner] = await rowsOf({ store: next.owner }, `select pg_get_userbyid(nspowner) as o from pg_namespace where nspname = '${app}'`);

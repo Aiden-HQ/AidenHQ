@@ -3,7 +3,6 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { Cron } from "croner";
 import pg from "pg";
-import YAML from "yaml";
 import { z } from "zod";
 import { AgentId } from "../kinds/index.ts";
 import { HOST_KEYS, type Change, type Settings } from "../settings/index.ts";
@@ -76,7 +75,7 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
   }
 
   const dir = instanceDir(src.root);
-  const instance = dir && existsSync(join(dir, "instance.yaml")) ? Instance.parse(YAML.parse(readFileSync(join(dir, "instance.yaml"), "utf8")) ?? {}) : undefined;
+  const instance = dir && existsSync(join(dir, "instance.yaml")) ? Instance.parse(Bun.YAML.parse(readFileSync(join(dir, "instance.yaml"), "utf8")) ?? {}) : undefined;
   const catalog = s.catalog(ws);
   for (const [key, value] of Object.entries(instance?.settings ?? {})) {
     counts.legacy++;
@@ -96,7 +95,7 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
   // Apps: their definitions live in modules now; the per-app owner settings and any leftover apps.yaml entries go to the apps platform's import.
   for (const name of Object.keys(instance?.apps ?? {})) list("app_settings", name, "carried by the apps platform's legacy import (Task 7)", "app");
   const appsFile = dir && join(dir, "apps.yaml");
-  if (appsFile && existsSync(appsFile)) for (const a of AppsYaml.parse(YAML.parse(readFileSync(appsFile, "utf8")) ?? {}).apps ?? []) list("app", a.name, "an apps.yaml entry: carried by the apps platform's legacy import (Task 7)", "app");
+  if (appsFile && existsSync(appsFile)) for (const a of AppsYaml.parse(Bun.YAML.parse(readFileSync(appsFile, "utf8")) ?? {}).apps ?? []) list("app", a.name, "an apps.yaml entry: carried by the apps platform's legacy import (Task 7)", "app");
 
   await owner.tx(async (tx) => {
     for (const i of issues) await listed(tx, ws, "final", i);
@@ -147,7 +146,10 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
   const widened: string[] = [];
   // A connection some legacy agent held tools on: an agent with none of them there had none, so its new grants narrow to
   // nothing. A connection legacy never had stays as the new manifests give it.
-  const legacyConnections = new Set(Object.values(legacy.agents).flatMap((g) => Object.keys(g.tools)));
+  // Legacy's installed connections (compiled `mcp_servers`): the compiler drops an agent's empty tool list, so the grants
+  // alone cannot tell a connection with no grants from one legacy never had.
+  const installed = z.object({ mcp_servers: z.record(z.string(), z.unknown()).optional() }).parse(existsSync(join(ctx.src.root, "config/paperclip.yaml")) ? Bun.YAML.parse(readFileSync(join(ctx.src.root, "config/paperclip.yaml"), "utf8")) : {});
+  const legacyConnections = new Set([...Object.keys(installed.mcp_servers ?? {}), ...Object.values(legacy.agents).flatMap((g) => Object.keys(g.tools))]);
   for (const g of Object.values(legacy.agents)) {
     const agent = agents.get(g.key);
     if (!agent) {
@@ -249,5 +251,33 @@ export async function schedulesFinal(ctx: StepCtx): Promise<Counts> {
   await owner.tx(async (tx) => {
     for (const i of issues) await listed(tx, ws, "final", i);
   });
+  return counts;
+}
+
+// ---- agent pauses
+
+const PcPause = z.object({ id: z.string(), status: z.string(), lifecycle_holds: z.array(z.unknown()).nullable() });
+/**
+ * An agent the owner held paused in legacy stays off: Paperclip's lifecycle holds, or a terminated agent (kernel
+ * `agentPaused`), never its runtime `status` alone. Saved as the agent's `enabled` setting, after the agents step mapped it.
+ */
+export async function pausesFinal(ctx: StepCtx): Promise<Counts> {
+  const counts = empty();
+  const pc = pg.escapeIdentifier(ctx.src.pcSchema);
+  const rows = await ctx.owner.tx(async (tx) =>
+    (await tx.query(`select id::text as id, status, lifecycle_holds from ${pc}.agents`)).rows.map((r) => PcPause.parse(r)),
+  );
+  for (const a of rows) {
+    if (a.status !== "terminated" && !(a.lifecycle_holds?.length ?? 0)) continue;
+    counts.legacy++;
+    const agent = await ctx.owner.tx(async (tx) => AgentId.optional().parse((await tx.query("select new_id from cutover.idmap where workspace_id = $1 and kind = 'agent' and legacy_id = $2", [ctx.ws, a.id])).rows[0]?.new_id));
+    if (!agent) {
+      dropped(counts, "no_agent");
+      continue;
+    }
+    const r = await saveIfDiffers(ctx, { kind: "agent", agent, field: "enabled" }, false);
+    if (r === "saved" || r === "same") counts.imported++;
+    else dropped(counts, "refused");
+  }
   return counts;
 }

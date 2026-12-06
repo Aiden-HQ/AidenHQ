@@ -36,7 +36,7 @@ async function open(o: { modules?: { name: string; enabled: boolean }[]; instanc
   if (o.grants) write(join(root, "config/grants/grants.json"), JSON.stringify(o.grants));
   await w.db.owner.tx((tx) => paperclipSnapshot(tx, "cutover_pc"));
   const world = w;
-  const run = (): Promise<ImportReport> => importLegacy(world.core.store, world.db.owner, { root, pcSchema: "cutover_pc", warehouseUrl: world.db.url }, "final", { now: () => new Date(), settings: world.s, only: ["settings", "grants", "schedules", "spend"] });
+  const run = (): Promise<ImportReport> => importLegacy(world.core.store, world.db.owner, { root, pcSchema: "cutover_pc", warehouseUrl: world.db.url }, "final", { now: () => new Date(), settings: world.s, only: ["settings", "grants", "pauses", "schedules", "spend"] });
   return { w: world, mini, root, run };
 }
 
@@ -186,4 +186,17 @@ test("work.abandoned carries the dropped range", () => {
   };
   const { effects } = pendingStep(p, { kind: "enqueue", due: new Date(0), now: new Date(1) });
   expect(effects).toContainEqual({ kind: "event", event: "work.abandoned", body: { item: "work:1", from_rev: 1, to_rev: 4 } });
+});
+
+test("an agent the owner paused in legacy stays off", async () => {
+  const x = await open();
+  const held: AgentIdT = await x.w.agent("held");
+  const free: AgentIdT = await x.w.agent("free");
+  for (const [agent, holds] of [[held, ["manual"]], [free, []]] as const) {
+    const pcId = randomUUID();
+    await x.w.db.owner.pool.query("insert into cutover_pc.agents (id, name, status, lifecycle_holds) values ($1, 'a', 'paused', $2)", [pcId, JSON.stringify(holds)]);
+    await x.w.q("insert into cutover.idmap (workspace_id, kind, legacy_id, new_id) values ($1, 'agent', $2, $3)", [x.w.ws, pcId, agent]);
+  }
+  await x.run();
+  expect((await x.w.q("select key, enabled from core.agents where id = any($1) order by key", [[held, free]])).map((r) => [r.key, r.enabled])).toEqual([["free", true], ["held", false]]);
 });

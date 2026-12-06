@@ -6,7 +6,7 @@ import type { LegacySources } from "./legacy.ts";
 import type { Counts, DumpSchema, ImportReport, ImportStep, Stage } from "./step.ts";
 import type { Settings } from "../settings/index.ts";
 import { importBoard, importMarkers, importMemoryFiles, importProjects } from "./board.ts";
-import { grantsFinal, schedulesFinal, settingsFinal } from "./settings.ts";
+import { grantsFinal, pausesFinal, schedulesFinal, settingsFinal } from "./settings.ts";
 import { spendFinal } from "./spend.ts";
 import { pgDumpSchema, warehousePre, warehouseTail } from "./warehouse.ts";
 import { TASK_STEPS } from "./tasks.ts";
@@ -32,6 +32,7 @@ const STEPS: ImportStep[] = [
   ...TASK_STEPS,
   { name: "settings", stage: "final", run: settingsFinal },
   { name: "grants", stage: "final", run: grantsFinal },
+  { name: "pauses", stage: "final", run: pausesFinal },
   { name: "schedules", stage: "final", run: schedulesFinal },
   { name: "spend", stage: "final", run: spendFinal },
   { name: "markers", stage: "final", run: importMarkers },
