@@ -150,7 +150,7 @@ export function createApply({ db, codehost, launch, unit, generations, contains,
    * The apply's outcome: the first good generation after the mark whose instance contains the commit. While the unit is
    * loaded (queued behind another apply, or running) it is waited on; once it is gone with no such generation, it failed.
    */
-  async function follow(row: Row, once = false): Promise<Outcome | undefined> {
+  async function look(row: Row): Promise<Outcome | "waiting" | "unread"> {
     const sha = row.landed!, short = `\`${sha.slice(0, 9)}\``;
     const known = new Map<string, boolean>();
     const has = async (g: Generation) => {
@@ -165,38 +165,39 @@ export function createApply({ db, codehost, launch, unit, generations, contains,
         if (g.health === "good" && (await has(g))) return { ok: true, text: `Applied: generation ${g.n} runs the instance's main at \`${g.instance!.slice(0, 9)}\`, which contains ${short}${g.log ? ` (log ${g.log})` : ""}.` };
       }
     };
+    const done = await applied();
+    if (done) return done;
+    let u: Unit;
+    try {
+      u = await unit(row.unit!);
+    } catch (e) {
+      log("apply: its unit couldn't be read, trying again", { unit: row.unit, err: String((e as Error).message).slice(0, 200) });
+      return "unread";
+    }
+    // Loaded and not ended: queued behind another apply or running. (An apply launched before ops/aidenhq-apply ends
+    // loaded, active and exited.)
+    if (u.loaded && u.active !== "failed" && u.active !== "inactive" && !(u.active === "active" && u.sub === "exited")) return "waiting";
+    // Ended: its generation is in the file by now (read after the unit), the one that applied it or the one that failed.
+    const ended = await applied();
+    if (ended) return ended;
+    let last: Generation | undefined;
+    for (const g of since()) if (await has(g)) last = g;
+    if (last) return { ok: false, text: `**Landed on the instance's main (${short}), but the apply ${last.health === "pending" ? "died" : "failed"}** (generation ${last.n}: ${last.health}${last.reason ? `, ${last.reason}` : ""}${last.log ? `; log ${last.log}` : ""}).${await tailed()}` };
+    return { ok: false, text: `**Landed on the instance's main (${short}), but no apply applied it:** its unit ${row.unit} ended (or never started) and no generation since contains it; it is not started again. Run \`aidenhq-apply --wait\` on the host if it is still needed.${await tailed()}` };
+  }
+
+  /** The apply's outcome, waited for. systemd unreadable for a moment (a busy user manager, a timeout) is never an outcome: only
+   * a systemd that stays unreadable for unitWaitMs fails the record. */
+  async function follow(row: Row): Promise<Outcome> {
     let unread = 0;
     for (;;) {
-      const done = await applied();
-      if (done) return done;
-      let u: Unit;
-      try {
-        u = await unit(row.unit!);
-        unread = 0;
-      } catch (e) {
-        // systemd unreadable for a moment (a busy user manager, a timeout): never an outcome. Only a systemd that stays
-        // unreadable for unitWaitMs fails the record.
+      const o = await look(row);
+      if (typeof o === "object") return o;
+      if (o === "unread") {
         unread ||= Date.now();
-        if (Date.now() - unread >= unitWaitMs) throw e;
-        if (once) return undefined;
-        log("apply: its unit couldn't be read, trying again", { unit: row.unit, err: String((e as Error).message).slice(0, 200) });
-        await sleep(pollMs);
-        continue;
-      }
-      // Loaded and not ended: queued behind another apply or running. (An apply launched before ops/aidenhq-apply ends
-      // loaded, active and exited.)
-      if (u.loaded && u.active !== "failed" && u.active !== "inactive" && !(u.active === "active" && u.sub === "exited")) {
-        if (once) return undefined;
-        await sleep(pollMs);
-        continue;
-      }
-      // Ended: its generation is in the file by now (read after the unit), the one that applied it or the one that failed.
-      const ended = await applied();
-      if (ended) return ended;
-      let last: Generation | undefined;
-      for (const g of since()) if (await has(g)) last = g;
-      if (last) return { ok: false, text: `**Landed on the instance's main (${short}), but the apply ${last.health === "pending" ? "died" : "failed"}** (generation ${last.n}: ${last.health}${last.reason ? `, ${last.reason}` : ""}${last.log ? `; log ${last.log}` : ""}).${await tailed()}` };
-      return { ok: false, text: `**Landed on the instance's main (${short}), but no apply applied it:** its unit ${row.unit} ended (or never started) and no generation since contains it; it is not started again. Run \`aidenhq-apply --wait\` on the host if it is still needed.${await tailed()}` };
+        if (Date.now() - unread >= unitWaitMs) throw new Error(`systemd could not read ${row.unit} for ${unitWaitMs / 1000} s`);
+      } else unread = 0;
+      await sleep(pollMs);
     }
   }
 
@@ -256,7 +257,7 @@ export function createApply({ db, codehost, launch, unit, generations, contains,
         log("apply launched", { record: r.id, unit: row.unit, sha: row.landed });
       }
     }
-    return follow(row) as Promise<Outcome>;
+    return follow(row);
   }
 
   /**
@@ -266,7 +267,10 @@ export function createApply({ db, codehost, launch, unit, generations, contains,
   async function peek(r: Rec): Promise<Outcome | "running" | undefined> {
     const row = get(r.id);
     if (!row?.unit || !row.landed) return undefined;
-    return (await follow(row, true).catch(() => undefined)) ?? "running";
+    const o = await look(row).catch(() => "unread" as const);
+    if (typeof o === "object") return o;
+    // A unit systemd can't show for unitWaitMs since the claim last moved is no longer waited on: unknown, never launched again.
+    return o === "unread" && Date.now() - Date.parse(r.updated_at) >= unitWaitMs ? undefined : "running";
   }
 
   return { execute, peek };
