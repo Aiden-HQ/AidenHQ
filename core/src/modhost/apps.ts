@@ -1,3 +1,4 @@
+import type { Manifest } from "@aidenhq/core-sdk";
 import { createHash, randomBytes } from "node:crypto";
 import pg from "pg";
 import { z } from "zod";
@@ -6,14 +7,13 @@ import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { grantSourceReads } from "../sources/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolCall, ToolResult } from "../writes/index.ts";
-import { Refused } from "./declarations.ts";
-import type { Vault } from "./moddb.ts";
-import type { LoadedModule } from "./registry.ts";
 
 // The apps modules declare (phase 3b Task 9; ported from kernel/src/app-principal.ts and apps-mcp's database.ts and
 // app-sources.ts). Their rows are written with the module's other declarations; each app with `database` gets its own
 // login and schema `app_<name>`, reading only the sources it declares; an app with `calls` gets one caller credential.
 
+// The module host's vault (moddb.ts), named here structurally so this file imports nothing that imports the registry.
+type Vault = { get(name: string): string | undefined; put(name: string, value: string): void; remove(name: string): void };
 const ident = pg.escapeIdentifier;
 const PREFIX = "ahqa_";
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -28,12 +28,14 @@ const sourcesOf = (decl: Record<string, unknown>) => z.array(z.string()).catch([
 
 // ---- Declarations (in the publish transaction) ----
 
-/** Writes the module's apps: a name another module claimed is refused; an app it no longer declares is disabled. */
-export async function writeApps(tx: Tx, ws: WorkspaceId, m: LoadedModule): Promise<void> {
+type Declaring = { name: string; manifest: Manifest };
+
+/** Writes the module's apps; an app it no longer declares is disabled. A name another module claimed is refused: why. */
+export async function writeApps(tx: Tx, ws: WorkspaceId, m: Declaring): Promise<string | undefined> {
   const apps = m.manifest.apps ?? [];
   const names = apps.map((a) => a.name);
   const taken = await tx.query("select name, module from core.apps where name = any($1) and (workspace_id <> $2 or module <> $3)", [names, ws, m.name]);
-  if (taken.rows[0]) throw new Refused(`app ${String(taken.rows[0].name)} belongs to ${taken.rows[0].module === m.name ? "another workspace" : `module ${String(taken.rows[0].module)}`}: give the app another name`);
+  if (taken.rows[0]) return `app ${String(taken.rows[0].name)} belongs to ${taken.rows[0].module === m.name ? "another workspace" : `module ${String(taken.rows[0].module)}`}: give the app another name`;
   for (const a of apps) {
     await tx.query(
       `insert into core.apps (workspace_id, name, module, owner, decl) values ($1, $2, $3, $4, $5)
@@ -44,6 +46,7 @@ export async function writeApps(tx: Tx, ws: WorkspaceId, m: LoadedModule): Promi
     if (!Object.keys(a.calls ?? {}).length) await tx.query("delete from core.app_tokens where workspace_id = $1 and app = $2", [ws, a.name]);
   }
   await retractApps(tx, ws, m.name, names);
+  return undefined;
 }
 
 /** Disables the module's apps (all, or every one not in `keep`) and drops their credentials. */
@@ -126,7 +129,7 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
     login: loginOf,
     password,
     /** After a module's publish: each enabled app's login and schema, and a credential for each app that calls connections. */
-    async provision(m: LoadedModule): Promise<void> {
+    async provision(m: Declaring): Promise<void> {
       for (const a of await rows("and module = $2 and enabled", [m.name])) {
         if (a.decl.database === "warehouse") await provisionDb(a.name);
         if (!Object.keys(callsOf(a.decl)).length) {
