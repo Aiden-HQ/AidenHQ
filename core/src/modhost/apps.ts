@@ -146,17 +146,24 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
      * any other. Run after a publish (an app's sources changed) and after the sources' schemas apply (their views changed).
      */
     async reconcile(): Promise<void> {
-      const loaded = new Set((await o.store.pool.query("select name from core.modules where workspace_id = $1 and state = 'loaded' and enabled", [o.ws])).rows.map((r) => String(r.name)));
       const admin = o.admin();
+      // One reconcile at a time per workspace, reading the declarations under the lock: a pass that read an older
+      // declaration can never apply it after a newer pass revoked it.
+      const lock = await admin.pool.connect();
       try {
+        await lock.query("select pg_advisory_lock(hashtext('core.apps.reconcile:' || $1))", [o.ws]);
+        const loaded = new Set((await lock.query("select name from core.modules where workspace_id = $1 and state = 'loaded' and enabled", [o.ws])).rows.map((r) => String(r.name)));
+        const apps = (await lock.query("select name, module, owner, decl, enabled from core.apps where workspace_id = $1", [o.ws])).rows.map((r) => AppRow.parse(r));
         // Every app that ever had a login: one whose app dropped `database` or `sources` loses its grants too.
-        for (const a of await rows("", [])) {
+        for (const a of apps) {
           const role = await loginOf(a.name);
-          const exists = await admin.pool.query("select 1 from pg_roles where rolname = $1", [role]);
+          const exists = await lock.query("select 1 from pg_roles where rolname = $1", [role]);
           if (!exists.rowCount) continue;
           await grantSourceReads(admin, o.ws, role, a.enabled && loaded.has(a.module) ? sourcesOf(a.decl) : []);
         }
       } finally {
+        await lock.query("select pg_advisory_unlock(hashtext('core.apps.reconcile:' || $1))", [o.ws]).catch(() => undefined);
+        lock.release();
         await admin.close();
       }
     },
@@ -173,7 +180,7 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
            join core.apps a on a.workspace_id = t.workspace_id and a.name = t.app and a.enabled
            join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
            left join core.agents g on g.workspace_id = a.workspace_id and g.key = a.owner
-         where t.workspace_id = $1 and t.hash = $2 for share of t, a`,
+         where t.workspace_id = $1 and t.hash = $2 for share of a`,
         [o.ws, hash],
       );
       const r = found[0];
@@ -253,12 +260,13 @@ export function mountAppCalls(http: Http, d: AppCalls): void {
       if (!request) return rpcError(id, "a write carries _meta.idempotency_key: the app's own id for this request", {}, -32602);
       let raced: unknown;
       out = await d.write({ ...call, ...by, authority: "external", key: request, app: { name: who.app, live } }).catch((err: unknown): ToolResult => {
+        // Two calls with one request id: the one that lost the claim answers with the record the winner is sending.
+        if (!(err instanceof Error && /moved away from \w+ concurrently$/.test(err.message))) throw err;
         raced = err;
         return { kind: "refused", code: "in_flight", why: "this request is being sent by another call right now: read its record" };
       });
       const rec = await d.store.pool.query("select id from core.writes where workspace_id = $1 and effect_key = $2", [d.ws, d.effectKey(who.app, request)]);
       if (rec.rows[0]) headers["x-aidenhq-record"] = String(rec.rows[0].id);
-      // Only a lost claim race is answered this way; anything else is the kernel's own failure.
       else if (raced) throw raced;
     }
     switch (out.kind) {

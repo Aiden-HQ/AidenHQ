@@ -649,7 +649,8 @@ function mapMisc(L: Obj, f: Findings, out: Obj): void {
   if (L.journeys !== undefined) f.note(["journeys"], "journeys correlate by subject, head and parent fields now", "add the head and parent field names each journey reads (code host task)");
   if (L.apps !== undefined) {
     f.note(["apps"], "apps are carried as declared; their code folder moves with the apps platform port", "port the app folder with the apps platform");
-    out.apps = list(L.apps).map((a, i) => (isObj(a) ? mapApp(a, ["apps", i], f) : a));
+    // A malformed list is kept as written, so the schema names it.
+    out.apps = Array.isArray(L.apps) ? L.apps.map((a: unknown, i) => (isObj(a) ? mapApp(a, ["apps", i], f) : a)) : L.apps;
   }
   for (const k of ["facts", "stages"]) if (L[k] !== undefined) f.note([k], `${k} are retired: Flow's Stages tab is gone`, "journeys carry the grouping");
   if (L.writes !== undefined) f.note(["writes"], `write kinds ${Object.keys(isObj(L.writes) ? L.writes : {}).join(", ")} are retired with the approval-card trust model`, "every write tool declares sends; an AI review covers destructive ones");
