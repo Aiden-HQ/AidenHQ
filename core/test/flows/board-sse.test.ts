@@ -26,7 +26,9 @@ function tap(res: Response) {
     }
   })();
   const frames = () => text.split("\n\n").filter((f) => f.includes("event: ") && !f.startsWith("event: ping")).map((f) => Object.fromEntries(f.split("\n").map((l) => [l.slice(0, l.indexOf(": ")), l.slice(l.indexOf(": ") + 2)])));
-  return { frames, raw: () => text, stop: () => void reader.cancel() };
+  // Resolves once the stream has named its starting position, i.e. it has joined and will see every later event.
+  const joined = () => until("joined", async () => (/^id: \d+$/m.test(text) ? true : undefined));
+  return { frames, raw: () => text, joined, stop: () => void reader.cancel() };
 }
 
 async function setup() {
@@ -57,7 +59,7 @@ test("a comment reaches an open stream as tasks and home", async () => {
   const a = req();
   const s = tap(hub.stream(a.r, ws, yes));
   try {
-    await hub.ready;
+    await s.joined();
     await emit("comment.added", "c1", t);
     await emit("test.other", "o1");
     const got = await until("frames", async () => (s.frames().length >= 2 ? s.frames() : undefined));
@@ -82,7 +84,7 @@ test("reconnect resumes from Last-Event-ID", async () => {
   const first = req();
   const s1 = tap(hub.stream(first.r, ws, yes));
   try {
-    await hub.ready;
+    await s1.joined();
     await emit("attempt.started", "a1");
     await emit("attempt.done", "a2");
     await until("two", async () => (s1.frames().filter((f) => f.event === "fleet").length === 2 ? true : undefined));
@@ -213,7 +215,7 @@ test("a stream joining while the last one leaves still gets live events", async 
   const a = req();
   const sa = tap(hub.stream(a.r, ws, yes));
   try {
-    await hub.ready;
+    await sa.joined();
     await emit("attempt.started", "x1");
     await until("a joined", async () => (sa.frames().length ? true : undefined));
     // Hold B inside its join (its catch-up read waits on this lock) while A, the room's last stream, leaves.

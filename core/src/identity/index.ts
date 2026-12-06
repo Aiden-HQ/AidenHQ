@@ -269,7 +269,11 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
     async revokeMcpClient(user: UserId, id: string): Promise<boolean> {
       if (!z.uuid().safeParse(id).success) return false;
       return store.tx(async (tx) => {
-        const { rows } = await tx.query(`delete from auth.oauth_consent where id = $1 and "userId" = $2 returning "clientId"`, [id, user]);
+        // Every consent row of that client goes: Better Auth may have stored two for overlapping first approvals.
+        const { rows } = await tx.query(
+          `delete from auth.oauth_consent where "userId" = $2 and "clientId" = (select "clientId" from auth.oauth_consent where id = $1 and "userId" = $2) returning "clientId"`,
+          [id, user],
+        );
         if (!rows[0]) return false;
         await tx.query(`delete from auth.oauth_access_token where "userId" = $1 and "clientId" = $2`, [user, rows[0].clientId]);
         await tx.query(`delete from auth.oauth_refresh_token where "userId" = $1 and "clientId" = $2`, [user, rows[0].clientId]);

@@ -90,7 +90,7 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
     signIn: (who) =>
       d.identity.oidcSession(d.ws, who, async (tx) => {
         const p = await d.login(tx, d.ws);
-        return p.oidc && p.issuer === who.issuer && p.ownerSubject === who.subject && (who.mfa || !p.requireMfa);
+        return p.oidc && p.issuer === who.issuer && p.clientId === who.clientId && p.ownerSubject === who.subject && (who.mfa || !p.requireMfa);
       }),
     ...(d.oidcExecute ? { execute: d.oidcExecute } : {}),
   });

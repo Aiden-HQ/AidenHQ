@@ -223,6 +223,8 @@ test("a native MCP client authorizes and calls a tool", async () => {
   // The client shows on the account page; revoking it ends its token at once.
   const { clients } = await (await b.at("/api/mcp-clients", { headers: { cookie } })).json();
   expect(clients).toHaveLength(1);
+  // A second consent row for the same client (overlapping first approvals) goes with it.
+  await b.w.db.owner.tx((tx) => tx.query(`insert into auth.oauth_consent ("clientId", "userId", scopes, "createdAt", "updatedAt") select "clientId", "userId", scopes, now(), now() from auth.oauth_consent`));
   expect((await b.post(`/api/mcp-clients/${clients[0].id}`, cookie, {}, "DELETE")).status).toBe(200);
   expect((await callMcp(b, token)).status).toBe(401);
   // A code consented to before the client was revoked gets no use after it.
@@ -337,6 +339,11 @@ test("an existing OIDC owner signs in", async () => {
   const moved = await attempt();
   expect([moved.r.status, session(moved.r)]).toEqual([403, []]);
   await b.row("oidc_owner_subject", "owner-sub");
+  // A token checked against the old client, once the rows name another.
+  await b.row("oidc_client_id", "another-client");
+  const otherClient = await attempt();
+  expect([otherClient.r.status, session(otherClient.r)]).toEqual([403, []]);
+  await b.row("oidc_client_id", CLIENT.clientId);
   b.settings.set("oidc_require_mfa", false);
   issuer.next.amr = ["pwd"];
   const stale = await attempt();

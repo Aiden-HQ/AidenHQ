@@ -17,8 +17,9 @@ type OidcDeps = {
   // Read on every start and callback: the settings live, the vault's `oidc_client_secret` and `relay_key`.
   settings(): OidcSettings | undefined;
   secret(name: "oidc_client_secret" | "relay_key"): string;
-  // `mfa`: whether the ID token records a second factor, for a recheck against the policy at issue.
-  signIn(who: { issuer: string; subject: string; mfa: boolean }): Promise<{ cookie: string } | Refusal>;
+  // `mfa`: whether the ID token records a second factor; `clientId`: the audience it was checked against. Both are
+  // rechecked against the policy at issue.
+  signIn(who: { issuer: string; subject: string; clientId: string; mfa: boolean }): Promise<{ cookie: string } | Refusal>;
   now?(): number;
   // openid-client request options (tests only: the in-test issuer speaks http).
   execute?: client.DiscoveryRequestOptions["execute"];
@@ -129,7 +130,7 @@ export function createOidc(o: OidcDeps) {
       if (!claims.success || claims.data.iss !== r.s.issuer || claims.data.sub !== r.s.ownerSubject) return no(403, "forbidden", "this account can't sign in here");
       const mfa = secondFactor(claims.data.amr, claims.data.acr);
       if (r.s.requireMfa && !mfa) return no(403, "forbidden", "sign-in needs a second factor: this provider didn't record one for this session");
-      const made = await o.signIn({ issuer: r.s.issuer, subject: claims.data.sub, mfa });
+      const made = await o.signIn({ issuer: r.s.issuer, subject: claims.data.sub, clientId: r.s.clientId, mfa });
       if ("kind" in made) return no(403, "forbidden", "this account can't sign in here");
       return { cookie: made.cookie, next: attempt.data.next };
     },
