@@ -31,7 +31,7 @@ test("a poll baselines quietly, then posts a mention once, and a page first watc
     if (tool === "notion-get-self") return text(self);
     if (tool === "notion-get-users") return text({ results: [{ id: "ABCD-1234", name: "Sam", email: "sam@example.com", type: "person" }] });
     if (tool === "notion-search") return text({ results: pages });
-    if (tool === "notion-list-recent-pages") { if (recent === "gone") throw new Error("not in this connection's tool list"); return text({ results: [] }); }
+    if (tool === "notion-list-recent-pages") { if (recent === "gone") return { content: [{ type: "text", text: "notion doesn't offer notion-list-recent-pages on this connection" }], isError: true }; return text({ results: [] }); }
     if (tool === "notion-get-comments") return text(bodies[String(args.page_id)]!);
     throw new Error(`unexpected ${tool}`);
   };

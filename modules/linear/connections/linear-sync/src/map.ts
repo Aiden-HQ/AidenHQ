@@ -43,7 +43,10 @@ export function page<T>(tool: string, j: Record<string, unknown>, key: string, o
 }
 
 export type Person = { id: string; name: string | null; email: string | null; handle: string | null };
-const person = (x: any): Person | undefined => (typeof x === "string" ? { id: x, name: x, email: null, handle: null } : x && str(x.id) ? { id: x.id, name: str(x.name) ?? null, email: str(x.email) ?? null, handle: str(x.displayName) ?? null } : undefined);
+/** A person as an object with an id; a bare string is a name, never an id. */
+const person = (x: any): Person | undefined => (x && typeof x === "object" && str(x.id) ? { id: x.id, name: str(x.name) ?? null, email: str(x.email) ?? null, handle: str(x.displayName) ?? null } : undefined);
+/** The explicit `<field>Id` wins; else the object's id. The name is the object's, or the field when it is a string. */
+const who = (x: any, field: string) => ({ id: str(x?.[`${field}Id`]) ?? person(x?.[field])?.id ?? null, name: typeof x?.[field] === "string" ? (x[field] as string) : person(x?.[field])?.name ?? str(x?.[`${field}Name`]) ?? null });
 
 export function parseMe(j: Record<string, unknown>): Person & { email: string } {
   const me = person(j.user ?? j);
@@ -55,11 +58,11 @@ export type Issue = { issue_id: string; identifier: string; title: string | null
 export function issue(tool: string, x: any, i: number): Issue {
   const id = str(x?.id), identifier = str(x?.identifier);
   if (!id || !identifier) throw new ShapeError(`${tool}: issue ${i} has no id or identifier`);
-  const a = person(x.assignee) ?? (str(x.assigneeId) ? { id: x.assigneeId as string, name: str(x.assignee) ?? null, email: null, handle: null } : undefined);
+  const a = who(x, "assignee"), cr = who(x, "creator");
   return {
     issue_id: id, identifier, title: str(x.title) ?? null, description: str(x.description) ?? null, status: nameOf(x.status ?? x.state) ?? null,
-    priority: nameOf(x.priority) ?? (typeof x.priority === "number" ? String(x.priority) : null), assignee_id: a?.id ?? str(x.assigneeId) ?? null, assignee: a?.name ?? str(x.assigneeName) ?? null,
-    creator_id: person(x.creator)?.id ?? str(x.creatorId) ?? null, team: nameOf(x.team) ?? str(x.teamKey) ?? null, project: nameOf(x.project) ?? null,
+    priority: nameOf(x.priority) ?? (typeof x.priority === "number" ? String(x.priority) : null), assignee_id: a.id, assignee: a.name,
+    creator_id: cr.id, team: nameOf(x.team) ?? str(x.teamKey) ?? null, project: nameOf(x.project) ?? null,
     labels: Array.isArray(x.labels) ? x.labels.map((l: unknown) => nameOf(l)).filter((l: string | undefined): l is string => Boolean(l)) : [],
     created_at_src: str(x.createdAt) ? iso(tool, `issue ${identifier} createdAt`, x.createdAt) : null, source_updated_at: iso(tool, `issue ${identifier} updatedAt`, x.updatedAt), url: str(x.url) ?? null,
   };
@@ -69,8 +72,8 @@ export type Comment = { comment_id: string; body: string; author_id: string | nu
 export function comment(tool: string, x: any, i: number): Comment {
   const id = str(x?.id);
   if (!id) throw new ShapeError(`${tool}: comment ${i} has no id`);
-  const a = person(x.user ?? x.author) ?? (str(x.userId) ? { id: x.userId as string, name: null, email: null, handle: null } : undefined);
-  return { comment_id: id, body: str(x.body) ?? "", author_id: a?.id ?? null, author: a?.name ?? null, created_at: iso(tool, `comment ${id} createdAt`, x.createdAt), url: str(x.url) ?? null };
+  const a = who(x, "user"), au = who(x, "author");
+  return { comment_id: id, body: str(x.body) ?? "", author_id: a.id ?? au.id, author: a.name ?? au.name, created_at: iso(tool, `comment ${id} createdAt`, x.createdAt), url: str(x.url) ?? null };
 }
 
 export type Project = { project_id: string; name: string | null; state: string | null; lead: string | null; target_date: string | null; url: string | null; source_updated_at: string | null };

@@ -5,7 +5,7 @@
 import type { Logger } from "pino";
 import { capText, SourceStore, tableDdl, USERS, type Row, type Table } from "@aidenhq/sdk/source-store";
 import { commentsEvent } from "./events.js";
-import { commentSignal, jsonOf, parseHits, parseSelf, parseUsers, textOf, type Hit, type Self, type ToolResult } from "./map.js";
+import { commentSignal, jsonOf, parseHits, parseSelf, parseUsers, ShapeError, textOf, type Hit, type Self, type ToolResult } from "./map.js";
 
 export type Call = (tool: string, args: Record<string, unknown>) => Promise<ToolResult>;
 export type Post = (event: ReturnType<typeof commentsEvent>) => void;
@@ -48,7 +48,7 @@ const WATCH = 50;
 const COMMENT_READS = 100;
 
 /** How the connector or Notion says a tool isn't in this connection (a workspace admin's selected list, or a grant). */
-const UNAVAILABLE = /unknown tool|no such tool|tool .*not (found|available|enabled|listed)|not in this connection|isn't granted|not granted|forbidden/i;
+const UNAVAILABLE = /doesn't offer|does not offer|unknown tool|no such tool|tool .*not (found|available|enabled|listed)|not in this connection|isn't granted|not granted|forbidden/i;
 const when = (v: string | null) => (v && Number.isFinite(Date.parse(v)) ? new Date(v).toISOString() : null);
 
 export async function syncNotion(store: SourceStore, call: Call, post: Post, log: Pick<Logger, "warn" | "info">): Promise<number> {
@@ -72,14 +72,16 @@ export async function syncNotion(store: SourceStore, call: Call, post: Post, log
   const edited = parseHits("notion-search", jsonOf("notion-search", await call("notion-search", { query: "", filters: { edited_by_user_ids: ["me"] }, sort: "last_edited", page_size: WATCH })));
   // A plan without editor filters or date sorting drops them and answers a notice: not a failure, but visible in the pass record.
   if (edited.notices.length) await store.gap("notion", "pages", `notion-search dropped options: ${edited.notices.join("; ")}`);
-  // A workspace-owned connection's admin may leave this tool out: the edited pages are still watched, and the pass record says what is missing.
-  // Only an answer that says the tool isn't there is tolerated; a timeout or any other failure fails the pass, so a baseline never completes without it.
-  const recent = await call("notion-list-recent-pages", { limit: WATCH }).then((r) => parseHits("notion-list-recent-pages", jsonOf("notion-list-recent-pages", r)), async (e) => {
-    if (!UNAVAILABLE.test(String((e as Error).message))) throw e;
+  // A workspace-owned connection's admin may leave this tool out (the connector answers an error result saying it doesn't offer it): the edited pages are still
+  // watched, and the pass record says what is missing. Any other failure, a timeout included, fails the pass, so a baseline never completes without it.
+  let recent: Hit[] = [];
+  try {
+    recent = parseHits("notion-list-recent-pages", jsonOf("notion-list-recent-pages", await call("notion-list-recent-pages", { limit: WATCH }))).hits;
+  } catch (e) {
+    if (e instanceof ShapeError || !UNAVAILABLE.test(String((e as Error).message))) throw e;
     await store.gap("notion", "pages", `notion-list-recent-pages unavailable: ${String((e as Error).message).slice(0, 200)}`);
-    return { hits: [] as Hit[], notices: [] };
-  });
-  for (const h of [...edited.hits, ...recent.hits]) if (!watched.has(h.id)) watched.set(h.id, h);
+  }
+  for (const h of [...edited.hits, ...recent]) if (!watched.has(h.id)) watched.set(h.id, h);
 
   let reads = 0;
   for (const h of watched.values()) {

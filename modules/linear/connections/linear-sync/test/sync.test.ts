@@ -22,7 +22,7 @@ function fakeStore() {
 }
 
 const me = { id: "u-me", name: "Sam Lee", email: "sam@example.com", displayName: "sam" };
-const issue = (id: string, assignee: string, updatedAt: string) => ({ id, identifier: id.toUpperCase(), title: `T ${id}`, status: "Todo", assignee: { id: assignee, name: "x" }, creatorId: "u2", team: "ENG", createdAt: "2026-11-01T00:00:00Z", updatedAt, url: `https://linear.app/i/${id}` });
+const issue = (id: string, assignee: string, updatedAt: string, createdAt = "2026-11-01T00:00:00Z") => ({ id, identifier: id.toUpperCase(), title: `T ${id}`, status: "Todo", assignee: "Sam Lee", assigneeId: assignee, creatorId: "u2", team: "ENG", createdAt, updatedAt, url: `https://linear.app/i/${id}` });
 const text = (v: unknown) => ({ content: [{ type: "text", text: `UNTRUSTED CONTENT\n<untrusted-data source="linear">\n${JSON.stringify(v)}\n</untrusted-data>` }] });
 
 test("a poll baselines quietly, then posts an assignment and a new comment once each, through fenced answers", async () => {
@@ -37,10 +37,11 @@ test("a poll baselines quietly, then posts an assignment and a new comment once 
 
   await pass(now);
   expect(posted).toEqual([]);
-  issues = [issue("eng-1", me.id, "2026-12-06T12:30:00Z"), issue("eng-2", me.id, "2026-12-06T12:31:00Z")];
+  issues = [issue("eng-1", me.id, "2026-12-06T12:30:00Z"), issue("eng-2", me.id, "2026-12-06T12:31:00Z", "2026-12-06T12:10:00Z"), issue("eng-3", me.id, "2026-12-06T12:32:00Z")];
   comments = [{ id: "c1", body: "ping @sam", userId: "u2", createdAt: "2026-12-06T12:20:00Z" }, { id: "c0", body: "old", userId: "u2", createdAt: "2026-10-01T00:00:00Z" }];
   await pass(now + 3_600_000);
   expect(posted.map((e) => e.id).sort()).toEqual(["assigned:eng-2:2026-12-06T12:31:00.000Z", "comment:c1"]);
+  // eng-3 is old and first seen now (it was outside the baseline): its title edit is not a new assignment.
   await pass(now + 3_900_000);
   expect(posted).toHaveLength(2);
 });

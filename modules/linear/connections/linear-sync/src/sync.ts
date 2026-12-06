@@ -50,7 +50,7 @@ COMMENT ON VIEW src_linear.changes IS 'Field changes after the baseline: entity 
 COMMENT ON TABLE src_linear.users IS 'Linear people by user id: name, handle and email, from list_users.';
 GRANT SELECT ON src_linear.issues, src_linear.comments, src_linear.projects, src_linear.cycles, src_linear.changes, src_linear.users TO agents_open;`;
 
-const BASELINE_DAYS = 30, LATE_WINDOW_H = 2, PAGE = 50, COMMENT_READS = 100;
+const BASELINE_DAYS = 30, LATE_WINDOW_H = 2, PAGE = 50;
 
 async function all<T>(fetch: (cursor?: string) => Promise<Page<T>>): Promise<T[]> {
   const out: T[] = [];
@@ -83,25 +83,25 @@ export async function syncLinear(store: SourceStore, call: Call, post: Post, log
   const since = st.cursor ? Date.parse(st.cursor) : now - BASELINE_DAYS * 86_400_000;
   const window = `-PT${Math.ceil((now - since) / 3_600_000) + LATE_WINDOW_H}H`;
   const issues = await all(async (cursor) => page("list_issues", jsonOf("list_issues", await call("list_issues", { updatedAt: window, orderBy: "updatedAt", limit: PAGE, ...(cursor ? { cursor } : {}) })), "issues", (x, i) => issue("list_issues", x, i)));
-  let newest = st.cursor ?? new Date(since).toISOString();
   const mine: Issue[] = [];
+  // News is only what came after the baseline pass (its time, saved once).
+  const base = await store.scope("comments_baseline");
+  if (baseline) await store.saveScope("comments_baseline", new Date(now).toISOString(), true);
+  const baselineAt = base.cursor ? Date.parse(base.cursor) : now;
   for (const i of issues) {
-    // The event first (its id names this state of the issue, so a repeat is a duplicate the kernel drops), then the row that remembers it.
+    // An assignment is a changed assignee on a row we hold, or an issue created after the baseline: an old issue we hold no row for (it fell outside
+    // the baseline) was not assigned just now. The event goes first (its id names this state of the issue, so a repeat is a duplicate the kernel drops), then the row.
     if (!baseline && i.assignee_id === me.id) {
-      const prior = await store.pool.query(`SELECT assignee_id FROM src_linear.issue WHERE issue_id = $1`, [i.issue_id]);
-      if (prior.rows[0]?.assignee_id !== me.id) post(assignedEvent(i));
+      const prior = (await store.pool.query(`SELECT assignee_id FROM src_linear.issue WHERE issue_id = $1`, [i.issue_id])).rows[0] as { assignee_id: string | null } | undefined;
+      if (prior ? prior.assignee_id !== me.id : Date.parse(i.created_at_src ?? "") >= baselineAt) post(assignedEvent(i));
     }
     await put(ISSUE, i);
     if (i.assignee_id === me.id || i.creator_id === me.id) mine.push(i);
-    if (Date.parse(i.source_updated_at) > Date.parse(newest)) newest = i.source_updated_at;
   }
 
-  // Every owned issue changed in this window is scanned (a cap would let later ones age out of the overlap unread); only the baseline's history is bounded.
-  // News is also only what came after the baseline pass (saved once): an owned issue the baseline's cap skipped keeps its older comments in the warehouse alone.
-  const base = await store.scope("comments_baseline");
-  if (baseline) await store.saveScope("comments_baseline", new Date(now).toISOString(), true);
-  const fromTime = Math.max(since - LATE_WINDOW_H * 3_600_000, base.cursor ? Date.parse(base.cursor) : 0);
-  for (const i of baseline ? mine.slice(0, COMMENT_READS) : mine) {
+  // Every owned issue changed in this window is scanned, the baseline's too (a cap would leave later ones unread once they age out of the overlap).
+  const fromTime = Math.max(since - LATE_WINDOW_H * 3_600_000, baselineAt);
+  for (const i of mine) {
     for (const c of await all(async (cursor) => page("list_comments", jsonOf("list_comments", await call("list_comments", { issueId: i.issue_id, ...(cursor ? { cursor } : {}) })), "comments", (x, n) => comment("list_comments", x, n)))) {
       const known = await store.pool.query(`SELECT 1 FROM src_linear.comment WHERE comment_id = $1`, [c.comment_id]);
       // News is a comment made inside the window: an issue newly assigned to the owner brings its older discussion to the warehouse alone.
@@ -109,7 +109,8 @@ export async function syncLinear(store: SourceStore, call: Call, post: Post, log
       await put(COMMENT, { comment_id: c.comment_id, issue_id: i.issue_id, identifier: i.identifier, team: i.team, author_id: c.author_id, author: c.author, body: c.body, created_at: c.created_at, url: c.url });
     }
   }
-  await store.saveScope("issues", newest, true);
+  // The cursor is where this pass started, never the newest item it saw: the next pass re-reads the overlap behind it, so an update the vendor's list showed late is still read.
+  await store.saveScope("issues", new Date(now).toISOString(), true);
   log.info({ issues: issues.length, mine: mine.length, written }, "src_linear pass");
   return written;
 }
