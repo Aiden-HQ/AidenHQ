@@ -37,6 +37,7 @@ describe("projects, markers, memory and Board state", () => {
            values ($1, $2, $3, 't', $4, $5, '{"kind":"system"}', 'owner')`,
           [ws, id, n, user ? null : agent, user],
         );
+      await tx.query("insert into cutover.idmap (workspace_id, kind, legacy_id, new_id) values ($1, 'user', 'legacy-owner', $2)", [ws, owner]);
       for (const k of ["mine", "theirs"] as const) await tx.query("insert into cutover.idmap (workspace_id, kind, legacy_id, new_id) values ($1, 'task', $2, $3)", [ws, issues[k], tasks[k]]);
       await paperclipSnapshot(tx, "cutover_pc");
       await tx.query("insert into cutover_pc.projects (id, name) values (gen_random_uuid(), 'AidenHQ'), (gen_random_uuid(), 'Personal')");
@@ -51,8 +52,10 @@ describe("projects, markers, memory and Board state", () => {
     mini.insert("data/board/board.sqlite", "placements", { issue_id: issues.mine, bucket: "today", rank: 2.5, updated_at: "2026-12-01T00:00:00Z" });
     mini.insert("data/board/board.sqlite", "placements", { issue_id: issues.theirs, bucket: "today", rank: 1, updated_at: "2026-12-01T00:00:00Z" });
     mini.insert("data/board/board.sqlite", "seen", { issue_id: issues.mine, seen_at: "2026-12-05T10:00:00Z" });
-    mini.insert("data/board/board.sqlite", "home_snoozes", { account_id: "a", item_id: issues.mine, until: "2026-12-20T00:00:00Z" });
-    mini.insert("data/board/board.sqlite", "home_snoozes", { account_id: "a", item_id: issues.theirs, until: "2026-12-01T00:00:00Z" });
+    mini.insert("data/board/board.sqlite", "home_snoozes", { account_id: "legacy-owner", item_id: issues.mine, until: "2026-12-20T00:00:00Z" });
+    mini.insert("data/board/board.sqlite", "home_snoozes", { account_id: "legacy-owner", item_id: issues.theirs, until: "2026-12-01T00:00:00Z" });
+    mini.insert("data/board/board.sqlite", "home_snoozes", { account_id: "legacy-owner", item_id: `${issues.theirs}:2026-12-01`, until: "2026-12-20T00:00:00Z" });
+    mini.insert("data/board/board.sqlite", "home_snoozes", { account_id: "someone-else", item_id: issues.theirs, until: "2026-12-20T00:00:00Z" });
     const memDir = join(mini.root, "data/kernel/memory/agents");
     mkdirSync(memDir, { recursive: true });
     const long = `${"word ".repeat(120)}end`;

@@ -145,6 +145,9 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
   const plan: { agent: AgentId; connection: string; tools: string[]; key: string }[] = [];
   const issues: { kind: string; ref: string; why: string }[] = [];
   const widened: string[] = [];
+  // A connection some legacy agent held tools on: an agent with none of them there had none, so its new grants narrow to
+  // nothing. A connection legacy never had stays as the new manifests give it.
+  const legacyConnections = new Set(Object.values(legacy.agents).flatMap((g) => Object.keys(g.tools)));
   for (const g of Object.values(legacy.agents)) {
     const agent = agents.get(g.key);
     if (!agent) {
@@ -165,6 +168,10 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
         }
         (mine.get(to.connection) ?? mine.set(to.connection, new Set()).get(to.connection))?.add(to.tool);
       }
+    }
+    for (const [k] of held) {
+      const [a, connection = ""] = k.split("\0");
+      if (a === agent && legacyConnections.has(connection) && !mine.has(connection)) mine.set(connection, new Set());
     }
     for (const [connection, tools] of mine) {
       const has = held.get(`${agent}\0${connection}`) ?? new Set<string>();
@@ -191,7 +198,7 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
 
 // ---- schedules
 
-const PcRoutine = z.object({ id: z.string(), status: z.string(), last_fired: z.date().nullable(), paused_trigger: z.boolean() });
+const PcRoutine = z.object({ id: z.string(), status: z.string(), last_fired: z.date().nullable() });
 // A routine with no cron (an event or after-connect routine) has no slot to carry.
 const SchedRow = z.object({ id: z.uuid(), cron: z.string().nullable(), tz: z.string().nullable() });
 
@@ -210,8 +217,7 @@ export async function schedulesFinal(ctx: StepCtx): Promise<Counts> {
     (
       await tx.query(
         `select r.id::text as id, r.status,
-                (select max(t.last_fired_at) from ${pc}.routine_triggers t where t.routine_id = r.id and t.kind = 'schedule') as last_fired,
-                coalesce((select bool_and(not t.enabled) from ${pc}.routine_triggers t where t.routine_id = r.id and t.kind = 'schedule'), false) as paused_trigger
+                (select max(t.last_fired_at) from ${pc}.routine_triggers t where t.routine_id = r.id and t.kind = 'schedule') as last_fired
          from ${pc}.routines r`,
       )
     ).rows.map((x) => PcRoutine.parse(x)),
@@ -228,7 +234,9 @@ export async function schedulesFinal(ctx: StepCtx): Promise<Counts> {
       continue;
     }
     const s = SchedRow.parse(sched);
-    if (r.status === "paused" || r.paused_trigger) {
+    // Only the owner's pause carries: legacy also disabled triggers while a needed connection was missing, which the new
+    // scheduler decides by itself.
+    if (r.status === "paused") {
       const out = await saveIfDiffers(ctx, { kind: "schedule", schedule: s.id, field: "paused" }, true);
       if (typeof out === "object" && "refused" in out) issues.push({ kind: "schedule", ref: routineKey, why: out.refused });
     }

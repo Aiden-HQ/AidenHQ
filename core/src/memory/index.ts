@@ -152,7 +152,8 @@ export async function importMemory(tx: Tx, ws: WorkspaceId, agent: AgentId, fact
     if (fact.length > FACT_MAX) {
       cut.push(fact.slice(0, 60));
       const head = fact.slice(0, FACT_MAX);
-      fact = head.slice(0, Math.max(head.lastIndexOf(" "), 1)).trimEnd();
+      const space = head.lastIndexOf(" ");
+      fact = (space > 0 ? head.slice(0, space) : head).trimEnd();
     }
     if (!fact || live.has(norm(fact))) continue;
     live.add(norm(fact));

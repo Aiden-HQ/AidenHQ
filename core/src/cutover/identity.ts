@@ -1,3 +1,6 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { symmetricEncrypt } from "better-auth/crypto";
 import { z } from "zod";
 import { UserId, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
@@ -25,7 +28,9 @@ const User = z.object({
   twoFactorEnabled: flag,
   owner: flag,
 });
-const Credential = z.object({ userId: z.string(), password: z.string().min(1), createdAt: legacyTime, updatedAt: legacyTime });
+// Legacy hashed with argon2id only (@node-rs/argon2); any other format is a row legacy itself would not accept.
+const Credential = z.object({ userId: z.string(), accountId: z.string(), password: z.string().min(1), createdAt: legacyTime, updatedAt: legacyTime });
+const ARGON2ID = /^\$argon2id\$v=19\$m=\d+,t=\d+,p=\d+\$[A-Za-z0-9+/]+\$[A-Za-z0-9+/]+$/;
 const OtherAccount = z.object({ userId: z.string(), providerId: z.string() });
 const TwoFactor = z.object({
   userId: z.string(),
@@ -44,7 +49,8 @@ const read = (root: string): Promise<Rows> =>
     if (!db) throw new Error(`identity: ${AUTH_DB} is missing, so legacy has no owner to import`);
     return {
       users: db.rows(User, `select id, name, email, emailVerified, image, createdAt, updatedAt, banned, banExpires, twoFactorEnabled, owner from "user" order by id`),
-      credentials: db.rows(Credential, `select userId, password, createdAt, updatedAt from account where providerId = 'credential' and password is not null`),
+            // Legacy sign-in matches a credential by both ids; a row whose ids differ never signed anyone in.
+      credentials: db.rows(Credential, `select userId, accountId, password, createdAt, updatedAt from account where providerId = 'credential' and password is not null and accountId = userId`),
       others: db.rows(OtherAccount, `select userId, providerId from account where providerId <> 'credential' or password is null`),
       twoFactors: db.rows(TwoFactor, `select userId, secret, backupCodes, verified, failedVerificationCount, lockedUntil from twoFactor`),
     };
@@ -78,9 +84,15 @@ export async function importIdentity(ctx: IdentityCtx): Promise<{ legacy: number
   const credential = one(credentials, picked.id);
   const totp = one(twoFactors, picked.id);
   if (!user || !credential || !totp) throw new Error("identity: the picked owner's rows changed while reading");
+  if (!ARGON2ID.test(credential.password)) throw new Error("identity: the legacy owner's password hash is not the argon2id legacy writes");
+  // Legacy refused backup codes at sign-in, so the owner never relied on them: the import carries none (an empty list,
+  // encrypted under the same secret), and the owner issues fresh ones in the new core.
+  const secretFile = join(ctx.src.root, "data/kernel/auth/auth.secret");
+  if (!existsSync(secretFile)) throw new Error("identity: data/kernel/auth/auth.secret is missing");
+  const backupCodes = await symmetricEncrypt({ key: readFileSync(secretFile, "utf8").trim(), data: "[]" });
 
   await ctx.owner.tx(async (tx) => {
-    await upsertMapped(tx, ctx.ws, KIND.user, user.id, async () => {
+    const mappedUser = await upsertMapped(tx, ctx.ws, KIND.user, user.id, async () => {
       const { rows } = await tx.query(
         `insert into core.users (workspace_id, email, name, role, email_verified, image, two_factor_enabled, created_at, updated_at)
          values ($1, $2, $3, 'owner', $4, $5, true, $6, $7) returning id`,
@@ -94,10 +106,15 @@ export async function importIdentity(ctx: IdentityCtx): Promise<{ legacy: number
       );
       await tx.query(
         `insert into auth.two_factor (secret, "backupCodes", "userId", verified, "failedVerificationCount", "lockedUntil") values ($1, $2, $3, $4, $5, $6)`,
-        [totp.secret, totp.backupCodes, id, totp.verified, totp.failedVerificationCount, totp.lockedUntil],
+        [totp.secret, backupCodes, id, totp.verified, totp.failedVerificationCount, totp.lockedUntil],
       );
       return id;
     });
+    // A re-run against a newer snapshot (the owner changed password or authenticator since) takes the current rows.
+    if (!mappedUser.fresh) {
+      await tx.query(`update auth.account set password = $2, "updatedAt" = $3 where "userId" = $1 and "providerId" = 'credential' and password is distinct from $2`, [mappedUser.id, credential.password, credential.updatedAt]);
+      await tx.query(`update auth.two_factor set secret = $2, verified = $3 where "userId" = $1 and (secret, verified) is distinct from ($2, $3)`, [mappedUser.id, totp.secret, totp.verified]);
+    }
     for (const u of users) if (u.id !== user.id) await listed(tx, ctx.ws, ctx.stage, { kind: "account", ref: u.email, why: "dropped: not carried" });
     // An OIDC or other provider row would count as an enrolled second factor in the new core, so only the password row goes.
     for (const a of others) if (a.userId === user.id) await listed(tx, ctx.ws, ctx.stage, { kind: "account", ref: `${user.email}:${a.providerId}`, why: "dropped: not carried" });

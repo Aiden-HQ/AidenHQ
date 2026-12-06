@@ -94,14 +94,19 @@ const factOrder = (a: LegacyFact, b: LegacyFact) => a.at.localeCompare(b.at) || 
  * `work.waiting` on `wait:<task>` has reason `owner_wait`, and no `work.resumed` on that wait nor an owner comment
  * (`task.commented` by an `account:`) came after it.
  */
+const CLOSED = new Set(["done", "cancelled"]);
 export function openOwnerWait(task: string, facts: LegacyFact[]): OwnerWait | undefined {
   const mine = facts.filter((f) => f.subject === `wait:${task}` || f.task === task || f.subject === `task:${task}`).sort(factOrder);
-  const wait = mine.filter((f) => f.type === "work.waiting" && f.subject === `wait:${task}`).at(-1);
+  // Only the current open stretch counts (kernel task-state.ts): a status leaving done or cancelled starts it afresh.
+  const statuses = mine.filter((f) => f.type === "task.status_changed" && f.subject === `task:${task}`);
+  const to = (f: LegacyFact) => String(z.object({ to: z.unknown() }).catch({ to: undefined }).parse(f.data).to);
+  const reopen = statuses.filter((f, i) => i > 0 && CLOSED.has(to(statuses[i - 1] ?? f)) && !CLOSED.has(to(f))).at(-1);
+  const wait = mine.filter((f) => f.type === "work.waiting" && f.subject === `wait:${task}` && (!reopen || factOrder(f, reopen) > 0)).at(-1);
   if (!wait) return undefined;
   const data = WaitData.safeParse(wait.data);
   if (!data.success || data.data.reason !== "owner_wait") return undefined;
   const ended = mine.some(
-    (f) => factOrder(f, wait) > 0 && ((f.type === "work.resumed" && f.subject === `wait:${task}`) || (f.type === "task.commented" && f.actor.startsWith("account:") && f.at > wait.at)),
+    (f) => factOrder(f, wait) > 0 && (f.type === "job.started" || (f.type === "work.resumed" && f.subject === `wait:${task}`) || (f.type === "task.commented" && f.actor.startsWith("account:") && f.at > wait.at)),
   );
   if (ended) return undefined;
   return { question: data.data.question ?? data.data.note ?? "", asker: wait.actor, at: new Date(wait.at) };

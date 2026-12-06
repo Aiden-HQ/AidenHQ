@@ -48,7 +48,9 @@ describe("warehouse", () => {
       tx.query(`create schema src_meta; create sequence src_meta.seq;
         create schema src_tst; create table src_tst.item (id text primary key, body text, seq bigint not null default nextval('src_meta.seq'));
         insert into src_tst.item (id, body, seq) select 'i' || g, 'text ' || g, g from generate_series(1, 100) g;
-        select setval('src_meta.seq', 100)`),
+        select setval('src_meta.seq', 100);
+        create table src_meta.ingest_run (id bigint primary key, source text not null, scope text not null, started_at timestamptz not null, status text);
+        insert into src_meta.ingest_run values (1, 'tst', 's', now(), 'running'), (2, 'tst', 's', now(), null), (3, 'tst', 's', now(), 'gap')`),
     );
     await next.owner.pool.query("create schema src_tst");
     for (const sql of tableDdl("src_tst", { name: "item", cols: { id: "text", body: "text" }, key: ["id"], tracked: ["body"] })) await next.owner.pool.query(sql);
@@ -65,10 +67,12 @@ describe("warehouse", () => {
         update src_tst.item set body = null where id = 'i9';
         select setval('src_meta.seq', 121)`),
     );
-    expect((await warehouseDiff(next.owner, ws, src.warehouseUrl)).map((d) => d.table)).toEqual(["src_tst.item"]);
+    expect((await warehouseDiff(next.owner, ws, src.warehouseUrl)).map((d) => d.table)).toEqual(["src_meta.ingest_run", "src_tst.item"]);
 
     await stage("tail");
     const want = await rowsOf(legacy, "select id, body, seq from src_tst.item order by id");
+    // A pass's start marker stays behind; its finished row and the gap marker are carried.
+    expect(await rowsOf({ store: next.owner }, "select id::int, status from src_meta.ingest_run order by id")).toEqual([{ id: 2, status: null }, { id: 3, status: "gap" }]);
     expect(await rowsOf({ store: next.owner }, "select id, body, seq from src_tst.item order by id")).toEqual(want);
     expect(await warehouseDiff(next.owner, ws, src.warehouseUrl)).toEqual([]);
     const [seq] = await rowsOf({ store: next.owner }, "select last_value::int v from src_meta.seq");
@@ -86,18 +90,22 @@ describe("warehouse", () => {
     await legacy.store.tx((tx) =>
       tx.query(`create schema ${app};
         create table ${app}.feedback (id bigserial primary key, note text not null, at timestamptz not null default now());
+        create table ${app}.vote (big bigint primary key, feedback bigint not null references ${app}.feedback (id), workspace_id text not null, amount numeric not null);
         create table ${app}.ci_run (repo text, ms int);
         create view ${app}.recent as select id, note from ${app}.feedback order by id desc;
         insert into ${app}.feedback (note) select 'note ' || g from generate_series(1, 30) g;
-        insert into ${app}.ci_run values ('a', 1), ('b', 2)`),
+        insert into ${app}.ci_run values ('a', 1), ('b', 2);
+        insert into ${app}.vote values (9007199254740993, 30, 'tenant-a', 0.12345678901234567890123), (9007199254740995, 1, 'tenant-b', 1)`),
     );
 
     await stage("pre");
     await legacy.store.pool.query(`insert into ${app}.feedback (note) values ('after pre'); delete from ${app}.ci_run where repo = 'a'`);
     await stage("tail");
 
-    for (const q of [`select id, note, at from ${app}.feedback order by id`, `select * from ${app}.recent`, `select * from ${app}.ci_run order by repo`])
+    for (const q of [`select id, note, at from ${app}.feedback order by id`, `select * from ${app}.recent`, `select * from ${app}.ci_run order by repo`, `select big::text, feedback, workspace_id, amount::text from ${app}.vote order by big`])
       expect(await rowsOf({ store: next.owner }, q)).toEqual(await rowsOf(legacy, q));
+    // The app's foreign key is back once every row is in.
+    expect(await rowsOf({ store: next.owner }, `select conname from pg_constraint where contype = 'f' and connamespace = '${app}'::regnamespace`)).toHaveLength(1);
     const [owner] = await rowsOf({ store: next.owner }, `select pg_get_userbyid(nspowner) as o from pg_namespace where nspname = '${app}'`);
     expect(owner).toEqual({ o: app });
     // The sequence continues after legacy's last id, so the app's next insert does not collide.

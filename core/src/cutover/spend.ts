@@ -55,11 +55,9 @@ export async function spendFinal(ctx: StepCtx): Promise<Counts> {
           if (!task) await listed(tx, WorkspaceId.parse(ws), "final", { kind: "spend_task", ref: t.subject, why: "no imported task for this spend subject; its total is not carried" });
           continue;
         }
-        await tx.query(
-          `insert into core.spend_imported (workspace_id, day, agent_id, task_id, usd) values ($1, $2, null, $3, $4)
-           on conflict (workspace_id, day, agent_id, task_id) do update set usd = excluded.usd`,
-          [ws, today, task, nanoToUsd(t.nano)],
-        );
+        // One whole-life row per task, whatever day a re-run lands on: the task cap sums every row of the task.
+        await tx.query("delete from core.spend_imported where workspace_id = $1 and task_id = $2 and agent_id is null", [ws, task]);
+        await tx.query("insert into core.spend_imported (workspace_id, day, agent_id, task_id, usd) values ($1, $2, null, $3, $4)", [ws, today, task, nanoToUsd(t.nano)]);
         counts.imported++;
       }
     });

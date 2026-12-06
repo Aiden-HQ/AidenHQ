@@ -53,6 +53,16 @@ create table cutover.report (
   primary key (workspace_id, kind, ref)
 );
 
+-- An app schema's foreign keys, set aside while its tables copy one at a time and put back at `tail`.
+create table cutover.deferred_fks (
+  workspace_id uuid not null references core.workspaces,
+  schema text not null,
+  tbl text not null,
+  name text not null,
+  def text not null,
+  primary key (workspace_id, tbl, name)
+);
+
 grant usage on schema cutover to aidenhq_app;
 grant select, insert, update, delete on all tables in schema cutover to aidenhq_app;
 

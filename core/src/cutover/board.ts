@@ -114,7 +114,7 @@ export async function importMemoryFiles(ctx: StepCtx): Promise<Counts> {
 
 const Placement = z.object({ issue_id: z.string(), bucket: z.string(), rank: z.number() });
 const Seen = z.object({ issue_id: z.string(), seen_at: legacyTime });
-const Snooze = z.object({ item_id: z.string(), until: legacyTime });
+const Snooze = z.object({ account_id: z.string(), item_id: z.string(), until: legacyTime });
 const Labeled = z.object({ issue_id: z.string(), name: z.string(), color: z.string() });
 /** The owner's buckets, ranks, reads, snoozes and labels on imported tasks. */
 export async function importBoard(ctx: StepCtx): Promise<Counts> {
@@ -124,7 +124,7 @@ export async function importBoard(ctx: StepCtx): Promise<Counts> {
     const board = dbs.get(BOARD);
     const placements = board?.rows(Placement, "select issue_id, bucket, rank from placements order by issue_id") ?? [];
     const seen = board?.rows(Seen, "select issue_id, seen_at from seen order by issue_id") ?? [];
-    const snoozes = board?.rows(Snooze, "select item_id, until from home_snoozes order by item_id") ?? [];
+    const snoozes = board?.rows(Snooze, "select account_id, item_id, until from home_snoozes order by account_id, item_id") ?? [];
     await ctx.owner.tx(async (tx) => {
       const owner = UserId.optional().parse((await tx.query("select id from core.users where workspace_id = $1 and role = 'owner'", [ctx.ws])).rows[0]?.id);
       for (const p of placements) {
@@ -167,11 +167,15 @@ export async function importBoard(ctx: StepCtx): Promise<Counts> {
         );
         c.imported++;
       }
+      // Only the owner's snoozes carry (the identity step mapped the owner's legacy account, and only it), and only of a
+      // task: an answer snooze (`<issue>:<wait since>`) names a legacy wait the new core does not have.
+      const legacyOwner = z.string().optional().parse((await tx.query("select legacy_id from cutover.idmap where workspace_id = $1 and kind = $2", [ctx.ws, KIND.user])).rows[0]?.legacy_id);
       for (const s of snoozes) {
         c.legacy++;
-        const task = s.until > ctx.now() ? await taskOf(tx, ctx.ws, s.item_id) : undefined;
+        const why = s.account_id !== legacyOwner ? "not the owner's" : s.item_id.includes(":") ? "answer snooze" : s.until <= ctx.now() ? "expired" : undefined;
+        const task = why ? undefined : await taskOf(tx, ctx.ws, s.item_id);
         if (!task) {
-          drop(c, s.until > ctx.now() ? "task not imported" : "expired");
+          drop(c, why ?? "task not imported");
           continue;
         }
         await tx.query(

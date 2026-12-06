@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { createOTP } from "@better-auth/utils/otp";
 import { makeSignature, symmetricEncrypt } from "better-auth/crypto";
 import { identityStep, pgDumpSchema, pickOwner, type LegacyAccount, type StepCtx } from "../../src/cutover/index.ts";
@@ -67,6 +69,7 @@ describe("cutover identity", () => {
   beforeEach(async () => {
     db = await withDb();
     mini = buildLegacyMini({ stores: [AUTH] });
+    writeFileSync(join(mini.root, "data/kernel/auth/auth.secret"), `${LEGACY_SECRET}\n`);
     ws = WorkspaceId.parse(crypto.randomUUID());
     await db.store.tx((tx) => tx.query("insert into core.workspaces (id) values ($1)", [ws]));
   });
@@ -82,6 +85,10 @@ describe("cutover identity", () => {
     const signed = await id.signIn({ email: "owner@example.com", password: PASSWORD, totp: await totpNow() });
     if (!("cookie" in signed)) throw new Error(signed.why);
     expect(await id.session(signed.cookie)).toMatchObject({ workspace: ws, role: "owner" });
+    // The legacy argon2id hash became the new core's own at that sign-in, and the password still works.
+    expect(await count(db, `select count(*)::int as n from auth.account where password like '$argon2id$%'`)).toBe(0);
+    // Legacy refused backup codes, so none is carried: the old one signs nobody in.
+    expect(await id.signIn({ email: "owner@example.com", password: PASSWORD, backupCode: "AAAAA-BBBBB" })).toMatchObject({ kind: "refused" });
 
     // With another auth_secret the copied TOTP ciphertext fails its tag, so the sign-in throws and makes no session.
     // Verification's own `totp` check, naming the owner, is Task 8 (PR C).
