@@ -112,6 +112,8 @@ export type ModuleHost = {
   apps: Apps;
   // A read as one module's agent outside any attempt, through its grants (a module's `calls.as`, an app's owner).
   readAs(by: CallBy, c: { connection: string; tool: string; args: unknown }, authority: Authority): Promise<ToolResult | Refusal>;
+  // The owner's own read outside any attempt (a module page's read tool), through the tool host's read path.
+  readOwner(c: { connection: string; tool: string; args: unknown }): Promise<ToolResult>;
   stop(): Promise<void>;
 };
 
@@ -487,6 +489,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     },
     apps,
     readAs: (by, c, authority) => readAs(by, c, authority),
+    readOwner: (c) => toolHost.readFor(undefined, c),
     registerOpNamespace(prefix, rest) {
       if (ops.has(prefix)) throw new Error(`op namespace ${prefix} is already registered`);
       ops.set(prefix, rest);
