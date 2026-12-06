@@ -56,7 +56,8 @@ test("the owner turns a running module off and on again, and its code, tools and
 }, 60_000);
 
 test("a module off at start starts when the owner turns it on", async () => {
-  h = await hostWorld({ dirs: { official: probeDir() } });
+  // The restart's liveness too: a cold worker start may take longer than the restart's default second.
+  h = await hostWorld({ dirs: { official: probeDir() }, livenessMs: 30_000 });
   const w = h;
   const subject = { kind: "module" as const, module: "probe" };
   const cur = (await w.core.settings.read(w.ws, [subject]))[0];

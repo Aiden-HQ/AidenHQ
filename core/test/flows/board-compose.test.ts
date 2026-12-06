@@ -4,6 +4,8 @@ import { createOTP } from "@better-auth/utils/otp";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createModels, createOpenRouter } from "../../src/models/index.ts";
+import { fakeServer, listed } from "../fake-openrouter.ts";
 import { world } from "../fixture.ts";
 import { hostWorld } from "../modhost-world.ts";
 
@@ -101,7 +103,7 @@ connections:
   const http = h.core.http;
   if (!http) throw new Error("the board option starts the listener");
   await h.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [h.ownerId]));
-  if (typeof (await h.core.identity.signUpOwner(h.ws, owner)) !== "string") throw new Error("sign-up failed");
+  if (typeof (await h.core.identity.signUp(h.ws, owner)) !== "string") throw new Error("sign-up failed");
   const enrolled = await h.core.identity.enrollTotp(owner);
   if (!("uri" in enrolled)) throw new Error(enrolled.why);
   const totp = await createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp();
@@ -119,4 +121,30 @@ connections:
   expect((await started()).steps.model).toBe("todo");
   await connect("openrouter");
   expect((await started()).steps.model).toBe("done");
+});
+
+test("the Board lists the active provider's models from its catalog", async () => {
+  const or = fakeServer({ models: { data: ["~deepseek/deepseek-flash-latest", "~openai/gpt-sol-latest"].map((id) => listed(id)) } });
+  const models = createModels({ providers: [createOpenRouter({ secret: { secret: () => "sk-test" }, upstream: or.url })], active: () => undefined, log: () => undefined });
+  cleanups.push(async () => {
+    models.close();
+    await or.stop();
+  });
+  await models.refresh();
+  const w = await world({ board: { listen: { port: 0, hostname: "127.0.0.1" }, models } });
+  cleanups.push(() => w.close());
+  const http = w.core.http;
+  if (!http) throw new Error("the board option starts the listener");
+  await w.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [w.ownerId]));
+  if (typeof (await w.core.identity.signUp(w.ws, owner)) !== "string") throw new Error("sign-up failed");
+  const enrolled = await w.core.identity.enrollTotp(owner);
+  if (!("uri" in enrolled)) throw new Error(enrolled.why);
+  const totp = await createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp();
+  const signed = await fetch(`${http.url}/api/sign-in`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...owner, totp }) });
+  const cookie = signed.headers.getSetCookie().map((c) => c.split(";")[0]).filter((c) => c && !c.endsWith("=")).join("; ");
+  const r = await fetch(`${http.url}/api/models`, { headers: { cookie } });
+  expect(r.status).toBe(200);
+  const body = (await r.json()) as { provider: string; models: { id: string }[] };
+  expect(body.provider).toBe("openrouter");
+  expect(body.models.map((m) => m.id)).toEqual(expect.arrayContaining(["~deepseek/deepseek-flash-latest", "~openai/gpt-sol-latest"]));
 });
