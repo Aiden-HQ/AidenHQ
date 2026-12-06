@@ -63,7 +63,15 @@ const failed = (error: string): Outcome => ({ outcome: "failed", error });
 // TDLib shut down) may have been acted on.
 const refused = (e: TdError, what: string): Outcome => (e.code >= 500 ? { outcome: "unknown", why: `${what}: ${e.message}. Check the chat in Telegram before asking again.` } : failed(`${what}: ${e.message}`));
 
-export function sender(d: { td: () => TdClient | undefined; me: () => Me | undefined; excluded: { has(chatId: number): boolean }; confirmations: Confirmations; timeoutMs?: number }) {
+/** The text of the draft a chat holds, when it is a text draft. */
+const draftText = (m: Td.draftMessage): string | undefined => (m.content._ === "draftMessageContentText" ? m.content.text.text : undefined);
+
+/** The last draft text an agent saved in each chat: only a draft still holding exactly that is the agent's to revise. */
+export type Drafts = { get(chatId: number): string | undefined; set(chatId: number, text: string): void };
+
+export function sender(d: { td: () => TdClient | undefined; me: () => Me | undefined; excluded: { has(chatId: number): boolean }; confirmations: Confirmations; drafts?: Drafts; timeoutMs?: number }) {
+  const saved = new Map<number, string>();
+  const drafts: Drafts = d.drafts ?? { get: (c) => saved.get(c), set: (c, t) => void saved.set(c, t) };
   return {
     /** Never throws for a definite refusal; anything unexpected escapes to the guard, which records `unknown`. */
     async dispatch(action: Action, a: WriteArgs): Promise<Outcome> {
@@ -78,8 +86,8 @@ export function sender(d: { td: () => TdClient | undefined; me: () => Me | undef
       try {
         chat = await td.invoke<Td.chat>({ _: "getChat", chat_id: chatId });
         if (chat.type._ === "chatTypeSecret") return failed("secret chats aren't supported");
-        // setChatDraftMessage replaces the draft: an unsent message of the owner's own is never overwritten.
-        if (action === "draft" && chat.draft_message) return failed("the chat already holds an unsent draft of yours: it is not replaced");
+        // setChatDraftMessage replaces the draft: the owner's own unsent message is never overwritten, only a draft an agent saved and the owner left alone.
+        if (action === "draft" && chat.draft_message && draftText(chat.draft_message) !== drafts.get(chatId)) return failed("the chat already holds an unsent draft of yours: it is not replaced");
         if (action === "edit" || action === "delete") {
           const m = await td.invoke<Td.message>({ _: "getMessage", chat_id: chatId, message_id: messageId });
           if (isOwn(m, d.me()) !== true) return failed("only your own messages can be edited or deleted");
@@ -122,6 +130,7 @@ export function sender(d: { td: () => TdClient | undefined; me: () => Me | undef
                 content: { _: "draftMessageContentText", text: { _: "formattedText", ...text! } },
               },
             });
+            drafts.set(chatId, text!.text);
             return { outcome: "delivered", result: {} };
         }
         const temp = await td.invoke<Td.message>({

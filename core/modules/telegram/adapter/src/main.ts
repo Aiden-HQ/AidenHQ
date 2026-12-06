@@ -55,6 +55,7 @@ const credentials = () => {
   const key = secret("telegram_tdlib_key");
   return Number.isInteger(apiId) && apiId > 0 && apiHash && key ? { apiId, apiHash, key } : undefined;
 };
+const store = openStore(join(dataDir, "telegram.sqlite"));
 const done = confirmations();
 const auth = createAuth({
   configured: () => credentials() !== undefined,
@@ -62,7 +63,7 @@ const auth = createAuth({
     const c = credentials()!;
     return openTd({ apiId: c.apiId, apiHash: c.apiHash, key: c.key, dir: `${dataDir}/tdlib`, version });
   },
-  store: openStore(join(dataDir, "telegram.sqlite")),
+  store,
   dataDir,
   log,
 });
@@ -71,7 +72,7 @@ auth.onReady((td) => {
   td.onUpdate(done.handle);
 });
 if (!credentials()) log.info({}, "not configured: waiting for api_id and api_hash");
-const send = sender({ td: auth.td, me: auth.me, excluded, confirmations: done });
+const send = sender({ td: auth.td, me: auth.me, excluded, confirmations: done, drafts: { get: (c) => store.getKv(`draft:${c}`) || undefined, set: (c, t) => store.setKv(`draft:${c}`, t) } });
 
 const http = createServer(async (req, res) => {
   if (req.url === "/healthz") return void res.writeHead(200, { "content-type": "application/json" }).end('{"ok":true}'); // liveness only: pairing state is behind the bearer (telegram_owner)

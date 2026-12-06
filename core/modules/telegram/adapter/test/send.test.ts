@@ -132,6 +132,18 @@ test("a draft never replaces one the owner already has in the chat", async () =>
   expect(fake.calls.some((c) => c._ === "setChatDraftMessage")).toBe(false);
 });
 
+test("an agent may revise the draft it saved, until the owner changes it", async () => {
+  const { fake, send } = setup();
+  fake.on("setChatDraftMessage", {});
+  const held = (text: string) => fake.on("getChat", { id: -1, type: { _: "chatTypeSupergroup", is_channel: false }, draft_message: { _: "draftMessage", content: { _: "draftMessageContentText", text: { _: "formattedText", text, entities: [] } } } });
+  expect((await send.dispatch("draft", { chat_id: "-1", text: "first" })).outcome).toBe("delivered");
+  held("first"); // the chat now holds what the agent saved
+  expect((await send.dispatch("draft", { chat_id: "-1", text: "second" })).outcome).toBe("delivered");
+  held("the owner typed over it");
+  expect((await send.dispatch("draft", { chat_id: "-1", text: "third" })).outcome).toBe("failed");
+  expect(fake.calls.filter((c) => c._ === "setChatDraftMessage")).toHaveLength(2);
+});
+
 test("block takes only a private chat and calls setMessageSenderBlockList", async () => {
   const { fake, send } = setup();
   fake.on("setMessageSenderBlockList", {});
