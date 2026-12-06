@@ -68,8 +68,10 @@ export async function syncSubscribers(store: Store, ws: WorkspaceId, host: Modul
     const entries = parsed.success
       ? Object.entries(parsed.data).map(([conn, s]) => ({ handler: s.handler, filter: Selector.safeParse({ ...s.filter, connection: conn.replace(/\?$/, "") }) }))
       : undefined;
-    const valid = entries?.flatMap((e) => (e.filter.success ? [{ handler: e.handler, filter: e.filter.data }] : []));
-    if (!entries || !valid || valid.length !== entries.length) console.error(`runtime: module ${m.name}'s subscribes block does not parse; its subscribers are stopped`);
+    // One subscription per handler: two connections naming one handler would overwrite each other's selector.
+    const unique = entries !== undefined && new Set(entries.map((e) => e.handler)).size === entries.length;
+    const valid = unique ? entries?.flatMap((e) => (e.filter.success ? [{ handler: e.handler, filter: e.filter.data }] : [])) : undefined;
+    if (!entries || !valid || valid.length !== entries.length) console.error(`runtime: module ${m.name}'s subscribes block does not parse (or names one handler twice); its subscribers are stopped`);
     await store.tx((tx) => syncModuleSubscriptions(tx, ws, m.name, valid && entries && valid.length === entries.length ? valid : []));
   }
 }

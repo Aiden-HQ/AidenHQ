@@ -96,8 +96,10 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   let claims: (OpenClaim & { conversation: string; task: string | null })[] = [];
   let conversation = "";
   if (summonable && !echo) {
-    const flat = conversationKey(connection, account, f.resource ?? "", undefined, f.entry);
-    const threaded = conversationKey(connection, account, f.resource ?? "", f.thread, f.entry);
+    // An entry point counts only from a connection that attests, like the other owner fields.
+    const entry = attests ? f.entry : undefined;
+    const flat = conversationKey(connection, account, f.resource ?? "", undefined, entry);
+    const threaded = conversationKey(connection, account, f.resource ?? "", f.thread, entry);
     const rows = await openClaims(tx, ws, connection, [flat, threaded]);
     // A reply threaded under a summons that had no thread of its own (a DM's top-level message) is that conversation; a
     // source may name the message `<resource>:<ts>` and the thread by its bare root.
@@ -159,7 +161,7 @@ async function echoed(d: RouterDeps, tx: Tx, ws: WorkspaceId, connection: string
 
 async function openClaims(tx: Tx, ws: WorkspaceId, connection: string, conversations: string[]) {
   const { rows } = await tx.query(
-    `select c.id, c.agent_id, c.state, c.message, c.conversation, c.task_id, coalesce(t.status in ('open', 'waiting_owner'), false) as task_open
+    `select c.id, c.agent_id, c.state, c.message, c.conversation, c.task_id, coalesce(t.status in ('open', 'waiting_owner') and t.assignee_agent_id = c.agent_id, false) as task_open
      from core.summon_claims c left join core.tasks t on t.workspace_id = c.workspace_id and t.id = c.task_id
      where c.workspace_id = $1 and c.connection = $2 and c.conversation = any($3) and c.state in ('pending', 'filed') order by c.opened_at for update of c`,
     [ws, connection, conversations],
@@ -239,7 +241,7 @@ export function settleSummon(d: SettleDeps) {
       let reacted: { ok: boolean; result: string | null; inFlight?: boolean } = { ok: false, result: null, inFlight: true };
       for (let k = 0; reacted.inFlight; k++) {
         reacted = await ctx.step(`react:${k}`, async () => {
-          const r = await d.systemWrite(ws, { connection: c.connection, tool: sum.react, args: { account: c.account, conversation: c.conversation, message: c.message, emoji: "eyes" }, run: "summon", name: `summon-react:${c.connection}:${c.message}` });
+          const r = await d.systemWrite(ws, { connection: c.connection, tool: sum.react, args: { account: c.account, conversation: c.conversation, message: c.message, emoji: "eyes" }, run: "summon", name: `summon-react:${c.connection}:${c.account}:${c.message}` });
           if (r.kind === "refused" && r.code === "in_flight" && c.opened_at.getTime() + REACT_WAIT_MS > d.now().getTime()) return { ok: false, result: null, inFlight: true };
           return { ok: r.kind === "ok", result: r.kind === "ok" ? null : r.kind === "refused" ? `${r.code}: ${r.why}` : r.kind === "failed" ? r.error : "unknown" };
         });

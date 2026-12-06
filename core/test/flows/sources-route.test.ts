@@ -4,7 +4,7 @@ import { z } from "zod";
 import { append } from "../../src/events/index.ts";
 import type { AgentId, TaskId } from "../../src/kinds/index.ts";
 import { commitPage, type SourceCalls } from "../../src/sources/index.ts";
-import { close, syncModuleSubscriptions, type Delivered } from "../../src/work/index.ts";
+import { assign, close, syncModuleSubscriptions, type Delivered } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { world, type World } from "../fixture.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
@@ -315,4 +315,17 @@ test("page commits and routing never deadlock", () =>
     await pass(s.w);
     const [task] = await s.tasksOf(s.ada);
     expect(await s.comments(task.id)).toHaveLength(21);
+  }));
+
+test("a summoned task reassigned away no longer holds its conversation", () =>
+  run({}, async (s) => {
+    await s.post({ id: "m1", text: "cc Ada please look", owner: true });
+    await pass(s.w);
+    await claimIs(s, "filed");
+    const [task] = await s.tasksOf(s.ada);
+    const grace = await s.agent("grace", "Grace");
+    await s.w.tx((x) => assign(x, task.id, { to: { agent: grace }, by: s.w.owner, authority: "owner" }));
+    await s.post({ id: "m2", text: "one more thing", owner: true });
+    await until("the line reaches triage", async () => (await s.intakeInputs()).length === 1 || (await pass(s.w), false));
+    expect((await s.comments(task.id)).map((c) => c.body)).toEqual(["cc Ada please look"]);
   }));
