@@ -180,11 +180,27 @@ export function microsoftSource({ http, now }: Deps): SourceImpl {
       // Mail asks for messages received from `since` on (now, on a first connect): reading that link ends on a delta link.
       return { kind: "token", token: mailSince(folderOf(scope), (since === "now" ? now() : since).toISOString()) };
     },
-    async fetch(_account, scope, from: FetchFrom, _mode, state): Promise<FetchResult> {
-      if (!("token" in from)) throw new Error("the Microsoft source reads token cursors only");
+    async fetch(_account, scope, from: FetchFrom, mode, state): Promise<FetchResult> {
       try {
         const { email, learned } = await accountOf(state);
         const patch = learned ? { state: { set: { email } } } : {};
+        if (mode === "history") {
+          // The owner's resync of an uncovered range: what changed in it, read as a plain listing (a drive's delta listing,
+          // filtered to the window); the kernel writes it silently and the walk's end ignores any delta link.
+          if (!("until" in from)) throw new Error("a history read names a window");
+          const filter = encodeURIComponent(`receivedDateTime ge ${from.since} and receivedDateTime lt ${from.until}`);
+          const url = from.page ?? (scope === "drive" ? "/me/drive/root/delta" : `/me/mailFolders/${folderOf(scope)}/messages?$select=id&$filter=${filter}`);
+          const r = await get<Delta<Message & DriveItem>>(url);
+          const items: Item[] = [];
+          if (scope === "drive") items.push(...files(email, r.value ?? [], Date.parse(from.since)));
+          else for (const id of new Set((r.value ?? []).map((m) => m.id))) {
+            const it = await message(email, id, folderOf(scope));
+            if (it) items.push(it);
+          }
+          const next = r["@odata.nextLink"];
+          return { page: { items, done: next === undefined, ...(next ? { next: { kind: "token" as const, token: "history", page: next } } : {}), ...patch } };
+        }
+        if (!("token" in from)) throw new Error("the Microsoft source reads token cursors in a live walk");
         const repair = "repair" in from ? from.repair : undefined;
         const r = await get<Delta<Message & DriveItem>>(repair?.page ?? ("page" in from ? from.page : undefined) ?? from.token);
         const items: Item[] = [];

@@ -91,3 +91,16 @@ test("microsoft: same input, same events as legacy, except an agent's own send",
     expect(golden.events).toContain(echo);
     expect(mine).toEqual(golden.events.filter((k) => k !== echo));
   }), 30_000);
+
+test("microsoft: a resync reads its window as a plain listing, page by page", async () => {
+  const src = microsoftSource({ http: tape("graph-history"), now: () => new Date(EPOCH) });
+  const from = { since: new Date(EPOCH).toISOString(), until: new Date(EPOCH + 600_000).toISOString() };
+  const first = await src.fetch("default", "mail:inbox", from, "history", {});
+  if (!("page" in first)) throw new Error("expected a page");
+  expect(first.page.done).toBe(false);
+  expect(first.page.items.map((i) => i.events?.[0]?.id)).toEqual([`msg:${hash(MAIL, "H1")}`]);
+  const second = await src.fetch("default", "mail:inbox", { ...from, page: "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$skiptoken=p2" }, "history", { email: MAIL });
+  if (!("page" in second)) throw new Error("expected a page");
+  expect(second.page.done).toBe(true);
+  expect(second.page.items.map((i) => i.events?.[0]?.id)).toEqual([`msg:${hash(MAIL, "H2")}`]);
+});

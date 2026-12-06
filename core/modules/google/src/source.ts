@@ -111,7 +111,14 @@ export function gmailSource({ http, now, listPages = LIST_PAGES }: Deps): Source
   async function calendarReply(m: GmailMessage, sender: string): Promise<Record<string, string | boolean> | undefined> {
     const part = calendarPart(m.payload);
     if (!part || (part.body?.size ?? 0) > ICS_MAX) return undefined;
-    const ics = part.body?.data ? b64url(part.body.data) : b64url((await get<{ data?: string }>(`${GMAIL}/messages/${encodeURIComponent(m.id)}/attachments/${encodeURIComponent(part.body!.attachmentId!)}`)).data ?? "");
+    let ics: string;
+    try {
+      ics = part.body?.data ? b64url(part.body.data) : b64url((await get<{ data?: string }>(`${GMAIL}/messages/${encodeURIComponent(m.id)}/attachments/${encodeURIComponent(part.body!.attachmentId!)}`)).data ?? "");
+    } catch (err) {
+      // A message deleted since it was read has no attachment: it is plain mail, and the history page stays valid.
+      if (err instanceof Vendor && err.status === 404) return undefined;
+      throw err;
+    }
     const t = parseItip(ics.slice(0, ICS_MAX));
     if (!t || t.uid.length > 200) return undefined;
     return {
@@ -212,9 +219,9 @@ export function gmailSource({ http, now, listPages = LIST_PAGES }: Deps): Source
   }
 
   // One page of the mail since `since` (a repair listing), newest first; page = "<n>|<Gmail page token>".
-  async function listing(email: string, since: string, page: string | undefined, known: Map<string, Label>): Promise<{ items: Item[]; next?: string; lost?: { from: string; to: string } }> {
+  async function listing(email: string, since: string, page: string | undefined, known: Map<string, Label>, until?: string): Promise<{ items: Item[]; next?: string; lost?: { from: string; to: string } }> {
     const [n, token] = page === undefined ? [0, undefined] : [Number(page.split("|")[0]), page.split("|")[1] || undefined];
-    const q = `after:${Math.max(0, Math.floor(Date.parse(since) / 1000))} -in:drafts`;
+    const q = `after:${Math.max(0, Math.floor(Date.parse(since) / 1000))}${until === undefined ? "" : ` before:${Math.ceil(Date.parse(until) / 1000)}`} -in:drafts`;
     const r = await get<{ messages?: { id: string }[]; nextPageToken?: string }>(`${GMAIL}/messages`, { q, maxResults: LIST_PAGE, pageToken: token });
     const ids = (r.messages ?? []).map((m) => m.id).reverse();
     const got = await messages(ids);
@@ -241,10 +248,16 @@ export function gmailSource({ http, now, listPages = LIST_PAGES }: Deps): Source
       const p = await get<{ historyId: string }>(`${GMAIL}/profile`);
       return since === "now" ? { kind: "token", token: p.historyId } : { kind: "token", token: p.historyId, repair: { since: since.toISOString() } };
     },
-    async fetch(_account, _scope, from: FetchFrom, _mode, state): Promise<FetchResult> {
-      if (!("token" in from)) throw new Error("the mail source reads token cursors only");
+    async fetch(_account, _scope, from: FetchFrom, mode, state): Promise<FetchResult> {
       return answer(async () => {
         const { email, learned } = await emailOf(get, state);
+        if (mode === "history") {
+          // The owner's resync of an uncovered range: the mail in it, listed; the kernel writes it silently.
+          if (!("until" in from)) throw new Error("a history read names a window");
+          const r = await listing(email, from.since, from.page, await labelsOf(), from.until);
+          return { page: { items: r.items, done: r.next === undefined, ...(r.next ? { next: { kind: "token", token: "history", page: r.next } } : {}), ...(learned ? { state: { set: { email } } } : {}) } };
+        }
+        if (!("token" in from)) throw new Error("the mail source reads token cursors in a live walk");
         const patch: Record<string, Json> = learned ? { email } : {};
         let labels: Map<string, Label> | undefined;
         const known = async () => (labels ??= await labelsOf());
@@ -371,7 +384,8 @@ export function docsSource({ http, now }: Deps): SourceImpl {
           // The Changes token was refused: the last 30 days of files are re-listed as rows with no events (the feed's
           // events for the gap cannot be recovered), and the first page says so.
           const page = from.repair.page;
-          const r = await modifiedSince(iso(now().getTime() - 30 * DAY), page);
+          // The window is fixed by the repair's start, so every page of one listing carries the same query.
+          const r = await modifiedSince(iso(Date.parse(from.repair.since) - 30 * DAY), page);
           const next = r.next === undefined ? { kind: "token" as const, token: from.token } : { kind: "token" as const, token: from.token, repair: { since: from.repair.since, page: r.next } };
           return { page: { items: r.items, next, done: r.next === undefined, ...(page === undefined ? { lost: { from: from.repair.since, to: iso(now().getTime()) } } : {}), ...(learned ? { state: { set: patch } } : {}) } };
         }
@@ -386,7 +400,9 @@ export function docsSource({ http, now }: Deps): SourceImpl {
           if (!f) continue;
           const wanted = f.mimeType !== FOLDER && !f.trashed;
           if (f.mimeType === FOLDER) continue;
-          items.push({ at, table: "doc", row: docRow(f), ...(wanted ? { events: [driveEvent(email, f)] } : {}) });
+          items.push({ at, table: "doc", row: docRow(f) });
+          // The event is its own item: a revision the history scan or the relist stored first still announces.
+          if (wanted) items.push({ at, events: [driveEvent(email, f)] });
         }
         const done = r.nextPageToken === undefined;
         // files.list lags behind Drive, so a late file can predate the feed's token: the last two hours are re-listed now

@@ -90,6 +90,10 @@ test("gmail: a repair listing cut short exposes only the unread range", () =>
       expect((await s.events("core")).map((e) => e.kind)).toContain("source.resync_needed");
       // The scope keeps polling live.
       expect((await s.scope("gmail", "mail")).state).toBe("live");
+      // The owner's resync reads only that stretch, silently, and closes the gap.
+      await s.api.resync(s.w.ws, "gmail", "default", "mail");
+      await until("the range walk ends", async () => (await s.events("core")).some((e) => e.kind === "source.resynced"));
+      expect((await s.events("google_workspace")).filter((e) => e.kind === "message").length).toBe(4);
     },
     { listPages: 2 },
   ), 30_000);
