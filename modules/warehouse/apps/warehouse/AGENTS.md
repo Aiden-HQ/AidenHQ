@@ -36,8 +36,8 @@ apps-mcp's `sql/sources.sql` (idempotent; it runs it from each source module's `
   `app-warehouse_backups`: the one-time cleanup in `docs/operations/migrate-host.md` (section 0) checks the volume first,
   takes a dump in `ops/warehouse-dump.sh`'s non-rotating `take` mode (the default publish deletes every older
   `warehouse*.dump`, which on a host whose volume is gone are the only local recovery point, and would also replace
-  the pre-upgrade dump the migration may need), keeps it in the data dir's `dumps/` under a name the rotation does not
-  match, then removes the sidecar and the volume.
+  the pre-upgrade dump the migration may need), copies the sidecar's nightly dumps aside, keeps the dump in the data
+  dir's `dumps/` under a name the rotation does not match, then removes the sidecar and the volume.
 - Restore (stateful; needs the owner's "apply"). Dump first, then from the checkout:
   first start the warehouse once on the new host (init creates the base roles) and let apps-mcp's first tick run, so each
   source's writer and each app's login exist (a dump carries no cluster roles), then

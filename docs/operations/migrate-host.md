@@ -79,30 +79,39 @@ Not moved:
   publishes and rotates, deleting every older `warehouse*.dump`, so on a host whose volume is already gone it would
   replace the local recovery point for nothing, and on any host it would replace the pre-upgrade dump this migration
   may need. Only a host that still has `app-warehouse_backups` takes a fresh dump in the script's non-rotating `take`
-  mode, keeps it in the data dir's `dumps/` under a name the rotation does not match, then stops the sidecar and
-  removes its volume:
+  mode, keeps it in the data dir's `dumps/` under a name the rotation does not match, copies the sidecar's nightly dumps
+  aside (they can hold a row deleted since the fresh dump), then stops the sidecar and removes its volume:
 
   ```sh
-  cd ~/aidenhq
+  cd ~/aidenhq || exit
   set -a; . ./.env; set +a   # a bare shell has not exported AIDENHQ_SECRETS_DIR
+  dumps="${AIDENHQ_DATA_DIR:-data}/dumps"
   if docker volume inspect app-warehouse_backups >/dev/null 2>&1; then
-    dumps="${AIDENHQ_DATA_DIR:-data}/dumps"
     part="$dumps/.migration-warehouse.$$.part"
     dump="$dumps/migration-warehouse-$(date -u +%Y%m%dT%H%M%SZ)-$$.dump"
-    if ops/warehouse-dump.sh take "$part" && [ -s "$part" ] && mv -- "$part" "$dump"; then
+    archive="$dumps/retired-volume-archive-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+    if ! mkdir -p "$dumps" || ! mkdir -m 0700 "$archive"; then
+      echo "cannot make $archive: not removing the retired backups" >&2
+    elif docker run --rm -v app-warehouse_backups:/v:ro -v "$archive":/a \
+        postgres:17@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f \
+        sh -c 'cp -a /v/. /a/' && \
+        ops/warehouse-dump.sh take "$part" && [ -s "$part" ] && mv -- "$part" "$dump"; then
       docker rm -f app-warehouse-backup-1
       docker volume rm app-warehouse_backups
     else
       rm -f -- "$part"
-      echo "no fresh dump in $dumps: not removing the retired backups" >&2
+      rmdir -- "$archive" 2>/dev/null || true   # keep it if the copy wrote anything
+      echo "no fresh dump or archive in $dumps: not removing the retired backups" >&2
     fi
   else
     echo "app-warehouse_backups is already gone: no cleanup dump taken"
   fi
   ```
 
-  A fresh install since #2898 has neither. An upgrade removes the sidecar when the warehouse is redeployed, but leaves
-  the named volume, so check `docker volume ls` for `app-warehouse_backups` independently of the container.
+  `retired-volume-archive-*` and `migration-warehouse-*` are outside the `warehouse*.dump` rotation, so later dumps do
+  not delete them. A fresh install since #2898 has neither. An upgrade removes the sidecar when the warehouse is
+  redeployed, but leaves the named volume, so check `docker volume ls` for `app-warehouse_backups` independently of the
+  container.
 
 ## 1. The new host: operating system
 
@@ -331,7 +340,19 @@ after step 8.1.
 
 On the old host:
 
-1. Stop everything:
+1. Dump the warehouse first, while it still runs (`ops/warehouse-dump.sh` exits 10 with no dump once it is down), then
+   stop everything. Section 0 may have skipped its cleanup dump, so this is the one guaranteed logical copy at the
+   cutover. Use `take` mode to a name the `warehouse*.dump` rotation does not match, or its default publish deletes the
+   copies section 0 kept:
+
+   ```sh
+   cd ~/aidenhq
+   set -a; . ./.env; set +a
+   dumps="${AIDENHQ_DATA_DIR:-data}/dumps"
+   ops/warehouse-dump.sh take "$dumps/migration-warehouse-final-$(date -u +%Y%m%dT%H%M%SZ)-$$.dump"
+   ```
+
+   Stop everything:
 
    ```sh
    systemctl --user stop aidenhq-computers aidenhq-kernel prune-docker.timer \
@@ -339,6 +360,8 @@ On the old host:
    cd ~/aidenhq && docker compose down
    docker ps --format '{{.Names}}' | grep -E '^(app-|aidenhq-computer-)' | xargs -r docker stop
    ```
+
+   Step 3's final pass carries the dump to the new host.
 
 2. Make sure nothing comes back after a reboot of the old host:
 
@@ -357,6 +380,8 @@ On the new host:
    ```sh
    R='rsync -aHAX --numeric-ids --delete --info=progress2'
    $R --exclude=/.env --exclude=/compose.override.yaml <you>@old:aidenhq/ ~/aidenhq/   # edited below (or ahead)
+   # when AIDENHQ_DATA_DIR names a path outside ~/aidenhq, copy it too, to the same path on the new host
+   $R <you>@old:/srv/aidenhq-data/ /srv/aidenhq-data/   # only on such a host; the old and new .env name it
    $R <you>@old:aidenhq-work/ ~/aidenhq-work/
    $R <you>@old:.local/state/aidenhq-runner/ ~/.local/state/aidenhq-runner/
    $R <you>@old:.local/state/gh/ ~/.local/state/gh/
@@ -382,10 +407,8 @@ On the new host:
    done
    ```
 
-   For a Postgres app, also take a logical dump as a second copy before stopping it in step 6.1. `ops/warehouse-dump.sh`
-   dumps the warehouse (`modules/warehouse/apps/warehouse/AGENTS.md`); run it in `take` mode to a named file, because
-   its default publish rotates away the older `warehouse*.dump` copies, including the ones section 0 kept. The dumps
-   are in the data dir's `dumps/`, which moves with the data dir.
+   For a Postgres app, step 6.1 already took a logical dump as a second copy before stopping it; the dumps are in the
+   data dir's `dumps/`, which moves with the data dir (`modules/warehouse/apps/warehouse/AGENTS.md`).
 6. Write the host-specific files on the new host:
    - **`.env`.** Copy it from the old host, then change:
      - `DOCKER_GID`: set it to `getent group docker | cut -d: -f3`;
