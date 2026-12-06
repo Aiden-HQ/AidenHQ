@@ -92,6 +92,8 @@ export async function check(ctx: HostApi): Promise<{ open: string[]; unread: str
     }
   }
   await ctx.db.tx(async (q) => {
+    // Two checks at once refresh one after the other.
+    await q.query("lock table advisories in share row exclusive mode");
     for (const [market, list] of fresh) {
       await q.query("delete from advisories where marketplace = $1", [market]);
       for (const o of list) await q.query("insert into advisories (id, marketplace, module, severity, fixed, summary, url) values ($1, $2, $3, $4, $5, $6, $7)", [o.id, o.marketplace, o.module, o.severity, o.fixed, o.summary, o.url]);

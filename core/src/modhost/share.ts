@@ -47,7 +47,7 @@ const PACKAGE_DIRS = ["agents", "skills", "prompts", "src", "migrations", "pages
 const PORTABLE = /^(?!.*(^|\/)\.{1,2}(\/|$))[\w.-]+(\/[\w.-]+)*$/;
 
 // A value as it may be written down: plain, base64, URL-encoded and form-encoded.
-const forms = (v: string) => [...new Set([v, Buffer.from(v).toString("base64").replace(/=+$/, ""), encodeURIComponent(v), new URLSearchParams({ v }).toString().slice(2)])];
+const forms = (v: string) => [...new Set([v, Buffer.from(v).toString("base64").replace(/=+$/, ""), encodeURIComponent(v), encodeURIComponent(v).replace(/%20/g, "+"), new URLSearchParams({ v }).toString().slice(2)])];
 const scalars = (v: unknown): string[] => (v === null || v === undefined ? [] : typeof v === "object" ? Object.values(v).flatMap(scalars) : [String(v)]);
 // A line as prose holds it: trimmed, without list or quote marks.
 const bare = (l: string) => l.replace(/^\s*(?:[-*>#]+\s*)+/, "").trim();
@@ -67,9 +67,9 @@ const withForms = (list: Needle[]): Needle[] => list.flatMap((n) => forms(n.v).m
 // The values inside a vault file, each with the name it sits under: a JSON credential's string fields, else each line
 // of an env-style file. A field named like a secret is scanned for at any length; the rest (a token type, an account
 // name, a scope) only when long enough to be a value of its own, so "Bearer" in a handbook is no finding.
-const SECRET_NAME = /(^|[_.-])(token|secret|password|passwd|pass|key|pin|cookie|session|credential)s?$/i;
+const SECRET_NAME = /(token|secret|password|passwd|pass|key|pin|cookie|session|credential)s?$/i;
 const fields = (v: unknown, name = ""): [string, string][] =>
-  typeof v === "string" ? [[name, v]] : v && typeof v === "object" ? Object.entries(v).flatMap(([k, x]) => fields(x, k)) : [];
+  typeof v === "string" || typeof v === "number" ? [[name, String(v)]] : v && typeof v === "object" ? Object.entries(v).flatMap(([k, x]) => fields(x, k)) : [];
 function inside(s: string): [string, string][] {
   try {
     return fields(JSON.parse(s));

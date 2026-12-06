@@ -212,11 +212,10 @@ const LocalPin = z.strictObject({
 /** A marketplace the owner saved: its repository and the commit its listings are read at; null removes it. */
 export const MarketplaceValue = z
   .strictObject({
-    url: z
-      .url({ protocol: /^https$/ })
-      .max(300)
-      .regex(/^https:\/\//, "an address starting https://")
-      .refine((u) => !URL.canParse(u) || (!new URL(u).username && !new URL(u).password), "an address with no credentials in it"),
+    url: z.string().superRefine((u, c) => {
+      const bad = urlProblem(u);
+      if (bad) c.addIssue({ code: "custom", message: bad });
+    }),
     sha: z.string().regex(/^[0-9a-f]{40}$/),
   })
   .nullable();
