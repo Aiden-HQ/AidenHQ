@@ -26,6 +26,9 @@ export function computersOpts(env: Env, o: { vault: ReturnType<typeof fileVault>
       const c = o.models.catalog();
       return c === "cold" ? "cold" : (c.models.find((m) => m.id === model) ?? "unlisted");
     },
+    // The publish rules' facts (a pushed branch is judged against them). Until the core has settings for these, the release says them in its
+    // environment; a host that names none has no instance or product repo to protect, and no platform role.
+    publish: { instanceRepo: () => env.AIDENHQ_INSTANCE_REPO || undefined, productRepo: () => env.AIDENHQ_PRODUCT_REPO || undefined, platform: () => false, securityPrs: () => undefined },
     openrouterKey: () => o.vault.get("openrouter_key"),
     image: () => image,
   };
