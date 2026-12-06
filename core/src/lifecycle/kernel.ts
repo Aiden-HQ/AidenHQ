@@ -52,9 +52,6 @@ async function assertMigrated(cfg: Config, dir: URL) {
   }
 }
 
-// The bounds phase 5 binds to settings; until then the install-wide defaults.
-const LIMITS = { dayUsd: 1000, monthUsd: 5000 };
-
 /** `aidenhq kernel`: a held kernel that reports `prepared`, opens when its release has a reopen row, and drains on SIGTERM. */
 export async function runKernel(env: Env): Promise<void> {
   const release = env.AIDENHQ_RELEASE;
@@ -101,7 +98,6 @@ export async function runKernel(env: Env): Promise<void> {
     ...(updater ? { updater } : {}),
     loop: (x) => loop.build(x),
     secret,
-    limits: () => LIMITS,
     migrations: dir,
     reopen: lifecycle,
     ...(env.AIDENHQ_PROBE_KEY ? { probeKey: env.AIDENHQ_PROBE_KEY } : {}),
