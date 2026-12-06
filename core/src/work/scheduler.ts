@@ -24,7 +24,12 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
     const now = deps.now();
     const { rows } = await store.pool.query(
       `select workspace_id, agent_id, task_id from core.pending
-       where live_run is null and revision > acked and due_at <= $1 and (failed_rev is null or revision > failed_rev) limit 500`,
+       where live_run is null and revision > acked and due_at <= $1 and (failed_rev is null or revision > failed_rev)
+         -- Agents already at max_parallel are skipped here so they never crowd the batch; the spawn rechecks under lock.
+         and (select count(*) from core.pending q join absurd.t_runs r on r.task_id::text = q.live_run
+              where q.workspace_id = core.pending.workspace_id and q.agent_id = core.pending.agent_id and r.state in ('pending', 'running'))
+             < (select max_parallel from core.agents g where g.workspace_id = core.pending.workspace_id and g.id = core.pending.agent_id)
+       limit 500`,
       [now],
     );
     for (const r of rows.map((x) => Key.parse(x))) await inWs(r.workspace_id, (w) => applyPending(w, { agent: r.agent_id, task: r.task_id }, { kind: "due", now }));

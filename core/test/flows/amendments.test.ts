@@ -672,3 +672,41 @@ test("a destructive chat write the reviewer escalates is held, never parks the c
   expect((await x.q("select status from core.tasks where id = $1", [task]))[0].status).toBe("open");
   expect(calls).toHaveLength(0);
 });
+
+test("resume holds a held write to the rules it was recorded under and to the self-task's grant", async () => {
+  const gate: SendGate = async () => "escalate";
+  const { agent, calls, world: x } = await writer({ access: "write", gate });
+  const resumed: ToolResult[] = [];
+  x.bodies.set(agent, async (ctx) => {
+    const made = ctx.inputs.flatMap((n) => {
+      const d = z.object({ kind: z.literal("decision.made"), write: z.string() }).safeParse(n.body);
+      return d.success ? [d.data.write] : [];
+    })[0];
+    if (made) resumed.push(await ctx.tool("resume", { resume: z.uuid().brand<"WriteId">().parse(made) }));
+    else await ctx.tool("w", { connection: "chat", tool: "send", args: { text: "x" }, detachDelivery: true });
+    return {};
+  });
+  const approve = async (task: TaskId) => {
+    const [write] = await x.q("select * from core.writes where task_id = $1", [task]);
+    const [dec] = await x.q("select * from core.decisions where write_id = $1", [write.id]);
+    await x.tx((t) => x.core.writes.decide(t.tx, t.ws, dec.id, { digest: dec.digest, decision: "approve", by: { user: x.ownerId }, via: "board" }));
+    return write;
+  };
+  // The tool started signing while the decision was pending: the old request is not sent under the new rule.
+  const one = await x.task(agent, { title: "one" });
+  await x.settled(one);
+  await x.q("update core.tools set signs = 'text' where tool = 'send'");
+  const w1 = await approve(one);
+  await until("the resume", async () => resumed.length === 1);
+  expect(resumed[0]).toMatchObject({ kind: "refused", code: "policy_changed" });
+  await x.q("update core.tools set signs = null where tool = 'send'");
+  // A revoked grant withholds even the result of a write already settled.
+  const two = await x.task(agent, { title: "two" });
+  await x.settled(two);
+  await x.q("delete from core.grants where agent_id = $1 and tool = 'send'", [agent]);
+  await approve(two);
+  await until("the second resume", async () => resumed.length === 2);
+  expect(resumed[1]).toMatchObject({ kind: "refused", code: "not_granted" });
+  expect(calls).toHaveLength(0);
+  expect((await x.q("select state from core.writes where id = $1", [w1.id]))[0].state).toBe("intent");
+});

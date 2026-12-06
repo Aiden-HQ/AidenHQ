@@ -22,7 +22,10 @@ alter table core.inputs
 alter table core.comments add column kind text not null default 'comment' check (kind in ('comment', 'notice'));
 
 -- A detached delivery or decision is held by a self-task instead of the task that made the write.
+-- `rules`: the access, review and signing rule an attempt's write was recorded under, so a self-task resuming it is
+-- checked against those, never against today's alone.
 alter table core.writes
+  add column rules jsonb,
   add column wait_task uuid,
   add foreign key (workspace_id, wait_task) references core.tasks (workspace_id, id);
 

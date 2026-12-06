@@ -60,6 +60,7 @@ const WriteRow = z.object({
   outcome: z.unknown(),
   updated_at: z.date(),
   wait_task: TaskId.nullable(),
+  rules: z.object({ access: z.string(), review: z.string(), signs: z.string().nullable() }).nullable(),
 });
 type WriteRow = z.infer<typeof WriteRow>;
 const DecisionRow = z.object({
@@ -84,7 +85,7 @@ const Held = z.union([z.object({ stale: z.literal(true) }), z.object({ settled: 
 const Resumable = z.discriminatedUnion("kind", [
   Refused,
   z.object({ kind: z.literal("done"), result: z.unknown() }),
-  z.object({ kind: z.literal("go"), access: z.string(), review: z.enum(["none", "destructive"]), signs: z.string().nullable() }),
+  z.object({ kind: z.literal("go"), access: z.string(), review: z.string(), signs: z.string().nullable() }),
 ]);
 type Request = { kind: "request"; call: ToolCall; account: string | undefined; args: unknown; rendered: unknown; digest: string };
 // The rules a write was recorded under; the claim refuses if the tool's rules changed since.
@@ -107,7 +108,7 @@ const lockTask = (tx: Tx, ws: WorkspaceId, task: TaskId) => tx.query("select 1 f
 
 async function loadWrite(tx: Tx, ws: WorkspaceId, id: string): Promise<WriteRow> {
   const { rows } = await tx.query(
-    "select id, task_id, attempt_id, claimed_by, connection, tool, account, args, rendered, digest, effect_key, authority, state, outcome, updated_at, wait_task from core.writes where workspace_id = $1 and id = $2",
+    "select id, task_id, attempt_id, claimed_by, connection, tool, account, args, rendered, digest, effect_key, authority, state, outcome, updated_at, wait_task, rules from core.writes where workspace_id = $1 and id = $2",
     [ws, id],
   );
   return WriteRow.parse(rows[0]);
@@ -206,10 +207,10 @@ export function createWrites(d: WriteDeps) {
   }
 
   // Inserts the intent or retrieves it by its effect key, so a replay finds the same write and a different request is refused.
-  async function record(tx: Tx, ws: WorkspaceId, owner: Owner, key: string, r: Request): Promise<{ kind: "write"; id: WriteId } | Refusal> {
+  async function record(tx: Tx, ws: WorkspaceId, owner: Owner, key: string, r: Request, rules?: Rules): Promise<{ kind: "write"; id: WriteId } | Refusal> {
     const ins = await tx.query(
-      `insert into core.writes (workspace_id, attempt_id, task_id, agent_id, origin, connection, tool, account, args, rendered, digest, effect_key, authority)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) on conflict (workspace_id, effect_key) do nothing returning id`,
+      `insert into core.writes (workspace_id, attempt_id, task_id, agent_id, origin, connection, tool, account, args, rendered, digest, effect_key, authority, rules)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) on conflict (workspace_id, effect_key) do nothing returning id`,
       [
         ws,
         owner.kind === "attempt" ? owner.ref.attempt : null,
@@ -224,6 +225,7 @@ export function createWrites(d: WriteDeps) {
         r.digest,
         key,
         owner.kind === "attempt" ? owner.authority : owner.kind === "owner" ? "owner" : "external",
+        rules ? JSON.stringify({ access: rules.access, review: rules.review, signs: rules.signs }) : null,
       ],
     );
     if (ins.rows[0]) {
@@ -322,7 +324,7 @@ export function createWrites(d: WriteDeps) {
           const now = await d.authorize(tx, ref, call);
           if (now.kind === "refused") return now;
           if (!sameRules(now, v)) return changed();
-          return record(tx, ref.ws, { kind: "attempt", ref, authority: now.authority }, key(name), r);
+          return record(tx, ref.ws, { kind: "attempt", ref, authority: now.authority }, key(name), r, v);
         });
         return rec.kind === "write" ? { ...rec, review: v.review, access: v.access, signs: v.signs } : rec;
       });
@@ -430,9 +432,11 @@ export function createWrites(d: WriteDeps) {
     // The claim's recheck: the stored write is what will be sent, so it is what gets authorized, under the rules it was
     // recorded and reviewed by; then the gate, for a write the owner did not approve.
     const recheck = (f: Rules, detach: boolean) => async (tx: Tx, w: WriteRow): Promise<Refusal | { kind: "decision"; id: string } | undefined> => {
+      // A write a self-task holds is claimed only by that task's attempt; any other caller leaves it untouched.
+      if (w.wait_task && w.wait_task !== ref.task) return refuse("stale_authority", "a self-task holds this write");
       const v = await d.authorize(tx, ref, { connection: w.connection, tool: w.tool });
       if (v.kind === "refused") return v;
-      if (!sameRules(v, f) ) return changed();
+      if (!sameRules(v, f)) return changed();
       if (!d.gate) return undefined;
       const approved = await tx.query("select 1 from core.decisions where workspace_id = $1 and write_id = $2 and digest = $3 and state = 'approved'", [a.ws, w.id, w.digest]);
       if (approved.rowCount || (await d.gate(tx, a.ws, recordOf(w))) === "proceed") return undefined;
@@ -473,15 +477,17 @@ export function createWrites(d: WriteDeps) {
           store.tx(async (tx): Promise<z.infer<typeof Resumable>> => {
             await lockTask(tx, ref.ws, ref.task);
             const w = await loadWrite(tx, a.ws, id);
-            if (w.wait_task !== ref.task) return refuse("not_held", "this task does not hold that write");
+            if (w.wait_task !== ref.task || !w.rules) return refuse("not_held", "this task does not hold that write");
+            // Authorized before anything about the write is returned, and under the rules it was recorded by.
+            const v = await d.authorize(tx, ref, { connection: w.connection, tool: w.tool });
+            if (v.kind === "refused") return v;
+            if (!sameRules(v, w.rules)) return changed();
             if (w.state === "awaiting_decision") return refuse("awaiting_owner", "the owner has not decided on this write yet");
             if (w.state === "sending") return refuse("in_flight", "this write is being sent right now");
             if (w.state !== "intent") return { kind: "done", result: result(w) };
             const ok = await tx.query("select 1 from core.decisions where workspace_id = $1 and write_id = $2 and digest = $3 and state = 'approved'", [a.ws, id, w.digest]);
             if (!ok.rowCount) return refuse("not_approved", "the owner has not approved this write");
-            const v = await d.authorize(tx, ref, { connection: w.connection, tool: w.tool });
-            if (v.kind === "refused") return v;
-            return { kind: "go", access: v.access, review: v.review, signs: v.signs };
+            return { kind: "go", ...w.rules };
           }),
         ),
       );
@@ -494,6 +500,8 @@ export function createWrites(d: WriteDeps) {
       await a.step(`${name}:hold`, () =>
         store.tx(async (tx) => {
           await lockTask(tx, a.ws, a.task);
+          // A closed or reassigned self-task is left alone: the write stays unknown for the owner.
+          if (!(await holds(tx, ref))) return;
           if ((await loadWrite(tx, a.ws, id)).state === "unknown") await d.taskWaits.hold(tx, a.ws, a.task, { kind: "delivery", wait: `write:${id}:delivery`, write: id });
         }),
       );
