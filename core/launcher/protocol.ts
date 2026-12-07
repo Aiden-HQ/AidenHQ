@@ -118,6 +118,14 @@ export const AppSpec = z
     caps: z.array(z.string().regex(/^[A-Z][A-Z_]{1,31}$/, "a capability name like NET_ADMIN")).max(16).optional(),
     // Runs only under gVisor (its declaration's `isolation: untrusted`, and every third-party module's app): refused without it.
     untrusted: z.boolean().optional(),
+    // The compose file's container settings (legacy ran its service as written): a read-only root with tmpfs mounts, the
+    // command and entrypoint after the image (an empty entrypoint clears the image's), the user and working directory.
+    readOnly: z.literal(true).optional(),
+    tmpfs: z.array(z.string().regex(/^\/[A-Za-z0-9._/-]{0,200}(:(rw|ro|nosuid|nodev|noexec|size=[0-9]+[kmg]?|mode=[0-7]{3,4})(,(rw|ro|nosuid|nodev|noexec|size=[0-9]+[kmg]?|mode=[0-7]{3,4}))*)?$/).refine((t) => !t.split(":")[0]?.split("/").includes(".."), "a plain path")).max(8).optional(),
+    command: z.array(z.string().max(4096)).max(256).optional(),
+    entrypoint: z.array(z.string().max(4096)).max(256).optional(),
+    user: z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,31})?$/).optional(),
+    workdir: z.string().regex(/^\/[A-Za-z0-9._/-]{0,200}$/).optional(),
   })
   .strict();
 export type AppSpec = z.infer<typeof AppSpec>;
@@ -357,6 +365,15 @@ export type Hint = z.infer<typeof Hint>;
 // while the launcher's build runs, failed while its log is kept, else missing.
 export const APP_IMAGE = "aidenhq-app/";
 export const BuildId = z.string().regex(/^ab-[0-9a-f]{40}$/, "an app build id");
+// An app build's options from its compose file (legacy `compose up --build`): a Dockerfile inside the context, a stage, and
+// literal build args (no secret is ever resolved into one). Sent as query parameters, each its own argv element.
+const RelPath = z.string().max(200).refine((p) => p.split("/").every((x) => x !== "" && x !== "." && x !== ".." && !/[\0\\]/.test(x)), "a plain path inside the context");
+export const AppBuildOptions = z.strictObject({
+  dockerfile: RelPath.optional(),
+  target: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/, "a build stage name").optional(),
+  args: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/, "a build arg name"), z.string().max(4096).refine((v) => !v.includes("\0"), "no NUL")).refine((a) => Object.keys(a).length <= 64, "at most 64 build args").default({}),
+});
+export type AppBuildOptions = z.infer<typeof AppBuildOptions>;
 export const ImageApp = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/, "an app name");
 export const AppBuildView = z.discriminatedUnion("state", [
   z.object({ state: z.literal("ready"), image: z.string().regex(/^sha256:[0-9a-f]{64}$/) }).strict(),

@@ -10,7 +10,7 @@ import { type Box, boxes, docker, exec, EXTRA, removeBox } from "./docker.ts";
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
 import { ensureAppNetwork, ensureCanaryNetwork, memberHosts, removeAppNetwork, removeCanaryNetwork, sweepCanaryNetworks } from "./appnet.ts";
 import { appNetwork, appVolume, baseDir, type Ctx, imagesDir, inDir, JOB_KEEP_MS, loadedMarker, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, sessionSecrets } from "./kinds.ts";
-import { APP_BODY_CAP, APP_REQUEST_MAX, APP_REQUEST_TIMEOUT_MS, AppRequest, type AppResponse, type AppSpec, type AppStats, type AppStatus, type RunnerSpec, appRunId, BuildId, BuildResult, CheckpointManifest, CheckResult, containerName, CONTEXT_MAX, ImageApp, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE, HOST_SKIP } from "./protocol.ts";
+import { APP_BODY_CAP, AppBuildOptions, APP_REQUEST_MAX, APP_REQUEST_TIMEOUT_MS, AppRequest, type AppResponse, type AppSpec, type AppStats, type AppStatus, type RunnerSpec, appRunId, BuildId, BuildResult, CheckpointManifest, CheckResult, containerName, CONTEXT_MAX, ImageApp, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE, HOST_SKIP } from "./protocol.ts";
 import { TERM_ROUTE, termProxy } from "./term.ts";
 import { claudeBox, EXEC_ROUTE } from "./claude-box.ts";
 import { ciNetworkReady, runnerBusy, startRunner } from "./runner.ts";
@@ -408,7 +408,7 @@ export function controlServer(cfg: Config, runtime: string) {
       writeFileSync(envFile, Object.entries(sessionSecrets(token)).map(([k, v]) => `${k}=${v}\n`).join(""), { mode: 0o600 });
     }
     try {
-      const r = await docker(runArgs(id, gen, spec, { ...ctx(), ...(envFile ? { envFile } : {}), ...(app ? { hosts: app.hosts } : {}), ...(spec.kind === "build" && spec.base ? { baseDigest: baseDigest(id) } : {}) }), { timeoutMs: RUN_MS });
+      const r = await docker(runArgs(id, gen, spec, { ...ctx(), ...(envFile ? { envFile } : {}), ...(app ? { hosts: app.hosts, ...("blank" in app ? { blankLabels: app.blank } : {}) } : {}), ...(spec.kind === "build" && spec.base ? { baseDigest: baseDigest(id) } : {}) }), { timeoutMs: RUN_MS });
       if (r.exitCode !== 0) {
         await removeBox(containerName(id, gen));
         throw new Problem(500, "docker_run_failed", r.stderr.trim());
@@ -453,12 +453,14 @@ export function controlServer(cfg: Config, runtime: string) {
       const p = await docker(["pull", spec.image], { timeoutMs: RUN_MS });
       if (p.exitCode !== 0) throw new Problem(500, "docker_pull_failed", p.stderr.trim());
     }
-    // A container inherits its image's labels: one naming Docker Compose's or the launcher's own would make the app pass for
-    // a release service (the updater's compose finds its services by label) or a box. Refused before anything is replaced.
+    // A container inherits its image's labels. The launcher finds its boxes by its own labels, so an image carrying one is
+    // refused before anything is replaced; Docker Compose's (a base image built by compose has them) are blanked at run, so
+    // the app never passes for a release service (compose matches a project by its value).
     const labels = await docker(["image", "inspect", "-f", "{{json .Config.Labels}}", spec.image]);
     const keys = Object.keys(z.record(z.string(), z.string()).nullable().parse(JSON.parse(labels.stdout.trim() || "null")) ?? {});
-    const taken = keys.find((k) => k.startsWith("com.docker.compose.") || (k.startsWith("aidenhq.") && !IMAGE_LABELS.has(k)));
-    if (labels.exitCode !== 0 || taken) throw new Problem(400, "refused", taken ? `image ${spec.image} carries the label ${taken}, which only Docker Compose or the launcher sets` : `image ${spec.image} could not be read`);
+    const taken = keys.find((k) => k.startsWith("aidenhq.") && !IMAGE_LABELS.has(k));
+    if (labels.exitCode !== 0 || taken) throw new Problem(400, "refused", taken ? `image ${spec.image} carries the label ${taken}, which only the launcher sets` : `image ${spec.image} could not be read`);
+    const blank = keys.filter((k) => k.startsWith("com.docker.compose."));
     const subnet = await ensureAppNetwork(appNetwork(id), id, cfg.apps.pool, cfg.apps.members);
     if (spec.stateful) {
       const owner = await volumeOwner(id);
@@ -468,7 +470,7 @@ export function controlServer(cfg: Config, runtime: string) {
       } else if (owner !== id) throw new Problem(409, "volume_taken", `volume ${appVolume(id)} is not this app's`);
     }
     writeSecrets(id, gen, spec.secrets);
-    return { hosts: memberHosts(subnet, cfg.apps.members) };
+    return { hosts: memberHosts(subnet, cfg.apps.members), blank };
   }
 
   // The run an app's volume belongs to (its label), or undefined when Docker says there is no such volume.
@@ -596,7 +598,7 @@ export function controlServer(cfg: Config, runtime: string) {
 
   // An app build's context: the app's folder at one commit, as a tar the build reads on its stdin. A build already running
   // or ready is joined, its upload left unread.
-  async function putAppBuild(app: string, id: string, req: http.IncomingMessage) {
+  async function putAppBuild(app: string, id: string, req: http.IncomingMessage, o: AppBuildOptions) {
     const now = await builds.status(app, id);
     if (now.state === "building" || now.state === "ready") return req.resume(), now;
     if (Number(req.headers["content-length"] ?? 0) > CONTEXT_MAX) throw new Problem(413, "too_large");
@@ -611,9 +613,15 @@ export function controlServer(cfg: Config, runtime: string) {
       // A folder, so the build reads its `.dockerignore` as legacy's checkout did; its links stay links (BuildKit sends them as
       // links). The files buildx itself opens here must be the commit's own files, never a link out of the folder.
       await unpack(tar, ctx, "-dl");
-      for (const f of ["Dockerfile", "Dockerfile.dockerignore", ".dockerignore"]) {
-        const st = lstatSync(join(ctx, f), { throwIfNoEntry: false });
-        if (st && !st.isFile()) throw new Problem(400, "bad_context", `${f} is not a regular file`);
+      // The Dockerfile (walked: no link on any component) must be there; its own ignore file and the folder's may be.
+      const dockerfile = o.dockerfile ?? "Dockerfile";
+      for (const [f, needed] of [[dockerfile, true], [`${dockerfile}.dockerignore`, false], [".dockerignore", false]] as const) {
+        if (!needed && lstatSync(join(ctx, f), { throwIfNoEntry: false }) === undefined) continue;
+        try {
+          closeSync(openConfined(ctx, f));
+        } catch {
+          throw new Problem(400, "bad_context", `${f} is not a regular file in the build context`);
+        }
       }
     } catch (e) {
       rmSync(at, { recursive: true, force: true });
@@ -621,7 +629,7 @@ export function controlServer(cfg: Config, runtime: string) {
     } finally {
       rmSync(tar, { force: true });
     }
-    return builds.start(app, id);
+    return builds.start(app, id, o);
   }
 
   const logs = async (name: string) => {
@@ -709,7 +717,13 @@ export function controlServer(cfg: Config, runtime: string) {
     if (ab) {
       const id = BuildId.parse(ab[1]), app = ImageApp.parse(url.searchParams.get("app") ?? "");
       if (m === "GET") return json(res, 200, await builds.status(app, id));
-      if (m === "PUT") return json(res, 200, await serial(id, () => putAppBuild(app, id, req)));
+      if (m === "PUT") {
+        const pairs = url.searchParams.getAll("arg");
+        if (pairs.some((x) => !x.includes("="))) throw new Problem(400, "bad_options", "a build arg is NAME=value");
+        const opts = AppBuildOptions.safeParse({ dockerfile: url.searchParams.get("dockerfile") ?? undefined, target: url.searchParams.get("target") ?? undefined, args: Object.fromEntries(pairs.map((x) => [x.slice(0, x.indexOf("=")), x.slice(x.indexOf("=") + 1)])) });
+        if (!opts.success) throw new Problem(400, "bad_options", opts.error.issues[0]?.message ?? "bad build options");
+        return json(res, 200, await serial(id, () => putAppBuild(app, id, req, opts.data)));
+      }
       throw new Problem(404, "not_found");
     }
     const ai = /^\/app-images\/([^/]+)$/.exec(p);

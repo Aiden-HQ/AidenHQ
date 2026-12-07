@@ -582,6 +582,8 @@ const App = z
     repo: Repo.optional(),
     path: z.string().refine((p) => !p.startsWith("/") && !p.split(/[\\/]/).includes(".."), "a folder relative to the repository or module, without ..").optional(),
     branch: z.string().min(1).optional(),
+    // Its compose file in the folder (legacy's registry field; default compose.yaml): the service's build and container settings.
+    compose: z.string().regex(/^[A-Za-z0-9._-]{1,100}$/, "a file name in the app's folder").refine((n) => n !== "." && n !== "..", "a file name").optional(),
     port: z.number().int().min(1024).max(65535).optional(),
     expose: z.boolean().optional(),
     health: z.strictObject({ url: z.url().optional(), grace_sec: z.number().int().positive().optional() }).optional(),

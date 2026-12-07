@@ -2,7 +2,8 @@ import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { AppSpec, type AppStatus } from "../../launcher/protocol.ts";
 import { HostRefused, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
-import { confinement, Decl, DEFAULT_GRACE_S, healthOf, limitsOf, START_WINDOW_MS, type AppsHost } from "./apps.ts";
+import { confinement, Decl, DEFAULT_GRACE_S, healthOf, limitsOf, runOf, START_WINDOW_MS, type AppsHost } from "./apps.ts";
+import type { ComposeRun } from "./app-compose.ts";
 import { BuildFailed } from "./app-images.ts";
 
 // Pull request previews (ported from legacy apps-mcp previews.ts): an open PR on a shared app's repository runs at its head
@@ -36,10 +37,10 @@ type Parent = { app: string; repo: string; branch: string; host: string; decl: D
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/\s+/g, " ").slice(0, 300);
 
 /** What the preview runs: its parent's declaration with the overrides above (the one place they are made). */
-function previewSpec(decl: Decl, o: { image: string; name: string; url: string; secrets: Record<string, string>; startBy: number }): AppSpec {
+function previewSpec(decl: Decl, o: { image: string; name: string; url: string; secrets: Record<string, string>; startBy: number; run?: ComposeRun | undefined }): AppSpec {
   // Isolated as its parent is (previews are never a third-party module's), without its capabilities: unmerged code gets none.
   const { untrusted } = confinement(decl, undefined);
-  return AppSpec.parse({ image: o.image, ...healthOf(decl), limits: limitsOf(decl), stateful: false, env: { AIDENHQ_APP: o.name, AIDENHQ_APP_URL: o.url }, secrets: o.secrets, startBy: o.startBy, ...(untrusted ? { untrusted } : {}) });
+  return AppSpec.parse({ image: o.image, ...healthOf(decl, o.run), limits: limitsOf(decl), stateful: false, env: { ...o.run?.env, AIDENHQ_APP: o.name, AIDENHQ_APP_URL: o.url }, secrets: o.secrets, startBy: o.startBy, ...(untrusted ? { untrusted } : {}), ...runOf(o.run) });
 }
 
 export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {
@@ -101,9 +102,10 @@ export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {
       if (!parent) throw new HostRefused(`app ${row.app} no longer gets previews`);
       if (!d.images) throw new HostRefused("this install builds no app images (no computers launcher)");
       // The PR's head as the code host names it now, built as the app is (the whole build is waited for here).
-      const built = await d.images.image({ name: row.name, repo: parent.repo, ...(parent.decl.path ? { path: parent.decl.path } : {}), branch: parent.decl.branch ?? "main", pr: row.pr }, row.sha, { waitMs: BUILD_WAIT_MS });
+      const { untrusted } = confinement(parent.decl, undefined);
+      const built = await d.images.image({ name: row.name, repo: parent.repo, ...(parent.decl.path ? { path: parent.decl.path } : {}), ...(parent.decl.compose ? { compose: parent.decl.compose } : {}), branch: parent.decl.branch ?? "main", pr: row.pr, ...(untrusted ? { untrusted } : {}) }, row.sha, { waitMs: BUILD_WAIT_MS });
       if ("building" in built) throw new HostRefused(`its image was still building after ${BUILD_WAIT_MS / 60_000} minutes`);
-      const { image } = built;
+      const { image, run } = built;
       // A long build: a newer push or a removal since leaves this head unstarted (the next pass takes the row as it is now).
       const still = await rowOf(row.name);
       if (still?.sha !== row.sha || still.state !== "deploying") return;
@@ -120,7 +122,7 @@ export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {
         all.DATABASE_URL = url;
       }
       if (d.identityKeys) all.AIDENHQ_IDENTITY_KEYS = await d.identityKeys();
-      const spec = previewSpec(parent.decl, { image, name: row.name, url: `https://${previewHost(parent.host, row.pr)}`, secrets: all, startBy: Date.now() + START_WINDOW_MS });
+      const spec = previewSpec(parent.decl, { image, name: row.name, url: `https://${previewHost(parent.host, row.pr)}`, secrets: all, startBy: Date.now() + START_WINDOW_MS, run });
       started = gen;
       const first = await d.port.start(row.name, gen, spec);
       // Cut over: the generation it replaced no longer answers.
