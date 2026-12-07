@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SessionSpec } from "../../launcher/protocol.ts";
 import { claude, claudeArgv, claudeEnv } from "../../image/runner/harness-claude.ts";
-import { loadSession, redact } from "../../image/runner/harness.ts";
+import { lineSink, loadSession, redact, saveSession } from "../../image/runner/harness.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "claude-harness-"));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
@@ -79,6 +79,8 @@ test("a plan session runs the CLI on the mounted login, with no gateway, and rep
   expect(claudeArgv(spec, "/s/mcp.json", null).join(" ")).toContain("--max-budget-usd 5");
   expect(claudeArgv({ ...spec, plan: undefined } as SessionSpec, "/s/mcp.json", null)).not.toContain("--max-budget-usd");
   expect(claudeArgv(spec, "/s/mcp.json", null, "/s/plugin").join(" ")).toContain("--plugin-dir /s/plugin");
+  // The shared login folder's settings are never read: no setting source on the plan.
+  expect(claudeArgv(spec, "/s/mcp.json", null).join(" ")).toContain('--setting-sources  --tools');
   const base = { PATH: "/bin", ANTHROPIC_API_KEY: "v", ANTHROPIC_BASE_URL: "http://x", CLAUDE_CODE_OAUTH_TOKEN: "v", OPENROUTER_API_KEY: "tok" };
   const env = claudeEnv(base, spec, "/s", "tok");
   expect(env).toMatchObject({ CLAUDE_CONFIG_DIR: "/claude-login", AIDENHQ_SANDBOX_TOKEN: "tok", CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1", IS_SANDBOX: "1" });
@@ -121,4 +123,20 @@ test("a restored session id is read only from a small regular file, and the runn
   writeFileSync(join(dir, "aidenhq-session"), "3f2c1a9e-0b1d-4c5e-9f00-123456789abc\n");
   expect(loadSession(dir)).toBe("3f2c1a9e-0b1d-4c5e-9f00-123456789abc");
   expect(redact('{"accessToken":"sk-ant-oat01-AbC_d-9","refreshToken":"sk-ant-ort01-xYz"}')).toBe('{"accessToken":"[redacted]","refreshToken":"[redacted]"}');
+});
+
+test("a token split across output chunks is still redacted, and a linked session marker is replaced, never written through", () => {
+  const out: string[] = [];
+  const sink = lineSink((s) => out.push(s));
+  for (const c of ["log sk-an", "t-oat01-Ab", "C9\nnext ", "line"]) sink.write(c);
+  sink.end();
+  expect(out.join("")).toBe("log [redacted]\nnext line");
+  const dir = join(tmp, "marker");
+  mkdirSync(dir);
+  const target = join(tmp, "marker-target");
+  writeFileSync(target, "keep");
+  symlinkSync(target, join(dir, "aidenhq-session"));
+  saveSession(dir, "s2");
+  expect(readFileSync(target, "utf8")).toBe("keep");
+  expect(loadSession(dir)).toBe("s2");
 });

@@ -2,7 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { codeHostFor, localCodeHost } from "../../src/sandbox/index.ts";
+import { codeHostFor, localCodeHost, markUntrusted } from "../../src/sandbox/index.ts";
+import type { TaskId } from "../../src/kinds/index.ts";
 import { comment, grant, resumeWait, type AttemptCtx } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
@@ -34,6 +35,8 @@ async function setup() {
   await sh(work, "git", "commit", "-q", "-m", "c0");
   await sh(dir, "git", "clone", "-q", "--bare", work, join(dir, "local", "demo.git"));
   const results = new Map<string, unknown>();
+  // A launcher refusal for every put, when set (its code, as the launcher's Problem body names it).
+  const refuse = { code: "", set(c: string) { this.code = c; } };
   const server = Bun.serve({
     port: 0,
     fetch(req) {
@@ -41,6 +44,7 @@ async function setup() {
       if (u.pathname === "/runs") return Response.json([]);
       const m = /^\/runs\/([^/]+)\/result$/.exec(u.pathname);
       if (m) return Response.json({ result: results.get(m[1] ?? "") ?? null, checkpoint: null });
+      if (req.method === "PUT" && refuse.code && !u.pathname.endsWith("/context")) return Response.json({ error: "refused", message: `${refuse.code}: Claude isn't signed in on this server` }, { status: 400 });
       return req.method === "DELETE" || u.pathname.endsWith("/context") ? Response.json({ ok: true }) : new Response("{}", { status: 503 });
     },
   });
@@ -70,17 +74,18 @@ async function setup() {
     await until("the view to read the provider", async () => x.core.view.get(x.ws, "model_provider") === value || undefined);
   };
   // One session per task, on a fresh agent; resolves once its row is written.
-  const launch = async (key: string) => {
+  const launch = async (key: string, before?: (task: TaskId) => Promise<unknown>) => {
     const a = await x.agent(key);
     await x.tx((t) => grant(t, a, "code", "code_session"));
     x.bodies.set(a, async (c: AttemptCtx) => {
+      await before?.(c.task);
       await x.core.sandbox?.code?.run(c, "s", { repo: "local/demo", branch: `agent/t/${key}`, prompt: "p" });
       return {};
     });
     const task = await x.task(a);
     return until("the session's row", async () => (await x.q("select id, provider, spec, envelope::text as envelope from core.sandboxes where task_id = $1", [task]))[0]);
   };
-  return { x, results, provider, launch };
+  return { x, results, provider, launch, refuse };
 }
 
 const failed = (harnessError: string, costUsd: number) => ({
@@ -174,4 +179,22 @@ test("a box can't bill a plan session past its budget", async () => {
   results.set(row.id, failed("You've hit your session limit", 900));
   await until("the session billed", async () => (await x.q("select cost_usd::float8 as cost from core.spend where parent_id = $1", [row.envelope]))[0]);
   expect((await x.q("select cost_usd::float8 as cost from core.spend where parent_id = $1", [row.envelope])).map((s) => s.cost)).toEqual([5]);
+});
+
+test("a task holding code from outside the repository never gets the plan login", async () => {
+  const { x, provider, launch } = await setup();
+  await provider("claude");
+  const row = await launch("eng", (task) => x.tx((t) => markUntrusted(t.tx, x.ws, task, "a fork's head")));
+  expect(row.provider).toBe("openrouter");
+  expect(row.spec.plan).toBeUndefined();
+});
+
+test("a plan session the launcher refuses for want of a sign-in says so, and the connection needs a reconnect", async () => {
+  const { x, provider, launch, refuse } = await setup();
+  await provider("claude");
+  refuse.set("claude_signed_out");
+  const row = await launch("eng");
+  await until("the session to end", async () => (await x.q("select state, result from core.sandboxes where id = $1", [row.id]))[0]?.state === "exited" || undefined, 30_000);
+  expect((await x.q("select result from core.sandboxes where id = $1", [row.id]))[0]?.result).toMatchObject({ exit: "lost", why: "claude_signed_out" });
+  await until("the claude connection to need a reconnect", async () => (await x.q("select status from core.connections where workspace_id = $1 and name = 'claude'", [x.ws]))[0]?.status === "needs_connect" || undefined, 10_000);
 });

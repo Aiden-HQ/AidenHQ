@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, cpSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { SessionSpec } from "../../launcher/protocol.ts";
+import { redactTokens, type SessionSpec } from "../../launcher/protocol.ts";
 import { killGroup } from "./proc.ts";
 
 export type HarnessOpts = {
@@ -21,22 +21,52 @@ export type Harness = { name: "codex" | "claude"; run(spec: SessionSpec, o: Harn
 
 // An adapter writes the session id here the moment it knows it, so it travels in the checkpoint's harness.tar.
 const SESSION_FILE = "aidenhq-session";
-export const saveSession = (stateDir: string, id: string) => writeFileSync(join(stateDir, SESSION_FILE), id);
-// Restored from a checkpoint the box wrote: only a small regular file (never a link, which on the plan could reach the login)
-// holding a session id.
+export function saveSession(stateDir: string, id: string) {
+  const f = join(stateDir, SESSION_FILE);
+  rmSync(`${f}.tmp`, { force: true });
+  writeFileSync(`${f}.tmp`, id, { flag: "wx" });
+  renameSync(`${f}.tmp`, f);
+}
+// Restored from a checkpoint the box wrote: read only through a descriptor that never follows a link (on the plan one could reach
+// the login), small, holding a session id; written by replacing the marker, so a link left there is never written through.
 const SESSION_ID = /^[A-Za-z0-9._:-]{1,200}$/;
 export function loadSession(stateDir: string): string | null {
-  const f = join(stateDir, SESSION_FILE);
-  const st = existsSync(f) ? lstatSync(f) : undefined;
-  if (!st?.isFile() || st.size > 1024) return null;
-  const id = readFileSync(f, "utf8").trim();
-  return SESSION_ID.test(id) ? id : null;
+  let fd: number;
+  try {
+    fd = openSync(join(stateDir, SESSION_FILE), constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch {
+    // ignore: no marker (or a link) is no session to resume
+    return null;
+  }
+  try {
+    if (!fstatSync(fd).isFile()) return null;
+    const buf = Buffer.alloc(1024);
+    const id = buf.subarray(0, readSync(fd, buf, 0, buf.length, 0)).toString("utf8").trim();
+    return SESSION_ID.test(id) ? id : null;
+  } finally {
+    closeSync(fd);
+  }
 }
 
-// Anthropic's OAuth access and refresh tokens: a plan session's login is in reach of its shell, so any text the runner keeps
-// (logs, progress, the result) has them taken out.
-const OAUTH_TOKEN = /sk-ant-o[a-z]t\d{2}-[A-Za-z0-9_-]+/g;
-export const redact = (s: string) => s.replace(OAUTH_TOKEN, "[redacted]");
+export const redact = redactTokens;
+
+/** A log sink that redacts whole lines: a token split across two chunks is still found. `end()` writes the last partial line. */
+export function lineSink(write: (s: string) => void) {
+  let buf = "";
+  return {
+    write(chunk: string) {
+      buf += chunk;
+      const nl = buf.lastIndexOf("\n");
+      if (nl < 0) return;
+      write(redact(buf.slice(0, nl + 1)));
+      buf = buf.slice(nl + 1);
+    },
+    end() {
+      if (buf) write(redact(buf));
+      buf = "";
+    },
+  };
+}
 
 export const isHarness = (x: unknown): x is Harness => typeof x === "object" && x !== null && "run" in x && typeof x.run === "function" && "name" in x;
 

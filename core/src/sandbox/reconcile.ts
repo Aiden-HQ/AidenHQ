@@ -2,7 +2,7 @@ import { cpSync, lstatSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { BuildResult, CheckResult, CONTEXT_MAX, SessionResult, SessionSpec, type LaunchSpec, type Limits, type RunView } from "../../launcher/protocol.ts";
+import { BuildResult, CheckResult, CONTEXT_MAX, redactTokens, SessionResult, SessionSpec, type LaunchSpec, type Limits, type RunView } from "../../launcher/protocol.ts";
 import type { Engine } from "../engine/index.ts";
 import { append } from "../events/index.ts";
 import { SandboxId, TaskId, WorkspaceId } from "../kinds/index.ts";
@@ -237,7 +237,9 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     if ("refused" in out) {
       console.error(`sandbox: the launcher refused ${r.id}: ${out.refused}`);
       // A plan session with no Claude sign-in says so; any other refusal is a computer that couldn't start.
-      await exited({ ...r, gen }, { exit: "lost", why: out.refused.startsWith("refused: claude_signed_out") ? "claude_signed_out" : "no_computer", checkpoint: null }, r.stop_reason);
+      const signedOut = out.refused.startsWith("refused: claude_signed_out");
+      await exited({ ...r, gen }, { exit: "lost", why: signedOut ? "claude_signed_out" : "no_computer", checkpoint: null }, r.stop_reason);
+      if (signedOut) await d.planSignedOut?.(r.workspace_id, r.queued_at.getTime()).catch((e: unknown) => console.error("sandbox: recording the Claude sign-out failed", e instanceof Error ? e.message : e));
       return "refused";
     }
     return true;
@@ -317,10 +319,10 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       const u = await tx.query(
         `update core.sandboxes set state = 'exited', result = $4, ended_at = now(), stop_reason = coalesce(stop_reason, $5), updated_at = now(), receipt = $6
          where workspace_id = $1 and id = $2 and gen = $3 returning wait`,
-        [r.workspace_id, r.id, r.gen, JSON.stringify(result), why, receipt ? JSON.stringify(receipt) : null],
+        [r.workspace_id, r.id, r.gen, r.kind === "session" ? redactTokens(JSON.stringify(result)) : JSON.stringify(result), why, receipt ? JSON.stringify(receipt) : null],
       );
       const plan = r.kind === "session" && r.provider === "claude" ? SessionResult.safeParse(result).data : undefined;
-      if (r.envelope && plan?.costUsd) await recordPlanCost(tx, { ws: r.workspace_id, id: r.envelope }, await planCost(tx, r, plan.costUsd), SessionSpec.safeParse(r.spec).data?.model ?? "claude");
+      if (r.envelope && plan?.costUsd) await recordPlanCost(tx, { ws: r.workspace_id, id: r.envelope }, planCost(r, plan.costUsd), SessionSpec.safeParse(r.spec).data?.model ?? "claude");
       if (r.envelope) await closeEnvelope(tx, { ws: r.workspace_id, id: r.envelope }, d.trueUp ? { trueUp: d.trueUp } : {});
       if (r.kind === "build") {
         // The repo image is ready only when the launcher loaded and tagged it; anything else is failed, with why.
@@ -349,14 +351,11 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     }
   }
 
-  // What a plan run cost beyond what was already billed. Claude Code reports a resumed conversation's running total, so a
-  // continuation's earlier session's reported total comes off; a box can't claim more than the budget it was given.
-  async function planCost(tx: Tx, r: Row, total: number): Promise<number> {
-    const spec = SessionSpec.safeParse(r.spec).data;
-    const from = spec?.resumeFrom && spec.resumeFrom.sandbox !== r.id ? spec.resumeFrom.sandbox : undefined;
-    const prev = from ? (await tx.query("select result from core.sandboxes where workspace_id = $1 and id = $2", [r.workspace_id, from])).rows[0]?.result : undefined;
-    const before = SessionResult.safeParse(prev).data?.costUsd ?? 0;
-    return Math.min(Math.max(0, total - before), spec?.plan?.budgetUsd ?? 0);
+  // What a plan run cost beyond what was already billed: Claude Code reports a resumed conversation's running total, so what
+  // its continuation's spec says was billed before comes off (a relaunch keeps the spec); a box can't claim past its budget.
+  function planCost(r: Row, total: number): number {
+    const plan = SessionSpec.safeParse(r.spec).data?.plan;
+    return Math.min(Math.max(0, total - (plan?.billedUsd ?? 0)), plan?.budgetUsd ?? 0);
   }
 
   // Only a run the launcher saw end has a receipt; a lost run, or one the kernel stopped before it ended, has none (a fail

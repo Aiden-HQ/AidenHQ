@@ -244,6 +244,7 @@ export function codeSession(d: SessionDeps): CodeSession {
       // A continuation resumes the harness's own saved state, so it stays on the harness that wrote it.
       let continuedOn: SessionHarness["harness"] | undefined;
       let continuedPlan = false;
+      let billedUsd = 0;
       let base = args.base ?? branchTip ?? head;
       if (args.continue) {
         // Before anything of that session is read or copied.
@@ -254,10 +255,10 @@ export function codeSession(d: SessionDeps): CodeSession {
         }
         if (spec.data.branch !== args.branch) return refuse("continue_branch", `that session worked on \`${spec.data.branch}\`: continue it there`);
         prevUntrusted = prev.untrusted;
-        // The owner turned the plan off: its saved conversation is in the plan login's folder, which this box won't get.
-        if (prev.provider === "claude" && !plan) return refuse("provider_changed", "that session ran on the Claude plan, which is no longer the model provider: start a new session on the branch");
         continuedOn = spec.data.harness;
         continuedPlan = prev.provider === "claude";
+        // What Claude Code already reported for the conversation this one resumes (its running total, billed by then).
+        billedUsd = SessionResult.partial().safeParse(prev.result).data?.costUsd ?? spec.data.plan?.billedUsd ?? 0;
         base = spec.data.base;
         const n = z.object({ checkpoint: z.number().nullable() }).safeParse(prev.result).data?.checkpoint;
         // Checkpoint 0 is none: a session that saved nothing leaves nothing to resume.
@@ -270,12 +271,16 @@ export function codeSession(d: SessionDeps): CodeSession {
       }
       const marked = (await tx.query("select 1 from core.code_untrusted where workspace_id = $1 and task_id = $2", [a.ws, a.task])).rowCount === 1;
       const untrusted = marked || prevUntrusted || foreign;
+      // The plan login never goes to a box running code from outside the repository: such a session runs on OpenRouter.
+      const onPlan = plan && !untrusted;
+      // A plan session's saved conversation is in the login's folder, which a box off the plan won't get.
+      if (continuedPlan && !onPlan) return refuse("provider_changed", "that session ran on the Claude plan, which this one can't use (the plan is off, or the task holds code from outside the repository): start a new session on the branch");
       const env = await reserveEnvelope(tx, { workItem: a.item, attempt: ref }, `code:${name}`, envelopeUsd, limits);
       if ("kind" in env) return env;
       if (foreign) await markUntrusted(tx, a.ws, a.task, `a session started at ${args.base}, outside ${args.repo}'s own branches`);
       const { rows } = await tx.query("select name, models, skills from core.agents where workspace_id = $1 and id = $2", [a.ws, a.agent]);
       const agent = z.object({ name: z.string(), models: z.unknown(), skills: z.array(z.string()) }).parse(rows[0]);
-      const picked = (d.harness ?? ((g, on) => (on ? planHarness(g) : openRouterHarness(g))))({ models: agent.models }, plan);
+      const picked = (d.harness ?? ((g, on) => (on ? planHarness(g) : openRouterHarness(g))))({ models: agent.models }, onPlan);
       // A continuation of an OpenRouter session stays on OpenRouter: its saved state is not in the plan login's folder.
       const h = continuedOn && !continuedPlan && picked.provider === "claude" ? openRouterHarness({ models: agent.models }) : picked;
       const deadline = new Date(d.now().getTime() + (args.timeoutMin ?? 120) * 60_000);
@@ -283,7 +288,7 @@ export function codeSession(d: SessionDeps): CodeSession {
         sandbox: id, repo: args.repo, branch: args.branch, base, also, prompt: args.prompt, preamble: "", agent: agent.name,
         harness: continuedOn ?? h.harness, model: h.model, effort: h.effort, models: h.models, skills: agent.skills,
         computer, computerFrom: head, declared: declaredEvidence(computer), deadlineAt: deadline.toISOString(),
-        ...(resumeFrom ? { resumeFrom } : {}), kernelUrl: d.boxUrl, ...(h.provider === "claude" ? { plan: { budgetUsd: envelopeUsd } } : {}),
+        ...(resumeFrom ? { resumeFrom } : {}), kernelUrl: d.boxUrl, ...(h.provider === "claude" ? { plan: { budgetUsd: envelopeUsd, ...(continuedPlan && billedUsd > 0 ? { billedUsd } : {}) } } : {}),
       });
       await tx.query(
         // The repo's newest ready image built on today's computer image, whatever its key: the runner reruns setup when its

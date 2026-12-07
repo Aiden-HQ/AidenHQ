@@ -52,9 +52,11 @@ export const claude: Harness = {
     // On the plan the config folder is the login's, so the session's own skills come as a plugin of only that folder (legacy).
     let plugin: string | undefined;
     if (spec.plan && existsSync(join(o.stateDir, "skills"))) {
+      // Made fresh each run: never a folder a restored checkpoint left.
       plugin = join(o.stateDir, "plugin");
-      mkdirSync(plugin, { recursive: true });
-      if (!existsSync(join(plugin, "skills"))) symlinkSync(join(o.stateDir, "skills"), join(plugin, "skills"));
+      rmSync(plugin, { recursive: true, force: true });
+      mkdirSync(plugin);
+      symlinkSync(join(o.stateDir, "skills"), join(plugin, "skills"));
     }
     let session: string | null = o.resume;
     const outcome: { r: { final: string; error: boolean } | null; cost: number } = { r: null, cost: 0 };
