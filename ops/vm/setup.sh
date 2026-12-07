@@ -47,6 +47,16 @@ if ! command -v apt-get >/dev/null; then
 fi
 # shellcheck disable=SC1091 # the host's, read at run time
 codename="$( . /etc/os-release && echo "${UBUNTU_CODENAME:-${VERSION_CODENAME:-}}")"
+# The apt origin and unattended-upgrades' ${distro_id}: Ubuntu or Debian, read once (the preferences pin and the -updates
+# origin both name it). Capitalized as unattended-upgrades derives it from ID (lsb_release's form: "ubuntu" -> "Ubuntu").
+# shellcheck disable=SC1091 # the host's, read at run time
+distro_id="$( . /etc/os-release && echo "${ID:-}" )"
+distro_id="${distro_id^}"
+# Ubuntu names the -updates pocket in the Release Suite (resolute-updates, Codename resolute); Debian names it in the
+# Codename (bookworm-updates, Suite oldstable-updates). apt's a= matches Suite and n= matches Codename, so pin the field
+# this host's release actually uses.
+updates_field=a
+[ "$distro_id" = Debian ] && updates_field=n
 case "$codename" in
   jammy|noble|resolute|bookworm|trixie) ;;
   *) die "'${codename:-unknown}' is not supported; AidenHQ's host setup supports $supported (a new release: an entry in ops/vm/pins.json and this case)" ;;
@@ -295,15 +305,31 @@ fi
 apt-get -y upgrade
 
 # Security updates install by themselves (unattended-upgrades, the distro's own security origins; the held vendor packages
-# above stay held, so the pins keep moving them). The host never reboots on its own: the owner reboots when
-# /var/run/reboot-required exists.
+# above stay held, so the pins keep moving them). Kernel security updates land in the distro's -updates pocket, which the
+# shipped 50unattended-upgrades leaves out, so admit that origin here (a list: the shipped security origins still apply).
+# The host never reboots on its own: the owner reboots when /var/run/reboot-required exists.
 cat >/etc/apt/apt.conf.d/20auto-upgrades <<'CONF'
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 CONF
-cat >/etc/apt/apt.conf.d/52aidenhq-unattended <<'CONF'
+cat >/etc/apt/apt.conf.d/52aidenhq-unattended <<CONF
 Unattended-Upgrade::Automatic-Reboot "false";
+Unattended-Upgrade::Allowed-Origins { "\${distro_id}:\${distro_codename}-updates"; };
 CONF
+# unattended-upgrades cannot scope an origin to a package, so -updates is admitted for kernels only here: a specific-form
+# linux* record (first, apt takes the first matching specific record) keeps kernels at 500, and the * record after it pins
+# every other package from -updates at -1. Held/pinned packages are untouched (no record names them). This is host-wide for
+# the pocket, manual apt included, not just unattended-upgrades.
+cat >/etc/apt/preferences.d/52aidenhq-kernel-updates <<CONF
+Package: linux*
+Pin: release o=${distro_id},${updates_field}=${codename}-updates
+Pin-Priority: 500
+
+Package: *
+Pin: release o=${distro_id},${updates_field}=${codename}-updates
+Pin-Priority: -1
+CONF
+chmod 0644 /etc/apt/preferences.d/52aidenhq-kernel-updates
 
 # systemd-journal: the owner reads the runner's and the kernel's logs (user units) without sudo wherever journald keeps
 # them. After a full disk journald falls back to /run, which has no per-user file, and stays there until a flush; the
@@ -328,8 +354,12 @@ journalctl --vacuum-size=1G >/dev/null 2>&1 || true
 printf 'vm.dirty_background_bytes = 268435456\nvm.dirty_bytes = 1073741824\n' >/etc/sysctl.d/90-aidenhq.conf
 sysctl -q -p /etc/sysctl.d/90-aidenhq.conf
 install -m 0644 "$src/../units/aidenhq-thp.service" /etc/systemd/system/aidenhq-thp.service
+# Superseded kernel package sets leave on a daily timer (apt-get autoremove --purge); the running and newest kernels stay via
+# apt's own NeverAutoRemove config.
+install -m 0644 "$src/../units/aidenhq-kernel-cleanup.service" /etc/systemd/system/aidenhq-kernel-cleanup.service
+install -m 0644 "$src/../units/aidenhq-kernel-cleanup.timer" /etc/systemd/system/aidenhq-kernel-cleanup.timer
 systemctl daemon-reload
-systemctl enable --now aidenhq-thp
+systemctl enable --now aidenhq-thp aidenhq-kernel-cleanup.timer
 
 # Agent computers: the boxes' Docker network and the host rule keeping them off the LAN, the tailnet and the
 # host (ops/vm/computer-net.sh), re-applied whenever Docker starts.
