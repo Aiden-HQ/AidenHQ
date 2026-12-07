@@ -222,6 +222,10 @@ const maintenanceRun = async (input: unknown, ctx: HostApi): Promise<Row> => {
   if (!str(arg(input, "fingerprint"))) throw new Error("fingerprint is the host key a check showed");
   if (action === "patch" && (!mode || !str(arg(input, "hash")))) throw new Error("a patch names its mode and the package-set hash a check showed");
   if (action === "reboot" && !str(arg(input, "pending_id"))) throw new Error("a reboot names the pending id a check showed");
+  // A machine set to ask before it reboots reboots only on the owner's word: their own press, or a run they asked for.
+  if (action === "reboot" && ctx.call.ref && ctx.call.ref.authority !== "owner" && (await fleet(ctx)).machines.find((m) => m.name === machine)?.reboot_policy === "ask") {
+    throw new Error(`${machine} asks before it reboots: tell the owner, and reboot it only when they say so`);
+  }
   const slot = str(arg(input, "slot")) ?? null;
   const q = ctx.db.query;
   // The run's identity is the write's effect key: asked again after a restart it is the same run, never a second one.

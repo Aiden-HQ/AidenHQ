@@ -266,6 +266,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // or a value it can't read, which keeps the row's strictest.
   const liveReview = (connection: string, tool: string): "ai" | "owner" | "none" | undefined => {
     for (const m of modules?.values() ?? []) {
+      // Only an official module's rule follows a setting: the loader keeps `none` for the product's own modules.
+      if (m.tier !== "official") continue;
       const declared = m.manifest.connections?.[connection]?.tools.review?.[tool];
       const key = declared === undefined ? undefined : /^\$\{settings\.([A-Za-z0-9_.-]+)\}$/.exec(declared)?.[1];
       if (!key) continue;
@@ -776,7 +778,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
         "select t.review from core.writes w join core.tools t on t.workspace_id = w.workspace_id and t.connection = w.connection and t.tool = w.tool where w.workspace_id = $1 and w.id = $2",
         [o.ws, r.write.id],
       );
-      const review = liveReview(r.write.connection, r.write.tool) ?? z.enum(["ai", "owner", "none"]).catch("owner").parse(rows[0]?.review);
+      const review = (rows[0] ? liveReview(r.write.connection, r.write.tool) : undefined) ?? z.enum(["ai", "owner", "none"]).catch("owner").parse(rows[0]?.review);
       if (review === "owner") return { decision: "escalate", reason: "this tool always goes to the owner" };
       if (review === "none") return { decision: "approve", reason: "this tool is declared to need no review" };
       return inner(r);

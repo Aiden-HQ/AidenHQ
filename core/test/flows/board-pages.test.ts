@@ -183,6 +183,12 @@ test("a page's destructive tool is the owner's own press, sent with no review", 
   expect(r.status).toBe(200);
   expect(await b.writes()).toEqual([{ origin: { kind: "owner", user: b.user }, connection: "kit", tool: "kit_delete", state: "delivered" }]);
   expect(b.executed()).toBe(1);
+  // A local or third-party module's frame could call it with no press: refused, nothing sent.
+  const kit = b.x.facts.find((m) => m.name === "kit");
+  if (kit) kit.tier = "third-party";
+  const again = await b.post("/api/pages/kit/tools/kit_delete", { arguments: {}, request: "req-00000003" });
+  expect((await again.json()).code).toBe("destructive");
+  expect(b.executed()).toBe(1);
 });
 
 test("a read tool runs through the host's read path and its proposal is never stored", async () => {

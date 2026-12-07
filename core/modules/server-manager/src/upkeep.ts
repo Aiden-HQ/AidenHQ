@@ -7,12 +7,12 @@ import { isMap } from "./store.ts";
 // due slot needs run here, with no model), and only a pass with a run due or a note for the owner becomes a row. That row
 // announces `server_manager.due` once, and its subscriber files one task for the Server Manager to make the runs and tell
 // the owner, so a model runs only when there is something to do.
-export const AGENT = "server-manager";
+const AGENT = "server-manager";
 const SOURCE = "due";
 const SCOPE = "schedule";
 const EVERY_MS = 15 * 60_000;
 
-export const DUE_DECL = {
+const DUE_DECL = {
   name: SOURCE,
   tables: [
     {
@@ -61,7 +61,7 @@ type Delivered = { position: string; body: unknown };
 const isDelivered = (v: unknown): v is Delivered => isMap(v) && typeof v.position === "string";
 
 /** The task a pass owes: the exact runs to ask for and the notes to tell the owner. */
-export function taskFor(id: string, due: unknown[], notes: string[]): { title: string; body: string } {
+function taskFor(id: string, due: unknown[], notes: string[]): { title: string; body: string } {
   const machines = [...new Set(due.flatMap((d) => (isMap(d) && typeof d.machine === "string" ? [d.machine] : [])))];
   const title = due.length ? `Server upkeep: ${machines.join(", ")}` : "Server upkeep: notes for the owner";
   const runs = due.map((d) => `- maintenance_run ${JSON.stringify(isMap(d) ? d.run : d)}`);

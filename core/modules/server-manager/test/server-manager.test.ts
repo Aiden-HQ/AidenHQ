@@ -203,3 +203,12 @@ test("a reboot deferred by a closed window keeps its pending id and host key and
   expect(await rows(w, "select pending, fingerprint, offered_at from sm.reboots")).toEqual([{ pending, fingerprint: PIN, offered_at: null }]);
   expect(await rows(w, "select state from sm.runs")).toEqual([{ state: "done" }]);
 });
+
+test("a machine that asks before it reboots reboots only on the owner's word", async () => {
+  const { w, agent } = await setup({ machines: [{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key", quiet_start: "00:00", quiet_end: "00:00", reboot_policy: "ask" }] });
+  const task = await w.task(agent);
+  const reboot = { machine: "vm-one", action: "reboot", pending_id: pendingId(REBOOT_STATE), fingerprint: PIN };
+  const asAgent = await w.host.workers.invoke("server-manager", "tool:server_manager.maintenance_run", reboot, 20_000, { bound: { connection: "server_manager", account: "default" }, ref: { ws: w.ws, agent, task, attempt: "a1", fence: 1, authority: "external" } as never });
+  expect(asAgent).toMatchObject({ why: expect.stringContaining("asks before it reboots") });
+  expect(await rows(w, "select count(*)::int as n from sm.runs")).toEqual([{ n: 0 }]);
+});
