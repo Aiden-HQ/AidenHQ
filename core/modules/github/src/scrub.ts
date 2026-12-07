@@ -14,7 +14,9 @@ export const SECRETS: [string, RegExp][] = [
   ["a bot token", /\b\d{8,10}:[A-Za-z0-9_-]{35}\b/g],
   ["a JWT", /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g],
   ["an AidenHQ token", /\bahq[a-z]?_[A-Za-z0-9_.-]{16,}/g],
-  ["an authorization value", /\b(?:Bearer|Basic|token)\s+(?!\[redacted\])[A-Za-z0-9._~+/=-]{16,}/gi],
+  // A value an Authorization header names, whatever its length; an unlabelled bearer value only by the scheme's own word.
+  ["an authorization value", /(?<=\bAuthorization["']?\s*[:=]\s*["']?)(?!\[redacted\])(?:(?:Bearer|Basic|Token)\s+)?[^\s"'\]]+/gi],
+  ["a bearer value", /\bBearer\s+(?!\[redacted\])[A-Za-z0-9._~+/=-]{16,}/g],
   // The key is the body under the header, so the whole block goes, to its END or the end.
   ["a private key", /-----BEGIN ([A-Z ]*PRIVATE KEY)-----[\s\S]*?(?:-----END \1-----\n?|$)/g],
 ];

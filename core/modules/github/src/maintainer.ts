@@ -352,7 +352,8 @@ export const maintainerWrites: Record<string, Write> = {
       if (a.note === undefined) return a;
       const r = await target(ctx, a.repo);
       const terms = (await publicTerms(ctx)).terms.filter((t) => !same(t, r.owner));
-      const note = publicText(cleaned(a.note), terms, "comment");
+      // Owner data while each address is whole, then the instance's details and credentials.
+      const note = cleaned(publicText(a.note, terms, "comment"));
       signedClean(note, terms, "comment");
       return { ...a, note };
     },

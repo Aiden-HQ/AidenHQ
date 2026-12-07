@@ -131,6 +131,9 @@ test("posts that go with no AI review have the instance's details and any creden
   // through a Markdown escape is refused, and nothing is sent.
   expect(await g.call("github_issue_comment", { url: "other/lib#9", body: `curl -H "Authorization: Bearer ${"Z".repeat(30)}" with ahqs_${"q".repeat(20)}` })).toMatchObject({ kind: "ok" });
   expect(json(writes(g)[3])).toEqual({ body: `curl -H "Authorization: [redacted]" with [redacted]\n\n${SIGNATURE}` });
+  // Ordinary words that name a scheme are not credentials.
+  expect(await g.call("github_issue_comment", { url: "other/lib#9", body: "Basic interoperability checks fail" })).toMatchObject({ kind: "ok" });
+  expect(json(writes(g)[4])).toEqual({ body: `Basic interoperability checks fail\n\n${SIGNATURE}` });
   const sent = writes(g).length;
   expect(await g.call("github_issue_comment", { url: "other/lib#9", body: `ghp\\_${"A".repeat(36)}` })).toMatchObject({ kind: "refused" });
   expect(writes(g)).toHaveLength(sent);
