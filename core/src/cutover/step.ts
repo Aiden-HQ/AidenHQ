@@ -14,8 +14,9 @@ export type DumpSchema = (legacyUrl: string, schema: string) => Promise<string>;
  */
 export type ModuleImports = {
   files(module: string): readonly string[] | undefined;
-  dir: string;
-  at: string;
+  // Where the module's worker reads staged files read-only (`dir` on the host, `at` as the worker sees it); no other
+  // module's worker sees it.
+  stage(module: string): { dir: string; at: string } | undefined;
   invoke(module: string, input: unknown): Promise<{ ok: true; value: unknown } | { error: string; why: string }>;
 };
 export type Stage = "pre" | "final" | "tail";

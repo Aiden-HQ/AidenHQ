@@ -149,3 +149,15 @@ export const WAREHOUSE_IGNORED = ["public"] as const;
  * dropped (Task 4, "imported grants never widen").
  */
 export const TOOL_RENAMES: Record<string, string> = {};
+
+/** The modules a legacy store's tables go to: per module the tables it owns, or `all` for a store a module owns whole. */
+export function moduleOwners(store: string): { module: string; tables: string[] | "all" }[] {
+  const tables = STORES[store];
+  if (tables) {
+    const by = new Map<string, string[]>();
+    for (const [table, fate] of Object.entries(tables)) if (fate.fate === "module") by.set(fate.module, [...(by.get(fate.module) ?? []), table]);
+    return [...by].map(([module, t]) => ({ module, tables: t }));
+  }
+  const whole = STORE_PREFIXES.find((p) => store.startsWith(p.prefix))?.fate;
+  return whole?.fate === "module" ? [{ module: whole.module, tables: "all" }] : [];
+}

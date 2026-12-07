@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { EVENT_RELEASES, READER, REQUESTER_KINDS, STORE_PREFIXES, STORES, WAREHOUSE_IGNORED, WAREHOUSE_SCHEMAS } from "./map.ts";
+import { EVENT_RELEASES, moduleOwners, READER, REQUESTER_KINDS, STORE_PREFIXES, STORES, WAREHOUSE_IGNORED, WAREHOUSE_SCHEMAS } from "./map.ts";
 import { openSqlite, readOnlyPg, sqliteFiles, type LegacySources, type Sqlite } from "./legacy.ts";
 
 export type Unclassified = { store: string; table: string };
@@ -65,13 +65,15 @@ function valueCensus(dbs: Map<string, Sqlite>): Unclassified[] {
   return out;
 }
 
-// A store the map hands to a module whose manifest declares no `legacy_import` has nobody to carry it (plan Task 7).
-function undeclared(dbs: Map<string, Sqlite>, declares?: (module: string) => boolean): Unclassified[] {
+// A store the map hands to a module must be one that module's manifest declares in `legacy_import.files` (plan Task 7), or
+// nobody carries it.
+function undeclared(dbs: Map<string, Sqlite>, declares?: (module: string) => readonly string[] | undefined): Unclassified[] {
   if (!declares) return [];
-  return [...dbs.keys()].flatMap((store) => {
-    const modules = new Set(Object.values(STORES[store] ?? {}).flatMap((f) => (f.fate === "module" ? [f.module] : [])));
-    return [...modules].filter((m) => !declares(m)).map((m) => ({ store, table: `legacy_import:${m}` }));
-  });
+  return [...dbs.keys()].flatMap((store) =>
+    moduleOwners(store)
+      .filter((o) => !declares(o.module)?.includes(store))
+      .map((o) => ({ store, table: `legacy_import:${o.module}` })),
+  );
 }
 
 function owedCounts(dbs: Map<string, Sqlite>): Owed[] {
@@ -105,7 +107,7 @@ async function warehouseCensus(url: string): Promise<Unclassified[]> {
  * Lists every table of every legacy SQLite store, every event reader and release value, every record requester kind and
  * every warehouse schema, and diffs them against the map; and counts every owed state, for verification to compare.
  */
-export async function census(src: LegacySources, o: { declares?(module: string): boolean } = {}): Promise<Census> {
+export async function census(src: LegacySources, o: { declares?(module: string): readonly string[] | undefined } = {}): Promise<Census> {
   const dbs = new Map<string, Sqlite>();
   try {
     for (const rel of sqliteFiles(src.root)) {

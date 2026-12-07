@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { census, importModuleStores, pgDumpSchema, type ModuleImports, type StepCtx } from "../../src/cutover/index.ts";
@@ -23,17 +24,21 @@ type Call = { module: string; input: { files: { rel: string; path: string }[]; i
 async function setup(result: unknown) {
   const w = await world();
   const mini = buildLegacyMini({ stores: [INTAKE] });
+  mini.insert(INTAKE, "meta", { k: "cursor", v: "7" });
   open = { w, mini };
   const dir = mkdtempSync(join(tmpdir(), "legacy-stage-"));
   const calls: Call[] = [];
   const seen: string[][] = [];
   const modules: ModuleImports = {
     files: (m) => (m === "intake" ? [INTAKE] : undefined),
-    dir,
-    at: "/legacy",
+    stage: (m) => (m === "intake" ? { dir, at: "/legacy" } : undefined),
     invoke: async (module, input) => {
       calls.push({ module, input: input as Call["input"] });
-      seen.push(existsSync(join(dir, module)) ? readdirSync(join(dir, module, "data")) : []);
+      // What the worker sees: only the tables the module owns, with their rows, WAL data included.
+      const db = new DatabaseSync(join(dir, module, INTAKE), { readOnly: true });
+      seen.push(db.prepare("select name from sqlite_master where type = 'table' order by name").all().map((r) => String(r.name)));
+      seen.push(db.prepare("select k from meta").all().map((r) => String(r.k)));
+      db.close();
       return { ok: true, value: result };
     },
   };
@@ -49,7 +54,7 @@ const RESULT = {
   counts: { pending: 3, outbox: 1 },
   cursors: [{ source: "mail", account: "a@x.test", scope: "inbox", cursor: { kind: "token", token: "h1" }, liveSince: "2026-11-01T00:00:00Z", everyMs: 60_000, historyDays: 7, retire: "keep" }],
   dropped: [{ table: "counts", why: "derived tallies" }],
-  obligations: [{ legacyRef: "p1", key: "pending:p1", state: "pending.queued" }, { legacyRef: "o1", key: "outbox:o1", state: "outbox" }],
+  obligations: [{ legacyRef: "p1", key: "pending:p1", state: "pending.queued", file: INTAKE }, { legacyRef: "o1", key: "outbox:o1", state: "outbox", file: INTAKE }],
 };
 
 describe("cutover module imports", () => {
@@ -63,13 +68,15 @@ describe("cutover module imports", () => {
     expect(call?.input.idmap.tasks["pc-task"]).toBe(s.task);
     expect(call?.input.idmap.agents["pc-ada"]).toBe(s.agent);
     // The file was there while the op ran, and the staging is gone after.
-    expect(s.seen[0]).toContain("modules");
+    expect(s.seen[0]).toContain("meta");
+    expect(s.seen[0]).not.toContain("markers");
+    expect(s.seen[1]).toEqual(["cursor"]);
     expect(existsSync(join(s.dir, "intake"))).toBe(false);
     const [acct] = await s.w.q("select live, live_since from core.source_accounts where source = 'mail'");
     expect(acct.live).toBe(false);
     const [scope] = await s.w.q("select state, live, next_at from core.source_scopes where source = 'mail'");
     expect([scope.state, scope.live]).toEqual(["live", { kind: "token", token: "h1" }]);
-    expect((await s.w.q("select disposition, legacy_state from cutover.obligations where key like 'import:module:intake:%' order by key")).map((r) => [r.disposition, r.legacy_state])).toEqual([["module", "outbox"], ["module", "pending.queued"]]);
+    expect((await s.w.q("select disposition, legacy_state, store from cutover.obligations where key like 'import:module:intake:%' order by key")).map((r) => [r.disposition, r.legacy_state, r.store])).toEqual([["module", "outbox", INTAKE], ["module", "pending.queued", INTAKE]]);
     expect((await s.w.q("select why from cutover.report where kind = 'module-table'"))[0].why).toBe("dropped: derived tallies");
   });
 
@@ -89,10 +96,23 @@ describe("cutover module imports", () => {
     await expect(importModuleStores(s.ctx)).rejects.toThrow("intake");
   });
 
+  test("a store its module declares no importer for stops the import", async () => {
+    const s = await setup(RESULT);
+    s.ctx.modules = { ...s.ctx.modules!, files: () => [] };
+    await expect(importModuleStores(s.ctx)).rejects.toThrow("declares no legacy_import");
+  });
+
+  test("a cursor for another module's source is refused", async () => {
+    const s = await setup(RESULT);
+    await s.w.q("update core.source_schemas set module = 'other' where source = 'mail'");
+    await expect(importModuleStores(s.ctx)).rejects.toThrow("belongs to other");
+    expect(existsSync(join(s.dir, "intake"))).toBe(false);
+  });
+
   test("a store handed to a module that declares no legacy_import fails the census", async () => {
     const s = await setup(RESULT);
-    const found = await census(s.ctx.src, { declares: (m) => m !== "intake" });
+    const found = await census(s.ctx.src, { declares: (m) => (m === "intake" ? [] : [INTAKE]) });
     expect(found.unclassified).toContainEqual({ store: INTAKE, table: "legacy_import:intake" });
-    expect((await census(s.ctx.src, { declares: () => true })).unclassified.filter((u) => u.table.startsWith("legacy_import:"))).toEqual([]);
+    expect((await census(s.ctx.src, { declares: () => [INTAKE] })).unclassified.filter((u) => u.table.startsWith("legacy_import:"))).toEqual([]);
   });
 });

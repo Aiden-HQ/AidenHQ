@@ -1,10 +1,12 @@
-import { cpSync, mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
 import { Cursor } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { KIND, listed } from "./idmap.ts";
+import { sqliteFiles } from "./legacy.ts";
 import { importSourceState, type SourceScopeState } from "./cursors.ts";
-import { STORES } from "./map.ts";
+import { moduleOwners } from "./map.ts";
 import type { Counts, ModuleImports, StepCtx } from "./step.ts";
 
 // Module legacy state (plan Task 7). A module that carries state out of a legacy store declares `legacy_import: { files }` in
@@ -36,16 +38,33 @@ const Result = z.object({
     )
     .default([]),
   dropped: z.array(z.object({ table: z.string(), why: z.string() })).default([]),
-  obligations: z.array(z.object({ legacyRef: z.string(), key: z.string(), state: z.string(), dueAt: z.coerce.date().optional() })).default([]),
+  obligations: z.array(z.object({ legacyRef: z.string(), key: z.string(), state: z.string(), file: z.string(), dueAt: z.coerce.date().optional() })).default([]),
 });
 
-/** The modules the legacy map hands tables to, with each one's stores. */
-function moduleStores(): Map<string, string[]> {
-  const out = new Map<string, string[]>();
-  for (const [store, tables] of Object.entries(STORES))
-    for (const fate of new Set(Object.values(tables)))
-      if (fate.fate === "module") out.set(fate.module, [...(out.get(fate.module) ?? []), store]);
-  return out;
+/**
+ * A self-contained snapshot of the tables a module owns in one legacy store, read through a read-only connection (so
+ * committed WAL data is included) and holding nothing of the store's other tables.
+ */
+function snapshot(from: string, to: string, tables: string[] | "all"): void {
+  const src = new DatabaseSync(from, { readOnly: true });
+  const dest = new DatabaseSync(to);
+  try {
+    const defs = z.array(z.object({ name: z.string(), sql: z.string() })).parse(src.prepare("select name, sql from sqlite_master where type = 'table' and name not like 'sqlite_%'").all());
+    for (const t of defs.filter((d) => tables === "all" || tables.includes(d.name))) {
+      dest.exec(t.sql);
+      const rows = src.prepare(`select * from "${t.name}"`).all();
+      const first = rows[0];
+      if (!first) continue;
+      const cols = Object.keys(first);
+      const insert = dest.prepare(`insert into "${t.name}" (${cols.map((c) => `"${c}"`).join(", ")}) values (${cols.map(() => "?").join(", ")})`);
+      dest.exec("begin");
+      for (const r of rows) insert.run(...cols.map((c) => z.union([z.null(), z.number(), z.bigint(), z.string(), z.instanceof(Uint8Array)]).parse(r[c])));
+      dest.exec("commit");
+    }
+  } finally {
+    src.close();
+    dest.close();
+  }
 }
 
 async function idmaps(ctx: StepCtx): Promise<{ tasks: Record<string, string>; agents: Record<string, string> }> {
@@ -54,36 +73,41 @@ async function idmaps(ctx: StepCtx): Promise<{ tasks: Record<string, string>; ag
   return { tasks: of(KIND.task), agents: of(KIND.agent) };
 }
 
-/** Runs every loaded module's `legacy_import` over its staged legacy files. */
+/** Runs every loaded module's `legacy_import` over snapshots of the legacy tables it owns. */
 export async function importModuleStores(ctx: StepCtx): Promise<Counts> {
   const counts: Counts = { legacy: 0, imported: 0, dropped: {} };
   const port = ctx.modules;
   if (!port) return counts;
+  // Each module's tables, by store, from every SQLite store the install has.
+  const owned = new Map<string, { rel: string; tables: string[] | "all" }[]>();
+  for (const rel of sqliteFiles(ctx.src.root))
+    for (const o of moduleOwners(rel)) owned.set(o.module, [...(owned.get(o.module) ?? []), { rel, tables: o.tables }]);
   const maps = await idmaps(ctx);
-  for (const [module, stores] of moduleStores()) {
+  for (const [module, stores] of owned) {
+    const stage = port.stage(module);
     const declared = port.files(module);
-    if (!declared) continue;
-    // Only what the module declared and the install has: a store legacy never created is nothing to import.
-    const staged: { rel: string; path: string }[] = [];
-    const dir = join(port.dir, module);
-    rmSync(dir, { recursive: true, force: true });
-    for (const rel of declared) {
-      if (!stores.includes(rel)) throw new Error(`module ${module} declares legacy file ${rel}, which the legacy map does not hand it`);
-      try {
-        mkdirSync(dirname(join(dir, rel)), { recursive: true });
-        cpSync(join(ctx.src.root, rel), join(dir, rel));
-        staged.push({ rel, path: `${port.at}/${module}/${rel}` });
-      } catch (err) {
-        if (!(err instanceof Error && "code" in err && err.code === "ENOENT")) throw err;
-      }
-    }
-    if (!staged.length) continue;
+    // A store a module owns and has no importer for would be carried by nobody: stop, naming both.
+    for (const s of stores) if (!declared?.includes(s.rel)) throw new Error(`module ${module} owns legacy store ${s.rel} but declares no legacy_import for it`);
+    if (!stage) throw new Error(`module ${module} is not loaded: its legacy stores cannot be imported`);
+    const dir = join(stage.dir, module);
     try {
-      const out = await port.invoke(module, { files: staged, idmap: maps });
+      rmSync(dir, { recursive: true, force: true });
+      const files = stores.map((s) => {
+        mkdirSync(dirname(join(dir, s.rel)), { recursive: true });
+        snapshot(join(ctx.src.root, s.rel), join(dir, s.rel), s.tables);
+        return { rel: s.rel, path: `${stage.at}/${module}/${s.rel}` };
+      });
+      const out = await port.invoke(module, { files, idmap: maps });
       if (!("ok" in out)) throw new Error(`module ${module}'s legacy import failed (${out.error}): ${out.why}`);
       const r = Result.parse(out.value);
-      counts.legacy += Object.values(r.counts).reduce((a, b) => a + b, 0);
-      counts.imported += Object.values(r.counts).reduce((a, b) => a + b, 0);
+      for (const o of r.obligations) if (!files.some((f) => f.rel === o.file)) throw new Error(`module ${module} returned an owed item from ${o.file}, which it was not given`);
+      for (const c of r.cursors) {
+        const owner = await ctx.store.pool.query("select module from core.source_schemas where workspace_id = $1 and source = $2", [ctx.ws, c.source]);
+        if (owner.rows[0]?.module !== module) throw new Error(`module ${module} returned a cursor for source ${c.source}, which belongs to ${String(owner.rows[0]?.module ?? "no module")}`);
+      }
+      const total = Object.values(r.counts).reduce((a, b) => a + b, 0);
+      counts.legacy += total;
+      counts.imported += total;
       await ctx.store.tx(async (tx) => {
         for (const d of r.dropped) {
           counts.dropped[`${module}.${d.table}`] = (counts.dropped[`${module}.${d.table}`] ?? 0) + 1;
@@ -92,7 +116,7 @@ export async function importModuleStores(ctx: StepCtx): Promise<Counts> {
         for (const o of r.obligations)
           await tx.query(
             `insert into cutover.obligations (workspace_id, key, store, legacy_state, disposition, payload) values ($1, $2, $3, $4, 'module', $5) on conflict do nothing`,
-            [ctx.ws, `import:module:${module}:${o.key}`, module, o.state, JSON.stringify({ legacyRef: o.legacyRef, dueAt: o.dueAt?.toISOString() ?? null })],
+            [ctx.ws, `import:module:${module}:${o.key}`, o.file, o.state, JSON.stringify({ legacyRef: o.legacyRef, dueAt: o.dueAt?.toISOString() ?? null })],
           );
         // Each account's cursors, not live until the cutover turns it on.
         const accounts = new Map<string, { source: string; account: string; liveSince: Date; scopes: SourceScopeState[] }>();
