@@ -11,7 +11,7 @@ import type { NetPolicy } from "./netpolicy.ts";
 import { refresh, SignInUnavailable, StoredToken } from "./oauth.ts";
 import { tooShort } from "./redact.ts";
 import { hasSettingRef, type Registry } from "./registry.ts";
-import { reportStatus } from "./status.ts";
+import { reportStatus, StatusRow } from "./status.ts";
 import { errText } from "../kinds/index.ts";
 
 // The one credential store (spec 4.13). Tokens are vault files `connections/<connection>/<account>.json` (0600, written
@@ -157,6 +157,24 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
   const lapsed = async (connection: string, account: string, tx: Tx) => {
     const { rows } = await tx.query("select 1 from core.connection_accounts where workspace_id = $1 and connection = $2 and account = $3 and is_default", [d.ws, connection, account]);
     if (rows[0]) await setStatus(connection, "needs_connect", tx);
+    else await flagAccount(connection, account, true, tx);
+  };
+
+  // The account list every borrower's status row shows: a lapsed second account reads "expired" (so the agents' context
+  // names it), and its next sign-in reads "ok" again. A row that listed no accounts starts from the saved ones.
+  const flagAccount = async (connection: string, account: string, expired: boolean, tx: Tx) => {
+    const { rows } = await tx.query(`select name, status, accounts, last_ok_at from core.connections where workspace_id = $1 and name = any($2) order by name collate "C" for update`, [d.ws, borrowers(lender(connection))]);
+    const saved = (await tx.query("select account from core.connection_accounts where workspace_id = $1 and connection = $2 order by account", [d.ws, connection])).rows.map((r) => z.string().parse(r.account));
+    for (const r of rows) {
+      if (!expired && !r.accounts) continue;
+      const row = StatusRow.pick({ status: true, accounts: true, last_ok_at: true }).extend({ name: z.string() }).parse(r);
+      const list = row.accounts ?? saved.map((id) => ({ id, label: id, state: "ok" as const }));
+      const next = list.some((a) => a.id === account || a.label === account)
+        ? list.map((a) => (a.id === account || a.label === account ? { ...a, state: expired ? ("expired" as const) : ("ok" as const) } : a))
+        : expired ? [...list, { id: account, label: account, state: "expired" as const }] : list;
+      // The status stays as it is, and so does `last_ok_at`: a lapsed second account is no sign that the connection answered.
+      if (JSON.stringify(next) !== JSON.stringify(row.accounts)) await reportStatus(tx, d.ws, row.name, { status: row.status, accounts: next, ...(row.last_ok_at ? { at: row.last_ok_at } : {}) });
+    }
   };
 
   // The account a call means, or undefined when there is none by that name.
@@ -298,6 +316,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
           [d.ws, connection, account, isDefault],
         );
         await setStatus(connection, "connected", tx);
+        await flagAccount(connection, account, false, tx);
         // After the status: the connection rows are locked before the event head, as `reportStatus` takes them.
         for (const r of replaced) await accountEvent(tx, connection, r, false);
         await accountEvent(tx, connection, account, true);
