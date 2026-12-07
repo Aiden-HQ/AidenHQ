@@ -4,7 +4,6 @@ import { pingParent, supervise } from "../../../src/proc/index.ts";
 
 const log = process.env.LOG_FILE ?? "";
 pingParent(100);
-appendFileSync(log, `up ${process.pid}\n`);
 process.on("SIGTERM", () => setTimeout(() => {
   appendFileSync(log, "drained\n");
   process.exit(7);
@@ -17,5 +16,6 @@ if (once && !existsSync(once)) {
   // A worker of its own, as the kernel has (not in the blocked one: a SIGKILLed kernel's workers die by bwrap's --die-with-parent).
   supervise({ name: "worker", argv: [process.execPath, new URL("./child.ts", import.meta.url).pathname], env: { PATH: process.env.PATH ?? "" }, cwd: process.cwd(), livenessMs: 1000, backoff: { firstMs: 100, maxMs: 1000 }, ipc: "node" });
 }
+appendFileSync(log, `up ${process.pid}\n`);
 if (process.env.EXIT_CODE) setTimeout(() => process.exit(Number(process.env.EXIT_CODE)), 300);
 setInterval(() => undefined, 60_000);
