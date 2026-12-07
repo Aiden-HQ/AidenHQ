@@ -21,6 +21,9 @@ export type GitCache = {
   // git mode, and its size and bytes when it is a regular file; undefined when the commit has no such folder. Past
   // `maxBytes` of files in all, no bytes are read.
   tree(repo: string, sha: string, dir: string, maxBytes: number): Promise<TreeEntry[] | undefined>;
+  // A tar of the tree at `sha` under `prefix` (no `.git`), fetched by its sha if missing. Symbolic links are left out: a box
+  // context carries regular files only, and a link is never followed. The caller removes the file once used.
+  archive(repo: string, sha: string, prefix: string): Promise<{ file: string; done(): void }>;
   // A session's final state bundle, fetched into `refs/aidenhq/push/<id>` (outside refs/heads, so a fetch never prunes it):
   // the commit it holds, or undefined when the bundle does not apply. `dropRef` releases it once the push is decided.
   importBundle(repo: string, file: string, id: string): Promise<string | undefined>;
@@ -214,6 +217,29 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
         }
       }
       return out;
+    },
+    archive: async (repo, sha, prefix) => {
+      if (!SHA.test(sha)) throw new Error(`${sha} is not a full commit sha`);
+      if (!(await has(repo, sha))) await fetchRepo(repo, sha);
+      // The commit's own bytes: the repo's `.gitattributes` may not drop a file from the archive or rewrite one (info/attributes
+      // outranks every in-tree attribute).
+      mkdirSync(join(pathOf(repo), "info"), { recursive: true });
+      writeFileSync(join(pathOf(repo), "info", "attributes"), "* -export-ignore -export-subst -ident -text -eol -filter -working-tree-encoding\n");
+      const tree = await git(repo, ["ls-tree", "-r", "-z", "--full-tree", sha]);
+      if (tree.code !== 0) throw new Error(`git ls-tree on ${repo} failed: ${tree.err.trim().slice(0, 300)}`);
+      const links = tree.out
+        .toString("utf8")
+        .split("\0")
+        .flatMap((e) => (e.startsWith("120000 ") ? [e.slice(e.indexOf("\t") + 1)] : []));
+      const d = mkdtempSync(join(tmp, "a-"));
+      const file = join(d, "tree.tar");
+      try {
+        await ok(repo, ["archive", "--format=tar", `--prefix=${prefix}`, "-o", file, sha, "--", ".", ...links.map((l) => `:(top,literal,exclude)${l}`)]);
+      } catch (e) {
+        rmSync(d, { recursive: true, force: true });
+        throw e;
+      }
+      return { file, done: () => rmSync(d, { recursive: true, force: true }) };
     },
     importBundle: (repo, file, id) =>
       serial(repo, async () => {
