@@ -27,6 +27,10 @@ describe("what the dry run says of each connection", () => {
     expect(plan(["primer_connector_token", "primer_service_key"]).filter((p) => p.connection === "primer")).toEqual([]);
   });
 
+  test("Jira's site address from legacy's vault is named beside its sign-in, as the tail saves it", () => {
+    expect(lines(["jira_url", "modules/connections/jira/token.json"], { "modules/connections/jira/token.json": "https://mcp.atlassian.com/v2/mcp?tools=all" })).toEqual(["jira (module jira): carries its sign-in; saves setting jira_url from legacy's vault"]);
+  });
+
   test("a pasted key, and the files Slack and Google keep their sign-ins in", () => {
     const l = lines(["slack_live_bot_token", "modules/slack/workspaces.json", "modules/google/google_oauth.json"]);
     expect(l).toContain("slack_bot (module slack): carries its key");

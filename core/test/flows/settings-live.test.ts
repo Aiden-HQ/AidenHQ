@@ -124,7 +124,7 @@ function fakeUpdater() {
 async function hostWorld() {
   const x = (w = await settingsWorld());
   const u = fakeUpdater();
-  const host = startHostApply(x.core.store, NO_MODULES, u.client, { pollMs: 3_600_000 });
+  const host = startHostApply(x.core.store, NO_MODULES, u.client, { pollMs: 3_600_000, startup: false });
   cleanups.push(() => host.close());
   const states = async () => (await x.q("select id, host_state, undoes from core.revisions order by seq")).map((r) => ({ id: r.id, state: r.host_state, undoes: r.undoes }));
   const save = async (key: string, value: unknown) => {
@@ -185,7 +185,7 @@ test("a failed foreign switch is never pushed again inside an unrelated revision
   const x = (w = await settingsWorld());
   await x.addModule(moduleFacts("ext", { foreign: true }), false);
   const u = fakeUpdater();
-  const host = startHostApply(x.core.store, { modules: () => x.facts, ceilingOf: async (_tx, _ws, _a, tools) => tools }, u.client, { pollMs: 3_600_000 });
+  const host = startHostApply(x.core.store, { modules: () => x.facts, ceilingOf: async (_tx, _ws, _a, tools) => tools }, u.client, { pollMs: 3_600_000, startup: false });
   cleanups.push(() => host.close());
   u.box.down = true;
   const on = await x.s.ownerSave(x.ws, x.ownerId, [{ subject: { kind: "module", module: "ext" }, value: { on: true }, base: await x.rev("module:ext") }], "board");
@@ -203,7 +203,7 @@ test("an unrelated revision keeps a running foreign module on", async () => {
   const x = (w = await settingsWorld());
   await x.addModule(moduleFacts("ext", { foreign: true }), true);
   const u = fakeUpdater();
-  const host = startHostApply(x.core.store, { modules: () => x.facts, ceilingOf: async (_tx, _ws, _a, tools) => tools }, u.client, { pollMs: 3_600_000 });
+  const host = startHostApply(x.core.store, { modules: () => x.facts, ceilingOf: async (_tx, _ws, _a, tools) => tools }, u.client, { pollMs: 3_600_000, startup: false });
   cleanups.push(() => host.close());
   u.box.down = true;
   const tz = await x.s.ownerSave(x.ws, x.ownerId, [set("auto_update", "off", await x.rev("setting:auto_update"))], "board");
@@ -212,6 +212,33 @@ test("an unrelated revision keeps a running foreign module on", async () => {
   u.box.down = false;
   await host.kick();
   expect(u.pushes.map((p) => [p.revision, p.foreign_enabled])).toEqual([[tz.revision, ["ext"]], [off.revision, []]]);
+});
+
+const CHATS = { title: "Excluded chats", default: [] as string[], pattern: "^-?[0-9]{1,20}$" };
+const adapter = () => moduleFacts("chat", { foreign: true, settings: { chat_exclude_chats: CHATS }, adapterEnv: { CHAT_EXCLUDE_CHATS: "${settings.chat_exclude_chats}" } });
+
+test("an enabled adapter's saved setting reaches the updater as its environment, a list joined by commas", async () => {
+  const x = (w = await settingsWorld());
+  await x.addModule(adapter(), true);
+  const u = fakeUpdater();
+  const host = startHostApply(x.core.store, { modules: () => x.facts, ceilingOf: async (_tx, _ws, _a, tools) => tools }, u.client, { pollMs: 3_600_000, startup: false });
+  cleanups.push(() => host.close());
+  const saved = await x.s.ownerSave(x.ws, x.ownerId, [set("chat_exclude_chats", ["12", "-100345"], await x.rev("setting:chat_exclude_chats"))], "board");
+  if ("kind" in saved) throw new Error(saved.why);
+  await host.kick();
+  // The setting is a host subject of an official adapter module, so the save is pushed.
+  expect(u.pushes.map((p) => [p.foreign_enabled, p.foreign_env])).toEqual([[["chat"], { chat: { CHAT_EXCLUDE_CHATS: "12,-100345" } }]]);
+});
+
+test("a kernel that starts with nothing pending tells the updater the current state once, so a default-enabled adapter is placed", async () => {
+  const x = (w = await settingsWorld());
+  await x.addModule(adapter(), true);
+  const u = fakeUpdater();
+  const host = startHostApply(x.core.store, { modules: () => x.facts, ceilingOf: async (_tx, _ws, _a, tools) => tools }, u.client, { pollMs: 3_600_000 });
+  cleanups.push(() => host.close());
+  await host.kick();
+  await host.kick();
+  expect(u.pushes.map((p) => [p.revision, p.foreign_enabled, p.foreign_env])).toEqual([["startup", ["chat"], { chat: { CHAT_EXCLUDE_CHATS: "" } }]]);
 });
 
 test("a failed apply rolls back only the subjects it still holds", async () => {
@@ -300,7 +327,7 @@ test("host apply settles after a restart", async () => {
   await host.kick();
   await host.close();
   u.box.answer = async (b) => ({ revision: b.revision, state: "applied" });
-  const again = startHostApply(x.core.store, NO_MODULES, u.client, { pollMs: 3_600_000 });
+  const again = startHostApply(x.core.store, NO_MODULES, u.client, { pollMs: 3_600_000, startup: false });
   cleanups.push(() => again.close());
   await again.kick();
   expect(await states()).toEqual([{ id: r, state: "applied", undoes: null }]);

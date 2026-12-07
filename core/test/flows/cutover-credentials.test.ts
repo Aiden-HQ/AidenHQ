@@ -203,6 +203,31 @@ describe("carrying legacy's sign-ins", () => {
   });
 });
 
+const PRIMER = manifestOf(`
+protocol: 2
+name: primer
+title: Primer
+description: test
+connections:
+  primer:
+    transport: { kind: mcp, url: "\${settings.primer_mcp_url}", auth: { oauth: { register: dynamic, scopes: { always: [] } } } }
+    tools: { read: [], write: [], destructive: [] }
+settings:
+  primer_mcp_url: { title: Primer MCP address, required: true, type: url }
+`);
+const JIRA = manifestOf(`
+protocol: 2
+name: jira
+title: Jira
+description: test
+connections:
+  jira:
+    transport: { kind: mcp, url: "\${settings.atlassian_mcp_url}", auth: { oauth: { register: dynamic, scopes: { always: [] } } } }
+    tools: { read: [], write: [], destructive: [] }
+settings:
+  atlassian_mcp_url: { title: Atlassian MCP address, default: "https://mcp.atlassian.com/v2/mcp", type: url }
+  jira_url: { title: Atlassian site, required: true, type: url }
+`);
 describe("a sign-in made at another address", () => {
   const CLICKHOUSE = manifestOf(`
 protocol: 2
@@ -215,18 +240,6 @@ connections:
     tools: { read: [], write: [], destructive: [] }
 settings:
   clickhouse_mcp_url: { title: ClickHouse MCP address, default: "https://mcp.clickhouse.cloud/mcp", type: url, host: "*.clickhouse.cloud" }
-`);
-  const PRIMER = manifestOf(`
-protocol: 2
-name: primer
-title: Primer
-description: test
-connections:
-  primer:
-    transport: { kind: mcp, url: "\${settings.primer_mcp_url}", auth: { oauth: { register: dynamic, scopes: { always: [] } } } }
-    tools: { read: [], write: [], destructive: [] }
-settings:
-  primer_mcp_url: { title: Primer MCP address, required: true, type: url }
 `);
   // The settings as the step uses them, over a map the port's registry reads; a refusal is the real URL rule's.
   const settingsOver = (values: Map<string, unknown>, host: Record<string, string | undefined>) =>
@@ -250,7 +263,7 @@ settings:
       mkdirSync(dirname(join(dir, rel)), { recursive: true });
       writeFileSync(join(dir, rel), text);
     }
-    const port = await credentialsPort({ store: i.w.core.store, ws: i.w.ws, vault: i.vault, manifests: [CLICKHOUSE, PRIMER], settings: values });
+    const port = await credentialsPort({ store: i.w.core.store, ws: i.w.ws, vault: i.vault, manifests: [CLICKHOUSE, PRIMER, JIRA], settings: values });
     await importLegacy(i.w.core.store, i.owner, i.src, "tail", { now: () => new Date(), settings: settingsOver(values, { clickhouse_mcp_url: "*.clickhouse.cloud" }), only: ["credentials"], legacyVault: dir, vault: i.vault, credentials: port });
     return i;
   }
@@ -278,6 +291,28 @@ settings:
     expect(values.get("primer_mcp_url")).toBe("https://primer.example.com/mcp");
     expect(tokenOf(i, "primer", "default")).toMatchObject({ access_token: `at-${SECRET}`, endpoint: "https://primer.example.com/mcp" });
     expect(await i.q("select ref from cutover.report where kind = 'connection'")).toEqual([]);
+  });
+});
+
+describe("address settings legacy kept in its vault", () => {
+  test("Jira's site and a Primer address with no sign-in are saved from their vault files; a value the owner already set stands", async () => {
+    const values = new Map<string, unknown>([["atlassian_mcp_url", "https://mcp.atlassian.com/v2/mcp"], ["primer_mcp_url", "https://own.example.com/mcp"]]);
+    open = await importedWorld();
+    const i = open;
+    const dir = mkdtempSync(join(tmpdir(), "legacy-vault-"));
+    for (const [rel, text] of Object.entries({ "jira_url": "https://acme.atlassian.net\n", "primer_mcp_url": "https://legacy.example.com/mcp\n", "modules/connections/jira/token.json": token({ endpoint: "https://mcp.atlassian.com/v2/mcp" }) })) {
+      mkdirSync(dirname(join(dir, rel)), { recursive: true });
+      writeFileSync(join(dir, rel), text);
+    }
+    const port = await credentialsPort({ store: i.w.core.store, ws: i.w.ws, vault: i.vault, manifests: [PRIMER, JIRA], settings: values });
+    const settings = {
+      read: async (_ws: unknown, subjects: { key: string }[]) => subjects.map((x) => ({ value: values.get(x.key) ?? "", rev: 0 })),
+      save: async (_ws: unknown, b: { changes: { subject: { key: string }; value: unknown }[] }) => (b.changes.forEach((c) => values.set(c.subject.key, c.value)), {}),
+    } as unknown as ReturnType<typeof createSettings>;
+    await importLegacy(i.w.core.store, i.owner, i.src, "tail", { now: () => new Date(), settings, only: ["credentials"], legacyVault: dir, vault: i.vault, credentials: port });
+    expect(values.get("jira_url")).toBe("https://acme.atlassian.net");
+    expect(values.get("primer_mcp_url")).toBe("https://own.example.com/mcp");
+    expect(tokenOf(i, "jira", "default")).toMatchObject({ endpoint: "https://mcp.atlassian.com/v2/mcp" });
   });
 });
 

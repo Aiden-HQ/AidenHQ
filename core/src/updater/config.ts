@@ -15,12 +15,14 @@ const Stored = z.object({
   timezone: z.string(),
   deadman_url: z.string().nullable(),
   foreign_enabled: z.array(z.string()),
+  // The environment the enabled adapters run with (their modules' settings), by module then variable.
+  foreign_env: z.record(z.string(), z.record(z.string(), z.string())).default({}),
   // The module services the owner's settings last placed (identifiers): an unchanged list in a push is not a change.
   module_services: z.array(z.object({ module: z.string(), service: z.string() })).default([]),
   revision: z.string(),
 });
 export type StoredConfig = z.infer<typeof Stored>;
-export const DEFAULTS: StoredConfig = { auto_update: true, timezone: "UTC", deadman_url: null, foreign_enabled: [], module_services: [], revision: "" };
+export const DEFAULTS: StoredConfig = { auto_update: true, timezone: "UTC", deadman_url: null, foreign_enabled: [], foreign_env: {}, module_services: [], revision: "" };
 
 export function configStore(dir: string) {
   const file = join(dir, "config.json");
@@ -50,7 +52,7 @@ export type ApplyDeps = {
   /** The Exposure for a mode the owner picked (public: this host's public address; tailscale: its tailnet name); throws with the reason. */
   resolve(mode: string, domain: string | undefined): Promise<Exposure>;
   /** Re-renders compose for these foreign-runtime modules and starts or stops only their services. */
-  foreign(enabled: string[]): Promise<void>;
+  foreign(enabled: string[], env: Record<string, Record<string, string>>): Promise<void>;
   alert(id: string, text: string): Promise<void>;
 };
 
@@ -94,15 +96,16 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
       }
       const previous = d.exposure.read();
       const enabled = [...c.foreign_enabled].sort();
-      const changedForeign = JSON.stringify(enabled) !== JSON.stringify([...cur.foreign_enabled].sort());
-      const stored: StoredConfig = { auto_update: bool(c.auto_update, cur.auto_update), timezone: typeof c.timezone === "string" && c.timezone ? c.timezone : cur.timezone, deadman_url: typeof c.deadman_url === "string" && c.deadman_url ? c.deadman_url : null, foreign_enabled: enabled, module_services: cur.module_services, revision: c.revision };
+      const env = c.foreign_env ?? cur.foreign_env;
+      const changedForeign = JSON.stringify(enabled) !== JSON.stringify([...cur.foreign_enabled].sort()) || JSON.stringify(env) !== JSON.stringify(cur.foreign_env);
+      const stored: StoredConfig = { auto_update: bool(c.auto_update, cur.auto_update), timezone: typeof c.timezone === "string" && c.timezone ? c.timezone : cur.timezone, deadman_url: typeof c.deadman_url === "string" && c.deadman_url ? c.deadman_url : null, foreign_enabled: enabled, foreign_env: env, module_services: cur.module_services, revision: c.revision };
       // The foreign set first, the exposure switch next (it verifies a real route), and the settings last: a revision that reports
       // failed leaves neither a new route nor new settings, and a switch cut short is undone at the next start.
-      if (changedForeign) await d.foreign(enabled);
+      if (changedForeign) await d.foreign(enabled, env);
       if (!sameExposure(previous, next)) {
         const r = await switchExposure(d.ops, d.verify, d.exposure, previous, next);
         if (!r.ok) {
-          if (changedForeign) await d.foreign([...cur.foreign_enabled].sort()).catch(() => undefined);
+          if (changedForeign) await d.foreign([...cur.foreign_enabled].sort(), cur.foreign_env).catch(() => undefined);
           await d.alert(`exposure:${c.revision}`, `Switching to ${next.mode} failed (${r.hop}); the board stays on ${previous.mode}${r.restored ? "" : ", and it did not come back: run the installer again to repair access"}.`);
           return failed(r.hop);
         }

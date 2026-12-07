@@ -77,6 +77,8 @@ type CoreDeps = {
   settings?: SettingsPorts;
   // Phase 7's updater, to which host settings are pushed; absent, host revisions wait.
   updater?: UpdaterClient;
+  // Off in a test that counts the pushes: the one-time push of the current host state at start.
+  hostStartup?: boolean;
   // The reply A6/P4 posts on the task after the engine's last retry (the loop's, for a chat task).
   failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined>;
   // The install-wide spend limits and the per-task cap; absent, the settings rows, read in each reservation's
@@ -601,7 +603,7 @@ export async function startCore(
     const consumer = startConsumer(store, work, { route: router.pass, ports: { ...consumerPorts({ ...(host ? { host } : {}), writes: () => writes, sources: () => [...sourceList.values()] }), ...(deps.consumer && deps.sources ? { ...deps.consumer, workspace: deps.sources.ws } : {}) } });
     // Owner notices send like every other writer: only once the kernel is open.
     notices?.start();
-    return { scheduler, consumer, hostApply: startHostApply(store, ports, deps.updater, { now: base.now }) };
+    return { scheduler, consumer, hostApply: startHostApply(store, ports, deps.updater, { now: base.now, ...(deps.hostStartup === false ? { startup: false } : {}) }) };
   };
   // Behind the reopen gate with the other writers: a held kernel starts or stops no module.
   let modulesLive: Awaited<ReturnType<typeof startModuleConvergence>> | undefined;

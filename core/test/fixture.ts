@@ -28,6 +28,7 @@ export type WorldOpts = {
   gate?: SendGate;
   settings?: SettingsPorts;
   updater?: UpdaterClient;
+  hostStartup?: boolean;
   failedReply?: (tx: Tx, ref: AttemptRef) => Promise<string | undefined>;
   // The agent loop instead of scripted bodies.
   loop?: (x: { store: Store; billing: Billing }) => { body: AttemptBody; failedReply?: (tx: Tx, ref: AttemptRef) => Promise<string | undefined>; review?: ReviewHook };
@@ -78,7 +79,7 @@ export async function world(o: WorldOpts = {}) {
     // Absent, the settings rows decide (their declared defaults until a save).
     ...(o.limits ? { limits: () => o.limits ?? { dayUsd: 100, monthUsd: 1000 } } : {}),
     ...(o.settings ? { settings: o.settings } : {}),
-    ...(o.updater ? { updater: o.updater } : {}),
+    ...(o.updater ? { updater: o.updater, hostStartup: o.hostStartup ?? false } : {}),
     ...(o.gate ? { gate: o.gate } : {}),
     ...(o.failedReply ? { failedReply: o.failedReply } : {}),
     ...(o.executor ? { executor: o.executor } : {}),

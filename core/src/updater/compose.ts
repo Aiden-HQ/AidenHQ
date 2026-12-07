@@ -87,6 +87,8 @@ const Foreign = z.strictObject({
     service: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
     secrets: z.array(z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/)).default([]),
     generated: z.array(z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/)).default([]),
+    // The variables the module's `adapter_env` may set in the container (its settings' values, pushed by the kernel): nothing else is taken from the push.
+    env: z.array(z.string().regex(/^[A-Z][A-Z0-9_]*$/)).default([]),
     legacy: z.strictObject({ dir: z.string().regex(/^[a-z0-9][a-z0-9_-]*(\/[a-z0-9][a-z0-9_-]*)*$/), copy: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*$/)).min(1) }).optional(),
   }).optional(),
   service: z.strictObject({
@@ -95,7 +97,7 @@ const Foreign = z.strictObject({
   }),
 });
 /** The adapters a release ships, by module: what the cutover carries from legacy and the compose service it lands in. */
-export function adaptersOf(m: CoreManifest): { module: string; image: string; service: string; secrets: string[]; generated: string[]; legacy?: { dir: string; copy: string[] } | undefined }[] {
+export function adaptersOf(m: CoreManifest): { module: string; image: string; service: string; secrets: string[]; generated: string[]; env: string[]; legacy?: { dir: string; copy: string[] } | undefined }[] {
   const out: ReturnType<typeof adaptersOf> = [];
   for (const [module, raw] of Object.entries(m.foreign).sort(([a], [b]) => a.localeCompare(b))) {
     const f = Foreign.safeParse(raw);
@@ -122,7 +124,7 @@ export function provisionPlan(m: CoreManifest, foreignEnabled: string[]): { gate
   return { gate: Boolean(m.images.gate), adapters: adapters.sort() };
 }
 
-function foreignService(m: CoreManifest, name: string, paths: Paths, workspace: string | undefined): { service: Service; volumes: string[] } {
+function foreignService(m: CoreManifest, name: string, paths: Paths, workspace: string | undefined, pushed: Record<string, string> = {}): { service: Service; volumes: string[] } {
   const f = Foreign.safeParse(m.foreign[name]);
   if (!f.success) throw new Error(`foreign module ${name} has no valid service in ${m.release}: ${f.error.issues[0]?.message ?? "unknown shape"}`);
   const image = m.images[f.data.image];
@@ -148,7 +150,8 @@ function foreignService(m: CoreManifest, name: string, paths: Paths, workspace: 
     volumes.push(`${name}-data:/data`);
     named.push(`${name}-data`);
   }
-  const adapter = a ? { environment: { WORKSPACE: workspace, SERVICE: a.service, SECRETS_DIR: "/run/secrets", DATA_DIR: "/data" } } : {};
+  const settled = Object.fromEntries((a?.env ?? []).map((k) => [k, pushed[k] ?? ""]));
+  const adapter = a ? { environment: { ...settled, WORKSPACE: workspace, SERVICE: a.service, SECRETS_DIR: "/run/secrets", DATA_DIR: "/data" } } : {};
   return {
     service: { image, ...f.data.service, ...(volumes.length ? { volumes } : {}), ...adapter, restart: "unless-stopped", networks: a ? { internal: { aliases: [a.service] } } : ["internal"], logging: log },
     volumes: named,
@@ -167,7 +170,7 @@ function caddy(m: CoreManifest, e: Exposure, paths: Paths): Service {
 }
 
 /** The compose file for one release and one exposure. `foreignEnabled` is what the kernel's `PUT /config` lists. */
-export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boolean; foreignEnabled?: string[]; workspace?: string }, paths: Paths = Paths): string {
+export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boolean; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; workspace?: string }, paths: Paths = Paths): string {
   const services: Record<string, Service> = {
     postgres: {
       image: m.images.postgres,
@@ -251,7 +254,7 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
   const named: Record<string, Record<string, never>> = {};
   for (const name of [...(o.foreignEnabled ?? [])].sort()) {
     if (name in services || RESERVED.has(name)) throw new Error(`foreign module ${name} would replace the release's own service ${name}`);
-    const f = foreignService(m, name, paths, o.workspace);
+    const f = foreignService(m, name, paths, o.workspace, o.foreignEnv?.[name]);
     services[name] = f.service;
     for (const v of f.volumes) named[v] = {};
   }

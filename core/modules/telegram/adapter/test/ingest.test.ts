@@ -1,6 +1,7 @@
 // The source's feed end to end on a scripted TDLib: updates become normalized updates, a read with `after` acknowledges, and the gentle backfill walks one chat at a time.
 import { updateFeed } from "@aidenhq/core-sdk/adapter";
 import { expect, test } from "bun:test";
+import { excludedChats } from "../src/filter.js";
 import { historyPage } from "../src/history.js";
 import { createIngest } from "../src/ingest.js";
 import { openStore } from "../src/store.js";
@@ -117,4 +118,15 @@ test("an exclusion added after a message was seen covers its later edits, and an
   w.td.on("getChatHistory", () => ({ messages: ++asks === 1 ? [msg(8)] : asks === 2 ? [msg(8)] : [msg(7), msg(5)] }));
   await w.ingest.reconcile();
   expect(w.updates(1).map((u) => (u.kind === "message" ? u.message_id : u.kind))).toEqual(["8", "7"].sort());
+});
+
+test("the chats the release passes in TELEGRAM_EXCLUDE_CHATS are never stored: their messages reach neither the feed nor the message table", async () => {
+  const w = world([...excludedChats("12, -100345,not-an-id,")]);
+  expect([...w.ex].sort()).toEqual([-100345, 12]);
+  w.td.on("getChat", (r: { chat_id: number }) => chat(r.chat_id));
+  await w.emit({ _: "updateNewMessage", message: msg(5, { chat_id: -100345 }) });
+  await w.emit({ _: "updateNewMessage", message: msg(6, { chat_id: 12 }) });
+  await w.emit({ _: "updateNewMessage", message: msg(7, { chat_id: 13 }) });
+  expect(w.updates().map((u) => (u as { chat: { id: string } }).chat.id)).toEqual(["13"]);
+  expect(w.store.db.prepare("select chat_id from msg order by chat_id").all()).toEqual([{ chat_id: 13 }]);
 });

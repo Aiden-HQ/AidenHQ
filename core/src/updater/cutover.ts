@@ -276,7 +276,7 @@ export async function cutoverDryRun(d: FactsDeps & { core: Pick<CoreSide, "appsP
     const adapters = adapterPlans(release, { dataHas: (rel) => existsSync(join(data, rel)), vaultNames: facts.files.filter((f) => !f.includes("/")) });
     for (const a of adapters) d.say(`dry run: ${adapterLine(a)}`);
     for (const c of await d.core.connectionsPlan(release, facts)) d.say(`dry run: connection ${c.line}`);
-    if (facts.files.includes("grafana_admin_password")) d.say("dry run: grafana: legacy's database is not carried; after the cutover a Viewer service-account token is minted through Grafana's API with the admin password and stored in the vault (grafana_service_account_token)");
+    if (facts.files.includes("grafana_admin_password")) d.say("dry run: grafana: legacy's database is not carried; once the release has placed monitoring's Grafana, a Viewer service-account token is minted through its API with the admin password (carried) and stored in the vault (grafana_service_account_token)");
   } catch (e) {
     // The cutover reads the same plan, so a dry run that cannot is a failed one.
     const p = `the apps and connections could not be read: ${why(e)}`;

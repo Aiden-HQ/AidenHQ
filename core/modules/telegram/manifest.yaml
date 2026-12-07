@@ -60,6 +60,9 @@ connections:
       telegram_block_user:
         none: blocks a sender; it sends no message
     attests: true
+# What the release puts in the adapter's container from this module's settings: chats never stored, read or sent to.
+adapter_env:
+  TELEGRAM_EXCLUDE_CHATS: ${settings.telegram_exclude_chats}
 signins:
   - { id: telegram, label: Telegram, connection: telegram_account, route: {}, missing: "The agents can't read or send your Telegram until it is linked.", stopped: "The agents can't reach your Telegram.", disconnect: true }
 settings:

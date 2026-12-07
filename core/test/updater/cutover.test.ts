@@ -610,7 +610,7 @@ describe("cutover", () => {
     expect(said).toContain("dry run: connection primer (module primer): carries its sign-in; its address https://primer.example.com/mcp is saved as setting primer_mcp_url");
     expect(said).toContain("dry run: connection clickhouse (module clickhouse): carries its sign-in; its address https://eu.mcp.clickhouse.cloud/mcp is saved as setting clickhouse_mcp_url");
     expect(said).toContain("dry run: connection jira (module jira): carries its sign-in; its address https://mcp.atlassian.com/v1/sse is saved as setting atlassian_mcp_url");
-    expect(said).toContain("dry run: grafana: legacy's database is not carried; after the cutover a Viewer service-account token is minted through Grafana's API with the admin password and stored in the vault (grafana_service_account_token)");
+    expect(said).toContain("dry run: grafana: legacy's database is not carried; once the release has placed monitoring's Grafana, a Viewer service-account token is minted through its API with the admin password (carried) and stored in the vault (grafana_service_account_token)");
     expect(text).not.toContain("reconnect");
     expect(text).not.toContain("Not carried");
     expect(said.filter((l) => l.startsWith("dry run: connection ")).join("\n")).not.toContain("not carried");

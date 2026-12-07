@@ -53,11 +53,11 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   const verifyExposure = (e: Exposure) => verifyRoute(e, probe(), { gate: shipsGate() });
 
   // The foreign set a settings push is applying: an exposure switch in the same push renders it too, never the old one.
-  let staged: string[] | undefined;
+  let staged: { enabled: string[]; env: Record<string, Record<string, string>> } | undefined;
   const host = dockerHost({
     paths,
     exec,
-    state: async () => ({ exposure: expo.read(), launcher: true, foreignEnabled: staged ?? cfg.read().foreign_enabled }),
+    state: async () => ({ exposure: expo.read(), launcher: true, foreignEnabled: staged?.enabled ?? cfg.read().foreign_enabled, foreignEnv: staged?.env ?? cfg.read().foreign_env }),
     verifyRoute: async () => {
       const r = await verifyExposure(expo.read());
       return r.ok ? { ok: true } : { ok: false, hop: r.hop };
@@ -204,9 +204,9 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       ops,
       verify: verifyExposure,
       resolve,
-      foreign: async (enabled) => {
-        staged = enabled;
-        await host.rerender(expo.read(), enabled);
+      foreign: async (enabled, env) => {
+        staged = { enabled, env };
+        await host.rerender(expo.read(), enabled, env);
         const r = await exec([...compose, "up", "-d", "--remove-orphans"]);
         if (r.code !== 0) throw new Error(`starting the foreign modules failed: ${(r.err || r.out).trim().slice(0, 300)}`);
       },

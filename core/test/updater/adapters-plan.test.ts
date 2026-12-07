@@ -16,11 +16,13 @@ describe("the release's adapters", () => {
     expect(withAdapter).toEqual(["telegram", "whatsapp"]);
     expect(adaptersOf(release).map((a) => a.module)).toEqual(withAdapter);
     for (const a of adaptersOf(release)) {
-      const manifest = Bun.YAML.parse(readFileSync(join(modules, a.module, "manifest.yaml"), "utf8")) as { connections: Record<string, { transport: { kind: string; service?: string } }>; setup_flows?: { steps: { secret?: string }[] }[] };
+      const manifest = Bun.YAML.parse(readFileSync(join(modules, a.module, "manifest.yaml"), "utf8")) as { connections: Record<string, { transport: { kind: string; service?: string } }>; setup_flows?: { steps: { secret?: string }[] }[]; adapter_env?: Record<string, string> };
       // The image the distro builds is named for the module, and the service is the one the connection's transport names.
       expect(a.image).toBe(`${a.module}-adapter`);
       expect(release.images[a.image]).toBeDefined();
       expect(Object.values(manifest.connections).filter((c) => c.transport.kind === "adapter").map((c) => c.transport.service)).toEqual([a.service]);
+      // The variables the release lets the kernel fill are exactly the module's `adapter_env`.
+      expect([...a.env].sort()).toEqual(Object.keys(manifest.adapter_env ?? {}).sort());
       // Legacy kept the session in the service's data folder.
       expect(a.legacy?.dir).toBe(`modules/${a.module}/${a.service}`);
       // The secrets mounted are exactly the ones the board's paste steps write.

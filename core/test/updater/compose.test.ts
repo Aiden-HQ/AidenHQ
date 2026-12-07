@@ -165,12 +165,15 @@ test("the launcher joins the gate and Postgres (not the kernel) to every app's n
 test("an adapter module gets its workspace id and only its own secret files, under its transport service's name", () => {
   const adapterManifest = manifest({
     images: { ...m.images, "telegram-adapter": `ghcr.io/aiden-hq/aidenhq-telegram@${DIGEST}` },
-    foreign: { telegram: { image: "telegram-adapter", adapter: { service: "telegram-live", secrets: ["telegram_api_id", "telegram_api_hash"], generated: ["telegram_tdlib_key"] }, service: {} } },
+    foreign: { telegram: { image: "telegram-adapter", adapter: { service: "telegram-live", secrets: ["telegram_api_id", "telegram_api_hash"], generated: ["telegram_tdlib_key"], env: ["TELEGRAM_EXCLUDE_CHATS"] }, service: {} } },
   });
   const ws = "11111111-1111-4111-8111-111111111111";
   const { services } = parse(renderCompose(adapterManifest, exposures.local!, { launcher: false, foreignEnabled: ["telegram"], workspace: ws }, Paths));
   const t = services.telegram as unknown as { environment: Record<string, string>; volumes: string[]; networks: { internal: { aliases: string[] } } };
-  expect(t.environment).toEqual({ WORKSPACE: ws, SERVICE: "telegram-live", SECRETS_DIR: "/run/secrets", DATA_DIR: "/data" });
+  expect(t.environment).toEqual({ TELEGRAM_EXCLUDE_CHATS: "", WORKSPACE: ws, SERVICE: "telegram-live", SECRETS_DIR: "/run/secrets", DATA_DIR: "/data" });
+  // The kernel's pushed values fill only the variables the release allows, and never replace one it sets itself.
+  const pushed = parse(renderCompose(adapterManifest, exposures.local!, { launcher: false, foreignEnabled: ["telegram"], workspace: ws, foreignEnv: { telegram: { TELEGRAM_EXCLUDE_CHATS: "12,-100345", WORKSPACE: "other", EXTRA: "x" } } }, Paths)).services.telegram as unknown as { environment: Record<string, string> };
+  expect(pushed.environment).toEqual({ TELEGRAM_EXCLUDE_CHATS: "12,-100345", WORKSPACE: ws, SERVICE: "telegram-live", SECRETS_DIR: "/run/secrets", DATA_DIR: "/data" });
   expect(t.networks).toEqual({ internal: { aliases: ["telegram-live"] } });
   expect(t.volumes).toEqual([
     `${Paths.secrets}/adapter_telegram-live_key:/run/secrets/adapter_telegram-live_key:ro`,

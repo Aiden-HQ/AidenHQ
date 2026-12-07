@@ -217,6 +217,24 @@ async function fillSettings(ctx: StepCtx, port: CredentialsPort, dir: string, co
   return waitingOn(port.decl(connection));
 }
 
+/**
+ * The settings of a module whose value legacy kept in its vault under the setting's own name (`jira_url`, `primer_mcp_url`): an
+ * address-like setting (declared `type: url`, or named `*_url`). The dry run's plan and the tail read the same list.
+ */
+export const vaultSettingKeys = (m: Manifest): string[] => Object.entries(m.settings ?? {}).filter(([k, d]) => d.type === "url" || k.endsWith("_url")).map(([k]) => k);
+
+/** Each such setting that has a legacy vault file and no value yet (an owner's own value stands) is saved from it, whether or not a sign-in came with it. */
+async function carrySettings(ctx: StepCtx, port: CredentialsPort, dir: string): Promise<void> {
+  for (const m of port.official().values()) {
+    for (const key of vaultSettingKeys(m)) {
+      const value = text(dir, key);
+      if (!value) continue;
+      const [cur] = await ctx.settings.read(ctx.ws, [{ kind: "setting", key }]);
+      if (cur && (cur.value === "" || cur.value === null || cur.value === undefined)) await saveIfDiffers(ctx, { kind: "setting", key }, value);
+    }
+  }
+}
+
 const ADDRESS_SETTING = /^\$\{settings\.([A-Za-z0-9_.-]+)\}$/;
 /** The one setting a connection's address is (`url: ${settings.<key>}`), as the release's own manifest declares it. */
 const addressSetting = (port: CredentialsPort, connection: string): string | undefined => {
@@ -300,6 +318,8 @@ export async function importCredentials(ctx: StepCtx): Promise<Counts> {
   if (!port) throw new Error("credentials: the tail stage needs the module host to carry legacy's sign-ins");
   const drop = (why: string) => void (counts.dropped[why] = (counts.dropped[why] ?? 0) + 1);
   const list = (kind: string, ref: string, why: string) => ctx.store.tx((tx) => listed(tx, ctx.ws, "tail", { kind, ref, why }));
+
+  await carrySettings(ctx, port, dir);
 
   // Pasted keys and clients, by the names the new manifests declare (a header or path key is the connection's sign-in too).
   for (const [module, m] of port.official()) {

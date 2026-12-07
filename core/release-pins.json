@@ -7,12 +7,12 @@
   "foreign": {
     "telegram": {
       "image": "telegram-adapter",
-      "adapter": { "service": "telegram-live", "secrets": ["telegram_api_id", "telegram_api_hash"], "generated": ["telegram_tdlib_key"], "legacy": { "dir": "modules/telegram/telegram-live", "copy": ["tdlib"] } },
+      "adapter": { "service": "telegram-live", "secrets": ["telegram_api_id", "telegram_api_hash"], "generated": ["telegram_tdlib_key"], "env": ["TELEGRAM_EXCLUDE_CHATS"], "legacy": { "dir": "modules/telegram/telegram-live", "copy": ["tdlib"] } },
       "service": {}
     },
     "whatsapp": {
       "image": "whatsapp-adapter",
-      "adapter": { "service": "whatsapp-live", "secrets": [], "generated": [], "legacy": { "dir": "modules/whatsapp/whatsapp-live", "copy": ["wa"] } },
+      "adapter": { "service": "whatsapp-live", "secrets": [], "generated": [], "env": ["WHATSAPP_EXCLUDE_CHATS"], "legacy": { "dir": "modules/whatsapp/whatsapp-live", "copy": ["wa"] } },
       "service": {}
     }
   }

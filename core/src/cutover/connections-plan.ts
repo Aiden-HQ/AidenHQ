@@ -1,7 +1,7 @@
 import type { Manifest } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { urlProblem } from "../settings/index.ts";
-import { CONNECTOR, GOOGLE, oauthConnectionOf, SLACK } from "./credentials.ts";
+import { CONNECTOR, GOOGLE, oauthConnectionOf, SLACK, vaultSettingKeys } from "./credentials.ts";
 
 // What the cutover carries of each connection, as one line per connection for the dry run: from the names of the files legacy's vault
 // holds (and the address each token was signed in at, a public URL) and the release's own manifests. The tail step (`credentials.ts`)
@@ -38,10 +38,13 @@ export function connectionsPlan(manifests: Map<string, Manifest>, facts: Connect
       const was = token ? facts.endpoints[token] : undefined;
       const carriesAddress = setting && was && was !== decl?.default;
       const refused = carriesAddress ? urlProblem(was, decl?.host) : null;
-      const typed = setting && has(setting);
+      const typed = setting && vaultSettingKeys(m).includes(setting) && has(setting);
+      // Other address settings legacy kept in its vault (Jira's site) are saved the same way, whatever the sign-in.
+      const also = vaultSettingKeys(m).filter((k) => k !== setting && has(k));
+      const alsoLine = also.length ? `; saves ${also.map((k) => `setting ${k}`).join(", ")} from legacy's vault` : "";
       if (!sign && !typed) continue;
       if (!sign) {
-        out.push({ connection: name, carried: false, line: `${name} (module ${module}): carries its address (setting ${setting}); legacy kept no sign-in for it, so connect it on the board` });
+        out.push({ connection: name, carried: false, line: `${name} (module ${module}): carries its address (setting ${setting})${alsoLine}; legacy kept no sign-in for it, so connect it on the board` });
         continue;
       }
       if (refused) {
@@ -49,7 +52,7 @@ export function connectionsPlan(manifests: Map<string, Manifest>, facts: Connect
         continue;
       }
       const address = carriesAddress ? `; its address ${was} is saved as setting ${setting}` : typed ? `; its address is saved as setting ${setting}` : "";
-      out.push({ connection: name, carried: true, line: `${name} (module ${module}): carries its ${key && sign === key ? "key" : "sign-in"}${address}` });
+      out.push({ connection: name, carried: true, line: `${name} (module ${module}): carries its ${key && sign === key ? "key" : "sign-in"}${address}${alsoLine}` });
     }
   }
   return out;

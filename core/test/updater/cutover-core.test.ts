@@ -351,6 +351,19 @@ describe("Grafana's Viewer token", () => {
     expect(g.asked).toEqual(["GET /api/health anon", "POST /api/serviceaccounts admin", "POST /api/serviceaccounts/7/tokens admin"]);
   });
 
+  test("legacy's Grafana admin password is carried into the new vault, and one already there stays", async () => {
+    const t = setup();
+    const data = mkdtempSync(join(tmpdir(), "legacy-data-"));
+    mkdirSync(t.core.cutoverPaths.vault, { recursive: true });
+    writeFileSync(join(t.core.cutoverPaths.vault, "grafana_admin_password"), "legacy-pw");
+    mkdirSync(t.paths.secrets, { recursive: true });
+    await t.core.carryAdapters(WITH_ADAPTERS, data);
+    expect(readFileSync(join(t.paths.secrets, "grafana_admin_password"), "utf8")).toBe("legacy-pw");
+    writeFileSync(join(t.core.cutoverPaths.vault, "grafana_admin_password"), "other");
+    await t.core.carryAdapters(WITH_ADAPTERS, data);
+    expect(readFileSync(join(t.paths.secrets, "grafana_admin_password"), "utf8")).toBe("legacy-pw");
+  });
+
   test("an existing account is found, a token Grafana accepts is left alone, and no admin password means no local Grafana", async () => {
     const g = grafana({ existing: true });
     const t = setup({ fetch: g.f });

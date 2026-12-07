@@ -350,6 +350,8 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
         if (p.copy) await copyAdapterSession(image, p.module, join(data, p.copy.from), p.copy.entries);
         lines.push(adapterLine(p));
       }
+      // Legacy's Grafana admin password, which the new Grafana reads and the token mint signs in with (legacy's database is not carried, its account is made again from this).
+      if (names.includes(GRAFANA_PASSWORD) && !(await this.vaultRead(GRAFANA_PASSWORD))?.trim()) await vaultWrite(GRAFANA_PASSWORD, readFileSync(join(P.vault, GRAFANA_PASSWORD), "utf8"));
       return lines;
     },
 
@@ -359,13 +361,13 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
       const http = d.fetch ?? fetch;
       const auth = (user: string, pass: string) => ({ authorization: `Basic ${Buffer.from(`${user}:${pass}`).toString("base64")}`, "content-type": "application/json" });
       const call = (path: string, init: RequestInit, headers: Record<string, string>) => http(`${GRAFANA_URL}${path}`, { ...init, headers, signal: AbortSignal.timeout(15_000) });
-      // Grafana starts a moment after `up`.
+      // Grafana starts a moment after `up`, and only a release that places monitoring has one at all.
       let up = false;
-      for (let i = 0; i < 60 && !up; i++) {
+      for (let i = 0; i < 150 && !up; i++) {
         up = await call("/api/health", {}, {}).then((r) => r.ok, () => false);
         if (!up) await sleep(2_000);
       }
-      if (!up) throw new Error("grafana did not answer within 2 minutes");
+      if (!up) throw new Error("grafana did not answer within 5 minutes (the release places monitoring's services; until it does there is no local Grafana)");
       // A token already stored that Grafana accepts is the answer: minting again would pile up tokens.
       const have = (await this.vaultRead(GRAFANA_TOKEN))?.trim();
       if (have && (await call("/api/user", {}, { authorization: `Bearer ${have}` }).then((r) => r.ok, () => false))) return "grafana: its Viewer service-account token is already in place";
