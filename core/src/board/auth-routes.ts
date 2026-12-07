@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { createOidc, type Identity, type OidcSettings } from "../identity/index.ts";
 import { refuse, UserId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
-import type { LoginPolicy } from "../settings/index.ts";
+import { phoneDecides, type LoginPolicy } from "../settings/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { Writes } from "../writes/index.ts";
 import {
@@ -317,11 +317,17 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       auth: "device",
       input: DeviceDecision,
       output: Decided,
+      // A phone's Approve or Reject tap: held to the owner's Phone approvals setting, then decided as that device.
       handle: async ({ ws, device, params, input }) =>
         !z.uuid().safeParse(params.id).success
           ? refuse("not_found", "no such decision")
           : device
-          ? d.store.tx((tx) => d.writes.decide(tx, ws, params.id ?? "", { digest: input.digest, decision: input.decision, by: { device }, via: "device", ...(input.reason ? { reason: input.reason } : {}), ...(input.stale ? { stale: true } : {}) }))
+          ? d.store.tx(async (tx) => {
+              const id = params.id ?? "";
+              const { rows } = await tx.query("select w.connection from core.decisions x join core.writes w on w.workspace_id = x.workspace_id and w.id = x.write_id where x.workspace_id = $1 and x.id = $2", [ws, id]);
+              if (rows[0] && !(await phoneDecides(tx, ws, String(rows[0].connection)))) return refuse("forbidden", "Phone approvals don't cover this decision: decide it on the Board");
+              return d.writes.decide(tx, ws, id, { digest: input.digest, decision: input.decision, by: { device }, via: "device", ...(input.reason ? { reason: input.reason } : {}), ...(input.stale ? { stale: true } : {}) });
+            })
           : refuse("not_owner", "a paired device decides here"),
     }),
 

@@ -36,6 +36,8 @@ type Deps = {
   setting(key: string): unknown;
   systemWrite: SystemWrite;
   systemResume: SystemResume;
+  // May a phone's Approve and Reject decide a write on this connection (the owner's Phone approvals setting)?
+  phoneDecides(tx: Tx, connection: string): Promise<boolean>;
   now?: () => Date;
   backstopMs?: number;
   // How long a claimed notice is held before another pass may take it up (one that died mid-delivery).
@@ -61,7 +63,8 @@ const ROUTINE: readonly NoticeKind[] = ["done", "info"];
 const DEFAULT_CHANNELS = ["slack", "channel-telegram", "channel-push", "whatsapp"];
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
-const Row = z.object({ id: z.string(), kind: z.enum(NOTICE_KINDS), prefer: z.string().nullable(), text: z.string(), task_id: z.string().nullable(), questions: z.array(z.string()).nullable(), channels: z.array(z.string()), channel: z.string().nullable(), at: z.number(), attempts: z.number() });
+const Row = z.object({ id: z.string(), kind: z.enum(NOTICE_KINDS), prefer: z.string().nullable(), text: z.string(), task_id: z.string().nullable(), questions: z.array(z.string()).nullable(), channels: z.array(z.string()), channel: z.string().nullable(), at: z.number(), attempts: z.number(), decision_id: z.string().nullable() });
+const Pending = z.object({ write_id: z.string(), digest: z.string(), connection: z.string() });
 const Cursor = z.coerce.bigint();
 
 /** The order to try: the channel the owner last wrote from, then the owner's channel setting, among the connected
@@ -135,8 +138,8 @@ export function createNotices(d: Deps) {
     const prefer = (n.via ? d.moduleOf(n.via) : undefined) ?? null;
     const order = promote(channelOrder(d.setting("channels"), all, n.kind, last).map((c) => c.module), prefer, all);
     await tx.query(
-      `insert into core.notices (workspace_id, source, task_id, kind, text, questions, dedupe_key, state, channels, prefer) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) on conflict (workspace_id, source) do nothing`,
-      [d.ws, n.source, n.task ?? null, n.kind, n.text, n.questions ? JSON.stringify(n.questions) : null, key, state, order, prefer],
+      `insert into core.notices (workspace_id, source, task_id, kind, text, questions, dedupe_key, state, channels, prefer, decision_id) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) on conflict (workspace_id, source) do nothing`,
+      [d.ws, n.source, n.task ?? null, n.kind, n.text, n.questions ? JSON.stringify(n.questions) : null, key, state, order, prefer, n.decision ?? null],
     );
   }
 
@@ -159,7 +162,11 @@ export function createNotices(d: Deps) {
         const b = OwnerNotice.safeParse(e.body);
         if (!b.success) console.error(`notify: event ${e.position} (${e.source}) is not a notice: ${b.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
         // Keyed by the id the recorder gave it, so the notice is the same one however often it was handed over.
-        else await record(tx, { ...b.data, source: `${e.source}:${e.sourceId}`, ...(e.taskId ? { task: e.taskId } : {}) }, last, all);
+        else {
+          // Only the kernel's own notice names a decision to answer: from anything else the field is dropped.
+          const { decision, ...said } = b.data;
+          await record(tx, { ...said, ...(decision && e.source === "core" ? { decision } : {}), source: `${e.source}:${e.sourceId}`, ...(e.taskId ? { task: e.taskId } : {}) }, last, all);
+        }
       }
       const end = rows.at(-1)?.position;
       const to = end !== undefined && end > prunedThrough ? end : gap ? prunedThrough : end;
@@ -199,6 +206,21 @@ export function createNotices(d: Deps) {
     });
   }
 
+  // The decision a notice announces, while the owner can still make it from a notification: its id, its write (the card's
+  // address) and the digest a tap is bound to. Decided, expired or withheld by the owner's Phone approvals setting: none.
+  async function answerable(id: string | null): Promise<{ id: string; write: string; digest: string } | undefined> {
+    if (!id) return undefined;
+    return d.store.tx(async (tx) => {
+      const { rows } = await tx.query(
+        `select x.write_id, x.digest, w.connection from core.decisions x join core.writes w on w.workspace_id = x.workspace_id and w.id = x.write_id
+         where x.workspace_id = $1 and x.id = $2 and x.state = 'pending' and x.expires_at > now()`,
+        [d.ws, id],
+      );
+      const p = Pending.safeParse(rows[0]);
+      return p.success && (await d.phoneDecides(tx, p.data.connection)) ? { id, write: p.data.write_id, digest: p.data.digest } : undefined;
+    });
+  }
+
   // One notice: from its current channel on. A try already filed (a pass that died) is settled as it stands first,
   // before anything about the channel is looked at again, so it is never rendered or sent a second time.
   async function attempt(row: z.infer<typeof Row>): Promise<void> {
@@ -223,7 +245,8 @@ export function createNotices(d: Deps) {
         // A channel that is off or not connected now is passed over on this round.
         if (!c?.up) continue;
         await d.store.pool.query("update core.notices set at = $3, channel = $4 where workspace_id = $1 and id = $2", [d.ws, n.id, i, module]);
-        const args = { kind: n.kind, text: n.text, ...(n.task_id ? { task: n.task_id } : {}), ...(n.questions ? { questions: n.questions } : {}) };
+        const decision = await answerable(n.decision_id);
+        const args = { kind: n.kind, text: n.text, ...(n.task_id ? { task: n.task_id } : {}), ...(n.questions ? { questions: n.questions } : {}), ...(decision ? { decision } : {}) };
         r = await d.systemWrite(d.ws, { connection: c.connection, tool: c.tool, args, run, name: "send", claim });
       }
       const write = (await d.store.pool.query("select id from core.writes where workspace_id = $1 and origin->>'run' = $2", [d.ws, run])).rows[0]?.id ?? null;
@@ -249,7 +272,7 @@ export function createNotices(d: Deps) {
     for (;;) {
       const claimed = await d.store.tx(async (tx) => {
         const { rows } = await tx.query(
-          `select id, kind, prefer, text, task_id, questions, channels, channel, at, attempts from core.notices where workspace_id = $1 and state = 'queued' and next_at <= $2 order by next_at limit 1 for update skip locked`,
+          `select id, kind, prefer, text, task_id, questions, channels, channel, at, attempts, decision_id from core.notices where workspace_id = $1 and state = 'queued' and next_at <= $2 order by next_at limit 1 for update skip locked`,
           [d.ws, now()],
         );
         if (!rows[0]) return undefined;

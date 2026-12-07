@@ -158,7 +158,7 @@ async function team(x: Awaited<ReturnType<typeof setup>>) {
 test("each ported tool matches its route", async () => {
   const f = fakes();
   const tested: string[] = [];
-  const x = await setup({ ports: f.ports, board: f.board, routes: (r, store) => [...r, ...pushRoutes({ store, notices: { test: async (m) => (tested.push(m), { sent: true }) } }).filter((p): p is Route => !isRaw(p))] });
+  const x = await setup({ ports: f.ports, board: f.board, routes: (r, store) => [...r, ...pushRoutes({ store, devices: { issueDevice: async () => ({ device: "", deviceKey: "" }) }, notices: { test: async (m) => (tested.push(m), { sent: true }) } }).filter((p): p is Route => !isRaw(p))] });
   const { lead, helper } = await team(x);
   x.w.bodies.set(lead, async () => ({ reply: "On it." }));
   const mine = z.object({ id: z.string(), identifier: z.string() }).parse(await x.direct("POST", "/api/tasks", { input: { title: "Book flights", assignee: "me", bucket: "today" } }));

@@ -44,6 +44,8 @@ function decider(r: Row): "code" | "reviewer" | "owner" | null {
   if (r.d_state || r.state === "refused") return null;
   return r.rules?.review === "destructive" ? "reviewer" : "code";
 }
+// Where the owner decided, in the words a card shows: a paired device is the owner's phone (its notification's buttons).
+const viaOf = (v: string | null) => (v === "device" ? "phone" : v);
 const PAST_GATE = new Set(["sending", "delivered", "failed", "unknown"]);
 
 function outcomeText(r: Row): string | null {
@@ -72,7 +74,7 @@ const rowOf = (r: Row): DecisionRow =>
     tool: r.tool,
     state: r.state,
     decidedBy: decider(r),
-    via: r.d_via,
+    via: viaOf(r.d_via),
     reason: r.d_reason,
     outcome: outcomeText(r),
     createdAt: iso(r.created_at),
@@ -113,8 +115,8 @@ export async function explain(tx: Tx, ws: WorkspaceId, id: string, full = false)
   const refusedWhy = r.state === "refused" && !r.d_state ? z.string().optional().catch(undefined).parse(r.outcome) : undefined;
   if (r.state === "refused" && !r.d_state) path.push("It was refused before it ran");
   if (r.d_state === "pending") path.push("It waits for you");
-  if (r.d_stale) path.push(`It was cleared as a stale or duplicate card, not refused${r.d_via ? ` (${r.d_via})` : ""}`);
-  else if (r.d_state === "approved" || r.d_state === "rejected") path.push(`You ${r.d_state === "approved" ? "approved" : "rejected"} it${r.d_via ? ` (${r.d_via})` : ""}`);
+  if (r.d_stale) path.push(`It was cleared as a stale or duplicate card, not refused${r.d_via ? ` (${viaOf(r.d_via)})` : ""}`);
+  else if (r.d_state === "approved" || r.d_state === "rejected") path.push(`You ${r.d_state === "approved" ? "approved" : "rejected"} it${r.d_via ? ` (${viaOf(r.d_via)})` : ""}`);
   if (row.outcome) path.push(row.outcome);
   const text = z.object({ body: z.string(), created_authority: z.string(), by_kind: z.string() }).safeParse(asked?.rows[0]);
   const untrusted = r.origin?.kind !== "owner";

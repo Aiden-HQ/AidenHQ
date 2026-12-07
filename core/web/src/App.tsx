@@ -28,6 +28,7 @@ import { dayOf } from "./own-tasks";
 import { Icon } from "./ui/icons";
 import { Banner, Button, EmptyState } from "./ui";
 import { accountApi } from "./kernel-account";
+import { keepDeviceKey } from "./phone";
 import { setBoardTimezone } from "./ui/TaskState";
 import "./shell.css";
 
@@ -367,6 +368,8 @@ export function App() {
     setNeedsSignIn(false);
     setAccount(session.role === "owner" ? session.user : null);
     void reloadBoard();
+    // ignore: a phone without its key still gets notifications, only without Approve and Reject; the next start tries again
+    if (session.role === "owner") void keepDeviceKey().catch(() => {});
   }, [session, reloadBoard]);
 
 

@@ -579,7 +579,8 @@ export const PushAdd = z.object({ subscription: PushSubscription, label: PushLab
 export const PushRename = z.object({ label: PushLabel });
 export const NotifyTestInput = z.object({ transport: z.string().min(1).max(100) });
 export const PushList = z.object({ key: z.string(), devices: z.array(PushDevice) });
-export const PushAdded = z.object({ id: z.string() });
+// `key`: the device's own paired-device key, shown once to the browser that enrolled: its worker decides a tap with it.
+export const PushAdded = z.object({ id: z.string(), key: z.string() });
 // One channel's own answer to the owner's test message.
 export const NotifyTestResult = z.object({ sent: z.boolean(), off: z.literal(true).optional(), reason: z.string().optional(), note: z.string().optional() });
 

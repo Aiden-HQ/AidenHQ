@@ -26,6 +26,12 @@ const SessionRow = z.object({ id: z.uuid(), created: z.date(), seen: z.date(), e
 const ClientRow = z.object({ id: z.uuid(), client: z.string(), name: z.string(), last_used: z.date().nullable() });
 const GrantRow = z.object({ user: UserId, workspace: WorkspaceId, client: z.string() });
 const sha256url = (s: string) => createHash("sha256").update(s).digest("base64url");
+// A device's key is shown once, to the device; only its hash is kept.
+async function mintDevice(tx: Tx, ws: WorkspaceId, user: UserId, name: string): Promise<{ device: string; deviceKey: string }> {
+  const deviceKey = `ahqd_${randomBytes(32).toString("base64url")}`;
+  const { rows } = await tx.query("insert into core.devices (workspace_id, user_id, name, key_hash) values ($1, $2, $3, $4) returning id", [ws, user, name, sha256(deviceKey)]);
+  return { device: z.string().parse(rows[0]?.id), deviceKey };
+}
 // A refused credential is Better Auth's APIError; anything else (the database down) stays an error.
 const refused = (err: unknown): undefined => {
   if (err instanceof APIError) return undefined;
@@ -412,8 +418,7 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
     },
 
     async pairDevice(code: string, name: string): Promise<{ deviceKey: string } | Refusal> {
-      const deviceKey = `ahqd_${randomBytes(32).toString("base64url")}`;
-      const paired = await store.tx(async (tx) => {
+      const paired = await store.tx(async (tx): Promise<string | false> => {
         // The person's row first, as a disable takes it, so the two never wait on each other in opposite orders.
         await tx.query("select 1 from core.users u join core.pair_codes p on u.workspace_id = p.workspace_id and u.id = p.user_id where p.code_hash = $1 for share of u", [sha256(code)]);
         const { rows } = await tx.query(
@@ -423,11 +428,13 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
           [sha256(code)],
         );
         if (!rows[0]) return false;
-        await tx.query("insert into core.devices (workspace_id, user_id, name, key_hash) values ($1, $2, $3, $4)", [rows[0].workspace_id, rows[0].user_id, name, sha256(deviceKey)]);
-        return true;
+        return (await mintDevice(tx, WorkspaceId.parse(rows[0].workspace_id), UserId.parse(rows[0].user_id), name)).deviceKey;
       });
-      return paired ? { deviceKey } : refuse("invalid_code", "the pairing code is wrong, used or expired");
+      return paired ? { deviceKey: paired } : refuse("invalid_code", "the pairing code is wrong, used or expired");
     },
+
+    /** A paired device for the owner's own session (a phone turning on notifications), in the caller's transaction. */
+    issueDevice: (tx: Tx, ws: WorkspaceId, user: UserId, name: string): Promise<{ device: string; deviceKey: string }> => mintDevice(tx, ws, user, name),
 
     async device(key: string): Promise<{ device: string; user: UserId; workspace: WorkspaceId } | undefined> {
       const { rows } = await store.pool.query(
