@@ -2,7 +2,7 @@
 // verified here (Cloudflare Access RS256, or a front door's ES256 header JWT), and the app gets one short-lived EdDSA token per
 // request in X-AidenHQ-Identity, byte-compatible with the legacy gate's, so every deployed app's verifier keeps working.
 import { createHash, createPrivateKey, createPublicKey, type KeyObject } from "node:crypto";
-import { createRemoteJWKSet, errors, jwtVerify, SignJWT, type JWTVerifyGetKey } from "jose";
+import { createLocalJWKSet, errors, jwtVerify, SignJWT, type JSONWebKeySet, type JWTVerifyGetKey } from "jose";
 import { z } from "zod";
 
 export const IDENTITY_HEADER = "x-aidenhq-identity";
@@ -37,10 +37,54 @@ export function mint(s: Signer, app: string, p: Person, now = Date.now()): Promi
 /** Thrown when no signing keys can be trusted right now (the JWKS is unreachable): the request gets a 503, never a pass. */
 export class KeysUnavailable extends Error {}
 
+const KEYS_MAX_AGE_MS = 3_600_000;
+// As legacy: a key set that can't be refreshed stays trusted for one more hour (twice the age), then no key is.
+const KEYS_HARD_MAX_MS = 2 * KEYS_MAX_AGE_MS;
+// A refetch (for age or an unknown kid) at most this often.
+const KEYS_REFETCH_MS = 30_000;
+
+/**
+ * A front door's signing keys, cached: refetched hourly or on an unknown kid (at most every 30 s). While refetches fail the
+ * last good set stays valid for up to two hours from its load (the key server being down never locks everyone out); past that
+ * no key is trusted and the request gets a 503 (KeysUnavailable), since a rotated-out key may have been revoked.
+ */
+export function keySet(url: string, o: { fetch?: typeof fetch; now?: () => number } = {}): JWTVerifyGetKey {
+  const f = o.fetch ?? fetch;
+  const now = o.now ?? Date.now;
+  let local: JWTVerifyGetKey | undefined, at = 0, tried = -Infinity, inflight: Promise<void> | undefined;
+  const load = async () => {
+    tried = now();
+    const r = await f(url, { signal: AbortSignal.timeout(5000) });
+    if (!r.ok) throw new Error(`jwks ${r.status}`);
+    local = createLocalJWKSet((await r.json()) as JSONWebKeySet);
+    at = now();
+  };
+  const refresh = async () => {
+    inflight ??= load().catch((e: unknown) => console.error(JSON.stringify({ msg: "jwks fetch failed", url, err: String(e) }))).finally(() => (inflight = undefined));
+    await inflight;
+  };
+  const usable = () => (local && now() - at <= KEYS_HARD_MAX_MS ? local : undefined);
+  return async (header, token) => {
+    if ((!local || now() - at > KEYS_MAX_AGE_MS) && now() - tried > KEYS_REFETCH_MS) await refresh();
+    let keys = usable();
+    if (!keys) throw new KeysUnavailable(`no fresh signing keys from ${url}`);
+    try {
+      return await keys(header, token);
+    } catch (e) {
+      // An unknown kid may be a key rotated in since the last load: one rate-limited refetch, then the set decides.
+      if (!(e instanceof errors.JWKSNoMatchingKey) || now() - tried <= KEYS_REFETCH_MS) throw e;
+      await refresh();
+      keys = usable();
+      if (!keys) throw new KeysUnavailable(`no fresh signing keys from ${url}`);
+      return keys(header, token);
+    }
+  };
+}
+
 const keySets = new Map<string, JWTVerifyGetKey>();
 const keysOf = (url: string) => {
   let k = keySets.get(url);
-  if (!k) keySets.set(url, (k = createRemoteJWKSet(new URL(url), { cacheMaxAge: 3_600_000, cooldownDuration: 30_000, timeoutDuration: 5000 })));
+  if (!k) keySets.set(url, (k = keySet(url)));
   return k;
 };
 

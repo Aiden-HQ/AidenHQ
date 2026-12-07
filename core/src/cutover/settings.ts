@@ -49,13 +49,14 @@ export function legacyConnections(root: string, legacy: z.infer<typeof GrantsJso
 const EDGE_SETTINGS: Record<string, [string, (v: unknown) => unknown]> = {
   identity: ["app_identity", (v) => v],
   team_domain: ["access_team", (v) => v],
+  // { host, aud? } in both: the host the gate lists My apps on.
+  my_apps: ["my_apps", (v) => v],
   // { address, port } in legacy, `<address>:<port>` in the new core (a value that isn't legacy's shape is refused as it is).
   front: ["app_front", (v) => { const f = z.object({ address: z.string(), port: z.number() }).safeParse(v); return f.success ? `${f.data.address}:${f.data.port}` : v; }],
 };
 /** Why each other `edge` field is not carried. */
 const EDGE_DROPPED: Record<string, string> = {
   tunnel_id: "legacy's own Cloudflare tunnel for shared apps: the new core runs a tunnel only in its cloudflare exposure, linked by the owner",
-  my_apps: "the gate's My apps page: the new core has no such page",
   previews: "pull request previews at pr-<n>.<host>: the new core serves no preview hosts",
   test_user: "the account agents signed in to shared apps as: the new core's app sessions are the owner's own",
 };

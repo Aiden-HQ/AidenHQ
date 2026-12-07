@@ -103,6 +103,60 @@ test("a visitor's role: the owner is admin, then the email's role, the app's def
   expect((await g.post("/v1/gate/who", { host: "alpha.team.example.com", email: "o@x.test" }, "wrong")).status).toBe(404);
 });
 
+test("My apps: the setting names the host; the list is every shared app the visitor isn't blocked from, by name, with their role", async () => {
+  const g = await gateWorld("owner");
+  await g.share("beta", "beta.team.example.com", "viewer");
+  await g.share("alpha", "alpha.team.example.com");
+  const mine = (host: string, who: Record<string, string>) => g.post("/v1/gate/mine", { host, ...who });
+  // Unset: no host lists apps, and the table names none.
+  expect((await mine("apps.team.example.com", { email: "o@x.test" })).status).toBe(403);
+  expect((await gateTable(g.deps)).my_apps).toBeUndefined();
+  g.settings.my_apps = { host: "apps.team.example.com", aud: "aud-apps" };
+  expect((await gateTable(g.deps)).my_apps).toEqual({ host: "apps.team.example.com", aud: "aud-apps" });
+  expect((await mine("beta.team.example.com", { email: "o@x.test" })).status).toBe(403);
+  // The owner is admin of every shared app; a door is never listed.
+  const owner = await mine("apps.team.example.com", { email: "O@X.test" });
+  expect(owner).toEqual({ status: 200, body: { email: "o@x.test", name: "Owner", apps: [{ host: "alpha.team.example.com", app: "alpha", role: "admin" }, { host: "beta.team.example.com", app: "beta", role: "admin" }] } });
+  // Anyone else: their assignment, else the app's default, else the app is left off.
+  expect((await mine("apps.team.example.com", { email: "ann@x.test" })).body.apps).toEqual([{ host: "beta.team.example.com", app: "beta", role: "viewer" }]);
+  await g.q("insert into core.app_roles (workspace_id, app, email, role) values ($1, 'alpha', 'ann@x.test', 'member')", [g.ws]);
+  expect((await mine("apps.team.example.com", { email: "ann@x.test" })).body.apps).toEqual([{ host: "alpha.team.example.com", app: "alpha", role: "member" }, { host: "beta.team.example.com", app: "beta", role: "viewer" }]);
+  // A disabled account, a bad request and a stranger to the gate get nothing.
+  await g.q("insert into core.users (workspace_id, email, name, role, disabled_at) values ($1, 'gone@x.test', 'Gone', 'member', now())", [g.ws]);
+  expect((await mine("apps.team.example.com", { email: "gone@x.test" })).status).toBe(403);
+  expect((await mine("apps.team.example.com", { email: "not-an-email" })).status).toBe(401);
+  expect((await g.post("/v1/gate/mine", { host: "apps.team.example.com" })).status).toBe(400);
+  expect((await g.post("/v1/gate/mine", { host: "apps.team.example.com", email: "o@x.test" }, "wrong")).status).toBe(404);
+  // An app with only a door (the owner's) is left off the list.
+  await g.q("delete from core.app_access where workspace_id = $1 and app = 'beta'", [g.ws]);
+  await g.q(`update core.apps set decl = decl || '{"expose": true}' where workspace_id = $1 and name = 'beta'`, [g.ws]);
+  expect((await gateTable(g.deps)).hosts["beta.apps.example.com"]?.door).toBe(true);
+  expect((await mine("apps.team.example.com", { email: "o@x.test" })).body.apps).toEqual([{ host: "alpha.team.example.com", app: "alpha", role: "admin" }]);
+  // An app shared at the My apps host's name keeps it.
+  g.settings.my_apps = { host: "alpha.team.example.com" };
+  expect((await gateTable(g.deps)).my_apps).toBeUndefined();
+  // A setting that isn't { host, aud? } names nothing.
+  g.settings.my_apps = { host: "Not A Host" };
+  expect((await gateTable(g.deps)).my_apps).toBeUndefined();
+});
+
+test("My apps: the Board hands a signed-in person a code for the My apps host, whose session lists their apps", async () => {
+  const g = await gateWorld("owner");
+  await g.share("alpha", "alpha.team.example.com");
+  g.settings.my_apps = { host: "apps.team.example.com" };
+  const state = "0123456789abcdef0123456789abcdef";
+  const start = (to: string) => fetch(`${g.url}/auth/app-handoff?${new URLSearchParams({ to, state, next: "/" })}`, { headers: { cookie: "board=ok" }, redirect: "manual" });
+  expect((await start("https://apps.team.example.com/x")).status).toBe(400);
+  expect((await start("http://apps.team.example.com")).status).toBe(400);
+  const ok = await start("https://apps.team.example.com");
+  expect(ok.status).toBe(302);
+  const code = new URL(ok.headers.get("location") ?? "").searchParams.get("code") ?? "";
+  const token = String((await g.post("/v1/gate/handoff", { code, host: "apps.team.example.com", state })).body.token);
+  expect((await g.post("/v1/gate/mine", { host: "apps.team.example.com", session: token })).body).toEqual({ email: "o@x.test", name: "Owner", apps: [{ host: "alpha.team.example.com", app: "alpha", role: "admin" }] });
+  // A session handed to an app's host lists nothing on this one.
+  expect((await g.post("/v1/gate/mine", { host: "apps.team.example.com", session: "x".repeat(43) })).status).toBe(401);
+});
+
 test("the Board hands a signed-in person one code for one host and browser, redeemed once for that host's session", async () => {
   const g = await gateWorld("owner");
   await g.share("alpha", "alpha.team.example.com");
