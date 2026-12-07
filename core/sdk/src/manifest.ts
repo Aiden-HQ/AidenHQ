@@ -138,6 +138,11 @@ const Tools = z.strictObject({
 
 const Connection = z
   .strictObject({
+    // What the owner sees on the Connections page when the module's own title would repeat (`Slack (your account)`): the
+    // vendor's own words.
+    title: z.string().min(1).max(60).optional(),
+    // One line on what the connection is for while it is not set up.
+    why: z.string().min(1).max(200).optional(),
     transport: Transport,
     accounts: z.enum(["one", "many"]).default("one"),
     hosts: z.array(Host).optional(),
