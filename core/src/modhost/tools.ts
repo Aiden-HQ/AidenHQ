@@ -191,9 +191,12 @@ export function createToolHost(d: Deps): ToolHost {
     if (rows[0].status === "needs_connect") return refuse("not_connected", `${c.connection} is not connected: connect it in Settings → Connections`);
     let args = c.args;
     let account: string | undefined;
-    const selects = o.c.transport.kind !== "mcp" || isSelector(row.input_schema);
+    // A connection that sends a secret map's entries has its account pinned by the module's own hook from who is asking: an
+    // `account` argument names nothing there.
+    const mapped = o.c.transport.kind === "http" && typeof o.c.transport.auth === "object" && "secret_map" in o.c.transport.auth;
+    const selects = !mapped && (o.c.transport.kind !== "mcp" || isSelector(row.input_schema));
     if (o.c.accounts === "many" && selects && isMap(args) && args.account !== undefined && typeof args.account !== "string") return refuse("bad_args", "account: name the connected account as text");
-    if (o.c.accounts === "many" && (c.account !== undefined || (selects && isMap(args) && typeof args.account === "string"))) {
+    if (o.c.accounts === "many" && !mapped && (c.account !== undefined || (selects && isMap(args) && typeof args.account === "string"))) {
       const named = c.account ?? String(isMap(args) ? args.account : "");
       account = named;
       const credentialed = o.c.transport.kind === "mcp" || o.c.transport.kind === "http";
@@ -229,8 +232,16 @@ export function createToolHost(d: Deps): ToolHost {
         // The hook pins or refuses; an answer with neither keeps the arguments as they are.
         if (isMap(r.value) && typeof r.value.refuse === "string") return refuse("hook_refused", r.value.refuse);
         if (isMap(r.value) && "args" in r.value) args = r.value.args;
+        // It may also pin the account the write goes as, on a connection with several (an agent's own Slack app: the account is
+        // the agent's entry in the secret map, never one a caller names). It must be one the kernel holds a credential for.
+        if (isMap(r.value) && typeof r.value.account === "string" && o.c.accounts === "many") {
+          account = r.value.account;
+          if (!(await d.credentials.headers({ connection: c.connection, account }).catch(() => undefined))) return refuse("unknown_account", `${c.connection} has no account ${account}`);
+        }
       } else if (r.error !== "no_handler") return refuse("hook_failed", `${c.connection}'s hook:args: ${r.why}`);
     }
+    // Its account is the hook's to name: with none, nothing is sent (an entry that happens to be called `default` is not the default).
+    if (mapped && account === undefined) return refuse("no_account", `${c.connection}'s account is named by its module from who is asking, and it named none`);
     return { args, ...(account ? { account } : {}) };
   };
 

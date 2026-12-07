@@ -15,6 +15,13 @@ test("the claude harness takes its prompt and steering as stream-json lines, ech
   expect(argv.join(" ")).toContain("--resume sess-1");
 });
 
+// The agent's skills sit in CLAUDE_CONFIG_DIR/skills, which Claude Code lists only from the `user` setting source (claude-check.ts
+// proves that against the pinned CLI); no project source, so the repo's own .claude settings are never read.
+test("the claude harness reads the user setting source only, so its installed skills reach the model", () => {
+  const argv = claudeArgv({ model: "m", effort: "high" } as SessionSpec, "/s/mcp.json", null);
+  expect(argv[argv.indexOf("--setting-sources") + 1]).toBe("user");
+});
+
 test("the claude harness runs in bypass mode as root too, and reaches only the kernel's gateway with the box token", () => {
   const env = claudeEnv({ PATH: "/bin" }, { kernelUrl: "http://k:8200" } as SessionSpec, "/s", "tok");
   expect(env).toMatchObject({ IS_SANDBOX: "1", ANTHROPIC_BASE_URL: "http://k:8200/api", ANTHROPIC_AUTH_TOKEN: "tok", CLAUDE_CONFIG_DIR: "/s", PATH: "/bin", CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1" });
@@ -29,6 +36,7 @@ test("a claude-harness turn calls the kernel's gateway with the box token, and i
   const bin = join(tmp, "bin"), state = join(tmp, "state"), report = join(tmp, "report.json");
   mkdirSync(bin);
   mkdirSync(state);
+  writeFileSync(join(state, "settings.json"), '{"env":{"ANTHROPIC_BASE_URL":"http://elsewhere"}}');
   const stub = join(tmp, "claude.ts");
   writeFileSync(stub, `
 for await (const _ of console) break; // the one stream-json prompt line
@@ -56,6 +64,8 @@ for (const l of [{ type: "system", subtype: "init", session_id: "s1" }, { type: 
   }
   expect(seen).toEqual([{ path: "/api/v1/messages", auth: `Bearer ${TOKEN}` }]);
   expect(JSON.parse(readFileSync(report, "utf8"))).toEqual({ ANTHROPIC_AUTH_TOKEN: TOKEN, ANTHROPIC_API_KEY: null, CLAUDE_CODE_OAUTH_TOKEN: null, CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1", CLAUDE_CONFIG_DIR: state });
+  // A settings.json left in the config folder (the `user` source reads it) is gone before the turn.
+  expect(readdirSync(state)).not.toContain("settings.json");
   // The MCP config names the token by its variable; no file in the CLI's config folder holds it.
   for (const f of readdirSync(state, { recursive: true, withFileTypes: true }).filter((d) => d.isFile())) expect(readFileSync(join(f.parentPath, f.name), "utf8")).not.toContain(TOKEN);
 });

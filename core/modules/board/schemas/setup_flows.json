@@ -27,7 +27,7 @@
           "detail": { "type": "string", "minLength": 1, "maxLength": 200, "description": "one plain line under the title" },
           "effort": { "type": "string", "minLength": 1, "maxLength": 80, "description": "shown beside the page title while this way is picked" },
           "steps": { "type": "string", "maxLength": 3500, "description": "markdown, as the flow's steps" },
-          "organisation": { "type": "boolean", "description": "this way is picking the organisation (modules/marketplace.json organisations) whose app fills the paste fields; offered only when the catalog lists one for this module, and suggested when the owner's email matches it" },
+          "organisation": { "type": "boolean", "description": "this way is picking the organisation (core/modules/organisations.json) whose app fills the paste fields; offered only when the catalog lists one for this module, and suggested when the owner's email matches it" },
           "paste": { "type": "boolean", "description": "this way ends in the paste fields" },
           "fallback": { "type": "boolean", "description": "picked when nothing better is suggested (no organisation or email domain matched)" },
           "domains": { "type": "array", "minItems": 1, "maxItems": 4, "items": { "type": "string", "pattern": "^[a-z0-9.-]{3,60}$" }, "description": "suggested (and preselected) when the owner's email is at one of these domains" }

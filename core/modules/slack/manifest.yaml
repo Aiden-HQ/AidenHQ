@@ -181,6 +181,64 @@ connections:
             - POST /api/reactions\.add
           only:
             body: [channel, timestamp, name]
+  # The agents' own Slack apps (setting `slack_agent_apps`, tokens in the secret of the same name): each app's bot reacts and posts as
+  # itself. The account of a write is the agent's entry of the map, pinned by the module's hook:args from the caller (never from an
+  # argument) and proven again right before the send (recheck), so a replaced token never sends as a bot that was not proven.
+  slack_app:
+    transport:
+      kind: http
+      base: https://slack.com/api
+      auth:
+        header: authorization
+        prefix: "Bearer "
+        secret_map: slack_agent_apps
+        field: bot_token
+    accounts: many
+    delivered: '"ok"\s*:\s*true|"error"\s*:\s*"already_reacted"'
+    no_effect:
+      - status: [200]
+        error: '^(?=[\s\S]*"ok"\s*:\s*false)[\s\S]*"error"\s*:\s*"(channel_not_found|not_in_channel|is_archived|msg_too_long|no_text|invalid_blocks|restricted_action|invalid_auth|not_authed|account_inactive|token_revoked|token_expired|missing_scope|user_not_found|cannot_dm_bot|message_not_found|not_allowed_token_type)"'
+        doc: https://docs.slack.dev/reference/methods/chat.postMessage/#errors
+    tools:
+      read: []
+      write:
+        - add_reaction
+      destructive:
+        - post
+    sends:
+      add_reaction:
+        none: an emoji reaction carries no message text
+        recheck: true
+        verify:
+          format: json
+          routes:
+            - POST /api/reactions\.add
+          only:
+            body: [channel, timestamp, name]
+      post:
+        signs: text
+        recheck: true
+        listed:
+          arg: channel
+          setting: slack_post_channels
+        verify:
+          format: json
+          recipient:
+            arg: channel
+            at: /channel
+          content:
+            arg: text
+            at: /text
+          fixed:
+            /unfurl_links: false
+          routes:
+            - POST /api/chat\.postMessage
+          via:
+            route: POST /api/conversations\.open
+            at: /users
+            answer: /channel/id
+          only:
+            body: [channel, text, unfurl_links, thread_ts]
   slack_bot:
     title: Slack (Aiden's bot)
     why: Lets Aiden post and take messages in Slack as its own bot; paste the bot and app tokens to turn it on.
@@ -325,6 +383,8 @@ sources:
       react: slack_user.add_reaction
       by_entry:
         "slack:bot": slack_bot.add_reaction
+        # An agent's own app: its bot reacts (the app is named by the entry).
+        "slack:app:*": slack_app.add_reaction
     webhook:
       path: /slack/events
       verify:

@@ -29,7 +29,7 @@ are their boundary; `scripts/verify-security.sh` checks it.
 
 Unit and container states are textfiles, not listeners: no new port on the host and no new privilege (`systemctl [--user]
 list-units` and `docker inspect` run as the owner's user). A stale textfile is itself an alert: `HostMetricsStale` for every
-textfile but the unit snapshot, `HostMetricsExporterStale` for `units.prom`, whose freshness also gates the unit alerts.
+textfile but the unit snapshot (the unit alerts' own freshness gate).
 
 cAdvisor gets no Docker socket (only apps-mcp holds one), so it labels containers by cgroup id; `containers.prom` carries every
 container's id, name, project and service (`-` for both on a container without compose labels) and its running state, and the
@@ -84,7 +84,7 @@ No secrets or ids in labels.
 ## Alerts and routing
 
 Rules are `modules/monitoring/prometheus/rules.yml`: `DiskSpaceLow` (over 80%, or on course to fill in 24 h), `DiskNearlyFull`
-(over 95%; a warning too: the kernel's disk sweep tightens itself over 80%, and disk never reaches the owner), `MemoryPressure`, `OomKill`, `HostMetricsStale`, `HostMetricsExporterStale`, `ContainerRestarting`,
+(over 95%; a warning too: the kernel's disk sweep tightens itself over 80%, and disk never reaches the owner), `MemoryPressure`, `OomKill`, `HostMetricsStale`, `ContainerRestarting`,
 `CoreServiceDown` (an aidenhq-project container other than `ci-runner`, the `aidenhq-kernel` or `aidenhq-computers` user unit, or
 the board not answering Prometheus, for 5 minutes, **critical**), `ApplyFailed` (the newest apply generation failed its health
 check or was refused at validation, **critical**), `UnitFailed`, `CiRunnersDown`, `CiRunnerRestartLooping` (a runner unit that

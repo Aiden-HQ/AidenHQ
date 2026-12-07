@@ -8,6 +8,7 @@ import { AgentId } from "../kinds/index.ts";
 import { HOST_KEYS, type Change, type Settings } from "../settings/index.ts";
 import type { Subject } from "../settings/index.ts";
 import { listed } from "./idmap.ts";
+import { withSqlite } from "./legacy.ts";
 import { TOOL_RENAMES } from "./map.ts";
 import type { Counts, StepCtx } from "./step.ts";
 
@@ -108,6 +109,31 @@ export async function teamsFinal(ctx: StepCtx): Promise<Counts> {
   else {
     const why = "refused" in r ? r.refused : "the core declares no teams setting";
     await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, { kind: "setting", ref: "teams", why }));
+    dropped(counts, "refused");
+  }
+  return counts;
+}
+
+// ---- organisation
+
+const BOARD = "data/board/board.sqlite";
+
+/**
+ * The tail step before the credentials: the organisation legacy's board had chosen becomes the `organisation` setting. Saving it
+ * runs the one switch, which writes the catalogue's shared clients into the vault (setting them aside as there being no own
+ * value yet). The credentials step then carries what legacy's vault held: an organisation's client is the same value (nothing
+ * changes), an own app the owner pasted over it is saved as the owner's own value, as it was in legacy.
+ */
+export async function organisationTail(ctx: StepCtx): Promise<Counts> {
+  const counts = empty();
+  const id = await withSqlite(ctx.src.root, [BOARD], async (dbs) => dbs.get(BOARD)?.rows(z.object({ value: z.string() }), "select value from meta where key = 'organisation'")[0]?.value);
+  if (!id) return counts;
+  counts.legacy = 1;
+  const r = await saveIfDiffers(ctx, { kind: "setting", key: "organisation" }, id);
+  if (r === "saved" || r === "same") counts.imported = 1;
+  else {
+    const why = "refused" in r ? r.refused : "the core declares no organisation setting";
+    await ctx.owner.tx((tx) => listed(tx, ctx.ws, "tail", { kind: "setting", ref: "organisation", why: `${id}: ${why}; choose it again in Settings → Connections` }));
     dropped(counts, "refused");
   }
   return counts;

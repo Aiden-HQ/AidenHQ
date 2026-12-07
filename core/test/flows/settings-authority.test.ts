@@ -5,7 +5,7 @@ import { classify, type Rating, type Subject } from "../../src/settings/index.ts
 import type { ReviewHook, ToolResult } from "../../src/writes/index.ts";
 import { external } from "../fixture.ts";
 import { until } from "../until.ts";
-import { moduleFacts, settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
+import { fakeVault, moduleFacts, orgPorts, settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
 
 let w: SettingsWorld | undefined;
 afterEach(async () => {
@@ -15,14 +15,14 @@ afterEach(async () => {
 
 type Verdict = Awaited<ReturnType<ReviewHook>>;
 // A world whose reviewer answers `verdict` (changeable) and records what it read; `onReview` runs before it answers.
-async function open(o: { verdict?: Verdict["decision"] } = {}) {
+async function open(o: { verdict?: Verdict["decision"]; ports?: Parameters<typeof settingsWorld>[0] extends infer P ? (P extends { ports?: infer Q } ? Q : never) : never } = {}) {
   const box: { verdict: Verdict["decision"]; seen: unknown[]; onReview?: (() => Promise<void>) | undefined } = { verdict: o.verdict ?? "approve", seen: [] };
   const review: ReviewHook = async (r) => {
     box.seen.push(r.write.args);
     await box.onReview?.();
     return { decision: box.verdict, reason: "checked" };
   };
-  w = await settingsWorld({ review });
+  w = await settingsWorld({ review, ...(o.ports ? { ports: o.ports } : {}) });
   return { x: w, box };
 }
 
@@ -129,6 +129,19 @@ test("message channels go to the AI reviewer, not the owner", async () => {
   expect(box.seen).toHaveLength(1);
   expect(await x.q("select * from core.decisions")).toEqual([]);
   expect(await x.value("channels")).toEqual(["slack"]);
+});
+
+test("an agent's organisation change goes to the AI reviewer, not an owner card, and swaps the sign-in clients", async () => {
+  const vault = fakeVault();
+  const { x, box } = await open({ ports: orgPorts(vault) });
+  const agent = await agentWith(x);
+  const { task, results } = await call(x, agent, "change_authority", { changes: [set("organisation", "acme")] });
+  await x.settled(task);
+  expect(results[0]).toMatchObject({ kind: "ok" });
+  expect(box.seen).toHaveLength(1);
+  expect(await x.q("select * from core.decisions")).toEqual([]);
+  expect(await x.value("organisation")).toBe("acme");
+  expect(vault.values).toEqual({ glean_client_id: "acme-glean", jira_client_id: "acme-jira" });
 });
 
 test("owner-only change escalates after approve", async () => {

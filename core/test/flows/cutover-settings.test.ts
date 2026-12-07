@@ -8,7 +8,7 @@ import { AgentId, TaskId, type AgentId as AgentIdT } from "../../src/kinds/index
 import { reserveKeyed } from "../../src/policy/index.ts";
 import { pendingStep, startScheduler, type PendingState } from "../../src/work/index.ts";
 import { buildLegacyMini, paperclipSnapshot, type LegacyMini } from "../fixtures/legacy-mini/index.ts";
-import { moduleFacts, settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
+import { fakeVault, moduleFacts, orgPorts, OWN, settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
 import { until } from "../until.ts";
 
 let w: SettingsWorld | undefined;
@@ -237,4 +237,50 @@ test("an agent the owner paused in legacy stays off", async () => {
   }
   await x.run();
   expect((await x.w.q("select key, enabled from core.agents where id = any($1) order by key", [[held, free]])).map((r) => [r.key, r.enabled])).toEqual([["free", true], ["held", false]]);
+});
+
+// The organisation legacy's board had chosen: its meta row becomes the `organisation` setting, and the switch writes the
+// catalogue's shared clients into the vault (the credentials step then carries the owner's own pastes over them).
+const BOARD = "data/board/board.sqlite";
+async function tail(organisation: string | undefined) {
+  const vault = fakeVault();
+  w = await settingsWorld({ ports: orgPorts(vault) });
+  mini = buildLegacyMini({ stores: [KERNEL, BOARD] });
+  if (organisation) mini.insert(BOARD, "meta", { key: "organisation", value: organisation });
+  mini.insert(BOARD, "meta", { key: "organisation_client:glean", value: "acme" });
+  const world = w;
+  const root = mini.root;
+  await world.db.owner.tx((tx) => paperclipSnapshot(tx, "cutover_pc"));
+  const run = () => importLegacy(world.core.store, world.db.owner, { root, pcSchema: "cutover_pc", warehouseUrl: world.db.url }, "tail", { now: () => new Date(), settings: world.s, only: ["organisation"] });
+  return { w: world, vault, run };
+}
+
+test("the cutover keeps the legacy organisation selected and its shared clients bound", async () => {
+  const x = await tail("acme");
+  const report = await x.run();
+  expect(await x.w.value("organisation")).toBe("acme");
+  expect(x.vault.values).toEqual({ glean_client_id: "acme-glean", jira_client_id: "acme-jira" });
+  expect(report.counts.organisation).toMatchObject({ legacy: 1, imported: 1 });
+  expect(await x.w.q("select via from core.revisions order by seq")).toEqual([{ via: "import" }]);
+  // A second run changes nothing, and the owner's own values were kept aside for a return to own apps.
+  await x.run();
+  expect((await x.w.q("select 1 from core.revisions")).length).toBe(1);
+  const [cur] = await x.w.s.read(x.w.ws, [{ kind: "setting", key: "organisation" }]);
+  expect(await x.w.s.ownerSave(x.w.ws, x.w.ownerId, [{ subject: { kind: "setting", key: "organisation" }, value: "", base: cur?.rev ?? 0 }], "board")).not.toHaveProperty("kind");
+  expect(x.vault.values).toEqual(OWN);
+});
+
+test("an organisation the new catalogue lacks is listed, not carried", async () => {
+  const x = await tail("gone");
+  const report = await x.run();
+  expect(await x.w.value("organisation")).toBe("");
+  expect(x.vault.values).toEqual(OWN);
+  expect(report.counts.organisation).toMatchObject({ legacy: 1, imported: 0 });
+  expect(report.listed).toEqual([expect.objectContaining({ kind: "setting", ref: "organisation" })]);
+});
+
+test("a legacy board that chose no organisation carries none", async () => {
+  const x = await tail(undefined);
+  expect(Object.values((await x.run()).counts.organisation ?? {})).toEqual([0, 0, {}]);
+  expect(await x.w.value("organisation")).toBe("");
 });

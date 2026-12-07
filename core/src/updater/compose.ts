@@ -40,7 +40,7 @@ const BOX_GATEWAY = "10.231.10.1";
 // rule (one allowed port, 8200) keeps every box out.
 const LAUNCHER_CONTROL_PORT = 8201;
 
-const RESERVED = new Set(["postgres", "kernel", "caddy", "cloudflared", "launcher", "gate", "front"]);
+export const RESERVED = new Set(["postgres", "kernel", "caddy", "cloudflared", "launcher", "gate", "front"]);
 // The apps gate: its visitor door is Caddy's upstream (3130), its app door (3131) is reached over the app networks.
 const GATE_CONTAINER = `${PROJECT}-gate-1`;
 const POSTGRES_CONTAINER = `${PROJECT}-postgres-1`;

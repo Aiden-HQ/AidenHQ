@@ -113,7 +113,7 @@ test("destructive work from chat goes to a self-task", async () => {
   const { agent, chat } = await chatAgent(w);
   await w.tool(agent, "mail", "delete_all", { access: "destructive" });
   await w.tool(agent, "mail", "read");
-  w.replyAs(agent, { events: calls(call("c1", "core__task_create", { title: "delete the old mail", assignee: { agent: "aiden" } })) }, { events: answer("Started on it.") });
+  w.replyAs(agent, { events: calls(call("c1", "core__task_create", { title: "delete the old mail", body: "Delete it.", assignee: { agent: "aiden" } })) }, { events: answer("Started on it.") });
   // The filed task's own run asks for the destructive write; the reviewer sends it to the owner, and it waits there.
   const escalate = JSON.stringify({ decision: "escalate", reason_code: "private_disclosure", reason: "the owner should see this", findings: [] });
   w.replyAs(agent, { events: calls(call("d1", "mail__delete_all", {})) }, { events: answer(escalate) });
@@ -134,7 +134,7 @@ test("stalled filed work is reported after 30 minutes, and chat messages never c
   w = await loopWorld();
   const { agent, chat } = await chatAgent(w);
   const b = await w.agent("b");
-  w.replyAs(agent, { events: calls(call("c1", "core__task_create", { title: "long research", assignee: { agent: "b" } })) }, { events: answer("Filed it.") });
+  w.replyAs(agent, { events: calls(call("c1", "core__task_create", { title: "long research", body: "Research it.", assignee: { agent: "b" } })) }, { events: answer("Filed it.") });
   w.replyAs(b, { events: answer("NO_REPLY") });
   await say(w, chat, "research the market");
   await w.settled(chat, 2);
@@ -162,7 +162,7 @@ test("a finished child's check posts nothing", async () => {
   w = await loopWorld();
   const { agent, chat } = await chatAgent(w);
   const b = await w.agent("b");
-  w.replyAs(agent, { events: calls(call("c1", "core__task_create", { title: "quick job", assignee: { agent: "b" } })) }, { events: answer("Filed it.") });
+  w.replyAs(agent, { events: calls(call("c1", "core__task_create", { title: "quick job", body: "Do it.", assignee: { agent: "b" } })) }, { events: answer("Filed it.") });
   w.replyAs(b, { events: calls(call("x", "core__task_close", { status: "done" })) }, { events: answer("Done.") });
   await say(w, chat, "do the quick job");
   await w.settled(chat, 2);

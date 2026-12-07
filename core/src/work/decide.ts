@@ -18,7 +18,8 @@ export type Assignee = { agent: AgentId } | { user: UserId };
 export type TaskState = { status: Status; assignee: Assignee; waiting: WaitOn | null; run: string | null; parked?: boolean };
 
 export type TaskEvent =
-  | { kind: "comment"; id?: string; from: Actor; fromTask?: TaskId; authority: Authority; ownerPrincipal: boolean; body: string }
+  // `starts: false`: an agent that is neither the task's asker nor a fleet overseer wrote it, so it starts no work (the sender is told once).
+  | { kind: "comment"; id?: string; from: Actor; fromTask?: TaskId; authority: Authority; ownerPrincipal: boolean; body: string; starts?: boolean }
   // `quiet`: a task parked on a team address no member can take wakes nobody.
   | { kind: "assign"; to: Assignee; by: Actor; authority: Authority; quiet?: boolean }
   | { kind: "wait"; on: WaitOn }
@@ -34,6 +35,8 @@ export type TaskEffect =
   | { kind: "supersede"; run: string }
   | { kind: "retire_pending"; agent: AgentId }
   | { kind: "event"; event: string }
+  // The agent whose comment started nothing is told, once, whom to ask.
+  | { kind: "redirect"; agent: AgentId }
   // The owner hears of it (recorded through the one notice recorder).
   | { kind: "notice"; key: string; notice: { kind: "info"; text: string } };
 
@@ -54,10 +57,12 @@ export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effect
         const payload = { body: e.body, authority: e.authority, sender: e.from };
         return { state: { ...t, status: "open", waiting: null }, effects: [{ kind: "signal", wait: t.waiting.wait, payload }, { kind: "event", event: "task.replied" }] };
       }
+      const quiet = e.starts === false && e.from.kind === "agent" && !own;
       if (closed(t.status)) {
-        if (e.authority !== "owner") return { state: t, effects: [] };
+        if (e.authority !== "owner" || quiet) return { state: t, effects: [] };
         return { state: { ...t, status: "open" }, effects: [...(t.parked ? [] : enqueue(input, e.id)), { kind: "event", event: "task.reopened" }] };
       }
+      if (quiet && e.from.kind === "agent") return { state: t, effects: [{ kind: "redirect", agent: e.from.agent }] };
       return { state: t, effects: own || t.parked ? [] : enqueue(input, e.id) };
     }
     case "assign": {

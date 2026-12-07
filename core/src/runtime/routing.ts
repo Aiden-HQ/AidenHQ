@@ -41,10 +41,14 @@ export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | und
     const key = m?.calls?.paused_by;
     return typeof key === "string" ? { key, default: m?.settings?.[key]?.default === true } : undefined;
   };
+  // Only an official module's: a gated tool's own check may rest on what its caller hands it (Ship's repair plan, as legacy
+  // trusted Ship's), so a module from elsewhere makes it through an agent's reviewed attempt.
   const gated = (module: string, connection: string, tool: string): boolean => {
     if (!host) return false;
     const owner = [...host.registry.modules.values()].find((m) => m.manifest.connections?.[connection]);
-    const listed = host.registry.modules.get(module)?.manifest.calls?.[connection];
+    const caller = host.registry.modules.get(module);
+    if (caller?.tier !== "official") return false;
+    const listed = caller.manifest.calls?.[connection];
     return (owner?.manifest.connections?.[connection]?.tools.gated ?? []).includes(tool) && Array.isArray(listed) && listed.includes(tool);
   };
   const ownerOf = (connection: string) => (host ? [...host.registry.modules.values()].find((m) => m.manifest.connections?.[connection])?.name : o.sources().find((x) => x.connection === connection)?.module);

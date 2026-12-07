@@ -12,7 +12,7 @@ export { applyExposure, chooseDefault, exposureStore, publicIPv4Problem, recover
 export { hostProbe, verifyRoute, type Probe, type Reply, type RouteResult } from "./route.ts";
 export { Config, createApi, serveSocket, type Available, type ApiDeps, type ConfigResult, type LastRun } from "./api.ts";
 export { applyConfig, configStore, DEFAULTS, type ApplyDeps, type StoredConfig } from "./config.ts";
-export { createHealth, publicPing, startHealth, type HealthDeps } from "./health.ts";
+export { composeServices, createHealth, publicPing, startHealth, type HealthDeps } from "./health.ts";
 export { Connections, CutoverPhase, CutoverState, KEPT_UNITS, LEGACY_UNITS, checkedProblems, cutoverResume, cutoverSettled, cutoverStep, isLegacyUnit, unknownUnits, type CutoverResult, type LegacyContainer, type LegacyUnit, type Resume } from "./decide-cutover.ts";
 export { DRAIN_MS, cutover, cutoverCli, cutoverDryRun, type CutoverDeps, type CutoverOpts } from "./cutover.ts";
 export { LAYOUT_MARK, cutoverCore, cutoverPaths, type CoreSide, type CoreSideDeps, type CutoverPaths } from "./cutover-core.ts";
