@@ -686,7 +686,7 @@ describe("src_slack", () => {
     }
   });
 
-  it("an event arriving over the full backlog still nudges a held write, so a recovered store drains it", async () => {
+  it("the event arriving over the full backlog is kept when it wakes a held write, so a delete landing as the store recovers is not lost", async () => {
     const refused = Object.assign(new Error("warehouse unreachable (ECONNREFUSED); next probe in 60 s"), { code: "ECONNREFUSED" });
     const { store, writes } = fakeStore([refused]);
     const log = { warn: () => undefined } as never;
@@ -700,16 +700,43 @@ describe("src_slack", () => {
       for (let i = 0; i < 5000; i++) tee(ev(i));
       await settle();
       expect(writes).toEqual([]); // still refusing: the held write waits on the clock
-      // The 5001st meets a full backlog and is dropped, but its arrival still nudges the held write: the store answers now.
-      tee(ev(5000));
+      // The next two meet a full backlog. The first nudges the held write, so it is kept (one over the bound): the store answers now,
+      // and a delete arriving at recovery is written rather than dropped before the backlog drains. The second finds the wake spent
+      // and is dropped: only the one that woke the hold gets the extra slot.
+      tee({ team_id: "T1", event: { type: "message", subtype: "message_deleted", channel: "C1", deleted_ts: "3000.0" } });
+      tee(ev(5001));
       await settle();
-      // The wake retried the held write without the 60 s probe, so the queued events drained behind it.
-      expect(writes).toHaveLength(5000);
+      expect(writes).toHaveLength(5001);
       expect(writes[0]).toMatchObject({ row: { ts: "5000.0" } });
-      expect(writes.at(-1)).toMatchObject({ row: { ts: "9999.0" } });
+      expect(writes.at(-1)).toMatchObject({ row: { ts: "3000.0", deleted: true, text: null } });
+      expect(writes.map((w) => w.row.ts)).not.toContain("10001.0");
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it("a write stalled on one message does not hold every other live or gap-sync write", async () => {
+    const { store, writes, pause } = fakeStore();
+    const log = { warn: () => undefined } as never;
+    // Two writers over one store, as the live tee and the gap sync's reconcile are.
+    const live = slackTee(store, log, async () => A);
+    const reconcile = slackTee(store, log, async () => A);
+    await ready(store, A);
+    // A live edit's upsert stalls (an established connection that stopped answering); a delete of another message arrives meanwhile.
+    let entered!: () => void;
+    const atUpsert = new Promise<void>((r) => { entered = r; });
+    pause.at = "7000.0";
+    pause.entered = entered;
+    live({ team_id: "T1", event: { type: "message", subtype: "message_changed", channel: "C1", channel_type: "channel", message: { ts: "7000.0", text: "stalled", user: "U1" } } });
+    await atUpsert;
+    reconcile({ team_id: "T1", event: { type: "message", subtype: "message_deleted", channel: "C1", deleted_ts: "8000.0" } });
+    for (let i = 0; i < 50; i++) await Promise.resolve();
+    // The other message's tombstone lands while the first write is still stalled: the serialization is per message, not one global
+    // chain, so one wedged connection cannot hold every later live or gap-sync write.
+    expect(writes.map((w) => ({ ts: w.row.ts, deleted: w.row.deleted }))).toEqual([{ ts: "8000.0", deleted: true }]);
+    pause.release?.();
+    for (let i = 0; i < 50; i++) await Promise.resolve();
+    expect(writes.map((w) => w.row.ts)).toEqual(["8000.0", "7000.0"]);
   });
 
   it("a live write and a reconcile tombstone of the same message never interleave", async () => {

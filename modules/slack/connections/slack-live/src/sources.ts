@@ -130,14 +130,22 @@ export function eventWrite(body: unknown, team: Team): { table: Table; row: Row 
   return messageWrite(team, channel, m, type, mayBeDirect);
 }
 
-/** Message writes run one at a time: a delayed write's tombstone check and its upsert must not interleave with the reconcile's
- * tombstone of the same message, or the edit would write its text back over the tombstone that blanked it. Every src_slack message
- * write in this process goes through `writeMessage`, so this serializes them all. */
-let messageWrites = Promise.resolve();
+/** Writes to one message run one at a time: a delayed write's tombstone check and its upsert must not interleave with the reconcile's
+ * tombstone of that same message, or the edit would write its text back over the tombstone that blanked it. The queue is per message,
+ * not one global chain, so a write that stalls on a connection that stopped answering holds only that message: every other live and
+ * gap-sync write still runs. Every src_slack message write in this process goes through `writeMessage`. */
+const messageWrites = new Map<string, Promise<unknown>>();
 async function writeMessage(store: SourceStore, t: Table, row: Row, baseline: boolean, mayPrecedeDelete = false): Promise<"new" | "changed" | "same"> {
-  const run = messageWrites.then(() => writeRow(store, t, row, baseline, mayPrecedeDelete));
-  messageWrites = run.then(() => undefined, () => undefined);
-  return run;
+  const key = `${t.name}:${t.key.map((k) => String(row[k])).join("/")}`;
+  const run = (messageWrites.get(key) ?? Promise.resolve()).then(() => writeRow(store, t, row, baseline, mayPrecedeDelete));
+  const tail = run.then(() => undefined, () => undefined);
+  messageWrites.set(key, tail);
+  try {
+    return await run;
+  } finally {
+    // The queue drained: forget the key so the map doesn't keep an entry for every message ever written.
+    if (messageWrites.get(key) === tail) messageWrites.delete(key);
+  }
 }
 /** Writes one message row; a tombstone also blanks the message's earlier revisions in the change log, so deleted content stays readable nowhere.
  * `mayPrecedeDelete` marks a write read or delayed before a delete the store may since have recorded: Slack never undeletes, so it never revives the row. */
@@ -241,7 +249,7 @@ function connectCode(err: unknown): string | undefined {
  * workspace recovers too; a new event nudges the same wait earlier. */
 const PROBE_MS = 60_000;
 
-/** The tee: writes each primary-workspace event in arrival order (an edit after its message), never blocking or failing the caller. Events of other workspaces, or before slack-mcp names the primary, are left to the gap sync. While the warehouse is unreachable at most MAX_PENDING writes wait; the rest are dropped (the gap sync fills them in). A write refused at connect level is held, not dropped: the chain retries it when the next event arrives or the gate's next probe is due, and it keeps counting as pending so a real backlog still drops at the limit. */
+/** The tee: writes each primary-workspace event in arrival order (an edit after its message), never blocking or failing the caller. Events of other workspaces, or before slack-mcp names the primary, are left to the gap sync. While the warehouse is unreachable at most MAX_PENDING writes wait; the rest are dropped (the gap sync fills them in). A write refused at connect level is held, not dropped: the chain retries it when the next event arrives or the gate's next probe is due, and it keeps counting as pending so a real backlog still drops at the limit. The one event whose arrival wakes a held write over a full backlog is kept (one over the bound), so a delete arriving as the store recovers is not dropped before the backlog drains. */
 const MAX_PENDING = 5000;
 export function slackTee(store: SourceStore, log: Logger, bot: () => Promise<Team | undefined>, legacy: () => Promise<Team | undefined> = bot): (body: unknown) => void {
   let chain = Promise.resolve();
@@ -276,9 +284,12 @@ export function slackTee(store: SourceStore, log: Logger, bot: () => Promise<Tea
   return (body) => {
     try {
       if (rec(rec(body)?.event)?.type !== "message") return;
-      // Even an event the full queue can't take nudges a held write: the backlog may have drained by now.
+      // An event nudges a held write: the backlog may have drained by now, and the wake is what makes the recovery event count below.
+      const woke = wake !== undefined;
       wake?.();
-      if (pending >= MAX_PENDING) return warn("src_slack backlog full; dropping events (the gap sync fills them in)");
+      // A full backlog drops new events, but not the one whose arrival woke a held write: the store may be recovering, and a delete
+      // arriving then must not be lost while the backlog drains. Exactly one is kept over the bound; the next event is dropped again.
+      if (pending >= MAX_PENDING && !(woke && pending === MAX_PENDING)) return warn("src_slack backlog full; dropping events (the gap sync fills them in)");
       pending++;
       chain = chain
         .then(async () => {
