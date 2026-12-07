@@ -207,6 +207,9 @@ describe("deploy engine", () => {
     expect(r0.store.running("demo")).toBe("v1"); // the target is left serving for the next probe
     expect(r0.store.goodDeploys("demo").find((g) => g.sha === "v1")?.disqualified).toBeFalsy();
     expect(r0.store.recentDeploys("demo").filter((d) => d.by === "auto-rollback")).toHaveLength(0); // never recorded healthy
+    // The target's historical healthy record doesn't vouch for a revision that could predate the gate: its routes stay withheld.
+    expect(r0.store.withheld("demo")).toBe(GATE_PENDING);
+    expect(r0.store.publishable("demo")).toBe(false);
   });
   it("a hard identity finding with no verdict is not accepted as a healthy rollback", async () => {
     let armed = false;

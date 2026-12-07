@@ -393,7 +393,9 @@ export function createEngine(d: Deps) {
       const foundOpen = await stopUnsafeTarget(app, open, d.store.goodDeploys(app.name), prev.sha, ` (found when ${next.sha.slice(0, 8)} was refused)`);
       const stopped = foundOpen;
       // A faulted probe proves nothing about the target, so it is never accepted as healthy on that basis: like an
-      // unconfirmed one, the target is left running for the next attempt to probe again.
+      // unconfirmed one, the target is left running for the next attempt to probe again. Its routes are withheld meanwhile,
+      // since a historical healthy record says nothing about a revision that could predate the gate.
+      if (faulted && back.ok && !stopped && d.store.withhold(app.name, GATE_PENDING)) await d.expose?.(app).catch(() => {});
       const accepted = back.ok && !stopped && !unconfirmed && !faulted;
       // A commit whose `up` failed never got running: `build_failed` says the build or host failed, so the loop tries it again.
       // Anything that ran and then failed is the commit's own, and is never retried.
@@ -465,7 +467,9 @@ export function createEngine(d: Deps) {
       const faulted = back.ok ? identityFault(id) : undefined;
       const unconfirmed = back.ok && unconfirmedIdentity(id);
       const stopped = foundOpen;
-      // A faulted probe is neither a pass nor a failure of the target: status `unknown`, left running for a later probe.
+      // A faulted probe is neither a pass nor a failure of the target: status `unknown`, left running for a later probe,
+      // with its routes withheld (a historical healthy record says nothing about a revision that could predate the gate).
+      if (faulted && back.ok && !stopped && d.store.withhold(app.name, GATE_PENDING)) await d.expose?.(app).catch(() => {});
       const status: Result["status"] = back.ok && !stopped && !unconfirmed ? (faulted ? "unknown" : "healthy") : "failed";
       const r: Result = { sha: back.sha, status, images: back.images, previous: good[0]!.sha, checks, ...(stopped ? { stopped } : {}) };
       await record(app, r, o.by, `rollback; ${[summary(checks), ...(stopped ? [stopped] : []), ...(faulted ? [`platform fault: ${faulted.what}; the target is left running until a later probe`] : []), NOTE].filter(Boolean).join("; ")}`);
