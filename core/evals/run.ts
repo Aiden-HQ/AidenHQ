@@ -7,11 +7,11 @@ import { parseArgs } from "node:util";
 import { z } from "zod";
 import { fence, loadPrompts, loadSkills, PROMPTS_DIR, type SkillIndex } from "../src/loop/index.ts";
 import { createModels, createOpenRouter, ROLES, type Models, type Provider } from "../src/models/index.ts";
-import { action, effectful, writes } from "./tool-map.ts";
+import { action, effectful } from "./tool-map.ts";
 import { AGENTS, buildCases, coreUsed, readStore, vocabulary, type EvalCase, type Store, type Workload } from "./cases.ts";
 import { baselineOf, costOf, count, textFree, type Report } from "./report.ts";
 import { closedOnEvidence, MIN_DAYS, intakeReferences, outcomes, scoreAiden, scoreIntake, toJudge, type ItemRef, type JudgeVerdict } from "./score.ts";
-import { agentGrants, moduleTools, offeredTools, type Grant, type ModuleTool } from "./schemas.ts";
+import { agentGrants, moduleTools, type ModuleTool } from "./schemas.ts";
 import { evalDatabases, replayAiden, storeReads, replayIntake, type AidenReplay, type CaseRun, type OpenTask } from "./tape.ts";
 
 // The recorded-task eval: `bun run eval --workload intake|aiden --from YYYY-MM-DD --to YYYY-MM-DD [--model <id|role>,…]
@@ -41,8 +41,6 @@ type EvalOptions = {
   skills?: SkillIndex;
   // The modules' tool declarations; default: every worker under `modules/`.
   declared?: ReadonlyMap<string, ModuleTool>;
-  // What the agent's module grants it; default: its manifest under `modules/` (undefined offers every tool the store saw).
-  grants?: ReadonlyMap<string, Grant> | undefined;
   // Each model's per-case results as they stand when its run ends (`--dump`); they hold text and never go in a report.
   onDetail?: (detail: { model: string; runs: readonly CaseRun[]; extra: Record<string, unknown> }) => void;
   // Runs below the minimum of recorded days (the flow test's tiny store); the verdict still says `insufficient`.
@@ -198,9 +196,9 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
   const agent = AGENTS[o.workload];
   const modulesDir = join(import.meta.dirname, "../modules");
   const declared = o.declared ?? (await moduleTools(modulesDir));
-  const grants = "grants" in o ? o.grants : agentGrants(modulesDir, agent);
+  const grants = agentGrants(modulesDir, agent);
   const coreGrant = grants?.get("core");
-  const deps = { databases, skills, declared, core: [...new Set([...(Array.isArray(coreGrant) ? coreGrant : []), ...coreUsed(store, agent)])], reads: storeReads(store.jobs), team: [...store.team].sort(), tools: offeredTools(vocabulary(store, agent), grants, declared, writes), log };
+  const deps = { databases, skills, declared, core: [...new Set([...(Array.isArray(coreGrant) ? coreGrant : []), ...coreUsed(store, agent)])], reads: storeReads(store.jobs), team: [...store.team].sort(), tools: vocabulary(store, agent), log };
   const prompts = Object.fromEntries([...Object.entries(loadPrompts(PROMPTS_DIR)).map(([k, v]) => [k, v.rev]), ["pairwise", PAIRWISE_REV]]);
 
   return Promise.all(
