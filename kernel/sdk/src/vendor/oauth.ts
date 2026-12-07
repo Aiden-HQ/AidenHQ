@@ -344,10 +344,10 @@ export function oauth(o: OAuthOptions): Auth {
       const deadline = Date.now() + RETRY_BUDGET_MS;
       const unanswered = (n: number) => new AuthError(`${o.name} is unavailable: its token endpoint did not answer after ${n} tries`);
       for (let tries = 1; ; tries++) {
-        // One budget split across the tries still to come, minus the waits between them: a hung endpoint uses all
-        // three tries inside ~15 s and still leaves the caller our answer, rather than 15 s per try.
+        // One budget for the whole sequence: each attempt may use what is left after the waits still owed, so a slow
+        // but live answer is kept while a hung endpoint ends in ~15 s rather than 15 s per try.
         const waitsLeft = RETRY_WAITS.slice(tries - 1).reduce((sum, ms) => sum + ms, 0);
-        const left = Math.floor((deadline - Date.now() - waitsLeft) / (RETRY_WAITS.length + 2 - tries));
+        const left = Math.floor(deadline - Date.now() - waitsLeft);
         if (left <= 0) throw unanswered(tries - 1);
         const r = await fetchImpl(endpoint, { method: "POST", body, redirect: "error", headers: { accept: "application/json" }, signal: AbortSignal.timeout(Math.max(1, left)) }).catch(() => undefined);
         if (r && !VENDOR_DOWN.has(r.status)) return { res: r, tried: tries };
@@ -365,6 +365,8 @@ export function oauth(o: OAuthOptions): Auth {
       next = parse(answer);
     } catch (err) {
       // A refusal (invalid_grant) needs the owner; a 5xx is the vendor's and may pass. A refused refresh on a token the vendor still answers (rotated refresh token reused after a restart) is not an expiry, and one after an ambiguous retry proves nothing about the grant.
+      // A refusal after an ambiguous retry (a 502, 504 or timeout may have rotated the token) is not proof of expiry,
+      // whichever status carried it; the SDK marks no expiry for it.
       if (res.status < 500 && tried === 1) {
         const gone = await refused();
         // A reconnect saved a newer grant while the probe was in flight: its verdict is on the old token.

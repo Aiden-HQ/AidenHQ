@@ -102,6 +102,14 @@ test("a refusal after an ambiguous 502 is not a dead grant: it throws, and the s
   const query = async () => ({ rows: [{ account: "default", is_default: true }] });
   const store = { query, tx: async (fn: (tx: unknown) => Promise<unknown>) => fn({ query }), pool: { query } };
   const creds = credentialStore({ store: store as never, ws, vault, registry: { ownerOf, modules: new Map() } as unknown as Registry, net, wait: noWait });
+  // A vendor that answers 200 with `{error}` is no different: after the ambiguous retry it is not a refusal either.
+  const { v: at200, attempt: attempt200 } = setup({ revoked200: true });
+  at200.cfg.failThenRefuse = true;
+  at200.cfg.revoked = true;
+  const got200 = await attempt200();
+  expect("refused" in (got200 as object)).toBe(false);
+  expect(got200).toBeInstanceOf(SignInError);
+  expect(at200.stats.refresh).toBe(2);
   // Not yet run out: the refusal after the retry leaves the stored token serving, and nothing lapses it.
   store_token(Date.now() + 30_000);
   expect(await creds.get("lightdash")).toMatchObject({ value: issued.access_token });
@@ -197,6 +205,20 @@ test("a connection check shows the outage and never marks the sign-in needs_conn
     registry: { ownerOf, modules: new Map([["lightdash", { name: "lightdash", manifest: ownerOf().manifest }]]) } as unknown as Registry,
     net: netPolicy({ allow: [], allowHttp: true }), creds: creds as never, probe: async () => ({ kind: "ok", result: {} }),
   });
-  expect(await signin.check("lightdash")).toEqual({ ok: false, problem: "Lightdash Cloud is unavailable: its token endpoint answered 503 after 3 tries", fix: "try again when the vendor is back; no need to reconnect" });
+  expect(await signin.check("lightdash")).toEqual({ ok: false, problem: "Lightdash Cloud is unavailable: its token endpoint answered 503 after 3 tries", fix: "try again when the vendor is back; no need to reconnect", outage: true });
   expect(marked).toEqual([]);
+});
+
+// A lookup that outlives the call is the vendor being slow, not a missing sign-in: never the connect hint.
+test("an MCP credential lookup that runs past the call says the vendor may be down, not connect it", async () => {
+  const mcp = createMcp({
+    target: () => ({ url: "https://lightdash.example/mcp", headers: {}, credential: true, timeoutMs: 20 }),
+    credentials: { headers: () => new Promise<Record<string, string> | undefined>(() => undefined) },
+    net: netPolicy({ allow: [], allowHttp: true }),
+  });
+  const r = await mcp.request("lightdash", "default", "tools/call", { name: "list_projects", arguments: {} }, { write: false, timeoutMs: 20 });
+  expect(r.kind).toBe("not_sent");
+  if (r.kind !== "not_sent") throw r;
+  expect(r.why).toContain("may be down");
+  expect(r.why).not.toContain("connect it in Settings");
 });

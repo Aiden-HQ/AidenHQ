@@ -300,10 +300,10 @@ export async function refresh(d: OAuthNet, t: StoredToken, tokenIn?: "authed_use
     const deadline = Date.now() + REFRESH_BUDGET_MS;
     const unanswered = (tried: number) => new SignInUnavailable(`${vendor} is unavailable: its token endpoint did not answer after ${tried} tries`);
     for (let tries = 1; ; tries++) {
-      // The one budget is split across the tries still to come, minus the waits between them: a hanging endpoint uses
-      // all three tries inside ~15 s and still leaves the caller its answer, rather than 15 s per try.
+      // One budget for the whole sequence: each attempt may use what is left after the waits still owed, so a slow but
+      // live answer is kept while a hanging endpoint ends in ~15 s rather than 15 s per try.
       const waitsLeft = REFRESH_RETRY_MS.slice(tries - 1).reduce((sum, ms) => sum + ms, 0);
-      const left = Math.floor((deadline - Date.now() - waitsLeft) / (REFRESH_RETRY_MS.length + 2 - tries));
+      const left = Math.floor(deadline - Date.now() - waitsLeft);
       if (left <= 0) throw unanswered(tries - 1);
       const r = await tokenRequest(d, t.token_endpoint, form, Math.max(1, Math.min(TIMEOUT_MS, left))).catch(() => undefined);
       if (r && r.status !== 0 && !UNAVAILABLE.has(r.status)) return { ...r, tried: tries };
@@ -323,8 +323,13 @@ export async function refresh(d: OAuthNet, t: StoredToken, tokenIn?: "authed_use
     const said = r.body ? refusal(r.status, r.body) : undefined;
     return { refused: said ?? `the token endpoint answered ${r.status}` };
   }
-  // A 2xx that still names an error is a refusal too (some vendors answer 200 with `{error: "invalid_grant"}`).
-  if (r.body && typeof r.body.error === "string") return { refused: `${r.body.error}${typeof r.body.error_description === "string" ? `: ${r.body.error_description}` : ""}`.slice(0, 200) };
+  // A 2xx that still names an error is a refusal too (some vendors answer 200 with `{error: "invalid_grant"}`). After an
+  // ambiguous retry it is not proof the grant is dead, for the same reason as the 4xx above.
+  if (r.body && typeof r.body.error === "string") {
+    const said = `${r.body.error}${typeof r.body.error_description === "string" ? `: ${r.body.error_description}` : ""}`.slice(0, 200);
+    if (r.tried > 1) throw new SignInError(`the token endpoint refused after a retry: ${said}`);
+    return { refused: said };
+  }
   // Otherwise a 2xx answer is read as the pre-SDK code read it: a bad body throws so the sign-in is kept and retried.
   const p = parsePair(r.body, tokenIn);
   return { ...p, refresh_token: p.refresh_token ?? t.refresh_token, scope: p.scope ?? t.scope };

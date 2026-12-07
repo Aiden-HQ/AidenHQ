@@ -244,14 +244,16 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
         // A credential goes only over https (tests' net policy may allow plain http).
         if (new URL(target.url).protocol !== "https:" && !d.net.allowHttp && !target.own) return { kind: "not_sent", why: `${connection}'s server is not https, so its credential is not sent` };
         // The lookup (a refresh, perhaps) is held to the call's deadline and end like the exchange itself.
-        const h = await bounded(
-          d.credentials.headers({ connection, account }).catch((err: unknown) => {
-            if (!(err instanceof SignInUnavailable)) console.error(`modhost: the credential of ${connection} could not be had`, err);
-            return err instanceof SignInUnavailable ? err : undefined;
-          }),
-        );
+        // The lookup can still be a refresh when the deadline ends: that is the vendor being slow, not a missing sign-in.
+        let settled = false;
+        const lookup = d.credentials.headers({ connection, account }).catch((err: unknown) => {
+          if (!(err instanceof SignInUnavailable)) console.error(`modhost: the credential of ${connection} could not be had`, err);
+          return err instanceof SignInUnavailable ? err : undefined;
+        }).finally(() => (settled = true));
+        const h = await bounded(lookup);
         // An outage is the vendor's, not a missing sign-in: say so instead of sending the owner to reconnect.
         if (h instanceof SignInUnavailable) return { kind: "not_sent", why: h.message };
+        if (h === undefined && !settled) return { kind: "not_sent", why: `${connection} did not answer its credential lookup in time: the vendor may be down, so try again before reconnecting` };
         if (!h) return { kind: "not_sent", why: `${connection} has no credential for account ${account}: connect it in Settings → Connections` };
         auth = h;
       }

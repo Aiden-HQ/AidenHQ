@@ -40,7 +40,8 @@ export type Signin = {
   cancel(connection: string): Promise<{ ok: true } | Refusal>;
   // `connection`, when given (the paste way), must be the sign-in's own: a state for another is left unspent.
   callback(path: string, query: URLSearchParams, connection?: string): Promise<{ ok: true; connection: string; account: string; returnTo?: string } | Refusal>;
-  check(connection: string): Promise<{ ok: true } | { ok: false; problem: string; fix: string }>;
+  // `outage`: the vendor's token endpoint is down; the grant is fine, so no reconnect is asked for.
+  check(connection: string): Promise<{ ok: true } | { ok: false; problem: string; fix: string; outage?: true }>;
   status(connection: string, host: string): Promise<Record<string, unknown> | Refusal>;
   // The device sign-in attempt on one account of a connection ("default" is its default account): an ended one stays readable for ENDED_KEPT_MS, so every dialog on that account sees it, then a later Test reads the connection itself.
   device(connection: string, account: string): Promise<{ state: DeviceState["state"]; why?: string } | undefined>;
@@ -398,7 +399,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
           cred = await d.creds.get(connection);
         } catch (err) {
           // An outage is not a sign-out: say so, and never mark it `needs_connect` (the grant is fine).
-          if (err instanceof SignInUnavailable) return { ok: false, problem: err.message, fix: "try again when the vendor is back; no need to reconnect" };
+          if (err instanceof SignInUnavailable) return { ok: false, problem: err.message, fix: "try again when the vendor is back; no need to reconnect", outage: true };
           throw err;
         }
         if (!cred) {

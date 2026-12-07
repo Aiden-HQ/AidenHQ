@@ -403,6 +403,14 @@ test("Test reports a device sign-in that ended once, then reads the connection i
   expect(c.signin.device.asked).toBeUndefined();
 });
 
+test("Test shows the vendor's outage sentence without a reconnect, and leaves needs_connect alone", async () => {
+  const c = await setup();
+  await c.report("glean", { status: "connected" });
+  c.signin.port.check = async () => ({ ok: false, problem: "Glean is unavailable: its token endpoint answered 503 after 3 tries", fix: "try again when the vendor is back; no need to reconnect", outage: true });
+  const r = await c.call("POST", "/api/connections/:id/test", { params: { id: "glean" }, input: {} });
+  expect(r.body).toEqual({ state: "checked", status: "connected", problem: "Glean is unavailable: its token endpoint answered 503 after 3 tries" });
+});
+
 test("connect, ingest and setup are the owner's", async () => {
   const c = await setup();
   const started = await c.call("POST", "/api/connections/:id/connect", { params: { id: "glean" }, input: { returnTo: "/#/connections" } });
