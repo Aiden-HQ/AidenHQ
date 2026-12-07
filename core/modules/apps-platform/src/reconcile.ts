@@ -1,6 +1,5 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { z } from "@aidenhq/core-sdk";
-import type { Effect } from "./previews.ts";
 import { CLAIM_STALE_S } from "./incidents.ts";
 
 // The reconcile pass (ported from apps-mcp loops.ts reconcileTick): an app deploys itself when its branch moves, and once it is
@@ -34,7 +33,7 @@ export async function onPush(events: unknown[], ctx: HostApi): Promise<void> {
       for (const a of apps.filter((x) => x.repo === repo && `refs/heads/${x.branch}` === p.body.data.ref)) {
         await q(
           `insert into auto_deploys (app, sha, position, token) values ($1, $2, $3, gen_random_uuid()::text)
-           on conflict (app) do update set sha = excluded.sha, position = excluded.position, token = excluded.token, tries = 0, filed_at = null, raised = false
+           on conflict (app) do update set sha = excluded.sha, position = excluded.position, token = excluded.token, tries = 0, filings = 0, filed_at = null
            where auto_deploys.position < excluded.position`,
           [a.app, p.body.data.after, p.position],
         );
@@ -43,10 +42,11 @@ export async function onPush(events: unknown[], ctx: HostApi): Promise<void> {
   });
 }
 
-/** The tick's pass: an app never deployed asks for its first deploy; each ask not yet settled is filed, a bounded number of times. */
-export async function reconcileTick(ctx: HostApi, position: string): Promise<Effect[]> {
+/** The tick's pass: an app never deployed asks for its first deploy; each ask not yet settled is filed (in the background, so
+ * no subscriber pass waits on a build), until BUILD_ATTEMPTS of its deploys failed before getting running, then raised once. */
+export async function reconcileTick(ctx: HostApi): Promise<void> {
   const apps = Auto.parse(await ctx.host("apps.auto_deploying", {}));
-  return ctx.db.tx(async ({ query: q }) => {
+  const files = await ctx.db.tx(async ({ query: q }) => {
     // One pass at a time: two ticks never file the same ask.
     await q("select pg_advisory_xact_lock(hashtext('apps-platform:reconcile'))");
     const names = apps.map((a) => a.app);
@@ -59,35 +59,43 @@ export async function reconcileTick(ctx: HostApi, position: string): Promise<Eff
        on conflict (app) do nothing`,
       [names],
     );
-    const out: Effect[] = [];
-    const { rows } = await q("select app, sha, token, tries, raised, filed_at is not null and filed_at > now() - make_interval(mins => $1) as recent from auto_deploys order by app", [REFILE_MIN]);
+    const out: { tool: string; args: Record<string, unknown>; key: string }[] = [];
+    const { rows } = await q("select app, sha, token, tries, filed_at is not null and filed_at > now() - make_interval(mins => $1) as recent from auto_deploys order by app", [REFILE_MIN]);
     for (const r of rows) {
       const app = String(r.app);
       const sha = r.sha === null ? null : String(r.sha);
+      const token = String(r.token);
       if (await settled(q, app, sha)) {
         await q("delete from auto_deploys where app = $1", [app]);
         continue;
       }
-      // Under way: a deploy asked and building, a claim fresh enough to be a live operation, or a call filed and still in its time.
-      const busy = await q(
-        `select exists (select 1 from pending_deploys where app = $1) or exists (select 1 from ops where app = $1 and since > now() - make_interval(secs => $2)) as busy`,
-        [app, CLAIM_STALE_S],
-      );
-      if (busy.rows[0]?.busy === true || r.recent === true) continue;
       const tries = Number(r.tries);
       if (tries >= BUILD_ATTEMPTS) {
-        if (r.raised !== true) {
-          out.push({ position, kind: "call", connection: "apps", tool: "app_incident", args: { app, kind: "build_failed", detail: `the deploy of ${sha ? sha.slice(0, 12) : "its branch head"} never got running after ${tries} tries (a build or host error): run app_deploy to see why` }, ref: `auto-deploy-failed:${app}:${sha ?? "first"}` });
-          await q("update auto_deploys set raised = true where app = $1", [app]);
-        }
+        // Once per ask: the kernel files each key once.
+        out.push({ tool: "app_incident", args: { app, kind: "build_failed", detail: `the deploy of ${sha ? sha.slice(0, 12) : "its branch head"} never got running after ${tries} tries (a build or host error): run app_deploy to see why` }, key: `auto-deploy-failed:${app}:${token}` });
         continue;
       }
-      await q("update auto_deploys set tries = tries + 1, filed_at = now() where app = $1", [app]);
+      // Under way: a deploy asked and building (an older auto ask's is replaced by this one), a claim fresh enough to be a live
+      // operation, or a filing still in its time.
+      const busy = await q(
+        `select exists (select 1 from pending_deploys where app = $1 and (auto is null or auto = $3)) or exists (select 1 from ops where app = $1 and since > now() - make_interval(secs => $2)) as busy`,
+        [app, CLAIM_STALE_S, token],
+      );
+      if (busy.rows[0]?.busy === true || r.recent === true) continue;
+      const { rows: n } = await q("update auto_deploys set filed_at = now(), filings = filings + 1 where app = $1 returning filings", [app]);
       // `auto`: the ask's own token, which only this pass knows: the deploy marks itself the pass's (the watch's to roll back) by it.
-      out.push({ position, kind: "call", connection: "apps", tool: "app_deploy", args: { name: app, ...(sha ? { sha } : {}), auto: String(r.token) }, ref: `auto-deploy:${app}:${sha ?? "first"}:${tries + 1}` });
+      out.push({ tool: "app_deploy", args: { name: app, ...(sha ? { sha } : {}), auto: token }, key: `auto-deploy:${app}:${token}:${Number(n[0]?.filings)}` });
     }
     return out;
   });
+  // After the pass's own bookkeeping is in: a filing lost to a stop in between is filed again after REFILE_MIN.
+  for (const f of files) await ctx.host("apps.file", f).catch((err: unknown) => console.error(`apps: filing ${f.tool} (${f.key}) failed`, err));
+}
+
+/** A failed auto-deploy that never got running (a build or host error), counted against its ask; true when the ask was the pass's. */
+export async function failedTry(q: Query, app: string, token: unknown): Promise<boolean> {
+  if (typeof token !== "string" || !token) return false;
+  return (await q("update auto_deploys set tries = tries + 1 where app = $1 and token = $2 returning app", [app, token])).rows.length > 0;
 }
 
 /** Whether a deploy of the ask got running (healthy or not): a started generation of that commit, or for a first deploy any at all. */
@@ -97,7 +105,7 @@ async function settled(q: Query, app: string, sha: string | null): Promise<boole
   return rows.length > 0;
 }
 
-/** Whether a deploy ask is the pass's own (its token is the app's current ask's): what the post-deploy watch may roll back. */
+/** Whether a deploy ask is the pass's current one (its token is the app's ask's): what the post-deploy watch may roll back. */
 export async function isAuto(q: Query, app: string, token: unknown): Promise<boolean> {
   if (typeof token !== "string" || !token) return false;
   const { rows } = await q("select 1 from auto_deploys where app = $1 and token = $2", [app, token]);

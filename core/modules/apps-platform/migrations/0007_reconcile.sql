@@ -1,6 +1,6 @@
 -- The reconcile pass (src/reconcile.ts, legacy apps-mcp loops.ts reconcileTick): each app's auto-deploy ask, the commit its
--- branch moved to (null: its first deploy, at the branch's head). `tries` counts the deploys filed for it, `filed_at` the
--- newest; `raised`: its third try never ran, and the incident said so.
+-- branch moved to (null: its first deploy, at the branch's head). `tries` counts its deploys that failed before getting running
+-- (a build or host error; never a busy app), `filed_at` the newest filing.
 create table auto_deploys (
   app text primary key,
   sha text,
@@ -8,8 +8,8 @@ create table auto_deploys (
   token text not null,
   position bigint not null default 0,
   tries integer not null default 0,
-  filed_at timestamptz,
-  raised boolean not null default false
+  filings integer not null default 0,
+  filed_at timestamptz
 );
 
 -- A deploy the reconcile pass made (`auto`), and one whose commit opts out of the post-deploy watch's rollback. A generation
@@ -21,17 +21,20 @@ alter table deploys add column no_auto_rollback boolean not null default false;
 alter table deploys drop constraint deploys_state_check;
 alter table deploys add constraint deploys_state_check check (state in ('starting', 'healthy', 'failed', 'rolled_back'));
 
--- Whether a deploy ask is the reconcile pass's own (its token matched), carried across a build hand-off.
-alter table pending_deploys add column auto boolean not null default false;
+-- The reconcile pass's token on its own deploy ask, carried across a build hand-off: the ask deploys only while it is still
+-- the app's current auto-deploy ask.
+alter table pending_deploys add column auto text;
 
--- The post-deploy watch (src/health.ts): an app's consecutive failing looks at one generation; `owed`: the rollback was filed.
+-- The post-deploy watch (src/health.ts): an app's consecutive failing looks at one generation; `filed_at`/`tries`: its rollback
+-- filings (filed again while the generation still serves, a few times).
 create table watch_streaks (
   app text primary key,
   gen integer not null,
   first timestamptz not null default now(),
   count integer not null,
   why text not null,
-  owed boolean not null default false
+  filed_at timestamptz,
+  tries integer not null default 0
 );
 
 -- The chief of staff's app alerts (src/health.ts, legacy board app-watch.ts): each is filed once, by its key (an incident's id,

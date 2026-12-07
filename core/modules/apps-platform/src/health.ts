@@ -35,10 +35,19 @@ export function judge(s: { state: string; healthy: boolean; restarts: number; ex
 export async function healthTick(ctx: HostApi, position: string, now = Date.now()): Promise<Effect[]> {
   const kept = (await ctx.db.query("select effects from health_effects where position = $1", [position])).rows[0];
   if (kept) return z.array(EffectRow).parse(kept.effects);
-  // The reconcile pass rides the same tick, so its deploys are kept with the look's calls for a redelivery.
-  const owed = [...(await look(ctx, position, now)), ...(await reconcileTick(ctx, position))];
-  await ctx.db.query("insert into health_effects (position, effects) values ($1, $2) on conflict do nothing", [position, JSON.stringify(owed)]);
+  // The reconcile pass rides the same tick; it files its deploys itself, in the background.
+  await reconcileTick(ctx);
+  const { calls, alerts: owedAlerts } = await look(ctx, position, now);
+  const owed: Effect[] = [...calls, ...owedAlerts.map((a) => a.effect)];
+  // The alerts are marked filed with the effects that file them, in one transaction: a stop before it leaves both for the next tick.
+  const saved = await ctx.db.tx(async ({ query: q }) => {
+    const r = await q("insert into health_effects (position, effects) values ($1, $2) on conflict do nothing returning position", [position, JSON.stringify(owed)]);
+    if (!r.rows.length) return false;
+    for (const a of owedAlerts) await q("insert into alerts_filed (key) values ($1) on conflict do nothing", [a.key]);
+    return true;
+  });
   await ctx.db.query("delete from health_effects where at < now() - interval '2 days'");
+  if (!saved) return z.array(EffectRow).parse((await ctx.db.query("select effects from health_effects where position = $1", [position])).rows[0]?.effects ?? []);
   return owed;
 }
 const EffectRow = z.union([
@@ -47,7 +56,7 @@ const EffectRow = z.union([
 ]);
 
 /** One pass over every app: the incidents it owes, as calls of the module's own (the event comes from a bound call). A deploy still going (a claim fresh enough to be a live one), or one inside its grace, is not judged; an app with no good generation behind a failed deploy has nothing running. */
-async function look(ctx: HostApi, position: string, now: number): Promise<Effect[]> {
+async function look(ctx: HostApi, position: string, now: number): Promise<{ calls: CallEffect[]; alerts: Alert[] }> {
   const out: CallEffect[] = [];
   const looks = Look.parse(await ctx.host("apps.health", {}));
   for (const l of looks) {
@@ -78,7 +87,7 @@ async function look(ctx: HostApi, position: string, now: number): Promise<Effect
       : crashLooping
       ? { ok: false as const, kind: "unhealthy" as const, why: `restarted since the last look, restarts ${l.status.restarts}` }
       : judge(l.status, l.liveness);
-    out.push(...(await watch(ctx, position, l, last, seen, now)));
+    await watch(ctx, l, seen, now);
     if (seen.ok) {
       await close(ctx, l.name, ["unhealthy", "exited"], Number(last.gen));
       // The newest generation proved healthy (a restart or rollback after a failed deploy): that incident's wait is over.
@@ -87,7 +96,7 @@ async function look(ctx: HostApi, position: string, now: number): Promise<Effect
       out.push({ position, kind: "call", connection: "apps", tool: "app_incident", args: { app: l.name, kind: seen.kind, detail: seen.why, gen: Number(last.gen) }, ref: `incident:${l.name}:${position}` });
     }
   }
-  return [...out, ...(await alerts(ctx, position, looks, now))];
+  return { calls: out, alerts: await alerts(ctx, position, looks, now) };
 }
 
 // The post-deploy watch (legacy loops.ts watchRollback): a healthy auto-deploy that starts failing within WATCH_MS, with the app's own
@@ -99,27 +108,36 @@ export const WATCH_MS = 30 * 60_000;
 const WATCH_FAILS = 3;
 const WATCH_SPAN_MS = 5 * 60_000;
 
-async function watch(ctx: HostApi, position: string, l: z.infer<typeof Look>[number], last: Record<string, unknown>, seen: { ok: true } | { ok: false; why: string }, now: number): Promise<CallEffect[]> {
-  const gen = Number(last.gen);
-  const watched = !seen.ok && l.status?.gen === gen && last.state === "healthy" && last.auto === true && last.no_auto_rollback !== true && l.stateful !== true;
+const ROLLBACK_TRIES = 3;
+const REFILE_MIN = 6;
+
+async function watch(ctx: HostApi, l: z.infer<typeof Look>[number], seen: { ok: true } | { ok: false; why: string }, now: number): Promise<void> {
+  // The generation serving: the newest healthy one (a refused deploy above it leaves it in service).
+  const serving = (await ctx.db.query("select gen, auto, no_auto_rollback, extract(epoch from at) * 1000 as at from deploys where app = $1 and state = 'healthy' order by gen desc limit 1", [l.name])).rows[0];
+  const gen = serving ? Number(serving.gen) : -1;
+  // An answered status with no container counts against it; a container of another generation says nothing.
+  const watched = !seen.ok && !!serving && (l.status === null || l.status?.gen === gen) && serving.auto === true && serving.no_auto_rollback !== true && l.stateful !== true;
   if (!watched) {
-    // A generation the watch already acted on keeps its row (owed): it is never rolled back twice.
-    await ctx.db.query("delete from watch_streaks where app = $1 and (gen <> $2 or not owed)", [l.name, gen]);
-    return [];
+    // A generation the watch already filed a rollback for keeps its row: it is never rolled back twice over.
+    await ctx.db.query("delete from watch_streaks where app = $1 and (gen <> $2 or filed_at is null)", [l.name, gen]);
+    return;
   }
   const { rows } = await ctx.db.query(
     `insert into watch_streaks (app, gen, count, why) values ($1, $2, 1, $3)
-     on conflict (app) do update set gen = excluded.gen, why = excluded.why, owed = watch_streaks.owed and watch_streaks.gen = excluded.gen,
+     on conflict (app) do update set gen = excluded.gen, why = excluded.why,
+       filed_at = case when watch_streaks.gen = excluded.gen then watch_streaks.filed_at end,
+       tries = case when watch_streaks.gen = excluded.gen then watch_streaks.tries else 0 end,
        count = case when watch_streaks.gen = excluded.gen then watch_streaks.count + 1 else 1 end,
        first = case when watch_streaks.gen = excluded.gen then watch_streaks.first else now() end
-     returning count, owed, extract(epoch from first) * 1000 as first`,
-    [l.name, gen, seen.why],
+     returning count, tries, filed_at is not null and filed_at > now() - make_interval(mins => $4) as recent, extract(epoch from first) * 1000 as first`,
+    [l.name, gen, seen.why, REFILE_MIN],
   );
   const s = rows[0];
   const first = Number(s?.first);
-  if (!s || s.owed === true || Number(s.count) < WATCH_FAILS || now - first < WATCH_SPAN_MS || first - Number(last.at) > WATCH_MS) return [];
-  await ctx.db.query("update watch_streaks set owed = true where app = $1 and gen = $2", [l.name, gen]);
-  return [{ position, kind: "call", connection: "apps", tool: "app_rollback", args: { name: l.name, gen }, ref: `watch-rollback:${l.name}:${gen}` }];
+  // Filed again while the generation still serves and fails (a busy app, a launcher that refused to start the rollback), a few times.
+  if (!s || s.recent === true || Number(s.tries) >= ROLLBACK_TRIES || Number(s.count) < WATCH_FAILS || now - first < WATCH_SPAN_MS || first - Number(serving.at) > WATCH_MS) return;
+  await ctx.db.query("update watch_streaks set filed_at = now(), tries = tries + 1 where app = $1 and gen = $2", [l.name, gen]);
+  await ctx.host("apps.file", { tool: "app_rollback", args: { name: l.name, gen }, key: `watch-rollback:${l.name}:${gen}:${Number(s.tries) + 1}` }).catch((err: unknown) => console.error(`apps: filing ${l.name}'s rollback failed`, err));
 }
 
 // The fleet's app alerts (legacy board app-watch.ts, plain code): a task for the fleet's settler while a module provides fleet_ops,
@@ -133,11 +151,16 @@ const MEMORY_SHARE = 0.9;
 const HOW =
   "Get it fixed: check the app's current state first (finish this task if it is healthy again), see whether the app builder ran on it and wake or re-brief it, or delegate. Tell the owner only if their authority is needed (money, a credential, a security trade-off) or their users are affected and nobody can fix it.";
 
-async function alerts(ctx: HostApi, position: string, looks: z.infer<typeof Look>, now: number): Promise<TaskEffect[]> {
-  const out: TaskEffect[] = [];
-  // Marked as it is owed: the kernel files the task once per tick position, and a redelivered tick answers what it first owed.
+type Alert = { key: string; effect: TaskEffect };
+
+const MEMORY_HOW =
+  "Get it under its limit: read the app's current memory (app_status) first (finish this task if it is well under 90% again), then have the app builder find the cause (a leak, a cache, a load) or raise the app's memory limit in its declaration. Tell the owner only if their authority is needed (money, a credential, a security trade-off).";
+
+async function alerts(ctx: HostApi, position: string, looks: z.infer<typeof Look>, now: number): Promise<Alert[]> {
+  const out: Alert[] = [];
+  // Each key once: healthTick marks it filed with the tick's effects.
   const once = async (key: string, t: Omit<TaskEffect, "position" | "kind" | "agent" | "prefer" | "markers">) => {
-    if ((await ctx.db.query("insert into alerts_filed (key) values ($1) on conflict do nothing", [key])).rowCount) out.push({ position, kind: "create_task", agent: ALERT_AGENT, prefer: "fleet_ops", markers: [`app-alert:${key}`], ...t });
+    if (!(await ctx.db.query("select 1 from alerts_filed where key = $1", [key])).rowCount) out.push({ key, effect: { position, kind: "create_task", agent: ALERT_AGENT, prefer: "fleet_ops", markers: [`app-alert:${key}`], ...t } });
   };
   const { rows } = await ctx.db.query(
     `select i.id, i.app, i.kind, i.detail, extract(epoch from i.opened_at) * 1000 as opened,
@@ -157,7 +180,7 @@ async function alerts(ctx: HostApi, position: string, looks: z.infer<typeof Look
     const m = l.stats;
     if (!m || m.mem_limit_bytes <= 0 || m.mem_bytes / m.mem_limit_bytes <= MEMORY_SHARE) continue;
     const what = `${l.name} is using ${Math.round((100 * m.mem_bytes) / m.mem_limit_bytes)}% of its memory limit`;
-    await once(`mem:${l.name}:${today}`, { title: `App resources: ${what}`, body: `${what}.\n\n${HOW}` });
+    await once(`mem:${l.name}:${today}`, { title: `App resources: ${what}`, body: `${what}.\n\n${MEMORY_HOW}` });
   }
   await ctx.db.query("delete from alerts_filed where at < now() - interval '30 days'");
   return out;

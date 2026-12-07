@@ -40,7 +40,8 @@ calls:
   as: app-maintainer
   github: [pr_note_put]
   # The health tick's outage (src/health.ts): an event can only come from a call bound to the module's own connection. Its
-  # reconcile pass deploys a moved branch or a new app (src/reconcile.ts), and its post-deploy watch rolls a bad auto-deploy back.
+  # reconcile pass deploys a moved branch or a new app (src/reconcile.ts), and its post-deploy watch rolls a bad auto-deploy back,
+  # both filed by the kernel in the background (`apps.file`).
   apps: [app_incident, app_deploy, app_rollback]
 ticks:
   previews:

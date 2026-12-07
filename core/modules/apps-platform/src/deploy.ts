@@ -1,5 +1,5 @@
 import { CLAIM_STALE_S, close, raise } from "./incidents.ts";
-import { isAuto } from "./reconcile.ts";
+import { failedTry, isAuto } from "./reconcile.ts";
 import type { HostApi } from "@aidenhq/core-sdk";
 import { LIVE_KEPT_MS } from "./builds.ts";
 import { summary } from "./checks.ts";
@@ -300,21 +300,28 @@ export async function deploy(input: unknown, ctx: HostApi): Promise<unknown> {
     if (waited) await ctx.db.query("update pending_deploys set tries = tries + 1 where app = $1 and req = $2", [name, req]);
     return { ok: false, app: name, detail: message(err) };
   }
+  // The reconcile pass's own ask (its token, carried through any build hand-off): what the post-deploy watch may roll back.
+  let token: string | null = null;
   if (waited) {
-    if (!(await ctx.db.query("select 1 from pending_deploys where app = $1 and req = $2", [name, req])).rows[0]) return superseded;
+    const ask = (await ctx.db.query("select auto from pending_deploys where app = $1 and req = $2", [name, req])).rows[0];
+    if (!ask) return superseded;
+    token = strOrNull(ask.auto);
   } else {
+    const asked = isMap(input) && typeof input.auto === "string" ? input.auto : null;
+    token = asked && (await isAuto(ctx.db.query, name, asked)) ? asked : null;
     await ctx.db.query(
       "insert into pending_deploys (app, req, sha, grace, auto) values ($1, $2, null, $3, $4) on conflict (app) do update set req = excluded.req, sha = null, grace = excluded.grace, auto = excluded.auto, handed = false, since = now()",
-      // The reconcile pass's own ask (its token): what the post-deploy watch may roll back, through any build hand-off.
-      [name, req, shorter ?? null, await isAuto(ctx.db.query, name, isMap(input) ? input.auto : undefined)],
+      [name, req, shorter ?? null, token],
     );
   }
   let image = given;
   let commit = sha ?? null;
   // A build that failed, and any waited deploy that didn't run (no agent reads its answer), is the app's incident: open
   // until a healthy deploy closes it, where the app builder looks. An ask a newer one replaced says nothing.
+  // An auto-deploy's failure counts against its ask instead: the reconcile pass raises it after its last try.
   const failed = async (kind: string, detail: string) => {
-    if ((await drop()) && (waited || kind === "build_failed")) await raise(ctx, name, kind, detail);
+    const counted = await failedTry(ctx.db.query, name, token);
+    if ((await drop()) && !counted && (waited || kind === "build_failed")) await raise(ctx, name, kind, detail);
     return { ok: false, app: name, detail };
   };
   // Handed to the kernel: deployed once built, in a call of its own (a full budget for health and rollback).
@@ -356,7 +363,9 @@ export async function deploy(input: unknown, ctx: HostApi): Promise<unknown> {
     if (!ask) return superseded;
     // The reconcile pass's own deploy is what the post-deploy watch may roll back, unless its commit opts out. A trailer that
     // can't be read keeps the watch off.
-    const auto = ask.auto === true;
+    // An auto ask a newer push replaced (or whose app stopped auto-deploying) never goes live.
+    if (token && !(await isAuto(ctx.db.query, name, token))) return superseded;
+    const auto = token !== null;
     const opt = auto && commit ? await ctx.host("apps.no_auto_rollback", { name, sha: commit }).catch((err: unknown) => (console.error(`apps: reading ${name}'s commit trailers failed`, err), { no_auto_rollback: true })) : undefined;
     const r = await run(ctx, name, { image, sha: commit, kind: "deploy", checks: "full", shorter, endsAt, reserveS: RESERVE_S });
     if (!r.healthy) return recover(ctx, name, r, { shorter, endsAt });
@@ -398,7 +407,7 @@ export async function rollback(input: unknown, ctx: HostApi): Promise<unknown> {
     const before = current ? await healthy(ctx, name, current.gen, current.image) : undefined;
     if (!before || !current) return { ok: false, app: name, detail: `app ${name} has no earlier healthy image to roll back to` };
     // The post-deploy watch's rollback (health.ts): its streak on the generation serving now.
-    const watch = expected !== undefined ? (await ctx.db.query("select why, count, extract(epoch from now() - first) as span from watch_streaks where app = $1 and gen = $2 and owed", [name, current.gen])).rows[0] : undefined;
+    const watch = expected !== undefined ? (await ctx.db.query("select why, count, extract(epoch from now() - first) as span from watch_streaks where app = $1 and gen = $2 and filed_at is not null", [name, current.gen])).rows[0] : undefined;
     const at = (s: string | null) => (s ? s.slice(0, 12) : "its image");
     // Never a rollback target again, nor what a failed rollback recovers to; its commit stays deployable (the next one on its
     // branch deploys as usual, app_deploy redeploys it).

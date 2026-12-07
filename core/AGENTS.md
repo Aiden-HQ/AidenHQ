@@ -54,10 +54,12 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   The same tick carries three more passes:
   - The reconcile pass (`src/reconcile.ts`). A code host's `push` event (the change feed's, or the local code host's when a change merges) leaves an ask
     for each app built from that repo and branch (`apps.auto_deploying`: `auto_deploy`, default on unless stateful). A declared app never deployed asks for
-    its first deploy. The tick files each ask as the module's own `app_deploy`. A started deploy settles its commit; one that never got running is filed
-    3 times in all, then raised once as `deploy_failed`.
+    its first deploy. The tick files each ask as the module's own `app_deploy` through `apps.file` (the kernel files it in the background, once per key,
+    so no subscriber pass waits on a build). A started deploy settles its commit; each that failed before getting running counts against the ask, and
+    after 3 the ask is raised once as `build_failed`. An auto ask a newer push replaced never goes live, even once its build ends.
   - The post-deploy watch (`health.ts` `watch`). A healthy auto-deploy that fails 3 looks over 5 minutes, within 30 minutes of deploying, gets the
-    module's own `app_rollback`, which marks it `rolled_back` (never a target again) and opens a `rolled_back` incident. It is skipped for a stateful
+    module's own `app_rollback` (through `apps.file`, filed again while that generation still serves, 3 times at most), which marks it `rolled_back`
+    (never a target again) and opens a `rolled_back` incident. It is skipped for a stateful
     app and for a commit with a `No-Auto-Rollback:` trailer (`apps.no_auto_rollback`, read at deploy).
   - The chief of staff's tasks (`health.ts` `alerts`): "App incident" for an incident open 30 minutes or an app's third in 24 hours, and "App resources"
     for memory over 90% of the limit, from the launcher's one `docker stats` read per look (`GET /apps/stats`; `app_status` shows it too).

@@ -342,7 +342,7 @@ export async function startCore(
     const ws = host.registry.ws;
     // `writes` is set once the engine starts; a deploy filed before then is refused and filed again on the next tick.
     // A deploy filed again once its build ends: the call it continues already passed the autonomy's hold (`resumed`).
-    const moduleWrite: AppsHost["moduleWrite"] = async (w) => (writes ? writes.moduleWrite(ws, { ...w, authority: "external", resumed: true }) : Promise.reject(new Error("the kernel's writes are not up yet")));
+    const moduleWrite: AppsHost["moduleWrite"] = async (w) => (writes ? writes.moduleWrite(ws, { ...w, authority: "external" }) : Promise.reject(new Error("the kernel's writes are not up yet")));
     const filed: AppsHost["filed"] = async (module, key) => ((await store.pool.query("select 1 from core.writes where workspace_id = $1 and effect_key = $2", [ws, moduleEffectKey(module, key)])).rowCount ?? 0) > 0;
     const appsHost = { identityKeys: async () => identityKeys(g.vault), appUrl: (name: string) => appUrl(g, name), appUrls: () => appUrls(g), setting: g.setting, ...deps.apps, ...(images ? { images } : {}), moduleWrite, filed, ws, store, vault: g.vault, database: db };
     bindAppHostFns(host, appsHost);

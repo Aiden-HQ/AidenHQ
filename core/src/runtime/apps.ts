@@ -38,7 +38,8 @@ export type AppsHost = {
   // Every app's address, from one route table (a list asks once, not per app).
   appUrls?: () => Promise<Map<string, string>>;
   // Files a write as a module's own agent, outside any call (the deploy that waited on its build, once it is built).
-  moduleWrite?: (w: { module: string; agent: string; connection: string; tool: string; args: Record<string, unknown>; key: string }) => Promise<unknown>;
+  // `resumed`: a call the autonomy already let through (a deploy whose build outlasted its call), never held a second time.
+  moduleWrite?: (w: { module: string; agent: string; connection: string; tool: string; args: Record<string, unknown>; key: string; resumed: boolean }) => Promise<unknown>;
   /** Whether a module write under this key was ever recorded. */
   filed?: (module: string, key: string) => Promise<boolean>;
   // Pull request previews (app-previews.ts): the instance's agents orgs (an app's repository there gets previews) and a setting's value.
@@ -254,38 +255,45 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
       return [{ app: String(r.name), repo: repo.toLowerCase(), branch: decl.data.branch ?? "main" }];
     });
   });
-  // A deploy that waited on its build (the module's `pending_deploys` ask `req`): once the build has ended, the kernel files
-  // `app_deploy { waited }` as the module's own agent, in the background (never inside a module call, which a deploy's health
-  // wait would hold). One watch per hand-off (`attempt`); asking again re-arms it after a kernel restart, and its write key
-  // makes each hand-off file once.
+  // Files one of the module's own `apps` calls in the background, as its `calls.as` agent, once per key: a subscriber pass
+  // never waits on a deploy's build and health checks. Filed before and not in flight now: that filing ended, or a restart
+  // cut it off mid-send (never sent again).
   const watching = new Set<string>();
-  add("apps.deploy_when_built", z.strictObject({ name: NAME, sha: z.string().regex(/^[0-9a-f]{40}$/), req: z.string().regex(/^[0-9a-f-]{36}$/), attempt: z.number().int().positive(), grace_sec: z.number().int().positive().optional() }), async (call, a) => {
-    const as = call.module.manifest.calls?.as;
-    if (typeof as !== "string" || !d.moduleWrite) throw new HostRefused("this install files no deploy once its build ends");
-    const key = `deploy-built:${a.req}:${a.attempt}`;
+  const fileLater = async (call: { module: { name: string; manifest: { calls?: unknown } } }, tool: string, args: Record<string, unknown>, key: string, o: { resumed: boolean; before?: () => Promise<boolean> }) => {
+    const calls = z.object({ as: z.string(), apps: z.array(z.string()).optional() }).loose().safeParse(call.module.manifest.calls);
+    if (!calls.success || !calls.data.apps?.includes(tool) || !d.moduleWrite) throw new HostRefused(`module ${call.module.name} files no ${tool} of its own on this install`);
     if (watching.has(key)) return { watching: true };
-    // Filed before and not watched now: that filing ended, or a restart cut it off mid-send (never sent again), and the ask
-    // is still there, so it takes a new attempt.
     if (await d.filed?.(call.module.name, key)) return { filed: true };
     watching.add(key);
     const file = d.moduleWrite;
-    const decl = async () => (await d.store.pool.query("select decl from core.apps where workspace_id = $1 and name = $2 and enabled", [d.ws, a.name])).rows[0]?.decl;
+    const as = calls.data.as;
     void (async () => {
+      if (o.before && !(await o.before())) return;
+      const r = await file({ module: call.module.name, agent: as, connection: "apps", tool, args, key, resumed: o.resumed });
+      if (!(typeof r === "object" && r !== null && "kind" in r && r.kind === "ok")) console.error(`apps: ${tool} of ${String(args.name ?? args.app)} (${key}) was not run`, r);
+    })()
+      .catch((e: unknown) => console.error(`apps: ${tool} of ${String(args.name ?? args.app)} (${key}) failed`, e))
+      .finally(() => watching.delete(key));
+    return { watching: true };
+  };
+  // The pass's own deploys, rollbacks and incidents (reconcile.ts, health.ts), filed once per key.
+  add("apps.file", z.strictObject({ tool: z.enum(["app_deploy", "app_rollback", "app_incident"]), args: z.record(z.string(), z.unknown()), key: z.string().min(1).max(200) }), async (call, a) => fileLater(call, a.tool, a.args, a.key, { resumed: false }));
+  // A deploy that waited on its build (the module's `pending_deploys` ask `req`), filed as `waited` once the build has ended.
+  // One watch per hand-off (`attempt`); asking again re-arms it after a kernel restart.
+  add("apps.deploy_when_built", z.strictObject({ name: NAME, sha: z.string().regex(/^[0-9a-f]{40}$/), req: z.string().regex(/^[0-9a-f-]{36}$/), attempt: z.number().int().positive(), grace_sec: z.number().int().positive().optional() }), async (call, a) => {
+    const decl = async () => (await d.store.pool.query("select decl from core.apps where workspace_id = $1 and name = $2 and enabled", [d.ws, a.name])).rows[0]?.decl;
+    return fileLater(call, "app_deploy", { name: a.name, sha: a.sha, waited: true, req: a.req, ...(a.grace_sec ? { grace_sec: a.grace_sec } : {}) }, `deploy-built:${a.req}:${a.attempt}`, { resumed: true, before: async () => {
       // The launcher ends a build at 30 minutes: past this the deploy is filed whatever the build says, and decides itself.
       for (const end = Date.now() + WATCH_MAX_MS; Date.now() < end; ) {
         const raw = await decl();
-        if (!raw) return;
+        if (!raw) return false;
         // ignore: a launcher that doesn't answer now is asked again on the next round
         const s = await images().state(await sourceOf(a.name, Decl.parse(raw)), a.sha).catch(() => ({ state: "building" as const }));
         if (s.state !== "building") break;
         await Bun.sleep(WATCH_MS);
       }
-      const r = await file({ module: call.module.name, agent: as, connection: "apps", tool: "app_deploy", args: { name: a.name, sha: a.sha, waited: true, req: a.req, ...(a.grace_sec ? { grace_sec: a.grace_sec } : {}) }, key });
-      if (!(typeof r === "object" && r !== null && "kind" in r && r.kind === "ok")) console.error(`apps: the deploy of ${a.name} at ${a.sha.slice(0, 12)} once built was not run`, r);
-    })()
-      .catch((e: unknown) => console.error(`apps: the deploy of ${a.name} at ${a.sha.slice(0, 12)} once built failed`, e))
-      .finally(() => watching.delete(key));
-    return { watching: true };
+      return true;
+    } });
   });
   // `retry: false`: a build of this commit that already failed is the answer, not built again.
   add("apps.image", z.strictObject({ name: NAME, sha: Sha.optional(), wait_s: z.number().int().min(0).max(120).optional(), retry: z.boolean().optional() }), async (call, a) => {

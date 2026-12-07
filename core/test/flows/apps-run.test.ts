@@ -452,16 +452,39 @@ test("the health tick opens one incident per outage, closes it when the app answ
   expect(await a.events("app.incident")).toHaveLength(3);
 }, 60_000);
 
-// The reconcile pass and the post-deploy watch ride the health tick; its calls are filed as the module's own writes, as here.
+// The reconcile pass and the post-deploy watch ride the health tick: the look's calls are filed as the module's own writes, as
+// here; the pass's deploys, rollbacks and raises the kernel files itself in the background (`apps.file`), awaited here.
 async function healthTicks(a: Awaited<ReturnType<typeof runWorld>>) {
   let n = 1000;
+  const seen = new Set<string>();
+  // Only the pass files these: a deploy carrying a token, a rollback, a raise of a build that never ran.
+  const filings = () =>
+    a.q(
+      `select id, tool, args, state from core.writes where workspace_id = $1 and connection = 'apps'
+         and (args ? 'auto' or tool = 'app_rollback' or (tool = 'app_incident' and args->>'kind' = 'build_failed')) order by created_at`,
+      [a.ws],
+    );
   return async () => {
+    for (const w of await filings()) seen.add(String(w.id));
     const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: String(++n), kind: "apps-platform.tick", body: { name: "health" } }] }, 30_000);
     if (!("ok" in r)) throw new Error(JSON.stringify(r));
     const calls = z.array(z.object({ kind: z.string(), tool: z.string().optional(), args: z.record(z.string(), z.unknown()).optional() }).loose()).parse(r.value).filter((c) => c.kind === "call");
     for (const c of calls) await a.write(c.tool ?? "", c.args ?? {});
+    // The background filings: settled once none is under way and none has appeared for a while.
+    let last = -1;
+    let rows: Record<string, unknown>[] = [];
+    for (let stable = 0; stable < 4; ) {
+      await Bun.sleep(200);
+      rows = (await filings()).filter((w) => !seen.has(String(w.id)));
+      const open = rows.some((w) => ["intent", "sending"].includes(String(w.state)));
+      stable = !open && rows.length === last ? stable + 1 : 0;
+      last = rows.length;
+    }
+    for (const w of rows) seen.add(String(w.id));
     // The pass's ask token is its own secret: shown here only as present.
-    return calls.map((c) => ({ tool: c.tool, args: c.tool === "app_deploy" && typeof c.args?.auto === "string" ? { ...c.args, auto: "token" } : c.args }));
+    return [...calls.map((c) => ({ tool: c.tool, args: c.args })), ...rows.map((w) => ({ tool: String(w.tool), args: w.args as Record<string, unknown> }))].map((c) =>
+      c.tool === "app_deploy" && typeof c.args?.auto === "string" ? { ...c, args: { ...c.args, auto: "token" } } : c,
+    );
   };
 }
 const pushed = async (a: Awaited<ReturnType<typeof runWorld>>, position: number, sha: string, ref = "refs/heads/main") => {
@@ -476,7 +499,7 @@ test("an app deploys itself once declared and whenever its branch moves; a commi
   const images: AppImages = {
     state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40),
     async image(_app, sha) {
-      if (sha && failing.has(sha)) throw new Error(`the build of ${sha.slice(0, 12)} failed`);
+      if (sha && failing.has(sha)) throw new BuildFailed(`the build of ${sha.slice(0, 12)} failed`);
       built++;
       return { image: digest(built), sha: sha ?? "a".repeat(40) };
     },
@@ -504,9 +527,13 @@ test("an app deploys itself once declared and whenever its branch moves; a commi
   await pushed(a, 2003, "c".repeat(40));
   for (let i = 1; i <= 3; i++) {
     expect(await tick()).toEqual([{ tool: "app_deploy", args: { name: "dash", sha: "c".repeat(40), auto: "token" } }]);
-    expect(await tick()).toEqual([]);
+    // Each failed build counts against the ask, raising nothing itself.
+    expect(await mod(a, "select tries from <m>.auto_deploys")).toEqual([{ tries: i }]);
+    expect(await mod(a, "select kind from <m>.incidents where closed_at is null")).toEqual([]);
+    if (i < 3) expect(await tick()).toEqual([]);
     await mod(a, "update <m>.auto_deploys set filed_at = now() - interval '7 minutes'");
   }
+  // The third: raised once by the pass.
   expect((await tick()).map((c) => c.tool)).toEqual(["app_incident"]);
   expect(await mod(a, "select kind from <m>.incidents where closed_at is null")).toEqual([{ kind: "build_failed" }]);
   expect(await tick()).toEqual([]);
@@ -514,6 +541,22 @@ test("an app deploys itself once declared and whenever its branch moves; a commi
   await pushed(a, 2004, "d".repeat(40));
   await pushed(a, 1999, "e".repeat(40));
   expect(await tick()).toEqual([{ tool: "app_deploy", args: { name: "dash", sha: "d".repeat(40), auto: "token" } }]);
+}, 120_000);
+
+test("an auto-deploy whose build a newer push overtook never goes live, and its waiting ask holds nothing up", async () => {
+  const a = await runWorld();
+  h = a;
+  await a.q(`update core.apps set decl = decl || '{"auto_deploy": true}'::jsonb where workspace_id = $1 and name = 'dash'`, [a.ws]);
+  const tick = await healthTicks(a);
+  // A's build outlasted its call: its ask waits, carrying the token of an ask the newer push replaced.
+  const req = crypto.randomUUID();
+  await mod(a, "insert into <m>.pending_deploys (app, req, sha, auto, handed) values ('dash', $1, $2, 'old-token', true)", [req, "a".repeat(40)]);
+  await pushed(a, 4001, "b".repeat(40));
+  expect(await tick()).toEqual([{ tool: "app_deploy", args: { name: "dash", sha: "b".repeat(40), auto: "token" } }]);
+  expect((await mod(a, "select sha from <m>.deploys order by gen desc limit 1"))[0]?.sha).toBe("b".repeat(40));
+  // A's build ends: its deploy is told a newer one runs instead.
+  expect(await a.write("app_deploy", { name: "dash", sha: "a".repeat(40), waited: true, req })).toMatchObject({ ok: false, superseded: true });
+  expect(a.fake.starts).toHaveLength(1);
 }, 120_000);
 
 test("both code hosts' branch moves are subscribed, and a deploy under way never settles the ask it serves", async () => {
@@ -531,7 +574,7 @@ test("both code hosts' branch moves are subscribed, and a deploy under way never
   const ask = () => mod(a, "select sha from <m>.auto_deploys where app = 'dash'");
   expect(await ask()).toEqual([{ sha: "c".repeat(40) }]);
   // A generation of that commit still starting is a deploy under way: the ask stays for the deploy to mark as the pass's own.
-  await mod(a, "update <m>.auto_deploys set tries = 1, filed_at = now() - interval '7 minutes'");
+  await mod(a, "update <m>.auto_deploys set filed_at = now() - interval '7 minutes'");
   await mod(a, "insert into <m>.ops (app) values ('dash')");
   await mod(a, "insert into <m>.deploys (app, gen, image, sha, kind, state) values ('dash', 9, $1, $2, 'deploy', 'starting')", [digest(9), "c".repeat(40)]);
   const tick = await healthTicks(a);
