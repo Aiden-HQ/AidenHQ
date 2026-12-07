@@ -737,6 +737,9 @@ export class MeetingService {
       if (!soleExplicit || id !== soleExplicit.event_id) return false;
       if (eventsById.get(id)?.series_id !== undefined) return false;
       if (this.occurrenceHasAnotherSource(s, id)) return false;
+      // A document this occurrence's note was already published from is not proof of ownership for a
+      // later edit: a reused file's stale attachment must not overwrite a note that is already out.
+      if (this.fileWasEverMatched(s)) return false;
       if (ev.endMs! - Date.parse(eventsById.get(id)!.end) > FIRST_WRITE_MAX_LAG_MS) return false;
       // Only a later meeting can be the revision target, and it needs title evidence: an unrelated event
       // that merely shares an attendee and falls in the mtime window never overrides a real attachment.

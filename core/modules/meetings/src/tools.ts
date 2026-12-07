@@ -345,6 +345,9 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
   const edited = new Set(candidates.filter((c) => fits(events.get(c.event_id), editMs, false)).map((c) => c.event_id));
   const explicit = candidates.filter((c) => c.explicit_link);
   const sole = explicit.length === 1 ? explicit[0] : undefined;
+  // A document this occurrence's note was already published from is not proof of ownership for a
+  // later edit: a reused file's stale attachment must not overwrite a note that is already out.
+  const everMatched = Boolean((await q("select 1 from sources o join decisions d on d.source_id = o.id where o.file_id = $1 and o.id <> $2 and d.status = 'matched' limit 1", [s.file_id, s.id])).rowCount);
   const attached = new Set<string>();
   if (sole) {
     const e = events.get(sole.event_id);
@@ -354,7 +357,7 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
     const ownTitle = normalizeTokens(s.hints.title_hint ?? s.title, new Set());
     const named = (c: ScoredCandidate) => c.components.title > 0 || titleSimilarity(ownTitle, normalizeTokens(c.title, new Set())) >= 0.5;
     const later = candidates.some((c) => c.event_id !== sole.event_id && Date.parse(c.start) > start && named(c) && c.components.title + c.components.attendees >= 10);
-    if (e && e.series_id === undefined && lagFits(e) && !later && !(await otherSource(sole.event_id))) attached.add(sole.event_id);
+    if (e && e.series_id === undefined && lagFits(e) && !later && !everMatched && !(await otherSource(sole.event_id))) attached.add(sole.event_id);
   }
   const keep = (c: ScoredCandidate) => edited.has(c.event_id) || attached.has(c.event_id);
   if (ev.dateHint !== undefined && ev.dateHint !== localParts(editMs, cfg.timezone).date) {
@@ -364,7 +367,6 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
       const { startMs: _title, dateHint: _date, ...byEditTime } = ev;
       return scoreCandidates(byEditTime, byEdit.flatMap((c) => events.get(c.event_id) ?? []), cfg);
     }
-    const everMatched = Boolean((await q("select 1 from sources o join decisions d on d.source_id = o.id where o.file_id = $1 and o.id <> $2 and d.status = 'matched' limit 1", [s.file_id, s.id])).rowCount);
     if (everMatched) return [];
     const out: ScoredCandidate[] = [];
     for (const c of candidates) if (titled.has(c.event_id) && lagFits(events.get(c.event_id)) && !(await otherSource(c.event_id))) out.push(c);

@@ -1070,6 +1070,65 @@ describe("a recurring series document's revision resolves to its own occurrence"
     expect(["needs_review", "unmatched"]).toContain(m.status);
   });
 
+  it("does not let a published document's attachment overwrite its note when reused the next day", async () => {
+    const env = makeEnv();
+    env.now.ms = Date.parse("2026-12-02T18:00:00+01:00");
+    const monday = event({
+      id: "evt_monday",
+      title: "Internal Cascade working session",
+      start: "2026-12-01T14:00:00+01:00",
+      end: "2026-12-01T15:00:00+01:00",
+      attendees: people("Alex", "Dana Example"),
+      attachments: [
+        { title: "Internal Cascade working session - Notes by Gemini", file_id: "drive_reused_published", url: "https://docs.google.com/document/d/drive_reused_published" },
+      ],
+    });
+    // Monday's note is matched and published first.
+    const v1 = env.app.meetings.storeDriveDocument({
+      file_id: "drive_reused_published",
+      title: "Internal Cascade working session - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini",
+      modified_time: "2026-12-01T15:06:00+01:00",
+      version: "V1",
+      content: CONTENT,
+    }) as { source_id: string };
+    const first = (await env.app.meetings.match({
+      source_id: v1.source_id,
+      calendar_status: "ok",
+      events: [monday],
+      hints: { title_guesses: ["Internal Cascade working session"], people: ["Dana Example"] },
+    })) as { status: string; event_id?: string };
+    expect(first.status).toBe("matched");
+    expect(first.event_id).toBe("evt_monday");
+    await env.app.meetings.publish(v1.source_id, EXTRACTION);
+
+    // The document is reused the next day for a differently titled meeting with the same attendee;
+    // its title still names Monday. Monday's published note must not be overwritten by Tuesday's.
+    const tuesday = event({
+      id: "evt_tuesday",
+      title: "Something else",
+      start: "2026-12-02T14:00:00+01:00",
+      end: "2026-12-02T15:00:00+01:00",
+      attendees: people("Dana Example"),
+    });
+    const v2 = env.app.meetings.storeDriveDocument({
+      file_id: "drive_reused_published",
+      title: "Internal Cascade working session - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini",
+      modified_time: "2026-12-02T14:10:00+01:00",
+      version: "V2",
+      content: `${CONTENT}\nTuesday notes.`,
+    }) as { source_id: string };
+
+    const m = (await env.app.meetings.match({
+      source_id: v2.source_id,
+      calendar_status: "ok",
+      events: [monday, tuesday],
+      hints: { title_guesses: ["Internal Cascade working session"], people: ["Dana Example"] },
+    })) as { status: string; event_id?: string };
+
+    expect(m.event_id).not.toBe("evt_monday");
+    expect(["needs_review", "unmatched"]).toContain(m.status);
+  });
+
   it("does not let an old attachment beat a differently named meeting weeks later", async () => {
     const env = makeEnv();
     env.now.ms = Date.parse("2026-12-15T12:00:00+01:00");
