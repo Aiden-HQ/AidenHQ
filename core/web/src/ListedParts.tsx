@@ -4,15 +4,15 @@ import { Checks, Select, Switch, Tag } from "./ui";
 import type { AgentChoice, Grants, ToolClass } from "./kernel-added";
 import "./listed-connections.css";
 
-export interface ToolRow { name: string; class: ToolClass; on: boolean; description?: string; isNew?: boolean; /** The schema the vendor sent at the test that made this row: a re-test compares it, so an unchanged tool keeps the owner's switches. */ inputSchema?: unknown }
+export interface ToolRow { name: string; class: ToolClass; on: boolean; description?: string; isNew?: boolean; /** What the vendor said at the test that made this row (its proposed class and description): a re-test keeps the owner's switches only on a tool that says the same. */ seen?: string }
 
 /** More than this many tools on one connection cost every agent that has it context, so the form says so. */
 const MANY_TOOLS = 20;
 
 const CLASSES: readonly (readonly [ToolClass, string])[] = [
   ["read", "Read"],
-  ["write", "Write, reviewed"],
-  ["destructive", "Destructive"],
+  ["write", "Write"],
+  ["destructive", "Destructive, reviewed"],
 ];
 
 export function ToolsEditor({ tools, onChange, disabled }: { tools: ToolRow[]; onChange: (t: ToolRow[]) => void; disabled?: boolean }) {
@@ -45,14 +45,14 @@ type Use = "off" | "read" | "write";
 const USES: readonly (readonly [Use, string])[] = [
   ["off", "Doesn't use it"],
   ["read", "Reads"],
-  ["write", "Reads and reviewed writes"],
+  ["write", "Reads and writes"],
 ];
 
 /** Who uses it: each agent's access, and the destructive tools an agent is given by name (no others reach it). */
 /** An agent as a picker shows it: its persona and its role, "Rhea (Researcher)"; a hidden agent has no role, so just its name. */
 const agentLabel = (a: { name: string; job?: string | null }) => (a.job ? `${a.name} (${a.job})` : a.name);
 
-/** `canWrite`: some tool is on that writes; without one, "Reads and reviewed writes" isn't offered and a write grant shows as Reads. */
+/** `canWrite`: some tool is on that writes; without one, "Reads and writes" isn't offered and a write grant shows as Reads. */
 export function WhoUses({ agents, grants, onChange, destructive, disabled, canWrite = true }: { agents: AgentChoice[]; grants: Grants; onChange: (g: Grants) => void; destructive: string[]; disabled?: boolean; canWrite?: boolean }) {
   const set = (id: string, use: Use) => {
     const next = { ...grants };

@@ -147,11 +147,16 @@ test("an added connection's key stays out of every read and log, its grants save
   expect((await h.host.credentials.headers({ connection: "vault", account: "default" }))?.authorization).toBe(KEY);
 
   // Grants are settings saves on each agent's revision: the agent's page lists the new connection's tools before any grant.
+  const Access = z.object({ agents: z.array(z.object({ id: z.string(), rev: z.number(), tools: z.array(z.object({ name: z.string(), class: z.string(), granted: z.boolean() })) })) });
+  // The editor's one read: every agent's tools on this connection with the revision a save is on, held or not.
+  const alphaAccess = async () => Access.parse(await get("/api/connections/vault/access")).agents.find((a) => a.id === alpha);
+  expect(await alphaAccess()).toMatchObject({ rev: 0, tools: [{ name: "post", class: "write", granted: false }, { name: "search", class: "read", granted: false }] });
   const before = await grantsOnPage();
   expect(before.find((g) => g.id === "vault")).toMatchObject({ rev: 0, tools: [{ name: "post", granted: false }, { name: "search", granted: false }] });
   const grant = (value: string[], base: number) => post("/api/settings", { changes: [{ subject: { kind: "grant", agent: alpha, connection: "vault" }, value, base }] });
   expect((await grant(["search"], 0)).status).toBe(200);
   expect(await h.q("select tool from core.grants where connection = 'vault' order by tool")).toEqual([{ tool: "search" }]);
+  expect(await alphaAccess()).toMatchObject({ rev: 1, tools: [{ name: "post", granted: false }, { name: "search", granted: true }] });
   // A stale save is refused, not applied over a newer one.
   expect((await grant(["search", "post"], 0)).status).toBe(409);
   // Taking the last grant away leaves the connection to edit again.

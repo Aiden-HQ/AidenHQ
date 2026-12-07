@@ -1,7 +1,6 @@
 // Connections the owner adds (an MCP server or a web API), on the kernel's `/api/connections/added*` routes, and who may use
 // one: its grants are settings saves (`POST /api/settings`), each agent's tool list on its own revision. A key or client
 // secret goes to the kernel in one request body and never comes back; no read returns one.
-import { agentsApi } from "./kernel-agents";
 import { settingsApi, type Change } from "./kernel-settings";
 import { kernel, path, type C, type In, type Of } from "./kernel";
 
@@ -24,24 +23,19 @@ export const addedApi = {
 // --- Who uses it ---------------------------------------------------------------------------------------------------
 
 export type Use = "off" | "read" | "write";
-/** What one agent holds of a connection, per agent: `read`, or `write` (reads and reviewed writes), and the destructive tools it may run by name. */
+/** What one agent holds of a connection: `read`, or `write` (reads and writes), and the destructive tools it may run by name. */
 export type Grants = Record<string, { access: "read" | "write"; destructive?: string[] }>;
 export type AgentChoice = { id: string; name: string; job?: string };
 /** An agent's tools on one connection as the kernel lists them, and the revision a save of them is on. */
 export type Access = { agent: AgentChoice; rev: number; tools: { name: string; class: ToolClass; granted: boolean }[] };
 
-/** Every agent with its tools on `connection` (the kernel lists every connection an agent could be given, held or not). */
+/** Every agent with its tools on `connection` (one read: the kernel lists a connection's tools held or not). */
 export async function accessOf(connection: string): Promise<Access[]> {
-  const { roster } = await agentsApi.read();
-  return Promise.all(
-    roster.map(async (a) => {
-      const g = (await agentsApi.page(a.key)).grants.find((x) => x.id === connection);
-      return { agent: { id: a.id, name: a.name, ...(a.teammate?.job ? { job: a.teammate.job } : {}) }, rev: g?.rev ?? 0, tools: g?.tools ?? [] };
-    }),
-  );
+  const r = await kernel.get<Of<typeof C.ConnectionAccess>>(path`/api/connections/${connection}/access`);
+  return r.agents.map((a) => ({ agent: { id: a.id, name: a.name, ...(a.job ? { job: a.job } : {}) }, rev: a.rev, tools: a.tools }));
 }
 
-/** How the agents read as grants: no tool held is "doesn't use it"; a write tool held is "reads and reviewed writes". */
+/** How the agents read as grants: no tool held is "doesn't use it"; a write tool held is "reads and writes". */
 export function grantsOf(access: Access[]): Grants {
   const out: Grants = {};
   for (const a of access) {
@@ -54,21 +48,50 @@ export function grantsOf(access: Access[]): Grants {
 }
 
 /** The tools a choice means on this connection's tools; destructive ones only by name. */
-export const toolsFor = (tools: Access["tools"], g: Grants[string] | undefined): string[] =>
+const toolsFor = (tools: Access["tools"], g: Grants[string] | undefined): string[] =>
   !g ? [] : tools.filter((t) => t.class === "read" || (t.class === "write" && g.access === "write") || (t.class === "destructive" && (g.destructive ?? []).includes(t.name))).map((t) => t.name).sort();
 
-/** The settings changes that make the agents hold what `grants` says, each on the revision it read; none for an agent already there. */
-function grantChanges(connection: string, access: Access[], grants: Grants): Change[] {
-  return access.flatMap((a) => {
-    const want = toolsFor(a.tools, grants[a.agent.id]);
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * The settings changes for the agents the owner changed (`grants` differs from `was`, the choices as loaded), each on the
+ * revision of `base`; every other agent keeps exactly the tools it holds, however a group choice would read them.
+ */
+function grantChanges(connection: string, now: Access[], grants: Grants, was: Grants, base: Map<string, number>): Change[] {
+  return now.flatMap((a) => {
+    const id = a.agent.id;
+    if (same(grants[id], was[id])) return [];
+    const want = toolsFor(a.tools, grants[id]);
     const have = a.tools.filter((t) => t.granted).map((t) => t.name).sort();
-    return want.join("\n") === have.join("\n") ? [] : [{ subject: { kind: "grant" as const, agent: a.agent.id, connection }, value: want, base: a.rev }];
+    return same(want, have) ? [] : [{ subject: { kind: "grant" as const, agent: id, connection }, value: want, base: base.get(id) ?? a.rev }];
   });
 }
 
-/** Saves the grants in one revision; the connection must be saved first so its tools exist. Returns how many agents changed. */
-export async function saveGrants(connection: string, grants: Grants): Promise<number> {
-  const changes = grantChanges(connection, await accessOf(connection), grants);
+/** A new connection's grants: every agent given one is a change, on the revision just read. */
+export async function saveGrants(connection: string, grants: Grants): Promise<void> {
+  const now = await accessOf(connection);
+  const changes = grantChanges(connection, now, grants, {}, new Map());
   if (changes.length) await settingsApi.save(changes);
-  return changes.length;
+}
+
+/**
+ * Replaces an added connection and files who uses it. Tools the owner switched off or reclassified are taken from every agent
+ * holding them before the replace makes the new class live, so no one keeps access the owner never chose; then the agents the
+ * owner edited are saved on the revisions the dialog showed (a change made elsewhere since is refused, not overwritten).
+ */
+export async function saveAdded(o: { name: string; seen: Access[]; was: Grants; grants: Grants; changed: string[]; replace: () => Promise<unknown> }): Promise<void> {
+  const { name, seen, was, grants, changed } = o;
+  const revoke: Change[] = seen.flatMap((a) => {
+    const held = a.tools.filter((t) => t.granted).map((t) => t.name);
+    const keep = held.filter((t) => !changed.includes(t)).sort();
+    return keep.length === held.length ? [] : [{ subject: { kind: "grant" as const, agent: a.agent.id, connection: name }, value: keep, base: a.rev }];
+  });
+  if (revoke.length) await settingsApi.save(revoke);
+  await o.replace();
+  const base = new Map(seen.map((a) => [a.agent.id, a.rev]));
+  const moved = new Set(revoke.map((c) => (c.subject.kind === "grant" ? c.subject.agent : "")));
+  const now = await accessOf(name);
+  for (const a of now) if (moved.has(a.agent.id)) base.set(a.agent.id, a.rev);
+  const changes = grantChanges(name, now, grants, was, base);
+  if (changes.length) await settingsApi.save(changes);
 }

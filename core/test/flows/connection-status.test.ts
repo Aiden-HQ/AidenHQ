@@ -102,9 +102,9 @@ async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w
 function fakeSignin() {
   const calls: string[] = [];
   const none = async () => refuse("not_wired", "no pairing here");
-  const device: { attempt?: ReturnType<Signin["device"]> } = {};
+  const device: { attempt?: ReturnType<Signin["device"]>; asked?: string | undefined } = {};
   const port: Pick<Signin, "start" | "callback" | "check" | "device" | "disconnect" | "pairStatus" | "submit" | "cancel"> = {
-    device: () => device.attempt,
+    device: (_c, account) => ((device.asked = account), device.attempt),
     pairStatus: none,
     submit: none,
     cancel: none,
@@ -387,6 +387,9 @@ test("Test reports a device sign-in that ended once, then reads the connection i
   expect((await test()).body).toEqual({ state: "ended", problem: "the code expired before it was entered" });
   c.signin.device.attempt = undefined;
   expect((await test()).body).toMatchObject({ state: "checked", status: "needs_connect" });
+  // A dialog reads its own account's attempt.
+  await c.call("POST", "/api/connections/:id/test", { params: { id: "glean" }, input: { account: "work" } });
+  expect(c.signin.device.asked).toBe("work");
 });
 
 test("connect, ingest and setup are the owner's", async () => {

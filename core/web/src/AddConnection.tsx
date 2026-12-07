@@ -2,7 +2,7 @@
 // What it is, how it signs in, Test, which tools are on and how each is treated, who uses it, Save. Aiden's chat link opens it
 // prefilled (name, kind, url, header, guide); a secret never rides in a link, and one typed here goes to the kernel in the
 // request body of Test or Save, then leaves this page's state. Docs: docs/design/connections-simple.md.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { HttpStatusError, SignInRequired, type C, type In } from "./kernel";
 import { agentsApi } from "./kernel-agents";
 import { connectionsApi } from "./kernel-connections";
@@ -26,8 +26,8 @@ const message = (e: unknown) => (e instanceof HttpStatusError ? e.body.why : e i
 /** The one-line "what it's for" and the pasted docs are one guide: the first line is the purpose. */
 export const guideOf = (purpose: string, docs: string) => [purpose.trim(), docs.trim()].filter(Boolean).join("\n\n");
 
-/** The tools an HTTP connection serves: one read and one write, by method (the kernel's classes decide the rest). */
-const HTTP_TOOLS = [{ name: "get", class: "read" as ToolClass, on: true }, { name: "request", class: "write" as ToolClass, on: true }];
+/** The tools an HTTP connection serves, as the kernel classes them: `get` reads, `request` (any other method) is reviewed. */
+const HTTP_TOOLS = [{ name: "get", class: "read" as ToolClass, on: true }, { name: "request", class: "destructive" as ToolClass, on: true }];
 /** The kernel's guide limit (listed-connections.ts parseDef): longer docs are refused, never dropped. */
 const GUIDE_MAX = 20_000;
 
@@ -40,16 +40,16 @@ export function authOf(mode: Mode, f: { header: string; clientId: string }): Dra
 
 const hasWrites = (tools: { class: ToolClass; on: boolean }[]) => tools.some((t) => t.on && t.class === "write");
 
-/** Whether "Reads and reviewed writes" is offered: an HTTP API always; an MCP server only once its confirmed tools include a
- * write. An unconfirmed list (`null` in the Add form, `[]` in a saved dialog before sign-in or Refresh) keeps the choice. */
-export const canWriteGrants = (kind: Kind, tools: { class: ToolClass; on: boolean }[] | null) => kind === "http" || tools === null || tools.length === 0 || hasWrites(tools);
+/** Whether "Reads and writes" is offered: an MCP server only once its confirmed tools include a write (an HTTP API has none:
+ * its request tool is granted by name). An unconfirmed list (`null` in the Add form, `[]` in a saved dialog before sign-in or Refresh) keeps the choice. */
+export const canWriteGrants = (kind: Kind, tools: { class: ToolClass; on: boolean }[] | null) => kind !== "http" && (tools === null || tools.length === 0 || hasWrites(tools));
 
 /** Destructive tools an agent may run by name must still exist and be on and destructive. */
 export function cleanGrants(grants: Grants, tools: { name: string; class: ToolClass; on: boolean }[], kind: "mcp" | "http"): Grants {
   const live = new Set(tools.filter((t) => t.on && t.class === "destructive").map((t) => t.name));
-  // A confirmed MCP tool list with no write tool on has nothing to review: "reads and reviewed writes" saves as plain reads.
-  // An HTTP API always has its request tool, and an unconfirmed list (an OAuth server before sign-in) keeps the choice.
-  const writes = kind === "http" || tools.length === 0 || hasWrites(tools);
+  // A confirmed MCP tool list with no write tool on has nothing to write: "reads and writes" saves as plain reads. An HTTP
+  // API's request tool is destructive, so it is granted by name, never by the write choice.
+  const writes = canWriteGrants(kind, tools);
   return Object.fromEntries(Object.entries(grants).map(([id, g]) => {
     const d = (g.destructive ?? []).filter((n) => live.has(n));
     return [id, { access: g.access === "write" && !writes ? "read" as const : g.access, ...(d.length ? { destructive: d } : {}) }] as const;
@@ -107,12 +107,18 @@ export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill
   const needsTools = kind === "mcp" && mode !== "oauth";
   const canSave = NAME.test(name) && !clash && urlOk && secretOk && docsOk && !busy && !saved && (kind === "mcp" || pathOk) && (!needsTools || (tools !== null && tools.some((t) => t.on))) && (kind === "mcp" || purpose.trim().length > 0);
 
+  // What a test answered for: an answer for a draft that has changed since is dropped, never shown or kept as tools.
+  const asked = JSON.stringify([kind, draft.url, draft.auth, value, testPath]);
+  const current = useRef(asked);
+  current.current = asked;
   const test = () => {
     setBusy("test");
     setNote(null);
     setProblem("");
+    const mine = asked;
     addedApi.try({ ...draft, ...(kind === "http" ? { testPath: testPath.trim() } : {}) }).then(
       (r) => {
+        if (current.current !== mine) return;
         if (!r.ok) return setNote({ ok: false, text: r.error });
         if (r.signin) return setNote({ ok: true, signin: true, text: "This service asks you to sign in first. Save it, press Connect, and its tools appear for you to confirm." });
         if (kind === "mcp") {
@@ -121,12 +127,17 @@ export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill
           // starts each tool at its proposed class, so staging's classes never save for production.
           const here = `${kind} ${draft.url}`;
           const keep = testedAt === here;
-          setTools(found.map((t) => ({ name: t.name, description: t.description, class: t.proposed, on: true, ...(keep ? tools?.find((x) => x.name === t.name) : undefined) })));
+          // The owner's switches stay only on a tool the server describes as before; a changed one is proposed afresh.
+          setTools(found.map((t) => {
+            const seen = `${t.proposed}\n${t.description}`;
+            const was = keep ? tools?.find((x) => x.name === t.name && x.seen === seen) : undefined;
+            return { name: t.name, description: t.description, class: was?.class ?? t.proposed, on: was?.on ?? true, seen };
+          }));
           setTestedAt(here);
           setNote({ ok: true, text: found.length ? `It works: ${found.length} tool${found.length === 1 ? "" : "s"} found.` : "It answered, but lists no tools." });
         } else setNote({ ok: true, text: "It answered.", ...(r.sample ? { sample: r.sample } : {}) });
       },
-      (e) => (e instanceof SignInRequired ? onSignIn() : setNote({ ok: false, text: message(e) })),
+      (e) => (e instanceof SignInRequired ? onSignIn() : current.current === mine && setNote({ ok: false, text: message(e) })),
     ).finally(() => setBusy(""));
   };
 
@@ -172,7 +183,7 @@ export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill
   };
 
   const why = canSave || busy ? "" : !NAME.test(name) || clash ? "Give it a name first." : !urlOk ? "Add its address first." : !secretOk ? "Add the key or token, or choose another sign-in." : !docsOk ? `The docs are over ${GUIDE_MAX.toLocaleString("en-US")} characters: shorten them.` : needsTools && tools === null ? "Test it first so there are tools to choose from." : needsTools && !tools?.some((t) => t.on) ? "Switch on at least one tool." : kind === "http" && !purpose.trim() ? "Say in one line what it's for." : !pathOk ? "Give the path to call, starting with /." : "";
-  const destructive = (tools ?? []).filter((t) => t.on && t.class === "destructive").map((t) => t.name);
+  const destructive = kind === "http" ? [HTTP_TOOLS[1]!.name] : (tools ?? []).filter((t) => t.on && t.class === "destructive").map((t) => t.name);
   return (
     <Page title="Add connection" sub="Connect any MCP server or web API. Agents get its tools on their next job.">
       <div className="lc-form">
@@ -231,7 +242,7 @@ export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill
         {kind === "mcp" && tools && (
           <section className="lc-step">
             <h2>Tools</h2>
-            <p className="lc-muted">Each tool's proposed treatment comes from what the server says about it. Reads run freely; writes are reviewed first; destructive tools reach only agents you name below.</p>
+            <p className="lc-muted">Each tool's proposed treatment comes from what the server says about it. Reads and writes run freely; destructive tools are reviewed first and reach only the agents you name below.</p>
             <ToolsEditor tools={tools} onChange={setTools} />
           </section>
         )}

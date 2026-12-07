@@ -747,6 +747,8 @@ export const AddedSave = z.object({
 });
 export const AddedSaved = z.object({ revision: z.number().int() });
 export const AddedRemove = z.object({ revision: z.number().int().min(1) });
+/** One connection's tools as every agent holds them: `rev` is the grant subject's revision, the `base` of a save. */
+export const ConnectionAccess = z.object({ agents: z.array(z.object({ id: z.string(), key: z.string(), name: z.string(), job: z.string().nullable(), rev: z.number(), tools: z.array(z.object({ name: z.string(), class: ToolClass, granted: z.boolean() })) })) });
 export const AddedRefreshed = z.object({ tools: z.array(AddedTool), revision: z.number().int() });
 
 export const Connections = z.object({
@@ -774,7 +776,8 @@ export const ConnectStarted = z.union([
 export const PairState = z.object({ state: z.enum(["waiting", "linked", "failed"]), step: PairStep.optional(), account: z.string().optional(), why: z.string().optional() });
 export const PairSubmit = z.object({ value: z.string().min(1).max(256) });
 /** `code`: what the vendor showed after sign-in (Claude's paste-back); `url`: the address a loopback sign-in ended on. */
-export const ConnectionTestInput = z.object({ code: z.string().max(4096).optional(), url: z.string().max(8192).optional() });
+/** `account`: the account a device sign-in was started for, so its dialog reads its own attempt. */
+export const ConnectionTestInput = z.object({ code: z.string().max(4096).optional(), url: z.string().max(8192).optional(), account: z.string().max(200).optional() });
 /** `account`: which account of a connection holding several; absent, the default one. */
 export const DisconnectInput = z.object({ account: z.string().max(200).optional() });
 // A one-time pairing code: the owner sends it from their own account (Telegram's `/start <code>`) within 15 minutes.

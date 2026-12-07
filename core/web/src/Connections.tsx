@@ -60,7 +60,7 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
     <main className="ui-page conn-page">
       <PageHeader title="Connections" sub="The outside systems your team reads and writes: sign in once, and the agents you allow can use it." actions={add ? undefined : <><Button variant="quiet" onClick={() => void q.reload()}>Check again</Button><a className="btn" href="#/connections/add">Add connection</a></>} />
       {add ? (
-        <AddConnection prefill={new URLSearchParams(location.hash.split("?")[1] ?? "")} onDone={() => (location.hash = "#/connections")} onCancel={() => (location.hash = "#/connections")} onSignIn={onSignIn} />
+        <AddConnection prefill={new URLSearchParams(location.hash.split("?")[1] ?? "")} onDone={(name) => void q.reload().then(() => (location.hash = "#/connections", setOpen(name)))} onCancel={() => (location.hash = "#/connections")} onSignIn={onSignIn} />
       ) : !d ? (
         q.error ? (
           <EmptyState action={<Button onClick={() => void q.reload()}>Try again</Button>}><strong>Couldn't load your connections.</strong> {q.error}</EmptyState>
@@ -192,7 +192,7 @@ function Detail({ t, addedTile, onClose, reload, onSignIn }: { t: ConnectionTile
         <FieldRow title="Ingest everything" help={`Agents always read ${t.title} live through its tools. Turn this on to also keep a full copy in your warehouse; a feature that needs the copy turns it on itself and says so.`}>
           <Switch on={t.bulkIngest} label="Ingest everything" onChange={(on) => void act(() => connectionsApi.ingest(t.name, on))} disabled={busy} />
         </FieldRow>
-        {addedTile && <ListedPanel key={addedTile.def.revision} tile={addedTile} primary={t.view.state === "connected"} reload={reload} onRemoved={onClose} onSignIn={onSignIn} />}
+        {addedTile && <ListedPanel tile={addedTile} primary={t.view.state === "connected"} reload={reload} onRemoved={onClose} onSignIn={onSignIn} />}
         <Facts items={[["Connected", t.connectedAt ? when(t.connectedAt) : null], ["Last worked", t.lastOkAt ? when(t.lastOkAt) : null], ["Account", t.account]]} />
         {t.module && (
           <Disclosure summary="Details">

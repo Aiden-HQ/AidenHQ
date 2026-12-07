@@ -8,10 +8,10 @@ import { assign, attach, authorityFor, chatTask, close, comment, correct, create
 import {
   Agents, AgentPage as AgentPageOut, Assigned, Board, Bucket, Priority, ChatMessage, GetStartedSkip, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskMerge, TaskPlan, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
   NewChat, NewChatOut, TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
-  AgentMemory, AgentStop, AgentStopped, ModuleContents, Scorecard, Teammates, TeammateStarted,
+  AgentMemory, AgentStop, AgentStopped, ConnectionAccess, ModuleContents, Scorecard, Teammates, TeammateStarted,
 } from "./contract.ts";
 import type { BoardDeps } from "./ports.ts";
-import { agentPageRest, attention, chatsOf, roster, scorecard, teammateOrder, teammates } from "./reads/agents.ts";
+import { agentPageRest, attention, chatsOf, connectionAccess, roster, scorecard, teammateOrder, teammates } from "./reads/agents.ts";
 import { moduleContents } from "./reads/contents.ts";
 import { Day, identifier, Num } from "./reads/common.ts";
 import { costLedger } from "./reads/ledger.ts";
@@ -443,6 +443,14 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       input: NoInput,
       output: Agents,
       handle: async (ctx) => (ctx.user ? store.tx(async (tx) => ({ roster: await roster(tx, ctx.ws, undefined, registry(ctx.ws)), attention: await attention(tx, ctx.ws, d.work.now()) })) : noOwner),
+    }),
+    route({
+      method: "GET",
+      path: "/api/connections/:name/access",
+      auth: "session",
+      input: NoInput,
+      output: ConnectionAccess,
+      handle: async (ctx) => (ctx.user ? store.tx((tx) => connectionAccess(tx, ctx.ws, ctx.params.name ?? "", registry(ctx.ws))) : noOwner),
     }),
     route({
       method: "GET",

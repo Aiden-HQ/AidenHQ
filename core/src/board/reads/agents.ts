@@ -167,7 +167,7 @@ export async function agentPageRest(tx: Tx, ws: WorkspaceId, key: string, reg?: 
     `select t.connection, t.tool, t.access, exists (select 1 from core.grants g where g.workspace_id = t.workspace_id and g.agent_id = $2 and g.connection = t.connection and g.tool = t.tool) as granted,
        coalesce((select r.rev from core.subject_revs r where r.workspace_id = t.workspace_id and r.subject_key = 'grant:' || $2::text || ':' || t.connection), 0) as rev
      from core.tools t where t.workspace_id = $1
-       and (t.connection in (select connection from core.grants where workspace_id = $1 and agent_id = $2) or t.connection in (select name from core.connections where workspace_id = $1 and status <> 'disabled'))
+       and (t.connection in (select connection from core.grants where workspace_id = $1 and agent_id = $2) or t.connection in (select name from core.connections where workspace_id = $1 and status <> 'disabled') or not exists (select 1 from core.connections c where c.workspace_id = $1 and c.name = t.connection))
      order by t.connection, t.tool`,
     [ws, profile.id],
   );
@@ -319,6 +319,24 @@ export async function scorecard(tx: Tx, ws: WorkspaceId, agent: AgentId, o: { no
     daily: Array.from({ length: 7 }, (_, k) => {
       const d = addDays(week, k);
       return { day: d, done: thisWeek.filter((t) => t.day === d).length, costUsd: usd((x) => x === d) };
+    }),
+  };
+}
+
+/** One connection's tools as each agent holds them, on each grant subject's revision: the Add connection editor's one read. */
+export async function connectionAccess(tx: Tx, ws: WorkspaceId, connection: string, reg?: Registry) {
+  const agents = await roster(tx, ws, undefined, reg);
+  const { rows } = await tx.query(
+    `select g.id as agent, t.tool, t.access, exists (select 1 from core.grants x where x.workspace_id = t.workspace_id and x.agent_id = g.id and x.connection = t.connection and x.tool = t.tool) as granted,
+       coalesce((select r.rev from core.subject_revs r where r.workspace_id = t.workspace_id and r.subject_key = 'grant:' || g.id::text || ':' || t.connection), 0) as rev
+     from core.agents g join core.tools t on t.workspace_id = g.workspace_id and t.connection = $2 where g.workspace_id = $1 order by t.tool`,
+    [ws, connection],
+  );
+  const held = rows.map((x) => z.object({ agent: z.string(), tool: z.string(), access: z.enum(["read", "write", "destructive"]), granted: z.boolean(), rev: Num }).parse(x));
+  return {
+    agents: agents.map((a) => {
+      const mine = held.filter((h) => h.agent === a.id);
+      return { id: a.id, key: a.key, name: a.name, job: a.teammate?.job ?? null, rev: mine[0]?.rev ?? 0, tools: mine.map((h) => ({ name: h.tool, class: h.access, granted: h.granted })) };
     }),
   };
 }

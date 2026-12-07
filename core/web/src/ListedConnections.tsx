@@ -4,7 +4,7 @@
 // sends none, so the kernel keeps the stored one.
 import { useEffect, useState } from "react";
 import { HttpStatusError, SignInRequired } from "./kernel";
-import { accessOf, addedApi, grantsOf, saveGrants, type Access, type AddedTile, type Grants } from "./kernel-added";
+import { accessOf, addedApi, grantsOf, saveAdded, type Access, type AddedTile, type Grants } from "./kernel-added";
 import { ToolsEditor, WhoUses, type ToolRow } from "./ListedParts";
 import { canWriteGrants, cleanGrants } from "./AddConnection";
 import { Banner, Button, Switch } from "./ui";
@@ -18,7 +18,8 @@ export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { ti
   const { def, name } = tile;
   const [tools, setTools] = useState<ToolRow[]>(def.tools);
   const [reviewAll, setReviewAll] = useState(def.reviewAll);
-  const [access, setAccess] = useState<Access[] | null>(null);
+  // Who held what when the dialog read it, and the owner's choices on top: only an agent the owner changed is saved.
+  const [seen, setSeen] = useState<Access[] | null>(null);
   const [grants, setGrants] = useState<Grants>({});
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -26,20 +27,19 @@ export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { ti
   const [confirm, setConfirm] = useState(false);
   const fail = (e: unknown) => (e instanceof SignInRequired ? onSignIn() : setError(message(e)));
 
-  // Who holds what now, as the kernel lists it; read again after every save.
+  // Who holds what now, as the kernel lists it: read on opening and after a save that left nothing unsaved.
   const loadAccess = async () => {
     const a = await accessOf(name);
-    setAccess(a);
+    setSeen(a);
     setGrants(grantsOf(a));
-    return a;
   };
-  useEffect(() => void loadAccess().catch(fail), [name, def.revision]);
+  useEffect(() => void loadAccess().catch(fail), [name]);
 
-  const held = grantsOf(access ?? []);
-  const dirty = !same(tools.map(({ name: n, class: c, on }) => ({ n, c, on })), def.tools.map((t) => ({ n: t.name, c: t.class, on: t.on }))) || reviewAll !== def.reviewAll || (access !== null && !same(grants, held));
-  const choices = (access ?? []).map((a) => a.agent);
+  const was = grantsOf(seen ?? []);
+  const dirty = !same(tools.map(({ name: n, class: c, on }) => ({ n, c, on })), def.tools.map((t) => ({ n: t.name, c: t.class, on: t.on }))) || reviewAll !== def.reviewAll || (seen !== null && !same(grants, was));
+  const choices = (seen ?? []).map((a) => a.agent);
   // The destructive tools any agent may be given by name: those the kernel lists on this connection.
-  const destructive = [...new Set((access ?? []).flatMap((a) => a.tools.filter((t) => t.class === "destructive").map((t) => t.name)))];
+  const destructive = [...new Set((seen ?? []).flatMap((a) => a.tools.filter((t) => t.class === "destructive").map((t) => t.name)))];
 
   const refresh = async () => {
     setBusy("refresh");
@@ -53,7 +53,6 @@ export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { ti
       const described = new Map(r.tools.map((t) => [t.name, t.description]));
       setTools([...tools.map((t) => ({ ...t, description: described.get(t.name) ?? t.description })), ...fresh]);
       setNote(fresh.length ? `${fresh.length} new tool${fresh.length === 1 ? "" : "s"} found. They are off until you switch them on.` : "No new tools.");
-      await loadAccess();
     } catch (e) {
       fail(e);
     } finally {
@@ -62,34 +61,48 @@ export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { ti
   };
 
   const save = async () => {
+    if (!seen) return;
     setBusy("save");
     setError("");
     setNote("");
     const list = tools.map(({ name: n, class: c, on }) => ({ name: n, class: c, on }));
-    try {
-      await addedApi.save({
-        name,
-        label: def.label,
-        kind: def.kind,
-        url: def.url,
-        auth: def.auth,
-        tools: list,
-        revision: def.revision,
-        ...(def.guide ? { guide: def.guide } : {}),
-        ...(def.kind === "http" ? { reviewAll } : {}),
-        ...(def.testPath ? { testPath: def.testPath } : {}),
-      });
-    } catch (e) {
-      fail(e);
-      setBusy("");
-      return;
+    const wasOn = new Map(def.tools.filter((t) => t.on).map((t) => [t.name, t.class]));
+    // Tools the save switches off or reclassifies: no agent keeps them on the old terms.
+    const changed = [...wasOn].filter(([n, c]) => !list.some((t) => t.name === n && t.on && t.class === c)).map(([n]) => n).concat(def.kind === "http" && reviewAll && !def.reviewAll ? ["get"] : []);
+    // The cleaning (a choice a tool list can no longer give) applies only to agents the owner changed.
+    const cleaned = cleanGrants(grants, list, def.kind);
+    const picked: Grants = {};
+    for (const id of new Set([...Object.keys(grants), ...Object.keys(was)])) {
+      const g = same(grants[id], was[id]) ? grants[id] : cleaned[id];
+      if (g) picked[id] = g;
     }
     try {
-      await saveGrants(name, cleanGrants(grants, list, def.kind));
+      await saveAdded({
+        name,
+        seen,
+        was,
+        grants: picked,
+        changed,
+        replace: () =>
+          addedApi.save({
+            name,
+            label: def.label,
+            kind: def.kind,
+            url: def.url,
+            auth: def.auth,
+            tools: list,
+            revision: def.revision,
+            ...(def.guide ? { guide: def.guide } : {}),
+            ...(def.kind === "http" ? { reviewAll } : {}),
+            ...(def.testPath ? { testPath: def.testPath } : {}),
+          }),
+      });
+      await loadAccess();
       setNote("Saved.");
     } catch (e) {
-      setError(`The connection is saved, but who uses it wasn't: ${message(e)}`);
+      fail(e);
     }
+    // The connection may be saved while its grants were not: the list moves on, and what still needs saving stays here.
     await reload().catch(fail);
     setBusy("");
   };
@@ -118,7 +131,7 @@ export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { ti
       </section>
       <section className="lc-step">
         <h3>Who uses it</h3>
-        {access === null ? <p className="lc-muted">Loading…</p> : <WhoUses agents={choices} grants={grants} onChange={setGrants} destructive={destructive} disabled={busy !== ""} canWrite={canWriteGrants(def.kind, tools)} />}
+        {seen === null ? <p className="lc-muted">Loading…</p> : <WhoUses agents={choices} grants={grants} onChange={setGrants} destructive={destructive} disabled={busy !== ""} canWrite={canWriteGrants(def.kind, tools)} />}
       </section>
       {def.kind === "http" && (
         <label className="lc-switch">
@@ -127,7 +140,7 @@ export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { ti
         </label>
       )}
       <div className="lc-row">
-        <Button variant={primary && dirty ? "primary" : undefined} disabled={!dirty || busy !== ""} onClick={() => void save()}>{busy === "save" ? "Saving…" : "Save changes"}</Button>
+        <Button variant={primary && dirty ? "primary" : undefined} disabled={!dirty || busy !== "" || seen === null} onClick={() => void save()}>{busy === "save" ? "Saving…" : "Save changes"}</Button>
         {confirm ? (
           <>
             <Button variant="danger" disabled={busy !== ""} onClick={() => void remove()}>Remove {tile.title}</Button>
