@@ -27,6 +27,8 @@ export const connectionsApi = {
   test: (id: string, code?: string, account?: string) => kernel.post<ConnectionTested>(path`/api/connections/${id}/test`, { ...(code ? { code } : {}), ...(account ? { account } : {}) } satisfies In<typeof C.ConnectionTestInput>),
   /** The paste-back of a sign-in that ended on a loopback page this browser can't open: the whole address it ended on (the kernel's `POST /c/:connection/auth/finish`). */
   finish: (id: string, url: string) => kernel.post<{ ok: true; account?: string }>(path`/c/${id}/auth/finish`, { url }),
+  /** Choosing an organisation saves the `organisation` setting, which swaps the shared sign-in clients; `null` returns to your own apps. */
+  organisation: (id: string | null) => kernel.post<Of<typeof C.OrganisationApplied>>("/api/connections/organisation", { id } satisfies In<typeof C.OrganisationChoice>),
   ingest: (id: string, on: boolean) => kernel.post(path`/api/connections/${id}/ingest`, { on } satisfies In<typeof C.IngestInput>),
   flows: (module: string) => kernel.get<SetupFlows>(path`/api/connections/setup/${module}`),
   /** `request` is this press's own id: an action sent again with it runs once. */
