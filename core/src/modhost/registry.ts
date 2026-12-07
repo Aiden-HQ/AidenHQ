@@ -296,7 +296,9 @@ export async function refuseModule(store: Store, ws: WorkspaceId, name: string, 
 }
 
 // The order modules publish in: a module after the ones it names (requires, a routine's or manager's agent, a grant's
-// connection, a contribution's point), names in order otherwise; a cycle falls back to name order.
+// connection, a contribution's point), names in order otherwise. Soft edges give way in turn when they form a cycle:
+// first the contribution points (a skill's tool check needs the provider's tools, a contribution does not), then the
+// optional grants; only a cycle of required names falls back to name order.
 const TIER_RANK: Record<Tier, number> = { official: 0, local: 1, "third-party": 2 };
 
 function publishOrder(mods: LoadedModule[]): LoadedModule[] {
@@ -318,18 +320,19 @@ function publishOrder(mods: LoadedModule[]): LoadedModule[] {
         ...Object.values(man.agents ?? {}).flatMap((a) => pick(Object.keys(a.connections ?? {})).map(conn)),
         ...pick(Object.keys(man.uses ?? {})).map(conn),
         ...pick(man.needs ?? []).map((n) => conn(n) ?? bare(n)),
-        ...pick(Object.keys(man.contributes ?? {})).map((k) => bare(k).split(".")[0]),
       ].filter((n): n is string => typeof n === "string" && n !== m.name);
     };
-    return { required: new Set(named(false)), preferred: new Set(named(true)) };
+    const points = (opt: boolean) => Object.keys(man.contributes ?? {}).filter((k) => k.endsWith("?") === opt).map((k) => bare(k).split(".")[0]).filter((n): n is string => typeof n === "string" && n !== m.name);
+    return { required: new Set([...named(false), ...points(false)]), preferred: new Set(named(true)), points: new Set(points(true)) };
   };
   const left = [...mods].sort((a, b) => TIER_RANK[a.tier] - TIER_RANK[b.tier] || a.name.localeCompare(b.name));
   const done = new Set<string>();
   const out: LoadedModule[] = [];
   while (left.length) {
     const ready = (names: Set<string>) => [...names].every((d) => done.has(d) || !left.some((x) => x.name === d));
-    const all = left.findIndex((m) => { const d = deps(m); return ready(d.required) && ready(d.preferred); });
-    const i = all >= 0 ? all : left.findIndex((m) => ready(deps(m).required));
+    const all = left.findIndex((m) => { const d = deps(m); return ready(d.required) && ready(d.preferred) && ready(d.points); });
+    const grants = all >= 0 ? all : left.findIndex((m) => { const d = deps(m); return ready(d.required) && ready(d.preferred); });
+    const i = grants >= 0 ? grants : left.findIndex((m) => ready(deps(m).required));
     const [next] = left.splice(i < 0 ? 0 : i, 1);
     if (!next) break;
     done.add(next.name);
