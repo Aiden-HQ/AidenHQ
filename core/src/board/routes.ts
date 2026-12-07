@@ -145,6 +145,11 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         asOwner(ctx, async (tx, o) => {
           const t = await taskIn(tx, ctx.ws, ctx.params.id);
           if (!t) return notFound("task");
+          // An answer names the wait it answers; one the task has moved past (answered, replaced) is refused, not applied.
+          if (ctx.input.wait !== undefined) {
+            const on = await tx.query("select waiting_on->>'wait' as wait from core.tasks where workspace_id = $1 and id = $2 and waiting_on->>'kind' = 'reply' and waiting_on->'requester'->>'kind' = 'owner' for no key update", [ctx.ws, t.id]);
+            if (on.rows[0]?.wait !== ctx.input.wait) return refuse("stale", "this question was already answered or replaced");
+          }
           return { task: t.id, comment: await comment(w(tx, ctx.ws), t.id, { body: ctx.input.body, by: o.by }) };
         }),
     }),
@@ -691,7 +696,12 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         if (!ctx.user) return noOwner;
         const c = ports?.models?.catalog();
         if (!c) return refuse("not_wired", "the model catalog is not available in this build");
-        return c === "cold" ? refuse("not_ready", "the model list isn't loaded yet; try again in a moment") : c;
+        if (c === "cold") return refuse("not_ready", "the model list isn't loaded yet; try again in a moment");
+        // Newest first (a list with no release time last, by id); a provider's missing field is null or false, not a guess.
+        const models = c.models
+          .map(({ created, context, name, tools, reasoning, ...price }) => ({ ...price, name: name ?? price.id, context: context ?? null, created: created === undefined ? null : new Date(created * 1000).toISOString(), tools: tools ?? false, reasoning: reasoning ?? false }))
+          .sort((a, b) => (b.created ?? "").localeCompare(a.created ?? "") || a.id.localeCompare(b.id));
+        return { provider: c.provider, models };
       },
     }),
     route({

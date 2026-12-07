@@ -37,12 +37,12 @@ export { ceilingOf, seedGrants, WEB_SEARCH, writeHome, type DeclOpts, type Seed,
 export { publishModule, treeDigest, type LoadedModule, type ModuleDirs, type PublishOpts, type Registry, type SettingsView } from "./registry.ts";
 export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
 export { KERNEL_DIGEST, loadModules, seedKernelModule, type PinnedDir } from "./registry.ts";
-export { browse, fetchListed, fetchLocal, fetchThirdParty, libraryListings, listedAt, marketplacesOf, pinnedRoots, savedMarketplaces, SHA, sourceOf, THIRD_PARTY_HOSTS, type FetchOpts, type Instance, type Listing, type Marketplace, type Run, type Where } from "./fetch.ts";
+export { browse, fetchListed, fetchLocal, fetchThirdParty, libraryListings, listedAt, marketplacesOf, pinnedRoots, resolveRef, savedMarketplaces, SHA, sourceOf, THIRD_PARTY_HOSTS, type FetchOpts, type Instance, type Listing, type Marketplace, type Run, type Where } from "./fetch.ts";
 export { bwrapSandbox, detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 export { describeCron, isRefusal as isScheduleRefusal, minGapOf, MIN_GAP_MINUTES, parseSchedule } from "./schedule.ts";
 export { moduleServices, serviceSettings } from "./services.ts";
 export { mountSignin, type Signin } from "./signin.ts";
-export { exportTree, MODULE_LIMITS, type Exported, type Finding, type MarketplaceHeads, type RepoTrees, type Sensitive } from "./share.ts";
+export { exportTree, MODULE_LIMITS, shareFns, type Exported, type Finding, type MarketplaceHeads, type RepoTrees, type Sensitive } from "./share.ts";
 export { reportModuleStatus, reportStatus, STATUS_COLS, StatusRow, type Status, type StatusReport } from "./status.ts";
 export { oversized } from "./tools.ts";
 export { normaliseToolSchema } from "./tool-schema.ts";

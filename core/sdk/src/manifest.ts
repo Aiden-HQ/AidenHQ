@@ -275,7 +275,9 @@ const SourceEntry = z.strictObject({
       challenge: z.literal("slack-url-verification").optional(),
     })
     .optional(),
-  summon: z.strictObject({ react: text }).optional(),
+  // `react`: the write tool that adds the source's own acknowledgement of a summons (Slack's 👀). A source with no such thing
+  // (mail) declares `summon: {}`: its summonses are filed without a reaction.
+  summon: z.strictObject({ react: text.optional() }).optional(),
 });
 
 // A module's grant on one connection: `read` (its read tools), `write` (reads and writes) or a list of tools; named and
@@ -534,7 +536,16 @@ export const Manifest = z.strictObject({
     const c = m.connections?.[def.connection];
     if (!c) ctx.addIssue({ code: "custom", path: ["sources", s, "connection"], message: `source ${s} names connection ${def.connection}, which this module does not declare` });
     for (const t of def.reads) if (c && !c.tools.read.includes(t)) ctx.addIssue({ code: "custom", path: ["sources", s, "reads"], message: `${t} is not a read tool of connection ${def.connection}` });
+  }  // One summon policy per connection: the router resolves a message's reaction from its connection, so two sources on one
+  // connection may not declare it differently (a reaction-less one would shadow the other's check).
+  const summoners = new Map<string, string>();
+  for (const [s, def] of Object.entries(m.sources ?? {})) {
+    if (!def.summon) continue;
+    const first = summoners.get(def.connection);
+    if (first !== undefined) fail(["sources", s, "summon"], `sources ${first} and ${s} both declare summon on connection ${def.connection}: declare it on one`);
+    summoners.set(def.connection, s);
   }
+
 });
 export type Manifest = z.infer<typeof Manifest>;
 

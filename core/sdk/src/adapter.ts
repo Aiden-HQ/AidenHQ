@@ -302,3 +302,33 @@ export function bearerOk(header: string | null | undefined, key: string): boolea
   const h = (s: string) => createHash("sha256").update(s).digest();
   return timingSafeEqual(h(header.slice(7)), h(key));
 }
+
+/** The queue's table, for the adapter's store to create (`db.exec(UPDATES_TABLE)`): one definition for every adapter. */
+export const UPDATES_TABLE = "create table if not exists updates (seq integer primary key autoincrement, body text not null)";
+
+/**
+ * The adapter's update queue for the module's source, in the adapter's own SQLite file: ingest `push`es normalized updates, the
+ * `<service>_updates` tool answers `page(after, limit)`. The cursor is the last seq a page ended at. A source passes it back only after
+ * the kernel committed it, so a read with `after` is also the acknowledgement and rows up to it go; a repeat read answers the same page.
+ * Seqs are never reused (AUTOINCREMENT), so a cursor never points at other rows; one ahead of anything the queue held (its file was
+ * replaced) answers `reset` and the source starts over.
+ */
+export function updateFeed(db: DatabaseSync) {
+  const q = {
+    add: db.prepare("insert into updates (body) values (?)"),
+    trim: db.prepare("delete from updates where seq <= ?"),
+    page: db.prepare("select seq, body from updates where seq > ? order by seq limit ?"),
+    head: db.prepare("select coalesce((select seq from sqlite_sequence where name = 'updates'), 0) as head"),
+  };
+  const Row = z.object({ seq: z.number(), body: z.string() });
+  return {
+    push: (update: unknown): void => void q.add.run(JSON.stringify(update)),
+    page(after: number, limit: number): { updates: unknown[]; next: string; reset?: true } {
+      const head = z.object({ head: z.number() }).parse(q.head.get()).head;
+      if (after > head) return { updates: [], next: String(head), reset: true };
+      q.trim.run(after);
+      const rows = z.array(Row).parse(q.page.all(after, limit));
+      return { updates: rows.map((r) => ({ seq: r.seq, ...z.record(z.string(), z.unknown()).parse(JSON.parse(r.body)) })), next: String(rows.at(-1)?.seq ?? after) };
+    },
+  };
+}

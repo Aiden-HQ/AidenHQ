@@ -27,6 +27,8 @@ const SLOW = [
   { path: /^\/api\/connections\/[^/]+\/(?:connect|disconnect)$/, seconds: 250 },
   { path: /^\/api\/modules$/, seconds: 100 },
   { path: /^\/api\/library\/install$/, seconds: 255 },
+  // Resolving a marketplace's branch is one bounded git fetch (120 s).
+  { path: /^\/api\/marketplaces\/resolve$/, seconds: 125 },
 ];
 
 /** The listener options the Board needs: its upload bound, its slow paths and its headers on static files. */

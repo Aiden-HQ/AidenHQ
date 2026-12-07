@@ -3,12 +3,13 @@ import { ACCOUNT_TOOL, adapterGuard, PAIR_CANCEL_TOOL, PAIR_START_TOOL, PAIR_STA
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { AuthInputError, type Auth } from "./auth.js";
+import type { HistoryArgs, HistoryPage } from "./history.js";
 import { fail, json, registerReads } from "./reads.js";
 import { ACTIONS, type Action, type WriteArgs, type sender } from "./send.js";
 import { TdError } from "./td.js";
 import { WRITES } from "./writes.js";
 
-type ServerDeps = { auth: Auth; guard: ReturnType<typeof adapterGuard>; send: ReturnType<typeof sender> };
+type ServerDeps = { auth: Auth; guard: ReturnType<typeof adapterGuard>; send: ReturnType<typeof sender>; feed?: { page(after: number, limit: number): unknown }; history?: (args: HistoryArgs) => Promise<HistoryPage> };
 
 // Pairing is the adapter's reserved `aidenhq_pair_*` tools (the kernel's `signins` relays them): a QR code to scan, then the two-step
 // password when the account has one. The connection's health read is `telegram_owner`, which fails while the account is not signed in
@@ -51,6 +52,22 @@ export function buildServer(d: ServerDeps): McpServer {
   registerPairing(server, d.auth, () => d.guard.account());
   // Read by the module's worker, which hands each notice to the host's `notify(text, { key, kind })`; answers even while signed out.
   server.registerTool("telegram_notices", { description: "What the owner is to be told about the account's session: a sign-out Telegram made, under a stable key.", inputSchema: z.strictObject({}), annotations: { readOnlyHint: true } }, async () => json({ notices: d.auth.notices() }));
+  // The module's source reads these two, and a manifest `named` tool reaches no agent by a plain `read` grant: the queue's text is unfenced and a read trims it.
+  const { feed, history } = d;
+  if (feed) {
+    // Outside `read()`: the queue answers while signed out, so a revoked session's last updates still reach the source.
+    server.registerTool("telegram_updates", { description: "The source's feed: updates after the cursor `after` (what the last page ended at, which also acknowledges everything up to it), in order, with the cursor to pass next.", inputSchema: z.strictObject({ after: z.string().regex(/^[0-9]{1,15}$/), limit: z.number().int().min(1).max(200).optional() }), annotations: { readOnlyHint: true } }, async (a) => json(feed.page(Number(a.after), a.limit ?? 100)));
+  }
+  if (history) {
+    server.registerTool("telegram_history", { description: "The source's first backfill, one page of one chat at a time: pass `page` back from the previous answer.", inputSchema: z.strictObject({ since: z.iso.datetime({ offset: true }), until: z.iso.datetime({ offset: true }), page: z.string().max(100_000).optional() }), annotations: { readOnlyHint: true } }, async (a) => {
+      if (d.auth.status().state !== "ok") return fail("Telegram isn't connected: pair it from its setup page");
+      try {
+        return json(await history(a));
+      } catch (e) {
+        return fail(e instanceof Error ? e.message : String(e));
+      }
+    });
+  }
   server.registerTool(ACCOUNT_TOOL, { description: "The account this adapter is signed in as now, which the kernel ties a write to at intent.", inputSchema: z.strictObject({}), annotations: { readOnlyHint: true } }, async () => json({ account: d.guard.account() ?? null }));
   server.registerTool(STATUS_TOOL, { description: "The state of a write by its effect key.", inputSchema: StatusArgs, annotations: { readOnlyHint: true } }, async (args) => toolResult(d.guard.status(args)));
   for (const [name, w] of Object.entries(WRITES)) {
