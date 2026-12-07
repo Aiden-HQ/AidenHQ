@@ -30,19 +30,22 @@ const PR_KINDS = new Set(["pull_request.opened", "pull_request.synchronize", "pu
 const Group = z.object({ head: z.string(), base_ref: z.string().default(""), prs: z.array(z.object({ number: z.number(), head: z.string() })).default([]) });
 
 /**
- * A repo newly enabled, or whose mode or model changed, judges its open PRs once. A read that fails part way returns the checks
- * owed so far (their verdicts are already stored) and leaves the repos unseen, so the next event tries again.
+ * A repo newly enabled, or whose mode or model changed, judges its open PRs once. A repo whose reads fail part way keeps the checks
+ * it already owes (their verdicts are stored) and stays unseen, so the next event tries it again; the other repos carry on.
  */
 async function settingsPass(ctx: HostApi, position: string): Promise<CallEffect[]> {
   const out: CallEffect[] = [];
+  const failed: string[] = [];
   const changed = await changedRepos(ctx);
-  try {
-    for (const repo of changed.repos) for (const p of await openPrs(ctx, repo)) out.push(...(await evaluate(ctx, repo, p.number, position)));
-  } catch (err) {
-    console.error("approval-carry: a settings pass stopped part way; the next event tries again", err);
-    return out;
+  for (const repo of changed.repos) {
+    try {
+      for (const p of await openPrs(ctx, repo)) out.push(...(await evaluate(ctx, repo, p.number, position)));
+    } catch (err) {
+      console.error(`approval-carry: the settings pass for ${repo} stopped part way; the next event tries it again`, err);
+      failed.push(repo);
+    }
   }
-  await changed.seen();
+  await changed.seen(failed);
   return out;
 }
 
