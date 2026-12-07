@@ -56,6 +56,8 @@ test("a re-run asks only the newest red run of each workflow at the head, and no
     { id: 42, workflow_id: 4, event: "push", pull_requests: [{ number: 7 }], status: "completed", conclusion: "success", created_at: "2026-12-07T10:06:00Z", head_sha: HEAD },
     // A push of another branch at the same commit (a deploy of main) is not this PR's.
     { id: 51, workflow_id: 5, event: "push", pull_requests: [], status: "completed", conclusion: "failure", created_at: "2026-12-07T10:00:00Z", head_sha: HEAD },
+    // Another PR at the same commit: its red run is not this PR's.
+    { id: 61, workflow_id: 6, event: "pull_request", pull_requests: [{ number: 8 }], status: "completed", conclusion: "failure", created_at: "2026-12-07T10:00:00Z", head_sha: HEAD },
   ];
   g = await githubWorld({ publish: {} });
   const w = g;

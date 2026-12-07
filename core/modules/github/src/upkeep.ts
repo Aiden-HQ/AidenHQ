@@ -45,12 +45,14 @@ const Run = z.looseObject({
 // A run that ended red, including one whose jobs never started (startup_failure); a cancelled run is superseded, not red.
 const RED = new Set(["failure", "timed_out", "startup_failure"]);
 /** The PR's red runs at the head: the newest run of each workflow and trigger that ended red, among the runs GitHub ties to
- *  the PR (its pull_request runs, or a push to its own branch); a push run of another branch at the same commit is not its. */
+ *  the PR (runs GitHub names it in, or a fork's pull_request run, which names none); another PR's or branch's run is not its. */
 async function redRuns(gh: GitHub, owner: string, name: string, n: number, at: string): Promise<number[]> {
   const all = z.object({ workflow_runs: z.array(Run) }).parse(await gh.get(`/repos/${owner}/${name}/actions/runs`, { head_sha: at, per_page: 100 })).workflow_runs;
   const latest = new Map<string, z.infer<typeof Run>>();
   for (const r of all) {
-    if (r.head_sha !== at || !(r.event.startsWith("pull_request") || r.pull_requests.some((p) => p.number === n))) continue;
+    // GitHub names the PRs a run is for; a fork's pull_request run names none, so it counts only when it names no other PR.
+    const mine = r.pull_requests.some((p) => p.number === n) || (r.event.startsWith("pull_request") && r.pull_requests.length === 0);
+    if (r.head_sha !== at || !mine) continue;
     // Keyed by trigger too: a newer green push run of the same workflow never hides the PR run that is red.
     const key = `${r.workflow_id}:${r.event}`;
     if ((latest.get(key)?.created_at ?? "") < r.created_at) latest.set(key, r);
