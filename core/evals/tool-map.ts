@@ -99,10 +99,10 @@ const GH_API: [RegExp, string, string][] = [
   [/^search\/code/, OFFICIAL, "search_code"],
 ];
 // Flags of `gh` that take a value (so the value is not read as the path or the verb).
-const GH_VALUE_FLAGS = new Set(["-R", "--repo", "-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", "--field", "-q", "--jq", "-t", "--template", "--input", "--hostname", "--cache", "--state", "--limit", "--json", "-L", "-s", "--search", "-A", "--author", "-l", "--label", "-B", "--base", "--head", "-b", "--branch", "-w", "--workflow"]);
+export const GH_VALUE_FLAGS = new Set(["-R", "--repo", "-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", "--field", "-q", "--jq", "-t", "--template", "--input", "--hostname", "--cache", "--state", "--limit", "--json", "-L", "-s", "--search", "-A", "--author", "-l", "--label", "-B", "--base", "--head", "-b", "--branch", "-w", "--workflow"]);
 
 /** One shell line as its simple commands' words, quotes removed; redirects and `$(` are dropped. A pipe's later stage is its own command, led by `|`. */
-function commands(line: string): string[][] {
+export function commands(line: string): string[][] {
   const out: string[][] = [];
   let words: string[] = [];
   let word: string | undefined;

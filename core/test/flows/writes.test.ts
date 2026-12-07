@@ -20,7 +20,7 @@ function vendor(answer: (args: unknown) => Promise<Answer> = async () => ({ outc
   return { calls, executor };
 }
 
-async function setup(o: { access: "write" | "destructive"; signs?: string; review?: ReviewHook; execute?: Parameters<typeof vendor>[0]; tools?: ToolPorts }) {
+async function setup(o: { access: "write" | "destructive"; signs?: string; review?: ReviewHook; execute?: Parameters<typeof vendor>[0]; tools?: ToolPorts; detach?: boolean }) {
   const v = vendor(o.execute);
   let reviews = 0;
   const seen: Parameters<ReviewHook>[0][] = [];
@@ -31,7 +31,7 @@ async function setup(o: { access: "write" | "destructive"; signs?: string; revie
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, agent]);
   const results: ToolResult[] = [];
   w.bodies.set(agent, async (a: AttemptCtx) => {
-    results.push(await a.tool("send", { connection: "chat", tool: "send", args: { text: "hello there" } }));
+    results.push(await a.tool("send", { connection: "chat", tool: "send", args: { text: "hello there" }, ...(o.detach ? { detachDelivery: true } : {}) }));
     await a.step("after-send", async () => void (await w.mark("after-send")));
     return {};
   });
@@ -304,11 +304,7 @@ test("a retired attempt's late step dedupes to the existing write", async () => 
 test("an approval landing before the wait is registered is honoured", async () => {
   const { v, agent, task } = await quiet({ access: "destructive", title: "approval race", review: async () => ({ decision: "escalate", reason: "deletes data" }) });
   await done(task);
-  const item = `work:${agent}:${task}:9`;
-  const attempt = crypto.randomUUID();
-  await w.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, $2, $3, $4, 0, 1, $2)", [w.ws, item, agent, task]);
-  await w.q("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, state, fence) values ($1, $2, $3, $4, $2, $5, 'owner', 'running', 1)", [w.ws, attempt, agent, task, item]);
-  await w.q("update core.pending set live_run = $3 where agent_id = $1 and task_id = $2", [agent, task, attempt]);
+  const { item, attempt } = await liveAttempt(agent, task);
   // The approval commits while the run sits between its decision lookup and its wait registration, and the wait answers
   // at once with the approval as though its signal landed before registration. The re-read after the wait is what sees
   // it: the run must send once and never enter the expiry step, as a decision still pending at that point would.
@@ -333,6 +329,103 @@ test("an approval landing before the wait is registered is honoured", async () =
   expect((await w.events("notice.owner")).map((e) => e.body.kind)).toEqual(["decision"]);
   expect(v.calls).toHaveLength(1);
 });
+
+// The decision row is the approval's truth. On every path that moves it, the write follows it and the wait of
+// the task holding it ends with it.
+const FOLLOWS: Record<string, string[]> = {
+  pending: ["awaiting_decision"],
+  approved: ["intent", "sending", "delivered"],
+  rejected: ["cancelled"],
+  expired: ["cancelled"],
+  cancelled: ["cancelled"],
+};
+async function followed(decision: string) {
+  const [r] = await w.q(
+    "select d.state as decision, x.state as write, t.waiting_on from core.decisions d join core.writes x on x.id = d.write_id join core.tasks t on t.id = d.task_id where d.id = $1",
+    [decision],
+  );
+  expect(FOLLOWS[r.decision]).toContain(r.write);
+  if (r.decision !== "pending") expect(r.waiting_on).toBeNull();
+  return r.decision;
+}
+const escalate: ReviewHook = async () => ({ decision: "escalate", reason: "deletes data" });
+
+test.each([
+  ["approve", { decision: "approve" as const }, "approved" as const],
+  ["reject", { decision: "reject" as const }, "rejected" as const],
+  ["stale reject", { decision: "reject" as const, stale: true }, "rejected" as const],
+])("the owner's %s moves the write with its decision row", async (_name, said, state) => {
+  const { task } = await setup({ access: "destructive", review: escalate });
+  const dec = await decisionOf(task);
+  expect(await followed(dec.id)).toBe("pending");
+  expect(await w.tx((x) => w.core.writes.decide(x.tx, x.ws, dec.id, { digest: dec.digest, by: { user: w.ownerId }, via: "board", ...said }))).toEqual({ id: dec.id, state });
+  expect(await followed(dec.id)).toBe(state);
+  await done(task);
+  expect(await followed(dec.id)).toBe(state);
+});
+
+test("a decision its run expires moves the write with its decision row", async () => {
+  const { v, agent, task } = await quiet({ access: "destructive", title: "expiry", review: escalate });
+  await done(task);
+  const { item, attempt } = await liveAttempt(agent, task);
+  let decision = "";
+  // The wait reaches its deadline: the database's deadline has passed too, so the run's expiry step expires it.
+  const tool = w.core.writes.toolStep({
+    ws: w.ws, agent, task, attempt: AttemptId.parse(attempt), fence: 1, authority: "owner", item, runId: attempt, origKey: item, agentName: "mailer", inputs: [], step: journalStep(),
+    async waitFor(name, o) {
+      decision = name;
+      expect(await followed(name)).toBe("pending");
+      // The wait carries the row's own deadline, so the engine wakes the run when the decision lapses.
+      expect(o).toMatchObject({ kind: "decision", expiresAt: (await w.q("select expires_at from core.decisions where id = $1", [name]))[0].expires_at });
+      await w.q("update core.decisions set expires_at = now() - interval '1 second' where id = $1", [name]);
+      return "expired";
+    },
+  });
+  expect(await tool("drop", { connection: "chat", tool: "send", args: { text: "drop it" } })).toMatchObject({ kind: "refused", code: "expired" });
+  expect(await followed(decision)).toBe("expired");
+  expect(v.calls).toHaveLength(0);
+});
+
+test("an approval bound to another request than its write never sends", async () => {
+  const { v, task } = await setup({ access: "destructive", review: escalate });
+  const dec = await decisionOf(task);
+  await w.q("update core.decisions set digest = 'another request' where id = $1", [dec.id]);
+  expect(await decide(dec.id, { digest: "another request", decision: "approve" })).toEqual({ id: dec.id, state: "approved" });
+  await done(task);
+  expect(v.calls).toHaveLength(0);
+  expect((await writes(task))[0].state).toBe("intent");
+});
+
+test("a held decision the reconciler expires moves the write with its decision row", async () => {
+  const { v, task } = await setup({ access: "destructive", review: escalate, detach: true });
+  await done(task);
+  // Detached, the decision waits on a self-task under the write's task.
+  const [dec] = await w.q("select d.* from core.decisions d join core.writes x on x.id = d.write_id where x.task_id = $1", [task]);
+  expect(await followed(dec.id)).toBe("pending");
+  await w.q("update core.decisions set expires_at = now() - interval '1 second' where id = $1", [dec.id]);
+  await w.core.writes.reconcileSends();
+  expect(await followed(dec.id)).toBe("expired");
+  expect(v.calls).toHaveLength(0);
+});
+
+test("a decision its run's reassignment cancels moves the write with its decision row", async () => {
+  const { v, task } = await setup({ access: "destructive", review: escalate });
+  const dec = await decisionOf(task);
+  const other = await w.agent("other");
+  await w.tx((x) => assign(x, task, { to: { agent: other }, by: w.owner, authority: "owner" }));
+  expect(await followed(dec.id)).toBe("cancelled");
+  expect(v.calls).toHaveLength(0);
+});
+
+// A running attempt that owns the task's pending row, for driving a tool step by hand.
+async function liveAttempt(agent: AgentId, task: TaskId) {
+  const item = `work:${agent}:${task}:9`;
+  const attempt = crypto.randomUUID();
+  await w.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, $2, $3, $4, 0, 1, $2)", [w.ws, item, agent, task]);
+  await w.q("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, state, fence) values ($1, $2, $3, $4, $2, $5, 'owner', 'running', 1)", [w.ws, attempt, agent, task, item]);
+  await w.q("update core.pending set live_run = $3 where agent_id = $1 and task_id = $2", [agent, task, attempt]);
+  return { item, attempt };
+}
 
 const journalStep =
   () =>

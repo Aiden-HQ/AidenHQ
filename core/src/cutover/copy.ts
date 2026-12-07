@@ -7,7 +7,7 @@ import { readOnlySqlite, sqliteFiles, stateFiles, withSqlite } from "./legacy.ts
 import { STORE_PREFIXES } from "./map.ts";
 import { RUN_DAYS } from "./runs.ts";
 import { INSTANCE_REPO, INSTANCE_SHA } from "./local-modules.ts";
-import { instanceDir } from "./settings.ts";
+import { ENV_REPO_SETTINGS, instanceDir, legacyEnv } from "./settings.ts";
 import { STORAGE } from "./tasks.ts";
 import { LEGACY_VAPID } from "./vault.ts";
 
@@ -135,12 +135,14 @@ async function copyStaged(o: CopyOpts): Promise<Staged> {
   }
   // The instance checkout's two files the settings step reads, under the copy's own `instance` folder.
   const instance = instanceDir(o.from);
+  // The local modules' pin: the commit they are staged at, and the repository when only the checkout's remote names it.
+  const local: string[] = [];
   if (instance) {
     // apps.yaml declares local modules' apps: with a pinned commit it comes from that commit, beside the modules.
     for (const f of o.instanceSha ? ["instance.yaml"] : ["instance.yaml", "apps.yaml"]) if (existsSync(join(instance, f))) copy(join(instance, f), join(o.to, "instance", f));
-    const env = ["AIDENHQ_INSTANCE_DIR=instance"];
-    const repo = /^\s*AIDENHQ_INSTANCE_REPO=(.*)$/m.exec(existsSync(join(o.from, ".env")) ? readFileSync(join(o.from, ".env"), "utf8") : "")?.[1]?.replace(/^["']|["']$/g, "").trim() || remoteRepo(instance);
-    if (repo) env.push(`${INSTANCE_REPO}=${repo}`);
+    // Legacy's .env may name no instance repository: its checkout's origin remote does.
+    const remote = legacyEnv(o.from, INSTANCE_REPO) ? undefined : remoteRepo(instance);
+    if (remote) local.push(`${INSTANCE_REPO}=${remote}`);
     // The local modules and the agents' instance rules exactly as the pinned commit holds them (never the working tree's edits).
     if (o.instanceSha) {
       if (!/^[0-9a-f]{40}$/.test(o.instanceSha)) throw new Error(`--instance-sha ${o.instanceSha} is not a 40-character sha`);
@@ -158,13 +160,16 @@ async function copyStaged(o: CopyOpts): Promise<Staged> {
         const x = Bun.spawnSync(["tar", "-x", "-C", join(o.to, "instance")], { stdin: tar.stdout });
         if (x.exitCode !== 0) throw new Error(`unpacking the instance at ${o.instanceSha.slice(0, 12)} failed: ${x.stderr.toString().trim().slice(0, 300)}`);
       }
-      env.push(`${INSTANCE_SHA}=${o.instanceSha}`);
+      local.push(`${INSTANCE_SHA}=${o.instanceSha}`);
     } else {
       // No commit to read them at (the checkout is not under git): as they are, so the import names each one it cannot pin.
       for (const d of ["modules", "agents"]) if (existsSync(join(instance, d))) cpSync(join(instance, d), join(o.to, "instance", d), { recursive: true, verbatimSymlinks: true });
     }
-    writeFileSync(join(o.to, ".env"), `${env.join("\n")}\n`);
   }
+  // The staged `.env` holds only what the import reads: the instance folder and the repositories legacy's kernel named (not secrets).
+  const env = [...(instance ? ["AIDENHQ_INSTANCE_DIR=instance"] : []), ...ENV_REPO_SETTINGS.flatMap(([, name]) => { const v = legacyEnv(o.from, name); return v ? [`${name}=${v}`] : []; }), ...local];
+  rmSync(join(o.to, ".env"), { force: true });
+  if (env.length) writeFileSync(join(o.to, ".env"), `${env.join("\n")}\n`);
   // The runner log of every job in the run-history window (a day more, so a job at the edge still finds its log). A log
   // already copied at the same size is kept: an earlier stage's copy is reused.
   if (o.logsFrom && o.logsTo) {
