@@ -1,4 +1,5 @@
 import { DESTRUCTIVE_NAME, PORT_TODO } from "@aidenhq/core-sdk";
+import { scheduleCrons } from "./port-schedule.ts";
 
 // The pure half of the port codemod: one legacy `module.yaml` (parsed) in, a protocol 2 manifest object, the files to
 // copy and a list of findings out. Nothing is dropped silently: a legacy key either maps, retires with its reason (a
@@ -597,12 +598,40 @@ function mapRoutines(L: Obj, f: Findings, out: Obj): void {
     if (!isObj(r)) continue;
     f.closed(["routines", key], r, ROUTINE_KEYS);
     const copy: Obj = { ...r };
+    if (r.schedules !== undefined) copy.schedules = cronSchedules(r.schedules, ["routines", key, "schedules"], f);
     if (r.webhook !== undefined) {
       copy.webhook = todo(`declare the webhook as a source and replace this routine's webhook with an event`);
     }
     routines[key] = copy;
   }
   out.routines = routines;
+}
+
+/**
+ * A routine's schedules with each plain-English one as the cron lines legacy's parser ran (several lines: one entry each, labelled
+ * `<label>#<n>` as legacy's triggers were); legacy's `cron:` key is `schedule:`. One that can't be said is a step for a person.
+ */
+function cronSchedules(list: unknown, at: (string | number)[], f: Findings): unknown {
+  if (!Array.isArray(list)) return list;
+  return list.flatMap((sc, i): unknown[] => {
+    if (!isObj(sc)) return [sc];
+    const { cron, ...rest } = sc;
+    if (sc.schedule !== undefined && cron !== undefined) {
+      f.add("todo", [...at, i], "a schedule names both schedule and cron (legacy refused that)", "keep the one you mean as a five-field cron line in schedule");
+      return [{ ...rest, schedule: todo("keep schedule or cron, as a five-field cron line") }];
+    }
+    const text = str(sc.schedule) ?? str(cron);
+    if (text === undefined) return [sc];
+    const r = scheduleCrons(text);
+    if ("error" in r) {
+      f.add("todo", [...at, i], `the schedule "${text}" can't be said as cron (${r.error})`, "write it as a five-field cron line");
+      return [{ ...rest, schedule: todo(`write "${text}" as a five-field cron line`) }];
+    }
+    const named = str(sc.label) || undefined;
+    const label = named ?? (list.length === 1 ? "schedule" : `schedule-${i + 1}`);
+    const { label: _given, ...bare } = rest;
+    return r.crons.map((c, n) => ({ ...bare, schedule: c, ...(r.crons.length > 1 ? { label: `${label}#${n + 1}` } : named ? { label: named } : {}) }));
+  });
 }
 
 function mapPrompts(L: Obj, f: Findings, out: Obj, assets: string[]): void {

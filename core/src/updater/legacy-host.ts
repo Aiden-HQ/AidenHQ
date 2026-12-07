@@ -594,14 +594,17 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
           const marker = `AidenHQ-Cutover: ${attempt}`;
           const [had] = await mine(marker);
           if (had) return { sha: had, made: true };
-          for (const f of files) {
+          // A manifest the owner has edited or added and not committed is never overwritten: that module is left for its import to name.
+          const clean: string[] = [];
+          for (const f of files) if (!(await git(["status", "--porcelain", "--untracked-files=all", "--", f], `reading ${f}'s state`))) clean.push(f);
+          for (const f of clean) {
             await ok(["runuser", "-u", await userName(), "--", "mkdir", "-p", dirname(join(dir, f))], `making ${f}'s folder`);
             await ok(["runuser", "-u", await userName(), "--", "cp", join(from, f), join(dir, f)], `copying ${f} into the instance repository`);
           }
-          if (files.length) await git(["add", "--", ...files], "adding the ported manifests");
-          const changed = files.length > 0 && (await run(["runuser", "-u", await userName(), "--", "env", `HOME=${await home()}`, "git", "-C", dir, "diff", "--cached", "--quiet", "--", ...files])).code !== 0;
+          if (clean.length) await git(["add", "--", ...clean], "adding the ported manifests");
+          const changed = clean.length > 0 && (await run(["runuser", "-u", await userName(), "--", "env", `HOME=${await home()}`, "git", "-C", dir, "diff", "--cached", "--quiet", "--", ...clean])).code !== 0;
           if (!changed) return { sha: await git(["rev-parse", "HEAD"], "reading the instance repository's HEAD"), made: false };
-          await git([...(await who()), "commit", "-q", "-m", `${message}\n\n${marker}`, "--", ...files], "committing the ported manifests");
+          await git([...(await who()), "commit", "-q", "-m", `${message}\n\n${marker}`, "--", ...clean], "committing the ported manifests");
           return { sha: await git(["rev-parse", "HEAD"], "reading the instance repository's HEAD"), made: true };
         },
         async revert(attempt, message) {

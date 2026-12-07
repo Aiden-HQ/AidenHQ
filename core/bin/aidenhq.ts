@@ -34,7 +34,7 @@ import { join } from "node:path";
 import type { Manifest } from "@aidenhq/core-sdk";
 import { loadConfig } from "../src/config/index.ts";
 import { migrationsDir, packagedSchema, probeReady, recordOpen, runKernel, runMigrate, runProvision, runReset, runSetupLink } from "../src/lifecycle/index.ts";
-import { accountsLive, appHostOf, appsPlan, askKernel, bundledManifests, connectionHostOf, connectionsPlan, AppsAnswer, legacyApps, manifestApps, planLine, CarriedStates, checkLegacy, controlSocket, ImportRequest, instanceDir, localLine, localManifests, modulesDir, portLocalModules, type LocalModule, postReport, readConnections, stageCopy, verifyImport, writeVerifyReport } from "../src/cutover/index.ts";
+import { accountsLive, appHostOf, appsPlan, askKernel, bundledManifests, connectionHostOf, connectionsPlan, AppsAnswer, legacyApps, manifestApps, planLine, CarriedStates, checkLegacy, controlSocket, ImportRequest, instanceAtHead, instanceDir, localLine, localManifests, modulesDir, portLocalModules, type LocalModule, postReport, readConnections, stageCopy, verifyImport, writeVerifyReport } from "../src/cutover/index.ts";
 import { bwrapSandbox, fileVault } from "../src/modhost/index.ts";
 import { openStore } from "../src/store/index.ts";
 
@@ -45,10 +45,12 @@ function portedLocal(from: string, to?: string): { modules: LocalModule[]; manif
   const instance = instanceDir(from);
   if (!instance) return { modules: [], manifests: [] };
   const scratch = to ?? mkdtempSync(join(tmpdir(), "local-port-"));
+  const head = mkdtempSync(join(tmpdir(), "local-head-"));
   try {
-    const modules = portLocalModules(instance, scratch, modulesDir(process.env));
+    const modules = portLocalModules(instanceAtHead(instance, head), scratch, modulesDir(process.env));
     return { modules, manifests: localManifests(scratch, modules) };
   } finally {
+    rmSync(head, { recursive: true, force: true });
     if (!to) rmSync(scratch, { recursive: true, force: true });
   }
 }

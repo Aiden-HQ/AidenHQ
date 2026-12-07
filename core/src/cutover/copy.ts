@@ -83,6 +83,15 @@ type Staged = { stores: number; files: number; logs: number; notes: number };
 
 // The copy holds legacy's private stores: nothing in it is readable by anyone but its owner (the verb hands it to the kernel).
 // The mask is the copy's alone: left on, it would make every directory the process makes afterwards (a test worker's fixtures) 0700.
+/** The instance repository as owner/name, from its `origin` remote's address (`https://host/owner/name(.git)` or
+ * `git@host:owner/name(.git)`), when legacy's `.env` names none; undefined for a remote that is a local path. */
+function remoteRepo(instance: string): string | undefined {
+  const r = Bun.spawnSync(["git", "-C", instance, "remote", "get-url", "origin"], { stdin: "ignore" });
+  const url = r.exitCode === 0 ? r.stdout.toString().trim() : "";
+  const m = /^(?:[a-z+]+:\/\/[^/]+\/|[^@/\s]+@[^:/\s]+:)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(url);
+  return m ? `${m[1]}/${m[2]}` : undefined;
+}
+
 export async function stageCopy(o: CopyOpts): Promise<Staged> {
   const prior = process.umask(0o077);
   try {
@@ -127,17 +136,22 @@ async function copyStaged(o: CopyOpts): Promise<Staged> {
   // The instance checkout's two files the settings step reads, under the copy's own `instance` folder.
   const instance = instanceDir(o.from);
   if (instance) {
-    for (const f of ["instance.yaml", "apps.yaml"]) if (existsSync(join(instance, f))) copy(join(instance, f), join(o.to, "instance", f));
+    // apps.yaml declares local modules' apps: with a pinned commit it comes from that commit, beside the modules.
+    for (const f of o.instanceSha ? ["instance.yaml"] : ["instance.yaml", "apps.yaml"]) if (existsSync(join(instance, f))) copy(join(instance, f), join(o.to, "instance", f));
     const env = ["AIDENHQ_INSTANCE_DIR=instance"];
-    const repo = /^\s*AIDENHQ_INSTANCE_REPO=(.*)$/m.exec(existsSync(join(o.from, ".env")) ? readFileSync(join(o.from, ".env"), "utf8") : "")?.[1]?.replace(/^["']|["']$/g, "").trim();
+    const repo = /^\s*AIDENHQ_INSTANCE_REPO=(.*)$/m.exec(existsSync(join(o.from, ".env")) ? readFileSync(join(o.from, ".env"), "utf8") : "")?.[1]?.replace(/^["']|["']$/g, "").trim() || remoteRepo(instance);
     if (repo) env.push(`${INSTANCE_REPO}=${repo}`);
     // The local modules and the agents' instance rules exactly as the pinned commit holds them (never the working tree's edits).
     if (o.instanceSha) {
       if (!/^[0-9a-f]{40}$/.test(o.instanceSha)) throw new Error(`--instance-sha ${o.instanceSha} is not a 40-character sha`);
       rmSync(join(o.to, "instance", "modules"), { recursive: true, force: true });
       rmSync(join(o.to, "instance", "agents"), { recursive: true, force: true });
+      rmSync(join(o.to, "instance", "apps.yaml"), { force: true });
       mkdirSync(join(o.to, "instance"), { recursive: true });
-      const paths = ["modules", "agents"].filter((p) => Bun.spawnSync(["git", "-C", instance, "cat-file", "-e", `${o.instanceSha}:${p}`]).exitCode === 0);
+      // A commit git can't read here (its objects out of reach) fails the copy: it is never staged as an instance without modules.
+      const commit = Bun.spawnSync(["git", "-C", instance, "cat-file", "-e", `${o.instanceSha}^{commit}`], { stdin: "ignore" });
+      if (commit.exitCode !== 0) throw new Error(`the instance checkout can't read commit ${o.instanceSha.slice(0, 12)}: ${commit.stderr.toString().trim().slice(0, 300)}`);
+      const paths = ["modules", "agents", "apps.yaml"].filter((p) => Bun.spawnSync(["git", "-C", instance, "cat-file", "-e", `${o.instanceSha}:${p}`]).exitCode === 0);
       if (paths.length) {
         const tar = Bun.spawnSync(["git", "-C", instance, "archive", "--format=tar", o.instanceSha, "--", ...paths]);
         if (tar.exitCode !== 0) throw new Error(`reading the instance at ${o.instanceSha.slice(0, 12)} failed: ${tar.stderr.toString().trim().slice(0, 300)}`);

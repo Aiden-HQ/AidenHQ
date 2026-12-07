@@ -235,7 +235,7 @@ async function commitLocal(d: CutoverDeps, s: CutoverState): Promise<CutoverStat
   const modules = port.modules.map(({ module, agents, apps, line }) => ({ module, agents, apps, line }));
   const git = await d.legacy.instanceGit();
   if (!git) return { sha: null, made: false, modules, left: modules.map((m) => m.module) };
-  const files = port.modules.filter((m) => m.state !== "kept" && m.manifest).map((m) => `modules/${m.module}/manifest.yaml`);
+  const files = port.modules.filter((m) => m.written).map((m) => `modules/${m.module}/manifest.yaml`);
   const { sha, made } = await git.commit(port.dir, files, `feat(modules): protocol 2 manifests for the local modules (cutover to ${s.to.release})`, s.attempt);
   return { sha, made, modules, left: port.modules.filter((m) => m.state === "needs_agent").map((m) => m.module) };
 }
@@ -261,8 +261,11 @@ async function finish(d: CutoverDeps, s: CutoverState) {
   if (left.length) {
     const facts = await d.legacy.appHost();
     for (const m of left) {
-      const at = await d.core.archiveLocal(m, facts);
-      d.say?.(`cutover: local module ${m.module} stays off; its legacy data is kept in ${at}`);
+      // After the commit point a failed archive is told, never a reason to skip the rest of the finish.
+      await d.core.archiveLocal(m, facts).then(
+        (at) => d.say?.(`cutover: local module ${m.module} stays off; its legacy data is kept in ${at}`),
+        (e: unknown) => d.alerts.alert(said(s, `archive:${m.module}`), `Local module ${m.module} stays off, and its legacy data could not be archived (${why(e)}): it is still where legacy kept it.`),
+      );
     }
   }
   await d.core.exposure().catch((e: unknown) => d.alerts.alert(said(s, "exposure"), `AidenHQ runs on ${s.to.release}, but your board's address could not be carried over (${why(e)}): it is on local for now.`));

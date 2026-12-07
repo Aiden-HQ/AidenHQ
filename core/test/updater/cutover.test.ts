@@ -35,7 +35,7 @@ type World = {
   tailSaw: { ro: boolean; others: number; running: boolean } | null;
   /** The instance checkout's git (null: legacy has none), its commits and the local modules the release's codemod reports. */
   git: { commits: { sha: string; message: string }[]; pushed: string[] } | null;
-  local: { module: string; state: "ported" | "kept" | "needs_agent"; manifest: boolean; apps: string[]; agents: string[]; line: string }[];
+  local: { module: string; state: "ported" | "kept" | "needs_agent"; written: boolean; apps: string[]; agents: string[]; line: string }[];
   /** The instance commit each staging copied the local modules at. */
   stagedAt: (string | undefined)[];
   /** Legacy's instance checkout, and the local modules the final import stage reports it left off. */
@@ -338,9 +338,9 @@ describe("cutover", () => {
     // The final import leaves one more off: its pin did not load.
     t.w.finalLeft = ["notes"];
     t.w.local = [
-      { module: "notes", state: "ported", manifest: true, apps: ["notes"], agents: ["note-taker"], line: "local module notes: ports clean; apps notes" },
-      { module: "legacy-bot", state: "needs_agent", manifest: true, apps: [], agents: ["bot"], line: "local module legacy-bot: needs an agent" },
-      { module: "kept-one", state: "kept", manifest: true, apps: [], agents: [], line: "local module kept-one: already ported, kept" },
+      { module: "notes", state: "ported", written: true, apps: ["notes"], agents: ["note-taker"], line: "local module notes: ports clean; apps notes" },
+      { module: "legacy-bot", state: "needs_agent", written: true, apps: [], agents: ["bot"], line: "local module legacy-bot: needs an agent" },
+      { module: "kept-one", state: "kept", written: false, apps: [], agents: [], line: "local module kept-one: already ported, kept" },
     ];
     const said: string[] = [];
     const s = await cutover({ ...t.deps(), say: (l) => void said.push(l) }, ROOT, opts);
@@ -364,7 +364,7 @@ describe("cutover", () => {
     const t = setup();
     t.w.instance = "/home/owner/aidenhq-instance";
     t.w.git = { commits: [{ sha: "a".repeat(40), message: "settings" }], pushed: [] };
-    t.w.local = [{ module: "notes", state: "ported", manifest: true, apps: [], agents: [], line: "local module notes: ports clean" }];
+    t.w.local = [{ module: "notes", state: "ported", written: true, apps: [], agents: [], line: "local module notes: ports clean" }];
     t.w.fail[FAIL_IN.frozen] = "boom";
     const s = await cutover(t.deps(), ROOT, opts);
     expect(s).toMatchObject({ phase: "rolled_back", settled: true });
@@ -378,7 +378,7 @@ describe("cutover", () => {
   test("an instance checkout without git commits and pushes nothing, and every local module stays off and is archived", async () => {
     const t = setup();
     t.w.instance = "/home/owner/aidenhq-instance";
-    t.w.local = [{ module: "notes", state: "ported", manifest: true, apps: [], agents: [], line: "local module notes: ports clean" }];
+    t.w.local = [{ module: "notes", state: "ported", written: true, apps: [], agents: [], line: "local module notes: ports clean" }];
     const s = await cutover(t.deps(), ROOT, opts);
     expect(s).toMatchObject({ phase: "good", local: { sha: null, made: false, left: ["notes"] } });
     expect(t.w.stagedAt).toEqual([undefined, undefined, undefined]);
@@ -390,7 +390,7 @@ describe("cutover", () => {
     const t = setup();
     t.w.instance = "/home/owner/aidenhq-instance";
     t.w.git = { commits: [{ sha: "a".repeat(40), message: "settings" }], pushed: [] };
-    t.w.local = [{ module: "done", state: "kept", manifest: true, apps: [], agents: [], line: "local module done: already ported, kept" }];
+    t.w.local = [{ module: "done", state: "kept", written: false, apps: [], agents: [], line: "local module done: already ported, kept" }];
     const s = await cutover(t.deps(), ROOT, opts);
     expect(s).toMatchObject({ phase: "good", local: { sha: "a".repeat(40), made: false, left: [] } });
     expect(t.w.log).not.toContain("git.push");
@@ -691,7 +691,7 @@ describe("cutover", () => {
     await cutoverDryRun({ ...t.deps(), say }, ROOT, TARGET);
     expect(said).toContain("dry run: app notes (module notes): carries its volume app-notes_data into the app's /data");
     // Each local module is named with its port's verdict; one that needs an agent never stops the cutover.
-    t.w.local = [{ module: "legacy-bot", state: "needs_agent", manifest: true, apps: ["bot-app"], agents: [], line: "local module legacy-bot: needs an agent (it stays off until its port is finished); apps bot-app: todo calls.as" }];
+    t.w.local = [{ module: "legacy-bot", state: "needs_agent", written: true, apps: ["bot-app"], agents: [], line: "local module legacy-bot: needs an agent (it stays off until its port is finished); apps bot-app: todo calls.as" }];
     expect(await cutoverDryRun({ ...t.deps(), say }, ROOT, TARGET)).toEqual([]);
     expect(said).toContain("dry run: local module legacy-bot: needs an agent (it stays off until its port is finished); apps bot-app: todo calls.as");
     expect(t.w.core.copied).toEqual([]);

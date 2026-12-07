@@ -99,7 +99,7 @@ test("the import pins each clean module at the instance commit, keeps the rest o
   sh(instance, "git", "commit", "-q", "-m", "legacy");
   const scratch = temp("scratch-");
   const ported = portLocalModules(instance, scratch, OFFICIAL);
-  for (const m of ported.filter((x) => x.state !== "kept" && x.manifest)) cpSync(join(scratch, "modules", m.module, "manifest.yaml"), join(instance, "modules", m.module, "manifest.yaml"));
+  for (const m of ported.filter((x) => x.written)) cpSync(join(scratch, "modules", m.module, "manifest.yaml"), join(instance, "modules", m.module, "manifest.yaml"));
   sh(instance, "git", "add", "-A");
   sh(instance, "git", "commit", "-q", "-m", "cutover");
   const sha = sh(instance, "git", "rev-parse", "HEAD");
@@ -185,4 +185,42 @@ test("a heartbeat of some hours keeps its interval; one that does not divide the
   const odd = temp("inst-");
   write(odd, { "modules/odd/module.yaml": `name: odd\ntitle: Odd\ndescription: Odd.\n${agent("5")}`, "modules/odd/agents/bot/AGENTS.md": "Hi." });
   expect(portLocalModules(odd, temp("scratch-"), OFFICIAL).map((m) => m.state)).toEqual(["needs_agent"]);
+});
+
+test("legacy's plain-English schedules become the cron lines legacy ran; one cron can't say needs an agent", async () => {
+  const instance = temp("inst-");
+  const mod = (name: string, schedules: string) =>
+    `name: ${name}\ntitle: T\ndescription: T.\nagents:\n  ${name}-bot:\n    name: Bot\n    title: A bot.\n    description: A bot.\nroutines:\n  tick:\n    title: Tick\n    agent: ${name}-bot\n    description: Tick.\n    schedules:\n${schedules}`;
+  write(instance, {
+    "modules/clock/module.yaml": mod("clock", "      - { schedule: every Monday at 9:15, timezone: Asia/Dubai, label: weekly }\n      - { cron: every Tuesday at 9:15, timezone: Asia/Dubai }\n      - { schedule: 'every Friday at 5:30, 12:00 and 16:00', timezone: Asia/Dubai, label: '' }\n"),
+    "modules/clock/agents/clock-bot/AGENTS.md": "Hi.",
+    "modules/odd/module.yaml": mod("odd", "      - { schedule: every other day at 9 }\n"),
+    "modules/odd/agents/odd-bot/AGENTS.md": "Hi.",
+  });
+  const scratch = temp("scratch-");
+  expect(portLocalModules(instance, scratch, OFFICIAL).map((m) => [m.module, m.state])).toEqual([["clock", "ported"], ["odd", "needs_agent"]]);
+  const clock = Bun.YAML.parse(readFileSync(join(scratch, "modules/clock/manifest.yaml"), "utf8")) as { routines: { tick: { schedules: unknown[] } } };
+  expect(clock.routines.tick.schedules).toEqual([
+    { schedule: "15 9 * * 1", timezone: "Asia/Dubai", label: "weekly" },
+    { schedule: "15 9 * * 2", timezone: "Asia/Dubai" },
+    { schedule: "30 5 * * 5", timezone: "Asia/Dubai", label: "schedule-3#1" },
+    { schedule: "0 12,16 * * 5", timezone: "Asia/Dubai", label: "schedule-3#2" },
+  ]);
+  // The converted module loads in the core: its routine's lines are one zone, and none fire together.
+  rmSync(join(scratch, "modules/odd"), { recursive: true });
+  const w = await world({});
+  cleanups.push(() => w.close());
+  await w.agent("chief-of-staff");
+  const run = temp("run-");
+  await loadModules(w.core.store, w.ws, { official: temp("official-"), local: join(scratch, "modules") }, { settings: { get: () => undefined }, bundles: { lib: run, out: join(run, "bundles"), sdk: join(run, "sdk.js"), builder: join(run, "bundle.ts") }, sandbox: { unavailable: "no worker" }, decl: { seed: seedDefault, timezone: "UTC", now: () => new Date() } });
+  expect(await w.q("select name, state, why from core.modules where workspace_id = $1 and name = 'clock'", [w.ws])).toEqual([{ name: "clock", state: "loaded", why: null }]);
+  expect((await w.q("select cron from core.schedules where workspace_id = $1 and module = 'clock' order by key", [w.ws])).map((r) => r.cron)).toEqual(["15 9 * * 1", "15 9 * * 2", "30 5 * * 5", "0 12,16 * * 5"]);
+});
+
+test("an apps.yaml app a hand-ported manifest doesn't declare makes the module need an agent", () => {
+  const instance = temp("inst-");
+  write(instance, { ...LEGACY, "modules/digest/manifest.yaml": "protocol: 2\nname: digest\ntitle: Digest\ndescription: Ported by hand, without its app.\n" });
+  const digest = portLocalModules(instance, temp("scratch-"), OFFICIAL).find((m) => m.module === "digest");
+  expect(digest).toMatchObject({ state: "needs_agent", written: false });
+  expect(digest?.findings.map((f) => f.message)).toEqual(["apps.yaml declares digest, which the hand-ported manifest.yaml does not"]);
 });

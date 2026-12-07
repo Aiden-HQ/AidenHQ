@@ -1,4 +1,4 @@
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, realpathSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { parseManifest, type Manifest } from "@aidenhq/core-sdk";
@@ -20,8 +20,8 @@ import type { Counts, StepCtx } from "./step.ts";
 
 /** `ported`: the codemod wrote a manifest that loads; `kept`: the instance had its manifest already and it loads; `needs_agent`: neither. */
 export type LocalState = "ported" | "kept" | "needs_agent";
-/** `manifest`: the scratch copy holds its manifest.yaml (the codemod wrote one, or the instance had it): what the cutover commits. */
-export type LocalModule = { module: string; state: LocalState; manifest: boolean; findings: Finding[]; problems: string[]; apps: string[]; agents: string[] };
+/** `written`: the codemod wrote its manifest.yaml in the scratch copy (never a hand-written one): what the cutover commits. */
+export type LocalModule = { module: string; state: LocalState; written: boolean; findings: Finding[]; problems: string[]; apps: string[]; agents: string[] };
 
 /** Where a needs-agent module's legacy data is kept on the host (`<data>/legacy-archive/`, shared with the census's archive). */
 export const LOCAL_ARCHIVE = "legacy-archive/local-modules";
@@ -54,9 +54,10 @@ const readYaml = (file: string): unknown => {
  * module of its name, else `<name>-app` when an official module holds that name, in the scratch copy's module.yaml. Its
  * `share` and `panel` were the owner's settings, which legacy's compiled registry carries (apps.ts `legacyApps`).
  */
-function moveAppsYaml(instance: string, modules: string, official: Set<string>): void {
+function moveAppsYaml(instance: string, modules: string, official: Set<string>): Map<string, string[]> {
+  const added = new Map<string, string[]>();
   const file = join(instance, "apps.yaml");
-  if (!existsSync(file)) return;
+  if (!existsSync(file)) return added;
   const parsed: unknown = Bun.YAML.parse(readFileSync(file, "utf8"));
   const list = isObj(parsed) && Array.isArray(parsed.apps) ? parsed.apps : [];
   for (const e of list) {
@@ -75,7 +76,9 @@ function moveAppsYaml(instance: string, modules: string, official: Set<string>):
     apps.add(doc.createNode(app));
     mkdirSync(join(modules, name), { recursive: true });
     writeFileSync(at, doc.toString({ lineWidth: 0 }));
+    added.set(name, [...(added.get(name) ?? []), e.name]);
   }
+  return added;
 }
 
 /**
@@ -92,13 +95,13 @@ export function portLocalModules(instance: string, scratch: string, official: st
   mkdirSync(to, { recursive: true });
   if (existsSync(from)) cpSync(from, to, { recursive: true, verbatimSymlinks: true });
   const officialNames = new Set(existsSync(official) ? readdirSync(official) : []);
-  moveAppsYaml(instance, to, officialNames);
+  const fromAppsYaml = moveAppsYaml(instance, to, officialNames);
   const out: LocalModule[] = [];
   for (const module of readdirSync(to).sort()) {
     const dir = join(to, module);
     if (!NAME.test(module)) continue;
     if (isLink(dir)) {
-      out.push({ module, state: "needs_agent", manifest: false, findings: [{ level: "invalid", path: `modules/${module}`, line: undefined, message: "the module folder is a link", fix: "replace it with a real folder" }], problems: [], apps: [], agents: [] });
+      out.push({ module, state: "needs_agent", written: false, findings: [{ level: "invalid", path: `modules/${module}`, line: undefined, message: "the module folder is a link", fix: "replace it with a real folder" }], problems: [], apps: [], agents: [] });
       continue;
     }
     const had = existsSync(join(dir, "manifest.yaml"));
@@ -114,7 +117,15 @@ export function portLocalModules(instance: string, scratch: string, official: st
     const legacy = readYaml(join(dir, "module.yaml"));
     const manifest = readYaml(join(dir, "manifest.yaml"));
     const src = isObj(manifest) ? manifest : isObj(legacy) ? legacy : {};
-    out.push({ module, state, manifest: existsSync(join(dir, "manifest.yaml")), findings, problems: [], apps: appNames(src.apps), agents: names(src.agents) });
+    // A hand-ported manifest is kept as it is: an apps.yaml app it doesn't declare would be lost, so the module needs an agent.
+    const missing = had ? (fromAppsYaml.get(module) ?? []).filter((a) => !appNames(src.apps).includes(a)) : [];
+    if (missing.length) {
+      state = "needs_agent";
+      // Named in its inventory (the report, the archive), never declared as runnable.
+      src.apps = [...(Array.isArray(src.apps) ? src.apps : []), ...missing.map((name) => ({ name }))];
+      findings = [...findings, { level: "todo", path: "apps", line: undefined, message: `apps.yaml declares ${missing.join(", ")}, which the hand-ported manifest.yaml does not`, fix: "add each to the manifest's apps" }];
+    }
+    out.push({ module, state, written: !had && existsSync(join(dir, "manifest.yaml")), findings, problems: [], apps: appNames(src.apps), agents: names(src.agents) });
   }
   // The modules checked together, as the loader reads them: one that names another's broken agent, skill or source fails too.
   for (const p of checkLocalModules(to, official).problems) {
@@ -124,6 +135,26 @@ export function portLocalModules(instance: string, scratch: string, official: st
     m.state = "needs_agent";
   }
   return out;
+}
+
+/**
+ * The instance as its HEAD commit holds it (its `modules/`, `agents/` and `apps.yaml`, unpacked into `into`), so the port reads
+ * exactly what the cutover's commit builds on and pins, never an uncommitted edit; the checkout itself when it is not under git.
+ */
+export function instanceAtHead(instance: string, into: string): string {
+  const git = (args: string[]) => Bun.spawnSync(["git", "-C", instance, ...args], { stdin: "ignore" });
+  // Only the instance's own repository: a folder inside some other checkout is read as it is.
+  const top = git(["rev-parse", "--show-toplevel"]);
+  if (top.exitCode !== 0 || realpathSync(top.stdout.toString().trim()) !== realpathSync(instance)) return instance;
+  if (git(["rev-parse", "--verify", "-q", "HEAD^{commit}"]).exitCode !== 0) return instance;
+  const paths = ["modules", "agents", "apps.yaml"].filter((p) => git(["cat-file", "-e", `HEAD:${p}`]).exitCode === 0);
+  mkdirSync(into, { recursive: true });
+  if (!paths.length) return into;
+  const tar = git(["archive", "--format=tar", "HEAD", "--", ...paths]);
+  if (tar.exitCode !== 0) throw new Error(`reading the instance's HEAD failed: ${tar.stderr.toString().trim().slice(0, 300)}`);
+  const x = Bun.spawnSync(["tar", "-x", "-C", into], { stdin: tar.stdout });
+  if (x.exitCode !== 0) throw new Error(`unpacking the instance's HEAD failed: ${x.stderr.toString().trim().slice(0, 300)}`);
+  return into;
 }
 
 /** One line per module for the dry run and the verb's log: "ports clean" or "needs an agent", with its apps. */
@@ -139,6 +170,7 @@ export function localLine(m: LocalModule): string {
 const ModulesJson = z.array(z.object({ name: z.string(), enabled: z.boolean() }));
 /** The agent that builds agents finishes a port; without it, the chief of staff (who delegates). */
 const BUILDER = "architect";
+const BUILDER_MODULE = "agent-builder";
 const CHIEF = "chief-of-staff";
 
 const envOf = (root: string, key: string): string | undefined => {
@@ -163,13 +195,14 @@ export async function localModulesFinal(ctx: StepCtx): Promise<Counts> {
   const ported = portLocalModules(instance, scratch, officialDir());
   counts.legacy = ported.length;
   const sha = envOf(ctx.src.root, INSTANCE_SHA);
-  const repo = envOf(ctx.src.root, INSTANCE_REPO) ?? "instance";
+  const repo = envOf(ctx.src.root, INSTANCE_REPO);
   const legacyOn = new Map((readJson(join(ctx.src.root, "config/modules.json"), ModulesJson) ?? []).map((m) => [m.name, m.enabled]));
   const left: { m: LocalModule; why: string }[] = [];
   const pinned: { m: LocalModule; source: Source }[] = [];
   for (const m of ported) {
     if (m.state === "needs_agent") left.push({ m, why: "it does not port clean" });
     else if (!sha) left.push({ m, why: "the instance checkout is not a git repository, so there is no commit to pin it at" });
+    else if (!repo) left.push({ m, why: "the instance repository's owner/name is not known (legacy's .env has no AIDENHQ_INSTANCE_REPO and its checkout no origin remote), so there is nothing to pin it to" });
     else if (!ctx.localPins) left.push({ m, why: "this kernel keeps no module pin store" });
     else {
       const got = ctx.localPins.place(m.module, { module: join(instance, "modules", m.module), rules: join(instance, "agents") });
@@ -204,7 +237,8 @@ export async function localModulesFinal(ctx: StepCtx): Promise<Counts> {
       for (const app of m.apps) await listed(tx, ctx.ws, "final", { kind: "app", ref: app, why: `not running yet: its local module ${m.module} stays off until its port is finished (${why})` });
     });
   }
-  if (left.length) await fileTask(ctx, left);
+  // The agent that builds agents, when legacy ran its module (settingsFinal applies that later in this stage).
+  if (left.length) await fileTask(ctx, left, legacyOn.get(BUILDER_MODULE) !== false);
   return counts;
 }
 
@@ -225,7 +259,7 @@ async function pin(ctx: StepCtx, name: string, source: Source, on: boolean): Pro
 }
 
 /** One task for every local module left off, assigned to the agent that builds agents, keyed so a repeated stage files it once. */
-async function fileTask(ctx: StepCtx, left: { m: LocalModule; why: string }[]): Promise<void> {
+async function fileTask(ctx: StepCtx, left: { m: LocalModule; why: string }[], builderOn: boolean): Promise<void> {
   if (!ctx.work) return;
   const work = ctx.work;
   const lines = left.map(({ m, why }) => {
@@ -242,7 +276,7 @@ async function fileTask(ctx: StepCtx, left: { m: LocalModule; why: string }[]): 
     ...lines,
   ].join("\n").slice(0, 20_000);
   await ctx.store.tx(async (tx) => {
-    const { rows } = await tx.query("select id, key from core.agents where workspace_id = $1 and key = any($2) and enabled", [ctx.ws, [BUILDER, CHIEF]]);
+    const { rows } = await tx.query("select id, key from core.agents where workspace_id = $1 and key = any($2) and enabled", [ctx.ws, builderOn ? [BUILDER, CHIEF] : [CHIEF]]);
     const agent = (rows.find((r) => r.key === BUILDER) ?? rows.find((r) => r.key === CHIEF))?.id;
     if (!agent) return;
     await createTask({ ...work, tx, ws: ctx.ws }, {

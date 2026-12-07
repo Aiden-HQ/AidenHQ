@@ -19,6 +19,8 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   retired key with the file, line and fix. The codemod itself is `core/src/cutover/port-module.ts`: the cutover runs it on every
   install's own local modules (`core/src/cutover/local-modules.ts`: committed to the instance repository, pinned when they port
   clean, left off with one task to the Architect when not), so it stays until every install has passed the checkpoint release.
+  Legacy's plain-English schedules become the cron lines legacy ran there (`core/src/cutover/port-schedule.ts`, checkpoint code:
+  the core itself takes cron only).
   `bun run test:modules` runs it and the completeness gate
   (`test/gate/modules-complete.test.ts`: every legacy module has a row, ported, owned or retired; `core/modules/defaults.json`
   is the default bundle).

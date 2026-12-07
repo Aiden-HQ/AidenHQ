@@ -45,7 +45,7 @@ const AGENT_KEY = MODULE_NAME;
 export const StageOut = z.object({ report: z.object({ listed: z.array(z.object({ kind: z.string(), ref: z.string() }).loose()) }).loose() }).loose();
 /** `aidenhq import --local-modules`: each local module of legacy's instance checkout, whether it ports clean, and its line. */
 export const LocalPortOut = z.object({
-  modules: z.array(z.object({ module: z.string().regex(MODULE_NAME), state: z.enum(["ported", "kept", "needs_agent"]), manifest: z.boolean(), apps: z.array(z.string()), agents: z.array(z.string().regex(AGENT_KEY)), line: z.string() }).loose()),
+  modules: z.array(z.object({ module: z.string().regex(MODULE_NAME), state: z.enum(["ported", "kept", "needs_agent"]), written: z.boolean(), apps: z.array(z.string()), agents: z.array(z.string().regex(AGENT_KEY)), line: z.string() }).loose()),
 });
 export type LocalPortOut = z.infer<typeof LocalPortOut>;
 /** Where a local module left off keeps its legacy data, under the core's data folder (the census's archive root too). */
