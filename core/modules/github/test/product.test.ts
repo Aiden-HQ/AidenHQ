@@ -69,6 +69,13 @@ test("the posted report (signed after the hook) still carries its normalised fin
   expect(carriesFingerprint(posted, "product-bug:runner-rebase")).toBe(false);
 });
 
+test("the returned arguments carry no raw evidence, so the reviewer never sees a value the scrub rewrote", async () => {
+  // What the reviewer reads is the returned arguments: the original evidence (a token, a private host) must not survive there.
+  const args = await issue.args!({ fingerprint: "product-bug:boot-loop", title: "Boot loop", body: `key ${"gh" + "p_" + "x".repeat(36)} on acme-internal.example`, evidence: { ...EVIDENCE, log: "GET https://acme-internal.example/health" } }, ctxOf({ terms: ["acme-internal.example"] }), false);
+  expect(String(args.body)).toContain("key [redacted] on [redacted]");
+  expect(JSON.stringify(args)).not.toMatch(/acme-internal|ghp_/);
+});
+
 test("the plan opens the issue with the scrubbed title and body and the normalised fingerprint as its marker", async () => {
   const args = await issue.args!(
     { fingerprint: "product-bug:Runner_Rebase asks", title: "Boot loop on Alpha", body: "Seen on acme-internal.example.", evidence: EVIDENCE },

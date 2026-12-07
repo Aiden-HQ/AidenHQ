@@ -180,16 +180,18 @@ export const productWrites: Record<string, Write> = {
     async (a, { ctx }) => {
       const { repo, terms } = await product(ctx);
       const fingerprint = normaliseFingerprint(a.fingerprint);
+      // Each field is scrubbed on its own: a key block the rewrite misses runs to the end of the text it is given, so
+      // scrubbing the report whole would take the other evidence with it. What is returned is what the reviewer reads.
       const title = scrubText(a.title, terms);
-      // The report's own text is scrubbed before the origin and fingerprint are appended: a key block the scrub rewrites
-      // runs to the end of the text it is given, and must not take the marker that later reports dedupe on with it.
-      const report = scrubText(reportBody(a), terms);
+      const text = scrubText(a.body, terms);
+      const evidence = { ...a.evidence, reproduction: scrubText(a.evidence.reproduction, terms), log: scrubText(a.evidence.log, terms) };
+      const report = reportBody({ ...a, title, body: text, evidence });
       const body = `${report}\n\nOrigin: ${await originOf(ctx)}\n\n${fingerprint}`;
       // The raw fingerprint too: normalising `product-bug:192.168.1.10-unreachable` would hide the address from the IP check.
       const hits = scrubProblems([a.fingerprint, fingerprint, title, body].join("\n"), terms);
       if (hits.length) throw new Refused(`owner data can't go into a public issue; redact these and file again: ${hits.join("; ")}`);
       if (a.comments_on !== undefined) commentsOnTarget(repo[0], repo[1], a.comments_on);
-      return { ...a, fingerprint, title, body };
+      return { ...a, fingerprint, title, body, evidence };
     },
   ),
 };

@@ -110,10 +110,12 @@ export function upstreamReport(
 ): { fingerprint: string; title: string; body: string } {
   const hex = (s: string) => (/^[0-9a-f]{12}$/.test(s) ? s : "unknown");
   const fingerprint = normaliseFingerprint(a.fingerprint);
+  // Each field is scrubbed on its own: a key block the rewrite misses runs to the end of the text it is given, so scrubbing
+  // the report whole would take the other evidence with it.
   const title = scrubText(a.title, terms);
-  // The report's own text is scrubbed before the origin is appended: a key block the scrub rewrites runs to the end of the
-  // text it is given, and must not take the origin and the marker later reports dedupe on with it.
-  const body = `${scrubText(reportBody(a), terms)}\n\nOrigin: instance=${hex(origin.instance)} agent=${hex(origin.agent)}`;
+  const text = scrubText(a.body, terms);
+  const evidence = { ...a.evidence, reproduction: scrubText(a.evidence.reproduction, terms), log: scrubText(a.evidence.log, terms) };
+  const body = `${reportBody({ ...a, title, body: text, evidence })}\n\nOrigin: instance=${hex(origin.instance)} agent=${hex(origin.agent)}`;
   // The raw fingerprint too: normalising `product-bug:192.168.1.10-unreachable` would hide the address from the IP check.
   const hits = scrubProblems([a.fingerprint, fingerprint, title, body].join("\n"), terms);
   if (hits.length) throw new Error(`owner data can't go into a public issue; redact these and file again: ${hits.join("; ")}`);
