@@ -1,4 +1,5 @@
 import { clipText, defineModule } from "@aidenhq/core-sdk";
+import legacyImport from "./legacy-import.ts";
 
 // A notice on the owner's phone and desktop: the plan names `all` of the owner's devices, and the kernel fixes that to
 // each stored subscription, encrypts the payload and signs VAPID itself, so this code never sees a device's keys or
@@ -6,6 +7,7 @@ import { clipText, defineModule } from "@aidenhq/core-sdk";
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 export default defineModule({
+  ops: { legacy_import: legacyImport },
   plans: {
     push: {
       send_notice: (input) => {
