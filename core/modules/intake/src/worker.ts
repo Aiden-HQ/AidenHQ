@@ -1,4 +1,5 @@
 import { defineModule, objectSchema } from "@aidenhq/core-sdk";
+import legacyImport from "./legacy-import.ts";
 import { handle } from "./subscriber.ts";
 import { BATCH_ITEMS, DAY0_MAX, intakeTools, OUTCOMES } from "./tools.ts";
 
@@ -51,6 +52,7 @@ export default defineModule({
   tools: { intake: intakeTools },
   hooks: { tools: () => DECLARED },
   ops: {
+    legacy_import: legacyImport,
     // `subscriber:intake.<handler>`, the handler each `subscribes` entry names.
     subscriber: (rest, input, ctx) => handle(rest.startsWith("intake.") ? rest.slice("intake.".length) : rest, input, ctx),
   },

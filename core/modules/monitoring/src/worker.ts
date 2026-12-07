@@ -1,4 +1,5 @@
 import { defineModule, str, type HostApi } from "@aidenhq/core-sdk";
+import legacyImport from "./legacy-import.ts";
 import { alertKey, isCritical, noticeFor, parseAlerts, taskFor, type Alert } from "./alerts.ts";
 
 // The monitoring module's worker: the `alerts` source (Alertmanager polled through the module's own service), the
@@ -122,6 +123,7 @@ export default defineModule({
     },
   },
   ops: {
+    legacy_import: legacyImport,
     source,
     subscriber: (rest, input, ctx) => {
       if (rest !== "monitoring.on_alert") throw new Error(`monitoring has no subscriber ${rest}`);

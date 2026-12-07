@@ -2,9 +2,10 @@
 // (granted to the PR reviewer), an answer to a finding, and the owner's dismissal.
 import { text, type HostApi } from "@aidenhq/core-sdk";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
-import { ENGINES, readConfig, type Entry } from "./config.ts";
+import { CATALOG, described, detect, whyNot, type Mode } from "./catalog.ts";
+import { ENGINES, label, readConfig, type Entry } from "./config.ts";
 import { answer, dismiss, FINDING_ID, SLUG } from "./findings.ts";
-import { verdict } from "./rubric.ts";
+import { verdict, waitsOn } from "./rubric.ts";
 import { readSetting } from "./settings.ts";
 import { announce, headOf } from "./status.ts";
 import { factsFor, failRun, recordReview, runHead, settlePost } from "./state.ts";
@@ -34,7 +35,13 @@ export async function gate(input: unknown, ctx: HostApi) {
   if (!/^[0-9a-f]{7,64}$/.test(head)) throw new Error("give the head's sha");
   const cfg = await config(ctx);
   const entry: Entry | undefined = cfg.repos.find((r) => r.repo === at.repo);
-  return ctx.db.tx(async (tx) => verdict(await factsFor(tx, entry, at, head, cfg.errors)));
+  const facts = await ctx.db.tx((tx) => factsFor(tx, entry, at, head, cfg.errors));
+  // An opening review the head owes but nobody queued (a combo added since) is queued by announcing the head: the gate's advice, "it starts by itself", then holds.
+  if (ctx.call.bound && facts.watched && facts.seen === head && facts.tier) {
+    const missing = waitsOn(facts.tier.cfg, facts.rounds, facts.runs, head).missing;
+    if (missing.length) await announce(ctx, { ...at, head }, `owed:${missing.map(label).join(",")}`);
+  }
+  return verdict(facts);
 }
 
 export const codeReviewConfig = async (_a: unknown, ctx: HostApi) => {
@@ -56,6 +63,18 @@ export const codeReviewCombos = async (a: unknown, ctx: HostApi) => {
   const c = files.length > TOO_MANY_FILES ? tooMany(files.length) : classify(factsOf(files, { author: authorKind("", "MEMBER"), base, repo_class: entry.repo_class }), entry.rules);
   const mandatory = (l: { engine: string; model: string; effort: string; mandatory: boolean }[]) => l.filter((x) => x.mandatory).map(({ engine, model, effort }) => ({ engine, model, effort }));
   return { tier: c.tier, ignore: entry.ignore, on_open: mandatory(entry.tiers[c.tier].on_open), on_push: mandatory(entry.tiers[c.tier].on_push) };
+};
+
+/** Every ready-made reviewer a repo review may tick, in the board's words. */
+export const codeReviewCatalog = async () => ({ options: CATALOG.map(described) });
+
+/** The options a repo's paths fit, which are ticked by default and why each other one cannot run. */
+export const codeReviewAvailable = async (a: unknown) => {
+  const paths = isMap(a) && Array.isArray(a.paths) ? a.paths.filter((p): p is string => typeof p === "string") : undefined;
+  if (!paths) throw new Error("give paths: the repo's file paths");
+  const mode: Mode = isMap(a) && a.mode === "continuous" ? "continuous" : "one_off";
+  const fit = detect(paths, CATALOG, mode);
+  return { mode, available: fit.available.map(described), recommended: fit.recommended, unavailable: CATALOG.flatMap((o) => { const why = whyNot(o, paths, mode); return why ? [{ id: o.id, why }] : []; }) };
 };
 
 export const codeReviewFindings = async (a: unknown, ctx: HostApi) => {

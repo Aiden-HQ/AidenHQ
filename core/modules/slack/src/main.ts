@@ -1,12 +1,13 @@
 import { defineModule, type HostApi, type PlanResult } from "@aidenhq/core-sdk";
 import { MANIFESTS } from "./app-manifests.ts";
 import { toSlackMrkdwn } from "./mrkdwn.ts";
+import { ownerOf, sourceOp } from "./live.ts";
 import { handle } from "./owner.ts";
 
 // The Slack bot's code on the new core: `slack_post` and `send_notice` are plans the kernel checks and sends over the
 // `slack_bot` connection (the pasted xoxb token), the owner's app is created by an owner write on `slack_config` (the
-// pasted App Configuration Token), and the bound channels' context and memory live in the module's own schema. Socket
-// Mode, events, `/aiden` and pairing are phase 4's: they fill `owner` and `bindings`.
+// pasted App Configuration Token), and the bound channels' context and memory live in the module's own schema. The owner
+// is the kernel's pairing (src/live.ts); the source (src/source.ts) reads Slack and takes its events.
 
 const POST_CHANNEL = /^[CGDU][A-Z0-9]{6,}$/;
 const BOUND_CHANNEL = /^[CG][A-Z0-9]{6,}$/;
@@ -47,12 +48,11 @@ const alertBlocks = (text: string) => [
   { type: "section", text: { type: "mrkdwn", text: text.slice(0, NOTICE_SECTION_MAX) } },
 ];
 
-// A notice to the owner's own command channel (the DM phase 4's pairing records). Agent text is escaped to a small
+// A notice to the owner's own command channel (the DM the owner paired in). Agent text is escaped to a small
 // mrkdwn subset, so it can't form links, mentions or broadcasts; options, when a notice has them, read as a list.
 async function sendNotice(input: unknown, ctx: HostApi): Promise<PlanResult> {
   const a = argsOf(input);
-  const { rows } = await ctx.db.query("select channel from owner limit 1");
-  const channel = rows[0] && typeof rows[0].channel === "string" ? rows[0].channel : "";
+  const channel = (await ownerOf(ctx)).channel ?? "";
   if (!channel) throw new Refused("no owner is paired with the Slack bot yet");
   const questions = Array.isArray(a.questions) ? a.questions.filter((q): q is string => typeof q === "string") : [];
   const words = [str(a, "text") ?? "", ...questions.map((q, i) => `${i + 1}. ${q}`)].join("\n");
@@ -160,8 +160,7 @@ async function channelMemory(input: unknown, ctx: HostApi) {
 }
 
 async function slackOwner(_input: unknown, ctx: HostApi) {
-  const { rows } = await ctx.db.query("select user_id from owner limit 1");
-  return { user_id: rows[0] && typeof rows[0].user_id === "string" ? rows[0].user_id : null };
+  return { user_id: (await ownerOf(ctx)).user ?? null };
 }
 
 const CHANNEL_ID = { type: "string", pattern: "^[CG][A-Z0-9]{6,}$", description: "a channel id, e.g. C0123ABCD" };
@@ -213,6 +212,7 @@ export default defineModule({
   ops: {
     // `subscriber:slack.<handler>`, the handler the `subscribes` entry names (the owner's presses, src/owner.ts).
     subscriber: (rest, input, ctx) => handle(rest.startsWith("slack.") ? rest.slice("slack.".length) : rest, input, ctx),
+    source: sourceOp,
   },
   plans: {
     slack_bot: { slack_post: slackPost, send_notice: sendNotice },

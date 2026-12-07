@@ -31,7 +31,7 @@ why in your closing note.
    recurring meeting's running notes): extract only the section dated the match's `date`. An `unscheduled: true` item had no
    calendar event: its `user_note` is the owner's own reply, trusted for who and what, and any action it names for the owner is
    theirs; the transcript never overrides it. Empty (the read succeeded with no usable text): call `meeting_publish` with only
-   `source_id`, which writes a "no content captured" stub note. A document you cannot extract: `source_mark_failed` with why.
+   `source_id`, which writes a "no content captured" stub note. A document you cannot extract: `source_mark_failed` with why. A read that says `draft_kept` has an extraction already kept for this revision: call `meeting_publish` with only `source_id` and skip extracting.
 5. **Publish:** `meeting_publish` with `source_id` and `extraction`. An `unscheduled` item also passes a short `title`, names
    spelled as in the owner's note.
 6. Finish with counts (new, matched, needing the owner, published, failed); no transcript content. A Meet document run

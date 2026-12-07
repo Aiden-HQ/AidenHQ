@@ -225,7 +225,7 @@ async function read(input: unknown, ctx: HostApi): Promise<Dict> {
   const s = await source(ctx.db.query, a.source_id);
   if (!s) refuse(`no source ${a.source_id}`);
   const offset = a.offset ?? 0;
-  const page = (chunk: string) => ({ source_id: s.id, total_chars: s.content.length, offset, next_offset: offset + chunk.length < s.content.length ? offset + chunk.length : null, notice: UNTRUSTED, content: fence(chunk, `drive:${s.id}`) });
+  const page = (chunk: string) => ({ source_id: s.id, total_chars: s.content.length, offset, next_offset: offset + chunk.length < s.content.length ? offset + chunk.length : null, notice: UNTRUSTED, content: fence(chunk, `drive:${s.id}`), ...(s.draft ? { draft_kept: true } : {}) });
   let chunk = s.content.slice(offset, offset + READ_PAGE);
   while (chunk.length > 100 && JSON.stringify(page(chunk)).length > PAGE_BUDGET) chunk = chunk.slice(0, Math.floor(chunk.length * 0.9));
   // Never end a page on half a surrogate pair.
@@ -438,6 +438,8 @@ async function publish(input: unknown, ctx: HostApi): Promise<Dict> {
     let x: Extraction;
     if (a.extraction) x = a.extraction;
     // A meeting already published keeps its extraction: an empty companion document never replaces it with a stub.
+    // The draft a legacy import kept for this very revision: it is newer than the meeting's stored extraction (which stays the baseline for keys).
+    else if (s.draft) x = s.draft;
     else if (m.extraction) x = m.extraction;
     else if (!hasUsableText(s.content)) x = stubExtraction();
     else refuse("an extraction is required for the first publish");
@@ -445,6 +447,8 @@ async function publish(input: unknown, ctx: HostApi): Promise<Dict> {
     x = { ...x, actions: keyedActions(withoutKeys(x).actions, m.extraction?.actions ?? []) };
     const title = m.id.startsWith(UNSCHEDULED) && a.title ? inline(a.title).slice(0, 120) : m.title;
     await setStatus(q, s.id, "processed");
+    // A kept draft is spent once its revision is published.
+    if (s.draft) await q("update sources set draft = null where id = $1", [s.id]);
     // The file's earlier published revisions are now this one.
     await q("update sources set status = 'superseded' where file_id = $1 and seq < $2 and status in ('matched', 'processed')", [s.file_id, s.seq]);
     // A meeting only the file's older revisions held up (they matched another occurrence) retires with them, whenever those
