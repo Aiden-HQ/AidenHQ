@@ -37,7 +37,10 @@ function rig(extra: Record<string, unknown> = {}, seed?: (dir: string) => void) 
     if (reviews) return world.reviews[Number(reviews[1])] ?? [];
     return [];
   };
+  // Repos whose every read GitHub's edge refuses (a 502): a whole pass for that repo fails, as during GitHub's 5xx flakiness.
+  const fail = new Set<string>();
   const gh = async (_m: string, path: string, _b?: unknown, o: { etag?: string } = {}) => {
+    if (fail.has(/^\/repos\/([^/]+\/[^/?]+)/.exec(path)?.[1] ?? "")) return { status: 502, body: { message: "Bad Gateway" } };
     const b = body(path);
     const etag = `"${createHash("sha1").update(JSON.stringify(b ?? null)).digest("hex")}"`;
     calls.push(`${o.etag === etag ? 304 : 200} ${path.split("?")[0]}`);
@@ -67,7 +70,7 @@ function rig(extra: Record<string, unknown> = {}, seed?: (dir: string) => void) 
   const seen: any[] = [];
   let connected = true;
   const feed = createFeed({ gh: gh as any, cacheDir: dir, kernel, events, managed: async () => { if (!connected) throw new Error("GitHub isn't connected"); return [R]; }, kindOf: async () => "owner", member: async (_w: string, a: string) => a === "OWNER" || a === "MEMBER", hooks: [(e) => void seen.push(e)], now: () => t, ...extra });
-  return { feed, world, calls, sent, scopes, seen, dir, connect: (c: boolean) => void (connected = c), tick: (ms: number) => void (t += ms), kernel: (up: boolean) => void (kernelUp = up), answer: (a: typeof answer) => void (answer = a), shape: (f: typeof shape) => void (shape = f), at: () => new Date(t).toISOString() };
+  return { feed, world, calls, sent, scopes, seen, dir, fail, connect: (c: boolean) => void (connected = c), tick: (ms: number) => void (t += ms), kernel: (up: boolean) => void (kernelUp = up), answer: (a: typeof answer) => void (answer = a), shape: (f: typeof shape) => void (shape = f), at: () => new Date(t).toISOString() };
 }
 
 test("baseline, changes as typed events, 304s when quiet, and an outbox that waits for the kernel", async () => {
@@ -502,4 +505,39 @@ test("a PR opened and merged between two polls with the issue event a second aft
   assert.equal(closes.length, 1, "one close is announced");
   assert.equal(closes[0].data.merged, true, "with the merge the event and the PR's own close time agree on");
   assert.equal(closes[0].data.merge_sha, "9".repeat(40));
+});
+
+test("one repo's read answering 502 throughout keeps its last good snapshot and is named alone; the other repo's pass completes", async () => {
+  const O = "acme/other";
+  const rows: { scope: string; ok: boolean; text: string }[] = [];
+  const r = rig({
+    managed: async () => [R, O],
+    record: async (scope: string, fn: () => Promise<number>) => { try { await fn(); rows.push({ scope, ok: true, text: "" }); } catch (e) { rows.push({ scope, ok: false, text: (e as Error).message }); } },
+  });
+  await r.feed.watch();
+  // Both repos have a good baseline first.
+  await r.feed.pass(R);
+  await r.feed.pass(O);
+  await r.feed.send();
+  const saved = () => JSON.parse(readFileSync(join(r.dir, "feed.json"), "utf8")).repos;
+  const goodAt = saved()[O].okAt, goodPrs = saved()[O].prs;
+  assert.ok(goodAt, "the repo has a last good read");
+
+  // GitHub's edge now refuses every read for one repo only.
+  r.fail.add(O);
+  r.tick(30_000);
+  await r.feed.step();
+  await r.feed.step();
+  await r.feed.step();
+
+  assert.ok(saved()[R].okAt > goodAt, "the other repo's pass completed and its snapshot is fresh");
+  assert.equal(saved()[O].okAt, goodAt, "the failing repo keeps its last successful read time");
+  assert.deepEqual(saved()[O].prs, goodPrs, "its saved snapshot is untouched");
+
+  await r.feed.health();
+  const row = (repo: string) => rows.filter((x) => x.scope === `repo:${repo}`).at(-1)!;
+  assert.equal(row(O).ok, false, row(O).text);
+  assert.match(row(O).text, /502/, row(O).text);
+  assert.equal(row(R).ok, true, row(R).text);
+  assert.ok(!row(R).text.includes("502"), "the healthy repo's row carries no failure");
 });

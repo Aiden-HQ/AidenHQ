@@ -204,12 +204,12 @@ export async function applyTask(w: W, task: TaskId, e: TaskEvent, actor?: Actor,
   return state;
 }
 
-// Locks the children waiting on a question to `parent`: a transaction that may close `parent` takes these before the
-// event head, the order a child's own transitions use.
+// Locks the tasks waiting on a question to `parent` (its children, or the tasks whose question the settler took on `parent`):
+// a transaction that may close `parent` takes these before the event head, the order a child's own transitions use.
 export const lockQuestions = (w: W, parent: TaskId) =>
   w.tx.query(
     `select id, waiting_on->>'wait' as wait from core.tasks
-     where workspace_id = $1 and parent_id = $2::uuid and waiting_on->>'kind' = 'reply' and waiting_on->'requester'->>'task' = $2::uuid::text
+     where workspace_id = $1 and waiting_on->>'kind' = 'reply' and waiting_on->'requester'->>'task' = $2::uuid::text
      order by id for no key update`,
     [w.ws, parent],
   );

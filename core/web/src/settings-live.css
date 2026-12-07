@@ -1,0 +1,23 @@
+/* A settings card's receipt and history, usage beside a limit, and the Accounts page (SettingsForm.tsx, Accounts.tsx). */
+.st-receipt { border-color: color-mix(in srgb, var(--ok) 40%, var(--border)); background: color-mix(in srgb, var(--ok) 8%, var(--surface)); position: static; box-shadow: none; }
+.st-history { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.st-history li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; align-items: center; padding: 8px 0; font-size: var(--text-base); }
+.st-history li + li { border-top: 1px solid var(--border); }
+.st-history-when { color: var(--muted); font-size: var(--text-sm); grid-column: 1; }
+.st-history-what { grid-column: 1; overflow-wrap: anywhere; }
+.st-history li > .btn { grid-column: 2; grid-row: 1 / span 2; }
+.st-usage { display: grid; gap: 4px; margin-top: 4px; max-width: 320px; font-size: var(--text-sm); color: var(--muted); }
+.st-usage-tasks { list-style: none; padding: 0; margin: 4px 0 0; gap: 10px; }
+.st-usage-tasks li { display: grid; gap: 2px; }
+.st-usage-tasks a { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.st-pad { padding: 14px 16px; display: grid; gap: 10px; }
+.st-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.st-inline .ui-input { flex: 1 1 220px; min-width: 0; }
+.st-codes { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; }
+.st-codes code { display: block; padding: 6px 10px; border-radius: var(--radius-md); background: var(--surface-2); border: 1px solid var(--border); font-size: var(--text-base); }
+.st-device { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 12px 16px; font-size: var(--text-base); }
+.st-device + .st-device { border-top: 1px solid var(--border); }
+.st-device-name { font-weight: 600; }
+.st-device > .btn { margin-left: auto; }
+.st-steps-list { margin: 0; padding-left: 20px; display: grid; gap: 6px; font-size: var(--text-base); }
+.st-steps-list code { overflow-wrap: anywhere; }

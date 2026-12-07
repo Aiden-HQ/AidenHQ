@@ -84,7 +84,7 @@ async function modulesWorld() {
 const kitFiles = (handbook: string) => ({
   "modules/kit/manifest.yaml": manifest(
     "kit",
-    "agents:\n  kit-bot: { name: Kit Bot }\npages:\n  - { id: kit, title: Kit, view: 'ui://kit/page' }\nconnections:\n  kit:\n    transport: { kind: http, base: 'https://kit.test/api', auth: none }\n    tools: { read: [items] }\n",
+    "agents:\n  kit-bot: { name: Kit Bot }\npages:\n  kit: { title: Kit, icon: chat, order: 1, connection: kit, view: 'ui://kit/page' }\nconnections:\n  kit:\n    transport: { kind: http, base: 'https://kit.test/api', auth: none }\n    tools: { read: [items] }\n",
   ),
   "modules/kit/agents/kit-bot/AGENTS.md": handbook,
   "agents/kit-bot.md": "Instance rules for Kit Bot.",
@@ -107,7 +107,7 @@ test("a local module loads from the instance sha", async () => {
   const kit = reg.modules.get("kit");
   expect(kit?.tier).toBe("local");
   expect(Object.keys(kit?.manifest.agents ?? {})).toEqual(["kit-bot"]);
-  expect(kit?.later.pages).toBeDefined();
+  expect(kit?.manifest.pages).toBeDefined();
 
   expect(await w.pin("kit", { on: true, source: { repo: "acme/instance", path: "modules/kit", sha: c1, digest: first.digest } })).toMatchObject({ revision: expect.any(String) });
   reg = await w.reload(instance);

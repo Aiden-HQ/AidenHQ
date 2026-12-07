@@ -399,18 +399,49 @@ it("a read answered 502 every time is sent three times in all, then rejects with
   expect(logs.some((m) => /retries exhausted/.test(m))).toBe(true);
 });
 
-it("a read whose deadline leaves no room for another attempt is refused without sleeping past it", async () => {
+it("a read whose deadline leaves no room for a backoff is sent again at once, without sleeping", async () => {
   const time = fakeTime();
-  let fetches = 0;
+  let n = 0;
+  const sent: number[] = [];
   const access = createAccess({
     auth: auth(), now: time.now, sleep: time.sleep,
+    fetchImpl: async () => (sent.push(time.at), n++ === 0 ? answer(502, { message: "Bad Gateway" }) : answer(200, { title: "api" })),
+  });
+  const start = time.at;
+  const r = await access.graphql("query", { org: "acme" }, { background: true, deadline: start + 5_000 });
+  expect(r).toEqual({ title: "api" });
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).toBe(start); // the retry went without a backoff sleep
+});
+
+it("a read that keeps answering 502 past a deadline with no room for a backoff still rejects with 502", async () => {
+  const time = fakeTime();
+  let fetches = 0;
+  const logs: string[] = [];
+  const access = createAccess({
+    auth: auth(), now: time.now, sleep: time.sleep, log: (msg) => void logs.push(msg),
     fetchImpl: async () => (fetches++, answer(502, { message: "Bad Gateway" })),
   });
   const start = time.at;
   const err = await access.graphql("query", { org: "acme" }, { background: true, deadline: start + 5_000 }).catch((e) => e);
   expect(err.message).toContain("502");
-  expect(fetches).toBe(1);
-  expect(time.at).toBe(start); // no backoff sleep: the next attempt cannot fit
+  expect(fetches).toBe(3); // the immediate retries still count against READ_ATTEMPTS
+  expect(time.at).toBe(start); // no backoff sleep: no retry could fit it
+  expect(logs.filter((m) => /trying again without backoff/.test(m))).toHaveLength(2);
+});
+
+it("a 502's immediate retry is still refused once the caller's hard read deadline has passed", async () => {
+  const time = fakeTime();
+  let fetches = 0;
+  const access = createAccess({
+    auth: auth(), now: time.now, sleep: time.sleep,
+    // The 502 comes back after the caller stopped waiting (withReadDeadline).
+    fetchImpl: async () => { fetches++; time.sleep(6_000); return answer(502, { message: "Bad Gateway" }); },
+  });
+  const start = time.at;
+  const err = await access.withReadDeadline(start + 5_000, () => access.rest("GET", "/repos/acme/api/pulls", undefined, { background: true })).catch((e) => e);
+  expect(String((err as Error).message)).toMatch(/deadline passed before this GitHub read was sent/);
+  expect(fetches).toBe(1); // the immediate retry was never sent after the hard deadline
 });
 
 it("a non-idempotent write answered 502 is not retried: it may already have landed", async () => {

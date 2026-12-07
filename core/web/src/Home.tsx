@@ -1,42 +1,28 @@
 // Home (#/): the board's front page. What needs the owner, answered in place (J/K, E, S); what the team did since he last
-// looked; his world (who he waits on, today's calendar); the teammates with news. One read (GET /api/home), and a
-// block with no source or no data is left out, never shown empty. #/approvals/<id> opens that card in the detail drawer.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties } from "react";
-import { AnswerForm } from "./AnswerForm";
-import { Explain } from "./Explain";
-import { HttpStatusError, SignInRequired, api, type Session } from "./api";
-import { ApprovalCard, BatchBar, Decide, TIER_WORDS } from "./ApprovalCard";
-import { useLive } from "./events";
-import { clearDelivered, hereId, pushSupported } from "./phone";
-import { doneAction, formOnly, useNeedsKeys } from "./needs";
-import { QUERIES, homeFrom, useQuery } from "./queries";
-import { FirstLook, GetStartedCard, HomeAsk, Tips, useGetStarted } from "./GettingStarted";
+// looked; his world (who he waits on, today's calendar); the teammates. One read (GET /api/home), and a block with no source or
+// no data is left out, never shown empty. #/approvals/<id> opens that card in the detail drawer.
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { HttpStatusError, SignInRequired } from "./kernel";
+import { StaleAnswer } from "./kernel-tasks";
+import { homeApi, type FaceRef, type Home, type NeedRow, type SinceItem, type Waiting } from "./kernel-home";
+import { tasksApi } from "./kernel-tasks";
+import { asks } from "./ApprovalCard";
+import { BatchReview, type CardRow } from "./BatchReview";
+import { CardAlone, RowDetail, WaitingDetail, type Acts, type Receipt } from "./HomeDrawer";
+import { LaterMenu, localInstant } from "./LaterMenu";
+import { doneAction, needDom, needKey, laterRef, useNeedsKeys } from "./needs";
+import { QUERIES, useQuery } from "./queries";
+import { GetStartedCard, HomeAsk } from "./GettingStarted";
 import { Bone } from "./Skeleton";
-import { chipOf } from "./own-tasks";
-import type { About, Approval, Board, Card, FaceRef, Home, NeedRow, SinceItem, Waiting } from "./types";
-import { Markdown } from "./markdown";
-import { Banner, Button, DigestList, DigestRow, Face, Facts, Kbd, LinkButton, Monogram, Page, RowDrawer, SectionCard, Tag, Tags, TeammateChip, Tile, faceProps, safeHref } from "./ui";
-import { SnoozeMenu } from "./components";
-
-/** Home's Later: hides a row from Home until a day the owner picks. */
-const HomeLater = (p: Omit<ComponentProps<typeof SnoozeMenu>, "label" | "head" | "title">) => <SnoozeMenu {...p} label="Later" head="Hide from Home until" title="Hide it from Home until a day you pick" />;
-import { addDays, ago, clockOpts, sourceDate, todayIn, untilLabel, when } from "./util";
+import { Banner, Button, DigestList, DigestRow, type DigestItem, Face, Kbd, Monogram, Page, SectionCard, Tile, type FaceState } from "./ui";
+import { addDays, ago, clockOpts, todayIn, untilLabel } from "./util";
 import "./home.css";
 
 /** How long a handled row shows its receipt before it slides away (home.css `need-out`). */
 const RECEIPT_MS = 1800;
 type Toast = (text: string, action?: { label: string; run: () => void }) => void;
-/** A row answered or decided on this visit: its receipt, and the row itself (kept on screen after a refetch drops it). */
-type Receipt = { text: string; onUndo?: () => void; row: NeedRow };
-/** A receipt's key and a row's snooze key (home.ts): an answer row's task and wait (a follow-up question on the same task is a new row), else the row's id. */
-const rkey = (r: NeedRow) => (r.kind === "answer" ? `${r.id}:${r.waitSince}` : r.id);
-/** What Later's toast says: "Hidden until tomorrow", else "Hidden until Fri" (untilLabel's words). */
-const hiddenUntil = (today: string, date: string) => (date === addDays(today, 1) ? "Hidden until tomorrow" : `Hidden until ${untilLabel(today, date)}`);
-/** What the detail drawer shows: a Needs row, a You're waiting on row (by its task's identifier), or a card that isn't in Needs (#/approvals/<id>). */
-type Pane = { kind: "row"; id: string } | { kind: "waiting"; id: string } | { kind: "card"; id: string } | null;
-
-/** The most rows Needs you and You're waiting on list (the newest); the rest is one click away in Tasks. */
-const HOME_ROWS = 10;
+/** What the detail drawer shows: a Needs row (by its key), a You're waiting on row (by its task's id), or a card that isn't in Needs (#/approvals/<id>). */
+type Pane = { kind: "row"; key: string } | { kind: "waiting"; id: string } | { kind: "card"; id: string } | null;
 
 const WORDS = ["Nothing", "One thing", "Two things", "Three things", "Four things", "Five things", "Six things", "Seven things", "Eight things", "Nine things", "Ten things"];
 /** "Three things need you; the rest is handled." Empty when nothing does: Needs you only counts what teammates ask, so "nothing" would overclaim. */
@@ -44,100 +30,133 @@ function needsLine(n: number): string {
   if (!n) return "";
   return `${WORDS[n] ?? `${n} things`} need${n === 1 ? "s" : ""} you; the rest is handled.`;
 }
-const NOTIFY_KEY = "aidenhq.notify-ask";
+/** What Later's toast says: "Hidden until tomorrow", else "Hidden until Fri". */
+const hiddenUntil = (today: string, date: string) => (date === addDays(today, 1) ? "Hidden until tomorrow" : `Hidden until ${untilLabel(today, date)}`);
 const hourIn = (tz: string, d = new Date()) => Number(new Intl.DateTimeFormat("en-GB", { hour: "numeric", hourCycle: "h23", timeZone: tz }).format(d));
-const dayIn = (tz: string, d: Date) => new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(d);
 const timeIn = (tz: string, d: Date) => new Intl.DateTimeFormat(undefined, { ...clockOpts(), timeZone: tz }).format(d);
-const face = (t: FaceRef, size: number, state = t.state) => <Face seed={t.key} {...faceProps(t.face)} state={state} size={size} label={t.name} />;
-const chip = (t: FaceRef, size = 24, href?: string) => <TeammateChip agent={{ key: t.key, name: t.name, teammate: { job: t.job, face: t.face } }} state={t.state} size={size} href={href} />;
-/** Where a person who waits on the owner wrote: "Slack", "Gmail", or just that they wait. */
-const replyRole = (r: NonNullable<Extract<NeedRow, { kind: "open" }>["reply"]>) => (r.source === "slack" ? "Slack" : r.source === "gmail" ? "Gmail" : "Waiting for your reply");
-/** "Overnight" when the window began before 06:00 today, "Since Tue" when before today, else "Since 2:20 PM". */
-function sinceMeta(from: string, tz: string): string {
-  const at = new Date(from);
-  const today = dayIn(tz, new Date());
-  if (dayIn(tz, at) < today) return Date.now() - at.getTime() < 36 * 3_600_000 ? "Overnight" : `Since ${at.toLocaleDateString(undefined, { weekday: "short", timeZone: tz })}`;
-  return hourIn(tz, at) < 6 ? "Overnight" : `Since ${timeIn(tz, at)}`;
+const faceState = (s: string): FaceState => (s === "working" || s === "queued" ? "working" : s === "failing" || s === "waiting" ? "needs" : "idle");
+const face = (t: FaceRef, size: number, state: FaceState = "idle") => <Face seed={t.key} state={state} size={size} label={t.name} />;
+/** The one line a row shows of someone's words. */
+const firstLine = (s: string) => s.trim().split("\n", 1)[0] ?? "";
+
+/** The owner's own tasks as Tasks counts them: today's, and the sizes of New and Upcoming. */
+export type Day = { today: { id: string; identifier: string; title: string; chip?: string; carried?: number }[]; triage: number; week: number; /** Opens Tasks on Mine (the list these counts come from). */ open: () => void };
+
+/** The since window of this visit: the first read's items, kept while the owner reads, plus what arrives after (a read marks
+ * Home seen, so a later read lists only the new items). Leaving Home ends the visit. */
+type Visit = { items: SinceItem[]; position: string; clamped: boolean; total: number | null };
+const itemKey = (i: SinceItem) => `${i.at}|${i.kind}|${i.task?.id ?? ""}|${i.text.text}`;
+function useVisitSince(data: Home | undefined, fresh: boolean): Visit | null {
+  const [visit, setVisit] = useState<Visit | null>(null);
+  useEffect(() => {
+    if (!data || !fresh) return;
+    const s = data.since;
+    setVisit((v) => {
+      if (!v) return { items: s.items, position: s.position, clamped: s.clamped, total: s.total };
+      const have = new Set(v.items.map(itemKey));
+      const added = s.items.filter((i) => !have.has(itemKey(i)));
+      if (!added.length && s.position === v.position) return v;
+      return { items: [...added, ...v.items].sort((a, b) => b.at.localeCompare(a.at)), position: s.position, clamped: v.clamped, total: v.total === null ? null : v.total + added.length };
+    });
+  }, [data, fresh]);
+  return visit;
 }
 
-/** The owner's own tasks as Tasks counts them (mytasks.ts): today's, and the sizes of the Inbox and of This week. */
-export type Day = { today: Card[]; triage: number; week: number; projects: Board["projects"]; /** Opens Tasks on Mine (the list these counts come from). */ open: () => void };
+/** The full Needs you list ("View all N"): pages of 100 read from the top, refreshed whenever Home is, until `want` rows are in. */
+const NEEDS_PAGE = 100;
+const NO_ROWS: NeedRow[] = [];
+function useAllNeeds(open: boolean, asOf: string | undefined, onSignIn: () => void) {
+  const [rows, setRows] = useState<NeedRow[]>([]);
+  const [total, setTotal] = useState(0);
+  const [want, setWant] = useState(NEEDS_PAGE);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    (async () => {
+      const got: NeedRow[] = [];
+      let all = 0;
+      do {
+        const page = await homeApi.needs(got.length, NEEDS_PAGE);
+        got.push(...page.rows);
+        all = page.total;
+        if (!page.rows.length) break;
+      } while (got.length < Math.min(want, all));
+      if (live) (setRows(got), setTotal(all), setError(""));
+    })().catch((e) => live && (e instanceof SignInRequired ? onSignIn() : setError((e as Error).message)));
+    return () => void (live = false);
+  }, [open, asOf, want, onSignIn]);
+  return { rows: open ? rows : NO_ROWS, total, error, more: open && rows.length < total, showMore: () => setWant((w) => w + NEEDS_PAGE) };
+}
 
 /** `front`: Home is the page in front, no overlay (a task, a run) over it: only then do its keys work. `day`: the owner's tasks
  * (Your day); `onDone` checks one off, as Tasks does. */
-export function HomeView({ card, session, onSignIn, toast, mobile, timezone, front, day, onDone }: { card?: string; session: Session | null; go: (h: string) => void; onSignIn: () => void; toast: Toast; mobile: boolean; timezone: string; front: boolean; day?: Day; onDone?: (c: Card) => void }) {
+export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front, day, onDone }: { card?: string; name?: string; onSignIn: () => void; toast: Toast; mobile: boolean; timezone: string; front: boolean; day?: Day; onDone?: (id: string) => void }) {
   const q = useQuery(QUERIES.home, onSignIn);
-  const setup = useGetStarted(onSignIn);
-  const gs = setup.gs;
   const data = q.data;
   const reload = q.reload;
   const [pane, setPane] = useState<Pane>(null);
-  const waitingOn = useWaitingOn(data?.world.waiting_on ?? null, timezone, toast, reload, pane?.kind === "waiting" ? pane.id : null, (id) => setPane({ kind: "waiting", id }));
-  useLive(["home", "approvals"], reload, 15_000);
-  // The visit's since window: the first answer's start, sent back by every refetch while Home is open.
-  useEffect(() => () => void (homeFrom.value = undefined), []);
-  // Home is open (or comes back to the front): what the phone showed is read, so its notifications and badge clear.
-  useEffect(() => {
-    if (!front) return;
-    const clear = () => document.visibilityState === "visible" && void clearDelivered();
-    clear();
-    document.addEventListener("visibilitychange", clear);
-    return () => document.removeEventListener("visibilitychange", clear);
-  }, [front]);
-  // A snapshot loaded before this visit (an earlier one's, pinned to its window) shows while this visit's own read runs; only
-  // a read of this visit is pinned or marked seen.
+  const [viewAll, setViewAll] = useState(false);
+  const allNeeds = useAllNeeds(viewAll, data?.asOf, onSignIn);
+  // The newest rows Home read, then (View all) the rest of the list below them.
+  const listedNeeds = useMemo(() => {
+    const top = data?.needs.rows ?? [];
+    return [...top, ...allNeeds.rows.filter((r) => !top.some((n) => needKey(n) === needKey(r)))];
+  }, [data?.needs.rows, allNeeds.rows]);
+  const waitingOn = useWaitingOn(data?.waiting.rows ?? null, timezone, toast, reload, pane?.kind === "waiting" ? pane.id : null, (id) => setPane({ kind: "waiting", id }), onSignIn);
+  // The live refresh is App's (one settled read of this same query serves its badge and this page).
+  // A snapshot loaded before this visit (an earlier one's) shows while this visit's own read runs; only a read of this visit is marked seen.
   const fresh = !!data && !q.stale;
-  useEffect(() => void (fresh && !homeFrom.value && (homeFrom.value = data.since_from)), [data, fresh]);
+  const since = useVisitSince(data, fresh);
   // Answered and decided rows keep their receipt for this visit, even when a refetch still lists them: it is what marks the row
   // handled. The row shows the receipt briefly, then slides away (`leaving`); it is `gone` once the slide has ended.
   const [receipts, setReceipts] = useState<Map<string, Receipt>>(() => new Map());
   // A row's first outcome stands for the visit: Later (its own request in flight) can't replace a decision that just landed,
   // and its Undo can't claim to reverse one. Clearing a receipt (Undo) is still allowed.
-  const receipt = useCallback((row: NeedRow, r: Omit<Receipt, "row"> | null) => setReceipts((m) => { const k = rkey(row); if (r && m.has(k)) return m; const n = new Map(m); if (r) n.set(k, { ...r, row }); else n.delete(k); return n; }), []);
+  const receipt = useCallback((row: NeedRow, r: Omit<Receipt, "row"> | null) => setReceipts((m) => { const k = needKey(row); if (r && m.has(k)) return m; const n = new Map(m); if (r) n.set(k, { ...r, row }); else n.delete(k); return n; }), []);
   const [leaving, setLeaving] = useState<ReadonlySet<string>>(() => new Set());
   const [gone, setGone] = useState<ReadonlySet<string>>(() => new Set());
   const timers = useRef(new Map<string, number>());
   useEffect(() => {
     const t = timers.current;
-    const add = (k: string) => (s: ReadonlySet<string>) => new Set(s).add(k);
-    for (const k of receipts.keys()) {
-      if (t.has(k)) continue;
-      t.set(k, window.setTimeout(() => setLeaving(add(k)), RECEIPT_MS));
-    }
-    // An undone receipt (cleared) never slides away.
+    for (const k of receipts.keys()) if (!t.has(k)) t.set(k, window.setTimeout(() => setLeaving((s) => new Set(s).add(k)), RECEIPT_MS));
     for (const [k, id] of t) if (!receipts.has(k)) (clearTimeout(id), t.delete(k), setLeaving((s) => new Set([...s].filter((x) => x !== k))), setGone((s) => new Set([...s].filter((x) => x !== k))));
   }, [receipts]);
   useEffect(() => () => timers.current.forEach(clearTimeout), []);
-  const [selecting, setSelecting] = useState(false);
-  const [picked, setPicked] = useState<string[]>([]);
-  const [batching, setBatching] = useState<"approve" | "reject" | null>(null);
-  const [unbatched, setUnbatched] = useState<string[]>([]);
+  // A receipt answers one wait: when the kernel lists the row again from a newer one (a follow-up question on the same task),
+  // the receipt goes, so the new wait shows and can be answered.
+  useEffect(() => {
+    setReceipts((m) => {
+      const newer = [...m].filter(([k, r]) => listedNeeds.some((n) => needKey(n) === k && n.since > r.row.since));
+      return newer.length ? new Map([...m].filter(([k]) => !newer.some(([x]) => x === k))) : m;
+    });
+  }, [listedNeeds]);
   // A row with a receipt stays for the visit after a refetch leaves it out (answered, decided), with its receipt (so its open
-  // drawer keeps it); one row per task (its newest receipt), as rows are picked and opened by id.
+  // drawer keeps it); one row per kind and id, newest first.
   const rows = useMemo(() => {
-    const needs = data?.needs ?? [];
     const kept = new Map<string, NeedRow>();
-    for (const { row } of receipts.values()) if (!needs.some((n) => n.id === row.id)) kept.set(row.id, row);
-    return [...needs, ...kept.values()];
-  }, [data?.needs, receipts]);
-  const everyLive = rows.filter((r) => !receipts.has(rkey(r)));
-  // "View all N" expands the card in place (as Since's "All N" does), so every row the count includes is on this page: the
-  // Tasks page filters tasks by lane or label, and an approval card has no task to filter to.
-  const [all, setAll] = useState(false);
-  // The card lists the newest SHOWN of them, plus a handled row until its receipt has slid away. Expanded, it lists every open row.
-  const shown = useMemo(() => {
-    const newest = [...rows].sort((a, b) => b.since.localeCompare(a.since));
-    // The newest ten still open, so acting on a row brings the next up.
-    const top = new Set(newest.filter((r) => !receipts.has(rkey(r))).slice(0, HOME_ROWS).map((r) => r.id));
-    return newest.filter((r) => (all && !receipts.has(rkey(r))) || top.has(r.id) || (receipts.has(rkey(r)) && !gone.has(rkey(r))));
-  }, [rows, receipts, gone, all]);
-  const live = shown.filter((r) => !receipts.has(rkey(r)));
+    for (const { row } of receipts.values()) if (!listedNeeds.some((n) => needKey(n) === needKey(row))) kept.set(needKey(row), row);
+    return [...listedNeeds, ...kept.values()].sort((a, b) => b.since.localeCompare(a.since));
+  }, [listedNeeds, receipts]);
+  const shown = rows.filter((r) => !receipts.has(needKey(r)) || !gone.has(needKey(r)));
+  const live = shown.filter((r) => !receipts.has(needKey(r)));
+  // Select: tick several cards, then review and approve them together or reject them. Only cards with a pending decision can be ticked.
+  const [selecting, setSelecting] = useState(false);
+  const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
+  const [reviewing, setReviewing] = useState(false);
+  const [rejecting, setRejecting] = useState(false);
+  const cards = live.filter((r): r is CardRow => r.kind === "approval" && r.decision.decision?.state === "pending");
+  const picked = cards.filter((r) => ticked.has(needKey(r)));
+  // Every selected card was decided (each leaves `picked`): the review has nothing left to show, and must not reopen on the next tick.
+  useEffect(() => {
+    if (reviewing && !picked.length) setReviewing(false);
+  }, [reviewing, picked.length]);
+  const stopSelecting = () => (setSelecting(false), setTicked(new Set()), setReviewing(false));
+  const tick = (k: string) => setTicked((t) => { const n = new Set(t); if (n.has(k)) n.delete(k); else n.add(k); return n; });
 
-  // The cursor moves to a snapshot's as_of once it has been on screen (never on leaving): the visit's first snapshot, then
-  // only one that shows something newer than the last mark. (A mark emits `home`, which refetches: marking every snapshot
-  // would loop.)
-  const seen = useRef<string | null>(null);
-  // Since is the digest the cursor stands for: with one on the page, the mark waits until it has been in the viewport.
+  // Home is marked seen once its Since card has been on screen: the visit's first snapshot, then only a later one that lists
+  // something newer than the last mark. (A mark emits `home`, which refetches: marking every snapshot would loop.)
+  const marked = useRef<string | null>(null);
   const [sinceEl, setSinceEl] = useState<HTMLElement | null>(null);
   const [sinceInView, setSinceInView] = useState(false);
   useEffect(() => {
@@ -147,86 +166,110 @@ export function HomeView({ card, session, onSignIn, toast, mobile, timezone, fro
     io.observe(sinceEl);
     return () => io.disconnect();
   }, [sinceEl]);
-  // The drawer covers Home (a sheet on a phone, a scrim and the right side elsewhere): what is behind it hasn't been seen (a row's pane closes when the row leaves).
-  const sheetOpen = !!pane && (pane.kind === "row" ? rows.some((r) => r.id === pane.id) : pane.kind === "waiting" ? waitingOn.rows.some((w) => w.identifier === pane.id) : true);
-  const sinceReady = !data?.since || (sinceInView && !sheetOpen);
-  // Only while Home is in front: a task or run drawer over it (full screen on a phone) hides the snapshot.
+  // The drawer covers Home: what is behind it hasn't been seen. Only a drawer that is rendered covers it: its row may be gone.
+  const paneRow = pane?.kind === "row" ? rows.find((r) => needKey(r) === pane.key) : undefined;
+  const paneWaiting = pane?.kind === "waiting" ? waitingOn.rows.find((w) => w.id === pane.id) : undefined;
+  const sheetOpen = pane?.kind === "card" || !!paneRow || !!paneWaiting;
+  const hasSince = !!since && since.items.length > 0;
+  const sinceReady = !hasSince || (sinceInView && !sheetOpen);
   useLayoutEffect(() => {
-    if (!front || !data || seen.current === data.as_of || !data.since_complete || !fresh || !sinceReady) return;
-    const last = seen.current;
-    if (last && !data.since?.items.some((i) => i.at > last)) return;
-    const asOf = data.as_of;
+    if (!front || !data || !fresh || !sinceReady || marked.current === data.asOf) return;
+    // The read lists the newest entries only: with older ones out of sight, "seen" is the owner's to say ("Mark all as seen" on the card).
+    if (data.since.total !== null && data.since.total > data.since.items.length) return;
+    const last = marked.current;
+    if (last && !data.since.items.some((i) => i.at > last)) return;
+    const asOf = data.asOf;
     const f = requestAnimationFrame(() => {
-      if (document.visibilityState !== "visible" || seen.current === asOf) return;
-      seen.current = asOf;
+      if (document.visibilityState !== "visible" || marked.current === asOf) return;
+      marked.current = asOf;
       // ignore: marking Home seen is best effort
-      void api.homeSeen(asOf).catch(() => {});
+      void homeApi.seen(data.since.position).catch(() => {});
     });
     return () => cancelAnimationFrame(f);
-  }, [data?.as_of, fresh, front, sinceReady]);
+  }, [data, fresh, front, sinceReady]);
 
+  // A Later snooze ends at 08:00 in the owner's timezone with no event: read Home again at the next 08:00.
+  useEffect(() => {
+    const today = todayIn(timezone);
+    let at = Date.parse(localInstant(today, 8, timezone));
+    if (at <= Date.now()) at = Date.parse(localInstant(addDays(today, 1), 8, timezone));
+    const t = window.setTimeout(() => void reload(), Math.max(0, at - Date.now()) + 1000);
+    return () => clearTimeout(t);
+  }, [timezone, reload, data?.asOf]);
 
   const fail = (e: unknown, what: string) => {
     if (e instanceof SignInRequired) return onSignIn();
-    if (e instanceof HttpStatusError && e.status === 409) toast("Already answered, or the question changed");
+    if (e instanceof StaleAnswer) toast(e.message);
+    else if (e instanceof HttpStatusError && e.status === 409) toast("Already handled, or it changed");
     else toast(`Couldn't ${what}: ${(e as Error).message}`);
     void reload();
   };
-  const answer = async (row: NeedRow & { kind: "answer" }, text: string) => {
+  /** Runs a row's request; a failure is said once (a toast) and rethrown so a form keeps what was typed. */
+  const attempt = async (what: string, f: () => Promise<unknown>) => {
     try {
-      await api.answer(row.task.identifier, text, row.waitSince);
-      receipt(row, { text: row.detail && text === row.options[0] ? `${row.teammate.name} is sending it` : row.options.includes(text) && text !== row.options[0] ? text : `Sent: ${text}` });
+      await f();
     } catch (e) {
-      fail(e, "answer");
-      // The form keeps what was typed for another try.
+      fail(e, what);
       throw e;
     }
   };
-  const decided = (row: NeedRow, d: "approve" | "reject") => receipt(row, { text: d === "approve" ? "Approved" : "Rejected" });
-  const snooze = async (row: NeedRow, date: string) => {
-    const key = rkey(row);
-    try {
-      await api.homeSnooze(key, date);
-      // Off the list with the next read, without a receipt; Undo lives on the toast. An older receipt for the task goes too, or it would keep the row.
-      setReceipts((m) => new Map([...m].filter(([, r]) => r.row.id !== row.id)));
-      setPane((p) => (p?.kind === "row" && p.id === row.id ? null : p));
+  const acts: Acts = {
+    answer: (row, text) => attempt("answer", () => homeApi.answer(row.task.id, text, row.wait)).then(() => receipt(row, { text: `Sent: ${text}` })),
+    decided: (row, as) => receipt(row, { text: as === "approve" ? "Approved" : "Rejected" }),
+    later: async (row, date) => {
+      const ref = laterRef(row);
+      await attempt("hide it", () => homeApi.snooze(ref, localInstant(date, 8, timezone)));
+      // Off the list with the next read, without a receipt; Undo lives on the toast. An older receipt for the row goes too, or it would keep it.
+      setReceipts((m) => new Map([...m].filter(([k]) => k !== needKey(row))));
+      setPane((p) => (p?.kind === "row" && p.key === needKey(row) ? null : p));
       // #/approvals/<id> is that row's pane: with the row hidden the address would reopen it as a lone card, so clear it.
-      if (card === row.id) location.replace("#/");
-      toast(hiddenUntil(todayIn(timezone), date), {
-        label: "Undo",
-        run: () => void api.homeSnooze(key, null).then(() => reload(), (e) => fail(e, "undo")),
-      });
+      if (card && row.kind === "approval" && (card === row.id || card === row.decision.id)) location.replace("#/");
+      toast(hiddenUntil(todayIn(timezone), date), { label: "Undo", run: () => void homeApi.snooze(ref, null).then(() => reload(), (e) => fail(e, "undo")) });
       await reload();
-    } catch (e) {
-      fail(e, "snooze");
-    }
+    },
+    done: async (row) => {
+      if (receipts.has(needKey(row))) return;
+      const act = doneAction(row);
+      if (!act) return setPane({ kind: "row", key: needKey(row) });
+      if (act === "done" && row.kind === "open") await attempt("do that", () => homeApi.close(row.task.id, "done")).then(() => receipt(row, { text: "Marked done" }));
+      else if (act === "retry") await acts.retry(row);
+    },
+    dismiss: async (row) => {
+      if (receipts.has(needKey(row)) || row.kind !== "open") return;
+      await attempt("dismiss", () => homeApi.close(row.task.id, "cancelled")).then(() => receipt(row, { text: "Dismissed" }));
+    },
+    retry: async (row) => {
+      if (row.kind !== "failed") return;
+      await attempt("retry", () => homeApi.retry(row.task.id)).then(() => receipt(row, { text: "Retrying" }));
+    },
+    resolve: (row, outcome) => attempt("save that", () => homeApi.resolve(row.write, outcome)).then(() => receipt(row, { text: outcome === "delivered" ? "Marked as arrived" : "Marked as not arrived" })),
   };
-  const done = async (row: NeedRow) => {
-    if (receipts.has(rkey(row))) return;
-    const act = doneAction(row);
-    if (!act) return setPane({ kind: "row", id: row.id });
-    try {
-      if (act === "approve" && row.kind === "approval") (await api.decide(row.card.id, row.card.digest, "approve"), decided(row, "approve"));
-      else if (act === "close" && row.kind === "open") (await api.update(row.task.identifier, { status: "done" }), receipt(row, { text: "Marked done" }));
-      // ignore: a failed answer was already said by fail()
-      else if (typeof act === "object" && row.kind === "answer") await answer(row, act.answer).catch(() => {});
-    } catch (e) {
-      fail(e, "do that");
+  // Reopen: an agent closed the owner's task and it is still closed; the task is open again for them.
+  const reopen = (task: string) => tasksApi.reopen(task).then(() => void reload(), (e) => (fail(e, "reopen it"), Promise.reject(e)));
+  const rejectPicked = async () => {
+    setRejecting(true);
+    let failed = 0;
+    for (const r of picked) {
+      const d = r.decision.decision!;
+      try {
+        await homeApi.decide(d.id, d.digest, "reject");
+        acts.decided(r, "reject");
+      } catch (e) {
+        failed++;
+        if (e instanceof SignInRequired) break;
+      }
     }
+    setRejecting(false);
+    if (failed) toast(`${failed} could not be rejected: they changed or were already handled`);
+    else stopSelecting();
+    void reload();
   };
-  const dismiss = async (row: NeedRow) => {
-    if (receipts.has(rkey(row)) || row.kind !== "open") return;
-    try {
-      await api.update(row.task.identifier, { status: "cancelled" });
-      receipt(row, { text: "Dismissed" });
-    } catch (e) {
-      fail(e, "dismiss");
-    }
-  };
-  const keys = useNeedsKeys(live, { open: (id) => setPane({ kind: "row", id }), done: (r) => void done(r), snooze: (r) => void snooze(r, addDays(todayIn(timezone), 1)) }, front);
+  // ignore: a failed key action was already said by fail()
+  const quiet = (f: () => Promise<void>) => void f().catch(() => {});
+  const keys = useNeedsKeys(live, { open: (r) => setPane({ kind: "row", key: needKey(r) }), done: (r) => quiet(() => acts.done(r)), dismiss: (r) => quiet(() => acts.dismiss(r)), later: (r) => quiet(() => acts.later(r, addDays(todayIn(timezone), 1))) }, front);
 
-  // #/approvals/<id>: that row's pane, or the card read alone when it isn't in Needs (decided, or someone else's).
-  const cardInNeeds = !!card && rows.some((r) => r.id === card);
+  // #/approvals/<id>: that row's pane, or the card read alone when it isn't in Needs you (decided, or not listed).
+  const inNeeds = card ? rows.find((r) => r.kind === "approval" && (r.id === card || r.decision.id === card)) : undefined;
   const fromAddress = useRef(false);
   useEffect(() => {
     if (!card) {
@@ -236,62 +279,37 @@ export function HomeView({ card, session, onSignIn, toast, mobile, timezone, fro
     }
     if (!data) return;
     fromAddress.current = true;
-    setPane(cardInNeeds ? { kind: "row", id: card } : { kind: "card", id: card });
+    setPane(inNeeds ? { kind: "row", key: needKey(inNeeds) } : { kind: "card", id: card });
     // When the address names a card, and when its row comes or goes (decided here or elsewhere), not on every refetch.
-  }, [card, !!data, cardInNeeds]);
+  }, [card, !!data, !!inNeeds]);
   const closePane = () => {
     setPane(null);
     if (card) location.replace("#/");
   };
 
-  const [notify, setNotify] = useState(() => {
-    try {
-      return session?.account?.owner === true && pushSupported() && !hereId() && localStorage.getItem(NOTIFY_KEY) !== "no";
-    } catch {
-      return session?.account?.owner === true && pushSupported() && !hereId();
-    }
-  });
-  const dismissNotify = () => {
-    setNotify(false);
-    try {
-      localStorage.setItem(NOTIFY_KEY, "no");
-    // ignore: no storage: the choice isn't kept
-    } catch {}
-  };
-
-  const first = session?.account?.name?.split(/\s+/)[0];
+  const first = name?.split(/\s+/)[0];
   const h = hourIn(timezone);
   const hello = `Good ${h < 12 ? "morning" : h < 18 ? "afternoon" : "evening"}${first ? `, ${first}` : ""}. `;
   const now = new Date();
   const date = `${now.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long", timeZone: timezone })} · ${timeIn(timezone, now)}`;
 
   if (!data) return <HomeSkeleton error={q.error} retry={reload} />;
-  const approvals = rows.filter((r): r is NeedRow & { kind: "approval" } => r.kind === "approval" && !receipts.has(rkey(r)));
-  const chosen = approvals.filter((r) => picked.includes(r.id)).map((r) => r.card);
-  const paneRow = pane?.kind === "row" ? rows.find((r) => r.id === pane.id) : undefined;
-  const paneWaiting = pane?.kind === "waiting" ? waitingOn.rows.find((w) => w.identifier === pane.id) : undefined;
-  const paneOpen = !!pane && (pane.kind === "row" ? !!paneRow : pane.kind === "waiting" ? !!paneWaiting : true);
-  const projects = new Map((day?.projects ?? []).map((p) => [p.id, p.name]));
-  const since = data.since && <SinceCard since={data.since} timezone={timezone} from={data.since_from} />;
-  const sideShown = !!since;
-  const waitingCard = waitingOn.card;
-  const todayCard = data.world.today && data.world.today.events.length > 0 ? <TodayCard today={data.world.today} /> : null;
-  // Needs you shows only while something is in it (or a receipt still showing); empty, the box is left out.
-  const needsShown = shown.length > 0;
+  const gs = data.getStarted;
+  const sinceCard = hasSince && <SinceCard visit={since} reopen={reopen} markSeen={() => homeApi.seen(data.since.position).then(() => reload())} />;
+  const todayCard = data.today && data.today.events.length > 0 ? <TodayCard today={data.today} /> : null;
   // The rows still open here: an answered row leaves the count at once, before the kernel catches up.
-  const n = everyLive.length;
+  const handledListed = [...receipts.values()].filter((r) => data.needs.rows.some((n) => needKey(n) === needKey(r.row))).length;
+  const n = Math.max(0, data.needs.total - handledListed);
+  const more = data.needs.total > data.needs.rows.length;
   // A row opens in a right drawer over the page (a full-screen sheet on a phone): Home underneath keeps its layout.
-  const detail = paneOpen && pane && (
-    pane.kind === "row" && paneRow ? (
-      <RowDetail key={`row:${pane.id}`} row={paneRow} timezone={timezone} projects={projects} onClose={closePane} answer={answer} decided={decided} snooze={snooze} done={done} dismiss={dismiss} receipt={receipts.get(rkey(paneRow))} />
-    ) : pane.kind === "waiting" && paneWaiting ? (
-      <WaitingDetail key={`waiting:${pane.id}`} w={paneWaiting} timezone={timezone} projects={projects} onClose={closePane} close={waitingOn.close} later={waitingOn.later} />
-    ) : pane.kind === "card" ? (
-      <RowDrawer key={`card:${pane.id}`} rowId={pane.id} onClose={closePane} head={<span className="home-drawer-who"><b>Card {pane.id}</b></span>}>
-        <CardAlone id={pane.id} />
-      </RowDrawer>
-    ) : null
-  );
+  const detail =
+    pane?.kind === "row" && paneRow ? (
+      <RowDetail key={`row:${pane.key}`} row={paneRow} timezone={timezone} onClose={closePane} onSignIn={onSignIn} receipt={receipts.get(needKey(paneRow))} acts={acts} />
+    ) : pane?.kind === "waiting" && paneWaiting ? (
+      <WaitingDetail key={`waiting:${pane.id}`} w={paneWaiting} timezone={timezone} onClose={closePane} onSignIn={onSignIn} close={waitingOn.close} later={waitingOn.later} />
+    ) : pane?.kind === "card" ? (
+      <CardAlone key={`card:${pane.id}`} write={pane.id} onClose={closePane} onSignIn={onSignIn} />
+    ) : null;
 
   return (
     <Page className="home" label="Home">
@@ -299,102 +317,138 @@ export function HomeView({ card, session, onSignIn, toast, mobile, timezone, fro
         <p className="home-date">{date}</p>
         <h1>{`${hello}${needsLine(n)}`.trim()}</h1>
       </header>
-      {notify && gs?.phase !== "open" && (
-        <Banner action={<span className="home-banner-actions"><LinkButton size="sm" variant="primary" href="#/settings/notifications">Set up</LinkButton><Button size="sm" variant="quiet" onClick={dismissNotify}>Not now</Button></span>}>
-          Get a notification on this device when something needs you.
-        </Banner>
-      )}
-      {unbatched.length > 0 && (
-        <Banner tone="danger" action={<Button size="sm" variant="quiet" onClick={() => setUnbatched([])}>Dismiss</Button>}>
-          Not decided: {unbatched.join("; ")}
-        </Banner>
-      )}
-      {gs && <GetStartedCard gs={gs} reload={setup.reload} act={setup.act} onSignIn={onSignIn} />}
-      {gs && gs.phase !== "hidden" && <HomeAsk secondary={gs.phase === "open"} onSignIn={onSignIn} />}
-      {gs && <FirstLook gs={gs} reload={setup.reload} onSignIn={onSignIn} />}
+      {gs && <GetStartedCard gs={gs} reload={reload} onSignIn={onSignIn} />}
+      {gs && gs.phase === "open" && <HomeAsk secondary />}
       {day && onDone && <YourDay day={day} onDone={onDone} />}
       {/* Two rows of two equal halves on one grid: Needs you | You're waiting on, then Today | Since you last looked. A lone card takes its row. */}
-      {(needsShown || waitingCard) && (
+      {(shown.length > 0 || waitingOn.card) && (
         <div className="home-pair">
-          {needsShown && <div className="home-needs home-pair-cell enter" style={{ "--i": 3 } as CSSProperties}>
-            <SectionCard
-              title="Needs you"
-              count={everyLive.length || undefined}
-              flush
-              action={
-                <>
-                  {!mobile && live.length > 0 && (
-                    <span className="home-keys" aria-hidden>
-                      <Kbd>J</Kbd><Kbd>K</Kbd> move <Kbd>E</Kbd> done <Kbd>S</Kbd> snooze
-                    </span>
-                  )}
-                  {approvals.length > 1 && (
-                    <Button size="sm" variant="quiet" aria-pressed={selecting} onClick={() => (setSelecting(!selecting), setPicked([]))}>
-                      {selecting ? "Done selecting" : "Select"}
-                    </Button>
-                  )}
-                  {everyLive.length > HOME_ROWS && (
-                    <button type="button" className="link-btn home-all" aria-expanded={all} onClick={() => setAll(!all)}>
-                      {all ? "Fewer" : `View all ${everyLive.length} →`}
-                    </button>
-                  )}
-                </>
-              }
-            >
-              <div className="ui-digest" role="listbox" aria-label="Needs you" aria-activedescendant={keys.at ? `need-${keys.at}` : undefined} tabIndex={-1}>
-                {shown.map((r, i) => {
-                  const person = r.kind === "open" ? r.reply?.person : null;
-                  const who = person || r.teammate.name;
-                  const role = r.kind === "open" && r.reply ? replyRole(r.reply) : r.teammate.job;
-                  const pick = selecting && r.kind === "approval" && !receipts.has(rkey(r));
-                  const mark = person ? <Monogram name={person} size={24} /> : face(r.teammate, 24, "needs");
-                  return (
-                    <div key={rkey(r)} id={`need-${r.id}`} className={leaving.has(rkey(r)) ? "need-out" : undefined} onAnimationEnd={leaving.has(rkey(r)) ? () => setGone((g) => new Set(g).add(rkey(r))) : undefined} role="option" aria-selected={keys.at === r.id} onClick={() => keys.setAt(r.id)}>
-                      <DigestRow
-                        d={{
-                          id: r.id,
-                          i,
-                          // Picking cards for a batch: the box sits before the face, always shown (the buttons show only on hover).
-                          face: pick ? <><label className="approval-pick home-pick" title="Select for a batch decision"><input type="checkbox" checked={picked.includes(r.id)} onChange={() => setPicked((p) => (p.includes(r.id) ? p.filter((x) => x !== r.id) : [...p, r.id]))} aria-label={`Select: ${r.question}`} /></label>{mark}</> : mark,
-                          text: <><b>{who}</b> · {r.question}</>,
-                          title: `${who} · ${role}: ${r.question}`,
-                          meta: r.kind === "open" && r.reply ? `Waiting ${ago(r.since)}` : ago(r.since),
-                          active: keys.at === r.id || (pane?.kind === "row" && pane.id === r.id),
-                          onOpen: () => (keys.setAt(r.id), setPane({ kind: "row", id: r.id })),
-                          receipt: receipts.get(rkey(r)) ?? null,
-                          actions: <RowActions row={r} timezone={timezone} answer={answer} decided={decided} snooze={snooze} done={done} dismiss={dismiss} />,
-                        }}
-                      />
-                    </div>
-                  );
-                })}
-              </div>
-              {selecting && chosen.length > 0 && (
-                <BatchBar cards={chosen} busy={batching} setBusy={setBatching} hold={false} done={(failed) => (setUnbatched(failed.map((f) => f.why)), approvals.filter((r) => picked.includes(r.id) && !failed.some((f) => f.id === r.card.id)).forEach((r) => receipt(r, { text: "Decided" })), setPicked([]), void reload())} />
-              )}
-            </SectionCard>
-          </div>}
-          {waitingCard && <div className="home-pair-cell enter" style={{ "--i": 4 } as CSSProperties}>{waitingCard}</div>}
+          {shown.length > 0 && (
+            <div className="home-needs home-pair-cell enter" style={{ "--i": 3 } as CSSProperties}>
+              <SectionCard
+                title="Needs you"
+                count={n || undefined}
+                flush
+                action={
+                  <>
+                    {!mobile && live.length > 0 && (
+                      <span className="home-keys" aria-hidden>
+                        <Kbd>J</Kbd><Kbd>K</Kbd> move <Kbd>E</Kbd> done <Kbd>S</Kbd> later
+                      </span>
+                    )}
+                    {cards.length > 0 && <button type="button" className="link-btn home-all" aria-pressed={selecting} onClick={() => (selecting ? stopSelecting() : setSelecting(true))}>{selecting ? "Cancel" : "Select"}</button>}
+                    {(more || viewAll) && <button type="button" className="link-btn home-all" aria-expanded={viewAll} onClick={() => setViewAll(!viewAll)}>{viewAll ? "Newest only" : `View all ${data.needs.total}`}</button>}
+                  </>
+                }
+              >
+                <div className="ui-digest" role="listbox" aria-label="Needs you" aria-activedescendant={keys.at ? needDom(live.find((r) => needKey(r) === keys.at)!) : undefined} tabIndex={-1}>
+                  {shown.map((r, i) => {
+                    const k = needKey(r);
+                    return (
+                      <div key={k} id={needDom(r)} className={leaving.has(k) ? "need-out" : undefined} onAnimationEnd={leaving.has(k) ? () => setGone((g) => new Set(g).add(k)) : undefined} role="option" aria-selected={keys.at === k} onClick={() => keys.setAt(k)}>
+                        <NeedLine row={r} i={i} active={keys.at === k || (pane?.kind === "row" && pane.key === k)} pick={selecting && cards.includes(r as CardRow) ? { on: ticked.has(k), toggle: () => tick(k) } : undefined} receipt={receipts.get(k) ?? null} onOpen={() => (keys.setAt(k), setPane({ kind: "row", key: k }))} timezone={timezone} acts={acts} />
+                      </div>
+                    );
+                  })}
+                </div>
+                {viewAll && allNeeds.error && <p className="home-sub" role="alert">Couldn't load the rest: {allNeeds.error}</p>}
+                {allNeeds.more && <button type="button" className="link-btn home-all home-more-needs" onClick={allNeeds.showMore}>Show more ({allNeeds.total - allNeeds.rows.length} left)</button>}
+                {selecting && (
+                  <div className="home-batch-bar" role="group" aria-label="Selected requests">
+                    <span>{picked.length ? `${picked.length} selected` : "Tick the requests to decide together"}</span>
+                    <Button size="sm" variant="primary" disabled={!picked.length || rejecting} onClick={() => setReviewing(true)}>{picked.length ? `Review ${picked.length}` : "Review"}</Button>
+                    <Button size="sm" disabled={!picked.length || rejecting} onClick={() => void rejectPicked()}>{rejecting ? "Rejecting…" : "Reject"}</Button>
+                  </div>
+                )}
+              </SectionCard>
+            </div>
+          )}
+          {waitingOn.card && <div className="home-pair-cell enter" style={{ "--i": 4 } as CSSProperties}>{waitingOn.card}</div>}
         </div>
       )}
-      {(todayCard || sideShown) && (
+      {(todayCard || sinceCard) && (
         <div className="home-pair">
           {todayCard && <div className="home-pair-cell enter" style={{ "--i": 5 } as CSSProperties}>{todayCard}</div>}
-          {sideShown && <div className="home-side home-pair-cell enter" style={{ "--i": 6 } as CSSProperties}>
-            {since && <div ref={setSinceEl}>{since}</div>}
-          </div>}
+          {sinceCard && <div className="home-side home-pair-cell enter" style={{ "--i": 6 } as CSSProperties}><div ref={setSinceEl}>{sinceCard}</div></div>}
         </div>
       )}
-      {gs && <Tips gs={gs} act={setup.act} />}
       <TeamRow team={data.team} />
       {detail}
+      {reviewing && picked.length > 0 && <BatchReview rows={picked} onClose={() => setReviewing(false)} onDecided={(r, as) => acts.decided(r, as)} onSignIn={onSignIn} />}
     </Page>
+  );
+}
+
+/** One Needs you row: who asks and what, its age, and its buttons (shown on hover or focus). */
+function NeedLine({ row, i, active, pick, receipt, onOpen, timezone, acts }: { row: NeedRow; i: number; active: boolean; pick?: { on: boolean; toggle: () => void }; receipt: Receipt | null; onOpen: () => void; timezone: string; acts: Acts }) {
+  const who = row.kind === "open" ? row.task.title : (row.agent?.name ?? "An agent");
+  const text =
+    row.kind === "open" ? "Waiting for your reply"
+    : row.kind === "answer" ? firstLine(row.question.text) || row.task.title
+    : row.kind === "approval" ? `Approve ${asks(row.decision)}?`
+    : row.kind === "failed" ? `Couldn't finish: ${row.task.title}`
+    : `Did it arrive? ${row.task.title}`;
+  const mark = row.agent ? face(row.agent, 24, "needs") : <Monogram name={who} size={24} />;
+  return (
+    <DigestRow
+      d={{
+        id: needKey(row),
+        i,
+        ...(pick ? { lead: <input type="checkbox" className="home-pick" checked={pick.on} onChange={pick.toggle} aria-label={`Select: ${who}, ${text}`} /> } : {}),
+        face: mark,
+        text: <><b>{who}</b> · {text}</>,
+        title: `${who}: ${text}`,
+        meta: row.kind === "open" ? `Waiting ${ago(row.since)}` : ago(row.since),
+        active,
+        onOpen,
+        receipt: receipt ? { text: receipt.text, ...(receipt.onUndo ? { onUndo: receipt.onUndo } : {}) } : null,
+        actions: <RowActions row={row} timezone={timezone} acts={acts} onOpen={onOpen} />,
+      }}
+    />
+  );
+}
+
+/** A row's buttons: Review for a card (decided in its drawer), Done and Dismiss for a person waiting, Retry for failed work; Later hides it. Anything else is answered in the drawer the row opens. */
+function RowActions({ row, timezone, acts, onOpen }: { row: NeedRow; timezone: string; acts: Acts; onOpen: () => void }) {
+  const [busy, setBusy] = useState(false);
+  // A failed action was already said (a toast); the buttons come back for another try.
+  // ignore: a failed action was already said (a toast)
+  const run = (f: () => Promise<void>) => async () => (setBusy(true), await f().catch(() => {}), setBusy(false));
+  const later = <LaterMenu timezone={timezone} className="btn quiet sm press" disabled={busy} onPick={(d) => run(() => acts.later(row, d))()} />;
+  // A card is decided in its drawer, where the whole request it covers shows.
+  if (row.kind === "approval")
+    return (
+      <>
+        <Button size="sm" variant="primary" className="press" disabled={busy} onClick={onOpen}>Review</Button>
+        {later}
+      </>
+    );
+  if (row.kind === "open")
+    return (
+      <>
+        <Button size="sm" variant="primary" className="press" disabled={busy} onClick={run(() => acts.done(row))}>Done</Button>
+        {later}
+        <Button size="sm" variant="quiet" className="press" disabled={busy} onClick={run(() => acts.dismiss(row))}>Dismiss</Button>
+      </>
+    );
+  if (row.kind === "failed")
+    return (
+      <>
+        <Button size="sm" variant="primary" className="press" disabled={busy} onClick={run(() => acts.retry(row))}>Retry</Button>
+        {later}
+      </>
+    );
+  return (
+    <>
+      <Button size="sm" variant="primary" className="press" onClick={onOpen}>{row.kind === "answer" ? "Answer" : "Check"}</Button>
+      {later}
+    </>
   );
 }
 
 /** Today's tasks, checked off in place, beside what is new and what is upcoming; both tiles open Tasks. Left out when there is nothing. */
 const DAY_ROWS = 6;
-function YourDay({ day, onDone }: { day: Day; onDone: (c: Card) => void }) {
+function YourDay({ day, onDone }: { day: Day; onDone: (id: string) => void }) {
   if (!day.today.length && !day.triage && !day.week) return null;
   return (
     <section className="home-day enter" style={{ "--i": 3 } as CSSProperties} aria-label="Your day">
@@ -404,9 +458,7 @@ function YourDay({ day, onDone }: { day: Day; onDone: (c: Card) => void }) {
           <span className="home-sub">{day.today.length === 1 ? "1 task" : `${day.today.length} tasks`} for today</span>
           <a className="home-day-open" href="#/tasks" onClick={day.open}>Open Tasks →</a>
         </header>
-        {day.today.slice(0, DAY_ROWS).map((c) => (
-          <DayRow key={c.id} card={c} chip={chipOf(c, day.projects)} onDone={onDone} />
-        ))}
+        {day.today.slice(0, DAY_ROWS).map((t) => <DayRow key={t.id} task={t} onDone={onDone} />)}
         {!day.today.length && <p className="home-clear">Nothing planned for today.</p>}
         {day.today.length > DAY_ROWS && <a className="home-day-more" href="#/tasks" onClick={day.open}>{day.today.length - DAY_ROWS} more in Tasks →</a>}
       </div>
@@ -427,410 +479,164 @@ function YourDay({ day, onDone }: { day: Day; onDone: (c: Card) => void }) {
 }
 
 /** Checking a task off in place: the row strikes through for a beat, then `onDone` runs (and the row leaves). */
-function useCheckOff(card: Card, onDone: (c: Card) => void) {
+function DayRow({ task, onDone }: { task: Day["today"][number]; onDone: (id: string) => void }) {
   const [done, setDone] = useState(false);
   // The update runs even if the row has unmounted by then (a tab switch): only the strike-through is the row's.
   const check = () => {
     setDone(true);
-    setTimeout(() => onDone(card), 320);
+    setTimeout(() => onDone(task.id), 320);
   };
-  return { done, check };
-}
-
-const TaskCheck = ({ card, done, onCheck }: { card: Card; done: boolean; onCheck: () => void }) => (
-  <button type="button" role="checkbox" aria-checked={done} aria-label={`Mark ${card.identifier} done`} className="home-chk" onClick={onCheck} />
-);
-
-function DayRow({ card, chip, onDone }: { card: Card; chip?: string; onDone: (c: Card) => void }) {
-  const { done, check } = useCheckOff(card, onDone);
   return (
     <div className={`home-day-row${done ? " done" : ""}`}>
-      <TaskCheck card={card} done={done} onCheck={check} />
-      <a className="home-day-ttl" href={`#/t/${card.identifier}`} title={card.title}>{card.title}</a>
-      {chip && <span className="home-day-chip">{chip}</span>}
-      {card.carried ? <span className="home-day-when">Carried {card.carried}d</span> : null}
+      <button type="button" role="checkbox" aria-checked={done} aria-label={`Mark done: ${task.title}`} className="home-chk" onClick={check} />
+      <a className="home-day-ttl" href={`#/t/${task.identifier}`} title={task.title}>{task.title}</a>
+      {task.chip && <span className="home-day-chip">{task.chip}</span>}
+      {task.carried ? <span className="home-day-when">Carried {task.carried}d</span> : null}
     </div>
   );
 }
 
-type Acts = { answer: (r: NeedRow & { kind: "answer" }, t: string) => Promise<void>; decided: (r: NeedRow, d: "approve" | "reject") => void; snooze: (r: NeedRow, date: string) => Promise<void>; done: (r: NeedRow) => Promise<void>; dismiss: (r: NeedRow) => Promise<void> };
-
-/** A row's buttons: Approve and Reject, the first option (a one-question ask), or Done and Dismiss for a person waiting; Later hides it. Anything else is answered in the drawer the row opens. */
-function RowActions({ row, timezone, answer, decided, snooze, done, dismiss }: { row: NeedRow; timezone: string } & Acts) {
-  const [busy, setBusy] = useState(false);
-  const run = (f: () => Promise<void>) => async () => {
-    setBusy(true);
-    // A failed answer was already said (a toast); the buttons come back for another try.
-    // ignore: a failed answer was already said (a toast)
-    await f().catch(() => {});
-    setBusy(false);
-  };
-  const later = <HomeLater timezone={timezone} className="btn quiet sm press" disabled={busy} onPick={(d) => run(() => snooze(row, d))()} />;
-  if (row.kind === "approval")
-    return (
-      <>
-        <Decide a={row.card} size="sm" hold={busy} onBusy={setBusy} onDecided={(d) => decided(row, d)} />
-        {later}
-      </>
-    );
-  if (row.kind === "open")
-    return (
-      <>
-        <Button size="sm" variant="primary" className="press" disabled={busy} onClick={run(() => done(row))}>Done</Button>
-        {later}
-        {row.reply && <Button size="sm" variant="quiet" className="press" disabled={busy} onClick={run(() => dismiss(row))}>Dismiss</Button>}
-      </>
-    );
-  // Several questions, or one taking several options, are answered in the pane's form: an answer claims the whole wait.
-  // The first option is the primary button, the others quiet ones; "Not now" is Later's job.
-  const opts = formOnly(row) ? [] : row.options.filter((o) => !/^not now$/i.test(o)).slice(0, 3);
-  return (
-    <>
-      {opts.map((o, i) => <Button key={o} size="sm" variant={i ? "quiet" : "primary"} className="press" disabled={busy} onClick={run(() => answer(row, o))}>{o}</Button>)}
-      {later}
-    </>
-  );
-}
-
-type Fact = readonly [string, React.ReactNode] | false | null | undefined;
-
-/** How long something has waited: "40m", "5h", "9d" (never a date, as `ago` gives past a week). */
-const waited = (iso: string) => {
-  const m = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 60_000));
-  return m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`;
+/** What Since says of an item: the task, with how it ended. */
+const sinceText = (i: SinceItem) => (i.kind === "done" ? `Done: ${i.text.text}` : i.kind === "closed" ? `Closed: ${i.text.text}` : i.text.text);
+const groupsOf = (items: SinceItem[]) => {
+  const by = new Map<string, SinceItem[]>();
+  for (const i of items) by.set(i.agent?.key ?? "", [...(by.get(i.agent?.key ?? "") ?? []), i]);
+  return [...by.values()];
 };
-/** An http(s) address as a link that opens in a new tab, a date as a date; any other value as text. */
-const value = (v: string) => (/^https?:\/\/\S+$/i.test(v) ? <a href={safeHref(v)} target="_blank" rel="noopener noreferrer">{v}</a> : (sourceDate(v) ?? v));
-/** A task's board prefix (the part before the dash): Markdown links that board's references. */
-const boardOf = (identifier: string) => identifier.replace(/-\d+$/, "");
-const taskLink = (t: { identifier: string; title: string }) => <a href={`#/t/${t.identifier}`}><span className="home-ident">{t.identifier}</span> {t.title}</a>;
-
-/** The details every row's task gives: where it came from (with a link to the original message when the source has one), when it
- * arrived and how long it has waited, the task and its parent, project, labels and who holds it. */
-function taskFacts(a: About | undefined, o: { from: string | null; task: { identifier: string; title: string } | null; since: string; waitLabel: string; holder: string | null; projects: Map<string, string> }): Fact[] {
-  const src = a?.source;
-  const project = a?.project ? o.projects.get(a.project) : undefined;
-  return [
-    src ? ["Source", <>{src.type ?? "A message"}{src.url && <> · <a href={safeHref(src.url)} target="_blank" rel="noopener noreferrer">Open the original ↗</a></>}</>] : o.from ? ["Source", o.from] : null,
-    ...(src?.fields ?? []).map(([k, v]): Fact => [k, value(v)]),
-    ["Arrived", when(a?.created ?? o.since)],
-    [o.waitLabel, waited(o.since)],
-    o.task ? ["Task", taskLink(o.task)] : null,
-    a?.parent ? ["Part of", taskLink(a.parent)] : null,
-    project ? ["Project", project] : null,
-    a?.labels.length ? ["Labels", <Tags>{a.labels.map((l) => <Tag key={l}>{l}</Tag>)}</Tags>] : null,
-    o.holder ? ["Handled by", o.holder] : null,
-  ];
-}
-
-/** The drawer's areas, top to bottom: the ask, every action, what it is about, its details. */
-function DetailBody({ title, actions, children, facts }: { title: string; actions: React.ReactNode; children?: React.ReactNode; facts: Fact[] }) {
-  return (
-    <div className="home-detail">
-      <h3 className="home-detail-title">{title}</h3>
-      <div className="home-detail-actions">{actions}</div>
-      {children && <section className="home-detail-content" aria-label="About this">{children}</section>}
-      <section className="home-detail-facts" aria-label="Details">
-        <h4 className="home-detail-h">Details</h4>
-        <Facts items={facts} />
-      </section>
-    </div>
-  );
-}
-
-/** A task's own words in the drawer: why it was filed and what to do (Intake's and the meeting notes' format), else its opening. */
-function AboutText({ a, prefix }: { a?: About; prefix: string }) {
-  if (!a || (!a.reason && !a.suggested && !a.body)) return null;
-  return (
-    <>
-      {a.reason && <div className="home-detail-part"><h4 className="home-detail-h">Why</h4><p>{a.reason}</p></div>}
-      {a.suggested && <div className="home-detail-part"><h4 className="home-detail-h">Suggested</h4><p>{a.suggested}</p></div>}
-      {a.body && <div className="home-detail-part"><h4 className="home-detail-h">The task</h4><Markdown className="home-detail-md" text={a.body} prefix={prefix} /></div>}
-    </>
-  );
-}
-
-/** A Needs row in the drawer: who asks and since when, the ask, every action of its kind, the draft or the card, and the task's details. */
-function RowDetail({ row, timezone, projects, onClose, receipt, ...acts }: { row: NeedRow; timezone: string; projects: Map<string, string>; onClose: () => void; receipt?: Receipt } & Acts) {
-  const person = row.kind === "open" ? row.reply?.person : null;
-  const reply = row.kind === "open" && row.reply ? row.reply : null;
-  const [busy, setBusy] = useState(false);
-  const run = (f: () => Promise<void>) => async () => {
-    setBusy(true);
-    // ignore: a failed action was already said by fail()
-    await f().catch(() => {});
-    setBusy(false);
-  };
-  const later = <HomeLater timezone={timezone} className="btn quiet" disabled={busy} onPick={(d) => run(() => acts.snooze(row, d))()} />;
-  const age = row.kind === "answer" ? `Asked ${waited(row.since)} ago` : row.kind === "approval" ? `Filed ${waited(row.since)} ago` : reply ? `Waiting ${waited(row.since)}` : `Handed back ${waited(row.since)} ago`;
-  const head = (
-    <>
-      {person ? <span className="ui-mate"><Monogram name={person} size={32} /><span className="ui-mate-text"><b>{person}</b> · {replyRole(reply!)}</span></span> : chip(row.teammate, 32, `#/team/${row.teammate.key}`)}
-      <span className="home-drawer-age">{age}</span>
-    </>
-  );
-  const actions = receipt ? (
-    <p className="home-done" role="status">
-      {receipt.text}
-      {receipt.onUndo && <Button size="sm" variant="quiet" onClick={receipt.onUndo}>Undo</Button>}
-    </p>
-  ) : row.kind === "answer" ? (
-    <div className="home-detail-answer">
-      <AnswerForm key={row.waitSince} questions={row.questions.length ? row.questions : [{ question: row.question, options: row.options }]} askedAbove onAnswer={(t) => (setBusy(true), acts.answer(row, t).finally(() => setBusy(false)))} />
-      {later}
-    </div>
-  ) : row.kind === "approval" ? (
-    <>
-      {row.card.state === "pending" && <Decide a={row.card} hold={busy} onBusy={setBusy} onDecided={(d) => acts.decided(row, d)} />}
-      {later}
-    </>
-  ) : (
-    <>
-      <Button variant="primary" disabled={busy} onClick={run(() => acts.done(row))}>Done</Button>
-      {later}
-      {reply && <Button variant="quiet" disabled={busy} title="Close it as cancelled: it stays in history" onClick={run(() => acts.dismiss(row))}>Dismiss</Button>}
-    </>
-  );
-  const facts = taskFacts(row.about, {
-    from: row.kind === "approval" ? `${row.teammate.name}'s approval card` : `${row.teammate.name}, your teammate`,
-    task: row.task,
-    since: row.since,
-    waitLabel: row.kind === "answer" ? "Asked" : "Waiting",
-    holder: row.about?.holder ?? null,
-    projects,
-  });
-  if (row.kind === "approval") {
-    const c = row.card;
-    facts.push(
-      // A card on a task Home doesn't list (closed, or not the owner's) still opens its chat.
-      !row.task ? ["Chat", <a href={`#/t/${c.identifier}`}><span className="home-ident">{c.identifier}</span> Open the chat</a>] : null,
-      ["Reads", c.reads],
-      ["Cost", c.cost],
-      ["Who decides", <>{TIER_WORDS[c.tier] ?? `Tier ${c.tier}`}{c.reason && <span className="home-muted"> ({c.reason})</span>}</>],
-      ["Card", c.id],
-    );
-  }
-  return (
-    <RowDrawer rowId={row.id} onClose={onClose} head={head} foot={row.task && <a className="home-drawer-open" href={`#/t/${row.task.identifier}`}>Open task <span aria-hidden>→</span></a>}>
-      <DetailBody title={row.kind === "open" && reply ? (row.task.title || row.question) : row.question} actions={actions} facts={facts}>
-        {row.kind === "answer" && row.detail && (
-          <div className="home-detail-part">
-            <h4 className="home-detail-h">Draft</h4>
-            <blockquote className="home-draft">{row.detail}</blockquote>
-          </div>
-        )}
-        {row.kind === "approval" && (
-          <>
-            <div className="home-detail-part"><h4 className="home-detail-h">What changes</h4><pre className="home-pre">{row.card.changes}</pre></div>
-            {row.card.review && <div className="home-detail-part"><h4 className="home-detail-h">Reviewer's note</h4><p className="home-pre-line">{row.card.review}</p></div>}
-            {row.card.details && <div className="home-detail-part"><h4 className="home-detail-h">The exact request</h4><pre className="home-pre">{row.card.details}</pre></div>}
-            {row.card.replaced && <p className="home-muted">This replaces an earlier request in this chat.</p>}
-            <ExplainCard id={row.card.id} />
-          </>
-        )}
-        {row.kind !== "approval" && <AboutText a={row.about} prefix={boardOf(row.task.identifier)} />}
-      </DetailBody>
-    </RowDrawer>
-  );
-}
-
-/** "Explain: who decides this, and why", as the approval card has it. */
-function ExplainCard({ id }: { id: string }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <div className="home-detail-part">
-      <button type="button" className="link-btn small home-explain" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Hide the explanation" : "Explain: who decides this, and why"}</button>
-      {open && <Explain id={id} />}
-    </div>
-  );
-}
-
-/** A You're waiting on row in the drawer: what is owed, Done, Later and Dismiss, its task's details. */
-function WaitingDetail({ w, timezone, projects, onClose, close, later }: { w: Waiting; timezone: string; projects: Map<string, string>; onClose: () => void; close: (id: string, status: "done" | "cancelled") => void; later: (w: Waiting, date: string) => void }) {
-  const head = (
-    <>
-      <span className="ui-mate"><Monogram name={w.title} size={32} /><span className="ui-mate-text"><b>You're waiting on</b></span></span>
-      <span className="home-drawer-age">{`Open ${w.age_days}d`}{w.quiet_days >= 1 ? ` · ${w.quiet_days}d quiet` : ""}</span>
-    </>
-  );
-  // Each action closes the drawer: the row leaves the card at once (and comes back with an error if refused).
-  const act = (f: () => void) => () => (f(), onClose());
-  return (
-    <RowDrawer rowId={w.identifier} onClose={onClose} head={head} foot={<a className="home-drawer-open" href={`#/t/${w.identifier}`}>Open task <span aria-hidden>→</span></a>}>
-      <DetailBody
-        title={w.title}
-        actions={
-          <>
-            <Button variant="primary" title="It arrived: close it" onClick={act(() => close(w.identifier, "done"))}>Done</Button>
-            <HomeLater timezone={timezone} className="btn quiet" onPick={(d) => act(() => later(w, d))()} />
-            <Button variant="quiet" title="No longer waiting on it: cancel the task" onClick={act(() => close(w.identifier, "cancelled"))}>Dismiss</Button>
-          </>
-        }
-        facts={taskFacts(w.about, { from: null, task: { identifier: w.identifier, title: w.title }, since: w.about?.created ?? new Date(Date.now() - w.age_days * 86_400_000).toISOString(), waitLabel: "Waiting", holder: w.about?.holder ?? null, projects })}
-      >
-        <AboutText a={w.about} prefix={boardOf(w.identifier)} />
-      </DetailBody>
-    </RowDrawer>
-  );
-}
-
-/** A card not in Needs (#/approvals/<id>): read alone, whatever its age, with its outcome. */
-function CardAlone({ id }: { id: string }) {
-  const [a, setA] = useState<Approval | null | undefined>(undefined);
-  const [error, setError] = useState("");
-  const load = useCallback(() => api.approval(id).then((r) => (setA(r.approval), setError("")), (e: Error & { status?: number }) => (e.status === 404 ? setA(null) : setError(e.message))), [id]);
-  useLive(["approvals"], load, 15_000);
-  if (error) return <p className="alert">{error}</p>;
-  if (a === undefined) return <Bone h={120} />;
-  if (a === null) return <p className="home-clear">There is no card {id}.</p>;
-  return (
-    <ul className="approval-list">
-      <ApprovalCard a={a} open={(ref) => (location.hash = `#/t/${ref}`)} unfold />
-    </ul>
-  );
-}
-
-/** One-tap Reopen on a task an agent closed for the owner on evidence: the row turns into a receipt, or says why it failed. */
-function useReopen() {
-  const [done, setDone] = useState<Record<string, string>>({});
-  const reopen = (task: string) =>
-    void api.update(task, { status: "todo" }).then(
-      () => setDone((d) => ({ ...d, [task]: `${task} reopened` })),
-      (e) => setDone((d) => ({ ...d, [task]: `Couldn't reopen ${task}: ${(e as Error).message}` })),
-    );
-  return (i: SinceItem) =>
-    i.reopen && i.task
-      ? { actions: <Button variant="quiet" size="sm" onClick={() => reopen(i.task!)}>Reopen</Button>, receipt: done[i.task] ? { text: done[i.task]! } : null }
-      : {};
-}
+const sinceFace = (a: FaceRef | null, size: number) => (a ? face(a, size) : <Monogram name="Tasks" size={size} />);
 
 /** The top of what changed, grouped by teammate; "All N" opens every item in place, under the card. */
-function SinceCard({ since, timezone, from }: { since: NonNullable<Home["since"]>; timezone: string; from: string }) {
+function SinceCard({ visit, reopen, markSeen }: { visit: Visit; reopen: (task: string) => Promise<unknown>; markSeen: () => Promise<unknown> }) {
   const [all, setAll] = useState(false);
-  const reopen = useReopen();
+  const [marked, setMarked] = useState(false);
+  // Items reopened here: Reopen gives way to a note, since the item keeps its place for the visit.
+  const [reopened, setReopened] = useState<ReadonlySet<string>>(new Set());
+  const [busy, setBusy] = useState<string | null>(null);
+  const extras = (i: SinceItem): Pick<DigestItem, "meta" | "actions"> => {
+    const k = itemKey(i);
+    if (!i.reopen || !i.task) return {};
+    if (reopened.has(k)) return { meta: "Reopened" };
+    const task = i.task.id;
+    // ignore: a failed reopen was already said (a toast); the button comes back
+    const go = () => (setBusy(k), reopen(task).then(() => setReopened((s) => new Set(s).add(k)), () => {}).finally(() => setBusy(null)));
+    return { actions: <Button size="sm" variant="primary" className="press" disabled={busy === k} title="Open the task again for its teammate" onClick={() => void go()}>Reopen</Button> };
+  };
+  const groups = useMemo(() => groupsOf(visit.items), [visit.items]);
+  const total = visit.total ?? visit.items.length;
   return (
     <SectionCard
       title="Since you last looked"
-      meta={sinceMeta(from, timezone)}
+      meta={visit.clamped ? "Showing the last 14 days" : undefined}
       flush
-      action={since.total > Math.min(3, since.groups.length) ? <button type="button" className="link-btn home-all" aria-expanded={all} onClick={() => setAll(!all)}>{all ? "Fewer" : `All ${since.total} →`}</button> : undefined}
+      action={visit.items.length > Math.min(3, groups.length) ? <button type="button" className="link-btn home-all" aria-expanded={all} onClick={() => setAll(!all)}>{all ? "Fewer" : `All ${total} →`}</button> : undefined}
     >
-      {all ? <SinceAll items={since.items} total={since.total} reopen={reopen} /> : <DigestList items={since.groups.map((g) => ({ id: g.teammate.key, face: face(g.teammate, 26, "idle"), text: g.count > 1 ? <>{g.latest.text} <span className="home-more">+{g.count - 1} more</span></> : g.latest.text, title: g.latest.text, open: g.latest.task ? `#/t/${g.latest.task}` : undefined, ...reopen(g.latest) }))} limit={3} />}
+      {all ? (
+        <div className="home-since-all">
+          {total > visit.items.length && (
+            <p className="home-sub">
+              Showing the newest {visit.items.length} of {total}.{" "}
+              <button type="button" className="link-btn" disabled={marked} onClick={() => void markSeen().then(() => setMarked(true), () => {})}>{marked ? "Marked as seen" : "Mark all as seen"}</button>
+            </p>
+          )}
+          {groups.map((g) => (
+            <section key={g[0]!.agent?.key ?? "none"}>
+              {g[0]!.agent && <b className="home-since-who">{g[0]!.agent.name}</b>}
+              <DigestList items={g.map((i, k) => ({ id: `${i.at}-${k}`, text: sinceText(i), title: i.text.text, meta: ago(i.at), open: i.task ? `#/t/${i.task.identifier}` : undefined, ...extras(i) }))} limit={g.length} />
+            </section>
+          ))}
+        </div>
+      ) : (
+        <DigestList
+          items={groups.map((g) => {
+            const latest = g[0]!;
+            return { id: latest.agent?.key ?? "none", face: sinceFace(latest.agent, 26), text: g.length > 1 ? <>{sinceText(latest)} <span className="home-more">+{g.length - 1} more</span></> : sinceText(latest), title: sinceText(latest), open: latest.task ? `#/t/${latest.task.identifier}` : undefined, ...extras(latest) };
+          })}
+          limit={3}
+        />
+      )}
     </SectionCard>
   );
 }
 
-/** Every Since item the read carries (the newest 200), grouped by teammate, newest first. */
-function SinceAll({ items, total, reopen }: { items: SinceItem[]; total: number; reopen: ReturnType<typeof useReopen> }) {
-  const groups = useMemo(() => {
-    const by = new Map<string, SinceItem[]>();
-    for (const i of items) by.set(i.teammate.key, [...(by.get(i.teammate.key) ?? []), i]);
-    return [...by.values()];
-  }, [items]);
-  return (
-    <div className="home-since-all">
-      {items.length < total && <p className="home-sub">Showing the newest {items.length} of {total}</p>}
-      {groups.map((g) => (
-        <section key={g[0]!.teammate.key}>
-          {chip(g[0]!.teammate, 24, `#/team/${g[0]!.teammate.key}`)}
-          <DigestList items={g.map((i, n) => ({ id: `${i.at}-${n}`, text: i.text, title: i.text, meta: ago(i.at), open: i.task ? `#/t/${i.task}` : undefined, ...reopen(i) }))} limit={g.length} />
-        </section>
-      ))}
-    </div>
-  );
-}
-
-/** You're waiting on: the owner's open waiting-on tasks as a card (null when there are none), closed or snoozed in place. */
-function useWaitingOn(waitingOn: Home["world"]["waiting_on"], timezone: string, toast: Toast, reload: () => Promise<void>, opened: string | null, open: (identifier: string) => void) {
+/** You're waiting on: the owner's open waiting-on tasks as a card (null when there are none), closed or put off in place. The kernel lists the longest quiet first. */
+function useWaitingOn(waiting: Waiting[] | null, timezone: string, toast: Toast, reload: () => Promise<void>, opened: string | null, open: (id: string) => void, onSignIn: () => void) {
   // Rows the owner closed here: hidden at once, back with the error if the close is refused.
   const [closed, setClosed] = useState<Set<string>>(new Set());
-  const [error, setError] = useState("");
   const forget = (id: string) => setClosed((s) => (s.delete(id), new Set(s)));
-  // The row hides at once; the read after the close is the truth, so the entry is dropped then (a task reopened later
-  // shows again), and a refused close brings the row back with the error.
-  const close = (id: string, status: "done" | "cancelled") => {
-    setError("");
-    setClosed((s) => new Set(s).add(id));
-    api.update(id, { status }).then(
-      () => reload().then(() => forget(id)),
-      (e) => (forget(id), setError(`Couldn't close ${id}: ${(e as Error).message}`)),
-    );
+  const refused = (e: unknown, what: string, id: string) => (forget(id), e instanceof SignInRequired ? onSignIn() : toast(`Couldn't ${what}: ${(e as Error).message}`));
+  // The row hides at once; the read after the close is the truth, so the entry is dropped then (a task reopened later shows again).
+  const close = (w: Waiting, as: "done" | "cancelled") => {
+    setClosed((s) => new Set(s).add(w.id));
+    homeApi.close(w.task.id, as).then(() => reload().then(() => forget(w.id)), (e) => refused(e, `close ${w.task.title}`, w.id));
   };
-  // Later: off Home until 08:00 on the day picked, as Needs you's is (keyed by the task's id); its task keeps its date and bucket.
+  // Later: off Home until 08:00 on the day picked, as Needs you's is; its task keeps its date and bucket.
   const later = (w: Waiting, date: string) => {
-    setError("");
-    setClosed((s) => new Set(s).add(w.identifier));
-    api.homeSnooze(w.id, date).then(
+    setClosed((s) => new Set(s).add(w.id));
+    const ref = `task:${w.task.id}`;
+    homeApi.snooze(ref, localInstant(date, 8, timezone)).then(
       () => {
-        // The same toast as Needs you's: the row is gone at once, and Undo brings it back. A failure goes to the page's
-        // toast, never the card's banner: hiding the last row leaves no card to show a banner in.
-        toast(hiddenUntil(todayIn(timezone), date), {
-          label: "Undo",
-          run: () => void api.homeSnooze(w.id, null).then(() => reload(), (e) => toast(`Couldn't undo hiding ${w.identifier}: ${(e as Error).message}`)),
-        });
-        return reload().then(() => forget(w.identifier));
+        toast(hiddenUntil(todayIn(timezone), date), { label: "Undo", run: () => void homeApi.snooze(ref, null).then(() => reload(), (e) => toast(`Couldn't undo: ${(e as Error).message}`)) });
+        return reload().then(() => forget(w.id));
       },
-      (e) => (forget(w.identifier), toast(`Couldn't hide ${w.identifier}: ${(e as Error).message}`)),
+      (e) => refused(e, `hide ${w.task.title}`, w.id),
     );
   };
-  const waiting = (waitingOn?.filter((w) => !closed.has(w.identifier)) ?? []).sort((x, y) => x.age_days - y.age_days);
-  const card = waiting.length > 0 && (
-    <SectionCard title="You're waiting on" meta={`${waiting.length} open`} action={waiting.length > HOME_ROWS ? <a className="home-all" href="#/tasks?show=waiting">View all {waiting.length} →</a> : undefined} flush>
-      {error && <Banner tone="danger">{error}</Banner>}
+  const rows = (waiting ?? []).filter((w) => !closed.has(w.id));
+  const card = rows.length > 0 && (
+    <SectionCard title="You're waiting on" meta={`${rows.length} open`} action={<a className="home-all" href="#/tasks?show=waiting">All in Tasks →</a>} flush>
       <DigestList
-        items={waiting.map((w) => ({
-          id: w.identifier,
-          face: <Monogram name={w.title} size={24} />,
-          text: w.title,
-          title: w.title,
-          meta: w.quiet_days >= 3 ? `${w.quiet_days}d quiet` : `${w.age_days}d`,
-          onOpen: () => open(w.identifier),
-          active: opened === w.identifier,
+        items={rows.map((w) => ({
+          id: `waiting:${w.id}`,
+          face: <Monogram name={w.task.title} size={24} />,
+          text: w.task.title,
+          title: w.task.title,
+          meta: w.quietDays >= 1 ? `${w.quietDays}d quiet` : "Today",
+          onOpen: () => open(w.id),
+          active: opened === w.id,
           actions: (
             <>
-              <Button size="sm" variant="primary" title="It arrived: close it" onClick={() => close(w.identifier, "done")}>Done</Button>
-              <HomeLater timezone={timezone} className="btn quiet sm press" onPick={(d) => void later(w, d)} />
-              <Button size="sm" variant="quiet" title="No longer waiting on it: cancel the task" onClick={() => close(w.identifier, "cancelled")}>Dismiss</Button>
+              <Button size="sm" variant="primary" title="It arrived: close it" onClick={() => close(w, "done")}>Done</Button>
+              <LaterMenu timezone={timezone} className="btn quiet sm press" onPick={(d) => later(w, d)} />
+              <Button size="sm" variant="quiet" title="No longer waiting on it: cancel the task" onClick={() => close(w, "cancelled")}>Dismiss</Button>
             </>
           ),
         }))}
-        limit={HOME_ROWS}
+        limit={rows.length}
       />
     </SectionCard>
   );
-  return { card, rows: waiting, close, later };
+  return { card, rows, close, later };
 }
 
 /** Today's calendar: each event opens its meeting (the video call, else the calendar page) in a new tab. */
-function TodayCard({ today }: { today: NonNullable<Home["world"]["today"]> }) {
+function TodayCard({ today }: { today: NonNullable<Home["today"]> }) {
   return (
     <SectionCard title="Today" meta={`${today.events.length} event${today.events.length === 1 ? "" : "s"}`} flush>
       <DigestList
-        items={today.events.map((e) => ({ id: e.id, face: <span className="home-time">{e.all_day ? "All day" : timeIn(today.timezone, new Date(e.start))}</span>, text: e.title, external: e.url, link: e.prep ? { label: "Prep ready", href: `#/t/${e.prep}` } : undefined }))}
+        items={today.events.map((e) => ({ id: e.id, face: <span className="home-time">{e.all_day ? "All day" : timeIn(today.timezone, new Date(e.start))}</span>, text: e.title, ...(e.url ? { external: e.url } : {}), ...(e.prep ? { link: { label: "Prep ready", href: `#/t/${e.prep}` } } : {}) }))}
         limit={today.events.length}
       />
     </SectionCard>
   );
 }
 
-/** The whole team (those with news first), then Hire a teammate (#/team/hire). "Nothing new" is said once, in the header. */
+const STATE_WORDS: Record<Home["team"][number]["state"], string | undefined> = { working: "Working now", queued: "Queued", waiting: "Waiting on someone", idle: undefined, failing: "Needs a look", paused: "Paused" };
+
+/** The whole team, then Hire a teammate (#/agents/hire). */
 function TeamRow({ team }: { team: Home["team"] }) {
-  const news = (line: string) => line !== "" && line !== "Nothing new";
-  const quiet = !team.some((t) => news(t.line));
   return (
     <section className="home-team enter" style={{ "--i": 4 } as CSSProperties} aria-label="Your team">
       <header className="home-team-head">
         <h2 className="home-h2">Your team</h2>
-        {quiet && team.every((t) => t.line === "Nothing new") && <span className="home-sub">Nothing new from anyone yet.</span>}
-        <a className="home-team-all" href="#/team">See the whole team →</a>
+        <a className="home-team-all" href="#/agents">See the whole team →</a>
       </header>
       <div className="home-team-grid">
         {team.map((t) => (
-          <Tile key={t.teammate.key} href={`#/team/${t.teammate.key}`} name={t.teammate.key} title={`${t.teammate.name} · ${t.teammate.job}`} face={face(t.teammate, 40)}>
-            {news(t.line) ? t.line : undefined}
+          <Tile key={t.agent.key} href={`#/agents/t/${t.agent.key}`} name={t.agent.key} title={t.agent.name} face={face(t.agent, 40, faceState(t.state))}>
+            {STATE_WORDS[t.state]}
           </Tile>
         ))}
-        <Tile tone="ghost" href="#/team/hire" name="hire" title="Hire a teammate" face={<span className="home-plus" aria-hidden>+</span>}>
+        <Tile tone="ghost" href="#/agents/hire" name="hire" title="Hire a teammate" face={<span className="home-plus" aria-hidden>+</span>}>
           Security, repo upkeep, or describe your own.
         </Tile>
       </div>

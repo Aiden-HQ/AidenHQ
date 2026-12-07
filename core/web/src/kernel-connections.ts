@@ -1,0 +1,32 @@
+// The Connections door's calls on the kernel's Board API (core/src/board/connections.ts). A connection's name is its id.
+import { kernel, path, type C, type In, type Of } from "./kernel";
+
+export type Connections = Of<typeof C.Connections>;
+export type ConnectionTile = Of<typeof C.ConnectionTile>;
+export type ConnectStarted = Of<typeof C.ConnectStarted>;
+export type PairStarted = Extract<ConnectStarted, { pair: unknown }>;
+export type PairStep = Of<typeof C.PairStep>;
+export type PairState = Of<typeof C.PairState>;
+export type ConnectionTested = Of<typeof C.ConnectionTested>;
+export type SetupFlows = Of<typeof C.ConnectionSetupFlows>;
+
+export const connectionsApi = {
+  list: () => kernel.get<Connections>("/api/connections"),
+  banner: () => kernel.get<Of<typeof C.ReconnectBanner>>("/api/connections/banner"),
+  /** `account` reconnects one account of a connection; `returnTo` is the board page the vendor's tab comes back to. */
+  connect: (id: string, o: { account?: string; returnTo?: string } = {}) => kernel.post<ConnectStarted>(path`/api/connections/${id}/connect`, { returnTo: "/#/connections", ...o } satisfies In<typeof C.ConnectInput>),
+  /** An adapter's pairing: `phone` links by a code typed in the vendor's app instead of a QR code. The answer is a `pair` step. */
+  pairStart: (id: string, phone?: string) => kernel.post<PairStarted>(path`/api/connections/${id}/connect`, (phone ? { phone } : {}) satisfies In<typeof C.ConnectInput>),
+  pairState: (id: string) => kernel.get<PairState>(path`/api/connections/${id}/pair`),
+  /** The password or login code goes to this route and nowhere else. */
+  pairSubmit: (id: string, value: string) => kernel.post<Of<typeof C.Ok>>(path`/api/connections/${id}/pair/submit`, { value } satisfies In<typeof C.PairSubmit>),
+  pairCancel: (id: string) => kernel.post<Of<typeof C.Ok>>(path`/api/connections/${id}/pair/cancel`),
+  /** `revoked` says whether the vendor revoked the grant too; disconnecting succeeds either way, so the page says only "Disconnected." */
+  disconnect: (id: string, account?: string) => kernel.post<Of<typeof C.Disconnected>>(path`/api/connections/${id}/disconnect`, (account ? { account } : {}) satisfies In<typeof C.DisconnectInput>),
+  test: (id: string, code?: string) => kernel.post<ConnectionTested>(path`/api/connections/${id}/test`, (code ? { code } : {}) satisfies In<typeof C.ConnectionTestInput>),
+  /** The paste-back of a sign-in that ended on a loopback page this browser can't open: the whole address it ended on (the kernel's `POST /c/:connection/auth/finish`). */
+  finish: (id: string, url: string) => kernel.post<{ ok: true; account?: string }>(path`/c/${id}/auth/finish`, { url }),
+  ingest: (id: string, on: boolean) => kernel.post(path`/api/connections/${id}/ingest`, { on } satisfies In<typeof C.IngestInput>),
+  flows: (module: string) => kernel.get<SetupFlows>(path`/api/connections/setup/${module}`),
+  step: (module: string, flow: string, step: string, input: Record<string, unknown> = {}) => kernel.post<Of<typeof C.ConnectionSetupDone>>(path`/api/connections/setup/${module}`, { flow, step, input } satisfies In<typeof C.ConnectionSetupStep>),
+};

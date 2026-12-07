@@ -50,6 +50,7 @@
   },
   "workspaces": [
     "sdk",
-    "modules/*/adapter"
+    "modules/*/adapter",
+    "modules/apps-platform/gate"
   ]
 }

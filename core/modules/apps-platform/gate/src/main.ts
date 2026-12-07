@@ -1,0 +1,22 @@
+// The gate's process: the visitor door on :3130 (Caddy's target for app hosts) and the app door on :3131 (apps, over their
+// own networks). Its secret files are mounted read-only from the vault; the kernel created them.
+import { readFileSync } from "node:fs";
+import { createAppDoor, createGate, parsePool } from "./gate.ts";
+import { signer } from "./identity.ts";
+import { kernelClient } from "./kernel.ts";
+
+const need = (k: string) => {
+  const v = process.env[k];
+  if (!v) throw new Error(`${k} is required`);
+  return v;
+};
+const kernelUrl = need("GATE_KERNEL_URL");
+const secretFile = need("GATE_SECRET_FILE");
+const keyFile = need("GATE_KEY_FILE");
+const pool = parsePool(process.env.GATE_POOL ?? "10.232.0.0/16");
+const secret = () => readFileSync(secretFile, "utf8").trim();
+const key = signer(readFileSync(keyFile, "utf8"));
+const kernel = kernelClient({ url: kernelUrl, secret });
+const log = (msg: string, port: number) => console.log(JSON.stringify({ msg, port }));
+createGate({ kernel, signer: () => key, pool }).listen(3130, "0.0.0.0", () => log("gate listening (visitors)", 3130));
+createAppDoor({ kernel: kernelUrl, secret, pool }).listen(3131, "0.0.0.0", () => log("gate listening (apps)", 3131));
