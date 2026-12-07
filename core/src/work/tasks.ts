@@ -381,6 +381,9 @@ export async function createTask(
     waiting?: WaitOn;
     // Its first input is owed but runs with the next input that spawns (a routine's standing task waits for events).
     hold?: boolean;
+    // No first input at all: the assignee is woken by the first comment or assignment that follows (a thread made for a message
+    // that may still be refused must owe nothing meanwhile).
+    quiet?: boolean;
   },
 ): Promise<TaskId> {
   if (b.effect) {
@@ -414,7 +417,7 @@ export async function createTask(
   // The number people see and the markers a source conversation finds the task by, for subscribers that map them.
   await emit(w, "task.created", { actor: b.by, task: id, body: { number: z.coerce.number().parse(rows[0]?.number), markers: [...new Set(b.markers ?? [])] } });
   if (b.waiting) await emit(w, "task.waiting_owner", { actor: b.by, task: id });
-  else if ("agent" in b.assignee) {
+  else if ("agent" in b.assignee && !b.quiet) {
     const input = { sender: b.by, authority: b.authority, body: b.input?.body ?? { kind: "assigned" } };
     await enqueue(w, { agent: b.assignee.agent, task: id, ...(b.input?.key ? { key: b.input.key } : {}), ...(b.due ? { due: b.due } : {}), ...(b.hold ? { hold: true } : {}), input });
   }
