@@ -44,9 +44,17 @@ describe("manifest", () => {
     expect(errorsOf(base({ connections: { demo: conn({ no_effect: [{ status: [400] }] }) } })).join()).toContain("no_effect.0.doc");
   });
   test("a minimal manifest loads and collects later keys", () => {
-    const r = parseManifest(base({ pages: { home: {} }, summon: true }), "official");
+    const r = parseManifest(base({ pages: { home: { title: "Home", icon: "chat", order: 1, connection: "demo" } }, summon: true }), "official");
     expect(r.ok).toBe(true);
     if (r.ok) expect(Object.keys(r.later).sort()).toEqual(["pages", "summon"]);
+  });
+
+  test("a page holds its shape and one of the module's own connections", () => {
+    const page = (over: Record<string, unknown>) => base({ pages: { home: { title: "Home", icon: "chat", order: 1, connection: "demo", ...over } } });
+    expect(errorsOf(page({}))).toEqual([]);
+    expect(errorsOf(page({ connection: "other" })).join()).toContain("not one of this module's connections");
+    expect(errorsOf(page({ colour: "red" })).join()).toContain("colour");
+    expect(errorsOf(base({ pages: { "Bad Id": { title: "x", icon: "chat", order: 1, connection: "demo" } } })).join()).toContain("Bad Id");
   });
 
   test("MCP header names differ in more than case", () => {

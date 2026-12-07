@@ -187,14 +187,14 @@ test("slack and push deliver notices", async () => {
   await notice(x, { kind: "alert", text: "Prod is *down*." });
   await pass(x);
   expect((await notices(x))[0]?.state).toBe("queued");
-  await x.db.owner.pool.query('insert into "mod_slack".owner (user_id, channel) values ($1, $2)', ["U0OWNER1", "D0OWNER1"]);
+  await x.db.owner.pool.query("insert into core.connection_owners (workspace_id, connection, identity) values ($1, 'slack_bot', $2)", [x.ws, "U0OWNER1"]);
   await x.q("update core.notices set next_at = now() where workspace_id = $1", [x.ws]);
   await pass(x);
   expect((await notices(x))[0]?.state).toBe("delivered");
   const sent = v.seen.at(-1);
   const body: unknown = JSON.parse(sent?.body.toString() ?? "{}");
   expect([sent?.path, sent?.headers.authorization]).toEqual(["/api/chat.postMessage", "Bearer xoxb-test"]);
-  expect(body).toMatchObject({ channel: "D0OWNER1", text: "Prod is *down*.", blocks: [{ type: "header" }, { type: "section" }] });
+  expect(body).toMatchObject({ channel: "U0OWNER1", text: "Prod is *down*.", blocks: [{ type: "header" }, { type: "section" }] });
   // Slack's 200 with `"ok": false` is a refusal: nothing was posted, so the next channel gets it.
   await setChannels(x, ["slack", "ch-a"]);
   v.state.answer = (r) => (r.path === "/api/chat.postMessage" ? { status: 200, body: { ok: false, error: "channel_not_found" } } : { status: 200, body: {} });

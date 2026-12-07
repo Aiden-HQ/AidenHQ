@@ -208,6 +208,8 @@ connections:
             - POST /api/chat\.postMessage
     channel:
       send: send_notice
+    # The owner's DM with the bot is the owner: pairing records which Slack user that is.
+    attests: true
   # The owner's App Configuration Token (pasted in the setup flow): only the owner's own setup action uses it.
   slack_config:
     title: Slack (app setup)
@@ -228,8 +230,18 @@ connections:
       read: []
       write:
         - create_app
+        - update_app
       destructive: []
     sends:
+      update_app:
+        none: brings the owner's own Slack app up to the shipped manifest; it messages no one
+        keep: [ok, app_id]
+        verify:
+          format: json
+          routes:
+            - POST /api/apps\.manifest\.update
+          only:
+            body: [app_id, manifest]
       create_app:
         none: creates the owner's own Slack app from the shipped manifest; it messages no one
         # The answer also carries the new app's secrets: only these fields are recorded.
@@ -248,8 +260,17 @@ subscribes:
     filter: { kind: [slack.action, reply.outcome] }
 # A press's own response_url: the edit of the pressed message.
 http:
-  hosts: [hooks.slack.com]
+  hosts: [hooks.slack.com, slack.com]
+  read_posts:
+    # Reads an app's own manifest for the owner's update, so the settings they chose stay.
+    - host: slack.com
+      path: /api/apps.manifest.export
 settings:
+  slack_agent_apps:
+    title: Agents with their own Slack app
+    doc: One entry per agent that has its own Slack app, { agent }; its app and bot tokens are on the Slack page.
+    type: array
+    default: []
   slack_events:
     title: Slack events
     default: socket
@@ -302,6 +323,24 @@ prompts:
     when:
       tools:
         - slack_live.slack_channel_context
+pages:
+  slack:
+    title: Slack
+    icon: chat
+    order: 30
+    connection: slack_config
+    tools:
+      - create_app
+      - update_app
+    settings:
+      - slack_agent_apps
+      - slack_post_channels
+    secret_maps:
+      - secret: slack_agent_apps
+        keys_from: slack_agent_apps[].agent
+        fields:
+          - { name: app_token, label: App token, kind: password, maxLength: 400 }
+          - { name: bot_token, label: Bot token, kind: password, maxLength: 400 }
 contributes:
   intake.sources?:
     - connection: slack
@@ -315,6 +354,19 @@ contributes:
       setting: slack_agent_apps
       secret_map: slack_agent_apps
 secrets:
+  slack_agent_apps:
+    header: authorization
+    prefix: "Bearer "
+    hosts:
+      - slack.com
+    shape:
+      fields:
+        - name: app_token
+          pattern: ^xapp-[A-Za-z0-9-]{20,300}$
+          maxLength: 400
+        - name: bot_token
+          pattern: ^xoxb-[A-Za-z0-9-]{20,300}$
+          maxLength: 400
   slack_config_token:
     header: authorization
     prefix: "Bearer "
