@@ -6,7 +6,7 @@ import { z } from "zod";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Exposure, PROJECT, Paths } from "./compose.ts";
-import { CoreManifest, chooseRelease, runningOf } from "./decide.ts";
+import { CoreManifest, chooseRelease, compareCore, runningOf } from "./decide.ts";
 import { applyConfig, configStore } from "./config.ts";
 import { applyExposure, chooseDefault, exposureStore, publicIPv4Problem, switchExposure, type ExposureOps, type HostFacts } from "./exposure.ts";
 import { createHealth, publicPing } from "./health.ts";
@@ -141,7 +141,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     const run = await running();
     const running_ = run?.release;
     // A fresh host installs the newest verified release: an upgrade prerequisite (`min_from`) is about a running release it does not have.
-    const fresh = forInstall && !run ? ok[0]?.manifest : undefined;
+    const fresh = forInstall && !run ? [...ok].sort((a, b) => compareCore(b.manifest.release, a.manifest.release))[0]?.manifest : undefined;
     const pick = fresh ?? chooseRelease(ok.map((x) => x.manifest), run ?? { release: "core-0" });
     const manifest = pick && "manual" in pick ? pick.manual : pick;
     const stay = forInstall && !manifest ? ok.find((x) => x.manifest.release === (running_ ?? "")) : undefined;
