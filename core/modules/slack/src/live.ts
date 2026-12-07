@@ -8,6 +8,9 @@ export type Host = { http: Pick<HostApi["http"], "fetch">; db: Pick<HostApi["db"
 const API = "https://slack.com/api/";
 const BOT_VAULT_NAME = "slack_live_bot_token";
 const HOME_TTL_MS = 10 * 60_000;
+// How long a Socket Mode holder stays the holder without a beat (its listen renews it every half minute).
+export const HOLD_SECONDS = 90;
+const NO_BOT = /^(invalid_auth|not_authed|account_inactive|token_revoked|token_expired|no_permission)$/;
 
 const parse = (body: string): Obj => {
   try {
@@ -43,8 +46,10 @@ const botOf = async (ctx: Host): Promise<{ team: string; user: string } | undefi
   } catch (err) {
     // No bot installed (the host refuses the unset secret) or its token is refused: there is no live workspace, and every
     // payload is a foreign one. Any other failure is a real one.
+    // Only a token Slack refuses is "no bot": an error of Slack's own (`internal_error`, a rate limit) says nothing of the
+    // installation, and treating it as one would call every workspace's events foreign while it lasts.
     const unset = err instanceof Error && err.message === `secret ${BOT_VAULT_NAME} is not set`;
-    if (!unset && !(err instanceof SlackError)) throw err;
+    if (!unset && !(err instanceof SlackError && NO_BOT.test(err.code))) throw err;
   }
   // Only a present bot is remembered: the owner may install it at any moment, and the next delivery must see it.
   if (found) homeCache = { bot: found, expires: Date.now() + HOME_TTL_MS };
@@ -102,7 +107,9 @@ async function pairedOwner(ctx: Host): Promise<Paired> {
 export const pushFor = (ctx: Host): Push => ({
   home: () => bot(ctx),
   async account(team) {
-    return str((await ctx.db.query("select account from mod_slack.teams where team = $1 order by learned_at desc limit 1", [team])).rows[0]?.account);
+    // The sign-in holding the Socket Mode connection takes its own deliveries; else the newest account of the team.
+    const held = str((await ctx.db.query(`select account from mod_slack.socket_holder where team = $1 and beat_at > now() - interval '${HOLD_SECONDS} seconds'`, [team])).rows[0]?.account);
+    return held ?? str((await ctx.db.query("select account from mod_slack.teams where team = $1 order by learned_at desc limit 1", [team])).rows[0]?.account);
   },
   owner: () => pairedOwner(ctx),
   async read(name, params) {
@@ -128,7 +135,7 @@ const field = (o: unknown, k: string): unknown => (isObj(o) ? o[k] : undefined);
 export function sourceOp(rest: string, input: unknown, ctx: HostApi): unknown {
   const op = rest.slice(rest.indexOf(".") + 1);
   const account = str(field(input, "account")) ?? "";
-  if (op === "decl") return { decl, listen: false };
+  if (op === "decl") return { decl, listen: true };
   if (op === "scopes") return scopes(envFor(ctx, account));
   if (op === "start") return start(field(input, "since") === "now" ? "now" : new Date(String(field(input, "since"))), Date.now());
   if (op === "fetch") {

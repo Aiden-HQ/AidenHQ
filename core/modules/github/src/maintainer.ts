@@ -4,7 +4,7 @@ import { HttpError, Refused, request, type GitHub } from "./client.ts";
 import { ACTIONS, BUILD_LABEL, DECISION_LABEL, entriesOf, parseRepos, TRIAGE, TRUST_ROLES, VERDICT_LABELS, type MaintainedRepo } from "./maintained.ts";
 import { signedClean } from "./product.ts";
 import { labelNames } from "./reads.ts";
-import { publicText } from "./scrub.ts";
+import { cleaned, outside, publicText } from "./scrub.ts";
 import { publicTerms } from "./product.ts";
 import { graduate } from "./graduate.ts";
 import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
@@ -342,6 +342,7 @@ export const maintainerWrites: Record<string, Write> = {
       // means reopening it, which the Maintainer reads as a new request for work.
       if (cur.state === a.state) throw new Refused(`#${a.number} is already ${a.state}${cur.state_reason ? ` (${cur.state_reason})` : ""}: comment on it with github_issue_comment instead`);
       const requests = [];
+      if (a.note !== undefined) outside(a.note, "comment");
       if (a.note !== undefined) requests.push(request("POST", `${base}/comments`, { body: a.note }));
       requests.push(request("PATCH", base, a.state === "closed" ? { state: "closed", state_reason: a.reason ?? "completed" } : { state: "open" }));
       return { requests };
@@ -351,7 +352,8 @@ export const maintainerWrites: Record<string, Write> = {
       if (a.note === undefined) return a;
       const r = await target(ctx, a.repo);
       const terms = (await publicTerms(ctx)).terms.filter((t) => !same(t, r.owner));
-      const note = publicText(a.note, terms, "comment");
+      // Owner data while each address is whole, then the instance's details and credentials.
+      const note = cleaned(publicText(a.note, terms, "comment"));
       signedClean(note, terms, "comment");
       return { ...a, note };
     },

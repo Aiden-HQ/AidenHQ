@@ -19,7 +19,6 @@ export type LoopDeps = Omit<ContextDeps, "coreTools"> & {
   heartbeatMs: number;
   ackAfterMs?: number;
   pauseMs?: number;
-  maxModelCalls?: number;
   stream?: StreamBus;
 };
 

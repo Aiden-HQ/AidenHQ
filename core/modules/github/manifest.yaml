@@ -114,16 +114,24 @@ connections:
         - github_repo_file
         - github_pr_threads
       # The merge's own check (the merge rule at the head it names, made again right before sending) is its gate: Ship
-      # merges with no agent and no review. A review post's own check (the pull request open, at the commit the review is
-      # pinned to, made again right before sending) is its gate: code review posts the review it rendered in code with no
-      # agent and no review, as legacy's poster did.
+      # merges with no agent and no review.
       gated:
         - pr_merge
-        - github_pr_review
+      # No AI review (owner, 2026-12-07: "reduce the red tape"): a close reopens, a thread resolve carries no text, and a
+      # post (comment, issue, review, reply) is signed, with the instance's details and any credential taken out in code
+      # before it goes. They stay destructive so only a grant that names one reaches it. branch_delete, rerun_failed (a
+      # re-run may publish) and release_graduate stay reviewed.
       review:
+        pr_close: none
+        github_issue_comment: none
+        github_issue_create: none
+        github_issue_update: none
         github_issue_label: none
         github_issue_state: none
+        github_pr_review: none
         github_pr_thread_reply: none
+        github_pr_thread_resolve: none
+        github_product_issue: none
     # A GraphQL write answers 200 with `errors` when it did nothing, so a 2xx body holding an `errors` list is not proof it
     # acted (an escaped quote inside a string never matches); an empty body (a 204) is.
     delivered: '^(?![\s\S]*(?:^|[^\\])"errors"\s*:\s*\[)[\s\S]*$'
@@ -266,7 +274,6 @@ connections:
             /state: [open, closed]
             /state_reason: [completed, not_planned]
       github_pr_review:
-        recheck: true
         signs: body
         verify:
           format: json

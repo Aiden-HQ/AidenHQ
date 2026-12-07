@@ -115,8 +115,8 @@ export async function startQueued(ctx: HostApi, position?: string): Promise<{ he
   return { heads, posts };
 }
 
-/** A PR review's post: one `github_pr_review` the module makes itself (a gated write: the github module's own recheck, no agent
- *  and no review), named so its outcome comes back as `call.outcome`. */
+/** A PR review's post: one `github_pr_review` the module makes itself (signed, with no agent and no AI review: the github module's
+ *  `tools.review` none), named so its outcome comes back as `call.outcome`. */
 type PostCall = { position: string; kind: "call"; connection: "github"; tool: "github_pr_review"; args: PostArgs; ref: string };
 const postCall = (run: string, args: unknown, position: string, ref = `post:${run}`): PostCall[] =>
   isMap(args) ? [{ position, kind: "call", connection: "github", tool: "github_pr_review", args: args as PostArgs, ref }] : []; // as: renderPost wrote it

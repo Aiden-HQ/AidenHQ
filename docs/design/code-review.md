@@ -19,7 +19,7 @@ the module's `code-review` check through the kernel's `checks.run` (the base nam
 reads from the code host when it lays the check, so the merge base at `/aidenhq-out/base` is the PR's as it stands then and a base
 merged into the head never shows as the PR's change; a model token for that check alone). On `check.finished` the module reads the
 check from the kernel, verifies its receipt against its recipe, the head and the result's bytes, then records the review and posts
-it itself, rendered in code (`src/post.ts`) as the github module's gated `github_pr_review` (no agent, no review): a thread per
+it itself, rendered in code (`src/post.ts`) as the github module's `github_pr_review` (no agent, no AI review): a thread per
 important finding the recipe anchored on the PR's diff (merge base to head, `anchorsOf`; the nearest diff line of its file when
 its own lines are off it), every other finding in the review's body. The post's outcome comes back as the kernel's `call.outcome`:
 a 422 "could not be resolved" (which made nothing) sends the review once more with every finding in the body; any other refusal

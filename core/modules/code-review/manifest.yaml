@@ -82,7 +82,7 @@ worker:
   entry: src/worker.ts
 # The subscriber reads a PR's changed files, sets commit statuses and posts each recorded review as `review-status`, an agent
 # no task is ever filed for: it reads no untrusted text, so nothing a pull request says can reach its grant. A post is the
-# github module's gated `github_pr_review` (its own recheck before sending, no agent and no review), rendered here in code.
+# github module's `github_pr_review` (a signed post with no AI review: tools.review none), rendered here in code.
 calls:
   as: review-status
   github: [github_pr_files, github_commit_status, github_pr_review]

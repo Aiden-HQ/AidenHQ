@@ -56,7 +56,8 @@ export function computersOpts(env: Env, o: { vault: ReturnType<typeof fileVault>
     // Never the instance repo, wherever it lives (legacy `reach`): it changes only through apply.
     scope: { listed: (repo) => repo.toLowerCase() !== env.AIDENHQ_INSTANCE_REPO?.toLowerCase() && (repo.startsWith("local/") || o.agentsOrgs().some((org) => repo.startsWith(`${org}/`))), agentsOrgs: o.agentsOrgs },
     price: (model) => {
-      const c = o.models.catalog();
+      // Sessions run on OpenRouter (ADR 0022), whichever provider the agents use.
+      const c = o.models.catalog("openrouter");
       return c === "cold" ? "cold" : (c.models.find((m) => m.id === model) ?? "unlisted");
     },
     // The publish rules' facts (a pushed branch is judged against them). Until the core has settings for these, the release says them in its

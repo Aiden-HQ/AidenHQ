@@ -1,17 +1,19 @@
-import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
+import type { Readable, Writable } from "node:stream";
 import { z } from "zod";
-import { ModelErrorKind, type CatalogModel, type Classified, type Log, type Picks, type Provider, type RequestBody, type SecretPort } from "../types.ts";
-import { SYSTEM, envelopeSchema, finalStreamer, outputItems, readAnswer, userContent, type Answer, type Ask, type Block } from "./claude-envelope.ts";
+import { CLAUDE_MODELS, CLAUDE_OUTPUT_MAX, type ClaudeRun } from "../../../launcher/protocol.ts";
+import { ModelErrorKind, type CatalogModel, type Classified, type Log, type Picks, type Provider, type RequestBody } from "../types.ts";
+import { finalStreamer, outputItems, readAnswer, userContent, type Answer, type Ask, type Block } from "./claude-envelope.ts";
 
 // Trust boundary: the plan login stays inside the claude box; nothing here reads, copies or forwards it.
 
-/** Models Claude Code takes by alias on a plan, at API list prices as the estimate. Never Haiku: it can't drive the envelope. */
-const MODELS: CatalogModel[] = [
-  { id: "sonnet", in: 2, cachedIn: 0.1, out: 10, output: 32_000 },
-  { id: "opus", in: 4, cachedIn: 0.2, out: 20, output: 32_000 },
-  { id: "fable", in: 8, cachedIn: 0.2, out: 40, output: 32_000 },
+type ClaudeModel = (typeof CLAUDE_MODELS)[number];
+/** Models Claude Code takes by alias on a plan, at API list prices as the estimate. */
+const MODELS: (CatalogModel & { id: ClaudeModel })[] = [
+  { id: "sonnet", in: 2, cachedIn: 0.1, out: 10, output: CLAUDE_OUTPUT_MAX },
+  { id: "opus", in: 4, cachedIn: 0.2, out: 20, output: CLAUDE_OUTPUT_MAX },
+  { id: "fable", in: 8, cachedIn: 0.2, out: 40, output: CLAUDE_OUTPUT_MAX },
 ];
 export const CLAUDE_PICKS: Picks = {
   default: { model: "sonnet", effort: "medium" },
@@ -19,12 +21,14 @@ export const CLAUDE_PICKS: Picks = {
   advisor: { model: "opus", effort: "high" },
 };
 const TERMS = "Runs under your own plan's terms; zero data retention applies only to OpenRouter.";
-const EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
-const effortOf = (e: unknown) => (e === "minimal" || e === "none" ? "low" : typeof e === "string" && EFFORTS.has(e) ? e : undefined);
+const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+type Effort = (typeof EFFORTS)[number];
+const effortOf = (e: unknown): Effort | undefined => (e === "minimal" || e === "none" ? "low" : EFFORTS.find((x) => x === e));
 /** A process silent (no stream line) this long is cut; no call runs longer than CALL_MS. */
 export const STALL_MS = 180_000;
 export const CALL_MS = 20 * 60_000;
-const BOX_DOWN = /No such container|is not running/i;
+/** The run never started: the launcher refused it or wasn't there (claude-box.ts), or its box was gone. */
+const NOT_STARTED = /^the launcher (refused the claude run|couldn't be reached)|No such container|is not running/i;
 const WARM_MAX_MS = 30 * 60_000;
 
 /** Claude Code's own error text for a failed call (never model output) → its kind, by documented prefixes. */
@@ -40,7 +44,7 @@ export function kindOf(text: string): ModelErrorKind {
 class ClaudeError extends Error {
   readonly kind: ModelErrorKind;
   readonly resetAt: string | undefined;
-  /** The claude box wasn't running. */
+  /** The run never started, so nothing reached Anthropic. */
   readonly down: boolean;
   constructor(kind: ModelErrorKind, message: string, o: { resetAt?: string | undefined; down?: boolean } = {}) {
     super(message);
@@ -59,22 +63,26 @@ class Invalid extends Error {
   }
 }
 
-export type Shape = { model: string; effort?: string; schema?: string; maxOutput: number };
-const shapeKey = (s: Shape) => `${s.model}\u0000${s.effort ?? ""}\u0000${s.schema ?? ""}\u0000${s.maxOutput}`;
+/** One `claude -p` call's shape: the launcher builds its arguments (core/launcher/claude.ts). */
+type Shape = Extract<ClaudeRun, { op: "call" }>;
+const shapeKey = (s: Shape) => `${s.model}\u0000${s.effort ?? ""}\u0000${s.tools}\u0000${s.maxOutput}`;
 
-/** `claude -p` reading one stream-json message: no tools, no MCP, no settings, no session kept; never --bare (it ignores a plan login). */
-export function claudeArgv(s: Shape): string[] {
-  return [
-    "claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-    "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence",
-    "--system-prompt", SYSTEM, "--model", s.model,
-    ...(s.effort ? ["--effort", s.effort] : []),
-    ...(s.schema ? ["--json-schema", s.schema] : []),
-  ];
+/** A process in the claude box: what a child process offers, so a local one stands in for the launcher's in tests. */
+export interface BoxProcess {
+  readonly stdin: Writable;
+  readonly stdout: Readable;
+  readonly stderr: Readable;
+  readonly exitCode: number | null;
+  kill(signal?: NodeJS.Signals): boolean;
+  on(event: "exit" | "close", listener: (code: number | null) => void): unknown;
+  on(event: "error", listener: (e: Error) => void): unknown;
+  /** The run started (its box was up, or started first: a new computer image is pulled then). */
+  on(event: "spawn", listener: () => void): unknown;
+  once(event: "exit", listener: (code: number | null) => void): unknown;
 }
 
-type Proc = { child: ChildProcessWithoutNullStreams; at: number; exited: boolean; stderr: string; lines: AsyncIterator<string> };
-function proc(child: ChildProcessWithoutNullStreams, now: number): Proc {
+type Proc = { child: BoxProcess; at: number; exited: boolean; stderr: string; lines: AsyncIterator<string> };
+function proc(child: BoxProcess, now: number): Proc {
   const p: Proc = { child, at: now, exited: false, stderr: "", lines: createInterface({ input: child.stdout, crlfDelay: Infinity })[Symbol.asyncIterator]() };
   child.on("exit", () => {
     p.exited = true;
@@ -85,7 +93,7 @@ function proc(child: ChildProcessWithoutNullStreams, now: number): Proc {
     p.exited = true;
   });
   child.stdin.on("error", () => undefined);
-  child.stderr.on("data", (d) => {
+  child.stderr.on("data", (d: Buffer) => {
     if (p.stderr.length < 8192) p.stderr += String(d);
   });
   return p;
@@ -168,7 +176,7 @@ async function drive(p: Proc, content: Block[], o: { signal: AbortSignal; end: n
       // stderr only classifies: its free text is never repeated, as it could echo a credential.
       const kind = kindOf(said || p.stderr);
       const text = (said || `claude failed (${kind}, exit ${p.child.exitCode ?? "signal"})`).slice(0, 1000);
-      throw new ClaudeError(kind, `Claude: ${text}`, { resetAt: kind === "quota" ? resetAt : undefined, down: BOX_DOWN.test(p.stderr) });
+      throw new ClaudeError(kind, `Claude: ${text}`, { resetAt: kind === "quota" ? resetAt : undefined, down: NOT_STARTED.test(p.stderr) });
     }
     const u = result.usage ?? {};
     return {
@@ -212,30 +220,17 @@ export function askOf(body: RequestBody): { ask: Ask; shape: Shape } {
   // The output reserved for this call: claude is held to it.
   const asked = b.data.max_output_tokens ?? 0;
   const maxOutput = Number.isInteger(asked) && asked > 0 ? Math.min(asked, m.output) : m.output;
-  return { ask, shape: { model, maxOutput, ...(effort ? { effort } : {}), ...(tools.length ? { schema: JSON.stringify(envelopeSchema()) } : {}) } };
+  return { ask, shape: { op: "call", model: m.id, maxOutput, tools: tools.length > 0, ...(effort ? { effort } : {}) } };
 }
 
 type ClaudePorts = {
-  /** Runs argv in the claude box with env; phase 6's sandbox launcher replaces it behind the same port. */
-  spawn(argv: string[], env: Record<string, string>): ChildProcessWithoutNullStreams;
-  /** Starts the claude box when it is down. */
-  startBox(): Promise<void>;
+  /** Starts one run in the claude box (the launcher's exec route, claude-box.ts). */
+  spawn(run: ClaudeRun): BoxProcess;
   log: Log;
   now(): number;
   warm?: boolean;
   stallMs?: number;
 };
-
-/** Today's launcher as the `startBox` port. */
-export async function startClaudeBox(o: { launcherUrl: string; secret: SecretPort }): Promise<void> {
-  const r = await fetch(`${o.launcherUrl}/claude/start`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${o.secret.secret("launcher_kernel_key") ?? ""}`, "content-type": "application/json" },
-    body: "{}",
-    signal: AbortSignal.timeout(120_000),
-  });
-  if (!r.ok) throw new Error(`the claude box didn't start (${r.status})`);
-}
 
 const usageOf = (d: Done) => ({
   input_tokens: d.input + d.cached,
@@ -254,7 +249,7 @@ const ErrJson = z.looseObject({ error: z.looseObject({ code: z.string().optional
 
 export function createClaude(o: ClaudePorts): Provider {
   const stallMs = o.stallMs ?? STALL_MS;
-  const spawn = (s: Shape) => o.spawn(claudeArgv(s), { CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(s.maxOutput) });
+  const spawn = (s: Shape) => o.spawn(s);
   // One warm process per learnt shape; every request still gets its own process, so no context crosses requests.
   let warmShape: Shape | undefined;
   let slot: (Proc & { key: string }) | undefined;
@@ -291,24 +286,11 @@ export function createClaude(o: ClaudePorts): Provider {
       const fin = ask.tools.length ? finalStreamer() : undefined;
       return drive(p, content, { signal, end, stallMs, onStart: on.start, ...(fin ? { onJson: (f: string) => on.text(fin(f)) } : { onText: on.text }) });
     };
-    const fresh = async (s: Shape, content: Block[]): Promise<Done> => {
-      live();
-      const p = proc(spawn(s), o.now());
-      try {
-        return await once(content, p);
-      } catch (e) {
-        // The launcher stops the box while another provider runs: start it and try once more.
-        if (!(e instanceof ClaudeError) || !e.down) throw e;
-        await o.startBox();
-        live();
-        return once(content, proc(spawn(s), o.now()));
-      }
-    };
     live();
     const taken = take(shape);
     if (taken) fill();
     const content = userContent(ask);
-    const done = taken ? await once(content, taken) : await fresh(shape, content);
+    const done = await once(content, taken ?? proc(spawn(shape), o.now()));
     const ans = readAnswer(ask, done);
     // The loop's own corrective call (with its own reservation) answers an invalid envelope.
     if ("invalid" in ans) throw new Invalid(`Claude's answer wasn't valid: ${ans.invalid}`, done);
@@ -403,7 +385,7 @@ export function createClaude(o: ClaudePorts): Provider {
             return;
           }
           const err = e instanceof ClaudeError ? e : new ClaudeError("transient", `Claude: ${e instanceof Error ? e.message : String(e)}`);
-          // Only a confirmed refusal (a plan limit, a sign-in, a refused model, a box that isn't running) answers as one; any
+          // Only a confirmed refusal (a plan limit, a sign-in, a refused model, a run that never started) answers as one; any
           // other failure may have reached Anthropic, so it fails in-band and the hold stays.
           if (!opened && (err.kind !== "transient" || err.down)) {
             opened = true;
@@ -432,6 +414,10 @@ export function createClaude(o: ClaudePorts): Provider {
       const kind = known.success ? known.data : kindOf(said);
       return { kind, message: said.slice(0, 500), ...(e.reset_at ? { resetAt: e.reset_at } : {}) };
     },
-    close: drop,
+    // A run that finishes after this never fills the slot again until a new shape is learnt.
+    close() {
+      warmShape = undefined;
+      drop();
+    },
   };
 }
