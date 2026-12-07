@@ -40,15 +40,15 @@ const NOTE_MAX = 2_000_000;
 
 /**
  * The notes of the legacy notes vault that the owner changed since the legacy module generated them (the file's hash is not the
- * `canonical_note_hash` its meeting recorded), by vault path, written beside the staged copy for the meetings importer. A path
+ * `canonical_note_hash` its meeting recorded, or it recorded none: legacy adopted a note already in the vault and left it as written), by vault path, written beside the staged copy for the meetings importer. A path
  * that leaves the vault (a `..` or a link out of it) is never read. Answers how many it kept.
  */
 function copyEditedNotes(stagedStore: string, vault: string, to: string): number {
   const root = realpathSync(vault);
   const db = readOnlySqlite(stagedStore);
-  let rows: { canonical_note_path: string; canonical_note_hash: string }[];
+  let rows: { canonical_note_path: string; canonical_note_hash: string | null }[];
   try {
-    rows = z.array(z.object({ canonical_note_path: z.string(), canonical_note_hash: z.string() })).parse(db.prepare("select canonical_note_path, canonical_note_hash from meetings where canonical_note_path is not null and canonical_note_hash is not null").all());
+    rows = z.array(z.object({ canonical_note_path: z.string(), canonical_note_hash: z.string().nullable() })).parse(db.prepare("select canonical_note_path, canonical_note_hash from meetings where canonical_note_path is not null").all());
   } finally {
     db.close();
   }
@@ -63,6 +63,8 @@ function copyEditedNotes(stagedStore: string, vault: string, to: string): number
     const text = readFileSync(real, "utf8");
     if (createHash("sha256").update(text).digest("hex") !== r.canonical_note_hash) kept[r.canonical_note_path] = text;
   }
+  // A retried copy replaces what an earlier one left: a note since reverted is no longer an edit.
+  rmSync(join(to, EDITED_NOTES), { force: true });
   if (!Object.keys(kept).length) return 0;
   mkdirSync(dirname(join(to, EDITED_NOTES)), { recursive: true });
   writeFileSync(join(to, EDITED_NOTES), JSON.stringify(kept));
@@ -91,6 +93,7 @@ export async function stageCopy(o: CopyOpts): Promise<{ stores: number; files: n
     out.stores++;
   }
   // The notes vault's hand edits, read from the staged copy of the meetings store (the legacy store is never opened twice).
+  rmSync(join(o.to, EDITED_NOTES), { force: true });
   if (o.notesFrom && existsSync(join(o.to, MEETINGS_STORE))) out.notes = copyEditedNotes(join(o.to, MEETINGS_STORE), o.notesFrom, o.to);
   for (const rel of [...stateFiles(o.from), ...FILES]) {
     if (!existsSync(join(o.from, rel))) continue;

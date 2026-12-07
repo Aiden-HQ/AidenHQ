@@ -19,7 +19,8 @@ export type TaskState = { status: Status; assignee: Assignee; waiting: WaitOn | 
 export type TaskEvent =
   // `starts: false`: an agent that is neither the task's asker nor a fleet overseer wrote it, so it starts no work (the sender is told once).
   | { kind: "comment"; id?: string; from: Actor; fromTask?: TaskId; authority: Authority; ownerPrincipal: boolean; body: string; starts?: boolean }
-  | { kind: "assign"; to: Assignee; by: Actor; authority: Authority }
+  // `needsRequest`: an entry point (the Board, an agent's tool) handed the task over, so one with no request in it is greeted, not run.
+  | { kind: "assign"; to: Assignee; by: Actor; authority: Authority; needsRequest?: boolean }
   | { kind: "wait"; on: WaitOn }
   | { kind: "decided"; payload: unknown; detached?: Input }
   | { kind: "delivery_resolved"; payload: unknown; detached?: Input }
@@ -28,7 +29,7 @@ export type TaskEvent =
   | { kind: "reopen"; by: Actor; authority: Authority };
 
 export type TaskEffect =
-  | { kind: "enqueue"; agent: AgentId; input: Input; comment?: string }
+  | { kind: "enqueue"; agent: AgentId; input: Input; comment?: string; needsRequest?: true }
   | { kind: "signal"; wait: string; payload: unknown }
   | { kind: "supersede"; run: string }
   | { kind: "retire_pending"; agent: AgentId }
@@ -68,7 +69,7 @@ export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effect
       if (agent) effects.push({ kind: "retire_pending", agent });
       if (t.run) effects.push({ kind: "supersede", run: t.run });
       const next = agentOf(e.to);
-      if (next) effects.push({ kind: "enqueue", agent: next, input: { sender: e.by, authority: e.authority, body: { kind: "assigned" } } });
+      if (next) effects.push({ kind: "enqueue", agent: next, input: { sender: e.by, authority: e.authority, body: { kind: "assigned" } }, ...(e.needsRequest ? { needsRequest: true as const } : {}) });
       effects.push({ kind: "event", event: "task.assigned" });
       const status = t.status === "waiting_owner" ? "open" : t.status;
       return { state: { status, assignee: e.to, waiting: null, run: null }, effects };

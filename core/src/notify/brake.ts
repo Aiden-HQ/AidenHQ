@@ -7,6 +7,8 @@ import { startOfDay } from "./day.ts";
 // passes, and still counts. Checked in the same transaction that records the notice, so two notices cannot both take the last place.
 
 export const NOTIFY_LIMIT = 5;
+/** Operator messages (an operator's session posting with the owner's key) carry this marker: they are not the owner's own words, so they never reopen the brake. */
+export const OPERATOR_MARK = "<!-- aidenhq-from:operator -->";
 
 const validZone = (tz: string): boolean => {
   try {
@@ -29,8 +31,8 @@ export async function notifyBrake(tx: Tx, ws: WorkspaceId, o: { agent: AgentId; 
   const { rows } = await tx.query(
     `select count(*)::int as n from events.log l
       where l.workspace_id = $1 and l.kind = 'notice.owner' and l.task_id = $2 and l.actor->>'agent' = $3::text
-        and l.at >= greatest($4::timestamptz, coalesce((select max(c.at) from core.comments c where c.workspace_id = $1 and c.task_id = $2 and c.authority = 'owner' and c.author->>'kind' in ('user', 'connector')), $4::timestamptz))`,
-    [ws, o.task, o.agent, startOfDay(o.now, zone)],
+        and l.at >= greatest($4::timestamptz, coalesce((select max(c.at) from core.comments c where c.workspace_id = $1 and c.task_id = $2 and c.authority = 'owner' and c.author->>'kind' in ('user', 'connector') and c.body not like '%' || $5 || '%'), $4::timestamptz))`,
+    [ws, o.task, o.agent, startOfDay(o.now, zone), OPERATOR_MARK],
   );
   if (Number(rows[0]?.n) < NOTIFY_LIMIT) return undefined;
   return `Limit reached: ${NOTIFY_LIMIT} messages about this task since the owner last wrote there (or since midnight in their timezone). Nothing was sent; batch it into your next update, after they reply or tomorrow.`;

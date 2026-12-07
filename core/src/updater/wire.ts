@@ -235,7 +235,9 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     services: async () => {
       const r = await exec([...compose, "ps", "--all", "--format", "json"]);
       if (r.code !== 0) throw new Error((r.err || r.out).trim().slice(0, 300));
-      return composeServices(r.out);
+      const configured = await exec([...compose, "config", "--services"]);
+      if (configured.code !== 0) throw new Error((configured.err || configured.out).trim().slice(0, 300));
+      return composeServices(r.out, configured.out.split("\n").map((l) => l.trim()).filter(Boolean));
     },
     ping: publicPing({ lookup: async (h) => (await lookup(h, { family: 4, all: true })).map((a) => a.address), get: (url, init) => fetch(url, init) }),
   });

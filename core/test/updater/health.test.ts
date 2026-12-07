@@ -113,4 +113,6 @@ test("a services listing reads one array or one object per line", () => {
   expect(composeServices(JSON.stringify(rows))).toEqual(expected);
   expect(composeServices(rows.map((r) => JSON.stringify(r)).join("\n"))).toEqual(expected);
   expect(composeServices("")).toEqual([]);
+  // An enabled service with no container at all is stopped too; a service the release does not configure is not listed.
+  expect(composeServices(JSON.stringify(rows), ["caddy", "gate", "prometheus"])).toEqual([...expected, { name: "gate", running: false, core: true }]);
 });

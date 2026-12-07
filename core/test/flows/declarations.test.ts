@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AgentId, TaskId } from "../../src/kinds/index.ts";
+import { AgentId, AttemptId, TaskId } from "../../src/kinds/index.ts";
 import { type LoadedModule, type ModuleDirs } from "../../src/modhost/index.ts";
 import { append } from "../../src/events/index.ts";
 import { installCodeTools } from "../../src/sandbox/index.ts";
@@ -187,7 +187,8 @@ test("a recipe run is held to its uses on every route", async () => {
     results[`other${++otherRuns}`] = await note(a);
     return {};
   });
-  other = await h.task(peer, { title: "other" });
+  // The recipe agent asked for it, so its comment starts the peer's work.
+  other = await h.task(peer, { title: "other", by: { kind: "agent", agent: bot, attempt: AttemptId.parse("earlier") } });
   await until("the other task's first run", async () => "other1" in results);
   h.clock.offsetMs = await pastSlot(h, "kit-recipe.kit-digest");
   await h.core.pass();

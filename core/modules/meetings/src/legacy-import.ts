@@ -105,12 +105,13 @@ export default legacyImport("meetings", async (run) => {
       // keeps it on its source row, where a publish of that revision reuses it).
       const x = m.extraction_json ? Extraction.parse(JSON.parse(String(m.extraction_json))) : behind(String(m.id)).find((b) => b.draft)?.draft;
       const keyed = x && { ...x, actions: x.actions.map((a) => ({ ...a, key: a.key ?? actionKey(a.owner, a.action) })) };
-      const published = Boolean(m.canonical_note_hash && keyed);
+      // A note the owner changed in the vault since it was generated (or one legacy adopted from the vault, with no generated hash) is
+      // theirs: the text they left, never a render over it.
+      const kept = m.canonical_note_path ? edited[String(m.canonical_note_path)] : undefined;
+      const handEdited = kept !== undefined && (m.canonical_note_hash === null || sha256(kept) !== m.canonical_note_hash);
+      const published = Boolean((m.canonical_note_hash || handEdited) && keyed);
       const tz = m.timezone ? String(m.timezone) : "UTC";
-      // A note the owner changed in the vault since it was generated is theirs: the text they left, never a render over it.
-      const kept = published && m.canonical_note_path ? edited[String(m.canonical_note_path)] : undefined;
-      const handEdited = kept !== undefined && sha256(kept) !== m.canonical_note_hash;
-      const note = handEdited ? kept : keyed && published
+      const note = handEdited && published ? kept : keyed && published
         ? renderNote(
             { title: String(m.title), start_at: String(m.start_at), end_at: String(m.end_at), timezone: tz, attendees: attendees(m).map((p) => p.name ?? p.email ?? "").filter(Boolean), html_link: m.html_link ? String(m.html_link) : null },
             keyed,
@@ -121,10 +122,10 @@ export default legacyImport("meetings", async (run) => {
       const ins = await q.query(
         `insert into meetings (id, series_id, title, start_at, end_at, timezone, attendees, html_link, extraction, note, note_hash, published_at, changed_at, note_edited)
          values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9::jsonb, $10, $11, $12, $13, $14) on conflict (id) do nothing returning rev`,
-        [id, m.calendar_series_id ?? null, m.title, m.start_at, m.end_at, m.timezone ?? null, JSON.stringify(attendees(m)), m.html_link ?? null, keyed ? JSON.stringify(keyed) : null, note, note ? sha256(note) : null, note ? done : null, String(m.updated_at), handEdited],
+        [id, m.calendar_series_id ?? null, m.title, m.start_at, m.end_at, m.timezone ?? null, JSON.stringify(attendees(m)), m.html_link ?? null, keyed ? JSON.stringify(keyed) : null, note, note ? sha256(note) : null, note ? done : null, String(m.updated_at), Boolean(handEdited && published)],
       );
       n("meetings", ins.rowCount);
-      if (handEdited) n("edited_notes", ins.rowCount);
+      if (handEdited && published) n("edited_notes", ins.rowCount);
       // The publication its `meeting_published` event announces, so the actions stay readable by revision.
       const rev = ins.rows[0]?.rev;
       if (keyed && note && rev !== undefined) {

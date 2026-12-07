@@ -359,3 +359,20 @@ test("a draft kept for a revision by a legacy import is advertised by source_rea
   expect((await store(h, "select extraction->>'summary' as summary from mod_meetings.meetings where id = 'evt-1'"))[0]).toEqual({ summary: "The draft the old module kept." });
   expect((await store(h, "select draft from mod_meetings.sources where id = '" + id + "'"))[0]).toEqual({ draft: null });
 }, 60_000);
+
+test("a publish over a note the owner edited by hand keeps its text and still stores the new extraction and its actions", async () => {
+  h = await meetingsWorld();
+  const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  const id = String(reg?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } },
+  ]);
+  await h.db.owner.tx((t) => t.query("update mod_meetings.meetings set note = 'My own words.', note_hash = 'edited', note_edited = true where id = 'evt-1'"));
+  const [pub] = await run(h, [{ tool: "meeting_publish", args: { source_id: id, extraction: { ...EXTRACTION, summary: "A fuller summary." } } }]);
+  expect(pub).toMatchObject({ meeting_id: "evt-1", state: "kept_user_edits" });
+  expect((await store(h, "select note, note_hash, extraction->>'summary' as summary, (select count(*)::int from mod_meetings.publications p where p.meeting_id = 'evt-1') as pubs from mod_meetings.meetings where id = 'evt-1'"))[0]).toEqual({ note: "My own words.", note_hash: "edited", summary: "A fuller summary.", pubs: 2 });
+  const [again] = await run(h, [{ tool: "meeting_publish", args: { source_id: id, extraction: { ...EXTRACTION, summary: "A fuller summary." } } }]);
+  expect(again).toMatchObject({ state: "kept_user_edits" });
+  expect((await store(h, "select count(*)::int as n from mod_meetings.publications where meeting_id = 'evt-1'"))[0]).toEqual({ n: 2 });
+}, 60_000);

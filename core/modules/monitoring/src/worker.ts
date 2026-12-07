@@ -110,7 +110,7 @@ async function onAlert(input: unknown, ctx: HostApi) {
   });
 }
 
-/** One task for the fleet's operator per stopped host service (the kernel's `host.alert`), and an owner notice for a core service. */
+/** One task for the fleet's operator per stopped host service (the kernel's `host.alert`; it tells the owner of a core service itself). */
 async function onHostAlert(input: unknown, ctx: HostApi) {
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
   return ctx.db.tx(async ({ query }) => {
@@ -133,7 +133,6 @@ async function onHostAlert(input: unknown, ctx: HostApi) {
         if (claimed.rowCount) {
           const t = taskFor(a);
           mine.push({ position: e.position, kind: "create_task", agent: AGENT, prefer: "fleet_ops", title: t.title, body: t.body, markers: [`alert:${key}`] });
-          if (isCritical(a)) mine.push({ position: e.position, kind: "call", connection: "core", tool: "notify", args: { text: noticeFor(a), urgency: "high" } });
         }
       }
       await query("insert into deliveries (position, effects) values ($1, $2)", [e.position, JSON.stringify(mine)]);

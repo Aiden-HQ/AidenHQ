@@ -34,15 +34,27 @@ describe("dispatch rules (shells)", () => {
   test("an owner's task with no request is greeted once and starts nothing; the owner's first comment starts it", async () => {
     w = await world();
     const a = await w.agent("a");
-    const task = await w.tx((x) => createTask(x, { title: "Check the invoice", assignee: { agent: a }, by: w.owner, authority: "owner" }));
+    const task = await w.tx((x) => createTask(x, { title: "Check the invoice", assignee: { agent: a }, by: w.owner, authority: "owner", needsRequest: true }));
     expect((await comments(task)).map((c) => c.kind)).toEqual(["notice"]);
     expect(String((await comments(task))[0]?.body)).toContain("What would you like me to do?");
     expect(await runs(task)).toEqual([]);
     // Assigning it again greets nothing twice.
-    await w.tx((x) => assign(x, task, { to: { agent: a }, by: w.owner, authority: "owner" }));
+    await w.tx((x) => assign(x, task, { to: { agent: a }, by: w.owner, authority: "owner", needsRequest: true }));
     expect(await comments(task)).toHaveLength(1);
     await w.tx((x) => comment(x, task, { body: "Check invoice 4", by: w.owner }));
     await w.settled(task);
+  });
+
+  test("a reassignment that carries a note is not greeted: the note is the request", async () => {
+    w = await world();
+    const a = await w.agent("a");
+    const task = await w.tx((x) => createTask(x, { title: "Later", assignee: { user: w.ownerId }, by: w.owner, authority: "owner" }));
+    await w.tx(async (x) => {
+      await assign(x, task, { to: { agent: a }, by: w.owner, authority: "owner", needsRequest: true, withNote: true });
+      await comment(x, task, { body: "Look at invoice 4", by: w.owner });
+    });
+    await w.settled(task);
+    expect((await comments(task)).map((c) => c.kind)).toEqual(["comment"]);
   });
 
   test("a task with a description, a held input or a chat is not greeted", async () => {
@@ -51,15 +63,19 @@ describe("dispatch rules (shells)", () => {
     const task = await w.task(a);
     await w.settled(task);
     expect(await comments(task)).toEqual([]);
-    const held = await w.tx((x) => createTask(x, { title: "standing", assignee: { agent: a }, by: { kind: "system" }, authority: "owner", hold: true }));
+    const held = await w.tx((x) => createTask(x, { title: "standing", assignee: { agent: a }, by: { kind: "system" }, authority: "owner", hold: true, needsRequest: true }));
     expect(await comments(held)).toEqual([]);
+    // Only an entry point that asks for the rule gets it: a task a module or the core makes of its own is never greeted.
+    const internal = await w.tx((x) => createTask(x, { title: "internal", assignee: { agent: a }, by: w.owner, authority: "owner" }));
+    await w.settled(internal);
+    expect(await comments(internal)).toEqual([]);
   });
 
   test("an empty task assigned later is greeted instead of run", async () => {
     w = await world();
     const [a, b] = [await w.agent("a"), await w.agent("b")];
     const task = await w.tx((x) => createTask(x, { title: "Later", assignee: { user: w.ownerId }, by: w.owner, authority: "owner" }));
-    await w.tx((x) => assign(x, task, { to: { agent: b }, by: w.owner, authority: "owner" }));
+    await w.tx((x) => assign(x, task, { to: { agent: b }, by: w.owner, authority: "owner", needsRequest: true }));
     expect((await comments(task)).map((c) => c.kind)).toEqual(["notice"]);
     expect(await runs(task)).toEqual([]);
     expect(a).toBeDefined();
@@ -71,7 +87,7 @@ describe("dispatch rules (shells)", () => {
     const parent = await w.task(maker);
     await w.settled(parent);
     const by = { kind: "agent" as const, agent: maker, attempt: AttemptId.parse("run") };
-    const task = await w.tx((x) => createTask(x, { title: "Empty", assignee: { agent: worker }, parent, by, authority: "owner", effect: { key: "k1", item: "i1" } }));
+    const task = await w.tx((x) => createTask(x, { title: "Empty", assignee: { agent: worker }, parent, by, authority: "owner", needsRequest: true, effect: { key: "k1", item: "i1" } }));
     expect(await runs(task)).toEqual([]);
     // Its asker (the maker, whose open task it sits under) is told; the worker starts nothing.
     expect((await w.q("select 1 from core.inputs where task_id = $1 and agent_id = $2", [parent, maker])).length).toBeGreaterThan(1);

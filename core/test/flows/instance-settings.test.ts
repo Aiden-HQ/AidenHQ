@@ -73,12 +73,17 @@ function loop(p: ReturnType<typeof pair>, o: { auto?: boolean; now?: string; ver
   return { l, told, reviewed, clock };
 }
 
-test("a stopped service's alert goes to the operator's event, not the owner's notice", async () => {
+test("a stopped core service's alert reaches the owner and the operator's event, a module's only the operator's", async () => {
   const p = pair({ available: null });
   await p.store.alert("service:core:caddy:123", "The caddy service has been stopped for over 5 minutes.");
+  await p.store.alert("service:module:prometheus:124", "The prometheus service has been stopped for over 5 minutes.");
   const x = loop(p);
   await x.l.tick();
-  expect(x.told).toEqual(["host:service:core:caddy:123|The caddy service has been stopped for over 5 minutes."]);
+  expect(x.told).toEqual([
+    "updater:service:core:caddy:123|The caddy service has been stopped for over 5 minutes.",
+    "host:service:core:caddy:123|The caddy service has been stopped for over 5 minutes.",
+    "host:service:module:prometheus:124|The prometheus service has been stopped for over 5 minutes.",
+  ]);
   expect((await p.store.alerts()).every((a) => a.acked)).toBe(true);
 });
 

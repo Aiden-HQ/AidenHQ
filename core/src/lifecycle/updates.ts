@@ -35,7 +35,7 @@ export function ownerNotice(store: Store, ws: WorkspaceId): OwnerNotice {
 }
 
 /** A stopped service as the kernel's own event, once per episode (its source id is the alert's): monitoring files the task. */
-export function hostAlert(store: Store, ws: WorkspaceId, now: () => Date) {
+function hostAlert(store: Store, ws: WorkspaceId, now: () => Date) {
   return {
     async alert(id: string, text: string, core: boolean) {
       await store.tx((tx) => append(tx, ws, { source: "core", sourceId: `host.alert:${id}`, kind: "host.alert", actor: { kind: "system" }, body: { id, text, severity: core ? "critical" : "warning", at: now().toISOString() } }));

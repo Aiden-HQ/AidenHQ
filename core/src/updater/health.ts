@@ -101,9 +101,13 @@ export function publicPing(d: { lookup(host: string): Promise<string[]>; get(url
 }
 
 const PsRow = z.object({ Service: z.string(), State: z.string() });
-/** The services in `docker compose ps --all --format json` (one JSON array, or one object per line, as the Docker version writes it). */
-export function composeServices(out: string): { name: string; running: boolean; core: boolean }[] {
+/**
+ * The services in `docker compose ps --all --format json` (one JSON array, or one object per line, as the Docker version writes
+ * it), and each `configured` service (`docker compose config --services`) that has no container at all, which is a stopped one too.
+ */
+export function composeServices(out: string, configured: string[] = []): { name: string; running: boolean; core: boolean }[] {
   const text = out.trim();
   const rows = z.array(PsRow.loose()).parse(text.startsWith("[") ? JSON.parse(text) : text ? text.split("\n").map((l) => JSON.parse(l)) : []);
-  return rows.map((r) => ({ name: r.Service, running: r.State === "running", core: RESERVED.has(r.Service) }));
+  const listed = rows.map((r) => ({ name: r.Service, running: r.State === "running", core: RESERVED.has(r.Service) }));
+  return [...listed, ...configured.filter((n) => !rows.some((r) => r.Service === n)).map((name) => ({ name, running: false, core: RESERVED.has(name) }))];
 }
