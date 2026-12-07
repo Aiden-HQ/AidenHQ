@@ -13,6 +13,7 @@ import { assign, comment, createAgent, createTask, enqueue, type W } from "../sr
 import type { Executor, ToolPorts } from "../src/writes/index.ts";
 import { createdBy, legacyNumber, sized, tapeTasks, taskAt, type EvalCase, type Store, type StoreRead, type TapeCall, type TaskSeen } from "./cases.ts";
 import type { ModuleTool, ShippedAgent } from "./schemas.ts";
+import { answers, callSubjects, GITHUB_CONNECTIONS, latestObject, recordedRead, type StoredGithub } from "./github.ts";
 import { action, sideEffect, toolMap, writes } from "./tool-map.ts";
 
 // Tape replay: the real loop on a disposable Postgres through `startCore`, with connection reads served from the
@@ -121,6 +122,8 @@ type ReplayDeps = {
   // Every read the store recorded, with its time: a read the case's own tape lacks is served the same read as recorded last
   // at or before the case (a chat's info, Intake's rules, a thread another batch read).
   reads?: ReadonlyMap<string, readonly StoreRead[]>;
+  // Every GitHub read the store recorded, keyed by its object: a GitHub read the case's tape lacks is answered from a recording of the same object.
+  github?: readonly StoredGithub[];
   // The tools offered to the replayed agent: legacy name → argument examples.
   tools: ReadonlyMap<string, readonly unknown[]>;
   // The modules' real tool declarations by `<connection>.<tool>`: a tool the tape names that is declared here is offered with them; any other with a schema inferred from the tape.
@@ -212,7 +215,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     // Only this case's turns: those since it started.
     current.turnsBefore.push(new Set((await q("select work_item || '/' || step as k from core.model_outputs where at >= $1", [current.started])).map((r) => String(r.k))));
   };
-  const served = (connection: string, tool: string, args: unknown, sizes: boolean) => {
+  const served = (connection: string, tool: string, args: unknown, read: boolean) => {
     const want = canonicalJson(sized(args));
     const exactly = canonicalJson(args ?? null);
     const unused = (match: "exact" | "sized" | "shell") =>
@@ -222,12 +225,29 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
         const same = match === "exact" ? canonicalJson(c.args ?? null) === exactly : canonicalJson(sized(c.args)) === want;
         return m.kind === "connection" && m.connection === connection && m.tool === tool && !current.uses.has(`${i}`) && same;
       });
-    // The same call first, then one that differs only in sizing (a read); else a shell read of that tool (`gh`), whose
-    // output answers it whatever the arguments (once per read it made).
+    // A GitHub read of an object the tape recorded under any GitHub tool or `gh` command: the best fitting recording that did
+    // not fail (the same tool first, then a shell read), reusable since several tools ask about one object.
+    const object = () => {
+      const subjects = read && GITHUB_CONNECTIONS.has(connection) && !writes(tool) ? callSubjects(tool, args) : [];
+      let best = -1;
+      let bestRank = 3;
+      if (subjects.length) {
+        current.tape.forEach((c, i) => {
+          const g = c.error || c.result === undefined ? undefined : recordedRead(c);
+          const rank = g ? answers(g, connection, tool, subjects) : undefined;
+          if (rank !== undefined && rank < bestRank) [best, bestRank] = [i, rank];
+        });
+      }
+      return best;
+    };
+    // The same call first, then one that differs only in sizing (a read), then the same object; else a shell read of that tool
+    // (`gh`), whose output answers it whatever the arguments (once per read it made).
     const exact = (() => {
       const e = unused("exact");
-      return e >= 0 || !sizes ? e : unused("sized");
+      return e >= 0 || !read ? e : unused("sized");
     })();
+    const same = exact >= 0 ? -1 : object();
+    if (same >= 0) return current.tape[same];
     const at = exact >= 0 ? exact : unused("shell");
     if (at < 0) return undefined;
     const key = exact >= 0 ? `${at}` : `${at}:${connection}.${tool}`;
@@ -241,7 +261,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
       // The legacy agent read its batch by id; the new core delivers it inline, and these reads return that delivery.
       const inline = await INLINE_READS[`${c.connection}.${c.tool}`]?.(current.batch, q);
       if (inline !== undefined) return { kind: "ok", result: inline };
-      const stored = hit ? undefined : latest(d.reads?.get(`${c.connection}.${c.tool}`), o.clock.at, c.tool, c.args);
+      const stored = hit ? undefined : (latest(d.reads?.get(`${c.connection}.${c.tool}`), o.clock.at, c.tool, c.args) ?? latestObject(d.github, o.clock.at, FRESH_MS, c.connection, c.tool, c.args));
       if (stored !== undefined) return { kind: "ok", result: stored };
       const name = `${c.connection}.${c.tool}`;
       if (!hit) {

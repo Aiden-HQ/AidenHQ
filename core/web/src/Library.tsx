@@ -1,15 +1,15 @@
 // Agents › Library (#/agents/library): the modules the owner's marketplaces list that aren't installed. Install adds one at the commit
 // the marketplace pins, turned on, as a settings revision (Undo on the receipt); what it needs is connected on the Connections door.
 // `?entry=<name>` opens that listing's dialog (Aiden's suggestions link there).
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useEvents } from "./events";
 import { HttpStatusError, SignInRequired } from "./kernel";
 import { modulesApi, type Listing, type MarketplaceRow } from "./kernel-modules";
 import { SavedReceipt, useLiveSave } from "./live-save";
 import { QUERIES, useQuery } from "./queries";
+import { QueryPage } from "./QueryPage";
 import { titleOf } from "./shared/library-title";
-import { SkeletonLines } from "./Skeleton";
-import { Banner, Button, Dialog, EmptyState, Input, Page, PageHeader, Section, Tag, Tile, TileGrid } from "./ui";
+import { Banner, Button, Dialog, EmptyState, Input, PageHeader, Section, Tag, Tile, TileGrid } from "./ui";
 import "./modules.css";
 import "./library.css";
 
@@ -29,18 +29,7 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
   const [installing, setInstalling] = useState(false);
   const [problem, setProblem] = useState("");
   useEffect(() => setOpen(entry ?? null), [entry]);
-  const listings = q.data?.library;
-  const needle = search.trim().toLowerCase();
-  const shown = useMemo(() => (listings ?? []).filter((l) => !needle || `${l.name} ${l.title} ${l.description}`.toLowerCase().includes(needle)), [listings, needle]);
-  const target = open && listings ? listings.find((l) => isEntry(l, open)) : undefined;
   const header = <PageHeader title="Library" sub="Modules your marketplaces list. Each is added at the commit its marketplace pins, and you connect what it needs afterwards." />;
-  if (!listings)
-    return (
-      <Page className="mods lib" label="Library">
-        {header}
-        {q.error ? <EmptyState action={<button className="btn" onClick={() => void q.reload()}>Try again</button>}><strong>Couldn't load the library.</strong> {q.error}</EmptyState> : <SkeletonLines lines={6} />}
-      </Page>
-    );
   const install = async (l: Listing) => {
     setInstalling(true);
     setProblem("");
@@ -57,35 +46,40 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
     }
   };
   return (
-    <Page className="mods lib" label="Library">
-      {header}
-      {q.data?.problems.map((p) => <Banner key={p} tone="warn">{p}</Banner>)}
-      <div className="mods-bar">
-        <input className="mods-search" type="search" placeholder="Search the library" aria-label="Search the library" value={search} onChange={(e) => setSearch(e.target.value)} />
-        <SavedReceipt live={live} />
-      </div>
-      {shown.length ? (
-        <Section title="Available to add" count={shown.length}>
-          <TileGrid>
-            {shown.map((l) => (
-              <Tile key={`${l.marketplace}/${l.name}`} onOpen={() => setOpen(`${l.name}@${l.marketplace}`)} name={l.title} title={l.title} foot={`${market(l.marketplace)} marketplace`} action={<Button size="sm" onClick={() => setOpen(`${l.name}@${l.marketplace}`)}>Install</Button>}>
-                {l.description}
-              </Tile>
-            ))}
-          </TileGrid>
-        </Section>
-      ) : (
-        <EmptyState action={<a className="btn" href="#/agents/modules">Back to Modules</a>}>{needle ? <><strong>Nothing matches "{search.trim()}".</strong></> : <><strong>Everything listed is installed.</strong> New listings show here when a marketplace adds one.</>}</EmptyState>
-      )}
-      <Sources rows={sources.data?.marketplaces} error={sources.error} live={live} onSignIn={onSignIn} />
-      <Dialog
-        open={target !== undefined}
-        onClose={() => (setOpen(null), setProblem(""), location.hash.includes("entry=") && location.replace("#/agents/library"))}
-        title={target ? `Install ${target.title}` : "Install"}
-        actions={target && (
+    <QueryPage q={q} what="the library" label="Library" className="mods lib" header={header}>
+      {({ library: listings, problems }) => {
+        const needle = search.trim().toLowerCase();
+        const shown = listings.filter((l) => !needle || `${l.name} ${l.title} ${l.description}`.toLowerCase().includes(needle));
+        const target = open ? listings.find((l) => isEntry(l, open)) : undefined;
+        return (
           <>
-            <Button variant="quiet" onClick={() => setOpen(null)}>Cancel</Button>
-            <Button variant="primary" disabled={installing} onClick={() => void install(target)}>{installing ? "Installing…" : "Install and turn on"}</Button>
+            {problems.map((p) => <Banner key={p} tone="warn">{p}</Banner>)}
+            <div className="mods-bar">
+              <input className="mods-search" type="search" placeholder="Search the library" aria-label="Search the library" value={search} onChange={(e) => setSearch(e.target.value)} />
+              <SavedReceipt live={live} />
+            </div>
+            {shown.length ? (
+              <Section title="Available to add" count={shown.length}>
+                <TileGrid>
+                  {shown.map((l) => (
+                    <Tile key={`${l.marketplace}/${l.name}`} onOpen={() => setOpen(`${l.name}@${l.marketplace}`)} name={l.title} title={l.title} foot={`${market(l.marketplace)} marketplace`} action={<Button size="sm" onClick={() => setOpen(`${l.name}@${l.marketplace}`)}>Install</Button>}>
+                      {l.description}
+                    </Tile>
+                  ))}
+                </TileGrid>
+              </Section>
+            ) : (
+              <EmptyState action={<a className="btn" href="#/agents/modules">Back to Modules</a>}>{needle ? <><strong>Nothing matches "{search.trim()}".</strong></> : <><strong>Everything listed is installed.</strong> New listings show here when a marketplace adds one.</>}</EmptyState>
+            )}
+            <Sources rows={sources.data?.marketplaces} error={sources.error} live={live} onSignIn={onSignIn} />
+            <Dialog
+              open={target !== undefined}
+              onClose={() => (setOpen(null), setProblem(""), location.hash.includes("entry=") && location.replace("#/agents/library"))}
+              title={target ? `Install ${target.title}` : "Install"}
+              actions={target && (
+                <>
+                  <Button variant="quiet" onClick={() => setOpen(null)}>Cancel</Button>
+                  <Button variant="primary" disabled={installing} onClick={() => void install(target)}>{installing ? "Installing…" : "Install and turn on"}</Button>
           </>
         )}
       >
@@ -97,7 +91,10 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
           </div>
         )}
       </Dialog>
-    </Page>
+          </>
+        );
+      }}
+    </QueryPage>
   );
 }
 

@@ -73,8 +73,8 @@ async function setup(o: { kernelWiring?: boolean; facts?: PublishFacts; codeHost
   await Bun.write(keyFile, "k\n");
   const wired = o.kernelWiring
     ? computersOpts(
-        { AIDENHQ_COMPUTER_IMAGE: "img", AIDENHQ_LAUNCHER_URL: `http://127.0.0.1:${server.port}`, AIDENHQ_LAUNCHER_BOX_URL: "http://10.231.10.1:8200", AIDENHQ_LAUNCHER_KEY_FILE: keyFile, AIDENHQ_INSTANCE_REPO: "local/instance" },
-        { vault: fileVault(join(dir, "vault")), models: { catalog: () => "cold" } as never, dataDir: dir, agentsOrgs: () => [] },
+        { AIDENHQ_COMPUTER_IMAGE: "img", AIDENHQ_LAUNCHER_URL: `http://127.0.0.1:${server.port}`, AIDENHQ_LAUNCHER_BOX_URL: "http://10.231.10.1:8200", AIDENHQ_LAUNCHER_KEY_FILE: keyFile },
+        { vault: fileVault(join(dir, "vault")), models: { catalog: () => "cold" } as never, dataDir: dir, agentsOrgs: () => [], instanceRepo: () => "local/instance", productRepo: () => undefined },
       )
     : undefined;
   const x = await world({
