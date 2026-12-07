@@ -1,10 +1,9 @@
 import { canonicalJson } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { Actor, Input, modelToolName, TOOL_NAME, toolUnavailable, type AttemptRef, type UserId } from "../kinds/index.ts";
+import { Actor, Input, modelToolName, ownerDecisionsBlock, TOOL_NAME, toolUnavailable, type AttemptRef, type UserId } from "../kinds/index.ts";
 import { view as memoryView } from "../memory/index.ts";
 import { isOwnerPrincipal, scopeOf } from "../policy/index.ts";
-import { ownerDecisionsBlock } from "../settings/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { AttemptCtx } from "../work/index.ts";
 import type { Prompts } from "./prompts.ts";

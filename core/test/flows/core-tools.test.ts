@@ -7,7 +7,7 @@ import { indexTask, search } from "../../src/board/index.ts";
 import { EMBEDDING_MODEL } from "../../src/models/index.ts";
 import { loadSkills } from "../../src/loop/index.ts";
 import { forget, note } from "../../src/memory/index.ts";
-import { DECISIONS_MAX, ownerDecisionsBlock } from "../../src/settings/index.ts";
+import { DECISIONS_MAX, ownerDecisionsBlock } from "../../src/kinds/index.ts";
 import { close, comment, createTask, enqueue } from "../../src/work/index.ts";
 import { external } from "../fixture.ts";
 import { answer, calls, fnCall, inputOf, loopWorld, type LoopWorld } from "../loop-world.ts";
