@@ -10,6 +10,7 @@ import { channelChat } from "../chat-fixture.ts";
 
 setDefaultTimeout(30_000);
 const KERNEL = "data/kernel/kernel.db";
+const NOTIFY = "data/modules/owner-channel/notify/notify.sqlite";
 const BOARD = "data/board/board.sqlite";
 const LANE = "data/modules/chat-lane/lane/lane.sqlite";
 const SIGNED = "hello\n\nSent by ada from [AidenHQ](https://aidenhq.ai)";
@@ -35,7 +36,7 @@ async function setup(o: { ports?: ToolPorts; review?: ReviewHook } = {}): Promis
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, ada]);
   const task = await w.task(ada, { title: "legacy task" });
   await w.q("insert into cutover.idmap (workspace_id, kind, legacy_id, new_id) values ($1, 'task', 'pc-task', $2), ($1, 'agent', 'pc-ada', $3)", [w.ws, task, ada]);
-  const mini = buildLegacyMini({ stores: [KERNEL, BOARD, LANE] });
+  const mini = buildLegacyMini({ stores: [KERNEL, BOARD, LANE, NOTIFY] });
   const ctx: StepCtx = {
     store: w.core.store,
     owner: w.db.owner,
@@ -259,5 +260,26 @@ describe("cutover effects", () => {
     const [self] = await s.w.q("select parent_id, due from (select t.parent_id, p.due_at due from core.tasks t join core.pending p on p.task_id = t.id where t.title like 'call back%') x");
     expect(self.parent_id).toBe(chat);
     expect(self.due.getTime()).toBeGreaterThan(Date.now() + 80_000_000);
+  });
+
+  test("messages still queued in the owner channel become owner notices, once", async () => {
+    const s = await setup();
+    s.mini.insert(KERNEL, "channel_outbox", { id: 7, channel: "slack", from_channel: "telegram", text: "from the other channel", at: "x" });
+    s.mini.insert(NOTIFY, "waiting", { id: 3, msg: JSON.stringify({ m: { kind: "alert", text: "the build is red" }, to: "slack", at: 1 }) });
+    s.mini.insert(NOTIFY, "waiting", { id: 4, msg: "plain words, not an envelope" });
+    s.mini.insert(NOTIFY, "waiting", { id: 5, msg: JSON.stringify({ m: { kind: "decision", text: "Ship it?" } }) });
+    s.mini.insert(NOTIFY, "kv", { k: "digest:queue", v: JSON.stringify(["Release notes are ready", { text: "Two PRs merged", kind: "done" }]) });
+    s.mini.insert(NOTIFY, "kv", { k: "digest:last", v: "2026-12-06" });
+    for (let i = 0; i < 2; i++) expect(await importObligations(s.ctx)).toMatchObject({ legacy: 6, imported: 6 });
+    const told = (await s.w.q("select source_id, body->>'kind' kind, body->>'text' text from events.log where kind = 'notice.owner' order by source_id")).map((r) => [r.source_id, r.kind, r.text]);
+    expect(told).toEqual([
+      ["channel_outbox:7", "info", "from the other channel"],
+      ["digest:0", "done", "Release notes are ready"],
+      ["digest:1", "done", "Two PRs merged"],
+      ["waiting:3", "alert", "the build is red"],
+      ["waiting:4", "info", "plain words, not an envelope"],
+      ["waiting:5", "decision", "Ship it?"],
+    ]);
+    expect((await s.w.q("select legacy_state, disposition from cutover.obligations order by key")).map((r) => [r.legacy_state, r.disposition])).toEqual([["channel_outbox", "imported"], ["digest", "imported"], ["digest", "imported"], ["waiting", "imported"], ["waiting", "imported"], ["waiting", "imported"]]);
   });
 });

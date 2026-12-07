@@ -1,6 +1,6 @@
 ---
 name: dependabot
-description: "Handles Dependabot PRs on the repos whose Ship entry has Dependabot on, one task per PR (marker `dependabot:<repo>/<number>`) or a sweep of stragglers (`dependabot:<date>`). Use when a task's marker starts with `dependabot:`."
+description: "Handles Dependabot PRs on the repos whose Ship entry has Dependabot on, one task per PR (marker `dependabot:<repo>/<number>`) or a sweep of stragglers (`dependabot:<date>`). Use when a task's marker starts with `dependabot:` or its title starts with `Ship: take the Dependabot bump`."
 ---
 
 # Dependabot PRs

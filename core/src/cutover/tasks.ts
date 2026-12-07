@@ -19,7 +19,7 @@ const MAX_ATTACHMENT = 25 * 1024 * 1024;
 const CHUNK = 250;
 const CHIEF = "chief-of-staff";
 // Paperclip's `local_disk` storage under its home (compose mounts `data/paperclip` as PAPERCLIP_HOME).
-const STORAGE = "data/paperclip/instances/default/data/storage";
+export const STORAGE = "data/paperclip/instances/default/data/storage";
 
 const SCHEMA_NAME = /^[a-z_][a-z0-9_]*$/;
 /** Rows of the Paperclip snapshot, each through its Zod schema; `{pc}` in `sql` is the snapshot's schema. */

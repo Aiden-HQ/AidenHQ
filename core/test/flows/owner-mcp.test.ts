@@ -4,7 +4,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { z } from "zod";
-import { boardRoutes, indexTask, isRaw, isRefusal, OWNER_TOOLS, ownerMcp, ownerTool, refusalBody, statusOf, type BoardPorts, type McpPorts, type Route } from "../../src/board/index.ts";
+import type { Store } from "../../src/store/index.ts";
+import { boardRoutes, indexTask, isRaw, isRefusal, OWNER_TOOLS, ownerMcp, ownerTool, pushRoutes, refusalBody, statusOf, type BoardPorts, type McpPorts, type Route } from "../../src/board/index.ts";
 import { TaskId, type UserId } from "../../src/kinds/index.ts";
 import { createTask, type AttemptCtx } from "../../src/work/index.ts";
 import type { Executor, ReviewHook } from "../../src/writes/index.ts";
@@ -25,7 +26,7 @@ afterEach(async () => {
   for (const c of cleanups.splice(0).reverse()) await c();
 });
 
-type Setup = { ports?: McpPorts; board?: BoardPorts; executor?: Executor; review?: ReviewHook; routes?: (r: Route[]) => Route[] };
+type Setup = { ports?: McpPorts; board?: BoardPorts; executor?: Executor; review?: ReviewHook; routes?: (r: Route[], store: Store) => Route[] };
 
 // A running core with the Board's routes and the owner MCP on one real listener, and an owner who signs in for real.
 async function setup(o: Setup = {}) {
@@ -39,7 +40,7 @@ async function setup(o: Setup = {}) {
   if (!("uri" in enrolled)) throw new Error(enrolled.why);
   const now = () => new Date(Date.now() + w.clock.offsetMs);
   const built = boardRoutes({ store: w.core.store, settings: w.core.settings, writes: w.core.writes, work: { engine: w.core.engine, now, attests: () => false }, ...(o.board ? { ports: o.board } : {}) });
-  const routes = o.routes ? [...built.filter(isRaw), ...o.routes(built.filter((r): r is Route => !isRaw(r)))] : built;
+  const routes = o.routes ? [...built.filter(isRaw), ...o.routes(built.filter((r): r is Route => !isRaw(r)), w.core.store)] : built;
   let base = "";
   const mcp = ownerMcp({ store: w.core.store, routes, settings: w.core.settings, origin: () => base, ...(o.ports ? { ports: o.ports } : {}) });
   const http = boardHttp({ store: w.core.store, identity: w.core.identity, writes: w.core.writes, ws: w.ws, settingOf: (ws, k) => w.core.view.get(ws, k), login: (tx, ws) => w.core.settings.login(tx, ws), secret: vault, routes: [...routes, ...mcp.routes], listen: { port: 0, hostname: "127.0.0.1" } });
@@ -157,7 +158,8 @@ async function team(x: Awaited<ReturnType<typeof setup>>) {
 
 test("each ported tool matches its route", async () => {
   const f = fakes();
-  const x = await setup({ ports: f.ports, board: f.board });
+  const tested: string[] = [];
+  const x = await setup({ ports: f.ports, board: f.board, routes: (r, store) => [...r, ...pushRoutes({ store, notices: { test: async (m) => (tested.push(m), { sent: true }) } }).filter((p): p is Route => !isRaw(p))] });
   const { lead, helper } = await team(x);
   x.w.bodies.set(lead, async () => ({ reply: "On it." }));
   const mine = z.object({ id: z.string(), identifier: z.string() }).parse(await x.direct("POST", "/api/tasks", { input: { title: "Book flights", assignee: "me", bucket: "today" } }));
@@ -192,6 +194,8 @@ test("each ported tool matches its route", async () => {
   expect(unfence(await x.data("fleet", { agent: "helper", part: "handbook" }))).toMatchObject({ part: "handbook", text: handbook.slice(0, 6000), next_offset: null });
   expect(await x.data("approvals")).toEqual({ approvals: Obj.parse(await x.direct("GET", "/api/writes", { input: { pending: "true" } })).rows, next_cursor: null });
   expect(steady(await x.data("costs"))).toEqual(steady(await x.direct("GET", "/api/costs")));
+  expect(await x.data("notify_test", { transport: "slack" })).toEqual({ sent: true });
+  expect(tested).toEqual(["slack"]);
   expect(await x.data("modules")).toEqual({ modules: await f.ports.modules?.list(x.w.ws) });
   // browse: the saved marketplaces' modules not yet installed, searched and paged.
   expect(unfence(await x.data("modules", { browse: "" }))).toMatchObject({ modules: [{ name: "tidy", marketplace: "hub" }, { name: "notes" }], next_cursor: null });
@@ -226,7 +230,7 @@ test("each ported tool matches its route", async () => {
 
   // The table covers every tool this phase registers, and the board tools are the model's.
   const listed = z.object({ result: z.object({ tools: z.array(z.object({ name: z.string(), _meta: z.unknown() }).loose()) }) }).parse(await (await x.rpc("tools/list", {})).json()).result.tools;
-  expect(listed.map((t) => t.name).sort()).toEqual(["app_session", "approvals", "ask", "change_settings", "connect", "costs", "create_task", "decide", "finish_onboarding", "fleet", "get_task", "modules", "set_up_teammate", "status", "tasks", "teammates", "update", "update_task"]);
+  expect(listed.map((t) => t.name).sort()).toEqual(["app_session", "approvals", "ask", "change_settings", "connect", "costs", "create_task", "decide", "finish_onboarding", "fleet", "get_task", "modules", "notify_test", "set_up_teammate", "status", "tasks", "teammates", "update", "update_task"]);
   expect(listed.every((t) => JSON.stringify(t._meta) === JSON.stringify({ ui: { visibility: ["model"] } }))).toBe(true);
 });
 

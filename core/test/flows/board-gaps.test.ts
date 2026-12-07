@@ -138,9 +138,12 @@ test("Get started: a step skipped and brought back, per user, and the teammate's
   expect((await x.call("POST", "/api/get-started/skip", { input: { step: "reach" } })).status).toBe(200);
   expect((await started()).steps.find((s) => s.id === "reach")?.state).toBe("skipped");
   expect(await x.call("POST", "/api/get-started/skip", { input: { step: "model" } }).catch((e: unknown) => e)).toBeInstanceOf(InputError);
-  // Skipping the teammate too leaves nothing to do: the card is done.
+  // Skipping the teammate too leaves nothing to do, but the card stays open until the owner finishes Get started.
   await x.call("POST", "/api/get-started/skip", { input: { step: "teammate" } });
+  expect((await started()).phase).toBe("open");
+  await x.q("update core.workspaces set onboarded_at = now() where id = $1", [x.ws]);
   expect((await started()).phase).toBe("done");
+  await x.q("update core.workspaces set onboarded_at = null where id = $1", [x.ws]);
   await x.call("POST", "/api/get-started/skip", { input: { step: "reach", skipped: false } });
   expect(await started()).toMatchObject({ phase: "open", steps: [{ state: "done" }, { state: "skipped" }, { state: "todo" }] });
   // Its first look: running, then failed.

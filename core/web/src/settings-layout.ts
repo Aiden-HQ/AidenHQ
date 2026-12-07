@@ -17,7 +17,7 @@ export const isCategory = (s: string | null | undefined): s is Category => CATEG
 /** The settings each page edits, in row order. */
 export const PAGE_SETTINGS = {
   general: ["owner_name", "owner_email", "timezone", "time_format"],
-  notifications: ["summon", "agent_signature"],
+  notifications: ["channels", "notify_fyi", "summon", "agent_signature"],
   model: ["model_provider", "model_picks"],
   autonomy: ["autonomy"],
   spend: ["spend_day_usd", "spend_month_usd", "task_usd"],

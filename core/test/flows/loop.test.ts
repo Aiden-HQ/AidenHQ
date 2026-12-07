@@ -33,6 +33,20 @@ test("wake → loop → reply", async () => {
   expect(await spend(w)).toEqual(["settled", "settled"]);
 });
 
+test("a granted settings tool goes from model output to a committed revision", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("aiden");
+  // The core tools' rows are the runtime's (installed at start); the grant is the test's.
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'core', 'change_settings')", [w.ws, agent]);
+  w.or.reply({ events: calls(fnCall("c1", "core__change_settings", JSON.stringify({ changes: [{ subject: { kind: "setting", key: "summon" }, value: "off", base: 0 }] }))) }, { events: answer("Done.") });
+  const task = await w.task(agent);
+  await w.settled(task);
+  const outs = inputOf(w.bodies()[1]).filter((i) => i["type"] === "function_call_output");
+  expect(String(outs[0]?.["output"])).not.toContain("unknown_tool");
+  expect((await w.q("select value from core.settings where key = 'summon'"))[0]?.value).toBe("off");
+  expect((await w.q("select via, by->>'kind' as by from core.revisions"))[0]).toEqual({ via: "agent", by: "agent" });
+});
+
 test("tool round keeps the model's own output", async () => {
   w = await loopWorld();
   const agent = await w.agent("a");

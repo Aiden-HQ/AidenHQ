@@ -3,7 +3,7 @@ import { connectionDir } from "../../src/modhost/index.ts";
 import { verifyImport, writeVerifyReport } from "../../src/cutover/index.ts";
 import { append } from "../../src/events/index.ts";
 import { comment } from "../../src/work/index.ts";
-import { importedWorld, INTAKE, KERNEL, type Imported } from "../cutover-world.ts";
+import { importedWorld, INTAKE, KERNEL, VAPID_PAIR, type Imported } from "../cutover-world.ts";
 
 setDefaultTimeout(60_000);
 
@@ -26,10 +26,10 @@ describe("import verification", () => {
   test("a clean import passes, and its report replaces the last one", async () => {
     open = await importedWorld();
     const report = await verify(open);
-    expect(report.checks.map((c) => [c.name, c.ok])).toEqual(["counts", "references", "permissions", "history", "obligations", "offsets", "warehouse", "credentials"].map((n) => [n, true]));
+    expect(report.checks.map((c) => [c.name, c.ok])).toEqual(["counts", "references", "permissions", "history", "obligations", "offsets", "warehouse", "credentials", "runs"].map((n) => [n, true]));
     await writeVerifyReport(open.owner, report);
     await writeVerifyReport(open.owner, report);
-    expect(await open.q("select ref, why from cutover.report where kind = 'verify' order by ref")).toHaveLength(8);
+    expect(await open.q("select ref, why from cutover.report where kind = 'verify' order by ref")).toHaveLength(9);
   });
 
   test("an orphan comment fails references", async () => {
@@ -164,4 +164,25 @@ describe("import verification", () => {
     await w.tx((x) => append(x.tx, x.ws, { source: "attesting", sourceId: "stray", kind: "message", actor: { kind: "system" }, body: {} }));
     await breaks(open, "history", "not an imported event");
   });
+
+  test("legacy's VAPID pair is carried, and another pair fails credentials", async () => {
+    open = await importedWorld();
+    expect(JSON.parse(open.vault.get("vapid.json") ?? "{}")).toEqual({ ...VAPID_PAIR, subject: "mailto:owner@example.test" });
+    open.vault.put("vapid.json", JSON.stringify({ ...VAPID_PAIR, publicKey: "BOther", subject: "mailto:owner@example.test" }));
+    await breaks(open, "credentials", "VAPID key pair is not legacy's");
+  });
+
+  test("a missing VAPID key fails credentials", async () => {
+    open = await importedWorld();
+    open.vault.all.delete("vapid.json");
+    await breaks(open, "credentials", "no vapid.json in the vault");
+  });
+
+  test("a finished run that was not imported fails runs", async () => {
+    open = await importedWorld();
+    await open.q("delete from core.model_outputs where work_item = 'import-run-j-recent'");
+    await open.q("delete from core.attempts where id = 'import-run-j-recent'");
+    await breaks(open, "runs", "run j-recent: not imported");
+  });
 });
+

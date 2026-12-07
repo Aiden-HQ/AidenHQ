@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { numberProblem, SettingDecl } from "../../sdk/src/manifest.ts";
-import { AgentId, MarketplacePin, PIN_URL, refuse, type Refusal } from "../kinds/index.ts";
+import { AgentId, MarketplacePin, PIN_URL, refuse, validZone, type Refusal } from "../kinds/index.ts";
 
 // The pure half of settings: value rules, subjects, the authority table, the autonomy gate and undo planning. Setting
 // declarations are the SDK's `SettingDecl`, so a third-party manifest validates with no core import.
@@ -48,6 +48,7 @@ export function urlProblem(value: unknown, host?: string): string | null {
 }
 
 /** The declared type, or the one `default` (or a number range) implies; otherwise one line of text. */
+
 export function typeOf(d: SettingDecl): NonNullable<SettingDecl["type"]> {
   if (d.type) return d.type;
   if (Array.isArray(d.default)) return "array";
@@ -120,6 +121,7 @@ export function validateValue(key: string, d: SettingDecl, v: unknown): Refusal 
   if (type === "boolean" && typeof v !== "boolean") return bad("true or false");
   if (type === "string" && typeof v !== "string") return bad("text");
   if (d.values && each.some((x) => !d.values?.includes(Scalar.parse(x)))) return bad(`one of ${d.values.join(", ")}`);
+  if (type === "timezone" && (typeof v !== "string" || !validZone(v))) return bad("an IANA time zone, such as Asia/Dubai");
   if (type === "url") {
     const p = urlProblem(v, d.host);
     if (p) return bad(p);
@@ -262,7 +264,8 @@ export function classify(c: ClassifyInput, actor: { owner: boolean }): Rating | 
       return "plain";
     case "grant": {
       const before = new Set(Tools.catch([]).parse(c.before));
-      return Tools.catch([]).parse(c.after).some((t) => !before.has(t)) ? "owner_only" : "plain";
+      // Added tools are the AI reviewer's to judge; a third-party agent's ceiling (`ceilingOf`) stays the hard limit.
+      return Tools.catch([]).parse(c.after).some((t) => !before.has(t)) ? "authority" : "plain";
     }
     case "schedule":
       return s.field === "paused" && c.before === true && c.after === false ? "authority" : "plain";
