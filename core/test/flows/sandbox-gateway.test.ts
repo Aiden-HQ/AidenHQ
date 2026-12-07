@@ -829,7 +829,7 @@ test("an agent run's `aidenhq publish` uploads its branch through the box listen
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   await makeRepo(join(dir, "acme", "app.git"), 1);
   await makeRepo(join(dir, "acme", "secret.git"), 1);
-  const fake: CodeHost = { reach: async () => true, defaultBranch: async () => "main", token: async () => ({ token: "t0k", expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => join(dir, `${r}.git`), openPulls: async () => [] };
+  const fake: CodeHost = { reach: async () => true, reachable: async () => true, as: async () => ({ token: "t0k", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "t0k", expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => join(dir, `${r}.git`), openPulls: async () => [] };
   const called: { name: string; args: unknown }[] = [];
   const tools = ["code__publish", "code__publish_reviewed"].map((name) => ({ name, description: name, inputSchema: { type: "object" }, ack: false }));
   const agentCalls: AgentCalls = {
