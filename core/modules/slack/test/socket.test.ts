@@ -12,26 +12,35 @@ import envelopes from "./tapes/envelopes.json" with { type: "json" };
 // its Web API (`apps.connections.open`, the checks and the reaction) and a websocket server speaking Slack's frames.
 const TEAM = "T1";
 const ACCOUNT = "default";
-// Built, never written whole: a literal of the shape is what the repo's secret scans look for.
+// An agent's own app, as Slack knows it: the app, its bot and its workspace. Tokens are built, never written whole: a literal of
+// the shape is what the repo's secret scans look for.
+const APPS: Record<string, { app_id: string; bot_user: string; app_token: string; bot_token: string }> = {
+  ada: { app_id: "A2APP", bot_user: "UADABOT", app_token: ["xapp", "1", "A2APP", "1234567890", "ada0123456789abcdef"].join("-"), bot_token: ["xoxb", "1111", "2222", "ada0123456789abcdef0123"].join("-") },
+};
+const OTHER_BOT = ["xoxb", "3333", "4444", "other0123456789abcdef0123"].join("-");
 const APP_TOKEN = ["xapp", "1", "A0123456789", "1234567890", "abcdef0123456789abcdef"].join("-");
 
 // The fake websocket: every socket gets Slack's hello; the acks the module sends are recorded with what the event log
 // held when each arrived, so "acked after stored" is something the test can read.
 type Ack = { envelope_id: string; stored: number };
-const sockets: { send(data: string): void; close(code?: number): void }[] = [];
+const sockets: { name: string; closed: boolean; send(data: string): void; close(code?: number): void }[] = [];
 const acks: Ack[] = [];
-const hello = { type: "hello", num_connections: 1, connection_info: { app_id: "A1" } };
+const hello = (name: string) => ({ type: "hello", num_connections: 1, connection_info: { app_id: name === "instance" ? "A1" : (APPS[name]?.app_id ?? "A?") } });
 let onAck: (id: string) => Promise<number> = async () => 0;
-let vendor: ReturnType<typeof Bun.serve<{ n: number }>>;
+let vendor: ReturnType<typeof Bun.serve<{ name: string }>>;
 beforeAll(() => {
-  vendor = Bun.serve<{ n: number }>({
+  vendor = Bun.serve<{ name: string }>({
     port: 0,
     hostname: "127.0.0.1",
-    fetch: (req, server) => (server.upgrade(req, { data: { n: sockets.length } }) ? undefined : new Response("not a websocket", { status: 400 })),
+    // The path names the connection (the address `apps.connections.open` handed out): `/link/instance` or `/link/<agent>`.
+    fetch: (req, server) => (server.upgrade(req, { data: { name: new URL(req.url).pathname.split("/").at(-1) ?? "" } }) ? undefined : new Response("not a websocket", { status: 400 })),
     websocket: {
       open(ws) {
-        sockets.push({ send: (d) => void ws.send(d), close: (code) => void ws.close(code) });
-        ws.send(JSON.stringify(hello));
+        sockets.push({ name: ws.data.name, closed: false, send: (d) => void ws.send(d), close: (code) => void ws.close(code) });
+        ws.send(JSON.stringify(hello(ws.data.name)));
+      },
+      close(ws) {
+        for (const s of sockets) if (s.name === ws.data.name) s.closed = true;
       },
       async message(_ws, m) {
         const id = String((JSON.parse(String(m)) as { envelope_id?: string }).envelope_id);
@@ -51,22 +60,32 @@ afterEach(async () => {
   onAck = async () => 0;
 });
 
-type Api = { opened: { auth: string | undefined; method: string }[]; reactions: { auth: string | undefined; body: unknown }[] };
+type Api = { opened: { auth: string | undefined; method: string }[]; reactions: { auth: string | undefined; body: unknown }[]; posts: { auth: string | undefined; body: Record<string, unknown> }[] };
 const reply = (v: unknown) => ({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(v)) });
 
-async function world(o: { conversations?: (auth: string | undefined, channel: string | null) => unknown } = {}) {
+async function world(o: { conversations?: (auth: string | undefined, channel: string | null) => unknown; agents?: boolean; foreign?: string; mismatch?: boolean; review?: boolean } = {}) {
   const official = mkdtempSync(join(tmpdir(), "ahq-slack-sock-"));
   cpSync(new URL("..", import.meta.url).pathname, join(official, "slack"), { recursive: true, filter: (from) => !from.includes("/slack/test") });
-  const api: Api = { opened: [], reactions: [] };
+  const api: Api = { opened: [], reactions: [], posts: [] };
+  const ada = APPS.ada;
+  const botOf = (auth: string | undefined) => (auth === `Bearer ${ada?.bot_token}` ? "ada" : auth === "Bearer xoxb-bot-token" ? "instance" : auth === `Bearer ${OTHER_BOT}` ? "other" : undefined);
   const net = {
     ...netPolicy({ allow: [`127.0.0.1:${vendor.port}`], lookup: async () => [{ address: "127.0.0.1", family: 4 }], allowHttp: true }),
     request: async (url: URL, r: { method: string; headers: Record<string, string>; body?: Buffer }) => {
       const auth = r.headers["authorization"];
       if (url.hostname !== "slack.com") throw new Error(`no fake for ${url.hostname}`);
-      if (url.pathname === "/api/auth.test") return reply(["Bearer xoxb-bot-token", "Bearer user-token"].includes(auth ?? "") ? { ok: true, team_id: TEAM, url: "https://acme.slack.com/", user_id: auth === "Bearer xoxb-bot-token" ? "UBOT" : "UOWNER" } : { ok: false, error: "invalid_auth" });
+      if (url.pathname === "/api/auth.test" && botOf(auth) === "other") return reply({ ok: true, team_id: TEAM, user_id: "UOTHERBOT", user: "other", bot_id: "BOTHER" });
+      if (url.pathname === "/api/auth.test" && botOf(auth) === "ada") return reply({ ok: true, team_id: o.foreign ?? TEAM, user_id: ada?.bot_user, user: "ada", bot_id: "BADA" });
+      if (url.pathname === "/api/bots.info") return reply({ ok: true, bot: { app_id: url.searchParams.get("bot") === "BADA" ? (o.mismatch ? "A9MISMATCH" : ada?.app_id) : "A1" } });
+      if (url.pathname === "/api/auth.test") return reply(["Bearer xoxb-bot-token", "Bearer user-token"].includes(auth ?? "") ? { ok: true, team_id: TEAM, url: "https://acme.slack.com/", user_id: auth === "Bearer xoxb-bot-token" ? "UBOT" : "UOWNER", bot_id: "BINST" } : { ok: false, error: "invalid_auth" });
       if (url.pathname === "/api/apps.connections.open") {
         api.opened.push({ auth, method: r.method });
-        return reply(auth === `Bearer ${APP_TOKEN}` ? { ok: true, url: `ws://wss-primary.slack.com:${vendor.port}/link/?ticket=secret-ticket-${api.opened.length}` } : { ok: false, error: "invalid_auth" });
+        const link = auth === `Bearer ${APP_TOKEN}` ? "instance" : auth === `Bearer ${ada?.app_token}` ? "ada" : undefined;
+        return reply(link ? { ok: true, url: `ws://wss-primary.slack.com:${vendor.port}/link/${link}?ticket=secret-ticket-${api.opened.length}` } : { ok: false, error: "invalid_auth" });
+      }
+      if (url.pathname === "/api/chat.postMessage") {
+        api.posts.push({ auth, body: JSON.parse(r.body?.toString() ?? "{}") });
+        return reply({ ok: true, ts: "1701001000.000100" });
       }
       if (url.pathname === "/api/reactions.add") {
         api.reactions.push({ auth, body: JSON.parse(r.body?.toString() ?? "{}") });
@@ -74,13 +93,17 @@ async function world(o: { conversations?: (auth: string | undefined, channel: st
       }
       if (url.pathname === "/api/conversations.info") {
         const channel = url.searchParams.get("channel");
+        if (botOf(auth) === "ada") return reply({ ok: true, channel: { id: channel, is_im: true, user: "UOWNER" } });
         return reply(o.conversations ? o.conversations(auth, channel) : auth === "Bearer xoxb-bot-token" ? (channel === "D0" ? { ok: true, channel: { id: "D0", is_im: true, user: "UOWNER" } } : { ok: false, error: "channel_not_found" }) : { ok: true, channel: { id: channel } });
       }
       // The scope list an account's reconcile asks for: no conversations.
       return reply({ ok: true, channels: [], response_metadata: { next_cursor: "" } });
     },
   };
-  h = await hostWorld({ dirs: { official }, net, http: true, credentials: { [`slack/${ACCOUNT}`]: { authorization: "Bearer user-token" }, "slack_bot/default": { authorization: "Bearer xoxb-bot-token" }, [`slack_user/${ACCOUNT}`]: { authorization: "Bearer user-token" } } });
+  // What the kernel's credential store answers for the connections (the test host answers from this map; the real store's reading of
+  // the secret map has its own test below).
+  const creds: Record<string, Record<string, string>> = { [`slack/${ACCOUNT}`]: { authorization: "Bearer user-token" }, "slack_bot/default": { authorization: "Bearer xoxb-bot-token" }, [`slack_user/${ACCOUNT}`]: { authorization: "Bearer user-token" }, ...(ada && o.agents ? { "slack_app/ada": { authorization: `Bearer ${ada.bot_token}` } } : {}) };
+  h = await hostWorld({ dirs: { official }, net, http: true, ...(o.review ? { review: async () => ({ decision: "approve" as const, reason: "test" }) } : {}), credentials: creds });
   h.vault.put("secrets/slack/slack_live_bot_token", "xoxb-bot-token");
   h.vault.put("secrets/slack/slack_live_app_token", APP_TOKEN);
   expect((await h.q("select state, why from core.modules where name = 'slack'"))[0]).toMatchObject({ state: "loaded" });
@@ -95,12 +118,19 @@ async function world(o: { conversations?: (auth: string | undefined, channel: st
   await until("the worker learns the account's team", async () => (await h?.db.owner.pool.query("select 1 from mod_slack.teams where account = $1 and team = $2", [ACCOUNT, TEAM]))?.rowCount === 1);
   const world = h;
   onAck = async () => (await world.q("select 1 from events.log where source = 'slack' and kind in ('message', 'slack.command')")).length;
+  if (o.agents) {
+    // The agent's own app: listed in the setting, its two tokens in the secret of the same name.
+    await h.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'slack_agent_apps', $2)", [h.ws, JSON.stringify([{ agent: "ada" }])]);
+    h.vault.put("secrets/slack/slack_agent_apps", JSON.stringify({ ada: { app_token: ada?.app_token, bot_token: ada?.bot_token } }));
+  }
   // The lease keeper takes the account's lease and starts its listen.
-  await until("the socket is open", async () => (await world.core.sources?.keep(), sockets.length > 0), 15_000);
-  return { h: world, api };
+  await until("the socket is open", async () => (await world.core.sources?.keep(), sockets.length >= (o.agents && !o.foreign ? 2 : 1)), 15_000);
+  return { h: world, api, creds };
 }
 
 const send = (n: number, frame: unknown) => sockets[n]?.send(JSON.stringify(frame));
+// The connection of an agent's own app (or the instance's) by name, whichever order they opened in.
+const sendTo = (name: string, frame: unknown) => sockets.findLast((s) => s.name === name)?.send(JSON.stringify(frame));
 const message = (ts: string, text: string, user = "U2") => ({ type: "event_callback", team_id: TEAM, event_id: `Ev${ts}`, event: { type: "message", channel: "C1", channel_type: "channel", user, ts, text } });
 const logged = (x: HostWorld, kind: string) => x.q("select source_id, kind, body from events.log where source = 'slack' and kind = $1 order by position", [kind]);
 
@@ -211,4 +241,91 @@ test("only one sign-in holds the app's socket: a second claims nothing until the
   await q("update mod_slack.socket_holder set beat_at = now() - interval '5 minutes'");
   expect((await q(CLAIM, [TEAM, "second"])).rowCount).toBe(1);
   expect((await q(CLAIM, [TEAM, ACCOUNT])).rowCount).toBe(0);
+});
+
+// --- An agent's own Slack app: one more connection on the same account's listen, under the same claim.
+
+test("an agent's own app is a second connection: DMs to it are that agent's, 👀 and replies come from its own bot", async () => {
+  const { h: x, api } = await world({ agents: true });
+  // Both connections are up, each with the key of its own app, and the app is proven before anything is routed to it.
+  expect(sockets.map((s) => s.name).sort()).toEqual(["ada", "instance"]);
+  expect(api.opened.map((o) => o.auth).sort()).toEqual([`Bearer ${APPS.ada?.app_token}`, `Bearer ${APP_TOKEN}`].sort());
+  await until("the app is proven", async () => (await x.db.owner.pool.query("select app_id, bot_user, state from mod_slack.agent_apps where agent = 'ada'")).rows[0]?.state === "connected");
+  expect((await x.db.owner.pool.query("select app_id, bot_user from mod_slack.agent_apps")).rows).toEqual([{ app_id: "A2APP", bot_user: "UADABOT" }]);
+  await x.q("insert into core.agents (workspace_id, key, name, model) values ($1, 'ada', 'Ada', 'test')", [x.ws]);
+  // The owner pairs over the instance's socket, then DMs Ada's own app: only her app's socket carries that.
+  const minted = await x.host.pairing.mint("slack");
+  if (!("expires_at" in minted)) throw new Error(minted.why);
+  sendTo("instance", { type: "events_api", envelope_id: "pair", payload: { type: "event_callback", team_id: TEAM, event_id: "EvPair", event: { type: "message", channel: "D0", channel_type: "im", user: "UOWNER", text: minted.code, ts: "1701000100.000100" } } });
+  await until("the owner is paired", async () => (await x.q("select identity from core.connection_owners where connection = 'slack'"))[0]?.identity === "UOWNER");
+  const dm = { type: "event_callback", team_id: TEAM, event_id: "EvAda", authorizations: [{ is_bot: true, user_id: "UADABOT" }], event: { type: "message", channel: "D5", channel_type: "im", user: "UOWNER", ts: "1701000900.000100", text: "look at the invoice" } };
+  sendTo("ada", { type: "events_api", envelope_id: "ada-1", payload: dm });
+  await until("Ada's app reacts", async () => api.reactions.length === 1, 20_000);
+  expect(api.reactions[0]).toEqual({ auth: `Bearer ${APPS.ada?.bot_token}`, body: { channel: "D5", timestamp: "1701000900.000100", name: "eyes" } });
+  await until("the summons is filed", async () => (await x.q("select state, conversation from core.summon_claims"))[0]?.state === "filed", 20_000);
+  expect((await x.q("select conversation from core.summon_claims"))[0]?.conversation).toBe("slack|default|D5||slack:app:A2APP");
+  expect(acks.some((a) => a.envelope_id === "ada-1")).toBe(true);
+  // The same message as the owner's own stream sees it (their user event) is the same event, whichever came first.
+  sendTo("instance", { type: "events_api", envelope_id: "own-1", payload: { type: "event_callback", team_id: TEAM, event_id: "EvOwn", authorizations: [{ is_bot: false, user_id: "UOWNER" }], event: dm.event } });
+  await until("both are acked", async () => acks.some((a) => a.envelope_id === "own-1"));
+  expect((await x.q("select source_id from events.log where source = 'slack' and kind = 'message' and source_id like '%D5:%'")).length).toBe(1);
+});
+
+test("an app of another workspace, of the instance, or whose two tokens are from different apps is never routed to", async () => {
+  const { h: x } = await world({ agents: true, foreign: "T9" });
+  await until("the refusal is recorded", async () => (await x.db.owner.pool.query("select detail from mod_slack.agent_app_problems where agent = 'ada'")).rows[0] !== undefined, 20_000);
+  expect((await x.db.owner.pool.query("select detail from mod_slack.agent_app_problems")).rows[0]?.detail).toContain("another Slack workspace");
+  expect((await x.db.owner.pool.query("select 1 from mod_slack.agent_apps")).rowCount).toBe(0);
+});
+
+test("an app whose two tokens are from different apps is refused at hello: its socket is closed and nothing is routed to it", async () => {
+  const { h: x } = await world({ agents: true, mismatch: true });
+  await until("the refusal is recorded", async () => (await x.db.owner.pool.query("select detail from mod_slack.agent_app_problems where agent = 'ada'")).rows[0] !== undefined, 20_000);
+  expect((await x.db.owner.pool.query("select detail from mod_slack.agent_app_problems")).rows[0]?.detail).toContain("from different apps");
+  expect((await x.db.owner.pool.query("select 1 from mod_slack.agent_apps")).rowCount).toBe(0);
+  // The refused connection is closed, not left open to receive (and split) Slack's events.
+  await until("the refused socket is closed", async () => sockets.find((s) => s.name === "ada")?.closed === true, 10_000);
+});
+
+test("an agent posts as its own app, as itself only, and a replaced token that is another bot's sends nothing", async () => {
+  const { h: x, api, creds } = await world({ agents: true, review: true });
+  await until("the app is proven", async () => (await x.db.owner.pool.query("select 1 from mod_slack.agent_apps where agent = 'ada'")).rowCount === 1);
+  const ada = await x.agent("ada");
+  const bo = await x.agent("bo");
+  for (const agent of [ada, bo]) for (const tool of ["post", "add_reaction"]) await x.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'slack_app', $3)", [x.ws, agent, tool]);
+  const call = async (agent: typeof ada, tool: string, args: unknown) => {
+    let result: unknown;
+    x.bodies.set(agent, async (a) => ((result = await a.tool(tool, { connection: "slack_app", tool, args })), {}));
+    await x.task(agent);
+    return until(`the ${tool}`, async () => result, 20_000);
+  };
+  // Sent by the kernel, with Ada's own bot token and the words signed for her.
+  expect(await call(ada, "post", { channel: "C1ABCDEF", text: "Done." })).toMatchObject({ kind: "ok" });
+  expect(api.posts).toHaveLength(1);
+  expect(api.posts[0]?.auth).toBe(`Bearer ${APPS.ada?.bot_token}`);
+  expect(String(api.posts[0]?.body.text)).toStartWith("Done.\n\n");
+  // An agent with no app of its own, however it names the account, sends nothing.
+  expect(await call(bo, "post", { channel: "C1ABCDEF", text: "hi", account: "ada" })).toMatchObject({ kind: "refused" });
+  // The acknowledgement is the kernel's: an agent never reacts as an app.
+  expect(await call(ada, "add_reaction", { message: "C1ABCDEF:1701000900.000100", conversation: "slack|default|C1ABCDEF||slack:app:A2APP" })).toMatchObject({ kind: "refused" });
+  // The entry's token replaced by another bot's: it was not proven for Ada's app, so nothing goes out as it.
+  x.vault.put("secrets/slack/slack_agent_apps", JSON.stringify({ ada: { app_token: APPS.ada?.app_token, bot_token: OTHER_BOT } }));
+  creds["slack_app/ada"] = { authorization: `Bearer ${OTHER_BOT}` };
+  expect(await call(ada, "post", { channel: "C1ABCDEF", text: "again" })).toMatchObject({ kind: "refused" });
+  expect(api.posts).toHaveLength(1);
+});
+
+test("the kernel's credential store reads a secret map's entries as accounts: no sign-in, nothing bound, no default", async () => {
+  const { h: x } = await world({ agents: true });
+  const store = x.host.credentials;
+  x.vault.put("secrets/slack/slack_agent_apps", JSON.stringify({ ada: { app_token: "xapp-ada", bot_token: "xoxb-ada" }, bo: { app_token: "xapp-bo" } }));
+  // Only an entry that has the connection's field is an account; the connection needs no sign-in and is never unbound.
+  expect(await store.accounts("slack_app")).toEqual([{ account: "ada", isDefault: false }]);
+  expect(await store.headers({ connection: "slack_app", account: "ada" })).toEqual({ authorization: "Bearer xoxb-ada" });
+  expect(await store.headers({ connection: "slack_app", account: "bo" })).toBeUndefined();
+  expect(await store.headers({ connection: "slack_app", account: "default" })).toBeUndefined();
+  expect(await store.get("slack_app")).toBeUndefined();
+  expect(store.signsIn("slack_app")).toBe(false);
+  expect(await store.unbound("slack_app")).toBe(false);
+  expect((await x.q("select status from core.connections where name = 'slack_app'"))[0]?.status).toBe("connected");
 });

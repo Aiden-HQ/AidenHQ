@@ -86,6 +86,42 @@ describe("manifest", () => {
     expect(errorsOf(two("ghost.react")).join("\n")).toContain("ghost.react is not a write tool");
   });
 
+  test("a secret map's entries are sent by an http connection to the secret's own hosts, one account each", () => {
+    const secrets = { apps: { header: "authorization", prefix: "Bearer ", hosts: ["slack.com"], shape: { fields: [{ name: "bot_token" }] } } };
+    const map = (over: Record<string, unknown> = {}, transport: Record<string, unknown> = {}) =>
+      base({
+        secrets,
+        connections: { demo: conn({ transport: { kind: "http", base: "https://slack.com/api", auth: { header: "authorization", prefix: "Bearer ", secret_map: "apps", field: "bot_token" }, ...transport }, accounts: "many", ...over }) },
+      });
+    expect(errorsOf(map())).toEqual([]);
+    expect(errorsOf(map({ accounts: "one" })).join("\n")).toContain("set accounts: many");
+    expect(errorsOf(map({}, { base: "https://evil.example/api" })).join("\n")).toContain("is declared for slack.com");
+    // The runtime's own host matching: a named port is the one used, and a wildcard is one label.
+    const hostsOf = (hosts: string[], to: string) =>
+      errorsOf(
+        base({
+          secrets: { apps: { ...secrets.apps, hosts } },
+          connections: { demo: conn({ transport: { kind: "http", base: to, auth: { header: "authorization", secret_map: "apps", field: "bot_token" } }, accounts: "many" }) },
+        }),
+      ).join("\n");
+    expect(hostsOf(["slack.com:8443"], "https://slack.com:8443/api")).toBe("");
+    expect(hostsOf(["slack.com:8443"], "https://slack.com:9000/api")).toContain("is declared for");
+    expect(hostsOf(["*.slack.com"], "https://wss.slack.com/api")).toBe("");
+    expect(hostsOf(["*.slack.com"], "https://a.b.slack.com/api")).toContain("is declared for");
+    expect(errorsOf(map({}, { kind: "mcp", url: "https://slack.com/mcp" })).join("\n")).toContain("sent by an http connection");
+    const field = base({ secrets, connections: { demo: conn({ transport: { kind: "http", base: "https://slack.com/api", auth: { header: "authorization", secret_map: "apps", field: "nope" } }, accounts: "many" }) } });
+    expect(errorsOf(field).join("\n")).toContain("not a map secret of this module with a field nope");
+    // Another connection may not borrow such an entry as if it were a sign-in.
+    const borrow = base({
+      secrets,
+      connections: {
+        demo: conn({ transport: { kind: "http", base: "https://slack.com/api", auth: { header: "authorization", secret_map: "apps", field: "bot_token" } }, accounts: "many" }),
+        other: conn({ transport: { kind: "http", base: "https://slack.com/api", auth: { credential: "demo" } } }),
+      },
+    });
+    expect(errorsOf(borrow).join("\n")).toContain("is not another connection of this module with an OAuth sign-in or header key");
+  });
+
   test("an unfinished port step is refused naming the key and the fix", () => {
     const raw = base({ settings: { s: { writers: ["TODO(port): name the write tool that saves s"] } }, worker: { entry: "TODO(port): write src/worker.ts" } });
     expect(errorsOf(raw)).toEqual([
