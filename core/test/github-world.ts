@@ -1,4 +1,4 @@
-import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { netPolicy } from "../src/modhost/index.ts";
@@ -14,7 +14,9 @@ import { until } from "./until.ts";
 const GITHUB = new URL("../modules/github/", import.meta.url).pathname;
 export const CONN = "github";
 
-export async function githubWorld() {
+// `stubs`: other official modules beside it (a manifest body and, optionally, a worker entry), such as one declaring a
+// `publish_scope`.
+export async function githubWorld(o: { stubs?: Record<string, { manifest: string; main?: string }> } = {}) {
   const vendor = await fakeHttp();
   const host = `127.0.0.1:${vendor.port}`;
   const root = mkdtempSync(join(tmpdir(), "ahq-github-"));
@@ -26,6 +28,11 @@ export async function githubWorld() {
     .replace("host: api.github.com", `host: "${host}"`)
     .replace(/\nhttp:\n {2}hosts:\n(?: {4}- .+\n)+/, `\nhttp:\n  hosts:\n    - "${host}"\n`);
   writeFileSync(join(dir, "manifest.yaml"), manifest);
+  for (const [name, stub] of Object.entries(o.stubs ?? {})) {
+    mkdirSync(join(root, name, "src"), { recursive: true });
+    writeFileSync(join(root, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${stub.manifest}\n`);
+    if (stub.main) writeFileSync(join(root, name, "src", "main.ts"), stub.main);
+  }
   writeFileSync(join(dir, "src", "test-main.ts"), `import { github } from "./main.ts";\nexport default github({ rest: ${JSON.stringify(vendor.url)} });\n`);
   const h = await hostWorld({
     dirs: { official: root },

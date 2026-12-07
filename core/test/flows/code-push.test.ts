@@ -64,7 +64,7 @@ async function setup(o: { facts?: PublishFacts; codeHost?: (local: CodeHost) => 
   const reviewed: unknown[] = [];
   const unlisted = new Set<string>();
   const scope = { listed: (repo: string) => repo.startsWith("local/") && !unlisted.has(repo), agentsOrgs: () => [] };
-  const publish = { instanceRepo: () => "local/instance", productRepo: () => undefined, platform: () => false, securityPrs: o.securityPrs ?? (() => undefined) };
+  const publish = { instanceRepo: () => "local/instance", productRepo: () => undefined, platform: () => false, securityPrs: o.securityPrs ?? (() => undefined), holderTools: () => ["security.finding_verdict"] };
   const x = await world({
     review: async (r) => (reviews.push(r.write.tool), reviewed.push(r.write.args), { decision: o.review ?? "approve", reason: "test" }),
     sandbox: {

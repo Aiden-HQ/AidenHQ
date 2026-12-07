@@ -20,7 +20,7 @@ const writes = (w: GithubWorld) => w.vendor.seen.filter((r) => r.method !== "GET
 test("every tool is described, every write declares a checked send, and a Maintainer tool refuses until its port", async () => {
   g = await githubWorld();
   const rows = await g.h.q("select tool, access, sends from core.tools where connection = $1", [CONN]);
-  expect(rows).toHaveLength(24);
+  expect(rows).toHaveLength(30);
   for (const r of rows) if (r.access !== "read") expect((r.sends as { verify?: unknown }).verify).toBeDefined();
   expect(await g.call("github_repo_file", { repo: "acme/api", path: "README.md" })).toMatchObject({ kind: expect.stringMatching(/failed|refused/) });
   expect(await g.call("github_issue_label", { repo: "acme/api", number: 1, action: "add" })).toMatchObject({ kind: "refused", why: expect.stringContaining("Maintainer's port") });

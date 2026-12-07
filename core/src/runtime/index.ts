@@ -19,8 +19,10 @@ import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptB
 import { consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
 import { bindSourceHostFns, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
 import { seedProviders, startBoard, type BoardOpts } from "./board.ts";
+import { bindCodeHostFns, moduleFacts } from "./codehost.ts";
 
 export type { BoardOpts } from "./board.ts";
+export { moduleFacts } from "./codehost.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
 type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined> };
@@ -36,7 +38,8 @@ type SandboxOpts = {
   scope: Pick<PushScope, "listed" | "agentsOrgs">;
   // The publish rules' facts: the product and instance repos, the platform role and where security fixes open PRs.
   // Absent, sessions run and nothing is pushed: pushes need the install's protected repos named.
-  publish?: Omit<PushScope, "listed" | "agentsOrgs">;
+  // `holderTools`: absent, the loaded modules' `publish_scope` holder tools.
+  publish?: Omit<PushScope, "listed" | "agentsOrgs" | "holderTools"> & Partial<Pick<PushScope, "holderTools">>;
   // Who owns a branch's open PRs (3b's code host and Ship); absent, any open PR refuses the push.
   facts?: PublishFacts;
   price: GatewayDeps["price"];
@@ -198,6 +201,10 @@ export async function startCore(
   loadedHost = host;
   if (host) bindSettingsHostFns(host, settings, host.registry.ws);
   const sb = deps.sandbox;
+  // The holder tools every loaded module's `publish_scope` names, read live so an enabled or removed module counts at once.
+  const holderTools = sb?.publish?.holderTools ?? (() => [...(host?.registry.modules.values() ?? [])].flatMap((m) => (m.manifest.publish_scope ? [m.manifest.publish_scope.holder_tool] : [])));
+  // Without the install's publish settings nothing names where scoped work may go, so it may go nowhere.
+  if (host) bindCodeHostFns(host, store, host.registry.ws, { holderTools, securityPrs: sb?.publish?.securityPrs ?? (() => undefined), agentsOrgs: sb?.scope.agentsOrgs ?? (() => []), instanceRepo: sb?.publish?.instanceRepo ?? (() => undefined), platform: sb?.publish?.platform ?? (() => false) });
   const git = sb ? gitCache(sb.dataDir, sb.codeHost) : undefined;
   const launcher = sb ? launcherClient({ url: sb.launcher.url, key: sb.launcher.key }) : undefined;
   const now = deps.now ?? (() => new Date());
@@ -219,7 +226,7 @@ export async function startCore(
   const hostTools = host?.tools ?? deps.tools;
   const push =
     sb?.publish && git && launcher
-      ? codePush({ store, git, codeHost: sb.codeHost, launcher, facts: sb.facts ?? openPrFacts(sb.codeHost), scope: { listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, ...sb.publish } })
+      ? codePush({ store, git, codeHost: sb.codeHost, launcher, facts: sb.facts ?? (host ? moduleFacts(host, openPrFacts(sb.codeHost)) : openPrFacts(sb.codeHost)), scope: { listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, ...sb.publish, holderTools } })
       : undefined;
   const noCode = { kind: "refused" as const, code: "not_wired", why: "pushes need the computers launcher and the install's publish settings" };
   const tools: ToolPorts = {

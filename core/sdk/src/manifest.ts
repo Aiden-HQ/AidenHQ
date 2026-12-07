@@ -439,7 +439,13 @@ const App = z
 
 // Keys a later phase owns: accepted typed-loose until its owner replaces each with a strict schema.
 const Later = z.union([z.record(z.string(), z.unknown()), z.array(z.unknown()), z.string(), z.number(), z.boolean()]).optional();
-const laterShape = { pages: Later, teammate: Later, subscribes: Later, summon: Later, provides: Later };
+const laterShape = { pages: Later, teammate: Later, subscribes: Later, summon: Later };
+// What a module answers for the kernel: `publish_facts` is the op `codehost:facts`, who owns a branch's open PRs, which
+// the push gate reads (product-only).
+const Provides = z.array(z.enum(["publish_facts"])).min(1);
+// Who may publish where, enforced by the kernel over its own tables: work created or held (itself or an ancestor) by an
+// agent granted `holder_tool` publishes only to repos the setting `allow_setting` lists (product-only).
+const PublishScope = z.strictObject({ holder_tool: z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/, "connection.tool"), allow_setting: name });
 // Keys the module ports (phase 3b) carry until their owners (the code host, the service placement, Flow) replace them.
 const portShape = { checks: Later, journeys: Later, codehost: Later, isolation: Later };
 const LATER_KEYS = Object.keys({ ...laterShape, ...portShape });
@@ -482,6 +488,8 @@ export const Manifest = z.strictObject({
   hub: z.literal(true).optional(),
   services: z.record(name, Service).optional(),
   apps: z.array(App).optional(),
+  provides: Provides.optional(),
+  publish_scope: PublishScope.optional(),
   ...laterShape,
   ...portShape,
 }).superRefine((m, ctx) => {
@@ -539,6 +547,7 @@ export const PRODUCT_ONLY = [
   "connections.<name>.channel",
   "connections.<name>.attests: true",
   "provides",
+  "publish_scope",
   "hub: true",
   "prompts and default_grants entries that reach other modules' agents (open: when.fields.module is the module's own name)",
 ] as const;
@@ -555,6 +564,7 @@ function productOnlyUses(m: Manifest): string[] {
     if (def.attests === true) out.push(`connections.${c}.attests: true`);
   }
   if (m.provides !== undefined) out.push("provides");
+  if (m.publish_scope !== undefined) out.push("publish_scope");
   if (m.hub) out.push("hub: true");
   const own = (e: unknown) => isMap(e) && isMap(e.when) && isMap(e.when.fields) && e.when.fields.module === m.name;
   for (const k of ["prompts", "default_grants"] as const) {

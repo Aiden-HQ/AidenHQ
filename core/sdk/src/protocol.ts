@@ -26,6 +26,8 @@ const name = z.string().regex(/^[a-z0-9][a-z0-9_-]*$/);
 export const ToolName = z.string().regex(/^\S+$/, "a tool name has no whitespace");
 // `tool:` and `plan:` name a connection and its tool.
 const connectionTool = z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/);
+// `status`: an http write whose answer was lost, asked of its module with the stored arguments and the connection's
+// credential, answers { state: "delivered", result? } only from its own mark at the vendor, else failed or unknown.
 export const HOOKS = ["tools", "args", "result", "health", "status", "validate"] as const;
 export type HookName = (typeof HOOKS)[number];
 

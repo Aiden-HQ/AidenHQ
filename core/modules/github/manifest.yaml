@@ -20,7 +20,7 @@ http:
   read_posts:
     - host: api.github.com
       path: /graphql
-      graphql: [project_read, project_meta, issue_closer, review_threads]
+      graphql: [project_read, project_meta, issue_closer, review_threads, merge_state]
 connections:
   github:
     transport:
@@ -64,8 +64,14 @@ connections:
         - github_decision_comment
         - github_repo_tree
         - github_repo_file
-      write: []
+      write:
+        - pr_open
+        - pr_update
+        - runner_registration_token
       destructive:
+        - pr_merge
+        - pr_close
+        - branch_delete
         - github_issue_comment
         - github_issue_create
         - github_issue_update
@@ -88,7 +94,70 @@ connections:
         github_issue_label: none
         github_issue_state: none
         github_pr_thread_reply: none
+    # A merge refused as not mergeable (405) or at another head (409) changed nothing.
+    no_effect:
+      - status: [405, 409]
+        doc: https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request
     sends:
+      pr_open:
+        signs: body
+        verify:
+          format: json
+          routes:
+            - POST /repos/[^/]+/[^/]+/pulls
+          content: { arg: body, at: /body }
+          member:
+            - { arg: head, at: /head }
+            - { arg: base, at: /base }
+            - { arg: title, at: /title }
+          only: { body: [title, head, base, body, draft] }
+      pr_update:
+        signs: body
+        verify:
+          format: json
+          routes:
+            - PATCH /repos/[^/]+/[^/]+/pulls/\d+
+          content: { arg: body, at: /body }
+          member:
+            - { arg: title, at: /title }
+            - { arg: base, at: /base }
+          only: { body: [title, body, base] }
+      pr_merge:
+        none: merges a pull request at the head it names; its commit message is the write's own mark, no text
+        verify:
+          format: json
+          routes:
+            - PUT /repos/[^/]+/[^/]+/pulls/\d+/merge
+          member:
+            - { arg: head, at: /sha }
+            - { arg: method, at: /merge_method }
+            - { arg: mark, at: /commit_message }
+          only: { body: [sha, merge_method, commit_message] }
+          allowed:
+            /sha: ["[0-9a-f]{40}"]
+            /merge_method: [squash, merge, rebase]
+            /commit_message: ["AidenHQ-Merge: [0-9a-f-]{36}"]
+      pr_close:
+        none: closes a pull request; it carries no text
+        verify:
+          format: json
+          routes:
+            - PATCH /repos/[^/]+/[^/]+/pulls/\d+
+          only: { body: [state] }
+          fixed:
+            /state: closed
+      branch_delete:
+        none: deletes a branch; it carries no text
+        verify:
+          format: json
+          routes:
+            - DELETE /repos/[^/]+/[^/]+/git/refs/heads/.+
+      runner_registration_token:
+        none: a runner registration token; no message
+        verify:
+          format: json
+          routes:
+            - POST /orgs/[^/]+/actions/runners/registration-token
       github_issue_comment:
         signs: body
         verify:
@@ -230,6 +299,8 @@ connections:
         - search_users
       write: []
       destructive: []
+# Who owns a branch's open PRs (`codehost:facts`), which the kernel's push gate reads.
+provides: [publish_facts]
 settings:
   # Where github_product_issue files the fleet's product bugs (owner/repo); unset, nothing is filed.
   github_product_repo:
