@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { AgentId, type TaskId } from "../src/kinds/index.ts";
-import { createLoop, loadPrompts, PROMPTS_DIR, type AppRequestPort, type DeployPort, type PageFetch, type SetupGuidePort, type SkillIndex, type StreamBus } from "../src/loop/index.ts";
+import { createLoop, loadPrompts, PROMPTS_DIR, type AppRequestPort, type DeployPort, type PageFetch, type SetupGuidePort, type SkillIndex, type TaskSearch, type StreamBus } from "../src/loop/index.ts";
 import { isolatedRunner } from "../src/modhost/index.ts";
 import { createModels, createOpenRouter, OPENROUTER_PICKS } from "../src/models/index.ts";
 import type { Executor, ReviewHook, SendGate, ToolPorts, ToolResult } from "../src/writes/index.ts";
@@ -39,6 +39,7 @@ export async function loopWorld(
     setupGuide?: SetupGuidePort;
     deploy?: DeployPort;
     fetchPage?: PageFetch;
+    searchTasks?: TaskSearch;
   } = {},
 ): Promise<LoopWorld> {
   const scripts = new Map<string, Reply[]>();
@@ -65,6 +66,7 @@ export async function loopWorld(
     ...(o.ackAfterMs ? { ackAfterMs: o.ackAfterMs } : {}),
     ...(o.pauseMs ? { pauseMs: o.pauseMs } : {}),
     ...(o.fetchPage ? { fetchPage: o.fetchPage } : {}),
+    ...(o.searchTasks ? { searchTasks: o.searchTasks } : {}),
   });
   const tools: ToolPorts = {
     prepare: async (_ref, c) => ({ args: c.args }),

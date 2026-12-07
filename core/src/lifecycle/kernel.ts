@@ -2,13 +2,13 @@ import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig, type Config } from "../config/index.ts";
-import { firstRunRoutes } from "../board/index.ts";
+import { firstRunRoutes, search } from "../board/index.ts";
 import { WorkspaceId } from "../kinds/index.ts";
 import { kernelFacts } from "./facts.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
 import { adapterClient, detectSandbox, fileVault, isolatedRunner, netPolicy, ownServiceUrl, placeLocal, type Registry } from "../modhost/index.ts";
 import { keyCheck, markSignedOut, providerReadiness, providerSignin } from "../board/index.ts";
-import { activeFromSettings, createChatGPT, createClaude, createModels, createOpenRouter, launcherClaudeBox } from "../models/index.ts";
+import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, createModels, createOpenRouter, launcherClaudeBox } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
 import { computersOpts, installApps, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, startCore } from "../runtime/index.ts";
 import { MIGRATION_FILE, migrate, openStore, type Store } from "../store/index.ts";
@@ -144,6 +144,7 @@ export async function runKernel(env: Env): Promise<void> {
     log: (m, f) => console.error(m, f ?? ""),
     heartbeatMs: 5_000,
     ...(isolated ? { isolated } : {}),
+    searchTasks: async (tx, ws, q, limit) => (await search(tx, WorkspaceId.parse(ws), q, { limit, vector: null, model: EMBEDDING_MODEL })).rows,
     fetchPage: (url, o) => net.request(url, { method: "GET", headers: { accept: "text/html, text/plain, application/pdf;q=0.9, */*;q=0.5" }, ...o }),
   });
   const runDir = kernelRunDir(env);

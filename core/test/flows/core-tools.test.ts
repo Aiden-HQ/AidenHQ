@@ -2,8 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AgentId, AttemptId, TaskId } from "../../src/kinds/index.ts";
-import { indexTask } from "../../src/board/index.ts";
+import { AgentId, AttemptId, TaskId, WorkspaceId } from "../../src/kinds/index.ts";
+import { indexTask, search } from "../../src/board/index.ts";
 import { EMBEDDING_MODEL } from "../../src/models/index.ts";
 import { loadSkills } from "../../src/loop/index.ts";
 import { forget, note } from "../../src/memory/index.ts";
@@ -270,7 +270,7 @@ test("Intake files once per conversation and closes on evidence", async () => {
 });
 
 test("task_search finds a task by the words of a request, open ones unless asked for closed, and needs a marker or words", async () => {
-  w = await loopWorld();
+  w = await loopWorld({ searchTasks: async (tx, ws, q, limit) => (await search(tx, WorkspaceId.parse(ws), q, { limit, vector: null, model: EMBEDDING_MODEL })).rows });
   const intake = await w.agent("intake");
   const open = await w.tx((x) => createTask(x, { title: "Weekly invoice reconciliation", body: "Every Monday, reconcile the vendor invoices.", assignee: { user: w!.ownerId }, by: w!.owner, authority: "owner" }));
   const done = await w.tx((x) => createTask(x, { title: "Old invoice cleanup", assignee: { user: w!.ownerId }, by: w!.owner, authority: "owner" }));

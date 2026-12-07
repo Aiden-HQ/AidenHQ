@@ -4,8 +4,6 @@ import { z } from "zod";
 import { AgentNotice, recordNotice } from "../events/index.ts";
 import { Actor, AgentId, TaskId, UserId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import { forget, note, view as memoryView } from "../memory/index.ts";
-import { search } from "../board/index.ts";
-import { EMBEDDING_MODEL } from "../models/index.ts";
 import { NOTICE_CURSOR, NOTIFY_LIMIT, notifyBrake, recentNotices } from "../notify/index.ts";
 import { ModelError, type Role, type TurnRequest } from "../models/index.ts";
 import { holds, TASK_USD } from "../policy/index.ts";
@@ -248,12 +246,14 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
     text: "Tasks, whoever filed them: those carrying a `marker` (such as source:<conversation>), or those matching `query` (the words of a request: look for a recurring task that already does it before making one). Open ones only; `closed: true` includes done and cancelled ones; `limit` at most 25 for a `query`.",
     // Either a marker (an exact lookup) or `query` (the request's words, matched against tasks' titles, descriptions and comments).
     schema: z.object({ marker: z.string().min(1).max(300).optional(), query: z.string().min(1).max(300).optional(), closed: z.boolean().optional(), limit: z.number().int().min(1).max(25).optional() }),
-    run: async ({ ws, read }, p) => {
+    run: async ({ e, ws, read }, p) => {
       if ((p.marker === undefined) === (p.query === undefined)) return error("invalid", "give `marker` or `query`, not both");
       if (p.query !== undefined) {
         const q = p.query;
-        const found = await read((tx) => search(tx, ws, q, { limit: p.limit ?? 10, vector: null, model: EMBEDDING_MODEL }));
-        const hits = found.rows.filter((r) => p.closed === true || (r.status !== "done" && r.status !== "cancelled"));
+        const search = e.searchTasks;
+        if (!search) return error("unavailable", "this install searches no tasks by words");
+        const found = await read((tx) => search(tx, ws, q, p.limit ?? 10));
+        const hits = found.filter((r) => p.closed === true || (r.status !== "done" && r.status !== "cancelled"));
         return ok(hits.map((r) => `${r.identifier} [${r.status}] ${r.title}`).join("\n") || (p.closed ? "No task matches those words." : "No open task matches those words."));
       }
       const rows = await read(async (tx) =>

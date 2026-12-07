@@ -4,7 +4,7 @@ export { loadPrompts, PROMPT_IDS, PROMPTS_DIR } from "./prompts.ts";
 export type { PromptId, Prompts } from "./prompts.ts";
 export { applies, PromptApplies, render, ToolView, type AgentView, type Context, type Facts, type Item, type Line } from "./render.ts";
 export { loadSkills, type Skill, type SkillIndex } from "./skills.ts";
-export type { AppRequestPort, Deploy, DeployPort, PageFetch, SetupGuide, SetupGuidePort } from "./core-kit.ts";
+export type { AppRequestPort, Deploy, DeployPort, PageFetch, SetupGuide, SetupGuidePort, TaskSearch } from "./core-kit.ts";
 export { installWebTools, WEB } from "./web.ts";
 export { createLoop, type HostPorts } from "./loop.ts";
 export { PAUSE_MS, resultText, startOfDay, TOOL_RESULT_MAX } from "./body.ts";
