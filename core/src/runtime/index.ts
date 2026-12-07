@@ -338,7 +338,12 @@ export async function startCore(
   const modulesChanged = async (changed: string[]) => {
     if (!host) return;
     await syncSubscribers(store, host.registry.ws, host);
-    if (!runSources || !schemaDeps || deps.sources) return;
+    if (deps.sources) return;
+    if (!runSources || !schemaDeps) {
+      const waiting = changed.filter((n) => Object.keys(host.registry.modules.get(n)?.manifest.sources ?? {}).length);
+      if (waiting.length) console.error(`runtime: ${waiting.join(", ")} declare sources, and this kernel started with none: they ingest from the next start`);
+      return;
+    }
     for (const [k, s] of sourceList) if (changed.includes(s.module)) sourceList.delete(k);
     // A summon reaction stays only where it is one of this start's kernel receipts; a new one joins at the next start.
     for (const l of await hostSources(host, schemaDeps, host.registry.ws, changed)) {

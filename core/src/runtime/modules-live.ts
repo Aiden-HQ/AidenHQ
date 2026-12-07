@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { append } from "../events/index.ts";
 import type { ModuleHost } from "../modhost/index.ts";
 import type { Store } from "../store/index.ts";
 
@@ -18,6 +20,8 @@ export async function startModuleConvergence(store: Store, host: ModuleHost, cha
     if (!owed.size) return;
     const names = [...owed];
     await changed(names);
+    // The Board's open tabs hear it (the fleet view), once the modules run as their rows say.
+    await store.tx((tx) => append(tx, host.registry.ws, { source: "modhost", sourceId: `module.live:${randomUUID()}`, kind: "module.live", actor: { kind: "system" }, body: { modules: names } }));
     for (const n of names) owed.delete(n);
   };
   const kick = (): Promise<void> => {

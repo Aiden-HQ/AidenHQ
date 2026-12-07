@@ -4,6 +4,7 @@ import { createOTP } from "@better-auth/utils/otp";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { boardEventOf } from "../../src/board/index.ts";
 import { createModels, createOpenRouter } from "../../src/models/index.ts";
 import { fakeServer, listed } from "../fake-openrouter.ts";
 import { world } from "../fixture.ts";
@@ -191,4 +192,7 @@ pages:
   const cur = (await h.core.settings.read(h.ws, [subject]))[0];
   expect(await h.core.settings.ownerSave(h.ws, user, [{ subject, value: { on: false }, base: cur?.rev ?? 0 }], "board")).toMatchObject({ revision: expect.any(String) });
   await until("the module's page leaves the sidebar", async () => (await pages()).length === 0);
+  // Open tabs refetch: the host says so once the module stopped, as a fleet view event.
+  await until("the stop reaches the live view", async () => (await h.q("select body from events.log where workspace_id = $1 and kind = 'module.live'", [h.ws])).some((r) => JSON.stringify(r.body).includes("paged")));
+  expect(boardEventOf("module.live")).toContain("fleet");
 });
