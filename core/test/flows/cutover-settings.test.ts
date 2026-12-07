@@ -360,6 +360,12 @@ test("instance.yaml's product_repo wins over .env's, and a repo name the setting
   const x = await open({ env: "AIDENHQ_INSTANCE_REPO=not a repo\nAIDENHQ_PRODUCT_REPO=acme/env\n", modulesFacts: [moduleFacts("github", { settings: { github_product_repo: { title: "Product repo" } } })], instance: "settings:\n  product_repo: acme/product\n" });
   const report = await x.run();
   expect(await x.w.value("github_product_repo")).toBe("acme/product");
-  expect(await x.w.value("instance_repo")).toBe("");
+  expect(await x.w.value("instance_repo")).toBe("local/aidenhq-instance");
   expect(report.listed.map((l) => `${l.kind}:${l.ref}`)).toContain("setting:instance_repo");
+});
+
+test("a fresh install holds instance_repo at legacy setup's default, written once as the setting's own default", async () => {
+  const x = await open();
+  expect(await x.w.value("instance_repo")).toBe("local/aidenhq-instance");
+  expect(await x.w.rev("setting:instance_repo")).toBe(0);
 });

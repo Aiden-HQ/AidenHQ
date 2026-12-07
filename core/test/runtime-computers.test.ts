@@ -34,3 +34,13 @@ test("the launcher's address and key, the box address, the image, the model key 
   const withInstance = computersOpts(env, { ...o, instanceRepo: () => "aidenhq-demo/aidenhq-instance" });
   expect([withInstance?.scope.listed("aidenhq-demo/aidenhq-instance"), withInstance?.scope.listed("AidenHQ-Demo/AidenHQ-Instance"), withInstance?.scope.listed("aidenhq-demo/app")]).toEqual([false, false, true]);
 });
+
+test("an agent's prompt facts carry the fleet org the settings hold, live", async () => {
+  const { kernelFacts } = await import("../src/lifecycle/facts.ts");
+  const { repoSettings } = await import("../src/runtime/index.ts");
+  const held: Record<string, string> = {};
+  const facts = kernelFacts({}, repoSettings((k) => held[k]));
+  expect(facts().agentsOrgs).toEqual([]);
+  held.github_fleet_org = "acme-agents";
+  expect(facts().agentsOrgs).toEqual(["acme-agents"]);
+});

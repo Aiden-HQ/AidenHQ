@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { loadConfig, type Config } from "../config/index.ts";
 import { firstRunRoutes } from "../board/index.ts";
 import { WorkspaceId } from "../kinds/index.ts";
+import { kernelFacts } from "./facts.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
 import { adapterClient, detectSandbox, fileVault, isolatedRunner, ownServiceUrl, type Registry } from "../modhost/index.ts";
 import { keyCheck, markSignedOut, providerReadiness, providerSignin } from "../board/index.ts";
@@ -124,12 +125,16 @@ export async function runKernel(env: Env): Promise<void> {
       ...(claudeBox ? { claude: { spawn: claudeBox.spawn, changed: () => claude?.close?.() } } : {}),
       ...(keyed ? { keys: { openrouter: { secret: keyed.secret, check: keyCheck((key) => createOpenRouter({ secret: { secret: (n) => (n === keyed.secret ? key : vault.get(n)) } })) } } } : {}),
     });
+  // The agents org, the instance repo and the product repo are the owner's settings (the github module's `github_fleet_org` and
+  // `github_product_repo`, the core's `instance_repo`), read live like every setting.
+  const repos = repoSettings((k) => view?.get(ws, k));
+  const { agentsOrgs } = repos;
   const isolated = isolatedRunner();
   const loop = createLoop({
     models,
     prompts: loadPrompts(PROMPTS_DIR),
     skills: () => new Map(),
-    facts: () => ({ ownerName: "Owner", timezone: env.AIDENHQ_TIMEZONE ?? "UTC", timeFormat: "12h", agentsOrgs: [] }),
+    facts: kernelFacts(env, repos),
     modules: () => [],
     attests: () => false,
     now: () => new Date(),
@@ -152,10 +157,6 @@ export async function runKernel(env: Env): Promise<void> {
   // The launcher runs the declared apps when the updater gives the kernel its address and key; the gate's app door is
   // where an app reaches the caller route.
   // Page renders run the computer image as one-shot jobs on the same launcher.
-  // The agents org, the instance repo and the product repo are the owner's settings (the github module's `github_fleet_org` and
-  // `github_product_repo`, the core's `instance_repo`), read live like every setting.
-  const repos = repoSettings((k) => view?.get(ws, k));
-  const { agentsOrgs } = repos;
   const apps = launcherUrl && launcherKey ? { port: launcherApps({ url: launcherUrl, key: readFileSync(launcherKey, "utf8").trim() }), agentsOrgs, toolsUrl: "http://gate:3131/apps/v1", jobs: launcherJobs(launcherClient({ url: launcherUrl, key: () => readFileSync(launcherKey, "utf8").trim() })), ...(env.AIDENHQ_COMPUTER_IMAGE ? { renderImage: env.AIDENHQ_COMPUTER_IMAGE } : {}) } : undefined;
   const dataDir = env.AIDENHQ_DATA_DIR ?? join(tmpdir(), "aidenhq-data");
   const computers = computersOpts(env, { vault, models, dataDir, ...repos });
