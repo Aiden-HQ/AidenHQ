@@ -1122,11 +1122,14 @@ test("a PR to a repo outside ours may name that same repo and carry the AidenHQ 
   assert.equal(footed.json.args.text.body.split("[AidenHQ](https://aidenhq.ai)").length - 1, 1, "the footer is carried once");
   const bare = await pr(distroWs, distro, { title: "fix: close the gap", body: "Found by the AidenHQ fleet." });
   assert.match(bare.json.error, /mentions "AidenHQ"/);
+  // The footer exempts its fixed parts, never the agent's own words: a path in a footer line still refuses.
+  assert.match((await pr(distroWs, distro, { title: "fix: close the gap", body: withFooter("Refs acme/aidenhq-distro#204", "Engineer in /home/agent") })).json.error, /mentions "\/home\/"/);
 
   const otherWs = seed(other);
   const foreign = await pr(otherWs, other, { title: "fix: close the gap", body: "Refs acme/aidenhq-distro#204" });
   assert.match(foreign.json.error, /mentions "aidenhq"/, "another repo's slug is not the destination's");
-  // The other way round too: a body naming `aidenhq-distro-x` is not the destination's own when the destination is `aidenhq-distro`.
+  // The other way round too: a neighbour name is not the destination's own, whether hyphen- or dot-separated.
   assert.match((await pr(distroWs, distro, { title: "fix: close the gap", body: "Refs acme/aidenhq-distro-x#1" })).json.error, /mentions "aidenhq"/);
+  assert.match((await pr(distroWs, distro, { title: "fix: close the gap", body: "Refs acme/aidenhq-distro.private#1" })).json.error, /mentions "aidenhq"/);
 });
 
