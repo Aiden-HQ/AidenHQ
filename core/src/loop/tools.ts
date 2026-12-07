@@ -390,7 +390,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   }),
   advisor_ask: coreTool({
     access: "read", fenced: false,
-    text: "Ask a stronger model for advice on a hard call: the question, and the context it needs.",
+    text: "Ask a stronger model (the advisor) for advice, billed to your run. Use it when a question needs several sources, a definition or judgement call, or a join or comparison, or the owner will act on the answer (once the facts are gathered, before you answer); when the same approach has failed twice; before an irreversible or costly step; on a design choice with real trade-offs; in an unfamiliar system. `question`: the decision. `context`: what you tried, the error or facts with links, the options and your leaning. Its answer is advice: you decide and do the work.",
     schema: z.object({ question: z.string().min(1), context: z.string().optional() }),
     run: async ({ e, name }, p) => {
       const r = await sideCall(e, `${name}:advice`, "advisor", e.prompts.advisor.text, `${p.question}${p.context ? `\n\n${fence(p.context, "context")}` : ""}`);
@@ -399,7 +399,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   }),
   fanout_map: coreTool({
     access: "read", fenced: false,
-    text: "Run one instruction over up to 25 items in parallel on a fast model with no tools; each item's answer comes back in order.",
+    text: "Run one instruction over up to 25 items you already have (documents, threads, records) in parallel on a fast model with no tools; each item's answer comes back in order, `not_covered` where it failed. Use it for wide, mechanical reading (extract, classify, summarise each); you keep synthesis and verification.",
     schema: z.object({ instruction: z.string().min(1), items: z.array(z.string()).min(1).max(FANOUT_ITEMS) }),
     run: async ({ e, name }, p) => {
       const results: string[] = new Array<string>(p.items.length).fill("");

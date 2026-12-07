@@ -226,6 +226,13 @@ test("every advisor question is answered and billed to the attempt", async () =>
   expect(outs).toEqual(["advice 0", "advice 1", "advice 2", "advice 3", "advice 4", "advice 5"]);
   const run = String((await w.attempts(task))[0]?.id);
   expect((await w.q("select 1 from core.spend where attempt_id = $1 and step like '%:advice'", [run])).length).toBe(6);
+  // The advisor model gets its own instruction, never the agent-facing "when to consult" text.
+  const advice = w.bodies().filter((b) => !b["tools"] || (Array.isArray(b["tools"]) && b["tools"].length === 0));
+  expect(advice.length).toBe(6);
+  for (const b of advice) {
+    expect(String(b["instructions"])).toStartWith("You advise an AI agent");
+    expect(String(b["instructions"])).not.toContain("advisor_ask");
+  }
 });
 
 test("fan-out covers each item once and marks failures", async () => {
@@ -245,6 +252,7 @@ test("fan-out covers each item once and marks failures", async () => {
   await w.settled(task);
   const fanned = w.bodies().filter((b) => JSON.stringify(b["input"]).includes("summarise") && !b["tools"]);
   expect(fanned.length).toBe(3);
+  for (const b of fanned) expect(String(b["instructions"])).toStartWith("You process one item for an AI agent");
   const out = outputs(w.bodies().at(-1))[0] ?? "";
   expect(out.match(/not_covered/g)?.length).toBe(1);
   expect((await w.attempts(task))[0]?.state).toBe("done");
