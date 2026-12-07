@@ -92,6 +92,10 @@ grep -q 'names: \[\]' "$config_dir/system.yaml" && say "edit self.names/self.ema
 echo "Data"
 data="${AIDENHQ_DATA_DIR:-./data}"
 mkdir -p "$data/paperclip/instances/default/companies" "$data/modules/meetings/ops-mcp" "$data/board" "$data/kernel/auth" "$data/apps" "$data/apps-mcp" "$data/apps-edge/state" "$data/apps-edge/serve"   # as you, so Docker never creates them as root
+# apps-mcp's Docker socket proxy (ops/units/aidenhq-docker-proxy.socket): compose mounts this directory, so it must exist as you
+# before any `docker compose up`, or Docker makes it as root. Its socket appears once the unit is enabled (setup does; by hand:
+# cp ops/units/aidenhq-docker-proxy.{socket,service} ~/.config/systemd/user/ && systemctl --user enable --now aidenhq-docker-proxy.socket).
+mkdir -p -m 0700 "$HOME/.local/state/aidenhq/docker-proxy"
 # (the board mounts Paperclip's companies folder: made by Docker as root, Paperclip itself could no longer write its home)
 umask 022
 # Hosted: the image carries the dependencies, and there is no compose to validate.
@@ -108,5 +112,5 @@ docker compose --env-file "$env_file" -f compose.yaml config --quiet
 echo "Done. Next:"
 echo "  1. set AIDENHQ_INSTANCE_DIR in $env_file (your instance repo checkout)"
 echo "  2. node scripts/compile.ts"
-echo "  3. node scripts/service-base.ts && docker compose up -d --build"
+echo "  3. node scripts/service-base.ts && docker compose up -d --build   (needs aidenhq-docker-proxy.socket running, above)"
 echo "  4. node scripts/paperclip-setup.ts   (or ops/apply-config.sh)"

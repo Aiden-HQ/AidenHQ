@@ -1111,6 +1111,7 @@ as_user cp "$REPO"/ops/units/aidenhq-computers.service "$REPO"/ops/units/aidenhq
 # The Docker socket proxy (ops/units/aidenhq-docker-proxy.socket): apps-mcp mounts its directory, not /var/run/docker.sock, so a
 # socket the daemon replaces is followed. It runs before the apply, whose compose mounts that directory.
 as_user cp "$REPO"/ops/units/aidenhq-docker-proxy.socket "$REPO"/ops/units/aidenhq-docker-proxy.service "$H/.config/systemd/user/"
+as_user mkdir -p -m 0700 "$H/.local/state/aidenhq/docker-proxy"   # as you: compose mounts it, and Docker must not make it root
 as_user systemctl --user daemon-reload
 as_user systemctl --user enable --now --no-block aidenhq-docker-proxy.socket
 # aidenhq-apply: the one way to start an apply on this host (ops/aidenhq-apply), for the instance's user only: in its own
