@@ -3,7 +3,7 @@ import { createParser } from "eventsource-parser";
 import type pg from "pg";
 import { opParts } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { append, OwnerNotice } from "../events/index.ts";
+import { append, OwnerNotice, NOTICE_EVENT } from "../events/index.ts";
 import type { AttemptRef, WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import type { ModDb, Vault } from "./moddb.ts";
@@ -230,6 +230,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
       const bound = call.bound ?? refuse("unreachable");
       if (a.connection !== undefined && a.connection !== bound.connection) refuse("an event names only the call's bound connection");
       if (!call.module.manifest.events?.kinds.includes(a.kind)) refuse(`event kind ${a.kind} is not declared by module ${call.module.name}`);
+      if (a.kind === NOTICE_EVENT) refuse(`${NOTICE_EVENT} is the kernel's: a module tells the owner something with notify`);
       const attestedOwner = a.attestedOwner === true && d.registry.attests(bound.connection);
       const r = await d.store.tx((tx) =>
         append(tx, d.ws, { source: call.module.name, sourceId: a.sourceId, kind: a.kind, actor: { kind: "connector", connection: bound.connection, externalId: a.externalId ?? "", attestedOwner }, body: a.body }),

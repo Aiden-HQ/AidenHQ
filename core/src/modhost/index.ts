@@ -36,6 +36,7 @@ export { hostMatches, type Credentials } from "./host-api.ts";
 export { createMcp, type Mcp, type McpOutcome } from "./mcp.ts";
 export type { Vault } from "./moddb.ts";
 export { netPolicy, type NetPolicy } from "./netpolicy.ts";
+export { mountSetup } from "./setup.ts";
 export { ceilingOf, seedGrants, WEB_SEARCH, writeHome, type DeclOpts, type Seed, type Subject } from "./declarations.ts";
 export { publishModule, treeDigest, type LoadedModule, type ModuleDirs, type PublishOpts, type Registry, type SettingsView } from "./registry.ts";
 export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
@@ -64,9 +65,6 @@ export type ModuleHostOpts = {
   board?: string;
   net?: NetPolicy;
   livenessMs?: number;
-  // Delivers an owner notice once it is recorded (Task 11 binds the owner's channels). `id` is its idempotency key: the
-  // same notice may be handed over again after a crash, and reaches the owner once.
-  deliver?(ws: WorkspaceId, n: OwnerNotice & { id: string; task: string }): Promise<void>;
   // The foreign-runtime adapters' client (Task 8); absent, adapter writes fail before anything is sent.
   adapter?: Executor & { account?(connection: string): Promise<string | undefined>; pair?: AdapterPairing };
   // How the loader writes a manifest value the owner may change; default: the home row (phase 5 binds `seedDefault`).
@@ -468,14 +466,13 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
 
   const notify = async (ref: AttemptRef, n: { key: string; notice: OwnerNotice; module: string }) => {
     // Recorded only while the attempt still holds its task, under the module's key on that task, so a retry records
-    // nothing new; handed to delivery after the commit, a retry included, so a crash between the two loses nothing.
+    // nothing new; the notice intake delivers it from the log.
     const recorded = await store.tx(async (tx) =>
       (await holds(tx, ref))
         ? recordNotice(tx, ref.ws, { source: n.module, key: `notice:${ref.task}:${n.key}`, actor: { kind: "agent", agent: ref.agent, attempt: ref.attempt }, task: ref.task, notice: n.notice })
         : undefined,
     );
     if (recorded === undefined) throw new HostRefused("this attempt no longer holds its task");
-    await o.deliver?.(ref.ws, { id: recorded.id, task: ref.task, ...recorded.notice });
   };
 
   const net = o.net ?? netPolicy();

@@ -2,7 +2,7 @@ import { writeDigest } from "@aidenhq/core-sdk";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { effectKey, waitName, type Engine, type StepCtx } from "../engine/index.ts";
-import { append } from "../events/index.ts";
+import { append, recordNotice } from "../events/index.ts";
 import { Actor, AgentId, AttemptId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type AttemptRef, type Input, type Refusal } from "../kinds/index.ts";
 import { holds, PolicyRefused, type Authorized, type Verdict } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -760,7 +760,7 @@ export function createWrites(d: WriteDeps) {
   }
 
   // A write with no attempt: the same record, executor and effect key, once per key; no review hook.
-  async function unattended(ws: WorkspaceId, owner: Exclude<Owner, { kind: "attempt" }>, key: string, call: ToolCall, origin: (tx: Tx) => Promise<Refusal | undefined>): Promise<ToolResult> {
+  async function unattended(ws: WorkspaceId, owner: Exclude<Owner, { kind: "attempt" }>, key: string, call: ToolCall, origin: (tx: Tx) => Promise<Refusal | undefined>, claim: string | null = null): Promise<ToolResult> {
     // The origin's own check, then the tool's declared refusal (`sends.<tool>.refuse`), which holds for every origin.
     const check = async (tx: Tx): Promise<Refusal | undefined> => {
       const refused = await origin(tx);
@@ -782,18 +782,33 @@ export function createWrites(d: WriteDeps) {
     // The owner check runs again where the intent is recorded, so a session revoked meanwhile records nothing.
     const rec = await store.tx(async (tx) => (await check(tx)) ?? record(tx, ws, owner, key, r));
     if (rec.kind === "refused") return rec;
-    const out = await send(ws, rec.id, actorOf(owner), check, null);
+    const out = await send(ws, rec.id, actorOf(owner), check, claim);
     if (out.kind === "decision") throw new Error(`write ${rec.id} with no attempt cannot wait on a decision`);
     return out;
   }
 
   // A kernel-composed receipt: only tools on the runtime's allow-list; its args come from kernel code, never from a model.
-  function systemWrite(ws: WorkspaceId, w: ToolCall & { run: string; name: string }): Promise<ToolResult> {
+  // `claim`: a caller whose own lease proves no one else is sending this run names it, so its re-file after a crash
+  // settles a claim left `sending` at once (the executor's status, else unknown) instead of waiting for it to be abandoned.
+  function systemWrite(ws: WorkspaceId, w: ToolCall & { run: string; name: string; claim?: string }): Promise<ToolResult> {
     const call = { connection: w.connection, tool: w.tool, args: w.args };
     const allowed = (d.systemTools ?? []).some((t) => t.tool === w.tool && (t.connection === undefined || t.connection === w.connection));
     return unattended(ws, { kind: "system", run: w.run }, sha256(`system:${w.run}:${w.name}`), call, async () =>
       allowed ? undefined : refuse("not_allowed", `${w.connection} ${w.tool} is not a kernel receipt`),
+      w.claim ?? null,
     );
+  }
+
+  // A system receipt already recorded under this run, settled as it stands, with nothing rendered again: a delivered or
+  // failed one answers with its outcome, a claim left `sending` by the caller's own dead pass (`claim`) settles now.
+  // Undefined when the run has no write yet.
+  async function systemResume(ws: WorkspaceId, w: { run: string; name: string; claim?: string }): Promise<ToolResult | undefined> {
+    const { rows } = await store.pool.query("select id from core.writes where workspace_id = $1 and effect_key = $2", [ws, sha256(`system:${w.run}:${w.name}`)]);
+    const id = rows[0]?.id;
+    if (typeof id !== "string") return undefined;
+    const out = await send(ws, id, { kind: "system" }, async () => undefined, w.claim ?? null);
+    if (out.kind === "decision") throw new Error(`system write ${id} cannot wait on a decision`);
+    return out;
   }
 
   // An action the owner pressed in their own session (a connection's setup step): owner authority, checked by identity.
@@ -850,7 +865,7 @@ export function createWrites(d: WriteDeps) {
     const wait = waitName(dec.origin_key, "decision", dec.id);
     await d.taskWaits.resumed(tx, ws, dec.task_id, wait, { decision: "expired" }, system);
     await d.engine.signal(tx, wait, { decision: "expired" });
-    await event(tx, ws, "notice.owner", `decision.expired:${dec.id}`, system, dec.task_id, { decision: dec.id, write: dec.write_id });
+    await recordNotice(tx, ws, { source: "core", key: `decision.expired:${dec.id}`, actor: system, task: dec.task_id, notice: { kind: "alert", text: "A decision you were asked for expired before you answered, so its write was cancelled." } });
     return true;
   }
 
@@ -966,6 +981,6 @@ export function createWrites(d: WriteDeps) {
     }
   }
 
-  return { toolStep, systemWrite, ownerWrite, moduleWrite, decide, resolveUnknown, reconcileSends, detachDelivery, prepareImported, importWrite };
+  return { toolStep, systemWrite, systemResume, ownerWrite, moduleWrite, decide, resolveUnknown, reconcileSends, detachDelivery, prepareImported, importWrite };
 }
 export type Writes = ReturnType<typeof createWrites>;
