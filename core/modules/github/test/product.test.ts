@@ -28,7 +28,7 @@ test("the fingerprint is lowercased and hyphenated before it is filed", () => {
   expect(normaliseFingerprint("product-bug:Runner Rebase Asks")).toBe("product-bug:runner-rebase-asks");
   expect(normaliseFingerprint("product-bug:runner_rebase_asks")).toBe("product-bug:runner-rebase-asks");
   expect(normaliseFingerprint("product-bug:Runner_Rebase")).toBe("product-bug:runner-rebase");
-  expect(normaliseFingerprint("  Product Bug: runner--rebase  asks! ")).toBe("product-bug:runner-rebase-asks");
+  expect(normaliseFingerprint("  Product Bug: runner  rebase  asks! ")).toBe("product-bug:runner-rebase-asks");
   // Nothing to file under is refused, never filed as an empty or unanchored slug.
   for (const bad of ["product-bug:", "product-bug:!!", "product-bug:ab"]) expect(() => normaliseFingerprint(bad)).toThrow(/product-bug:<slug>/);
 });

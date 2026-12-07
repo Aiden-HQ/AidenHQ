@@ -15,10 +15,11 @@ const SLUG_MAX = 80;
 
 /** The fingerprint as the tool files it: lowercased, every run outside `[a-z0-9-]` one hyphen, ends trimmed. A report written
  *  as the fleet naturally writes one (`product-bug:Runner Rebase`, `product bug:Runner_Rebase asks`) normalises to the issue
- *  its lowercase-hyphenated form files. A slug longer than the schema's length is cut with a hash of its full form, so two long
- *  slugs that share their first `SLUG_MAX` characters stay distinct issues; one that cannot be normalised is refused. */
+ *  its lowercase-hyphenated form files; a report that already is one is left as it is, so a slug with two hyphens in a row
+ *  keeps them. A slug longer than the schema's length is cut with a hash of its full form, so two long slugs that share their
+ *  first `SLUG_MAX` characters stay distinct issues; one that cannot be normalised is refused. */
 export function normaliseFingerprint(raw: string): string {
-  const slug = raw.trim().replace(/^product[ _-]*bug[ _-]*:?[ _-]*/i, "").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/-{2,}/g, "-").replace(/^-+|-+$/g, "");
+  const slug = raw.trim().replace(/^product[ _-]*bug[ _-]*:?[ _-]*/i, "").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
   const capped = slug.length > SLUG_MAX ? `${slug.slice(0, SLUG_MAX - 9).replace(/-+$/, "")}-${createHash("sha256").update(slug).digest("hex").slice(0, 8)}` : slug;
   if (!/^[a-z0-9][a-z0-9-]{2,79}$/.test(capped)) throw new Refused(`fingerprint: expected product-bug:<slug> (the component and the symptom, a few words), got "${raw}": a slug is at least 3 characters of letters or digits`);
   return MARK + capped;
