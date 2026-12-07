@@ -5,7 +5,7 @@ import { lookup } from "node:dns/promises";
 import { z } from "zod";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type Exposure, PROJECT, Paths } from "./compose.ts";
+import { type Exposure, type Front, PROJECT, Paths } from "./compose.ts";
 import { CoreManifest, chooseRelease, compareCore, runningOf } from "./decide.ts";
 import { applyConfig, configStore } from "./config.ts";
 import { applyExposure, chooseDefault, exposureStore, publicIPv4Problem, switchExposure, type ExposureOps, type HostFacts } from "./exposure.ts";
@@ -52,12 +52,16 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   };
   const verifyExposure = (e: Exposure) => verifyRoute(e, probe(), { gate: shipsGate() });
 
-  // The foreign set a settings push is applying: an exposure switch in the same push renders it too, never the old one.
+  // The foreign set and the front door a settings push is applying: an exposure switch in the same push renders them too, never the old ones.
   let staged: string[] | undefined;
+  let stagedFront: { front: Front | null } | undefined;
   const host = dockerHost({
     paths,
     exec,
-    state: async () => ({ exposure: expo.read(), launcher: true, foreignEnabled: staged ?? cfg.read().foreign_enabled }),
+    state: async () => {
+      const front = stagedFront ? stagedFront.front : cfg.read().front;
+      return { exposure: expo.read(), launcher: true, foreignEnabled: staged ?? cfg.read().foreign_enabled, ...(front ? { front } : {}) };
+    },
     verifyRoute: async () => {
       const r = await verifyExposure(expo.read());
       return r.ok ? { ok: true } : { ok: false, hop: r.hop };
@@ -155,6 +159,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       return await f(c);
     } finally {
       staged = undefined;
+      stagedFront = undefined;
     }
   };
   let available: Available | null = null;
@@ -209,6 +214,24 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
         await host.rerender(expo.read(), enabled);
         const r = await exec([...compose, "up", "-d", "--remove-orphans"]);
         if (r.code !== 0) throw new Error(`starting the foreign modules failed: ${(r.err || r.out).trim().slice(0, 300)}`);
+      },
+      front: async (front) => {
+        stagedFront = { front };
+        await host.rerender(expo.read());
+        // The front door's own Caddy: created, recreated for a new address, or removed when unset.
+        const f = await exec([...compose, "up", "-d", "--remove-orphans"]);
+        if (f.code !== 0) throw new Error(`starting the front door's listener failed: ${(f.err || f.out).trim().slice(0, 300)}`);
+        if (!front) return;
+        // Up only once the gate answers through it, on the address the front door uses.
+        const url = `http://${front.address}:${front.port}/.aidenhq/live`;
+        const end = Date.now() + 30_000;
+        for (;;) {
+          // The gate's own answer, never whatever else might hold that address and port.
+          const ok = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(3000) }).then(async (x) => x.status === 200 && (await x.text()).includes("aidenhq-gate"), () => false);
+          if (ok) return;
+          if (Date.now() > end) throw new Error(`the gate did not answer at ${url}`);
+          await Bun.sleep(1000);
+        }
       },
       alert: (id, text) => store.alert(id, text),
     })),

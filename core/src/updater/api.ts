@@ -17,6 +17,7 @@ export const Config = z.strictObject({
   exposure: z.unknown(),
   domain: z.unknown().optional(),
   board_hostname: z.unknown().optional(),
+  app_front: z.unknown().optional(),
   deadman_url: z.unknown().optional(),
   foreign_enabled: z.array(z.string().regex(/^[a-z][a-z0-9-]{0,40}$/)),
   // Identifiers only: what a module service runs is never named over this socket.
