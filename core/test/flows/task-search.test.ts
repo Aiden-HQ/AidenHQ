@@ -300,6 +300,7 @@ function summarizer(state: { on: boolean; fail: boolean }) {
   };
   const models: Models = {
     resolve: () => ({ model: "cheap/model", effort: "low" }),
+    provider: () => "openrouter",
     estimateUsd: () => ({ usd: 0.001, maxOutput: 600 }),
     turn: async (r) => {
       asked.push(JSON.stringify(r.input));

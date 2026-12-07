@@ -10,17 +10,16 @@ import { CoreManifest, chooseRelease, compareCore, runningOf } from "./decide.ts
 import { applyConfig, configStore } from "./config.ts";
 import { applyExposure, applyRoutes, chooseDefault, exposureStore, publicIPv4Problem, switchExposure, type ExposureOps, type HostFacts } from "./exposure.ts";
 import { composeServices, createHealth, publicPing } from "./health.ts";
-import { dockerHost, exec } from "./host.ts";
+import { CommandFailed, dockerHost, exec } from "./host.ts";
 import type { InstallDeps } from "./install.ts";
 import { Refused, fetchPublished, github, verifyManifest, type ReleaseSource } from "./manifest.ts";
-import { EXIT_RESTART, Restart, archKey, replaceBinary } from "./run.ts";
+import { EXIT_RESTART, Restart, SelfUpdated, archKey, replaceBinary } from "./run.ts";
+export { SelfUpdated } from "./run.ts";
 import { hostSetup } from "./setup.ts";
 import { Busy, STATE_DIR, fileStore, withLock } from "./state.ts";
 import { hostProbe, verifyRoute } from "./route.ts";
 import type { ApiDeps, Available, Config, ConfigResult } from "./api.ts";
 
-/** The updater replaced its own binary: the same command is run again by the new one (bin/updater.ts, after every lock is released). */
-export class SelfUpdated extends Error {}
 export const BIN = "/usr/local/lib/aidenhq/aidenhq-updater";
 const LOCAL: Exposure = { mode: "local", lan: false };
 /** sha256 hex of a file, streamed (a dump can be large). */
@@ -273,7 +272,8 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
 
   const kernel = async (args: string[]) => {
     const r = await exec([...compose, "exec", "-T", "kernel", "aidenhq", ...args]);
-    if (r.code !== 0) throw new Error(`aidenhq ${args[0] ?? ""} failed: ${(r.err || r.out).trim().slice(0, 400)}`);
+    // CommandFailed keeps the whole streams for the install log; its message is the output's end.
+    if (r.code !== 0) throw new CommandFailed(`aidenhq ${args[0] ?? ""}`, r);
     return r.out;
   };
 

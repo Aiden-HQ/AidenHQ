@@ -49,6 +49,8 @@ export interface Host {
 
 /** The updater replaced its binary: the process exits with EXIT_RESTART and systemd starts the new one, which resumes. */
 export class Restart extends Error {}
+/** A newer-format release replaced the binary: the caller runs the same command again, by the new one. */
+export class SelfUpdated extends Error {}
 export const EXIT_RESTART = 75;
 /** A step whose outcome could not be read: the run stops at its recorded phase and the next start (resume) decides. */
 class Uncertain extends Error {}

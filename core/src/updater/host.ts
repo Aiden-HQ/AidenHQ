@@ -26,6 +26,40 @@ export const CI_NET_ENV: Record<string, string> = { NET: "aidenhq-ci", BRIDGE: "
 const ciFirewallMarker = (paths: Pick<Paths, "run">) => join(paths.run, "firewall", "ci");
 export type Exec = (argv: string[], o?: { stdinFile?: string; stdoutFile?: string; timeoutMs?: number; env?: Record<string, string> }) => Promise<Result>;
 
+/** Stack frames after an error (`    at foo (/x:1:2)`) carry locations, not the cause: the last non-frame line is the message. */
+const withoutStack = (lines: string[]): string => {
+  let end = lines.length;
+  while (end > 1 && /^\s+at\s/.test(lines[end - 1] ?? "")) end--;
+  return lines.slice(0, end).join("\n");
+};
+
+/** The end of a failed command's output for a one-line message: docker pull progress at the start never hides the real cause. */
+export const outputTail = (r: Pick<Result, "out" | "err">, limit = 400): string => {
+  const whole = (r.err.trim() ? r.err : r.out).trim();
+  const text = withoutStack(whole.split("\n")).replace(/\s+/g, " ").trim() || whole.replace(/\s+/g, " ").trim();
+  return text.length > limit ? `…${text.slice(-limit)}` : text;
+};
+
+/** A failed command. The message is one line (the output's end); `detail()` keeps both streams whole for the install log. */
+export class CommandFailed extends Error {
+  readonly what: string;
+  readonly code: number;
+  readonly out: string;
+  readonly err: string;
+  constructor(what: string, r: Result) {
+    super(`${what} failed (exit ${r.code}): ${outputTail(r)}`);
+    this.what = what;
+    this.code = r.code;
+    this.out = r.out.trim();
+    this.err = r.err.trim();
+  }
+  detail(): string {
+    return [`${this.what} failed (exit ${this.code})`, this.err && `stderr:\n${this.err}`, this.out && `stdout:\n${this.out}`].filter(Boolean).join("\n");
+  }
+}
+
+export const failure = (what: string, r: Result): CommandFailed => new CommandFailed(what, r);
+
 export const exec: Exec = async (argv, o = {}) => {
   const stdin = o.stdinFile ? Bun.file(o.stdinFile) : "ignore";
   const env = o.env ? { ...process.env, ...o.env } : undefined;
@@ -135,7 +169,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
 
   const ok = async (argv: string[], what: string, x: Parameters<Exec>[1] = {}) => {
     const r = await run(argv, x);
-    if (r.code !== 0) throw new Error(`${what} failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 400)}`);
+    if (r.code !== 0) throw failure(what, r);
     return r;
   };
   // Inside the postgres container, as its own superuser over the local socket: the updater never sees a password.
