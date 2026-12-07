@@ -82,6 +82,8 @@ export const NOTE = "code only was redeployed; volumes and data were not restore
 export const SAME_COMMIT = "same-commit redeploy";
 /** Why a same-commit redeploy (redeploy) withholds the app's routes until it is recorded healthy. */
 export const ANONYMOUS_PENDING = "redeploying for the apps node's sign-in: its anonymous setting is unverified";
+/** Why a deploy whose identity gate couldn't run withholds the app's routes until a deploy is recorded healthy. */
+export const GATE_PENDING = "deploying: its identity gate couldn't be checked";
 
 /** What a build_failed record says when the attempt started nothing: the running containers are as they were (runPlan reads it). */
 export const NOTHING_STARTED = "nothing was started, the running revision is unchanged";
@@ -348,7 +350,10 @@ export function createEngine(d: Deps) {
       const gate = next.ok ? identityFault(checks?.find((c) => c.probe === "identity")) : undefined;
       if (next.ok && gate) {
         const r: Result = { sha: next.sha, status: "unknown", images: next.images, checks };
-        await record(app, r, o.by, `platform fault: ${gate.what}; the app is running but its identity gate wasn't checked (a redeploy re-checks it)`);
+        // Nothing proves the new revision checks identity, so its routes stay withheld: it runs, but nothing is served until a
+        // deploy is recorded healthy (a later deploy, or app_deploy of this commit, re-checks it).
+        if (d.store.withhold(app.name, GATE_PENDING)) await d.expose?.(app).catch(() => {});
+        await record(app, r, o.by, `platform fault: ${gate.what}; routes withheld until a deploy is recorded healthy (a redeploy re-checks it)`);
         return r;
       }
       if (next.ok) {

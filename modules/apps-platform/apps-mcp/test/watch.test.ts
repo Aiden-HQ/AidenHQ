@@ -231,11 +231,13 @@ describe("post-deploy watch", () => {
     expect(store.recentDeploys("demo")).toHaveLength(rows);
     expect(raised).toEqual([]);
     // A new commit still deploys (the fault does not wedge the app); once the gate runs again it is healthy.
+    expect(store.publishable("demo")).toBe(false); // withheld: nothing verified the unknown commit
     faulted = false;
     st.app = { ...st.app, pin: "g".repeat(40) };
     st.good.add("g".repeat(40));
     await reconcileTick(p, quiet);
     expect(store.lastDeploy("demo")).toMatchObject({ sha: "g".repeat(40), status: "healthy" });
+    expect(store.withheld("demo")).toBeUndefined(); // a healthy deploy lifts the gate hold: served again
   });
 
   // Dedupe follows the open incident, not the commit: a teardown failure after the app recovered and its incident closed

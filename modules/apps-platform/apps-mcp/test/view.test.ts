@@ -92,7 +92,7 @@ describe("renderer", () => {
     const after = (f: string) => a[a.indexOf(f) + 1];
     expect([after("--network"), after("--pull"), after("--cap-drop"), after("--security-opt"), after("--user")]).toEqual([`container:${ID}`, "never", "ALL", "no-new-privileges", "65534:65534"]);
     for (const f of ["--rm", "--init", "--read-only", "--memory", "--cpus", "--pids-limit"]) expect(a).toContain(f);
-    expect(a).not.toContain("-i"); // stdin's hijacked attach never reaches the container through the proxy
+    expect(a).toContain("-i"); // no file: the caller still passes the request on stdin (the e2e suite)
     expect(a.slice(-4)).toEqual([BROWSER_IMAGE, "node", "-e", VIEW_SCRIPT]);
     expect(BROWSER_IMAGE).toBe("aidenhq/computer:current"); // the host's own build (ops/computer-images.sh), never pulled
     expect(a.join(" ")).not.toMatch(/token|secret|authorization|bearer|-v |--volume|--privileged|--cap-add/i);
@@ -104,6 +104,7 @@ describe("renderer", () => {
     const m = renderArgs(`container:${ID}`, BROWSER_IMAGE, VIEW_SCRIPT, request);
     expect(m[m.indexOf("--mount") + 1]).toBe(`type=bind,source=${request},target=${request},readonly`);
     expect(m.slice(-5)).toEqual([BROWSER_IMAGE, "node", "-e", VIEW_SCRIPT, request]);
+    expect(m).not.toContain("-i"); // the file replaces stdin: no hijacked attach through the proxy
     expect(m.join(" ")).not.toMatch(/--privileged|--cap-add|-v \/var|--volume/);
   });
   it("answers with the fenced snapshot, and the screenshot only when taken", () => {

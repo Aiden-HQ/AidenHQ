@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { describe, expect, it } from "bun:test";
-import { createEngine, type Deps, STOPPED_OPEN, STOPPED_UNCONFIRMED, TEARDOWN_FAILED } from "../src/deploy.js";
+import { createEngine, type Deps, GATE_PENDING, STOPPED_OPEN, STOPPED_UNCONFIRMED, TEARDOWN_FAILED } from "../src/deploy.js";
 import { NO_SIGN_IN, PlatformFault, judgePage, probeResult } from "../src/checks.js";
 import { previewApp } from "../src/previews.js";
 import { parseApp } from "../src/registry.js";
@@ -195,6 +195,9 @@ describe("deploy engine", () => {
     // An unknown row is no healthy record: not a rollback target, no app.deployed.
     expect(r0.store.goodDeploys("demo").map((g) => g.sha)).toEqual(["v2", "v1"]);
     expect(r0.st.deployed.map((e) => e.sha)).toEqual(["v1", "v2"]);
+    // Nothing verified the new revision checks identity, so its routes are withheld: it runs, but it isn't served.
+    expect(r0.store.withheld("demo")).toBe(GATE_PENDING);
+    expect(r0.store.publishable("demo")).toBe(false);
 
     // The rollback path sees the same fault: the target that passed health is not accepted as healthy on a probe that
     // proved nothing, so nothing is recorded healthy for it; it is left running and the next attempt probes it again.

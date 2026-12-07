@@ -126,7 +126,8 @@ export function renderArgs(network: string, image: string, script = VIEW_SCRIPT,
   // at the lookup instead of being forwarded by Docker's embedded resolver (a lookup is data leaving the box too). The app's
   // name is mapped to the listener by Chrome's host-resolver-rules, so nothing the canary needs is looked up.
   const noDns = network === CANARY_NETWORK ? ["--dns", "127.0.0.1"] : [];
-  const mount = input ? ["--mount", `type=bind,source=${input},target=${input},readonly`] : [];
+  // No file means the caller still passes the request on stdin (the e2e suite, a hosted-shaped run): keep the attach.
+  const mount = input ? ["--mount", `type=bind,source=${input},target=${input},readonly`] : ["-i"];
   return [
     "run", "--rm", ...mount, "--init", "--pull", "never", "--network", network, ...noDns,
     "--user", "65534:65534", "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "-e", "HOME=/tmp",
