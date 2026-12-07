@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { join, resolve } from "node:path";
 import { z } from "zod";
 import { recordNotice } from "../events/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
@@ -20,6 +20,8 @@ import type { ImportReport, ModuleImports } from "./step.ts";
 // cutover's repeat of a stage waits for the one still running, then runs again (every stage is idempotent).
 
 const CONTROL_SOCKET = "cutover.sock";
+/** The one folder of the new vault the cutover copies legacy's vault into: the only one a stage ever removes. */
+export const LEGACY_VAULT_COPY = "cutover-legacy";
 /** The kernel's run directory (its own default when the release topology names none) and the control socket in it. */
 export const kernelRunDir = (env: Record<string, string | undefined>) => env.AIDENHQ_RUN_DIR ?? join(tmpdir(), "aidenhq-run");
 export const controlSocket = (env: Record<string, string | undefined>) => join(kernelRunDir(env), CONTROL_SOCKET);
@@ -60,7 +62,7 @@ export type ControlDeps = {
 export async function runStage(d: ControlDeps, r: ImportRequest): Promise<ImportReport> {
   // Only a copy inside the new vault is ever removed: never legacy's own vault, whatever the caller names.
   const copy = r.legacyVault ? resolve(r.legacyVault) : undefined;
-  if (copy && !copy.startsWith(resolve(d.vaultDir) + sep)) throw new Error(`--legacy-vault ${r.legacyVault} is not a copy inside the new vault`);
+  if (copy && copy !== join(resolve(d.vaultDir), LEGACY_VAULT_COPY)) throw new Error(`--legacy-vault ${r.legacyVault} is not the new vault's ${LEGACY_VAULT_COPY} folder`);
   try {
     if (d.isOpen()) throw new Error("the kernel is open: an import runs only while the new core is held");
     if (r.stage === "tail" && !r.legacyVault) throw new Error("the tail stage needs --legacy-vault");

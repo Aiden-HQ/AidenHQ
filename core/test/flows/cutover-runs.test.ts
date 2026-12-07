@@ -31,8 +31,9 @@ describe("run history and the vault map", () => {
   test("a finished Paperclip heartbeat run imports with its excerpts; a running one is owed, not history", async () => {
     open = await importedWorld();
     const { pc } = open;
-    await open.owner.pool.query(`create table cutover_pc.heartbeat_runs (id uuid primary key, agent_id uuid, issue_id uuid, status text, started_at timestamptz, finished_at timestamptz, created_at timestamptz, error text, stdout_excerpt text, stderr_excerpt text, usage_json jsonb)`);
-    await open.owner.pool.query("insert into cutover_pc.heartbeat_runs values (gen_random_uuid(), $1, $2, 'failed', now() - interval '2 hours', now() - interval '1 hour', now() - interval '2 hours', 'boom', 'said this', null, null), (gen_random_uuid(), $1, $2, 'running', now(), null, now(), null, null, null, null)", [pc.eng, pc.issue]);
+    await open.owner.pool.query(`create table cutover_pc.heartbeat_runs (id uuid primary key, agent_id uuid, issue_id uuid, status text, started_at timestamptz, finished_at timestamptz, created_at timestamptz, error text, stdout_excerpt text, stderr_excerpt text, usage_json jsonb, context_snapshot jsonb)`);
+    // An issue-recovery run names its task only in its context.
+    await open.owner.pool.query("insert into cutover_pc.heartbeat_runs values (gen_random_uuid(), $1, null, 'failed', now() - interval '2 hours', now() - interval '1 hour', now() - interval '2 hours', 'boom', 'said this', null, null, $3), (gen_random_uuid(), $1, $2, 'running', now(), null, now(), null, null, null, null, null)", [pc.eng, pc.issue, JSON.stringify({ issueId: pc.issue })]);
     await importLegacy(open.w.core.store, open.owner, open.src, "tail", { now: () => new Date(), settings: createSettings(open.w.core.store, NO_MODULES), only: ["runs"] });
     const runs = await open.q("select state, why from core.attempts where id like 'import-pc-%'");
     expect(runs).toEqual([{ state: "failed", why: "boom" }]);
@@ -69,6 +70,17 @@ describe("run history and the vault map", () => {
     open.mini.insert(KERNEL, "jobs", { id: "j-nolog", module: "dispatch", agent: open.pc.eng, task: open.pc.issue, engine: "codex-openrouter", pid: 0, log: "", dir: "", at: Date.now() - 60_000, jobcaps: "[]", observing: 0, live_input: 0, state: "cancelled", final: "" });
     await importLegacy(open.w.core.store, open.owner, open.src, "tail", { now: () => new Date(), settings: createSettings(open.w.core.store, NO_MODULES), runnerLogs: open.deps.logs, only: ["runs"] });
     expect(await open.q("select state, why, outcome->>'transcript' as t from core.attempts where id = 'import-run-j-nolog'")).toEqual([{ state: "failed", why: "cancelled", t: "missing" }]);
+    expect(await open.q("select ref from cutover.report where kind = 'run-transcript'")).toEqual([]);
+  });
+
+  test("a run whose log the copy lacks is reported, and verification fails one that is not", async () => {
+    open = await importedWorld();
+    open.mini.insert(KERNEL, "jobs", { id: "j-lost", module: "dispatch", agent: open.pc.eng, task: open.pc.issue, engine: "codex-openrouter", pid: 0, log: "/x/gone.log", dir: "", at: Date.now() - 60_000, jobcaps: "[]", observing: 0, live_input: 0, state: "done", final: "" });
+    await importLegacy(open.w.core.store, open.owner, open.src, "tail", { now: () => new Date(), settings: createSettings(open.w.core.store, NO_MODULES), runnerLogs: open.deps.logs, only: ["runs"] });
+    expect(await open.q("select ref from cutover.report where kind = 'run-transcript'")).toEqual([{ ref: "j-lost" }]);
+    await open.q("delete from cutover.report where kind = 'run-transcript'");
+    const report = await verifyImport(open.owner, open.src, { vault: open.vault });
+    expect(report.checks.find((c) => c.name === "runs")?.detail).toContain("run j-lost: imported without its transcript and not reported");
   });
 
   test("a run carried before its log was staged gets its whole transcript later", async () => {
@@ -90,6 +102,12 @@ describe("run history and the vault map", () => {
   test("a codex log's items become outputs; another log keeps its tail", () => {
     const line = JSON.stringify({ method: "item/completed", params: { item: { type: "commandExecution", id: "c", command: "ls", aggregatedOutput: "a\n", exitCode: 0, completedAtMs: 5 } } });
     expect(transcript(`# x\n${line}\n{"broken`)).toEqual([{ at: 5, output: { kind: "imported", type: "commandExecution", command: "ls", exitCode: 0, text: "a\n" } }]);
+    const claude = [{ type: "assistant", message: { content: [{ type: "text", text: "on it" }, { type: "tool_use", name: "Bash", input: { command: "ls" } }] } }, { type: "user", message: { content: [{ type: "tool_result", content: "a\u0000b" }] } }].map((l) => JSON.stringify(l)).join("\n");
+    expect(transcript(claude).map((i) => i.output)).toEqual([
+      { kind: "imported", type: "agentMessage", text: "on it" },
+      { kind: "imported", type: "toolCall", tool: "Bash", arguments: '{"command":"ls"}' },
+      { kind: "imported", type: "toolResult", text: "ab" },
+    ]);
     expect(transcript("plain opencode output")).toEqual([{ at: null, output: { kind: "imported", type: "log", text: "plain opencode output" } }]);
   });
 });

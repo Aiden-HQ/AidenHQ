@@ -64,6 +64,8 @@ const PcRun = z.object({
   stdout_excerpt: z.string().nullable(),
   stderr_excerpt: z.string().nullable(),
   usage_json: z.unknown(),
+  // An issue-recovery run names its task only in its context.
+  context_snapshot: z.object({ issueId: z.string().optional() }).loose().nullable(),
 });
 
 /** The first day the import carries: 30 days before the first `final` stage began, so every stage and verification agree. */
@@ -73,7 +75,10 @@ export async function runCutoff(store: Store, ws: WorkspaceId): Promise<Date | u
   return at ? new Date(at.getTime() - RUN_DAYS * DAY) : undefined;
 }
 
-const cut = (s: string) => (s.length > TEXT_MAX ? `${s.slice(0, TEXT_MAX)}… (${s.length - TEXT_MAX} more characters)` : s);
+// Postgres JSON holds no NUL and no lone surrogate (a cut can split a pair): both are taken out before a value is stored.
+const LONE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const clean = (s: string) => s.replaceAll("\u0000", "").replace(LONE, "\uFFFD");
+const cut = (s: string) => clean(s.length > TEXT_MAX ? `${s.slice(0, TEXT_MAX)}… (${s.length - TEXT_MAX} more characters)` : s);
 const texts = (v: unknown): string =>
   Array.isArray(v) ? v.map((x) => (typeof x === "string" ? x : typeof x === "object" && x && "text" in x && typeof x.text === "string" ? x.text : "")).filter(Boolean).join("\n") : "";
 
@@ -104,20 +109,37 @@ function transcriptItem(item: z.infer<typeof Completed>["params"]["item"]): Item
   }
 }
 
-/** A runner log's transcript: every finished item, or, for a log in another format, its last lines as one item. */
+// Claude Code's stream (`--output-format stream-json`): an assistant message's text and tool calls, a user message's tool results.
+const ClaudeLine = z.object({ type: z.enum(["assistant", "user"]), message: z.object({ content: z.array(z.looseObject({ type: z.string() })) }) });
+function claudeItems(line: z.infer<typeof ClaudeLine>): Item[] {
+  return line.message.content.flatMap((c): Item[] => {
+    if (c.type === "text") return [{ at: null, output: { kind: "imported", type: "agentMessage", text: cut(String(c["text"] ?? "")) } }];
+    if (c.type === "thinking") return [{ at: null, output: { kind: "imported", type: "reasoning", text: cut(String(c["thinking"] ?? "")) } }];
+    if (c.type === "tool_use") return [{ at: null, output: { kind: "imported", type: "toolCall", tool: String(c["name"] ?? ""), arguments: cut(JSON.stringify(c["input"] ?? null)) } }];
+    if (c.type === "tool_result") return [{ at: null, output: { kind: "imported", type: "toolResult", text: cut(typeof c["content"] === "string" ? c["content"] : texts(c["content"])) } }];
+    return [];
+  });
+}
+
+/** A runner log's transcript: every finished item (Codex's app-server or Claude Code's stream), or, for a log in another format, its last lines as one item. */
 export function transcript(text: string): Item[] {
   const items: Item[] = [];
   for (const line of text.split("\n")) {
-    if (!line.includes('"item/completed"')) continue;
+    if (!line.startsWith("{")) continue;
+    let parsed: unknown;
     try {
-      const parsed = Completed.safeParse(JSON.parse(line));
-      if (parsed.success) items.push(transcriptItem(parsed.data.params.item));
+      parsed = JSON.parse(line);
     } catch {
       // A line cut short (a run killed mid-write) is not an item.
+      continue;
     }
+    const codex = Completed.safeParse(parsed);
+    if (codex.success) items.push(transcriptItem(codex.data.params.item));
+    const claude = ClaudeLine.safeParse(parsed);
+    if (claude.success) items.push(...claudeItems(claude.data));
   }
   if (items.length || !text.trim()) return items;
-  return [{ at: null, output: { kind: "imported", type: "log", text: text.length > TEXT_MAX ? `…${text.slice(-TEXT_MAX)}` : text } }];
+  return [{ at: null, output: { kind: "imported", type: "log", text: cut(text.length > TEXT_MAX ? `…${text.slice(-TEXT_MAX)}` : text) } }];
 }
 
 /** The first and last items when a run said more than the cap, with how many were left out between them. */
@@ -156,7 +178,7 @@ async function writeRun(tx: Tx, ws: WorkspaceId, r: Run): Promise<void> {
   await tx.query(
     `insert into core.model_outputs (workspace_id, work_item, step, output, at)
      select $1, $2, x.step, x.output, x.at from jsonb_to_recordset($3::jsonb) as x(step text, output jsonb, at timestamptz) on conflict do nothing`,
-    [ws, r.id, JSON.stringify(rows)],
+    [ws, r.id, JSON.stringify(rows).replaceAll("\\u0000", "")],
   );
 }
 
@@ -211,6 +233,8 @@ async function kernelRuns(ctx: StepCtx, cutoff: Date, counts: Counts, done: Set<
         items, ledger: ledger.get(j.id) ?? [],
       }),
     );
+    // A run that had a log the copy did not hold is named in the report (verification checks each is).
+    if (j.log && !(log && existsSync(log))) await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, { kind: "run-transcript", ref: j.id, why: "its runner log was not found: the run imports without its transcript" }));
     counts.imported++;
   }
 }
@@ -220,7 +244,7 @@ async function paperclipRuns(ctx: StepCtx, cutoff: Date, counts: Counts, done: S
   const has = await ctx.owner.pool.query("select 1 from information_schema.tables where table_schema = $1 and table_name = 'heartbeat_runs'", [ctx.src.pcSchema]);
   if (!has.rowCount) return;
   const { rows } = await ctx.owner.pool.query(
-    `select id::text, agent_id::text, issue_id::text, status, started_at, finished_at, created_at, error, stdout_excerpt, stderr_excerpt, usage_json from "${ctx.src.pcSchema}".heartbeat_runs where created_at >= $1 order by created_at`,
+    `select id::text, agent_id::text, issue_id::text, status, started_at, finished_at, created_at, error, stdout_excerpt, stderr_excerpt, usage_json, context_snapshot from "${ctx.src.pcSchema}".heartbeat_runs where created_at >= $1 order by created_at`,
     [cutoff],
   );
   for (const raw of rows) {
@@ -232,7 +256,7 @@ async function paperclipRuns(ctx: StepCtx, cutoff: Date, counts: Counts, done: S
       counts.imported++;
       continue;
     }
-    const [agent, task] = await ctx.owner.tx(async (tx) => [await mapped(tx, ctx.ws, KIND.agent, r.agent_id), r.issue_id ? await mapped(tx, ctx.ws, KIND.task, r.issue_id) : undefined]);
+    const [agent, task] = await ctx.owner.tx(async (tx) => [await mapped(tx, ctx.ws, KIND.agent, r.agent_id), (r.issue_id ?? r.context_snapshot?.issueId) ? await mapped(tx, ctx.ws, KIND.task, r.issue_id ?? r.context_snapshot?.issueId ?? "") : undefined]);
     if (!agent || !task) {
       counts.dropped["not carried"] = (counts.dropped["not carried"] ?? 0) + 1;
       await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, { kind: "run", ref: `paperclip:${r.id}`, why: "not carried: its task or agent was not imported" }));
@@ -268,7 +292,7 @@ export async function importRuns(ctx: StepCtx): Promise<Counts> {
 export async function runProblems(store: Store, ws: WorkspaceId, root: string, pcSchema: string): Promise<string[]> {
   const cutoff = await runCutoff(store, ws);
   if (!cutoff) return ["runs: no final stage ran"];
-  const jobs = await withSqlite(root, [KERNEL], async (dbs) => dbs.get(KERNEL)?.rows(z.object({ id: z.string(), state: z.string() }), "select id, state from jobs where at >= ?", cutoff.getTime()) ?? []);
+  const jobs = await withSqlite(root, [KERNEL], async (dbs) => dbs.get(KERNEL)?.rows(z.object({ id: z.string(), state: z.string(), log: z.string() }), "select id, state, log from jobs where at >= ?", cutoff.getTime()) ?? []);
   const have = new Set((await store.pool.query("select id from core.attempts where workspace_id = $1 and id like 'import-run-%'", [ws])).rows.map((r) => String(r.id)));
   const dropped = new Set((await store.pool.query("select ref from cutover.report where workspace_id = $1 and kind = 'run'", [ws])).rows.map((r) => String(r.ref)));
   const problems = jobs.filter((j) => JOB_STATES[j.state] !== "owed" && !have.has(`import-run-${j.id}`) && !dropped.has(j.id)).map((j) => `run ${j.id}: not imported`);
@@ -279,6 +303,11 @@ export async function runProblems(store: Store, ws: WorkspaceId, root: string, p
     for (const r of rows.map((x) => z.object({ id: z.string(), status: z.string() }).parse(x)))
       if (!PC_OWED.has(r.status) && !carried.has(`import-pc-${r.id}`) && !dropped.has(`paperclip:${r.id}`)) problems.push(`paperclip run ${r.id}: not imported`);
   }
+  // A run that had a log but imported without its transcript is named in the report, never lost unseen.
+  const listedTranscripts = new Set((await store.pool.query("select ref from cutover.report where workspace_id = $1 and kind = 'run-transcript'", [ws])).rows.map((r) => String(r.ref)));
+  const missing = await store.pool.query("select outcome->>'job' as job from core.attempts where workspace_id = $1 and id like 'import-run-%' and outcome->>'transcript' = 'missing'", [ws]);
+  const logged = new Set(jobs.filter((j) => j.log).map((j) => j.id));
+  for (const m of missing.rows.map((r) => String(r.job))) if (logged.has(m) && !listedTranscripts.has(m)) problems.push(`run ${m}: imported without its transcript and not reported`);
   const live = await store.pool.query("select a.id from core.attempts a join core.work_items w on w.workspace_id = a.workspace_id and w.id = a.work_item where a.workspace_id = $1 and a.id like 'import-%' and (a.state = 'running' or w.ended_at is null)", [ws]);
   problems.push(...live.rows.map((r) => `run ${String(r.id)}: imported as still running`));
   return problems;

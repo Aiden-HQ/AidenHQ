@@ -55,7 +55,7 @@ describe("the cutover's kernel verbs", () => {
   test("a stage asked over the socket runs in the kernel, removes its vault copy, and is refused once the core is open", async () => {
     open = await importedWorld();
     const sock = join(mkdtempSync(join(tmpdir(), "ctl-")), "cutover.sock");
-    const vaultCopy = mkdtempSync(join(vaultDir, "cutover-legacy-"));
+    const vaultCopy = join(vaultDir, "cutover-legacy");
     cpSync(open.deps.legacyVault, vaultCopy, { recursive: true });
     const connections = join(mkdtempSync(join(tmpdir(), "conn-")), "connections.json");
     writeFileSync(connections, JSON.stringify(open.deps.connections));
@@ -74,7 +74,10 @@ describe("the cutover's kernel verbs", () => {
     open = await importedWorld();
     const legacyOwn = mkdtempSync(join(tmpdir(), "legacy-own-vault-"));
     const req = { stage: "tail" as const, from: open.src.root, warehouseUrl: open.src.warehouseUrl, pcSchema: "cutover_pc", legacyVault: legacyOwn };
-    await expect(runStage(control(open), req)).rejects.toThrow("is not a copy inside the new vault");
+    await expect(runStage(control(open), req)).rejects.toThrow("is not the new vault's cutover-legacy folder");
+    mkdirSync(join(vaultDir, "connections"), { recursive: true });
+    await expect(runStage(control(open), { ...req, legacyVault: join(vaultDir, "connections") })).rejects.toThrow("is not the new vault's cutover-legacy folder");
+    expect(existsSync(join(vaultDir, "connections"))).toBe(true);
     expect(existsSync(legacyOwn)).toBe(true);
     await expect(runStage({ ...control(open), release: { sha: "0".repeat(40) } }, { ...req, stage: "final", legacyVault: undefined })).rejects.toThrow(`legacy runs an unnamed release at ${LEGACY_SHA}`);
   });
