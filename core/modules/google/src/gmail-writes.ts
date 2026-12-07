@@ -22,7 +22,7 @@ const Mail = z.object({
   subject: z.string().min(1).max(500).optional().describe("A new message's subject; a reply (thread_id) takes the thread's own, so Gmail keeps it in the thread"),
   body: z.string().min(1).max(50_000).describe("Plain text"),
   thread_id: threadId.optional().describe("Reply in this thread (from gmail_search or gmail_read_thread)"),
-  draft_id: z.string().min(1).max(400).optional().describe("gmail_send only: the id gmail_draft returned. Sends the approved text through this draft (Gmail's drafts/send), which consumes the draft so it is not left behind to be sent twice; the draft's own thread and subject are kept. Omit to send a new message"),
+  draft_id: z.string().min(1).max(400).optional().describe("gmail_send only: the id gmail_draft returned (a core connection returns Gmail's Draft object unchanged, whose id field is that same draft id). Sends the approved text through this draft (Gmail's drafts/send), which consumes the draft so it is not left behind to be sent twice; the draft's own thread and subject are kept. Omit to send a new message"),
   account,
 });
 type Mail = z.infer<typeof Mail>;
@@ -122,7 +122,7 @@ export const gmailWrites: Record<string, Write> = {
   }),
 
   gmail_draft_delete: write(
-    "Delete exactly one Gmail draft, by the draft_id gmail_draft returned: its message leaves Drafts and nothing else changes (no message is deleted and the thread stays). Reviewed before it runs.",
+    "Delete exactly one Gmail draft, by the draft id gmail_draft returned (its `draft_id`, or a core connection's unchanged Gmail Draft object's `id`): its message leaves Drafts and nothing else changes (no message is deleted and the thread stays). Reviewed before it runs.",
     z.object({ draft_id: z.string().min(1).max(400), account }),
     async (a, c) => ({ requests: [request("DELETE", `${gmail(c.g)}/drafts/${encodeURIComponent(a.draft_id)}`)] }),
   ),
