@@ -11,6 +11,7 @@ type Query = HostApi["db"]["query"];
 export type Delivered = { position: string; source: string; connection?: string; kind: string; actor: unknown; body: unknown };
 export type Effect = { kind: "reply"; position: string; task: string; wait?: string; body: string };
 
+const LIVE_BOT = "slack_live_bot_token";
 const TAP = "owner_tap:";
 // What the owner sees must be what is sent: printable ASCII, at most Slack's button length (the rendering's rule).
 const LABEL = /^[\x20-\x7E]{1,75}$/;
@@ -94,7 +95,7 @@ async function onOutcome(q: Query, ctx: HostApi, e: Delivered): Promise<void> {
 // Whether the DM is the bot's own with this person: the bot can open only its own DMs, so a DM the owner sent someone else
 // (delivered through their account's events) is not one.
 async function botDmWith(ctx: HostApi, channel: string, user: string): Promise<boolean> {
-  const res = await ctx.http.fetch({ url: `https://slack.com/api/conversations.info?${new URLSearchParams({ channel })}`, method: "GET", secret: "slack_live_bot_token" });
+  const res = await ctx.http.fetch({ url: `https://slack.com/api/conversations.info?${new URLSearchParams({ channel })}`, method: "GET", secret: LIVE_BOT });
   if (res.status === 429 || res.status >= 500) throw new Error(`slack: conversations.info answered ${res.status}`);
   const body: unknown = JSON.parse(res.body || "{}");
   const c = isMap(body) && body.ok === true && isMap(body.channel) ? body.channel : undefined;

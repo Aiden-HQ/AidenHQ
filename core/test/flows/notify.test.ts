@@ -215,7 +215,7 @@ test("slack and push deliver notices", async () => {
   const sent = v.seen.at(-1);
   const body: unknown = JSON.parse(sent?.body.toString() ?? "{}");
   expect([sent?.path, sent?.headers.authorization]).toEqual(["/api/chat.postMessage", "Bearer xoxb-test"]);
-  expect(body).toMatchObject({ channel: "U0OWNER1", text: "Prod is *down*.", blocks: [{ type: "header" }, { type: "section" }] });
+  expect(body).toMatchObject({ channel: "D0OWNER1", text: "Prod is *down*.", blocks: [{ type: "header" }, { type: "section" }] });
   // Slack's 200 with `"ok": false` is a refusal: nothing was posted, so the next channel gets it.
   await setChannels(x, ["slack", "ch-a"]);
   v.state.answer = (r) => (r.path === "/api/chat.postMessage" ? { status: 200, body: { ok: false, error: "channel_not_found" } } : { status: 200, body: {} });
