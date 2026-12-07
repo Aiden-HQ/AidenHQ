@@ -39,8 +39,9 @@ connections:
 calls:
   as: app-maintainer
   github: [pr_note_put]
-  # The health tick's outage (src/health.ts): an event can only come from a call bound to the module's own connection.
-  apps: [app_incident]
+  # The health tick's outage (src/health.ts): an event can only come from a call bound to the module's own connection. Its
+  # reconcile pass deploys a moved branch or a new app (src/reconcile.ts), and its post-deploy watch rolls a bad auto-deploy back.
+  apps: [app_incident, app_deploy, app_rollback]
 ticks:
   previews:
     schedule: "* * * * *"
@@ -50,7 +51,13 @@ subscribes:
   github?:
     handler: on_github
     filter:
-      kind: [pull_request.opened, pull_request.reopened, pull_request.synchronize, pull_request.edited, pull_request.ready_for_review, pull_request.converted_to_draft, pull_request.closed, codehost.pr_changed, github.resync]
+      kind: [pull_request.opened, pull_request.reopened, pull_request.synchronize, pull_request.edited, pull_request.ready_for_review, pull_request.converted_to_draft, pull_request.closed, codehost.pr_changed, github.resync, push]
+      resource: "*"
+  # A local repository's default branch moved (a change merged): the apps built from it deploy it.
+  codehost_local?:
+    handler: on_push
+    filter:
+      kind: [push]
       resource: "*"
   apps-platform:
     handler: on_previews

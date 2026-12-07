@@ -10,7 +10,7 @@ import { type Box, boxes, docker, exec, EXTRA, removeBox } from "./docker.ts";
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
 import { ensureAppNetwork, ensureCanaryNetwork, memberHosts, removeAppNetwork, removeCanaryNetwork, sweepCanaryNetworks } from "./appnet.ts";
 import { appNetwork, appVolume, baseDir, type Ctx, imagesDir, inDir, JOB_KEEP_MS, loadedMarker, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, sessionSecrets } from "./kinds.ts";
-import { APP_BODY_CAP, APP_REQUEST_MAX, APP_REQUEST_TIMEOUT_MS, AppRequest, type AppResponse, type AppSpec, type AppStatus, type RunnerSpec, appRunId, BuildId, BuildResult, CheckpointManifest, CheckResult, containerName, CONTEXT_MAX, ImageApp, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE } from "./protocol.ts";
+import { APP_BODY_CAP, APP_REQUEST_MAX, APP_REQUEST_TIMEOUT_MS, AppRequest, type AppResponse, type AppSpec, type AppStats, type AppStatus, type RunnerSpec, appRunId, BuildId, BuildResult, CheckpointManifest, CheckResult, containerName, CONTEXT_MAX, ImageApp, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE } from "./protocol.ts";
 import { TERM_ROUTE, termProxy } from "./term.ts";
 import { claudeBox, EXEC_ROUTE } from "./claude-box.ts";
 import { ciNetworkReady, runnerBusy, startRunner } from "./runner.ts";
@@ -63,6 +63,14 @@ const CKPT_FILES = ["state.bundle", "harness.tar", "manifest.json"];
 // A `docker run` may pull its image first.
 const RUN_MS = 10 * 60_000;
 const HEALTH_MS = 2000;
+// One `docker stats --format '{{json .}}'` line: "1.25%", "12.5MiB / 512MiB".
+const StatsLine = z.object({ Name: z.string(), CPUPerc: z.string(), MemUsage: z.string() });
+const UNITS: Record<string, number> = { B: 1, KB: 1e3, MB: 1e6, GB: 1e9, TB: 1e12, KIB: 1024, MIB: 1024 ** 2, GIB: 1024 ** 3, TIB: 1024 ** 4 };
+/** Docker's human size ("12.5MiB", "1.2GB") in bytes; 0 for one it can't read. */
+export function bytesOf(size: string): number {
+  const m = /^([\d.]+)\s*([KMGT]?i?B)$/i.exec(size.trim());
+  return m ? Math.round(Number(m[1]) * (UNITS[(m[2] ?? "B").toUpperCase()] ?? 0)) : 0;
+}
 const AppLabels = z.array(
   z.object({
     Config: z.object({ Labels: z.record(z.string(), z.string()).nullable() }),
@@ -315,6 +323,8 @@ export function controlServer(cfg: Config, runtime: string) {
     // A container that never started (the launch was cut off) is removed and run again.
     if (same && same.state !== "created") return view(same);
     if (spec.kind === "runner") return launchRunner(id, gen, spec, have);
+    // Refused before anything of the running generation changes: an untrusted app runs only under gVisor.
+    if (spec.kind === "app" && spec.untrusted && runtime !== "runsc") throw new Problem(400, "refused", "this app is untrusted: it runs only under gVisor (runsc), which this server lacks; install gVisor (see the install guide)");
     // A repo image is local only: one Docker lost is refused (the kernel falls back to the computer image), never pulled
     // from a registry. Any other missing image is pulled, and a failed pull is retried.
     // A job joins an app's network only while the app has one: the launcher never makes one for it.
@@ -480,6 +490,23 @@ export function controlServer(cfg: Config, runtime: string) {
     return { gen: b.gen, state: b.state === "created" ? "missing" : b.state, healthy, restarts: b.restarts, exitCode: b.exitCode, oom: b.oom, address: at?.address ?? null, startedAt: b.startedAt };
   }
 
+  async function appStats(): Promise<Record<string, AppStats>> {
+    const running = new Map<string, string>();
+    for (const b of await boxes()) if (b.kind === "app" && b.state === "running" && b.id.startsWith("app-")) running.set(b.name, b.id.slice(4));
+    if (!running.size) return {};
+    const r = await docker(["stats", "--no-stream", "--format", "{{json .}}", ...running.keys()], { timeoutMs: 30_000 });
+    if (r.exitCode !== 0) throw new Problem(502, "stats_failed", r.stderr.trim().slice(0, 300));
+    const out: Record<string, AppStats> = {};
+    for (const line of r.stdout.split("\n").filter(Boolean)) {
+      const x = StatsLine.safeParse(JSON.parse(line));
+      const app = x.success ? running.get(x.data.Name) : undefined;
+      if (!x.success || !app) continue;
+      const [used = "", limit = ""] = x.data.MemUsage.split("/").map((v) => v.trim());
+      out[app] = { cpu_pct: Number.parseFloat(x.data.CPUPerc) || 0, mem_bytes: bytesOf(used), mem_limit_bytes: bytesOf(limit) };
+    }
+    return out;
+  }
+
   // The kernel's request to an app (AppPort.request): sent from the host, which reaches every app network, to the address
   // inspected now, so it can't land elsewhere if the app's IP changed hands. Redirects are not followed; the body is capped.
   async function appRequest(id: string, gen: number, r: AppRequest): Promise<AppResponse> {
@@ -641,6 +668,8 @@ export function controlServer(cfg: Config, runtime: string) {
       for (const b of await boxes()) if (b.kind !== "app" && b.kind !== "claude") by.set(b.id, [...(by.get(b.id) ?? []), b]);
       return json(res, 200, [...by.values()].flatMap((l) => (latest(l) ? [view(latest(l)!)] : [])).sort((a, b) => a.id.localeCompare(b.id)));
     }
+    // Every running app's CPU and memory in one `docker stats` read (the apps platform's health look), by app name.
+    if (m === "GET" && p === "/apps/stats") return json(res, 200, await appStats());
     if (TERM_ROUTE.test(p)) return term.http(req, res);
     // An image a container still uses (a running or kept run) is refused by Docker itself: 409, kept for another pass.
     const img = /^\/images\/(.+)$/.exec(p);

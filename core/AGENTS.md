@@ -51,6 +51,17 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   per app, migration `0005_incidents.sql`; the outage joins an open one) through the module's own `app_incident` write, which wakes the app-incident routine; a
   healthy look or a healthy deploy closes it. A launcher that cannot answer at all (Docker down) is the platform's fault: the app reads unknown, no incident
   opens and an open one is left as it is.
+  The same tick carries three more passes:
+  - The reconcile pass (`src/reconcile.ts`). A code host's `push` event (the change feed's, or the local code host's when a change merges) leaves an ask
+    for each app built from that repo and branch (`apps.auto_deploying`: `auto_deploy`, default on unless stateful). A declared app never deployed asks for
+    its first deploy. The tick files each ask as the module's own `app_deploy`. A started deploy settles its commit; one that never got running is filed
+    3 times in all, then raised once as `deploy_failed`.
+  - The post-deploy watch (`health.ts` `watch`). A healthy auto-deploy that fails 3 looks over 5 minutes, within 30 minutes of deploying, gets the
+    module's own `app_rollback`, which marks it `rolled_back` (never a target again) and opens a `rolled_back` incident. It is skipped for a stateful
+    app and for a commit with a `No-Auto-Rollback:` trailer (`apps.no_auto_rollback`, read at deploy).
+  - The chief of staff's tasks (`health.ts` `alerts`): "App incident" for an incident open 30 minutes or an app's third in 24 hours, and "App resources"
+    for memory over 90% of the limit, from the launcher's one `docker stats` read per look (`GET /apps/stats`; `app_status` shows it too).
+  The launcher adds an app's declared `caps` after `--cap-drop ALL` and runs an `isolation: untrusted` app (every third-party module's) only under runsc.
 - The apps platform's Board pages are React, in `core/web/src/modules/apps-platform/` (`pages: apps`, drawn by the Board itself in
   place of a frame: `NATIVE_PAGES`). They read and run apps through the module's page tools (`app_list`, `app_status`, `app_logs`,
   `app_deploy`, `app_restart`, `app_rollback`; a Board-owner call acts as `OWNER_CALL`, never as an agent) and write who may open an

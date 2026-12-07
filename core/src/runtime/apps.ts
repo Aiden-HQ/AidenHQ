@@ -1,6 +1,6 @@
 import { lookup as dnsLookup } from "node:dns/promises";
 import { z } from "zod";
-import { AppSpec, JOB_INPUT_MAX, type AppPort } from "../../launcher/protocol.ts";
+import { AppSpec, type AppStats, JOB_INPUT_MAX, type AppPort } from "../../launcher/protocol.ts";
 import type { JobPort } from "../sandbox/index.ts";
 import { agentSigner, IDENTITY_HEADER, READ_ONLY_MEMBER } from "./app-identity.ts";
 import { plainPath, publicUrl, type Lookup } from "./app-render.ts";
@@ -69,8 +69,22 @@ export const Decl = z.object({
   sources: z.array(z.string()).optional(),
   calls: z.record(z.string(), z.array(z.string())).optional(),
   limits: z.object({ memory: z.string(), cpus: z.number(), pids: z.number() }).optional(),
+  caps: z.array(z.string()).optional(),
+  isolation: z.enum(["trusted", "untrusted"]).optional(),
+  auto_deploy: z.boolean().optional(),
 });
 export type Decl = z.infer<typeof Decl>;
+/**
+ * How the launcher confines an app: its declared capabilities and isolation, from an official or local module. A third-party
+ * module's app is the sandboxed tier: it always runs untrusted, and declaring a capability refuses it.
+ */
+export function confinement(decl: Decl, tier: string | undefined): { caps?: string[]; untrusted?: true } {
+  if (tier === "third-party") {
+    if (decl.caps?.length) throw new HostRefused("a third-party module's app adds no capability: remove caps from its declaration");
+    return { untrusted: true };
+  }
+  return { ...(decl.caps?.length ? { caps: decl.caps } : {}), ...(decl.isolation === "untrusted" ? { untrusted: true as const } : {}) };
+}
 const DEFAULT_LIMITS = { memoryMb: 512, cpus: 1, pids: 256 };
 export const DEFAULT_GRACE_S = 60;
 // How long the health tick waits for one app's launcher status before it reads that app as unknown.
@@ -103,6 +117,9 @@ export function healthOf(d: Decl): { port: number; health: string } {
   if (d.port === undefined) throw new HostRefused("the app declares neither health.url nor port: say where it listens");
   return { port: d.port, health: "/" };
 }
+
+// One stalled launcher request never holds the health look (nor the tick's other work) past its own bound.
+const withTimeout = <T>(p: Promise<T>, who: string) => Promise.race([p, new Promise<never>((_, reject) => void setTimeout(() => reject(new Error(`${who} did not answer in ${HEALTH_LOOK_MS / 1000} s`)), HEALTH_LOOK_MS).unref())]);
 
 export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
   bindLegacyGate(host, d);
@@ -164,7 +181,14 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
       };
     });
   });
-  add("apps.status", App, async (call, a) => (await live(call, a.name), d.port.status(a.name)));
+  // `stats`: with the app's CPU and memory (one `docker stats` read: app_status asks, a deploy's health wait never does).
+  add("apps.status", z.strictObject({ name: NAME, stats: z.boolean().optional() }), async (call, a) => {
+    await live(call, a.name);
+    const s = await d.port.status(a.name);
+    if (!a.stats || !s || !d.port.stats) return s;
+    const used = (await d.port.stats().catch((err: unknown) => (console.error(`apps: reading ${a.name}'s CPU and memory failed`, err), {} as Record<string, AppStats>)))[a.name];
+    return used ? { ...s, stats: used } : s;
+  });
   // The periodic health tick's read: every enabled app's launcher status, for no agent (the module's own tick). A launcher that
   // cannot answer (Docker down, the socket gone) is the platform's fault, not the app's: it comes back as `fault`, never as an unhealthy app.
   add("apps.health", z.strictObject({}), async () => {
@@ -173,18 +197,22 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
        where a.workspace_id = $1 and a.enabled order by a.name`,
       [d.ws],
     );
-    return Promise.all(
+    // Every app's CPU and memory in one read, beside the status reads; a launcher that can't say them leaves them out (they
+    // decide no outage).
+    const stats = withTimeout(d.port.stats?.() ?? Promise.resolve({}), "the launcher's stats").catch((err: unknown) => (console.error("apps: reading the apps' CPU and memory failed", err), {}));
+    const looks = await Promise.all(
       rows.map(async (r) => {
         const decl = Decl.safeParse(r.decl);
-        const probe = { name: String(r.name), grace_sec: (decl.success ? decl.data.health?.grace_sec : undefined) ?? DEFAULT_GRACE_S, liveness: !(decl.success && decl.data.health?.url) };
+        const probe = { name: String(r.name), grace_sec: (decl.success ? decl.data.health?.grace_sec : undefined) ?? DEFAULT_GRACE_S, liveness: !(decl.success && decl.data.health?.url), stateful: decl.success && decl.data.stateful === true };
         try {
-          // One app's stalled launcher request never holds the others' looks (nor the tick's other work) past its own bound.
-          return { ...probe, status: await Promise.race([d.port.status(probe.name), new Promise<never>((_, reject) => void setTimeout(() => reject(new Error(`the launcher did not answer in ${HEALTH_LOOK_MS / 1000} s`)), HEALTH_LOOK_MS).unref())]) };
+          return { ...probe, status: await withTimeout(d.port.status(probe.name), "the launcher") };
         } catch (err) {
           return { ...probe, fault: (err instanceof Error ? err.message : String(err)).slice(0, 300) };
         }
       }),
     );
+    const used: Record<string, AppStats> = await stats;
+    return looks.map((l) => (used[l.name] ? { ...l, stats: used[l.name] } : l));
   });
   add("apps.logs", App, async (call, a) => (await live(call, a.name), { log: await d.port.logs(a.name) }));
   // The app's image built from its repository at `sha` (default: its branch's head). A build still running after `wait_s`
@@ -203,6 +231,28 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
   add("apps.commit", z.strictObject({ name: NAME, sha: Sha.optional() }), async (call, a) => {
     const decl = await live(call, a.name);
     return { sha: await images().commit(await sourceOf(a.name, decl), a.sha) };
+  });
+  // Whether the commit opts out of the post-deploy watch's rollback (a `No-Auto-Rollback:` trailer in its message).
+  add("apps.no_auto_rollback", z.strictObject({ name: NAME, sha: z.string().regex(/^[0-9a-f]{40}$/) }), async (call, a) => {
+    const decl = await live(call, a.name);
+    const check = images().noAutoRollback;
+    return { no_auto_rollback: check ? await check(await sourceOf(a.name, decl), a.sha) : false };
+  });
+  // The apps that deploy themselves (the platform's own reconcile pass, for no agent): every enabled app with a repository
+  // to build from, not a third-party module's, whose `auto_deploy` is on (default: unless stateful), with its repository
+  // (lowercase, as the change feed names it) and branch.
+  add("apps.auto_deploying", z.strictObject({}), async () => {
+    const { rows } = await d.store.pool.query(
+      `select a.name, a.decl from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled and m.tier <> 'third-party'
+       where a.workspace_id = $1 and a.enabled order by a.name`,
+      [d.ws],
+    );
+    return rows.flatMap((r) => {
+      const decl = Decl.safeParse(r.decl);
+      const repo = decl.success ? (decl.data.own_repo ?? decl.data.repo) : undefined;
+      if (!decl.success || !repo || !(decl.data.auto_deploy ?? decl.data.stateful !== true)) return [];
+      return [{ app: String(r.name), repo: repo.toLowerCase(), branch: decl.data.branch ?? "main" }];
+    });
   });
   // A deploy that waited on its build (the module's `pending_deploys` ask `req`): once the build has ended, the kernel files
   // `app_deploy { waited }` as the module's own agent, in the background (never inside a module call, which a deploy's health
@@ -286,7 +336,8 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     if (d.identityKeys) secrets.AIDENHQ_IDENTITY_KEYS = await d.identityKeys();
     const url = await d.appUrl?.(a.name);
     const env: Record<string, string> = { AIDENHQ_APP: a.name, ...(calls && d.toolsUrl ? { AIDENHQ_TOOLS_URL: d.toolsUrl } : {}), ...(url ? { AIDENHQ_APP_URL: url } : {}) };
-    const spec = AppSpec.parse({ image: a.image, ...healthOf(decl), limits: limitsOf(decl), stateful: decl.stateful === true, env, secrets, startBy });
+    const tier = (await d.store.pool.query("select m.tier from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module where a.workspace_id = $1 and a.name = $2", [d.ws, a.name])).rows[0]?.tier;
+    const spec = AppSpec.parse({ image: a.image, ...healthOf(decl), limits: limitsOf(decl), stateful: decl.stateful === true, env, secrets, startBy, ...confinement(decl, tier === undefined ? undefined : String(tier)) });
     // The launcher keeps the running generation serving through the pull and replaces it only at the cutover. A refused
     // or late start leaves it running and routed; only this generation's staged credential goes.
     const started = d.port.start(a.name, a.gen, spec);

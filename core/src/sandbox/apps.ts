@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { APP_REQUEST_MAX, AppRequestRefused, AppResponse, AppRun, type AppPort, type AppSpec, AppStatus, appRunId } from "../../launcher/protocol.ts";
+import { APP_REQUEST_MAX, AppRequestRefused, AppResponse, AppRun, type AppPort, type AppSpec, AppStats, AppStatus, appRunId } from "../../launcher/protocol.ts";
 
 // The launcher's implementation of the apps platform's deploy port, over its control API.
 export function launcherApps(o: { url: string; key: string }): AppPort {
@@ -40,6 +40,9 @@ export function launcherApps(o: { url: string; key: string }): AppPort {
       if ([400, 404, 409].includes(r.status)) throw new AppRequestRefused(`the launcher didn't send it (${r.status}): ${(await r.text()).slice(0, 500)}`);
       if (!r.ok) throw new Error(`the launcher's request to ${name} failed (${r.status}): ${(await r.text()).slice(0, 500)}`);
       return AppResponse.parse(await r.json());
+    },
+    async stats() {
+      return z.record(z.string(), AppStats).parse((await call("/apps/stats")) ?? {});
     },
     async logs(name) {
       const r = await call(`/runs/${appRunId(name)}/logs`);
