@@ -24,9 +24,9 @@ afterEach(async () => {
 
 const reply = (v: unknown) => ({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(v)) });
 const sign = (ts: string, body: string) => `v0=${createHmac("sha256", SIGNING).update(`v0:${ts}:${body}`).digest("hex")}`;
-const post = (url: string, raw: string) => {
+const post = (url: string, raw: string, type = "application/x-www-form-urlencoded") => {
   const ts = String(Math.floor(Date.now() / 1000));
-  return fetch(`${url}/slack/events`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "x-slack-request-timestamp": ts, "x-slack-signature": sign(ts, raw) }, body: raw });
+  return fetch(`${url}/slack/events`, { method: "POST", headers: { "content-type": type, "x-slack-request-timestamp": ts, "x-slack-signature": sign(ts, raw) }, body: raw });
 };
 
 test("a signed button press and slash command become slack.action and slack.command events, once each", async () => {
@@ -56,10 +56,18 @@ test("a signed button press and slash command become slack.action and slack.comm
 
   const events = (kind: string) => h?.q("select source, source_id, kind, actor, body from events.log where source = 'slack' and kind = $1", [kind]) ?? Promise.resolve([]);
   const button = envelopes.button.http.raw;
+
+  // The owner pairs: the Board's one-time code, DM'd to the bot from the owner's own account. The DM itself is never logged.
+  const minted = await h.host.pairing.mint("slack");
+  if (!("expires_at" in minted)) throw new Error(minted.why);
+  const dm = JSON.stringify({ type: "event_callback", team_id: TEAM, event_id: "Ev1", event: { type: "message", channel: "D0", channel_type: "im", user: "UOWNER", text: minted.code, ts: "1701000500.000100" } });
+  expect((await post(url, dm, "application/json")).status).toBe(200);
+  await until("the owner is paired", async () => (await h?.q("select identity from core.connection_owners where connection = 'slack'"))?.[0]?.identity === "UOWNER");
+  expect(JSON.stringify(await h.q("select body from events.log where source = 'slack'"))).not.toContain(minted.code);
   expect((await post(url, button)).status).toBe(200);
   await until("the action event is logged", async () => (await events("slack.action")).length === 1);
   const [action] = await events("slack.action");
-  expect(action).toMatchObject({ source_id: "T1/action:789.012.def" });
+  expect(action).toMatchObject({ source_id: "default/action:789.012.def", actor: { externalId: "UOWNER", attestedOwner: true } });
   expect(action?.actor).toMatchObject({ externalId: "UOWNER" });
   expect(action?.body).toMatchObject({
     connection: "slack",
@@ -78,7 +86,7 @@ test("a signed button press and slash command become slack.action and slack.comm
   expect((await post(url, slash)).status).toBe(200);
   await until("the command event is logged", async () => (await events("slack.command")).length === 1);
   const [command] = await events("slack.command");
-  expect(command).toMatchObject({ source_id: "T1/command:123.456.abc" });
+  expect(command).toMatchObject({ source_id: "default/command:123.456.abc" });
   expect(command?.body).toMatchObject({ text: "channels", data: { command: "/aiden", channel: "C1", trigger: "123.456.abc" } });
   expect(await events("slack.action")).toHaveLength(1);
   expect((await post(url, slash)).status).toBe(200);
