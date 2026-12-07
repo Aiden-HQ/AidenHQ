@@ -666,6 +666,8 @@ settings:
     # The App Auditor step audits only this org's repos.
     read_by:
       - security
+      # Code review reviews a repo of this org with its default settings unless the code_review setting lists the repo.
+      - code-review
     writers:
       - owner
   github_orgs:

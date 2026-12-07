@@ -60,7 +60,7 @@ test("the settings parser lists every problem and drops the repo that has one", 
     "repos[5]: by_tier.standard: a mandatory on_push combo needs a mandatory on_open one",
   ]);
   expect(c.repos[0]?.tiers.sensitive).toEqual(PRESETS.thorough.sensitive);
-  expect(readConfig(undefined)).toEqual({ repos: [], errors: [] });
+  expect(readConfig(undefined)).toEqual({ repos: [], errors: [], fleet: "" });
   expect(readConfig({ repos: "acme/x" }).errors).toEqual(["settings.code_review.repos is a list of { repo: owner/name, … }"]);
 });
 

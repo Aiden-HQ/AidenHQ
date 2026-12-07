@@ -4,8 +4,8 @@
 // hears one summary once every run of its ask has settled.
 import { randomBytes } from "node:crypto";
 import { text, type HostApi } from "@aidenhq/core-sdk";
-import { combos, label, PRESETS, readConfig, tierOf, type Combo } from "./config.ts";
-import { readSetting } from "./settings.ts";
+import { combos, label, entryOf, PRESETS, tierOf, type Combo } from "./config.ts";
+import { loadConfig } from "./settings.ts";
 import { startQueued } from "./runs.ts";
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -40,19 +40,21 @@ export async function oneoff(input: unknown, ctx: HostApi) {
   if (!m) throw new Error("pr_url is a GitHub pull request link (https://github.com/owner/repo/pull/123)");
   const repo = (m[1] ?? "").toLowerCase(), number = Number(m[2]);
   if (a.focus !== undefined && (typeof a.focus !== "string" || a.focus.length > 300)) throw new Error("focus is a short text (at most 300 characters)");
+  if (a.head !== undefined && (typeof a.head !== "string" || !/^[0-9a-f]{40}$/.test(a.head))) throw new Error("head is a full commit sha");
   const focus = typeof a.focus === "string" ? a.focus.trim() : "";
   const asked = a.combos === undefined ? undefined : combos(a.combos, "combos");
   if (asked && "error" in asked) throw new Error(asked.error);
   if (asked && !asked.length) throw new Error("combos names at least one { engine, model, effort }");
-  const cfg = readConfig(await readSetting(ctx, "code_review"));
+  const cfg = await loadConfig(ctx);
   if (asked && ctx.call.ref) agentMayRun(asked, cfg.repos.flatMap((r) => Object.values(r.tiers).flatMap((t) => [...t.on_open, ...t.on_push])));
   const pr = await livePr(ctx, repo, number);
+  if (typeof a.head === "string" && a.head !== pr.head) throw new Error(`the pull request is at ${pr.head.slice(0, 12)}, not ${a.head.slice(0, 12)}`);
   // A review posts to an open or merged PR (the github write refuses one closed unmerged).
   if (!pr.open && !pr.merged) throw new Error("that PR was closed without merging");
   // A merged PR's branch has since moved on: its change is read against the base it merged onto, never the base branch's tip now.
   if (pr.merged && !pr.merge_parent) throw new Error("that merged PR's merge commit can't be read, so its base is unknown");
   const base = pr.merged ? (pr.merge_parent ?? "") : pr.base_ref;
-  const entry = cfg.repos.find((r) => r.repo === repo);
+  const entry = entryOf(cfg, repo);
   const asker = ctx.call.ref?.task ?? null;
   const out = await ctx.db.tx(async (tx) => {
     // A PR code review never saw gets its row, an unwatched one's kept to the live read (no feed moves it); a watched one's is
@@ -84,11 +86,15 @@ export async function oneoff(input: unknown, ctx: HostApi) {
   const rows = (await ctx.db.query("select id, status, why from runs where id = any($1)", [out.ids])).rows;
   // Every run already ended (none could start): this reply says so, and no summary follows.
   const ended = rows.every((r) => r.status === "failed" || r.status === "skipped");
-  if (ended) await ctx.db.query("update asks set told_position = 'reply' where id = $1", [out.ask]);
+  if (ended) {
+    await ctx.db.query("update asks set told_position = 'reply' where id = $1", [out.ask]);
+    // Loud, so a caller that must know a review began (Ship's fork review) hears a failure, not a delivery.
+    throw new Error(`no review could start: ${rows.map((r) => text(r.why)).filter(Boolean).join("; ").slice(0, 300) || "every run ended"}`);
+  }
   return {
     pr: `${repo}#${number}`, head: pr.head,
     runs: out.ids.map((id, i) => { const r = rows.find((x) => x.id === id); return { run: id, combo: label(out.combos[i] ?? ADVICE[0]!), status: text(r?.status), ...(r?.why ? { why: text(r.why) } : {}) }; }),
-    note: ended ? "No review could start (each run's why says so): nothing posts, and no summary follows." : asker ? "Each review posts to the pull request. One summary comes back to this task once every run has settled." : "Each review posts to the pull request.",
+    note: asker ? "Each review posts to the pull request. One summary comes back to this task once every run has settled." : "Each review posts to the pull request.",
   };
 }
 

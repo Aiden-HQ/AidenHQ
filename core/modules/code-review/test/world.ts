@@ -16,7 +16,13 @@ const STUBS: Record<string, { manifest: string; main?: string; skills?: string[]
   tasks: { manifest: "", skills: ["delegate-work"] },
   apps: { manifest: "connections:\n  apps:\n    transport: { kind: worker }\n    tools: { read: [app_view] }\nworker: { entry: src/main.ts }" },
   github: {
-    manifest: `connections:
+    manifest: `settings:
+  github_fleet_org:
+    title: Fleet org
+    default: ""
+    read_by: [code-review]
+    writers: [owner]
+connections:
   github:
     transport: { kind: worker }
     tools:
@@ -66,6 +72,10 @@ export async function reviewWorld(settings: Record<string, unknown>, files: File
   const current = (await h.core.settings.read(h.ws, [{ kind: "setting", key: "code_review" }]))[0];
   const saved = await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject: { kind: "setting", key: "code_review" }, value: settings.code_review ?? { repos: [] }, base: current?.rev ?? 0 }], "board");
   if ("code" in saved) throw new Error(`could not save code_review: ${saved.code}`);
+  if (typeof settings.github_fleet_org === "string") {
+    const fleet = await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject: { kind: "setting", key: "github_fleet_org" }, value: settings.github_fleet_org, base: 0 }], "board");
+    if ("code" in fleet) throw new Error(`could not save github_fleet_org: ${fleet.code}`);
+  }
   // The Board registers `page` with its page routes; this world has no Board.
   h.host.registerOpNamespace("page", z.string().regex(/^[a-z][a-z0-9-]{0,30}$/));
   // The kernel's real check host functions and check rows, with no launcher: a test ends a check as the reconciler would (finishCheck).

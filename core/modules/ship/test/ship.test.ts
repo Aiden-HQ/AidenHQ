@@ -293,7 +293,7 @@ test("a fork PR is reviewed by code review before Ship does anything else with i
   await h.facts({ fork: true, canModify: true });
   const ref = `fork_review:${REPO}#22@h1`;
   const first = await feed(h, event("pull_request.labeled", { number: 22, label: "ship", actor: "maya", fork: true }));
-  expect(first.filter((e) => e.kind === "call" && e.tool !== "pr_note")).toEqual([expect.objectContaining({ position: expect.any(String), connection: "code_review", tool: "code_review_run", args: { pr_url: `https://github.com/${REPO}/pull/22` }, ref })]);
+  expect(first.filter((e) => e.kind === "call" && e.tool !== "pr_note")).toEqual([expect.objectContaining({ position: expect.any(String), connection: "code_review", tool: "code_review_run", args: { pr_url: `https://github.com/${REPO}/pull/22`, head: "h1" }, ref })]);
   // Nothing more while the ask is out (a later event in its ten minutes asks nothing and merges nothing).
   expect(calls(await feed(h, event("check_run.completed", { head: "h1", prs: [22] })), "pr_merge")).toEqual([]);
   expect((await feed(h, event("check_run.completed", { head: "h1", prs: [22] }))).filter((e) => e.kind === "call" && e.tool !== "pr_note")).toEqual([]);
@@ -322,6 +322,9 @@ test("a fork PR is reviewed by code review before Ship does anything else with i
   await h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '11 minutes' where number = 24");
   expect(calls(await feed(h, event("check_run.completed", { head: "h1", prs: [24] })), "code_review_run")).toEqual([]);
   expect((await rows(h, "select state, held_why from mod_ship.adoptions where number = 24"))[0]).toEqual({ state: "held", held_why: expect.stringContaining("did not land after 3 asks") });
+  // A member's fresh hand-off (the cause fixed) gives the review its asks again.
+  await feed(h, event("issue_comment.created", { number: 24, pr: true, fork: true }, { author: "maya", text: "/ship" }));
+  expect(await rows(h, "select tries, landed from mod_ship.asks where number = 24")).toEqual([{ tries: 1, landed: false }]);
 });
 
 test("a head made by a conflict fix waits for the repo's regenerating workflow, and holds when it never runs", async () => {

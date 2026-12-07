@@ -116,8 +116,8 @@ async function adopt(q: Query, e: Ev, n: number, via: string, by: string | null,
        wakes = 0, rounds = 0, merge_asked = null, held_why = null, held_kind = null, at = now(), fork = excluded.fork or adoptions.fork,
        can_modify = excluded.can_modify, head_repo = coalesce(excluded.head_repo, adoptions.head_repo), author = coalesce(excluded.author, adoptions.author)`,
     [e.repo.toLowerCase(), n, via, e.data.head ?? "", by, author, pr?.fork === true, pr?.fork === true && pr.canModify, pr?.fork ? pr.headRepo : null],
-  );  // A new hand-off tries again each code-made write a hold may have come from (one that did not land); the head's one re-run stays spent, and so does a fork's review (the head has been reviewed).
-  await q("delete from asks where repo = $1 and number = $2 and kind not in ('rerun', 'fork_review')", [e.repo.toLowerCase(), n]);
+  );  // A new hand-off tries again each code-made write a hold may have come from (one that did not land); the head's one re-run stays spent, and so does a landed fork review (the head has been reviewed).
+  await q("delete from asks where repo = $1 and number = $2 and kind <> 'rerun' and not (kind = 'fork_review' and landed)", [e.repo.toLowerCase(), n]);
 }
 
 /** A member's hand-off, judged on the PR as the code host reads it now (a label or comment event says nothing of a fork, and
@@ -260,7 +260,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
         "select 1 from fixes where repo = $1 and number = $2 and head = $3 and (marker like '%:conflicts' or marker like '%:conflicts+%') union all select 1 from repairs where repo = $1 and number = $2 and head = $3 and phase = 'apply' and plan->>'ci_regenerates' = 'true'",
         [repo, n, r.head],
       )).rowCount > 0;
-    if (r.fork && r.head !== "" && r.state === "active" && f.state === "open") return hold(q, e, n, r, { kind: "hold", hold: "fork", why: "a new commit came from the fork, so it needs a new hand-off" }, out);
+    if (r.fork && r.head !== "" && (r.state === "active" || r.state === "stopped") && f.state === "open") return hold(q, e, n, r, { kind: "hold", hold: "fork", why: "a new commit came from the fork, so it needs a new hand-off" }, out);
     // A new head starts its own counters, and resumes a PR held by a cap or a stalled fix; a retargeted PR's new head has its base.
     await q("update adoptions set head = $3, head_at = now(), regen = $4, retargeted = false, wakes = 0, merge_asked = null, merge_asked_at = null, state = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then 'active' else state end, held_kind = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then null else held_kind end where repo = $1 and number = $2", [repo, n, f.head, regen]);
     r = (await adoption(q, repo, n)) ?? r;
@@ -387,7 +387,7 @@ function askEffect(e: Ev, n: number, f: Facts, d: Extract<Decision, { kind: "ask
       return call(e.position, RERUN, { ...pr, head }, askRef("unwedge", e.repo, n, head));
     // A one-off review of the fork's PR (no model is chosen: code review's default), landed once its call delivered.
     case "fork_review":
-      return call(e.position, FORK_REVIEW, { pr_url: url(e.repo, n) }, askRef("fork_review", e.repo, n, head));
+      return call(e.position, FORK_REVIEW, { pr_url: url(e.repo, n), head }, askRef("fork_review", e.repo, n, head));
     // Bound to the title it was made from: one a person changed since is left alone.
     case "title":
       return call(e.position, RETITLE, { ...pr, title: d.title ?? "", if_title: f.title });

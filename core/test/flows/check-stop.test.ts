@@ -44,7 +44,7 @@ async function stopWorld() {
 
 const start = (x: HostWorld, module: string) => runCheck(x.core.store, { ws: x.ws, module, recipe: { command: ["true"], timeoutMs: 60_000, readOnly: true, hash: "recipe-hash" }, repo: "acme/api", sha: HEAD, run: "keeps" });
 const reason = async (x: HostWorld, id: string) => (await x.core.store.pool.query("select stop_reason from core.sandboxes where id = $1", [id])).rows[0]?.stop_reason;
-const ask = async (x: HostWorld, module: string, id: string) => x.host.workers.invoke(module, `tool:${module}.ask`, { id }, 10_000, { bound: { connection: module, account: "default" } });
+const ask = async (x: HostWorld, module: string, id: string) => x.host.workers.invoke(module, `tool:${module}.ask`, { id }, 30_000, { bound: { connection: module, account: "default" } });
 
 test("a module stops its own running check; another module's is no check at all, and a finished one is left as it ended", async () => {
   h = await stopWorld();

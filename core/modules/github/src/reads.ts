@@ -172,8 +172,8 @@ async function issueRead(r: Ref, opts: { since?: string | undefined; full_body?:
     const sha = /^[0-9a-f]{40}$/.test(String(pr.head?.sha)) ? pr.head?.sha : undefined;
     const statuses = sha ? await optional(() => gh.get<{ statuses?: { context: string; state: string; description?: string | null }[] }>(`${base}/commits/${sha}/status`)) : {};
     const checks = sha ? await optional(() => gh.get<{ check_runs?: CheckRun[] }>(`${base}/commits/${sha}/check-runs`, { filter: "latest", per_page: 100 })) : {};
-    // A merged PR's base is the first parent of its merge commit (the base branch's tip before it landed): GitHub's own `base.sha` is stale.
-    const merge = pr.merged && pr.merge_commit_sha ? await optional(() => gh.get<{ parents?: { sha?: string }[] }>(`${base}/commits/${pr.merge_commit_sha}`)) : {};
+    // A merged PR's base is the first parent (none when the default branch fast-forwarded to the head itself) of its merge commit (the base branch's tip before it landed): GitHub's own `base.sha` is stale.
+    const merge = pr.merged && pr.merge_commit_sha && pr.merge_commit_sha !== pr.head?.sha ? await optional(() => gh.get<{ parents?: { sha?: string }[] }>(`${base}/commits/${pr.merge_commit_sha}`)) : {};
     out.pull_request = {
       draft: pr.draft,
       merged: pr.merged,

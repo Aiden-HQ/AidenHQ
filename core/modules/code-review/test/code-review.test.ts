@@ -427,3 +427,10 @@ test("the page announces an open head owed an opening review, so a settings chan
   await tool(h, "code_review_overview", {});
   await until("the new opening review is queued", async () => (await rows(h!, `select 1 from ${T}.runs where engine = 'claude-code'`)).length === 1 || undefined);
 });
+
+test("a repo of the fleet's org is reviewed with the default settings unless the setting lists it; another org's repo is not", async () => {
+  h = await reviewWorld({ code_review: { repos: [] }, github_fleet_org: "Acme" }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const outside = { ...event("pull_request.opened", A, { number: 9 }), body: { resource: "other/app", author: "dev", data: { number: 9, head: A, base: BASE, base_ref: "main", author_kind: "owner", draft: false, fork: false } } };
+  expect(await deliver(h, event("pull_request.opened", A), outside)).toHaveLength(1);
+  expect(await rows(h, `select repo, number, moment, mandatory from ${T}.runs`)).toEqual([{ repo: REPO, number: 7, moment: "open", mandatory: true }]);
+});

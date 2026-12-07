@@ -37,7 +37,17 @@ export type Entry = {
   /** A hash of what classifies a PR (class and rules): a stored tier computed under another is stale. */
   hash: string;
 };
-export type Config = { repos: Entry[]; errors: string[] };
+/** `fleet`: the fleet's GitHub org (lower case, or ""): a repo in it is reviewed with the default entry unless the setting lists it (legacy). */
+export type Config = { repos: Entry[]; errors: string[]; fleet: string };
+
+/** The repo's entry: the one the setting lists, else the default entry for a repo of the fleet's org, else none (not watched). */
+export function entryOf(cfg: Config, repo: string): Entry | undefined {
+  const name = repo.toLowerCase();
+  const listed = cfg.repos.find((r) => r.repo === name);
+  if (listed || !cfg.fleet || !name.startsWith(`${cfg.fleet}/`)) return listed;
+  const made = entry({ repo: name });
+  return "error" in made ? undefined : made;
+}
 
 export const DEFAULT_MODEL = "~deepseek/deepseek-flash-latest";
 const SOL = "openai/gpt-6.2-sol";
@@ -174,11 +184,11 @@ function entry(raw: unknown): Entry | { error: string } {
 }
 
 /** The setting (an object, as `settings.get` returns it) as a config; every problem is listed in `errors`. */
-export function readConfig(raw: unknown): Config {
+export function readConfig(raw: unknown, fleet = ""): Config {
   const errors: string[] = [];
   const repos: Entry[] = [];
   const doc = raw === undefined || raw === null || raw === "" ? {} : raw;
-  if (!isMap(doc)) return { repos, errors: ["settings.code_review is a map"] };
+  if (!isMap(doc)) return { repos, errors: ["settings.code_review is a map"], fleet: fleet.toLowerCase() };
   if (doc.repos !== undefined && !Array.isArray(doc.repos)) errors.push("settings.code_review.repos is a list of { repo: owner/name, … }");
   const given = Array.isArray(doc.repos) ? doc.repos : [];
   // A repo listed twice is refused whole: which entry counts would be a guess.
@@ -190,5 +200,5 @@ export function readConfig(raw: unknown): Config {
     else if (twice.has(v.repo)) errors.push(`repos[${i}]: ${v.repo} is listed more than once`);
     else repos.push(v);
   }
-  return { repos, errors };
+  return { repos, errors, fleet: fleet.toLowerCase() };
 }

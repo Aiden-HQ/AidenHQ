@@ -5,8 +5,8 @@
 import { createHash } from "node:crypto";
 import { text, type HostApi } from "@aidenhq/core-sdk";
 import { LENSES } from "../recipe/catalog.ts";
-import { readConfig } from "./config.ts";
-import { readSetting } from "./settings.ts";
+import { entryOf } from "./config.ts";
+import { loadConfig } from "./settings.ts";
 import { LINE, postOf } from "./post.ts";
 import { isCall, statusCall, type CallEffect } from "./status.ts";
 import { failRun, recordReview, type Tx } from "./state.ts";
@@ -48,7 +48,7 @@ async function specOf(tx: Tx, ctx: HostApi, r: RunRow): Promise<Record<string, s
   // commit's first parent), whose merge base with the head is what the PR changed.
   const base = tree ? r.head : r.base_ref && r.base_ref.length < 200 ? r.base_ref : r.base_sha;
   if (!base) throw new Error("the pull request's base is not known yet: its next event records it");
-  const entry = readConfig(await readSetting(ctx, "code_review")).repos.find((x) => x.repo === r.repo);
+  const entry = entryOf(await loadConfig(ctx), r.repo);
   const target = tree && r.why?.startsWith("audit:") ? r.why.slice("audit:".length) : "";
   const lens = LENSES.find((l) => l === target) ?? "";
   // The still-open findings of the PR, rechecked by this review.
@@ -75,8 +75,8 @@ type Head = { repo: string; number: number; head: string };
 export async function statusFor(ctx: HostApi, heads: Head[], position: string | undefined): Promise<CallEffect[]> {
   const prs = heads.filter((x) => x.number > 0);
   if (!position || !prs.length) return [];
-  const cfg = readConfig(await readSetting(ctx, "code_review"));
-  return ctx.db.tx(async (tx) => (await Promise.all(prs.map((x) => statusCall(tx, cfg.repos.find((r) => r.repo === x.repo), x, position)))).flat());
+  const cfg = await loadConfig(ctx);
+  return ctx.db.tx(async (tx) => (await Promise.all(prs.map((x) => statusCall(tx, entryOf(cfg, x.repo), x, position)))).flat());
 }
 
 /** Starts every queued run as its check: claimed first, so two workers never start one twice; a run the kernel refuses fails with
