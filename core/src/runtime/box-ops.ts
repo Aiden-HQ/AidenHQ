@@ -238,8 +238,8 @@ export function bindBoxOps(host: ModuleHost, vault: Vault, store: Store, limits:
     // A value split across entries reassembles in one of these, so the session is refused whole.
     const local = state.origins.flatMap((o) => o.localStorage.flatMap((x) => (isMap(x) && typeof x.value === "string" ? [x.value] : [])));
     const cookies = state.cookies.map((c) => c.value);
-    const sequences = [local.join(""), cookies.join(""), [...local, ...cookies].join("")];
-    if ([...cookies, ...local, ...sequences].some(keeps) || reassembles(local, hidden, user) || reassembles(cookies, hidden, user) || reassembles([...local, ...cookies], hidden, user) || keeps(JSON.stringify(answer))) return no(403, "the app keeps the login itself in the signed-in session: it is never handed to a box");
+    const sequences = [local.join(""), cookies.join(""), [...local, ...cookies].join(""), [...cookies, ...local].join("")];
+    if ([...cookies, ...local, ...sequences].some(keeps) || reassembles(local, hidden, user) || reassembles(cookies, hidden, user) || reassembles([...local, ...cookies], hidden, user) || reassembles([...cookies, ...local], hidden, user) || keeps(JSON.stringify(answer))) return no(403, "the app keeps the login itself in the signed-in session: it is never handed to a box");
     return { status: 200, body: answer };
   }
 }

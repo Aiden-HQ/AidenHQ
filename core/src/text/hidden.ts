@@ -36,9 +36,10 @@ export function hiddenMatcher(hidden: readonly string[], user = ""): (text: stri
 }
 
 /**
- * Whether the values, kept in order, spell out one of `hidden` piece by piece: each value may give any contiguous piece and values
- * may be skipped, so a decoy entry between the halves does not hide it. Bounded by `budget` characters read; a sequence the reader
- * cannot afford answers `true`, so the caller refuses rather than lets an unread one through.
+ * Whether the values, kept in order, spell out one of `hidden` across a few of them: a value gives a prefix, a suffix or its whole
+ * text (never a slice out of the middle, so unrelated tokens do not compose a short password), a piece of two or more characters,
+ * and unrelated entries between the pieces are skipped. Bounded by `budget` characters read; a sequence the reader cannot afford
+ * answers `true`, so the caller refuses rather than lets an unread one through.
  */
 export function reassembles(values: readonly string[], hidden: readonly string[], user = "", budget = 2_000_000): boolean {
   const spent = { left: budget };
@@ -51,11 +52,17 @@ function spelledBy(f: string, values: readonly string[], spent: { left: number }
     spent.left -= v.length;
     if (spent.left <= 0) return true;
     const next = [...reach];
-    for (const p of reach) for (let a = v.indexOf(f[p]!); a >= 0; a = v.indexOf(f[p]!, a + 1)) {
-      let k = 1;
-      while (p + k < f.length && a + k < v.length && f[p + k] === v[a + k]) k++;
-      if (p + k === f.length) return true;
-      if (!next.includes(p + k)) next.push(p + k);
+    for (const p of reach) {
+      // A page that split the value across entries writes each entry's piece whole; a piece may also open or close its entry.
+      // A slice out of an entry's middle is the per-value check's job, so random token characters cannot compose a password here.
+      for (let a = 0; a < v.length; a++) {
+        if (v[a] !== f[p]) continue;
+        let k = 1;
+        while (p + k < f.length && a + k < v.length && f[p + k] === v[a + k]) k++;
+        if (!(a === 0 && k === v.length) && !((a === 0 || a + k === v.length) && k >= 2)) continue;
+        if (p + k === f.length) return true;
+        if (!next.includes(p + k)) next.push(p + k);
+      }
     }
     reach = next;
   }

@@ -270,7 +270,9 @@ test("a pass's session signs in through the kernel, which hands its box only the
       { cookies: [{ name: "p1", value: PASSWORD.slice(0, 5), domain: "acme.example.com", path: "/" }, { name: "p2", value: PASSWORD.slice(5), domain: "acme.example.com", path: "/" }] },
       { origins: [{ origin: "https://acme.example.com", localStorage: [{ name: "half", value: PASSWORD.slice(0, 6) }] }], cookies: [{ name: "rest", value: PASSWORD.slice(6), domain: "acme.example.com", path: "/" }] },
       // A decoy entry between the halves still spells the password across the sequence.
-      { origins: [{ origin: "https://acme.example.com", localStorage: [{ name: "a", value: PASSWORD.slice(0, 3) }, { name: "decoy", value: "x" }, { name: "b", value: PASSWORD.slice(3, 7) }, { name: "c", value: PASSWORD.slice(7) }] }] },
+      { origins: [{ origin: "https://acme.example.com", localStorage: [{ name: "a", value: `k${PASSWORD.slice(0, 3)}` }, { name: "decoy", value: "x" }, { name: "b", value: PASSWORD.slice(3, 7) }, { name: "c", value: `${PASSWORD.slice(7)}k` }] }] },
+      // A cookie first and then localStorage, the two joined the other way round.
+      { origins: [{ origin: "https://acme.example.com", localStorage: [{ name: "rest", value: PASSWORD.slice(6) }] }], cookies: [{ name: "half", value: PASSWORD.slice(0, 6), domain: "acme.example.com", path: "/" }] },
     ]) {
       reply = () => ({ output: signedInState(leak) });
       const r = await ask(pass, "acme");
