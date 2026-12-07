@@ -30,11 +30,12 @@ const setuper = (listed: boolean, args: unknown) => ({
 });
 
 type World = { has?: string[]; moves?: boolean; earlier?: boolean; head?: string };
-async function setUp(o: World & { files?: Record<string, string>; listed?: boolean; local?: boolean }) {
+async function setUp(o: World & { files?: Record<string, string>; listed?: boolean; local?: boolean; settings?: Record<string, unknown> }) {
   const args = { repo: "o/r", files: o.files ?? FILES, title: "Set up deepsec", body: "deepsec's setup files." };
   const stub = { setuper: setuper(o.listed ?? true, args) };
   g = await githubWorld({ publish: {}, ...(o.local ? { localStubs: stub } : { stubs: stub }) });
   const w = g;
+  for (const [k, v] of Object.entries(o.settings ?? {})) await w.setting(k, v);
   let reads = 0, branchReads = 0;
   w.vendor.state.answer = (req) => {
     const p = path(req);
@@ -107,6 +108,12 @@ test("a path off the allowlist, a repo that has every file, and a module that do
   expect(sent(x.w)).toHaveLength(0);
   expect(x.reads()).toBe(0);
 }, 240_000);
+
+test("a file that carries owner data is not committed to the public product repo", async () => {
+  const x = await setUp({ files: { ".deepsec/data/api/INFO.md": "# api\nbuilt on host-1.corp.example\n" }, settings: { github_product_repo: "o/r", github_owner_terms: ["corp.example"] } });
+  await until("the setup to be refused", async () => ((await x.w.h.q("select 1 from core.dispositions where outcome = 'refused'")).length ? true : undefined), 30_000);
+  expect(sent(x.w)).toHaveLength(0);
+}, 120_000);
 
 test("a default branch that moved between the check and the send gets nothing written", async () => {
   const x = await setUp({ moves: true });

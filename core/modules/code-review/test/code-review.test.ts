@@ -351,8 +351,12 @@ test("a deepsec run's set-up files are filed once as a setup PR, only the allowe
   const third = await deepsecRun(h, C);
   expect(setupCalls(await finishCheck(h, third, { findings: [], setup: SETUP_FILES }))).toEqual([]);
   await h.db.owner.pool.query(`update ${T}.setups set asked_at = now() - interval '2 days'`);
-  const fourth = await deepsecRun(h, "d".repeat(40));
-  expect(setupCalls(await finishCheck(h, fourth, { findings: [], setup: SETUP_FILES }))).toHaveLength(1);
+  // The same audit asked again at the same commit is a new run once the first has settled (never a second beside one still going).
+  expect(await rows(h, `select count(*)::int as n from ${T}.runs where why = 'audit:sec.deepsec' and head = '${A}'`)).toEqual([{ n: 1 }]);
+  const same = (await tool(h, "code_review_audit", { repo: REPO, commit: A, options: ["sec.deepsec"], paths: ["go.mod"] }, "owner")) as { ok: { runs: { run: string }[] } };
+  expect(same.ok.runs[0]!.run).not.toBe(run);
+  expect(((await tool(h, "code_review_audit", { repo: REPO, commit: A, options: ["sec.deepsec"], paths: ["go.mod"] }, "owner")) as typeof same).ok.runs[0]!.run).toBe(same.ok.runs[0]!.run);
+  expect(setupCalls(await finishCheck(h, same.ok.runs[0]!.run, { findings: [], setup: SETUP_FILES }))).toHaveLength(1);
 });
 
 test("only a deepsec run's set-up files are filed: another engine's result carrying them asks for nothing", async () => {

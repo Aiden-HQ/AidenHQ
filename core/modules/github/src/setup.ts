@@ -2,6 +2,8 @@ import { randomBytes } from "node:crypto";
 import { z } from "@aidenhq/core-sdk";
 import { checkText, publishable } from "./codehost.ts";
 import { Refused, request, splitRepo, type GitHub } from "./client.ts";
+import { publicTerms } from "./product.ts";
+import { publicText } from "./scrub.ts";
 import { read, write, type Read, type Write } from "./tool.ts";
 
 // A module's setup PR on the code host (legacy `github.setup`, `modules/github/service/src/setup.ts`): code review's deepsec sets a
@@ -90,6 +92,9 @@ export const setupWrites: Record<string, Write> = {
       // The install's publish scope: a repository it doesn't let the fleet change (the instance repo, an unlisted one) gets no setup PR.
       await publishable(ctx, repo);
       await checkText(ctx, repo, { title: a.title, body: a.body });
+      // The product repo is public: a file that carries owner data (a host, a path, an address) is not committed there.
+      const pub = await publicTerms(ctx);
+      if (pub.repo === repo.toLowerCase()) for (const [p, text] of Object.entries(a.files)) if (publicText(text, pub.terms, `setup file ${p}`) !== text) throw new Refused(`${p} carries owner data: it was not sent`);
       const def = Repo.parse(await gh.get(`/repos/${owner}/${name}`)).default_branch;
       const head = Branch.parse(await gh.get(`/repos/${owner}/${name}/branches/${encode(def)}`)).commit;
       // The default branch is the one the caller's check read: moved since, nothing is written.
