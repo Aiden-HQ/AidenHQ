@@ -740,7 +740,7 @@ export async function report(d: RoundDeps, a: Kept, pr: PrView, f: Facts): Promi
   if (a.owner?.kind === "task" && !a.report && !s.act) return a;
   const text = a.report || s.act || f.kind !== "merged" ? s.text : undefined;
   // The acknowledgement is said once, at hand-off: a later round with nothing of its own to say leaves the last status standing (a retry of an acknowledgement that failed is not one).
-  const ackAgain = f.kind === "active" && f.text === undefined && !!a.report && !a.reportStale;
+  const ackAgain = f.kind === "active" && f.text === undefined && !!a.report && !a.reportStale && !a.pending;
   const { reportStale: stale, ...kept } = a;
   if (!text || ackAgain || (a.report && a.said === text)) {
     if (stale) d.state.put(kept);

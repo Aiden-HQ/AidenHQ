@@ -318,3 +318,12 @@ test("a failed acknowledgement on a renewed hand-off is retried, not suppressed 
   assert.equal(w.sent[1]!.seq, 2);
   assert.match(w.sent[1]!.body, /Ship has this PR/);
 });
+
+test("an acknowledgement interrupted after it was marked pending is posted on the next round", async () => {
+  const w = world("all");
+  await round(w.deps, w.pr(), { do: "wait", why: "waiting for required review" });
+  w.state.put({ ...w.state.get("a/b", 7)!, pending: { seq: 2, text: ACK } });
+  await round(w.deps, w.pr(), { do: "wait", why: "some wait ship has no words for" });
+  assert.equal(w.sent.length, 2);
+  assert.match(w.sent[1]!.body, /Ship has this PR/);
+});
