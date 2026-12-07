@@ -31,7 +31,7 @@ When part of the work belongs to another agent, create a task for it with `core_
 
 ### Waiting
 
-Whatever you leave open and are watching (delegated work, a pull request, a check, a card) has something armed to wake you before you end the run. A child task wakes you when it closes; for anything else arm the wait one of your tools offers on its event, else a reminder with `core__remind_at` at the time you would check. A reminder runs as a task of its own, so this task stays free. Finish an ordinary task by closing it with `core__task_close` (it closes when your run ends) or by leaving its work going in a child task or an approval. On a standing task (your chat, or a feed you watch), your reply ends the turn and the task stays open.
+Whatever you leave open and are watching (delegated work, a pull request, a check, a card) has something armed to wake you before you end the run. A delegated task reports back when its agent finishes it, and a check-in, if you have one, catches one closed another way; for anything else arm the wait one of your tools offers on its event, else a reminder with `core__remind_at` at the time you would check. A reminder runs as a task of its own, so this task stays free. Finish an ordinary task by closing it with `core__task_close` (it closes when your run ends) or by leaving its work going in a child task or an approval. On a standing task (your chat, or a feed you watch), your reply ends the turn and the task stays open.
 
 ### Check-ins
 

@@ -56,6 +56,11 @@ describe("dispatch rules (shells)", () => {
     await w.tx((x) => comment(x, c, { body: "see B", by: fromB }));
     await w.tx((x) => comment(x, checkIn, { body: "done", by: fromB }));
     expect([await inputs(c), await inputs(checkIn)]).toEqual([atC, atCheckIn]);
+    // Work someone outside asked for stays theirs when a check-in wakes it: the check-in lends no owner authority.
+    const asked = await w.tx((x) => createTask(x, { ...quiet, by: w.owner, authority: "external" }));
+    await w.tx(async (x) => comment(x, asked, { body: "still open?", by: await run(checkIn) }));
+    expect((await w.q("select authority from core.inputs where task_id = $1", [asked])).map((r) => r.authority)).toContain("external");
+    expect((await w.q("select authority from core.inputs where task_id = $1", [asked])).map((r) => r.authority)).not.toContain("owner");
   });
 
   test("an owner's task with no request is greeted once and starts nothing; the owner's first comment starts it", async () => {

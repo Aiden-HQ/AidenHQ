@@ -226,3 +226,20 @@ test("a change of approval-carry's settings for a repo is announced as a resync,
   clock.now += 30_000;
   expect(await resyncs()).toEqual([]);
 });
+
+test("a push lists every commit the move brought, page by page", async () => {
+  const s = setup();
+  s.gh.quietRepo(s.repo, { branchSha: "a".repeat(40) });
+  s.gh.head(s.repo, "a".repeat(40), 0);
+  await s.scope.pass();
+  s.clock.now += 60_000;
+  s.gh.quietRepo(s.repo, { branchSha: "b".repeat(40) });
+  s.gh.head(s.repo, "b".repeat(40), 0);
+  const all = Array.from({ length: 150 }, (_, i) => i.toString(16).padStart(40, "0"));
+  s.gh.serve(`/repos/${s.repo}/compare/${"a".repeat(40)}...${"b".repeat(40)}`, (u) => {
+    const page = Number(u.searchParams.get("page") ?? 1);
+    return { total_commits: all.length, commits: all.slice((page - 1) * 100, page * 100).map((sha) => ({ sha })) };
+  });
+  const push = events(await s.scope.pass()).find((e) => e.kind === "push");
+  expect(push?.data?.commits).toEqual(all);
+});
