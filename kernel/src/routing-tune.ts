@@ -72,11 +72,16 @@ export function replay(rows: { task: string; repos: string[]; snapshot: RouteSna
   return { decisions: rows.length, changed: changed.length, picks: changed.slice(0, 50) };
 }
 
+/** An apply that ended without applying never took effect, so it leaves the day free. */
+const NEVER_APPLIED = ["failed", "stale", "cancelled"];
+/** What holds the owner's day: not a crash mid-filing, and not an apply that never applied. The index and both counts read it. */
+const HOLDS_DAY = "state NOT IN ('abandoned', 'not_applied')";
 const DDL = `CREATE TABLE IF NOT EXISTS routing_experiments (id TEXT PRIMARY KEY, team TEXT NOT NULL, requester TEXT NOT NULL, task TEXT NOT NULL,
   base TEXT NOT NULL, sha TEXT, leaves TEXT NOT NULL, content TEXT NOT NULL, criterion TEXT NOT NULL, notes TEXT NOT NULL, record TEXT,
   state TEXT NOT NULL, day TEXT NOT NULL, at INTEGER NOT NULL, applied_at INTEGER, rollback TEXT, rollback_sha TEXT, rollback_task TEXT, rollback_notes TEXT, verdict TEXT, rejected_at INTEGER);
 CREATE UNIQUE INDEX IF NOT EXISTS routing_one_open ON routing_experiments ((1)) WHERE state IN ('filing', 'filed', 'applied', 'reverting');
-CREATE UNIQUE INDEX IF NOT EXISTS routing_one_a_day ON routing_experiments (day) WHERE state != 'abandoned';`;
+DROP INDEX IF EXISTS routing_one_a_day;
+CREATE UNIQUE INDEX IF NOT EXISTS routing_one_a_day ON routing_experiments (day) WHERE ${HOLDS_DAY};`;
 const OPEN = ["filing", "filed", "applied", "reverting"];
 const CLOSED_RECORD = ["rejected", "stale", "cancelled", "failed", "unknown"];
 type Row = { id: string; team: string; requester: string; task: string; base: string; sha: string | null; leaves: string; content: string; criterion: string; notes: string; record: string | null; state: string; day: string; at: number; applied_at: number | null; rollback: string | null; rollback_sha: string | null; rollback_task: string | null; rollback_notes: string | null; verdict: string | null; rejected_at: number | null };
@@ -149,12 +154,22 @@ export function createRouting(d: RoutingDeps) {
       const rec = d.records.get(String(r.state === "filed" ? r.record : r.rollback));
       if (!rec) continue;
       if (r.state === "filed" && rec.state === "done") q("UPDATE routing_experiments SET state = 'applied', applied_at = ? WHERE id = ?").run(Date.parse(rec.updated_at) || now(), r.id);
-      else if (r.state === "filed" && CLOSED_RECORD.includes(rec.state)) q("UPDATE routing_experiments SET state = 'rejected', verdict = ?, rejected_at = ? WHERE id = ?").run(`its apply ${rec.id} ended ${rec.state}`, rec.state === "rejected" ? Date.parse(rec.updated_at) || now() : null, r.id);
+      else if (r.state === "filed" && CLOSED_RECORD.includes(rec.state)) {
+        // A rejected apply was turned down and holds the day. failed, stale or cancelled frees it only when the commit never landed on the
+        // instance's main (`landed` is written with the land itself, so NULL means it did not); one that landed may still be deployed by a
+        // later apply, like `unknown`, so it keeps the day.
+        // as: `landed` is the one column of the query's row, NULL or the landed commit
+        const landed = Boolean((q("SELECT landed FROM applies WHERE record = ?").get(rec.id) as { landed: string | null } | undefined)?.landed);
+        const state = rec.state === "rejected" ? "rejected" : landed ? "unknown" : NEVER_APPLIED.includes(rec.state) ? "not_applied" : "unknown";
+        q("UPDATE routing_experiments SET state = ?, verdict = ?, rejected_at = ? WHERE id = ?").run(state, `its apply ${rec.id} ended ${rec.state}${landed ? ", after landing on the instance's main" : ""}`, rec.state === "rejected" ? Date.parse(rec.updated_at) || now() : null, r.id);
+      }
       else if (r.state === "reverting" && rec.state === "done") q("UPDATE routing_experiments SET state = 'reverted' WHERE id = ?").run(r.id);
       else if (r.state === "reverting" && CLOSED_RECORD.includes(rec.state)) q("UPDATE routing_experiments SET state = 'kept', verdict = ? WHERE id = ?").run(`${r.verdict ?? ""}; its rollback ${rec.id} ended ${rec.state}, so the change stays`.slice(0, 1000), r.id);
     }
   }
   const open = () => q(`SELECT * FROM routing_experiments WHERE state IN (${OPEN.map(() => "?").join(",")})`).get(...OPEN) as Row | undefined;
+  /** Whether a proposal already holds the owner's day: any row today that the one-a-day index covers. */
+  const heldToday = () => Boolean(q(`SELECT 1 FROM routing_experiments WHERE day = ? AND ${HOLDS_DAY} LIMIT 1`).get(day(now())));
   const view = (r: Row | undefined) => r && { id: r.id, team: r.team, state: r.state, leaves: JSON.parse(r.leaves), revert: JSON.parse(r.criterion), record: r.record, rollback: r.rollback, applied_at: r.applied_at ? new Date(r.applied_at).toISOString() : null, verdict: r.verdict };
 
   /** instance.yaml on main with these leaves set (an absent value drops the key, and maps it empties). */
@@ -224,8 +239,7 @@ export function createRouting(d: RoutingDeps) {
         const c = current[t.name] ?? {};
         out[t.name] = { weights: { ...DEFAULT_WEIGHTS, ...(c.routing?.weights ?? {}) }, members: Object.fromEntries(Object.entries(isMap(c.members) ? c.members : {}).map(([k, m]) => [k, { repos: (m as Dict)?.repos ?? [] }])), decisions: await outcomes(t.key, since, today) };
       }
-      const filedToday = (q("SELECT COUNT(*) AS n FROM routing_experiments WHERE day = ? AND state != 'abandoned'").get(day(now())) as { n: number }).n;
-      return { base_sha: base, window: { since: new Date(since).toISOString(), until: new Date(today).toISOString() }, teams: out, open_experiment: view(open()) ?? null, may_propose_today: !open() && !filedToday, metrics: METRICS };
+      return { base_sha: base, window: { since: new Date(since).toISOString(), until: new Date(today).toISOString() }, teams: out, open_experiment: view(open()) ?? null, may_propose_today: !open() && !heldToday(), metrics: METRICS };
     },
 
     /** The recorded decisions of the last `days` days (default 7, up to 30) re-run with a change: code's replay, never the asker's. */
@@ -258,7 +272,7 @@ export function createRouting(d: RoutingDeps) {
         if (no) refuse(`experiment ${no.id} for team ${team} was turned down: no routing change for that team until ${new Date(no.rejected_at + REJECT_COOLDOWN_MS).toISOString()}`);
         const o = open();
         if (o) refuse(`experiment ${o.id} (team ${o.team}) is still ${o.state}: one experiment at a time (routing_judge settles it)`);
-        if ((q("SELECT COUNT(*) AS n FROM routing_experiments WHERE day = ? AND state != 'abandoned'").get(day(now())) as { n: number }).n) refuse("a routing change was already proposed today: one a day");
+        if (heldToday()) refuse("a routing change was already proposed today: one a day");
 
         const { base, texts } = await d.main(["instance.yaml"]);
         if (base !== b.base_sha) refuse(`the instance repo's main moved (${base.slice(0, 12)}): read routing_evidence again`);

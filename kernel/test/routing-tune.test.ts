@@ -40,7 +40,7 @@ const grants = {
 };
 const uuid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
-function world({ autonomy = "full", reviewer = "approve" } = {}) {
+function world({ autonomy = "full", reviewer = "approve", applyFails = false, applyFailsAfterLand = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "routing-tune-"));
   const src = join(dir, "src");
   mkdirSync(src);
@@ -70,12 +70,17 @@ function world({ autonomy = "full", reviewer = "approve" } = {}) {
     modules: () => ({}), verifyRelease: async () => null,
     notes: (sha, requester, task) => routing.notes(sha, requester, task),
   });
-  // Each launch is an apply that ends at once in a good generation of the instance's main, which contains the commit.
+  // Each launch is an apply that ends at once; that generation is good (or, for `applyFails`, fails after main moved).
   const gens = [];
+  let landedSha: string | undefined;
   const applies = createApply({
     db, pollMs: 5, generations: () => gens, contains: async () => true, tail: async () => "",
-    codehost: { read: (s) => host.read(s), land: (s) => host.land(s) },
-    launch: async () => { gens.push({ n: gens.length + 1, instance: "e".repeat(40), health: "good" }); },
+    codehost: { read: (s) => host.read(s), land: async (s) => { const out = await host.land(s); landedSha = out.landed; return out; } },
+    launch: async () => {
+      // A post-land failure's generation is built on the landed main and runs, then fails its health check.
+      const instance = applyFailsAfterLand ? landedSha! : "e".repeat(40);
+      gens.push({ n: gens.length + 1, instance, health: applyFails || applyFailsAfterLand ? "failed" : "good", ...(applyFailsAfterLand ? { reason: "health" } : applyFails ? { reason: "the kernel is down" } : {}) });
+    },
     unit: async () => ({ loaded: false, active: "inactive", sub: "dead", result: "" }),
   });
   const reviewed = [];
@@ -97,9 +102,17 @@ function world({ autonomy = "full", reviewer = "approve" } = {}) {
     return task;
   };
   const yamlAt = (ref) => YAML.parse(git(bare, "show", `${ref}:instance.yaml`));
-  return { bare, db, records, writes, routing, decide, yamlAt, reviewed, issues, grants: g };
+  /** Main moves on (another approved change lands): the commit a never-applied proposal has to be filed on now. */
+  const moveMain = () => {
+    const main = git(bare, "rev-parse", "refs/heads/main");
+    const sha = git(bare, "commit-tree", `${main}^{tree}`, "-p", main, "-m", "another change landed");
+    git(bare, "update-ref", "refs/heads/main", sha);
+    return sha;
+  };
+  return { bare, db, records, writes, routing, decide, yamlAt, moveMain, reviewed, issues, grants: g };
 }
 const REVERT = { metric: "blocked_rate", min_sample: 1, threshold: 0.5, deadline_days: 3 };
+const until = async (fn) => { for (let i = 0; i < 300 && !(await fn()); i++) await new Promise((r) => setTimeout(r, 20)); assert.ok(await fn()); };
 
 test("autonomy off: the change is the owner's; his no closes it and its content stays refused", async () => {
   const w = world({ autonomy: "off" });
@@ -116,6 +129,66 @@ test("autonomy off: the change is the owner's; his no closes it and its content 
   await assert.rejects(w.routing.tune(STEWARD, "t-steward", next), /was turned down: no routing change for that team until/);
   w.db.prepare("UPDATE routing_experiments SET rejected_at = rejected_at - 4 * 86400000").run();
   await assert.rejects(w.routing.tune(STEWARD, "t-steward", { ...next, weights: { continuity: 2 } }), /was not approved as experiment/);
+});
+
+test("a never-applied apply frees the day for a re-filing on the new main; a rejection keeps it", async () => {
+  const change = (t) => ({ team: "engineering", weights: { continuity: 2 }, decisions: [t], hypothesis: "continuity matters", revert: REVERT });
+  // The instance's main moved while the card waited, so its apply could not land: the real path records it `failed`.
+  const w = world({ applyFails: true });
+  const t = w.decide();
+  const { base_sha } = await w.routing.evidence({});
+  const r = await w.routing.tune(STEWARD, "t-steward", { ...change(t), base_sha });
+  const moved = w.moveMain();
+  await w.writes.review(r.record, { verdict: { decision: "approve", code: "clean", reason: "fine", model: "~acme/reviewer" }, request: {} });
+  await until(() => w.records.get(r.record)?.state === "failed");
+  // routing_evidence syncs the experiment from its apply record.
+  assert.equal((await w.routing.evidence({})).may_propose_today, true, "the day is free");
+  const row = w.db.prepare("SELECT state, rejected_at FROM routing_experiments WHERE id = ?").get(r.experiment);
+  assert.deepEqual([row.state, row.rejected_at], ["not_applied", null], "a distinct terminal state, no cooldown");
+  // The same change, filed again on the new main, is a new proposal.
+  const again = await w.routing.tune(STEWARD, "t-steward", { ...change(t), base_sha: moved });
+  assert.notEqual(again.experiment, r.experiment);
+  assert.notEqual(again.sha, r.sha);
+
+  // A failure AFTER the commit landed is no never-applied: it holds the day (the commit may be deployed by a later apply).
+  const l = world({ applyFailsAfterLand: true });
+  const lt = l.decide();
+  const lb = await l.routing.evidence({});
+  const landed = await l.routing.tune(STEWARD, "t-steward", { ...change(lt), base_sha: lb.base_sha });
+  await l.writes.review(landed.record, { verdict: { decision: "approve", code: "clean", reason: "fine", model: "~acme/reviewer" }, request: {} });
+  await until(() => l.records.get(landed.record)?.state === "failed");
+  assert.equal((await l.routing.evidence({})).may_propose_today, false, "a landed-but-failed apply holds the day");
+  const rowLanded = l.db.prepare("SELECT state FROM routing_experiments WHERE id = ?").get(landed.experiment);
+  assert.equal(rowLanded.state, "unknown");
+  await assert.rejects(l.routing.tune(STEWARD, "t-steward", { ...change(lt), base_sha: l.moveMain() }), /already proposed today/);
+
+  // The same, for a card closed stale before it ran: the seam the kernel closes its own records through.
+  const s = world({ autonomy: "off" });
+  const st = s.decide();
+  const e = await s.routing.evidence({});
+  const staled = await s.routing.tune(STEWARD, "t-steward", { ...change(st), base_sha: e.base_sha });
+  const filed = s.records.get(staled.record);
+  assert.equal(filed.state, "owner");
+  s.moveMain();
+  // A claimed apply main moved under is closed stale (records.close), as the writes flow does.
+  assert.equal(typeof s.records.decide(staled.record, filed.digest, "approve", "account:acme", "save"), "object");
+  assert.equal(s.records.claim(staled.record), true);
+  assert.equal(s.records.close(staled.record, "stale", "the instance's main moved on"), true);
+  assert.equal((await s.routing.evidence({})).may_propose_today, true, "a stale apply frees the day");
+  const row2 = s.db.prepare("SELECT state, rejected_at FROM routing_experiments WHERE id = ?").get(staled.experiment);
+  assert.deepEqual([row2.state, row2.rejected_at], ["not_applied", null]);
+
+  // A reviewer's no (or the owner's) still holds the day and sets the rejected_at that starts the 3-day cooldown.
+  const x = world({ reviewer: "reject" });
+  const xt = x.decide();
+  const xb = await x.routing.evidence({});
+  const rejected = await x.routing.tune(STEWARD, "t-steward", { ...change(xt), base_sha: xb.base_sha });
+  await x.writes.review(rejected.record, { request: {} });
+  assert.equal((await x.routing.evidence({})).may_propose_today, false, "a rejection holds the day");
+  const row3 = x.db.prepare("SELECT state, rejected_at FROM routing_experiments WHERE id = ?").get(rejected.experiment);
+  assert.equal(row3.state, "rejected");
+  assert.ok(row3.rejected_at > 0, "a rejection sets rejected_at");
+  await assert.rejects(x.routing.tune(STEWARD, "t-steward", { ...change(xt), base_sha: x.moveMain() }), /was turned down: no routing change for that team until/);
 });
 
 test("refused before anything is written: a stale base, an unknown member, out-of-bounds weights, other fields, uncited evidence; two at once file one", async () => {
