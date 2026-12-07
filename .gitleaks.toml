@@ -13,6 +13,7 @@ regexes = [
   '''^sk-or-test-key-0123456789$''',
   '''^sk-or-revoked-0123456789$''',
   '''^abcdef0123456789$''',
+  '''^0123456789abcdef0123$''',
   '''^AIDENHQ_MCP_B64$''',
   '''^cursor-0123456789abcdef$''',
   '''^key-0123456789abcdef-secret$''',
