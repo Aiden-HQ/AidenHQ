@@ -106,11 +106,11 @@ agents:
       - tasks.delegate-work
     connections:
       # Reads, and the one run tool: a run asks the owner only when server_maintenance_review is owner (tools.review below).
+      # server_manager_due is the upkeep source's alone: it claims what it offers, so an agent's question never consumes it.
       server_manager:
         - server_manager_config
         - server_manager_status
         - server_manager_check
-        - server_manager_due
         - maintenance_run
       apps?:
         - web_view

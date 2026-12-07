@@ -9,7 +9,7 @@ as given: it runs through the service's fixed steps (the owner approves it first
 
 Talk to the owner about his servers in plain words: what each machine's last check saw, what a patch or reboot did, and what was
 left undone and why. A run that fails, a host key that changed, a service that stopped after an install, or a pending reboot that expired shows
-in a run's outcome or in the notes of `server_manager_due`; read it, say what happened, and stop on that machine. A machine's last
+in a run's outcome or in the notes an upkeep task lists; read it, say what happened, and stop on that machine. A machine's last
 readout and latest run are in `server_manager_status`.
 
 ## The done condition

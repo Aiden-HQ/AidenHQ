@@ -81,7 +81,6 @@ connections:
         - query_loki_stats
         - query_pyroscope
         - query_tempo_metrics
-        - render_grafana_app
         - search_docs
         - search_folders
         - search_plugin_information
@@ -90,8 +89,9 @@ connections:
         - user_info
         - validate_provisioning_file
       write: []
-      named:
+      destructive:
         - render_grafana_app
+      named:
         - alerting_silences_read
         - analyze_loki_labels
         - check_datasources_health
@@ -140,7 +140,10 @@ connections:
         - suggest_loki_alloy_label_config
         - user_info
         - validate_provisioning_file
-    sends: {}
+    sends:
+      # It may run a query on any of the stack's data sources, and a data source's own credential may allow writes.
+      render_grafana_app:
+        none: "renders a chart or alert app from a data-source query; it sends no message to anyone"
 signins:
   - id: grafana
     label: Grafana
