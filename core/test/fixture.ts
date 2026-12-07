@@ -34,10 +34,13 @@ export type WorldOpts = {
   leaseSeconds?: number;
   modules?: Omit<ModuleHostOpts, "ws">;
   sources?: Omit<NonNullable<Parameters<typeof startCore>[1]["sources"]>, "ws">;
+  sourceNeeds?: Parameters<typeof startCore>[1]["sourceNeeds"];
   http?: { port: number };
   probeKey?: string;
   consumer?: Parameters<typeof startCore>[1]["consumer"];
   board?: Omit<BoardOpts, "ws">;
+  // A held core: nothing claims, schedules or delivers until `whenOpen` resolves (the cutover's pre-reopen state).
+  reopen?: { whenOpen(): Promise<void>; isOpen(): boolean };
   sandbox?: Parameters<typeof startCore>[1]["sandbox"];
   trueUp?: (gen: string) => Promise<number | undefined>;
   // A restart: the core starts again on an earlier world's database and workspace (after that world's `stop()`).
@@ -46,7 +49,9 @@ export type WorldOpts = {
 export async function world(o: WorldOpts = {}) {
   const db = o.restart?.db ?? (await withDb());
   const ws = o.restart?.ws ?? WorkspaceId.parse(randomUUID());
-  const clock = { offsetMs: 0 };
+  // `frozenAt`, when set, stops the clock there (a tape replay's requests carry the time they were recorded at).
+  const clock: { offsetMs: number; frozenAt?: number } = { offsetMs: 0 };
+  const now = () => new Date(clock.frozenAt ?? Date.now() + clock.offsetMs);
   const bodies = new Map<string, AttemptBody>();
   const calls = new Map<string, number>();
   const body: AttemptBody = async (a) => {
@@ -63,7 +68,7 @@ export async function world(o: WorldOpts = {}) {
   const core = await startCore(loadConfig({ DATABASE_URL: db.url }), {
     body,
     secret: () => "test-secret-0123456789-0123456789-0123456789",
-    now: () => new Date(Date.now() + clock.offsetMs),
+    now,
     attests: o.attests ?? ((c) => c === "attesting"),
     leaseSeconds: o.leaseSeconds ?? 30,
     ...(o.loop ? { loop: o.loop } : {}),
@@ -81,15 +86,17 @@ export async function world(o: WorldOpts = {}) {
     ...(o.systemTools ? { systemTools: o.systemTools } : {}),
     ...(o.modules ? { modules: { ...o.modules, ws } } : {}),
     ...(o.sources ? { sources: { ...o.sources, ws } } : {}),
+    ...(o.sourceNeeds ? { sourceNeeds: o.sourceNeeds } : {}),
     ...(o.http ? { http: o.http } : {}),
     ...(o.probeKey ? { probeKey: o.probeKey } : {}),
     ...(o.consumer ? { consumer: o.consumer } : {}),
     ...(o.board ? { board: { ...o.board, ws } } : {}),
+    ...(o.reopen ? { reopen: o.reopen } : {}),
     ...(o.sandbox ? { sandbox: o.sandbox } : {}),
     ...(o.trueUp ? { trueUp: o.trueUp } : {}),
   });
   const tx = <T>(fn: (w: W) => Promise<T>) =>
-    core.store.tx((t: Tx) => fn({ tx: t, ws, engine: core.engine, now: () => new Date(Date.now() + clock.offsetMs), attests: o.attests ?? ((c) => c === "attesting") }));
+    core.store.tx((t: Tx) => fn({ tx: t, ws, engine: core.engine, now, attests: o.attests ?? ((c) => c === "attesting") }));
   const q = async (sql: string, params: unknown[] = []) => (await core.store.pool.query(sql, params)).rows;
   const user: UserId = o.restart?.ownerId ?? (await db.owner.tx((t) => t.query("insert into core.users (workspace_id, email, name, role) values ($1, 'o@x.test', 'Owner', 'owner') returning id", [ws]))).rows[0].id;
   return {

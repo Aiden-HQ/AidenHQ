@@ -35,11 +35,12 @@ const harness: Harness = {
       } catch {
         state = "(none)";
       }
-      writeFileSync(join(OUT, "resumed.json"), JSON.stringify({ status, log, state, resume: o.resume, session: loadSession(o.stateDir) }));
-      return { exit: "done", final: "resumed", session: o.resume };
+      writeFileSync(join(OUT, "resumed.json"), JSON.stringify({ status, log, state, resume: o.resume, session: loadSession(o.stateDir), prompt: o.prompt }));
+      // A continued session's new instruction may carry a script of its own (a follow-up commit).
+      if (!o.prompt.includes("SCRIPT:")) return { exit: "done", final: "resumed", session: o.resume };
     }
-    const session = `fake-${Date.now()}`;
-    saveSession(o.stateDir, session);
+    const session = o.resume ?? `fake-${Date.now()}`;
+    if (!o.resume) saveSession(o.stateDir, session);
     const steps = z.array(Step).parse(JSON.parse(o.prompt.slice(o.prompt.lastIndexOf("SCRIPT:") + "SCRIPT:".length)));
     let final = "";
     for (const s of steps) {
