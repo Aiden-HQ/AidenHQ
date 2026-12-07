@@ -37,26 +37,27 @@ test("each legacy record becomes an adoption with its hand-off, hold and counter
   h = await shipWorld();
   const root = legacy();
   const first = await legacyInvoke(h, "ship", root, [SHIP_STATE], { tasks: { "pc-task-1": TASK_ID } });
-  expect(first).toMatchObject({ ok: true, value: { counts: { adoptions: 5, fixes: 4 } } });
+  expect(first).toMatchObject({ ok: true, value: { counts: { adoptions: 4, fixes: 3 } } });
   const dropped = (first as { value: { dropped: { table: string; why: string }[] } }).value.dropped;
-  expect(dropped.map((d) => d.table)).toEqual(expect.arrayContaining(["loop.json", "contributor-prs.json", "records.counters.acted", "records"]));
+  expect(dropped.map((d) => d.table)).toEqual(expect.arrayContaining(["loop.json", "contributor-prs.json", "records.counters.acted", "records.hold", "records"]));
   expect(await rows(h, "select repo, number, state, via, head, generation, handed_by, held_why, merge_asked, merge_tries, fork, task, wakes, rounds from mod_ship.adoptions order by number")).toEqual([
     { repo: "acme/api", number: 1, state: "active", via: "task", head: SHA("a"), generation: 2, handed_by: null, held_why: null, merge_asked: SHA("a"), merge_tries: 2, fork: false, task: TASK_ID, wakes: 2, rounds: 3 },
     { repo: "acme/api", number: 2, state: "held", via: "label", head: SHA("b"), generation: 1, handed_by: "maya", held_why: "3 rounds (rounds)", merge_asked: null, merge_tries: 0, fork: false, task: null, wakes: 1, rounds: 3 },
     { repo: "acme/api", number: 3, state: "stopped", via: "comment", head: SHA("c"), generation: 1, handed_by: "maya", held_why: null, merge_asked: null, merge_tries: 0, fork: false, task: null, wakes: 0, rounds: 0 },
-    { repo: "acme/api", number: 4, state: "closed", via: "label", head: SHA("d"), generation: 3, handed_by: "aiden", held_why: null, merge_asked: null, merge_tries: 0, fork: false, task: null, wakes: 0, rounds: 0 },
     { repo: "acme/api", number: 5, state: "closed", via: "label", head: SHA("e"), generation: 1, handed_by: "ann", held_why: null, merge_asked: null, merge_tries: 0, fork: true, task: null, wakes: 0, rounds: 1 },
   ]);
-  // #1: a ci fix and a review fix at its head, and one more ci round (the counter says two); #2: its conflict repair.
+  // #1: a ci fix and a review fix at its head (carrying the task asked), and one more ci round (the counter says two); #2's
+  // "repair" was a branch update, never a conflict fix; #4 was handed back and has no row.
   expect((await rows(h, "select marker from mod_ship.fixes order by marker")).map((r) => r.marker)).toEqual([
     `ship:fix:acme/api#1:${SHA("a")}:g2:ci`,
     `ship:fix:acme/api#1:${SHA("a")}:g2:review`,
     `ship:fix:acme/api#1:imported-2:g2:ci`,
-    `ship:fix:acme/api#2:${SHA("b")}:g1:conflicts`,
   ].sort());
+  expect((await rows(h, "select marker, task from mod_ship.fixes where task is not null order by marker")).map((r) => r.task)).toEqual([TASK_ID, TASK_ID]);
+  expect((await rows(h, "select merge_asked_at is not null as asked from mod_ship.adoptions where number = 1"))[0]?.asked).toBe(true);
   // A second import changes nothing.
   expect(await legacyInvoke(h, "ship", root, [SHIP_STATE], { tasks: { "pc-task-1": TASK_ID } })).toMatchObject({ ok: true, value: { counts: {} } });
-  expect(await rows(h, "select 1 from mod_ship.adoptions")).toHaveLength(5);
+  expect(await rows(h, "select 1 from mod_ship.adoptions")).toHaveLength(4);
 });
 
 test("an imported fix is not asked again at its head", async () => {
@@ -67,5 +68,5 @@ test("an imported fix is not asked again at its head", async () => {
   await h.facts({ state: "open", head: SHA("a"), checks: { state: "red", failing: 1 } });
   const r = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: [{ position: "9001", source: "github", kind: "pull_request.synchronize", actor: { kind: "connector", connection: "github" }, body: { resource: "acme/api", kind: "pull_request.synchronize", author: "ann", data: { number: 1, head: SHA("a") } } }] }, 20_000, {});
   expect(r).toMatchObject({ ok: true, value: [] });
-  expect(await rows(h, "select 1 from mod_ship.fixes")).toHaveLength(4);
+  expect(await rows(h, "select 1 from mod_ship.fixes")).toHaveLength(3);
 });
