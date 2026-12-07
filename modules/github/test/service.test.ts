@@ -1093,8 +1093,8 @@ test("publish_app: the app's code is one commit on a new branch of its repo and 
 // A destination repo may name itself: its own `owner/name` in a PR's body or title, and the AidenHQ footer this write appends,
 // are public text about that repo. Every other internal name still refuses, and a differently-named repo's slug is not its own.
 test("a PR to a repo outside ours may name that same repo and carry the AidenHQ footer; other names still refuse", async (t) => {
-  const distro = "acme/aidenhq-distro", other = "acme/aidenhq-distro-x", homed = "home/alice";
-  const repos = [distro, other, homed];
+  const distro = "acme/aidenhq-distro", other = "acme/aidenhq-distro-x", homed = "home/alice", homehq = "home/aidenhq";
+  const repos = [distro, other, homed, homehq];
   const { root, call } = await setup(t, { routes: (m, p) => (m === "GET" && [...repos, "partner/lib"].map((r) => `/repos/${r}`).includes(p) ? { status: 200, body: { default_branch: "main" } }
     : m === "GET" && repos.some((r) => p.startsWith(`/repos/${r}/pulls?`)) ? { status: 200, body: [] } : undefined) });
   const seed = (slug: string) => {
@@ -1128,6 +1128,9 @@ test("a PR to a repo outside ours may name that same repo and carry the AidenHQ 
   // A destination whose own slug looks like a path prefix is stripped only for the `aidenhq` name itself: the path still refuses.
   const homedWs = seed("home/alice");
   assert.match((await pr(homedWs, "home/alice", { title: "fix: close the gap", body: "See /home/alice/.ssh/id_rsa" })).json.error, /mentions "\/home\/"/);
+  // And an exempt `aidenhq` match earlier in the text doesn't hide a path after it: every match is checked, not only the first.
+  const homehqWs = seed(homehq);
+  assert.match((await pr(homehqWs, homehq, { title: "fix: close the gap", body: "Refs home/aidenhq#1\nSee /home/aidenhq/.ssh/id_rsa" })).json.error, /mentions "\/home\/"/);
 
   const otherWs = seed(other);
   const foreign = await pr(otherWs, other, { title: "fix: close the gap", body: "Refs acme/aidenhq-distro#204" });
