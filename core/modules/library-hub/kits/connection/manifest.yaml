@@ -1,11 +1,11 @@
 protocol: 2
-name: kit
+name: "kit"
 title: Kit connection
 description: A vendor's own MCP server, connected once and granted to agents tool by tool; its one write is signed.
 settings:
   kit_url: { title: Server address, type: url, doc: "The vendor's MCP address (https)." }
 connections:
-  kit:
+  "kit":
     transport: { kind: mcp, url: "${settings.kit_url}", auth: none }
     returns: untrusted
     tools: { read: [search], write: [create_note] }

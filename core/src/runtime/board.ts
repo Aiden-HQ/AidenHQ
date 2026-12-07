@@ -96,6 +96,10 @@ type Parts = {
   appSessions?: AppSessionsPort;
   // The instance repository's main, for the owner MCP's `build_guide`; absent without an instance repository.
   instanceBase?: () => Promise<string | null>;
+  // A local module's files at the instance repository's main, with that commit; and the module put at a commit that landed
+  // (its pinned source). Absent without an instance repository.
+  instanceModule?: (name: string) => Promise<{ base: string; files: { path: string; data: Buffer }[] } | Refusal>;
+  pin?: (name: string, sha: string) => Promise<string | undefined>;
 };
 
 // The model providers' connections belong to the kernel: their rows hang off a module row with no folder.
@@ -236,6 +240,7 @@ function mcpPorts(store: Store, m: ModuleHost | undefined, library: BoardOpts["l
   };
 }
 
+const Landed = z.object({ commit: z.string().regex(/^[0-9a-f]{40}$/) });
 const TaskLineDecl = z.object({ id: z.string(), label: z.string(), connection: z.string(), tool: z.string() });
 // What a task line's read answers: its words and how they read, or null for nothing to say.
 const TaskLineAnswer = z.object({ text: z.string().max(500), tone: z.enum(["ok", "bad", "warn"]).optional() }).nullable();
@@ -385,14 +390,18 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       return dir && k ? kitFiles(dir, k, name) : { refused: "this instance has no build kits (the library-hub module is off)" };
     },
     kinds: KIT_KINDS,
-    local: (name) => {
-      const x = m?.registry.modules.get(name);
-      return x?.tier === "local" ? x.dir : undefined;
-    },
+    existing: async (name) => (p.instanceModule ? p.instanceModule(name) : refuse("no_instance_repo", "this install has no instance repository")),
     propose: async (ws, user, a) => {
       const key = createHash("sha256").update(JSON.stringify([a.name, a.base, a.files, a.plan])).digest("hex");
       const r = await p.writes.ownerWrite(ws, { connection: "code", tool: "propose_module", args: a, user, key: `mcp:propose_module:${key}` });
-      return r.kind === "ok" ? undefined : r.kind === "refused" ? refuse(r.code, r.why) : r.kind === "failed" ? refuse("tool_failed", r.error.slice(0, 300)) : refuse("delivery_unknown", "the instance repository may or may not hold the proposal: propose again");
+      if (r.kind === "refused") return refuse(r.code, r.why);
+      if (r.kind === "failed") return refuse("tool_failed", r.error.slice(0, 300));
+      if (r.kind === "unknown") return refuse("delivery_unknown", "the instance repository may or may not hold the proposal: propose again");
+      const landed = Landed.safeParse(r.result);
+      if (!landed.success) return refuse("tool_failed", "the proposal landed but the write named no commit");
+      // The module runs once pinned at the commit that landed: the owner's own save, as a settings change of the module's source.
+      const notActivated = p.pin ? await p.pin(a.name, landed.data.commit).catch((e: unknown) => (e instanceof Error ? e.message.slice(0, 300) : "the pin failed")) : "this install pins no local modules";
+      return { commit: landed.data.commit, ...(notActivated ? { notActivated } : {}) };
     },
     stillOwner: async (ws, user) => (await store.pool.query("select 1 from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null", [ws, user])).rowCount === 1,
   });

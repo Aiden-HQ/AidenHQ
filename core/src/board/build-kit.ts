@@ -5,8 +5,6 @@
 // who asked, redeemed only while they still are the owner; an upload is held, under an id only that owner can name, for
 // `propose_module` to read. Everything is in memory: a restart asks for a new address.
 import { randomBytes } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import { z } from "zod";
 import { refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { ownerTool, type OwnerTool, type ToolCtx } from "./mcp.ts";
@@ -93,37 +91,27 @@ function createTransfers(now: () => number = Date.now) {
   };
 }
 
-/** The plain files under a folder, sorted, as `module/<path>` entries; a link or a file that may hold a secret is left out, past the bounds it is refused. */
-function under(root: string): Entry[] | Refusal {
-  const out: Entry[] = [];
+/** An existing module's files as `module/<path>` entries: its plan, a link or a file that may hold a secret left out; past the bounds it is refused. */
+function downloadable(files: { path: string; data: Buffer }[]): Entry[] | Refusal {
   let bytes = 0;
-  const walk = (rel: string): Refusal | undefined => {
-    for (const e of readdirSync(join(root, rel), { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
-      const at = rel ? `${rel}/${e.name}` : e.name;
-      if (e.isSymbolicLink() || SKIP.test(at)) continue;
-      if (e.isDirectory()) {
-        const r = walk(at);
-        if (r) return r;
-      } else if (e.isFile() && at !== PLAN_FILE) {
-        const data = readFileSync(join(root, at));
-        bytes += data.length;
-        if (out.length >= UPLOAD_LIMITS.files || bytes > UPLOAD_LIMITS.bytes) return refuse("too_large", "this module is larger than a build folder moves");
-        out.push({ path: `module/${at}`, data });
-      }
-    }
-    return undefined;
-  };
-  return walk("") ?? out;
+  const out: Entry[] = [];
+  for (const f of [...files].sort((x, y) => (x.path < y.path ? -1 : 1))) {
+    if (SKIP.test(f.path) || f.path === PLAN_FILE) continue;
+    bytes += f.data.length;
+    if (out.length >= UPLOAD_LIMITS.files || bytes > UPLOAD_LIMITS.bytes) return refuse("too_large", "this module is larger than a build folder moves");
+    out.push({ path: `module/${f.path}`, data: f.data });
+  }
+  return out;
 }
 
 export type BuildKitDeps = {
   /** The archetypes' kits (the library hub's `kits/<kind>/`), the starting files of a new module named `name`, or why there is none. */
   kit(kind: string, name: string): { files: { path: string; text: string }[] } | { refused: string };
   kinds: readonly [string, ...string[]];
-  /** A local module's folder by name, absent when the instance has no such local module. */
-  local(name: string): string | undefined;
-  /** The owner's own proposal of a module onto the instance repository (`code.propose_module`). */
-  propose(ws: WorkspaceId, user: UserId, p: { name: string; base: string; files: Record<string, string>; plan: string }): Promise<Refusal | undefined>;
+  /** A local module's files as the instance repository's main holds them, and that commit (the `base` its proposal names), or why not. */
+  existing(name: string): Promise<{ base: string; files: { path: string; data: Buffer }[] } | Refusal>;
+  /** The owner's own proposal of a module onto the instance repository (`code.propose_module`), then the module put at that commit; `notActivated` says why it was not. */
+  propose(ws: WorkspaceId, user: UserId, p: { name: string; base: string; files: Record<string, string>; plan: string }): Promise<{ commit: string; notActivated?: string } | Refusal>;
   /** Whether `user` is the owner, asked again when an address is redeemed. */
   stillOwner(ws: WorkspaceId, user: UserId): Promise<boolean>;
   now?: () => number;
@@ -146,12 +134,14 @@ export function buildKit(d: BuildKitDeps): { tools: OwnerTool[]; routes: RawRout
       access: "read",
       async run(c, a) {
         let files: Entry[];
+        let base: string | undefined;
         if (a.module) {
-          const dir = d.local(a.module);
-          if (!dir) return refuse("no_module", `this instance has no local module ${a.module}`);
-          const got = under(dir);
+          const had = await d.existing(a.module);
+          if ("kind" in had) return had;
+          const got = downloadable(had.files);
           if ("kind" in got) return got;
           files = got;
+          base = had.base;
         } else {
           if (!a.kind || !a.name) return refuse("invalid_input", "pass `kind` and `name` for a new module, or `module` for an existing one");
           const k = d.kit(a.kind, a.name);
@@ -162,16 +152,18 @@ export function buildKit(d: BuildKitDeps): { tools: OwnerTool[]; routes: RawRout
         const r = transfers.mint(c.user, files, () => d.stillOwner(c.ws, c.user));
         const text = [
           `${files.length} files. Download them once, within 15 minutes: mkdir -p <folder> && curl -fsS ${at(c, r.download)} | tar -xzf - -C <folder>`,
-          `Send the built folder once, within 2 hours: COPYFILE_DISABLE=1 tar -czf - -C <folder> --exclude node_modules --exclude dist --exclude .git --exclude .aidenhq --exclude test-results module | curl -fsS -T - ${at(c, r.upload)}`,
+          // The archive is built whole first: a tar that cannot read a file must stop the send, or the folder proposed would lose that file.
+          `Send the built folder once, within 2 hours: f=$(mktemp) && COPYFILE_DISABLE=1 tar -czf "$f" -C <folder> --exclude node_modules --exclude dist --exclude .git --exclude .aidenhq --exclude test-results module && curl -fsS -T "$f" ${at(c, r.upload)} && rm -f "$f"`,
           "It answers the `upload` id propose_module takes.",
-        ].join(" ");
-        return { text, data: { download: at(c, r.download), upload: at(c, r.upload), files: files.length } };
+          base ? `Propose with base ${base}: the instance's commit these files are from.` : "",
+        ].filter(Boolean).join(" ");
+        return { text, data: { download: at(c, r.download), upload: at(c, r.upload), files: files.length, ...(base ? { base } : {}) } };
       },
     }),
     ownerTool({
       name: "propose_module",
       description:
-        "Propose the module you built as a local module of this instance: `upload` is the id the folder's upload answered (its `module/` is every file of the module: a file left out is removed), `base` the commit build_guide returned, `plan` the one-page plan. It checks the proposal and writes the module's folder as one commit onto the instance repository at `base`, and answers at once. The same content is the same proposal; a refusal names why: fix it, send the folder again and propose again.",
+        "Propose the module you built as a local module of this instance: `upload` is the id the folder's upload answered (its `module/` is every file of the module: a file left out is removed), `base` the commit build_guide returned (for an existing module, the `base` build_kit returned), `plan` the one-page plan. It checks the proposal, writes the module's folder as one commit onto the instance repository at `base` and puts the module at it, and answers at once. The same content is the same proposal; a refusal names why: fix it, send the folder again and propose again.",
       input: z.object({ name: z.string().regex(NAME), base: z.string().regex(SHA), upload: z.string().min(1).max(100), plan: z.string().min(1).max(8000) }),
       access: "write",
       async run(c, a) {
@@ -185,9 +177,10 @@ export function buildKit(d: BuildKitDeps): { tools: OwnerTool[]; routes: RawRout
             return refuse("bad_proposal", `${e.path.slice(0, 120)}: text only (a binary file can't be proposed)`);
           }
         }
-        const refused = await d.propose(c.ws, c.user, { name: a.name, base: a.base, files, plan: a.plan });
-        if (refused) return refused;
-        return { text: `Proposed ${a.name}: its files are on the instance repository.`, data: { name: a.name, files: held.length } };
+        const r = await d.propose(c.ws, c.user, { name: a.name, base: a.base, files, plan: a.plan });
+        if ("kind" in r) return r;
+        const text = r.notActivated ? `Landed ${a.name} on the instance repository, but it is not running yet: ${r.notActivated}` : `Proposed ${a.name}: it is on the instance repository and running.`;
+        return { text, data: { name: a.name, files: held.length, commit: r.commit, ...(r.notActivated ? { not_activated: r.notActivated } : {}) } };
       },
     }),
   ];

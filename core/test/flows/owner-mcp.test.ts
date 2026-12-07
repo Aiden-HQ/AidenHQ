@@ -616,15 +616,18 @@ test("build_guide serves the product's files in pages, then the instance's facts
 // build_kit: the kit as files over one-time addresses, the built folder back, and propose_module on what was sent.
 const HUB = new URL("../../modules/library-hub", import.meta.url).pathname;
 type Proposed = { name: string; base: string; files: Record<string, string>; plan: string };
-function kitTools(o: { local?: Record<string, string>; owner?: () => boolean; proposed?: Proposed[]; propose?: () => ReturnType<typeof refuse> | undefined } = {}) {
+function kitTools(o: { existing?: Record<string, { path: string; data: Buffer }[]>; owner?: () => boolean; proposed?: Proposed[]; propose?: () => ReturnType<typeof refuse> | undefined; notActivated?: string } = {}) {
   const k = buildKit({
     kit: (kind, name) => {
       const known = KIT_KINDS.find((x) => x === kind);
       return known ? kitFiles(HUB, known, name) : { refused: "no such kit" };
     },
     kinds: KIT_KINDS,
-    local: (name) => o.local?.[name],
-    propose: async (_ws, _user, p) => (o.proposed?.push(p), o.propose?.()),
+    existing: async (name) => {
+      const files = o.existing?.[name];
+      return files ? { base: "c".repeat(40), files } : refuse("no_module", `no local module ${name}`);
+    },
+    propose: async (_ws, _user, p) => (o.proposed?.push(p), o.propose?.() ?? { commit: "d".repeat(40), ...(o.notActivated ? { notActivated: o.notActivated } : {}) }),
     stillOwner: async () => o.owner?.() ?? true,
   });
   return (m: ReturnType<typeof ownerMcp>) => (k.tools.forEach((t) => m.registerOwnerTool(t)), k.routes);
@@ -719,17 +722,23 @@ test("build_kit refuses what has no kit, and an address serves no browser page, 
   expect((await fetch(String(last.structuredContent?.download))).status).toBe(404);
 });
 
-test("build_kit with a module hands down that local module's files, leaving out its plan, secrets and build output", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "ahq-local-"));
-  for (const [f, text] of Object.entries({ "manifest.yaml": "protocol: 2\nname: mine\ntitle: M\ndescription: D.\n", "PLAN.md": "plan", ".env": "SECRET=1", "src/main.ts": "x", "node_modules/a/index.js": "y", ".git/config": "z", "agents/bot/AGENTS.md": "bot" })) {
-    mkdirSync(join(dir, f, ".."), { recursive: true });
-    writeFileSync(join(dir, f), text);
-  }
-  const x = await setup({ register: kitTools({ local: { mine: dir } }) });
+test("build_kit with a module hands down the instance's files at its commit, leaving out the plan, secrets and build output", async () => {
+  const files = Object.entries({ "manifest.yaml": "protocol: 2\nname: mine\ntitle: M\ndescription: D.\n", "PLAN.md": "plan", ".env": "SECRET=1", "src/main.ts": "x", "node_modules/a/index.js": "y", "agents/bot/AGENTS.md": "bot" }).map(([path, text]) => ({ path, data: Buffer.from(text) }));
+  const x = await setup({ register: kitTools({ existing: { mine: files }, notActivated: "pinning is off" }) });
   const r = await x.tool("build_kit", { module: "mine" });
   expect(r.isError ?? false).toBe(false);
   expect(r.structuredContent?.files).toBe(3);
+  // The commit the files are from comes back bare: it is the proposal's base.
+  expect(r.structuredContent?.base).toBe("c".repeat(40));
   const folder = mkdtempSync(join(tmpdir(), "ahq-kit-dl-"));
-  expect((await sh(commands(r.content[0]?.text ?? "", folder).dl)).code).toBe(0);
+  const cmd = commands(r.content[0]?.text ?? "", folder);
+  expect((await sh(cmd.dl)).code).toBe(0);
   expect(tree(folder)).toEqual(["module/agents/bot/AGENTS.md", "module/manifest.yaml", "module/src/main.ts"]);
+  const sent = JSON.parse((await sh(cmd.up)).out);
+  // A proposal that landed but could not be activated says so, with the commit.
+  const done = await x.tool("propose_module", { name: "mine", base: "c".repeat(40), upload: sent.upload, plan: "p" });
+  expect(done.isError ?? false).toBe(false);
+  expect(done.content[0]?.text).toContain("not running yet: pinning is off");
+  expect(done.structuredContent?.commit).toBe("d".repeat(40));
+  expect((await x.tool("build_kit", { module: "gone" })).structuredContent?.code).toBe("no_module");
 });

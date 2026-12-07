@@ -23,20 +23,12 @@ The plan is one page: what it is for, screens, its own data, sources, calls (rea
 
 ## App
 
-An app is a module (manifest, owning agent, routines) plus its code in its own repository. `module/` has an `apps:` entry naming `own_repo: <fleet org>/<name>` (the kit's `module/` shows the shape); `app/` is the app's code, starting from the app starter the kit holds. `propose_module` files the module card and opens a pull request on the app's repository that CI, code review and ship take from there; it returns both. A new repository is created with the starter (and CI, when it is on) on main, so the pull request holds only your changes. A newer proposal closes the earlier open one. The module card holds only the module.
-
-`build_kit` has no `app` kit yet, and `propose_module` carries `module/` only: an app's code (`app/`) cannot be sent from here. Do phases 1 to 4 with the owner and send the plan to the App builder with `ask`; it builds the module and the app.
-
-Send the `app_base` build_kit names with the proposal: the commit `app/` came from. To improve an existing app or module, call `build_kit` with `module: <name>`: the download holds the module's files as `module/` and its repository's as `app/`. Change them, send the folder and propose again (a moved head is refused: download again). A file you leave out of `app/` is removed from the repository.
-
-When you build it yourself, report to the Apps page: once the plan's outline exists, create the build record with `app_build_update` (`name`, `title`, `does`, and `task`, made with `create_task`), publish the plan as a Primer document the owner can comment on and send its `plan_url`. Keep `stage` current: design while the owner picks a wireframe, build while you build (`pr` once opened), live once the module lands and the app runs.
-
-Without a local build (claude.ai), do phases 1 to 4 with the owner and send the plan to the App builder with `ask`; it builds the module.
+An app is a module (manifest, owning agent, routines) plus its code in its own repository. `build_kit` has no `app` kit yet, and `propose_module` carries `module/` only, so an app's code cannot be sent from here: do phases 1 to 4 with the owner (the plan, and the wireframe the owner picked), then send the plan to the App builder with `ask`. It builds the module and the app and reports its stages to the Apps page.
 
 ## Teammate
 
-A teammate is an agent module: handbook, skills, routines, grants and a `teammate:` block, from the templates in the kit. After it lands, the hiring flow's normal setup runs.
+A teammate is an agent module: handbook, skills, routines, grants and a `teammate:` block, from the `agent` kit (`build_kit` with `kind: agent`). After it lands, the hiring flow's normal setup runs.
 
-When you build it yourself, report to the Apps page's Studio the same way as an app, with `kind: "teammate"` on `app_build_update`: once the plan's outline exists, create the record (`name`, `title`, `does`, and `task`, made with `create_task`), publish the plan as a Primer document the owner can comment on and send its `plan_url`. Keep `stage` current: build while you build (`pr` once opened), live once the module lands and the agent exists.
+When you build it yourself, report to the Apps page's Studio with `app_build_update` (`kind: "teammate"`): once the plan's outline exists, create the record (`name`, `title`, `does`, and `task`, made with `create_task`), publish the plan as a Primer document the owner can comment on and send its `plan_url`. Keep `stage` current: build while you build (`pr` once opened), live once the module lands and the agent exists.
 
 Without a local build (claude.ai), do phases 1 to 4 with the owner and send the plan to the agent that builds teammates (`teammates` names it as `builder`) with `ask`.

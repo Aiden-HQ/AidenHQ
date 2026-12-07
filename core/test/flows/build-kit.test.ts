@@ -85,7 +85,7 @@ test("the agent kit runs its routine", async () => {
 test("the recipe kit runs held to its uses", async () => {
   const w = await start("recipe", "digest");
   const [s] = await w.q("select task_template from core.schedules where key = 'digest.digest-digest'");
-  expect(s?.task_template.tools).toEqual(["core.notify"]);
+  expect(s?.task_template.tools).toEqual(["core.notify", "core.task_list"]);
 }, 60_000);
 
 test("the connection kit lists and calls the vendor's tools", async () => {
@@ -97,4 +97,11 @@ test("the connection kit lists and calls the vendor's tools", async () => {
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'notes-vendor', 'search')", [w.ws, agent]);
   expect(await call(w, agent, { connection: "notes-vendor", tool: "search", args: {} })).toMatchObject({ kind: "ok" });
   expect(vendor.calls.map((c) => c.name)).toEqual(["search"]);
+}, 60_000);
+
+test("a name YAML would read as a boolean or null is still a module's name", async () => {
+  for (const name of ["true", "null"]) {
+    const w = await start("recipe", name);
+    expect(w.host.registry.modules.get(name)?.manifest.name).toBe(name);
+  }
 }, 60_000);

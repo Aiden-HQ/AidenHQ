@@ -1,5 +1,5 @@
 protocol: 2
-name: kit
+name: "kit"
 title: Kit agent
 description: An agent with its own handbook, a skill and a routine it runs each weekday.
 agents:
