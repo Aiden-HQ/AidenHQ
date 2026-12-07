@@ -151,7 +151,12 @@ async function run(ctx: HostApi, name: string, { image, sha, kind, checks, short
   if (verdict && !verdict.ok) {
     // An image found open serves no more, however it came back: every healthy record of it goes, so neither the recovery after a
     // failed deploy nor a later restart picks it up unprobed.
-    if (verdict.unsafe) await ctx.db.query("update deploys set state = 'failed', detail = $3 where app = $1 and image = $2 and state = 'healthy'", [name, image, "answers without the platform's sign-in"]);
+    if (verdict.unsafe) {
+      await ctx.db.query("update deploys set state = 'failed', detail = $3 where app = $1 and image = $2 and state = 'healthy'", [name, image, "answers without the platform's sign-in"]);
+      // A deploy found open stops serving now, not when the rollback's image has been pulled and cuts over (`apps.stop` withdraws the route
+      // first). A rollback target found open is stopped by `retire`.
+      if (checks === "full") await ctx.host("apps.stop", { name, gen }).catch((err: unknown) => console.error(`apps: stopping ${name} generation ${gen} failed after its identity check failed`, err));
+    }
     return fail(verdict.why, true, verdict.hold);
   }
   await ctx.db.query("update deploys set state = 'healthy', detail = $3 where app = $1 and gen = $2", [name, gen, verdict?.note ?? null]);
@@ -185,6 +190,8 @@ async function postCheck(ctx: HostApi, name: string, mode: "full" | "identity", 
   const note = summary(result.checks);
   const hard = result.checks.find((c) => c.probe === "identity")?.findings.filter((f) => f.hard) ?? [];
   const open = hard.some((f) => f.verdict === "open" || f.verdict === "errored");
+  // Health decides a rollback target as it does a deploy: one that stopped answering between the route and the check is not healthy.
+  if (mode === "identity" && !open && result.checks.some((c) => c.probe === "health" && !c.ok)) return { ok: false, why: note };
   if (mode === "full") return result.checks.some((c) => !c.ok) ? { ok: false, why: note, ...(open ? { unsafe: true as const } : {}) } : { ok: true, note };
   if (open) return { ok: false, why: `${note}; stopped: it answers without the platform's sign-in, or its identity could not be confirmed`, unsafe: true, hold: "unsafe" };
   return hard.length ? { ok: false, why: `${note}; left running: the next attempt probes it again`, hold: "unconfirmed" } : { ok: true, note };

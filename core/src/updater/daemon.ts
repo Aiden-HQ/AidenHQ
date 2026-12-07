@@ -65,14 +65,25 @@ export function diskBytesAt(path: string): number | undefined {
 }
 
 /** The host-wide Docker caps an install sets only where `daemon.json` has none: live-restore (containers survive a daemon restart)
- * and a build-cache cap (`ceilingGb`, see buildCacheCeilingGb). An operator's own value is never replaced; the one value an earlier
- * release of this installer wrote itself (a 5 GB cap, which evicted shared base layers) is replaced. */
+ * and a build-cache cap (`ceilingGb`, see buildCacheCeilingGb). An operator's own value is never replaced (replaceOldCap). */
 export function mergeCaps(existing: string, ceilingGb: number): string {
+  return replaceOldCap(mergeCapsFresh(existing, ceilingGb), ceilingGb);
+}
+
+/** The one value an earlier release of this installer wrote itself (a 5 GB cap, which evicted shared base layers) becomes the ceiling; any
+ * other `builder` value is an operator's and stays. The text comes back unchanged when there is nothing to replace. */
+export function replaceOldCap(existing: string, ceilingGb: number): string {
+  const doc: unknown = existing.trim() ? JSON.parse(existing) : {};
+  if (typeof doc !== "object" || doc === null || Array.isArray(doc) || !("builder" in doc) || JSON.stringify(doc.builder) !== JSON.stringify(OLD_BUILDER)) return existing;
+  return `${JSON.stringify({ ...doc, builder: { gc: { enabled: true, defaultKeepStorage: `${ceilingGb}GB` } } }, null, 2)}\n`;
+}
+
+function mergeCapsFresh(existing: string, ceilingGb: number): string {
   const doc: unknown = existing.trim() ? JSON.parse(existing) : {};
   if (typeof doc !== "object" || doc === null || Array.isArray(doc)) throw new Error("daemon.json is not a JSON object");
   const cfg: Record<string, unknown> = { ...doc };
   if (!("live-restore" in cfg)) cfg["live-restore"] = true;
-  if (!("builder" in cfg) || JSON.stringify(cfg.builder) === JSON.stringify(OLD_BUILDER)) cfg.builder = { gc: { enabled: true, defaultKeepStorage: `${ceilingGb}GB` } };
+  if (!("builder" in cfg)) cfg.builder = { gc: { enabled: true, defaultKeepStorage: `${ceilingGb}GB` } };
   const text = `${JSON.stringify(cfg, null, 2)}\n`;
   return text === existing ? existing : text;
 }

@@ -146,3 +146,17 @@ test("setup reads the cap from the disk of Docker's configured data root", async
   await setup.dockerCaps(file);
   expect(JSON.parse(readFileSync(file, "utf8")).builder.gc.defaultKeepStorage).toBe(`${buildCacheCeilingGb(diskBytes(elsewhere))}GB`);
 });
+
+test("an update replaces the 5 GB cap an earlier installer wrote, and keeps an operator's own", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-daemon-old-"));
+  const daemonFile = join(dir, "daemon.json");
+  const host = () => dockerHost({ paths: { ...Paths, opt: dir }, exec: async () => ({ code: 0, out: "", err: "" }), daemonFile, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  let root = "/var/lib/docker";
+  while (!existsSync(root)) root = dirname(root);
+  writeFileSync(daemonFile, JSON.stringify({ builder: { gc: { enabled: true, defaultKeepStorage: "5GB" } } }));
+  expect(await host().applyDaemonConfig(RUNSC)).toBe(true);
+  expect(JSON.parse(readFileSync(daemonFile, "utf8")).builder.gc.defaultKeepStorage).toBe(`${buildCacheCeilingGb(diskBytes(root))}GB`);
+  writeFileSync(daemonFile, JSON.stringify({ builder: { gc: { enabled: true, defaultKeepStorage: "8GB" } } }));
+  await host().applyDaemonConfig(RUNSC);
+  expect(JSON.parse(readFileSync(daemonFile, "utf8")).builder.gc.defaultKeepStorage).toBe("8GB");
+});

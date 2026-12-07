@@ -26,8 +26,14 @@ const asked: Asked[] = [];
 let reply: (r: Asked) => { status: number; body: string; cut?: true } = () => ({ status: 200, body: '{"tools":[]}' });
 // The launcher cannot stop a container (docker is stuck).
 let stopFails = false;
+// What the launcher was asked, in order, and the image each generation runs; an image in `flaky` answers healthy to the first read after
+// its start (the route's) and not to the next (the check's).
+const ops: string[] = [];
+const flaky = new Set<string>();
 function fakePort(): AppPort {
   const now = new Map<string, AppStatus>();
+  const images = new Map<number, string>();
+  const reads = new Map<number, number>();
   return {
     async request(name, gen, r) {
       const a = { name, gen, method: r.method, path: r.path, headers: r.headers };
@@ -35,15 +41,21 @@ function fakePort(): AppPort {
       return { headers: { "content-type": "application/json" }, ...reply(a) };
     },
     async start(name, gen, spec) {
+      ops.push(`start ${gen}`);
+      images.set(gen, spec.image);
       const s: AppStatus = { gen, state: "running", healthy: true, restarts: 0, exitCode: null, oom: false, address: `10.232.0.2:${spec.port}`, startedAt: new Date().toISOString() };
       now.set(name, s);
       return s;
     },
-    async stop() {
+    async stop(_name, gen) {
+      ops.push(`stop ${gen}`);
       if (stopFails) throw new Error("docker is stuck");
     },
     async status(name) {
-      return now.get(name) ?? null;
+      const s = now.get(name);
+      if (!s || !flaky.has(images.get(s.gen) ?? "")) return s ?? null;
+      reads.set(s.gen, (reads.get(s.gen) ?? 0) + 1);
+      return { ...s, healthy: (reads.get(s.gen) ?? 0) < 2 };
     },
     async logs() {
       return "";
@@ -79,6 +91,8 @@ afterEach(async () => {
 
 async function world(o: { image?: boolean } = {}) {
   asked.length = 0;
+  ops.length = 0;
+  flaky.clear();
   stopFails = false;
   reply = () => ({ status: 200, body: '{"tools":[]}' });
   const official = mkdtempSync(join(tmpdir(), "ahq-apps-render-"));
@@ -284,6 +298,13 @@ test("app_check renders the declared pages and reads the declared agent paths, s
   h = w;
   await w.q(`update core.apps set decl = decl || '{"checks":{"render":["/","/audit"],"agent":["/api/agent/meta"]}}'::jsonb where workspace_id = $1 and name = 'site'`, [w.ws]);
   w.fake.answer((_job, input) => ({ probes: (input.probes as unknown[]).map(() => ({ status: 401 })), quality: null, pages: [{ path: "/", status: 200, contentType: "text/html" }, { path: "/audit", status: 404 }] }));
+  // A declared page the renderer began and never finished (no status, no error) did not answer: hard, not passed.
+  w.fake.answer((_job, input) => ({ probes: (input.probes as unknown[]).map(() => ({ status: 401 })), quality: null, pages: [{ path: "/", status: 200, contentType: "text/html" }, { path: "/audit" }] }));
+  reply = () => ({ status: 200, body: "{}" });
+  const silent = (await w.ok("app_check", { name: "site" })) as { checks: { probe: string; path: string; ok: boolean; findings: { what: string }[] }[] };
+  expect(silent.checks.filter((c) => !c.ok).map((c) => `${c.probe} ${c.path}: ${c.findings[0]?.what}`)).toEqual(["render /audit: the page didn't answer before the check ended"]);
+  asked.length = 0;
+  w.fake.answer((_job, input) => ({ probes: (input.probes as unknown[]).map(() => ({ status: 401 })), quality: null, pages: [{ path: "/", status: 200, contentType: "text/html" }, { path: "/audit", status: 404 }] }));
   reply = () => ({ status: 404, body: "" });
   const r = (await w.ok("app_check", { name: "site" })) as { ok: boolean; checks: { probe: string; path: string; ok: boolean; findings: { hard: boolean; what: string }[] }[] };
   expect(JSON.parse(w.fake.runs[0]?.input ?? "{}").pages).toEqual([{ path: "/" }, { path: "/audit" }]);
@@ -432,4 +453,26 @@ test("an image found open on a deploy is condemned with its older records: the r
   expect((await statuses(w)).filter((x) => x.includes("healthy")).map((x) => x.at(-1))).toEqual(["1", "3", "3"]);
   const record = JSON.stringify(await inDeploys(w, "detail"));
   expect(record).not.toContain("health?");
+}, 90_000);
+
+test("a rollback target that stops answering healthy between its route and its check is not healthy, and a deploy found open stops before the rollback starts", async () => {
+  const w = await world();
+  h = w;
+  await w.write("app_deploy", { name: "site", image: IMG("2") });
+  // The target's health read by the check fails: the rollback does not count as healthy.
+  flaky.add(IMG("1"));
+  const failed = await w.write("app_rollback", { name: "site" });
+  expect(failed).toMatchObject({ ok: false, detail: expect.stringContaining("checks failed (health") });
+  expect(await statuses(w)).toContain("3 rollback failed 1");
+  // A deploy that answers without sign-in is stopped (and unrouted) before the older image is started in its place.
+  flaky.clear();
+  let checked = 0;
+  w.fake.answer((_job, input) => {
+    const first = checked++ === 0;
+    return { probes: (input.probes as unknown[]).map((_p, i) => ({ status: first && i === 0 ? 200 : 401 })), quality: null, pages: [{ path: "/", status: 200, contentType: "text/html" }] };
+  });
+  ops.length = 0;
+  const open = await w.write("app_deploy", { name: "site", image: IMG("4") });
+  expect(open).toMatchObject({ ok: false, rolled_back: { healthy: true } });
+  expect(ops).toEqual(["start 5", "stop 5", "start 6"]);
 }, 90_000);
