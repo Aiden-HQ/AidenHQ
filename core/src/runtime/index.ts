@@ -44,7 +44,7 @@ export { CANARY_DISCOVERY, CANARY_SCRIPT } from "./canary.ts";
 export { authorize, checkRead, parseRoute, plainPath, type ApiDecl } from "./app-api.ts";
 // The launcher's deploy port, for the kernel entry to bind (only loop and runtime import the sandbox module).
 export { launcherApps, launcherClient, launcherJobs } from "../sandbox/index.ts";
-export { workerSourceCalls } from "./sources.ts";
+export { hostSources, workerSourceCalls, type DeclHost } from "./sources.ts";
 export { boxAppSessions } from "./app-sessions.ts";
 export { moduleFacts, securityPrsFrom } from "./codehost.ts";
 export { bindCheckFns, bindLocalRepoFns, recipeOf, type Checks } from "./checks.ts";
@@ -351,6 +351,10 @@ export async function startCore(
     bindPreviewHostFns(host, appsHost);
   }
   const srcCfg = deps.sources ?? (host && deps.modules ? { ws: host.registry.ws, vault: deps.modules.vault, calls: workerSourceCalls(host), loaded: [] } : undefined);
+  // `<module>/<source>` of each source whose declaration failed (a worker still starting): read again on a later reconcile pass.
+  const declFailed = new Set<string>();
+  const DECL_RETRY_MS = 30_000;
+  let lastDeclRetry = 0;
   const schemaDeps = srcCfg ? { databaseUrl: cfg.databaseUrl, admin: () => openStore(cfg, { role: "owner" }), store, vault: srcCfg.vault } : undefined;
   if (host && deps.apps && deps.modules && schemaDeps) {
     bindAppDataHostFns(host, { ws: host.registry.ws, store, vault: deps.modules.vault, port: deps.apps.port, reader: warehouseReader(schemaDeps) });
@@ -360,7 +364,7 @@ export async function startCore(
       const decl = await applySchema(schemaDeps, srcCfg.ws, l.module, l.decl);
       sourceList.set(decl.name, loadedSource(l.module, l, decl, l.listen ?? false));
     }
-    if (host && !deps.sources) for (const l of await hostSources(host, schemaDeps, srcCfg.ws)) sourceList.set(l.decl.name, l);
+    if (host && !deps.sources) for (const l of await hostSources(host, schemaDeps, srcCfg.ws, undefined, declFailed)) sourceList.set(l.decl.name, l);
     // The sources' views may have changed: every app login reads exactly its declared sources' views again.
     await host?.apps.reconcile();
   }
@@ -548,7 +552,8 @@ export async function startCore(
   };
 
   // A module the owner turned on or off: its subscriptions follow, and its sources where a source runner runs.
-  const modulesChanged = async (changed: string[]) => {
+  // `only`: just those `<module>/<source>` (a retry of declarations that failed): the module's other sources stay as they are.
+  const modulesChanged = async (changed: string[], only?: ReadonlySet<string>) => {
     if (!host) return;
     await syncSubscribers(store, host.registry.ws, host);
     if (deps.sources) return;
@@ -557,10 +562,12 @@ export async function startCore(
       if (waiting.length) console.error(`runtime: ${waiting.join(", ")} declare sources, but this kernel has no source runner (it started without a module host): they ingest from the next start`);
       return;
     }
-    for (const [k, s] of sourceList) if (changed.includes(s.module)) sourceList.delete(k);
+    if (only) for (const k of only) declFailed.delete(k);
+    else for (const n of changed) for (const k of declFailed) if (k.startsWith(`${n}/`)) declFailed.delete(k);
+    if (!only) for (const [k, s] of sourceList) if (changed.includes(s.module)) sourceList.delete(k);
     // A summon reaction stays only where it is one of this start's kernel receipts; a new one joins at the next start.
     const added: LoadedSource[] = [];
-    for (const l of await hostSources(host, schemaDeps, host.registry.ws, changed)) {
+    for (const l of await hostSources(host, schemaDeps, host.registry.ws, changed, declFailed, only)) {
       const { summon, ...rest } = l;
       // A reaction-less summon needs no receipt; a reaction must be one of this start's.
       const receipt = summon && reactionAllowed(host, l) && reactions(summon).every((react) => startReceipts.some((t) => t.connection === reactTarget(l.connection, react).connection && t.tool === reactTarget(l.connection, react).tool));
@@ -575,6 +582,8 @@ export async function startCore(
       await queueAccountSync(added, `enable:${crypto.randomUUID()}`);
       for (const l of added) if (l.webhook) console.error(`sources: ${l.decl.name}'s webhook route mounts at the next start`);
     }
+    // A recovered source's schema and views are now there to grant: every app login reads its declared sources again.
+    if (only && added.length) await host.apps.reconcile();
   };
   const router = startRouter({
     ...work,
@@ -599,6 +608,15 @@ export async function startCore(
         await reconcileSpend(store, deps.trueUp);
         await modulesLive?.kick();
         await w.reconcileSends();
+        if (declFailed.size && Date.now() - lastDeclRetry >= DECL_RETRY_MS) {
+          lastDeclRetry = Date.now();
+          const retry = new Set(declFailed);
+          await modulesChanged([...new Set([...retry].map((k) => k.split("/")[0] ?? ""))], retry).catch((err: unknown) => {
+              // Still pending: the pass that failed (a read, the account sync) is tried again as a whole.
+              for (const k of retry) declFailed.add(k);
+              console.error("sources: reading the failed declarations again failed", err);
+            });
+        }
         // A module the owner switched off or on: its apps' source grants and credentials follow on this pass (its app
         // calls stopped at once); hourly as well, as a backstop.
         if (host) {

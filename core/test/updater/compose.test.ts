@@ -174,6 +174,11 @@ test("the launcher joins the gate and Postgres (not the kernel) to every app's n
   expect(launcher.environment.LAUNCHER_APP_POOL).toBe("10.232.0.0/16");
 });
 
+test("the launcher's host package scan is told to leave the install's own folders out", () => {
+  const launcher = parse(renderCompose(m, exposures.local!, { launcher: true }, Paths)).services.launcher as unknown as { environment: Record<string, string> };
+  expect(launcher.environment.LAUNCHER_HOST_SKIP).toBe("/opt/aidenhq,/var/lib/aidenhq,/run/aidenhq");
+});
+
 test("an adapter module gets its workspace id and only its own secret files, under its transport service's name", () => {
   const adapterManifest = manifest({
     images: { ...m.images, "telegram-adapter": `ghcr.io/aiden-hq/aidenhq-telegram@${DIGEST}` },
