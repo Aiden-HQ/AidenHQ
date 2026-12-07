@@ -1,7 +1,7 @@
 // Pure: a parsed turn and the loop's counter → the next action. A stop here is a malfunction (output that never
 // parses), not a cap on agents: it fails loudly to the requester. A run that goes nowhere is the progress guard's.
 
-export const MALFORMED_MAX = 3;
+const MALFORMED_MAX = 3;
 
 /** A parsed turn; each call is run or rejected (`parse.ts` fills in what a call carries). */
 export type Parsed<C extends { kind: "run" | "reject" }> =

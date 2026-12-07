@@ -14,14 +14,14 @@ import { serveMcp, type ReadTools, type RenderResult } from "./tools.ts";
 // through the launcher (its key in `x-aidenhq-launcher`, else 403); every box route then verifies the box's sandbox
 // token against the row in its own transaction (else 401, with no detail). [R:core.box-token]
 
-export type SandboxRoute = {
+type SandboxRoute = {
   method: "GET" | "HEAD" | "POST";
   pattern: string;
   handler(req: Request, params: Record<string, string>): Promise<Response>;
   maxBody?: number;
   stream?: boolean;
 };
-export type SandboxDeps = {
+type SandboxDeps = {
   launcherKey(): string | undefined;
   read: Identity["readSandboxToken"];
   codeHost: CodeHost;

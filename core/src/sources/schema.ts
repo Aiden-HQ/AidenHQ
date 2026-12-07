@@ -265,7 +265,7 @@ function passwordOf(vault: Vault, key: string): string {
 }
 
 // The login a source's schema-scoped reads run as (`sources.read`): its owner role, with the vault's password.
-export async function schemaLogin(d: Pick<SchemaDeps, "databaseUrl" | "store" | "vault">, source: string): Promise<pg.Pool> {
+async function schemaLogin(d: Pick<SchemaDeps, "databaseUrl" | "store" | "vault">, source: string): Promise<pg.Pool> {
   return loginPool(d.databaseUrl, await ownerRole(d.store, source), passwordOf(d.vault, `sources/${schemaOf(source)}.pw`), 2);
 }
 

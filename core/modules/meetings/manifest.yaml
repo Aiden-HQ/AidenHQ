@@ -40,6 +40,7 @@ agents:
     title: Meeting notes and your action items from them.
     description: "Meeting notes from Google Meet transcripts and Gemini notes documents: matches them to the calendar, publishes the notes, and files the owner's own action items as deduplicated tasks."
     reports_to: chief-of-staff
+    web_search: disabled # reads untrusted transcripts, like Intake: no web out
     teammate:
       job: Meeting notes
       sample: "Leadership sync: 4 actions, 2 are yours, due Friday."

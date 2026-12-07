@@ -5,15 +5,16 @@ import pg from "pg";
 import { z } from "zod";
 import { loadConfig } from "../src/config/index.ts";
 import { AgentId, AttemptId, TaskId, UserId, WorkspaceId, type Actor } from "../src/kinds/index.ts";
-import { createLoop, loadPrompts, PROMPTS_DIR, type SkillIndex } from "../src/loop/index.ts";
+import { createLoop, loadPrompts, PROMPTS_DIR, type Deploy, type SkillIndex } from "../src/loop/index.ts";
 import { Turn, type Models } from "../src/models/index.ts";
 import { startCore } from "../src/runtime/index.ts";
 import { migrate, openStore } from "../src/store/index.ts";
 import { assign, comment, createAgent, createTask, enqueue, type W } from "../src/work/index.ts";
-import type { Executor, ToolPorts } from "../src/writes/index.ts";
+import type { Executor, ToolPorts, ToolResult } from "../src/writes/index.ts";
 import { createdBy, legacyNumber, sized, tapeTasks, taskAt, type EvalCase, type Store, type StoreRead, type TapeCall, type TaskSeen } from "./cases.ts";
 import type { ModuleTool, ShippedAgent } from "./schemas.ts";
-import { action, sideEffect, toolMap, writes } from "./tool-map.ts";
+import { answers, callSubjects, GITHUB_CONNECTIONS, latestObject, recordedRead, type StoredGithub } from "./github.ts";
+import { action, readsOnly, sideEffect, toolMap, writes } from "./tool-map.ts";
 
 // Tape replay: the real loop on a disposable Postgres through `startCore`, with connection reads served from the
 // recorded tape and connection writes recorded as outcomes, never sent. Core tools run for real on the replay's tasks.
@@ -121,8 +122,12 @@ type ReplayDeps = {
   // Every read the store recorded, with its time: a read the case's own tape lacks is served the same read as recorded last
   // at or before the case (a chat's info, Intake's rules, a thread another batch read).
   reads?: ReadonlyMap<string, readonly StoreRead[]>;
+  // Every GitHub read the store recorded, keyed by its object: a GitHub read the case's tape lacks is answered from a recording of the same object.
+  github?: readonly StoredGithub[];
   // The tools offered to the replayed agent: legacy name → argument examples.
   tools: ReadonlyMap<string, readonly unknown[]>;
+  // The tools legacy recorded as writes (`<connection>.<tool>`): writes here too, whatever their verb.
+  wrote?: ReadonlySet<string>;
   // The modules' real tool declarations by `<connection>.<tool>`: a tool the tape names that is declared here is offered with them; any other with a schema inferred from the tape.
   declared?: ReadonlyMap<string, ModuleTool>;
   // The core tools the agent's module grants it (`fleet_status`, `change_settings`, …): granted in the replay as in the core.
@@ -186,6 +191,48 @@ function latest(list: readonly StoreRead[] | undefined, at: number, tool: string
 }
 
 
+// The issue or PR number a read asks about (`number`, or the last number in its `url`/`ref`), if it names one.
+const numberOf = (args: unknown): string | undefined => {
+  const a = z.looseObject({ number: z.union([z.number(), z.string()]).optional(), url: z.string().optional(), ref: z.string().optional() }).catch({}).parse(args);
+  return a.number !== undefined ? String(a.number) : /(\d+)\D*$/.exec(a.url ?? a.ref ?? "")?.[1];
+};
+/** A recorded shell read answers a read of a numbered issue or PR only when its command names that number. */
+const namesSame = (args: unknown, recorded: unknown) => {
+  const n = numberOf(args);
+  return n === undefined || new RegExp(`(^|\\D)${n}(\\D|$)`).test(JSON.stringify(recorded ?? ""));
+};
+
+// Legacy operator posts (an operator's session writing with the owner's key) carried `<!-- aidenhq-from:operator -->`, which the
+// recordings strip; their visible signature line is left, so the replay puts the marker back as the core would receive it.
+const OPERATOR_SIGNED = /\(Sent by [^()\n]+, [^()\n]+'s operator, on (?:his|her|their) behalf\.\)\s*$/;
+export const operatorMarked = (text: string) => (OPERATOR_SIGNED.test(text) ? `${text}\n\n<!-- aidenhq-from:operator -->` : text);
+
+// Legacy's read of the live generations (the Fleet Steward's), whose recordings answer the core's `fleet_status` deploy.
+const LEGACY_DEPLOY = "fleet_steward.fleet_generation_status";
+// Read field by field rather than parsed whole: a long recording was cut before its end. The newest generations come first.
+const GENERATION = /\{"n":(\d+),"at":"([^"]+)","product":"([0-9a-f]+)","health":"(\w+)","reason":(null|"(?:[^"\\]|\\.)*")/g;
+/** A recorded legacy generation read as the core's deploy: the running release is the newest generation that is live or going
+ * live (a refused or failed apply never switched the product), while the newest apply says the phase, health and last error. */
+export function deployOf(recorded: string): Deploy | undefined {
+  const all = [...recorded.matchAll(GENERATION)];
+  const [top, before] = all.filter((m) => m[4] === "good" || m[4] === "pending");
+  const last = all[0];
+  if (!top || !last) return undefined;
+  const pin = /"pin":"([0-9a-f]+)"/.exec(recorded)?.[1] ?? null;
+  const product = top[3] ?? "";
+  const reason = last[5] && last[5] !== "null" ? z.string().catch("").parse(JSON.parse(last[5])) : null;
+  return {
+    release: `generation ${top[1]}`,
+    product,
+    healthy: last[4] === "good",
+    phase: last[4] ?? "unknown",
+    since: last[2] ?? null,
+    previous: before ? `generation ${before[1]}` : null,
+    update_waiting: pin && pin !== product ? { release: "pinned", product: pin } : null,
+    last_error: reason,
+  };
+}
+
 /** A running replay world: one database, one core, one replayed agent, its standing or case tasks. */
 async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; clock: { at: number } }) {
   const db = await d.databases.create();
@@ -212,49 +259,73 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     // Only this case's turns: those since it started.
     current.turnsBefore.push(new Set((await q("select work_item || '/' || step as k from core.model_outputs where at >= $1", [current.started])).map((r) => String(r.k))));
   };
-  const served = (connection: string, tool: string, args: unknown, sizes: boolean) => {
+  const served = (connection: string, tool: string, args: unknown, read: boolean) => {
     const want = canonicalJson(sized(args));
     const exactly = canonicalJson(args ?? null);
     const unused = (match: "exact" | "sized" | "shell") =>
       current.tape.findIndex((c, i) => {
         const m = toolMap(c.tool, c.args);
-        if (match === "shell") return m.kind === "shell_read" && m.reads.filter((r) => r.connection === connection && r.tool === tool).length > (current.uses.get(`${i}:${connection}.${tool}`) ?? 0);
+        if (match === "shell") return m.kind === "shell_read" && m.reads.filter((r) => r.connection === connection && r.tool === tool).length > (current.uses.get(`${i}:${connection}.${tool}`) ?? 0) && namesSame(args, c.args);
         const same = match === "exact" ? canonicalJson(c.args ?? null) === exactly : canonicalJson(sized(c.args)) === want;
         return m.kind === "connection" && m.connection === connection && m.tool === tool && !current.uses.has(`${i}`) && same;
       });
-    // The same call first, then one that differs only in sizing (a read); else a shell read of that tool (`gh`), whose
-    // output answers it whatever the arguments (once per read it made).
+    // A GitHub read of an object the tape recorded under any GitHub tool or `gh` command: the best fitting recording that did
+    // not fail (the same tool first, then a shell read), reusable since several tools ask about one object.
+    const object = () => {
+      const subjects = read && GITHUB_CONNECTIONS.has(connection) && !writes(connection, tool, args) ? callSubjects(tool, args) : [];
+      let best = -1;
+      let bestRank = 3;
+      if (subjects.length) {
+        current.tape.forEach((c, i) => {
+          const g = c.error || c.result === undefined ? undefined : recordedRead(c);
+          const rank = g ? answers(g, connection, tool, subjects) : undefined;
+          if (rank !== undefined && rank < bestRank) [best, bestRank] = [i, rank];
+        });
+      }
+      return best;
+    };
+    // The same call first, then one that differs only in sizing (a read), then the same object; else a shell read of that tool
+    // (`gh`), whose output answers it whatever the arguments (once per read it made).
     const exact = (() => {
       const e = unused("exact");
-      return e >= 0 || !sizes ? e : unused("sized");
+      return e >= 0 || !read ? e : unused("sized");
     })();
+    const same = exact >= 0 ? -1 : object();
+    if (same >= 0) return current.tape[same];
     const at = exact >= 0 ? exact : unused("shell");
     if (at < 0) return undefined;
     const key = exact >= 0 ? `${at}` : `${at}:${connection}.${tool}`;
     current.uses.set(key, (current.uses.get(key) ?? 0) + 1);
     return current.tape[at];
   };
+  // A read as the replay answers it: the case's own tape, an inline batch read, then the store's recording, else not_recorded.
+  const serveRead = async (c: { connection: string; tool: string; args: unknown }): Promise<ToolResult> => {
+    const hit = served(c.connection, c.tool, c.args, true);
+    // The legacy agent read its batch by id; the new core delivers it inline, and these reads return that delivery.
+    const inline = await INLINE_READS[`${c.connection}.${c.tool}`]?.(current.batch, q);
+    if (inline !== undefined) return { kind: "ok", result: inline };
+    const stored = hit ? undefined : latest(d.reads?.get(`${c.connection}.${c.tool}`), o.clock.at, c.tool, c.args);
+    if (stored !== undefined) return { kind: "ok", result: stored };
+    const name = `${c.connection}.${c.tool}`;
+    if (!hit) {
+      current.misses.push(name);
+      await unanswered(name, "not_recorded");
+      return { kind: "failed", error: "not_recorded" };
+    }
+    if (hit.error) await unanswered(name, "failed");
+    return hit.error ? { kind: "failed", error: hit.error } : { kind: "ok", result: hit.result ?? "" };
+  };
   const ports: ToolPorts = {
     prepare: async (_ref, c) => ({ args: c.args }),
-    async read(_ref, c) {
-      const hit = served(c.connection, c.tool, c.args, true);
-      // The legacy agent read its batch by id; the new core delivers it inline, and these reads return that delivery.
-      const inline = await INLINE_READS[`${c.connection}.${c.tool}`]?.(current.batch, q);
-      if (inline !== undefined) return { kind: "ok", result: inline };
-      const stored = hit ? undefined : latest(d.reads?.get(`${c.connection}.${c.tool}`), o.clock.at, c.tool, c.args);
-      if (stored !== undefined) return { kind: "ok", result: stored };
-      const name = `${c.connection}.${c.tool}`;
-      if (!hit) {
-        current.misses.push(name);
-        await unanswered(name, "not_recorded");
-        return { kind: "failed", error: "not_recorded" };
-      }
-      if (hit.error) await unanswered(name, "failed");
-      return hit.error ? { kind: "failed", error: hit.error } : { kind: "ok", result: hit.result ?? "" };
-    },
+    read: (_ref, c) => serveRead(c),
   };
   const executor: Executor = {
     async execute(w) {
+      // An HTTP-style tool that also writes (`app_api`) called with GET or HEAD only reads: it is served as a read, never an outcome.
+      if (readsOnly(w.args)) {
+        const r = await serveRead(w);
+        return r.kind === "ok" ? { outcome: "delivered", result: r.result } : { outcome: "failed", error: "error" in r ? r.error : "not_recorded" };
+      }
       current.writes.push({ connection: w.connection, tool: w.tool, args: w.args });
       const hit = served(w.connection, w.tool, w.args, false);
       return { outcome: "delivered", result: hit?.result ?? "recorded" };
@@ -278,7 +349,20 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   const replayed = { id: "", armed: false };
   const core = await startCore(loadConfig({ DATABASE_URL: db.url }), {
     loop: (x) => {
-      const built = loop.build(x);
+      // The live deploy is the legacy generation read nearest the case: its own tape's, else the store's in the hour before.
+      const built = loop.build({
+        ...x,
+        deploy: async () => {
+          // Never a later recording: the next generation is the future at this point.
+          const before = (d.reads?.get(LEGACY_DEPLOY) ?? []).filter((r) => r.at <= o.clock.at).sort((a, b) => a.at - b.at);
+          const newest = current.tape.findLast((c) => c.tool === LEGACY_DEPLOY && c.result !== undefined)?.result ?? before.findLast((r) => r.at >= o.clock.at - FRESH_MS)?.result;
+          // Legacy's "unchanged since …" confirms its last full answer still holds then: the newest full one before the case.
+          const deploy = newest === undefined ? undefined : (deployOf(newest) ?? (/"unchanged":\s*true/.test(newest) ? before.map((r) => deployOf(r.result)).findLast((x) => x !== undefined) : undefined));
+          if (deploy) return deploy;
+          await unanswered("core.fleet_status.deploy", "not_recorded");
+          throw new Error("not_recorded");
+        },
+      });
       return { ...built, body: (a) => (a.agent === replayed.id && replayed.armed ? built.body(a) : Promise.resolve({})) };
     },
     secret: () => randomBytes(24).toString("hex"),
@@ -303,7 +387,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     const real = d.declared?.get(name);
     await q(
       "insert into core.tools (workspace_id, connection, tool, access, description, input_schema, fenced) values ($1, $2, $3, $4, $5, $6, true) on conflict do nothing",
-      [ws, connection, tool, writes(tool) ? "write" : "read", real?.description || `${connection} ${tool}`, real?.schema ?? inferSchema(examples)],
+      [ws, connection, tool, writes(connection, tool) || d.wrote?.has(name) ? "write" : "read", real?.description || `${connection} ${tool}`, real?.schema ?? inferSchema(examples)],
     );
     await q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, $4) on conflict do nothing", [ws, agent, connection, tool]);
   }
@@ -608,7 +692,7 @@ export async function replayAiden(d: ReplayDeps, c: EvalCase): Promise<AidenRepl
     // Words and notices are the task's newest comments; a module's notice comes from outside, like any connector's.
     const notice: Actor = { kind: "connector", connection: "module", externalId: "notice", attestedOwner: false };
     for (const n of c.inputs) {
-      if (n.kind === "owner" || n.kind === "agent" || n.kind === "notice") await w.tx((x) => comment(x, task, { body: n.text ?? "", by: n.kind === "owner" ? ownerActor : n.kind === "notice" ? notice : other }));
+      if (n.kind === "owner" || n.kind === "agent" || n.kind === "notice") await w.tx((x) => comment(x, task, { body: n.kind === "owner" ? operatorMarked(n.text ?? "") : (n.text ?? ""), by: n.kind === "owner" ? ownerActor : n.kind === "notice" ? notice : other }));
     }
     // Handed over as the core hands it: by the owner, a schedule's run, or the system for a module's task. Then what woke it
     // as the core delivers it: the agent's own reminder coming due, or its blocker closing.

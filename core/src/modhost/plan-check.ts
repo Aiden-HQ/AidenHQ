@@ -4,6 +4,7 @@ import PostalMime, { type Address } from "postal-mime";
 import webpush from "web-push";
 import { z } from "zod";
 import { hostMatches } from "./host-api.ts";
+import { errText, isMap } from "../kinds/index.ts";
 
 // The kernel's trusted side of a planned write ([R:core.one-executor]): what a module's `plan:` returned is checked
 // against the signed logical arguments before anything is stored, by decoding each request with the tool's declared
@@ -96,7 +97,6 @@ const StoredRequest = z.union([PlanRequest, z.strictObject({ webpush: Webpush })
 export const Rendered = z.strictObject({ requests: z.array(StoredRequest).min(1) });
 export type Rendered = z.infer<typeof Rendered>;
 
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const scalar = (v: unknown): v is string | number | boolean => typeof v === "string" || typeof v === "number" || typeof v === "boolean";
 const header = (h: Record<string, string> | undefined, name: string) => Object.entries(h ?? {}).find(([k]) => k.toLowerCase() === name)?.[1];
 
@@ -207,7 +207,7 @@ async function decode(v: Verify, req: PlanRequest, raw: string | undefined = typ
     try {
       return { mime: await PostalMime.parse(raw) };
     } catch (err) {
-      return `the message could not be read: ${err instanceof Error ? err.message : String(err)}`;
+      return `the message could not be read: ${errText(err)}`;
     }
   };
   switch (format) {

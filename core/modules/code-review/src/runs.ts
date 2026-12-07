@@ -10,6 +10,7 @@ import { readSetting } from "./settings.ts";
 import { LINE, postOf } from "./post.ts";
 import { isCall, statusCall, type CallEffect } from "./status.ts";
 import { failRun, recordReview, type Tx } from "./state.ts";
+import { toldAsks, type Comment } from "./asks.ts";
 
 const CHECK = "code-review";
 // A run claimed but never given its check (the worker stopped between the two) is claimed again after this long.
@@ -36,7 +37,7 @@ function shards(findings: unknown[]): Record<string, string> {
   return Object.fromEntries(out.map((l, i) => [i ? `previous_${"bcdef"[i - 1] ?? ""}` : "previous", JSON.stringify(i ? { findings: l } : { findings: l, cut })]));
 }
 
-type RunRow = { id: string; repo: string; number: number; head: string; kind: string; engine: string; model: string; effort: string; mandatory: boolean; why: string | null; base_sha: string | null; base_ref: string; intent: string };
+type RunRow = { id: string; repo: string; number: number; head: string; kind: string; engine: string; model: string; effort: string; mandatory: boolean; why: string | null; base_sha: string | null; base_ref: string; intent: string; focus: string };
 
 /** The check's spec (every declared field, each a string of its kind): a PR's change against its base, or a whole tree for an audit. */
 async function specOf(tx: Tx, ctx: HostApi, r: RunRow): Promise<Record<string, string>> {
@@ -56,14 +57,14 @@ async function specOf(tx: Tx, ctx: HostApi, r: RunRow): Promise<Record<string, s
     : (
         await tx.query(
           `select f.id, f.severity, f.path, f.line, f.title, f.why, f.evidence, (f.severity = 'important' and x.mandatory and x.posted = 'posted') as gating
-           from findings f join runs x on x.id = f.run where f.repo = $1 and f.number = $2 and f.outcome is null order by f.id`,
+           from findings f join runs x on x.id = f.run where f.repo = $1 and f.number = $2 and f.outcome is null and x.posted is distinct from 'refused' order by f.id`,
           [r.repo, r.number],
         )
       ).rows;
   return {
     base, run: r.id, incremental_from: base, pr: tree ? "" : String(r.number), target: tree ? "tree" : "pr", option: lens ? "" : target, lens,
     combo: JSON.stringify({ engine: r.engine, model: r.model, effort: r.effort, ignore: entry?.ignore ?? [], max_nits: entry?.max_nits ?? 5, mandatory: r.mandatory }),
-    focus: "", intent: tree ? "" : r.intent.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, " ").slice(0, 2000), threads: "", area: "{}", area_map: "{}", unseen: "{}", ...shards(open),
+    focus: tree ? "" : r.focus.slice(0, 300), intent: tree ? "" : r.intent.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, " ").slice(0, 2000), threads: "", area: "{}", area_map: "{}", unseen: "{}", ...shards(open),
   };
 }
 
@@ -87,11 +88,11 @@ export async function startQueued(ctx: HostApi, position?: string): Promise<{ he
         `update runs set status = 'running', started_at = now() where id in (
            select r.id from runs r where r.check_id is null and (r.status = 'queued' or (r.status = 'running' and r.started_at < now() - interval '${STRANDED}'))
            order by r.created_at limit 20 for update skip locked)
-         returning id, repo, number, head, kind, engine, model, effort, mandatory, why, (select base_sha from prs p where p.repo = runs.repo and p.number = runs.number) as base_sha,
-           (select base_ref from prs p where p.repo = runs.repo and p.number = runs.number) as base_ref,
+         returning id, repo, number, head, kind, engine, model, effort, mandatory, why, focus, (select base_sha from prs p where p.repo = runs.repo and p.number = runs.number) as base_sha,
+           coalesce(runs.base_ref, (select base_ref from prs p where p.repo = runs.repo and p.number = runs.number)) as base_ref,
            (select intent from prs p where p.repo = runs.repo and p.number = runs.number) as intent`,
       )
-    ).rows.map((x): RunRow => ({ id: text(x.id), repo: text(x.repo), number: Number(x.number), head: text(x.head), kind: text(x.kind), engine: text(x.engine), model: text(x.model), effort: text(x.effort), mandatory: x.mandatory === true, why: typeof x.why === "string" ? x.why : null, base_sha: typeof x.base_sha === "string" ? x.base_sha : null, base_ref: text(x.base_ref), intent: typeof x.intent === "string" ? x.intent : "" })),
+    ).rows.map((x): RunRow => ({ id: text(x.id), repo: text(x.repo), number: Number(x.number), head: text(x.head), kind: text(x.kind), engine: text(x.engine), model: text(x.model), effort: text(x.effort), mandatory: x.mandatory === true, why: typeof x.why === "string" ? x.why : null, base_sha: typeof x.base_sha === "string" ? x.base_sha : null, base_ref: text(x.base_ref), intent: typeof x.intent === "string" ? x.intent : "", focus: typeof x.focus === "string" ? x.focus : "" })),
   );
   const heads: Head[] = [], posts: CallEffect[] = [];
   for (const r of claimed) {
@@ -123,7 +124,7 @@ async function settle(ctx: HostApi, run: { id: string; repo: string; number: num
   const result = isMap(view) && isMap(view.result) && typeof view.result.result === "string" ? view.result.result : undefined;
   // Only a run still waiting on its check fails: one the other path (the event, or the start after a late link) settled stays.
   const fail = async (why: string) => {
-    await ctx.db.tx((tx) => tx.query("update runs set status = 'failed', why = $2, ended_at = now() where id = $1 and status = 'running'", [run.id, why.slice(0, 500)]));
+    await ctx.db.tx((tx) => tx.query("update runs set status = 'failed', why = $2, ended_at = now() where id = $1 and status = 'running' and check_id = $3", [run.id, why.slice(0, 500), run.check]));
     return [];
   };
   if (!isMap(receipt)) return fail("the review check ended with no receipt");
@@ -141,8 +142,8 @@ async function settle(ctx: HostApi, run: { id: string; repo: string; number: num
   const done = await ctx.db.tx(async (tx) => {
     // A result that finishes after the PR moved on files its findings but closes none: a newer head may have brought one back.
     const current = run.number === 0 || (await tx.query("select head from prs where repo = $1 and number = $2", [run.repo, run.number])).rows[0]?.head === run.head;
-    await recordReview(tx, run.id, review, { closes: current });
-    await tx.query("update runs set receipt = $2 where id = $1", [run.id, JSON.stringify(receipt)]);
+    await recordReview(tx, run.id, review, { closes: current, check: run.check });
+    await tx.query("update runs set receipt = $2 where id = $1 and check_id = $3", [run.id, JSON.stringify(receipt), run.check]);
     // A review that withheld important findings did not finish (recordReview fails it): there is nothing to post.
     return (await tx.query("select status from runs where id = $1", [run.id])).rows[0]?.status === "done";
   });
@@ -157,9 +158,9 @@ async function owedPost(ctx: HostApi, run: string, position: string): Promise<Ca
 }
 
 /** `check.finished` (the kernel's, a trigger only): each of this module's runs whose check it names is settled from the kernel's record. */
-export async function onCheckFinished(input: unknown, ctx: HostApi): Promise<CallEffect[]> {
+export async function onCheckFinished(input: unknown, ctx: HostApi): Promise<(CallEffect | Comment)[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isMap) : [];
-  const out: CallEffect[] = [];
+  const out: (CallEffect | Comment)[] = [];
   for (const e of events) {
     const position = text(e.position);
     const check = isMap(e.body) ? text(e.body.sandbox) : "";
@@ -185,6 +186,6 @@ export async function onCheckFinished(input: unknown, ctx: HostApi): Promise<Cal
   }
   const last = events.at(-1) ? text(events.at(-1)?.position) || undefined : undefined;
   const started = await startQueued(ctx, last);
-  out.push(...started.posts, ...(await statusFor(ctx, started.heads, last)));
+  out.push(...started.posts, ...(await statusFor(ctx, started.heads, last)), ...(await toldAsks(ctx, events.map((e) => text(e.position)).filter(Boolean))));
   return out;
 }

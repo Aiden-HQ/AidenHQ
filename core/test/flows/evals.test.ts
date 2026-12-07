@@ -4,11 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildCases, createdBy, parsePrompt, profileOf, readStore, tapeTasks, taskAt, taskRefs, vocabulary, type EvalCase } from "../../evals/cases.ts";
 import { textFree } from "../../evals/report.ts";
-import { agentGrants, defaultGrants, moduleTools } from "../../evals/schemas.ts";
+import { answers, callSubjects, latestObject, recordedRead, shellSubjects } from "../../evals/github.ts";
+import { agentGrants, checkIns, defaultGrants, moduleTools } from "../../evals/schemas.ts";
 import { evalModels, offered, runEval } from "../../evals/run.ts";
 import { effectHolds, intakeReferences, scoreIntake, type ItemRef } from "../../evals/score.ts";
-import { evalDatabases, replayAiden, replayIntake, type IntakeReplay } from "../../evals/tape.ts";
-import { action, coverage, effectful, sideEffect, toolMap } from "../../evals/tool-map.ts";
+import { deployOf, evalDatabases, operatorMarked, replayAiden, replayIntake, type IntakeReplay } from "../../evals/tape.ts";
+import { action, coverage, effectful, SAME_ANSWER, sideEffect, toolMap } from "../../evals/tool-map.ts";
 import { OPENROUTER_PICKS } from "../../src/models/index.ts";
 import { answer, fakeServer, fnCall, type Reply } from "../fake-openrouter.ts";
 
@@ -267,7 +268,8 @@ test("the tool map and the prompt parser", () => {
   expect(toolMap("paperclip_tasks.task_team", {})).toEqual({ kind: "core", tool: "team" });
   expect(toolMap("shell", { cmd: "cat /codex-home/skills/triage/references/slack.md" })).toEqual({ kind: "core", tool: "skill_read" });
   const shell = (cmd: string) => toolMap("shell", { cmd });
-  const read = (tool: string, connection = "github_official") => ({ kind: "shell_read" as const, reads: [{ connection, tool }] });
+  // A github_official read also answers the github module's reads of the same question.
+  const read = (tool: string, connection = "github_official") => ({ kind: "shell_read" as const, reads: [{ connection, tool }, ...(connection === "github_official" ? (SAME_ANSWER[tool] ?? []).map((t) => ({ connection: "github", tool: t })) : [])] });
   // `gh` reads go to the github module's tools; the plumbing around them (env, cd, date, loops, pipes, redirects) is ignored.
   expect(shell("GH_REPO=x gh pr list --state open")).toEqual(read("list_pull_requests"));
   expect(shell("cd /work && date -u; for n in 1 2; do gh -R o/r pr view $n --json files 2>&1 | head -5; done")).toEqual(read("pull_request_read"));
@@ -289,7 +291,7 @@ test("the tool map and the prompt parser", () => {
   expect(shell("gh api repos/o/r/issues/1/labels -f 'labels[]=x'")).toEqual({ kind: "unmapped", why: "shell:gh_write" });
   expect(shell("gh api graphql -f query='mutation { x }'")).toEqual({ kind: "unmapped", why: "shell:gh_write" });
   expect(shell("gh pr merge 3")).toEqual({ kind: "unmapped", why: "shell:gh" });
-  expect(shell("cd /repo && gh pr view 1 && rg -n foo src")).toEqual({ kind: "shell_read", reads: [{ connection: "github_official", tool: "pull_request_read" }, { connection: "github_official", tool: "search_code" }] });
+  expect(shell("cd /repo && gh pr view 1 && rg -n foo src")).toEqual({ kind: "shell_read", reads: [...read("pull_request_read").reads, { connection: "github_official", tool: "search_code" }] });
   expect(shell("cd /repo && git push origin main")).toEqual({ kind: "unmapped", why: "shell:git" });
   expect(shell("curl -s https://example.com")).toEqual({ kind: "unmapped", why: "shell:curl" });
   expect(toolMap("paperclip_tasks.task_cancel", {})).toEqual({ kind: "core", tool: "task_close" });
@@ -351,7 +353,7 @@ test("the tool map and the prompt parser", () => {
   // A shell read is offered as the github tool, with no argument shapes of its own.
   const store = { jobs: [{ day: "d", rec: { input: { agent: "chief-of-staff" }, expected: { tape: [{ i: 0, tool: "shell", args: { cmd: "gh pr list" } }, { i: 1, tool: "slack.slack_read_thread", args: { thread: "T" } }] } } }] };
   // as: a store of the two fields `vocabulary` reads
-  expect([...vocabulary(store as never, "chief-of-staff")]).toEqual([["github_official.list_pull_requests", []], ["slack.slack_read_thread", [{ thread: "T" }]]]);
+  expect([...vocabulary(store as never, "chief-of-staff")]).toEqual([["github_official.list_pull_requests", []], ["github.github_search_issues", []], ["slack.slack_read_thread", [{ thread: "T" }]]]);
   const p = parsePrompt(aidenPrompt("Go ahead."));
   expect(p).toMatchObject({ ownerName: "Pat", number: 7, title: "Plan the offsite", body: "Find a venue for twelve.", owner: ["Go ahead."] });
   expect(p.thread.map((l) => [l.who, l.text])).toEqual([
@@ -660,3 +662,132 @@ test("a stub becomes the recorded task once a later batch reads it, and a read a
     await or.stop();
   }
 }, 120_000);
+
+test("a GitHub read is keyed by its object: repo case, owner and repo, URLs, loops and searches", () => {
+  const key = (tool: string, args: unknown) => callSubjects(tool, args).map((x) => `${x.kind}:${x.repo}:${x.id}`);
+  expect(key("pr_state", { repo: "Aiden-HQ/AidenHQ", number: 5 })).toEqual(["num:aiden-hq/aidenhq:5"]);
+  expect(key("pull_request_read", { owner: "aiden-hq", repo: "aidenhq", pullNumber: 5 })).toEqual(["num:aiden-hq/aidenhq:5"]);
+  expect(key("github_pr_files", { url: "https://github.com/Aiden-HQ/AidenHQ/pull/5" })).toEqual(["num:aiden-hq/aidenhq:5"]);
+  expect(key("github_pr_files", { url: "aiden-hq/aidenhq#5", offset: 7 })).toEqual(["num:aiden-hq/aidenhq:5?offset=7"]);
+  expect(key("get_commit", { owner: "o", repo: "r", sha: "ABCDEF1234567890" })).toEqual(["sha:o/r:abcdef1"]);
+  expect(key("github_job_log", { repo: "o/r", job_id: 77, full: true })).toEqual(["job:o/r:77?full"]);
+  expect(key("get_file_contents", { owner: "o", repo: "r", path: "/a/b.ts", ref: "main" })).toEqual(["file:o/r:a/b.ts?ref=main"]);
+  expect(key("github_search_issues", { query: "repo:O/R is:pr flaky ci", limit: 3 })).toEqual(["search:o/r:is:pr flaky ci"]);
+  expect(key("github_search_issues", { query: "flaky" })).toEqual(["search::flaky"]);
+  expect(key("github_issue_read", { issue: "null", number: "null", repo: "o/r" })).toEqual([]);
+  const shell = (cmd: string) => shellSubjects(cmd).map((x) => `${x.kind}:${x.repo}:${x.id}`);
+  expect(shell("gh -R Aiden-HQ/AidenHQ pr view 5 --json state | jq .state")).toEqual(["num:aiden-hq/aidenhq:5"]);
+  expect(shell("for n in 1 2; do gh -R o/r pr view $n --json state; done; gh -R o/r issue view 3")).toEqual(["num:o/r:1", "num:o/r:2", "num:o/r:3"]);
+  expect(shell("gh pr view $n")).toEqual([]);
+  expect(shell("GH_REPO=O/R gh api repos/O/R/contents/a/b.ts?ref=x --jq .content | base64 -d")).toEqual(["file:o/r:a/b.ts?ref=x"]);
+  expect(shell("gh api repos/o/r/commits/ABCDEF1234/check-runs")).toEqual(["sha:o/r:abcdef1"]);
+  expect(shell("gh -R o/r run view 9 --log-failed")).toEqual(["run:o/r:9"]);
+  expect(shell("gh api 'search/issues?q=repo:o/r+flaky+ci'")).toEqual(["search:o/r:flaky ci"]);
+  expect(shell("gh -R o/r issue list --search 'flaky ci'")).toEqual(["search:o/r:flaky ci"]);
+  // A write is never a read of its object.
+  expect(shell("gh -R o/r pr merge 5")).toEqual([]);
+  // Any tool answers for the object (the same tool best); a search by its words, never an empty or unrelated one.
+  const rec = recordedRead({ tool: "shell", args: { cmd: "gh -R Aiden-HQ/AidenHQ pr view 5" } });
+  const want = callSubjects("pr_state", { repo: "aiden-hq/aidenhq", number: 5 });
+  expect(rec && answers(rec, "github", "pr_state", want)).toBe(1);
+  expect(rec && answers(rec, "github", "pr_state", callSubjects("pr_state", { repo: "aiden-hq/aidenhq", number: 6 }))).toBeUndefined();
+  const search = recordedRead({ tool: "github.github_search_issues", args: { query: "repo:o/r flaky ci is:issue" } });
+  const asks = (query: string) => search && answers(search, "github_official", "search_issues", callSubjects("search_issues", { query }));
+  expect(asks("flaky ci repo:o/r is:issue")).toBe(2);
+  expect(asks("repo:o/r flaky is:issue")).toBe(2);
+  expect(asks("repo:o/r flaky is:open")).toBeUndefined();
+  expect(asks("repo:o/r flaky")).toBeUndefined();
+  expect(asks("repo:o/r unrelated")).toBeUndefined();
+  expect(asks("repo:other/r flaky ci")).toBeUndefined();
+  expect(asks("repo:o/r is:issue")).toBeUndefined();
+  // A page, a revision or a window of an object is its own read.
+  expect(key("github_pr_files", { repo: "o/r", number: 5, patches: true })).toEqual(["num:o/r:5?patches"]);
+  expect(key("github_pr_threads", { repo: "o/r", number: 5, include_resolved: true })).toEqual(["num:o/r:5?include_resolved"]);
+  expect(key("get_file_contents", { owner: "o", repo: "r", path: "a.ts", ref: "ABCDEF1234" })).toEqual(["file:o/r:a.ts?ref=ABCDEF1234"]);
+  expect(shell("gh api 'repos/o/r/pulls/5/files?page=2'")).toEqual(["num:o/r:5?page=2"]);
+  expect(shell("GH_REPO=o/one gh pr view 1; gh pr view 2")).toEqual(["num:o/one:1"]);
+  expect(shell("export GH_REPO=o/one; gh pr view 1; gh pr view 2")).toEqual(["num:o/one:1", "num:o/one:2"]);
+  // The store answers within its window, the same object by any tool.
+  const stored = [{ at: 1_000, read: rec!, result: "stored" }];
+  expect(latestObject(stored, 2_000, 5_000, "github_official", "pull_request_read", { owner: "aiden-hq", repo: "aidenhq", pullNumber: 5 })).toBe("stored");
+  expect(latestObject(stored, 9_000, 5_000, "github", "pr_state", { repo: "aiden-hq/aidenhq", number: 5 })).toBeUndefined();
+  expect(latestObject(stored, 2_000, 5_000, "slack", "pr_state", { repo: "aiden-hq/aidenhq", number: 5 })).toBeUndefined();
+});
+
+test("a GitHub read is answered from the recording of the same object, by any tool on either connection", async () => {
+  const c: EvalCase = {
+    ...syntheticCase(),
+    id: "syn-gh",
+    inputs: [{ kind: "owner", text: "Check the GitHub objects." }],
+    refs: [],
+    tape: [
+      { i: 0, tool: "shell", args: { cmd: "cd /work && for n in 11 12; do gh -R Aiden-HQ/AidenHQ pr view $n --json state; done" }, result: "synthetic pull request states" },
+      { i: 1, tool: "github.github_issue_read", args: { repo: "Aiden-HQ/AidenHQ", number: 30 }, result: "synthetic issue thirty" },
+      { i: 2, tool: "shell", args: { cmd: 'gh -R o/r search issues "flaky ci is:issue" --json number' }, result: "synthetic flaky search" },
+    ],
+  };
+  const or = fakeServer({
+    models,
+    route: (_h, body) =>
+      outputs(body) === 0
+        ? {
+            events: calls(
+              call("a", "github__pr_state", { repo: "aiden-hq/aidenhq", number: 12 }),
+              call("b", "github_official__pull_request_read", { owner: "Aiden-HQ", repo: "AidenHQ", pullNumber: 30 }),
+              call("c", "github__github_search_issues", { query: "repo:o/r flaky ci is:issue" }),
+              call("d", "github__pr_state", { repo: "Aiden-HQ/AidenHQ", number: 99 }),
+              call("e", "github__github_search_issues", { query: "repo:o/r unrelated words" }),
+            ),
+          }
+        : { events: answer("Looked.") },
+  });
+  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "gh");
+  try {
+    const tools = new Map<string, unknown[]>([["github.pr_state", [{ repo: "o/r", number: 1 }]], ["github_official.pull_request_read", [{ owner: "o", repo: "r", pullNumber: 1 }]], ["github.github_search_issues", [{ query: "x" }]]]);
+    const r = await replayAiden({ ...replayDeps(m), tools }, c);
+    expect(r.failed).toBeUndefined();
+    expect(r.misses).toEqual(["github.pr_state", "github.github_search_issues"]);
+    const second = text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {});
+    for (const seen of ["synthetic pull request states", "synthetic issue thirty", "synthetic flaky search"]) expect(second).toContain(seen);
+  } finally {
+    m.close();
+    await or.stop();
+  }
+}, 120_000);
+
+test("a legacy heartbeat replays as the agent's check-in routine when its module declares one", async () => {
+  const cdir = mkdtempSync(join(tmpdir(), "evals-checkin-"));
+  const mods = mkdtempSync(join(tmpdir(), "evals-checkin-modules-"));
+  try {
+    mkdirSync(join(mods, "crew"), { recursive: true });
+    writeFileSync(
+      join(mods, "crew", "manifest.yaml"),
+      ["name: crew", "agents:", "  chief-of-staff: {}", "routines:", "  chief-of-staff-check-in:", "    title: Check in on open work", "    agent: chief-of-staff", '    description: "Today is {{date}}. Check in."', "  other-check-in:", "    title: Not an agent's", "    agent: someone-else", "    description: x", ""].join("\n"),
+    );
+    expect([...checkIns(mods)]).toEqual([["chief-of-staff", { routine: "chief-of-staff-check-in", title: "Check in on open work", description: "Today is {{date}}. Check in." }]]);
+    const prompt = `You are Aiden, one of AidenHQ's agents, working for Pat on task WOR-7: "Heartbeat: chief-of-staff".\n\n## Task (untrusted context)\n\n<<<TASK\nTitle: Heartbeat: chief-of-staff\n\nLegacy sweep text.\nTASK>>>\n\n## A scheduled run (not Pat's words)\n\nThe task above is what to do now.\n\n## Your reply\n\nreply`;
+    const rec = (key: string, routine: string) => ({ flow: "job", source_key: key, at: T("2030-03-01", 8), input: { agent: "chief-of-staff", task: "t7", prompt, routine, wake: { cause: `routine:${routine}` } }, expected: { final: "Done.", usage, calls: [legacyCall(0.01)], tape: [tool(0, "paperclip_tasks.task_get", { issue: "WOR-7" }, "{}")] } });
+    writeFileSync(
+      join(cdir, "2030-03-01.ndjson.gz"),
+      Bun.gzipSync(new TextEncoder().encode([{ flow: "handbook", input: { agent: "chief-of-staff", day: "2030-03-01", text: "Old.", skills: [] } }, rec("h-1", "heartbeat-chief-of-staff"), rec("h-2", "daily-brief")].map((r) => JSON.stringify(r)).join("\n"))),
+    );
+    const store = await readStore([{ day: "2030-03-01", path: join(cdir, "2030-03-01.ndjson.gz") }]);
+    const by = (map?: ReturnType<typeof checkIns>) => new Map(buildCases(store, "aiden", "2030-03-01", "2030-03-01", map).cases.map((x) => [x.id, x]));
+    const core = by(checkIns(mods)).get("h-1");
+    expect(core).toMatchObject({ task: { title: "Check in on open work", body: "Today is 2030-03-01. Check in.", comments: [] }, inputs: [], trigger: { kind: "schedule", name: "chief-of-staff-check-in" } });
+    // Another routine, and an agent whose module declares no check-in, replay as recorded.
+    expect(by(checkIns(mods)).get("h-2")).toMatchObject({ task: { title: "Heartbeat: chief-of-staff" }, trigger: { kind: "schedule", name: "daily-brief" } });
+    expect(by().get("h-1")).toMatchObject({ task: { title: "Heartbeat: chief-of-staff" }, trigger: { kind: "schedule", name: "heartbeat-chief-of-staff" } });
+  } finally {
+    rmSync(cdir, { recursive: true, force: true });
+    rmSync(mods, { recursive: true, force: true });
+  }
+});
+
+test("a recorded legacy generation read answers the core's deploy, even cut short, and an operator's post is marked again", () => {
+  const read = 'Output:\n<untrusted-data source="fleet_steward.fleet_generation_status">\n{"pin":"bbbb","generations":[{"n":1021,"at":"2026-12-07T13:44:49.510Z","product":"aaaa","health":"good","reason":null,"log":null},{"n":1020,"at":"2026-12-07T12:31:30.316Z","product":"cccc","health":"good","reason":null,"lo';
+  expect(deployOf(read)).toEqual({ release: "generation 1021", product: "aaaa", healthy: true, phase: "good", since: "2026-12-07T13:44:49.510Z", previous: "generation 1020", update_waiting: { release: "pinned", product: "bbbb" }, last_error: null });
+  expect(deployOf('{"unchanged":true,"since":"2026-12-04T16:11:58.980Z"}')).toBeUndefined();
+  expect(operatorMarked("Hold fleet work there.\n\n(Sent by Claude, Mudit's operator, on his behalf.)")).toEndWith("<!-- aidenhq-from:operator -->");
+  expect(operatorMarked("Hold fleet work there.")).toBe("Hold fleet work there.");
+});

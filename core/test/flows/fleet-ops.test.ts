@@ -64,6 +64,23 @@ test("a stuck task gets settled: the settler reads it in fleet_status and moves 
   expect(outputs(l.bodies(b).at(-1))).toEqual([expect.stringContaining("unknown_tool"), expect.stringContaining("not_yours")]);
 }, 30_000);
 
+test("fleet_status carries the live deploy from the updater, and says when the install has none", async () => {
+  const deploy = { release: "2026.12.07-1", product: "c74ed18206f5f3989adee1a63a89e8f2e57133d5", healthy: true, phase: "good", since: "2026-12-07T13:44:49.510Z", previous: "2026.12.06-3", update_waiting: null, last_error: null };
+  l = await loopWorld({ deploy: async () => deploy });
+  const steward = await l.agent("steward", true);
+  l.replyAs(steward, { events: calls(call("s1", "core__fleet_status", {})) }, { events: answer("Read it.") });
+  const check = await l.task(steward, { title: "Fleet Ops: check" });
+  await l.settled(check);
+  expect(outputs(l.bodies(steward)[1])[0]).toContain(`"deploy":${JSON.stringify(deploy)}`);
+  await l.close();
+  l = await loopWorld();
+  const bare = await l.agent("steward", true);
+  l.replyAs(bare, { events: calls(call("s1", "core__fleet_status", {})) }, { events: answer("Read it.") });
+  const again = await l.task(bare, { title: "Fleet Ops: check" });
+  await l.settled(again);
+  expect(outputs(l.bodies(bare)[1])[0]).toContain('"deploy":"not known: this install has no updater"');
+}, 30_000);
+
 test("an agent's question on a routine's task is answered by the settler from the owner's recorded decision", async () => {
   l = await loopWorld();
   const steward = await l.agent("steward", true);

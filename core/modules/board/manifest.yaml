@@ -29,3 +29,5 @@ points:
     schema: schemas/task_lines.json
   reach:
     schema: schemas/reach.json
+  reads:
+    schema: schemas/reads.json

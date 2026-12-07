@@ -33,6 +33,14 @@ export type Refusal = { kind: "refused"; code: string; why: string };
 export const TOOL_RESULT_MAX = 16_000;
 export const refuse = (code: string, why: string): Refusal => ({ kind: "refused", code, why });
 
+/** The channel modules a notice to the owner tries, in order, when the owner saved no list (the `channels` setting's default). */
+export const NOTICE_CHANNELS: readonly string[] = ["slack", "channel-telegram", "channel-push", "whatsapp"];
+
+/** A plain JSON object (not null, not an array). */
+export const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+/** What a caught value says: an Error's message, anything else as text. */
+export const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
 export type AttemptRef = { ws: WorkspaceId; agent: AgentId; task: TaskId; attempt: AttemptId; fence: number; authority: Authority };
 
 // One source scope: the source (its `src_<source>` schema), the connection it reads with, the account and the scope.
@@ -167,3 +175,30 @@ export function toolUnavailable(connection: string, tool: string, schema: unknow
 /** The staged-file key (under the asking module) a check's uploaded input is kept under: its sha256, which an `input` spec field names. */
 export const CHECK_INPUT_PREFIX = "check-input:";
 export const checkInputKey = (sha256: string) => `${CHECK_INPUT_PREFIX}${sha256}`;
+
+type AskQuestion = { question: string; options: string[]; multi?: boolean };
+
+// The form an ask offers: `<!-- aidenhq-questions:[{"question","options","multi"?}] -->` in its question, at most four
+// questions of five options. An option that reads like an approval is dropped (only a card or the owner's own words
+// approve), and a question left without options goes with it.
+const QUESTIONS = /<!-- aidenhq-questions:(\[[^\n]*?\]) -->/;
+const RawQuestion = z.object({ question: z.string().min(1), options: z.array(z.unknown()), multi: z.boolean().optional() });
+// `options` are the ask's first question's own, for one-tap answers; none when that question was dropped.
+export function askForm(body: string): { text: string; options: string[]; questions: AskQuestion[] } {
+  const m = QUESTIONS.exec(body);
+  const text = body.replace(QUESTIONS, "").trim();
+  let raw: unknown;
+  try {
+    raw = m?.[1] ? JSON.parse(m[1]) : undefined;
+  } catch {
+    raw = undefined;
+  }
+  const kept = (Array.isArray(raw) ? raw : []).slice(0, 4).map((q): AskQuestion | undefined => {
+    const r = RawQuestion.safeParse(q);
+    if (!r.success) return undefined;
+    const options = r.data.options.filter((o): o is string => typeof o === "string" && o.length > 0 && !/^\s*(apply|approve|reject)\b/i.test(o)).slice(0, 5);
+    return options.length ? { question: r.data.question, options, ...(r.data.multi ? { multi: true } : {}) } : undefined;
+  });
+  const questions = kept.filter((q): q is AskQuestion => q !== undefined);
+  return { text, options: kept[0]?.options ?? [], questions: questions.length ? questions : [{ question: text, options: [] }] };
+}

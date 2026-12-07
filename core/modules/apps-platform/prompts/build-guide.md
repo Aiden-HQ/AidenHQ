@@ -13,7 +13,7 @@ Phases:
 
 1. **Understand.** Brainstorm: who it is for, what they do in it, what "done" looks like. Write the plan's outline back to the owner.
 2. **Look first.** The facts pages (the last pages of this guide) list the instance's existing apps and teammates. If one fits, propose extending it instead and stop unless the owner still wants a new one.
-3. **Research.** Prior art, and the data available: the sources' columns, `source_sample` rows, the connection tools it would call (read or write).
+3. **Research.** Prior art, and the data available: `source_sample` lists the sources, a source's views and columns, and a view's newest rows; the connection tools it would call (read or write).
 4. **Design.** Write the plan (below), then wireframes the owner can see (HTML mockups rendered locally, or as an artifact), checked against the design-system guidelines and checklist in this guide. The owner picks one.
 5. **Build.** Call `build_kit` and run the download command it returns: a local folder with `module/` (the module: manifest, its agent's handbook and routines) and, for an app, `app/` (its code). Build there. Run it locally on `source_sample` rows; pass its own lint and tests.
 6. **Hand over.** Call `build_kit` again for a fresh upload address, send the folder with the command it returns, then `propose_module` with the `upload` id that answered, `base` from the `base` this guide returned, and the plan. `module/` holds every file of the module (a file you leave out is removed). Tell the owner the card is with the AI reviewer; read its outcome with `approvals` or `status`. A refusal names why: fix it, send the folder again and propose again. A changed proposal replaces the pending card.

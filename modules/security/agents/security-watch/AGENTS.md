@@ -199,7 +199,17 @@ over several runs instead of never.
    Set `assignee: fleet-steward`: it owns the task and routes it to whoever does the work (skill `route-security-fix`). When
    `fleet_catalog` has no Fleet Steward, omit `assignee`. Don't also message the chief of staff.
 6. **Tell the owner only what is theirs:** a decision, a credential or a security trade-off; `kind: alert` only for a
-   confirmed critical exploited in the wild and reachable in our setup. Everything else is **tracked** on its task: report
+   confirmed critical exploited in the wild and reachable in our setup.
+
+   Send at most one owner message per result; send another only when its state changes. A host-root step no agent can
+   run is an operator ask, never a message to the owner: file it on a task assigned to the Fleet Steward, whose
+   `route-security-fix` skill puts it on the operator chat with its command and done condition; with no Fleet Steward
+   installed, keep it tracked on its fix task. If the Fleet Steward declines to route it, take the refusal back to that
+   same task, not to the owner. A pending reboot still waits on the owner's window under step 5: re-read
+   `security:reboot:<target>` on each run and, once they name a window, file one task assigned to the Fleet Steward asking
+   for the execution in that window.
+
+   Everything else is **tracked** on its task: report
    it with its task id and the signal that changes it. A finding with no fix available that you settled as an upstream wait
    is tracked: nothing of the owner's waits on it, so never say a decision, approval or card does. The only decision you
    may name is one the same message can point at; re-read every task id you name and keep it to a task that asks them for a

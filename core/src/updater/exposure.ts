@@ -7,12 +7,12 @@ import { isIPv4 } from "node:net";
 import { join } from "node:path";
 import { z } from "zod";
 import { Paths, type Exposure } from "./compose.ts";
-import { checked, publicIPv4Problem, renderCaddy, renderCloudflared, signinHost, KERNEL, GATE, CLOUDFLARE_PORT } from "./caddy.ts";
+import { checked, publicIPv4Problem, renderCaddy, renderCloudflared } from "./caddy.ts";
 import { writeWhole, type Exec } from "./host.ts";
+import { errText } from "../kinds/index.ts";
 
 export type { Exposure } from "./compose.ts";
-export { publicIPv4Problem, renderCaddy, renderCloudflared, signinHost };
-
+export { publicIPv4Problem };
 
 export type HostFacts = { tailnet: { name: string; ip: string } | null; publicIPv4: string | null };
 /** tailscale on a tailnet, else public with a public IPv4, else local. */
@@ -84,6 +84,20 @@ const asCloudflared = (path: string) => {
   if (process.getuid?.() === 0) chownSync(path, 0, CLOUDFLARED_UID);
 };
 
+/** Runs `argv`, throwing with `what` and the command's own words when it fails. */
+async function must(ops: ExposureOps, argv: string[], what: string) {
+  const r = await ops.run(argv);
+  if (r.code !== 0) throw failed(what, r);
+  return r;
+}
+const failed = (what: string, r: { code: number; out: string; err: string }) => new Error(`${what} failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 300)}`);
+
+/** cloudflared's config for `e` and the tunnel, readable by the updater and the cloudflared runtime's group only. */
+function writeTunnelConfig(dir: string, e: Extract<Exposure, { mode: "cloudflare" }>, id: string) {
+  writeWhole(join(dir, "config.yml"), renderCloudflared(e.domain, id, e.hosts), 0o640);
+  asCloudflared(join(dir, "config.yml"));
+}
+
 /** The tunnel the vault's credentials name, checked with the config they render, before anything is written. */
 function tunnelOf(ops: ExposureOps, e: Extract<Exposure, { mode: "cloudflare" }>): { creds: string; id: string } {
   const creds = ops.vault("cloudflared_credentials.json");
@@ -101,23 +115,14 @@ function tunnelOf(ops: ExposureOps, e: Extract<Exposure, { mode: "cloudflare" }>
 export async function applyRoutes(ops: ExposureOps, e: Exposure): Promise<void> {
   if (e.mode !== "cloudflare") return;
   const paths = ops.paths ?? Paths;
-  const t = tunnelOf(ops, e);
-  const dir = join(paths.opt, "cloudflared");
-  writeWhole(join(dir, "config.yml"), renderCloudflared(e.domain, t.id, e.hosts), 0o640);
-  asCloudflared(join(dir, "config.yml"));
-  const r = await ops.run([...ops.compose, "up", "-d", "--force-recreate", "cloudflared"]);
-  if (r.code !== 0) throw new Error(`restarting cloudflared failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 300)}`);
+  writeTunnelConfig(join(paths.opt, "cloudflared"), e, tunnelOf(ops, e).id);
+  await must(ops, [...ops.compose, "up", "-d", "--force-recreate", "cloudflared"], "restarting cloudflared");
 }
 
 /** The Caddy config, cloudflared's, the firewall's 443 and the containers for `e`. Throws on the first failure. */
 export async function applyExposure(ops: ExposureOps, e: Exposure): Promise<void> {
   checked(e);
   const paths = ops.paths ?? Paths;
-  const ok = async (argv: string[], what: string) => {
-    const r = await ops.run(argv);
-    if (r.code !== 0) throw new Error(`${what} failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 300)}`);
-    return r;
-  };
   const dir = join(paths.opt, "cloudflared");
   // Everything is checked before anything is written: a bad credential never leaves a copy behind.
   const tunnel = e.mode === "cloudflare" ? tunnelOf(ops, e) : undefined;
@@ -125,9 +130,9 @@ export async function applyExposure(ops: ExposureOps, e: Exposure): Promise<void
   if (e.mode === "cloudflare" && tunnel) {
     // The credential is readable by the updater and the cloudflared runtime's group only.
     writeWhole(join(dir, "credentials.json"), tunnel.creds, 0o640);
-    writeWhole(join(dir, "config.yml"), renderCloudflared(e.domain, tunnel.id, e.hosts), 0o640);
+    writeTunnelConfig(dir, e, tunnel.id);
     chmodSync(dir, 0o750);
-    for (const f of [dir, join(dir, "credentials.json"), join(dir, "config.yml")]) asCloudflared(f);
+    for (const f of [dir, join(dir, "credentials.json")]) asCloudflared(f);
   } else if (existsSync(dir)) {
     // Another mode: the staged tunnel credential goes.
     rmSync(dir, { recursive: true, force: true });
@@ -136,8 +141,8 @@ export async function applyExposure(ops: ExposureOps, e: Exposure): Promise<void
   await ops.rerender(e);
   // The kernel's board origin is part of its environment: compose recreates it only when the new mode changed that. Caddy reads its
   // file once (admin is off), so it is always recreated: that is its reload.
-  await ok([...ops.compose, "up", "-d", "--remove-orphans"], "applying the new compose file");
-  await ok([...ops.compose, "up", "-d", "--force-recreate", "caddy", ...(e.mode === "cloudflare" ? ["cloudflared"] : [])], "starting Caddy");
+  await must(ops, [...ops.compose, "up", "-d", "--remove-orphans"], "applying the new compose file");
+  await must(ops, [...ops.compose, "up", "-d", "--force-recreate", "caddy", ...(e.mode === "cloudflare" ? ["cloudflared"] : [])], "starting Caddy");
 }
 
 // 443 is opened in an active ufw only for public mode, and only by the updater: a marker records a rule it added, so leaving public
@@ -149,16 +154,23 @@ async function firewall(ops: ExposureOps, paths: Paths, e: Exposure): Promise<vo
   if (e.mode === "public") {
     if (!active) return;
     if (/^443(\/tcp)?\s+ALLOW/m.test(status.out)) return;
-    const r = await ops.run(["ufw", "allow", "443/tcp"]);
-    if (r.code !== 0) throw new Error(`allowing 443 in ufw failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 300)}`);
+    await must(ops, ["ufw", "allow", "443/tcp"], "allowing 443 in ufw");
     writeWhole(marker, "443/tcp\n", 0o600);
     return;
   }
   if (existsSync(marker)) {
-    if (active) {
+    // ufw keeps its rules while it is disabled, so the rule is deleted either way. The marker stays until the rule is gone (or was
+    // never there), so a failed delete is tried again at the next switch.
+    if (status.code === 0) {
       const r = await ops.run(["ufw", "delete", "allow", "443/tcp"]);
-      // The marker stays until the rule is gone (or was never there), so a failed delete is tried again at the next switch.
-      if (r.code !== 0 && /^443(\/tcp)?\s+ALLOW/m.test((await ops.run(["ufw", "status"])).out)) throw new Error(`removing the 443 rule from ufw failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 300)}`);
+      if (r.code !== 0) {
+        // `ufw show added` lists the configured rules whether or not ufw is active.
+        const left = await ops.run(["ufw", "show", "added"]);
+        if (left.code !== 0 || /^ufw allow 443(\/tcp)?\s*$/m.test(left.out)) {
+          if (!active) return;
+          throw failed("removing the 443 rule from ufw", r);
+        }
+      }
     }
     rmSync(marker, { force: true });
   }
@@ -170,7 +182,7 @@ export type Switch = { ok: true; url: string; notes: string[] } | { ok: false; h
  * the stored exposure is `next` only after its route verified. */
 export async function switchExposure(
   ops: ExposureOps,
-  verify: (e: Exposure) => Promise<{ ok: true; url: string; notes: string[] } | { ok: false; hop: string }>,
+  verify: Verify,
   store: ReturnType<typeof exposureStore>,
   previous: Exposure,
   next: Exposure,
@@ -187,44 +199,44 @@ export async function switchExposure(
     }
     hop = r.hop;
   } catch (e) {
-    hop = e instanceof Error ? e.message : String(e);
+    hop = errText(e);
   }
+  const back = await restore(ops, verify, store, previous);
+  // The previous mode would not come back either: the caller's alert says so and the installer rerun repairs access.
+  if (back.threw) hop = `${hop}; putting ${previous.mode} back failed too (${back.threw})`;
+  return { ok: false, hop, restored: back.restored };
+}
+
+type Verify = (e: Exposure) => Promise<{ ok: true; url: string; notes: string[] } | { ok: false; hop: string }>;
+
+/** Applies and verifies `previous` again. Once it verified it is the stored exposure and the switch marker goes; otherwise the
+ * marker stays, so the next start tries again. */
+async function restore(ops: ExposureOps, verify: Verify, store: ReturnType<typeof exposureStore>, previous: Exposure): Promise<{ restored: boolean; threw?: string }> {
   let restored = false;
+  let threw: string | undefined;
   try {
     await applyExposure(ops, previous);
     restored = (await verify(previous)).ok;
   } catch (e) {
-    // The previous mode would not come back either: the caller's alert says so and the installer rerun repairs access.
-    hop = `${hop}; putting ${previous.mode} back failed too (${e instanceof Error ? e.message : String(e)})`;
+    threw = errText(e);
   }
-  // The marker stays when the old mode did not come back, so the next start tries again.
   if (restored) {
+    // The stored exposure is the one now live, whether or not the cut came after it was written.
     store.write(previous);
     store.end();
   }
-  return { ok: false, hop, restored };
+  return threw === undefined ? { restored } : { restored, threw };
 }
 
 /** At the updater's start: a switch it died in the middle of is undone (the previous mode applied and verified), because the new
  * mode never verified. Returns what happened, for an alert; null when nothing was interrupted. */
 export async function recoverExposure(
   ops: ExposureOps,
-  verify: (e: Exposure) => Promise<{ ok: true; url: string; notes: string[] } | { ok: false; hop: string }>,
+  verify: Verify,
   store: ReturnType<typeof exposureStore>,
 ): Promise<{ undone: Exposure["mode"]; restored: boolean } | null> {
   const cut = store.interrupted();
   if (!cut) return null;
-  let restored = false;
-  try {
-    await applyExposure(ops, cut.previous);
-    restored = (await verify(cut.previous)).ok;
-  } catch {
-    // ignore: the marker stays, and the next start tries again
-  }
-  if (restored) {
-    // The stored exposure is the one now live, whether or not the cut came after it was written.
-    store.write(cut.previous);
-    store.end();
-  }
+  const { restored } = await restore(ops, verify, store, cut.previous);
   return { undone: cut.next.mode, restored };
 }
