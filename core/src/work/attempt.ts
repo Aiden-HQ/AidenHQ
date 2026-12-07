@@ -272,6 +272,11 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             }),
           createTask: (name, { priority, parent, ...b }) =>
             local(`createTask:${name}`, async (w) => {
+              // The tool checked the parent when it was named; held here, so the check governs the insert.
+              if (parent && parent !== i.task) {
+                const own = await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 for share", [i.ws, parent, i.agent]);
+                if (!own.rowCount) throw new Error(`task ${parent} is no longer assigned to this agent`);
+              }
               const id = await createTask(w, { ...b, parent: parent ?? i.task, by: actor, authority: ref.authority, effect: key(`createTask:${name}`), route: true });
               if (priority) {
                 const r = await plan(w, id, { priority }, actor);
