@@ -29,7 +29,11 @@ export type SourcesPort = {
 };
 
 /** A module page's own setting keys (its `board.pages` `settings`), which a page-limited save may touch. */
-export type PageKeysPort = { keysOf(ws: WorkspaceId, page: string): string[] | undefined };
+export type PageKeysPort = {
+  keysOf(ws: WorkspaceId, page: string): string[] | undefined;
+  /** The settings an enabled page lists in its `settings:`: edited on that page alone, so the generic module editor leaves them out. */
+  claimed?(ws: WorkspaceId): string[];
+};
 
 /** 3a's routines: enqueue one run of each enabled `after_setup` routine (effect key `after_setup:<module>.<routine>`), in the caller's transaction. */
 export type AfterSetupPort = { runAfterSetup(tx: Tx, ws: WorkspaceId, by: Actor): Promise<void> };

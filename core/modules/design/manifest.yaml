@@ -88,9 +88,9 @@ pages:
       - secret: ui_logins
         keys_from: ui_testing.apps[].name
         fields:
-          - { name: login_url, label: Login URL, kind: text }
-          - { name: username, label: Username, kind: text }
-          - { name: password, label: Password, kind: password }
+          - { name: login_url, label: Login URL, kind: text, maxLength: 500 }
+          - { name: username, label: Username, kind: text, maxLength: 200 }
+          - { name: password, label: Password, kind: password, maxLength: 500 }
 agents:
   ui-designer:
     name: UI/UX Designer

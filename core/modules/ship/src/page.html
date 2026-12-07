@@ -82,6 +82,7 @@
   const effOf = (repo) => Object.entries(cfg.repos).find(([k]) => same(k, repo))?.[1] ?? cfg.presets[defaultPreset()];
   const presetOf = (repo) => entryOf(repo).preset ?? defaultPreset();
   const repos = () => [...Object.keys(cfg.repos), ...(cur && !Object.keys(cfg.repos).some((r) => same(r, cur.repo)) && cur.repo !== "defaults" ? [cur.repo] : [])];
+  const inFleet = (repo) => cfg.fleet.some((f) => { const [a, b] = f.toLowerCase().split("/"), [r, n] = repo.toLowerCase().split("/"); return (a === "*" || a === r) && (b === "*" || b === n); });
   const draftOf = (repo) => (cur && same(cur.repo, repo) && cur.change !== null ? cur.change : {});
   const val = (repo, field) => (field in draftOf(repo) ? draftOf(repo)[field] : field === "preset" ? presetOf(repo) : effOf(repo)[field]);
 
@@ -90,11 +91,11 @@
     if (cur && !same(cur.repo, repo)) { say(`Save or discard the change to ${cur.repo} in the bar above first, then change ${repo}.`, true); return false; }
     return true;
   }
+  // An empty call takes the last edit back: the board's bar clears.
   function propose() {
     const args = { ...(cur ? { repo: cur.repo, change: cur.change } : {}), ...(pausedDraft === null ? {} : { paused: pausedDraft }) };
-    if (!Object.keys(args).length) return;
     inOrder(async () => {
-      try { proposed(await tool("ship_configure", args)); }
+      try { const r = await tool("ship_configure", args); if ((r.changes ?? []).length) proposed(r); else say(""); }
       catch (e) { say(e.message, true); }
     });
   }
@@ -162,11 +163,11 @@
     const btn = (text, fn, cls = "") => { const b = h("button", { type: "button", textContent: text, className: cls, ariaLabel: `${text} ${repo}` }); b.addEventListener("click", fn); return b; };
     const edited = cur && same(cur.repo, repo) && !gone;
     const tags = [fresh ? h("span", { className: "tag edit", textContent: "Added on Save" }) : edited ? h("span", { className: "tag edit", textContent: "Edited" }) : null, gone ? h("span", { className: "tag failed", textContent: "Removed on Save" }) : null];
-    const acts = gone ? [btn("Keep", () => { cur = null; redraw(); if (pausedDraft !== null) propose(); else say(""); })]
-      : open && fresh ? [btn("Discard", () => { cur = null; openRepo = null; redraw(); if (pausedDraft !== null) propose(); else say(""); })]
+    const acts = gone ? [btn("Keep", () => { cur = null; redraw(); propose(); })]
+      : open && fresh ? [btn("Discard", () => { cur = null; openRepo = null; redraw(); propose(); })]
       : open ? [btn("Remove", () => { if (!claim(repo)) return; cur = { repo, change: null }; redraw(); propose(); }), btn("Done", () => { openRepo = null; redraw(); })]
       : [btn("Edit", () => { openRepo = repo; redraw(); })];
-    const top = h("div", { className: "top" }, h("div", { className: "who" }, h("div", { className: "name" }, h("b", { textContent: repo }), ...tags.filter(Boolean)), h("div", { className: "sum", textContent: gone ? "Ship stops working this repo once you save." : summary(repo) })), h("div", { className: "acts" }, ...acts));
+    const top = h("div", { className: "top" }, h("div", { className: "who" }, h("div", { className: "name" }, h("b", { textContent: repo }), ...tags.filter(Boolean)), h("div", { className: "sum", textContent: gone ? (inFleet(repo) ? "Its own settings go once you save. Ship still works it as a fleet repo, on the defaults: choose Off to stop." : "Ship stops working this repo once you save.") : summary(repo) })), h("div", { className: "acts" }, ...acts));
     return h("div", { className: `card mc${open && !gone ? " open" : ""}${val(repo, "enabled") === false ? " off" : ""}` }, top, ...(open && !gone ? body(repo) : []));
   }
 
@@ -180,11 +181,12 @@
   }
 
   function defaults() {
-    const p = defaultPreset(), shown = cur && cur.repo === "defaults" ? cur.change?.preset ?? p : p;
-    const pick = (x) => { if (!claim("defaults")) return redraw(); cur = { repo: "defaults", change: x }; soon(redraw); propose(); };
+    const p = defaultPreset(), shown = cur && cur.repo === "defaults" ? cur.change.preset ?? p : p;
+    // A patch, never the bare preset name: that would replace the defaults' other overrides.
+    const pick = (x) => { if (!claim("defaults")) return redraw(); cur = { repo: "defaults", change: { preset: x } }; soon(redraw); propose(); };
     return h("div", { className: "card mc" },
       h("div", { className: "top" }, h("div", { className: "who" }, h("div", { className: "name" }, h("b", { textContent: "Defaults for new repos" }), cur && cur.repo === "defaults" ? h("span", { className: "tag edit", textContent: "Edited" }) : null), h("div", { className: "sum", textContent: "A repo without its own settings follows this preset." })),
-        h("div", { className: "ctl" }, seg("defaults", "preset", [["cautious", "Cautious"], ["full", "Full"]], typeof shown === "string" ? shown : p, pick))));
+        h("div", { className: "ctl" }, seg("defaults", "preset", [["cautious", "Cautious"], ["full", "Full"]], shown, pick))));
   }
 
   function onHold() {

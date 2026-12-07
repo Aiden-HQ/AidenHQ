@@ -72,9 +72,13 @@
 /*kit:js*/
   let ov = null, runs = [], draft = null, openApp = null, openRun = null;
   const stopping = new Set();
+  // Passes asked for whose run the module has not claimed yet: followed until the run appears, so Stop shows without a reload.
+  const starting = new Map();
   const FIELDS = ["name", "url", "repo", "aidenhq_app", "live_mode", "schedule", "day_cap_usd", "spend", "models", "recording"];
   const DEFAULTS = { aidenhq_app: false, live_mode: "read", schedule: "on-request", day_cap_usd: 5, spend: "standard", recording: false };
   const SCHED = [["on-request", "On request"], ["after-deploy", "After deploy"], ["always", "Always"]];
+  // `always` is only shown for an app that already has it: nothing runs a pass on that schedule yet, so it is not offered as a choice.
+  const schedFor = (a) => SCHED.filter(([v]) => v !== "always" || a.schedule === "always");
   const SPEND = [["scan", "Scan"], ["standard", "Standard"], ["thorough", "Thorough"]];
   const MODE = [["read", "Read only"], ["test-write", "Test data"], ["any", "Anything"]];
   const STATUS = { running: ["busy", "Running"], done: ["done", "Done"], failed: ["failed", "Failed"], superseded: ["", "Replaced"], stopped: ["", "Stopped"] };
@@ -111,18 +115,19 @@
   const status = (s) => { const [tone, word] = STATUS[s] ?? ["", s]; return h("span", { className: "hd" }, h("span", { className: `dot ${tone}` }), word); };
 
   async function runNow(name) {
-    try { await tool("design_pass_start", { app: name }); say(`Started a pass of ${name}.`); await refresh(); }
+    try { await tool("design_pass_start", { app: name }); starting.set(name, Date.now()); say(`Asked for a pass of ${name}.`); await refresh(); }
     catch (e) { say(String(e.message).replace(/^Refused:\s*/i, `${name}: `), true); }
   }
   async function stop(name) {
     stopping.add(name); redraw();
-    try { await tool("design_pass_stop", { app: name }); say(`Stopping ${name}'s pass: the app is free once the run has ended.`); await refresh(); }
+    try { await tool("design_pass_stop", { app: name }); say(`${name} is free for a new pass. A pass that already started may still finish on its own.`); await refresh(); }
     catch (e) { stopping.delete(name); redraw(); say(e.message, true); }
   }
 
   function summary(a) {
     const l = liveOf(a.name), bits = [];
     if (l?.active) bits.push(`pass running, started ${ago(l.active.started)}`);
+    else if (starting.has(a.name)) bits.push("pass starting");
     else if (l?.last) bits.push(`last pass ${(STATUS[l.last.status] ?? ["", l.last.status])[1].toLowerCase()}, ${usd(l.last.cost_usd)}`);
     else bits.push(l ? "no pass yet" : "saved when you press Save");
     bits.push(`${(SCHED.find(([v]) => v === (a.schedule ?? "on-request")) ?? [])[1] ?? a.schedule}`.toLowerCase());
@@ -139,7 +144,7 @@
     cap.addEventListener("input", () => later(typing, 200));
     cap.addEventListener("change", () => { unlater(typing); const x = capOk(); if (x !== undefined) return edit(n, { day_cap_usd: x }); cap.value = String(a.day_cap_usd ?? 5); say("The cap is dollars, from 0 to 100.", true); });
     return [h("div", { className: "sec last" },
-      srow("Schedule", ["When a pass starts by itself. On request waits for Run now. After deploy runs once the app's repo has a new deploy or push."], seg(n, "schedule", SCHED, a.schedule ?? "on-request", (v) => edit(n, { schedule: v }))),
+      srow("Schedule", ["When a pass starts by itself. On request waits for Run now. After deploy runs once the app has a new deploy."], seg(n, "schedule", schedFor(a), a.schedule ?? "on-request", (v) => edit(n, { schedule: v }))),
       srow("Depth", ["Scan reads pages signed out. Standard also tests as the signed-in account and renders the top fixes. Thorough goes further, on the advisor model."], seg(n, "spend", SPEND, a.spend ?? "standard", (v) => edit(n, { spend: v }))),
       srow("What a pass may do", [own ? "An app on this AidenHQ is always read only." : "Read only loads pages. Test data lets the test account change its own data: deletes, payments, sends and invites stay blocked. Anything allows everything."], own ? h("span", { className: "soft", textContent: "Read only, always" }) : seg(n, "live_mode", MODE, a.live_mode ?? "read", (v) => edit(n, { live_mode: v }))),
       srow("Daily cap", ["The most a day of passes on this app may cost. Run now is refused once it is spent."], h("label", { className: "usd" }, "$", cap, "a day")),
@@ -150,8 +155,8 @@
     const n = a.name, open = openApp === n, l = liveOf(n), active = l?.active;
     const tags = [!l ? h("span", { className: "tag edit", textContent: "Added on Save" }) : dirty(n) ? h("span", { className: "tag edit", textContent: "Edited" }) : null];
     const btn = (text, fn, cls = "") => { const b = h("button", { type: "button", textContent: text, className: cls, ariaLabel: `${text} ${n}` }); b.addEventListener("click", fn); return b; };
-    const run = !l ? null : active ? btn(stopping.has(n) ? "Stopping…" : "Stop", () => stop(n)) : btn("Run now", () => runNow(n));
-    if (run && stopping.has(n)) run.disabled = true;
+    const run = !l ? null : active ? btn(stopping.has(n) ? "Freeing…" : "Stop", () => stop(n)) : starting.has(n) ? btn("Starting…", () => {}) : btn("Run now", () => runNow(n));
+    if (run && (stopping.has(n) || (!active && starting.has(n)))) run.disabled = true;
     const acts = [run, open ? btn("Remove", () => { propose(list().filter((x) => x.name !== n)); if (!l) openApp = null; }) : null, btn(open ? "Done" : "Edit", () => { openApp = open ? null : n; redraw(); })].filter(Boolean);
     const top = h("div", { className: "top" }, h("div", { className: "who" }, h("div", { className: "name" }, h("span", { className: `dot ${active ? "busy" : l?.last?.status === "failed" ? "failed" : l?.last ? "done" : ""}` }), h("span", { textContent: n }), ...tags.filter(Boolean)), h("div", { className: "sum", textContent: a.repo ? `${a.url} · ${a.repo}` : a.url }), h("div", { className: "sum", textContent: summary(a) })), h("div", { className: "acts" }, ...acts));
     return h("div", { className: `card mc${open ? " open" : ""}` }, top, ...(open ? body(a) : []));
@@ -165,9 +170,21 @@
     try { const d = await tool("design_run", { run: id }); if (openRun?.id === id) { openRun = { id, d }; redraw(); } }
     catch (e) { if (openRun?.id === id) { openRun = { id, error: e.message }; redraw(); } }
   }
+  // A screenshot comes in slices of 384 KiB (a multiple of 3, so the pieces join as one base64 text): a reply stays under the board's size limit.
+  const SLICE = 393216, MAX_IMAGE = 6 * 1024 * 1024;
+  async function fetchImage(run, name) {
+    let data = "", type = "", size = Infinity;
+    for (let at = 0; at < size; at += SLICE) {
+      const f = await tool("design_image", { run, name, offset: at, length: SLICE });
+      if (typeof f.data !== "string" || typeof f.type !== "string" || typeof f.size !== "number") throw new Error("not an image");
+      if (f.size > MAX_IMAGE) throw new Error("too large");
+      data += f.data; type = f.type; size = f.size;
+    }
+    return { data, type };
+  }
   function shot(run, name) {
     const box = h("div", { className: "shot" }, h("span", { textContent: "Loading…" }));
-    tool("design_image", { run, name }).then((f) => box.replaceChildren(h("img", { src: `data:${f.type};base64,${f.data}`, alt: name.replace(/\.\w+$/, "").replace(/[-_]/g, " "), loading: "lazy" })), () => (box.firstChild.textContent = "Not kept"));
+    fetchImage(run, name).then((f) => box.replaceChildren(h("img", { src: `data:${f.type};base64,${f.data}`, alt: name.replace(/\.\w+$/, "").replace(/[-_]/g, " "), loading: "lazy" })), (e) => (box.firstChild.textContent = e.message === "too large" ? "Too large to show here" : "Not kept"));
     return box;
   }
   function detail(r) {
@@ -233,6 +250,7 @@
     const [o, r] = [await tool("design_overview", {}), await tool("design_runs", { limit: 12 })];
     ov = o; runs = r.runs ?? [];
     for (const n of [...stopping]) if (!liveOf(n)?.active) stopping.delete(n);
+    for (const [n, at] of [...starting]) if (liveOf(n)?.active || Date.now() - at > 90_000) starting.delete(n);
     redraw();
   }
   async function load() {
@@ -246,7 +264,8 @@
     } catch (e) { say(e.message, true); }
   }
   // A pass under way is followed while the page is open; an edit or an open run is never redrawn under the owner.
-  setInterval(() => { if (ov && !draft && !document.activeElement?.matches?.("input") && ov.apps.some((a) => a.active)) refresh().catch(() => {}); }, 10000);
+  let ticks = 0;
+  setInterval(() => { ticks++; if (ov && !draft && !document.activeElement?.matches?.("input") && (starting.size || (ticks % 3 === 0 && ov.apps.some((a) => a.active)))) refresh().catch(() => {}); }, 3000);
   start("ui-testing", load);
 </script>
 </body>

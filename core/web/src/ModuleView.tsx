@@ -130,7 +130,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
   const [titles, setTitles] = useState<Record<string, string>>({});
   const module = page?.module;
   useEffect(() => {
-    if (module) void settingsApi.read(module).then((r) => setTitles(Object.fromEntries(r.rows.flatMap((x) => (x.subject.kind === "setting" && x.decl ? [[x.subject.key, x.decl.title]] : [])))), () => {});
+    if (module) void settingsApi.read(module, id).then((r) => setTitles(Object.fromEntries(r.rows.flatMap((x) => (x.subject.kind === "setting" && x.decl ? [[x.subject.key, x.decl.title]] : [])))), () => {});
   }, [module]);
   // Saved from the bar, the page starts over from the live settings (a save is live at once; Undo is on the receipt).
   const [attempt, setAttempt] = useState(0);
@@ -194,7 +194,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
         flushable.current = (m.params as { appCapabilities?: { flush?: unknown } } | undefined)?.appCapabilities?.flush === true;
         navigable.current = (m.params as { appCapabilities?: { navigate?: unknown } } | undefined)?.appCapabilities?.navigate === true;
         if (module && !basis.current) {
-          const read = settingsApi.read(module).then((r) => new Map(r.rows.flatMap((x) => (x.subject.kind === "setting" ? [[x.subject.key, x.rev] as const] : []))));
+          const read = settingsApi.read(module, id).then((r) => new Map(r.rows.flatMap((x) => (x.subject.kind === "setting" ? [[x.subject.key, x.rev] as const] : []))));
           read.catch(() => {});
           basis.current = read;
         }
@@ -308,7 +308,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
       const latestProposal = newest.current === undefined ? proposal : newest.current;
       if (!latestProposal) return;
       // Each key on the revision the page showed it at (read when it started); only the proposal's own keys are sent (the kernel limits them to this page's).
-      const rows = await (basis.current ??= settingsApi.read(page!.module).then((r) => new Map(r.rows.flatMap((x) => (x.subject.kind === "setting" ? [[x.subject.key, x.rev] as const] : [])))));
+      const rows = await (basis.current ??= settingsApi.read(page!.module, page!.id).then((r) => new Map(r.rows.flatMap((x) => (x.subject.kind === "setting" ? [[x.subject.key, x.rev] as const] : [])))));
       const changes = latestProposal.changes.map((c) => ({ subject: { kind: "setting" as const, key: c.key }, value: c.value, base: rows.get(c.key) ?? 0 }));
       // A newer proposal arrived during that read: it was not the one sent.
       if ((newest.current === undefined ? proposal : newest.current) !== latestProposal) return setSaid("Not saved: the page changed its proposal while saving. Press Save again.");

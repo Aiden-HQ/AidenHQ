@@ -272,4 +272,6 @@ test("the Ship page is a served view over tools and settings Ship declares, and 
   };
   expect(await call("ship_config")).toMatchObject({ paused: false, problems: [], repos: { [REPO]: { enabled: true } } });
   expect(await call("ship_status")).toEqual({ paused: false, holds: [] });
+  // The owner's page takes its last edit back with an empty call: the proposal clears.
+  expect(await call("ship_configure")).toEqual({ changes: [], _aidenhq: { settings_change: [] } });
 });

@@ -97,4 +97,8 @@ test("the Maintainer page is a served view over tools Maintainer declares and th
   expect(view.contents[0]?.text).toContain("/*kit:css*/");
   expect(view.contents[0]?.text).toContain("/*kit:js*/");
   expect("ok" in (await h.host.workers.invoke("maintainer", "page:nope", {}, 20_000, {}))).toBe(false);
+  // The page takes its last edit back (nothing left to change): the proposal clears instead of being refused.
+  const clear = await h.host.workers.invoke("maintainer", "tool:maintainer.maintainer_configure", { edits: { repos: {} } }, 20_000, { bound: { connection: "maintainer", account: "default" } });
+  if (!("ok" in clear)) throw new Error(clear.why);
+  expect(clear.value).toEqual({ changes: [], _aidenhq: { settings_change: [] } });
 });
