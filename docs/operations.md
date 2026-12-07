@@ -167,6 +167,16 @@ It is idempotent. The Engineer runs it for you after you approve a change.
   (the unit starts after the network is up, so that retry can reach product main and the package mirrors), and a request
   written while a run was installing is picked up by one more run. The installer (https://get.aidenhq.ai) is only needed for
   the first install, or for the one rerun that adds this unit.
+- **Host updates between applies** (root-owned `aidenhq-kernel-updates.service` and `.timer`, from `ops/vm/setup.sh`;
+  `ops/vm/kernel-updates.sh`): unattended-upgrades installs the distro's security origins, and the shipped file also admits the
+  release pocket, but its origin lists merge with the distro's and its package whitelist is global, so it cannot admit the
+  `-updates` pocket for `linux*` packages alone. The timer runs daily (`OnCalendar=04:30`, `Persistent=true`): it refreshes the
+  package lists, runs `apt-get install --only-upgrade` for the installed `linux*` packages, so a kernel published only to the
+  `-updates` pocket arrives without a manual apt run, then `apt-get autoremove --purge`, so a kernel the new one supersedes is
+  pruned (apt's own kernel protection keeps the running and latest kernel; the held vendor pins are untouched). Each step
+  runs whatever the ones before it did and a failure fails the unit; a failed list refresh skips that day's install. It never
+  reboots: `Automatic-Reboot` stays `"false"`, and the operator reboots when `/var/run/reboot-required` appears, as before.
+  A migrated host keeps both units (the new core has no kernel update of its own).
 - **The public firewall** (root-owned `aidenhq-public-fw` and `aidenhq-public-fw.path`, from `ops/vm/setup.sh`): apply never reinstalls root units. A public host that predates the module-door flag keeps 8447 open until the installer is rerun (https://get.aidenhq.ai, as for any upgrade) or `sudo bash ops/vm/setup.sh` runs; apply prints a notice while the path unit is missing.
 - **After changing kernel code:** apply-config restarts `aidenhq-kernel` (SIGTERM; `KillMode=process`): the kernel stops following its jobs (offsets saved in `data/kernel/kernel.db`) and exits; the next kernel adopts every job whose shell is still that run (pid and its `.exit` file name) and reports one that died while no kernel ran as lost, which the kernel resumes in the same session.
 

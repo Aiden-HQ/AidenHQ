@@ -304,6 +304,18 @@ CONF
 cat >/etc/apt/apt.conf.d/52aidenhq-unattended <<'CONF'
 Unattended-Upgrade::Automatic-Reboot "false";
 CONF
+# Kernel packages published to the distro's -updates pocket install without a manual apt run, and the kernels a new one
+# supersedes are pruned: unattended-upgrades cannot scope a -updates admission to linux* only (its origin lists merge with the
+# distro's and its package whitelist is global), so a root timer runs that one transaction (ops/vm/kernel-updates.sh). The
+# unit is root's. Reboots stay manual: 52aidenhq-unattended keeps Automatic-Reboot "false".
+install -m 0755 "$src/kernel-updates.sh" /usr/local/sbin/aidenhq-kernel-updates
+install -m 0644 "$src/../units/aidenhq-kernel-updates.service" /etc/systemd/system/aidenhq-kernel-updates.service
+install -m 0644 "$src/../units/aidenhq-kernel-updates.timer" /etc/systemd/system/aidenhq-kernel-updates.timer
+systemctl daemon-reload
+# Started as well as enabled: `enable` alone only wires the boot, and the timer's first activation is what runs the catch-up
+# (Persistent=true with no stamp fires it immediately), so a host picks up the day's kernel without waiting for a reboot.
+# The service is a root oneshot; setup does not wait on it.
+systemctl enable --now aidenhq-kernel-updates.timer
 
 # systemd-journal: the owner reads the runner's and the kernel's logs (user units) without sudo wherever journald keeps
 # them. After a full disk journald falls back to /run, which has no per-user file, and stays there until a flush; the

@@ -616,6 +616,14 @@ describe("legacy units", () => {
     expect(unknownUnits([...KEPT_UNITS, "aidenhq-ci-runner@4.service", "aidenhq-apply-1733.service", "aidenhq-apply-recover.service"])).toEqual([]);
     expect(unknownUnits(["aidenhq-graduation-core.service"])).toEqual(["aidenhq-graduation-core.service"]);
   });
+
+  test("a host's kernel updates are kept: setup installs them, so checked must not refuse them as unknown units", () => {
+    // `checked` refuses a host holding an aidenhq* unit neither table names, so a missing entry would block the migration.
+    for (const n of ["aidenhq-kernel-updates.service", "aidenhq-kernel-updates.timer"]) {
+      expect(KEPT_UNITS).toContain(n);
+      expect(LEGACY_UNITS).not.toContain(n);
+    }
+  });
 });
 
 describe("the disk preflight", () => {
