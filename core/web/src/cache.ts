@@ -27,7 +27,7 @@ export type Persist = boolean | ((data: any) => unknown);
 // Views hear a landed load in the same tick (the default waits a timer), as the pages and their tests expect.
 notifyManager.setScheduler(queueMicrotask);
 
-export const queryClient = new QueryClient({
+const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false, gcTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } },
 });
 
