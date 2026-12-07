@@ -109,6 +109,26 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     install: true,
     apply: "host",
   },
+  app_login: {
+    title: "App sign-in",
+    doc: "How people other than the owner sign in to a shared app (its host on the Board's apps page): password = an AidenHQ account, handed over from the board's sign-in; access = Cloudflare Access (access_team, and each host's audience tag); header-jwt = a front door's signed identity header (app_identity, and each host's audience). The owner opens every app, and an app's door, by the board's sign-in.",
+    default: "password",
+    values: ["password", "access", "header-jwt"],
+    writers: ["owner"],
+  },
+  access_team: {
+    title: "Cloudflare Access team",
+    doc: "app_login access, or a password host with an audience tag: the Access team domain (<team>.cloudflareaccess.com) whose signed tokens the gate checks.",
+    pattern: "^[a-z0-9-]+\\.cloudflareaccess\\.com$",
+    writers: ["owner"],
+  },
+  app_identity: {
+    title: "Front door identity",
+    doc: "app_login header-jwt: the front door's signed identity header, as { header, issuer, jwks_url, auth_method? } (ES256 tokens for each host's audience; auth_method, when set, must match the token's).",
+    type: "object",
+    when: { app_login: "header-jwt" },
+    writers: ["owner"],
+  },
   computers_max: {
     title: "Computers for agent jobs",
     doc: "How many computers agent jobs run at once, 1 to 64: the kernel's job admission reads it (config/computers.json max). Unset: the host's RAM in GB divided by 1.5, within 4 to 64 (8 GB: 5, 16 GB: 10, 32 GB: 21, 64 GB: 42), worked out when the config is compiled.",
@@ -190,6 +210,20 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     default: "openrouter",
     values: ["openrouter", "chatgpt", "claude"],
     writers: ["owner"],
+  },
+  channels: {
+    title: "Message channels",
+    doc: "The channel modules a notice to the owner tries, in order: the first connected one that delivers it gets it, and the one the owner last wrote from goes first. Unconnected ones are skipped; a silent channel (one that never rings, like WhatsApp on the owner's own account) goes last for decisions and alerts.",
+    default: ["slack", "channel-telegram", "channel-push", "whatsapp"],
+    pattern: "^[a-z][a-z0-9-]{0,62}$",
+    // Where the owner hears decisions and alerts: a change could silence them, so it is the owner's.
+    writers: ["owner"],
+  },
+  notify_fyi: {
+    title: "FYI messages",
+    doc: "info notices (news to read later, fyi): send = in the 9:00 digest with done results; mute = not sent (the agents' notify_recent still lists them). Decisions, alerts and reports are never muted.",
+    default: "send",
+    values: ["send", "mute"],
   },
   model_picks: {
     title: "Model picks",

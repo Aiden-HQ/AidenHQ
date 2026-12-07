@@ -1,8 +1,10 @@
-import { defineModule, type HostApi } from "@aidenhq/core-sdk";
+import { defineModule, str, type HostApi } from "@aidenhq/core-sdk";
+import legacyImport from "./legacy-import.ts";
 import { alertKey, isCritical, noticeFor, parseAlerts, taskFor, type Alert } from "./alerts.ts";
 
 // The monitoring module's worker: the `alerts` source (Alertmanager polled through the module's own service), the
-// subscriber that files one task per alert for Aiden, and the three read tools. It holds no credential.
+// subscriber that files one task per alert for the fleet's operator (the Fleet Steward while a module provides fleet_ops,
+// else Aiden), and the three read tools. It holds no credential.
 const AGENT = "chief-of-staff";
 const SOURCE = "alerts";
 const SCOPE = "alertmanager";
@@ -64,7 +66,6 @@ const source = (rest: string, input: unknown, ctx: HostApi): unknown => {
 type Delivered = { position: string; body: unknown };
 const isDelivered = (v: unknown): v is Delivered => isMap(v) && typeof v.position === "string";
 
-const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
 
 function alertOf(e: Delivered): Alert | undefined {
   const body = isMap(e.body) ? e.body : {};
@@ -98,7 +99,7 @@ async function onAlert(input: unknown, ctx: HostApi) {
         const claimed = await query("insert into filed (alert, critical) values ($1, $2) on conflict (alert) do nothing returning alert", [key, isCritical(a)]);
         if (claimed.rowCount) {
           const t = taskFor(a);
-          mine.push({ position: e.position, kind: "create_task", agent: AGENT, title: t.title, body: t.body, markers: [`alert:${key}`] });
+          mine.push({ position: e.position, kind: "create_task", agent: AGENT, prefer: "fleet_ops", title: t.title, body: t.body, markers: [`alert:${key}`] });
           if (isCritical(a)) mine.push({ position: e.position, kind: "call", connection: "core", tool: "notify", args: { text: noticeFor(a), urgency: "high" } });
         }
       }
@@ -123,6 +124,7 @@ export default defineModule({
     },
   },
   ops: {
+    legacy_import: legacyImport,
     source,
     subscriber: (rest, input, ctx) => {
       if (rest !== "monitoring.on_alert") throw new Error(`monitoring has no subscriber ${rest}`);

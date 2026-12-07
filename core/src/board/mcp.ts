@@ -46,7 +46,9 @@ export type McpPagesPort = {
   html(ws: WorkspaceId, page: string): Promise<string>;
   call(ws: WorkspaceId, user: UserId, page: string, tool: string, args: Record<string, unknown>): Promise<PageAnswer | Refusal>;
 };
-export type McpPorts = { modules?: ModulesPort; connect?: ConnectPort; updater?: UpdaterPort; pages?: McpPagesPort };
+/** The apps gate's app sessions (core/src/modhost/gate.ts): one for the owner's own Claude on one running app, as one role. */
+export type AppSessionsPort = { mint(ws: WorkspaceId, user: UserId, app: string, role: string): Promise<{ token: string; origin: string; expiresAt: string } | Refusal> };
+export type McpPorts = { modules?: ModulesPort; connect?: ConnectPort; updater?: UpdaterPort; pages?: McpPagesPort; appSessions?: AppSessionsPort };
 
 export type OwnerMcpDeps = {
   store: Store;
@@ -91,6 +93,11 @@ const VALID = new Map<string, Valid>([
   ...["cut", "part"].map((k): [string, Valid] => [k, any(uuid, re(PATH))]),
   ...["link", "connect_link", "add_connection"].map((k): [string, Valid] => [k, link]),
   ["position", re(/^\d{1,18}$/)],
+  ["token", re(/^ahqs_[A-Za-z0-9_-]{43}$/)],
+  ["app_origin", re(/^https:\/\/[a-z0-9][a-z0-9-]{0,39}\.app-session\.invalid$/)],
+  ["relay", link],
+  ["header", oneOf("X-AidenHQ-App-Session")],
+  ["role", re(/^[a-z][a-z0-9-]{1,30}$/)],
   ["next_cursor", re(/^[sk]?\d{1,9}$/)],
   ["digest", re(/^[0-9a-f]{16,128}$/)],
   ["status", oneOf("open", "waiting_owner", "done", "cancelled", "connected", "needs_connect", "problem", "disabled")],
@@ -176,7 +183,7 @@ const unwired = (what: string) => refuse("not_wired", `${what} is not available 
 const cursorIn = { cursor: z.string().regex(/^\d{1,9}$/).optional().describe("next_cursor from the previous call"), limit: z.number().int().min(1).max(100).default(25) };
 const TaskRefIn = z.string().regex(/^(?:T-\d{1,12}|[0-9a-f-]{36})$/i).describe("A task id or identifier, like T-12");
 const Day = z.iso.date();
-const Recurring = z.object({ cron: z.string().min(1).max(100), tz: z.string().min(1).max(60) }).describe("A cron line (no more often than every 15 minutes) and its IANA timezone");
+const Recurring = z.object({ cron: z.string().min(1).max(100), tz: z.string().min(1).max(60) }).describe("A cron line and its IANA timezone");
 // A reply's budget (R:design.small-replies): each long text's preview, a list's or thread's share, and one part read in full.
 const PREVIEW_CHARS = 1500;
 const THREAD_CHARS = 5000;
@@ -622,6 +629,19 @@ function boardTools(): OwnerTool[] {
         // Each connection's link opens its own Connect on Settings › Connections; the add link opens the Add connection form.
         const rows = (await port.tiles(c.ws)).filter((t) => !a.module || t.module === a.module).map((t) => ({ ...t, link: `${c.origin}/#/settings/connections?connect=${encodeURIComponent(t.connection)}` }));
         return { text: rows.length ? `${rows.length} connections.` : "No connection for that.", data: { connections: rows, add_connection: `${c.origin}/#/settings/connections/add` } };
+      },
+    }),
+    ownerTool({
+      name: "app_session",
+      description: "Drive a running app end to end as the owner (default role admin, or `member`, or one of the app's own roles), for at most an hour. Route every request for `app_origin` to `relay` plus its path, with `token` in the `header` header (Playwright: route app_origin/** to the relay, then open app_origin). The token is a credential: keep it out of logs and replies.",
+      input: z.object({ app: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/), role: z.string().regex(/^[a-z][a-z0-9-]{1,30}$/).refine((r) => r !== "blocked", "a role the app grants").default("admin") }),
+      access: "write",
+      async run(c, a) {
+        const port = c.ports.appSessions;
+        if (!port) return unwired("app sessions");
+        const s = await port.mint(c.ws, c.user, a.app, a.role);
+        if (fail(s)) return s;
+        return { text: `An app session on ${a.app} as ${a.role}.`, data: { token: s.token, app_origin: s.origin, relay: `${c.origin}/mcp/apps/${a.app}`, header: "X-AidenHQ-App-Session", role: a.role, expiresAt: s.expiresAt } };
       },
     }),
     ownerTool({

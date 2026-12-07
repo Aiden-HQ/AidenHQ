@@ -1,11 +1,12 @@
 import { z } from "zod";
 import { effectKey, handler, isEngineControl, waitName, type Handler, type StepCtx } from "../engine/index.ts";
-import { AgentId, AttemptId, Authority, Input, TaskId, type Actor, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
+import { Actor, AgentId, AttemptId, Authority, Input, TaskId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import { admit, holds, lowest, PolicyRefused, type ModelAttempt, type ModelStep } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { plan, type Priority } from "./board.ts";
 import type { ToolAttempt, ToolStep } from "../writes/index.ts";
 import { requesterOf, tellRequester } from "./requester.ts";
+import { recordNotice } from "../events/index.ts";
 import {
   applyPending,
   applyTask,
@@ -91,6 +92,9 @@ const Expired = z.object({ expired: z.literal(true) }).strict();
 const SNAPSHOT = `select n.sender, n.authority, n.body, wi.to_rev from core.work_items wi
   join core.inputs n on n.workspace_id = wi.workspace_id and n.agent_id = wi.agent_id and n.task_id = wi.task_id and n.revision > wi.from_rev and n.revision <= wi.to_rev`;
 
+// The number people and the core tools name a task by: a question or failure input carries it beside the id.
+const numberOf = async (w: W, task: TaskId): Promise<number> => Number((await w.tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]?.number);
+
 // Every transaction that touches an attempt locks its task first, the order assign and close use, so they never deadlock.
 const lockTask = (tx: Tx, ref: { ws: string; task: string }) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [ref.ws, ref.task]);
 
@@ -127,8 +131,8 @@ export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed
   await emit(w, `attempt.${state}`, { actor, task: ref.task, body: { why }, sourceId: `attempt.${state}:${ref.attempt}:${ref.fence}` });
   if (before.rows[0]?.live_run === ref.attempt) {
     const item = z.string().parse((await w.tx.query("select work_item from core.attempts where workspace_id = $1 and id = $2", [w.ws, ref.attempt])).rows[0]?.work_item);
-    const body = { kind: "child.failed", child: ref.task, why };
-    await tellRequester(w, ref.task, { key: `failed:${ref.attempt}`, item, title: "A delegated task failed", body, by: actor, authority: ref.authority, noticeDirectOwner: true });
+    const body = { kind: "child.failed", child: ref.task, number: await numberOf(w, ref.task), why };
+    await tellRequester(w, ref.task, { key: `failed:${ref.attempt}`, item, title: "A delegated task failed", body, notice: { kind: "alert", text: `A task failed: ${String(why).slice(0, 1000)}` }, by: actor, authority: ref.authority, noticeDirectOwner: true });
   }
   // A5/P4 runs only after the engine's last retry, so the failure reply is posted once per failed attempt.
   const reply = state === "failed" && w.failedReply ? await w.failedReply(w.tx, ref) : undefined;
@@ -267,8 +271,14 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
           assign: async (name, task, to) =>
             void (await local(`assign:${name}`, async (w) => {
               const k = key(`assign:${name}`);
-              const mine = await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and (id = $3 or parent_id = $3)", [w.ws, task, i.task]);
-              if (!mine.rowCount) throw new Error("an attempt reassigns only its own task or a task under it");
+              // The settler (the agent of the module providing fleet_ops) moves any open agent task (never one assigned to the owner): it settles stuck work.
+              const mine = await w.tx.query(
+                `select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and (t.id = $3 or t.parent_id = $3
+                   or (t.status not in ('done', 'cancelled') and t.assignee_agent_id is not null and exists (select 1 from core.agents a where a.workspace_id = t.workspace_id and a.id = $4 and a.settler and a.enabled)))
+                 for no key update of t`,
+                [w.ws, task, i.task, i.agent],
+              );
+              if (!mine.rowCount) throw new Error("an attempt reassigns only its own task or a task under it, unless it is the settler's");
               if ((await claimEffect(w, k.key, k.item, "assign")).fresh) {
                 await assign(w, task, { to: { agent: to }, by: actor, authority: ref.authority });
                 await recordEffect(w, k.key, task);
@@ -337,8 +347,8 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
                 let rec: z.infer<typeof AskRecord>;
                 if (claim.fresh) {
                   const asked = await comment(w, i.task, { body: question, by: actor });
-                  const body = { kind: "child.needs", child: i.task, question };
-                  const requester = await tellRequester(w, i.task, { key: wait, item: i.item, title: `Answer a question: ${question.slice(0, 80)}`, body, by: actor, authority: ref.authority, noticeDirectOwner: false });
+                  const body = { kind: "child.needs", child: i.task, number: await numberOf(w, i.task), question };
+                  const requester = await tellRequester(w, i.task, { key: wait, item: i.item, title: `Answer a question: ${question.slice(0, 80)}`, body, notice: { kind: "decision", text: question.slice(0, 4000) }, by: actor, authority: ref.authority, noticeDirectOwner: false });
                   rec = { requester, expiresAt: new Date(w.now().getTime() + replyExpiryMs).toISOString() };
                   await recordEffect(w, k.key, asked, rec);
                 } else rec = AskRecord.parse(claim.result);
@@ -384,7 +394,10 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
               [w.ws, ref.attempt, ref.fence, w.now()],
             );
             if (!done.rowCount) return (await superseded(w, ref)) ? { kind: "refused", code: "superseded", why: "a newer run owns this attempt" } : end(w, ref, { state: "refused", why: "stale_authority", actor });
-            if (out.reply) await comment(w, i.task, { body: out.reply, by: actor, effect: key("finish:reply") });
+            if (out.reply) {
+              await comment(w, i.task, { body: out.reply, by: actor, effect: key("finish:reply") });
+              await replyToChannel(w, { agent: i.agent, task: i.task, attempt: ref.attempt, origKey: ctx.origKey }, snap.inputs, out.reply, actor);
+            }
             const next = await applyPending(w, { agent: i.agent, task: i.task }, { kind: "finished", run: ref.attempt, now: w.now() });
             // The requesting agent hears the answer in this same transaction; a child ending NO_REPLY tells nobody.
             const requester = out.reply ? await requesterOf(w, i.task) : undefined;
@@ -446,3 +459,30 @@ const OwnerRow = z.object({
   task_id: TaskId.nullable(),
   holds: z.boolean().nullable(),
 });
+
+const NOTICE_MAX = 4_000;
+// An agent's answer on its own chat goes back to the channel the owner asked on: when the owner's last word to this run
+// (an answer to its `ask`, else the last of the inputs it answers, frozen with its item so a retry answers the same) came in
+// through a channel (an attested connection), the answer is a `reply` notice to that connection's channel first, sent at
+// once. A chat the owner keeps on the Board stays there. One notice per run.
+const ownerWord = (a: Actor) => a.kind === "user" || (a.kind === "connector" && a.attestedOwner === true);
+async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: string; origKey: string }, inputs: Input[], reply: string, actor: Actor) {
+  const answered = await w.tx.query("select payload->'sender' as sender from core.wait_results where workspace_id = $1 and starts_with(wait, $2 || ':reply:') and payload ? 'sender' order by at desc limit 1", [w.ws, r.origKey]);
+  const answer = Actor.safeParse(answered.rows[0]?.sender);
+  const asked = answer.success && ownerWord(answer.data) ? answer.data : inputs.findLast((n) => n.authority === "owner" && ownerWord(n.sender))?.sender;
+  if (asked?.kind !== "connector") return;
+  const { rows } = await w.tx.query(
+    "select t.number from core.tasks t join core.agents a on a.workspace_id = t.workspace_id and a.chat_task = t.id where t.workspace_id = $1 and t.id = $2 and a.id = $3",
+    [w.ws, r.task, r.agent],
+  );
+  if (!rows[0]) return;
+  const where = w.taskLink ? w.taskLink(z.coerce.number().parse(rows[0].number)) : "the Board";
+  const more = `\n\n… the rest is on ${where}`;
+  let cut = reply.slice(0, NOTICE_MAX - more.length);
+  // Never half a surrogate pair: the event's JSON would refuse it.
+  if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
+  const text = reply.length > NOTICE_MAX ? `${cut}${more}` : reply;
+  const key = `chat.reply:${r.attempt}`;
+  // Its own dedupe key: two turns answering the same words both reach the owner.
+  await recordNotice(w.tx, w.ws, { source: "core", key, actor, task: r.task, notice: { kind: "reply", text, dedupe_key: key, via: asked.connection } });
+}

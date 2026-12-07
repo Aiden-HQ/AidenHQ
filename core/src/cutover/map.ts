@@ -54,7 +54,7 @@ export const STORES: Record<string, Record<string, Fate>> = {
     ...allOf(["advisories", "advisory_notices"], drop("marketplace advisories are fetched again by the ported feature")),
     routing_experiments: { fate: "retired", why: "the routing tuner is retired (2026-12-06)" },
     ...allOf(["channel_kv", "channel_outbox"], mod("owner-channel")),
-    team_routes: mod("intake"),
+    team_routes: { fate: "retired", why: "the routing tuner that read it is retired (2026-12-06)" },
     calls: imp("spend"),
     spend_day: imp("spend"),
     spend_task: imp("spend"),
@@ -86,12 +86,14 @@ export const STORES: Record<string, Record<string, Fate>> = {
   "data/modules/chat-lane/lane/lane.sqlite": { lane_owed: imp("obligations"), lane_wakes: imp("obligations"), lane_turns: HISTORY, kv: CACHE },
   "data/modules/owner-channel/slack-live/lane.sqlite": { lane_owed: imp("obligations"), lane_wakes: imp("obligations"), lane_turns: HISTORY, lane_messages: HISTORY },
   "data/modules/intake/intake/intake.db": {
-    markers: imp("markers"),
+    // Core carries the open ones as task markers; Intake keeps its own copy of the table (its readers use it).
+    markers: mod("intake"),
     ...allOf(["batches", "counts", "decisions", "effects", "meta", "outbox", "pending", "processed", "proposals", "replies", "rules"], mod("intake")),
   },
   "data/modules/owner-channel/notify/notify.sqlite": { told: HISTORY, kv: mod("owner-channel"), waiting: mod("owner-channel") },
   "data/modules/dispatch/dispatch/dispatch.sqlite": allOf(["delivered", "escalated", "greeted", "seen", "stopped", "summarized", "turns"], mod("dispatch")),
-  "data/modules/slack/slack-live/slack-live.sqlite": allOf(["events", "kv", "notify_sent", "outbox", "pair_codes", "pair_events", "pair_owner", "pair_wrong", "thread", "urgent_dms"], mod("slack")),
+  // The owner's pairing is the core's (`pairings`); the rest is the Slack module's, owed by its port (OWED_BY_PORT).
+  "data/modules/slack/slack-live/slack-live.sqlite": { pair_owner: imp("identity"), ...allOf(["events", "kv", "notify_sent", "outbox", "pair_codes", "pair_events", "pair_wrong", "thread", "urgent_dms"], mod("slack")) },
   "data/modules/owner-channel/slack-live/slack-live.sqlite": allOf(["events", "kv", "notify_sent", "thread", "urgent_dms"], mod("owner-channel")),
   "data/modules/channel-telegram/telegram/telegram.sqlite": allOf(["events", "kv", "notify_sent", "pair_code", "thread", "urgent_dms"], mod("channel-telegram")),
   "data/modules/telegram/telegram-live/telegram-live.sqlite": allOf(
@@ -111,13 +113,25 @@ export const STORES: Record<string, Record<string, Fate>> = {
     ["_health", "drive_registrations", "external_tasks", "match_decisions", "meeting_sources", "meeting_targets", "meetings", "processing_runs", "routing_memory", "schema_version", "sources", "sync_cursors"],
     mod("meetings"),
   ),
-  "data/modules/channel-push/push/push.sqlite": { device: mod("channel-push") },
+  // Devices are carried by the pairings step: `core.push_subscriptions` is the core's, a module cannot write it.
+  "data/modules/channel-push/push/push.sqlite": { device: imp("identity") },
   "data/modules/warehouse/search/search.db": allOf(["search_dirty", "search_meta"], CACHE),
   "data/modules/design/evidence/design.sqlite": allOf(["deploys", "issues", "runs"], mod("design")),
   "data/modules/notion/notion-sync/notion-sync.sqlite": { outbox: mod("notion") },
   "data/modules/linear/linear-sync/linear-sync.sqlite": { outbox: mod("linear") },
   "data/apps-mcp/apps-mcp.sqlite": allOf(["builds", "deploys", "incidents", "ports", "previews", "running", "shots", "withheld"], mod("apps-platform")),
   "data/modules/sessions/sessions/sessions.db": allOf(["meta", "watches"], { fate: "retired", why: "the Sessions module is retired (2026-12-06)" }),
+};
+
+/**
+ * Module state kept in a JSON file rather than a SQLite store (`state.json` of a legacy service), by path under the legacy
+ * root. A module that owns one declares it in `legacy_import.files` like a store.
+ */
+export const JSON_STATE: Record<string, Fate> = {
+  "data/modules/aria/aria/state.json": mod("aria"),
+  "data/modules/maintainer/maintainer/state.json": mod("maintainer"),
+  "data/modules/ship/ship/state.json": mod("ship"),
+  "data/modules/fleet-steward/steward/state.json": mod("fleet-steward"),
 };
 
 /**
@@ -150,6 +164,25 @@ export const WAREHOUSE_IGNORED = ["public"] as const;
  */
 export const TOOL_RENAMES: Record<string, string> = {};
 
+/**
+ * Modules whose legacy state the map names but whose `legacy_import` their port has not landed yet: the census reports each
+ * such store as a named stop and the import lists it instead of failing. The cutover does not run until every one is ported.
+ */
+export const OWED_BY_PORT: Record<string, string> = {
+  maintainer: "the Maintainer port",
+  ship: "the Ship port",
+  slack: "the Slack port, #3089",
+};
+
+/** The text a census stop names a module's un-imported store by. */
+export const importStop = (module: string): string => `legacy_import:${module}${OWED_BY_PORT[module] ? `: owed by ${OWED_BY_PORT[module]}` : ""}`;
+
+/**
+ * The reasons a row-for-row import step (identity, agents, tasks, events, routing, readers, scopes, warehouse) may drop a
+ * legacy row. Each is a decision; verification fails any other, so a new reason is reviewed here first.
+ */
+export const DROP_REASONS: readonly string[] = ["archived company", "not carried", "backfill", "outside approved scope", "no_table"];
+
 /** The modules a legacy store's tables go to: per module the tables it owns, or `all` for a store a module owns whole. */
 export function moduleOwners(store: string): { module: string; tables: string[] | "all" }[] {
   const tables = STORES[store];
@@ -158,6 +191,8 @@ export function moduleOwners(store: string): { module: string; tables: string[] 
     for (const [table, fate] of Object.entries(tables)) if (fate.fate === "module") by.set(fate.module, [...(by.get(fate.module) ?? []), table]);
     return [...by].map(([module, t]) => ({ module, tables: t }));
   }
+  const json = JSON_STATE[store];
+  if (json) return json.fate === "module" ? [{ module: json.module, tables: "all" }] : [];
   const whole = STORE_PREFIXES.find((p) => store.startsWith(p.prefix))?.fate;
   return whole?.fate === "module" ? [{ module: whole.module, tables: "all" }] : [];
 }

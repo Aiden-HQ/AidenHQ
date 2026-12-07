@@ -7,7 +7,7 @@
 protocol: 2
 name: monitoring
 title: Monitoring
-description: Keeps an eye on this server and your agents. Every alert opens a task for Aiden; critical ones also tell you in one line.
+description: Keeps an eye on this server and your agents. Every alert opens a task for the Fleet Steward (Aiden when it is off); critical ones also tell you in one line.
 requires:
   - chief-of-staff
 settings:
@@ -158,11 +158,14 @@ connections:
         none: "changes Grafana's own alert routing; it sends no message to anyone"
       grafana_api_request:
         none: "an API request to this server's own Grafana; it sends no message to anyone"
-# Alerts are filed as Aiden's work: one task per alert, and one owner notice for a critical one.
+# Alerts are filed as the fleet's operator's work (the module providing fleet_ops, else Aiden): one task per alert, and one owner
+# notice for a critical one. The notice and the filing act as Aiden.
 calls:
   as: chief-of-staff
   core: [notify]
 migrations: true
+legacy_import:
+  files: [data/modules/monitoring/]
 worker: { entry: src/worker.ts }
 # Alertmanager's own API is read each minute (it cannot sign a webhook, and a poll needs no credential): one row per
 # alert that is firing, which announces `monitoring.alert` once when it first appears.

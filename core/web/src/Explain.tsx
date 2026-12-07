@@ -1,95 +1,85 @@
-// "Explain this decision" on a write (a card, or a write in an agent's Activity): who decided, why, what was asked and
-// what it would change, read on demand (src/explain.ts). The reviewer's note, the request and the diff are other people's
-// text: plain text in fenced blocks, never markdown.
+// "Why was this decided" on a write (a card, a Decisions row, a write in an agent's Activity): who decided, why, what was
+// asked and the exact request, read on demand (GET /api/writes/:id). The reviewer's note, the task's words and the request
+// are other people's text: plain text in fenced blocks, never markdown.
 import { useEffect, useState } from "react";
-import { SignInRequired, api } from "./api";
+import { SignInRequired } from "./kernel";
+import { opsApi, type Explanation } from "./kernel-ops";
 import { SkeletonLines } from "./Skeleton";
 import { Tag, type TagTone } from "./ui";
-import type { DeciderKind, Explanation } from "./legacy/explain";
 import "./explain.css";
 
-const WHO: Record<DeciderKind, { label: string; tone: TagTone }> = {
+const WHO: Record<Explanation["decider"]["kind"], { label: string; tone: TagTone }> = {
   code: { label: "Code rule", tone: "neutral" },
   reviewer: { label: "AI reviewer", tone: "accent" },
   owner: { label: "You", tone: "ok" },
-  "pending-reviewer": { label: "AI reviewer (deciding)", tone: "needs" },
   "pending-owner": { label: "You (waiting)", tone: "needs" },
-  none: { label: "Nobody", tone: "neutral" },
+  none: { label: "Nobody yet", tone: "neutral" },
 };
 
-export function Explain({ id, onSignIn }: { id: string; onSignIn?: () => void }) {
+/** `version`: what the row has reached (its state); a new one reads the explanation again, so an open one never keeps a stale path. */
+export function Explain({ id, version, onSignIn }: { id: string; version?: string; onSignIn?: () => void }) {
   const [x, setX] = useState<Explanation | null>(null);
   const [error, setError] = useState("");
+  const [full, setFull] = useState(false);
   useEffect(() => {
     let live = true;
-    api.explain(id).then(
-      (r) => live && setX(r.explanation),
-      (e) => (e instanceof SignInRequired ? onSignIn?.() : live && setError((e as Error).message)),
+    opsApi.explain(id, full).then(
+      (r) => live && setX(r),
+      (e) => (e instanceof SignInRequired ? onSignIn?.() : live && setError(e instanceof Error ? e.message : String(e))),
     );
     return () => void (live = false);
-  }, [id, onSignIn]);
+  }, [id, full, version, onSignIn]);
   if (error) return <div className="xp"><p className="xp-note">Couldn't explain this: {error}</p></div>;
   if (!x) return <div className="xp" aria-busy="true"><SkeletonLines lines={4} /></div>;
   const who = WHO[x.decider.kind];
+  const r = x.request;
   return (
     <div className="xp" role="region" aria-label="Why this was decided">
       <div className="xp-who">
         <span className="xp-k">Decided by</span>
         <Tag tone={who.tone}>{who.label}</Tag>
-        {x.decider.models.map((m) => <code key={m} className="xp-model" title={m}>{m.split("/").pop()}</code>)}
-        {!["reviewer", "owner"].includes(x.decider.kind) && <span className="xp-words">{x.decider.words}</span>}
+        <span className="xp-words">{x.decider.words}</span>
       </div>
-      <ol className="xp-path" aria-label="What happened">
-        {x.path.map((p, i) => <li key={i}>{p}</li>)}
-      </ol>
-      <div className="xp-grid">
-        <section className="xp-block">
-          <h5>Why this tier</h5>
-          <p>
-            <b>Tier {x.tier.tier}</b>
-            {x.tier.merit != null && x.tier.merit !== x.tier.tier && <span className="muted"> (Tier {x.tier.merit} on its merits)</span>}
-          </p>
-          {x.tier.rule && (
-            <p>
-              <code className="xp-code">{x.tier.rule}</code> {x.tier.ruleWords ?? ""}
-            </p>
+      {x.path.length > 0 && (
+        <ol className="xp-path" aria-label="What happened">
+          {x.path.map((p, i) => <li key={i}>{p}</li>)}
+        </ol>
+      )}
+      {(x.review || x.ownerReason || x.outcome) && (
+        <div className="xp-grid">
+          {x.review && (
+            <section className="xp-block">
+              <h5>Reviewer's note</h5>
+              <pre className="xp-fence" data-label="The reviewer's words">{x.review.note}</pre>
+            </section>
           )}
-          {x.tier.reason && <p className="muted">{x.tier.reason}</p>}
-          {x.tier.cap && <p className="muted">{x.tier.cap}</p>}
-          {!x.tier.rule && !x.tier.reason && !x.tier.cap && <p className="muted">Its kind's own tier; nothing raised it.</p>}
-        </section>
-        {x.review && (
-          <section className="xp-block">
-            <h5>Reviewer's note</h5>
-            {x.review.code && (
-              <p>
-                <code className="xp-code">{x.review.code}</code> {x.review.codeWords ?? ""}
-              </p>
-            )}
-            {x.review.note && <pre className="xp-fence" data-label="The reviewer's words">{x.review.note}</pre>}
-          </section>
-        )}
-        {x.ownerReason && (
-          <section className="xp-block">
-            <h5>Your reason</h5>
-            <pre className="xp-fence" data-label="Your words">{x.ownerReason}</pre>
-          </section>
-        )}
-      </div>
+          {x.ownerReason && (
+            <section className="xp-block">
+              <h5>Your reason</h5>
+              <pre className="xp-fence" data-label="Your words">{x.ownerReason}</pre>
+            </section>
+          )}
+          {x.outcome && (
+            <section className="xp-block">
+              <h5>What happened</h5>
+              <p className={x.outcome.ok ? "" : "st-error"}>{x.outcome.text}</p>
+            </section>
+          )}
+        </div>
+      )}
       <section className="xp-block">
-        <h5>What was asked <span className="muted">(the task as it reads now, as the reviewer reads it)</span></h5>
-        {x.asked ? <pre className="xp-fence xp-scroll" data-label="The task's words">{x.asked}</pre> : <p className="muted">The task couldn't be read.</p>}
+        <h5>What was asked</h5>
+        {x.asked ? <pre className="xp-fence xp-scroll" data-label="The task's words">{x.asked.text}</pre> : <p className="muted">The task couldn't be read.</p>}
       </section>
       <section className="xp-block">
-        <h5>What it would change</h5>
-        {x.changes && <pre className="xp-fence" data-label="The card">{x.changes}</pre>}
-        {x.details && (
-          <details className="xp-diff">
-            <summary>The whole change</summary>
-            <pre className="xp-fence xp-scroll" data-label="The change">{x.details}</pre>
-          </details>
-        )}
-        {!x.changes && !x.details && <p className="muted">The card names no change.</p>}
+        <h5>The exact request</h5>
+        {r.rendered && <pre className="xp-fence" data-label="What it sends">{r.rendered.text}</pre>}
+        <details className="xp-diff" open={!r.rendered}>
+          <summary>{r.connection} · {r.tool}{r.account ? ` · ${r.account}` : ""}</summary>
+          <pre className="xp-fence xp-scroll" data-label="Its arguments">{r.args.text}</pre>
+        </details>
+        {r.partial && !full && <button className="btn sm" onClick={() => setFull(true)}>Show all of it</button>}
+        <p className="muted small" title={x.digest}>The decision covers exactly this request.</p>
       </section>
     </div>
   );

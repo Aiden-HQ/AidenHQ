@@ -2,7 +2,7 @@ import { Cursor, Item, SourceEvent, type Json, type Page, type ParsedSourceDecl,
 import { isDeepStrictEqual } from "node:util";
 import pg from "pg";
 import { z } from "zod";
-import { append, lockHead } from "../events/index.ts";
+import { append, lockHead, NOTICE_EVENT } from "../events/index.ts";
 import { refuse, type Refusal, type SourceKey, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { classify, deriveEvent, scopeStep, type Disposition, type ScopeEffect, type ScopeEvent, type ScopeState, type Up, type Walk } from "./decide.ts";
@@ -226,7 +226,7 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
       let appended = 0;
       if (table && item.row && ctx.writes(table.name)) {
         const { baseline } = classify(item, "new", liveSince, silent);
-        ({ up, row: stored } = await upsertIn(tx, ws, schemaOf(key.source), table, item.row, { baseline, history, tombstone: item.tombstone === true }));
+        ({ up, row: stored } = await upsertIn(tx, ws, schemaOf(key.source), table, item.row, { baseline, snapshot: guard.kind === "pass", tombstone: item.tombstone === true }));
       }
       // A history walk reads an older snapshot: it never removes rows the live feed may have added since.
       const r = item.replace;
@@ -240,6 +240,11 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
         const parsed = SourceEvent.parse(ev);
         const { text: _text, data: _data, ...scrubbed } = parsed;
         const e = item.tombstone && item.events ? scrubbed : parsed;
+        // Only the kernel's notice recorder tells the owner something.
+        if (e.kind === NOTICE_EVENT) {
+          await disposition(tx, ws, subject, { outcome: "invalid_item", why: "reserved event kind", detail: { kind: e.kind } }, { sourceId: e.id, kind: "event" });
+          continue;
+        }
         if (e.connection !== undefined && e.connection !== key.connection) {
           await disposition(tx, ws, subject, { outcome: "invalid_item", why: "connection mismatch", detail: { claimed: e.connection, connection: key.connection } }, { sourceId: e.id, kind: "event", key });
           continue;
@@ -313,9 +318,9 @@ const asText = (v: unknown): string | null => (v == null ? null : typeof v === "
 
 // Insert or update one row by key (the legacy store's rule): a new row carries `baseline`; an existing row is rewritten
 // only when a written column differs, bumping `seq`; tracked differences are logged unless the write is a baseline. A
-// history write never revives a deleted row nor overwrites a newer edit. A tombstone logs no text and blanks the row's
-// earlier text revisions, so deleted text stays readable nowhere.
-async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given: Row, o: { baseline: boolean; history: boolean; tombstone: boolean }): Promise<{ up: Upserted; row: Row }> {
+// deleted row comes back only with a newer edit, and a polled write never overwrites a newer edit. A tombstone logs no text
+// and blanks the row's earlier text revisions, so deleted text stays readable nowhere.
+async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given: Row, o: { baseline: boolean; snapshot: boolean; tombstone: boolean }): Promise<{ up: Upserted; row: Row }> {
   const s = ident(schema);
   const textual = (k: string) => t.cols[k] === "text";
   // A tombstone blanks every tracked or searched text column, whether or not the module sent it.
@@ -341,15 +346,13 @@ async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given
     await tx.query(`INSERT INTO ${s}.${name} (${names}) VALUES ($1, ${cols.map((k, i) => `$${i + 2}::${t.cols[k]}`).join(", ")}, $${cols.length + 2})`, [ws, ...vals, o.baseline]);
     return { up: "new", row };
   }
-  if (o.history) {
-    if (t.deleted && cur[`x_${t.deleted}`] === true && row[t.deleted] !== true) return { up: "same", row };
-    // A delete always lands: only a non-tombstone history write yields to a newer edit.
-    if (t.edited && !o.tombstone) {
-      const had = cur[`x_${t.edited}`];
-      const got = row[t.edited];
-      if (had instanceof Date && (typeof got !== "string" || had > new Date(got))) return { up: "same", row };
-    }
-  }
+  const deleting = o.tombstone || (t.deleted !== undefined && row[t.deleted] === true);
+  const [had, got] = t.edited ? [cur[`x_${t.edited}`], row[t.edited]] : [undefined, undefined];
+  // A deleted row comes back only with an edit at least as new as the one it was deleted at (a restored file). A message
+  // tombstone has no such edit, so a late delivery or an older read never revives deleted text, from any path.
+  if (t.deleted && cur[`x_${t.deleted}`] === true && !deleting && !(had instanceof Date && typeof got === "string" && new Date(got) >= had)) return { up: "same", row };
+  // A polled page is a snapshot read before it commits: it never overwrites a newer edit. A delete always lands.
+  if (o.snapshot && !deleting && had instanceof Date && (typeof got !== "string" || had > new Date(got))) return { up: "same", row };
   const changed = nonKey.filter((k) => cur[`d_${k}`]);
   if (!changed.length) {
     await scrub();

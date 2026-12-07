@@ -9,6 +9,8 @@ import { agentTokens, capTokens, inviteTokens, sandboxTokens, type AgentTokenCla
 export { capTokens };
 
 export type Session = { user: UserId; workspace: WorkspaceId; role: "owner" | "member" };
+// A request's session with the Board session's own id (auth.session), which what it hands out (an app session) lives and dies with.
+export type BoardSession = Session & { id: string };
 export type Identity = ReturnType<typeof createIdentity>;
 type SignInBody = { email: string; password: string } & ({ totp: string } | { backupCode: string });
 
@@ -274,11 +276,11 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
       serial(b.email, bad(), (key) => bounded(() => signInOnce(key, b, admit))),
 
 
-    async session(cookie: string): Promise<Session | undefined> {
+    async session(cookie: string): Promise<BoardSession | undefined> {
       const s = await auth.api.getSession({ headers: new Headers({ cookie }) }).catch(refused);
       if (!s) return undefined;
       const u = await userRow(UserId.parse(s.user.id));
-      return u?.live ? { user: u.user, workspace: u.workspace, role: u.role } : undefined;
+      return u?.live ? { id: s.session.id, user: u.user, workspace: u.workspace, role: u.role } : undefined;
     },
 
     signOut: async (cookie: string): Promise<void> => {
@@ -458,4 +460,4 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
     readSandboxToken: (token: string): { id: SandboxId; gen: number } | undefined => boxes.read(token),
   };
 }
-export { cookieValue, createOidc, type Oidc, type OidcRefusal, type OidcSettings } from "./oidc.ts";
+export { cookieValue, createOidc, type OidcRefusal, type OidcSettings } from "./oidc.ts";

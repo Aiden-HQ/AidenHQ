@@ -31,7 +31,9 @@ export type TaskEffect =
   | { kind: "signal"; wait: string; payload: unknown }
   | { kind: "supersede"; run: string }
   | { kind: "retire_pending"; agent: AgentId }
-  | { kind: "event"; event: string };
+  | { kind: "event"; event: string }
+  // The owner hears of it (recorded through the one notice recorder).
+  | { kind: "notice"; key: string; notice: { kind: "info"; text: string } };
 
 const agentOf = (a: Assignee): AgentId | undefined => ("agent" in a ? a.agent : undefined);
 const closed = (s: Status) => s === "done" || s === "cancelled";
@@ -46,7 +48,8 @@ export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effect
       const own = e.from.kind === "agent" && e.from.agent === agent;
       if (t.waiting?.kind === "reply" && repliesTo(t.waiting.requester, e)) {
         if (t.waiting.run === undefined) return { state: { ...t, status: "open", waiting: null }, effects: [...enqueue(input, e.id), { kind: "event", event: "task.replied" }] };
-        const payload = { body: e.body, authority: e.authority };
+        // Who answered, so the run's final reply goes back where the owner answered.
+        const payload = { body: e.body, authority: e.authority, sender: e.from };
         return { state: { ...t, status: "open", waiting: null }, effects: [{ kind: "signal", wait: t.waiting.wait, payload }, { kind: "event", event: "task.replied" }] };
       }
       if (closed(t.status)) {
@@ -78,7 +81,7 @@ export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effect
     }
     case "wait_expired": {
       if (t.waiting?.wait !== e.wait) return { state: t, effects: [] };
-      return { state: { ...t, status: "open", waiting: null }, effects: [{ kind: "event", event: "notice.owner" }] };
+      return { state: { ...t, status: "open", waiting: null }, effects: [{ kind: "notice", key: `wait.expired:${e.wait}`, notice: { kind: "info", text: "A question waiting for an answer ran out of time, so the agent carried on without one." } }] };
     }
     case "close": {
       const effects: TaskEffect[] = t.run ? [{ kind: "supersede", run: t.run }] : [];

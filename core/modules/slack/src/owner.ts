@@ -5,12 +5,13 @@
 // Only the attested owner counts. Each press is keyed by its message (`<channel>:<message ts>`): the first label wins and
 // any later press on that message applies nothing (it only redraws the recorded result). The press's response_url never
 // rides in the event: the Slack source keeps it in `responses` under the press's trigger id.
-import type { HostApi } from "@aidenhq/core-sdk";
+import { text as str, type HostApi } from "@aidenhq/core-sdk";
 
 type Query = HostApi["db"]["query"];
 export type Delivered = { position: string; source: string; connection?: string; kind: string; actor: unknown; body: unknown };
 export type Effect = { kind: "reply"; position: string; task: string; wait?: string; body: string };
 
+const LIVE_BOT = "slack_live_bot_token";
 const TAP = "owner_tap:";
 // What the owner sees must be what is sent: printable ASCII, at most Slack's button length (the rendering's rule).
 const LABEL = /^[\x20-\x7E]{1,75}$/;
@@ -19,7 +20,6 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const isDelivered = (v: unknown): v is Delivered => isMap(v) && typeof v.position === "string" && typeof v.source === "string" && typeof v.kind === "string";
-const str = (v: unknown): string => (typeof v === "string" ? v : "");
 const dataOf = (e: Delivered): Record<string, unknown> => (isMap(e.body) && isMap(e.body.data) ? e.body.data : {});
 const fromOwner = (e: Delivered) => isMap(e.actor) && e.actor.kind === "connector" && e.actor.connection === "slack" && e.actor.attestedOwner === true;
 
@@ -92,13 +92,44 @@ async function onOutcome(q: Query, ctx: HostApi, e: Delivered): Promise<void> {
   if (t) await redraw(q, ctx, str(t.trigger), t);
 }
 
+// Whether the DM is the bot's own with this person: the bot can open only its own DMs, so a DM the owner sent someone else
+// (delivered through their account's events) is not one.
+async function botDmWith(ctx: HostApi, channel: string, user: string): Promise<boolean> {
+  const res = await ctx.http.fetch({ url: `https://slack.com/api/conversations.info?${new URLSearchParams({ channel })}`, method: "GET", secret: LIVE_BOT });
+  if (res.status === 429 || res.status >= 500) throw new Error(`slack: conversations.info answered ${res.status}`);
+  const body: unknown = JSON.parse(res.body || "{}");
+  const c = isMap(body) && body.ok === true && isMap(body.channel) ? body.channel : undefined;
+  return c?.is_im === true && c.user === user;
+}
+
+// A pairing code held by the webhook, redeemed once its event committed: the kernel has then accepted the account, so a
+// code is never spent for a sign-in that is gone. The DM it came in, when it is the bot's, becomes the owner's command
+// DM. The held code goes only once the pairing settled, so a failed step is retried by the subscriber.
+async function onPair(q: Query, ctx: HostApi, e: Delivered): Promise<void> {
+  const key = str(dataOf(e).key);
+  const { rows } = await q("select code, owner, channel from pending_pairs where key = $1", [key]);
+  const held = rows[0];
+  if (!held) return;
+  const [owner, channel] = [str(held.owner), str(held.channel)];
+  if (!(await botDmWith(ctx, channel, owner))) {
+    console.error(`slack: a pairing code from ${owner} came in a DM that is not the bot's; it was not used`);
+  } else {
+    // The DM first: a retry after the code is spent still finds it, and a refused code leaves only a DM with the bot.
+    await q("insert into owner_dm (owner, channel) values ($1, $2) on conflict (owner) do update set channel = excluded.channel", [owner, channel]);
+    const r = await ctx.host("pairing.redeem", { connection: "slack", code: str(held.code), identity: owner });
+    if (!isMap(r) || r.paired !== true) console.error(`slack: a pairing code from ${owner} was refused (${isMap(r) ? str(r.why) : ""})`);
+  }
+  await q("delete from pending_pairs where key = $1", [key]);
+}
+
 export async function handle(handler: string, input: unknown, ctx: HostApi): Promise<Effect[]> {
-  if (handler !== "owner_input") throw new Error(`no handler ${handler}`);
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
+  if (handler !== "owner_input") throw new Error(`no handler ${handler}`);
   const out: Effect[] = [];
   for (const e of events) {
     if (e.kind === "slack.action") out.push(...(await onTap(ctx.db.query, ctx, e)));
     else if (e.kind === "reply.outcome") await onOutcome(ctx.db.query, ctx, e);
+    else if (e.kind === "slack.pair") await onPair(ctx.db.query, ctx, e);
   }
   return out;
 }

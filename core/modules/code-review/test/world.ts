@@ -16,7 +16,7 @@ const STUBS: Record<string, { manifest: string; main?: string; skills?: string[]
   github:
     transport: { kind: worker }
     tools:
-      read: [github_pr_files, github_pr_threads]
+      read: [github_pr_files, github_pr_threads, github_issue_read]
       write: [github_pr_review, github_issue_comment, github_commit_status]
     sends:
       github_pr_review: { none: "a stand-in with no effect" }
@@ -25,14 +25,14 @@ const STUBS: Record<string, { manifest: string; main?: string; skills?: string[]
 worker: { entry: src/main.ts }`,
     main: `export default { tools: { github: {
   github_pr_files: () => (__FILES__),
-  github_pr_threads: () => ({}), github_pr_review: () => ({}), github_issue_comment: () => ({}), github_commit_status: () => ({}),
+  github_pr_threads: () => ({}), github_issue_read: () => ({}), github_pr_review: () => ({}), github_issue_comment: () => ({}), github_commit_status: () => ({}),
 } } };`,
   },
 };
 
 export type ReviewWorld = HostWorld;
 
-type FileStat = { filename: string; additions: number; deletions: number };
+type FileStat = { filename: string; additions: number; deletions: number; patch?: string };
 
 /** `files`: what the github stand-in answers for every PR (the module reads them to classify the head). */
 export async function reviewWorld(settings: Record<string, unknown>, files: FileStat[] = []): Promise<ReviewWorld> {
@@ -58,6 +58,7 @@ export async function reviewWorld(settings: Record<string, unknown>, files: File
   const current = (await h.core.settings.read(h.ws, [{ kind: "setting", key: "code_review" }]))[0];
   const saved = await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject: { kind: "setting", key: "code_review" }, value: settings.code_review ?? { repos: [] }, base: current?.rev ?? 0 }], "board");
   if ("code" in saved) throw new Error(`could not save code_review: ${saved.code}`);
-  h.host.registerOpNamespace("review", z.literal("gate"));
+  // The Board registers `page` with its page routes; this world has no Board.
+  h.host.registerOpNamespace("page", z.string().regex(/^[a-z][a-z0-9-]{0,30}$/));
   return h;
 }

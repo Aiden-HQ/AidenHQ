@@ -22,7 +22,7 @@ http:
   read_posts:
     - host: api.github.com
       path: /graphql
-      graphql: [project_read, project_meta, issue_closer, review_threads, boards, board_items, pr_window, pr_reviews, pr_timeline, pr_comments, pr_threads, pr_files, pr_checks, commits, releases, deployments]
+      graphql: [project_read, project_meta, issue_closer, review_threads, boards, board_items, pr_window, pr_reviews, pr_timeline, pr_comments, pr_threads, pr_files, pr_checks, commits, releases, deployments, merge_state, branch_prs]
 connections:
   github:
     transport:
@@ -59,6 +59,7 @@ connections:
         - github_search_issues
         - github_job_log
         - github_pr_files
+        - pr_state
         - github_pr_threads
         - github_product_issue_status
         - github_issue_list
@@ -67,9 +68,14 @@ connections:
         - github_repo_tree
         - github_repo_file
       write:
+        - pr_open
+        - pr_update
         # A commit status (code review's aidenhq/review): reversible, set again by the next verdict.
         - github_commit_status
       destructive:
+        - pr_merge
+        - pr_close
+        - branch_delete
         - github_issue_comment
         - github_issue_create
         - github_issue_update
@@ -92,7 +98,80 @@ connections:
         github_issue_label: none
         github_issue_state: none
         github_pr_thread_reply: none
+    # A GraphQL write answers 200 with `errors` when it did nothing, so a 2xx body holding an `errors` list is not proof it
+    # acted (an escaped quote inside a string never matches); an empty body (a 204) is.
+    delivered: '^(?![\s\S]*(?:^|[^\\])"errors"\s*:\s*\[)[\s\S]*$'
+    # A merge GitHub refuses as not mergeable (405) or at another head (409) changed nothing.
+    no_effect:
+      - status: [405]
+        error: Pull Request is not mergeable
+        doc: https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request
+      - status: [409]
+        error: Head branch was modified
+        doc: https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request
+      # A PR GitHub won't create (no commits between the branches, or one already open) creates nothing.
+      - status: [422]
+        error: No commits between|A pull request already exists
+        doc: https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request
     sends:
+      pr_open:
+        recheck: true
+        signs: body
+        verify:
+          format: json
+          routes:
+            - POST /repos/[^/]+/[^/]+/pulls
+          content: { arg: body, at: /body }
+          member:
+            - { arg: head, at: /head }
+            - { arg: base, at: /base }
+            - { arg: title, at: /title }
+          only: { body: [title, head, base, body, draft] }
+      pr_update:
+        recheck: true
+        signs: body
+        verify:
+          format: json
+          routes:
+            - PATCH /repos/[^/]+/[^/]+/pulls/\d+
+          content: { arg: body, at: /body }
+          member:
+            - { arg: title, at: /title }
+            - { arg: base, at: /base }
+          only: { body: [title, body, base] }
+      pr_merge:
+        recheck: true
+        none: merges a pull request at the head it names; its commit message is the write's own mark, no text
+        verify:
+          format: json
+          routes:
+            - PUT /repos/[^/]+/[^/]+/pulls/\d+/merge
+          member:
+            - { arg: head, at: /sha, required: true }
+            - { arg: method, at: /merge_method, required: true }
+            - { arg: mark, at: /commit_message, required: true }
+          only: { body: [sha, merge_method, commit_message] }
+          allowed:
+            /sha: ["[0-9a-f]{40}"]
+            /merge_method: [squash, merge, rebase]
+            /commit_message: ["AidenHQ-Merge: [0-9a-f-]{36}"]
+      pr_close:
+        recheck: true
+        none: closes a pull request; it carries no text
+        verify:
+          format: json
+          routes:
+            - PATCH /repos/[^/]+/[^/]+/pulls/\d+
+          only: { body: [state] }
+          fixed:
+            /state: closed
+      branch_delete:
+        recheck: true
+        none: deletes a branch; it carries no text
+        verify:
+          format: json
+          routes:
+            - DELETE /repos/[^/]+/[^/]+/git/refs/heads/.+
       github_issue_comment:
         signs: body
         verify:
@@ -243,6 +322,8 @@ connections:
         - search_users
       write: []
       destructive: []
+# Who owns a branch's open PRs (`codehost:facts`), which the kernel's push gate reads.
+provides: [publish_facts]
 sources:
   github:
     connection: github

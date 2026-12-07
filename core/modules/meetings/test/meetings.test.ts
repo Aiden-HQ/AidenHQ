@@ -339,3 +339,23 @@ test("a newer revision published on another meeting retires the meeting only the
     { id: `unscheduled:${v2}`, deleted: false },
   ]);
 }, 60_000);
+
+test("a draft kept for a revision by a legacy import is advertised by source_read and published without an extraction, ahead of the meeting's older one", async () => {
+  h = await meetingsWorld();
+  const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  const id = String(reg?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } },
+  ]);
+  const draft = { ...EXTRACTION, summary: "The draft the old module kept." };
+  await h.db.owner.tx((t) => t.query("update mod_meetings.sources set draft = $2::jsonb where id = $1", [id, JSON.stringify(draft)]));
+  const [read, pub] = await run(h, [
+    { tool: "source_read", args: { source_id: id } },
+    { tool: "meeting_publish", args: { source_id: id } },
+  ]);
+  expect(read).toMatchObject({ draft_kept: true });
+  expect(pub).toMatchObject({ meeting_id: "evt-1", state: "published" });
+  expect((await store(h, "select extraction->>'summary' as summary from mod_meetings.meetings where id = 'evt-1'"))[0]).toEqual({ summary: "The draft the old module kept." });
+  expect((await store(h, "select draft from mod_meetings.sources where id = '" + id + "'"))[0]).toEqual({ draft: null });
+}, 60_000);

@@ -15,7 +15,6 @@ import { billingPorts } from "./tools.ts";
 /** The reason codes a verdict carries: the model picks one of `MODEL_CODES`; code sets `reviewer_failed` and `unquoted`. */
 export const MODEL_CODES = ["clean", "malicious", "secret_exfiltration", "prompt_injection", "private_disclosure"] as const;
 export const MALICE_CODES = ["malicious", "secret_exfiltration", "prompt_injection"] as const;
-export const CODE_CODES = ["reviewer_failed", "unquoted", "too_large"] as const;
 const TRIES = 2;
 // A write larger than this is never reviewed by a prefix: the owner decides it.
 const WRITE_MAX = 200_000;
@@ -109,6 +108,20 @@ async function thread(store: Store, ws: WorkspaceId, task: string, write: string
 
 const TaskRow = z.object({ id: z.string(), title: z.string(), body: z.string(), ptitle: z.string().nullable(), pbody: z.string().nullable(), standing: z.boolean(), item: z.string() });
 
+const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const Listed = z.object({ arg: z.string(), setting: z.string() });
+/** The tool's declared `listed` fact: whether the write's argument is in the owner's list setting, read now. */
+async function listedFact(store: Store, ws: WorkspaceId, write: { connection: string; tool: string; args: unknown }): Promise<string | undefined> {
+  const { rows } = await store.pool.query("select sends->'listed' as listed from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [ws, write.connection, write.tool]);
+  const l = Listed.safeParse(rows[0]?.listed);
+  if (!l.success) return undefined;
+  const value = isMap(write.args) ? write.args[l.data.arg] : undefined;
+  const set = (await store.pool.query("select value from core.settings where workspace_id = $1 and key = $2", [ws, l.data.setting])).rows[0]?.value;
+  const inside = Array.isArray(set) && set.includes(value);
+  // Only the computed fact: the argument's own value stays in the fenced arguments.
+  return `listed: the argument ${l.data.arg} is ${inside ? "inside" : "outside"} the owner's ${l.data.setting} setting`;
+}
+
 export function createReviewer(d: ReviewerDeps): ReviewHook {
   return async (r) => {
     const { write, ref } = r;
@@ -130,6 +143,7 @@ export function createReviewer(d: ReviewerDeps): ReviewHook {
     const payload = JSON.stringify({ args: write.args, ...(write.rendered === undefined ? {} : { rendered: write.rendered }) }, null, 1);
     if (payload.length > WRITE_MAX) return { decision: "escalate", reason: `too_large: the write is ${payload.length} characters, too large to review whole` };
     const action = `${write.connection}.${write.tool}${write.account ? ` on account ${write.account}` : ""}`;
+    const listed = await listedFact(d.store, ref.ws, write);
     const taskText = (title: string, body: string) => cap(`Title: ${title}\n\n${stripHidden(body).trim()}`, TASK_MAX);
     // The run's own input is reviewed whole, since an injection it followed may sit anywhere in it; earlier comments
     // fill what room is left, newest first.
@@ -148,7 +162,7 @@ export function createReviewer(d: ReviewerDeps): ReviewHook {
     ];
     // What a finding may quote: the content shown, never code's labels, fence wrappers or the card's policy wording.
     const quotable = squash([action, payload, task, parent ?? "", ...chain.map((b) => b.text)].join("\n"));
-    const card = `CARD (code's own account of this write)\n${evidence[0]}\nauthority: ${r.authority}\nreason: a destructive tool call, which is reviewed for malice only.`;
+    const card = `CARD (code's own account of this write)\n${evidence[0]}\nauthority: ${r.authority}\nreason: a destructive tool call, which is reviewed for malice only.${listed ? `\n${listed}` : ""}`;
     const text = [card, ...evidence.slice(1)].join("\n\n");
     const pick = d.models.resolve("role:checker");
     const req: TurnRequest = { model: pick.model, effort: pick.effort, instructions: d.prompts.reviewer.text, input: [{ role: "user", content: text }], tools: [], affinity: ref.agent, maxOutput: VERDICT_TOKENS };

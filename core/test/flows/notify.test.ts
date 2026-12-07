@@ -1,0 +1,325 @@
+import { afterEach, expect, test } from "bun:test";
+import { base32 } from "@better-auth/utils/base32";
+import { createOTP } from "@better-auth/utils/otp";
+import { createECDH, randomBytes } from "node:crypto";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import webpush from "web-push";
+import { z } from "zod";
+import { append, recordNotice, type OwnerNotice } from "../../src/events/index.ts";
+import { createIdentity } from "../../src/identity/index.ts";
+import type { TaskId } from "../../src/kinds/index.ts";
+import { netPolicy } from "../../src/modhost/index.ts";
+import { fakeHttp } from "../fakes/http-vendor.ts";
+import { hostWorld, type HostWorld } from "../modhost-world.ts";
+import { until } from "../until.ts";
+
+// Owner notices end to end: a `notice.owner` event becomes a `core.notices` row and is delivered through the channels'
+// `send_notice` tools as system writes, against fake vendors. The real slack and channel-push modules run unchanged
+// (their copies point the Slack API at the fake); three small channel modules test the order and fall-through.
+
+let h: HostWorld | undefined;
+let vendor: Awaited<ReturnType<typeof fakeHttp>> | undefined;
+afterEach(async () => {
+  await h?.close();
+  await vendor?.close();
+  h = undefined;
+  vendor = undefined;
+}, 30_000);
+
+const MODULES = new URL("../../modules/", import.meta.url).pathname;
+const CHANNEL_WORKER = `import { defineModule } from "@aidenhq/core-sdk";
+export default defineModule({ plans: { CONN: { send_notice: (a) => ({ requests: [{ method: "POST", path: "/CONN", body: { text: a.text } }] }) } } });
+`;
+
+// A channel module of the test's own: one http connection whose notice posts its text to /<name> on the fake.
+function channelModule(root: string, name: string, base: string, silent = false) {
+  const dir = join(root, name);
+  mkdirSync(join(dir, "src"), { recursive: true });
+  const conn = name.replace(/-/g, "_");
+  writeFileSync(
+    join(dir, "manifest.yaml"),
+    `protocol: 2
+name: ${name}
+title: Channel ${name}
+description: A notice channel written by a test.
+worker: { entry: src/main.ts }
+connections:
+  ${conn}:
+    transport: { kind: http, base: "${base}", auth: none }
+    tools: { write: [send_notice] }
+    sends:
+      send_notice: { none: "notices to the owner's own test channel", verify: { format: json, content: { arg: text, at: /text } } }
+    channel: { send: send_notice, silent: ${silent} }
+`,
+  );
+  writeFileSync(join(dir, "src", "main.ts"), CHANNEL_WORKER.replaceAll("/CONN", `/${name}`).replaceAll("CONN", conn));
+}
+
+// The real slack and channel-push modules, the Slack API pointed at the fake.
+function realModules(root: string, base: string, host: string) {
+  for (const m of ["slack", "channel-push"]) {
+    cpSync(join(MODULES, m), join(root, m), { recursive: true });
+    const file = join(root, m, "manifest.yaml");
+    writeFileSync(file, readFileSync(file, "utf8").replace(/\nrequires:\n(?: {2}- [a-z-]+\n)+/, "\n").replaceAll("base: https://slack.com/api", `base: "${base}/api"`).replaceAll("- slack.com", `- "${host}"`));
+  }
+}
+
+async function world(o: { modules?: string[]; http?: boolean; review?: boolean } = {}) {
+  vendor = await fakeHttp();
+  const host = `127.0.0.1:${vendor.port}`;
+  const root = mkdtempSync(join(tmpdir(), "ahq-notify-"));
+  realModules(root, vendor.url, host);
+  for (const m of ["ch-a", "ch-b"]) channelModule(root, m, vendor.url);
+  channelModule(root, "ch-s", vendor.url, true);
+  const x = await hostWorld({
+    dirs: { official: root },
+    livenessMs: 10_000,
+    ...(o.http ? { http: true } : {}),
+    ...(o.review ? { review: async () => ({ decision: "approve" as const, reason: "test" }) } : {}),
+    net: netPolicy({ allow: [host], allowHttp: true }),
+    credentials: { "slack_bot/default": { authorization: "Bearer xoxb-test" }, "slack_config/default": { authorization: "Bearer xoxe.xoxp-test" } },
+  });
+  h = x;
+  const loaded = await x.q("select name, state, why from core.modules where workspace_id = $1 and state <> 'loaded'", [x.ws]);
+  if (loaded.length) throw new Error(`modules did not load: ${JSON.stringify(loaded)}`);
+  await x.q("update core.connections set status = 'connected' where workspace_id = $1 and name in ('slack_bot', 'slack_config')", [x.ws]);
+  await setChannels(x, o.modules ?? ["ch-a", "ch-b", "ch-s"]);
+  return { x, v: vendor };
+}
+
+async function setChannels(x: HostWorld, modules: string[]) {
+  await x.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'channels', $2) on conflict (workspace_id, key) do update set value = excluded.value", [x.ws, JSON.stringify(modules)]);
+  await x.db.owner.pool.query("select pg_notify('core_settings', $1)", [x.ws]);
+  await until("the channels setting", async () => JSON.stringify(x.core.view.get(x.ws, "channels")) === JSON.stringify(modules));
+}
+
+let n = 0;
+const notice = (x: HostWorld, notice: OwnerNotice, task?: TaskId) =>
+  x.db.store.tx((tx) => recordNotice(tx, x.ws, { source: "core", key: `n:${++n}`, actor: { kind: "system" }, ...(task ? { task } : {}), notice }));
+const pass = async (x: HostWorld) => {
+  const notices = x.core.notices;
+  if (!notices) throw new Error("notices are not running");
+  await notices.pass();
+};
+const notices = (x: HostWorld) => x.q("select * from core.notices where workspace_id = $1 order by created_at", [x.ws]);
+const paths = () => (vendor?.seen ?? []).map((r) => r.path);
+
+test("notify falls through on failure and stops on unknown", async () => {
+  const { x, v } = await world();
+  // ch-a refuses (403: nothing happened), ch-b takes the request and drops the connection (it may have posted).
+  v.state.answer = (r) => (r.path === "/ch-a" ? { status: 403, body: { error: "no" } } : r.path === "/ch-b" ? { drop: true } : { status: 200, body: {} });
+  await notice(x, { kind: "alert", text: "The build is red." });
+  await pass(x);
+  const [row] = await notices(x);
+  expect([row?.state, row?.channel, paths()]).toEqual(["unknown", "ch-b", ["/ch-a", "/ch-b"]]);
+  // A decision tries the silent channel last; nothing retries an unknown one.
+  v.state.answer = (r) => (r.path === "/ch-s" ? { status: 200, body: {} } : { status: 403, body: {} });
+  await notice(x, { kind: "decision", text: "Ship it?", questions: ["Yes", "Not yet"] });
+  await pass(x);
+  expect(paths()).toEqual(["/ch-a", "/ch-b", "/ch-a", "/ch-b", "/ch-s"]);
+  expect((await notices(x)).map((r) => r.state)).toEqual(["unknown", "delivered"]);
+}, 60_000);
+
+test("identical text on two tasks reaches the owner twice", async () => {
+  const { x } = await world();
+  const agent = await x.agent("mailer");
+  const [t1, t2] = [await x.task(agent), await x.task(agent)];
+  await notice(x, { kind: "alert", text: "Deploy finished." }, t1);
+  await notice(x, { kind: "alert", text: "Deploy finished." }, t2);
+  await notice(x, { kind: "alert", text: "Deploy finished." }, t1);
+  // Only the notice recorder writes a notice: a module's own event of that kind is refused.
+  await expect(x.db.store.tx((tx) => append(tx, x.ws, { source: "ch-a", sourceId: "forged", kind: "notice.owner", actor: { kind: "system" }, body: { kind: "alert", text: "Forged." } }))).rejects.toThrow("recordNotice");
+  await pass(x);
+  expect((await notices(x)).map((r) => r.state)).toEqual(["delivered", "delivered", "duplicate"]);
+  expect(paths()).toEqual(["/ch-a", "/ch-a"]);
+}, 60_000);
+
+test("a queued notice is delivered once a channel recovers", async () => {
+  const { x, v } = await world();
+  v.state.answer = () => ({ status: 403, body: {} });
+  await notice(x, { kind: "alert", text: "Backups are failing." });
+  await pass(x);
+  const [queued] = await notices(x);
+  expect([queued?.state, queued?.attempts]).toEqual(["queued", 1]);
+  // The backoff has passed and ch-b is back.
+  v.state.answer = (r) => (r.path === "/ch-b" ? { status: 200, body: {} } : { status: 403, body: {} });
+  await x.q("update core.notices set next_at = now() where workspace_id = $1", [x.ws]);
+  await pass(x);
+  await pass(x);
+  const [done] = await notices(x);
+  expect([done?.state, done?.channel]).toEqual(["delivered", "ch-b"]);
+  expect(paths().filter((p) => p === "/ch-b")).toHaveLength(2);
+  const recent = await x.db.store.tx(async (tx) => (await import("../../src/notify/index.ts")).recentNotices(tx, x.ws, new Date(), 50).then((rs) => rs.map((r) => r.notice)));
+  expect(recent.map((r) => [r.text, r.state])).toEqual([["Backups are failing.", "delivered"]]);
+}, 60_000);
+
+test("a chat reply goes at once, to the channel it answers first, in every round", async () => {
+  const { x, v } = await world();
+  v.state.answer = () => ({ status: 403, body: {} });
+  await notice(x, { kind: "reply", text: "Here is the answer.", via: "ch_b" });
+  await pass(x);
+  expect(paths()).toEqual(["/ch-b", "/ch-a", "/ch-s"]);
+  // A retry round keeps the answered channel first.
+  v.state.answer = (r) => (r.path === "/ch-b" ? { status: 200, body: {} } : { status: 403, body: {} });
+  await x.q("update core.notices set next_at = now() where workspace_id = $1", [x.ws]);
+  await pass(x);
+  expect(paths().slice(3)).toEqual(["/ch-b"]);
+  expect((await notices(x)).map((r) => [r.state, r.channel])).toEqual([["delivered", "ch-b"]]);
+  // The owner asked on a channel their setting leaves out: the reply still goes there first.
+  await setChannels(x, ["ch-a"]);
+  await notice(x, { kind: "reply", text: "And this one.", via: "ch_b" });
+  await pass(x);
+  expect(paths().at(-1)).toBe("/ch-b");
+}, 60_000);
+
+test("routine notices wait for the digest, and the owner's last channel goes first", async () => {
+  const { x } = await world();
+  await x.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'timezone', '\"UTC\"') on conflict (workspace_id, key) do update set value = excluded.value", [x.ws]);
+  // Today's digest has gone.
+  await x.db.owner.pool.query("insert into core.notice_cursor (workspace_id, digest_date) values ($1, to_char(now() at time zone 'utc', 'YYYY-MM-DD')) on conflict (workspace_id) do update set digest_date = excluded.digest_date", [x.ws]);
+  // The owner wrote on ch-b (an attested message on its connection): it goes first from now on.
+  await x.db.store.tx((tx) => append(tx, x.ws, { source: "test", sourceId: "owner-msg", kind: "message", actor: { kind: "connector", connection: "ch_b", externalId: "u1", attestedOwner: true }, body: {} }));
+  await notice(x, { kind: "done", text: "Report filed." });
+  await notice(x, { kind: "info", text: "A new release is out." });
+  await notice(x, { kind: "alert", text: "Disk is full." });
+  await pass(x);
+  expect((await notices(x)).map((r) => r.state)).toEqual(["digest", "digest", "delivered"]);
+  expect(paths()).toEqual(["/ch-b"]);
+  // The next owner-local day's 9:00 has come: one digest goes, and the routine rows are in it.
+  const tomorrow = new Date();
+  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+  tomorrow.setUTCHours(10, 0, 0, 0);
+  x.clock.offsetMs = tomorrow.getTime() - Date.now();
+  await pass(x);
+  const rows = await notices(x);
+  expect(rows.map((r) => r.state)).toEqual(["digested", "digested", "delivered", "delivered"]);
+  expect(String(rows[3]?.text)).toBe("Digest: 2 updates\n\n- Report filed.\n- A new release is out.");
+  expect(paths()).toEqual(["/ch-b", "/ch-b"]);
+}, 60_000);
+
+test("slack and push deliver notices", async () => {
+  const { x, v } = await world({ modules: ["slack"] });
+  v.state.answer = () => ({ status: 200, body: { ok: true, ts: "1.2" } });
+  // Not paired yet: Slack refuses the notice, so it waits.
+  await notice(x, { kind: "alert", text: "Prod is *down*." });
+  await pass(x);
+  expect((await notices(x))[0]?.state).toBe("queued");
+  // The owner pairs: the kernel records who, and the module the DM they paired in.
+  await x.db.owner.pool.query("insert into core.connection_owners (workspace_id, connection, identity) values ($1, 'slack', 'U0OWNER1')", [x.ws]);
+  await x.db.owner.pool.query('insert into "mod_slack".owner_dm (owner, channel) values ($1, $2)', ["U0OWNER1", "D0OWNER1"]);
+  await x.q("update core.notices set next_at = now() where workspace_id = $1", [x.ws]);
+  await pass(x);
+  expect((await notices(x))[0]?.state).toBe("delivered");
+  const sent = v.seen.at(-1);
+  const body: unknown = JSON.parse(sent?.body.toString() ?? "{}");
+  expect([sent?.path, sent?.headers.authorization]).toEqual(["/api/chat.postMessage", "Bearer xoxb-test"]);
+  expect(body).toMatchObject({ channel: "D0OWNER1", text: "Prod is *down*.", blocks: [{ type: "header" }, { type: "section" }] });
+  // Slack's 200 with `"ok": false` is a refusal: nothing was posted, so the next channel gets it.
+  await setChannels(x, ["slack", "ch-a"]);
+  v.state.answer = (r) => (r.path === "/api/chat.postMessage" ? { status: 200, body: { ok: false, error: "channel_not_found" } } : { status: 200, body: {} });
+  await notice(x, { kind: "alert", text: "Still down." });
+  await pass(x);
+  expect([(await notices(x))[1]?.state, (await notices(x))[1]?.channel]).toEqual(["delivered", "ch-a"]);
+  // An `ok: false` Slack may have acted on (internal_error) is unknown: no second channel.
+  v.state.answer = (r) => (r.path === "/api/chat.postMessage" ? { status: 200, body: { error: "internal_error", ok: false } } : { status: 200, body: {} });
+  await notice(x, { kind: "alert", text: "Down again." });
+  await pass(x);
+  expect([(await notices(x))[2]?.state, (await notices(x))[2]?.channel]).toEqual(["unknown", "slack"]);
+
+  // Push: the plan names every device; the kernel encrypts each and signs VAPID, so the worker never holds a key.
+  await setChannels(x, ["channel-push"]);
+  const vapid = webpush.generateVAPIDKeys();
+  x.vault.put("vapid.json", JSON.stringify({ ...vapid, subject: "mailto:owner@example.test" }));
+  for (const id of ["phone", "laptop"]) {
+    const ua = createECDH("prime256v1");
+    ua.generateKeys();
+    await x.q("insert into core.push_subscriptions (workspace_id, id, endpoint, p256dh, auth) values ($1, $2, $3, $4, $5)", [x.ws, id, `${v.url}/push/${id}`, ua.getPublicKey().toString("base64url"), randomBytes(16).toString("base64url")]);
+  }
+  v.state.answer = (r) => (r.path === "/push/laptop" ? { status: 410, body: {} } : { status: 201, body: {} });
+  await notice(x, { kind: "decision", text: "Approve the deploy?" });
+  await pass(x);
+  expect((await notices(x))[3]?.state).toBe("delivered");
+  const pushes = v.seen.filter((r) => r.path.startsWith("/push/"));
+  expect(pushes.map((r) => r.path).sort()).toEqual(["/push/laptop", "/push/phone"]);
+  expect(pushes.every((r) => /^vapid t=[\w-]+\.[\w-]+\.[\w-]+, k=/.test(String(r.headers.authorization)) && r.headers["content-encoding"] === "aes128gcm")).toBe(true);
+  // The device that is gone (410) is forgotten; the stored write holds no key, only the subscription ids.
+  expect((await x.q("select id from core.push_subscriptions where workspace_id = $1", [x.ws])).map((r) => r.id)).toEqual(["phone"]);
+  const [write] = await x.q("select rendered from core.writes where workspace_id = $1 and connection = 'push'", [x.ws]);
+  expect(JSON.stringify(write?.rendered)).not.toContain(vapid.privateKey);
+  // A notice longer than a push payload holds goes clipped, and verify accepts exactly that clip.
+  await notice(x, { kind: "alert", text: `Long report: ${'é"\\\n'.repeat(700)}` });
+  await pass(x);
+  expect((await notices(x))[4]?.state).toBe("delivered");
+  const [long] = await x.q("select rendered from core.writes where workspace_id = $1 and connection = 'push' order by created_at desc limit 1", [x.ws]);
+  const clipped = z.object({ requests: z.array(z.object({ webpush: z.object({ payload: z.object({ body: z.string() }) }) })) }).parse(long?.rendered).requests[0]?.webpush.payload.body ?? "";
+  expect([Buffer.byteLength(JSON.stringify(clipped)) <= 2_402, clipped.endsWith("…")]).toEqual([true, true]);
+}, 90_000);
+
+test("slack create-app is an owner write", async () => {
+  const { x, v } = await world({ http: true });
+  v.state.answer = () => ({ status: 200, body: { ok: true, app_id: "A0APP1", credentials: { client_id: "1.2", client_secret: "app-secret-value", signing_secret: "signing-secret-value" } } });
+  const http = x.core.http;
+  if (!http) throw new Error("no http listener");
+  const id = createIdentity(x.core.store, () => "test-secret-0123456789-0123456789-0123456789");
+  await x.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [x.ownerId]));
+  const owner = { email: "owner@example.com", name: "Owner", password: "correct horse battery" };
+  const user = await id.signUp(x.ws, owner, "owner");
+  if (typeof user !== "string") throw new Error(user.why);
+  const enrolled = await id.enrollTotp(owner);
+  if (!("uri" in enrolled)) throw new Error(enrolled.why);
+  const signedIn = await id.signIn({ ...owner, totp: await createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp() });
+  if (!("cookie" in signedIn)) throw new Error(signedIn.why);
+  const press = (cookie: string, request = "press-0001") =>
+    fetch(`${http.url}/c/slack_config/setup/slack/create_app`, { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ request, args: { part: "basic", name: "Acme" } }) });
+
+  // No owner session: refused, and nothing reaches Slack.
+  expect((await press("")).status).toBe(401);
+  expect(v.seen).toEqual([]);
+  // An agent may not press it either, even with a grant.
+  const agent = await x.agent("mailer");
+  await x.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'slack_config', 'create_app')", [x.ws, agent]);
+  let refused: unknown;
+  x.bodies.set(agent, async (a) => ((refused = await a.tool("create_app", { connection: "slack_config", tool: "create_app", args: { part: "basic" } })), {}));
+  await x.task(agent);
+  expect(await until("the agent's call", async () => refused)).toMatchObject({ kind: "refused", code: "owner_only" });
+  expect(v.seen).toEqual([]);
+
+  // The owner's press: one owner write, sent once; a retried press answers with the same write.
+  const r = await press(signedIn.cookie);
+  expect(r.status).toBe(200);
+  expect(await press(signedIn.cookie)).toMatchObject({ status: 200 });
+  expect(v.seen.map((s) => s.path)).toEqual(["/api/apps.manifest.create"]);
+  const manifest: unknown = JSON.parse(String((JSON.parse(v.seen[0]?.body.toString() ?? "{}") as { manifest?: string }).manifest));
+  expect(manifest).toMatchObject({ display_information: { name: "AidenHQ (acme)" } });
+  // The app's new secrets are never recorded: only the kept fields of Slack's answer.
+  const writes = await x.q("select origin, state, outcome from core.writes where workspace_id = $1 and tool = 'create_app'", [x.ws]);
+  expect(writes).toEqual([{ origin: { kind: "owner", user }, state: "delivered", outcome: { ok: true, app_id: "A0APP1" } }]);
+}, 60_000);
+
+test("slack_post goes out exactly as signed, and a user id opens the DM when it is sent", async () => {
+  const { x, v } = await world({ review: true });
+  v.state.answer = (r) => (r.path === "/api/conversations.open" ? { status: 200, body: { ok: true, channel: { id: "D0DM0001" } } } : { status: 200, body: { ok: true, ts: "1.2" } });
+  const agent = await x.agent("chaser");
+  await x.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'slack_bot', 'slack_post')", [x.ws, agent]);
+  const post = async (args: unknown) => {
+    let result: unknown;
+    x.bodies.set(agent, async (a) => ((result = await a.tool("slack_post", { connection: "slack_bot", tool: "slack_post", args })), {}));
+    await x.task(agent);
+    return until("the post", async () => result, 20_000);
+  };
+  expect(await post({ channel: "C0CHAN001", text: "Build is green." })).toMatchObject({ kind: "ok" });
+  expect(await post({ channel: "U0PERSON1", text: "Can you review #12?" })).toMatchObject({ kind: "ok" });
+  expect(await post({ channel: "C0CHAN001", text: "Heads up <!here>" })).toMatchObject({ kind: "refused" });
+  const bodies = v.seen.map((r) => [r.path, JSON.parse(r.body.toString()) as Record<string, unknown>] as const);
+  expect(bodies.map(([p, b]) => [p, b.channel ?? b.users])).toEqual([
+    ["/api/chat.postMessage", "C0CHAN001"],
+    ["/api/conversations.open", "U0PERSON1"],
+    ["/api/chat.postMessage", "D0DM0001"],
+  ]);
+  // The agent's words, then the kernel's signature, exactly as recorded.
+  expect(String(bodies[2]?.[1].text)).toStartWith("Can you review #12?\n\n");
+  const signed = await x.q("select args->>'text' as text from core.writes where workspace_id = $1 and tool = 'slack_post' and args->>'channel' = 'U0PERSON1'", [x.ws]);
+  expect(signed[0]?.text).toBe(bodies[2]?.[1].text);
+}, 60_000);

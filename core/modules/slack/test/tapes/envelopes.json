@@ -1,0 +1,26 @@
+{
+  "events_api_dm": {
+    "socket": { "type": "events_api", "payload": { "team_id": "T1", "type": "event_callback", "event_id": "Ev1", "authorizations": [{ "is_bot": false, "user_id": "UOWNER" }], "event": { "type": "message", "channel": "D1", "channel_type": "im", "user": "U2", "ts": "1701000300.000100", "text": "hello owner", "thread_ts": "1701000300.000100" } } },
+    "http": { "type": "events_api", "raw": "{\"team_id\":\"T1\",\"type\":\"event_callback\",\"event_id\":\"Ev1\",\"authorizations\":[{\"is_bot\":false,\"user_id\":\"UOWNER\"}],\"event\":{\"type\":\"message\",\"channel\":\"D1\",\"channel_type\":\"im\",\"user\":\"U2\",\"ts\":\"1701000300.000100\",\"text\":\"hello owner\",\"thread_ts\":\"1701000300.000100\"}}" }
+  },
+  "events_api_edit": {
+    "socket": { "type": "events_api", "payload": { "team_id": "T1", "type": "event_callback", "authorizations": [{ "is_bot": true }], "event": { "type": "message", "subtype": "message_changed", "channel": "C1", "channel_type": "channel", "message": { "ts": "1701000400.000100", "user": "U3", "text": "edited text", "edited": { "ts": "1701000500.000000" } } } } },
+    "http": { "type": "events_api", "raw": "{\"team_id\":\"T1\",\"type\":\"event_callback\",\"authorizations\":[{\"is_bot\":true}],\"event\":{\"type\":\"message\",\"subtype\":\"message_changed\",\"channel\":\"C1\",\"channel_type\":\"channel\",\"message\":{\"ts\":\"1701000400.000100\",\"user\":\"U3\",\"text\":\"edited text\",\"edited\":{\"ts\":\"1701000500.000000\"}}}}" }
+  },
+  "events_api_delete": {
+    "socket": { "type": "events_api", "payload": { "team_id": "T1", "type": "event_callback", "event": { "type": "message", "subtype": "message_deleted", "channel": "C1", "channel_type": "channel", "deleted_ts": "1701000400.000100" } } },
+    "http": { "type": "events_api", "raw": "{\"team_id\":\"T1\",\"type\":\"event_callback\",\"event\":{\"type\":\"message\",\"subtype\":\"message_deleted\",\"channel\":\"C1\",\"channel_type\":\"channel\",\"deleted_ts\":\"1701000400.000100\"}}" }
+  },
+  "events_api_pin": {
+    "socket": { "type": "events_api", "payload": { "team_id": "T1", "type": "event_callback", "event": { "type": "reaction_added", "user": "UOWNER", "reaction": "pushpin", "item": { "type": "message", "channel": "C1", "ts": "1701000400.000100" }, "event_ts": "1701000600.000200" } } },
+    "http": { "type": "events_api", "raw": "{\"team_id\":\"T1\",\"type\":\"event_callback\",\"event\":{\"type\":\"reaction_added\",\"user\":\"UOWNER\",\"reaction\":\"pushpin\",\"item\":{\"type\":\"message\",\"channel\":\"C1\",\"ts\":\"1701000400.000100\"},\"event_ts\":\"1701000600.000200\"}}" }
+  },
+  "slash": {
+    "socket": { "type": "slash_commands", "payload": { "team_id": "T1", "command": "/aiden", "text": "channels", "user_id": "UOWNER", "channel_id": "C1", "trigger_id": "123.456.abc", "response_url": "https://hooks.slack.com/commands/T1/1/secret" } },
+    "http": { "type": "slash_commands", "raw": "team_id=T1&command=%2Faiden&text=channels&user_id=UOWNER&channel_id=C1&trigger_id=123.456.abc&response_url=https%3A%2F%2Fhooks.slack.com%2Fcommands%2FT1%2F1%2Fsecret" }
+  },
+  "button": {
+    "socket": { "type": "interactive", "payload": { "type": "block_actions", "team": { "id": "T1" }, "user": { "id": "UOWNER" }, "trigger_id": "789.012.def", "response_url": "https://hooks.slack.com/actions/T1/2/secret", "container": { "type": "message", "channel_id": "D0", "message_ts": "1701000700.000300" }, "actions": [{ "action_id": "answer", "value": "yes", "type": "button" }], "message": { "ts": "1701000700.000300", "text": "Ship it?", "blocks": [{ "type": "section", "text": { "type": "mrkdwn", "text": "Ship it?" } }] } } },
+    "http": { "type": "interactive", "raw": "payload=%7B%22type%22%3A%22block_actions%22%2C%22team%22%3A%7B%22id%22%3A%22T1%22%7D%2C%22user%22%3A%7B%22id%22%3A%22UOWNER%22%7D%2C%22trigger_id%22%3A%22789.012.def%22%2C%22response_url%22%3A%22https%3A%2F%2Fhooks.slack.com%2Factions%2FT1%2F2%2Fsecret%22%2C%22container%22%3A%7B%22type%22%3A%22message%22%2C%22channel_id%22%3A%22D0%22%2C%22message_ts%22%3A%221701000700.000300%22%7D%2C%22actions%22%3A%5B%7B%22action_id%22%3A%22answer%22%2C%22value%22%3A%22yes%22%2C%22type%22%3A%22button%22%7D%5D%2C%22message%22%3A%7B%22ts%22%3A%221701000700.000300%22%2C%22text%22%3A%22Ship%20it%3F%22%2C%22blocks%22%3A%5B%7B%22type%22%3A%22section%22%2C%22text%22%3A%7B%22type%22%3A%22mrkdwn%22%2C%22text%22%3A%22Ship%20it%3F%22%7D%7D%5D%7D%7D" }
+  }
+}

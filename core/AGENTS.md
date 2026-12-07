@@ -10,9 +10,9 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   `bun run boundaries` (dependency-cruiser). The pre-commit hook runs the staged `core/` checks.
 - Rules: [R:code.module-entries], [R:code.tests-through-entries] and `docs/conventions-core.md`; the conventions and the core design hold the rest.
 - `core/web/` is the Board web, copied once from `services/board/web` and ported in place onto the kernel's Board contract
-  (`core/web/PORTED.txt` lists every file that differs from the copy; `scripts/check-web-copy.ts` checks it). It has its own
+  (`core/src/board/contract.ts`, imported as types only; `core/web/src/kernel.ts` is its one fetch wrapper). It has its own
   package, lint config and tests: `cd core/web && bun run typecheck && bun run lint && bun run test`. `bun run dev:board`
-  (in `core/`) serves it on fixtures at http://localhost:5173 (`--state fresh|empty|full`, `--slow <ms>`).
+  (in `core/`) serves it on a real kernel with seeded fixtures (`scripts/seed-board.ts`) at http://localhost:5173 (`--state fresh|empty|full`, `--slow <ms>`).
 - `core/modules/<m>/manifest.yaml` is a protocol 2 module, side by side with the legacy `modules/<m>/module.yaml`. Port one with
   `bun core/scripts/port-module.ts <module>` (`--all`, `--check`, `--force`): it writes only under `core/modules/<m>/`, keeps a
   manifest you have edited, and prints every unmapped key, step left for a person (a `TODO(port):` value the loader refuses) and
@@ -24,7 +24,17 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   (`docker buildx build --file core/modules/<m>/adapter/Dockerfile core`). It depends on `core/sdk` as a workspace package, every write
   goes through `adapterGuard` ([R:core.adapter-signed-sends]), and it holds only its vendor session: secrets arrive as files under
   `SECRETS_DIR`. Telegram (TDLib) is the first; its tests run against a scripted TDLib, never the network.
-- Code review (`core/modules/code-review/`) keeps each watched PR's tier, review runs and findings in `mod_code-review`; its pure merge rubric (`src/rubric.ts`) answers the op `review:gate` (`{ repo, number, head }` to pass or wait with reasons) for the module that `provides: [review_gate]`; the merge rule reads it through the code host. It also sets each head's `aidenhq/review` commit status (`src/status.ts`: a state change announces the head, the module's own subscriber turns the verdict into a `github_commit_status` call). Its `recipe/` is the legacy review box program, carried with its legacy lint level (`scripts/lint/new-code-bans.ts` `legacyBox`). The AI reviewer module (`core/modules/ai-reviewer/`) is only the exit-test check over core's reviewer prompt; `evals/review.ts` is the code review eval's pass rule.
+- `core/modules/apps-platform/gate/` is the apps gate: its own package and image (like an adapter: `bun run test` and
+  `bun run typecheck` in its folder; `docker buildx build --file core/modules/apps-platform/gate/Dockerfile core`), the compose
+  service `gate`. Its visitor door (:3130) is Caddy's target for app hosts; its app door (:3131) is the only way an app reaches
+  the kernel (`/apps/v1/*`, with the gate secret). It holds no state: the route table, who a visitor is, handoffs and app
+  sessions are the kernel's (`src/modhost/gate.ts`, every route behind the vault's `gate/secret`).
+- Code review (`core/modules/code-review/`) keeps each watched PR's tier, review runs and findings in `mod_code-review`; its pure merge rubric (`src/rubric.ts`) answers the op `review:gate` (`{ repo, number, head }` to pass or wait with reasons) for the module that `provides: [review_gate]`; the merge rule reads it through the code host. It also sets each head's `aidenhq/review` commit status (`src/status.ts`: a state change announces the head, the module's own subscriber turns the verdict into a `github_commit_status` call). Its `recipe/` is the legacy review box program, carried with its legacy lint level (`scripts/lint/new-code-bans.ts` `legacyBox`). Its board page (`src/page.html`, `pages: code-review`) shows each watched repo's open PRs with the gate's verdict and open findings and proposes watch changes through `code_review_configure`; the option catalog (`catalog.json`, `src/catalog.ts`) feeds `code_review_catalog`, `code_review_available` and `code_review_audit`'s `options`. The AI reviewer module (`core/modules/ai-reviewer/`) is only the exit-test check over core's reviewer prompt; `evals/review.ts` is the code review eval's pass rule.
+- The fleet's settler: the one agent of the module declaring `provides: [fleet_ops]` (the Fleet Steward, `core/modules/fleet-steward/`)
+  gets `core.agents.settler`. A question or failure nobody nearer answers (its delegator gone, or a schedule's or the system's
+  task) goes to it (`src/work/requester.ts`), a subscriber's `create_task` with `prefer: fleet_ops` files for it (monitoring's
+  alerts; the named agent while none is on), and only it is offered `core.fleet_status` (`src/work/fleet.ts`) and may
+  `task_assign` any open task. Every agent reads the owner's decisions with `core.owner_profile`.
 - A module's `services:` are placed by the updater: the host-apply body carries official modules in `foreign_enabled` and
   local and third-party ones as `module_services` (`ModuleServiceSpec` and `placement` in `src/kinds`, derived by
   `moduleServices` in `src/modhost/services.ts`); a worker reaches only its own module's service through `services.call`.

@@ -69,7 +69,8 @@ const Auth = z.union([
       endpoints: z.strictObject({ authorize: z.url({ protocol: /^https$/ }), token: z.url({ protocol: /^https$/ }), device: z.url({ protocol: /^https$/ }).optional(), revoke: z.url({ protocol: /^https$/ }).optional() }).optional(),
     }),
   }),
-  z.strictObject({ header: text, secret: text, prefix: z.string().optional() }),
+  // The prefix ends with a space, so the key is the header's last word and is redacted on its own when a vendor echoes it.
+  z.strictObject({ header: text, secret: text, prefix: z.string().regex(/ $/, "a prefix ends with a space, like \"Bearer \"").optional() }),
   // `reads`: the methods module code may read with the token (`<base>/bot<token>/<method>`, e.g. getUpdates); every other
   // call is a planned write, since a token API may act on a plain GET.
   z.strictObject({ path_token: text, reads: z.array(z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/)).optional() }),
@@ -90,19 +91,25 @@ const Transport = z.discriminatedUnion("kind", [
 // `each`: the value at `at` is a list of objects, read as the list of each one's value at `each` (Graph's
 // `toRecipients: [{ emailAddress: { address } }]` against a list of addresses).
 // `route`: the pointer holds only on requests on this `METHOD /path` pattern (a plan that also posts other requests, such as
-// GitHub's issue then its project board); a given argument must reach at least one such request.
-const Pointer = z.strictObject({ arg: text, at: text, each: text.optional(), route: Regex.optional() });
+// GitHub's issue then its project board); a given argument must reach at least one such request. `required` (a `member`
+// pointer): every request with a body carries the field, so a plan can't leave out what binds it (a merge's head commit).
+const Pointer = z.strictObject({ arg: text, at: text, each: text.optional(), route: Regex.optional(), required: z.literal(true).optional() });
 // `recipient` lists several pointers for a message with To, Cc and Bcc; `raw` names the JSON body field that carries a
 // `mime` message as base64url; `related` is a multipart/related upload ({ metadata, media } as base64); a `fixed` key
 // `?name` pins a query parameter.
 const Verify = z.strictObject({
   format: z.enum(["json", "mime", "form", "webpush", "related"]),
   recipient: z.union([Pointer, z.array(Pointer).min(1)]).optional(),
-  content: Pointer.optional(),
+  // `clip`: the request carries the argument cut to that many bytes by `clipText` (a webpush payload's size limit).
+  content: Pointer.extend({ clip: z.number().int().min(64).optional() }).optional(),
   raw: text.optional(),
   // `METHOD /path` patterns (regular expressions, whole match) each request must fit: a tool reaches only its own routes.
   // An entry `{ route, when: { arg, in } }` holds only when the argument has one of those values.
   routes: z.array(z.union([Regex, z.strictObject({ route: Regex, when: z.strictObject({ arg: text, in: z.array(z.union([z.string(), z.number(), z.boolean()])).min(1) }) })])).min(1).optional(),
+  // A recipient the vendor resolves first (Slack's DM with a user): an earlier request on `route` whose body is exactly
+  // `{ <at>: <the recipient argument> }`, and the recipient field of the request after it is a reference to that
+  // request's answer at `answer`. The opening request carries nothing else.
+  via: z.strictObject({ route: Regex, at: text, answer: text }).optional(),
   // The top-level body fields and query parameters a request may carry at all.
   only: z.strictObject({ body: z.array(text).optional(), query: z.array(text).optional() }).optional(),
   // A body value, when present, must equal the argument or be one of its items.
@@ -112,11 +119,26 @@ const Verify = z.strictObject({
   fixed: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
   // The pins hold only on requests whose body value at `at` is one of `in`.
   fixed_when: z.strictObject({ at: text, in: z.array(z.union([z.string(), z.number(), z.boolean()])).min(1) }).optional(),
-}).refine((v) => (v.allowed === undefined && v.member === undefined && v.only?.body === undefined) || ["json", "form", "related"].includes(v.format), { message: "allowed, member and only.body check body fields: they apply to json, form and related requests", path: ["allowed"] });
+}).refine((v) => (v.allowed === undefined && v.member === undefined && v.only?.body === undefined) || ["json", "form", "related"].includes(v.format), { message: "allowed, member and only.body check body fields: they apply to json, form and related requests", path: ["allowed"] })
+  .refine((v) => v.content?.clip === undefined || v.format === "webpush", { message: "content.clip fits a push payload's size limit: it applies to webpush only", path: ["content", "clip"] });
 
 // Exactly one of signs, none, refuse; a flat object keeps the error path on the tool.
+// `recheck`: right before the first request the kernel asks the module's `hook:args` again with the stored arguments; a
+// refusal or any change sends nothing (a merge whose PR changed while it waited for a decision).
 const Send = z
-  .strictObject({ signs: text.optional(), none: z.string().optional(), refuse: z.string().optional(), verify: Verify.optional() })
+  .strictObject({
+    signs: text.optional(),
+    none: z.string().optional(),
+    refuse: z.string().optional(),
+    verify: Verify.optional(),
+    // A fact for the AI reviewer: whether the argument `arg` is in the owner's list setting `setting` (a destination the
+    // owner allowed ahead), so it can weigh it.
+    listed: z.strictObject({ arg: text, setting: text }).optional(),
+    // The top-level fields of the vendor's answer the write keeps as its outcome; the rest (newly issued secrets) is
+    // never stored.
+    keep: z.array(text).min(1).optional(),
+    recheck: z.literal(true).optional(),
+  })
   .superRefine((s, ctx) => {
     const set = (["signs", "none", "refuse"] as const).filter((k) => s[k] !== undefined);
     if (set.length !== 1) ctx.addIssue({ code: "custom", message: "declare exactly one of { signs: <field> }, { none: <why> } or { refuse: <why> }" });
@@ -158,17 +180,26 @@ const Connection = z
     tools: Tools,
     sends: z.record(z.string(), Send).default({}),
     channel: z.strictObject({ send: text, silent: z.boolean().optional() }).optional(),
+    // A vendor that answers every call with a success status and says in the body whether it acted (Slack's `"ok":
+    // true`): a 2xx answer whose body does not match is not proof of delivery, so it is `unknown` unless a `no_effect`
+    // entry names it.
+    delivered: Regex.optional(),
     // Vendor rejections documented to change nothing (with the vendor's doc link): only these, a 401 or 403, or a
     // JSON-RPC parameter error make a write that reached the vendor `failed`; any other error after sending is `unknown`.
     no_effect: z
       .array(
         z
-          .strictObject({ status: z.array(z.number().int().min(400).max(599)).optional(), error: Regex.optional(), doc: text })
-          .refine((n) => n.status !== undefined || n.error !== undefined, "give a status list, an error pattern or both"),
+          .strictObject({ status: z.array(z.number().int().min(200).max(599)).optional(), error: Regex.optional(), doc: text })
+          .refine((n) => n.status !== undefined || n.error !== undefined, "give a status list, an error pattern or both")
+          // A vendor that answers a refusal with a success status (Slack's `{"ok":false}`) is matched by its body alone.
+          .refine((n) => !n.status?.some((s) => s < 400) || n.error !== undefined, "a success status needs an error pattern for the refusal's body"),
       )
       .optional(),
   })
   .superRefine((c, ctx) => {
+    for (const [t, send] of Object.entries(c.sends)) {
+      if (send.recheck && c.transport.kind !== "http") ctx.addIssue({ code: "custom", path: ["sends", t, "recheck"], message: "recheck runs before an http plan is sent: only an http connection's tool can declare it" });
+    }
     const { read, write, destructive, named = [], review = {} } = c.tools;
     const fail = (path: (string | number)[], message: string) => ctx.addIssue({ code: "custom", path, message });
     const lists = { read, write, destructive };
@@ -453,12 +484,36 @@ const App = z
     if (new Set(actions).size !== actions.length) fail("actions", "action names are unique");
   });
 
+/** One field of a secret-map entry the owner types on a module page. */
+export const SecretField = z.strictObject({ name: z.string().min(1), label: z.string().min(1), kind: z.enum(["text", "password", "key", "totp"]), maxLength: z.number().int().positive().optional() });
+/** One module page (`pages:`, keyed by page id). A page without `view` serves `ui://<module>/page`; `connection` is one of the module's own. */
+export const PageEntry = z.strictObject({
+  title: text,
+  icon: text,
+  order: z.number(),
+  connection: name,
+  view: z.string().startsWith("ui://").optional(),
+  tools: z.array(text).default([]),
+  settings: z.array(text).optional(),
+  secret_maps: z.array(z.strictObject({ secret: text, keys_from: text, fields: z.array(SecretField) })).optional(),
+});
+export type PageEntry = z.infer<typeof PageEntry>;
+export const PAGE_ID = /^[a-z][a-z0-9-]{0,30}$/;
+const Pages = z.record(z.string().regex(PAGE_ID, "a page id: lowercase letters, digits and -, starting with a letter"), PageEntry);
+
 // Keys a later phase owns: accepted typed-loose until its owner replaces each with a strict schema.
 const Later = z.union([z.record(z.string(), z.unknown()), z.array(z.unknown()), z.string(), z.number(), z.boolean()]).optional();
-const laterShape = { pages: Later, teammate: Later, subscribes: Later, summon: Later, provides: Later };
+const laterShape = { teammate: Later, subscribes: Later, summon: Later };
+// What a module answers for the kernel (product-only): `publish_facts` is the op `codehost:facts`, who owns a branch's open
+// PRs; `review_gate` is the op `review:gate`, code review's verdict on a PR's head; `fleet_ops` makes the module's one agent
+// the fleet's settler (the questions and failures nobody nearer answers, and the monitoring alerts).
+const Provides = z.array(z.enum(["publish_facts", "review_gate", "fleet_ops"])).min(1);
+// Who may publish where, enforced by the kernel over its own tables: work created or held (itself or an ancestor) by an
+// agent granted `holder_tool` publishes only where the install's security fix PRs may go (product-only).
+const PublishScope = z.strictObject({ holder_tool: z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/, "connection.tool") });
 // Keys the module ports (phase 3b) carry until their owners (the code host, the service placement, Flow) replace them.
 const portShape = { checks: Later, journeys: Later, codehost: Later, isolation: Later };
-const LATER_KEYS = Object.keys({ ...laterShape, ...portShape });
+const LATER_KEYS = Object.keys({ pages: Pages, ...laterShape, ...portShape });
 
 export const Manifest = z.strictObject({
   protocol: z.literal(2, { error: "set protocol: 2 (a legacy module.yaml is not a protocol 2 manifest)" }),
@@ -498,8 +553,13 @@ export const Manifest = z.strictObject({
   sources: z.record(z.string(), SourceEntry).optional(),
   // The module library's host powers: export an instance module's tree for sharing, and read marketplace advisories.
   hub: z.literal(true).optional(),
+  // The apps platform's host powers: run the declared apps on the launcher (start, stop, status, logs, images).
+  apps_host: z.literal(true).optional(),
   services: z.record(name, Service).optional(),
   apps: z.array(App).optional(),
+  pages: Pages.optional(),
+  provides: Provides.optional(),
+  publish_scope: PublishScope.optional(),
   ...laterShape,
   ...portShape,
 }).superRefine((m, ctx) => {
@@ -511,6 +571,10 @@ export const Manifest = z.strictObject({
   } else {
     for (const k of ["needs", "uses", "web_search", "group", "sample"] as const) if (m[k] !== undefined) fail([k], `${k} is a recipe's (kind: recipe)`);
   }
+  // A module is one channel in the owner's `channels` order, so it names one connection to deliver through.
+  const channels = Object.entries(m.connections ?? {}).filter(([, c]) => c.channel).map(([n]) => n);
+  if (channels.length > 1) fail(["connections", channels[1] ?? ""], "a module has at most one channel connection");
+  for (const [id, pg] of Object.entries(m.pages ?? {})) if (!Object.hasOwn(m.connections ?? {}, pg.connection)) fail(["pages", id, "connection"], `page ${id} names ${pg.connection}, which is not one of this module's connections`);
   for (const [key, a] of Object.entries(m.agents ?? {})) {
     if (a.reports_to === key) fail(["agents", key, "reports_to"], "an agent does not report to itself");
     if (RESERVED_AGENT_KEYS.has(key)) fail(["agents", key], `an agent key can't be one of the board's page names (${[...RESERVED_AGENT_KEYS].join(", ")})`);
@@ -566,7 +630,9 @@ export const PRODUCT_ONLY = [
   "connections.<name>.channel",
   "connections.<name>.attests: true",
   "provides",
+  "publish_scope",
   "hub: true",
+  "apps_host: true",
   "prompts and default_grants entries that reach other modules' agents (open: when.fields.module is the module's own name)",
 ] as const;
 
@@ -582,7 +648,9 @@ function productOnlyUses(m: Manifest): string[] {
     if (def.attests === true) out.push(`connections.${c}.attests: true`);
   }
   if (m.provides !== undefined) out.push("provides");
+  if (m.publish_scope !== undefined) out.push("publish_scope");
   if (m.hub) out.push("hub: true");
+  if (m.apps_host) out.push("apps_host: true");
   const own = (e: unknown) => isMap(e) && isMap(e.when) && isMap(e.when.fields) && e.when.fields.module === m.name;
   for (const k of ["prompts", "default_grants"] as const) {
     asList(m[k]).forEach((e, i) => {

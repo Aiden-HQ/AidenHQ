@@ -3,7 +3,7 @@ import { createParser } from "eventsource-parser";
 import type pg from "pg";
 import { opParts } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { append, OwnerNotice } from "../events/index.ts";
+import { AgentNotice, append, NOTICE_EVENT, type OwnerNotice } from "../events/index.ts";
 import type { AttemptRef, WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import type { ModDb, Vault } from "./moddb.ts";
@@ -28,8 +28,9 @@ type HostDeps = {
   vault: Vault;
   net: NetPolicy;
   credentials: Credentials;
-  // Records the owner notice as the attempt under the module's key and delivers it (Task 11 binds delivery).
-  notify(ref: AttemptRef, n: { key: string; notice: OwnerNotice; module: string }): Promise<void>;
+  // Records the owner notice under the module's key, as the attempt when there is one and as the module itself from a source run (which has no
+  // attempt); the notice intake delivers it.
+  notify(ref: AttemptRef | undefined, n: { key: string; notice: OwnerNotice; module: string }): Promise<void>;
   // A tool call module code makes, already checked against the module's `calls`.
   callTool(call: LiveCall, c: { connection: string; tool: string; args: unknown }): Promise<unknown>;
 };
@@ -230,6 +231,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
       const bound = call.bound ?? refuse("unreachable");
       if (a.connection !== undefined && a.connection !== bound.connection) refuse("an event names only the call's bound connection");
       if (!call.module.manifest.events?.kinds.includes(a.kind)) refuse(`event kind ${a.kind} is not declared by module ${call.module.name}`);
+      if (a.kind === NOTICE_EVENT) refuse(`${NOTICE_EVENT} is the kernel's: a module tells the owner something with notify`);
       const attestedOwner = a.attestedOwner === true && d.registry.attests(bound.connection);
       const r = await d.store.tx((tx) =>
         append(tx, d.ws, { source: call.module.name, sourceId: a.sourceId, kind: a.kind, actor: { kind: "connector", connection: bound.connection, externalId: a.externalId ?? "", attestedOwner }, body: a.body }),
@@ -393,9 +395,10 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
     return `${input}.${createSign("SHA256").update(input).sign({ key, dsaEncoding: "ieee-p1363" }).toString("base64url")}`;
   });
 
-  add("notify", OwnerNotice.extend({ kind: OwnerNotice.shape.kind.default("info"), key: z.string().min(1).max(200) }), () => true, async (call, a) => {
-    if (!call.ref) refuse("notify runs only as an attempt: this call carries none");
-    await d.notify(call.ref ?? refuse("unreachable"), { key: a.key, notice: { kind: a.kind, text: a.text }, module: call.module.name });
+  add("notify", AgentNotice.extend({ kind: AgentNotice.shape.kind.default("info"), key: z.string().min(1).max(200) }), () => true, async (call, a) => {
+    // A source run tells the owner too (an adapter's session ended), once the kernel has bound it to a connection; any other call without an attempt has no task to tell it on.
+    if (!call.ref && !(opParts(call.op)?.ns === "source" && call.bound)) refuse("notify runs only as an attempt or a bound source run: this call is neither");
+    await d.notify(call.ref, { key: a.key, notice: { kind: a.kind, text: a.text }, module: call.module.name });
     return null;
   });
 

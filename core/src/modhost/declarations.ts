@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { toolsOf, type AgentDecl, type Manifest } from "@aidenhq/core-sdk";
-import { isRefusal, minGapOf, parseSchedule, refusalText } from "./schedule.ts";
+import { coincide, isRefusal, parseSchedule, refusalText } from "./schedule.ts";
 import { Cron } from "croner";
 import { z } from "zod";
 import { AgentId, type WorkspaceId } from "../kinds/index.ts";
@@ -166,6 +166,14 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
   }
   // An agent this revision no longer declares stops; it keeps its key, so no other module takes its history.
   await tx.query("update core.agents set enabled = false where workspace_id = $1 and module = $2 and not (key = any($3))", [ws, m.name, keys]);
+  // `provides: [fleet_ops]`: the module's one agent is the fleet's settler (work/requester.ts); one module provides it.
+  const settles = man.provides?.includes("fleet_ops") === true;
+  if (settles && keys.length !== 1) refuse(`provides fleet_ops makes the module's one agent the settler: module ${m.name} declares ${keys.length} agents`);
+  if (settles) {
+    const other = await tx.query("select key, module from core.agents where workspace_id = $1 and settler and enabled and module is distinct from $2", [ws, m.name]);
+    if (other.rows[0]) refuse(`fleet_ops is already provided by ${other.rows[0].module ? `module ${String(other.rows[0].module)}` : `agent ${String(other.rows[0].key)}`}: turn it off first`);
+  }
+  await tx.query("update core.agents set settler = (key = any($3)) where workspace_id = $1 and module = $2", [ws, m.name, settles ? keys : []]);
 
   // (3) Prompts, (4) labels, (5) contributions.
   await tx.query("delete from core.module_prompts where workspace_id = $1 and module = $2", [ws, m.name]);
@@ -334,10 +342,8 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
       }
     }
     if (new Set(lines.map((l) => l.tz)).size > 1) refuse(`${at}: its schedules name different time zones; give a routine one zone`);
-    // The routine's lines together keep the 15-minute floor, and never two at one instant.
-    const crons = lines.map((l) => l.cron).filter((x): x is string => x !== null);
-    const gap = crons.length > 1 ? minGapOf(crons) : null;
-    if (gap !== null && gap < 15) refuse(`${at}: its schedules together run ${gap === 0 ? "twice at one instant" : `${gap} minutes apart`}; a routine runs at most every 15 minutes`);
+    // Two lines firing at one instant would file the routine's task twice.
+    if (coincide(lines.map((l) => l.cron).filter((x): x is string => x !== null))) refuse(`${at}: two of its schedules fire at the same moment; a routine files one task per schedule, so give them times that don't overlap`);
     // A routine with no schedule line still has its row, for its one-off runs (and phase 4's event).
     if (!lines.length) lines.push({ cron: null, tz: null });
     // An `event:` block is the routine's selector (a legacy one-kind string becomes a list); `history` starts it at the

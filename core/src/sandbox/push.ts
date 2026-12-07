@@ -9,7 +9,7 @@ import type { Store, Tx } from "../store/index.ts";
 import { writeDigest } from "@aidenhq/core-sdk";
 import type { Executor, ToolCall } from "../writes/index.ts";
 import type { LauncherClient } from "./client.ts";
-import { repoScope, type CodeHost } from "./codehost.ts";
+import { repoScope, type CodeHost, type OpenPull } from "./codehost.ts";
 import type { GitCache } from "./git.ts";
 import { proposeModule, ProposePrepared } from "./propose.ts";
 import { publishParts, type Branch, type Part, type Ship } from "./publish.ts";
@@ -32,13 +32,12 @@ export type PushScope = {
   productRepo(): string | undefined;
   platform(agent: string): boolean;
   securityPrs(repo: string): boolean | undefined;
+  // The tools (`connection.tool`) the loaded modules' `publish_scope` names as holding scoped work (the security module's
+  // `security.finding_verdict`); none declared, no work is scoped.
+  holderTools(): string[];
 };
 export type PushDeps = { store: Store; git: GitCache; codeHost: CodeHost; launcher: LauncherClient; facts: PublishFacts; scope: PushScope };
 
-// Security work is a task created or held (itself or an ancestor) by the security module's agent: the one granted
-// `security.finding_verdict`, which the port gives Security Watch for legacy's `security-verdict` and
-// `kernel.security-fixes` roles alike.
-const SECURITY_TOOL = { connection: "security", tool: "finding_verdict" };
 const MAX_DEPTH = 25;
 const PushArgs = z.object({ session: SandboxId }).strict();
 // A reviewed push carries the diff it publishes, so the reviewer reads the code itself; `cut` marks one past DIFF_MAX.
@@ -60,13 +59,12 @@ const PREFLIGHT_MS = 4 * 60_000;
 // Phase 6's default: an open PR on the branch has an owner nobody can verify until 3b binds the port, so any push onto it
 // is refused as legacy refuses it without Ship.
 export function openPrFacts(codeHost: CodeHost): PublishFacts {
-  return {
-    async facts(repo, branch) {
-      const open = await codeHost.openPulls(repo, branch);
-      const n = open[0];
-      return n === undefined ? {} : { ship: { number: n, generation: 0, expected: "", branch } };
-    },
-  };
+  return { facts: async (repo, branch) => unverifiedFacts(await codeHost.openPulls(repo, branch), branch) };
+}
+/** What the open PRs on a branch say with nobody vouching for them: the first one refuses any push onto it. */
+export function unverifiedFacts(open: OpenPull[], branch: string): Awaited<ReturnType<PublishFacts["facts"]>> {
+  const n = open[0]?.number;
+  return n === undefined ? {} : { ship: { number: n, generation: 0, expected: "", branch } };
 }
 
 // A push lands on the session's own repo and branch; one onto a PR whose head lives elsewhere is 3b's.
@@ -74,6 +72,35 @@ function headElsewhere(facts: Awaited<ReturnType<PublishFacts["facts"]>>, repo: 
   const s = facts.ship;
   if (!s || !((s.headRepo && s.headRepo.toLowerCase() !== repo.toLowerCase()) || (s.headRef !== undefined && s.headRef !== branch))) return undefined;
   return refuse("ship_fork", `that PR's head is ${s.headRepo ?? repo} \`${s.headRef ?? branch}\`, not this session's branch: nothing was pushed`);
+}
+
+// Scoped work (legacy security-prs.ts) publishes only where the owner said security fixes open PRs, whatever the publish
+// facts say: a task created or held, itself or an ancestor, by an agent granted a loaded module's `publish_scope` holder
+// tool. The holders and the task chain are read from core tables; `code.push` and the code host's PR writes both ask it.
+export async function publishScopeRefusal(tx: Tx, ws: WorkspaceId, task: TaskId, repo: string, scope: Pick<PushScope, "securityPrs" | "agentsOrgs" | "holderTools">): Promise<Refusal | undefined> {
+  const listed = scope.securityPrs(repo);
+  const open = listed ?? scope.agentsOrgs().some((o) => o.toLowerCase() === repo.split("/")[0]?.toLowerCase());
+  if (open) return undefined;
+  const tools = scope.holderTools();
+  if (!tools.length) return undefined;
+  const holders = new Set(
+    (await tx.query("select agent_id from core.grants where workspace_id = $1 and connection || '.' || tool = any($2::text[])", [ws, tools])).rows.map((r) => String(r.agent_id)),
+  );
+  if (!holders.size) return undefined;
+  const seen = new Set<string>();
+  for (let id: string | null = task; id; ) {
+    if (seen.has(id) || seen.size >= MAX_DEPTH) return refuse("security_prs_off", `task ${task}'s parent chain is over ${MAX_DEPTH} deep or loops: nothing was published`);
+    seen.add(id);
+    const found: { rows: unknown[] } = await tx.query("select parent_id, created_by, assignee_agent_id from core.tasks where workspace_id = $1 and id = $2", [ws, id]);
+    const t: z.infer<typeof TaskRow> | undefined = TaskRow.safeParse(found.rows[0]).data;
+    if (!t) break;
+    const creator = z.object({ kind: z.literal("agent"), agent: z.string() }).safeParse(t.created_by).data?.agent;
+    if ((creator && holders.has(creator)) || (t.assignee_agent_id && holders.has(t.assignee_agent_id))) {
+      return refuse("security_prs_off", `Security fix PRs are off for ${repo} (its Maintainer setting "Security fixes open PRs" is off, or it isn't a maintained repo). Report the verified finding to the owner privately instead, with no branch or PR`);
+    }
+    id = t.parent_id;
+  }
+  return undefined;
 }
 
 export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }): Promise<{ args: unknown } | Refusal>; executor: Executor } {
@@ -153,31 +180,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
   const pushed = (ws: WorkspaceId, effectKey: string, task: string, body: object) =>
     store.tx((tx) => append(tx, ws, { source: "core", sourceId: `code.pushed:${effectKey}`, kind: "code.pushed", actor: { kind: "system" }, taskId: TaskId.parse(task), body }));
 
-  // Security work publishes only where the owner said security fixes open PRs (legacy security-prs.ts), whatever the
-  // publish facts say: read from core tables, so it holds with no module bound.
-  async function securityRefusal(tx: Tx, ws: WorkspaceId, task: TaskId, repo: string): Promise<Refusal | undefined> {
-    const listed = d.scope.securityPrs(repo);
-    const open = listed ?? d.scope.agentsOrgs().some((o) => o.toLowerCase() === repo.split("/")[0]?.toLowerCase());
-    if (open) return undefined;
-    const holders = new Set(
-      (await tx.query("select agent_id from core.grants where workspace_id = $1 and connection = $2 and tool = $3", [ws, SECURITY_TOOL.connection, SECURITY_TOOL.tool])).rows.map((r) => String(r.agent_id)),
-    );
-    if (!holders.size) return undefined;
-    const seen = new Set<string>();
-    for (let id: string | null = task; id; ) {
-      if (seen.has(id) || seen.size >= MAX_DEPTH) return refuse("security_prs_off", `task ${task}'s parent chain is over ${MAX_DEPTH} deep or loops: nothing was pushed`);
-      seen.add(id);
-      const found: { rows: unknown[] } = await tx.query("select parent_id, created_by, assignee_agent_id from core.tasks where workspace_id = $1 and id = $2", [ws, id]);
-      const t: z.infer<typeof TaskRow> | undefined = TaskRow.safeParse(found.rows[0]).data;
-      if (!t) break;
-      const creator = z.object({ kind: z.literal("agent"), agent: z.string() }).safeParse(t.created_by).data?.agent;
-      if ((creator && holders.has(creator)) || (t.assignee_agent_id && holders.has(t.assignee_agent_id))) {
-        return refuse("security_prs_off", `Security fix PRs are off for ${repo} (its Maintainer setting "Security fixes open PRs" is off, or it isn't a maintained repo). Report the verified finding to the owner privately instead, with no branch or PR`);
-      }
-      id = t.parent_id;
-    }
-    return undefined;
-  }
+  const securityRefusal = (tx: Tx, ws: WorkspaceId, task: TaskId, repo: string) => publishScopeRefusal(tx, ws, task, repo, d.scope);
 
   const propose = proposeModule({ store, git, codeHost: d.codeHost, instanceRepo: d.scope.instanceRepo });
 

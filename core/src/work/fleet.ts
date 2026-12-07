@@ -1,0 +1,179 @@
+import { z } from "zod";
+import type { Tx } from "../store/index.ts";
+
+// The fleet read the settler (the agent of the module providing `fleet_ops`) works from: what the core's leases, journal and
+// wait expiry leave for a judgement. Each list names the task or routine and the fact that put it there; nothing here acts.
+// Every list holds at most LIMIT rows, oldest first, and says when it was cut (`more`), so a missing row means recovered only
+// on a list that was not cut.
+
+const HOUR = 3_600_000;
+/** An agent's open task nobody is moving: no live run, nothing owed to it, untouched this long. */
+const STUCK_MS = 2 * HOUR;
+/** Work owed to an agent that the scheduler could start but has not, this long after it came due. */
+const QUEUED_MS = HOUR;
+/** A child waiting on its requesting agent's answer this long. */
+const ASKED_MS = HOUR;
+/** A routine whose next fire is this far overdue: its schedule stopped. */
+const MISSED_MS = 15 * 60_000;
+/** A source scope whose last this many passes failed in a row. */
+const SOURCE_FAILS = 3;
+/** The owner's open tasks untouched this long are rechecked against their sources. */
+const OWNER_STALE_MS = 48 * HOUR;
+/** The last this many ended runs all failed: an agent or a routine that keeps failing. */
+const FAILS = 3;
+const LIMIT = 20;
+const TITLE = 120;
+
+const Task = z.object({ number: z.coerce.number(), title: z.string(), agent: z.string(), since: z.date() });
+const Queued = Task.extend({ agent_enabled: z.boolean() });
+const Asked = Task.extend({ requester_task: z.coerce.number().nullable() });
+const Owner = z.object({ number: z.coerce.number(), title: z.string(), since: z.date() });
+const Failing = z.object({ name: z.string(), last_why: z.string().nullable() });
+// A routine with what a pause or resume through `change_settings` / `change_authority` names: its schedule's id and the
+// revision of its `paused` field.
+const Routine = z.object({ routine: z.string(), agent: z.string(), schedule: z.string(), paused_rev: z.coerce.number() });
+const Missed = Routine.extend({ next_at: z.date() });
+const FailingRoutine = Routine.extend({ last_why: z.string().nullable() });
+// A connected source that keeps failing or lost its place (`needs_resync`): what the runner's own cursor repair left.
+const Source = z.object({ source: z.string(), account: z.string(), scope: z.string(), state: z.string(), fails: z.coerce.number(), last_error: z.string().nullable(), polled_at: z.date().nullable() });
+
+type List<T> = { items: T[]; more: boolean };
+export type FleetStatus = {
+  stuck: List<z.infer<typeof Task>>;
+  queued: List<z.infer<typeof Queued>>;
+  asked: List<z.infer<typeof Asked>>;
+  owner_stale: List<z.infer<typeof Owner>>;
+  failing_agents: List<z.infer<typeof Failing>>;
+  failing_routines: List<z.infer<typeof FailingRoutine>>;
+  missed_routines: List<z.infer<typeof Missed>>;
+  paused_routines: List<z.infer<typeof Routine>>;
+  failing_sources: List<z.infer<typeof Source>>;
+};
+
+async function list<T>(tx: Tx, schema: z.ZodType<T>, sql: string, params: unknown[]): Promise<List<T>> {
+  const { rows } = await tx.query(`${sql} limit ${LIMIT + 1}`, params);
+  return { items: rows.slice(0, LIMIT).map((r) => schema.parse(r)), more: rows.length > LIMIT };
+}
+
+const ROUTINE_COLS = `s.key as routine, a.key as agent, s.id::text as schedule,
+  coalesce((select r.rev from core.subject_revs r where r.workspace_id = s.workspace_id and r.subject_key = 'schedule:' || lower(s.id::text) || ':paused'), 0) as paused_rev`;
+
+export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0): Promise<FleetStatus> {
+  const before = (ms: number) => new Date(now.getTime() - ms);
+  const title = `left(t.title, ${TITLE}) as title`;
+  return {
+    stuck: await list(
+      tx,
+      Task,
+      `select t.number, ${title}, a.key as agent, t.updated_at as since from core.tasks t join core.agents a on a.workspace_id = t.workspace_id and a.id = t.assignee_agent_id
+       where t.workspace_id = $1 and t.status = 'open' and a.enabled and a.chat_task is distinct from t.id and t.updated_at < $2
+         and not exists (select 1 from core.attempts x where x.workspace_id = t.workspace_id and x.task_id = t.id and x.state = 'running')
+         and not exists (select 1 from core.pending p where p.workspace_id = t.workspace_id and p.task_id = t.id and (p.revision > p.acked or p.live_run is not null))
+         and not exists (select 1 from core.wakes k where k.workspace_id = t.workspace_id and k.task_id = t.id and k.due_at > $3)
+         and not exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id and s.task_id = t.id)
+       order by t.updated_at`,
+      [ws, before(STUCK_MS), now],
+    ),
+    // What the scheduler could start (not a failed item waiting for a retry or new input): owed this long and not started.
+    queued: await list(
+      tx,
+      Queued,
+      `select t.number, ${title}, a.key as agent, a.enabled as agent_enabled, p.due_at as since from core.pending p
+       join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id join core.agents a on a.workspace_id = p.workspace_id and a.id = p.agent_id
+       where p.workspace_id = $1 and p.revision > p.acked and p.live_run is null and (p.failed_rev is null or p.revision > p.failed_rev)
+         and p.due_at < $2 and t.status not in ('done', 'cancelled')
+       order by p.due_at`,
+      [ws, before(QUEUED_MS)],
+    ),
+    asked: await list(
+      tx,
+      Asked,
+      `select t.number, ${title}, a.key as agent, t.updated_at as since, r.number as requester_task from core.tasks t
+       join core.agents a on a.workspace_id = t.workspace_id and a.id = t.assignee_agent_id
+       left join core.tasks r on r.workspace_id = t.workspace_id and r.id::text = t.waiting_on->'requester'->>'task'
+       where t.workspace_id = $1 and t.status = 'waiting_owner' and t.waiting_on->>'kind' = 'reply' and t.waiting_on->'requester'->>'kind' = 'agent' and t.updated_at < $2
+       order by t.updated_at`,
+      [ws, before(ASKED_MS)],
+    ),
+    owner_stale: await list(
+      tx,
+      Owner,
+      `select t.number, ${title}, t.updated_at as since from core.tasks t join core.users u on u.workspace_id = t.workspace_id and u.id = t.assignee_user_id
+       where t.workspace_id = $1 and u.role = 'owner' and t.status in ('open', 'waiting_owner') and t.merged_into is null and t.updated_at < $2 and t.number > $3
+       order by t.number`,
+      [ws, before(OWNER_STALE_MS), ownerAfter],
+    ),
+    // Ended runs only: a superseded or refused run is the core's own doing, never the agent's failure.
+    failing_agents: await list(
+      tx,
+      Failing,
+      `select a.key as name, left((array_agg(x.why order by x.ended_at desc))[1], 300) as last_why from core.agents a
+       join lateral (select state, why, ended_at from core.attempts x where x.workspace_id = a.workspace_id and x.agent_id = a.id and x.state in ('done', 'failed') order by x.ended_at desc limit ${FAILS}) x on true
+       where a.workspace_id = $1 and a.enabled group by a.key having count(*) = ${FAILS} and bool_and(x.state = 'failed') order by a.key`,
+      [ws],
+    ),
+    failing_routines: await list(
+      tx,
+      FailingRoutine,
+      `select ${ROUTINE_COLS}, left((array_agg(x.why order by x.ended_at desc))[1], 300) as last_why from core.schedules s join core.agents a on a.workspace_id = s.workspace_id and a.id = s.agent_id
+       join lateral (select x.state, x.why, x.ended_at from core.attempts x join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id
+                     where x.workspace_id = s.workspace_id and t.schedule_id = s.id and x.state in ('done', 'failed') order by x.ended_at desc limit ${FAILS}) x on true
+       where s.workspace_id = $1 and s.key is not null and not s.paused group by s.workspace_id, s.id, s.key, a.key having count(*) = ${FAILS} and bool_and(x.state = 'failed') order by s.key`,
+      [ws],
+    ),
+    missed_routines: await list(
+      tx,
+      Missed,
+      `select ${ROUTINE_COLS}, s.next_at from core.schedules s join core.agents a on a.workspace_id = s.workspace_id and a.id = s.agent_id
+       where s.workspace_id = $1 and s.key is not null and s.cron is not null and not s.paused and a.enabled and s.next_at < $2 order by s.next_at`,
+      [ws, before(MISSED_MS)],
+    ),
+    paused_routines: await list(
+      tx,
+      Routine,
+      `select ${ROUTINE_COLS} from core.schedules s join core.agents a on a.workspace_id = s.workspace_id and a.id = s.agent_id
+       where s.workspace_id = $1 and s.key is not null and s.paused order by s.key`,
+      [ws],
+    ),
+    failing_sources: await list(
+      tx,
+      Source,
+      `select s.source, s.account, s.scope, s.state, s.fails, left(s.last_error, 300) as last_error, s.polled_at from core.source_scopes s
+       join core.source_accounts a on a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account
+       where s.workspace_id = $1 and a.disconnected_at is null and (s.state = 'needs_resync' or (s.state <> 'retired' and s.fails >= ${SOURCE_FAILS}))
+       order by s.source, s.account, s.scope`,
+      [ws],
+    ),
+  };
+}
+
+const Profile = z.object({ id: z.string(), key: z.string(), name: z.string(), enabled: z.boolean(), handbook: z.string(), skills: z.array(z.string()), description: z.string() });
+const Run = z.object({ number: z.coerce.number(), state: z.string(), why: z.string().nullable(), ended_at: z.date().nullable() });
+/** The review read stays well inside one tool reply: the handbook and memory are cut, and say so. */
+const HANDBOOK_MAX = 6_000;
+const MEMORY_MAX = 2_000;
+const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n[cut: ${s.length - n} more characters]` : s);
+
+/** One agent as the settler reviews it: its definition, grants, latest runs and memory; undefined for an unknown key. */
+export async function agentReview(tx: Tx, ws: string, key: string, memory: (agent: string) => Promise<string>) {
+  const row = (await tx.query("select id, key, name, enabled, handbook, skills, description from core.agents where workspace_id = $1 and key = $2", [ws, key])).rows[0];
+  if (!row) return undefined;
+  const a = Profile.parse(row);
+  const grants = (await tx.query("select connection || '.' || tool as t from core.grants where workspace_id = $1 and agent_id = $2 order by 1", [ws, a.id])).rows.map((r) => String(r.t));
+  const runs = await tx.query(
+    `select t.number, x.state, left(x.why, 120) as why, x.ended_at from core.attempts x join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id
+     where x.workspace_id = $1 and x.agent_id = $2 order by x.started_at desc limit 20`,
+    [ws, a.id],
+  );
+  return {
+    key: a.key,
+    name: a.name,
+    enabled: a.enabled,
+    description: a.description,
+    handbook: cut(a.handbook, HANDBOOK_MAX),
+    skills: a.skills,
+    grants,
+    runs: runs.rows.map((r) => Run.parse(r)),
+    memory: cut(await memory(a.id), MEMORY_MAX),
+  };
+}

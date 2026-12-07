@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { Cron } from "croner";
 import { z } from "zod";
 import type { Engine } from "../engine/index.ts";
-import { append, lockHead } from "../events/index.ts";
+import { append, lockHead, recordNotice } from "../events/index.ts";
 import { Actor as ActorSchema, AgentId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input, type Refusal } from "../kinds/index.ts";
 import { authorityOf, isOwnerPrincipal, scopeOf } from "../policy/index.ts";
 import type { Tx } from "../store/index.ts";
@@ -16,6 +16,8 @@ export type WorkDeps = {
   attests(connection: string): boolean;
   // A6/P4's reply after the engine's last retry (the loop answers a chat task); absent or undefined, nothing is posted.
   failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined>;
+  // A task's page on the Board (its number), for a notice that points there; absent, notices say "on the Board".
+  taskLink?(number: number): string;
 };
 export type W = WorkDeps & { tx: Tx; ws: WorkspaceId };
 export const AttemptInput = z.object({ ws: WorkspaceId, agent: AgentId, task: TaskId, item: z.string() });
@@ -202,12 +204,12 @@ export async function applyTask(w: W, task: TaskId, e: TaskEvent, actor?: Actor,
   return state;
 }
 
-// Locks the children waiting on a question to `parent`: a transaction that may close `parent` takes these before the
-// event head, the order a child's own transitions use.
+// Locks the tasks waiting on a question to `parent` (its children, or the tasks whose question the settler took on `parent`):
+// a transaction that may close `parent` takes these before the event head, the order a child's own transitions use.
 export const lockQuestions = (w: W, parent: TaskId) =>
   w.tx.query(
     `select id, waiting_on->>'wait' as wait from core.tasks
-     where workspace_id = $1 and parent_id = $2::uuid and waiting_on->>'kind' = 'reply' and waiting_on->'requester'->>'task' = $2::uuid::text
+     where workspace_id = $1 and waiting_on->>'kind' = 'reply' and waiting_on->'requester'->>'task' = $2::uuid::text
      order by id for no key update`,
     [w.ws, parent],
   );
@@ -247,6 +249,9 @@ async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor
       return;
     case "retire_pending":
       await applyPending(w, { agent: fx.agent, task }, { kind: "retire" });
+      return;
+    case "notice":
+      await recordNotice(w.tx, w.ws, { source: "core", key: `${task}:${fx.key}`, actor: actor ?? { kind: "system" }, task, notice: fx.notice });
       return;
     case "event": {
       // A task's end and a reassignment name its number too, for subscribers that track tasks by the number people see;

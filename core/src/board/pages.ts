@@ -2,6 +2,7 @@
 // own sandbox CSP, so the module's HTML reaches nothing but the web's postMessage bridge. The page calls only the tools
 // it declares, through the route below; a settings change it proposes is inert until the owner's Save.
 import type { InvokeResult, LoadedModule } from "../modhost/index.ts";
+import { PAGE_ID } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { CORE_CONNECTION, moduleScope, type Catalog, type ModuleFacts, type Settings, type SettingsPorts } from "../settings/index.ts";
@@ -17,51 +18,24 @@ const FRAME_CSP =
 const FRAME_TYPE = `${VIEW_MIME};charset=utf-8`;
 // A key a secret map may hold.
 const MAP_KEY = /^[a-z0-9][a-z0-9_-]{0,62}$/;
-const PAGE_ID = /^[a-z][a-z0-9-]{0,30}$/;
 
 export type SecretMapDecl = { secret: string; keys_from: string; fields: z.infer<typeof SecretMaps>["maps"][number]["fields"] };
 /** One declared page, from its module's validated manifest; `connection` is one of that module's own connections. */
 export type PageDecl = { id: string; title: string; icon: string; order: number; module: string; connection: string; view: string; tools: string[]; settings?: string[]; secret_maps?: SecretMapDecl[] };
 
-// One `pages:` entry as a manifest declares it (the key is the page id). A page without `view` serves `ui://<module>/page`.
-const PageEntry = z.object({
-  title: z.string().min(1),
-  icon: z.string().min(1),
-  order: z.number(),
-  connection: z.string().min(1),
-  view: z.string().startsWith("ui://").optional(),
-  tools: z.array(z.string().min(1)).default([]),
-  settings: z.array(z.string().min(1)).optional(),
-  secret_maps: z.array(z.object({ secret: z.string().min(1), keys_from: z.string().min(1), fields: SecretMaps.shape.maps.element.shape.fields })).optional(),
-});
-
 /**
- * The pages the given modules declare, read through `PageEntry`: a page whose entry doesn't parse, whose id is not a page
- * id, or whose connection is not its module's own, or whose id another module's page already took, is left out, loudly.
- * Sorted by `order`, then id.
+ * The pages the given modules declare (the manifest schema already holds each entry to its shape and its module's own
+ * connection); a page whose id another module's page already took is left out, loudly. Sorted by `order`, then id.
  */
-export function declaredPages(modules: Iterable<Pick<LoadedModule, "name" | "later" | "manifest">>): PageDecl[] {
+export function declaredPages(modules: Iterable<Pick<LoadedModule, "name" | "manifest">>): PageDecl[] {
   const out: PageDecl[] = [];
   // In name order, so of two modules declaring one page id the same one keeps it on every read.
   for (const m of [...modules].sort((a, b) => a.name.localeCompare(b.name))) {
-    const raw = m.later.pages;
-    if (raw === undefined) continue;
-    const entries = z.record(z.string(), z.unknown()).safeParse(raw);
-    if (!entries.success) {
-      console.error(`board: module ${m.name}'s pages block is not a map; its pages are left out`);
-      continue;
-    }
-    for (const [id, v] of Object.entries(entries.data)) {
-      const e = PageEntry.safeParse(v);
+    for (const [id, { view, settings, secret_maps, ...rest }] of Object.entries(m.manifest.pages ?? {})) {
       if (out.some((p) => p.id === id)) {
         console.error(`board: module ${m.name}'s page ${id} is left out: module ${out.find((p) => p.id === id)?.module ?? "?"} already has a page by that id`);
         continue;
       }
-      if (!PAGE_ID.test(id) || !e.success || !Object.hasOwn(m.manifest.connections ?? {}, e.data.connection)) {
-        console.error(`board: module ${m.name}'s page ${id} is left out: ${e.success ? "its id or connection is not the module's" : e.error.message}`);
-        continue;
-      }
-      const { view, settings, secret_maps, ...rest } = e.data;
       out.push({ id, module: m.name, view: view ?? `ui://${m.name}/page`, ...rest, ...(settings ? { settings } : {}), ...(secret_maps ? { secret_maps } : {}) });
     }
   }

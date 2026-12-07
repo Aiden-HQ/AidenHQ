@@ -1,9 +1,8 @@
 // Settings in the owner's words: a schedule's cron as "weekdays 8:45 AM", a model id as its short name, a change as the exact
 // instance.yaml lines it asks for. Pure, so it is tested without a browser (test/settings-format.test.ts).
-import { hasBounds } from "@aidenhq/sdk/number-setting";
 import { describeCron } from "@aidenhq/sdk/schedule";
 import { clockFormat } from "./time-format.js";
-import type { SettingChange, SettingRow } from "./types.js";
+import type { SettingRow } from "./kernel-settings";
 import { plural } from "./format";
 
 /** A cron line in plain words, in the owner's clock format (describeCron). */
@@ -12,13 +11,12 @@ export const cronText = (cron: string) => describeCron(cron, clockFormat());
 /** "openrouter/~deepseek/deepseek-flash-latest" → "deepseek-flash": the part a person recognizes. */
 export const modelShort = (id: string) => (id ? id.split("/").at(-1)!.replace(/^~/, "").replace(/-latest$/, "") : "");
 
-/** A value as YAML would write it, for the preview (the board writes the real lines with a YAML library). */
-export function yamlValue(v: unknown): string {
-  if (v === null || v === undefined || v === "") return "(not set)";
-  if (Array.isArray(v)) return `[${v.map(yamlValue).join(", ")}]`;
-  if (v && typeof v === "object") return `{ ${Object.entries(v).map(([k, x]) => `${k}: ${yamlValue(x)}`).join(", ")} }`;
-  if (typeof v === "string") return JSON.stringify(v);
-  return String(v);
+/** What a host-applied row says about its change (the kernel's `host`, and why it failed in `hostDetail`); null when it applied. */
+export function hostWords(r: SettingRow): string | null {
+  if (r.host === "pending") return "Applying…";
+  if (r.host === "waiting_updater") return "Saved. Applies when the updater is running.";
+  if (r.host === "failed") return r.hostDetail ? `The host couldn't apply this change: ${r.hostDetail}` : "The host couldn't apply this change.";
+  return null;
 }
 
 const MAX_LISTED = 3;
@@ -38,14 +36,11 @@ const listText = (v: unknown[], word: string) => {
   return `${plural(v.length, word)}: ${names.slice(0, MAX_LISTED).join(", ")}${names.length > MAX_LISTED ? ` +${names.length - MAX_LISTED} more` : ""}`;
 };
 
-/** A setting's short title: its declared `title`, else its key in words ("app_login" is "App login"). Never its help text. */
-export const settingTitle = (s: Pick<SettingRow, "key" | "title">) => s.title ?? s.key.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
-
 /** A choice's stored value in words ("header-jwt" is "Header jwt"). */
 const choiceWords = (v: string) => v.replace(/[-_]+/g, " ").replace(/^./, (c) => c.toUpperCase());
 
 /** A setting's value in one plain line: On/Off, a choice in words, a list as "N items: a, b, c +N more", an object as its key fields, "Not set" when empty. `choices` is the setting's declared `values`: only a value picked from them is reworded. */
-export function settingSummary(v: unknown, choices?: unknown[]): string {
+function settingSummary(v: unknown, choices?: unknown[]): string {
   if (typeof v === "boolean") return v ? "On" : "Off";
   if (isEmpty(v)) return "Not set";
   if (typeof v === "string" && choices?.includes(v)) return choiceWords(v);
@@ -63,49 +58,13 @@ export function settingSummary(v: unknown, choices?: unknown[]): string {
   return String(v);
 }
 
-/** Whether a setting's summary leaves part of its value out: a list cut short, or a list of objects shown by name only. */
-export function settingOmitted(v: unknown): boolean {
-  if (Array.isArray(v)) return v.length > MAX_LISTED || v.some((x) => x !== null && typeof x === "object");
-  if (v && typeof v === "object") {
-    const filled = Object.entries(v).filter(([, x]) => !isEmpty(x));
-    // { apps: [...] }: the one list is the value.
-    if (filled.length === 1 && Array.isArray(filled[0]![1])) return settingOmitted(filled[0]![1]);
-    return filled.length > MAX_LISTED || filled.some(([, x]) => Array.isArray(x) || (x !== null && typeof x === "object"));
-  }
-  return false;
-}
 
-/** What a value shows as on the page. */
-export const shown = (v: unknown) => (v === null || v === undefined || v === "" ? "not set" : Array.isArray(v) ? (v.length ? v.join(", ") : "none") : typeof v === "object" ? JSON.stringify(v) : String(v));
+/** A row's title: the declaration's, else its key in words ("app_login" is "App login"). */
+export const rowTitle = (r: Pick<SettingRow, "key" | "decl">) => r.decl?.title ?? r.key.replace(/^setting:/, "").replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 
-/** The preview lines of a change: where in instance.yaml, what it was, what it becomes. */
-export function changeLines(ch: SettingChange, was: unknown): { path: string; from: string; to: string } {
-  if (ch.kind === "setting") return { path: `settings.${ch.key}`, from: yamlValue(was), to: yamlValue(ch.value) };
-  if (ch.kind === "module") return { path: "modules", from: ch.on ? "(without it)" : `(with ${ch.name})`, to: ch.on ? `+ ${ch.name}` : `- ${ch.name}` };
-  if (ch.kind === "routine") return { path: `overrides.routines.${ch.routine}.${ch.field}`, from: yamlValue(was), to: yamlValue(ch.value) };
-  if (ch.kind === "agent") return { path: `overrides.agents.${ch.agent}.${ch.field}`, from: yamlValue(was), to: yamlValue(ch.value) };
-  if (ch.kind === "pin") return { path: `modules.${ch.name}`, from: yamlValue(was), to: ch.sha ?? "(follows its marketplace)" };
-  if (ch.kind === "grants") return { path: `overrides.agents.${ch.agent}.connections.${ch.connection}`, from: yamlValue(was), to: ch.tools === null ? "(the module's)" : yamlValue(ch.tools) };
-  if (ch.kind === "all_skills") return { path: "overrides.all.skills.add", from: yamlValue(was), to: [...(ch.add ?? []).map((id) => `+ ${id}`), ...(ch.remove ?? []).map((id) => `- ${id}`)].join(", ") };
-  if (ch.kind === "marketplace") return { path: `marketplaces.${ch.name}`, from: yamlValue(was), to: ch.op };
-  if (ch.kind === "share") return { path: `${ch.repo} ${ch.ref}`, from: ch.base.slice(0, 12), to: `+ ${ch.module}/` };
-  if (ch.kind === "unfork") return { path: `overrides.agents.${ch.agent}.handbook_fork`, from: "(own copy)", to: "(the module's handbook)" };
-  return { path: ch.kind === "rules" ? `agents/${ch.agent}.md` : `agents/${ch.agent}/AGENTS.md`, from: yamlValue(was), to: ch.text.slice(0, 80) };
-}
+/** What a row holds now: its value, or its default while it has none. */
+export const effective = (r: Pick<SettingRow, "value" | "default">) => r.value ?? r.default;
 
-
-/**
- * Whether a row is a number: its own value or default is one, or its declaration bounds it (`min`/`max`/`whole`/`exclusiveMin`).
- * The declaration counts too, so a bounded number with no default and no value is still a number input that parses as one
- * (a marketplace module may declare one), never a text field whose "5" would reach compile as a string.
- */
-export const isNumberSetting = (s: SettingRow) => typeof (s.default ?? s.value) === "number" || hasBounds(s);
-
-/** A setting row's value as the change sends it: the input's text back to the setting's type. */
-export function parseInput(s: SettingRow, text: string): unknown {
-  const like = s.default ?? s.value;
-  if (isNumberSetting(s)) return Number(text);
-  if (Array.isArray(like)) return text.split(",").map((x) => x.trim()).filter(Boolean);
-  if (typeof like === "boolean") return text === "true";
-  return text.trim();
-}
+/** The text a value shows as in a change line: Off/On, "Not set", a list in words. */
+export const valueText = (v: unknown, choices?: readonly unknown[], labels?: Record<string, string>) =>
+  typeof v === "string" && labels?.[v] ? labels[v]! : settingSummary(v, choices ? [...choices] : undefined);

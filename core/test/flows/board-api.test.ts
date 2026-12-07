@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { indexTask, InputError, laneOf, type SourcesPort, type WhyHit } from "../../src/board/index.ts";
-import { append, prune } from "../../src/events/index.ts";
+import { prune, recordNotice } from "../../src/events/index.ts";
 import { AgentId, AttemptId, TaskId, UserId, WriteId } from "../../src/kinds/index.ts";
 import { close, comment, createTask, type AttemptCtx } from "../../src/work/index.ts";
 import type { Executor, ReviewHook } from "../../src/writes/index.ts";
@@ -99,7 +99,7 @@ test("Home asks the open question, an FYI says its notice, and module labels rea
   await until("the ask", async () => (await x.q("select status from core.tasks where id = $1", [task]))[0]?.status === "waiting_owner");
   // Another agent speaks on the task after the ask: the question is still the ask's.
   await x.tx((t) => comment(t, task, { body: "unrelated note", by: { kind: "agent", agent: other, attempt: AttemptId.parse(randomUUID()) } }));
-  await x.tx((t) => append(t.tx, t.ws, { source: "core", sourceId: "n1", kind: "notice.owner", actor: { kind: "agent", agent: other, attempt: AttemptId.parse(randomUUID()) }, taskId: task, body: { text: "Disk is nearly full" } }));
+  await x.tx((t) => recordNotice(t.tx, t.ws, { source: "core", key: "n1", actor: { kind: "agent", agent: other, attempt: AttemptId.parse(randomUUID()) }, task, notice: { kind: "info", text: "Disk is nearly full" } }));
   const home = z.object({ needs: z.object({ rows: z.array(z.object({ kind: z.string(), question: z.object({ text: z.string() }).optional() })) }), since: z.object({ items: z.array(z.object({ kind: z.string(), text: z.object({ text: z.string(), untrusted: z.boolean() }) })) }) }).parse((await x.call("GET", "/api/home")).body);
   expect(home.needs.rows.find((r) => r.kind === "answer")?.question?.text).toBe("Which vendor?");
   expect(home.since.items.find((r) => r.kind === "fyi")?.text).toEqual({ text: "Disk is nearly full", untrusted: true });
@@ -256,8 +256,8 @@ test("Run now is idempotent per click", async () => {
   expect((await run(randomUUID())).status).toBe(200);
   expect((await x.call("POST", "/api/schedules/:id/run", { params: { id: randomUUID() }, input: { request: randomUUID() } })).status).toBe(404);
 
-  // The schedule's own rules hold on create and on change: no more often than every 15 minutes, and a real zone.
-  expect((await x.call("POST", "/api/tasks/:id/recurring", { params: { id: template }, input: { cron: "* * * * *", tz: "UTC" } })).body).toMatchObject({ code: "invalid" });
+  // The schedule's own rules hold on create and on change: five cron fields (no seconds), and a real zone.
+  expect((await x.call("POST", "/api/tasks/:id/recurring", { params: { id: template }, input: { cron: "* * * * * *", tz: "UTC" } })).body).toMatchObject({ code: "invalid" });
   expect((await x.call("POST", "/api/tasks/:id/recurring", { params: { id: template }, input: { cron: "0 9 * * *", tz: "Nowhere/Land" } })).body).toMatchObject({ code: "invalid" });
   // A second call changes the existing schedule through its settings subjects, as any save does.
   expect((await x.call("POST", "/api/tasks/:id/recurring", { params: { id: template }, input: { cron: "30 7 * * 1", tz: "Asia/Dubai" } })).body).toMatchObject({ schedule });

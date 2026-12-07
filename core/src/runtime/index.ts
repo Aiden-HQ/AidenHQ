@@ -2,14 +2,15 @@ import { totalmem } from "node:os";
 import { dirname } from "node:path";
 import type { Config } from "../config/index.ts";
 import { effectKey, startEngine, type Engine } from "../engine/index.ts";
-import { boardListen } from "../board/index.ts";
+import { boardListen, taskIdentifier } from "../board/index.ts";
 import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity } from "../identity/index.ts";
 import { resultText, type HostPorts } from "../loop/index.ts";
 import { refuse, WorkspaceId, type Actor, type AttemptRef, type Refusal, type SandboxId } from "../kinds/index.ts";
-import { appSources, mountAppCalls, mountSignin, startModuleHost, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
+import { appSources, appUrl, createGate, identityKeys, mountAppCalls, mountSetup, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
+import { createNotices, type Channel, type Notices } from "../notify/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
-import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, reviewWrapper, signatureOf, startHostApply, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
+import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, reviewWrapper, signatureOf, startHostApply, summonsOn, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
 import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
 import { importBody } from "../cutover/index.ts";
 import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, mountWebhooks, push, reconcileAll, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
@@ -18,41 +19,22 @@ import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
 import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptBody, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
 import { consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
+import type { SandboxOpts } from "./computers.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
+import { bindAppHostFns, retireApps, type AppsHost } from "./apps.ts";
 import { startModuleConvergence } from "./modules-live.ts";
 import { seedProviders, startBoard, type BoardOpts } from "./board.ts";
+import { bindCodeHostFns, moduleFacts } from "./codehost.ts";
 
 export { declsOf, type BoardOpts } from "./board.ts";
+export { retireApps, type AppImages } from "./apps.ts";
+// The launcher's deploy port, for the kernel entry to bind (only loop and runtime import the sandbox module).
+export { launcherApps } from "../sandbox/index.ts";
 export { workerSourceCalls } from "./sources.ts";
+export { moduleFacts } from "./codehost.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
 type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined> };
-// The coding computers: the launcher, the code host the install has, and legacy's repo scope. The box routes mount on the
-// kernel listener (`http`), and the reconciler starts with the engine.
-type SandboxOpts = {
-  launcher: { url: string; key(): string; boxUrl: string };
-  codeHost: CodeHost;
-  // The kernel's git cache lives here.
-  dataDir: string;
-  // The repos sessions may reach (the agents orgs, the product repo, the Maintainer's and Ship's listed repos, `local/*`;
-  // never the instance repo) and the agents orgs. Default deny.
-  scope: Pick<PushScope, "listed" | "agentsOrgs">;
-  // The publish rules' facts: the product and instance repos, the platform role and where security fixes open PRs.
-  // Absent, sessions run and nothing is pushed: pushes need the install's protected repos named.
-  publish?: Omit<PushScope, "listed" | "agentsOrgs">;
-  // Who owns a branch's open PRs (3b's code host and Ship); absent, any open PR refuses the push.
-  facts?: PublishFacts;
-  price: GatewayDeps["price"];
-  openrouterKey(): string | undefined;
-  image(): string;
-  skillDir?(ws: WorkspaceId, id: string): string | undefined;
-  harness?(agent: { models: unknown }): SessionHarness;
-  // Phase 5's live `computers_max`; absent, the settings view's value, else the host's memory in GB / 1.5 within 4..64.
-  computersMax?(ws: WorkspaceId): number;
-  upstream?: string;
-  backstopMs?: number;
-  prebuildEveryMs?: number;
-};
 // Check runs, for module workers through the host API (phase 3b): run a recipe, read its record, verify a receipt.
 type Checks = {
   run(b: CheckRequest): Promise<SandboxId>;
@@ -102,9 +84,14 @@ type CoreDeps = {
   trueUp?: TrueUp;
   // Kernel-composed receipts allowed as system writes, such as the summon reaction.
   systemTools?: readonly { connection?: string; tool: string }[];
+  // The owner's notice transports without the module host (tests); with it, every loaded module's declared `channel`.
+  notices?: { ws: WorkspaceId; channels: Channel[]; leaseMs?: number };
   // The source runner without the module host (tests): the loaded sources (their declarations are applied as schemas at
   // start) and the port that runs their ops. With the module host and no `sources`, every source a loaded module declares
   // runs on its worker. Absent both, no source runs.
+  // The apps platform's deploy port (the launcher's `app` kind), its image builder and the app-facing caller address;
+  // absent, the `apps.*` host functions are not registered and no app runs.
+  apps?: Pick<AppsHost, "port" | "images" | "toolsUrl" | "identityKeys" | "appUrl">;
   sources?: {
     ws: WorkspaceId;
     loaded: { module: string; connection: string; decl: unknown; listen?: boolean; webhook?: SourceWebhook; reads?: string[]; summon?: { react?: string | undefined } }[];
@@ -116,6 +103,9 @@ type CoreDeps = {
   // Module subscriber code and `calls` lists for a build without the module host (tests, with `sources`, whose workspace
   // they serve); absent, the host's.
   consumer?: Pick<ConsumerPorts, "subscribers" | "callsOf">;
+  // The apps gate (core/modules/apps-platform/gate), with the module host: `appOrigin` is AIDENHQ_APP_ORIGIN (each exposed
+  // app's door, `{app}` in an origin; absent, no doors) and `url` the gate's visitor door the app-session relay reaches.
+  appsGate?: { appOrigin?: string; url?: string };
   sandbox?: SandboxOpts;
   // Seconds.
   decisionExpiry?: number;
@@ -160,6 +150,7 @@ export async function startCore(
   settings: Settings;
   view: SettingsView;
   modules?: ModuleHost;
+  notices?: Notices;
   http?: Http;
   sources?: SourcesApi;
   subscriptions: SubscriptionsApi;
@@ -209,6 +200,10 @@ export async function startCore(
   loadedHost = host;
   if (host) bindSettingsHostFns(host, settings, host.registry.ws);
   const sb = deps.sandbox;
+  // The holder tools every loaded module's `publish_scope` names, read live so an enabled or removed module counts at once.
+  const holderTools = sb?.publish?.holderTools ?? (() => [...(host?.registry.modules.values() ?? [])].flatMap((m) => (m.manifest.publish_scope ? [m.manifest.publish_scope.holder_tool] : [])));
+  // Without the install's publish settings (the protected repos) no PR opens, as no push lands.
+  if (host) bindCodeHostFns(host, store, host.registry.ws, sb?.publish ? { ...sb.publish, holderTools, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs } : undefined);
   const git = sb ? gitCache(sb.dataDir, sb.codeHost) : undefined;
   const launcher = sb ? launcherClient({ url: sb.launcher.url, key: sb.launcher.key }) : undefined;
   const now = deps.now ?? (() => new Date());
@@ -232,7 +227,7 @@ export async function startCore(
   const hostTools = host?.tools ?? deps.tools;
   const push =
     sb?.publish && git && launcher
-      ? codePush({ store, git, codeHost: sb.codeHost, launcher, facts: sb.facts ?? openPrFacts(sb.codeHost), scope: { listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, ...sb.publish } })
+      ? codePush({ store, git, codeHost: sb.codeHost, launcher, facts: sb.facts ?? (host ? moduleFacts(host, sb.codeHost) : openPrFacts(sb.codeHost)), scope: { listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, ...sb.publish, holderTools } })
       : undefined;
   const noCode = { kind: "refused" as const, code: "not_wired", why: "pushes need the computers launcher and the install's publish settings" };
   const tools: ToolPorts = {
@@ -258,9 +253,19 @@ export async function startCore(
       : (vendor.status?.(w) ?? Promise.resolve("unknown")),
   };
   const attests = host ? host.registry.attests : (deps.attests ?? (() => false));
-  const base = { now: deps.now ?? (() => new Date()), attests, ...(failedReply ? { failedReply } : {}) };
+  const origin = deps.board?.origin;
+  const base = { now: deps.now ?? (() => new Date()), attests, ...(failedReply ? { failedReply } : {}), ...(origin ? { taskLink: (n: number) => `${origin}/#/t/${taskIdentifier(n)}` } : {}) };
   const sourceList = new Map<string, LoadedSource>();
   if (host) registerSourceOps(host);
+  // The apps gate's view of the install (its route table, who a visitor is): the deployed apps' keys and addresses come from it too.
+  const gateDeps: GateDeps | undefined = host && deps.modules
+    ? { store, ws: host.registry.ws, vault: deps.modules.vault, signin: () => deps.board?.origin ?? http?.url ?? "", ...(deps.appsGate?.appOrigin ? { appOrigin: deps.appsGate.appOrigin } : {}), setting: (k) => view.get(host.registry.ws, k), session: (c) => identity.session(c) }
+    : undefined;
+  if (host && deps.apps && gateDeps) {
+    const db = String((await store.pool.query("select current_database() as db")).rows[0]?.db);
+    const g = gateDeps;
+    bindAppHostFns(host, { identityKeys: async () => identityKeys(g.vault), appUrl: (name) => appUrl(g, name), ...deps.apps, ws: host.registry.ws, store, vault: g.vault, database: db });
+  }
   const srcCfg = deps.sources ?? (host && deps.modules ? { ws: host.registry.ws, vault: deps.modules.vault, calls: workerSourceCalls(host), loaded: [] } : undefined);
   const schemaDeps = srcCfg ? { databaseUrl: cfg.databaseUrl, admin: () => openStore(cfg, { role: "owner" }), store, vault: srcCfg.vault } : undefined;
   if (srcCfg && schemaDeps) {
@@ -272,7 +277,12 @@ export async function startCore(
     // The sources' views may have changed: every app login reads exactly its declared sources' views again.
     await host?.apps.reconcile();
   }
-  const runSources = srcCfg && sourceList.size > 0 ? srcCfg : undefined;
+  const channels = (): Channel[] =>
+    host
+      ? [...host.registry.modules.values()].flatMap((m) => Object.entries(m.manifest.connections ?? {}).flatMap(([connection, c]) => (c.channel ? [{ module: m.name, connection, tool: c.channel.send, silent: c.channel.silent === true }] : [])))
+      : (deps.notices?.channels ?? []);
+  // The runner runs wherever sources can load, even with none loaded yet: a module the owner turns on live brings its own.
+  const runSources = srcCfg;
   let sourcesDeps: SourcesDeps | undefined;
   let writes: Writes | undefined;
   for (const src of sourceList.values()) {
@@ -286,8 +296,12 @@ export async function startCore(
     const src = [...sourceList.values()].find((x) => x.connection === connection && x.summon);
     return src?.summon ? { src, react: src.summon.react } : undefined;
   };
-  // The summon reaction of every loaded source is a kernel receipt.
-  const systemTools = [...(deps.systemTools ?? []), ...[...sourceList.values()].flatMap((x) => (x.summon?.react ? [{ connection: x.connection, tool: x.summon.react }] : []))];
+  // Kernel receipts: the caller's, each source's summon reaction and every channel's notice transport.
+  const systemTools = [
+    ...(deps.systemTools ?? []),
+    ...[...sourceList.values()].flatMap((x) => (x.summon?.react ? [{ connection: x.connection, tool: x.summon.react }] : [])),
+    ...channels().map((c) => ({ connection: c.connection, tool: c.tool })),
+  ];
   const summonCheck: SourceCalls["summonCheck"] = runSources ? (...a) => runSources.calls.summonCheck(...a) : async () => {
     throw new Error("no source runs in this build");
   };
@@ -327,7 +341,7 @@ export async function startCore(
         },
         body,
       );
-      const summon = settleSummon({ ...work, store, summonOf, signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE), calls: { summonCheck }, systemWrite: (ws, x) => w.systemWrite(ws, x) });
+      const summon = settleSummon({ ...work, store, summonOf, summonsOn, signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE), calls: { summonCheck }, systemWrite: (ws, x) => w.systemWrite(ws, x) });
       if (!runSources) return { attempt, summon };
       const s: SourcesDeps = { store, engine, calls: runSources.calls, needs: deps.sourceNeeds ?? loadedModules, now: base.now, attests, source: (n) => sourceList.get(n), loaded: () => [...sourceList.values()] };
       sourcesDeps = s;
@@ -336,6 +350,30 @@ export async function startCore(
     { leaseSeconds: deps.leaseSeconds ?? 120, retry: deps.retry ?? ATTEMPT_RETRY, ...(deps.reopen ? { open: opened } : {}) },
   );
   if (!writes) throw new Error("runtime: the engine started without building its handlers");
+  // Owner notices: the intake follows the log's `notice.owner` events and delivers each through a channel's system write.
+  let notices: Notices | undefined;
+  const noticeWs = host?.registry.ws ?? deps.notices?.ws;
+  if (noticeWs) {
+    const ws = noticeWs;
+    const wr = writes;
+    notices = createNotices({
+      store,
+      ws,
+      // Every channel; up unless its connection is known and not connected now (a credential-free one, like push, is
+      // connected once loaded).
+      channels: async () => {
+        const { rows } = await store.pool.query("select name from core.connections where workspace_id = $1 and status <> 'connected'", [ws]);
+        const down = new Set(rows.map((r) => String(r.name)));
+        return channels().map((c) => ({ ...c, up: !down.has(c.connection) }));
+      },
+      moduleOf: (connection) => [...(host?.registry.modules.values() ?? [])].find((m) => Object.hasOwn(m.manifest.connections ?? {}, connection))?.name ?? channels().find((c) => c.connection === connection)?.module,
+      setting: (key) => view.get(ws, key),
+      systemWrite: (w, call) => wr.systemWrite(w, call),
+      systemResume: (w, call) => wr.systemResume(w, call),
+      now: base.now,
+      ...(deps.notices?.leaseMs ? { leaseMs: deps.notices.leaseMs } : {}),
+    });
+  }
   const work: WorkDeps = { ...base, engine: started.engine };
   const w = writes;
   const sd = sourcesDeps;
@@ -386,6 +424,15 @@ export async function startCore(
       ? startPrebuilder(store, { launcher, git, baseImage: sb.image, listed: sb.scope.listed, now, whenOpen: () => opened }, { everyMs: sb.prebuildEveryMs ?? 30 * 60_000 })
       : undefined;
   if (host) await syncSubscribers(store, host.registry.ws, host);
+  // Each source connection's accounts against its sign-ins (a sign-in saved or removed while no source ran), as retried runs.
+  const queueAccountSync = async (sources: LoadedSource[], tag: string) => {
+    if (!host) return;
+    const ws = host.registry.ws;
+    await store.tx(async (tx) => {
+      for (const c of new Set(sources.map((l) => l.connection))) await spawnAccountsSync(started.engine, tx, ws, c, `${tag}:${c}`);
+    });
+  };
+
   // A module the owner turned on or off: its subscriptions follow, and its sources where a source runner runs.
   const modulesChanged = async (changed: string[]) => {
     if (!host) return;
@@ -393,22 +440,33 @@ export async function startCore(
     if (deps.sources) return;
     if (!runSources || !schemaDeps) {
       const waiting = changed.filter((n) => Object.keys(host.registry.modules.get(n)?.manifest.sources ?? {}).length);
-      if (waiting.length) console.error(`runtime: ${waiting.join(", ")} declare sources, and this kernel started with none: they ingest from the next start`);
+      if (waiting.length) console.error(`runtime: ${waiting.join(", ")} declare sources, but this kernel has no source runner (it started without a module host): they ingest from the next start`);
       return;
     }
     for (const [k, s] of sourceList) if (changed.includes(s.module)) sourceList.delete(k);
     // A summon reaction stays only where it is one of this start's kernel receipts; a new one joins at the next start.
+    const added: LoadedSource[] = [];
     for (const l of await hostSources(host, schemaDeps, host.registry.ws, changed)) {
       const { summon, ...rest } = l;
       // A reaction-less summon needs no receipt; a reaction must be one of this start's.
       const receipt = summon && reactionAllowed(host, l) && (summon.react === undefined || systemTools.some((t) => t.connection === l.connection && t.tool === summon.react));
-      sourceList.set(l.decl.name, receipt ? l : rest);
+      const src = receipt ? l : rest;
+      sourceList.set(l.decl.name, src);
+      added.push(src);
+    }
+    // What start-up does for every source, for the ones just added: built-ins connect, sign-ins get their account sync.
+    if (sd) {
+      await connectBuiltinSources(host, sd, host.registry.ws, added);
+      // A failure here fails the pass: module convergence retries the module.
+      await queueAccountSync(added, `enable:${crypto.randomUUID()}`);
+      for (const l of added) if (l.webhook) console.error(`sources: ${l.decl.name}'s webhook route mounts at the next start`);
     }
   };
   const router = startRouter({
     ...work,
     store,
     summonOf,
+    summonsOn,
     signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE),
     ...(sd ? { accountsChanged: async (tx: Tx, ws: WorkspaceId, connection: string, position: bigint) => void (sd.loaded().some((l) => l.connection === connection) && (await spawnAccountsSync(started.engine, tx, ws, connection, position.toString()))) } : {}),
   });
@@ -420,12 +478,7 @@ export async function startCore(
     // kernel ran), as retried runs.
     if (sd && host) {
       const ws = host.registry.ws;
-      const boot = crypto.randomUUID();
-      void store
-        .tx(async (tx) => {
-          for (const c of new Set(sd.loaded().map((l) => l.connection))) await spawnAccountsSync(started.engine, tx, ws, c, `start:${boot}:${c}`);
-        })
-        .catch((err: unknown) => console.error("sources: the start-up account sync could not be queued", err));
+      void queueAccountSync(sd.loaded(), `start:${crypto.randomUUID()}`).catch((err: unknown) => console.error("sources: the start-up account sync could not be queued", err));
     }
     const scheduler = startScheduler(store, work, {
       reconcile: async () => {
@@ -435,12 +488,17 @@ export async function startCore(
         // A module the owner switched off or on: its apps' source grants and credentials follow on this pass (its app
         // calls stopped at once); hourly as well, as a backstop.
         if (host) {
-          const { rows } = await store.pool.query("select coalesce(string_agg(name || ':' || enabled, ',' order by name), '') as f from core.modules where workspace_id = $1", [host.registry.ws]);
+          const { rows } = await store.pool.query(
+            `select coalesce((select string_agg(name || ':' || enabled, ',' order by name) from core.modules where workspace_id = $1), '')
+               || '|' || coalesce((select string_agg(name || ':' || enabled, ',' order by name) from core.apps where workspace_id = $1), '') as f`,
+            [host.registry.ws],
+          );
           const seen = String(rows[0]?.f);
           if (modulesSeen === undefined) modulesSeen = seen;
           else if (seen !== modulesSeen || Date.now() - lastAppsReconcile >= SOURCES_RECONCILE_MS) {
             // Recorded only once it succeeds, so a failed pass is retried on the next one.
-            const ok = await host.apps.reconcile().then(
+            // An app whose module was switched off, or that its module dropped, stops running too (its data is kept).
+            const ok = await host.apps.reconcile().then(() => (deps.apps ? retireApps({ ws: host.registry.ws, store, port: deps.apps.port }) : undefined)).then(
               () => true,
               (err: unknown) => (console.error("apps: reconcile failed", err), false),
             );
@@ -475,6 +533,8 @@ export async function startCore(
         : {}),
     });
     const consumer = startConsumer(store, work, { route: router.pass, ports: { ...consumerPorts({ ...(host ? { host } : {}), writes: () => writes, sources: () => [...sourceList.values()] }), ...(deps.consumer && deps.sources ? { ...deps.consumer, workspace: deps.sources.ws } : {}) } });
+    // Owner notices send like every other writer: only once the kernel is open.
+    notices?.start();
     return { scheduler, consumer, hostApply: startHostApply(store, ports, deps.updater, { now: base.now }) };
   };
   // Behind the reopen gate with the other writers: a held kernel starts or stops no module.
@@ -497,11 +557,18 @@ export async function startCore(
   }
   const listen = deps.board ? boardListen(deps.board.listen) : deps.http;
   const http = listen ? startHttp({ ...listen, ...(deps.reopen ? { held: () => !deps.reopen?.isOpen() } : {}) }) : undefined;
+  const gate = http && gateDeps ? createGate(gateDeps) : undefined;
+  if (http && gate) {
+    gate.mount(http);
+    gate.relay(http, deps.appsGate?.url ?? "http://gate:3130");
+  }
   if (http && host) mountSignin(http, host.signin, { ws: host.registry.ws, session: identity.session, ...(deps.probeKey ? { probeKey: deps.probeKey } : {}) });
-  if (http && host) {
+  if (http && host) mountSetup(http, { ws: host.registry.ws, registry: host.registry, session: identity.session, ownerWrite: (ws, x) => w.ownerWrite(ws, x) });
+  if (http && host && gate) {
     const ws = host.registry.ws;
     mountAppCalls(http, {
       apps: host.apps,
+      fromGate: gate.isGate,
       ws,
       store,
       access: async (connection, tool) => {
@@ -524,7 +591,7 @@ export async function startCore(
     if (host) bindSourceHostFns(host, { ...sd, ws: runSources.ws, holder: listeners.holder, reader });
     if (http) mountWebhooks(http, { ...sd, ws: runSources.ws, vault: runSources.vault });
   }
-  const board = http && deps.board ? await startBoard(http, { store, identity, settings, view, writes, billing, work, ports, secret: deps.secret, ...(host ? { modules: host } : {}), ...(sd ? { sources: { resync: (ws, source, account, scope) => resync(sd, ws, source, account, scope) } } : {}) }, deps.board) : undefined;
+  const board = http && deps.board ? await startBoard(http, { store, identity, settings, view, writes, billing, work, ports, secret: deps.secret, ...(host ? { modules: host } : {}), ...(gate ? { appSessions: { mint: (ws, user, app, role) => gate.appSession(ws, user, app, role) } } : {}), ...(sd ? { sources: { resync: (ws, source, account, scope) => resync(sd, ws, source, account, scope) } } : {}) }, deps.board) : undefined;
   if (http && sb && git && reconciler) {
     const routes = sandboxRoutes(store, {
       launcherKey: sb.launcher.key,
@@ -549,6 +616,7 @@ export async function startCore(
     settings,
     view,
     ...(host ? { modules: host } : {}),
+    ...(notices ? { notices } : {}),
     ...(sd && listeners ? { sources: sourcesApi(sd, listeners) } : {}),
     ...(http ? { http } : {}),
     ...(code && reconciler
@@ -589,6 +657,7 @@ export async function startCore(
       await writers?.scheduler.close();
       await sourcesReconciling;
       await started.close();
+      await notices?.stop();
       await modulesLive?.close();
       await host?.stop();
       await reader?.close();
@@ -635,3 +704,4 @@ function computersMaxOf(v: unknown): number {
   if (typeof v === "number" && Number.isInteger(v) && v >= 1) return Math.min(64, v);
   return Math.max(4, Math.min(64, Math.floor(totalmem() / 1024 ** 3 / 1.5)));
 }
+export { computersOpts, type SandboxOpts } from "./computers.ts";
