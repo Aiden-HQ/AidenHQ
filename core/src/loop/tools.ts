@@ -24,6 +24,7 @@ const FANOUT_ITEM_CHARS = 8_000;
 // `notify_recent` pages: at most this many notices, whole, in a reply of at most this many characters.
 const RECENT_PAGE = 50;
 const RECENT_PAGE_CHARS = 12_000;
+const RECENT_ENTRY_CHARS = 6_000;
 export const FANOUT_AT_ONCE = 8;
 export const CHECK_AFTER_MS = 30 * 60_000;
 const QUESTION_MAX = 2_000;
@@ -68,7 +69,7 @@ const Schemas = {
   team: z.object({}),
   notify: z.object(OwnerNotice.shape),
   // `before`: the `more_before` of the previous page.
-  notify_recent: z.object({ before: z.string().datetime().optional() }),
+  notify_recent: z.object({ before: z.string().max(60).optional() }),
   task_assign: z.object({ task: Num, to: z.string().min(1) }),
   // `questions`: choices the owner can answer with one tap (recommended option first); they may always answer in their own words.
   ask: z.object({
@@ -255,15 +256,20 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
     }
     case "notify_recent": {
       const p = Schemas.notify_recent.parse(raw);
-      const all = await read((tx) => recentNotices(tx, ws, e.now(), RECENT_PAGE, p.before ? new Date(p.before) : undefined));
-      // Whole notices up to a reply that stays readable; the rest is the next page.
-      const page: typeof all = [];
-      for (const n of all) {
-        if (page.length && JSON.stringify([...page, n]).length > RECENT_PAGE_CHARS) break;
-        page.push(n);
+      const all = await read((tx) => recentNotices(tx, ws, e.now(), RECENT_PAGE, p.before));
+      // Whole notices up to a reply that stays readable (one notice's text is cut to fit on its own); the rest is the next page.
+      const page: { cursor: string; notice: (typeof all)[number]["notice"] }[] = [];
+      let size = 200;
+      for (const r of all) {
+        let n = r.notice;
+        while (JSON.stringify(n).length > RECENT_ENTRY_CHARS) n = { ...n, text: `${n.text.slice(0, Math.floor(n.text.length / 2))}…` };
+        size += JSON.stringify(n).length + 1;
+        if (page.length && size > RECENT_PAGE_CHARS) break;
+        page.push({ cursor: r.cursor, notice: n });
       }
       const last = page.at(-1);
-      return ok(JSON.stringify({ notices: page, ...(last && (page.length < all.length || all.length === RECENT_PAGE) ? { more_before: last.at } : {}) }));
+      const more = last && (page.length < all.length || all.length === RECENT_PAGE);
+      return ok(JSON.stringify({ notices: page.map((x) => x.notice), ...(more ? { more_before: last.cursor } : {}) }));
     }
     case "task_assign": {
       const p = Schemas.task_assign.parse(raw);

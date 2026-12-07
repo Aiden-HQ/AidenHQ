@@ -13,7 +13,7 @@ export default defineModule({
         const text = typeof a.text === "string" ? a.text : "";
         if (!text.trim()) throw new Error("the notice is empty");
         const urgent = a.kind === "decision" || a.kind === "alert";
-        return { webpush: { subscription: "all", payload: { title: "Aiden", body: clipText(text, 3000), ...(typeof a.task === "string" ? { task: a.task } : {}) }, urgency: urgent ? "high" : "normal" } };
+        return { webpush: { subscription: "all", payload: { title: "Aiden", body: clipText(text, 2400), ...(typeof a.task === "string" ? { task: a.task } : {}) }, urgency: urgent ? "high" : "normal" } };
       },
     },
   },

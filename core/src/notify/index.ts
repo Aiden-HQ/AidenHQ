@@ -58,7 +58,7 @@ const ROUTINE: readonly NoticeKind[] = ["done", "info"];
 const DEFAULT_CHANNELS = ["slack", "channel-telegram", "channel-push", "whatsapp"];
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
-const Row = z.object({ id: z.string(), kind: z.enum(NOTICE_KINDS), text: z.string(), task_id: z.string().nullable(), questions: z.array(z.string()).nullable(), channels: z.array(z.string()), at: z.number(), attempts: z.number() });
+const Row = z.object({ id: z.string(), kind: z.enum(NOTICE_KINDS), text: z.string(), task_id: z.string().nullable(), questions: z.array(z.string()).nullable(), channels: z.array(z.string()), channel: z.string().nullable(), at: z.number(), attempts: z.number() });
 const Cursor = z.coerce.bigint();
 
 /** The order to try: the channel the owner last wrote from, then the owner's channel setting, among the connected
@@ -70,13 +70,22 @@ function channelOrder(setting: unknown, connected: Channel[], kind: NoticeKind, 
   return kind === "decision" || kind === "alert" ? [...to.filter((c) => !c.silent), ...to.filter((c) => c.silent)] : to;
 }
 
-/** What the owner was told in the last 14 days (`core__notify_recent`), newest first, before `before` when given. */
-export async function recentNotices(tx: Tx, ws: WorkspaceId, now: Date, limit: number, before?: Date): Promise<{ at: string; kind: string; text: string; task?: string; state: string; channel?: string }[]> {
+/** What the owner was told in the last 14 days (`core__notify_recent`), newest first; `before` is an earlier row's
+ *  `cursor` (its exact microsecond and id, so a page boundary inside one millisecond skips nothing). */
+export async function recentNotices(tx: Tx, ws: WorkspaceId, now: Date, limit: number, before?: string): Promise<{ cursor: string; notice: { at: string; kind: string; text: string; task?: string; state: string; channel?: string } }[]> {
+  const [us = null, id = null] = before?.match(/^(\d{1,17}):([0-9a-f-]{36})$/)?.slice(1) ?? [];
+  if (before !== undefined && us === null) throw new Error("before is the more_before of an earlier page");
   const { rows } = await tx.query(
-    `select created_at, kind, text, task_id, state, channel from core.notices where workspace_id = $1 and created_at > $2 and created_at < $3 and state in ('queued', 'delivered', 'unknown', 'digest', 'digested', 'muted') order by created_at desc limit $4`,
-    [ws, new Date(now.getTime() - RECENT_DAYS * 86_400_000), before ?? new Date(8.64e15), limit],
+    `select (extract(epoch from created_at) * 1000000)::bigint::text as us, id, created_at, kind, text, task_id, state, channel from core.notices
+      where workspace_id = $1 and created_at > $2 and ($4::bigint is null or ((extract(epoch from created_at) * 1000000)::bigint, id) < ($4::bigint, $5::uuid))
+        and state in ('queued', 'delivered', 'unknown', 'digest', 'digested', 'muted')
+      order by created_at desc, id desc limit $3`,
+    [ws, new Date(now.getTime() - RECENT_DAYS * 86_400_000), limit, us, id],
   );
-  return rows.map((r) => ({ at: new Date(String(r.created_at)).toISOString(), kind: String(r.kind), text: String(r.text), ...(r.task_id ? { task: String(r.task_id) } : {}), state: String(r.state), ...(r.channel ? { channel: String(r.channel) } : {}) }));
+  return rows.map((r) => ({
+    cursor: `${String(r.us)}:${String(r.id)}`,
+    notice: { at: new Date(String(r.created_at)).toISOString(), kind: String(r.kind), text: String(r.text), ...(r.task_id ? { task: String(r.task_id) } : {}), state: String(r.state), ...(r.channel ? { channel: String(r.channel) } : {}) },
+  }));
 }
 
 const clip = (s: string, n: number) => (s.length <= n ? s : `${s.slice(0, n - 1)}…`);
@@ -177,8 +186,17 @@ export function createNotices(d: Deps) {
 
   // One notice: from its current channel on. A try already filed (a pass that died) is settled as it stands first,
   // before anything about the channel is looked at again, so it is never rendered or sent a second time.
-  async function attempt(n: z.infer<typeof Row>): Promise<void> {
+  async function attempt(row: z.infer<typeof Row>): Promise<void> {
     const by = new Map((await d.channels()).map((c) => [c.module, c]));
+    // A round no try has started in takes the channels as they are now (one installed or reordered since counts);
+    // once a try is filed the round keeps its order, so that try is settled before any other channel is tried.
+    let n = row;
+    if (n.at === 0 && n.channel === null && n.attempts > 0) {
+      const last = (await d.store.pool.query("select last_channel from core.notice_cursor where workspace_id = $1", [d.ws])).rows[0]?.last_channel;
+      const channels = channelOrder(d.setting("channels"), [...by.values()], n.kind, typeof last === "string" ? last : null).map((c) => c.module);
+      await d.store.pool.query("update core.notices set channels = $3 where workspace_id = $1 and id = $2", [d.ws, n.id, channels]);
+      n = { ...n, channels };
+    }
     for (let i = n.at; i < n.channels.length; i++) {
       const module = n.channels[i] ?? "";
       const run = `notice:${n.id}:${module}:${n.attempts}`;
@@ -206,12 +224,9 @@ export function createNotices(d: Deps) {
       }
       await d.store.pool.query("update core.notices set write_id = $3 where workspace_id = $1 and id = $2", [d.ws, n.id, write]);
     }
-    // Every channel failed (or none is connected): the notice waits, 1 minute doubling to 30, and starts over with the
-    // channels as they are then (one installed or reordered since is in the next round).
+    // Every channel failed (or none is connected): the notice waits, 1 minute doubling to 30, and starts over.
     const wait = Math.min(BACKOFF_MS.max, BACKOFF_MS.first * 2 ** n.attempts);
-    const last = (await d.store.pool.query("select last_channel from core.notice_cursor where workspace_id = $1", [d.ws])).rows[0]?.last_channel;
-    const order = channelOrder(d.setting("channels"), [...by.values()], n.kind, typeof last === "string" ? last : null).map((c) => c.module);
-    await d.store.pool.query("update core.notices set at = 0, channel = null, channels = $4, attempts = attempts + 1, next_at = $3 where workspace_id = $1 and id = $2 and state = 'queued'", [d.ws, n.id, new Date(now().getTime() + wait), order]);
+    await d.store.pool.query("update core.notices set at = 0, channel = null, attempts = attempts + 1, next_at = $3 where workspace_id = $1 and id = $2 and state = 'queued'", [d.ws, n.id, new Date(now().getTime() + wait)]);
   }
 
   // Claims due notices one at a time under a lease, so a pass that died is picked up again once its lease runs out.
@@ -219,7 +234,7 @@ export function createNotices(d: Deps) {
     for (;;) {
       const claimed = await d.store.tx(async (tx) => {
         const { rows } = await tx.query(
-          `select id, kind, text, task_id, questions, channels, at, attempts from core.notices where workspace_id = $1 and state = 'queued' and next_at <= $2 order by next_at limit 1 for update skip locked`,
+          `select id, kind, text, task_id, questions, channels, channel, at, attempts from core.notices where workspace_id = $1 and state = 'queued' and next_at <= $2 order by next_at limit 1 for update skip locked`,
           [d.ws, now()],
         );
         if (!rows[0]) return undefined;

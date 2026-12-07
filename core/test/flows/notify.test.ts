@@ -6,6 +6,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import webpush from "web-push";
+import { z } from "zod";
 import { append, recordNotice, type OwnerNotice } from "../../src/events/index.ts";
 import { createIdentity } from "../../src/identity/index.ts";
 import type { TaskId } from "../../src/kinds/index.ts";
@@ -150,7 +151,7 @@ test("a queued notice is delivered once a channel recovers", async () => {
   const [done] = await notices(x);
   expect([done?.state, done?.channel]).toEqual(["delivered", "ch-b"]);
   expect(paths().filter((p) => p === "/ch-b")).toHaveLength(2);
-  const recent = await x.db.store.tx(async (tx) => (await import("../../src/notify/index.ts")).recentNotices(tx, x.ws, new Date(), 50));
+  const recent = await x.db.store.tx(async (tx) => (await import("../../src/notify/index.ts")).recentNotices(tx, x.ws, new Date(), 50).then((rs) => rs.map((r) => r.notice)));
   expect(recent.map((r) => [r.text, r.state])).toEqual([["Backups are failing.", "delivered"]]);
 }, 60_000);
 
@@ -226,6 +227,13 @@ test("slack and push deliver notices", async () => {
   expect((await x.q("select id from core.push_subscriptions where workspace_id = $1", [x.ws])).map((r) => r.id)).toEqual(["phone"]);
   const [write] = await x.q("select rendered from core.writes where workspace_id = $1 and connection = 'push'", [x.ws]);
   expect(JSON.stringify(write?.rendered)).not.toContain(vapid.privateKey);
+  // A notice longer than a push payload holds goes clipped, and verify accepts exactly that clip.
+  await notice(x, { kind: "alert", text: `Long report: ${"é".repeat(1_900)}` });
+  await pass(x);
+  expect((await notices(x))[4]?.state).toBe("delivered");
+  const [long] = await x.q("select rendered from core.writes where workspace_id = $1 and connection = 'push' order by created_at desc limit 1", [x.ws]);
+  const clipped = z.object({ requests: z.array(z.object({ webpush: z.object({ payload: z.object({ body: z.string() }) }) })) }).parse(long?.rendered).requests[0]?.webpush.payload.body ?? "";
+  expect([Buffer.byteLength(clipped) <= 2_400, clipped.endsWith("…")]).toEqual([true, true]);
 }, 90_000);
 
 test("slack create-app is an owner write", async () => {

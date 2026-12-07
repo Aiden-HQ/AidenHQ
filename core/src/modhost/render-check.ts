@@ -290,9 +290,7 @@ async function checkRequest(v: Verify, req: PlanRequest, args: Record<string, un
     if (fieldAt(args, pt.arg) === undefined) return `${name}: the tool has no argument ${pt.arg}`;
     const got = pointerGet(d.doc, pt.at);
     if (name === "recipient" && viaRef(v, got, openers)) continue;
-    const arg = fieldAt(args, pt.arg);
-    const want = name === "content" && v.content?.clip && typeof arg === "string" ? clipText(arg, v.content.clip) : arg;
-    if (!same(got, want, v.format === "form")) return `the ${name} in the request (${pt.at}) is not the argument ${pt.arg} the agent gave`;
+    if (!same(got, fieldAt(args, pt.arg), v.format === "form")) return `the ${name} in the request (${pt.at}) is not the argument ${pt.arg} the agent gave`;
     // A response reference inside a checked value is replaced at send time, so what was checked is not what is sent;
     // the one exception is a recipient the vendor resolved from the argument itself (`via`).
     if (hasRef(got) && !(name === "recipient" && viaRef(v, got, openers))) return `the ${name} (${pt.at}) may not hold a response reference`;
@@ -379,6 +377,8 @@ export async function checkPlan(c: Connection, o: { tool: Tool; plan: Plan; args
   if (!isMap(args)) return "the arguments are not an object";
   const signs = tool.signs;
   if (signs !== undefined && verify.content?.arg !== signs) return `a signing tool's verify.content must name its signed field ${signs}`;
+  // A clipped body could cut the signature off: only an unsigned push clips.
+  if (signs !== undefined && verify.content?.clip) return "a signing tool's content is sent whole: it declares no clip";
   if ("webpush" in plan) {
     // A push endpoint is not one of the connection's hosts, so the connection may hold no credential to send there.
     if (c.transport.kind !== "http" || c.transport.auth !== "none") return "a webpush goes out on a connection with `auth: none`";
@@ -387,7 +387,9 @@ export async function checkPlan(c: Connection, o: { tool: Tool; plan: Plan; args
     for (const [name, pt] of [...recipients(verify).map((p) => ["recipient", p] as const), ["content", verify.content] as const]) {
       if (!pt) continue;
       if (fieldAt(args, pt.arg) === undefined) return `${name}: the tool has no argument ${pt.arg}`;
-      if (!same(pointerGet(doc, pt.at), fieldAt(args, pt.arg))) return `the ${name} of the push (${pt.at}) is not the argument ${pt.arg} the agent gave`;
+      const arg = fieldAt(args, pt.arg);
+      const want = name === "content" && verify.content?.clip && typeof arg === "string" ? clipText(arg, verify.content.clip) : arg;
+      if (!same(pointerGet(doc, pt.at), want)) return `the ${name} of the push (${pt.at}) is not the argument ${pt.arg} the agent gave`;
     }
     for (const [at, want] of Object.entries(verify.fixed ?? {})) if (!same(pointerGet(doc, at), want)) return `${at} must be ${JSON.stringify(want)} in the push`;
     return undefined;
