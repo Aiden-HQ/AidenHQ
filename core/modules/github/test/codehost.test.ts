@@ -181,7 +181,7 @@ test("merge waits and fails by the merge rule and code review's verdict, then me
 }, 90_000);
 
 test("a merge whose answer was lost is proved only by its own mark: an open PR or someone else's merge is unknown", async () => {
-  g = await githubWorld({ publish: {} });
+  g = await githubWorld({ publish: {}, stubs: { "code-review": REVIEW } });
   const w = g;
   let mark = "";
   let merged: { message: string } | undefined;
@@ -273,6 +273,9 @@ test("a PR's state shows what a merge would do now, and whether it comes from a 
     kind: "ok",
     result: { state: "OPEN", head: HEAD, head_ref: "fix", fork: true, draft: false, checks: [{ name: "ci", status: "PENDING" }], merge: { do: "wait", why: "checks are still running on its head" } },
   });
+  // With no code review module on, a green PR has no verdict to merge on.
+  g.vendor.state.answer = () => ({ status: 200, body: mergeState() });
+  expect(await g.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "wait", why: expect.stringContaining("no code review module is on") } } });
 }, 60_000);
 
 test("an official module marks a fork's task untrusted through the kernel", async () => {
@@ -299,7 +302,7 @@ worker: { entry: src/main.ts }`,
 
 test("a merge whose PR changed while it waited is rechecked before sending, and nothing is sent", async () => {
   let state = mergeState();
-  g = await githubWorld({ publish: {}, review: async () => void (state = mergeState({ labels: ["ship:stop"] })) });
+  g = await githubWorld({ publish: {}, stubs: { "code-review": REVIEW }, review: async () => void (state = mergeState({ labels: ["ship:stop"] })) });
   const w = g;
   w.vendor.state.answer = (r) => (path(r) === "/graphql" ? { status: 200, body: state } : { status: 200, body: { merged: true, sha: "c".repeat(40) } });
   expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "failed", error: expect.stringContaining("no longer allowed") });

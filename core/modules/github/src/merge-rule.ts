@@ -10,8 +10,10 @@ import { z } from "@aidenhq/core-sdk";
 
 /** Legacy code review's commit status: a mirror for people, never a check here (the verdict comes from `review:gate`). */
 const REVIEW_STATUS = "aidenhq/review";
-/** Code review's verdict on the head, or `none` when no code review module is on (nothing gates the review). */
-export type Review = { verdict: "pass" } | { verdict: "wait"; reasons: string[] } | "none";
+/** Code review's verdict on the head; `unchecked` judges only GitHub's side (it never makes a merge). */
+export type Review = { verdict: "pass" } | { verdict: "wait"; reasons: string[] } | "unchecked";
+/** What `decide` says of a PR that merges on GitHub's side when code review was not asked. */
+export const UNCHECKED = "code review's verdict was not asked";
 /** The aggregate check a repository's CI may end with (the product's `ci-required`). */
 const GATE_CHECK = "ci-required";
 /** The label that holds a PR from every automatic merge. */
@@ -182,7 +184,7 @@ export function decide(s: MergeState, head: string, now: number, review: Review)
   if (gateComing || named.some((c) => c.pending)) return { do: "wait", why: "checks are still running on its head" };
   if (all.some((c) => c.name === GATE_CHECK) && !judgedCheck(all, GATE_CHECK)) return { do: "wait", why: "the aggregate that judged its head was superseded; waiting for the run that replaces it (`ci-required`)" };
   if (skippedImageScan(pr)) return { do: "fail", why: "it changes an image but its image-scan check was skipped" };
-  if (review !== "none" && review.verdict === "wait") return { do: "wait", why: `code review: ${review.reasons.join("; ").replace(/`/g, "'").slice(0, 400) || "its verdict on this head is not in yet"}` };
+  if (review !== "unchecked" && review.verdict === "wait") return { do: "wait", why: `code review: ${review.reasons.join("; ").replace(/`/g, "'").slice(0, 400) || "its verdict on this head is not in yet"}` };
   const method = mergeMethod(s);
   if (!method) return { do: "fail", why: "the repository allows no merge method" };
   switch (pr.mergeStateStatus) {
@@ -190,7 +192,7 @@ export function decide(s: MergeState, head: string, now: number, review: Review)
     case "HAS_HOOKS":
     // Only an advisory context isn't green: every named one is, above.
     case "UNSTABLE":
-      return { do: "merge", method };
+      return review === "unchecked" ? { do: "wait", why: UNCHECKED } : { do: "merge", method };
     case "DIRTY":
       return { do: "fail", why: `it conflicts with \`${def}\`: merge \`${def}\` into it and ask for its merge again` };
     case "BEHIND":

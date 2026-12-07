@@ -82,7 +82,8 @@ export function bindCodeHostFns(host: ModuleHost, store: Store, ws: WorkspaceId,
   host.registerOpNamespace("codehost", z.enum(["facts"]));
   host.registerOpNamespace("review", z.literal("gate"));
   // Code review's verdict on a PR's head, from the module declaring `provides: [review_gate]`; none loaded (code review
-  // off) is `{ none: true }`. An error or an answer out of shape refuses, so the merge never reads it as a pass.
+  // off, or failed to load) is `{ none: true }`, which the merge rule reads as no verdict. An error or an answer out of
+  // shape refuses, so the merge never reads it as a pass.
   host.registerHostFn(
     "codehost.review_gate",
     ReviewAsk,

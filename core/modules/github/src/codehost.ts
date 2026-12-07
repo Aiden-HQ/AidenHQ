@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z, type HostApi } from "@aidenhq/core-sdk";
 import { HttpError, Refused, request, splitRepo, UNTRUSTED, type GitHub } from "./client.ts";
-import { checksOf, decide, MergeState, type Review } from "./merge-rule.ts";
+import { checksOf, decide, MergeState, UNCHECKED, type Review } from "./merge-rule.ts";
 import { publicTerms, signedClean } from "./product.ts";
 import { publicText } from "./scrub.ts";
 import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
@@ -27,7 +27,8 @@ const Verdict = z.union([z.object({ none: z.literal(true) }), z.object({ verdict
 async function reviewOf(ctx: HostApi, repo: string, number: number, head: string): Promise<Review> {
   const v = Verdict.safeParse(await ctx.host("codehost.review_gate", { repo, number, head }));
   if (!v.success) throw new Refused(`code review's verdict on ${repo}#${number} could not be read: nothing was merged`);
-  if ("none" in v.data) return "none";
+  // No code review module answers (turned off, or failed to load): no verdict, so nothing merges.
+  if ("none" in v.data) return { verdict: "wait", reasons: ["no code review module is on to give its verdict, and merging needs one"] };
   return v.data.verdict === "pass" ? { verdict: "pass" } : { verdict: "wait", reasons: v.data.reasons.map((r) => r.text) };
 }
 const HostRefusal = z.object({ kind: z.literal("refused"), why: z.string() });
@@ -97,7 +98,7 @@ export const codehostReads: Record<string, Read> = {
       const state = MergeState.parse(await gh.graphql("merge_state", { owner, name, number: a.number }));
       const pr = state.repository?.pullRequest;
       if (!pr) throw new Refused(`${owner}/${name}#${a.number} not found`);
-      const review = pr.state === "OPEN" ? await reviewOf(ctx, `${owner}/${name}`, a.number, pr.headRefOid) : "none";
+      const review = pr.state === "OPEN" ? await reviewOf(ctx, `${owner}/${name}`, a.number, pr.headRefOid) : "unchecked";
       return {
         untrusted: UNTRUSTED,
         state: pr.state,
@@ -171,8 +172,8 @@ export const codehostWrites: Record<string, Write> = {
       await publishable(ctx, `${owner}/${name}`);
       const state = MergeState.parse(await gh.graphql("merge_state", { owner, name, number: a.number }));
       // GitHub's side first: a PR that can't merge anyway says why without asking code review.
-      const pre = decide(state, a.head, Date.now(), "none");
-      const d = pre.do === "merge" ? decide(state, a.head, Date.now(), await reviewOf(ctx, `${owner}/${name}`, a.number, a.head)) : pre;
+      const pre = decide(state, a.head, Date.now(), "unchecked");
+      const d = pre.do === "wait" && pre.why === UNCHECKED ? decide(state, a.head, Date.now(), await reviewOf(ctx, `${owner}/${name}`, a.number, a.head)) : pre;
       if (d.do !== "merge") throw new Refused(`${d.do === "done" ? "done" : d.do}: ${owner}/${name}#${a.number} ${d.why}`);
       // The mark is how a lost answer is proved this task's merge, never another actor's. The recheck before sending keeps
       // the decided mark, whoever sends it (a chat's self-task resuming the owner's decision).
