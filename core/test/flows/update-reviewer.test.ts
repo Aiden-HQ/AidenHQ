@@ -80,6 +80,42 @@ test("a long change is read in parts: malice after the first part is still seen,
   expect((await huge(target)).reason).toContain("coverage");
 });
 
+test("the owner's Retry that cannot fetch the source diff again is unread, not approved; an ordinary update still fails open", async () => {
+  // A refusal named a line of the diff: a Retry that can't re-read it has not judged the code, so its review is incomplete.
+  const noDiff = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "manifest only" }), new Error("GitHub answered 429"));
+  expect(await noDiff.r({ ...target, ownerRequested: true })).toMatchObject({ decision: "approve", failOpen: true });
+  // An update the owner did not ask for (nothing was refused) still fails open on the manifest alone.
+  expect(await noDiff.r(target)).toMatchObject({ decision: "approve" });
+  expect((await noDiff.r(target)).failOpen).toBeUndefined();
+});
+
+test("an escalation on one part and an unreadable part leave the whole unread, so a Retry keeps its refusal", async () => {
+  // Two parts: the first escalates, the second's checker fails both tries. The failed part must not be lost under the escalation.
+  const big = "x".repeat(150_000) + "\n" + "y".repeat(150_000);
+  let calls = 0;
+  const r = createUpdateReviewer({
+    instructions: "judge",
+    ask: async (_i, input) => {
+      calls++;
+      if (input.includes("y".repeat(1_000))) throw new Error("provider timeout");
+      return verdict({ decision: "escalate", reason_code: "private_disclosure", reason: "looks odd" });
+    },
+    diff: async () => big,
+  });
+  const v = await r({ ...target, ownerRequested: true });
+  expect(v).toMatchObject({ decision: "escalate", failOpen: true });
+  expect(calls).toBeGreaterThan(2);
+});
+
+test("the whole review is bounded: a checker that never answers ends the review inside the request, unread for a Retry", async () => {
+  // A review that outlived its connection would hide whether the update started: past the budget the rest is unread.
+  const hang = createUpdateReviewer({ instructions: "judge", ask: () => new Promise<string>(() => {}), diff: async () => DIFF, budgetMs: 30 });
+  const v = await hang({ ...target, ownerRequested: true });
+  expect(v).toMatchObject({ decision: "approve", failOpen: true });
+  // An ordinary update fails open at the bound too (nothing was refused before), and never hangs.
+  expect((await hang(target)).decision).toBe("approve");
+});
+
 test("update refusals are kept by manifest digest in the database", async () => {
   const { withDb } = await import("../harness.ts");
   const { updateRefusals } = await import("../../src/lifecycle/index.ts");

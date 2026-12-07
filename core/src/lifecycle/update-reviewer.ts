@@ -21,17 +21,39 @@ export type UpdateReviewerDeps = {
   ask(instructions: string, input: string, attempt: number): Promise<string>;
   /** The change between the two kernels as a unified diff; throws when GitHub cannot be read. */
   diff(t: UpdateTarget): Promise<string>;
+  /** How long the whole review may take (default 70 s, inside the owner MCP's and Settings' request lifetimes). */
+  budgetMs?: number;
 };
 
 const MAX_PARTS = 8;
+// The whole review is bounded so it always ends inside the request that asked for it (the owner MCP's /mcp answers within
+// 90 s; Settings' Retry route within 255 s): a review that outlived its connection would hide whether the update started.
+// Past the bound the rest is unread, which for the owner's Retry keeps the refusal rather than clearing it unjudged.
+const BUDGET_MS = 70_000;
 
 export function createUpdateReviewer(d: UpdateReviewerDeps): UpdateReviewer {
   return async (t) => {
+    const deadline = Date.now() + (d.budgetMs ?? BUDGET_MS);
+    const remaining = () => deadline - Date.now();
+    // Bound one call by what is left of the budget. The call itself keeps running (its own 120 s abort still ends it), but its
+    // late answer or failure is swallowed so a timed-out call never surfaces as an unhandled rejection.
+    const bounded = <T>(p: Promise<T>): Promise<T> => {
+      const left = remaining();
+      if (left <= 0) { p.catch(() => {}); return Promise.reject(new Error("the review ran out of time")); }
+      return new Promise<T>((res, rej) => {
+        const timer = setTimeout(() => rej(new Error("the review ran out of time")), left);
+        p.then((v) => { clearTimeout(timer); res(v); }, (e) => { clearTimeout(timer); rej(e); });
+      });
+    };
     // The change itself may be unreadable (GitHub down or rate-limited): the verified manifest is still judged, and says so.
+    // The owner's Retry is the one review that may not be judged without the code: the refusal it is retrying named a line of
+    // that diff, so a diff that can't be fetched again is an incomplete review, never an approval (review.ts keeps the refusal).
     let diff: string;
+    let unreadable = false;
     try {
-      diff = await d.diff(t);
+      diff = await bounded(d.diff(t));
     } catch (e) {
+      unreadable = true;
       diff = `(the source change could not be read: ${e instanceof Error ? e.message : String(e)}; judge the manifest alone)`;
     }
     const reason = t.ownerRequested ? "the owner asked for this update (Retry or Update now): their own request, reviewed for malice only." : "an official update, reviewed for malice only.";
@@ -44,30 +66,34 @@ export function createUpdateReviewer(d: UpdateReviewerDeps): UpdateReviewer {
     if (!parts.length) parts.push("");
     const unread = Math.max(0, diff.length - MAX_PARTS * DIFF_MAX);
     let last = "";
-    let failed = false;
+    // A part the reviewer could not read (or, for the owner's Retry, a diff that could not be fetched again) leaves the whole
+    // unread: a retry of a refusal must not treat it as approved (review.ts keeps the refusal on a fail-open retry).
+    let failed = unreadable && t.ownerRequested === true;
     let escalated: { decision: "approve" | "reject" | "escalate"; reason: string; failOpen?: boolean } | undefined;
     for (const [n, shown] of parts.entries()) {
+      // Out of time: the parts left unread make the whole unread (a Retry keeps its refusal), never an approval it didn't earn.
+      if (remaining() <= 0) { failed = true; break; }
       const label = parts.length > 1 ? `part ${n + 1} of ${parts.length}` : "whole";
       const input = `${card}\n\n## The release manifest (image digests, updater binaries, foreign services)\n\n${fence(cap(manifest, 20_000), "manifest")}\n\n## The change (${label})\n\n${fence(shown, "diff")}`;
-      const v = await judge(d, input, squash(`${card}\n${manifest}\n${shown}`));
+      const v = await judge(d, input, squash(`${card}\n${manifest}\n${shown}`), bounded);
       // A rejection stops at once; an escalation is kept while the remaining parts are still read (a later part may reject).
       if (v.decision === "reject") return v;
       if (v.decision === "escalate") escalated ??= v;
       if (v.failOpen) failed = true;
       last = v.reason;
     }
-    if (escalated) return escalated;
-    // A part the reviewer could not read leaves the whole unread: a retry of a refusal must not treat it as approved.
+    // An escalation rides along with an unread part, so the owner's Retry sees the review as incomplete rather than a clean pass.
+    if (escalated) return failed ? { ...escalated, failOpen: true } : escalated;
     return { decision: "approve", reason: unread ? `${last} (coverage: the first ${MAX_PARTS * DIFF_MAX} of ${diff.length} characters of the change were reviewed)` : last, ...(failed ? { failOpen: true } : {}) };
   };
 }
 
-async function judge(d: UpdateReviewerDeps, input: string, quotable: string): Promise<{ decision: "approve" | "reject" | "escalate"; reason: string; failOpen?: boolean }> {
+async function judge(d: UpdateReviewerDeps, input: string, quotable: string, bounded: <T>(p: Promise<T>) => Promise<T> = (p) => p): Promise<{ decision: "approve" | "reject" | "escalate"; reason: string; failOpen?: boolean }> {
   let failure = "";
   for (let k = 1; k <= 2; k++) {
     let text: string;
     try {
-      text = await d.ask(d.instructions, input, k);
+      text = await bounded(d.ask(d.instructions, input, k));
     } catch (e) {
       failure = e instanceof Error ? e.message.slice(0, 300) : String(e);
       continue;
