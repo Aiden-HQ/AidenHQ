@@ -33,7 +33,15 @@ async function setup(o: { answer?: (n: number) => Answer | Promise<Answer>; reac
   const seen: Delivered[] = [];
   const w = await world({
     executor,
-    sources: { loaded: [{ module: "watcher", connection: CONN, decl: testDecl(), reads: ["history"], summon: o.reaction === false ? {} : { react: "react" } }], calls, vault: memVault() },
+    sources: {
+      loaded: [
+        { module: "watcher", connection: CONN, decl: testDecl(), reads: ["history"], summon: o.reaction === false ? {} : { react: "react" } },
+        // A reaction-less source on a connection that does not attest: its to_agent field must still be stripped.
+        ...(o.reaction === false ? [{ module: "plainmail", connection: "plain", decl: testDecl({ name: "plainmail", views: [], reads: {} }), reads: [], summon: {} }] : []),
+      ],
+      calls,
+      vault: memVault(),
+    },
     consumer: {
       subscribers: { handle: async (_m, _h, events) => (seen.push(...events), []) },
       callsOf: () => ({ tools: {} }),
@@ -349,6 +357,8 @@ test("a to_agent event from a source without a reaction opens one task, held und
     expect(s.checks).toEqual([]);
     expect(s.reacts).toEqual([]);
     expect(await s.intakeInputs()).toEqual([]);
+    // The claim does not say a reaction was sent.
+    expect((await s.w.q("select reacted_at, react_result from core.summon_claims"))[0]).toEqual({ reacted_at: null, react_result: null });
   }));
 
 test("a replayed to_agent event from a source without a reaction opens no second task", () =>
@@ -368,7 +378,7 @@ test("the owner's own mail to an agent's address is the owner's words on its tas
     await pass(s.w);
     await claimIs(s, "filed");
     const [task] = await s.tasksOf(s.ada);
-    expect((await s.comments(task.id)).every((c) => c.authority === "owner")).toBe(true);
+    expect((await s.comments(task.id)).map((c) => [c.body, c.authority])).toEqual([["cc Ada the invoice is due Friday", "owner"]]);
   }));
 
 test("a to_agent field from a connection that does not attest opens no task, even with no reaction", () =>

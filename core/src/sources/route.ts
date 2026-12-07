@@ -237,7 +237,7 @@ export function settleSummon(d: SettleDeps) {
       // A source with no reaction to give (mail) has nothing to ask or to send: the claim is filed at once, under the same
       // identity and attestation the router already applied, once per claim (a replayed event never reaches the router twice).
       const react = sum.react;
-      if (react === undefined) return settle(d, ctx, ws, id, { file: true });
+      if (react === undefined) return settle(d, ctx, ws, id, { file: true, reacted: false });
       let answer: "ok" | "excluded" | "timeout" | undefined;
       for (let k = 0; !answer; k++) {
         const out = Check.parse(await ctx.step(`check:${k}`, () => check(d, ctx, sum.src, c, k)));
@@ -279,7 +279,7 @@ async function check(d: SettleDeps, ctx: StepCtx, src: LoadedSource, c: Claim, k
   return { retryAt: new Date(Date.now() + delay).toISOString() };
 }
 
-function settle(d: SettleDeps, ctx: StepCtx, ws: WorkspaceId, id: string, how: { file: true } | { release: string }) {
+function settle(d: SettleDeps, ctx: StepCtx, ws: WorkspaceId, id: string, how: { file: true; reacted?: boolean } | { release: string }) {
   return ctx.step("settle", () =>
     d.store.tx(async (tx) => {
       const peek = await loadClaim(tx, ws, id, false);
@@ -289,7 +289,7 @@ function settle(d: SettleDeps, ctx: StepCtx, ws: WorkspaceId, id: string, how: {
       const c = await loadClaim(tx, ws, id, true);
       if (!c || c.state !== "pending") return { settled: c?.state ?? "missing" };
       const w: W = { ...d, tx, ws };
-      if ("file" in how) return file(d, w, id, c);
+      if ("file" in how) return file(d, w, id, c, how.reacted !== false);
       return release(w, id, c, how.release);
     }),
   );
@@ -307,7 +307,7 @@ async function eventsAt(tx: Tx, ws: WorkspaceId, positions: bigint[]): Promise<L
 
 // Filed: the entry task (created, or the conversation's open one reused) holds every attached line as a comment, the
 // owner's words as the owner's; the assignee runs once on all of them.
-async function file(d: RouterDeps, w: W, id: string, c: Claim) {
+async function file(d: RouterDeps, w: W, id: string, c: Claim, reacted: boolean) {
   const { tx, ws } = w;
   const agent = await tx.query("select key from core.agents where workspace_id = $1 and id = $2", [ws, c.agent_id]);
   const marker = `summon:${c.connection}:${c.conversation}:${z.string().parse(agent.rows[0]?.key)}`;
@@ -349,7 +349,7 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim) {
     await comment(w, task, { body: lineOf({ ...(f.success ? f.data : {}), text }, owner), by: head.actor, effect: { key: `summon:${id}:${head.position}`, item: `summon:${id}` }, due });
     for (const e of g) await setRoute(tx, ws, e.position, "held", task);
   }
-  await tx.query("update core.summon_claims set state = 'filed', task_id = $3, reacted_at = $4, react_result = '\"delivered\"' where workspace_id = $1 and id = $2", [ws, id, task, d.now()]);
+  await tx.query("update core.summon_claims set state = 'filed', task_id = $3, reacted_at = $4, react_result = $5::jsonb where workspace_id = $1 and id = $2", [ws, id, task, reacted ? d.now() : null, reacted ? '"delivered"' : null]);
   return { settled: "filed", task };
 }
 
