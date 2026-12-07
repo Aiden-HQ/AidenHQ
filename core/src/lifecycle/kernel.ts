@@ -5,7 +5,7 @@ import { loadConfig, type Config } from "../config/index.ts";
 import { firstRunRoutes } from "../board/index.ts";
 import { WorkspaceId } from "../kinds/index.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
-import { detectSandbox, fileVault } from "../modhost/index.ts";
+import { detectSandbox, fileVault, reportStatus } from "../modhost/index.ts";
 import { keyCheck, providerReadiness, providerSignin } from "../board/index.ts";
 import { activeFromSettings, createChatGPT, createModels, createOpenRouter } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
@@ -100,6 +100,10 @@ export async function runKernel(env: Env): Promise<void> {
     active: () => (view ? chosen() : undefined),
     // OpenRouter is the default and fails loudly at the vendor without its key; a plan provider must be signed in.
     ready: (id) => (id === "openrouter" ? Promise.resolve(undefined) : providerReadiness(lcStore, ws, { id: id === "chatgpt" ? "chatgpt" : "claude", label: id === "chatgpt" ? "ChatGPT" : "Claude" })),
+    // A revoked or expired plan login reads as needing a reconnect, as a failed Test does; a bad OpenRouter key stays the vendor's to refuse.
+    authFailed: async (id) => {
+      if (id !== "openrouter") await lcStore.tx((tx) => reportStatus(tx, ws, id, { status: "needs_connect" }));
+    },
     log: (m, f) => console.error(m, f ?? ""),
   });
   // The pasted key the Connections door saves: checked on its own (a provider built around the candidate), then kept.

@@ -22,7 +22,7 @@ const req = (model: string, effort: string): TurnRequest => ({ model, effort, in
 async function setup() {
   const w: SettingsWorld = await settingsWorld();
   const or = fakeServer({ models: { data: [listed("~deepseek/deepseek-flash-latest"), listed("custom/or-pick")] } });
-  const codex = fakeServer({ prefix: "/backend-api/codex", models: { models: [{ slug: "gpt-6-luna", priority: 1 }, { slug: "gpt-6.2-sol", priority: 2 }] } });
+  const codex = fakeServer({ prefix: "/backend-api/codex", tokenFails: { status: 400, body: { error: "invalid_grant" } }, models: { models: [{ slug: "gpt-6-luna", priority: 1 }, { slug: "gpt-6.2-sol", priority: 2 }] } });
   await w.db.owner.tx(async (tx) => {
     await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'models', 'official', 'd', 'loaded')", [w.ws]);
     for (const p of ["openrouter", "chatgpt", "claude"]) await tx.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, $2, 'models', '{\"kind\":\"http\"}', 'needs_connect')", [w.ws, p]);
@@ -34,6 +34,9 @@ async function setup() {
     providers: [createOpenRouter({ secret: { secret: () => "sk-test" }, upstream: or.url }), chatgpt],
     active: chosen,
     ready: (id) => (id === "openrouter" ? Promise.resolve(undefined) : providerReadiness(w.core.store, w.ws, { id: "chatgpt", label: "ChatGPT" })),
+    authFailed: async (id) => {
+      if (id !== "openrouter") await w.core.store.tx((tx) => reportStatus(tx, w.ws, id, { status: "needs_connect" }));
+    },
     log: () => undefined,
   });
   cleanups.push(async () => {
@@ -99,4 +102,23 @@ test("a chosen provider that is not connected refuses with the Board's reason, n
   expect(err).toMatchObject({ kind: "auth", unsent: true, message: "ChatGPT isn't ready: needs reconnecting. The sign-in stopped working." });
   expect(x.codex.requests).toHaveLength(0);
   expect(x.or.requests.filter((r) => r.path !== "/models")).toHaveLength(0);
+});
+
+test("a revoked sign-in marks the connection, so the next call refuses with the reconnect reason and sends nothing", async () => {
+  const x = await setup();
+  await x.connect("connected");
+  await x.save("model_provider", "chatgpt");
+  await x.follow("model_provider", "chatgpt");
+  await x.models.refresh();
+  expect(await providerReadiness(x.w.core.store, x.w.ws, { id: "chatgpt", label: "ChatGPT" })).toBeUndefined();
+
+  x.codex.reply({ status: 401, body: JSON.stringify({ error: { code: "auth", message: "token revoked" } }) });
+  const first = await x.turn("gpt-6-luna").catch((e: unknown) => e);
+  expect(first).toMatchObject({ kind: "auth", unsent: false });
+  expect(await providerReadiness(x.w.core.store, x.w.ws, { id: "chatgpt", label: "ChatGPT" })).toBe("ChatGPT isn't ready: needs reconnecting. The sign-in stopped working.");
+
+  const sent = x.codex.requests.length;
+  const second = await x.turn("gpt-6-luna").catch((e: unknown) => e);
+  expect(second).toMatchObject({ kind: "auth", unsent: true, message: "ChatGPT isn't ready: needs reconnecting. The sign-in stopped working." });
+  expect(x.codex.requests).toHaveLength(sent);
 });
