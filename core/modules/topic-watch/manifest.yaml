@@ -27,7 +27,7 @@ routines:
     needs:
       - apps
     schedules:
-      - schedule: every weekday at 8:00
+      - schedule: "0 8 * * 1-5"
     description: |
       Today is {{date}}, now {{timestamp}}. Find the news from the last day (on a Monday: the last three days) on the owner's topics: ${settings.topic_watch_topics}.
 

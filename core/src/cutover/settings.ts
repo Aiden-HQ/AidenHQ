@@ -202,6 +202,11 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
   for (const m of modules) {
     counts.legacy++;
     const subject: Subject = { kind: "module", module: m.name };
+    // A local module the cutover left off stays off and is listed already, with its reason (local-modules.ts).
+    if ((await owner.pool.query("select 1 from cutover.report where workspace_id = $1 and kind = 'local_module' and ref = $2", [ws, m.name])).rowCount) {
+      dropped(counts, "local_module");
+      continue;
+    }
     const [cur] = await s.read(ws, [subject]);
     if (!cur) {
       if (m.enabled) list("module", m.name, "no module of this name in the new core: not enabled", "no_module");
@@ -231,7 +236,10 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
       list("setting", key, "no module declares this setting in the new core: not carried", "unknown_key");
       continue;
     }
-    const r = await saveIfDiffers(ctx, { kind: "setting", key }, HOST_CARRIED[key]?.(value) ?? value);
+    // Lists under a pattern hold text; legacy installs stored unquoted numeric chat ids there.
+    const was = HOST_CARRIED[key]?.(value) ?? value;
+    const carried = catalog.decl(key)?.decl.pattern !== undefined && Array.isArray(was) ? was.map((x) => (Number.isInteger(x) ? BigInt(x).toString() : x)) : was;
+    const r = await saveIfDiffers(ctx, { kind: "setting", key }, carried);
     if (r === "saved") counts.imported++;
     else if (typeof r === "object" && "refused" in r) list("setting", key, r.refused, "refused");
   }
@@ -429,7 +437,19 @@ export async function schedulesFinal(ctx: StepCtx): Promise<Counts> {
     const routineKey = legacy.routine_keys[r.id];
     if (!routineKey) continue;
     counts.legacy++;
-    const sched = await owner.tx(async (tx) => (await tx.query("select id, cron, tz from core.schedules where workspace_id = $1 and key = $2", [ws, routineKey])).rows[0]);
+    // Legacy compiled an agent's `heartbeat` as `heartbeat-<agent>`; the new core declares it as `<module>.<agent>-check-in`.
+    const heartbeat = /(?:^|\.)heartbeat-([a-z0-9][a-z0-9_-]*)$/.exec(routineKey)?.[1];
+    const sched = await owner.tx(async (tx) => {
+      const exact = (await tx.query("select id, cron, tz from core.schedules where workspace_id = $1 and key = $2", [ws, routineKey])).rows[0];
+      if (exact || !heartbeat) return exact;
+      // The one check-in of that agent (an agent key holds no regex character but - and _, which are literal here).
+      const found = await tx.query(
+        `select s.id, s.cron, s.tz from core.schedules s join core.agents a on a.workspace_id = s.workspace_id and a.id = s.agent_id
+          where s.workspace_id = $1 and a.key = $2 and s.key ~ ('^[a-z0-9_-]+\\.' || $2 || '-check-in$')`,
+        [ws, heartbeat],
+      );
+      return found.rows.length === 1 ? found.rows[0] : undefined;
+    });
     if (!sched) {
       dropped(counts, "no_schedule");
       issues.push({ kind: "schedule", ref: routineKey, why: "no schedule of this key in the new core: not carried" });

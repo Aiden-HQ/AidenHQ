@@ -4,13 +4,18 @@
 import { z } from "zod";
 import { compareCore, inNightWindow } from "../updater/index.ts";
 import { HostResult, type HostConfig, type UpdaterClient } from "../settings/index.ts";
+import type { DeployPort } from "../loop/index.ts";
 import { reviewUpdate, type OwnerNotice, type RefusedUpdate, type Refusals, type UpdateReviewer } from "./review.ts";
 
 const Available = z.object({ release: z.string(), kernel: z.string(), manifest_sha256: z.string(), upgrade: z.enum(["auto", "manual"]), notes: z.array(z.string()), manifest: z.record(z.string(), z.unknown()) });
 const Alert = z.object({ id: z.string(), text: z.string(), at: z.string() });
-export const UpdaterStatus = z.object({
+const UpdaterStatus = z.object({
   running: z.string().nullable(),
   running_kernel: z.string().nullable(),
+  // An updater from before these fields answers without them: unknown.
+  started: z.string().nullable().default(null),
+  settled: z.boolean().default(false),
+  why: z.string().nullable().default(null),
   good: z.string().nullable(),
   previous: z.string().nullable(),
   available: Available.nullable(),
@@ -20,7 +25,7 @@ export const UpdaterStatus = z.object({
   disk: z.object({ free: z.number(), reserve: z.number() }),
   alerts: z.array(Alert),
 });
-export type UpdaterStatus = z.infer<typeof UpdaterStatus>;
+type UpdaterStatus = z.infer<typeof UpdaterStatus>;
 
 export type FullClient = UpdaterClient & {
   state(): Promise<UpdaterStatus>;
@@ -28,6 +33,16 @@ export type FullClient = UpdaterClient & {
   update(o: { release?: string; force?: boolean; review: { manifest_sha256: string; verdict: "approved" } }): Promise<{ started: string } | { refused: string }>;
   ack(ids: string[]): Promise<void>;
 };
+
+/** The live deploy for the agents' fleet read (`fleet_status`'s `deploy`), from the updater's own status: healthy only once an
+ * update settled `good` (its route checked); while one runs or after one failed, `phase` and `last_error` say which. */
+export function deployPort(client: Pick<FullClient, "state">): DeployPort {
+  return async () => {
+    const s = await client.state();
+    const waiting = s.available && s.available.release !== s.running ? { release: s.available.release, product: s.available.kernel } : null;
+    return { release: s.running, product: s.running_kernel, healthy: s.phase === "good" && s.settled, phase: s.phase, since: s.started, previous: s.previous, update_waiting: waiting, last_error: s.why ?? s.last_run.error ?? null };
+  };
+}
 
 /** The client over the socket; `fetcher` is Bun's `fetch` with the socket path (tests pass a handler instead). */
 export function updaterClient(call: (method: string, path: string, body?: unknown) => Promise<{ status: number; body: unknown }>): FullClient {
@@ -44,9 +59,9 @@ export function updaterClient(call: (method: string, path: string, body?: unknow
       return s.config ? { config: s.config } : {};
     },
     async config(body: HostConfig): Promise<HostResult> {
-      const { revision, auto_update, timezone, exposure, domain, board_hostname, app_front, app_hosts, deadman_url, foreign_enabled, foreign_env, module_services } = body;
+      const { revision } = body;
       // Module services go as identifiers only: what they run is never named over the socket.
-      const r = await must("PUT", "/config", { revision, auto_update, timezone, exposure, domain, board_hostname, app_front, app_hosts, deadman_url, foreign_enabled, foreign_env, module_services: module_services.map((s) => ({ module: s.module, service: s.service })) });
+      const r = await must("PUT", "/config", { ...body, module_services: body.module_services.map((s) => ({ module: s.module, service: s.service })) });
       // Busy (an update is running): the revision stays pending and the next pass pushes it again.
       if (r.status === 409) throw new Error("the updater is busy with an update; the settings are pushed again at the next pass");
       const parsed = HostResult.safeParse(r.body);
@@ -80,7 +95,7 @@ export const socketCall = (path: string) => async (method: string, route: string
 const HOUR_MS = 3_600_000;
 const POLL_MS = 60_000;
 
-export type UpdateLoopDeps = {
+type UpdateLoopDeps = {
   client: FullClient;
   review: UpdateReviewer;
   owner: OwnerNotice;

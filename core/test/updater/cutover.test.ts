@@ -33,6 +33,14 @@ type World = {
   core: { mark: string | null; installed: boolean; running: Set<string>; vault: Map<string, string>; live: boolean; routed: number; opened: Set<string>; adopted: string | null; started: number; layouts: number; discards: number; apps: { app: string; line: string; copy: { name: string; kind: "volume" | "dir" } | null }[]; copied: string[] };
   /** What the warehouse looked like when `import --stage tail` was called. */
   tailSaw: { ro: boolean; others: number; running: boolean } | null;
+  /** The instance checkout's git (null: legacy has none), its commits and the local modules the release's codemod reports. */
+  git: { commits: { sha: string; message: string }[]; pushed: string[] } | null;
+  local: { module: string; state: "ported" | "kept" | "needs_agent"; written: boolean; apps: string[]; agents: string[]; line: string }[];
+  /** The instance commit each staging copied the local modules at. */
+  stagedAt: (string | undefined)[];
+  /** Legacy's instance checkout, and the local modules the final import stage reports it left off. */
+  instance: string | null;
+  finalLeft: string[];
   verifySaw: { warehouseRunning: boolean } | null;
 };
 
@@ -52,7 +60,7 @@ function world(): World {
       ci: { enabled: false, fleetOrg: null, group: "" }, busyRunners: [],
     },
     core: { mark: null, installed: false, running: new Set(), vault: new Map(), live: false, routed: 0, opened: new Set(), adopted: null, started: 0, layouts: 0, discards: 0, apps: [], copied: [] },
-    tailSaw: null, verifySaw: null,
+    tailSaw: null, verifySaw: null, git: null, local: [], stagedAt: [], instance: null, finalLeft: [],
   };
 }
 
@@ -77,8 +85,28 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
   const byId = (id: string) => L.containers.find((c) => c.id === id);
   const live = () => L.containers.filter((c) => c.present).map(({ present: _p, ...c }) => c);
   const status = () => ({ frozen: L.frozen, running_jobs: L.jobs.filter((j) => j.running).length, running_checks: 0, claimed_records: L.claimed, event_head: 9 });
+  const G = () => w.git!;
+  const git = {
+    dir: "/home/owner/aidenhq-instance",
+    head: async () => G().commits.at(-1)?.sha ?? "0".repeat(40),
+    commit: (_from: string, files: string[], message: string, attempt: string) => call(`git.commit ${files.join(" ")}`, () => {
+      const had = G().commits.find((c) => c.message.includes(`AidenHQ-Cutover: ${attempt}`));
+      if (had) return { sha: had.sha, made: true };
+      if (!files.length) return { sha: G().commits.at(-1)?.sha ?? "0".repeat(40), made: false };
+      const sha = String(G().commits.length + 1).repeat(40).slice(0, 40);
+      G().commits.push({ sha, message: `${message}\n\nAidenHQ-Cutover: ${attempt}` });
+      return { sha, made: true };
+    }),
+    revert: (attempt: string, message: string) => call("git.revert", () => {
+      if (!G().commits.some((c) => c.message.includes(`AidenHQ-Cutover: ${attempt}`)) || G().commits.some((c) => c.message.includes(`AidenHQ-Cutover-Revert: ${attempt}`))) return false;
+      G().commits.push({ sha: "f".repeat(40), message: `${message}\n\nAidenHQ-Cutover-Revert: ${attempt}` });
+      return true;
+    }),
+    push: () => call("git.push", () => (G().pushed.push(G().commits.at(-1)?.sha ?? ""), "pushed")),
+  };
   const legacy: LegacyHost = {
     root: ROOT,
+    instanceGit: async () => (w.git ? git : null),
     vaultDir: async () => "/home/owner/.config/aidenhq",
     dataElsewhere: async () => null,
     warehouseReadOnly: () => call("legacy.warehouseReadOnly", () => L.warehouseRO),
@@ -88,7 +116,7 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
     appHost: () => call("legacy.appHost", () => ({ secrets: [], volumes: [] })),
     connectionFacts: () => call("legacy.connectionFacts", () => ({ files: [], endpoints: {} })),
     sizes: () => call("legacy.sizes", () => ({ warehouse: 10e9, paperclip: 1e9, data: 5e9, logs: 2e9, volumes: 0 })),
-    mounts: async () => ({ root: ROOT, uid: 1000, gid: 1000, instance: null, logs: null, data: null, notes: null }),
+    mounts: async () => ({ root: ROOT, uid: 1000, gid: 1000, instance: w.instance, logs: null, data: null, notes: null }),
     retireServe: async () => undefined,
     warehouseAccess: async () => ({ network: "app-warehouse", url: "postgres://u:p@wh:5432/d" }),
     dumpAppSchemas: () => call("legacy.dumpAppSchemas", () => undefined),
@@ -157,7 +185,9 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
     dumps: "/var/lib/aidenhq/dumps",
     cutoverPaths: cutoverPaths(Paths),
     connections: () => call("core.connections", () => undefined),
-    stage: () => call("core.stage", () => undefined),
+    stage: (_r, sha) => call("core.stage", () => void w.stagedAt.push(sha)),
+    localPort: (_r, keep) => call(`core.localPort${keep ? " keep" : ""}`, () => ({ dir: keep ? "/var/lib/aidenhq/data/cutover/local-port" : "", modules: w.local })),
+    archiveLocal: (m) => call(`core.archiveLocal ${m.module}`, () => `/var/lib/aidenhq/data/legacy-archive/local-modules/${m.module}`),
     legacyVault: () => call("core.legacyVault", () => undefined),
     carryAdapters: () => call("core.carryAdapters", () => []),
     mintGrafanaToken: () => call("core.mintGrafanaToken", () => "grafana: skipped"),
@@ -185,6 +215,7 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
       if (args.includes("tail")) w.tailSaw = { ro: L.warehouseRO, others: L.warehouseOthers, running: byId("c-wh")!.running };
       if (args[0] === "verify") w.verifySaw = { warehouseRunning: byId("c-wh")!.running };
       if (args[0] === "accounts") C.live = true;
+      if (args.includes("final")) return JSON.stringify({ ok: true, report: { stage: "final", counts: {}, listed: w.finalLeft.map((ref) => ({ kind: "local_module", ref, why: "it did not load" })) } });
       return "";
     }),
     appsPlan: () => call("core.appsPlan", () => C.apps),
@@ -232,7 +263,7 @@ function setup(w = world()) {
 }
 const opts = { release: TARGET, manifestSha256: h("9"), owner: "owner@example.com" };
 // The calls `checked` and the dry run make that only read.
-const READS = /^(legacy\.(containers|unitNames|units|ciFacts|sizes|status|warehouseReadOnly|appHost|connectionFacts)|core\.(disk|dockerDisk|installed|layoutMark|appsPlan|connectionsPlan))$/;
+const READS = /^(legacy\.(containers|unitNames|units|ciFacts|sizes|status|warehouseReadOnly|appHost|connectionFacts)|core\.(disk|dockerDisk|installed|layoutMark|appsPlan|connectionsPlan|localPort))$/;
 const PHASES_BEFORE = ["installed", "precopied", "frozen", "imported", "ingress_stopped", "verified"] as const;
 // The call each phase makes that a test fails to force a rollback from that phase.
 const FAIL_IN: Record<(typeof PHASES_BEFORE)[number], string> = {
@@ -298,6 +329,78 @@ describe("cutover", () => {
       "core.unstage", "kernel import --report --post",
     ]);
     expect((await t.read()).connections).toEqual({ slack: { source: "slack", account: "T1" } });
+  });
+
+  test("the local modules' manifests are one instance commit: staged at it, pushed at good, the ones left off archived", async () => {
+    const t = setup();
+    t.w.instance = "/home/owner/aidenhq-instance";
+    t.w.git = { commits: [{ sha: "a".repeat(40), message: "settings" }], pushed: [] };
+    // The final import leaves one more off: its pin did not load.
+    t.w.finalLeft = ["notes"];
+    t.w.local = [
+      { module: "notes", state: "ported", written: true, apps: ["notes"], agents: ["note-taker"], line: "local module notes: ports clean; apps notes" },
+      { module: "legacy-bot", state: "needs_agent", written: true, apps: [], agents: ["bot"], line: "local module legacy-bot: needs an agent" },
+      { module: "kept-one", state: "kept", written: false, apps: [], agents: [], line: "local module kept-one: already ported, kept" },
+    ];
+    const said: string[] = [];
+    const s = await cutover({ ...t.deps(), say: (l) => void said.push(l) }, ROOT, opts);
+    expect(s.phase).toBe("good");
+    const [, made] = t.w.git.commits;
+    expect(made?.message).toContain(`AidenHQ-Cutover: ${s.attempt}`);
+    // One commit; every staging copies the modules as that commit holds them; the push comes only after the commit point.
+    expect(t.w.git.commits).toHaveLength(2);
+    expect(s.local).toMatchObject({ sha: made!.sha, made: true, left: ["legacy-bot", "notes"] });
+    expect(t.w.stagedAt).toEqual([made!.sha, made!.sha, made!.sha]);
+    expect(t.w.git.pushed).toEqual([made!.sha]);
+    expect(callIndex(t.w.log, "core.adopt")).toBeLessThan(callIndex(t.w.log, "git.push"));
+    expect(callIndex(t.w.log, "core.localPort keep")).toBeLessThan(callIndex(t.w.log, "core.stage"));
+    expect(t.w.log).toContain("core.archiveLocal legacy-bot");
+    expect(t.w.log).toContain("core.archiveLocal notes");
+    expect(t.w.log).not.toContain("core.archiveLocal kept-one");
+    expect(said).toContain("cutover: local module legacy-bot: needs an agent");
+  });
+
+  test("a rollback reverts the local modules' commit, and a resume finds it again instead of committing twice", async () => {
+    const t = setup();
+    t.w.instance = "/home/owner/aidenhq-instance";
+    t.w.git = { commits: [{ sha: "a".repeat(40), message: "settings" }], pushed: [] };
+    t.w.local = [{ module: "notes", state: "ported", written: true, apps: [], agents: [], line: "local module notes: ports clean" }];
+    t.w.fail[FAIL_IN.frozen] = "boom";
+    const s = await cutover(t.deps(), ROOT, opts);
+    expect(s).toMatchObject({ phase: "rolled_back", settled: true });
+    expect(t.w.git.commits.map((c) => c.message.split("\n").at(-1))).toEqual(["settings", `AidenHQ-Cutover: ${s.attempt}`, `AidenHQ-Cutover-Revert: ${s.attempt}`]);
+    expect(t.w.git.pushed).toEqual([]);
+    // A rollback asked again reverts nothing more.
+    await cutover(t.deps(), ROOT, { ...opts, rollback: true });
+    expect(t.w.git.commits).toHaveLength(3);
+  });
+
+  test("an instance checkout without git commits and pushes nothing, and every local module stays off and is archived", async () => {
+    const t = setup();
+    t.w.instance = "/home/owner/aidenhq-instance";
+    t.w.local = [{ module: "notes", state: "ported", written: true, apps: [], agents: [], line: "local module notes: ports clean" }];
+    const s = await cutover(t.deps(), ROOT, opts);
+    expect(s).toMatchObject({ phase: "good", local: { sha: null, made: false, left: ["notes"] } });
+    expect(t.w.stagedAt).toEqual([undefined, undefined, undefined]);
+    expect(t.w.log.filter((l) => l.startsWith("git."))).toEqual([]);
+    expect(t.w.log).toContain("core.archiveLocal notes");
+  });
+
+  test("a cutover that made no commit pushes nothing", async () => {
+    const t = setup();
+    t.w.instance = "/home/owner/aidenhq-instance";
+    t.w.git = { commits: [{ sha: "a".repeat(40), message: "settings" }], pushed: [] };
+    t.w.local = [{ module: "done", state: "kept", written: false, apps: [], agents: [], line: "local module done: already ported, kept" }];
+    const s = await cutover(t.deps(), ROOT, opts);
+    expect(s).toMatchObject({ phase: "good", local: { sha: "a".repeat(40), made: false, left: [] } });
+    expect(t.w.log).not.toContain("git.push");
+  });
+
+  test("without an instance checkout the local modules are not looked at", async () => {
+    const t = setup();
+    const s = await cutover(t.deps(), ROOT, opts);
+    expect(s).toMatchObject({ phase: "good", local: null });
+    expect(t.w.log).not.toContain("core.localPort keep");
   });
 
   test("accounts stay not live until legacy ingress is disabled", async () => {
@@ -587,6 +690,10 @@ describe("cutover", () => {
     t.w.core.apps = [{ app: "notes", line: "notes (module notes): carries its volume app-notes_data into the app's /data", copy: { name: "app-notes_data", kind: "volume" } }];
     await cutoverDryRun({ ...t.deps(), say }, ROOT, TARGET);
     expect(said).toContain("dry run: app notes (module notes): carries its volume app-notes_data into the app's /data");
+    // Each local module is named with its port's verdict; one that needs an agent never stops the cutover.
+    t.w.local = [{ module: "legacy-bot", state: "needs_agent", written: true, apps: ["bot-app"], agents: [], line: "local module legacy-bot: needs an agent (it stays off until its port is finished); apps bot-app: todo calls.as" }];
+    expect(await cutoverDryRun({ ...t.deps(), say }, ROOT, TARGET)).toEqual([]);
+    expect(said).toContain("dry run: local module legacy-bot: needs an agent (it stays off until its port is finished); apps bot-app: todo calls.as");
     expect(t.w.core.copied).toEqual([]);
     // A blocked preflight is reported as such (the CLI exits non-zero on it).
     t.w.legacy.extraUnits = ["aidenhq-mystery.service"];
@@ -734,7 +841,7 @@ describe("CI runners", () => {
 
 describe("cutoverResume", () => {
   const base = (phase: CutoverState["phase"], o: Partial<CutoverState> = {}): CutoverState => ({
-    phase, legacyRoot: ROOT, owner: null, connections: {}, to: TARGET, manifestSha256: h("9"), attempt: "a", legacy: { units: [], containers: [] }, interrupted: [], coreLeft: "a", settled: false, last: null, why: null, at: "", ...o,
+    phase, legacyRoot: ROOT, owner: null, connections: {}, to: TARGET, manifestSha256: h("9"), attempt: "a", legacy: { units: [], containers: [] }, local: null, interrupted: [], coreLeft: "a", settled: false, last: null, why: null, at: "", ...o,
   });
   test("before reopen it continues, or rolls back on --rollback", () => {
     expect(cutoverResume(base("precopied"), { rollback: false })).toEqual({ run: base("precopied") });

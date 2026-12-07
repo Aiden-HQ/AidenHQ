@@ -67,7 +67,7 @@ const Incomplete = z.object({
 const Degraded = z.object({ module: z.string(), detail: z.string(), since: z.date() });
 
 type List<T> = { items: T[]; more: boolean };
-export type FleetStatus = {
+type FleetStatus = {
   stuck: List<z.infer<typeof Task>>;
   queued: List<z.infer<typeof Queued>>;
   asked: List<z.infer<typeof Asked>>;

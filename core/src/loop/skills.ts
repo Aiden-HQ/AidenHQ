@@ -7,7 +7,7 @@ import { z } from "zod";
 // demand (`skill_read`). The module loader passes the roots and builds a fresh index when a module changes.
 export type Skill = { summary: string; file: string; refs: string[] };
 export type SkillIndex = ReadonlyMap<string, Skill>;
-export type SkillRoot = { module: string; dir: string };
+type SkillRoot = { module: string; dir: string };
 
 const NAME = /^[a-z0-9][a-z0-9-]*$/;
 const Front = z.looseObject({ name: z.string().optional(), description: z.string().trim().min(1).refine((d) => !d.includes("\n"), "one line") });

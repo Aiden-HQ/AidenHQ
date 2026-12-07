@@ -5,7 +5,7 @@ import pg from "pg";
 import { z } from "zod";
 import { loadConfig } from "../src/config/index.ts";
 import { AgentId, AttemptId, TaskId, UserId, WorkspaceId, type Actor } from "../src/kinds/index.ts";
-import { createLoop, loadPrompts, PROMPTS_DIR, type SkillIndex } from "../src/loop/index.ts";
+import { createLoop, loadPrompts, PROMPTS_DIR, type Deploy, type SkillIndex } from "../src/loop/index.ts";
 import { Turn, type Models } from "../src/models/index.ts";
 import { startCore } from "../src/runtime/index.ts";
 import { migrate, openStore } from "../src/store/index.ts";
@@ -202,6 +202,37 @@ const namesSame = (args: unknown, recorded: unknown) => {
   return n === undefined || new RegExp(`(^|\\D)${n}(\\D|$)`).test(JSON.stringify(recorded ?? ""));
 };
 
+// Legacy operator posts (an operator's session writing with the owner's key) carried `<!-- aidenhq-from:operator -->`, which the
+// recordings strip; their visible signature line is left, so the replay puts the marker back as the core would receive it.
+const OPERATOR_SIGNED = /\(Sent by [^()\n]+, [^()\n]+'s operator, on (?:his|her|their) behalf\.\)\s*$/;
+export const operatorMarked = (text: string) => (OPERATOR_SIGNED.test(text) ? `${text}\n\n<!-- aidenhq-from:operator -->` : text);
+
+// Legacy's read of the live generations (the Fleet Steward's), whose recordings answer the core's `fleet_status` deploy.
+const LEGACY_DEPLOY = "fleet_steward.fleet_generation_status";
+// Read field by field rather than parsed whole: a long recording was cut before its end. The newest generations come first.
+const GENERATION = /\{"n":(\d+),"at":"([^"]+)","product":"([0-9a-f]+)","health":"(\w+)","reason":(null|"(?:[^"\\]|\\.)*")/g;
+/** A recorded legacy generation read as the core's deploy: the running release is the newest generation that is live or going
+ * live (a refused or failed apply never switched the product), while the newest apply says the phase, health and last error. */
+export function deployOf(recorded: string): Deploy | undefined {
+  const all = [...recorded.matchAll(GENERATION)];
+  const [top, before] = all.filter((m) => m[4] === "good" || m[4] === "pending");
+  const last = all[0];
+  if (!top || !last) return undefined;
+  const pin = /"pin":"([0-9a-f]+)"/.exec(recorded)?.[1] ?? null;
+  const product = top[3] ?? "";
+  const reason = last[5] && last[5] !== "null" ? z.string().catch("").parse(JSON.parse(last[5])) : null;
+  return {
+    release: `generation ${top[1]}`,
+    product,
+    healthy: last[4] === "good",
+    phase: last[4] ?? "unknown",
+    since: last[2] ?? null,
+    previous: before ? `generation ${before[1]}` : null,
+    update_waiting: pin && pin !== product ? { release: "pinned", product: pin } : null,
+    last_error: reason,
+  };
+}
+
 /** A running replay world: one database, one core, one replayed agent, its standing or case tasks. */
 async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; clock: { at: number } }) {
   const db = await d.databases.create();
@@ -318,7 +349,20 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   const replayed = { id: "", armed: false };
   const core = await startCore(loadConfig({ DATABASE_URL: db.url }), {
     loop: (x) => {
-      const built = loop.build(x);
+      // The live deploy is the legacy generation read nearest the case: its own tape's, else the store's in the hour before.
+      const built = loop.build({
+        ...x,
+        deploy: async () => {
+          // Never a later recording: the next generation is the future at this point.
+          const before = (d.reads?.get(LEGACY_DEPLOY) ?? []).filter((r) => r.at <= o.clock.at).sort((a, b) => a.at - b.at);
+          const newest = current.tape.findLast((c) => c.tool === LEGACY_DEPLOY && c.result !== undefined)?.result ?? before.findLast((r) => r.at >= o.clock.at - FRESH_MS)?.result;
+          // Legacy's "unchanged since …" confirms its last full answer still holds then: the newest full one before the case.
+          const deploy = newest === undefined ? undefined : (deployOf(newest) ?? (/"unchanged":\s*true/.test(newest) ? before.map((r) => deployOf(r.result)).findLast((x) => x !== undefined) : undefined));
+          if (deploy) return deploy;
+          await unanswered("core.fleet_status.deploy", "not_recorded");
+          throw new Error("not_recorded");
+        },
+      });
       return { ...built, body: (a) => (a.agent === replayed.id && replayed.armed ? built.body(a) : Promise.resolve({})) };
     },
     secret: () => randomBytes(24).toString("hex"),
@@ -648,7 +692,7 @@ export async function replayAiden(d: ReplayDeps, c: EvalCase): Promise<AidenRepl
     // Words and notices are the task's newest comments; a module's notice comes from outside, like any connector's.
     const notice: Actor = { kind: "connector", connection: "module", externalId: "notice", attestedOwner: false };
     for (const n of c.inputs) {
-      if (n.kind === "owner" || n.kind === "agent" || n.kind === "notice") await w.tx((x) => comment(x, task, { body: n.text ?? "", by: n.kind === "owner" ? ownerActor : n.kind === "notice" ? notice : other }));
+      if (n.kind === "owner" || n.kind === "agent" || n.kind === "notice") await w.tx((x) => comment(x, task, { body: n.kind === "owner" ? operatorMarked(n.text ?? "") : (n.text ?? ""), by: n.kind === "owner" ? ownerActor : n.kind === "notice" ? notice : other }));
     }
     // Handed over as the core hands it: by the owner, a schedule's run, or the system for a module's task. Then what woke it
     // as the core delivers it: the agent's own reminder coming due, or its blocker closing.

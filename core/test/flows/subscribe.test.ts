@@ -461,6 +461,21 @@ test("kernel events reach only a core subscription, and only the task lifecycle"
     expect(seen.kernel).toEqual(["task.created", "task.done"]);
   }));
 
+test("a button's reply is exact: a question since answered refuses it, where typed words still land as a message", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("asker2");
+    const task = await s.w.task(agent, { title: "asked once" });
+    await s.w.settled(task);
+    const sub = await s.sub();
+    // The task no longer waits (the owner answered on the Board): a button names the old wait.
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "reply", position: e.position, task, wait: "o:reply:q", ...((e.body as { text: string }).text === "tap" ? { exact: true } : {}), body: (e.body as { text: string }).text }));
+    await s.post({ id: "t1", text: "tap", owner: true });
+    await s.post({ id: "t2", text: "typed", owner: true });
+    await drained(s, sub);
+    expect((await s.w.q("select why from core.dispositions where outcome = 'refused' order by at")).map((r) => String(r.why))).toEqual([expect.stringContaining("no longer open")]);
+    expect((await s.w.q("select body from core.comments where task_id = $1 and kind = 'comment'", [task])).map((r) => r.body)).toEqual(["typed"]);
+  }));
+
 test("a reply speaks only for an attested owner's event and only to the wait it names", () =>
   run(async (s) => {
     const agent = await s.w.agent("asker");

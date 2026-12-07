@@ -7,7 +7,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ACCOUNT_TOOL, AccountAnswer, argsDigest, AUTH_META, PAIR_CANCEL_TOOL, PAIR_START_TOOL, PAIR_STATUS_TOOL, PAIR_SUBMIT_TOOL, PairStarted, PairStatus, SEND_AUTH_TTL_MS, SendAnswer, signSendAuth, STATUS_TOOL, StatusAnswer, UNPAIR_TOOL, writeDigest } from "@aidenhq/core-sdk/adapter";
 import { z } from "zod";
-import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { errText, type Refusal, refuse, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import type { Executor } from "../writes/index.ts";
 import type { Vault } from "./moddb.ts";
@@ -21,7 +21,7 @@ export type AdapterAt = { service: string; url: string };
 export type AdapterCall = (c: { url: string; bearer: string; tool: string; args: unknown; meta?: Record<string, unknown>; timeoutMs: number }) => Promise<
   { sent: false; error: string } | { sent: true; error: string } | { sent: true; result: unknown }
 >;
-export type AdapterClientOpts = {
+type AdapterClientOpts = {
   store: Store;
   ws: WorkspaceId;
   vault: Vault;
@@ -79,7 +79,6 @@ const WriteRow = z.object({
   signed: z.object({ field: z.string(), signature: z.string() }).nullable(),
 });
 
-const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 /** The MCP client call: a fresh stateless session per call, so a failed session is never re-used and nothing is replayed. */
 export const mcpCall: AdapterCall = async (c) => {

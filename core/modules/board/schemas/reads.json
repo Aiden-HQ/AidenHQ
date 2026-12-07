@@ -1,0 +1,11 @@
+{
+  "title": "board.reads: a read the Board shows on Home. Today's card is the one with id calendar_today: its tool takes {} and answers { timezone, events: [{ id, start, title, all_day, url? }] } for the owner's day. Compile adds `module`.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "connection", "tool"],
+  "properties": {
+    "id": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,40}$", "description": "its address within the module; unique across modules"},
+    "connection": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,62}$", "description": "one of this module's own connections: it serves the tool"},
+    "tool": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$", "description": "a read tool of `connection`, never a write"}
+  }
+}

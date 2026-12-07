@@ -5,7 +5,7 @@ import type { BuildResult, CheckResult, EvidenceName, RunView, SandboxKind, Sess
 // writes the result back with its effects. The row in `core.sandboxes` is the only record [R:core.sandbox-one-record].
 
 export type StopReason = "deadline" | "stopped" | "superseded" | "reassigned" | "disabled" | "closed" | null;
-export type RowState = "launching" | "running" | "stopping" | "exited" | "collected";
+type RowState = "launching" | "running" | "stopping" | "exited" | "collected";
 
 // A result the runner never wrote, built from the row and the latest checkpoint manifest.
 export type Synthesized =
@@ -41,9 +41,9 @@ export type SandboxEffect =
   | { kind: "remove"; gen: number }
   | { kind: "event"; event: string };
 
-export const MAX_RELAUNCHES = 3;
+const MAX_RELAUNCHES = 3;
 export const queuedExpiryMs = 2 * 60 * 60 * 1000;
-export const stopGraceMs = 15 * 60 * 1000;
+const stopGraceMs = 15 * 60 * 1000;
 
 type Step = { state: SandboxState; effects: SandboxEffect[] };
 const none = (s: SandboxState): Step => ({ state: s, effects: [] });
@@ -112,7 +112,7 @@ function observed(s: SandboxState, view: RunView | undefined, result: Completion
 const isSessionResult = (r: Completion): r is SessionResult => "commits" in r;
 
 export type ItemOwner = { item: "open" | "done" | "abandoned"; live: boolean; assigned: boolean; enabled: boolean };
-export type DesiredRow = { kind: SandboxKind; stopReason: StopReason; deadlineAt: Date | null };
+type DesiredRow = { kind: SandboxKind; stopReason: StopReason; deadlineAt: Date | null };
 
 // Whether a sandbox should be running now. A session follows its work item, never the attempt that launched it, so a
 // retry or contract successor that holds the item keeps the box.
@@ -136,7 +136,7 @@ export function desiredRun(row: DesiredRow, owner: ItemOwner | null, now: Date):
 }
 
 export const CODE_STATUSES = ["done", "checks_failed", "unverified", "uncommitted", "no_changes", "timed_out", "failed", "stopped", "lost"] as const;
-export type CodeStatus = (typeof CODE_STATUSES)[number];
+type CodeStatus = (typeof CODE_STATUSES)[number];
 
 // Done means every declared check passed at the final head on a clean tree [R:core.evidence-bound].
 export function codeStatus(r: SessionResult | Synthesized, declared: EvidenceName[]): CodeStatus {
@@ -157,7 +157,7 @@ export function codeStatus(r: SessionResult | Synthesized, declared: EvidenceNam
 // What a check's own `verdict.json` may say. A recipe that writes none is judged by its exit alone; one that is there but
 // is not this (bad JSON, a link, too large) fails.
 const VerdictFile = z.object({ verdict: z.enum(["pass", "fail"]), ran: z.boolean().optional(), summary: z.string().optional() }).strict();
-export type CheckVerdict = { verdict: "pass" | "fail"; ran: boolean; summary: string };
+type CheckVerdict = { verdict: "pass" | "fail"; ran: boolean; summary: string };
 
 // A check's verdict from its out folder and its exit, never from what it printed. A non-zero exit or a timeout always
 // fails, whatever `verdict.json` says; `verdict.json` can fail a clean exit, or say it had nothing to run (`ran: false`).

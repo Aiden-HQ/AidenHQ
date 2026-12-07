@@ -14,6 +14,7 @@ import type { NetPolicy } from "./netpolicy.ts";
 import { entryField } from "./secret-maps.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { HostRefused, type HostFn, type LiveCall } from "./workers.ts";
+import { errText } from "../kinds/index.ts";
 
 // The kernel's side of a connection credential (Task 6 binds the store): the headers to send for one account.
 // Where a `path_token` connection's token goes in a path (`/bot<token>/getUpdates`, URL-encoded): the kernel fills it, for a
@@ -178,6 +179,9 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ ur
       } else if (before !== "/bot" || !(conn.transport.auth.reads ?? []).includes((after ?? "").replace(/^\//, ""))) {
         refuse(`${bound.connection} declares no read ${after ?? ""}: a token call that is not a declared read is a planned write`);
       }
+      // A read that has a short list of query parameters sends no others (a bare acknowledgement carries no words to anyone).
+      const only = conn.transport.auth.read_queries?.[(after ?? "").replace(/^\//, "")];
+      if (only && [...url.searchParams.keys()].some((k) => !only.includes(k))) refuse(`a read of ${(after ?? "").replace(/^\//, "")} on ${bound.connection} sends only ${only.join(", ")}`);
       if ((a.method !== undefined && a.method !== "GET") || a.graphql || a.body !== undefined || a.body_base64 !== undefined) refuse(`a read on ${bound.connection} is a GET`);
       // A part of an answer could carry part of the token past the redaction: a token request is answered whole.
       if (Object.keys(a.headers ?? {}).some((h) => h.toLowerCase() === "range")) refuse(`a read on ${bound.connection} asks for the whole answer`);
@@ -191,7 +195,7 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ ur
       const need = conn.app && !a.graphql && (method === "GET" || method === "HEAD") ? appNeed(conn, method, url) : undefined;
       const mint = need ? d.mints?.[need.identity] : undefined;
       let minted: { token: string; app: string } | undefined;
-      if (need && mint) minted = await mint.token(need.target, need.permissions).catch((err: unknown) => refuse(`${bound.connection}'s App can't be used: ${err instanceof Error ? err.message : String(err)}`));
+      if (need && mint) minted = await mint.token(need.target, need.permissions).catch((err: unknown) => refuse(`${bound.connection}'s App can't be used: ${errText(err)}`));
       // An App-only connection has no sign-in to fall back on: a read its App can't send is refused.
       if (conn.app?.only && !minted) refuse(need ? `app_required: the ${need.identity} App is not installed on ${need.target}, or is not set up` : `app_required: ${bound.connection} is the ${conn.app.identity ?? "install"} App's alone, and this request is not a repository read it can send`);
       if (minted && need) asApp = { id: minted.app, target: need.target, identity: need.identity };
@@ -339,7 +343,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
       const clean = (t: string) => cut.reduce((x, v) => x.split(v).join("<redacted>").split(encodeURIComponent(v)).join("<redacted>"), t);
       const bytes = a.answer === "base64";
       const res = await d.net.request(r.url, { method: r.method, headers: r.headers, ...(r.body ? { body: r.body } : {}), timeoutMs: remaining(call), maxBytes: bytes ? FILE_MAX : MAX_BODY, signal: e.ctrl.signal }).catch((err: unknown) => {
-        throw new Error(clean(err instanceof Error ? err.message : String(err)));
+        throw new Error(clean(errText(err)));
       });
       if (token && res.status === 206) refuse("a token request is answered whole");
       // Bytes can't be redacted: a file answer that carries the token is refused whole.
@@ -454,7 +458,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
           },
           (err: unknown) => {
             release();
-            if (!call.ended) tell({ closed: err instanceof Error ? err.message : String(err) });
+            if (!call.ended) tell({ closed: errText(err) });
             reject(err instanceof Error ? err : new Error(String(err)));
           },
         );
@@ -478,17 +482,17 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
     try {
       await slot.send(text);
     } catch (err) {
-      refuse(`the websocket is not open: ${err instanceof Error ? err.message : String(err)}`);
+      refuse(`the websocket is not open: ${errText(err)}`);
     }
     return null;
   });
 
-  // The key of the agent a call runs as: a module that keeps something per agent (its own Slack app) knows who is asking, never
+  // The key and name of the agent a call runs as: a module that keeps something per agent (its own Slack app) knows who is asking, never
   // from the call's arguments. Only the attempt's own agent, and only a module that declares nothing it could not already see.
   add("agent.key", z.strictObject({}), () => true, async (call) => {
     const id = call.ref?.agent ?? refuse("only an agent's own call asks who it runs as");
-    const { rows } = await d.store.pool.query("select key from core.agents where workspace_id = $1 and id = $2", [d.ws, id]);
-    return { key: z.string().parse(rows[0]?.key) };
+    const { rows } = await d.store.pool.query("select key, name from core.agents where workspace_id = $1 and id = $2", [d.ws, id]);
+    return { key: z.string().parse(rows[0]?.key), name: z.string().parse(rows[0]?.name) };
   });
   // A short hash of one entry of a map secret (tokens, which are long and random): a module notices that a pasted value changed
   // without ever holding it. null while there is none.

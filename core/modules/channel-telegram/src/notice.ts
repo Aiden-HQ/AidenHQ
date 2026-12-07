@@ -29,14 +29,41 @@ export function sendUnpaired(input: unknown): PlanResult {
   return post("sendMessage", { chat_id: chat, text: UNPAIRED });
 }
 
+// A button's words are what the owner sees and what is sent as their answer: printable ASCII only, so the visible label can't
+// differ from the raw one. A longer or odder option simply gets no button (the numbered list still carries it).
+const LABEL = /^[\x20-\x7E]{1,64}$/;
+const MAX_OPTIONS = 5;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+type Button = { text: string; callback_data: string };
+
+// The decision's own buttons, bound to its id and the first 16 characters of its digest (Telegram's data limit is 64 bytes);
+// with others waiting here too, one more row decides them all.
+function decisionButtons(d: Record<string, unknown>): Button[][] | undefined {
+  if (typeof d.id !== "string" || !UUID.test(d.id) || typeof d.digest !== "string" || !/^[0-9a-f]{16,64}$/.test(d.digest)) return undefined;
+  const bound = `${d.id}:${d.digest.slice(0, 16)}`;
+  const rows: Button[][] = [[{ text: "Approve", callback_data: `d:a:${bound}` }, { text: "Reject", callback_data: `d:r:${bound}` }]];
+  if (typeof d.pending === "number" && d.pending > 1 && d.pending <= 50 && typeof d.before === "number" && Number.isSafeInteger(d.before)) rows.push([{ text: `Approve all ${d.pending}`, callback_data: `D:a:${d.before}:${d.id}` }, { text: `Reject all ${d.pending}`, callback_data: `D:r:${d.before}:${d.id}` }]);
+  return rows;
+}
+
+// A question's options as one-tap answers on the task the notice is about.
+function optionButtons(questions: string[]): Button[][] | undefined {
+  if (!questions.length || questions.length > MAX_OPTIONS || questions.some((q) => !LABEL.test(q.trim()))) return undefined;
+  return questions.map((q, i) => [{ text: q.trim(), callback_data: `o:${i}` }]);
+}
+
 export async function sendNotice(input: unknown, ctx: HostApi): Promise<PlanResult> {
   if (!isMap(input) || typeof input.text !== "string" || !input.text.trim()) throw new Error("a notice carries its text");
   const chat = await ownerChat(ctx);
   const questions = Array.isArray(input.questions) ? input.questions.filter((q): q is string => typeof q === "string") : [];
-  const lines = [input.kind === "alert" ? `🚨 Needs you now\n${input.text}` : input.text, ...questions.map((q, i) => `${i + 1}. ${q}`)];
-  return { requests: [{ method: "POST", path: "/bot<token>/sendMessage", headers: { "content-type": "application/json" }, body: { chat_id: chat, text: fit(lines.join("\n")), disable_web_page_preview: true } }] };
+  const lines = [input.kind === "alert" ? `\u{1F6A8} Needs you now\n${input.text}` : input.text, ...questions.map((q, i) => `${i + 1}. ${q}`)];
+  const text = fit(lines.join("\n"));
+  const rows = isMap(input.decision) ? decisionButtons(input.decision) : typeof input.task === "string" ? optionButtons(questions) : undefined;
+  // Buttons only beside the whole text: a cut notice (the Board holds the rest) carries none.
+  const markup = rows && text === lines.join("\n") ? { reply_markup: { inline_keyboard: rows } } : {};
+  return { requests: [{ method: "POST", path: "/bot<token>/sendMessage", headers: { "content-type": "application/json" }, body: { chat_id: chat, text, disable_web_page_preview: true, ...markup } }] };
 }
 
-export const NOTICE = { type: "object", required: ["kind", "text"], properties: { kind: { type: "string" }, text: { type: "string" }, task: { type: "string" }, questions: { type: "array", items: { type: "string" } } } };
+export const NOTICE = { type: "object", required: ["kind", "text"], properties: { kind: { type: "string" }, text: { type: "string" }, task: { type: "string" }, questions: { type: "array", items: { type: "string" } }, decision: { type: "object" } } };
 export const TYPING = { type: "object", properties: {} };
 export const UNPAIRED_INPUT = { type: "object", required: ["chat_id"], properties: { chat_id: { type: "string" } } };

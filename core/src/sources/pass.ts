@@ -1,7 +1,7 @@
 import { FetchResult, ScopeDecl, StartResult, type AuthNeed, type Cursor, type Envelope, type FetchFrom, type Manifest, type ParsedSourceDecl } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { handler, isEngineControl, type Engine, type StepCtx } from "../engine/index.ts";
-import { refuse, WorkspaceId, type Refusal, type SourceKey } from "../kinds/index.ts";
+import { errText, type Refusal, refuse, type SourceKey, WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { applyEffects, CHUNK, commitPage, disposition, loadScope, subjectOf, transition, type LoadedScope } from "./commit.ts";
 import { fetchFrom, repairSince, required, walkOf, type ScopeEvent, type Walk } from "./decide.ts";
@@ -89,7 +89,6 @@ const keyOf = (src: LoadedSource, account: string, scope: string): SourceKey => 
 // for the connection. The link is what the `needs_authorization` state carries.
 const authorizeUrl = (deps: SourcesDeps, src: LoadedSource, need: AuthNeed): string | undefined =>
   need.url ?? (deps.connectLink ? deps.connectLink(src.connection) : undefined);
-const errText = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 500);
 const HEARTBEAT_MS = 20_000;
 
 // A vendor call may outlast the engine's lease: the run's lease is renewed while it is in flight.
@@ -284,7 +283,7 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
     return { walk, done: page.done, stop: false, rows, ...(page.retryAfterMs === undefined ? {} : { delayMs: page.retryAfterMs }), ...(measured ? { measured } : {}) };
   } catch (err) {
     if (isEngineControl(err)) throw err;
-    return fail(errText(err));
+    return fail(errText(err).slice(0, 500));
   }
 }
 
@@ -422,7 +421,7 @@ export async function reconcileAll(deps: SourcesDeps): Promise<void> {
   const { rows } = await deps.store.pool.query("select workspace_id, source, account from core.source_accounts where live and disconnected_at is null");
   for (const r of rows.map((x) => z.object({ workspace_id: WorkspaceId, source: z.string(), account: z.string() }).parse(x))) {
     if (!deps.source(r.source)) continue;
-    await reconcileScopes(deps, r.workspace_id, r.source, r.account).catch((err: unknown) => console.error(`sources: reconcile of ${r.source}/${r.account} failed`, errText(err)));
+    await reconcileScopes(deps, r.workspace_id, r.source, r.account).catch((err: unknown) => console.error(`sources: reconcile of ${r.source}/${r.account} failed`, errText(err).slice(0, 500)));
   }
 }
 
@@ -473,7 +472,7 @@ async function syncSource(deps: SourcesDeps, ws: WorkspaceId, src: LoadedSource,
         if (reconnected.includes(account)) await resumeAuthorized(deps, ws, source, account);
         continue;
       }
-      const r = await connectAccount(deps, ws, source, account).catch((err: unknown) => refuse("failed", errText(err)));
+      const r = await connectAccount(deps, ws, source, account).catch((err: unknown) => refuse("failed", errText(err).slice(0, 500)));
       if (!r) continue;
       failed.push(`${source}/${account}: ${r.why}`);
       await deps.store.pool.query("update core.source_accounts set disconnected_at = $4 where workspace_id = $1 and source = $2 and account = $3", [ws, source, account, deps.now()]);
@@ -485,7 +484,7 @@ async function syncSource(deps: SourcesDeps, ws: WorkspaceId, src: LoadedSource,
     // Read again just before: an account signed back in while the connects above ran keeps its scopes.
     const current = gone.length ? await signedIn(src.connection) : undefined;
     for (const account of gone.filter((a) => !current?.includes(a))) {
-      const r = await disconnectAccount(deps, ws, source, account).catch((err: unknown) => refuse("failed", errText(err)));
+      const r = await disconnectAccount(deps, ws, source, account).catch((err: unknown) => refuse("failed", errText(err).slice(0, 500)));
       if (r) failed.push(`${source}/${account}: ${r.why}`);
     }
   }

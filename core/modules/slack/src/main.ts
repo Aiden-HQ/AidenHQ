@@ -38,10 +38,17 @@ function postArgs(input: unknown): { channel: string; text: string; thread: stri
   return { channel, text, thread };
 }
 
-function slackPost(input: unknown): PlanResult {
+// The instance's bot posts under the asking agent's own name (`chat:write.customize`), so a summoned or bound reply reads as
+// Aria or the Researcher in the channel. The name is the kernel's, never an argument.
+async function botPost(input: unknown, ctx: HostApi): Promise<PlanResult> {
+  const who = z.object({ name: z.string().min(1) }).safeParse(await ctx.host("agent.key", {}).catch(() => undefined));
+  return slackPost(input, who.success ? who.data.name.slice(0, 80) : undefined);
+}
+
+export function slackPost(input: unknown, username?: string): PlanResult {
   const { channel, text, thread } = postArgs(input);
   const json = { "content-type": "application/json; charset=utf-8" };
-  const post = (to: unknown) => ({ method: "POST", path: "/chat.postMessage", headers: json, body: { channel: to, text, unfurl_links: false, ...(thread ? { thread_ts: thread } : {}) } });
+  const post = (to: unknown) => ({ method: "POST", path: "/chat.postMessage", headers: json, body: { channel: to, text, unfurl_links: false, ...(username ? { username } : {}), ...(thread ? { thread_ts: thread } : {}) } });
   // A user id: Slack opens (or finds) the bot's DM with that person when the write is sent, after review, and the post
   // goes to the conversation it answers with.
   if (channel.startsWith("U")) return { requests: [{ method: "POST", path: "/conversations.open", headers: json, body: { users: channel } }, post({ $ref: "0#/channel/id" })] };
@@ -114,6 +121,26 @@ const alertBlocks = (text: string) => [
   { type: "section", text: { type: "mrkdwn", text: text.slice(0, NOTICE_SECTION_MAX) } },
 ];
 
+// One-tap answers on a notice about a task: its options as buttons, each carrying its label, the task and (for an ask) the wait,
+// which `owner.ts` turns back into the owner's reply on a press. What the owner sees must be what is sent: a label of printable
+// ASCII only (so no look-alike characters), at most Slack's button length, and at most five of them.
+const BUTTON_LABEL = /^[\x20-\x7E]{1,75}$/;
+const TASK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export function tapBlock(questions: string[], task: unknown, wait: unknown): Record<string, unknown> | undefined {
+  if (typeof task !== "string" || !TASK_ID.test(task) || !questions.length || questions.length > 5 || questions.some((q) => !BUTTON_LABEL.test(q.trim()))) return undefined;
+  const primary = questions.findIndex((q) => /\(recommended\)/i.test(q));
+  return {
+    type: "actions",
+    elements: questions.map((q, i) => ({
+      type: "button",
+      action_id: `owner_tap:${i}`,
+      text: { type: "plain_text", text: q.trim() },
+      value: JSON.stringify({ l: q.trim(), t: task, ...(typeof wait === "string" && wait ? { w: wait } : {}) }),
+      ...(i === primary ? { style: "primary" } : {}),
+    })),
+  };
+}
+
 // A notice to the owner's own command channel (the DM the owner paired in), or, when the notice names a thread the owner
 // asked in, there: the reply lands in that conversation, never on the channel's main timeline. Agent text is escaped to a
 // small mrkdwn subset, so it can't form links, mentions or broadcasts; options, when a notice has them, read as a list.
@@ -127,11 +154,14 @@ async function sendNotice(input: unknown, ctx: HostApi): Promise<PlanResult> {
   // Where a notice goes is the kernel's to name for a reply it composes (a system receipt with no attempt). An agent asking
   // for its own notice never picks a destination: its notices reach the owner's command DM, as every agent notice does.
   if (thread !== undefined && ctx.call.ref) throw new Refused("a threaded notice is only the kernel's: an agent's notice goes to the owner's command DM");
-  const to = thread === undefined ? (await ownerOf(ctx)).channel ?? "" : str(a, "channel") ?? "";
-  if (!to) throw new Refused(thread === undefined ? "no owner is paired with the Slack bot yet" : "a threaded notice names no channel");
-  if (!POST_CHANNEL.test(to)) throw new Refused("the notice's channel is not a Slack channel id");
+  const channel = thread === undefined ? (await ownerOf(ctx)).channel ?? "" : str(a, "channel") ?? "";
+  if (!channel) throw new Refused(thread === undefined ? "no owner is paired with the Slack bot yet" : "a threaded notice names no channel");
+  if (!POST_CHANNEL.test(channel)) throw new Refused("the notice's channel is not a Slack channel id");
   if (thread !== undefined && !TS.test(thread)) throw new Refused("the notice's thread is not a Slack message timestamp");
-  const body = a.kind === "alert" ? { channel: to, text, blocks: alertBlocks(text) } : { channel: to, text };
+  // Buttons only beside the whole prompt: a cut-off one (the Board holds the rest) carries none.
+  const taps = text.length <= NOTICE_SECTION_MAX ? tapBlock(questions, a.task, a.wait) : undefined;
+  const shown = [{ type: "section", text: { type: "mrkdwn", text: text.slice(0, NOTICE_SECTION_MAX) } }];
+  const body = a.kind === "alert" ? { channel, text, blocks: [...alertBlocks(text), ...(taps ? [taps] : [])] } : taps ? { channel, text, blocks: [...shown, taps] } : { channel, text };
   return { requests: [{ method: "POST", path: "/chat.postMessage", headers: { "content-type": "application/json; charset=utf-8" }, body: { ...body, unfurl_links: false, unfurl_media: false, ...(thread === undefined ? {} : { thread_ts: thread }) } }] };
 }
 
@@ -314,9 +344,9 @@ export default defineModule({
     legacy_import: legacyImport,
   },
   plans: {
-    slack_bot: { slack_post: slackPost, send_notice: sendNotice, add_reaction: addReaction },
+    slack_bot: { slack_post: botPost, send_notice: sendNotice, add_reaction: addReaction },
     slack_user: { add_reaction: addReaction },
-    slack_app: { post: slackPost, add_reaction: addReaction },
+    slack_app: { post: (i: unknown) => slackPost(i), add_reaction: addReaction },
     slack_config: { create_app: createApp, update_app: updateApp },
   },
   tools: {

@@ -13,7 +13,7 @@ import { reactFor, reactTarget, type LoadedSource, type SourceCalls } from "./pa
 // batch, applies each event's route (claims, holds, dispositions), writes `core.event_routes` and advances its position.
 // Every other subscription reads only up to its position, so a held event is never delivered first.
 
-export type RouterDeps = WorkDeps & {
+type RouterDeps = WorkDeps & {
   store: Store;
   // The loaded source on a connection whose manifest declares `summon` (with its reaction, if it has one: mail has none).
   summonOf(connection: string): { src: LoadedSource; react: string | undefined } | undefined;
@@ -26,7 +26,7 @@ export type RouterDeps = WorkDeps & {
   // its scopes clear an authorization backoff. Absent when no source runs.
   accountsChanged?(tx: Tx, ws: WorkspaceId, connection: string, position: bigint, account?: string): Promise<void>;
 };
-export type SettleDeps = RouterDeps & {
+type SettleDeps = RouterDeps & {
   calls: Pick<SourceCalls, "summonCheck">;
   systemWrite(ws: WorkspaceId, w: { connection: string; tool: string; args: unknown; run: string; name: string }): Promise<ToolResult>;
 };

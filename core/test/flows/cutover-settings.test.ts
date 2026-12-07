@@ -71,6 +71,17 @@ test("settings import only differences", async () => {
   expect((await x.w.q("select 1 from core.revisions")).length).toBe(2);
 });
 
+test("a numeric chat id a legacy list held unquoted is carried as text", async () => {
+  const x = await open({
+    modulesFacts: [moduleFacts("chat", { settings: { chat_exclude_chats: { title: "Excluded", default: [], pattern: "^-?[0-9]{1,20}$" } } })],
+    modules: [{ name: "chat", enabled: true }],
+    instance: "settings:\n  chat_exclude_chats: [12, -100345, '77']\n",
+  });
+  const report = await x.run();
+  expect(await x.w.value("chat_exclude_chats")).toEqual(["12", "-100345", "77"]);
+  expect(report.listed.map((l) => l.ref)).not.toContain("chat_exclude_chats");
+});
+
 test("Slack's events mode is what legacy used: its own slack_events, else legacy's default, Socket Mode", async () => {
   const slack = () => [moduleFacts("slack", { settings: { slack_events: { title: "Slack events", default: "socket", values: ["socket", "http"] } } })];
   const hosted = await open({ modulesFacts: slack(), modules: [{ name: "slack", enabled: true }], instance: "settings:\n  slack_events: http\n" });
@@ -165,14 +176,17 @@ test("slots across the freeze fire exactly once", async () => {
     (await x.w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, key, module) values ($1, $2, $3, '*/30 * * * *', 'UTC', $4, $5, 'kit') returning id", [x.w.ws, a, JSON.stringify({ title: key }), far, key]))[0].id as string;
   const brief = await sched("brief");
   const slow = await sched("slow");
-  const [rBrief, rSlow] = [randomUUID(), randomUUID()];
+  // Legacy's `heartbeat-<agent>` routine is the agent's `<module>.<agent>-check-in` now: its pause carries there.
+  const checkIn = await sched("kit.cron-check-in");
+  const [rBrief, rSlow, rBeat] = [randomUUID(), randomUUID(), randomUUID()];
   await x.w.db.owner.tx(async (tx) => {
-    await tx.query("insert into cutover_pc.routines (id, status) values ($1, 'active'), ($2, 'paused')", [rBrief, rSlow]);
+    await tx.query("insert into cutover_pc.routines (id, status) values ($1, 'active'), ($2, 'paused'), ($3, 'paused')", [rBrief, rSlow, rBeat]);
     await tx.query("insert into cutover_pc.routine_triggers (id, routine_id, kind, enabled, last_fired_at) values ($1, $2, 'schedule', true, $3)", [randomUUID(), rBrief, fired]);
   });
-  write(join(x.root, "config/grants/grants.json"), JSON.stringify({ agents: {}, routine_keys: { [rBrief]: "brief", [rSlow]: "slow" } }));
+  write(join(x.root, "config/grants/grants.json"), JSON.stringify({ agents: {}, routine_keys: { [rBrief]: "brief", [rSlow]: "slow", [rBeat]: "heartbeat-cron" } }));
   await x.run();
   expect((await x.w.q("select paused from core.schedules where id = $1", [slow]))[0].paused).toBe(true);
+  expect((await x.w.q("select paused from core.schedules where id = $1", [checkIn]))[0].paused).toBe(true);
   expect((await x.w.q("select paused from core.schedules where id = $1", [brief]))[0].paused).toBe(false);
   await until("the owed slot files", async () => (await x.w.q("select 1 from core.tasks where title = 'brief'")).length === 1);
   await Bun.sleep(2500);

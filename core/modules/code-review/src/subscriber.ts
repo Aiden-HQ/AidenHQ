@@ -10,6 +10,7 @@ import { readSetting } from "./settings.ts";
 import { LINE, postOf, unplacedOf } from "./post.ts";
 import { headOf, isCall, statusCall, type CallEffect } from "./status.ts";
 import { startQueued, statusFor } from "./runs.ts";
+import { toldAsks, type Comment } from "./asks.ts";
 import { pushRounds, reservedRounds, runHead, runId, settlePost, type Tx } from "./state.ts";
 
 const AGENT = "reviewer-manager";
@@ -247,7 +248,7 @@ function overtaken(events: Delivered[], e: Delivered): boolean {
   });
 }
 
-export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effect | CallEffect)[]> {
+export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effect | CallEffect | Comment)[]> {
   const delivered = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
   const events = delivered.filter((e) => KINDS.has(e.kind));
   const cfg = readConfig(await readSetting(ctx, "code_review"));
@@ -270,8 +271,8 @@ export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effe
   // The batch's last position, a resync's too: the reviews it starts report their outcome on it.
   const last = delivered.at(-1)?.position;
   const started = await startQueued(ctx, last);
-  out.push(...started.posts, ...(await statusFor(ctx, started.heads, last)));
-  return out;
+  // A push superseded a one-off's run: its ask may have settled.
+  return [...out, ...started.posts, ...(await statusFor(ctx, started.heads, last)), ...(await toldAsks(ctx, delivered.map((e) => e.position)))];
 }
 
 /** The mandatory opening reviews this open head's tier names that the PR never had: a settings change adds them, and nothing else would queue them before the next push. */
@@ -285,9 +286,9 @@ async function queueOwedOpening(tx: Tx, entry: Entry | undefined, at: { repo: st
 }
 
 /** The kernel's word on a review post (`call.outcome`, ref = the run): a delivered post marks the run posted, anything else marks it refused with why; the head's status follows. A line comment GitHub refused (422: its path or line isn't on the diff) leaves the review and the other comments standing and goes into a follow-up comment instead. */
-export async function onPostOutcome(input: unknown, ctx: HostApi): Promise<CallEffect[]> {
+export async function onPostOutcome(input: unknown, ctx: HostApi): Promise<(CallEffect | Comment)[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events : [];
-  const out: CallEffect[] = [];
+  const out: (CallEffect | Comment)[] = [];
   for (const e of events) {
     const b = isMap(e) && e.kind === "call.outcome" && isMap(e.body) ? e.body : undefined;
     if (!isMap(e) || !b || typeof b.ref !== "string") continue;
@@ -313,6 +314,8 @@ export async function onPostOutcome(input: unknown, ctx: HostApi): Promise<CallE
     const current = at && at.number > 0 ? await ctx.db.tx((tx) => headOf(tx, at)) : undefined;
     if (at && at.number > 0 && text(e.position)) out.push(...(await statusFor(ctx, current && current !== at.head ? [at, { ...at, head: current }] : [at], text(e.position))));
   }
+  // A one-off ask whose last run this settled tells its asker.
+  out.push(...(await toldAsks(ctx, events.map((e) => (isMap(e) ? text(e.position) : "")).filter(Boolean))));
   return out;
 }
 
