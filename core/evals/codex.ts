@@ -67,16 +67,32 @@ export function codexEval(o: { key: string; image?: string; log?: (msg: string, 
   // Boxes reach the host's listener through Docker Desktop's host address on a Mac, and the bridge's gateway on Linux.
   const hostIp = process.platform === "linux" ? network.gateway : (sh("docker", ["run", "--rm", "--entrypoint", "getent", image, "hosts", "host.docker.internal"]).split(/\s+/)[0] ?? "");
   if (!hostIp) throw new Error("the boxes have no address for this host");
+  const launchers = new Set<ChildProcess>();
+  const dirs = new Set<string>();
+  // An interrupted run (Ctrl-C) unwinds no world: its launchers, the boxes on its network, their volumes and the network go here.
+  const interrupted = () => {
+    for (const p of launchers) p.kill();
+    const boxes = spawnSync("docker", ["ps", "-aq", "--filter", `network=${name}`], { encoding: "utf8" }).stdout.split("\n").filter(Boolean);
+    const volumes = boxes.flatMap((b) => spawnSync("docker", ["inspect", "-f", '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}', b], { encoding: "utf8" }).stdout.split(/\s+/).filter(Boolean));
+    if (boxes.length) spawnSync("docker", ["rm", "-f", ...boxes], { stdio: "ignore" });
+    if (volumes.length) spawnSync("docker", ["volume", "rm", "-f", ...volumes], { stdio: "ignore" });
+    spawnSync("docker", ["network", "rm", name], { stdio: "ignore" });
+    for (const d of dirs) rmSync(d, { recursive: true, force: true });
+    process.exit(130);
+  };
+  for (const sig of ["SIGINT", "SIGTERM"] as const) process.once(sig, interrupted);
 
   return {
     image,
     close() {
+      for (const sig of ["SIGINT", "SIGTERM"] as const) process.off(sig, interrupted);
       spawnSync("docker", ["network", "rm", name], { stdio: "ignore" });
     },
     async world(models) {
       const [kernelPort, controlPort, boxPort] = [await freePort(), await freePort(), await freePort()];
       const state = mkdtempSync(join(tmpdir(), "ahq-eval-launcher-"));
       const data = mkdtempSync(join(tmpdir(), "ahq-eval-data-"));
+      dirs.add(state).add(data);
       const key = randomBytes(24).toString("hex");
       writeFileSync(join(state, "key"), key, { mode: 0o600 });
       const boxUrl = `http://${hostIp}:${boxPort}`;
@@ -100,6 +116,7 @@ export function codexEval(o: { key: string; image?: string; log?: (msg: string, 
         stdio: ["ignore", "ignore", err],
       });
       closeSync(err);
+      launchers.add(proc);
       const deadline = Date.now() + 30_000;
       while (!(await fetch(`http://127.0.0.1:${controlPort}/health`).then((r) => r.ok, () => false))) {
         if (Date.now() > deadline || proc.exitCode !== null) {
@@ -138,6 +155,9 @@ export function codexEval(o: { key: string; image?: string; log?: (msg: string, 
         },
         async close(boxes) {
           proc.kill();
+          launchers.delete(proc);
+          dirs.delete(state);
+          dirs.delete(data);
           for (const b of boxes) {
             const ids = spawnSync("docker", ["ps", "-aq", "--filter", `label=${LABEL.sandbox}=${b.id}`], { encoding: "utf8" }).stdout.split("\n").filter(Boolean);
             if (ids.length) spawnSync("docker", ["rm", "-f", ...ids], { stdio: "ignore" });

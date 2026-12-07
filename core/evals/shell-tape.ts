@@ -11,7 +11,29 @@ import { commands } from "./tool-map.ts";
 // unrecorded read.
 
 type ShellAnswer = { how: "served" | "skill" | "missed"; exit: number; output: string };
-const same = (cmd: string) => cmd.replace(/\s+/g, " ").trim();
+/** A command with white space outside quotes collapsed: what is inside quotes is an argument, kept as written. */
+export function same(cmd: string): string {
+  let out = "";
+  let quote = "";
+  for (let i = 0; i < cmd.length; i++) {
+    const c = cmd[i] ?? "";
+    if (quote) {
+      if (c === "\\" && quote === '"' && i + 1 < cmd.length) out += c + (cmd[++i] ?? "");
+      else out += c;
+      if (c === quote) quote = "";
+    } else if (/\s/.test(c)) {
+      if (!out.endsWith(" ")) out += " ";
+    } else {
+      if (c === "'" || c === '"') quote = c;
+      else if (c === "\\" && i + 1 < cmd.length) {
+        out += c + (cmd[++i] ?? "");
+        continue;
+      }
+      out += c;
+    }
+  }
+  return out.trim();
+}
 const cmdOf = (args: unknown) => (typeof args === "object" && args !== null && "cmd" in args ? String(args.cmd) : "");
 export const NOT_RECORDED = "not_recorded: the replay has no recording of this command (a limit of the replay, not of the agent)\n";
 

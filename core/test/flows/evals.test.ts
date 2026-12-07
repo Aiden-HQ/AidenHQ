@@ -10,7 +10,7 @@ import { beyond, evalModels, offered, runEval } from "../../evals/run.ts";
 import { effectHolds, intakeReferences, scoreIntake, type ItemRef } from "../../evals/score.ts";
 import { byOperator, deployOf, evalDatabases, latestWarehouse, tablesOf, replayAiden, replayIntake, type IntakeReplay } from "../../evals/tape.ts";
 import { action, coverage, effectful, SAME_ANSWER, sideEffect, toolMap } from "../../evals/tool-map.ts";
-import { NOT_RECORDED, recordedRun, tapeShell } from "../../evals/shell-tape.ts";
+import { NOT_RECORDED, recordedRun, same, tapeShell } from "../../evals/shell-tape.ts";
 import { sessionToolTimes } from "../../evals/codex.ts";
 import type { SkillIndex } from "../../src/loop/index.ts";
 import { OPENROUTER_PICKS } from "../../src/models/index.ts";
@@ -989,6 +989,12 @@ test("the Codex runtime's shell answers from the tape and the agent's skill file
   expect(coverage(t)).toEqual({ complete: false, unmapped: ["shell:ls"] });
   expect(coverage(t, { shell: true })).toEqual({ complete: true, unmapped: [] });
   expect(coverage([{ tool: "shell", args: { cmd: "gh api -X POST repos/o/r/issues -f title=x" } }], { shell: true }).complete).toBe(false);
+  // Any `gh` command but a known read, wherever it sits in the line: its write would replay unrecorded.
+  expect(coverage([{ tool: "shell", args: { cmd: "ls; GH_REPO=o/r gh pr comment 42 --body 'ok'" } }], { shell: true })).toEqual({ complete: false, unmapped: ["shell:gh"] });
+  expect(coverage([{ tool: "shell", args: { cmd: "cd /w && gh pr view 42 --json title | jq .title" } }], { shell: true }).complete).toBe(true);
+  // White space inside quotes is part of an argument; outside, it is not.
+  expect(same("rg  -F 'error  code'   log.txt ")).toBe("rg -F 'error  code' log.txt");
+  expect(same('echo "a  \\"b  c"')).toBe('echo "a  \\"b  c"');
 });
 
 test("Codex's time per tool call is read from its session log, each call's begin to its end", () => {

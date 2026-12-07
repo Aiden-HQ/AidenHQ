@@ -344,13 +344,22 @@ export const action = (tool: string, args: unknown) => {
   return `${name} ${(typeof args === "string" ? args : JSON.stringify(args ?? {})).slice(0, 300)}`;
 };
 
+/** A shell line with a `gh` command that is not a read a github tool answers (a write, or one the map does not know). */
+function ghNotRead(cmd: string): boolean {
+  return commands(cmd).some((c) => {
+    const first = (c[0] === "|" ? c.slice(1) : c).find((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w));
+    return first === "gh" && simpleMap(c)?.kind !== "shell_read";
+  });
+}
+
 /** Whether a tape is fully served in the new core: every call is mapped. Lists what is not, by legacy tool. With `shell` (an
- * agent with a shell, as on the Codex runtime), legacy shell work is answered from its recording (shell-tape.ts); a `gh` write
- * still is not. */
+ * agent with a shell, as on the Codex runtime), legacy shell work is answered from its recording (shell-tape.ts); a `gh`
+ * command other than a known read still is not, since a replayed write would never be recorded as one. */
 export function coverage(tape: readonly { tool: string; args: unknown }[], o: { shell?: boolean } = {}): { complete: boolean; unmapped: string[] } {
   const unmapped = tape.flatMap((c) => {
     const m = toolMap(c.tool, c.args);
-    if (o.shell && m.kind === "unmapped" && c.tool === "shell" && m.why !== "shell:gh_write") return [];
+    if (o.shell && c.tool === "shell" && ghNotRead(typeof c.args === "object" && c.args !== null && "cmd" in c.args ? String(c.args.cmd) : "")) return ["shell:gh"];
+    if (o.shell && m.kind === "unmapped" && c.tool === "shell") return [];
     return m.kind === "unmapped" ? [m.why] : [];
   });
   return { complete: unmapped.length === 0, unmapped };
