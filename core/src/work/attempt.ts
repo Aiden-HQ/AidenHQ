@@ -58,7 +58,8 @@ export type AttemptCtx = {
   // Closes another task (its own closes through the body's `close`, at finish).
   close(name: string, task: TaskId, status: "done" | "cancelled"): Promise<void>;
   // `priority`: set in the same transaction through the Board's own `plan`, so the task never shows without it.
-  createTask(name: string, b: Omit<NewTask, "parent"> & { priority?: Priority }): Promise<TaskId>;
+  // `parent`: the task it is filed under (default this task).
+  createTask(name: string, b: Omit<NewTask, "parent"> & { priority?: Priority; parent?: TaskId }): Promise<TaskId>;
   // A self-task under `on` (default this task), due at `due`, that reports the note there and closes itself.
   remind(name: string, b: { due: Date; note: string; body: string; on?: TaskId; check: TaskId }): Promise<TaskId>;
   // A timed wake of this task: at `due` its agent runs again on it with the note as input. False when one is already armed for that minute.
@@ -269,9 +270,9 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
               await comment(w, target, { body: text, by: actor, effect: key(`comment:${name}`) });
               return startsWork(w, target, i.agent);
             }),
-          createTask: (name, { priority, ...b }) =>
+          createTask: (name, { priority, parent, ...b }) =>
             local(`createTask:${name}`, async (w) => {
-              const id = await createTask(w, { ...b, parent: i.task, by: actor, authority: ref.authority, effect: key(`createTask:${name}`), route: true });
+              const id = await createTask(w, { ...b, parent: parent ?? i.task, by: actor, authority: ref.authority, effect: key(`createTask:${name}`), route: true });
               if (priority) {
                 const r = await plan(w, id, { priority }, actor);
                 if ("code" in r) throw new Error(`task ${id}: ${r.why}`);
