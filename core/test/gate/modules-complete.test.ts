@@ -127,6 +127,9 @@ const LANDED = new Set<string>([
   // Task 4
   "aria",
   "meetings",
+  // Task 6
+  "ai-reviewer",
+  "code-review",
   // Task 8
   "security",
   "ci",
