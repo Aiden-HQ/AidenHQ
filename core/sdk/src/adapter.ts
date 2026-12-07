@@ -16,6 +16,33 @@ export const STATUS_TOOL = "aidenhq_status";
 /** The reserved read tool that names the account the adapter is signed in as now: `{ account: string | null }`. */
 export const ACCOUNT_TOOL = "aidenhq_account";
 export const AccountAnswer = z.strictObject({ account: z.string().nullable() });
+// Pairing: how the owner links their own account to an adapter (a QR scanned in the vendor's app, a code typed there, a
+// two-step password). The adapter owns the vendor's session; the kernel only relays these calls, so a login code or
+// password goes to the adapter and nowhere else. They are reserved tool names, never in a manifest's tool lists, so no agent reaches them.
+export const PAIR_START_TOOL = "aidenhq_pair_start";
+export const PAIR_STATUS_TOOL = "aidenhq_pair_status";
+export const PAIR_SUBMIT_TOOL = "aidenhq_pair_submit";
+export const PAIR_CANCEL_TOOL = "aidenhq_pair_cancel";
+/** The adapter signs the account out at the vendor and forgets the session. */
+export const UNPAIR_TOOL = "aidenhq_unpair";
+/** What the owner is to do next: scan `value` as a QR code, type `value` in the vendor's app, or give the password. */
+export const PairStep = z.strictObject({ kind: z.enum(["qr", "code", "password_needed"]), value: z.string().max(4096).optional(), label: z.string().max(200).optional(), hint: z.string().max(200).optional() });
+export type PairStep = z.infer<typeof PairStep>;
+/** `phone`: link by a code typed in the vendor's app for this number, instead of a QR code. */
+export const PairStartArgs = z.strictObject({ phone: z.string().min(1).max(20).optional() });
+/** `expires_in` seconds the step stays good, `interval` seconds between status reads. */
+export const PairStarted = PairStep.extend({ expires_in: z.number().int().positive().optional(), interval: z.number().int().positive().optional() });
+export type PairStarted = z.infer<typeof PairStarted>;
+export const PairStatus = z.strictObject({
+  state: z.enum(["waiting", "linked", "failed"]),
+  /** While waiting: the current step (a QR code refreshes; after a wrong password the step asks again and `why` says so). */
+  step: PairStep.optional(),
+  /** Once linked: the same account `aidenhq_account` answers. */
+  account: z.string().optional(),
+  why: z.string().max(500).optional(),
+});
+export type PairStatus = z.infer<typeof PairStatus>;
+export const PairSubmitArgs = z.strictObject({ value: z.string().min(1).max(256) });
 /** How long an authorization stays valid, in milliseconds. */
 export const SEND_AUTH_TTL_MS = 300_000;
 // Room for every field at its limit, the signature in 4-byte characters, after base64url.

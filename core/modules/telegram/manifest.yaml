@@ -53,6 +53,8 @@ connections:
       telegram_block_user:
         none: blocks a sender; it sends no message
     attests: true
+signins:
+  - { id: telegram, label: Telegram, connection: telegram_account, route: {}, missing: "The agents can't read or send your Telegram until it is linked.", stopped: "The agents can't reach your Telegram.", disconnect: true }
 settings:
   telegram_muted:
     title: Muted chats
