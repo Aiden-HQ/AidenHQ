@@ -15,7 +15,7 @@ import { deliverOnce, z } from "@aidenhq/core-sdk";
 import { repairConflict } from "./repair.ts";
 import { ASSIGN, carryVerify, carryWhy, DISMISS, isMember, MERGE, NOTE, readFacts, RERUN, RESOLVE_THREAD, RETARGET, RETITLE, UPDATE_BRANCH, workflowRun, type Facts } from "./codehost.ts";
 import { parseEvent, prsOf, type Ev } from "./events.ts";
-import { decide, HELD, PAUSED, statusLine, wantedAll, type Ask, type Book, type Decision, type Fix, type HoldKind } from "./round.ts";
+import { decide, HELD, PAUSED, statusLine, wantedAll, type Ask, type Book, type Decision, type Fix } from "./round.ts";
 import { effective, type Settings } from "./settings.ts";
 
 export type Query = HostApi["db"]["query"];
@@ -62,7 +62,7 @@ const RowSchema = z.object({
   author: z.string().nullable(),
   said: z.string().nullable(),
   saying: z.string().nullable(),
-  held_kind: z.string().nullable(),
+  held_kind: z.enum(["cap", "stall", "fork"]).nullable().catch(null),
   retargeted: z.boolean(),
   carry_head: z.string().nullable(),
   held_for: z.string().nullable(),
@@ -406,10 +406,11 @@ function askEffect(e: Ev, n: number, f: Facts, d: Extract<Decision, { kind: "ask
 async function note(q: Query, e: Ev, n: number, r: Row, d: Decision | { kind: "stopped" }): Promise<Effect[]> {
   // A PR still held says why, again if the post of that note failed (the hold itself is decided once).
   const heldAgain = d.kind === "idle" && r.state === "held" && r.held_why !== null && r.held_kind !== null;
+  const heldLine = r.held_for === "reapprove" ? statusLine({ kind: "reapprove" }) : r.held_kind !== null ? statusLine({ kind: "hold", hold: r.held_kind, why: r.held_why ?? "" }) : undefined;
   if (!member(r) && d.kind !== "hold" && !heldAgain) return [];
   // The hand-off line once, and again only when Ship works a PR it had said was held or paused.
   const resumed = r.saying === null && (r.said === null || r.said === PAUSED || r.said.startsWith(HELD));
-  const line = heldAgain ? statusLine({ kind: "hold", hold: r.held_kind as HoldKind, why: r.held_why ?? "" }) : (statusLine(d) ?? (resumed && member(r) && r.state !== "held" ? statusLine({ kind: "adopted" }) : undefined));
+  const line = heldAgain ? heldLine : (statusLine(d) ?? (resumed && member(r) && r.state !== "held" ? statusLine({ kind: "adopted" }) : undefined));
   if (!line || line === r.said || line === r.saying) return [];
   const ref = noteRef(e.repo, n);
   await q("update adoptions set saying = $3, saying_ref = $4, saying_at = now() where repo = $1 and number = $2", [e.repo.toLowerCase(), n, line, ref]);

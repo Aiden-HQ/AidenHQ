@@ -45,7 +45,7 @@ export type Book = {
   /** How long ago the current head was first seen. */
   headAgeMs: number;
 };
-export type HoldKind = "cap" | "stall" | "fork";
+type HoldKind = "cap" | "stall" | "fork";
 export type Decision =
   | { kind: "idle"; why: string }
   | { kind: "done" }

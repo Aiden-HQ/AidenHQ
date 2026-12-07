@@ -3,7 +3,9 @@ import { expect, test } from "bun:test";
 import { syncAccounts, type LoadedSource, type SourcesDeps } from "../../src/sources/index.ts";
 import { world } from "../fixture.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
-import { memVault, testDecl } from "../sources-fixture.ts";
+import type { ModuleHost } from "../../src/modhost/index.ts";
+import { hostSources } from "../../src/runtime/sources.ts";
+import { memVault, sourcesDb, testDecl } from "../sources-fixture.ts";
 
 // More account syncs at once than the store's pool holds connections (pg's default, 10): each must finish, and the
 // source's accounts end as one connected account.
@@ -118,5 +120,32 @@ test("a saved sign-in clears a run of refusals before it reaches the bound", asy
     expect(new Date((await state()).next_at).getTime()).toBeLessThanOrEqual(Date.now());
   } finally {
     await w.close();
+  }
+}, 60_000);
+
+// A source whose `decl` call failed (a worker still starting) is left out and its module named, so the runtime reads it again.
+test("a failed source declaration names its module and loads on the next read", async () => {
+  const s = await sourcesDb();
+  try {
+    let up = false;
+    const host = {
+      registry: { modules: new Map([["test", { name: "test", manifest: { sources: { test: { connection: "test" } } } }]]) },
+      workers: { invoke: async () => (up ? { ok: true, value: { decl: testDecl() } } : { ok: false, error: "worker_restarted", why: "worker restarted" }) },
+    } as unknown as ModuleHost;
+    const failed = new Set<string>();
+    const quiet = console.error;
+    console.error = () => undefined;
+    try {
+      expect(await hostSources(host, s.deps, s.ws, undefined, failed)).toEqual([]);
+    } finally {
+      console.error = quiet;
+    }
+    expect([...failed]).toEqual(["test"]);
+    up = true;
+    failed.clear();
+    expect((await hostSources(host, s.deps, s.ws, ["test"], failed)).map((l) => l.decl.name)).toEqual(["test"]);
+    expect(failed.size).toBe(0);
+  } finally {
+    await s.close();
   }
 }, 60_000);

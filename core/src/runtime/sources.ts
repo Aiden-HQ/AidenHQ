@@ -60,8 +60,9 @@ export function workerSourceCalls(host: ModuleHost): SourceCalls {
 }
 
 // Every source a loaded module declares, read through its `decl` op (untrusted: `applySchema` validates it) and applied.
-// A module whose declaration is refused is logged and left out; the rest load.
-export async function hostSources(host: ModuleHost, schema: SchemaDeps, ws: WorkspaceId, only?: string[]): Promise<LoadedSource[]> {
+// A source whose declaration fails is logged and left out; the rest load. `failed` collects the modules that had one fail, so the
+// caller can read them again (a worker's slow first start must not leave a source unloaded until the next restart).
+export async function hostSources(host: ModuleHost, schema: SchemaDeps, ws: WorkspaceId, only?: string[], failed?: Set<string>): Promise<LoadedSource[]> {
   const out: LoadedSource[] = [];
   for (const m of host.registry.modules.values()) {
     if (only && !only.includes(m.name)) continue;
@@ -74,6 +75,7 @@ export async function hostSources(host: ModuleHost, schema: SchemaDeps, ws: Work
         out.push(loadedSource(m.name, entry, decl, r.listen));
       } catch (err) {
         console.error(`sources: module ${m.name} source ${name} not loaded`, errText(err));
+        failed?.add(m.name);
       }
     }
   }
