@@ -893,14 +893,15 @@ export class Workspace {
     await this.assertNoneMissing(threadId, messageIds);
     // A thread already back in the Inbox (Gmail returns a replied thread to it) needs no write: report the restore as done. Out of
     // Trash alone is not enough, since an archived thread has neither label and still needs INBOX; an unreadable label keeps the write.
-    let outOfTrash = true;
+    let inTrash = false;
     let inInbox = false;
-    for (let i = 0; i < messageIds.length && outOfTrash && !inInbox; i += THREAD_META_BATCH) {
+    for (let i = 0; i < messageIds.length && !inTrash; i += THREAD_META_BATCH) {
       const labels = await Promise.all(messageIds.slice(i, i + THREAD_META_BATCH).map((id) => this.gmailMessage(id, "metadata")));
-      outOfTrash = labels.every((m) => m?.labelIds !== undefined && !m.labelIds.includes("TRASH"));
-      inInbox = labels.some((m) => (m?.labelIds ?? []).includes("INBOX"));
+      // Every batch is read: a later message still in Trash (or with an unreadable label) keeps the write.
+      inTrash = labels.some((m) => m?.labelIds === undefined || m.labelIds.includes("TRASH"));
+      inInbox ||= labels.some((m) => (m?.labelIds ?? []).includes("INBOX"));
     }
-    if (outOfTrash && inInbox) return { thread_id: threadId, untrashed: true };
+    if (!inTrash && inInbox) return { thread_id: threadId, untrashed: true };
     await this.g.request("POST", `${GMAIL}/threads/${encodeURIComponent(threadId)}/modify`, {}, { removeLabelIds: ["TRASH"], addLabelIds: ["INBOX"] });
     return { thread_id: threadId, untrashed: true };
   }

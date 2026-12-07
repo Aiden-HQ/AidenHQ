@@ -616,6 +616,26 @@ describe("Gmail writes", () => {
     expect(writes[0]!.body).toEqual({ removeLabelIds: ["TRASH"], addLabelIds: ["INBOX"] });
   });
 
+  it("untrashes when a later batch still holds a message in Trash, though an earlier one is back in the Inbox", async () => {
+    // The Inbox in one batch does not prove the whole thread is out of Trash: every batch is read before the write is skipped.
+    const ids = Array.from({ length: 11 }, (_, i) => `m${i + 1}`);
+    const g = google({ [`GET ${GM}/messages`]: { messages: ids.map((id) => ({ id, threadId: "t1" })) }, [`GET ${GM}/threads/t1`]: { messages: ids.map((id) => ({ id })) }, [`POST ${GM}/threads/t1/modify`]: {} });
+    const impl = (async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname.startsWith(`${GM}/messages/m`)) {
+        g.calls.push({ method: init?.method ?? "GET", url });
+        const idx = Number(url.pathname.split("m").at(-1));
+        return Response.json({ id: `m${idx}`, threadId: "t1", labelIds: idx === 11 ? ["TRASH"] : ["INBOX"] });
+      }
+      return g.impl(input as string, init);
+    }) as typeof fetch;
+    const ws = new MultiWorkspace(creds(), "primary", impl);
+
+    expect(await ws.gmailUntrash("t1", ids)).toMatchObject({ thread_id: "t1", untrashed: true });
+    const writes = g.calls.filter((c) => c.method === "POST");
+    expect(writes.map((c) => c.url.pathname)).toEqual([`${GM}/threads/t1/modify`]);
+  });
+
   it("refuses an untrash when an id the caller read is gone from both id sources", async () => {
     const g = google({
       ...search("m1"),
