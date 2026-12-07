@@ -183,14 +183,20 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
         await legacy.delete(recOf(s));
         await finish(d, s);
         break;
-      case "rolled_back":
-        await core.stop();
+      case "rolled_back": {
         // Only what this attempt may have changed is undone: a reset needs the database up, which an untouched one need not be.
-        if (s.last === "ingress_stopped" || s.last === "verified") await legacy.resetWarehouse(recOf(s));
-        if (s.last === "frozen" || s.last === "imported" || s.last === "ingress_stopped" || s.last === "verified") await legacy.resetPaperclip(recOf(s), pgImage(s));
-        await legacy.freeze(false);
-        await legacy.restore(recOf(s));
+        const late = s.last === "ingress_stopped" || s.last === "verified";
+        const paperclip = late || s.last === "frozen" || s.last === "imported";
+        const undo: [string, () => Promise<unknown>][] = [["stopping the new core", () => core.stop()]];
+        if (late) undo.push(["resetting the warehouse", () => legacy.resetWarehouse(recOf(s))]);
+        if (paperclip) undo.push(["resetting Paperclip", () => legacy.resetPaperclip(recOf(s), pgImage(s))]);
+        undo.push(["lifting the freeze", () => legacy.freeze(false)], ["restarting legacy", () => legacy.restore(recOf(s))]);
+        // Every step runs even when one before it failed: one failure never leaves legacy frozen or stopped.
+        const failed: string[] = [];
+        for (const [what, run] of undo) await run().catch((e: unknown) => void failed.push(`${what}: ${why(e)}`));
+        if (failed.length) return { ok: false, why: failed.join("; ") };
         break;
+      }
     }
     return { ok: true };
   } catch (e) {

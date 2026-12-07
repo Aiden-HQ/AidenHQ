@@ -271,6 +271,27 @@ describe("cutover", () => {
     });
   }
 
+  test("a failing rollback step still lifts the freeze and restarts legacy", async () => {
+    const t = setup();
+    t.w.fail["core.prepared"] = "gate closed";
+    t.w.fail["core.stop"] = "docker is away";
+    const s = await cutover(t.deps(), ROOT, opts);
+    expect(s.phase).toBe("failed_hard");
+    expect(s.why).toContain("stopping the new core: docker is away");
+    expect(t.w.legacy.frozen).toBe(false);
+    expect(t.w.legacy.units.find((u) => u.name === "aidenhq-kernel.service")).toMatchObject({ enabled: true, active: true });
+  });
+
+  test("a core laid out by a failed installed step is this cutover's to drop on the next attempt", async () => {
+    const t = setup();
+    t.w.fail["core.startHeld"] = "no";
+    await cutover(t.deps(), ROOT, opts);
+    delete t.w.fail["core.startHeld"];
+    const s = await cutover(t.deps(), ROOT, opts);
+    expect(s).toMatchObject({ phase: "good", settled: true });
+    expect(t.w.core.discards).toBe(1);
+  });
+
   test("rollback leaves one consumer: no new-core container runs and no account is live", async () => {
     const t = setup();
     t.w.fail["core.prepared"] = "gate closed";
