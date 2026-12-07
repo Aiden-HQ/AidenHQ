@@ -206,7 +206,7 @@ test("a standing run that runs past midnight is charged against the new day's sp
   const ref = { ws: x.ws, id: env.id };
   // It was reserved on an earlier day, which spent $9.50 of the $10 cap; the day it is charged on has spent none.
   await x.db.owner.tx(async (tx) => {
-    await tx.query("update core.spend set since = now() - interval '3 days' where id = $1", [env.id]);
+    await tx.query("update core.spend set since = now() - interval '3 days', at = now() - interval '3 days' where id = $1", [env.id]);
     await tx.query("insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, cost_usd, at) values ($1, 'run-1', 'earlier', 'earlier', 1, 'settled', 9.5, 9.5, now() - interval '2 days')", [x.ws]);
   });
   await x.child(ref, 4, limits);
