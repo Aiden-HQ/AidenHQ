@@ -73,6 +73,21 @@ export function mirrorTags(indexJson: string): string[] {
   }
 }
 
+/** The `RepoTags` of a classic `manifest.json` (a docker save's own list). */
+export function classicTags(manifestJson: string): string[] {
+  try {
+    const list: unknown = JSON.parse(manifestJson);
+    const names: string[] = [];
+    for (const m of Array.isArray(list) ? list : []) {
+      const tags: unknown = typeof m === "object" && m !== null && "RepoTags" in m ? m.RepoTags : null;
+      if (Array.isArray(tags)) for (const t of tags) if (typeof t === "string") names.push(t);
+    }
+    return names;
+  } catch {
+    return [];
+  }
+}
+
 /** The image archives of a mirror (`<dir>/images/*.tar`, `docker save` output), in name order. */
 export const imageArchives = (dir: string): string[] => {
   const images = join(dir, "images");

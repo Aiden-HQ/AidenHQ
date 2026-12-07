@@ -14,7 +14,7 @@ import { seedSecrets } from "./seed.ts";
 import apparmor from "./profiles/aidenhq-kernel.apparmor" with { type: "text" };
 import seccomp from "./profiles/kernel.seccomp" with { type: "text" };
 import computerNetScript from "../../launcher/computer-net.sh" with { type: "text" };
-import { imageArchives, mirrorTags } from "./mirror.ts";
+import { classicTags, imageArchives, mirrorTags } from "./mirror.ts";
 import type { Host } from "./run.ts";
 
 export type Result = { code: number; out: string; err: string };
@@ -160,13 +160,17 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
       // Room first (a load must not eat the reserve the database needs), and only archives that name nothing but `:mirror` tags: a
       // load would otherwise move any tag on this host to the archive's image.
       const need = archives.reduce((n, f) => n + statSync(f).size, 0);
+      // Where Docker keeps image data (the daemon's root), not the updater's own directory.
+      const root = (await run(["docker", "info", "-f", "{{.DockerRootDir}}"], { timeoutMs: 15_000 })).out.trim();
       mkdirSync(paths.data, { recursive: true });
-      const fs = statfsSync(paths.data);
+      const fs = statfsSync(root && existsSync(root) ? root : paths.data);
       const d = { free: fs.bavail * fs.bsize, total: fs.blocks * fs.bsize };
       if (d.free < need + (o.mirrorReserve ?? Math.max(15_000_000_000, Math.ceil(d.total / 10)))) throw new Error(`not enough disk to load the mirror's images: ${d.free} bytes free, ${need} needed plus the reserve`);
       for (const archive of archives) {
+        // Both tag lists a loader may read (the containerd store's index.json, the classic loader's manifest.json) must name only mirror tags.
         const listed = await ok(["tar", "-xOf", archive, "index.json"], `reading ${archive}`);
-        const names = mirrorTags(listed.out);
+        const classic = await run(["tar", "-xOf", archive, "manifest.json"]);
+        const names = [...mirrorTags(listed.out), ...(classic.code === 0 ? classicTags(classic.out) : [])];
         if (!names.length || names.some((n) => !n.endsWith(":mirror"))) throw new Error(`${archive} names ${names.join(", ") || "no image"}: a mirror archive may carry only <repository>:mirror tags`);
         await ok(["docker", "load", "-i", archive], `loading ${archive}`);
       }

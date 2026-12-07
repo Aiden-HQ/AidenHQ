@@ -166,7 +166,8 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
       // Offline (`--mirror`): no apt source and no vendor key can be reached, so the pinned packages must already be installed.
       if (o.mirror) {
         // Docker, runsc and tailscale at the pinned versions; the base tools in any version. A held package ("hi") counts as installed.
-        const wanted: [string, string | null][] = [...Object.keys(rel.base ?? {}).map((k): [string, null] => [k, null]), ...Object.entries(rel.apt), ["runsc", pins.apt.runsc], ...(o.tailscale !== false ? [["tailscale", pins.apt.tailscale] as [string, string]] : [])];
+        const wanted: [string, string | null][] = [...Object.keys(rel.base ?? {}).map((k): [string, null] => [k, null]), ...Object.entries(rel.apt), ["runsc", pins.apt.runsc]];
+        if (o.tailscale !== false) wanted.push(["tailscale", pins.apt.tailscale]);
         const missing: string[] = [];
         for (const [pkg, version] of wanted) {
           const r = await o.run(["dpkg-query", "-W", "-f", "${db:Status-Abbrev}|${Version}", pkg]);
