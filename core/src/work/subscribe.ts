@@ -28,6 +28,8 @@ export type ConsumerPorts = {
   workspace?: WorkspaceId;
   // The module that declares a source connection: its own subscribers read it without a grant.
   ownerOf?(connection: string): string | undefined;
+  // The module that declares a setting: only it is told of that setting's changes (`settings.changed`).
+  settingOwner?(key: string): string | undefined;
 };
 
 // What a module subscriber may return: a closed union, every member bound to the position of the event that caused it,
@@ -38,7 +40,8 @@ export const Effect = z.discriminatedUnion("kind", [
   // subscription when it names none.
   z.strictObject({ kind: z.literal("enqueue"), position, agent: z.string().min(1), task: TaskId.optional(), routine: z.string().min(1).optional(), body: z.unknown() }),
   // `prefer: "fleet_ops"`: the agent of the module providing fleet_ops (the settler) while one is on, else `agent`.
-  z.strictObject({ kind: z.literal("create_task"), position, agent: z.string().min(1), prefer: z.literal("fleet_ops").optional(), title: z.string().min(1).max(500), body: z.string().max(100_000).optional(), markers: z.array(z.string().min(1).max(500)).max(20).optional() }),
+  // `once`: filed only if no task, in any status, already carries one of its markers.
+  z.strictObject({ kind: z.literal("create_task"), position, agent: z.string().min(1), prefer: z.literal("fleet_ops").optional(), title: z.string().min(1).max(500), body: z.string().max(100_000).optional(), markers: z.array(z.string().min(1).max(500)).max(20).optional(), once: z.literal(true).optional() }),
   z.strictObject({ kind: z.literal("comment"), position, task: TaskId, body: z.string().min(1).max(100_000) }),
   // The owner's own reply from a source (a Slack tap), authored as the event's attested owner: refused unless that event
   // carries owner authority. With `wait`, it answers only that wait while the task still waits on it; without, it never
@@ -95,6 +98,11 @@ const BATCH = 100;
 // verdict only: its record is read through `checks.result`, by the module that started it), and a host service that stopped
 // (`host.alert`: its text and severity, which monitoring files for the fleet's operator).
 const PUBLIC_CORE = new Set(["task.created", "task.assigned", "task.done", "task.cancelled", "check.finished", "host.alert"]);
+// A module subscription naming `core` also reads `settings.changed`, narrowed to the setting keys that module declares
+// (`{ revision, keys }`); a change to none of them does not reach it. Agents' subscriptions never read it.
+const SETTINGS_CHANGED = "settings.changed";
+const SETTING = "setting:";
+const Changed = z.object({ revision: z.unknown(), subjects: z.array(z.string()) });
 // A module's reply, stop and call receipts reach only that module's own subscriptions.
 const RECEIPT = "reply.outcome";
 const STOP_RECEIPT = "stop.outcome";
@@ -312,6 +320,14 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     return agent?.rowCount ? readable(tx, ws, AgentId.parse(agent.rows[0]?.id), connection, null) : false;
   };
 
+  // A `settings.changed` body as one module reads it: only the keys it declares, or undefined when none changed.
+  const ownSettings = (body: unknown, module: string): { revision: unknown; keys: string[] } | undefined => {
+    const b = Changed.safeParse(body);
+    if (!b.success) return undefined;
+    const keys = b.data.subjects.filter((k) => k.startsWith(SETTING)).map((k) => k.slice(SETTING.length)).filter((k) => ports.settingOwner?.(k) === module);
+    return keys.length ? { revision: b.data.revision, keys } : undefined;
+  };
+
   const moduleEvents = async (tx: Tx, ws: WorkspaceId, s: { filter: Selector; module: string }, rows: Logged[]): Promise<Delivered[]> => {
     const routes = await routesOf(tx, ws, rows);
     const originals = await originalsOf(tx, ws, rows);
@@ -323,11 +339,13 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       const copy = e.source.startsWith(RELEASE);
       if (copy && routes.get(e.position) !== "released") continue;
       if (receipt(e) && e.source !== s.module) continue;
-      // Kernel events reach only a subscription that names `core`, and only the task lifecycle with its public body.
+      // Kernel events reach only a subscription that names `core`, and only the task lifecycle with its public body (and
+      // the module's own settings changes).
       const kernel = e.source === "core";
-      if (kernel && (s.filter.connection !== "core" || !PUBLIC_CORE.has(e.kind))) continue;
+      const settings = kernel && e.kind === SETTINGS_CHANGED ? ownSettings(e.body, s.module) : undefined;
+      if (kernel && (s.filter.connection !== "core" || !(PUBLIC_CORE.has(e.kind) || settings))) continue;
       // A module's emitted events are selected only by naming their producer: a `*` selector never takes them, so an
-      // emitting wildcard subscriber cannot feed itself. Other host bookkeeping (notices, settings) reaches no module.
+      // emitting wildcard subscriber cannot feed itself. Other host bookkeeping (notices) reaches no module.
       const source = kernel ? undefined : connectionOf(e);
       if (!kernel && source === undefined && !((emitted(e) || ticked(e, s.module)) && s.filter.connection === e.source)) continue;
       const connection = kernel ? "core" : (source ?? e.source);
@@ -343,7 +361,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         connection,
         kind: e.kind,
         actor: copy ? (originals.get(e.position)?.actor ?? { kind: "system" }) : e.actor,
-        body: kernel ? e.body : strip(e.body, source !== undefined && deps.attests(source)),
+        body: settings ?? (kernel ? e.body : strip(e.body, source !== undefined && deps.attests(source))),
         at: ((copy ? originals.get(e.position)?.at : undefined) ?? e.at).toISOString(),
         ...(e.taskId ? { taskId: e.taskId } : {}),
         ...(route === "held" || route === "pending" ? { route } : {}),
@@ -607,6 +625,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           ...(e.body === undefined ? {} : { body: e.body }),
           assignee: { agent },
           ...(e.markers ? { markers: e.markers } : {}),
+          ...(e.once ? { once: true } : {}),
           by: { kind: "system" },
           authority: await authorityFor(w, ev.actor),
           effect: { key: k, item },

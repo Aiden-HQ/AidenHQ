@@ -69,6 +69,22 @@ const drained = async (s: S, sub: string) => {
   throw new Error("the subscription never caught up");
 };
 
+test("a create_task marked once files one task per marker, ever", () =>
+  run(async (s) => {
+    await s.w.agent("worker");
+    const sub = await s.sub();
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "create_task", position: e.position, agent: "worker", title: "Fix f1", markers: ["finding:f1"], once: true }));
+    await s.post({ id: "o1" });
+    await drained(s, sub);
+    const filed = () => s.w.q("select t.id, t.status from core.task_markers m join core.tasks t on t.id = m.task_id where m.marker = 'finding:f1'");
+    expect(await filed()).toHaveLength(1);
+    // A second event asking again files nothing, even once the first task is done.
+    await s.w.q("update core.tasks set status = 'done' where id = $1", [(await filed())[0]?.id]);
+    await s.post({ id: "o2" });
+    await drained(s, sub);
+    expect(await filed()).toEqual([{ id: expect.any(String), status: "done" }]);
+  }));
+
 test("module effects commit with the checkpoint", () =>
   run(async (s) => {
     const agent = await s.w.agent("worker");

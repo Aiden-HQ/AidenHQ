@@ -412,6 +412,8 @@ export async function createTask(
     // Work delegated to an agent (a task filed for it, a routine's run): one given to a team's address goes to a member.
     // Self-tasks, chats and conversations stay with the agent they name.
     route?: boolean;
+    // Filed once ever: a task already carrying any of its markers, in any status, is returned instead.
+    once?: boolean;
   },
 ): Promise<TaskId> {
   if (b.effect) {
@@ -425,6 +427,15 @@ export async function createTask(
   const routed = b.route && "agent" in b.assignee && !(b.by.kind === "agent" && b.by.agent === b.assignee.agent) ? await routeTo(w.tx, w.ws, b.assignee.agent, { title: b.title, body: b.body ?? "", parent: b.parent ?? null }) : undefined;
   const assignee: Assignee = routed ? { agent: routed.agent } : b.assignee;
   await w.tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [w.ws]);
+  // Under the workspace's numbering lock, which every new task takes, so two filings of one marker cannot both pass.
+  if (b.once && b.markers?.length) {
+    const prior = await w.tx.query("select task_id from core.task_markers where workspace_id = $1 and marker = any($2) limit 1", [w.ws, b.markers]);
+    if (prior.rows[0]) {
+      const id = TaskId.parse(prior.rows[0].task_id);
+      if (b.effect) await recordEffect(w, b.effect.key, id);
+      return id;
+    }
+  }
   const { rows } = await w.tx.query(
     `insert into core.tasks (workspace_id, number, title, body, project_id, parent_id, assignee_agent_id, assignee_user_id, created_by, created_authority, status, waiting_on, tools, chat_agent, aside_of)
      values ($1, (select coalesce(max(number), 0) + 1 from core.tasks where workspace_id = $1), $2, $3,

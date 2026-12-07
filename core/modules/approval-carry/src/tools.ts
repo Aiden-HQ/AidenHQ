@@ -2,12 +2,11 @@
 // `approval_carry_dismiss` is the module's one action: it records the request, and the module's own subscriber dismisses.
 import { text, z, type HostApi } from "@aidenhq/core-sdk";
 import * as gh from "./checker.ts";
-import { bindingOf, changedRepos } from "./evaluate.ts";
+import { bindingOf } from "./evaluate.ts";
 import { allRepos, DEFAULT_MODEL, readSetting, repoSetting, validate } from "./settings.ts";
 
 const Pr = z.strictObject({ repo: z.string().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/), number: z.number().int().positive() });
 const Head = Pr.extend({ head: z.string().regex(/^[0-9a-f]{40}$/) });
-const Report = z.strictObject({ repo: z.string().optional() });
 const own = (repo: string) => repo.toLowerCase();
 
 const again = (ctx: HostApi, repo: string, number: number, why: string) =>
@@ -55,28 +54,10 @@ async function dismiss(input: unknown, ctx: HostApi) {
   return { requested: ids };
 }
 
-/** Observe mode's tuning record: each rating beside what its approver did next. */
-async function report(input: unknown, ctx: HostApi) {
-  const a = Report.parse(input);
-  const rows = (
-    await ctx.db.query(
-      `select r.repo, r.number, r.head, r.approved, b.reviewer, r.result->>'model' as model, r.result->>'rating' as rating, r.result->>'reason' as reason, r.result->>'change' as change, coalesce(o.next_state, 'none yet') as next, r.at
-       from ratings r left join baseline b on b.repo = r.repo and b.number = r.number and b.commit = r.approved
-       left join outcomes o on o.rating_id = r.id and lower(o.by) = lower(b.reviewer)
-       where r.state = 'done' and r.result->>'kind' = 'rated' and ($1::text is null or r.repo = $1) order by r.at desc limit 500`,
-      [a.repo ? own(a.repo) : null],
-    )
-  ).rows;
-  return { ratings: rows };
-}
-
 /** The board page's view: each enabled repo with its mode and model, and its open PRs with the verdict now stored for them. */
 async function overview(_input: unknown, ctx: HostApi) {
   const setting = await readSetting(ctx);
-  // Opening the page is also a prompt: a repo just enabled or switched, and a PR left in an outage, are judged again (as events the subscriber handles).
-  const switched = await changedRepos(ctx);
-  for (const repo of switched.repos) for (const p of await gh.openPrs(ctx, repo)) await again(ctx, repo, p.number, `settings:${setting.rev}`);
-  await switched.seen();
+  // Opening the page is also a prompt: a PR left in an outage is judged again (as an event the subscriber handles).
   for (const r of (await ctx.db.query("select distinct on (repo, number) repo, number, reason from verdicts order by repo, number, at desc")).rows.filter((x) => x.reason === "outage")) await again(ctx, text(r.repo), Number(r.number), `outage:${Date.now()}`);
   const repos = [];
   for (const [repo, s] of Object.entries(allRepos(setting.value))) {
@@ -110,7 +91,7 @@ async function configure(input: unknown, ctx: HostApi) {
   return { changes: same ? ["no changes"] : [`${a.remove ? "stop" : "set"} ${name}`], _aidenhq: { settings_change: same ? [] : [{ kind: "setting", key: "approval_carry", value: next, base: rev }] } };
 }
 
-export const approvalCarryTools = { approval_carry_status: status, approval_carry_verify: verify, approval_carry_dismiss: dismiss, approval_carry_report: report, approval_carry_overview: overview, approval_carry_configure: configure };
+export const approvalCarryTools = { approval_carry_status: status, approval_carry_verify: verify, approval_carry_dismiss: dismiss, approval_carry_overview: overview, approval_carry_configure: configure };
 
 const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: "object", properties, required, additionalProperties: false });
 const PR = { repo: { type: "string", description: "owner/name" }, number: { type: "integer" } };
@@ -119,7 +100,6 @@ export const DECLARED = {
     approval_carry_status: { description: "A pull request's current approval verdict: pass or fail, why, and how each approval stands against the current head.", input_schema: obj(PR, ["repo", "number"]) },
     approval_carry_verify: { description: "Whether the pull request's approval check passes for exactly this head as it stands now (read right before a merge or an enqueue). A check that no longer matches the pull request answers false and is judged again.", input_schema: obj({ ...PR, head: { type: "string" } }, ["repo", "number", "head"]) },
     approval_carry_dismiss: { description: "Dismiss the approvals the failing check could not carry to this head and ask their reviewers again; GitHub's own approval and code-owner rules then ask for a fresh review. Enforce mode only, and only while the check fails for approvals it could not carry.", input_schema: obj({ ...PR, head: { type: "string" } }, ["repo", "number", "head"]) },
-    approval_carry_report: { description: "Each judged post-approval change with its rating and reason beside what the approver did next (re-approved, changes requested, or nothing yet): the data the rubric is tuned on in observe mode.", input_schema: obj({ repo: { type: "string" } }) },
     approval_carry_configure: { description: "Turn approval carry-forward on or off for a repository, switch it between observe and enforce, or set its model: { repo, enabled?, mode?, model?, remove? }. The owner's page only proposes it: Save applies it. Agents never change it.", input_schema: obj({ repo: { type: "string" }, enabled: { type: "boolean" }, mode: { enum: ["observe", "enforce"] }, model: { type: "string" }, remove: { type: "boolean" } }, ["repo"]) },
     approval_carry_overview: { description: "The board page's view: each enabled repository's mode, model and open pull requests with their verdicts.", input_schema: obj({}) },
   },

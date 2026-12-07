@@ -1,8 +1,7 @@
 // The module's three subscribers. One event is handled once, by its position (`deliveries`): the rows it changes and the effects
 // it owes commit together, so a re-delivery returns exactly what the first one did.
-//   on_github  the GitHub change feed: a PR's pushes, reviews, retargets and merge groups judge it again; `github.resync` repairs;
-//              and any event first notices a repo newly enabled or switched (the kernel gives a module no settings events).
-//   on_core    the kernel's: a judge check that finished.
+//   on_github  the GitHub change feed: a PR's pushes, reviews, retargets and merge groups judge it again; `github.resync` repairs.
+//   on_core    the kernel's: a judge check that finished, and a change to this module's setting (a repo newly enabled or switched).
 //   on_own     this module's events: a dismissal a person or Ship asked for, and a verdict a verify read found out of date.
 import { text, z, type HostApi } from "@aidenhq/core-sdk";
 import { call, openPrs, pr as livePr, reviews as liveReviews, type CallEffect } from "./checker.ts";
@@ -38,7 +37,7 @@ const num = (e: Ev) => z.number().int().safeParse(e.body.data?.number).data;
 const PR_KINDS = new Set(["pull_request.opened", "pull_request.synchronize", "pull_request.reopened", "pull_request.edited", "pull_request_review.submitted", "pull_request_review.dismissed"]);
 const Group = z.object({ head: z.string(), base_ref: z.string().default(""), prs: z.array(z.object({ number: z.number(), head: z.string() })).default([]) });
 
-/** A repo newly enabled, or whose mode or model changed, judges its open PRs once (the kernel hands a module no settings events, so the next feed event notices). */
+/** A repo newly enabled, or whose mode or model changed, judges its open PRs once. */
 async function settingsPass(ctx: HostApi, position: string): Promise<CallEffect[]> {
   const out: CallEffect[] = [];
   const changed = await changedRepos(ctx);
@@ -48,11 +47,7 @@ async function settingsPass(ctx: HostApi, position: string): Promise<CallEffect[
 }
 
 export const onGithub = (input: unknown, ctx: HostApi) =>
-  each(input, ctx, async (e) => {
-    const repo = e.body.resource.toLowerCase();
-    const settings = await settingsPass(ctx, e.position);
-    return [...settings, ...(await github(ctx, e, repo))];
-  });
+  each(input, ctx, (e) => github(ctx, e, e.body.resource.toLowerCase()));
 
 async function github(ctx: HostApi, e: Ev, repo: string): Promise<CallEffect[]> {
   if (e.kind === "github.resync") return resync(ctx, repo, e.position);
@@ -74,6 +69,7 @@ async function github(ctx: HostApi, e: Ev, repo: string): Promise<CallEffect[]> 
 export const onCore = (input: unknown, ctx: HostApi) =>
   each(input, ctx, async (e) => {
     if (e.kind === "check.finished" && e.body.sandbox) return settle(ctx, e.body.sandbox, e.position);
+    if (e.kind === "settings.changed") return settingsPass(ctx, e.position);
     return [];
   });
 
