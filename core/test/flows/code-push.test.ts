@@ -455,10 +455,11 @@ test("the proposal credential check: literals refused, references and the module
   expect(proposalRefusal({ name: "hubspot", base, files: { "manifest.yaml": await Bun.file(join(import.meta.dir, "../../modules/hubspot/manifest.yaml")).text() }, plan: "x" })).toBeUndefined();
   for (const lit of [`const password = "correct_horse_battery";`, "secret: slack_live_bot_token_value", `token = "AbCdEfGh.IjKlMnOpQr"`, `Authorization: Bearer ${"q".repeat(24)}`]) expect(secretIn(lit)).toBe(true);
   for (const ref of ["token = page.nextPageToken", "Token: z.string().optional()", "secret: ${process.env.X}", `token: "{{ .Values.token }}"`]) expect(secretIn(ref)).toBe(false);
-  // In a manifest only a secret's name or an endpoint is exempt: a literal under a credential name in a setting's default is not.
-  expect(secretIn("settings:\n  hub:\n    default:\n      password: Hunter2Hunter2Hunter2\n", { manifest: true })).toBe(true);
-  expect(secretIn("secret: slack_live_bot_token\ntoken: https://oauth2.googleapis.com/token\nsecrets:\n  slack_live_bot_token:\n", { manifest: true })).toBe(false);
-  expect(secretIn(`token: https://x:${"p".repeat(20)}@h.io/t`, { manifest: true })).toBe(true);
+  // In a manifest only the fields that name a secret or an endpoint are exempt, quoted or not; a setting's default holds its value.
+  const kit = (extra: string) => proposalRefusal({ name: "kit", base, files: { "manifest.yaml": `protocol: 2\nname: kit\ntitle: K\ndescription: K.\n${extra}` }, plan: "x" })?.why ?? "";
+  expect(kit("settings:\n  hub:\n    default:\n      secret: Hunter2Hunter2Hunter2\n")).toContain("credential");
+  expect(kit(`connections:\n  c:\n    transport:\n      auth:\n        secret: "telegram_notify_bot_token"\n        oauth:\n          endpoints:\n            token: "https://oauth2.googleapis.com/token"\n`)).not.toContain("credential");
+  expect(kit("connections:\n  c:\n    transport:\n      auth:\n        oauth:\n          endpoints:\n            token: https://u:Hunter2Hunter2Hunter2@h.io/t\n")).toContain("credential");
   for (const f of new Bun.Glob("modules/*/**/*.{ts,yaml,md,json}").scanSync({ cwd: join(import.meta.dir, "../.."), onlyFiles: true })) {
     if (f.includes("node_modules")) continue;
     const text = await Bun.file(join(import.meta.dir, "../..", f)).text();

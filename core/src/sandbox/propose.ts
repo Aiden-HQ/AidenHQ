@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { parseManifest } from "@aidenhq/core-sdk";
-import { secretIn } from "../sources/index.ts";
+import { literalCredential, secretIn } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
 import type { CodeHost } from "./codehost.ts";
 import type { GitCache } from "./git.ts";
@@ -30,6 +30,29 @@ export const ProposePrepared = z.object({ name: z.string(), base: z.string(), fi
 export type ProposePrepared = z.infer<typeof ProposePrepared>;
 type ProposeDeps = { store: Store; git: GitCache; codeHost: CodeHost; instanceRepo(): string | undefined };
 
+// The manifest fields that name a vault secret (in the SDK's grammar for one) or an OAuth endpoint, by path; `*` is any map
+// key or list item. A credential-named field anywhere else (a setting's default) holds its value.
+const NAMES_AT = ["connections.*.transport.auth.secret", "connections.*.transport.auth.path_token", "connections.*.transport.auth.oauth.client.id_secret", "connections.*.transport.auth.oauth.client.secret_secret", "sources.*.webhook.verify.secret", "setup_flows.*.steps.*.secret", "contributes.*.*.secret_map"].map((p) => p.split("."));
+const ENDPOINT_AT = "connections.*.transport.auth.oauth.endpoints.token".split(".");
+const SECRET_NAME = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/;
+const ENDPOINT = /^https:\/\/[^\s@?#]+$/;
+const at = (path: string[], pattern: string[]) => path.length === pattern.length && pattern.every((seg, i) => seg === "*" || seg === path[i]);
+
+/** Whether a parsed manifest holds a literal credential under a credential-named field. */
+function manifestCredential(v: unknown, path: string[] = [], seen = new WeakSet<object>()): boolean {
+  // A YAML alias repeats a node: each is walked once.
+  if (!v || typeof v !== "object" || seen.has(v)) return false;
+  seen.add(v);
+  for (const [k, x] of Object.entries(v)) {
+    const here = [...path, Array.isArray(v) ? "*" : k];
+    if (typeof x === "string") {
+      const named = NAMES_AT.some((p) => at(here, p)) ? SECRET_NAME.test(x) : at(here, ENDPOINT_AT) && ENDPOINT.test(x);
+      if (!named && literalCredential(k, x)) return true;
+    } else if (manifestCredential(x, here, seen)) return true;
+  }
+  return false;
+}
+
 /** Legacy's checks on a module proposal, in its words; undefined when it may be filed. */
 export function proposalRefusal(p: z.infer<typeof ProposeArgs>): Refusal | undefined {
   if (!NAME.test(p.name)) return refuse("bad_proposal", "name: a lowercase letter, then lowercase letters, digits and hyphens, at most 41 characters");
@@ -53,14 +76,17 @@ export function proposalRefusal(p: z.infer<typeof ProposeArgs>): Refusal | undef
   if (PLAN_FILE in p.files) return refuse("bad_proposal", `${PLAN_FILE}: the plan is written there; send it as plan`);
   const yaml = p.files[MANIFEST];
   if (typeof yaml !== "string") return refuse("bad_proposal", "files: a module has a manifest.yaml");
-  for (const rel of paths) if (secretIn(p.files[rel] ?? "", { manifest: rel === MANIFEST })) return refuse("bad_proposal", `${rel}: holds what looks like a credential. Keep secrets out of code: the module declares a secret by name and the owner sets its value on the board`);
-  // A module the core loads: its protocol 2 manifest, named as its folder. Parsed only once scanned: its errors quote it.
+  // A manifest's credential-named fields hold secret names and endpoints: it is checked field by field once parsed.
+  for (const rel of paths) if (secretIn(p.files[rel] ?? "", { assignments: rel !== MANIFEST })) return refuse("bad_proposal", `${rel}: holds what looks like a credential. Keep secrets out of code: the module declares a secret by name and the owner sets its value on the board`);
   let raw: unknown;
   try {
     raw = Bun.YAML.parse(yaml);
   } catch (e) {
-    return refuse("bad_proposal", `manifest.yaml: not YAML (${e instanceof Error ? e.message.slice(0, 200) : String(e)})`);
+    // Its message can quote the manifest.
+    return refuse("bad_proposal", secretIn(yaml) ? "manifest.yaml: not YAML" : `manifest.yaml: not YAML (${e instanceof Error ? e.message.slice(0, 200) : String(e)})`);
   }
+  if (manifestCredential(raw)) return refuse("bad_proposal", "manifest.yaml: holds what looks like a credential. A module declares a secret by name and the owner sets its value on the board");
+  // A module the core loads: its protocol 2 manifest, named as its folder.
   const m = parseManifest(raw, "local");
   if (!m.ok) return refuse("bad_proposal", `manifest.yaml: ${m.errors.join("; ").slice(0, 500)}`);
   if (m.manifest.name !== p.name) return refuse("bad_proposal", `manifest.yaml names ${m.manifest.name}, not ${p.name}`);

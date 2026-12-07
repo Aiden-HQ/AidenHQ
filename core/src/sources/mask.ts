@@ -57,27 +57,21 @@ const PLACEHOLDER = /^(?:(?:\$\{[^{}]*\}|\\[nrt]|[^\w\s${}])+$|\$[A-Z_][A-Z0-9_]
 const PROPERTY = /^[A-Za-z_$][\w$]*(?:\([^()]*\))*(?:\??\.[A-Za-z_$][\w$]*(?:\([^()]*\))*)+(?:\(.*)?$/;
 const isReference = (value: string) => (/^["'`]/.test(value) ? PLACEHOLDER.test(value.slice(1, -1)) : PLACEHOLDER.test(value) || PROPERTY.test(value));
 
-// ASSIGNMENT's matches (name, separator, value), found in linear time on agent-supplied text: one attempt per name run that holds a credential word
+// ASSIGNMENT's matches, found in linear time on agent-supplied text: one attempt per name run that holds a credential word
 // (ASSIGNMENT itself retries its leading class at every word boundary of a run, which is quadratic).
 const CREDENTIAL_WORD = /password|passwd|secret|token|api[_-]?key/gi;
-const ASSIGNED = /([A-Za-z0-9_-]*)(["'`]?\s*[:=]\s*)("[^"\n]{16,}"|'[^'\n]{16,}'|`[^`\n]{16,}`|[^\s"'`,;]{16,})/y;
+const ASSIGNED = /[A-Za-z0-9_-]*["'`]?\s*[:=]\s*("[^"\n]{16,}"|'[^'\n]{16,}'|`[^`\n]{16,}`|[^\s"'`,;]{16,})/y;
 const NAME_RUN = /[A-Za-z0-9_-]*/y;
-const NAME_CHAR = /[A-Za-z0-9_-]/;
-type Assigned = { name: string; sep: string; value: string };
-function* assignments(text: string): Generator<Assigned> {
+function* assignedValues(text: string): Generator<string> {
   const word = new RegExp(CREDENTIAL_WORD);
   const assigned = new RegExp(ASSIGNED);
   const run = new RegExp(NAME_RUN);
-  let done = 0;
-  for (let w = word.exec(text); w; w = word.exec(text)) {
+  while (word.exec(text)) {
     assigned.lastIndex = word.lastIndex;
     const m = assigned.exec(text);
     if (m) {
-      // The name's start, never before the last match's end, so each character is walked once.
-      let start = w.index;
-      while (start > done && NAME_CHAR.test(text[start - 1] ?? "")) start--;
-      yield { name: text.slice(start, word.lastIndex) + (m[1] ?? ""), sep: m[2] ?? "", value: m[3] ?? "" };
-      done = word.lastIndex = assigned.lastIndex;
+      yield m[1] ?? "";
+      word.lastIndex = assigned.lastIndex;
     } else {
       // Every later credential word in this run ends at the same place and fails the same way.
       run.lastIndex = word.lastIndex;
@@ -102,20 +96,16 @@ function jwtIn(text: string): boolean {
   return false;
 }
 
-// A manifest's fields that hold a secret's name (the SDK's grammar for one) or, `token`, an OAuth endpoint; and a nested key
-// (`secrets:` then `slack_bot_token:` on the next line), which names rather than holds.
-const MANIFEST_NAMED = new Set(["secret", "id_secret", "secret_secret", "path_token", "secret_map"]);
-const SECRET_NAME = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/;
-const ENDPOINT = /^https:\/\/[^\s@?#]+$/;
-const manifestName = (a: Assigned) =>
-  (MANIFEST_NAMED.has(a.name) && SECRET_NAME.test(a.value)) || (a.name === "token" && ENDPOINT.test(a.value)) || (a.sep.includes("\n") && /^[A-Za-z0-9_][A-Za-z0-9_-]*:$/.test(a.value));
+/** Whether `value` under the key `name` is a literal credential: a credential name, and 16 characters or more that are no
+ *  placeholder or property read (ASSIGNMENT's rule, for a parsed document). */
+export const literalCredential = (name: string, value: string) => new RegExp(CREDENTIAL_WORD.source, "i").test(name) && value.length >= 16 && !isReference(value);
 
 /** Whether text holds a literal credential (legacy's gate on proposed code): a known key shape, a bearer or basic value, or
- *  an assignment to a credential name whose value is not a reference. In a module `manifest`, the fields that name a
- *  secret or an endpoint are references too. */
-export function secretIn(text: string, o: { manifest?: boolean } = {}): boolean {
+ *  (unless `assignments` is false: a module manifest is checked field by field instead) an assignment to a credential
+ *  name whose value is not a reference. */
+export function secretIn(text: string, o: { assignments?: boolean } = {}): boolean {
   if (jwtIn(text) || PATTERNS.some((p) => p !== JWT && new RegExp(p.source, p.flags.replace("g", "")).test(text))) return true;
   for (const m of text.matchAll(BEARER)) if (!isReference(m[2] ?? "")) return true;
-  for (const a of assignments(text)) if (!isReference(a.value) && !(o.manifest && manifestName(a))) return true;
+  if (o.assignments !== false) for (const v of assignedValues(text)) if (!isReference(v)) return true;
   return false;
 }
