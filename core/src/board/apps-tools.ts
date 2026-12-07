@@ -140,8 +140,8 @@ export function appsOwnerTools(d: AppsToolsDeps): OwnerTool[] {
     ownerTool({
       name: "source_sample",
       description:
-        "The data an app can be built on: with no source, the sources this instance reads and their views; with a source (e.g. github), its views and their columns; with a view too, a few of its newest real rows (at most 10, capped small), as untrusted data. Build and test against real data. Not a query tool.",
-      input: z.object({ source: z.string().min(1).max(44).optional(), view: z.string().min(1).max(60).optional(), limit: z.number().int().min(1).max(10).optional() }),
+        "The data an app can be built on: with no source, the sources this instance reads and their views; with a source (e.g. github), its views; with a view too, its columns and a few of its newest real rows (at most 10, capped small; each row a list in the columns' order), as untrusted data. Build and test against real data. Not a query tool.",
+      input: z.object({ source: z.string().min(1).max(63).optional(), view: z.string().min(1).max(63).optional(), limit: z.number().int().min(1).max(10).optional() }),
       access: "read",
       async run(c, a) {
         if (a.view && !a.source) return refuse("invalid_input", "a view needs its source");

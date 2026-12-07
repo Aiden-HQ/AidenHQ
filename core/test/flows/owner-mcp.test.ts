@@ -563,7 +563,7 @@ test("apps lists the apps and the builds through the apps page's app_list, as th
 
 test("source_sample and app_build_update reach the apps platform's own tools as the owner: a read, and a write with a fresh key each", async () => {
   const calls: { user: string; tool: string; args: Record<string, unknown>; key?: string }[] = [];
-  let answer: ToolResult = { kind: "ok", result: { view: "src_github.issues", rows: [{ n: 1 }], truncated: false } };
+  let answer: ToolResult = { kind: "ok", result: { view: "src_github.issues", columns: ["n"], rows: [[1]], truncated: false } };
   const tool = async (_ws: unknown, user: string, c: { tool: string; args: Record<string, unknown>; key?: string }) => (calls.push({ user, ...c }), answer);
   const x = await setup({ register: (m) => appsOwnerTools({ dir: () => APPS_DIR, tool }).forEach((t) => m.registerOwnerTool(t)) });
   const r = await x.tool("source_sample", { source: "github", view: "issues" });

@@ -496,14 +496,16 @@ test("the owner's Claude reads the sources it builds on, and reports its build a
     if (r.kind !== "ok") throw new Error(`app_build_update: ${JSON.stringify(r)}`);
     return r.result as Record<string, unknown>;
   };
-  // The sources and their views, a source's views with their columns, then a few of a view's newest rows, cut small.
+  // The sources and their views, a source's views, then a view's columns and a few of its newest rows, cut small.
   expect(((await look({})) as { sources: { source: string; views: string[] }[] }).sources).toContainEqual({ source: "test", views: ["messages"] });
-  expect(await look({ source: "test" })).toMatchObject({ source: "src_test", views: [{ name: "messages", columns: expect.arrayContaining(["text text", "seq bigint"]) }] });
-  const sample = (await look({ source: "src_test", view: "messages", limit: 5 })) as { view: string; rows: { text: string }[]; truncated: boolean };
+  expect(await look({ source: "test" })).toEqual({ source: "src_test", views: ["messages"] });
+  const sample = (await look({ source: "src_test", view: "messages", limit: 5 })) as { view: string; columns: string[]; rows: unknown[][]; truncated: boolean };
   expect(sample.view).toBe("src_test.messages");
-  // Newest first, the backfill left out, a long field clipped.
-  expect(sample.rows.map((r) => r.text.slice(0, 3))).toEqual(["xxx", "fir"]);
-  expect(sample.rows[0]?.text.length).toBe(201);
+  expect(sample.columns).toEqual(["channel_id", "ts", "user_id", "text", "deleted", "baseline", "seq"]);
+  // Newest first, the history too, a long field clipped; each row a list in the columns' order.
+  const text = sample.rows.map((r) => String(r[3]));
+  expect(text.map((t) => t.slice(0, 3))).toEqual(["xxx", "fir", "old"]);
+  expect(text[0]?.length).toBe(201);
   expect(sample.truncated).toBe(true);
   expect(await a.fails(() => look({ source: "test", view: "nope" }))).toContain("views of src_test: messages");
   // The owner's build record: always the Claude builder, whatever the call says; the fleet's record of an app stays the fleet's.
