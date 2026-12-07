@@ -6,6 +6,7 @@
 // any later press on that message applies nothing (it only redraws the recorded result). The press's response_url never
 // rides in the event: the Slack source keeps it in `responses` under the press's trigger id.
 import { text as str, type HostApi, isMap } from "@aidenhq/core-sdk";
+import { noteRefused } from "./pair.ts";
 
 type Query = HostApi["db"]["query"];
 export type Delivered = { position: string; source: string; connection?: string; kind: string; actor: unknown; body: unknown };
@@ -112,11 +113,15 @@ async function onPair(q: Query, ctx: HostApi, e: Delivered): Promise<void> {
   const [owner, channel] = [str(held.owner), str(held.channel)];
   if (!(await botDmWith(ctx, channel, owner))) {
     console.error(`slack: a pairing code from ${owner} came in a DM that is not the bot's; it was not used`);
+    await noteRefused(ctx).catch(() => undefined);
   } else {
     // The DM first: a retry after the code is spent still finds it, and a refused code leaves only a DM with the bot.
     await q("insert into owner_dm (owner, channel) values ($1, $2) on conflict (owner) do update set channel = excluded.channel", [owner, channel]);
     const r = await ctx.host("pairing.redeem", { connection: "slack", code: str(held.code), identity: owner });
-    if (!isMap(r) || r.paired !== true) console.error(`slack: a pairing code from ${owner} was refused (${isMap(r) ? str(r.why) : ""})`);
+    if (!isMap(r) || r.paired !== true) {
+      console.error(`slack: a pairing code from ${owner} was refused (${isMap(r) ? str(r.why) : ""})`);
+      await noteRefused(ctx).catch(() => undefined);
+    }
   }
   await q("delete from pending_pairs where key = $1", [key]);
 }

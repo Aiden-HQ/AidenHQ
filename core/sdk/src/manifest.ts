@@ -215,9 +215,14 @@ const Connection = z
     returns: z.enum(["trusted", "untrusted"]).default("untrusted"),
     read_hint: z.enum(["trust", "ignore"]).default("trust"),
     attests: z.boolean().optional(),
-    // With `attests`: a read tool that answers `{ link }`, the address the owner opens to send the pairing code from their own account
-    // (Telegram's `https://t.me/<bot>?start=`); the Board shows it with the code appended, and as a QR code.
+    // With `attests`: a read tool (`tool`, or `connection.tool` of another connection of this module) that answers `{ link, label? }`, the
+    // address the owner opens to send the pairing code from their own account. Without a `label` the link is the base the code is
+    // appended to (Telegram's `https://t.me/<bot>?start=`); with one it opens the conversation as it is (the label names the button)
+    // and the owner sends the code as a message (Slack's DM with the bot). The Board shows it as a button and a QR code.
     pair_link: text.optional(),
+    // With `attests`: a read tool (named like `pair_link`) the kernel asks, with `{ since }` (when the code was shown), once a code has
+    // gone a minute unused. It answers `{ observed: string[] }`: what the module can see of why nothing paired, shown on the setup page.
+    pair_stalled: text.optional(),
     // With `attests`: the message the owner sends from their own account to pair, `{code}` filled in (Telegram's `/start {code}`); shown when no link can be made.
     pair_command: text.regex(/\{code\}/).optional(),
     health: z.strictObject({ tool: text, args: z.record(z.string(), z.unknown()).optional() }).optional(),
@@ -285,7 +290,11 @@ const Connection = z
       const t = c.channel?.[k];
       if (t !== undefined && !write.includes(t)) fail(["channel", k], `channel.${k} ${t} must be a write tool`);
     }
-    if (c.pair_link !== undefined && (c.attests !== true || !read.includes(c.pair_link))) fail(["pair_link"], `pair_link ${c.pair_link} must be a read tool of an attesting connection`);
+    // A bare name is a read tool of this connection; a `connection.tool` one is checked with the module's other connections.
+    for (const k of ["pair_link", "pair_stalled"] as const) {
+      const t = c[k];
+      if (t !== undefined && (c.attests !== true || (!t.includes(".") && !read.includes(t)))) fail([k], `${k} ${t} must be a read tool of an attesting connection`);
+    }
     if (c.health && !read.includes(c.health.tool)) fail(["health", "tool"], `health.tool ${c.health.tool} must be a read tool: the owner's Check runs it`);
   });
 export type Connection = z.infer<typeof Connection>;
@@ -379,6 +388,12 @@ const SetupFlow = z.strictObject({
     text: z.string().min(1).max(6000).optional(),
     // A wait step with `pairs: <attesting connection>` shows that connection's owner pairing: a code to send from the owner's own account (with `pair_link`, its link and QR code); the step ends when the pairing lands.
     pairs: text.optional(),
+    // `pending_on`, with `pairs`: the connection whose tile reads "Finish pairing" until this pairing lands (default: the attesting
+    // connection itself). Slack's owner pairs on the sign-in connection, but it is the bot's tile that waits for the pairing.
+    pending_on: text.optional(),
+    // What the owner can check themselves when nothing has paired after a minute (a list of short lines the module cannot see for them);
+    // shown with what `pair_stalled` observed.
+    check: z.array(text.max(300)).max(8).optional(),
     // An action's inputs the owner types before pressing it (each sent as the press's input under that name).
     ask: z.array(name).max(4).optional(),
     secret: text.optional(), values: z.array(z.string()).optional(), op: text.optional(), /** An action's fixed arguments; the press's own input adds to them. A string `{signin_url}` becomes the board's sign-in address (dropped when the board has no https address). */ args: z.record(z.string(), z.unknown()).optional() })).min(1),
@@ -742,9 +757,18 @@ export const Manifest = z.strictObject({
   }
   for (const [fi, f] of (m.setup_flows ?? []).entries())
     for (const [si, st] of f.steps.entries()) {
-      if (st.pairs === undefined) continue;
+      if (st.pairs === undefined) {
+        if (st.pending_on !== undefined || st.check !== undefined) fail(["setup_flows", fi, "steps", si], "pending_on and check belong to a step that pairs");
+        continue;
+      }
       if (st.kind !== "wait") fail(["setup_flows", fi, "steps", si, "pairs"], "pairs is for a wait step");
       else if (m.connections?.[st.pairs]?.attests !== true) fail(["setup_flows", fi, "steps", si, "pairs"], `${st.pairs} must be one of this module's attesting connections`);
+      if (st.pending_on !== undefined && !Object.hasOwn(m.connections ?? {}, st.pending_on)) fail(["setup_flows", fi, "steps", si, "pending_on"], `${st.pending_on} must be one of this module's connections`);
+    }
+  for (const [name, c] of Object.entries(m.connections ?? {}))
+    for (const k of ["pair_link", "pair_stalled"] as const) {
+      const [other, tool] = c[k]?.split(".") ?? [];
+      if (tool !== undefined && !m.connections?.[other ?? ""]?.tools.read.includes(tool)) fail(["connections", name, k], `${k} ${c[k]} must be a read tool of one of this module's connections`);
     }
   const once = (path: string, ids: (string | undefined)[]) => {
     const seen = new Set<string>();
