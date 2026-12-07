@@ -29,6 +29,8 @@ connections:
         - code_review_findings
         # Whether a PR head may merge: the verdict the merge rule and the aidenhq/review status read.
         - code_review_gate
+        # A repo's review runs and what each came to (a one-off's included).
+        - code_review_runs
       write:
         # An agent's answer to an open finding (fixed, disputed, by design, won't fix, with a reason): closes it at once.
         - code_review_resolve
@@ -38,6 +40,8 @@ connections:
         - code_review_dismiss
         # A repository audit: one run per lens over the whole tree at one commit.
         - code_review_audit
+        # A one-off review of a pull request link, posted to the PR like any review and never gating.
+        - code_review_run
       destructive: []
     sends:
       code_review_resolve:
@@ -48,6 +52,8 @@ connections:
         none: records the owner's dismissal in code review's own store; nothing leaves the workspace
       code_review_audit:
         none: queues audit runs in code review's own store; nothing leaves the workspace
+      code_review_run:
+        none: queues review runs in code review's own store; each review's post is the module's own github_pr_review call, gated as any review post
 settings:
   # repos: [{ repo: owner/name, preset: light|standard|thorough, repo_class: critical|standard|sandbox, rules: [{ when?, tier }]
   # (omitted: the default rules), by_tier: { <skip|trivial|standard|sensitive>: { on_open: [combo], on_push: [combo], push_rounds } },
@@ -84,10 +90,11 @@ legacy_import:
 worker:
   entry: src/worker.ts
 # The subscriber reads a PR's changed files, sets commit statuses and posts each recorded review as `review-status`, an agent no
-# task is ever filed for: it reads no untrusted text, and what it posts is rendered in code from the stored findings.
+# task is ever filed for: no model reads what it fetches, and what it posts is rendered in code from the stored findings. A one-off
+# review reads its PR's head and base with github_issue_read (code takes those fields alone).
 calls:
   as: review-status
-  github: [github_pr_files, github_commit_status, github_pr_review, github_pr_line_comment, github_issue_comment]
+  github: [github_pr_files, github_issue_read, github_commit_status, github_pr_review, github_pr_line_comment, github_issue_comment]
 # The commit status is written only by this module's own subscriber (the `calls` grant above), never by an agent that reads
 # untrusted pull request text.
 # The module's own event: a head's verdict may have changed, so its aidenhq/review commit status is set again (src/status.ts).
@@ -186,11 +193,12 @@ agents:
   review-status:
     name: Review status
     title: Holds the module's own grants on pull request files, commit statuses and review posts; no task is ever filed for it.
-    description: The identity the code-review subscriber acts as to read a pull request's changed files, to set the aidenhq/review commit status and to post each recorded review. It runs no loop and reads no untrusted text.
+    description: The identity the code-review subscriber acts as to read a pull request's changed files and head, to set the aidenhq/review commit status and to post each recorded review. It runs no loop, and no model reads what it fetches.
     reports_to: chief-of-staff
     connections:
       github:
         - github_pr_files
+        - github_issue_read
         - github_commit_status
         - github_pr_review
         - github_pr_line_comment
@@ -225,6 +233,8 @@ agents:
         - code_review_gate
         - code_review_resolve
         - code_review_audit
+        - code_review_run
+        - code_review_runs
       github:
         - github_pr_files
         - github_issue_read

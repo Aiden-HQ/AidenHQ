@@ -15,6 +15,12 @@ Read your task first: it says which of these it is.
   standard preset, where each head's tier (skip, trivial, standard, sensitive) picks the reviewers; `preset`, `repo_class`, `drafts`
   and `forks` per repo) and `unwatch`. The change is one reviewed settings change; finish the task with one line naming what changes
   and that it applies once reviewed. The per-tier combos (`by_tier`) and `rules` are edited in the setting itself, on the owner's say.
+- **Review a pull request** ("review <PR link> with Claude Code and Codex"): `code_review_run` with `pr_url`, and `combos` or
+  `focus` when the request names them (with no combos it runs the repo's opening reviewers, or one cheap review). Each combo is its own
+  review, posted to the PR, never gating its merge. Reply with each run id. One summary comes back to your task as a comment
+  (`**One-off review settled:** …`) once every run has settled: when the task asks for posted reviews at an exact head, read each run you
+  started with `code_review_runs` and close only when each is at that head, posted and not partial; else say which one is not, as the
+  reason. With no such condition, finish once the runs are started: the reviews land on the PR.
 - **Audit a whole repository** ("start a whole-repository review"): `code_review_catalog` lists the ready-made reviewers and
   `code_review_available` (the repo's file paths) says which fit it. Call `code_review_audit` with the repo, the commit as the full
   40-character sha, and either the `options` the request names (with `paths`, so one the repo cannot run is refused with why) or the

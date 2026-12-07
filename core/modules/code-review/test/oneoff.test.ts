@@ -1,0 +1,76 @@
+import { afterEach, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import type { HostWorld } from "../../../test/modhost-world.ts";
+import { until } from "../../../test/until.ts";
+import { finishCheck, newRuns, reviewWorld, type ReviewWorld } from "./world.ts";
+
+// A one-off review of a pull request link (legacy `code_review_run`): posted to the PR, never gating, and one summary to the asker.
+
+let h: ReviewWorld | undefined;
+afterEach(async () => {
+  await h?.close();
+  h = undefined;
+});
+
+const A = "a".repeat(40);
+const URL = "https://github.com/acme/app/pull/7";
+const T = '"mod_code-review"';
+const OPEN = { state: "open", pull_request: { head_sha: A, base: "main", merged: false } };
+
+// The tool is invoked from inside a live attempt, with that attempt's ref, so the module's GitHub read runs under a task that holds.
+async function tool(x: HostWorld, name: string, args: unknown): Promise<{ task: string; ok?: unknown; error?: string }> {
+  const agent = await x.agent(`asker-${randomUUID().slice(0, 8)}`);
+  // The module reads the PR as the agent that asked (the PR reviewer holds github_issue_read).
+  await x.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) select workspace_id, $2, connection, tool from core.tools where workspace_id = $1 and connection = 'github' on conflict do nothing", [x.ws, agent]);
+  let result: { ok?: unknown; error?: string } | undefined;
+  x.bodies.set(agent, async (a) => {
+    const ref = { ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, fence: a.fence, authority: a.authority };
+    const r = await x.host.workers.invoke("code-review", `tool:code_review.${name}`, args, 20_000, { bound: { connection: "code_review", account: "default" }, ref: ref as never });
+    result = "ok" in r ? { ok: r.value } : { error: r.why };
+    return {};
+  });
+  const task = String(await x.task(agent));
+  return { task, ...(await until(`${name} to answer`, async () => result, 20_000)) };
+}
+async function op(x: HostWorld, name: string, input: unknown) {
+  const r = await x.host.workers.invoke("code-review", name, input, 20_000, {});
+  if (!("ok" in r)) throw new Error(`${name}: ${r.why}`);
+  return r.value as { kind: string; position?: string; tool?: string; task?: string; body?: string }[];
+}
+
+test("a PR link is reviewed once per ask, posted, never gating, and its asker hears one summary", async () => {
+  h = await reviewWorld({ code_review: { repos: [] } }, [{ filename: "src/a.ts", additions: 2, deletions: 0 }], OPEN);
+  const got = (await tool(h, "code_review_run", { pr_url: URL, focus: "the retry loop" })) as { task: string; ok: { pr: string; head: string; runs: { run: string; status: string }[] } };
+  const task = got.task;
+  expect(got.ok).toMatchObject({ pr: "acme/app#7", head: A, runs: [{ status: "running" }] });
+  const run = got.ok.runs[0]!.run;
+  expect(await newRuns(h)).toHaveLength(1);
+  expect(await h.db.owner.pool.query(`select kind, mandatory, focus, base_ref from ${T}.runs`).then((r) => r.rows)).toEqual([{ kind: "oneoff", mandatory: false, focus: "the retry loop", base_ref: "main" }]);
+  expect((await h.core.store.pool.query("select spec->'spec'->>'focus' as focus from core.sandboxes where kind = 'check'")).rows).toEqual([{ focus: "the retry loop" }]);
+  // The same ask while its run is going is that run.
+  const again = (await tool(h, "code_review_run", { pr_url: URL, focus: "the retry loop" })) as { task: string; ok: { runs: { run: string }[] } };
+  expect(again.ok.runs.map((r) => r.run)).toEqual([run]);
+  // Its finished review is posted, as advice, and the summary waits for the post.
+  const filed = (await finishCheck(h, run, { findings: [{ id: "f1", severity: "important", path: "src/a.ts", line: 3, title: "bug", why: "w", evidence: "e" }] })) as { kind: string; tool?: string; args?: { body: string } }[];
+  const post = filed.find((e) => e.tool === "github_pr_review");
+  expect(post?.args?.body).not.toContain("blocks the merge");
+  expect(filed.filter((e) => e.kind === "comment")).toEqual([]);
+  const settled = await op(h, "subscriber:code-review.on_post_outcome", { events: [{ position: "500", kind: "call.outcome", body: { ref: run, connection: "github", tool: "github_pr_review", outcome: "delivered" } }] });
+  // Each ask hears it once: the first asker's task, and the second's that shared the run.
+  const told = settled.filter((e) => e.kind === "comment");
+  expect(told.map((e) => e.task).sort()).toEqual([task, again.task].sort());
+  expect(told[0]).toEqual({ position: "500", kind: "comment", task: told[0]!.task!, body: `**One-off review settled:** acme/app#7 at ${A.slice(0, 7)}: 1 run, 1 posted.` });
+  // A replay of the same event says it again (the kernel keeps one); a later event says nothing.
+  expect((await op(h, "subscriber:code-review.on_post_outcome", { events: [{ position: "500", kind: "call.outcome", body: { ref: run, connection: "github", tool: "github_pr_review", outcome: "delivered" } }] })).filter((e) => e.kind === "comment")).toEqual(told);
+  expect((await op(h, "subscriber:code-review.on_post_outcome", { events: [{ position: "501", kind: "call.outcome", body: { ref: run, connection: "github", tool: "github_pr_review", outcome: "delivered" } }] })).filter((e) => e.kind === "comment")).toEqual([]);
+  const runs = (await tool(h, "code_review_runs", { repo: "acme/app", number: 7 })) as { ok: { runs: { id: string; kind: string; posted: string; important: number }[] } };
+  expect(runs.ok.runs).toMatchObject([{ id: run, kind: "oneoff", posted: "posted", important: 1 }]);
+});
+
+test("a one-off refuses a bad link, a PR closed unmerged, and a model only the owner may pick", async () => {
+  h = await reviewWorld({ code_review: { repos: [] } }, [], { state: "closed", pull_request: { head_sha: A, base: "main", merged: false } });
+  expect(await tool(h, "code_review_run", { pr_url: "acme/app#7" })).toMatchObject({ error: expect.stringContaining("pull request link") });
+  expect(await tool(h, "code_review_run", { pr_url: URL })).toMatchObject({ error: expect.stringContaining("closed without merging") });
+  expect(await tool(h, "code_review_run", { pr_url: URL, combos: [{ engine: "codex", model: "acme/pricey-model", effort: "high" }] })).toMatchObject({ error: expect.stringContaining("the owner's to choose") });
+  expect((await h.db.owner.pool.query(`select count(*)::int as n from ${T}.runs`)).rows).toEqual([{ n: 0 }]);
+});
