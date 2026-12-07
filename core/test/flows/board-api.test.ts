@@ -2,7 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { indexTask, InputError, laneOf, type SourcesPort, type WhyHit } from "../../src/board/index.ts";
-import { prune, recordNotice } from "../../src/events/index.ts";
+import { append, prune, recordNotice } from "../../src/events/index.ts";
+import type { Registry } from "../../src/modhost/index.ts";
 import { AgentId, AttemptId, TaskId, UserId, WriteId } from "../../src/kinds/index.ts";
 import { close, comment, createTask, type AttemptCtx } from "../../src/work/index.ts";
 import type { Executor, ReviewHook } from "../../src/writes/index.ts";
@@ -85,6 +86,45 @@ test("needs you holds asks, cards, people waiting and failed work, newest first,
   for (const ref of [`task:${ask}`, `task:${waitingId}`]) await x.q("insert into core.snoozes (workspace_id, user_id, ref, until) values ($1, $2, $3, now() + interval '1 hour')", [x.ws, x.ownerId, ref]);
   const after = await x.call("GET", "/api/home");
   expect(after.body).toMatchObject({ needs: { total: 3 }, waiting: { total: 0, rows: [] } });
+});
+
+test("a module's declared journey reads as subjects in progress and finished, over the ids the GitHub feed emits", async () => {
+  const manifest = { journeys: { pull_request: { label: "Pull request", start: "pull_request.opened", end: "pull_request.closed" } }, connections: { github: {} } };
+  const mods = new Map([["ghfeed", { name: "ghfeed", tier: "official", dir: "/nonexistent", digest: "d", manifest, later: {}, graphql: new Map() }], ["bad", { name: "bad", tier: "official", dir: "/nonexistent", digest: "d", manifest: { journeys: "later" }, later: {}, graphql: new Map() }], ["gitlab", { name: "gitlab", tier: "official", dir: "/nonexistent", digest: "d", manifest: { journeys: { pull_request: { label: "Merge request", start: "merge_request.opened", end: "merge_request.closed" } }, connections: { gitlab: {} } }, later: {}, graphql: new Map() }]]);
+  let reg: Registry | undefined;
+  const x = await open({ ports: { modules: { registry: () => reg } } });
+  reg = { ws: x.ws, modules: mods as unknown as Registry["modules"], refused: new Map(), attests: () => false, ownerOf: () => undefined };
+  const now = Date.now();
+  const at = (minutes: number) => new Date(now - minutes * 60_000);
+  const ev = (source: string, sourceId: string, kind: string, minutesAgo: number, body: object = {}, account = "") =>
+    x.tx((t) => append(t.tx, x.ws, { source, sourceId, kind, actor: { kind: "system" }, body: { account, ...body }, at: at(minutesAgo) }));
+  // PR 1 merged after 60 minutes, PR 2 closed after 20, PR 3 is still open; the feed's own ids end in what happened and when.
+  await ev("github", "acme/api#1:opened", "pull_request.opened", 300, { url: "https://github.com/acme/api/pull/1", text: "Fix the export\n\nlong body" });
+  await ev("github", "acme/api#1:merged:abc123", "pull_request.closed", 240);
+  await ev("github", "acme/api#2:opened", "pull_request.opened", 100);
+  await ev("github", "acme/api#2:closed:2026-12-07T10:00:00Z", "pull_request.closed", 80);
+  await ev("github", "acme/api#2:closed:2026-12-07T11:00:00Z", "pull_request.closed", 10);
+  await ev("github", "acme/api#3:opened", "pull_request.opened", 30, { url: "javascript:alert(1)" });
+  // The module's own events (`events.append` records the module's name) join; a close with no open in the window, an account-prefixed id
+  // and another connector's events with the same ids are not these.
+  await ev("ghfeed", "acme/api#5:opened", "pull_request.opened", 20);
+  await ev("github", "acme/api#9:merged:def456", "pull_request.closed", 5);
+  await ev("github", "work%40acme.test/acme/api#4:opened", "pull_request.opened", 50, {}, "work@acme.test");
+  await ev("other", "acme/api#3:closed:2026-12-07T12:00:00Z", "pull_request.closed", 2);
+  const flow = z.object({ lifecycles: z.array(z.object({ module: z.string(), name: z.string(), open: z.number(), finished: z.number(), medianMs: z.number().nullable(), rows: z.array(z.object({ subject: z.string(), title: z.string().nullable(), url: z.string().nullable(), endedAt: z.string().nullable() })) })) }).parse((await x.call("GET", "/api/flow", { input: { days: 1 } })).body);
+  // Two modules declaring a journey of one name are two journeys, each its own module's.
+  expect(flow.lifecycles.map((l) => [l.module, l.name])).toEqual([["ghfeed", "pull_request"], ["gitlab", "pull_request"]]);
+  const [lc] = flow.lifecycles;
+  expect(lc).toMatchObject({ module: "ghfeed", name: "pull_request", open: 3, finished: 2, medianMs: 40 * 60_000 });
+  // In progress first, the oldest start first, then the newest finish; the title is the first line only, a link that isn't https is dropped,
+  // and a close counts once (the first).
+  expect(lc?.rows.map((r) => [r.subject, r.endedAt === null, r.title, r.url])).toEqual([
+    ["acme/api#4", true, null, null],
+    ["acme/api#3", true, null, null],
+    ["acme/api#5", true, null, null],
+    ["acme/api#2", false, null, null],
+    ["acme/api#1", false, "Fix the export", "https://github.com/acme/api/pull/1"],
+  ]);
 });
 
 test("Home asks the open question, an FYI says its notice, and module labels reach the board", async () => {

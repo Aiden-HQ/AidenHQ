@@ -528,7 +528,25 @@ export const Journey = z.object({
   failed: z.number(),
 });
 export type Journey = z.infer<typeof Journey>;
-export const Flow = z.object({ journeys: z.array(Journey) });
+/**
+ * A module's declared journey (`journeys:` in its manifest: a start and an end event kind, such as a pull request opened and closed),
+ * as the events of one subject show it: in progress (open) or finished, with how long it took. `title` and `url` are the
+ * source's own words, shown as data.
+ */
+export const Lifecycle = z.object({
+  /** The declaring module: two modules may declare a journey of one name. */
+  module: z.string(),
+  name: z.string(),
+  label: z.string(),
+  open: z.number(),
+  finished: z.number(),
+  medianMs: z.number().nullable(),
+  /** In-progress ones first, the oldest start first, then the newest finished; at most 30. */
+  /** `id`: stable per source, account and subject (two accounts may ingest one pull request); `subject` is what reads. */
+  rows: z.array(z.object({ id: z.string(), subject: z.string(), title: z.string().nullable(), url: z.string().nullable(), startedAt: At, endedAt: At.nullable() })),
+});
+export type Lifecycle = z.infer<typeof Lifecycle>;
+export const Flow = z.object({ journeys: z.array(Journey), lifecycles: z.array(Lifecycle) });
 export type Flow = z.infer<typeof Flow>;
 
 // --- Trace ---

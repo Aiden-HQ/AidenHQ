@@ -27,6 +27,9 @@ export type AppHostFacts = z.infer<typeof AppHostFacts>;
 /** `aidenhq import --apps`: each legacy app's line, and the one volume the verb copies into the app's new one. */
 export const AppsPlanOut = z.object({ apps: z.array(z.object({ app: z.string(), line: z.string(), copy: z.object({ name: z.string(), kind: z.enum(["volume", "dir"]) }).loose().nullable() }).loose()) });
 export type AppsPlanOut = z.infer<typeof AppsPlanOut>;
+/** `import --archive`'s answer (the kernel's `ArchiveOut`): each item kept, by its path under the archive folder. */
+export const ArchiveOut = z.object({ archived: z.array(z.object({ path: z.string(), from: z.string(), size: z.number(), module: z.string().nullable(), tables: z.array(z.string()).optional() }).loose()) });
+export type ArchiveOut = z.infer<typeof ArchiveOut>;
 export const APP_HOST_ENV = "AIDENHQ_LEGACY_APP_HOST";
 
 /** What the host tells the importer about legacy's vault for the dry run's connections plan: its file paths (names only) and the address each
@@ -48,8 +51,6 @@ export const LocalPortOut = z.object({
   modules: z.array(z.object({ module: z.string().regex(MODULE_NAME), state: z.enum(["ported", "kept", "needs_agent"]), written: z.boolean(), apps: z.array(z.string()), agents: z.array(z.string().regex(AGENT_KEY)), line: z.string() }).loose()),
 });
 export type LocalPortOut = z.infer<typeof LocalPortOut>;
-/** Where a local module left off keeps its legacy data, under the core's data folder (the census's archive root too). */
-export const LOCAL_ARCHIVE = "legacy-archive/local-modules";
 
 export const Connections = z.record(z.string().min(1), z.strictObject({ source: z.string().min(1), account: z.string().min(1) }));
 export type Connections = z.infer<typeof Connections>;
@@ -256,6 +257,13 @@ type CheckedFacts = {
   ciRunners?: number;
   runnerImage?: boolean;
 };
+
+/** A legacy install has reached no core release, so a release that declares a checkpoint (`min_from`) is out of its reach: it moves
+ * onto the new core only through that checkpoint, whose release carries the cutover. The checkpoint is whatever the manifest names. */
+export function checkpointRefusal(release: CoreManifest): string | null {
+  if (release.min_from === null) return null;
+  return `${release.release} needs ${release.min_from} installed first: a legacy install moves onto the new core through that checkpoint. Run the same cutover command (same options, a dry run stays a dry run) with --release ${release.min_from}`;
+}
 
 /** The host-side reasons `checked` stops (the release and owner verdict comes from the importer). Empty: go on. */
 export function checkedProblems(f: CheckedFacts): string[] {

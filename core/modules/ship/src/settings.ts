@@ -2,7 +2,7 @@
 // loosens. Every knob is per repo with no floor in code; a `null` cap is unlimited. Ported from the legacy service's
 // settings.ts. Not carried over: the repo's own workflow `actions`, the App's `approve` per tier (the code host and code
 // review own those now) and the caps `same_check_heads`, `usd` and `requeue_on_timeout`; a saved value is read without them.
-import { z } from "@aidenhq/core-sdk";
+import { z, isMap } from "@aidenhq/core-sdk";
 
 export const CAP_KEYS = ["wakes_per_head", "ci_rounds", "rounds"] as const;
 const RETIRED_CAPS = ["same_check_heads", "usd", "requeue_on_timeout"];
@@ -16,7 +16,6 @@ const WORKFLOW = /^[\w.-]{1,100}\.ya?ml$/;
 const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(\[bot\])?$/;
 const REPO = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
 
-const isMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const count = z.union([z.null(), z.number().int().min(0)]);
 const Caps = z.strictObject(Object.fromEntries(CAP_KEYS.map((k) => [k, count.optional()])));
 const Tier = z.strictObject({ merge: z.enum(MERGE).optional() });

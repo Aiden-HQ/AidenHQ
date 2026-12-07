@@ -17,6 +17,7 @@ import { checkRelease } from "./decide.ts";
 import { importLegacy } from "./import.ts";
 import { CI_RUNNERS } from "./settings.ts";
 import { LEGACY_RELEASE } from "./map.ts";
+import { ArchiveOut } from "./archive.ts";
 import type { CredentialsPort, ImportReport, LocalPins, ModuleImports } from "./step.ts";
 
 // The held kernel's cutover control: `aidenhq import --stage …` and `aidenhq signin-check`, run beside the kernel in its own
@@ -44,6 +45,8 @@ export const ImportRequest = z.object({
   appHost: AppHost.optional(),
   // Legacy's CI runners per org (`org:count …`), counted by the cutover verb from the runner units legacy had enabled.
   ciRunners: z.string().regex(CI_RUNNERS).optional(),
+  // The list of what the cutover verb archived (`import --archive`'s answer), which the tail reports.
+  archived: z.string().optional(),
 });
 export type ImportRequest = z.infer<typeof ImportRequest>;
 /** `/apps`: each legacy app of the staged root and what carries into the apps the held kernel loaded. */
@@ -110,6 +113,7 @@ export async function runStage(d: ControlDeps, r: ImportRequest): Promise<Import
       credentials: d.credentials,
       ...(r.appHost ? { appHost: r.appHost } : {}),
       ...(r.ciRunners ? { ciRunners: r.ciRunners } : {}),
+      ...(r.archived ? { archived: ArchiveOut.parse(JSON.parse(readFileSync(r.archived, "utf8"))).archived } : {}),
       ...(d.localPins ? { localPins: d.localPins } : {}),
     });
   } finally {
