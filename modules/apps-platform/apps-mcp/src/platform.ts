@@ -408,10 +408,13 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     const cur = store.deployed(app.name);
     const gateFault = cur?.status === "unknown" ? cur.detail : undefined;
     const state = !last ? "not deployed" : last.status === "failed" || (last.status === "build_failed" && !store.goodDeploys(app.name).length) ? "failed" : fault || gateFault ? "unknown" : (healthy.get(app.name) ?? (await engine.containersHealthy(app).catch(() => false))) ? "healthy" : "unhealthy";
+    // A faulted attempt with nothing running (the unverified revision was stopped and no previous one could be restored)
+    // must not report itself as the deployed revision: its detail is the state reason, not a running commit.
+    const shown = (store.running(app.name) || cur?.status !== "unknown") ? { sha: cur?.sha, deployed_at: cur?.at, deployed_by: cur?.by } : {};
     // ignore: a failed read reads as none
     const stats = last && last.status !== "failed" ? await engine.stats(app).catch(() => undefined) : undefined;
     return {
-      name: app.name, repo: app.repo, healthy: state === "healthy", state, sha: cur?.sha, deployed_at: cur?.at, deployed_by: cur?.by, auto_deploy: app.auto_deploy, owner: app.owner, url: url(app), ...(exposes(app) && !node() && door(app).unpublished ? { unpublished: door(app).unpublished } : {}), panel: app.panel,
+      name: app.name, repo: app.repo, healthy: state === "healthy", state, ...shown, auto_deploy: app.auto_deploy, owner: app.owner, url: url(app), ...(exposes(app) && !node() && door(app).unpublished ? { unpublished: door(app).unpublished } : {}), panel: app.panel,
       // Recent deploys (newest first): who deployed which commit and how it ended, so a reader can check a merged commit was
       // deployed by the platform's own auto-deploy rather than by hand. Deep enough that a merged commit hasn't scrolled out.
       deploys: store.recentDeploys(app.name, 20).map(({ sha, at, by, status }) => ({ sha, at, by, status })),

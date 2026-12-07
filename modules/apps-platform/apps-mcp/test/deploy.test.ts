@@ -11,7 +11,7 @@ const app = (o: object = {}) => parseApp({ name: "demo", repo: "example-org/x", 
 
 // Fake docker: `config` returns a minimal compose file, `up` marks the checked-out sha as running. Health is true for "good" shas.
 function setup(good: string[], check?: Deps["check"], identity?: Deps["identity"], o: { secretsDir?: string; log?: Deps["log"] } = {}) {
-  const st = { out: "", running: "", downFails: false, broken: new Set<string>(), exposed: 0, deployed: [] as { app: string; id: number; sha: string }[] };
+  const st = { out: "", running: "", downFails: false, downFailsTimes: 0, broken: new Set<string>(), exposed: 0, deployed: [] as { app: string; id: number; sha: string }[] };
   const t = { now: 0 };
   const src = mkdtempSync(`${tmpdir()}/src-`);
   writeFileSync(`${src}/compose.yaml`, "services:\n  web:\n    image: x\n");
@@ -24,7 +24,7 @@ function setup(good: string[], check?: Deps["check"], identity?: Deps["identity"
     identityKeysHostFile: "/none/keys.json", tailnetNode: () => true,
     exec: async (args) => {
       if (args.includes("config")) return '{"services":{"web":{"image":"x"}}}';
-      if (args.includes("down") && st.downFails) throw new Error("docker compose down failed");
+      if (args.includes("down") && (st.downFails || st.downFailsTimes > 0)) { if (st.downFailsTimes > 0) st.downFailsTimes--; throw new Error("docker compose down failed"); }
       if (args.includes("up") && st.broken.has(st.out)) throw new Error("docker compose up failed");
       if (args.includes("up")) st.running = st.out;
       return "";
@@ -237,6 +237,26 @@ describe("deploy engine", () => {
     expect(r0.store.running("demo")).toBeUndefined();
     expect(r0.store.openIncident("demo")).toBeUndefined();
     expect(r0.store.withheld("demo")).toBe(GATE_PENDING);
+    expect(r0.store.publishable("demo")).toBe(false);
+  });
+
+  // The first teardown fails, so the previous revision is restored into containers the failed `down` may have left behind.
+  // Its own re-probe faults too: the restore is not verified, so the teardown is attempted again after it. A failed first
+  // teardown must not stand in for that second attempt, or the unverified container keeps running on the shared network.
+  it("stops the restored revision even when the first teardown failed", async () => {
+    let faulted = false;
+    const r0 = setup(["v1", "v2"], undefined, async () => {
+      if (faulted) throw new PlatformFault("the identity probe couldn't run: docker ps failed: empty stdout");
+      return probeResult("identity", "/", []);
+    });
+    await r0.engine.deploy(app(), { sha: "v1", by: "t" });
+    faulted = true;
+    r0.st.downFailsTimes = 1; // the initial teardown fails; the retry after the restore succeeds
+    const r = await r0.engine.deploy(app(), { sha: "v2", by: "t" });
+    expect(r).toMatchObject({ sha: "v2", status: "unknown" });
+    expect(r.stopped).toBeUndefined(); // the second teardown confirmed the stop
+    expect(r0.store.running("demo")).toBeUndefined(); // the restored, unverified revision is not left running
+    expect(r0.store.openIncident("demo")).toBeUndefined();
     expect(r0.store.publishable("demo")).toBe(false);
   });
 

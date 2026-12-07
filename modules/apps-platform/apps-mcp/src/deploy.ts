@@ -372,7 +372,9 @@ export function createEngine(d: Deps) {
         const restored = !!backId && !identityFault(backId) && !hardIdentity(backId).length;
         const r: Result = { sha: next.sha, status: "unknown", images: next.images, checks, ...(restored ? { previous: prev!.sha } : {}) };
         if (!restored) {
-          const left = down ?? (await halt(app));
+          // A restore that started containers may have done so behind a failed `down` (or replaced only some): tear down
+          // again after it, so an unverified revision is never left running and reachable on the shared network.
+          const left = !down || back?.built ? await halt(app) : down;
           if (left) r.stopped = left;
         } else {
           // The restored revision just passed a fresh probe: record it healthy for what runs, so `running` names it, the hold
