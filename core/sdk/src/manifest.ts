@@ -344,9 +344,12 @@ const SourceEntry = z.strictObject({
       challenge: z.literal("slack-url-verification").optional(),
     })
     .optional(),
-  // `react`: the write tool that adds the source's own acknowledgement of a summons (Slack's 👀). A source with no such thing
+  // `react`: the write tool that adds the source's own acknowledgement of a summons (Slack's 👀), `<connection>.<tool>` when it is
+  // another connection's of the same module. A source with no such thing
   // (mail) declares `summon: {}`: its summonses are filed without a reaction.
-  summon: z.strictObject({ react: text.optional() }).optional(),
+  // `by_entry`: the reaction for conversations that came in through a named entry point (Slack's `slack:bot`: the instance's bot
+  // received it, so only the bot can react), in place of `react`.
+  summon: z.strictObject({ react: text.optional(), by_entry: z.record(text, text).optional() }).optional(),
 });
 
 // A module's grant on one connection: `read` (its read tools), `write` (reads and writes) or a list of tools; named and
@@ -684,6 +687,14 @@ export const Manifest = z.strictObject({
     const first = summoners.get(def.connection);
     if (first !== undefined) fail(["sources", s, "summon"], `sources ${first} and ${s} both declare summon on connection ${def.connection}: declare it on one`);
     summoners.set(def.connection, s);
+    // `<connection>.<tool>`: a reversible write of another connection of this module (the source's own tool needs no prefix).
+    // A dotted name is always `<connection>.<tool>`: it names a tool that exists, or the module is refused.
+    for (const react of [def.summon.react, ...Object.values(def.summon.by_entry ?? {})]) {
+      const dot = react?.indexOf(".") ?? -1;
+      if (react === undefined || dot <= 0) continue;
+      const other = m.connections?.[react.slice(0, dot)];
+      if (!other?.tools.write.includes(react.slice(dot + 1))) fail(["sources", s, "summon", "react"], `${react} is not a write tool of a connection of this module`);
+    }
   }
 
 });
