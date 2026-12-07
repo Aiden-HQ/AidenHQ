@@ -60,3 +60,25 @@ test("publishHandbooks writes each crew agent's handbook per kind of run under t
   publishHandbooks(cfg, { configDir: out, by: (key) => `pc-${key}`, repo: product, instanceDir: dir });
   assert.equal(existsSync(join(out, "handbooks", "pc-chief-of-staff.task.md")), false);
 });
+
+// Two open tasks can share the "Fleet issues" title (the Steward's log and a user-filed one), so a title-only `task_search`
+// can land on the wrong one and the log line is lost. The log is the task setup created: the `system-error` hit no agent
+// filed. Each handbook that names it says so; the shared Heartbeats section already hands over the grants id.
+// A "Fleet issues" lookup and the label that disambiguates it can wrap across two lines, so the check reads the sentence around each hit.
+const fleetIssuesLookups = (text: string) => [...text.matchAll(/`task_search` "Fleet issues"/g)].map((m) => text.slice(m.index, m.index + 220));
+const titleOnlyLookups = (text: string) => fleetIssuesLookups(text).filter((near) => !near.includes("`system-error`"));
+
+test("every handbook that names the Fleet issues log resolves it by the system-error label, never by title alone", () => {
+  for (const file of [
+    "modules/fleet-steward/agents/fleet-steward/AGENTS.md",
+    "modules/platform/prompts/improving-fleet-steward.md",
+    "modules/security/agents/security-watch/AGENTS.md",
+  ]) {
+    const text = read(file);
+    assert.ok(fleetIssuesLookups(text).length, `${file} names the Fleet issues log`);
+    assert.deepEqual(titleOnlyLookups(text), [], `${file}: a "Fleet issues" lookup must name the system-error hit, not the title alone`);
+  }
+  // The bites check: the earlier wording is exactly what the test must catch.
+  assert.equal(titleOnlyLookups('Log on the "Fleet issues" task (`task_search` "Fleet issues"; your log task)').length, 1);
+  assert.match(read("modules/chief-of-staff/prompts/heartbeat.md"), /\{\{fleet_issues\}\}/, "the shared Heartbeats section stays unambiguous through the grants id");
+});
