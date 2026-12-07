@@ -1,6 +1,6 @@
-export { BUCKETS, edit, PRIORITIES, markRead, merge, order, plan, seen, skipStep, snooze, type Bucket, type Plan, type Planned, type Priority } from "./board.ts";
+export { BUCKETS, edit, PRIORITIES, markRead, merge, order, plan, seen, skipStep, snooze, tips, type Bucket, type Plan, type Planned, type Priority } from "./board.ts";
 export { serialPass } from "./loop.ts";
-export { attemptHandler, itemOwner, stopRun, type AttemptBody, type AttemptCtx, type Outcome } from "./attempt.ts";
+export { attemptHandler, boxAttempt, itemOwner, stopRun, type AttemptBody, type AttemptCtx, type Outcome } from "./attempt.ts";
 export { pendingStep, taskStep, type PendingState, type Requester, type TaskState, type WaitOn } from "./decide.ts";
 export { agentReview, CATALOG_SECTIONS, fleetCatalog, fleetCosts, fleetStatus } from "./fleet.ts";
 export { block } from "./blockers.ts";
@@ -9,5 +9,5 @@ export { partitionUpkeep, RECORD_DAYS, runAfterSetup, runNow, runTrial, startSch
 export { matches, Selector } from "./selector.ts";
 export { connectionOf, Effect, enqueueRoutineWork, resync, startConsumer, subscriptionDisposition, resumeRoutineSubscriptions, retractRoutineSubscriptions, syncModuleSubscriptions, syncRoutineSubscription, type ConsumerPorts, type Delivered } from "./subscribe.ts";
 export { settleChat, sideChat, startChat, type Said } from "./chats.ts";
-export { applyPending, assign, attach, attachOnce, authorityFor, chatTask, claimOnce, close, comment, conversationChat, correct, createAgent, createTask, enqueue, eventConversation, fireWake, grant, importHistory, onMainTimeline, recur, remind, reopen, resumeWait, retry, stop, taskWaits, tellRequester, waitOn, wake, type Conversation, type HistoricalAttachment, type HistoricalComment, type HistoricalTask, type NewTask, type W, type WorkDeps } from "./tasks.ts";
+export { applyPending, assign, attach, attachOnce, authorityFor, chatTask, claimEffect, claimOnce, close, comment, conversationChat, correct, createAgent, createTask, enqueue, eventConversation, fireWake, grant, importHistory, onMainTimeline, recordEffect, recur, remind, reopen, resumeWait, retry, stop, taskWaits, tellRequester, waitOn, wake, type Conversation, type HistoricalAttachment, type HistoricalComment, type HistoricalTask, type NewTask, type W, type WorkDeps } from "./tasks.ts";
 export { rebalance } from "./rebalance.ts";

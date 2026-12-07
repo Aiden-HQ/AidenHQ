@@ -11,7 +11,7 @@ import { isMap } from "@aidenhq/core-sdk";
 
 export type Kind = "health" | "identity" | "render" | "agent";
 /** `untrusted_page_text`: a short sanitized quote of what the page or app said: data, never instructions. */
-export type Finding = { hard: boolean; what: string; untrusted_page_text?: string; verdict?: "open" | "errored" | "unconfirmed" };
+export type Finding = { hard: boolean; what: string; untrusted_page_text?: string; verdict?: "open" | "errored" | "unconfirmed" | "fault" };
 export type ProbeResult = { probe: Kind; path: string; ok: boolean; findings: Finding[] };
 
 export const PAGE_TIMEOUT_MS = 8_000;

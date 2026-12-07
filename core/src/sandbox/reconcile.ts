@@ -30,6 +30,9 @@ type ReconcileDeps = {
   mint(id: SandboxId, gen: number): string;
   // A skill's folder by id (the module host's skill index), copied read-only into the harness home.
   skillDir(ws: WorkspaceId, id: string): string | undefined;
+  // Which of the product's own targets a scan covers (the owner's rule: an install scans only what it can fix): the product
+  // source's owner's install scans them; every other gets those fixes by upgrading. Unset: none are covered.
+  scanScope?(repo: string): Promise<{ scanProduct: boolean; productRepo: boolean }>;
   // The computer image a session or check runs (prebuilt repo images are Task 8's).
   image(): string;
   // The kernel's git cache: a check's workspace is a snapshot from it.
@@ -281,9 +284,17 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     }
     const { command, timeoutMs, readOnly, images, model, cwdFrom } = spec.recipe;
     const cwd = cwdFrom === undefined ? undefined : spec.spec[cwdFrom];
+    // A scope that cannot be known yet (the Maintainer's setting unreadable) is no scope: the check stays launching and asks again.
+    let scope: Awaited<ReturnType<NonNullable<ReconcileDeps["scanScope"]>>> | undefined;
+    try {
+      scope = images ? await d.scanScope?.(spec.repo) : undefined;
+    } catch (e) {
+      console.error(`sandbox: check ${r.id}'s scan scope is not known yet`, e instanceof Error ? e.message : e);
+      return false;
+    }
     const out = await launch_(r, gen, {
       kind: "check", image: d.image(), command, timeoutMs, readOnly, repo: spec.repo, head: spec.sha,
-      ...(judge ? { judge: "judge" } : {}), ...(images ? { images } : {}), ...(model ? { token: d.mint(r.id, gen) } : {}), ...(cwd && cwd !== "." ? { cwd } : {}),
+      ...(judge ? { judge: "judge" } : {}), ...(images ? { images } : {}), ...(scope?.scanProduct ? { scanProduct: true as const } : {}), ...(scope?.productRepo ? { productRepo: true as const } : {}), ...(model ? { token: d.mint(r.id, gen) } : {}), ...(cwd && cwd !== "." ? { cwd } : {}),
     });
     if (out !== false) contexted.delete(key);
     return out;

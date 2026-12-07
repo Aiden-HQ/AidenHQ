@@ -432,8 +432,8 @@ export function createWrites(d: WriteDeps) {
   }
 
   function toolStep(a: ToolAttempt): ToolStep {
-    // Only these six fields leave the write record: ports and policy never see the attempt's inputs or step functions.
-    const ref: AttemptRef = { ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, fence: a.fence, authority: a.authority };
+    // Only the ref's fields leave the write record: ports and policy never see the attempt's inputs or step functions.
+    const ref: AttemptRef = { ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, fence: a.fence, authority: a.authority, ...(a.box ? { box: a.box } : {}) };
     const agent: Actor = { kind: "agent", agent: a.agent, attempt: a.attempt };
     const key = (name: string) => effectKey(a.item, name);
 

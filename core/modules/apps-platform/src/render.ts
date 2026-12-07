@@ -159,7 +159,7 @@ export async function checkApp(ctx: HostApi, name: string, timeoutS = CHECK_TIME
     // A probe that stopped short may still have shown the app serving without sign-in: the answers it did give are judged first.
     const open = answer && answer.probes.length > 0 ? judgeIdentity(probes.slice(0, answer.probes.length).map((probe, i) => ({ probe, status: answer.probes[i] ?? 0 }))) : undefined;
     const served = open?.findings.find((x) => x.verdict === "open");
-    checks.push(served ? probeResult("identity", open?.path ?? "*", [served]) : probeResult("identity", "*", [{ hard: true, verdict: "unconfirmed", what: `couldn't confirm the app refuses requests without the platform's sign-in: the probe didn't finish${answer?.error ? ` (${answer.error.slice(0, 120)})` : ""}` }]));
+    checks.push(served ? probeResult("identity", open?.path ?? "*", [served]) : probeResult("identity", "*", [{ hard: true, verdict: answer ? "unconfirmed" : "fault", what: `couldn't confirm the app refuses requests without the platform's sign-in: the probe didn't finish${answer?.error ? ` (${answer.error.slice(0, 120)})` : ""}` }]));
   }
   else checks.push(judgeIdentity(probes.map((probe, i) => ({ probe, status: answer.probes[i] ?? 0 }))));
   let screenshot: string | undefined;

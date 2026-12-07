@@ -139,7 +139,8 @@ async function getStarted(tx: Tx, ws: WorkspaceId, user: UserId, f: StatusFacts,
         ).rows[0]
       : undefined,
   );
-  const skipped = new Set(z.array(z.string()).catch([]).parse((await tx.query("select skipped from core.get_started where workspace_id = $1 and user_id = $2", [ws, user])).rows[0]?.skipped));
+  const mine = (await tx.query("select skipped, tips_hidden, tips_dismissed from core.get_started where workspace_id = $1 and user_id = $2", [ws, user])).rows[0];
+  const skipped = new Set(z.array(z.string()).catch([]).parse(mine?.skipped));
   const state = (done: boolean, id: string) => (done ? ("done" as const) : skipped.has(id) ? ("skipped" as const) : ("todo" as const));
   const steps = [
     { id: "model" as const, state: f.model.ready ? ("done" as const) : ("todo" as const) },
@@ -152,7 +153,7 @@ async function getStarted(tx: Tx, ws: WorkspaceId, user: UserId, f: StatusFacts,
   const { rows: waits } = await tx.query("select waiting from core.attempts where workspace_id = $1 and state = 'running' and waiting->'pause'->>'kind' = 'model'", [ws]);
   const paused = waits.some((w) => z.object({ pause: z.object({ state: z.enum(["quota", "auth"]) }) }).safeParse(w.waiting).data?.pause.state === "quota");
   const model = paused ? { ...f.model, state: "quota" as const } : f.model;
-  return { phase: finished ? "done" : "open", steps, model, teammate: t.success ? { key: t.data.key, name: t.data.name, look: t.data.look } : null, reach: f.reach };
+  return { phase: finished ? "done" : "open", steps, model, teammate: t.success ? { key: t.data.key, name: t.data.name, look: t.data.look } : null, reach: f.reach, tips: { hidden: mine?.tips_hidden === true, dismissed: z.array(z.string()).catch([]).parse(mine?.tips_dismissed) } };
 }
 
 // Today's brief: the newest open task carrying the board's `daily-brief` label (marking it read closes it).

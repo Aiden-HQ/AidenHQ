@@ -9,6 +9,7 @@ import { CheckSpec } from "./check.ts";
 import { SHA, type GitCache } from "./git.ts";
 import { verifySandboxToken, type SandboxCaller } from "./token.ts";
 import { serveMcp, type ReadTools, type RenderResult } from "./tools.ts";
+import { serveAgentMcp, type AgentCalls } from "./agent-mcp.ts";
 
 // The kernel's side of the box route, mounted under `/sandbox/` on the one kernel listener. Every request must come
 // through the launcher (its key in `x-aidenhq-launcher`, else 403); every box route then verifies the box's sandbox
@@ -31,6 +32,8 @@ type SandboxDeps = {
   listed(repo: string): boolean;
   tools: ReadTools;
   render: RenderResult;
+  // An agent box's MCP calls (ADR 0024), answered as the attempt that holds its work item.
+  agentCalls?: AgentCalls;
   gateway: Omit<GatewayDeps, "store">;
   // Wakes the reconciler (a launcher's exit hint).
   wake(): void;
@@ -175,16 +178,18 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     return Response.json({ token: minted.token, expiresAt: minted.expiresAt.toISOString() }, { headers: { "cache-control": "no-store" } });
   });
 
-  const mcp = box(async (who, req) =>
-    serveMcp(who.c, req, {
+  const mcp = box(async (who, req) => {
+    const trusted = async () => {
+      const again = await caller(req);
+      return Boolean(again && !again.c.untrusted);
+    };
+    if (who.spec?.mode === "agent") return d.agentCalls ? serveAgentMcp(who.c, req, { calls: d.agentCalls, again: async () => (await caller(req))?.c }) : status(503, "this kernel answers no agent box");
+    return serveMcp(who.c, req, {
       tools: d.tools,
       render: d.render,
-      trusted: async () => {
-        const again = await caller(req);
-        return Boolean(again && !again.c.untrusted);
-      },
-    }),
-  );
+      trusted,
+    });
+  });
 
   // A module's box op (legacy's job tools, same path): only a trusted session whose work item an attempt holds now asks, and the
   // module answers from the kernel's record of that attempt, never from what the box names. The answer may hold a released

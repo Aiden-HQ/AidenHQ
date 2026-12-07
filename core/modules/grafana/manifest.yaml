@@ -157,6 +157,7 @@ settings:
     title: Grafana Cloud address
     required: true
     pattern: ^https://[a-z0-9-]+\.grafana\.net/?$
+    suggest: https://{company}.grafana.net
   # Grafana's hosted MCP server, which signs in and reads your stack.
   grafana_mcp_url:
     title: Grafana MCP address
