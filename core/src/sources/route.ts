@@ -224,8 +224,14 @@ export function settleSummon(d: SettleDeps) {
     input: SettleInput,
     async run(input, ctx) {
       const { ws, claim: id } = input;
-      const c = await d.store.tx((tx) => loadClaim(tx, ws, id, false));
-      if (!c || c.state !== "pending") return { settled: c?.state ?? "missing" };
+      const loaded = await d.store.tx((tx) => loadClaim(tx, ws, id, false));
+      if (!loaded || loaded.state !== "pending") return { settled: loaded?.state ?? "missing" };
+      // A claim the cutover imported waits for its source from the later of its opening and the core's reopening, so the
+      // hours it sat held do not time it out. Every other claim counts from its own opening.
+      const imported = await d.store.pool.query("select 1 from cutover.idmap where workspace_id = $1 and kind = 'summons' and new_id = $2", [ws, id]);
+      const reopened = imported.rowCount ? await d.store.pool.query("select max(at) as at from core_meta.reopened") : undefined;
+      const floor = reopened?.rows[0]?.at instanceof Date ? reopened.rows[0].at.getTime() : 0;
+      const c = { ...loaded, opened_at: new Date(Math.max(loaded.opened_at.getTime(), floor)) };
       const sum = d.summonOf(c.connection);
       if (!sum) return settle(d, ctx, ws, id, { release: "no summon reaction is declared for this connection" });
       let answer: "ok" | "excluded" | "timeout" | undefined;

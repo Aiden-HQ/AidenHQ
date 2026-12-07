@@ -100,10 +100,10 @@ test("a dump that does not pass pg_restore --list is never kept", async () => {
 test("restore undoes a migration", async () => {
   const host = hostFor();
   const before = await host.installedSchema();
-  expect(before).toBe(Number(await psql("select max(id) from core_meta.migrations")));
+  expect(before).toBe(Number(await psql("select count(*) from core_meta.migrations")));
   await host.dump();
   expect(await migrateWith({ AIDENHQ_MIGRATIONS_EXTRA: extra })).toEqual(["0100_upgrade_probe.sql"]);
-  expect(await host.installedSchema()).toBe(100);
+  expect(await host.installedSchema()).toBe(before + 1);
   await psql("delete from public.probe where id = 2");
 
   await host.restoreDump();

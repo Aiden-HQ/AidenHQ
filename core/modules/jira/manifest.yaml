@@ -273,6 +273,21 @@ settings:
     default: https://mcp.atlassian.com/v2/mcp?tools=all
     type: url
     host: mcp.atlassian.com
+  # The site the warehouse source reads (its `cloudId` is found from it); agents name their own `cloudId` when they read live.
+  jira_url:
+    title: Jira site address
+    type: url
+    doc: The Atlassian site whose issues, boards and Confluence pages are copied to the warehouse, such as https://acme.atlassian.net.
+  # One-time 365-day backfills of quiet projects, beyond the 30 days every project gets.
+  history_projects:
+    title: Jira projects to backfill
+    type: string
+    default: ""
+    doc: Project keys, comma-separated.
+# The warehouse source: its code reads the connection's own read tools.
+worker: { entry: src/worker.ts }
+sources:
+  jira: { connection: jira }
 signins:
   - id: jira
     label: Jira

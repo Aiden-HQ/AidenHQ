@@ -1,4 +1,5 @@
 import type { Actor, Refusal, UserId, WorkspaceId } from "../kinds/index.ts";
+import type { Registry } from "../modhost/index.ts";
 import type { Settings } from "../settings/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { Writes } from "../writes/index.ts";
@@ -32,10 +33,13 @@ export type PageKeysPort = { keysOf(ws: WorkspaceId, page: string): string[] | u
 /** 3a's routines: enqueue one run of each enabled `after_setup` routine (effect key `after_setup:<module>.<routine>`), in the caller's transaction. */
 export type AfterSetupPort = { runAfterSetup(tx: Tx, ws: WorkspaceId, by: Actor): Promise<void> };
 
+/** The module host's loaded modules (the same `registry` as the Library's port): teammates, routines' modules and READMEs. */
+export type RegistryPort = { registry(ws: WorkspaceId): Registry | undefined };
+
 /** The models' catalog (`Models.catalog`): the active provider's models with their prices, `cold` until loaded. */
 export type ModelsPort = { catalog(): { provider: string; models: { id: string; in: number; cachedIn: number; out: number; output: number }[] } | "cold" };
 
-export type BoardPorts = { today?: TodayPort; status?: StatusPort; sources?: SourcesPort; pages?: PageKeysPort; search?: SearchPorts; afterSetup?: AfterSetupPort; models?: ModelsPort };
+export type BoardPorts = { today?: TodayPort; status?: StatusPort; sources?: SourcesPort; pages?: PageKeysPort; search?: SearchPorts; afterSetup?: AfterSetupPort; modules?: RegistryPort; models?: ModelsPort };
 
 /** What `boardRoutes` binds: the store, the settings and write record from `startCore`, the work deps (engine, clock) and the ports. */
 export type BoardDeps = { store: Store; settings: Settings; writes: Writes; work: WorkDeps; ports?: BoardPorts };
