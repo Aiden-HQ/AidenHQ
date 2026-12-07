@@ -20,7 +20,7 @@ const POLL_MS = 2_000;
 // to leave `reserveS`: RESERVE_S for a rollback after it, CLEANUP_S to route or stop it (a stop may take 30 s) and record
 // the outcome. A slow pull eats into the first wait; deploys that build or pull large images belong in their own step.
 const BUDGET_MS = 170_000;
-const RESERVE_S = 80;
+const RESERVE_S = 90;
 const CLEANUP_S = 35;
 // The kernel's start may run this long past its cutover deadline (the launcher's stop and run).
 const CUTOVER_S = 45;

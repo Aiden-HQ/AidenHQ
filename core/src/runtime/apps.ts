@@ -55,7 +55,9 @@ const megabytes = (memory: string) => Number(memory.slice(0, -1)) * (memory.ends
 export function healthOf(d: Decl): { port: number; health: string } {
   if (d.health?.url) {
     const u = new URL(d.health.url);
-    return { port: Number(u.port || (u.protocol === "https:" ? 443 : 80)), health: `${u.pathname}${u.search}` };
+    // The launcher probes over plain http inside the app's own network.
+    if (u.protocol !== "http:") throw new HostRefused(`health.url must be an http:// address inside the container (got ${u.protocol}//)`);
+    return { port: Number(u.port || 80), health: `${u.pathname}${u.search}` };
   }
   if (d.port === undefined) throw new HostRefused("the app declares neither health.url nor port: say where it listens");
   return { port: d.port, health: "/" };
