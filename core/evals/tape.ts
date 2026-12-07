@@ -199,7 +199,8 @@ const INLINE_READS: Record<string, (batch: Batch, q: Query) => Promise<string>> 
 const SIZING = new Set(["limit", "max_results", "num_results", "response_format", "format", "full"]);
 const sized = (args: unknown): unknown =>
   args && typeof args === "object" && !Array.isArray(args) ? Object.fromEntries(Object.entries(args).filter(([k]) => !SIZING.has(k))) : (args ?? null);
-const noArgs = (args: unknown) => canonicalJson(sized(args)) === "{}" || args === null || args === undefined;
+// A read with no arguments at all: a source's state (Intake's rules, who the owner is), not a page of anything.
+const noArgs = (args: unknown) => args === null || args === undefined || canonicalJson(args) === "{}";
 
 /**
  * The same read (same tool, same arguments but sizing) as the store recorded it last at or before `at`; a read with no
@@ -238,17 +239,23 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   // The case being replayed: its tape serves reads, and its writes are recorded against it.
   // A recorded call serves once, in tape order: a repeated read gets the next recording, then is a miss.
   const current: { tape: TapeCall[]; uses: Map<string, number>; writes: Recorded[]; misses: string[]; batch: Batch } = { tape: [], uses: new Map(), writes: [], misses: [], batch: [] };
-  const served = (connection: string, tool: string, args: unknown) => {
+  const served = (connection: string, tool: string, args: unknown, sizes: boolean) => {
     const want = canonicalJson(sized(args));
-    const unused = (loose: boolean) =>
+    const exactly = canonicalJson(args ?? null);
+    const unused = (match: "exact" | "sized" | "shell") =>
       current.tape.findIndex((c, i) => {
         const m = toolMap(c.tool, c.args);
-        if (loose) return m.kind === "shell_read" && m.reads.filter((r) => r.connection === connection && r.tool === tool).length > (current.uses.get(`${i}:${connection}.${tool}`) ?? 0);
-        return m.kind === "connection" && m.connection === connection && m.tool === tool && !current.uses.has(`${i}`) && canonicalJson(sized(c.args)) === want;
+        if (match === "shell") return m.kind === "shell_read" && m.reads.filter((r) => r.connection === connection && r.tool === tool).length > (current.uses.get(`${i}:${connection}.${tool}`) ?? 0);
+        const same = match === "exact" ? canonicalJson(c.args ?? null) === exactly : canonicalJson(sized(c.args)) === want;
+        return m.kind === "connection" && m.connection === connection && m.tool === tool && !current.uses.has(`${i}`) && same;
       });
-    // The same call first; else a shell read of that tool (`gh`), whose output answers it whatever the arguments (once per read it made).
-    const exact = unused(false);
-    const at = exact >= 0 ? exact : unused(true);
+    // The same call first, then one that differs only in sizing (a read); else a shell read of that tool (`gh`), whose
+    // output answers it whatever the arguments (once per read it made).
+    const exact = (() => {
+      const e = unused("exact");
+      return e >= 0 || !sizes ? e : unused("sized");
+    })();
+    const at = exact >= 0 ? exact : unused("shell");
     if (at < 0) return undefined;
     const key = exact >= 0 ? `${at}` : `${at}:${connection}.${tool}`;
     current.uses.set(key, (current.uses.get(key) ?? 0) + 1);
@@ -257,7 +264,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   const ports: ToolPorts = {
     prepare: async (_ref, c) => ({ args: c.args }),
     async read(_ref, c) {
-      const hit = served(c.connection, c.tool, c.args);
+      const hit = served(c.connection, c.tool, c.args, true);
       // The legacy agent read its batch by id; the new core delivers it inline, and these reads return that delivery.
       const inline = await INLINE_READS[`${c.connection}.${c.tool}`]?.(current.batch, q);
       if (inline !== undefined) return { kind: "ok", result: inline };
@@ -273,7 +280,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   const executor: Executor = {
     async execute(w) {
       current.writes.push({ connection: w.connection, tool: w.tool, args: w.args });
-      const hit = served(w.connection, w.tool, w.args);
+      const hit = served(w.connection, w.tool, w.args, false);
       return { outcome: "delivered", result: hit?.result ?? "recorded" };
     },
   };

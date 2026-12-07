@@ -245,8 +245,7 @@ test("the tool map and the prompt parser", () => {
   // Several reads in one entry: each tool it names answers once per read.
   expect(shell("gh pr view 1; gh issue view 2")).toEqual({ kind: "shell_read", reads: [...read("pull_request_read").reads, ...read("issue_read").reads] });
   expect(shell("for n in 1 2; do gh pr view $n; done; gh pr view 3")).toEqual({ kind: "shell_read", reads: [...read("pull_request_read").reads, ...read("pull_request_read").reads] });
-  expect(shell("gh run list")).toEqual(read("list_workflow_runs"));
-  expect(shell("gh run rerun 12")).toEqual({ kind: "unmapped", why: "shell:gh" });
+  expect(shell("gh run list")).toEqual({ kind: "unmapped", why: "shell:gh" });
   expect(shell("date; echo hi; cd /tmp")).toEqual({ kind: "none" });
   expect(shell("env GH_REPO=o/r gh pr list")).toEqual(read("list_pull_requests"));
   expect(shell("env GH_REPO=o/r gh pr merge 3")).toEqual({ kind: "unmapped", why: "shell:gh" });
@@ -259,15 +258,30 @@ test("the tool map and the prompt parser", () => {
   expect(shell("cd /repo && gh pr view 1 && rg -n foo src")).toEqual({ kind: "unmapped", why: "shell:rg" });
   expect(toolMap("paperclip_tasks.task_cancel", {})).toEqual({ kind: "core", tool: "task_close" });
   // The task connection's fleet, schedule and settings tools are the core's ported ones; its memory is in the context.
-  for (const t of ["fleet_catalog", "fleet_status", "task_approvals", "task_schedule", "task_stale", "task_update", "self_change", "change_settings"]) expect(toolMap(`paperclip_tasks.${t}`, {})).toEqual({ kind: "core", tool: t });
+  for (const t of ["fleet_catalog", "fleet_status", "task_approvals", "task_schedule", "task_stale", "task_update", "change_settings"]) expect(toolMap(`paperclip_tasks.${t}`, {})).toEqual({ kind: "core", tool: t });
+  // A self change by what it changes: the owner profile, the agent's own rules; a skill or routine has no replay, nor does a memory rewrite.
+  const self = (...kinds: string[]) => toolMap("paperclip_tasks.self_change", { changes: kinds.map((kind) => ({ kind })), why: "w" });
+  expect(self("profile", "profile")).toEqual({ kind: "core", tool: "record_decision" });
+  expect(self("rules")).toEqual({ kind: "core", tool: "self_change" });
+  for (const k of [["skill"], ["rules", "profile"], []]) expect(self(...k)).toEqual({ kind: "unmapped", why: "paperclip_tasks.self_change" });
+  expect(toolMap("paperclip_tasks.memory_rewrite", {})).toEqual({ kind: "unmapped", why: "paperclip_tasks.memory_rewrite" });
   expect(toolMap("paperclip_tasks.memory_read", {})).toEqual({ kind: "none" });
   expect(toolMap("owner_channel.notify_recent", { limit: 5 })).toEqual({ kind: "core", tool: "notify_recent" });
   expect(toolMap("get_goal", {})).toEqual({ kind: "none" });
   expect(toolMap("get_weather", {})).toEqual({ kind: "unmapped", why: "bare" });
   // Skill files however they are read: through a redirect, a pipe, a listing, or from inside the skill's folder.
-  for (const cmd of ["cat /h/skills/a/SKILL.md 2>/dev/null | head -5", "cd /work && cat /h/skills/a/x.md; echo ---; cat /h/skills/b/y.md", "ls /h/skills", "cd /h/skills/a/references && head -80 x.md y.md", "ls /h/skills/a && aidenhq 2>&1 | head"])
+  for (const cmd of [
+    "cat /h/skills/a/SKILL.md 2>/dev/null | head -5",
+    "cd /work && cat /h/skills/a/x.md; echo ---; cat /h/skills/b/y.md",
+    "ls /h/skills",
+    "cd /h/skills/a/references && head -80 x.md y.md",
+    "ls /h/skills/a && aidenhq 2>&1 | head",
+    "sed -n 1,80p /h/skills/a/SKILL.md",
+    'for f in /h/skills/a/*.md; do echo "== $f"; cat "$f"; done',
+  ])
     expect(shell(cmd)).toEqual({ kind: "core", tool: "skill_read" });
-  expect(shell("cd /work && cat notes.md")).toEqual({ kind: "unmapped", why: "shell:cat" });
+  // Any file outside the skills keeps the read uncovered.
+  for (const cmd of ["cd /work && cat notes.md", "cat /h/skills/a/SKILL.md notes.md", 'for f in /work/*.md; do cat "$f"; done']) expect(shell(cmd)).toEqual({ kind: "unmapped", why: "shell:cat" });
   expect(shell("which aidenhq; aidenhq task_list --mine 2>&1 | head")).toEqual({ kind: "none" });
   expect(shell("aidenhq clone o/r")).toEqual({ kind: "unmapped", why: "shell:aidenhq" });
   expect(shell("gh -R o/r run view 12 --log-failed | tail -20")).toEqual(read("github_job_log", "github"));
@@ -393,7 +407,11 @@ test("an Intake batch is read inline, a state read is served from the store, and
     const { cases } = buildCases(store, "intake", "2030-01-05", "2030-01-05");
     const c = cases[0];
     if (!c) throw new Error("no case");
-    const withThread = { ...c, tape: [...c.tape, { i: 9, tool: "slack.slack_read_thread", args: { thread: "T9", limit: 5 }, result: "synthetic thread nine" }] };
+    // The same thread read twice, at two sizes: the exact read is served first, else the one differing only in size.
+    const withThread = {
+      ...c,
+      tape: [...c.tape, { i: 9, tool: "slack.slack_read_thread", args: { thread: "T9", limit: 5 }, result: "synthetic thread nine-short" }, { i: 10, tool: "slack.slack_read_thread", args: { thread: "T9", limit: 50 }, result: "synthetic thread nine-full" }],
+    };
     // The rules as an earlier run read them, and as a later one did: the earlier is the state at this batch.
     // Another batch read thread T10 only after this one: a later answer is never served.
     const reads = new Map([
@@ -406,7 +424,8 @@ test("an Intake batch is read inline, a state read is served from the store, and
     // A thread the tape never read stays a miss.
     expect(r.runs[0]?.misses).toEqual(["slack.slack_read_thread"]);
     const second = text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {});
-    for (const seen of ["itm-four", "synthetic rules before", "synthetic thread nine"]) expect(second).toContain(seen);
+    for (const seen of ["itm-four", "synthetic rules before", "synthetic thread nine-full"]) expect(second).toContain(seen);
+    expect(second).not.toContain("nine-short");
     expect(second).not.toContain("synthetic rules after");
     expect(second).toMatch(/open_task\\+":\\+"40\\+"/);
     expect(r.start.map((t) => t.number)).toEqual([40]);

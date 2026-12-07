@@ -34,10 +34,7 @@ const CORE: Record<string, string> = {
   task_schedule: "task_schedule",
   task_stale: "task_stale",
   task_update: "task_update",
-  self_change: "self_change",
   change_settings: "change_settings",
-  // The agent's memory is in its context; a rewrite is notes and forgets.
-  memory_rewrite: "memory_note",
   memory_note: "memory_note",
   memory_forget: "memory_forget",
   advisor_ask: "advisor_ask",
@@ -45,7 +42,6 @@ const CORE: Record<string, string> = {
 };
 // The legacy task connection; `task_current` is the task in context, `routine_events` the inputs.
 const TASKS = "paperclip_tasks";
-const READ_UTILS = new Set(["cat", "sed", "head", "tail", "ls", "echo", "printf", "cd", "for", "do", "done", "true", "wc"]);
 
 // Report buckets are fixed names, never recorded text: a command or tool outside these lists counts as `other`.
 const SHELL_BUCKETS = new Set(["gh", "git", "curl", "ls", "cat", "sed", "rg", "grep", "find", "head", "jq", "aidenhq", "python3", "node", "bun", "docker", "ssh"]);
@@ -81,8 +77,6 @@ const GH_VERBS: Record<string, [string, string]> = {
   "search repos": [OFFICIAL, "search_repositories"],
   "repo list": [OFFICIAL, "search_repositories"],
   "repo view": [OFFICIAL, "search_repositories"],
-  "run list": [OFFICIAL, "list_workflow_runs"],
-  "run view": [OFFICIAL, "get_workflow_run"],
 };
 // `gh api <path>` reads by REST path, first match wins.
 const GH_API: [RegExp, string, string][] = [
@@ -156,7 +150,14 @@ function commands(line: string): string[][] {
 }
 
 /** What one simple command is: nothing to serve (plumbing), a `gh` read a github tool answers, or unmapped. */
-function simpleMap(all: string[], inSkills = false): Mapped | undefined {
+// Commands that read the files they name, and the words of theirs that are not files (a `sed` script, a line count).
+const FILE_READS = new Set(["cat", "sed", "head", "tail", "ls", "wc"]);
+const operands = (cmd: string, args: string[]) => {
+  const words = args.filter((w) => !w.startsWith("-") && !/^\d+$/.test(w));
+  return cmd === "sed" && !args.includes("-e") ? words.slice(1) : words;
+};
+
+function simpleMap(all: string[], inSkills = false, skillVars: ReadonlySet<string> = new Set()): Mapped | undefined {
   // A pipe's later stage is plumbing only when it filters the earlier stage's output: a known filter that names no path.
   if (all[0] === "|") {
     const [, head = "", ...rest] = all;
@@ -175,9 +176,12 @@ function simpleMap(all: string[], inSkills = false): Mapped | undefined {
   const first = words[0];
   if (!first || PLUMBING.has(first)) return undefined;
   // A file read only of the agent's own skills: `skill_read` serves it.
-  // Inside a skill's folder (`cd …/skills/x`), a relative path is one of its files.
-  const files = words.slice(1).filter((w) => w.includes("/") || (inSkills && !w.startsWith("-")));
-  if (READ_UTILS.has(first) && files.length > 0 && files.every((f) => SKILL_PATH.test(f) || (inSkills && !f.startsWith("/")))) return { kind: "core", tool: "skill_read" };
+  // Every file it names must be a skill's: by path, or relative inside a skill's folder (`cd …/skills/x`).
+  if (FILE_READS.has(first)) {
+    const files = operands(first, words.slice(1));
+    const skill = (f: string) => SKILL_PATH.test(f) || (inSkills && !f.startsWith("/") && !f.startsWith("$")) || skillVars.has(f.replace(/^\$\{?([A-Za-z_]\w*)\}?$/, "$1"));
+    if (files.length > 0 && files.every(skill)) return { kind: "core", tool: "skill_read" };
+  }
   if (first === "gh") return ghMap(words.slice(1), all.join(" "));
   if (first === "aidenhq") {
     const sub = words[1] ?? "";
@@ -221,20 +225,28 @@ function ghMap(args: string[], text: string): Mapped {
 
 /** A shell command a core tool now covers: reading skill files (`skill_read`), the legacy CLI's help and task commands, and `gh` reads; plumbing around them is ignored. */
 function shellMap(cmd: string): Mapped {
-  const words = cmd.split(/[\s;&|()]+/).filter(Boolean);
-  // A redirect (`2>/dev/null`) and a directory moved into are not files read.
-  const paths = words.filter((w, i) => w.includes("/") && !/^\d?>/.test(w) && w !== "/dev/null" && words[i - 1] !== "cd" && !/^\d?>>?$/.test(words[i - 1] ?? ""));
-  const heads = cmd.split(/[;&|]+|\bdo\b|\bthen\b/).map((s) => s.trim().split(/\s+/)[0] ?? "").filter((c) => c && !c.includes("=") && !/^\d?>/.test(c));
-  if (paths.length > 0 && paths.every((p) => p.includes("/skills/")) && heads.every((c) => READ_UTILS.has(c))) return { kind: "core", tool: "skill_read" };
   let inSkills = false;
+  // A loop variable over skill paths only (`for f in …/skills/…`) names a skill file.
+  const skillVars = new Set<string>();
   const maps = commands(cmd).flatMap((c) => {
     if (c[0] === "cd") inSkills = SKILL_PATH.test(c[1] ?? "");
-    return simpleMap(c, inSkills) ?? [];
+    if (c[0] === "for" && c[2] === "in" && c.length > 3 && c.slice(3).every((w) => SKILL_PATH.test(w))) skillVars.add(c[1] ?? "");
+    return simpleMap(c, inSkills, skillVars) ?? [];
   });
   const bad = maps.find((m) => m.kind === "unmapped");
   if (bad) return bad;
   const reads = maps.flatMap((m) => (m.kind === "shell_read" ? m.reads : []));
   return reads.length ? { kind: "shell_read", reads } : (maps[0] ?? { kind: "none" });
+}
+
+// Legacy `self_change` by what it changed: the owner profile is `record_decision`, the agent's own rules `self_change`; skills
+// and routines are a library commit the replay cannot make.
+const SELF_KINDS: Record<string, string> = { profile: "record_decision", rules: "self_change" };
+function selfChange(args: unknown): Mapped {
+  const changes = typeof args === "object" && args !== null && "changes" in args && Array.isArray(args.changes) ? (args.changes as unknown[]) : [];
+  const tools = new Set(changes.map((c) => SELF_KINDS[typeof c === "object" && c !== null && "kind" in c ? String(c.kind) : ""]));
+  const [tool] = tools;
+  return tools.size === 1 && tool ? { kind: "core", tool } : { kind: "unmapped", why: "paperclip_tasks.self_change" };
 }
 
 export function toolMap(name: string, args: unknown): Mapped {
@@ -250,6 +262,7 @@ export function toolMap(name: string, args: unknown): Mapped {
   if (connection === TASKS) {
     if (tool === "routine_events") return { kind: "input" };
     if (tool === "task_current" || tool === "memory_read") return { kind: "none" };
+    if (tool === "self_change") return selfChange(args);
     const core = CORE[tool];
     return core ? { kind: "core", tool: core } : { kind: "unmapped", why: NAME.test(tool) ? `${TASKS}.${tool}` : `${TASKS}.other` };
   }
@@ -261,7 +274,9 @@ export function toolMap(name: string, args: unknown): Mapped {
 // A tool name's verb says whether it writes: the eval has no manifest access tags until phase 3a brings them.
 const WRITE_VERB = /(^|_)(decide|send|post|reply|create|update|delete|remove|add|set|ack|react|mark|move|archive|label|close|edit|write|upload|publish|invite|schedule|cancel|forward|draft|pin|unpin|share)(_|$)/;
 export const writes = (tool: string) => WRITE_VERB.test(tool);
-const CORE_WRITES = new Set(["task_create", "task_comment", "task_close", "task_schedule", "task_update", "self_change", "change_settings", "notify", "remind_at", "memory_note", "memory_forget"]);
+// Only changes the replay reports on its side too (filed tasks, comments, closes, notices): a board move or a settings change
+// is listed on neither side.
+const CORE_WRITES = new Set(["task_create", "task_comment", "task_close", "notify", "remind_at", "memory_note", "memory_forget"]);
 
 /** Whether a recorded call changed something: what the judge lists as done, on both sides (reads are never listed). */
 export function effectful(tool: string, args: unknown): boolean {
