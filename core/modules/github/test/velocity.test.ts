@@ -250,10 +250,16 @@ test("a page refreshes at most twenty unfinished runs and queues the rest behind
   expect(p.state?.set?.["runs_open"]).toEqual([...ids.slice(20), ...ids.slice(0, 20)]);
 });
 
-test("a null node in a search page fails the pass instead of advancing past it", async () => {
+test("a null node in a search page is skipped, the others are written, the walk advances and prs_done stays unset", async () => {
   const s = setup();
-  s.gh.gql("pr_window", () => ({ data: { search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [null] } }, errors: [{ type: "INTERNAL", message: "timeout", path: ["search", "nodes", 0] }] }));
-  await expect(drain(s, { since: YEAR, until: iso(T) }, "history")).rejects.toThrow(/GitHub answered/);
+  const good = { __typename: "PullRequest", number: 7, updatedAt: "2026-03-01T00:00:00Z", createdAt: "2026-01-01T00:00:00Z", files: WHOLE, comments: WHOLE, reviewThreads: WHOLE };
+  s.gh.gql("pr_window", () => ({ data: { search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [null, good] } }, errors: [{ type: "INTERNAL", message: "timeout", path: ["search", "nodes", 0] }] }));
+  const pages = await drain(s, { since: YEAR, until: iso(T) }, "history");
+  expect(numbers(pages)).toEqual([7]);
+  const merged = Object.assign({}, ...pages.flatMap((p) => p.items.filter((x) => x.table === "coverage_repo").map((x) => x.row ?? {})));
+  expect(merged["prs_done"]).toBeUndefined();
+  expect(merged["baselined"]).toBeUndefined();
+  expect(s.state()["prs_gap"]).toBeUndefined();
 });
 
 test("a file list shorter than the PR's file count was cut and replaces nothing", async () => {

@@ -54,12 +54,14 @@ export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {
   // Whether a pull request of this history walk was read partly (a list cut, or GitHub answered some nodes with errors): the
   // walk's details are then not done. Kept in state until the walk ends.
   let gap = mode === "history" && dig(state, "details_gap") === true;
+  // Whether a search page of this history walk had a node GitHub could not answer: the pull requests are then not all read.
+  let missing = mode === "history" && dig(state, "prs_gap") === true;
   // Whether the baseline's pull request and commit phases landed any rows: what prs_read and commits_read say ("rows" or "empty").
   const rows = { p: mode === "history" && dig(state, "rows_p") === true, c: mode === "history" && dig(state, "rows_c") === true };
   // A history walk writes what it finished; only the live walk says how far it has read, so a history window at an older end
   // never moves the watermark back. `upper` is the run cursor's frozen upper bound.
   const covered = (phase: string, upper: string): Record<string, Json> => {
-    if (mode === "history") return phase === "p" ? { prs_from: since, prs_done: true, prs_read: rows.p ? "rows" : "empty", ...(gap ? {} : { details_done: true }) } : phase === "c" ? { commits_read: rows.c ? "rows" : "empty" } : phase === "j" ? { baselined: true } : {};
+    if (mode === "history") return phase === "p" ? { prs_from: since, ...(missing ? {} : { prs_done: true }), prs_read: rows.p ? "rows" : "empty", ...(gap ? {} : { details_done: true }) } : phase === "c" ? { commits_read: rows.c ? "rows" : "empty" } : phase === "j" && !missing ? { baselined: true } : {};
     return phase === "c" ? { commits_through: through } : phase === "r" ? { releases_through: through } : phase === "d" ? { deployments_through: through } : phase === "w" ? { runs_through: upper } : {};
   };
   const out = (items: Item[], next: Cursor | undefined, done: boolean, at: Where = { phase: "p" }, o: { ended?: string; upper?: string; set?: Record<string, Json> } = {}): { page: Page } => {
@@ -67,10 +69,10 @@ export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {
     const pause = gh.pause();
     const cover = o.ended ? covered(o.ended, o.upper ?? through) : undefined;
     if (cover && Object.keys(cover).length) items.push({ at: iso(now), table: "coverage_repo", row: { repo, ...cover } });
-    const patch: Record<string, Json> = { ...(mode === "history" ? { phase: at.phase, ...(at.hist ? { hist: { from: at.hist } } : {}), ...(gap ? { details_gap: true } : {}), ...(rows.p ? { rows_p: true } : {}), ...(rows.c ? { rows_c: true } : {}) } : top ? { top } : {}), ...o.set };
+    const patch: Record<string, Json> = { ...(mode === "history" ? { phase: at.phase, ...(at.hist ? { hist: { from: at.hist } } : {}), ...(gap ? { details_gap: true } : {}), ...(missing ? { prs_gap: true } : {}), ...(rows.p ? { rows_p: true } : {}), ...(rows.c ? { rows_c: true } : {}) } : top ? { top } : {}), ...o.set };
     // Each walk clears only its own: a live walk ending must not wipe the place a history walk saved for its next page.
     const set = done ? { ...o.set } : patch;
-    const del = done ? (mode === "history" ? ["hist", "phase", "details_gap", "rows_p", "rows_c"] : ["top"]) : [];
+    const del = done ? (mode === "history" ? ["hist", "phase", "details_gap", "prs_gap", "rows_p", "rows_c"] : ["top"]) : [];
     const keep = Object.keys(set).length || del.length ? { ...(Object.keys(set).length ? { set } : {}), ...(del.length ? { del } : {}) } : undefined;
     return { page: { items, ...(next ? { next } : {}), done, ...(keep ? { state: keep } : {}), ...(pause === undefined ? {} : { retryAfterMs: pause }) } };
   };
@@ -185,11 +187,12 @@ export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {
   const start = (from.page ? a : "") || committed || since;
   const n = Number(b) || 1;
   const q = `repo:${repo} is:pr updated:${windowEnd ? `${start}..${windowEnd}` : `>=${start}`} sort:updated-asc`;
-  const r = await gh.graphql("pr_window", { q, first: size, after: c || null });
+  const r = await gh.graphql("pr_window", { q, first: size, after: c || null }, { partial: true });
   const conn = dig(r.data, "search");
   if (!conn) throw new Error(`GitHub answered no search connection for ${repo}`);
-  // A node GitHub could not answer (null, with an error naming it) is no page read: the pass fails and reads this page again.
-  if (list(dig(conn, "nodes")).some((x) => !isRec(x))) throw new Error(`GitHub answered the pull request search of ${repo} with a missing node`);
+  // A node GitHub could not answer (null, with an error naming it) is skipped and the window marked incomplete, so the walk goes
+  // on and never reports its pull requests done.
+  if (mode === "history" && (r.errors.length || list(dig(conn, "nodes")).some((x) => !isRec(x)))) missing = true;
   const items: Item[] = [];
   let newest = start;
   for (const first of list(dig(conn, "nodes")).filter((x) => dig(x, "__typename") === "PullRequest")) {
