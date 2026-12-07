@@ -247,6 +247,8 @@ test("the tool map and the prompt parser", () => {
   expect(shell("for n in 1 2; do gh pr view $n; done; gh pr view 3")).toEqual({ kind: "shell_read", reads: [...read("pull_request_read").reads, ...read("pull_request_read").reads] });
   expect(shell("gh run list")).toEqual({ kind: "unmapped", why: "shell:gh" });
   expect(shell("date; echo hi; cd /tmp")).toEqual({ kind: "none" });
+  expect(shell("env GH_REPO=o/r gh pr list")).toEqual(read("list_pull_requests"));
+  expect(shell("env GH_REPO=o/r gh pr merge 3")).toEqual({ kind: "unmapped", why: "shell:gh" });
   // Writes, verbs without a tool, and any other command stay unmapped, whatever surrounds them.
   expect(shell("gh api -X POST repos/o/r/issues/1/comments -f body=hi")).toEqual({ kind: "unmapped", why: "shell:gh_write" });
   expect(shell("gh api repos/o/r/issues/1/labels -f 'labels[]=x'")).toEqual({ kind: "unmapped", why: "shell:gh_write" });
@@ -361,7 +363,7 @@ test("the modules' declared tools carry their real schemas", async () => {
   expect(decide).toContain('"minItems"');
 });
 
-test("an Intake batch is read inline, never a tape miss", async () => {
+test("an Intake batch is read inline, and an unrecorded rules read is still a tape miss", async () => {
   const or = fakeServer({ models, route: (_h, body) => (outputs(body) === 0 ? { events: calls(call("a", "intake__intake_items", { after: "x" }), call("b", "intake__intake_rules", {})) } : { events: answer("NO_REPLY") }) });
   const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "inline");
   try {
@@ -370,7 +372,7 @@ test("an Intake batch is read inline, never a tape miss", async () => {
     const { cases } = buildCases(store, "intake", "2030-01-05", "2030-01-05");
     const deps = { models: m, databases: evalDatabases(adminUrl), skills: new Map(), team: ["inbox-agent"], tools: new Map([["intake.intake_items", [{ batch: "b3" }]], ["intake.intake_rules", [{}]]]), log: () => undefined };
     const r = await replayIntake(deps, cases, []);
-    expect(r.runs[0]?.misses).toEqual([]);
+    expect(r.runs[0]?.misses).toEqual(["intake.intake_rules"]);
     expect(text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {})).toContain("itm-four");
   } finally {
     m.close();

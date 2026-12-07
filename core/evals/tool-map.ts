@@ -44,7 +44,7 @@ const NAME = /^[a-z][a-z0-9_]{0,40}$/;
 // `aidenhq` subcommands the core's task tools replace (they need no recorded result); others have no replay yet.
 const CLI_TASKS = new Set(["task", "tasks", "routine_events"]);
 // Shell plumbing: moves around, prints or loops, and reads nothing a tool serves. A command made only of it needs no call.
-const PLUMBING = new Set(["cd", "date", "echo", "printf", "export", "env", "true", "mkdir", "sleep", "set", "test", "for", "while", "until", "done", "fi", "if", "[", "[[", "read", "seq"]);
+const PLUMBING = new Set(["cd", "date", "echo", "printf", "export", "true", "mkdir", "sleep", "set", "test", "for", "while", "until", "done", "fi", "if", "[", "[[", "read", "seq"]);
 const FILTERS = new Set(["jq", "head", "tail", "sort", "uniq", "wc", "cut", "tr", "base64", "awk", "sed", "grep", "rg", "column", "paste"]);
 const FILTERS_THAT_READ_FILES = new Set(["awk", "sed", "grep", "rg"]);
 const KEYWORDS = new Set(["do", "then", "else", "elif", "!", "time", "in"]);
@@ -154,6 +154,7 @@ function simpleMap(all: string[]): Mapped | undefined {
     const w = words[0] ?? "";
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w) || KEYWORDS.has(w)) words = words.slice(1);
     else if (w === "timeout" && /^\d/.test(words[1] ?? "")) words = words.slice(2);
+    else if (w === "env") words = words.slice(1).filter((x, i, a) => i > 0 || !x.startsWith("-") || a.length === 0);
     else break;
   }
   const first = words[0];

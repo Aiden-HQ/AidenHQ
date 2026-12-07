@@ -54,7 +54,7 @@ export type EvalCase = {
   at: number;
   agent: (typeof AGENTS)[Workload];
   ownerName: string;
-  // The task's legacy number (`WOR-17826` → 17826): the replay files its task under it.
+  // The task's legacy number (the digits of its `WOR-` id): the replay files its task under it.
   number?: number;
   task: { title: string; body: string; comments: Line[] };
   // The work item's new input: the owner's newest words, an agent's request, or Intake's batch.

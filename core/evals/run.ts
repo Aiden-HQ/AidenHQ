@@ -224,7 +224,8 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
         if (o.workload === "intake") {
           const seed = openAtStart(store, o.from);
           const [r1, r2] = await Promise.all([replayIntake({ ...deps, models: m1, ...(model ? { model } : {}) }, cases, seed), replayIntake({ ...deps, models: m2, ...(model ? { model } : {}) }, cases, seed)]);
-          const missed = new Set(r1.runs.filter((r) => r.misses.length || r.failed).map((r) => r.id));
+          // A batch either replay could not finish has no comparable outcome.
+          const missed = new Set([...r1.runs, ...r2.runs].filter((r) => r.misses.length || r.failed).map((r) => r.id));
           const refs = intakeReferences(
             cases.filter((c) => !missed.has(c.id)),
             store.outcomes,
@@ -270,7 +271,7 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
         const coverage = { ...coverageOf(runs, runs.filter((r) => !r.misses.length && !r.failed && !verdicts.has(r.id)).length) };
         o.onDetail?.({ model: pick.model, runs, extra: { verdicts: Object.fromEntries(verdicts) } });
         const days = new Set(cases.filter((c) => verdicts.has(c.id)).map((c) => c.day)).size;
-        return { ...base, window: { from: o.from, to: o.to, days }, coverage, cost: costOf(runs), score: scoreAiden({ cases, runs, verdicts, coverage: coverage.rate, days }) };
+        return { ...base, window: { from: o.from, to: o.to, days }, coverage, cost: costOf(runs), score: scoreAiden({ cases, runs: runs.filter((r) => !r.misses.length && !r.failed), verdicts, coverage: coverage.rate, days }) };
       } finally {
         m1.close();
         m2.close();
