@@ -1,6 +1,7 @@
 // The module's three subscribers. One event is handled once, by its position (`deliveries`): the rows it changes and the effects
 // it owes commit together, so a re-delivery returns exactly what the first one did.
-//   on_github  the GitHub change feed: a PR's pushes, reviews, retargets and merge groups judge it again; `github.resync` repairs.
+//   on_github  the GitHub change feed: a PR's pushes, reviews, retargets and merge groups judge it again; `github.resync` repairs
+//              (and retries a settings pass a failed delivery skipped).
 //   on_core    the kernel's: a judge check that finished, and a change to this module's setting (a repo newly enabled or switched).
 //   on_own     this module's events: a dismissal a person or Ship asked for, and a verdict a verify read found out of date.
 import { deliverOnce, text, z, type HostApi } from "@aidenhq/core-sdk";
@@ -41,7 +42,7 @@ export const onGithub = (input: unknown, ctx: HostApi) =>
   each(input, ctx, (e) => github(ctx, e, e.body.resource.toLowerCase()));
 
 async function github(ctx: HostApi, e: Ev, repo: string): Promise<CallEffect[]> {
-  if (e.kind === "github.resync") return resync(ctx, repo, e.position);
+  if (e.kind === "github.resync") return [...(await settingsPass(ctx, e.position)), ...(await resync(ctx, repo, e.position))];
   if (e.kind === "merge_group.closed") {
     await groupClosed(ctx, text(e.body.data?.head));
     return [];
