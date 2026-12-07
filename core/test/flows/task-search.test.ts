@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { EMBEDDING_MODEL, createModels, createOpenRouter } from "../../src/models/index.ts";
+import { EMBEDDING_MODEL, createModels, createOpenRouter, type Models } from "../../src/models/index.ts";
 import { SearchResult, queryVector, search, startSearchIndexer, type SearchPorts } from "../../src/board/index.ts";
 import { close, comment, createAgent, createTask } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
@@ -45,12 +45,12 @@ function fakeEmbeddings() {
   return { url: `http://127.0.0.1:${server.port}`, requests, state };
 }
 
-async function setup(o: { limits?: { dayUsd: number; monthUsd: number }; embeddings?: boolean } = {}) {
+async function setup(o: { limits?: { dayUsd: number; monthUsd: number }; embeddings?: boolean; summaries?: SearchPorts["summaries"]; ready?: SearchPorts["ready"] } = {}) {
   const fake = fakeEmbeddings();
   w = await world(o.limits ? { limits: o.limits } : {});
   const models = createModels({ providers: [createOpenRouter({ secret: { secret: () => "sk-test" }, upstream: fake.url })], active: () => undefined, log: () => undefined });
   closers.push(() => models.close());
-  const ports: SearchPorts = { model: EMBEDDING_MODEL, billing: w.core.billing, ...(o.embeddings === false ? {} : { embed: (texts, x) => models.embed(texts, x) }) };
+  const ports: SearchPorts = { model: EMBEDDING_MODEL, billing: w.core.billing, ...(o.embeddings === false ? {} : { embed: (texts, x) => models.embed(texts, x) }), ...(o.summaries ? { summaries: o.summaries } : {}), ...(o.ready ? { ready: o.ready } : {}) };
   const indexer = startSearchIndexer(w.core.store, ports, { backstopMs: 3_600_000 });
   closers.push(() => indexer.close());
   const task = (title: string, body = "") => w.tx((x) => createTask(x, { title, body, assignee: { user: w.ownerId }, by: w.owner, authority: "owner" }));
@@ -290,4 +290,104 @@ test("a row still waiting to embed takes the new model's hash before it is bille
   expect(row.content_hash).not.toBe(old);
   expect(row).toMatchObject({ embed_hash: row.content_hash, model: "next/embedder" });
   expect((await w.q("select effect_key from core.spend where status = 'settled' and component = 'search'")).map((r) => r.effect_key)).toEqual([`embed:${t}:${row.content_hash}`]);
+});
+
+// A scripted chat model: every task it is asked about gets the same summary, or the call fails.
+function summarizer(state: { on: boolean; fail: boolean }) {
+  const asked: string[] = [];
+  const nope = () => {
+    throw new Error("not used by task search");
+  };
+  const models: Models = {
+    resolve: () => ({ model: "cheap/model", effort: "low" }),
+    estimateUsd: () => ({ usd: 0.001, maxOutput: 600 }),
+    turn: async (r) => {
+      asked.push(JSON.stringify(r.input));
+      if (state.fail) throw new Error("the model is down");
+      return { value: { kind: "final", text: JSON.stringify({ summary: "Reconciled the quarterly zeppelin ledger.", tags: ["Finance", "Ledger"] }), output: [] }, receipt: { model: "cheap/model", tokens: { input: 5, cached: 0, output: 5 }, costUsd: 0.00001 } };
+    },
+    trueUp: nope,
+    embed: nope,
+    resolveAgent: nope,
+    refresh: nope,
+    catalog: nope,
+    close: () => undefined,
+  };
+  return { asked, summaries: { on: () => state.on, models } };
+}
+
+test("a summary written for a changed task joins its document, is found by its words, and turning summaries off drops it", async () => {
+  const state = { on: true, fail: true };
+  const m = summarizer(state);
+  const s = await setup({ embeddings: false, summaries: m.summaries });
+  const t = await s.task("Invoice reconciliation", "Match the invoices to the bank statement.");
+  // A failed model call leaves the task as it was, and the row backs off.
+  await s.indexer.pass();
+  expect((await w.q("select summary, summary_tries from core.task_search where task_id = $1", [t]))[0]).toEqual({ summary: null, summary_tries: 1 });
+  expect((await s.find("zeppelin")).rows).toEqual([]);
+  await w.q("update core.task_search set summary_after = null where task_id = $1", [t]);
+  state.fail = false;
+  await s.indexer.pass();
+  expect(m.asked).toHaveLength(2);
+  expect(m.asked[1]).toContain("Match the invoices");
+  expect((await w.q("select summary, tags from core.task_search where task_id = $1", [t]))[0]).toEqual({ summary: "Reconciled the quarterly zeppelin ledger.", tags: ["finance", "ledger"] });
+  expect((await s.find("zeppelin")).rows.map((x) => x.id)).toEqual([t]);
+  // The task's own words unchanged: nothing is summarised again. A change of words keeps the old summary until a new one lands.
+  await s.indexer.pass();
+  expect(m.asked).toHaveLength(2);
+  await w.tx((x) => comment(x, t, { body: "paid in full", by: w.owner }));
+  await s.indexer.pass();
+  expect(m.asked).toHaveLength(3);
+  // Off: the next pass rebuilds the row without its summary.
+  state.on = false;
+  await s.indexer.pass();
+  expect((await w.q("select summary from core.task_search where task_id = $1", [t]))[0]).toEqual({ summary: null });
+  expect((await s.find("zeppelin")).rows).toEqual([]);
+  expect((await s.find("invoice")).rows.map((x) => x.id)).toEqual([t]);
+});
+
+test("a row indexed before summaries existed is summarised once they are on, and a bad answer costs its charge and backs off", async () => {
+  const state = { on: false, fail: false };
+  const m = summarizer(state);
+  const s = await setup({ embeddings: false, summaries: m.summaries });
+  const t = await s.task("Invoice reconciliation");
+  await s.indexer.pass();
+  await w.q("update core.task_search set base_hash = null where task_id = $1", [t]);
+  state.on = true;
+  await s.indexer.pass();
+  expect((await w.q("select summary is not null as has, base_hash is not null as hashed from core.task_search where task_id = $1", [t]))[0]).toEqual({ has: true, hashed: true });
+  // An answer that is no summary is paid for as the vendor charged it, and the row waits before the next try.
+  m.summaries.models.turn = async () => ({ value: { kind: "final", text: "not json", output: [] }, receipt: { model: "cheap/model", tokens: { input: 1, cached: 0, output: 1 }, costUsd: 0.5 } });
+  await w.tx((x) => comment(x, t, { body: "paid", by: w.owner }));
+  await s.indexer.pass();
+  expect((await w.q("select summary_tries from core.task_search where task_id = $1", [t]))[0]).toEqual({ summary_tries: 1 });
+  expect(Number((await w.q("select coalesce(sum(cost_usd), 0) as c from core.spend where component = 'search' and cost_usd >= 0.5"))[0].c)).toBeGreaterThanOrEqual(0.5);
+});
+
+test("a task no event named is indexed, and hidden text never reaches the index or a model", async () => {
+  const state = { on: true, fail: false };
+  const m = summarizer(state);
+  const s = await setup({ summaries: m.summaries });
+  const t = await s.task("Quarterly invoice run", "Pay the suppliers.\n<!-- aidenhq-secret: hunter2 -->");
+  await s.indexer.pass();
+  await w.q("delete from core.task_search where task_id = $1", [t]);
+  await s.indexer.pass();
+  expect((await s.find("suppliers")).rows.map((x) => x.id)).toEqual([t]);
+  expect((await s.find("hunter2")).rows).toEqual([]);
+  expect(m.asked.join()).not.toContain("hunter2");
+  // (The query the test typed is embedded too: only the task documents count.)
+  expect(s.fake.requests.flatMap((q) => q.input).filter((x) => x.startsWith("T-1 ")).join()).not.toContain("hunter2");
+});
+
+test("while the embedder is not ready nothing is reserved, sent or marked failed", async () => {
+  let ready = false;
+  const s = await setup({ ready: () => ready });
+  const t = await s.task("Invoice reconciliation");
+  await s.indexer.pass();
+  expect(s.fake.requests).toHaveLength(0);
+  expect((await w.q("select embed_tries from core.task_search where task_id = $1", [t]))[0]).toEqual({ embed_tries: 0 });
+  expect((await w.q("select count(*)::int as n from core.spend where component = 'search'"))[0].n).toBe(0);
+  ready = true;
+  await s.indexer.pass();
+  expect(s.fake.requests).toHaveLength(1);
 });

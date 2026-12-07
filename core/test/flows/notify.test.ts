@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
-import { createECDH, randomBytes } from "node:crypto";
+import { createECDH, randomBytes, randomUUID } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -65,13 +65,14 @@ function realModules(root: string, base: string, host: string) {
   }
 }
 
-async function world(o: { modules?: string[]; http?: boolean; review?: boolean; origin?: string } = {}) {
+async function world(o: { modules?: string[]; http?: boolean; review?: boolean; origin?: string; extra?: string[] } = {}) {
   vendor = await fakeHttp();
   const host = `127.0.0.1:${vendor.port}`;
   const root = mkdtempSync(join(tmpdir(), "ahq-notify-"));
   realModules(root, vendor.url, host);
   for (const m of ["ch-a", "ch-b"]) channelModule(root, m, vendor.url);
   channelModule(root, "ch-s", vendor.url, true);
+  for (const m of o.extra ?? []) channelModule(root, m, vendor.url);
   const x = await hostWorld({
     dirs: { official: root },
     livenessMs: 10_000,
@@ -338,4 +339,44 @@ test("slack_post goes out exactly as signed, and a user id opens the DM when it 
   expect(String(bodies[2]?.[1].text)).toStartWith("Can you review #12?\n\n");
   const signed = await x.q("select args->>'text' as text from core.writes where workspace_id = $1 and tool = 'slack_post' and args->>'channel' = 'U0PERSON1'", [x.ws]);
   expect(signed[0]?.text).toBe(bodies[2]?.[1].text);
+}, 60_000);
+
+test("a task's notices go first to the channel the owner's words on it came in through, not where they wrote last", async () => {
+  const { x } = await world();
+  const chat = await x.agent("chat");
+  const other = await x.agent("other");
+  const via = (connection: string) => ({ kind: "connector" as const, connection, externalId: "u1", attestedOwner: true });
+  const said = (task: TaskId, connection: string) =>
+    x.q("insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, $3, 'owner', 'go')", [x.ws, task, JSON.stringify(via(connection))]);
+  const opened = await x.task(chat, { by: via("ch_b"), authority: "owner" });
+  const noted = await x.task(chat);
+  await said(noted, "ch_b");
+  const handed = await x.task(other, { by: { kind: "user", user: x.ownerId }, parent: opened });
+  const stranger = await x.task(other, { by: { kind: "agent", agent: other, attempt: randomUUID() as never }, parent: opened });
+  // The owner's last word anywhere came in through ch-a, after every task above.
+  await x.db.store.tx((tx) => append(tx, x.ws, { source: "test", sourceId: "owner-msg", kind: "message", actor: via("ch_a"), body: {} }));
+  const chats = async (task?: TaskId) => {
+    await notice(x, { kind: "alert", text: `about ${task ?? "nothing"}` }, task);
+    await pass(x);
+    return paths().at(-1);
+  };
+  // Opened by the owner's word on ch-b, a comment of theirs there: both answer on ch-b.
+  expect([await chats(opened), await chats(noted)]).toEqual(["/ch-b", "/ch-b"]);
+  // Work handed out from that chat by the owner follows it; another agent's sub-task and a task of nobody's keep the owner's last channel.
+  expect([await chats(handed), await chats(stranger), await chats()]).toEqual(["/ch-b", "/ch-a", "/ch-a"]);
+}, 60_000);
+
+test("an imported owner comment a legacy channel labelled still answers on that channel; a label typed today is only words", async () => {
+  const { x } = await world({ extra: ["channel-telegram"], modules: ["ch-a", "channel-telegram"] });
+  const [imported, typed] = [await x.task(await x.agent("chat")), await x.task(await x.agent("typed"))];
+  const said = async (task: TaskId) =>
+    (await x.q("insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, $3, 'owner', '[telegram] ping me here') returning id", [x.ws, task, JSON.stringify({ kind: "user", user: x.ownerId })]))[0].id;
+  await x.q("insert into core.effects (workspace_id, effect_key, work_item, kind, ref_id) values ($1, 'import:comment:1', 'import', 'comment', $2)", [x.ws, await said(imported)]);
+  await said(typed);
+  const first = async (task: TaskId) => {
+    await notice(x, { kind: "alert", text: `about ${task}` }, task);
+    await pass(x);
+    return paths().at(-1);
+  };
+  expect([await first(imported), await first(typed)]).toEqual(["/channel-telegram", "/ch-a"]);
 }, 60_000);
