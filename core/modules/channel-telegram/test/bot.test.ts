@@ -53,8 +53,10 @@ function root(): string {
 }
 
 async function botWorld(): Promise<HostWorld> {
-  const x = await hostWorld({ dirs: { official: root() }, livenessMs: 5_000, review: async () => ({ decision: "escalate", reason: "it sends mail" }) });
+  const x = await hostWorld({ dirs: { official: root() }, livenessMs: 30_000, review: async () => ({ decision: "escalate", reason: "it sends mail" }) });
   if (x.host.registry.refused.size || !x.host.registry.modules.has("channel-telegram")) throw new Error(`channel-telegram did not load: ${JSON.stringify([...x.host.registry.refused])}`);
+  // The source loads when the world starts, through its worker's first answer: a loaded machine's slow spawn must not read as a dead worker (the source would stay unloaded), hence the long liveness above.
+  await until("the bot's source", async () => (await x.q("select 1 from core.source_schemas where workspace_id = $1 and source = 'telegram_bot'", [x.ws]))[0], 60_000);
   await x.db.owner.tx(async (tx) => {
     await tx.query("update core.connections set status = 'connected' where workspace_id = $1 and name = 'telegram_bot'", [x.ws]);
     await tx.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'telegram_bot', 'default', '2020-01-01')", [x.ws]);
@@ -345,7 +347,17 @@ test("a connected bot that is not paired yet is still offered its setup", async 
   h = await botWorld();
   const x = h;
   const decl = declsOf(x.host.registry.modules.values(), undefined).find((d) => d.name === "telegram_bot");
-  expect(decl?.pairs).toBe(true);
+  expect(decl?.pairs).toBe("telegram_bot");
+}, 60_000);
+
+test("a code unused for a minute is stalled, with nothing observed where the connection declares no pair_stalled", async () => {
+  h = await botWorld();
+  const x = h;
+  const r = await x.host.pairing.mint("telegram_bot");
+  if ("kind" in r) throw new Error(r.why);
+  expect(await x.host.pairing.status("telegram_bot")).toEqual({ paired: false });
+  await x.db.owner.pool.query("update core.pairing_codes set expires_at = expires_at - interval '2 minutes' where connection = 'telegram_bot' and used_at is null");
+  expect(await x.host.pairing.status("telegram_bot")).toEqual({ paired: false, stalled: { observed: [] } });
 }, 60_000);
 
 const press = (callback: string, extra: Record<string, unknown> = {}) => [{ position: "9", kind: "callback", actor: { kind: "connector", attestedOwner: true }, body: { text: callback, data: { callback, ...extra } }, source: "telegram_bot" }];
@@ -395,7 +407,8 @@ test("the owner's Approve button decides the decision it sat under, once, as the
   });
   const task = await x.task(agent, { title: "Send the note" });
   const dec = z.object({ id: z.string(), digest: z.string() }).parse(await until("a pending decision", async () => (await x.q("select id, digest from core.decisions where task_id = $1 and state = 'pending'", [task]))[0], 90_000));
-  const n = (await x.q("select n.text, w.args, w.rendered, w.account, (select e.body->>'reason' from events.log e where e.workspace_id = x.workspace_id and e.source = 'core' and e.source_id = 'decision.opened:' || x.id::text) as reason from core.notices n join core.decisions x on x.id = n.decision_id join core.writes w on w.id = x.write_id where n.decision_id = $1", [dec.id]))[0];
+  // The notice is made by a later pass than the decision's opening: its words are read once it is there.
+  const n = await until("the decision's notice", async () => (await x.core.pass(), (await x.q("select n.text, w.args, w.rendered, w.account, (select e.body->>'reason' from events.log e where e.workspace_id = x.workspace_id and e.source = 'core' and e.source_id = 'decision.opened:' || x.id::text) as reason from core.notices n join core.decisions x on x.id = n.decision_id join core.writes w on w.id = x.write_id where n.decision_id = $1", [dec.id]))[0]), 30_000);
   const shown = decisionText(String(n?.text), { args: n?.args, rendered: n?.rendered ?? null, account: n?.account ?? null, reason: n?.reason ?? null }).text;
   const api = x.core.sources;
   if (!api) throw new Error("the bot's source did not load");

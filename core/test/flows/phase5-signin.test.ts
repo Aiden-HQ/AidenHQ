@@ -49,6 +49,12 @@ afterEach(async () => {
 
 // The real module's sign-in connections (an `oauth` auth block, or a `credential` borrowed from one) and `signins`
 // and `settings`, with the vendor's addresses pointed at the fake.
+// The fixture keeps only the connections that sign in, so a step that pairs or waits on one of the module's other connections drops that link.
+function withoutPairing(flows: unknown): unknown {
+  if (!Array.isArray(flows)) return flows;
+  return flows.map((f) => ({ ...obj(f), steps: (Array.isArray(obj(f).steps) ? (obj(f).steps as unknown[]) : []).map((st) => Object.fromEntries(Object.entries(obj(st)).filter(([k]) => k !== "pairs" && k !== "pending_on" && k !== "check"))) }));
+}
+
 function realModule(name: string, base: string): { root: string; connections: string[]; secrets: string[]; manifest: Obj; revocable: boolean } {
   const real = obj(parse(readFileSync(join(modules, name, "manifest.yaml"), "utf8")));
   const connections: Obj = {};
@@ -72,7 +78,7 @@ function realModule(name: string, base: string): { root: string; connections: st
     }
     connections[c] = { transport: { kind: "mcp", url: `${base}/mcp`, auth }, accounts: obj(def).accounts ?? "one", tools: { read: ["ping"] } };
   }
-  const manifest = { protocol: 2, name, title: name, description: `The real ${name} sign-in declaration.`, connections, signins: real.signins, settings: real.settings, setup_flows: real.setup_flows };
+  const manifest = { protocol: 2, name, title: name, description: `The real ${name} sign-in declaration.`, connections, signins: real.signins, settings: real.settings, setup_flows: withoutPairing(real.setup_flows) };
   const root = mkdtempSync(join(tmpdir(), "ahq-p5signin-"));
   mkdirSync(join(root, name));
   writeFileSync(join(root, name, "manifest.yaml"), stringify(manifest));

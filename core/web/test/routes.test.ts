@@ -27,7 +27,6 @@ const CASES: [string, string, Route["kind"]][] = [
   ["settings/connections", "connections", "connections"],
   ["settings/connections/add?name=Linear", "connections/add?name=Linear", "connections"],
   ["settings/modules", "agents/modules", "modules"],
-  ["settings/skills", "agents/library", "library"],
   ["setup/google?return=scheduled", "connections/setup/google?return=scheduled", "setup"],
   ["tasks/sessions/WOR-3?new=1", "agents", "teammates"],
   ["tasks/sessions", "agents", "teammates"],

@@ -174,6 +174,28 @@ test("quota pauses and resumes the same attempt", async () => {
   expect((await w.events("notice.owner")).length).toBe(1);
 });
 
+test("a key the provider rejects ends the run with a lasting reply, one log line and one notice, and never waits", async () => {
+  const logs: string[] = [];
+  w = await loopWorld({ pauseMs: 300, logs });
+  const agent = await w.agent("a");
+  const rejected = { status: 401, body: JSON.stringify({ error: { message: "User not found." } }) };
+  w.or.reply(rejected);
+  const task = await w.task(agent, { title: "one" });
+  await w.settled(task);
+  const run = await runOf(w, task);
+  expect(await w.steps(run)).not.toContain("sleep:pause:m1:1");
+  const said = (await w.comments(task)).map((c) => c.body);
+  expect(said).toHaveLength(1);
+  expect(said[0]).toContain("Settings > Model and provider");
+  // The provider's raw words are for the log, never the owner's screen.
+  expect(said[0]).not.toContain("User not found");
+  expect(logs.filter((l) => l.startsWith("loop: a model call was refused for its key or sign-in")).length).toBe(1);
+  expect(logs.join("\n")).toContain("User not found.");
+  const notices = await w.events("notice.owner");
+  expect(notices.length).toBe(1);
+  expect(JSON.stringify(notices)).not.toContain("User not found");
+});
+
 test("child done reaches the requester", async () => {
   w = await loopWorld();
   const aiden = await w.agent("aiden");
@@ -255,6 +277,23 @@ test("a destructive write is reviewed by the loop's own reviewer", async () => {
   expect((await w.comments(task)).map((c) => c.body)).toEqual(["Dropped the old mail."]);
 });
 
+test("a model the owner set on a task wins over its agent's pick on the provider it was picked for, and is ignored on another", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("a");
+  const run = async (title: string, executor: object) => {
+    w!.replyAs(agent, { events: answer("Done.") });
+    const task = await w!.task(agent, { title });
+    await w!.q("update core.tasks set executor = $2 where id = $1", [task, JSON.stringify(executor)]);
+    return task;
+  };
+  const mine = await run("mine", { model: OPENROUTER_PICKS.checker.model, effort: "low", provider: "openrouter" });
+  await w.settled(mine);
+  expect(w.bodies(agent).at(-1)?.["model"]).toBe(OPENROUTER_PICKS.checker.model);
+  const other = await run("other", { model: OPENROUTER_PICKS.checker.model, provider: "claude" });
+  await w.settled(other);
+  expect(w.bodies(agent).at(-1)?.["model"]).toBe(OPENROUTER_PICKS.default.model);
+});
+
 test("a run that makes no progress is stopped with its reason, while a write or a wait starts the count again", async () => {
   // (a) the same read over and over, with no write between: stopped at the 20th, before another model call is bought.
   let ran = 0;
@@ -319,8 +358,9 @@ test("a routine run that found nothing is left out of the agent's Activity; a ru
   const route = boardRoutes({ store: x.core.store, settings: x.core.settings, writes: x.core.writes, work: { engine: x.core.engine, now: () => new Date(), attests: () => false } }).find((r) => !isRaw(r) && r.method === "GET" && r.path === "/api/agents/:key");
   if (!route || isRaw(route)) throw new Error("no agent page route");
   const page = AgentPage.parse(JSON.parse(JSON.stringify(await route.handle({ ws: x.ws, user: x.ownerId, via: "board", input: {}, params: { key: "scout" }, req: new Request("http://board.test/") }))));
-  const shown = [...new Set(page.activity.filter((a) => a.kind === "attempt.done" || a.kind === "task.created").map((a) => a.task?.title))].sort();
+  const shown = [...new Set(page.runs.map((r) => r.task.title))].sort();
   expect(shown).toEqual(["not a routine", "told the owner"]);
+  expect(page.runs.every((r) => r.state === "done" && r.durationMs !== null && r.usd >= 0)).toBe(true);
 });
 
 test("an engineer run that only posted status messages and ended on a plan line is sent back, then stops with a notice", async () => {

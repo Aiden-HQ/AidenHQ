@@ -45,6 +45,8 @@ export type AppsHost = {
   // Pull request previews (app-previews.ts): the instance's agents orgs (an app's repository there gets previews) and a setting's value.
   agentsOrgs?: () => string[];
   setting?: (key: string) => unknown;
+  /** Whether the kernel is closing: a watch on a build ends instead of filing into a closed store. */
+  closed?: () => boolean;
 };
 
 const NAME = z.string().regex(/^[a-z][a-z0-9-]{1,30}$/);
@@ -281,7 +283,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     const file = d.moduleWrite;
     const as = calls.data.as;
     void (async () => {
-      if (o.before && !(await o.before())) return;
+      if ((o.before && !(await o.before())) || d.closed?.()) return;
       const r = await file({ module: call.module.name, agent: as, connection: "apps", tool, args, key, resumed: o.resumed });
       if (!(typeof r === "object" && r !== null && "kind" in r && r.kind === "ok")) console.error(`apps: ${tool} of ${String(args.name ?? args.app)} (${key}) was not run`, r);
     })()
@@ -298,6 +300,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     return fileLater(call, "app_deploy", { name: a.name, sha: a.sha, waited: true, req: a.req, ...(a.grace_sec ? { grace_sec: a.grace_sec } : {}) }, `deploy-built:${a.req}:${a.attempt}`, { resumed: true, before: async () => {
       // The launcher ends a build at 30 minutes: past this the deploy is filed whatever the build says, and decides itself.
       for (const end = Date.now() + WATCH_MAX_MS; Date.now() < end; ) {
+        if (d.closed?.()) return false;
         const raw = await decl();
         if (!raw) return false;
         // ignore: a launcher that doesn't answer now is asked again on the next round

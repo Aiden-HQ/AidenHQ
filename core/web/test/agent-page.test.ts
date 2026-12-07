@@ -61,7 +61,7 @@ const posts = (sent: Sent[], path: string) => sent.filter((s) => s.path === path
 const profile = { id: "id-iris", key: "iris", name: "Iris", model: "openai/gpt-luna-latest", reportsTo: null, state: "idle", running: 0, queued: 0, workingSince: null, maxParallel: 2, schedules: [], lastRunAt: null, lastRunStatus: null, hasChat: true };
 const field = (name: string, value: unknown, rev: number) => ({ subject: { kind: "agent", agent: "id-iris", field: name }, key: `agent:id-iris:${name}`, value, rev, overridden: false, active: true });
 const agentPage = (over: Record<string, unknown> = {}) => ({
-  profile, handbook: "How Iris works", rules: "Be brief", grants: [], activity: [], tasks: [], behind: [], chatTask: "t-chat",
+  profile, handbook: "How Iris works", rules: "Be brief", grants: [], runs: [], tasks: [], behind: [], chatTask: "t-chat",
   settings: [field("name", "Iris", 1), field("models", { openrouter: { model: "deepseek-flash", effort: "high" } }, 3), field("enabled", true, 2), field("handbook", "How Iris works", 5), field("rules", "Be brief", 6), field("max_parallel", 2, 4)],
   ...over,
 });
@@ -84,10 +84,30 @@ describe("agent page", () => {
     expect(posts(sent, "/api/settings/undo")[0]!.body).toEqual({ revision: "rev-1" });
   });
 
+  it("Activity lists each run with how it ended, how long it took, what it cost, its error and its writes, and links to the run", async () => {
+    const now = new Date().toISOString();
+    const runs = [
+      { id: "r-2", task: { id: "t-2", identifier: "WOR-2", title: "Reply to Dana" }, state: "failed", startedAt: now, endedAt: now, durationMs: 4200, usd: 0.0312, why: { text: "slack refused the post", untrusted: true }, writes: [{ id: "w-1", connection: "slack", tool: "post_message", state: "failed" }] },
+      { id: "r-1", task: { id: "t-1", identifier: "WOR-1", title: "Digest" }, state: "done", startedAt: now, endedAt: now, durationMs: 185_000, usd: 0.4, why: null, writes: [] },
+    ];
+    kernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ runs }) : undefined)));
+    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "activity", onSignIn: () => {} }));
+    const cards = [...el.querySelectorAll<HTMLElement>(".tl-card")];
+    expect(cards).toHaveLength(2);
+    expect(cards[0]!.textContent).toContain("Failed");
+    expect(cards[0]!.textContent).toContain("4.2s");
+    expect(cards[0]!.textContent).toContain("$0.03");
+    expect(cards[0]!.textContent).toContain("slack refused the post");
+    expect(cards[0]!.textContent).toContain("slack.post_message");
+    expect(cards[0]!.querySelector<HTMLAnchorElement>("a[href='#/r/r-2']")?.textContent).toBe("Open run");
+    expect(cards[1]!.textContent).toContain("3m 5s");
+    expect(el.querySelector("[aria-label='Summary of these runs']")?.textContent).toBe("$0.43 spent · 1 write · 1 failed");
+  });
+
   it("Flow's Overview shows a declared journey: how many are in progress or finished, how long they take, and the open ones first", async () => {
-    const lifecycles = [{ module: "github", name: "pull_request", label: "Pull request", open: 1, finished: 2, medianMs: 40 * 60_000, rows: [
-      { id: "github\u0000\u0000acme/api#3", subject: "acme/api#3", title: "Fix the export", url: "https://github.com/acme/api/pull/3", startedAt: new Date(Date.now() - 3 * 3600_000).toISOString(), endedAt: null },
-      { id: "github\u0000\u0000acme/api#1", subject: "acme/api#1", title: null, url: null, startedAt: "2026-12-01T10:00:00Z", endedAt: "2026-12-01T11:00:00Z" },
+    const lifecycles = [{ module: "github", name: "pull_request", label: "Pull request", open: 1, waiting: 0, finished: 2, medianMs: 40 * 60_000, steps: [], idle: [], rows: [
+      { id: "github\u0000\u0000acme/api#3", subject: "acme/api#3", title: "Fix the export", url: "https://github.com/acme/api/pull/3", startedAt: new Date(Date.now() - 3 * 3600_000).toISOString(), endedAt: null, author: null, steps: [], waits: [] },
+      { id: "github\u0000\u0000acme/api#1", subject: "acme/api#1", title: null, url: null, startedAt: "2026-12-01T10:00:00Z", endedAt: "2026-12-01T11:00:00Z", author: null, steps: [], waits: [] },
     ] }];
     kernel((p) => (p.startsWith("/api/flow") ? { journeys: [], lifecycles } : undefined));
     location.hash = "#/agents/flow";
@@ -98,6 +118,39 @@ describe("agent page", () => {
     expect(rows[0]).toContain("In progress for 3h");
     expect(rows[1]).toContain("Finished in 1h");
     expect(el.querySelector<HTMLAnchorElement>(".flow-list a")?.getAttribute("href")).toBe("https://github.com/acme/api/pull/3");
+  });
+
+  it("Flow shows each pull request's step, author and what it waits on, and the Steps dialog draws its steps and waits", async () => {
+    const t = (hoursAgo: number) => new Date(Date.now() - hoursAgo * 3600_000).toISOString();
+    const lifecycles = [{ module: "github", name: "pull_request", label: "Pull request", open: 2, waiting: 1, finished: 0, medianMs: null,
+      steps: [{ name: "open", label: "Open", n: 1, medianMs: 3600_000 }, { name: "ai_review", label: "AI review", n: 1, medianMs: 2 * 3600_000 }],
+      idle: [{ reason: "checks", label: "Waiting on checks", n: 2, medianMs: 3600_000 }],
+      rows: [
+        { id: "a", subject: "acme/api#3", title: "Fix the export", url: null, startedAt: t(5), endedAt: null, author: { name: "aiden-bot", kind: "agent" },
+          steps: [{ name: "open", label: "Open", startedAt: t(5), endedAt: t(4), rounds: 1 }, { name: "ai_review", label: "AI review", startedAt: t(4), endedAt: null, rounds: 2 }],
+          waits: [{ reason: "checks", label: "Waiting on checks", startedAt: t(3), endedAt: null }] },
+        { id: "b", subject: "acme/api#4", title: null, url: null, startedAt: t(1), endedAt: null, author: { name: "dependabot[bot]", kind: "bot" }, steps: [], waits: [] },
+      ] }];
+    kernel((p) => (p.startsWith("/api/flow") ? { journeys: [], lifecycles } : undefined));
+    location.hash = "#/agents/flow";
+    const el = await mount(createElement(FlowView, { onSignIn: () => {} }));
+    expect(el.textContent).toContain("2 in progress (1 waiting)");
+    expect(el.textContent).toContain("Slowest step: AI review, typically 2h.");
+    expect(el.textContent).toContain("Longest wait: waiting on checks, typically 1h.");
+    const rows = [...el.querySelectorAll(".flow-list li")];
+    expect(rows[0]!.textContent).toContain("Agent");
+    expect(rows[0]!.textContent).toContain("AI review · waiting on checks for 3h");
+    expect(rows[1]!.textContent).toContain("Bot");
+    // Only an item with steps or waits has a Steps button.
+    expect(el.querySelectorAll("button[aria-label^='Steps of']")).toHaveLength(1);
+    await act(async () => (el.querySelector("button[aria-label='Steps of acme/api#3']") as HTMLButtonElement).click());
+    const dialog = document.querySelector("dialog")!;
+    expect(dialog.textContent).toContain("Agent: aiden-bot");
+    const lines = [...dialog.querySelectorAll(".flow-wf-row")].map((r) => r.textContent ?? "");
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toMatch(/^Open.*1h$/);
+    expect(lines[1]).toMatch(/^AI review.*4h so far · 2 rounds$/);
+    expect(lines[2]).toMatch(/^Waiting on checks.*3h so far$/);
   });
 
   it("checks parallel jobs before saving", async () => {

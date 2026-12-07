@@ -11,6 +11,7 @@ const modes: Record<string, Exposure> = {
   cloudflare: { mode: "cloudflare", domain: "example.test" },
 };
 const sites = (text: string) => [...text.matchAll(/^((?:https?:\/\/)[^\s{]+) \{/gm)].map((m) => m[1]);
+const block = (text: string, site: string) => text.slice(text.indexOf(`${site} {`)).split(/\n\}\n/)[0] ?? "";
 
 test("every mode forwards every site to the one kernel listener, and keeps the two loopback sites", () => {
   for (const [name, e] of Object.entries(modes)) {
@@ -257,6 +258,21 @@ test("a switch cut short is undone at the next start, and the marker stays until
   expect(await recoverExposure(w.ops, async () => ({ ok: true, url: "x", notes: [] }), store)).toBeNull();
 });
 
+test("no explicit site under the sslip wildcard is left to its on-demand certificate", () => {
+  const text = renderCaddy(modes.public!);
+  const suffix = ".203-0-113-7.sslip.io";
+  const covered = sites(text)
+    .map((s) => (s ?? "").replace(/^https?:\/\//, ""))
+    .filter((h) => h.endsWith(suffix) && !h.startsWith("*") && !h.slice(0, -suffix.length).includes("."));
+  // The sign-in host keeps its registered name, so it must be in the list rather than renamed out of the wildcard.
+  expect(covered).toContain("0-signin.203-0-113-7.sslip.io");
+  for (const h of covered) expect([h, block(text, `https://${h}`).includes("tls force_automate")]).toEqual([h, true]);
+  // The IP site and the wildcard are what they were: plain automation and on-demand, never forced.
+  expect(block(text, "https://203.0.113.7")).toContain("\ttls {\n\t\tissuer acme {");
+  expect(block(text, "https://*.203-0-113-7.sslip.io")).toContain("\ttls {\n\t\ton_demand\n");
+  expect(text.match(/tls force_automate/g)).toHaveLength(1);
+});
+
 test("a completed switch leaves no marker", async () => {
   const w = world();
   const store = exposureStore(mkdtempSync(join(tmpdir(), "ahq-exp-state-")));
@@ -265,7 +281,6 @@ test("a completed switch leaves no marker", async () => {
 });
 
 test("the apps go to the gate and everything else to the kernel, in every mode", () => {
-  const block = (text: string, site: string) => text.slice(text.indexOf(`${site} {`)).split(/\n\}\n/)[0] ?? "";
   for (const e of Object.values(modes)) expect(block(renderCaddy(e), "http://:3130")).toContain("import gate_loop");
   for (const e of Object.values(modes)) expect(block(renderCaddy(e), "http://:3121")).toContain("import upstream");
   const pub = renderCaddy(modes.public!);

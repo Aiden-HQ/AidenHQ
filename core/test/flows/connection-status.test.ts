@@ -108,7 +108,7 @@ function fakeSignin() {
   const calls: string[] = [];
   const none = async () => refuse("not_wired", "no pairing here");
   const device: { attempt?: Awaited<ReturnType<Signin["device"]>>; asked?: string | undefined } = {};
-  const port: Pick<Signin, "start" | "callback" | "check" | "device" | "status" | "disconnect" | "pairStatus" | "submit" | "cancel" | "access"> = {
+  const port: Pick<Signin, "start" | "callback" | "check" | "device" | "status" | "disconnect" | "pairStatus" | "submit" | "cancel" | "access" | "primary"> = {
     // The organisation's read-only app is Jira's client here, and glean's grant already holds the `write` group.
     access: async (connection) => (connection === "jira" ? { readOnly: true } : connection === "glean" ? { readOnly: false, granted: { default: ["write"], work: [] }, defaultAccount: "default" } : { readOnly: false }),
     // As 3a's status for a request to `host`: the board's own callback from the board's host, the loopback address from any other.
@@ -134,7 +134,11 @@ function fakeSignin() {
       return { ok: false, problem: `${connection} is not connected`, fix: "connect it" };
     },
     async disconnect(connection, account) {
-      calls.push(`disconnect:${connection}:${account}`);
+      calls.push(`disconnect:${connection}:${account ?? "default"}`);
+      return { ok: true };
+    },
+    async primary(connection, account) {
+      calls.push(`primary:${connection}:${account}`);
       return { ok: true };
     },
   };
@@ -376,7 +380,7 @@ describe("connectionView", () => {
     expect(v("problem", at, { signin: { ...redirect, mode: "none" } }, "401").action).toBeUndefined();
   });
   test("not set up yet asks for setup first; a declared note explains the absence", () => {
-    expect(v("needs_connect", null, { module: "slack", setup: { flow: "app", done: false }, signin: redirect, why: "Aiden's bot is a separate connection." })).toMatchObject({ state: "needs_setup", why: "Aiden's bot is a separate connection.", action: { kind: "setup", href: "#/connections/setup/slack" } });
+    expect(v("needs_connect", null, { module: "slack", setup: { flow: "app", done: false }, signin: redirect, why: "Aiden's bot is a separate connection." })).toMatchObject({ state: "not_connected", label: "Not set up", why: "Aiden's bot is a separate connection.", action: { kind: "setup", href: "#/connections/setup/slack" } });
     expect(v("needs_connect", null, { setup: { flow: "app", done: true }, signin: redirect }).state).toBe("not_connected");
     expect(v("disabled", null).state).toBe("disabled");
   });
@@ -711,7 +715,8 @@ test("the list holds only connections a person can act on, each with its own nam
   for (const [name, flow] of [["slack_bot", "slack-bot"], ["app_auditor", "app-auditor"], ["telegram_bot", "phone"]] as const) {
     const t = tiles.find((x) => x.name === name);
     expect(t?.setup).toEqual({ flow, done: false });
-    expect(t?.view).toMatchObject({ state: "needs_setup", action: { kind: "setup", href: `#/connections/setup/${t?.module}` } });
+    // Never started is not "Needs you": the owner has not asked for it, and the tile only offers Set up.
+    expect(t?.view).toMatchObject({ state: "not_connected", label: "Not set up", action: { kind: "setup", href: `#/connections/setup/${t?.module}` } });
     const f = await c.call("GET", "/api/connections/setup/:module", { params: { module: t?.module ?? "" } });
     expect(f.status).toBe(200);
     expect(JSON.stringify(f.body)).toContain(`"id":"${flow}"`);

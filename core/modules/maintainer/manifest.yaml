@@ -104,7 +104,9 @@ routines:
       in your instructions says: the open labelled issues that have no open labelled-issue task; where `triage` is `new+backlog`, the open issues
       that carry no fix label yet, judged by the skill `triage`; the open ones checked by the skill `resolved-check`; where `no_reply_days`
       or `inactive_issue_days` is set, the issues waiting on their reporter or gone quiet. One verdict per issue, each write its own tool call.
-      Close this task with one verdict line per issue you considered.
+      Close this task with one verdict line per issue you considered, or, when `github_maintained_repos` lists no repo, the one line
+      `Skipped: no maintained repositories configured (maintainer_repos); add one on the Maintainer page.` — never `Nothing to triage today`.
+      A refusal naming `maintainer_repos` is reported as a broken setting, never as this skip.
     concurrency: skip_if_active
     needs:
       - github

@@ -42,6 +42,15 @@ describe("runUpgrade", () => {
     expect(w.hostCalls()).not.toContain("dbBytes");
   });
 
+  test("a fresh install (no release was running) records no updated alert; an update still does", async () => {
+    const fresh = setup(null);
+    expect(await runUpgrade(fresh.host, fresh.store, TARGET, opts)).toMatchObject({ phase: "good", from: null });
+    expect(await fresh.alertIds()).toEqual([]);
+    const update = setup();
+    expect(await runUpgrade(update.host, update.store, TARGET, opts)).toMatchObject({ phase: "good" });
+    expect((await update.store.alerts()).map((a) => [a.id.split(":").at(-1), a.text])).toEqual([["good", `AidenHQ is updated to ${TARGET.release}.`]]);
+  });
+
   test("reopening is written and its directory fsynced before open is called", async () => {
     const w = setup();
     await runUpgrade(w.host, w.store, TARGET, opts);

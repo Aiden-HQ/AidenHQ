@@ -7,7 +7,7 @@ export { Busy, STATE_DIR, cutoverStore, fileStore, withLock, type Alert, type Fs
 export { HEADER, INTERNAL_NETWORK, PROJECT, Paths, UID, adaptersOf, originOf, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
 export { renderFrontCaddy } from "./caddy.ts";
 export { adapterLine, adapterPlans, type AdapterFacts, type AdapterPlan } from "./adapters-plan.ts";
-export { CI_NET_ENV, dockerHost, exec, type DockerHostOpts, type Exec, type Result } from "./host.ts";
+export { CI_NET_ENV, CommandFailed, dockerHost, exec, failure, outputTail, type DockerHostOpts, type Exec, type Result } from "./host.ts";
 export { buildCacheCeilingGb, mergeDaemon } from "./daemon.ts";
 export { applyExposure, applyRoutes, chooseDefault, exposureStore, recoverExposure, switchExposure, type ExposureOps, type Switch } from "./exposure.ts";
 export { checked, publicIPv4Problem, renderCaddy, renderCloudflared, tunnelHosts } from "./caddy.ts";
@@ -19,8 +19,10 @@ export { Connections, CutoverPhase, CutoverState, KEPT_UNITS, LEGACY_UNITS, chec
 export { DRAIN_MS, cutover, cutoverCli, cutoverDryRun, type CutoverDeps, type CutoverOpts } from "./cutover.ts";
 export { LAYOUT_MARK, cutoverCore, cutoverPaths, type CoreSide, type CoreSideDeps, type CutoverPaths } from "./cutover-core.ts";
 export { FreezeStatus, OPEN_SQL, QUIESCE_SQL, RESET_SQL, TERMINATE_SQL, WRITABLE_SESSION, legacyHost, type LegacyHost, type LegacyMounts, type LegacyRecord, type WarehouseAccess } from "./legacy-host.ts";
-export { install, type InstallDeps, type InstallFlags } from "./install.ts";
+export { appendInstallLog, INSTALL_LOG, install, type InstallDeps, type InstallFlags } from "./install.ts";
+export { SelfUpdated } from "./wire.ts";
 export { seedFiles } from "./seed.ts";
 export { volumeOwners } from "./module-services.ts";
 export { carryServices, serviceLine, servicePlans, type ServicePlan } from "./services-carry.ts";
 export { hostSetup } from "./setup.ts";
+export { mirrorSource, mirroredManifest } from "./mirror.ts";

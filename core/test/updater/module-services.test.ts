@@ -41,7 +41,7 @@ const declaring = readdirSync(modulesDir)
     })();
     return y?.services ? [{ module: m, services: y.services }] : [];
   });
-const SELF_HOST = { primer: { primer_mode: "self-host", owner_email: "ada@example.com", owner_name: "Ada", primer_host: "primer.example.com" }, monitoring: { grafana_root_url: "https://host.tailnet.ts.net:8444" } };
+const SELF_HOST = { primer: { primer_mode: "self-host", owner_email: "ada@example.com", owner_name: "Ada", primer_host: "primer.example.com" }, monitoring: { grafana_root_url: "https://host.tailnet.ts.net:8444" }, voice: { connected_telegram_bot: "true" } };
 
 test("the release pins every service of every official module that declares one, with the manifest's image and settings", () => {
   expect(declaring.map((d) => d.module).sort()).toEqual(["monitoring", "primer", "server-manager", "voice"]);
@@ -114,6 +114,13 @@ test("Primer's services run only in self-host mode", () => {
   expect(Object.keys(off.services).filter((k) => k.startsWith("primer-"))).toEqual([]);
   const on = doc(renderCompose(release, local, { launcher: false, foreignEnabled: ["primer"], foreignEnv: SELF_HOST }, Paths));
   expect(Object.keys(on.services).filter((k) => k.startsWith("primer-")).sort()).toEqual(["primer-primer-db", "primer-primer-server"]);
+});
+
+test("Whisper runs only while the Telegram bot is connected: an install with no voice channel holds no transcriber", () => {
+  const voice = (env: Record<string, string>) => Object.keys(doc(renderCompose(release, local, { launcher: false, foreignEnabled: ["voice"], foreignEnv: { voice: env } }, Paths)).services).filter((k) => k.startsWith("voice-"));
+  expect(voice({ connected_telegram_bot: "false" })).toEqual([]);
+  expect(voice({})).toEqual([]);
+  expect(voice({ connected_telegram_bot: "true" })).toEqual(["voice-whisper"]);
 });
 
 test("docker compose accepts the rendered module services", () => {

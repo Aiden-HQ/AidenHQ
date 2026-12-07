@@ -26,9 +26,11 @@ log).
 sides' intent, and for generated paths take the base side and run the repo's generate command (its AGENTS.md or CI says
 which). If the repo's generator differs from what Ship's settings name, propose the right one with `ship_configure`
 (`generated: { globs, command }`, or `{ globs, ci: <workflow file> }` when a workflow regenerates those paths on the PR).
-Test only what you resolved by hand: list the conflicted paths (`git diff --name-only --diff-filter=U`) before resolving,
-and run once the suites of the code paths among them. The base's own changes passed on the base, and a resolution in docs or
-other text needs no local run: CI checks the push.
+Test the merged tree where the PR's code meets the base: the conflicted paths (`git diff --name-only --diff-filter=U` before
+resolving), any file you regenerated or edited after the merge, and the files the PR itself changed (`git diff --name-only
+origin/<base>...<head>` before the merge). Run each of their suites once; config, skills and manifests count as code. A clean
+merge puts base changes beside the PR's code in files that did not conflict, so the base having passed its own run says
+nothing about them. A PR that changes only prose docs needs no local run: CI checks the push.
 
 **Red checks.** Ship has already re-run the head's red Actions jobs once, fixed a title the title check rejected and
 brought in a base the branch had to take, so a red check in your task is one that stayed red. Read each failed job's
@@ -51,7 +53,7 @@ strict as you found it.
 - When a fix reverses what the PR body records, update the body before the merge and say so on the task.
 
 **Every fix:**
-- Test what the fix touches: the suites its changed paths belong to, once each (for a conflict, the paths you resolved by
-  hand). Never the repo's whole local CI.
+- Test what the fix touches: the suites its changed paths belong to, once each (for a conflict, the paths **Conflicts**
+  names). Never the repo's whole local CI.
 - When the task lists protected paths and the fix needs one: change nothing, say so on the task and stop.
 - Finish the task with one line: what you pushed (its sha) or why nothing was.

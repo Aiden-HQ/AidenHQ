@@ -31,6 +31,8 @@ const SLOW = [
   { path: /^\/api\/connections\/[^/]+\/test$/, seconds: 100 },
   // A provider key's test call (90 s), and an owner-added connection's try, save and refresh (one vendor's tool list, 60 s).
   { path: /^\/api\/models\/providers\/[^/]+\/key$/, seconds: 100 },
+  // First run's finish: OpenRouter's own key check (10 s) and the provider's test call (90 s) before the setup token closes.
+  { path: /^\/v1\/firstrun\/finish$/, seconds: 120 },
   // A setup step's worker op (30 s).
   { path: /^\/api\/connections\/setup\/[^/]+$/, seconds: 40 },
   { path: /^\/api\/connections\/added(?:\/try|\/[^/]+\/refresh)?$/, seconds: 100 },
@@ -41,7 +43,7 @@ const SLOW = [
   // Resolving a marketplace's branch is one bounded git fetch (120 s).
   { path: /^\/api\/marketplaces\/resolve$/, seconds: 125 },
   // A Retry re-runs the update review: two bounded checker calls (120 s each), then the updater starts it.
-  { path: /^\/api\/settings\/updates\/retry$/, seconds: 255 },
+  { path: /^\/api\/settings\/updates\/(?:retry|now)$/, seconds: 255 },
 ];
 
 /** The listener options the Board needs: its upload bound, its slow paths and its headers on static files. */

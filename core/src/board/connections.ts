@@ -9,7 +9,7 @@ import type { ProviderId } from "../models/index.ts";
 import type { Settings } from "../settings/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ConnectionStateView, ConnectionTile } from "./contract.ts";
-import { AddedRefreshed, AddedRemove, AddedSave, AddedSaved, AddedTried, AddedTry, ConnectInput, Connections, ConnectionSetupDone, ConnectionSetupFlows, ConnectionSetupStep, ConnectionTested, ConnectionTestInput, ConnectStarted, Disconnected, DisconnectInput, IngestInput, Ok, OrganisationApplied, OrganisationChoice, OwnerPaired, PairCode, PairState, PairSubmit, ProviderKeyInput, ReconnectBanner, SecretSave, SigninRoutes } from "./contract.ts";
+import { AddedRefreshed, AddedRemove, AddedSave, AddedSaved, AddedTried, AddedTry, ConnectInput, Connections, ConnectionSetupDone, ConnectionSetupFlows, ConnectionSetupStep, ConnectionTested, ConnectionTestInput, ConnectStarted, Disconnected, DisconnectInput, IngestInput, Ok, OrganisationApplied, OrganisationChoice, OwnerPaired, PairCode, PairState, PairSubmit, PrimaryInput, ProviderKeyInput, ReconnectBanner, SecretSave, SigninRoutes } from "./contract.ts";
 import type { StatusFacts, StatusPort } from "./ports.ts";
 import { NoInput, route, type Ctx, type Route } from "./route.ts";
 
@@ -39,8 +39,8 @@ export type ConnectionDecl = {
   internal?: boolean;
   signin?: SigninDecl;
   setup?: { flow: string; done: boolean };
-  /** A setup step pairs the owner's own account on it (`pairs`): connected is not finished until that pairing lands. */
-  pairs?: boolean;
+  /** A setup step pairs the owner's own account on it: connected is not finished until the pairing lands on this attesting connection. */
+  pairs?: string;
 };
 import type { Organisation } from "../settings/index.ts";
 export type { Organisation };
@@ -93,7 +93,8 @@ export function connectionView(s: StatusRow, d: ViewDecl = {}): ConnectionStateV
       return { state: "problem", label: "Not working", ...(s.problem ? { why: s.problem } : {}), ...(s.lastOkAt ? reconnect : {}), ...since };
     case "needs_connect":
       if (!s.lastOkAt) {
-        if (setup.action) return { state: "needs_setup", label: "Not set up", ...(d.why ? { why: d.why } : {}), ...setup };
+        // Never started: an optional thing the owner may set up (it asks nothing of them yet, so it is not "Needs you"). `needs_setup` is half done.
+        if (setup.action) return { state: "not_connected", label: "Not set up", ...(d.why ? { why: d.why } : {}), ...setup };
         // A sign-in that stopped fitting before it was ever checked still says why (the app it was made with changed).
         return { state: "not_connected", label: "Not connected", ...(s.problem ?? d.why ? { why: s.problem ?? d.why } : {}), ...(si ? { action: { kind: "connect" as const, label: "Connect" } } : {}) };
       }
@@ -146,8 +147,9 @@ export async function providerReadiness(store: Pick<Store, "pool">, ws: Workspac
  * A call that began before the connection's latest sign-in says nothing about the new login and changes nothing.
  */
 export async function markSignedOut(tx: Tx, ws: WorkspaceId, id: string, callStartedAt: number): Promise<void> {
-  const { rows } = await tx.query("select connected_at from core.connections where workspace_id = $1 and name = $2 for update", [ws, id]);
-  const at = rows[0]?.connected_at;
+  // A check that passed since the call began (a replaced key's save, a Test) is newer than the call's failure: `last_ok_at` moves with every one.
+  const { rows } = await tx.query("select greatest(connected_at, last_ok_at) as at from core.connections where workspace_id = $1 and name = $2 for update", [ws, id]);
+  const at = rows[0]?.at;
   if (at instanceof Date && at.getTime() > callStartedAt) return;
   await reportStatus(tx, ws, id, { status: "needs_connect" });
 }
@@ -201,7 +203,7 @@ type ConnectionDeps = {
   store: Store;
   settings: Pick<Settings, "read" | "checkSecret" | "ownerSave">;
   /** 3a's sign-in for the module host's workspace; absent (no module host), a module connection refuses `not_wired`. */
-  signin?: Pick<Signin, "start" | "callback" | "check" | "device" | "status" | "disconnect" | "pairStatus" | "submit" | "cancel" | "access">;
+  signin?: Pick<Signin, "start" | "callback" | "check" | "device" | "status" | "disconnect" | "primary" | "pairStatus" | "submit" | "cancel" | "access">;
   /** Code pairing for an attesting connection (the module host's). */
   pairing?: Pairing;
   connections: ConnectionsPort;
@@ -256,14 +258,16 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     return out;
   }
 
-  const tile = (j: Joined & { bulk: boolean }, users: Map<string, ConnectionTile["usedBy"]>, access: Map<string, { readOnly: boolean; granted?: Record<string, string[]>; defaultAccount?: string }>, paired: Set<string>): ConnectionTile => {
+  const tile = (j: Joined & { bulk: boolean }, users: Map<string, ConnectionTile["usedBy"]>, access: Map<string, { readOnly: boolean; granted?: Record<string, string[]>; defaultAccount?: string; accounts?: string[] }>, paired: Set<string>): ConnectionTile => {
     const decl = j.decl;
     const view = connectionView({ status: j.row.status, problem: j.row.problem, lastOkAt: j.row.last_ok_at }, decl ?? {});
     const held = access.get(j.name);
     // With the organisation's read-only app in place there is no access to change: it is a plain Reconnect. A grant that records its scopes starts the picker from them.
-    const unpaired = decl?.pairs === true && !paired.has(j.name) && (view.state === "connected" || view.state === "unchecked");
+    const working = view.state === "connected" || view.state === "unchecked";
+    const pairing = decl?.pairs !== undefined && working ? { paired: paired.has(decl.pairs), connection: decl.pairs } : undefined;
+    const unpaired = pairing?.paired === false;
     const shown: ConnectionStateView = unpaired
-      ? { state: "needs_setup", label: "Not paired yet", why: "Open the link on your phone to finish.", action: { kind: "setup", label: "Finish pairing", href: `#/connections/setup/${decl?.module ?? ""}` } }
+      ? { state: "needs_setup", label: "Not paired yet", why: "Send the pairing code from your own account to finish.", action: { kind: "setup", label: "Finish pairing", href: `#/connections/setup/${decl?.module ?? ""}?pair=${pairing?.connection}` } }
       : held?.readOnly && view.action?.label === "Change access" ? { ...view, action: { ...view.action, label: "Reconnect" } } : view;
     const start = held?.defaultAccount ? held.granted?.[held.defaultAccount] : undefined;
     const groups = (decl?.signin?.groups ?? []).map((g) => (start ? { ...g, on: start.includes(g.id) } : g));
@@ -275,11 +279,15 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       view: shown,
       account: j.row.account,
       lines: j.row.lines,
-      accounts: j.row.accounts,
+      // The saved accounts are the kernel's: the one it holds as default is the main one (calls naming none use it), and a connection no module reported accounts for lists them as signed in.
+      accounts: j.row.accounts?.length
+        ? held?.defaultAccount ? j.row.accounts.map((a) => ({ ...a, primary: a.id === held.defaultAccount })) : j.row.accounts
+        : held?.accounts?.length ? held.accounts.map((id) => ({ id, label: id, state: "ok" as const, ...(id === held.defaultAccount ? { primary: true } : {}) })) : j.row.accounts,
       connectedAt: j.row.connected_at?.toISOString() ?? null,
       lastOkAt: j.row.last_ok_at?.toISOString() ?? null,
       signin: decl?.signin ? { id: decl.signin.id, mode: decl.signin.mode, offer: decl.signin.offer ?? false, phone: decl.signin.phone ?? false, groups, granted: held?.granted ?? {}, readOnly: held?.readOnly === true, many: decl.many === true } : null,
       setup: decl?.setup ?? null,
+      ...(pairing ? { pairing } : {}),
       bulkIngest: j.bulk,
       usedBy: users.get(j.name) ?? [],
     };
@@ -300,7 +308,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const mine = rows.filter((j) => !isProvider(j.name) && listed(j.decl, j.row.status));
       const active = await activeProvider(d.settings, ctx.ws);
       // What Connect may ask each connection that has scope groups: whether an organisation's read-only app refuses them, and which its grant holds.
-      const access = new Map(await Promise.all(mine.filter((j) => j.decl?.signin?.groups?.length).map(async (j) => [j.name, (await d.signin?.access(j.name)) ?? { readOnly: false }] as const)));
+      const access = new Map(await Promise.all(mine.filter((j) => j.decl?.signin?.groups?.length || j.decl?.many).map(async (j) => [j.name, (await d.signin?.access(j.name)) ?? { readOnly: false }] as const)));
       const [chosen, email] = await d.settings.read(ctx.ws, [ORGANISATION, { kind: "setting", key: "owner_email" }]);
       const orgs = d.connections.organisations?.(ctx.ws) ?? [];
       const picked = z.string().catch("").parse(chosen?.value);
@@ -377,7 +385,21 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const id = ctx.params.id ?? "";
       if (id === "chatgpt" || id === "claude") return d.provider ? d.provider.disconnect(ctx.ws, id) : notWired("plan sign-in");
       if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
-      return d.signin ? d.signin.disconnect(id, ctx.input.account ?? "default") : notWired("sign-in");
+      return d.signin ? d.signin.disconnect(id, ctx.input.account) : notWired("sign-in");
+    },
+  });
+
+  const primary = route({
+    method: "POST",
+    path: "/api/connections/:id/primary",
+    auth: "session",
+    input: PrimaryInput,
+    output: Ok,
+    async handle(ctx) {
+      if (!(await owner(ctx))) return noOwner;
+      const id = ctx.params.id ?? "";
+      if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
+      return d.signin ? d.signin.primary(id, ctx.input.account) : notWired("sign-in");
     },
   });
 
@@ -659,5 +681,5 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     },
   });
 
-  return [list, banner, flows, step, secret, organisation, providerKey, addedTry, addedSave, addedRemove, addedRefresh, signins, connect, disconnect, test, pairState, pairSubmit, pairCancel, ingest, pair, paired];
+  return [list, banner, flows, step, secret, organisation, providerKey, addedTry, addedSave, addedRemove, addedRefresh, signins, connect, disconnect, primary, test, pairState, pairSubmit, pairCancel, ingest, pair, paired];
 }
