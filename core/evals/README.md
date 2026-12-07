@@ -32,13 +32,20 @@ replay in parallel (`--concurrency`, default 4); Intake replays its window in or
 - A connection read is served the recorded result for the same tool and arguments, ignoring the ones that only size or
   format the answer (`limit`, `response_format`). A read the case's own tape lacks is served the same read as the store
   recorded it last at or before the case (another batch's read of that chat, Intake's rules); a read with no arguments
-  (a source's state) falls back to the first one after. Anything else is `not_recorded` and marks the case `tape_miss`.
-  A write is recorded as an outcome and never sent. Core tools run for real.
-- The tools offered are those the agent was seen to call anywhere in the store (the recorded handbook and skills name
-  them), with the module's declared schema when one exists, else a schema inferred from the shape most recorded calls
-  used; plus the core tools the agent's module grants it (`fleet_status`, `change_settings`, …) and the ones its tapes
-  map to (`self_change`). A tool name's verb
-  decides read or write until phase 3a's manifests carry access tags.
+  (a source's state) falls back to the first one after. Anything else answers `not_recorded` and marks the case
+  `tape_miss`; the case is still judged, and the judge is told such a read is the replay's limit, not the agent's fault.
+  Coverage is reported with tape-miss cases (`covered`, `rate`, which the gate reads) and without (`covered_strict`,
+  `rate_strict`). A write is recorded as an outcome and never sent. Core tools run for real.
+- The agent runs as its module ships it: the module's handbook (`agents/<key>/AGENTS.md`, plus the instance repo's
+  `agents/<key>.md` with `--instance <checkout>`), its skills, every module's prompts, and the tools its manifest grants on
+  each connection the install had connected (one any recorded run called), never the recorded legacy handbook. A tool
+  gets the module's declared schema when one exists, else one inferred from the shape most recorded calls used. With no
+  module defining the agent, the recorded handbook and the tools its tapes called run instead. A tool name's verb decides
+  read or write until phase 3a's manifests carry access tags.
+- What started the legacy job reaches the agent as the core delivers it: a due wait is the agent's own reminder (its
+  note), a module's notice a comment from outside, a closed blocker `unblocked`, a scheduled run or a module's task the
+  one handing the task over. Notes only the legacy kernel wrote (an armed wait ending at every job start, a parked task)
+  are dropped and listed per case.
 - The legacy-to-core mapping is one table, `tool-map.ts`. `paperclip_tasks` calls map to the core task tools (`task_cancel`
   to `task_close`; `fleet_status`, `fleet_catalog`, `task_approvals`, `task_schedule`, `task_update`, `task_stale`,
   `self_change` and `change_settings` to the core tools of the same name; `memory_read` needs no call, the memory is in
@@ -50,8 +57,14 @@ replay in parallel (`--concurrency`, default 4); Intake replays its window in or
 - A case whose tape needs a tool the new core lacks (`gh` writes, repository greps, `git` and `curl` in a checkout) is
   `tape_incomplete` and counts as uncovered, with the legacy tool named in `unmapped`. So does a job with no tape or no
   handbook record.
-- Every legacy task the tape read (`task_get`, `task_comments`, `task_list`, `task_search`) is made in the replay world from the
-  tape's own recorded answers, under its legacy number, and the case's own task takes its legacy number too.
+- Every legacy task the case names (`WOR-n` in its prompt, its tape's arguments and answers) or its tape read is made in the
+  replay world under its legacy number, as the store's runs last read it at or before the case (the case's own tape's
+  answers first); a number no recording describes is a stub, listed per case. The case's own task takes its legacy number
+  too. The owner's profile is the recorded handbook's "How the owner works" and "Owner decisions" of that day, as the
+  `owner_profile` setting.
+- `--dump <file>` keeps, per case, the judge's verdict and reason beside both final texts and what the judge read, the reads
+  the replay could not answer, and each side effect (an external write, an ask of the owner) made after one: those are
+  for review, since the agent may have made them only because the read failed.
 - A case whose attempt fails (or never settles) is reported `failed`, never waited on: core parks a failed attempt's input (the
   board shows it failed; an owner retry or new input runs it again), so the replay does not wait for it.
 
