@@ -92,7 +92,7 @@ export async function replayTape(t: { tape: string; meta: Meta }, impl: (now: ()
       missed.push(tool);
       throw err;
     });
-  const summary = await tapeRun({ module: t.meta.module, connection: t.meta.connection, impl, tools, at: new Date(t.meta.at), historyDays: t.meta.historyDays, settings: t.meta.settings });
+  const summary = await tapeRun({ module: t.meta.module, connection: t.meta.connection, impl, tools, at: new Date(t.meta.at), historyDays: t.meta.historyDays, settings: t.meta.settings, settleMs: 15 * 60_000 });
   return { summary, unused: tape.unused(), missed };
 }
 
