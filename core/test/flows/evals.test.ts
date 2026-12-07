@@ -6,7 +6,7 @@ import { buildCases, createdBy, parsePrompt, profileOf, readStore, tapeTasks, ta
 import { textFree } from "../../evals/report.ts";
 import { answers, callSubjects, latestObject, latestSearch, recordedRead, shellSubjects } from "../../evals/github.ts";
 import { agentGrants, checkIns, defaultGrants, moduleTools } from "../../evals/schemas.ts";
-import { evalModels, offered, runEval } from "../../evals/run.ts";
+import { beyond, evalModels, offered, runEval } from "../../evals/run.ts";
 import { effectHolds, intakeReferences, scoreIntake, type ItemRef } from "../../evals/score.ts";
 import { byOperator, deployOf, evalDatabases, latestWarehouse, tablesOf, replayAiden, replayIntake, type IntakeReplay } from "../../evals/tape.ts";
 import { action, coverage, effectful, SAME_ANSWER, sideEffect, toolMap } from "../../evals/tool-map.ts";
@@ -810,6 +810,11 @@ test("a search is answered by the nearest earlier recording of the repo whose wo
   expect(ask("repo:o/r flaky ci", 1_500)).toBe("old flaky");
   expect(latestSearch(list, 5_000, 1_000, { query: "repo:o/r flaky ci" })).toBeUndefined();
   expect(ask("flaky ci")).toBeUndefined();
+});
+
+test("the judge reads a call that took effect once: asked lists only the calls beyond those in did", () => {
+  const did = ['github.github_wait {"number":1}', 'core.task_comment {"body":"x"}'];
+  expect(beyond(['github.github_wait {"number": 1}', 'github.github_wait {"number": 2}', 'core.task_comment {"body": "x"}', "core.notify {}"], did)).toEqual(['github.github_wait {"number": 2}', "core.notify {}"]);
 });
 
 test("a deploy wait with no recorded deploy at the case is unrecorded, never promised", async () => {

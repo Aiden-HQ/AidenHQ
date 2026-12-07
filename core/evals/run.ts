@@ -152,6 +152,18 @@ const outcomeText = (final: string | undefined, did: readonly string[], asked?: 
     ...(unread?.length ? [`Could not read (not_recorded): ${[...new Set(unread)].join("; ")}`] : []),
   ].join("\n");
 
+/** The calls in `asked` beyond those of the same tool that took effect (`did`), one for one, in order. */
+export function beyond(asked: readonly string[], did: readonly string[]): string[] {
+  const left = new Map<string, number>();
+  for (const d of did) left.set(d.split(" ")[0] ?? "", (left.get(d.split(" ")[0] ?? "") ?? 0) + 1);
+  return asked.filter((a) => {
+    const tool = a.split(" ")[0] ?? "";
+    const n = left.get(tool) ?? 0;
+    if (n > 0) left.set(tool, n - 1);
+    return n === 0;
+  });
+}
+
 /** The work as the judge reads it: the task, its conversation, then what started this run, in the core's terms. */
 const workText = (c: EvalCase) =>
   [
@@ -346,11 +358,13 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
             const c = byId.get(r.id);
             if (c?.reference.kind !== "aiden") return;
             const work = workText(c);
+            const did = [...r.writes.map((w) => action(`${w.connection}.${w.tool}`, w.args)), ...r.effects];
             const now = outcomeText(
               r.final,
-              [...r.writes.map((w) => action(`${w.connection}.${w.tool}`, w.args)), ...r.effects],
-              // An action is "<tool> <args as JSON, capped>": a GET through a tool that also writes is a read.
-              r.actions.filter((a) => !/"method":\s*"(GET|HEAD)"/i.test(a) && (effectful(a.split(" ")[0] ?? "", {}) || store.wrote.has(a.split(" ")[0] ?? ""))),
+              did,
+              // An action is "<tool> <args as JSON, capped>": a GET through a tool that also writes is a read. As on today's side,
+              // only what did not take effect is listed as asked: a call already in "Did" is not listed twice.
+              beyond(r.actions.filter((a) => !/"method":\s*"(GET|HEAD)"/i.test(a) && (effectful(a.split(" ")[0] ?? "", {}) || store.wrote.has(a.split(" ")[0] ?? ""))), did),
               r.misses,
             );
             const today = outcomeText(c.reference.final, c.reference.actions, c.reference.asked);
