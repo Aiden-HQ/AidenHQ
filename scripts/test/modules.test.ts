@@ -404,6 +404,8 @@ test("an instance overrides an agent's routing description and title; a blank, m
   assert.deepEqual([desc.title, desc.description], ["Does A", "Reviews the fixture's code."]);
   const title = agents({ title: "Fixture reviewer" });
   assert.deepEqual([title.title, title.description], ["Fixture reviewer", "A fixture agent."]);
-  for (const bad of [{ description: "" }, { description: "   " }, { description: "two\nlines" }, { title: "x".repeat(121) }, { description: "x".repeat(1001) }, { title: 7 }])
+  // The bound covers the longest shipped module title (178 characters), so Reset to default can write any module's own title back.
+  assert.equal(agents({ title: "x".repeat(178) }).title, "x".repeat(178));
+  for (const bad of [{ description: "" }, { description: "   " }, { description: "two\nlines" }, { title: "x".repeat(201) }, { description: "x".repeat(1001) }, { title: 7 }])
     assert.throws(() => agents(bad), /override agents\.x\.(title|description): (a title|a description) is (non-empty text|one line, without control characters|at most [\d,]+ characters)/, JSON.stringify(bad));
 });

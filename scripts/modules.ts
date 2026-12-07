@@ -2265,6 +2265,8 @@ function expandTeams(instance: Obj, paperclip: Obj, warnings: string[]) {
     if (!tpl || tpl.module !== module) fail(`teams.${team}.template: ${t.template} isn't an enabled module agent`);
     if (tpl.team) fail(`teams.${team}.template: ${key} is already team ${tpl.team.name}'s record`);
     if (instance.overrides?.agents?.[key]) fail(`overrides.agents.${key}: ${key} is team ${team}'s record; set its members' fields under teams.${team}`);
+    // The record's routing text follows the team's defaults too: it is how other agents find the team. Its model and effort stay the members'.
+    for (const f of ["title", "description"]) if (t.defaults?.[f] !== undefined) tpl[f] = String(t.defaults[f]).trim();
     for (const [k, m] of Object.entries<Obj>(t.members)) {
       if (paperclip.agents[k]) fail(`teams.${team}.members.${k}: the key is already an agent's`);
       if (names.has(m.name)) fail(`teams.${team}.members.${k}: another agent is already called ${m.name}`);

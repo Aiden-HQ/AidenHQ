@@ -475,7 +475,7 @@ test("an agent's title and description are checked by the one routing-text rule 
     [text("lead", "description", ""), /non-empty text/],
     [text("lead", "title", "   "), /non-empty text/],
     [text("lead", "description", "one\ntwo"), /one line/],
-    [text("lead", "title", "x".repeat(121)), /at most 120 characters/],
+    [text("lead", "title", "x".repeat(201)), /at most 200 characters/],
     [text("lead", "description", "x".repeat(1001)), /at most 1,000 characters/],
   ]) assert.throws(() => checkTyped(ch, src), why, `${ch.field} ${String(ch.value).slice(0, 12)}`);
   const plan = (changes) => YAML.parse(planFiles(changes, { read: (p) => (p === "instance.yaml" ? "product: x\n" : undefined), localOf: () => undefined, teamOf: (k) => (k === "engineer" ? { team: "engineering", record: true } : k === "kai" ? { team: "engineering", record: false } : undefined), moduleHandbook: () => undefined, bundle: [] }).get("instance.yaml"));

@@ -2,7 +2,8 @@
 // compile (scripts/modules.ts), the kernel's settings change (kernel/src/settings-change.ts) and the board, whose copy
 // scripts/sync-shared.ts carries (its Docker build context can't import kernel/src).
 
-const AGENT_TEXT_MAX = { title: 120, description: 1000 } as const;
+// The title bound covers the longest shipped module title (178 characters), so Reset to default can write a module's own title.
+const AGENT_TEXT_MAX = { title: 200, description: 1000 } as const;
 type AgentTextField = keyof typeof AGENT_TEXT_MAX;
 
 /** Why `value` can't be this agent text field, or null when it can: one trimmed, single-line string within its bound. */

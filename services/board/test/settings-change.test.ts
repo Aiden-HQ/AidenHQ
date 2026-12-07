@@ -212,7 +212,7 @@ describe("POST /api/settings/change", () => {
     for (const [field, value, why] of [
       ["description", "", "non-empty text"],
       ["title", "one\ntwo", "one line"],
-      ["title", "x".repeat(121), "at most 120 characters"],
+      ["title", "x".repeat(201), "at most 200 characters"],
       ["description", "x".repeat(1001), "at most 1,000 characters"],
     ] as const) expect(await text(field, value), `${field} ${value.length}`).toMatchObject({ status: 400, body: { error: expect.stringContaining(why) } });
     expect((await text("description", "Runs the fleet and answers for it.")).status).toBe(200);
