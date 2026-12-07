@@ -17,5 +17,24 @@
 .flow-tick { position: absolute; top: 2px; width: 3px; height: 10px; margin-left: -1px; border-radius: 1px; background: var(--accent); }
 .flow-why { display: flex; gap: var(--sp-2); flex-wrap: wrap; }
 .flow-why .ui-input { flex: 1 1 18rem; max-width: 30rem; }
-@media (max-width: 560px) { .flow-meta { white-space: normal; } .flow-list li { flex-wrap: wrap; } }
+@media (max-width: 560px) { .flow-meta { white-space: normal; } .flow-list li { flex-wrap: wrap; } .flow-list li > :first-child { flex: 1 1 100%; } }
 .flow-note { margin: 0; font-size: var(--text-base); color: var(--muted); }
+
+.flow-list li .ui-tag { flex: none; }
+.flow-list li .btn { flex: none; }
+.flow-row-head > span:not(.flow-meta):not(.ui-tag):not(.ui-status) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
+.flow-seg { position: absolute; top: 3px; height: 8px; border-radius: 2px; background: var(--accent); opacity: 0.85; }
+.flow-seg.alt { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); opacity: 1; }
+.flow-seg.wait { top: 1px; height: 4px; background: var(--warn); opacity: 1; }
+.flow-track.thin { height: 6px; border-radius: 3px; }
+.flow-wf { display: grid; gap: var(--sp-3); }
+.flow-wf-head { margin: 0; font-size: var(--text-sm); font-weight: 600; color: var(--muted); text-transform: none; }
+.flow-wf-list { display: grid; gap: var(--sp-2); margin: 0; padding: 0; list-style: none; }
+.flow-wf-row { display: grid; grid-template-columns: minmax(6rem, 12rem) 1fr auto; align-items: center; gap: var(--sp-3); }
+.flow-wf-label { font-size: var(--text-base); }
+.flow-wf-track { position: relative; height: 12px; border-radius: 6px; background: var(--surface-2); }
+.flow-wf-bar { position: absolute; top: 0; height: 12px; border-radius: 6px; }
+.flow-wf-bar.step { background: var(--accent); }
+.flow-wf-bar.wait { background: var(--warn); }
+@media (max-width: 560px) { .flow-wf-row { grid-template-columns: 1fr auto; } .flow-wf-track { grid-column: 1 / -1; order: 3; } }
+@media (max-width: 560px) { .flow-row-head.pr { flex-wrap: wrap; } .flow-row-head.pr > span:not(.ui-status):not(.ui-tag):not(.flow-meta) { order: 5; flex: 1 1 100%; } }

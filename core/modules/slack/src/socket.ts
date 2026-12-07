@@ -3,6 +3,7 @@ import { instanceAppId, runApps } from "./agents.ts";
 import { connectLoop, errText, IDLE_MS, NotConfigured, openAddress, RECHECK_MS, sleeper, type Link } from "./link.ts";
 import { bot, envFor, HOLD_SECONDS, ownerOf } from "./live.ts";
 import { isObj, objs, str } from "./map.ts";
+import { noteEvent, noteSocket } from "./pair.ts";
 import { SlackError } from "./source.ts";
 
 // Slack's Socket Mode as the source's `listen`: the kernel holds one lease per signed-in account, runs this under it, and
@@ -62,6 +63,7 @@ const instanceLink = (ctx: HostApi, account: string): Link => ({
   address: () => openAddress(ctx, { secret: APP_VAULT_NAME }),
   async envelope(type, payload) {
     if (type === "events_api") await learnPeer(ctx, account, payload);
+    await noteEvent(ctx, payload).catch(() => undefined);
     return { type, payload };
   },
   // The app-level token must be the instance's own app's: an agent's app token pasted here would take that agent's private DMs as
@@ -72,9 +74,14 @@ const instanceLink = (ctx: HostApi, account: string): Link => ({
     const agents = appId === undefined ? 0 : (await ctx.db.query("select 1 from mod_slack.agent_apps where app_id = $1", [appId])).rowCount;
     if ((own !== undefined && appId !== undefined && appId !== own) || agents) {
       console.error("slack: the app-level token pasted for the instance's bot is another app's: it is not used");
+      await noteSocket(ctx, false, "The app-level token is from another Slack app than the bot token: paste the app-level token of the bot's own app").catch(() => undefined);
       return false;
     }
+    await noteSocket(ctx, true).catch(() => undefined);
     return true;
+  },
+  async ended() {
+    await noteSocket(ctx, false).catch(() => undefined);
   },
   // The bot token alone looks complete: say what is missing.
   async waiting(_err: NotConfigured) {

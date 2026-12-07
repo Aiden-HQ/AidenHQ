@@ -1,4 +1,4 @@
-import { SERVICE_OWNER_SETTINGS } from "@aidenhq/core-sdk";
+import { CONNECTED_KEY, SERVICE_OWNER_SETTINGS } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { errText, ModuleServiceSpec, serviceName, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
@@ -27,6 +27,19 @@ export function serviceSettings(services: unknown): string[] {
     for (const key of Object.keys(s.when ?? {})) keys.add(key);
   }
   return [...keys].sort();
+}
+
+/** `connected_<connection>` as a service's `when` reads it: "true" while that connection is set up and its module is loaded and on, else "false". A connection
+ * that worked and has a passing problem still counts (a Telegram hiccup never restarts the transcriber); one never connected, or signed out, does not. */
+export async function connectedValue(tx: Tx, ws: WorkspaceId, key: string): Promise<string | undefined> {
+  const connection = CONNECTED_KEY.exec(key)?.[1];
+  if (connection === undefined) return undefined;
+  const { rowCount } = await tx.query(
+    `select 1 from core.connections c join core.modules m on m.workspace_id = c.workspace_id and m.name = c.module
+      where c.workspace_id = $1 and c.name = $2 and (c.status = 'connected' or (c.status = 'problem' and c.last_ok_at is not null)) and m.state = 'loaded' and m.enabled`,
+    [ws, connection],
+  );
+  return rowCount ? "true" : "false";
 }
 
 const megabytes = (memory: string) => Number(memory.slice(0, -1)) * (memory.endsWith("g") ? 1024 : 1);

@@ -31,6 +31,8 @@ const SLOW = [
   { path: /^\/api\/connections\/[^/]+\/test$/, seconds: 100 },
   // A provider key's test call (90 s), and an owner-added connection's try, save and refresh (one vendor's tool list, 60 s).
   { path: /^\/api\/models\/providers\/[^/]+\/key$/, seconds: 100 },
+  // First run's finish: OpenRouter's own key check (10 s) and the provider's test call (90 s) before the setup token closes.
+  { path: /^\/v1\/firstrun\/finish$/, seconds: 120 },
   // A setup step's worker op (30 s).
   { path: /^\/api\/connections\/setup\/[^/]+$/, seconds: 40 },
   { path: /^\/api\/connections\/added(?:\/try|\/[^/]+\/refresh)?$/, seconds: 100 },

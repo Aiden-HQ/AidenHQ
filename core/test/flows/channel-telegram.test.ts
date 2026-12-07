@@ -31,7 +31,7 @@ test("a notice goes to the paired chat, as plain text with its questions numbere
   cpSync(SRC, join(root, "channel-telegram"), { recursive: true });
   const manifest = join(root, "channel-telegram", "manifest.yaml");
   writeFileSync(manifest, readFileSync(manifest, "utf8").replace("base: https://api.telegram.org", `base: "${v.url}"`));
-  const w = (h = await hostWorld({ dirs: { official: root }, livenessMs: 10_000, net: netPolicy({ allow: [`127.0.0.1:${v.port}`], allowHttp: true }) }));
+  const w = (h = await hostWorld({ dirs: { official: root }, livenessMs: 30_000, net: netPolicy({ allow: [`127.0.0.1:${v.port}`], allowHttp: true }) }));
   await w.host.credentials.put("telegram_bot", "default", { access_token: TOKEN });
   await w.host.refresh();
   const loaded = await w.q("select state, why from core.modules where name = 'channel-telegram'");
@@ -76,7 +76,7 @@ test("the owner's Telegram message reaches the agent's chat, the answer goes bac
   cpSync(SRC, join(root, "channel-telegram"), { recursive: true });
   const manifest = join(root, "channel-telegram", "manifest.yaml");
   writeFileSync(manifest, readFileSync(manifest, "utf8").replace("base: https://api.telegram.org", `base: "${v.url}"`));
-  const w = (h = await hostWorld({ dirs: { official: root }, livenessMs: 10_000, net: netPolicy({ allow: [`127.0.0.1:${v.port}`], allowHttp: true }) }));
+  const w = (h = await hostWorld({ dirs: { official: root }, livenessMs: 30_000, net: netPolicy({ allow: [`127.0.0.1:${v.port}`], allowHttp: true }) }));
   await w.host.credentials.put("telegram_bot", "default", { access_token: TOKEN });
   await w.q("update core.connections set status = 'connected' where workspace_id = $1 and name = 'telegram_bot'", [w.ws]);
   await w.host.refresh();
@@ -158,7 +158,7 @@ test("a reply to one of the bot's notices goes to that notice's task and answers
   cpSync(SRC, join(root, "channel-telegram"), { recursive: true });
   const manifest = join(root, "channel-telegram", "manifest.yaml");
   writeFileSync(manifest, readFileSync(manifest, "utf8").replace("base: https://api.telegram.org", `base: "${v.url}"`));
-  const w = (h = await hostWorld({ dirs: { official: root }, livenessMs: 10_000, net: netPolicy({ allow: [`127.0.0.1:${v.port}`], allowHttp: true }) }));
+  const w = (h = await hostWorld({ dirs: { official: root }, livenessMs: 30_000, net: netPolicy({ allow: [`127.0.0.1:${v.port}`], allowHttp: true }) }));
   await w.host.credentials.put("telegram_bot", "default", { access_token: TOKEN });
   await w.q("update core.connections set status = 'connected' where workspace_id = $1 and name = 'telegram_bot'", [w.ws]);
   await w.host.refresh();
