@@ -3,6 +3,7 @@ import { dirname } from "node:path";
 import type { Config } from "../config/index.ts";
 import { effectKey, startEngine, type Engine } from "../engine/index.ts";
 import { boardListen } from "../board/index.ts";
+import { taskIdentifier } from "../board/search.ts";
 import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity } from "../identity/index.ts";
 import { resultText, type HostPorts } from "../loop/index.ts";
@@ -262,7 +263,8 @@ export async function startCore(
       : (vendor.status?.(w) ?? Promise.resolve("unknown")),
   };
   const attests = host ? host.registry.attests : (deps.attests ?? (() => false));
-  const base = { now: deps.now ?? (() => new Date()), attests, ...(failedReply ? { failedReply } : {}) };
+  const origin = deps.board?.origin;
+  const base = { now: deps.now ?? (() => new Date()), attests, ...(failedReply ? { failedReply } : {}), ...(origin ? { taskLink: (n: number) => `${origin}/#/t/${taskIdentifier(n)}` } : {}) };
   const sourceList = new Map<string, LoadedSource>();
   if (host) registerSourceOps(host);
   const srcCfg = deps.sources ?? (host && deps.modules ? { ws: host.registry.ws, vault: deps.modules.vault, calls: workerSourceCalls(host), loaded: [] } : undefined);

@@ -6,6 +6,7 @@ import type { Store, Tx } from "../store/index.ts";
 import { plan, type Priority } from "./board.ts";
 import type { ToolAttempt, ToolStep } from "../writes/index.ts";
 import { requesterOf, tellRequester } from "./requester.ts";
+import { recordNotice } from "../events/index.ts";
 import {
   applyPending,
   applyTask,
@@ -384,7 +385,10 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
               [w.ws, ref.attempt, ref.fence, w.now()],
             );
             if (!done.rowCount) return (await superseded(w, ref)) ? { kind: "refused", code: "superseded", why: "a newer run owns this attempt" } : end(w, ref, { state: "refused", why: "stale_authority", actor });
-            if (out.reply) await comment(w, i.task, { body: out.reply, by: actor, effect: key("finish:reply") });
+            if (out.reply) {
+              await comment(w, i.task, { body: out.reply, by: actor, effect: key("finish:reply") });
+              await replyToChannel(w, { agent: i.agent, task: i.task, attempt: ref.attempt }, out.reply, actor);
+            }
             const next = await applyPending(w, { agent: i.agent, task: i.task }, { kind: "finished", run: ref.attempt, now: w.now() });
             // The requesting agent hears the answer in this same transaction; a child ending NO_REPLY tells nobody.
             const requester = out.reply ? await requesterOf(w, i.task) : undefined;
@@ -446,3 +450,22 @@ const OwnerRow = z.object({
   task_id: TaskId.nullable(),
   holds: z.boolean().nullable(),
 });
+
+const NOTICE_MAX = 4_000;
+// An agent's answer on its own chat goes back to the channel the owner asked on: when the owner's last word on that chat
+// came in through a channel (an attested connection), the answer is a `reply` notice, which the notice queue sends at
+// once, the owner's last channel first. A chat the owner keeps on the Board stays there. One notice per run.
+async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: string }, reply: string, actor: Actor) {
+  const { rows } = await w.tx.query(
+    `select t.number, (select c.author->>'kind' from core.comments c where c.workspace_id = t.workspace_id and c.task_id = t.id
+        and (c.author->>'kind' = 'user' or (c.author->>'kind' = 'connector' and c.author->>'attestedOwner' = 'true')) order by c.at desc, c.id desc limit 1) as last
+     from core.tasks t join core.agents a on a.workspace_id = t.workspace_id and a.chat_task = t.id
+     where t.workspace_id = $1 and t.id = $2 and a.id = $3`,
+    [w.ws, r.task, r.agent],
+  );
+  if (rows[0]?.last !== "connector") return;
+  const where = w.taskLink ? w.taskLink(z.coerce.number().parse(rows[0].number)) : "the Board";
+  const more = `\n\n… the rest is on ${where}`;
+  const text = reply.length > NOTICE_MAX ? `${reply.slice(0, NOTICE_MAX - more.length)}${more}` : reply;
+  await recordNotice(w.tx, w.ws, { source: "core", key: `chat.reply:${r.attempt}`, actor, task: r.task, notice: { kind: "reply", text } });
+}

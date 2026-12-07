@@ -3,7 +3,7 @@ import { createParser } from "eventsource-parser";
 import type pg from "pg";
 import { opParts } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { append, OwnerNotice, NOTICE_EVENT } from "../events/index.ts";
+import { AgentNotice, append, NOTICE_EVENT, type OwnerNotice } from "../events/index.ts";
 import type { AttemptRef, WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import type { ModDb, Vault } from "./moddb.ts";
@@ -394,7 +394,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
     return `${input}.${createSign("SHA256").update(input).sign({ key, dsaEncoding: "ieee-p1363" }).toString("base64url")}`;
   });
 
-  add("notify", OwnerNotice.extend({ kind: OwnerNotice.shape.kind.default("info"), key: z.string().min(1).max(200) }), () => true, async (call, a) => {
+  add("notify", AgentNotice.extend({ kind: AgentNotice.shape.kind.default("info"), key: z.string().min(1).max(200) }), () => true, async (call, a) => {
     if (!call.ref) refuse("notify runs only as an attempt: this call carries none");
     await d.notify(call.ref ?? refuse("unreachable"), { key: a.key, notice: { kind: a.kind, text: a.text }, module: call.module.name });
     return null;
