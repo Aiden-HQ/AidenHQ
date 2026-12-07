@@ -20,18 +20,18 @@ function vendor(answer: (args: unknown) => Promise<Answer> = async () => ({ outc
   return { calls, executor };
 }
 
-async function setup(o: { access: "write" | "destructive"; signs?: string; review?: ReviewHook; execute?: Parameters<typeof vendor>[0]; tools?: ToolPorts }) {
+async function setup(o: { access: "write" | "destructive"; signs?: string; review?: ReviewHook; execute?: Parameters<typeof vendor>[0]; tools?: ToolPorts; decisionExpiry?: number; detach?: boolean }) {
   const v = vendor(o.execute);
   let reviews = 0;
   const seen: Parameters<ReviewHook>[0][] = [];
   const review: ReviewHook = async (r) => (reviews++, seen.push(r), o.review ? o.review(r) : { decision: "approve", reason: "fine" });
-  w = await world({ executor: v.executor, review, systemTools: [{ tool: "summon.react" }], ...(o.tools ? { tools: o.tools } : {}) });
+  w = await world({ executor: v.executor, review, systemTools: [{ tool: "summon.react" }], ...(o.tools ? { tools: o.tools } : {}), ...(o.decisionExpiry ? { decisionExpiry: o.decisionExpiry } : {}) });
   const agent = await w.agent("mailer");
   await w.q("insert into core.tools (workspace_id, connection, tool, access, signs) values ($1, 'chat', 'send', $2, $3)", [w.ws, o.access, o.signs ?? null]);
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, agent]);
   const results: ToolResult[] = [];
   w.bodies.set(agent, async (a: AttemptCtx) => {
-    results.push(await a.tool("send", { connection: "chat", tool: "send", args: { text: "hello there" } }));
+    results.push(await a.tool("send", { connection: "chat", tool: "send", args: { text: "hello there" }, ...(o.detach ? { detachDelivery: true } : {}) }));
     await a.step("after-send", async () => void (await w.mark("after-send")));
     return {};
   });
@@ -332,6 +332,71 @@ test("an approval landing before the wait is registered is honoured", async () =
   // Only the decision's opening notice: no expiry alert.
   expect((await w.events("notice.owner")).map((e) => e.body.kind)).toEqual(["decision"]);
   expect(v.calls).toHaveLength(1);
+});
+
+// Spec §3: the decision row is the approval's truth. On every path that moves it, the write follows it and the wait of
+// the task holding it ends with it.
+const FOLLOWS: Record<string, string[]> = {
+  pending: ["awaiting_decision"],
+  approved: ["intent", "sending", "delivered"],
+  rejected: ["cancelled"],
+  expired: ["cancelled"],
+  cancelled: ["cancelled"],
+};
+async function followed(decision: string) {
+  const [r] = await w.q(
+    "select d.state as decision, x.state as write, t.waiting_on from core.decisions d join core.writes x on x.id = d.write_id join core.tasks t on t.id = d.task_id where d.id = $1",
+    [decision],
+  );
+  expect(FOLLOWS[r.decision]).toContain(r.write);
+  if (r.decision !== "pending") expect(r.waiting_on).toBeNull();
+  return r.decision;
+}
+const escalate: ReviewHook = async () => ({ decision: "escalate", reason: "deletes data" });
+
+test.each([
+  ["approve", { decision: "approve" as const }, "approved" as const],
+  ["reject", { decision: "reject" as const }, "rejected" as const],
+  ["stale reject", { decision: "reject" as const, stale: true }, "rejected" as const],
+])("the owner's %s moves the write with its decision row", async (_name, said, state) => {
+  const { task } = await setup({ access: "destructive", review: escalate });
+  const dec = await decisionOf(task);
+  expect(await followed(dec.id)).toBe("pending");
+  expect(await w.tx((x) => w.core.writes.decide(x.tx, x.ws, dec.id, { digest: dec.digest, by: { user: w.ownerId }, via: "board", ...said }))).toEqual({ id: dec.id, state });
+  expect(await followed(dec.id)).toBe(state);
+  await done(task);
+  expect(await followed(dec.id)).toBe(state);
+});
+
+test("a decision its run expires moves the write with its decision row", async () => {
+  const { v, task, results } = await setup({ access: "destructive", review: escalate, decisionExpiry: 1 });
+  const dec = await decisionOf(task);
+  expect(await followed(dec.id)).toBe("pending");
+  await done(task);
+  expect(await followed(dec.id)).toBe("expired");
+  expect(results).toEqual([{ kind: "refused", code: "expired", why: expect.any(String) }]);
+  expect(v.calls).toHaveLength(0);
+});
+
+test("a held decision the reconciler expires moves the write with its decision row", async () => {
+  const { v, task } = await setup({ access: "destructive", review: escalate, detach: true });
+  await done(task);
+  // Detached, the decision waits on a self-task under the write's task.
+  const [dec] = await w.q("select d.* from core.decisions d join core.writes x on x.id = d.write_id where x.task_id = $1", [task]);
+  expect(await followed(dec.id)).toBe("pending");
+  await w.q("update core.decisions set expires_at = now() - interval '1 second' where id = $1", [dec.id]);
+  await w.core.writes.reconcileSends();
+  expect(await followed(dec.id)).toBe("expired");
+  expect(v.calls).toHaveLength(0);
+});
+
+test("a decision its run's reassignment cancels moves the write with its decision row", async () => {
+  const { v, task } = await setup({ access: "destructive", review: escalate });
+  const dec = await decisionOf(task);
+  const other = await w.agent("other");
+  await w.tx((x) => assign(x, task, { to: { agent: other }, by: w.owner, authority: "owner" }));
+  expect(await followed(dec.id)).toBe("cancelled");
+  expect(v.calls).toHaveLength(0);
 });
 
 const journalStep =

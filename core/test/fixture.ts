@@ -19,6 +19,8 @@ export const external: Actor = { kind: "connector", connection: "slack", externa
 export type WorldOpts = {
   attests?: (c: string) => boolean;
   replyExpiryMs?: number;
+  // Seconds an owner decision stays open.
+  decisionExpiry?: number;
   attempts?: number;
   executor?: Executor;
   review?: ReviewHook;
@@ -76,6 +78,7 @@ export async function world(o: WorldOpts = {}) {
     ...(o.loop ? { loop: o.loop } : {}),
     retry: { attempts: o.attempts ?? 2, baseSeconds: 0 },
     ...(o.replyExpiryMs ? { replyExpiryMs: o.replyExpiryMs } : {}),
+    ...(o.decisionExpiry ? { decisionExpiry: o.decisionExpiry } : {}),
     // Absent, the settings rows decide (their declared defaults until a save).
     ...(o.limits ? { limits: () => o.limits ?? { dayUsd: 100, monthUsd: 1000 } } : {}),
     ...(o.settings ? { settings: o.settings } : {}),
