@@ -198,6 +198,9 @@ export async function answerOp(op: string, b: Body, ctx: OpsContext): Promise<An
       if (b.once === true && b.marker && !b.id) {
         const had = await markedComment(ctx, actor, s.slug, n, String(b.marker));
         if (had) return had;
+        const made = await actor.rest("POST", `/repos/${s.slug}/issues/${n}/comments`, { body });
+        if (made.status >= 300) throw fail(made.status === 409 ? 409 : 502, `GitHub comment: ${made.status} ${made.body?.message ?? ""}`.trim());
+        return made.body?.id;
       }
       let r = b.id ? await patch(b.id) : undefined;
       // No id, one whose comment is gone (with a marker), or another identity's (status 0): find this actor's own comment by `marker` (AidenHQ-posted per the kernel's records, text beginning with the marker) or post one.

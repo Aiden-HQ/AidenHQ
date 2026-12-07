@@ -746,6 +746,7 @@ export async function report(d: RoundDeps, a: Kept, pr: PrView, f: Facts): Promi
   }
   try {
     const seq = nextSeq(a, text);
+    d.state.put({ ...kept, pending: { seq, text } });
     const id = await d.comment(pr.repo, pr.number, renderReport(text, seq), seq);
     const { pending: _p, ...clean } = kept;
     const next = { ...clean, report: id, posts: seq, said: text };
