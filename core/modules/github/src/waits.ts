@@ -31,9 +31,12 @@ export const waitReads: Record<string, Read> = {
       };
       const before = await look();
       if (before) return { armed: false, now: said(full, r.number, before) };
-      await ctx.db.query("insert into task_waits (task, repo, number) values ($1, $2, $3) on conflict (task, repo, number) do update set armed_at = now()", [task, full.toLowerCase(), r.number]);
+      // Arming again changes nothing: a wait the task already held stays, whatever the look after finds.
+      const fresh = (await ctx.db.query("insert into task_waits (task, repo, number) values ($1, $2, $3) on conflict (task, repo, number) do nothing returning task", [task, full.toLowerCase(), r.number])).rowCount > 0;
       // A close that came between the read and the row would find no wait: look again now that it is armed.
-      const unarm = () => ctx.db.query("delete from task_waits where task = $1 and repo = $2 and number = $3", [task, full.toLowerCase(), r.number]);
+      const unarm = async () => {
+        if (fresh) await ctx.db.query("delete from task_waits where task = $1 and repo = $2 and number = $3", [task, full.toLowerCase(), r.number]);
+      };
       // A failed look leaves nothing armed: the call fails whole.
       const after = await look().catch(async (err: unknown) => {
         await unarm();
