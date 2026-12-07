@@ -29,7 +29,8 @@ export class ShapeError extends Error {}
 
 const Account = z.strictObject({ account: z.string().min(1) });
 const Scoped = Account.extend({ scope: z.string().min(1) });
-const Start = Scoped.extend({ since: z.union([z.literal("now"), z.iso.datetime({ offset: true })]) });
+// `now` is the kernel clock the host sends with every start (core/src/runtime/sources.ts workerSourceCalls).
+const Start = Scoped.extend({ since: z.union([z.literal("now"), z.iso.datetime({ offset: true })]), now: z.iso.datetime({ offset: true }).exactOptional() });
 const From = z.union([
   z.strictObject({ since: z.string(), until: z.string(), page: z.string().exactOptional() }),
   z.strictObject({ since: z.string(), page: z.string().exactOptional() }),
