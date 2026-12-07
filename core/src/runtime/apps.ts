@@ -282,11 +282,12 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     }
     if (JSON.stringify(a.input).length > JOB_INPUT_MAX - 4096) throw new HostRefused("the render's input is too large");
     const done = await slot();
-    // Minted once the render has its slot, so its five minutes cover the render, never the wait.
-    const secret = at.as ? agentSigner(d.vault)(at.as.app, at.as.key, READ_ONLY_MEMBER) : undefined;
+    let secret: string | undefined;
     const redact = (s: string) => (secret ? s.replaceAll(secret, "***") : s);
-    const input = JSON.stringify({ ...a.input, url: at.url, origin: at.origin, ...(secret ? { headers: { [IDENTITY_HEADER]: secret } } : {}) });
     try {
+      // Minted once the render has its slot, so its five minutes cover the render, never the wait.
+      secret = at.as ? agentSigner(d.vault)(at.as.app, at.as.key, READ_ONLY_MEMBER) : undefined;
+      const input = JSON.stringify({ ...a.input, url: at.url, origin: at.origin, ...(secret ? { headers: { [IDENTITY_HEADER]: secret } } : {}) });
       const r = await d.jobs.run({ image: d.renderImage, command: ["node", "-e", a.script], input, timeoutMs: a.timeout_s * 1000, network: at.network, resultMax: RENDER_RESULT_MAX });
       const raw = r.output === null ? null : redact(r.output);
       let result: unknown = null;

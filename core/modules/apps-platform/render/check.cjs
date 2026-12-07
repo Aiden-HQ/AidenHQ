@@ -21,8 +21,7 @@ function forged(app, real) {
 const ask = (url, o, read) => fetch(url, { ...o, redirect: "manual", signal: AbortSignal.timeout(5000) }).then(async (res) => {
   if (!read || !res.body) { res.body && res.body.cancel().catch(() => {}); return { status: res.status, body: "" }; }
   const chunks = []; let size = 0;
-  // ignore: a body cut short keeps what arrived
-  try { for await (const c of res.body) { size += c.length; if (size > 200000) { res.body.cancel().catch(() => {}); return { status: res.status, body: null }; } chunks.push(c); } } catch {}
+  try { for await (const c of res.body) { size += c.length; if (size > 200000) { res.body.cancel().catch(() => {}); return { status: res.status, body: null }; } chunks.push(c); } } catch { return { status: res.status, body: undefined }; }
   return { status: res.status, body: Buffer.concat(chunks).toString("utf8") };
 }, () => ({ status: 0, body: "" }));
 (async () => {
@@ -37,6 +36,7 @@ const ask = (url, o, read) => fetch(url, { ...o, redirect: "manual", signal: Abo
       const h = await ask(r.origin + r.health_path, { method: "GET" }, true);
       if (!h.status || h.status >= 400) answers.quality_error = h.status ? "the health path answered " + h.status : "the health path didn't answer";
       else if (h.body === null) answers.quality_error = "the health answer is larger than 200 kB";
+      else if (h.body === undefined) answers.quality_error = "the health answer was cut short";
       // ignore: the error is said in quality_error
       else try { const j = JSON.parse(h.body); answers.quality = j && j.checks !== undefined ? JSON.stringify(j.checks).slice(0, 100000) : null; } catch { answers.quality_error = "the health answer isn't JSON"; }
     }
