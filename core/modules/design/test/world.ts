@@ -1,6 +1,6 @@
 // Loads the real design module beside stand-ins for the modules it names (the chief of staff, apps, github and the skills
 // its agents hold), whose own ports land in their phases.
-import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SandboxOpts } from "../../../src/runtime/index.ts";
@@ -33,9 +33,10 @@ worker: { entry: src/main.ts }`,
   board: { manifest: "" },
 };
 
-function root(): string {
+function root(manifest?: (text: string) => string): string {
   const dir = mkdtempSync(join(tmpdir(), "ahq-design-"));
   cpSync(here, join(dir, "design"), { recursive: true, filter: (p) => !p.includes("/test") });
+  if (manifest) writeFileSync(join(dir, "design", "manifest.yaml"), manifest(readFileSync(join(dir, "design", "manifest.yaml"), "utf8")));
   for (const [name, s] of Object.entries(STUBS)) {
     mkdirSync(join(dir, name, "src"), { recursive: true });
     writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
@@ -52,8 +53,8 @@ function root(): string {
   return dir;
 }
 
-export async function designWorld(o: { code?: SandboxOpts } = {}): Promise<HostWorld> {
-  const h = await hostWorld({ dirs: { official: root() }, livenessMs: 5_000, ...(o.code ? { code: o.code } : {}) });
+export async function designWorld(o: { code?: SandboxOpts; manifest?: (text: string) => string } = {}): Promise<HostWorld> {
+  const h = await hostWorld({ dirs: { official: root(o.manifest) }, livenessMs: 5_000, ...(o.code ? { code: o.code } : {}) });
   const refused = h.host.registry.refused.get("design");
   if (refused || h.host.registry.refused.size || !h.host.registry.modules.has("design")) throw new Error(`design did not load: ${refused ?? "absent"}; ${JSON.stringify([...h.host.registry.refused])}`);
   return h;

@@ -17,8 +17,8 @@ show the fixes and work the clicking pass as above, at that depth; the steps bel
 3. **Spend.** The task's `Spend:` line is the budget: its fixes count and its clicking passes (an explicit depth overrides the
    spend mode's, so `signed-in` has none and `tester` has at least one: follow the line, not the mode's name). The modes:
    `scan` captures and reviews only; `standard` fixes the top 3 improvements and clicks once; `thorough` fixes the top 5 and
-   clicks twice. A model the task names for `design` goes
-   to `ui-review review --model`, for `fixes` to the fixer, for `clicking` to the clicking pass's `codex exec -m`.
+   clicks twice. Models the task names per role don't apply in a session: every step uses
+   the session's own model (SKILL.md "Your computer").
 4. **Recording on:** start each clicking pass's browser with `--record review/recordings` (both passes of a thorough run use
    the same folder: each adds its own clips). The clicking agent marks each flow's start (flows.md says how). Stop the
    browser with `kill <its pid>` when the clicking pass ends, then wait for it to exit
@@ -33,9 +33,10 @@ show the fixes and work the clicking pass as above, at that depth; the steps bel
          -H 'content-type: application/json' --data-binary @-
    ```
    It answers `{ stored }`; it puts only onto a running run you started.
-6. **Issues**, before you finish the run (a finished run takes no more writes). `ui-review issue-body review --app <app>
-   --run <run>` (add `--run-url <the board's UI testing page>` when you know the board's address) prints the design issue
-   and one issue per verified bug, each with its `marker`, `title` and `body`. For each, in the app's repo:
+6. **Issues**, before you finish the run (a finished run takes no more writes). The session runs `ui-review issue-body review
+   --app <app> --run <run>` (add `--run-url <the board's UI testing page>` when you know the board's address) into
+   `issues.json` and puts it on the run; read it with `design_image`: the design issue and one issue per verified bug, each with
+   its `marker`, `title` and `body`. For each, in the app's repo:
    - The task lists a number for the marker: `github_issue_update` it with the `body` and `state: open` (the tool refuses an issue that doesn't hold the marker line: then treat it as no number).
    - No number: search once, `github_search_issues` with `repo:<repo> is:issue "<marker>"` (open or closed), and
      `github_issue_read` each hit; adopt the issue whose body holds the exact line `<!-- <marker> -->` and update it as

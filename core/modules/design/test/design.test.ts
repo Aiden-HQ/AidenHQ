@@ -190,3 +190,16 @@ test("a pass's session gets its app's supplied login only while it runs that pas
     expect(`${String(s)}.${String(t)}: ${hit.length}`).toBe(`${String(s)}.${String(t)}: 0`);
   }
 });
+
+test("the kernel releases only a secret the module marks for boxes", async () => {
+  h = await designWorld({ manifest: (t) => t.replace("    box: true\n", "") });
+  const x = h;
+  await setting(x, "ui_testing", { apps: [APP] });
+  x.vault.put("secrets/design/ui_logins", JSON.stringify({ acme: { login_url: "https://acme.example.com/login", username: "u", password: "pw-unmarked" } }));
+  const reviewer = String((await rows(x, "select id from core.agents where key = 'ui-reviewer'"))[0]?.id);
+  const task = String((await x.db.owner.pool.query("insert into core.tasks (workspace_id, number, title, assignee_agent_id, created_by, created_authority) values ($1, 1, 'pass', $2, '{\"kind\":\"system\"}', 'owner') returning id", [x.ws, reviewer])).rows[0]?.id);
+  await x.db.owner.pool.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, 'design:pass:acme:r-pass', $2)", [x.ws, task]);
+  await x.db.owner.pool.query("insert into mod_design.runs (id, target, kind, app, task, agent, model, status, depth, slot) values ('r-pass', 't', 'pass', 'acme', $1, $2, 'm', 'running', 'tester', 1)", [task, reviewer]);
+  const r = await x.core.boxOp?.({ ...ref(x), agent: reviewer, task } as never, "design", "login", { app: "acme" });
+  expect(r).toEqual({ status: 502, body: { error: expect.stringContaining("doesn't declare as a box map") } });
+});

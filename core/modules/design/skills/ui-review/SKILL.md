@@ -15,9 +15,13 @@ check writes its own report into `review/routes/`.
 You have no shell of your own: the engine runs in a coding session's computer. Start your run first (`design_run_start`, see
 "Report"), then call `code_session` on the app's repo with a branch of this task's own (`ui-review/<run>`, never the default
 branch) and a prompt that holds every command below you want run, the run id, and what to return: `report.json`'s
-improvements, bugs and coverage, and the names of the files it put. The session's computer has the engine, Chrome and `agent-browser`, with the repo checked out at the branch's base in
+and a final message under 4 KB: coverage counts, the titles of the top improvements and bugs, and the names of the files it
+put. The full `report.json` (and `issues.json`, `ui-review issue-body`'s output, for a pass with a repo) goes on the run as
+evidence; read them with `design_image`. Keep `state.json` and every login outside `/workspace/repo` (in `/workspace/review`),
+so nothing of a sign-in is ever committed. The session's computer has the engine, Chrome and `agent-browser`, with the repo checked out at the branch's base in
 `/workspace/repo`; it reaches the public Internet but no private address. Model calls there go through the session's gateway,
-which allows only the session's own model: name it with `--model` wherever a command takes one. `ui-review put` and `ui-review
+which allows only the session's own model (your own pick): name it with `--model` wherever a command takes one, in place
+of any other model a step below or the task names. `ui-review put` and `ui-review
 get` don't work in a session; files reach the run with the job tool `evidence-put` (testing-pass.md step 5).
 
 - **No repo** (a URL alone), or `code_session` not available here: no computer. Review the public pages with `web_view`
@@ -70,10 +74,10 @@ pages, `--resume` continues a run that stopped (a big app queues at most 120 pag
 For a PR, capture the base into `review/before/` and the head with `--baseline review/before` into `review/` (so `review/` is
 always what you review, fix and report on); run the pages the changed
 files render (a shared shell or header shows on every page: `/` and one other page cover it). A page with no before
-capture is a cold page: describe what you see there as notes. When the task names a mockup as its spec, also capture
+capture is a cold page: describe what you see there as notes. When the task names a mockup in the repo as its spec, also capture
 `--baseline <the mockup's screenshots folder>` into `vs-mockup/` and report what shows at a glance side by side (a missing
-section, state or view, a different look); the mockup's own task files come from `task_files` and
-`curl -o … -H "Authorization: Bearer $PAPERCLIP_API_KEY" "$PAPERCLIP_API_URL/api/attachments/<file id>/content"`.
+section, state or view, a different look). A mockup only attached to a task can't reach a session: compare against its
+pictures yourself.
 
 ## Signing in
 
@@ -107,10 +111,9 @@ Write the owner's taste (the text of `library.owner-taste`, when you have it) an
 guidelines to files, when there are any (in AidenHQ apps the brand file is `/opt/aidenhq/design-system/guidelines.md`, whose "Clarity" floors the review flags), then (each flag only with its file):
 
 ```sh
-ui-review review review [--taste taste.md] [--brand brand.md] --refs <the refs step's refs.json> --model <the ask's model, else the default>
+ui-review review review [--taste taste.md] [--brand brand.md] --refs <the refs step's refs.json> --model <the session's model>
 ```
 
-The default model suits a normal review; `anthropic/claude-opus-5.5` is the thorough option when the ask says "thorough".
 The result is `improvements` (ranked, each naming where, what is weak, the change, why, what the best product does, and its
 captures) and `motion` in `report.json`, rendered in `report.md`. Read it against the captures: open each cited image,
 drop an improvement the picture doesn't show, and sharpen one that is vague into values (sizes, colours, spacing).
@@ -144,7 +147,3 @@ A pass's task ("UI review pass: <app> (<depth>)") names the design run, target, 
 
 Every design correction the owner makes becomes a rule in `library.owner-taste` with `self_change`: the rule, its reason, and
 `(inferred)` after the reason when it is a guess. State it as what to do, with the value.
-
-## Regression set
-
-When asked: `node /opt/aidenhq/design-eval/run.ts <suite>`. Post its results on the asking task.
