@@ -4,6 +4,7 @@ import type { Settings } from "../settings/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { Writes } from "../writes/index.ts";
 import type { WorkDeps } from "../work/index.ts";
+import type { CatalogModel } from "../models/index.ts";
 import type { Today, WhyHit } from "./contract.ts";
 import type { SearchPorts } from "./search.ts";
 
@@ -37,7 +38,7 @@ export type AfterSetupPort = { runAfterSetup(tx: Tx, ws: WorkspaceId, by: Actor)
 export type RegistryPort = { registry(ws: WorkspaceId): Registry | undefined };
 
 /** The models' catalog (`Models.catalog`): the active provider's models with their prices, `cold` until loaded. */
-export type ModelsPort = { catalog(): { provider: string; models: { id: string; in: number; cachedIn: number; out: number; output: number }[] } | "cold" };
+export type ModelsPort = { catalog(): { provider: string; models: CatalogModel[] } | "cold" };
 
 export type BoardPorts = { today?: TodayPort; status?: StatusPort; sources?: SourcesPort; pages?: PageKeysPort; search?: SearchPorts; afterSetup?: AfterSetupPort; modules?: RegistryPort; models?: ModelsPort };
 

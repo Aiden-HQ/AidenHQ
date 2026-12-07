@@ -113,7 +113,7 @@ test("every write tool the server registers is in the guarded table, and none ru
   const c = await w.client();
   const { tools } = await c.listTools();
   const reads = ["telegram_owner", "telegram_list_chats", "telegram_read_chat", "telegram_search", "telegram_get_message", "telegram_chat_info", "telegram_notices", STATUS_TOOL, "aidenhq_account"];
-  const signin = tools.map((t) => t.name).filter((n) => n.startsWith("telegram_signin_") || n === "telegram_disconnect");
+  const signin = tools.map((t) => t.name).filter((n) => n.startsWith("aidenhq_pair_") || n === "aidenhq_unpair");
   const writes = tools.map((t) => t.name).filter((n) => ![...reads, ...signin].includes(n));
   expect(writes.sort()).toEqual(["telegram_block_user", "telegram_delete_incoming", "telegram_delete_own", "telegram_edit_own", "telegram_forward", "telegram_react", "telegram_reply", "telegram_save_draft", "telegram_send"]);
   const args: Record<string, Record<string, unknown>> = {

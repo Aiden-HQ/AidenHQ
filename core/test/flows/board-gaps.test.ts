@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { InputError } from "../../src/board/index.ts";
+import { InputError, type ModelsPort } from "../../src/board/index.ts";
 import { AttemptId } from "../../src/kinds/index.ts";
 import { close, comment, createTask, type AttemptCtx } from "../../src/work/index.ts";
 import { boardWorld, type BoardWorld } from "../board-fixture.ts";
@@ -58,6 +58,34 @@ test("an ask's form gives Home its one-tap options and questions, and plain asks
   });
   expect(row(dropped)).toMatchObject({ options: [], questions: [{ question: "When?", options: ["Today", "Next week"] }] });
   expect(row(typed)).toMatchObject({ question: { text: "Just tell me" }, options: [], questions: [{ question: "Just tell me", options: [] }] });
+});
+
+test("an answer names the wait it answers, and one the task has moved past is refused as stale", async () => {
+  const x = await open();
+  const asker = await x.agent("asker");
+  x.bodies.set(asker, async (a: AttemptCtx) => {
+    if (a.inputs.some((n) => z.object({ kind: z.literal("assigned") }).safeParse(n.body).success)) await a.ask("q", "Which vendor?");
+    return {};
+  });
+  const task = await x.task(asker, { title: "Pick a vendor" });
+  await until("the ask", async () => (await x.q("select status from core.tasks where id = $1", [task]))[0]?.status === "waiting_owner");
+  const need = z.object({ needs: z.object({ rows: z.array(z.object({ wait: z.string() }).loose()) }) }).parse((await x.call("GET", "/api/home")).body).needs.rows[0];
+  const issue = z.object({ waiting: z.object({ wait: z.string() }) }).parse((await x.call("GET", "/api/tasks/:id", { params: { id: task } })).body);
+  expect(need?.wait).toBeTruthy();
+  expect(issue.waiting.wait).toBe(need?.wait ?? "");
+  const answer = (wait?: string) => x.call("POST", "/api/tasks/:id/comments", { params: { id: task }, input: { body: "Acme", ...(wait ? { wait } : {}) } });
+  // A wait that isn't the task's is refused and nothing is posted.
+  expect(await answer("w:some-earlier-ask")).toMatchObject({ status: 409, body: { code: "stale" } });
+  expect((await x.q("select count(*)::int as n from core.comments where task_id = $1 and body = 'Acme'", [task]))[0].n).toBe(0);
+  // A wait of another kind (an approval's, a delivery's) can't be answered by a comment.
+  await x.q("update core.tasks set waiting_on = jsonb_set(waiting_on, '{kind}', '\"delivery\"') where id = $1", [task]);
+  expect((await answer(need?.wait)).status).toBe(409);
+  await x.q("update core.tasks set waiting_on = jsonb_set(waiting_on, '{kind}', '\"reply\"') where id = $1", [task]);
+  expect((await answer(need?.wait)).status).toBe(200);
+  await x.settled(task);
+  // Answered: the same answer sent again (another tab) is refused, not applied twice.
+  expect(await answer(need?.wait)).toMatchObject({ status: 409, body: { code: "stale" } });
+  expect((await x.q("select count(*)::int as n from core.comments where task_id = $1 and body = 'Acme'", [task]))[0].n).toBe(1);
 });
 
 test("Home's needs page past the first ten, and a page past the end still counts them", async () => {
@@ -200,6 +228,9 @@ test("Not right files a correction tied to the reply, as the owner's word on the
   expect(r).toMatchObject({ status: 200, body: { task } });
   expect(await x.q("select reply_id, body from core.corrections where task_id = $1", [task])).toEqual([{ reply_id: reply, body: "Too long" }]);
   expect((await x.q("select body from core.comments where id = $1", [z.object({ comment: z.string() }).parse(r.body).comment]))[0]?.body).toBe("Not right: Too long");
+  // The drawer marks the reply that was corrected, and only it.
+  const view = z.object({ comments: z.array(z.object({ id: z.string(), corrected: z.boolean() })) }).parse((await x.call("GET", "/api/tasks/:id", { params: { id: task } })).body);
+  expect(view.comments.filter((c) => c.corrected).map((c) => c.id)).toEqual([reply]);
   // The owner's word is input: the agent runs again.
   await x.settled(task, 2);
   // A reply that isn't an agent's on this task is refused, and nothing is filed.
@@ -241,11 +272,27 @@ test("a host setting's failure says why, and a pending one waits on the updater 
 });
 
 test("the model catalog for the role picker: listed, not loaded yet, or not wired", async () => {
-  let list: { provider: string; models: { id: string; in: number; cachedIn: number; out: number; output: number }[] } | "cold" = "cold";
+  let list: ReturnType<ModelsPort["catalog"]> = "cold";
   const x = await open({ ports: { models: { catalog: () => list } } });
   expect((await x.call("GET", "/api/models")).body).toMatchObject({ code: "not_ready" });
-  list = { provider: "openrouter", models: [{ id: "deepseek/flash", in: 0.1, cachedIn: 0.01, out: 0.4, output: 8192 }] };
-  expect((await x.call("GET", "/api/models")).body).toEqual(list);
+  const price = { in: 0.1, cachedIn: 0.01, out: 0.4, output: 8192 };
+  list = {
+    provider: "openrouter",
+    models: [
+      { id: "old/model", ...price, created: 1_700_000_000 },
+      { id: "plain/unlisted", ...price },
+      { id: "new/model", ...price, name: "New Model", context: 200_000, created: 1_760_000_000, tools: true, reasoning: false },
+    ],
+  };
+  // Newest first; what the provider's list doesn't carry is null or false, and the name falls back to the id.
+  expect((await x.call("GET", "/api/models")).body).toEqual({
+    provider: "openrouter",
+    models: [
+      { id: "new/model", ...price, name: "New Model", context: 200_000, created: "2025-10-09T08:53:20.000Z", tools: true, reasoning: false },
+      { id: "old/model", ...price, name: "old/model", context: null, created: "2023-11-14T22:13:20.000Z", tools: false, reasoning: false },
+      { id: "plain/unlisted", ...price, name: "plain/unlisted", context: null, created: null, tools: false, reasoning: false },
+    ],
+  });
   await x.close();
   const y = await open();
   expect((await y.call("GET", "/api/models")).body).toMatchObject({ code: "not_wired" });
