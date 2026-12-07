@@ -67,7 +67,7 @@ export function compactThreads(threads: Thread[], opts: { include_resolved?: boo
 /** A review comment's 64-bit id is `fullDatabaseId` (a JSON string); `databaseId` is 32-bit and deprecated. */
 type RawComment = { fullDatabaseId?: string | null; url: string; body: string; author: { __typename: string; login: string } | null };
 type RawThread = { id: string; isResolved: boolean; isOutdated: boolean; viewerCanResolve: boolean; path: string; line: number | null; comments: { nodes: RawComment[] } };
-type GhPr = { state: string; merged?: boolean; draft?: boolean; head: { sha: string }; base: { sha: string } };
+type GhPr = { state: string; merged?: boolean; draft?: boolean; head: { sha: string }; base: { sha: string; ref: string } };
 type Kind = "post" | "notice" | "status" | "reply";
 
 /** The AI reviewer's card: the rendered review and every comment at the largest text scale that fits CARD_MAX (findings and threads stay, texts shrink to titles). The post renders at the same scale, so what is posted is what was approved. */
@@ -181,18 +181,25 @@ export class ReviewPoster {
     return { resolved, skipped };
   }
 
-  /** Right-side lines per changed file where comments may land on the reviewed commit's diff (merge base to it, whatever the PR's head is now); a file with no patch (binary, too large) has none and takes a file comment. */
-  private async diffLines(ref: Ref, gh: GitHub, base: string, head: string, current: boolean): Promise<Map<string, Set<number>>> {
-    // The PR's own files (up to 3,000, paged) while it's still at the reviewed commit; after it moved, the compare of that commit (GitHub lists at most 300 files: findings past them go in the summary without a thread).
+  /** Right-side lines per changed file where comments may land on the reviewed commit's diff, from the PR's current merge base (never the review's stored base, which goes stale once the branch moves or Ship merges main in); a file with no patch (binary, too large) has none and takes a file comment. */
+  private async diffLines(ref: Ref, gh: GitHub, pr: GhPr, head: string): Promise<Map<string, Set<number>>> {
     const files: { filename: string; patch?: string }[] = [];
-    // The PR's files are read as the writer; the compare is a Contents read a review's writer needn't hold, so it goes as the client picks (App where it may, else owner).
-    if (current) {
+    if (pr.head.sha === head) {
+      // The reviewed head is the PR's: GitHub computes its files (up to 3,000, paged) from the merge base.
       for (let page = 1; page <= 30; page++) {
         const fs = await gh.request<{ filename: string; patch?: string }[]>("GET", `${api(ref)}/pulls/${ref.number}/files`, { query: { per_page: 100, page } });
         files.push(...fs);
         if (fs.length < 100) break;
       }
-    } else files.push(...((await this.gh.request<{ files?: { filename: string; patch?: string }[] }>("GET", `${api(ref)}/compare/${base}...${head}`, { query: { per_page: 1 } })).files ?? []));
+    } else {
+      // The PR has moved on: compare the base branch tip to the reviewed head and anchor from that merge base. Compare is a Contents read a review's writer needn't hold, so it goes as the client picks (App where it may, else owner).
+      const tip = await gh.request<{ commit?: { sha?: string } }>("GET", `${api(ref)}/branches/${encodeURIComponent(pr.base.ref)}`);
+      if (!tip.commit?.sha) throw new GitHubRefused(`couldn't read ${ref.owner}/${ref.repo}'s base branch ${pr.base.ref}`);
+      const compared = await this.gh.request<{ merge_base_commit?: { sha?: string }; files?: { filename: string; patch?: string }[] }>("GET", `${api(ref)}/compare/${tip.commit.sha}...${head}`, { query: { per_page: 1 } });
+      if (!compared.merge_base_commit?.sha) throw new GitHubRefused(`GitHub's compare of ${ref.owner}/${ref.repo} ${tip.commit.sha.slice(0, 12)}...${head.slice(0, 12)} has no merge base`);
+      // GitHub lists at most 300 files: findings past them go in the summary without a thread.
+      files.push(...(compared.files ?? []));
+    }
     return new Map(files.map((f) => [f.filename, f.patch ? rightLines(f.patch) : new Set<number>()]));
   }
 
@@ -337,7 +344,7 @@ export class ReviewPoster {
     return { ok: true, text: JSON.stringify({ identity: w.who.identity, login: w.who.login, state: s.state }), objects: [] };
   }
 
-  /** The review of the commit it reviewed, even if the PR has moved on (comments then show outdated). Every finding gets one thread: its lines, the nearest diff line of its file, or a file comment; then the summary is updated so each row links its thread. A retry finds what it posted by the run's and findings' markers, so nothing is posted twice (markers only dedupe: the reported comment ids, the service's record of its own threads, are only those GitHub answered this attempt with). Once the review exists the rest is best-effort: a refused file comment leaves its finding in the summary and the outcome still reports what was made. The acknowledgement is the service's notice, never this post. */
+  /** The review of the commit it reviewed, even if the PR has moved on (comments then show outdated). The body is created first, without comments, then each line comment is posted on its own so one path GitHub won't resolve falls back into the body instead of refusing the whole review. Every finding gets one thread: its lines, the nearest diff line of its file, or a file comment; then the summary is updated so each row links its thread. A retry finds what it posted by the run's and findings' markers, so nothing is posted twice (markers only dedupe: the reported comment ids, the service's record of its own threads, are only those GitHub answered this attempt with). Once the review exists the rest is best-effort: a refused comment leaves its finding in the summary and the outcome still reports what was made. The acknowledgement is the service's notice, never this post. */
   private async post(a: PostArgs): Promise<{ ok: boolean; text: string; objects: string[] }> {
     const r = a.review;
     const ref = { ...split(r.repo), number: r.pr };
@@ -356,7 +363,8 @@ export class ReviewPoster {
     const tryTo = async <T>(what: string, f: () => Promise<T>) => f().catch((e: Error) => void (this.onFailure?.(e), problems.push(`${what}: ${String(e.message).slice(0, 150)}`)));
     // With a review already on the PR the rest is best-effort: a failed read of threads or diff leaves the remaining comments in the summary instead of reporting "not posted".
     let threads: Awaited<ReturnType<ReviewPoster["threads"]>> = [];
-    if (review) threads = (await tryTo("reading the review's threads", () => this.threads(ref, w.gh))) ?? [];
+    let threadsRead = true;
+    if (review) { const read = await tryTo("reading the review's threads", () => this.threads(ref, w.gh)); threads = read ?? []; threadsRead = read !== undefined; }
     else threads = await this.threads(ref, w.gh);
     // Threads already open for a finding: the service's recorded ones, and this run's own from an earlier attempt (its run marker).
     const own = new Set(a.own);
@@ -364,14 +372,17 @@ export class ReviewPoster {
     // Only findings whose comment the AI reviewer's card showed get one (the card renders the same choice, without GitHub's view).
     const { comments: carded, scale } = card(a);
     const shown = new Set(carded.map((c) => c.id));
-    const anchored = anchors(r.findings, review ? ((await tryTo("reading the diff", () => this.diffLines(ref, w.gh, r.base, r.head, pr.head.sha === r.head))) ?? new Map()) : await this.diffLines(ref, w.gh, r.base, r.head, pr.head.sha === r.head));
+    // Anchors come from the PR's current merge base, never the review's stored base: Ship merges main in and that base goes stale.
+    const anchored = anchors(r.findings, review ? ((await tryTo("reading the diff", () => this.diffLines(ref, w.gh, pr, r.head))) ?? new Map()) : await this.diffLines(ref, w.gh, pr, r.head));
     const place = new Map([...anchored].filter(([id]) => shown.has(id)));
     const first = renderReview(r, a.run, { place, earlier, gated: a.gated, scale, tier: a.tier, tier_why: a.tier_why, first: a.first });
     const onLines = first.comments.filter((c) => !c.file);
+    // A review already on the PR is a retry's: its comments are read, never remade.
+    const fresh = !review;
     if (!review) {
       // A failed create may still have made the review (timeout, lost reply): read the PR's reviews again before calling it failed, so it is neither reported not posted nor posted twice; a failing read is left to the caller's retry, which finds it by the run marker.
       review = await w.gh.request<{ id: number; html_url: string; body?: string }>("POST", `${api(ref)}/pulls/${ref.number}/reviews`, {
-        body: { event: "COMMENT", commit_id: r.head, body: withFooter(first.summary, AGENT), ...(onLines.length ? { comments: onLines.map((c) => ({ path: c.path, line: c.line, side: "RIGHT", ...(c.start_line ? { start_line: c.start_line } : {}), body: c.body })) } : {}) },
+        body: { event: "COMMENT", commit_id: r.head, body: withFooter(first.summary, AGENT) },
       }).catch(async (e: Error) => {
         for (let page = 1; page <= 10; page++) {
           const rs = await w.gh.request<{ id: number; html_url: string; body?: string; user?: Author }[]>("GET", `${api(ref)}/pulls/${ref.number}/reviews`, { query: { per_page: 100, page } }).catch(() => []);
@@ -384,49 +395,44 @@ export class ReviewPoster {
     }
     // The review is on the PR from here on: a later failing step must not report it as not posted or drop the comments made. Each step is tried on its own, what it made is kept, unfinished ones are named in the outcome.
     const made: { id: number; url: string; finding?: string }[] = [];
-    // Inline comments (each thread's first comment) by finding, for the links and records: a failing read is retried here (the write isn't repeated) because those ids are the only record of Aiden's own threads; if it keeps failing, fall back to the review's threads, which name the same comments by run marker.
-    await tryTo("reading the review's comments", async () => {
-      // Every page read before a failure is kept: those ids are the only record of Aiden's own threads.
-      const seen = new Map<number, { id: number; url: string; finding?: string }>();
-      const keep = (c: { id: number; html_url?: string; url?: string; body?: string }, finding?: string | null) =>
-        seen.set(c.id, { id: c.id, url: c.html_url ?? c.url ?? "", ...(finding ?? FINDING_MARK.exec(c.body ?? "")?.[1] ? { finding: finding ?? FINDING_MARK.exec(c.body ?? "")![1] } : {}) });
-      for (let attempt = 1; ; attempt++) {
-        try {
-          for (let page = 1; page <= 10; page++) {
-            const cs = await w.gh.request<{ id: number; html_url: string; body?: string }[]>("GET", `${api(ref)}/pulls/${ref.number}/reviews/${review!.id}/comments`, { query: { per_page: 100, page } });
-            for (const c of cs) keep(c);
-            if (cs.length < 100) break;
-          }
-          made.push(...seen.values());
-          return;
-        } catch (e) {
-          if (attempt >= 3) {
-            // The review can't list its comments: recover the ids from its threads (first comment, run marker), merged by id with every page read, rather than leave it to a retry that would find them the same way.
-            const mine = (await this.threads(ref, w.gh).catch(() => [])).filter((t) => t.run === a.run && isWho(who, { login: t.author, type: t.bot ? "Bot" : "User" }));
-            for (const t of mine) if (!seen.has(t.comment)) seen.set(t.comment, { id: t.comment, url: t.url, ...(t.finding ? { finding: t.finding } : {}) });
-            if (!seen.size) throw e;
-            made.push(...seen.values());
-            return;
-          }
-          await new Promise((r) => setTimeout(r, 250 * attempt));
-        }
+    // This run's earlier attempt (a retry after a lost answer) already made some threads, found by the run's marker that a standalone comment now carries: line ones are reported as what the review holds, every one is skipped so nothing is made twice.
+    const runThreads = threads.filter((t) => t.finding && t.run === a.run && isWho(who, { login: t.author, type: t.bot ? "Bot" : "User" }));
+    const lineIds = new Set(onLines.map((c) => c.id));
+    for (const t of runThreads) if (lineIds.has(t.finding!)) made.push({ id: t.comment, url: t.url, finding: t.finding! });
+    // A finding whose line comment GitHub refuses (a 422 on its anchor) is unplaced, so the body carries it instead.
+    const unplaced = new Set<string>();
+    // One request per line comment: a path or line GitHub can't resolve refuses that comment alone, never the review. A retry whose thread read failed posts none: without that record it can't know what it already made.
+    for (const c of fresh || threadsRead ? onLines : []) {
+      try {
+        const posted = await w.gh.request<{ id: number; html_url: string }>("POST", `${api(ref)}/pulls/${ref.number}/comments`, {
+          body: { commit_id: r.head, path: c.path, line: c.line, side: "RIGHT", ...(c.start_line ? { start_line: c.start_line, start_side: "RIGHT" } : {}), body: `${RUN_MARK(a.run)}\n${c.body}` },
+        });
+        made.push({ id: posted.id, url: posted.html_url, finding: c.id });
+      } catch (e) {
+        unplaced.add(c.id);
+        const why = e instanceof Error ? e.message : String(e);
+        if (!/\b422\b/.test(why)) void (this.onFailure?.(e), problems.push(`line comment on ${c.path}:${c.line}: ${why.slice(0, 150)}`));
       }
-    });
+    }
+    for (const c of onLines) if (!made.some((m) => m.finding === c.id)) unplaced.add(c.id);
     // A finding on a file without diff lines takes a file comment (its own thread, outside the review).
     const unthreaded = new Set<string>();
     for (const c of first.comments.filter((x) => x.file)) {
+      // An earlier attempt's file comment is found by its run marker: not remade, and not reported (it sits outside the review).
+      if (runThreads.some((t) => t.finding === c.id)) continue;
       const f = await tryTo(`file comment on ${c.path}`, () => w.gh.request<{ id: number; html_url: string }>("POST", `${api(ref)}/pulls/${ref.number}/comments`, { body: { commit_id: r.head, path: c.path, subject_type: "file", body: withFooter(`${RUN_MARK(a.run)}\n${c.body}`, AGENT) } }));
       if (f) made.push({ id: f.id, url: f.html_url, finding: c.id });
       else unthreaded.add(c.id);
     }
-    const links = new Map(made.filter((m) => m.finding).map((m) => [m.finding!, m.url]));
-    const placed = new Map([...place].filter(([id]) => !unthreaded.has(id)));
+    // Links: this attempt's, and an earlier one's still on the PR (a retry's review keeps its threads).
+    const links = new Map<string, string>([...runThreads.map((t) => [t.finding!, t.url] as const), ...made.filter((m) => m.finding).map((m) => [m.finding!, m.url] as const)]);
+    const placed = new Map([...place].filter(([id]) => !unthreaded.has(id) && !unplaced.has(id)));
     // The review's own body already says all there is when no finding got a thread link: the PUT is only for a body that changes.
     const linked = withFooter(renderReview(r, a.run, { place: placed, earlier, links, gated: a.gated, scale, tier: a.tier, tier_why: a.tier_why, first: a.first }).summary, AGENT);
     if (linked !== review.body) await tryTo("summary links", () => w.gh.request("PUT", `${api(ref)}/pulls/${ref.number}/reviews/${review!.id}`, { body: { body: linked } }));
     // A missing finding isn't proof of a fix: only threads the state service recorded as its own posts (`own`) for findings the review no longer reports, and its recheck confirmed, are resolved, and only for the PR's current head (an older head's review leaves them to the newer review).
     const present = new Set(r.findings.map((f) => f.id));
     const done = pr.head.sha === r.head ? (await tryTo("resolving threads", () => this.resolve(ref, { finding_ids: a.resolve.filter((id) => !present.has(id)) }, (t) => own.has(t.comment), w))) ?? { resolved: [], skipped: [] } : { resolved: [], skipped: [] };
-    return { ok: true, text: JSON.stringify({ identity: who.identity, login: who.login, review: review.html_url, comments: made.map((m) => m.id), inline: made.length, listed: first.listed.length + unthreaded.size, earlier: earlier.size, resolved: done.resolved.length, ...(done.skipped.length ? { unresolved: done.skipped.slice(0, 10) } : {}), ...(problems.length ? { problems: problems.slice(0, 5) } : {}) }), objects: made.map((m) => `${objectRef(ref)}/comment/${m.id}`) };
+    return { ok: true, text: JSON.stringify({ identity: who.identity, login: who.login, review: review.html_url, comments: made.map((m) => m.id), inline: made.length, listed: first.listed.length + unthreaded.size + unplaced.size, earlier: earlier.size, resolved: done.resolved.length, ...(done.skipped.length ? { unresolved: done.skipped.slice(0, 10) } : {}), ...(problems.length ? { problems: problems.slice(0, 5) } : {}) }), objects: made.map((m) => `${objectRef(ref)}/comment/${m.id}`) };
   }
 }

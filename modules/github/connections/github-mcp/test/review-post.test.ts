@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { accessFor } from "./fake-access.js";
-import { ACK_HEAD, NoticeArgsSchema, SCALES, anchors, modelName, plain, redact, renderFinding, renderNotice, renderReview, renderStatus, rightLines, type Review } from "../src/review-render.js";
+import { ACK_HEAD, FINDING_MARK, NoticeArgsSchema, SCALES, anchors, modelName, plain, redact, renderFinding, renderNotice, renderReview, renderStatus, rightLines, type Review } from "../src/review-render.js";
 
 const HEAD = "a".repeat(40);
 const BASE = "b".repeat(40);
@@ -134,7 +134,7 @@ describe("rendering model text", () => {
 /** A fake GitHub for one pull request: records writes, keeps the ack comment and threads. Everyone posts as the owner. */
 function world(opts: { threads?: unknown[]; headSha?: string; pr?: { state: string; merged?: boolean } } = {}) {
   const calls: { method: string; path: string; auth: string; body?: any }[] = [];
-  const state = { status: undefined as { context: string; state: string; description: string; target_url?: string; creator?: { login: string; type: string } } | undefined, ack: undefined as { id: number; body: string } | undefined, threads: opts.threads ?? [], reviews: [] as { id: number; body: string; comments: { body: string }[]; user: { login: string }; html_url: string }[] };
+  const state = { status: undefined as { context: string; state: string; description: string; target_url?: string; creator?: { login: string; type: string } } | undefined, ack: undefined as { id: number; body: string } | undefined, threads: opts.threads ?? [], reviews: [] as { id: number; body: string; comments: { id: number; body: string }[]; user: { login: string }; html_url: string }[], refused: undefined as ((c: { path?: string; line?: number }) => boolean) | undefined, comments: 0 };
   const impl = (async (input: URL | string, init?: RequestInit) => {
     const url = new URL(String(input));
     const method = init?.method ?? "GET";
@@ -147,19 +147,28 @@ function world(opts: { threads?: unknown[]; headSha?: string; pr?: { state: stri
       if (String(body.query).includes("resolveReviewThread")) return ok({ data: Object.fromEntries(Object.values(body.variables).map((id, i) => [`t${i}`, { thread: { id, isResolved: true } }])) });
       return ok({ data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: state.threads } } } } });
     }
-    if (method === "GET" && url.pathname.endsWith("/pulls/12")) return ok({ state: "open", ...opts.pr, head: { sha: opts.headSha ?? HEAD }, base: { sha: BASE } });
-    if (method === "GET" && /\/compare\/[0-9a-f]{40}\.\.\.[0-9a-f]{40}$/.test(url.pathname)) return ok({ files: [{ filename: "src/pay.ts", patch: PATCH }, { filename: "logo.png" }] });
+    if (method === "GET" && url.pathname.endsWith("/pulls/12")) return ok({ state: "open", ...opts.pr, head: { sha: opts.headSha ?? HEAD }, base: { sha: BASE, ref: "main" } });
+    if (method === "GET" && url.pathname.endsWith("/branches/main")) return ok({ commit: { sha: BASE } });
+    if (method === "GET" && /\/compare\/[0-9a-f]{40}\.\.\.[0-9a-f]{40}$/.test(url.pathname)) return ok({ merge_base_commit: { sha: BASE }, files: [{ filename: "src/pay.ts", patch: PATCH }, { filename: "logo.png" }] });
     if (method === "GET" && url.pathname.endsWith("/pulls/12/files")) return ok([{ filename: "src/pay.ts", patch: PATCH }, { filename: "logo.png" }]);
     if (method === "GET" && url.pathname.endsWith("/pulls/12/reviews")) return ok(state.reviews);
     if (method === "GET" && /\/pulls\/12\/reviews\/\d+\/comments$/.test(url.pathname)) {
       const per = Number(url.searchParams.get("per_page") ?? 30), from = (Number(url.searchParams.get("page") ?? 1) - 1) * per;
-      return ok((state.reviews[0]?.comments ?? []).map((c: { body: string }, i: number) => ({ id: 501 + i, html_url: `https://github.com/acme/payments/pull/12#discussion_r${501 + i}`, body: c.body })).slice(from, from + per));
+      return ok((state.reviews[0]?.comments ?? []).map((c) => ({ id: c.id, html_url: `https://github.com/acme/payments/pull/12#discussion_r${c.id}`, body: c.body })).slice(from, from + per));
     }
     if (method === "PUT" && /\/pulls\/12\/reviews\/\d+$/.test(url.pathname)) { state.reviews[0]!.body = body.body; return ok(state.reviews[0]); }
-    if (method === "POST" && url.pathname.endsWith("/pulls/12/comments")) return ok({ id: 601, html_url: "https://github.com/acme/payments/pull/12#discussion_r601" }, 201);
+    if (method === "POST" && url.pathname.endsWith("/pulls/12/comments")) {
+      if (state.refused?.(body)) return ok({ message: "Validation Failed", errors: [{ resource: "PullRequestReviewComment", code: "custom", message: "Path could not be resolved" }] }, 422);
+      if (body.subject_type === "file") return ok({ id: 601, html_url: "https://github.com/acme/payments/pull/12#discussion_r601" }, 201);
+      const id = 501 + state.comments++;
+      state.reviews[0]?.comments.push({ id, body: body.body });
+      // A standalone comment is its own thread (not inside the review's comment list), carrying the run's marker.
+      if (!state.threads.some((t) => (t as { id: string }).id === `T_line_${id}`)) state.threads.push({ ...thread(`T_line_${id}`, FINDING_MARK.exec(body.body)?.[1] ?? null, "owner1", id), comments: { nodes: [{ fullDatabaseId: String(id), url: "u", body: body.body, author: { login: "owner1" } }] } });
+      return ok({ id, html_url: `https://github.com/acme/payments/pull/12#discussion_r${id}` }, 201);
+    }
     if (method === "GET" && /\/commits\/[0-9a-f]{40}\/status$/.test(url.pathname)) return ok({ statuses: state.status ? [state.status] : [] });
     if (method === "POST" && /\/statuses\/[0-9a-f]{40}$/.test(url.pathname)) { state.status = { context: body.context, state: body.state, description: body.description, target_url: body.target_url, creator: auth.includes("ghs_") ? { login: "aidenhq-review[bot]", type: "Bot" } : { login: "owner1", type: "User" } }; return ok({}, 201); }
-    if (method === "POST" && url.pathname.endsWith("/pulls/12/reviews")) { const r = { id: 9, body: body.body, comments: body.comments ?? [], user: { login: "owner1" }, html_url: "https://github.com/acme/payments/pull/12#pullrequestreview-1" }; state.reviews.push(r); return ok(r); }
+    if (method === "POST" && url.pathname.endsWith("/pulls/12/reviews")) { const r = { id: 9, body: body.body, comments: [] as { id: number; body: string }[], user: { login: "owner1" }, html_url: "https://github.com/acme/payments/pull/12#pullrequestreview-1" }; state.reviews.push(r); return ok(r); }
     if (method === "GET" && url.pathname.endsWith("/issues/12/comments")) return ok(state.ack ? [{ ...state.ack, html_url: "https://github.com/acme/payments/pull/12#issuecomment-7", user: { login: "owner1" } }] : []);
     if (method === "POST" && url.pathname.endsWith("/issues/12/comments")) { state.ack = { id: 7, body: body.body }; return ok({ id: 7, html_url: "https://github.com/acme/payments/pull/12#issuecomment-7" }, 201); }
     if (method === "GET" && url.pathname.endsWith("/issues/comments/7")) return state.ack ? ok({ ...state.ack, html_url: "https://github.com/acme/payments/pull/12#issuecomment-7", user: { login: "owner1", type: "User" } }) : new Response("Not Found", { status: 404 });
@@ -239,22 +248,66 @@ describe("posting", () => {
     const post = w.calls.find((c) => c.method === "POST" && c.path.endsWith("/pulls/12/reviews"))!;
     expect(post.auth).toBe("Bearer gho_owner");
     expect(post.body).toMatchObject({ event: "COMMENT", commit_id: HEAD });
-    expect(post.body.comments).toEqual([expect.objectContaining({ path: "src/pay.ts", line: 2, side: "RIGHT" }), expect.objectContaining({ path: "src/pay.ts", line: 4 })]);
-    expect(w.calls.find((c) => c.method === "POST" && c.path.endsWith("/pulls/12/comments"))!.body).toMatchObject({ path: "logo.png", subject_type: "file", commit_id: HEAD });
+    expect(post.body.comments).toBeUndefined(); // the body goes first, alone
+    // Each line comment is its own request: a refused anchor can't refuse the review.
+    const lines = w.calls.filter((c) => c.method === "POST" && c.path.endsWith("/pulls/12/comments") && !c.body.subject_type);
+    expect(lines.map((c) => c.body)).toEqual([
+      expect.objectContaining({ path: "src/pay.ts", line: 2, side: "RIGHT", commit_id: HEAD }),
+      expect.objectContaining({ path: "src/pay.ts", line: 4, side: "RIGHT" }),
+    ]);
+    expect(w.calls.find((c) => c.method === "POST" && c.path.endsWith("/pulls/12/comments") && c.body.subject_type === "file")!.body).toMatchObject({ path: "logo.png", subject_type: "file", commit_id: HEAD });
     expect(w.state.reviews[0]!.body).toContain("(https://github.com/acme/payments/pull/12#discussion_r501)");
     expect(post.body.body).toContain("<!-- aidenhq-review-run: run-1 -->");
     expect(post.body.body.endsWith(FOOTER)).toBe(true);
     expect(w.state.ack).toBeUndefined();
     expect(JSON.parse(done.text).comments).toEqual([501, 502, 601]); // the service records these as its own threads
-    expect(w.calls.find((c) => c.method === "POST" && c.path.endsWith("/pulls/12/comments"))!.body.body.endsWith(FOOTER)).toBe(true);
+    expect(w.calls.find((c) => c.method === "POST" && c.path.endsWith("/pulls/12/comments") && c.body.subject_type === "file")!.body.body.endsWith(FOOTER)).toBe(true);
     // The same run again (a retry): no second review, no second file comment (the marker dedupes), and only the comment ids
     // GitHub answered this attempt with are reported (a marker never proves a comment is ours).
-    w.state.threads = [{ ...thread("T_file", "f_binary_1", "owner1", 601), comments: { nodes: [{ fullDatabaseId: "601", url: "u", body: "<!-- aidenhq-review-run: run-1 -->\n<!-- aidenhq-finding: f_binary_1 -->", author: { login: "owner1" } }] } }];
+    w.state.threads.push({ ...thread("T_file", "f_binary_1", "owner1", 601), comments: { nodes: [{ fullDatabaseId: "601", url: "u", body: "<!-- aidenhq-review-run: run-1 -->\n<!-- aidenhq-finding: f_binary_1 -->", author: { login: "owner1" } }] } });
     const again = await p.execute("post", postArgs(r));
     expect(JSON.parse(again.text).comments).not.toContain(601);
     expect(w.calls.filter((c) => c.method === "POST" && c.path.endsWith("/pulls/12/reviews"))).toHaveLength(1);
-    expect(w.calls.filter((c) => c.method === "POST" && c.path.endsWith("/pulls/12/comments"))).toHaveLength(1);
+    // No line comment is posted twice, and the file comment isn't remade.
+    expect(w.calls.filter((c) => c.method === "POST" && c.path.endsWith("/pulls/12/comments") && !c.body.subject_type)).toHaveLength(2);
+    expect(w.calls.filter((c) => c.method === "POST" && c.path.endsWith("/pulls/12/comments") && c.body.subject_type === "file")).toHaveLength(1);
 
+  });
+
+  it("a finding on a path the PR's diff doesn't have at all still posts: the review is created and the finding is a body block, with no inline comment for it", async () => {
+    const w = world();
+    const r = review([finding("f_outside_diff", "core/src/sandbox/push.ts", 20), finding("f_on_line1", "src/pay.ts", 2)]);
+    const done = JSON.parse((await poster(w).execute("post", postArgs(r))).text);
+    const creates = w.calls.filter((c) => c.method === "POST" && c.path.endsWith("/pulls/12/reviews"));
+    expect(creates).toHaveLength(1);
+    expect(creates[0]!.body.body).toContain("core/src/sandbox/push.ts:20");
+    expect(creates[0]!.body.body).toContain("The amount is never validated."); // the reasoning travels in the body block
+    expect(w.calls.some((c) => c.method === "POST" && c.path.endsWith("/pulls/12/comments") && c.body.path === "core/src/sandbox/push.ts")).toBe(false);
+    expect(w.calls.filter((c) => c.method === "POST" && c.path.endsWith("/pulls/12/comments") && !c.body.subject_type).map((c) => c.body.path)).toEqual(["src/pay.ts"]);
+    expect(done).toMatchObject({ inline: 1, listed: 1 });
+  });
+
+  it("an inline comment that GitHub refuses with 422 still leaves the review posted and the other findings' comments in, with the refused one a body block, and an all-refused review still posts its body", async () => {
+    const w = world();
+    // Its path is on the diff, so it gets a line anchor, but GitHub refuses that anchor.
+    w.state.refused = (c) => c.path === "src/pay.ts" && c.line === 2;
+    const r = review([finding("f_refused", "src/pay.ts", 2, { title: "Unchecked refund" }), finding("f_on_line4", "src/pay.ts", 4)]);
+    const done = JSON.parse((await poster(w).execute("post", postArgs(r))).text);
+    expect(w.calls.filter((c) => c.method === "POST" && c.path.endsWith("/pulls/12/reviews"))).toHaveLength(1);
+    const lines = w.calls.filter((c) => c.method === "POST" && c.path.endsWith("/pulls/12/comments") && !c.body.subject_type);
+    expect(lines.map((c) => c.body.line)).toEqual([2, 4]);
+    expect(done).toMatchObject({ inline: 1, listed: 1 });
+    const body = w.state.reviews[0]!.body;
+    expect(body).toContain("Unchecked refund");
+    expect(body).toContain("src/pay.ts:2"); // the refused finding's block
+    expect(body).toContain("The amount is never validated."); // its reasoning travels with it
+    // A review whose every line comment is refused still posts: its body carries each one.
+    const all = world();
+    all.state.refused = () => true;
+    const out = JSON.parse((await poster(all).execute("post", postArgs(review([finding("f_only", "src/pay.ts", 2)])))).text);
+    expect(out).toMatchObject({ inline: 0, listed: 1 });
+    expect(all.state.reviews).toHaveLength(1);
+    expect(all.state.reviews[0]!.body).toContain("The amount is never validated.");
   });
 
   it("refuses a review that names another repo, pull request or head than the caller's target", async () => {
@@ -273,6 +326,20 @@ describe("posting", () => {
     expect(merged.calls.some((c) => c.method === "POST" && c.path.endsWith("/pulls/12/reviews"))).toBe(true);
     const closed = world({ pr: { state: "closed", merged: false } });
     await expect(poster(closed).execute("post", postArgs(review([])))).rejects.toThrow(/isn't open or merged/);
+  });
+
+  it("anchors a review of an older head from the PR's current merge base (its base branch tip), never the review's stored base sha", async () => {
+    const w = world({ headSha: "c".repeat(40) });
+    // The review's stored base is a commit GitHub's compare of the base branch never names: it must not be used.
+    const stale = "e".repeat(40);
+    const r = { ...review([finding("f_on_line1", "src/pay.ts", 2)]), base: stale };
+    await poster(w).execute("post", postArgs(r));
+    const compares = w.calls.filter((c) => c.method === "GET" && c.path.includes("/compare/"));
+    expect(compares.length).toBeGreaterThan(0);
+    // BASE is the base branch tip the world answers and the merge base it shares with the reviewed head.
+    expect(compares.every((c) => c.path.endsWith(`/compare/${BASE}...${HEAD}`))).toBe(true);
+    expect(compares.some((c) => c.path.includes(stale))).toBe(false);
+    expect(w.calls.filter((c) => c.method === "POST" && c.path.endsWith("/pulls/12/comments") && !c.body.subject_type).map((c) => c.body.path)).toEqual(["src/pay.ts"]);
   });
 
   it("posts the review of a head the PR has moved on from, on the commit it reviewed, and never repeats a finding it already commented", async () => {
@@ -354,8 +421,8 @@ describe("posting", () => {
     const w = world();
     w.state.threads = [thread("T_human", null, "bob", 700)];
     await poster(w).execute("post", postArgs(review([finding("f_imp_9", "src/pay.ts", 2)])));
-    const post = w.calls.find((c) => c.method === "POST" && c.path.endsWith("/pulls/12/reviews"))!;
-    expect(post.body.comments).toEqual([expect.objectContaining({ path: "src/pay.ts", line: 2 })]);
+    expect(w.calls.find((c) => c.method === "POST" && c.path.endsWith("/pulls/12/reviews"))!.body.comments).toBeUndefined();
+    expect(w.calls.filter((c) => c.method === "POST" && c.path.endsWith("/pulls/12/comments") && !c.body.subject_type).map((c) => c.body)).toEqual([expect.objectContaining({ path: "src/pay.ts", line: 2 })]);
   });
 
   it("previews the text it posts (the fixed Commands help named) and binds the record to the head", () => {
@@ -405,7 +472,7 @@ describe("the GitHub App", () => {
       await p.execute("notice", { repo: "acme/payments", pr: 12, head: HEAD, phase: "done" });
       const writes = w.calls.filter(isWrite);
       // The review, its file comment, the summary links, the resolve, the status and the acknowledgement.
-      expect(writes.map((c) => `${c.method} ${c.path.replace(/[0-9a-f]{40}/, "sha")}`).sort()).toEqual(["PUT /repos/acme/payments/pulls/12/reviews/9", "POST /graphql", "POST /repos/acme/payments/issues/12/comments", "POST /repos/acme/payments/pulls/12/comments", "POST /repos/acme/payments/pulls/12/reviews", "POST /repos/acme/payments/statuses/sha"].sort());
+      expect(writes.map((c) => `${c.method} ${c.path.replace(/[0-9a-f]{40}/, "sha")}`).sort()).toEqual(["PUT /repos/acme/payments/pulls/12/reviews/9", "POST /graphql", "POST /repos/acme/payments/issues/12/comments", "POST /repos/acme/payments/pulls/12/comments", "POST /repos/acme/payments/pulls/12/comments", "POST /repos/acme/payments/pulls/12/reviews", "POST /repos/acme/payments/statuses/sha"].sort());
       expect(new Set(writes.map((c) => c.auth))).toEqual(new Set([installed ? "Bearer ghs_app55" : "Bearer gho_owner"]));
       expect(posted).toMatchObject({ identity: installed ? "app" : "owner", login: installed ? "aidenhq-review" : "owner1", resolved: 1 });
     }
@@ -447,10 +514,17 @@ describe("guard for posting", () => {
     expect(() => guard("POST", "/repos/a/b/pulls/3/reviews", { event: "APPROVE", comments: c })).toThrow(/COMMENT reviews only/);
     expect(() => guard("POST", "/repos/a/b/pulls/3/reviews", { event: "COMMENT", comments: [{ ...c[0], commit_id: "x" }] })).toThrow(/line comments/);
     const sha = "0123456789abcdef0123456789abcdef01234567";
+    // Line comments post on their own now: only the line-comment fields, RIGHT side and a line, are allowed.
+    expect(() => guard("POST", "/repos/a/b/pulls/3/comments", { commit_id: sha, path: "a", line: 3, side: "RIGHT", body: "x" })).not.toThrow();
+    expect(() => guard("POST", "/repos/a/b/pulls/3/comments", { commit_id: sha, path: "a", line: 3, side: "RIGHT", start_line: 1, start_side: "RIGHT", body: "x" })).not.toThrow();
+    expect(() => guard("POST", "/repos/a/b/pulls/3/comments", { commit_id: sha, path: "a", line: 3, side: "LEFT", body: "x" })).toThrow(/file comment or a RIGHT-side line comment/);
+    expect(() => guard("POST", "/repos/a/b/pulls/3/comments", { commit_id: sha, path: "a", body: "x" })).toThrow(/file comment or a RIGHT-side line comment/);
+    expect(() => guard("POST", "/repos/a/b/pulls/3/comments", { subject_type: "file", path: "a", line: 3, side: "RIGHT", body: "x" })).toThrow(/file comment that carries line fields/);
     expect(() => guard("POST", `/repos/a/b/statuses/${sha}`, { state: "success", context: "aidenhq/review", description: "x" })).not.toThrow();
     expect(() => guard("POST", `/repos/a/b/statuses/${sha}`, { state: "success", context: "ci-required", description: "x" })).toThrow(/isn't aidenhq\/review/);
     expect(() => guard("POST", "/repos/a/b/pulls/3/comments", { path: "a", subject_type: "file", body: "x", commit_id: sha })).not.toThrow();
-    expect(() => guard("POST", "/repos/a/b/pulls/3/comments", { path: "a", line: 3, body: "x", commit_id: sha })).toThrow();
+    // APPROVE / REQUEST_CHANGES are still refused whatever the body.
+    expect(() => guard("POST", "/repos/a/b/pulls/3/reviews", { event: "REQUEST_CHANGES", body: "x" })).toThrow(/COMMENT reviews only/);
     expect(() => guard("PATCH", "/repos/a/b/issues/comments/9", { body: "x" })).not.toThrow();
     expect(() => guard("PATCH", "/repos/a/b/issues/comments/9", { body: "x", user: "y" })).toThrow();
   });
