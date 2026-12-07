@@ -66,7 +66,7 @@ error `ingest_run` row and is skipped; database errors rethrow. A grype failure 
 skipped and said so), and its error records the exit code or signal, the SBOM's size and grype's stderr tail, so the next failure is diagnosable. A fresh batch that scans no target cleanly is a total failure and records it on its own
 `ingest_run` pass row (one error, with the distinct skip reasons), so a watcher of that row never reads it as a clean pass; a pass that scanned any target has no such error. A finding no longer matched in a target that scanned cleanly is marked `present = false`.
 
-A batch is read through one handle on its directory: the host swaps `current/` between passes, so re-opening it per file could mix one generation's index with another's SBOMs.
+A batch is read through one handle on its directory, and each SBOM file it lists is opened too: the host swaps `current/` between passes and then deletes the batch it replaced, so re-opening per file could mix one generation's index with another's SBOMs, and a rename alone would still lose the files to the delete. The pinned files are read back through `/proc/<pid>/fd/<n>` and all handles close when the pass does, so a pass that overlaps the swap scans every target in the batch it opened.
 One target can list several SBOMs (two containers on one image index, or a configured tag naming what a container runs): they are reconciled as one inventory, and a failed
 member leaves the target unverified rather than resolved from a partial inventory. A grouped target is scanned to completion in one pass (the pass's own deadline, above the
 store's default, covers each member back to back); a group that cannot fit ends as a recorded failed pass and is retried whole next pass, never reconciled from what was scanned.

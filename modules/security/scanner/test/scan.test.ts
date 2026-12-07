@@ -412,6 +412,29 @@ it("src_security: a batch is read from one generation, even after the writer swa
   rmSync(root, { recursive: true, force: true });
 });
 
+it("src_security: a batch's SBOM files are readable after the writer unlinks them mid-pass", () => {
+  // The writer swaps current/ to prev/ and then deletes prev/ (and reclaim_batch deletes current/ outright), so the directory handle alone would leave
+  // every later grype open with ENOENT. Each file is pinned by its own handle, so the pass still reads the generation it opened.
+  const root = mkdtempSync(join(tmpdir(), "scanner-unlink-"));
+  const current = join(root, "current");
+  mkdirSync(current, { recursive: true });
+  writeFileSync(join(current, "targets.tsv"), "image:aidenhq/board:local\t001.json\t\t\nhost\t002.json\t\t\n");
+  writeFileSync(join(current, "001.json"), '{"matches":[{"generation":"old"}]}');
+  writeFileSync(join(current, "002.json"), '{"matches":[{"generation":"old","n":2}]}');
+  const batch = readSbomBatch(current);
+  // The writer's unlink sites: reclaim_batch removes current/, and the swap renames the old generation to prev/ and then deletes it.
+  rmSync(join(current, "001.json"), { force: true });
+  rmSync(join(current, "002.json"), { force: true });
+  const prev = join(root, "prev");
+  renameSync(current, prev);
+  rmSync(prev, { recursive: true, force: true });
+  expect(batch.targets.map((t) => t.target)).toEqual(["image:aidenhq/board:local", "host"]);
+  expect(JSON.parse(readFileSync(batch.targets[0]!.file!, "utf8")).matches[0].generation).toBe("old");
+  expect(JSON.parse(readFileSync(batch.targets[1]!.file!, "utf8")).matches[0].n).toBe(2);
+  batch.close?.();
+  rmSync(root, { recursive: true, force: true });
+});
+
 it("src_security: a grouped SBOM is scanned to completion as one inventory, and every member stays in the merge", async () => {
   const { store, runs } = fakeStore();
   // Three SBOMs under one image target: the grouped work every SBOM (each on its own generated file, swapped each pass) of
