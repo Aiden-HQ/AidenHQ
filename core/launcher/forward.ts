@@ -8,6 +8,7 @@ const ROUTES: [string, RegExp][] = [
   ["GET", /^\/api\/v1\/models$/],
   ["*", /^\/mcp$/],
   ["GET", /^\/git\/[\w.-]+\/[\w.-]+\/bundle$/],
+  ["POST", /^\/git-token$/],
   ["GET", /^\/input$/],
   ["POST", /^\/input\/ack$/],
   ["POST", /^\/v1\/jobtools\/module\/[a-z0-9][a-z0-9_-]{0,63}\/[a-z0-9][a-z0-9-]{0,39}$/],

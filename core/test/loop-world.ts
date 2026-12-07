@@ -32,7 +32,6 @@ export async function loopWorld(
     heartbeatMs?: number;
     ackAfterMs?: number;
     pauseMs?: number;
-    maxModelCalls?: number;
     skills?: SkillIndex;
   } = {},
 ): Promise<LoopWorld> {
@@ -57,7 +56,6 @@ export async function loopWorld(
     heartbeatMs: o.heartbeatMs ?? 5_000,
     ...(o.ackAfterMs ? { ackAfterMs: o.ackAfterMs } : {}),
     ...(o.pauseMs ? { pauseMs: o.pauseMs } : {}),
-    ...(o.maxModelCalls ? { maxModelCalls: o.maxModelCalls } : {}),
   });
   const tools: ToolPorts = {
     prepare: async (_ref, c) => ({ args: c.args }),

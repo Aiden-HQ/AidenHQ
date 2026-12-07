@@ -7,7 +7,7 @@ export { loadSkills, type Skill, type SkillIndex, type SkillRoot } from "./skill
 export { createLoop, type HostPorts, type LoopDeps } from "./loop.ts";
 export { createBody, PAUSE_MS, resultText, startOfDay, TOOL_RESULT_MAX } from "./body.ts";
 export { ACK, ACK_AFTER_MS, CONTINUE_TRIES, FAILED_REPLY, failedReply, PROMISE } from "./chat.ts";
-export { MALFORMED_MAX, MAX_MODEL_CALLS, next, type LoopState } from "./decide.ts";
+export { MALFORMED_MAX, next, type LoopState } from "./decide.ts";
 export { leaksMarkup, NO_REPLY, parse, type Parsed, type ParseTurn, type Planned } from "./parse.ts";
 export { createStream, type StreamBus, type StreamEvent } from "./stream.ts";
 export { CHECK_AFTER_MS, coreTools, FANOUT_AT_ONCE, FANOUT_ITEMS, installLocalTools, isLocalCore, offeredCore, runCore, type BilledCall } from "./tools.ts";

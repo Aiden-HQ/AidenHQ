@@ -40,7 +40,7 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 set -a; [ -f .env ] && . ./.env; set +a
-SYFT="anchore/syft:v1.57.1@sha256:03215d0e98b661d0ecbc8575dbc14d65be1743b5de5df6410aecb7e80f95b060"
+SYFT="anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a"
 out="${AIDENHQ_DATA_DIR:-$PWD/data}/modules/security/sbom"
 # Remove a tree this pass wrote. Tar restores a container's own directory modes, so a read-only dependency tree (a Go
 # module cache, say) leaves directories this user cannot unlink inside; the owner can always chmod its own tree, so a failed

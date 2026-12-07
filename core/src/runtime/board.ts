@@ -1,6 +1,8 @@
 import { z } from "zod";
 import {
   allowedKeysOf,
+  appAccessRoutes,
+  appsOwnerTools,
   listed,
   declaredPages,
   type AnyRoute,
@@ -88,6 +90,8 @@ type Parts = {
   sources?: { resync?: SourcesPort["resync"]; replay: (ws: WorkspaceId, subscription: string, position: bigint, by: Actor) => Promise<void | Refusal> };
   // The apps gate's app sessions, for the owner MCP's `app_session`.
   appSessions?: AppSessionsPort;
+  // The instance repository's main, for the owner MCP's `build_guide`; absent without an instance repository.
+  instanceBase?: () => Promise<string | null>;
 };
 
 // The model providers' connections belong to the kernel: their rows hang off a module row with no folder.
@@ -307,7 +311,8 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
     }),
     ...sseRoutes(store, hub, o.stream ?? createStream(), p.identity),
     ...pageRoutes({ store, pages, settings, modules: p.ports.modules, writes: p.writes, secrets }),
-    ...pushRoutes({ store, ...(p.vault ? { vault: p.vault } : {}), ...(p.notices ? { notices: p.notices } : {}) }),
+    ...appAccessRoutes({ store, origin: () => origin }),
+    ...pushRoutes({ store, devices: p.identity, ...(p.vault ? { vault: p.vault } : {}), ...(p.notices ? { notices: p.notices } : {}) }),
     ...reachRoutes({
       store,
       pages,
@@ -335,7 +340,9 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
     ...(m && o.library ? moduleRoutes({ store, settings, modules: { registry: () => m.registry, marketplaces: (ws) => savedMarketplaces(store, ws) }, fetch: o.library.fetch, root: o.library.root }) : []),
   ];
   const mcp = ownerMcp({ store, routes, origin: () => origin, settings, ports: mcpPorts(store, m, o.library, p.appSessions) });
-  mountBoard(http, { store, identity: p.identity, writes: p.writes, ws: o.ws, settingOf: (ws, k) => p.view.get(ws, k), login: (tx, ws) => settings.login(tx, ws), secret: p.secret, origin, routes: [...routes, ...mcp.routes], build: buildIdOf(o.listen.webDir) });
+  // The apps tools: their text is the apps platform's own files (its folder, wherever the loader found it), the base the instance's main.
+  for (const t of appsOwnerTools({ dir: () => m?.registry.modules.get("apps-platform")?.dir, ...(p.instanceBase ? { base: p.instanceBase } : {}) })) mcp.registerOwnerTool(t);
+  mountBoard(http, { store, identity: p.identity, writes: p.writes, ws: o.ws, settingOf: (ws, k) => p.view.get(ws, k), catalog: (ws) => settings.catalog(ws), login: (tx, ws) => settings.login(tx, ws), secret: p.secret, origin, routes: [...routes, ...mcp.routes], build: buildIdOf(o.listen.webDir) });
   return {
     async close() {
       await hub.close();

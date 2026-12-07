@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import type { Seen } from "../fakes/http-vendor.ts";
+import { normaliseFingerprint } from "../../modules/github/src/product.ts";
 import { CONN, githubWorld, type GithubWorld } from "../github-world.ts";
 
 // The github module on the new core, through its real worker code against a fake GitHub: reads use the connection's
@@ -20,8 +21,11 @@ const writes = (w: GithubWorld) => w.vendor.seen.filter((r) => r.method !== "GET
 test("every tool is described, every write declares a checked send, and a Maintainer tool refuses a repo nobody listed", async () => {
   g = await githubWorld();
   const rows = await g.h.q("select tool, access, sends from core.tools where connection = $1", [CONN]);
-  expect(rows).toHaveLength(32);
+  expect(rows).toHaveLength(34);
   for (const r of rows) if (r.access !== "read") expect((r.sends as { verify?: unknown }).verify).toBeDefined();
+  // Only the irreversible ones are AI-reviewed; the merge is gated by its own rule, and the rest go with no review.
+  const reviewed = await g.h.q("select tool, review from core.tools where connection = $1 and access = 'destructive' and review <> 'none' order by tool", [CONN]);
+  expect(reviewed.map((r) => `${String(r.tool)}:${String(r.review)}`)).toEqual(["branch_delete:ai", "github_release_graduate:ai", "github_rerun_failed:ai", expect.stringMatching(/^pr_merge:/)]);
   expect(await g.call("github_repo_file", { repo: "acme/api", path: "README.md" })).toMatchObject({ kind: expect.stringMatching(/failed|refused/) });
   expect(await g.call("github_issue_label", { repo: "acme/api", number: 1, action: "add" })).toMatchObject({ kind: "refused", why: expect.stringContaining("maintainer_repos") });
   expect(g.vendor.seen).toHaveLength(0);
@@ -107,6 +111,39 @@ test("instance details are taken out of a review's text, its line comments and a
   for (const w of writes(g)) expect(w.body.toString("utf8")).not.toMatch(/ts\.net|95\.216|\/home\/|\/Users\//);
 }, 60_000);
 
+test("posts that go with no AI review have the instance's details and any credential taken out, on any repository", async () => {
+  g = await githubWorld();
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/other/lib/issues" && r.method === "POST") return { status: 201, body: { number: 9, node_id: "I_9", html_url: "u", labels: [] } };
+    if (p === "/repos/acme/api/pulls/7") return { status: 200, body: { state: "open", head: { sha: SHA }, url: "https://api.github.com/repos/acme/api/pulls/7" } };
+    return { status: 201, body: { id: 1, html_url: "u", state: "COMMENTED" } };
+  };
+  const token = `ghp_${"A".repeat(36)}`;
+  expect(await g.call("github_issue_create", { repo: "other/lib", title: "Crash on box1.tail1234.ts.net", body: `Log from /home/ann/app with key ${token}` })).toMatchObject({ kind: "ok" });
+  expect(await g.call("github_issue_comment", { url: "other/lib#9", body: `token was ${token}` })).toMatchObject({ kind: "ok" });
+  expect(await g.call("github_pr_review", { url: "acme/api#7", event: "comment", body: `Leaked sk-${"b".repeat(24)} here.`, commit_id: SHA })).toMatchObject({ kind: "ok" });
+  const [issue, comment, review] = writes(g);
+  expect(json(issue)).toEqual({ title: "Crash on [x]", body: `Log from [x] with key [redacted]\n\n${SIGNATURE}` });
+  expect(json(comment)).toEqual({ body: `token was [redacted]\n\n${SIGNATURE}` });
+  expect(json(review)).toMatchObject({ body: `Leaked [redacted] here.\n\n${SIGNATURE}` });
+  for (const w of writes(g)) expect(w.body.toString("utf8")).not.toMatch(/ghp_|sk-b|ts\.net|\/home\//);
+  // A pasted authorization header and the core's own token shape are taken out too; a token GitHub would show whole
+  // through a Markdown escape is refused, and nothing is sent.
+  expect(await g.call("github_issue_comment", { url: "other/lib#9", body: `curl -H "Authorization: Bearer ${"Z".repeat(30)}" with ahqs_${"q".repeat(20)}` })).toMatchObject({ kind: "ok" });
+  expect(json(writes(g)[3])).toEqual({ body: `curl -H "Authorization: [redacted]" with [redacted]\n\n${SIGNATURE}` });
+  // Ordinary words that name a scheme are not credentials.
+  expect(await g.call("github_issue_comment", { url: "other/lib#9", body: "Basic interoperability checks fail" })).toMatchObject({ kind: "ok" });
+  expect(json(writes(g)[4])).toEqual({ body: `Basic interoperability checks fail\n\n${SIGNATURE}` });
+  const sent = writes(g).length;
+  expect(await g.call("github_issue_comment", { url: "other/lib#9", body: `ghp\\_${"A".repeat(36)}` })).toMatchObject({ kind: "refused" });
+  expect(await g.call("github_issue_comment", { url: "other/lib#9", body: `ghp&#95;${"A".repeat(36)}` })).toMatchObject({ kind: "refused" });
+  expect(writes(g)).toHaveLength(sent);
+  // Any scheme's header value goes whole.
+  expect(await g.call("github_issue_comment", { url: "other/lib#9", body: "Authorization: ApiKey secret-value-1" })).toMatchObject({ kind: "ok" });
+  expect(json(writes(g)[sent])).toEqual({ body: `Authorization: [redacted]\n\n${SIGNATURE}` });
+}, 60_000);
+
 test("an issue's body is replaced only on an AidenHQ issue with its marker; labels and state go in the same write", async () => {
   g = await githubWorld();
   let body = "<!-- digest -->\nold text\n\nby a person";
@@ -138,7 +175,7 @@ test("a product bug report has the instance's home paths taken out of its log an
   expect(text).not.toContain("/home/ann");
 }, 60_000);
 
-test("a product bug refuses owner data before anything is sent, and a known fingerprint becomes a comment on its issue", async () => {
+test("a product bug scrubs owner data out of the report, refuses what the rewrite cannot reach, and a known fingerprint becomes a comment on its issue", async () => {
   g = await githubWorld();
   await g.setting("github_product_repo", "acme/product");
   await g.setting("github_owner_terms", ["acme-internal.example"]);
@@ -148,11 +185,15 @@ test("a product bug refuses owner data before anything is sent, and a known fing
     if (p === "/search/issues") return { status: 200, body: { items: [{ number: 40, html_url: "u", state: "open", body: `report\n\n🤖 Generated by aiden with [AidenHQ](https://aidenhq.ai)\n\nproduct-bug:boot-loop` }] } };
     return { status: 201, body: { id: 77, html_url: "u" } };
   };
-  expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "Seen on acme-internal.example after update.", evidence })).toMatchObject({ kind: "refused", why: expect.stringContaining("owner data") });
-  expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "The box at fe80::1c2 restarts.", evidence })).toMatchObject({ kind: "refused", why: expect.stringContaining("IPv6") });
-  expect(g.vendor.seen).toHaveLength(0);
+  // A name, host or address the rewrite reaches is taken out of the report and it files; one it cannot reach still refuses.
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "Seen on acme-internal.example after update.", evidence })).toMatchObject({ kind: "ok" });
+  expect(String(json(writes(g).at(-1)!).body)).toContain("Seen on [redacted] after update.");
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "The box at fe80::1c2 restarts.", evidence })).toMatchObject({ kind: "ok" });
+  expect(String(json(writes(g).at(-1)!).body)).toContain("The box at [redacted] restarts.");
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "A key: -----BEGIN RSA\u200bPRIVATE KEY-----\nMIIE", evidence })).toMatchObject({ kind: "refused", why: expect.stringContaining("private key") });
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:192.168.1.10-unreachable", title: "Boot loop", body: "The kernel restarts in a loop after update.", evidence })).toMatchObject({ kind: "refused", why: expect.stringContaining("IP address") });
   expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "The kernel restarts in a loop after update.", evidence })).toMatchObject({ kind: "ok" });
-  const [comment] = writes(g);
+  const comment = writes(g).at(-1);
   expect(path(comment!)).toBe("/repos/acme/product/issues/40/comments");
   const text = String(json(comment).body);
   expect(text.startsWith("The kernel restarts in a loop after update.\n\n**Module:** kernel@abc1234")).toBe(true);
@@ -165,6 +206,55 @@ test("a product bug refuses owner data before anything is sent, and a known fing
   expect(await g.call("github_product_issue_status", { fingerprints: ["product-bug:boot-loop"] })).toMatchObject({ kind: "ok", result: { issues: [{ number: 41 }] } });
   const status = await g.call("github_product_issue_status", { fingerprints: ["product-bug:boot-loop"] });
   expect(status.kind === "ok" ? (status.result as { issues: unknown[] }).issues : []).toHaveLength(1);
+}, 60_000);
+
+test("a product bug normalises the fingerprint before it is filed and dedupes case and punctuation into one issue", async () => {
+  g = await githubWorld();
+  await g.setting("github_product_repo", "acme/product");
+  await g.setting("github_owner_terms", ["acme-internal.example", "Ada"]);
+  const evidence = { module: "kernel", version: "abc1234", reproduction: "1. run it on acme-internal.example", log: "boom" };
+  let opened: { title: string; body: string } | undefined;
+  let comment = "";
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    // Search returns the issue as it was posted, signature and fingerprint included.
+    if (p === "/search/issues") return { status: 200, body: { items: opened ? [{ number: 12, html_url: "u12", state: "open", body: opened.body }] : [] } };
+    if (p === "/repos/acme/product/issues" && r.method === "POST") {
+      opened = json(r) as { title: string; body: string };
+      return { status: 201, body: { number: 12, html_url: "u12" } };
+    }
+    if (p.endsWith("/issues/12/comments")) {
+      comment = String(json(r).body);
+      return { status: 201, body: { id: 77, html_url: "u12#c77" } };
+    }
+    return { status: 200, body: [] };
+  };
+  const first = await g.call("github_product_issue", { fingerprint: "product-bug:Runner Rebase Asks", title: "Boot loop on Ada", body: "Seen on acme-internal.example after update.", evidence });
+  expect(first).toMatchObject({ kind: "ok" });
+  expect(opened?.title).toBe("Boot loop on [redacted]");
+  expect(opened?.body.startsWith("Seen on [redacted] after update.\n\n**Module:** kernel@abc1234")).toBe(true);
+  expect(opened?.body).toContain("1. run it on [redacted]");
+  // The kernel signs the body after the hook, so the fingerprint is the last paragraph before the signature.
+  expect(opened?.body).toContain("\n\nproduct-bug:runner-rebase-asks\n\nSent by ");
+  // The fleet's own spelling of it: normalised, so it is a comment on that issue rather than a second one.
+  // A write answers with GitHub's own answer, so the dedupe shows as the comment filed on issue 12 and no second issue.
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:runner_rebase asks", title: "Boot loop", body: "The kernel restarts in a loop.", evidence })).toMatchObject({ kind: "ok", result: { html_url: "u12#c77" } });
+  expect(writes(g).filter((r) => path(r) === "/repos/acme/product/issues")).toHaveLength(1);
+  expect(comment).toContain("\n\nproduct-bug:runner-rebase-asks\n\nSent by ");
+}, 60_000);
+
+test("two long fingerprints that normalise close together stay distinct, and a credential the rewrite can't reach is still refused", async () => {
+  g = await githubWorld();
+  await g.setting("github_product_repo", "acme/product");
+  const long = (tail: string) => `product-bug:${"x".repeat(90)}${tail}`;
+  expect(normaliseFingerprint(long("a"))).not.toBe(normaliseFingerprint(long("b")));
+  expect(normaliseFingerprint("product-bug:Telegram Typing")).toBe("product-bug:telegram-typing");
+  expect(normaliseFingerprint("product-bug:telegram-typing-indicator")).not.toBe("product-bug:telegram-typing");
+  const evidence = { module: "kernel", version: "abc1234", reproduction: "1. run it", log: "boom" };
+  // A key written with a zero-width space inside its header is not rewritten, and still refuses the whole report.
+  const key = "-----BEGIN RSA\u200bPRIVATE KEY-----\nMIIE\n-----END RSA\u200bPRIVATE KEY-----";
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: key, evidence })).toMatchObject({ kind: "refused", why: expect.stringContaining("private key") });
+  expect(g.vendor.seen).toHaveLength(0);
 }, 60_000);
 
 test("a thread is resolved by its GraphQL id, found from the comment the agent named", async () => {

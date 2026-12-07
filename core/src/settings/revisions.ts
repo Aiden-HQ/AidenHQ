@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { append } from "../events/index.ts";
 import { Actor, Authority, refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { syncTeams } from "../modhost/index.ts";
 import type { Tx } from "../store/index.ts";
 import { catalogOf, type Catalog } from "./catalog.ts";
 import { CORE_SETTINGS } from "./core-settings.ts";
@@ -29,7 +30,8 @@ export const ctxOf = (ws: WorkspaceId, ports: SettingsPorts, now: Date): KindCtx
 async function lockAll(tx: Tx, ws: WorkspaceId, keys: string[]): Promise<Map<string, Locked>> {
   // A module publish holds the declarations lock while it writes agent, grant, schedule and module rows, then seeds their
   // counters: a save of those kinds takes the same lock first, so the two never lock a row and a counter in opposite orders.
-  if (keys.some((k) => !k.startsWith("setting:"))) await tx.query("select pg_advisory_xact_lock(hashtext('core.declarations:' || $1))", [ws]);
+  // A teams save writes member agents and grants too (syncTeams).
+  if (keys.some((k) => !k.startsWith("setting:") || k === "setting:teams")) await tx.query("select pg_advisory_xact_lock(hashtext('core.declarations:' || $1))", [ws]);
   const out = new Map<string, Locked>();
   for (const key of [...keys].sort()) {
     await tx.query("insert into core.subject_revs (workspace_id, subject_key) values ($1, $2) on conflict do nothing", [ws, key]);
@@ -173,6 +175,9 @@ export async function save(tx: Tx, ws: WorkspaceId, b: SaveInput, ctx: KindCtx, 
   // After the home rows and before the event head: the order a claim takes them (grants, then autonomy, then the head),
   // so a claim either commits first or waits and reads the new value (index.ts `autonomy`).
   if (plan.some((p) => p.key === "setting:autonomy")) await tx.query("select pg_advisory_xact_lock(hashtext('core.autonomy:' || $1))", [ws]);
+  // The team members the `teams` setting lists are agents: written now, so a saved team routes its next task.
+  // A template's handbook or grants changing reaches its members in the same save.
+  if (plan.some((p) => p.key === "setting:teams" || p.key.startsWith("agent:") || p.key.startsWith("grant:"))) await syncTeams(tx, ws, seedDefault);
   await append(tx, ws, { source: "core", sourceId: `settings.changed:${revision}`, kind: "settings.changed", actor: b.by, body: { revision, subjects: plan.map((p) => p.key) } });
   // The module host starts or stops a module, or loads its new source, from this event.
   for (const p of plan) {
