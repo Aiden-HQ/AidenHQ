@@ -29,7 +29,7 @@ function actionOf(t: ConnectionTile, primary?: boolean) {
 
 export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: () => void }) {
   const q = useQuery(QUERIES.connections, onSignIn);
-  useEvents(["connections"], q.reload);
+  useEvents(["connections", "settings"], q.reload);
   // A connect/authorize link (a source's `needs_authorization` state, Aiden's connect tool) opens that connection's dialog,
   // including when the owner follows a second one while this page is already open (the route's `connect` changes).
   const wanted = new URLSearchParams(location.hash.split("?")[1] ?? "").get("connect");
@@ -43,8 +43,8 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
   const g = groupTiles(all);
   const added = new Set(d?.added.map((t) => t.name));
   // A healthy connection needs nothing; one that stopped working offers its fix, else a fresh check.
-  const check = (t: ConnectionTile) => <Button size="sm" onClick={(e) => (e.stopPropagation(), void connectionsApi.test(t.name).finally(() => void q.reload()))}>Check again</Button>;
-  const tileAction = (t: ConnectionTile, primary?: boolean) => (t.view.state === "connected" ? undefined : actionOf(t, primary) ?? (t.view.state === "problem" ? check(t) : undefined));
+  const check = (t: ConnectionTile, primary?: boolean) => <Button size="sm" variant={primary ? "primary" : undefined} onClick={(e) => (e.stopPropagation(), void connectionsApi.test(t.name).finally(() => void q.reload()))}>Check again</Button>;
+  const tileAction = (t: ConnectionTile, primary?: boolean) => (t.view.state === "connected" ? undefined : actionOf(t, primary) ?? (t.view.state === "problem" ? check(t, primary) : undefined));
   const tileOf = (t: ConnectionTile, primary?: boolean) => (
     <Tile
       key={t.name}
@@ -64,7 +64,8 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
   // The page's one primary action is the thing that matters most: a model for Aiden, else a connection that stopped working; with neither,
   // adding a connection. Optional ones that were never set up are quiet rows.
   const activeModel = d?.model.providers.find((p) => p.id === d.model.active);
-  const modelOff = !!activeModel && activeModel.view.state !== "connected";
+  // A selected provider this install does not offer (Claude without its box) cannot take a call either.
+  const modelOff = !!d && d.model.providers.length > 0 && activeModel?.view.state !== "connected";
   const fixFirst = !modelOff && g.needs.length > 0;
   return (
     <main className="ui-page conn-page">
