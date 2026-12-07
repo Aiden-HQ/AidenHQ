@@ -106,7 +106,7 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg): Promise
   const stopLabel = s.stop_label;
   switch (e.kind) {
     case "pull_request.opened":
-      if (e.data.author_kind === "fleet") await adopt(q, e, n, "task", null);
+      if ((await readFacts(ctx, e.repo, n)).task !== null) await adopt(q, e, n, "task", null);
       else if (isDependabot(e) && s.dependabot !== "off") {
         await adopt(q, e, n, "dependabot", null);
         if (s.dependabot === "all") out.push({ position: e.position, kind: "create_task", agent: ENGINEER, title: `Ship: take the Dependabot bump ${e.repo}#${n}`, body: `Dependabot opened ${url(e.repo, n)}. Follow your dependabot skill to get it green, publishing to its own branch with code_session.`, markers: [`ship:dependabot:${repo}#${n}`] });

@@ -22,6 +22,8 @@ const State = z.object({
   fork: z.boolean().default(false),
   labels: z.array(z.string()).default([]),
   merge_state: z.string().default(""),
+  // The task that opened the PR (the code host's pr_tasks record), when an agent's task did: a fleet task PR.
+  task: z.string().nullable().default(null),
   checks: z.array(z.object({ name: z.string(), status: z.string() })).default([]),
   // Not in pr_state today (code review's op and C1b); read as zero until the code host adds them.
   member_comments: z.number().int().min(0).default(0),
@@ -37,6 +39,8 @@ export type Facts = {
   /** The head lives in another repository: Ship files no repair work for it. */
   fork: boolean;
   labels: string[];
+  /** The task that opened the PR: set for a fleet task PR, which Ship adopts when it opens. */
+  task: string | null;
   /** GitHub cannot merge it as it stands: a conflict with the base. */
   dirty: boolean;
   checks: { state: "green" | "red" | "pending"; failing: number };
@@ -58,6 +62,7 @@ function factsOf(s: z.infer<typeof State>): Facts {
     draft: s.draft,
     fork: s.fork,
     labels: s.labels,
+    task: s.task,
     dirty: s.merge_state.toUpperCase() === "DIRTY",
     checks: { state: failing ? "red" : pending ? "pending" : "green", failing },
     tier: null,

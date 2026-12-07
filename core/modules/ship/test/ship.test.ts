@@ -88,6 +88,7 @@ test("bulk off, ship still fed", async () => {
   await h.setting("ship", ship);
   // The subscriber reads only the events it is handed: no stored table of the feed is needed to adopt and merge.
   expect(await rows(h, "select count(*)::int as n from information_schema.tables where table_schema = 'src_github'")).toEqual([{ n: 0 }]);
+  h.facts({ task: "t1" });
   const out = await feed(h, event("pull_request.opened", { number: 10, author_kind: "fleet", head: "h1" }, { author: "aiden-bot" }));
   expect(out).toEqual([expect.objectContaining({ tool: "pr_merge", args: { repo: REPO, number: 10, head: "h1" } })]);
 });
@@ -157,6 +158,7 @@ test("a fork PR is never adopted or repaired, and the fork stays on the row", as
 test("a refused merge is asked again at the same head, and an ask in flight is not repeated", async () => {
   h = await shipWorld();
   await h.setting("ship", ship);
+  h.facts({ task: "t1" });
   await feed(h, event("pull_request.opened", { number: 22, author_kind: "fleet", head: "h1" }, { author: "bot" }));
   expect(await feed(h, event("status", { head: "h1", prs: [22] }))).toEqual([]);
   await h.db.owner.pool.query("update mod_ship.adoptions set merge_asked_at = now() - interval '11 minutes'");
