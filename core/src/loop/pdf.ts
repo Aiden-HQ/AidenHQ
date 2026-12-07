@@ -9,7 +9,7 @@ export function pdfText(data: Uint8Array, timeoutMs = 30_000): Promise<string> {
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawn("pdftotext", ["-layout", "-enc", "UTF-8", "-", "-"], { stdio: ["pipe", "pipe", "ignore"] });
+      child = spawn("pdftotext", ["-layout", "-enc", "UTF-8", "-", "-"], { stdio: ["pipe", "pipe", "ignore"], env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" } });
     } catch {
       return resolve("");
     }
