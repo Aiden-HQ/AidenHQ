@@ -5,7 +5,6 @@ import { NOTICE_CHANNELS, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 export { NOTIFY_LIMIT, notifyBrake } from "./brake.ts";
 export { startOfDay } from "./day.ts";
-import { originChannel } from "./origin.ts";
 import { shownTexts } from "./tap.ts";
 export { tapDecision, tapFromChannel, type ChannelTap, type Tap, type TapDeps } from "./tap.ts";
 import { decisionText } from "./text.ts";
@@ -26,7 +25,7 @@ type NoticeKind = (typeof NOTICE_KINDS)[number];
 type Notice = OwnerNotice & { source: string; task?: TaskId };
 /** A channel module's notice transport: its connection's declared `channel.send` tool, and its optional `typing` and
  *  `unpaired` tools. */
-export type Channel = { module: string; connection: string; tool: string; silent: boolean; typing?: string; unpaired?: string };
+export type Channel = { module: string; connection: string; tool: string; silent: boolean; typing?: string; unpaired?: string; byEntry?: Record<string, string> };
 /** A notice transport, and whether its connection can send now. */
 type Live = Channel & { up: boolean };
 type SystemWrite = (ws: WorkspaceId, w: ToolCall & { run: string; name: string; claim?: string }) => Promise<ToolResult>;
@@ -72,7 +71,7 @@ const LINE_MAX = 300;
 const ROUTINE: readonly NoticeKind[] = ["done", "info"];
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
-const Row = z.object({ id: z.string(), source: z.string(), kind: z.enum(NOTICE_KINDS), prefer: z.string().nullable(), text: z.string(), task_id: z.string().nullable(), questions: z.array(z.string()).nullable(), channels: z.array(z.string()), channel: z.string().nullable(), at: z.number(), attempts: z.number(), decision_id: z.string().nullable() });
+const Row = z.object({ id: z.string(), source: z.string(), kind: z.enum(NOTICE_KINDS), prefer: z.string().nullable(), text: z.string(), task_id: z.string().nullable(), questions: z.array(z.string()).nullable(), channels: z.array(z.string()), channel: z.string().nullable(), to_channel: z.string().nullable(), to_thread: z.string().nullable(), to_entry: z.string().nullable(), at: z.number(), attempts: z.number(), decision_id: z.string().nullable() });
 const Viewed = z.object({ write_id: z.string(), digest: z.string(), open: z.boolean(), connection: z.string(), tool: z.string(), args: z.unknown(), rendered: z.unknown(), account: z.string().nullable(), reason: z.string().nullable() });
 
 const Cursor = z.coerce.bigint();
@@ -85,6 +84,17 @@ function channelOrder(setting: unknown, connected: Channel[], kind: NoticeKind, 
   const order = last && listed.includes(last) ? [last, ...listed.filter((m) => m !== last)] : listed;
   const to = order.flatMap((m) => connected.filter((c) => c.module === m));
   return kind === "decision" || kind === "alert" ? [...to.filter((c) => !c.silent), ...to.filter((c) => c.silent)] : to;
+}
+
+/** The connection tool a notice's entry names (`slack:app:A0123` → `slack_app.send_notice`), or undefined when the module
+ *  names none for that entry (the kernel's own send then). `*` matches the longest prefix a source names (`slack:app:*`). */
+function entryTool(c: Channel, entry: string): { connection: string; tool: string } | undefined {
+  const by = c.byEntry ?? {};
+  const name = Object.hasOwn(by, entry) ? entry : Object.keys(by).filter((k) => k.endsWith("*") && entry.startsWith(k.slice(0, -1))).sort((a, b) => b.length - a.length)[0];
+  const ref = name === undefined ? undefined : by[name];
+  if (!ref) return undefined;
+  const dot = ref.indexOf(".");
+  return dot > 0 ? { connection: ref.slice(0, dot), tool: ref.slice(dot + 1) } : { connection: c.connection, tool: ref };
 }
 
 /** A reply's channel first, whenever it is a channel at all (even one the owner's setting leaves out: the owner asked
@@ -131,13 +141,6 @@ function ownerClock(zone: string, at: Date): { date: string; hour: number } {
 export function createNotices(d: Deps) {
   const now = d.now ?? (() => new Date());
 
-  // The channel a task's notices try first: where the owner's words on that task came in (the Board: none), else the one
-  // the owner wrote from last. A notice about no task has only the latter.
-  async function firstChannel(q: Pick<Tx, "query">, task: TaskId | undefined, last: string | null): Promise<string | null> {
-    const origin = task === undefined ? undefined : await originChannel(q, d.ws, task, d.moduleOf);
-    return origin === undefined ? last : origin;
-  }
-
   // Records a notice once per source: queued for delivery, held for the digest (routine), muted (an info notice while the owner
   // mutes them) or a duplicate (the same key on the same task, by default the same words, within 10 minutes).
   async function record(tx: Tx, n: Notice, last: string | null, all: Channel[]): Promise<void> {
@@ -154,10 +157,10 @@ export function createNotices(d: Deps) {
     const state = muted ? "muted" : dup ? "duplicate" : routine ? "digest" : "queued";
     // A reply goes first to the channel it answers, in every round, not to wherever the owner wrote last.
     const prefer = (n.via ? d.moduleOf(n.via) : undefined) ?? null;
-    const order = promote(channelOrder(d.setting("channels"), all, n.kind, await firstChannel(tx, n.task, last)).map((c) => c.module), prefer, all);
+    const order = promote(channelOrder(d.setting("channels"), all, n.kind, last).map((c) => c.module), prefer, all);
     await tx.query(
-      `insert into core.notices (workspace_id, source, task_id, kind, text, questions, dedupe_key, state, channels, prefer, decision_id) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) on conflict (workspace_id, source) do nothing`,
-      [d.ws, n.source, n.task ?? null, n.kind, n.text, n.questions ? JSON.stringify(n.questions) : null, key, state, order, prefer, n.decision ?? null],
+      `insert into core.notices (workspace_id, source, task_id, kind, text, questions, dedupe_key, state, channels, prefer, decision_id, to_channel, to_thread, to_entry) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) on conflict (workspace_id, source) do nothing`,
+      [d.ws, n.source, n.task ?? null, n.kind, n.text, n.questions ? JSON.stringify(n.questions) : null, key, state, order, prefer, n.decision ?? null, n.channel ?? null, n.thread ?? null, n.entry ?? null],
     );
   }
 
@@ -313,8 +316,7 @@ export function createNotices(d: Deps) {
     let n = row;
     if (n.at === 0 && n.channel === null && n.attempts > 0) {
       const last = (await d.store.pool.query("select last_channel from core.notice_cursor where workspace_id = $1", [d.ws])).rows[0]?.last_channel;
-      const first = await firstChannel(d.store.pool, n.task_id === null ? undefined : TaskId.parse(n.task_id), typeof last === "string" ? last : null);
-      const channels = promote(channelOrder(d.setting("channels"), [...by.values()], n.kind, first).map((c) => c.module), n.prefer, [...by.values()]);
+      const channels = promote(channelOrder(d.setting("channels"), [...by.values()], n.kind, typeof last === "string" ? last : null).map((c) => c.module), n.prefer, [...by.values()]);
       await d.store.pool.query("update core.notices set channels = $3 where workspace_id = $1 and id = $2", [d.ws, n.id, channels]);
       n = { ...n, channels };
     }
@@ -329,9 +331,16 @@ export function createNotices(d: Deps) {
         // A channel that is off or not connected now is passed over on this round.
         if (!c?.up) continue;
         await d.store.pool.query("update core.notices set at = $3, channel = $4 where workspace_id = $1 and id = $2", [d.ws, n.id, i, module]);
-        const view = await decisionView(n.decision_id, n.text, c.connection);
-        const args = { kind: n.kind, text: view?.text ?? n.text, ...(n.task_id ? { task: n.task_id } : {}), ...(n.source.startsWith(REQUESTER) ? { wait: n.source.slice(REQUESTER.length) } : {}), ...(n.questions ? { questions: n.questions } : {}), ...(view ? { decision: view.decision } : {}) };
-        r = await d.systemWrite(d.ws, { connection: c.connection, tool: c.tool, args, run, name: "send", claim });
+        // A thread answered through the identity that received it: the notice's entry names another connection tool of this
+        // module (`slack:app:<id>`: that app's bot, the only one in that DM). Its own account is pinned by the module's hook.
+        const via = n.to_channel && n.to_thread && module === n.prefer && n.to_entry && c.byEntry ? entryTool(c, n.to_entry) : undefined;
+        const send = via ?? { connection: c.connection, tool: c.tool };
+        const view = await decisionView(n.decision_id, n.text, send.connection);
+        // Where the owner asked, in a thread, the chat and the thread root go to that channel's send, so a reply lands in
+        // the thread it answers. Another channel gets the words alone.
+        const to = n.to_channel && n.to_thread && module === n.prefer ? { channel: n.to_channel, thread: n.to_thread, ...(n.to_entry ? { entry: n.to_entry } : {}) } : {};
+        const args = { kind: n.kind, text: view?.text ?? n.text, ...(n.task_id ? { task: n.task_id } : {}), ...(n.source.startsWith(REQUESTER) ? { wait: n.source.slice(REQUESTER.length) } : {}), ...(n.questions ? { questions: n.questions } : {}), ...(view ? { decision: view.decision } : {}), ...to };
+        r = await d.systemWrite(d.ws, { connection: send.connection, tool: send.tool, args, run, name: "send", claim });
       }
       const write = (await d.store.pool.query("select id from core.writes where workspace_id = $1 and origin->>'run' = $2", [d.ws, run])).rows[0]?.id ?? null;
       // The same try is still being sent (a kernel that died mid-send, until the write is old enough to reconcile): come
@@ -356,7 +365,7 @@ export function createNotices(d: Deps) {
     for (;;) {
       const claimed = await d.store.tx(async (tx) => {
         const { rows } = await tx.query(
-          `select id, source, kind, prefer, text, task_id, questions, channels, channel, at, attempts, decision_id from core.notices where workspace_id = $1 and state = 'queued' and next_at <= $2 order by next_at limit 1 for update skip locked`,
+          `select id, source, kind, prefer, text, task_id, questions, channels, channel, to_channel, to_thread, to_entry, at, attempts, decision_id from core.notices where workspace_id = $1 and state = 'queued' and next_at <= $2 order by next_at limit 1 for update skip locked`,
           [d.ws, now()],
         );
         if (!rows[0]) return undefined;

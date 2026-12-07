@@ -647,6 +647,7 @@ test("every route's output parses with its contract", async () => {
     ["/api/writes", {}],
     ["/api/writes/:id", { params: { id: write } }],
     ["/api/costs", {}],
+    ["/api/costs/top", { input: { model: "m/one" } }],
     ["/api/flow", {}],
     ["/api/attempts/:id", { params: { id: attempt } }],
     ["/api/why", { input: { q: "x" } }],
@@ -672,6 +673,42 @@ test("every route's output parses with its contract", async () => {
   expect((await x.call("GET", "/api/attempts/:id", { params: { id: attempt } })).body).toMatchObject({ agent: { key: "mailer" }, usd: 0.25, writes: [{ connection: "chat", tool: "send" }] });
   expect((await x.call("GET", "/api/flow")).body).toMatchObject({ journeys: [{ task: { id: task }, attempts: 1 }] });
   expect((await x.call("GET", "/api/agents/:key", { params: { key: "mailer" } })).body).toMatchObject({ profile: { key: "mailer", state: "waiting" }, grants: expect.arrayContaining([expect.objectContaining({ id: "chat", tools: [expect.objectContaining({ name: "send", granted: true })] })]) });
+});
+
+test("order ranks the owner's tasks of one bucket, and the board reads them in that order", async () => {
+  const x = await open();
+  const made = async (title: string, bucket = "today") => z.object({ id: z.string() }).parse((await x.call("POST", "/api/tasks", { input: { title, assignee: "me", bucket } })).body).id;
+  const [a, b, c] = [await made("First"), await made("Second"), await made("Third")];
+  const inToday = async () => z.object({ buckets: z.object({ today: z.array(z.object({ id: z.string() })) }) }).parse((await x.call("GET", "/api/board")).body).buckets.today.map((t) => t.id);
+  expect((await x.call("POST", "/api/board/order", { input: { ids: [c, a, b] } })).status).toBe(200);
+  expect(await inToday()).toEqual([c, a, b]);
+  expect((await x.call("POST", "/api/board/order", { input: { ids: [b, c, a] } })).status).toBe(200);
+  expect(await inToday()).toEqual([b, c, a]);
+  expect(await x.q("select count(*)::int as n from events.log where kind = 'task.planned' and task_id = $1", [a])).toEqual([{ n: 3 }]);
+  // The owner's own tasks, each listed once; an agent's task has no place on the owner's board.
+  const agent = await x.agent("mailer");
+  const theirs = await x.task(agent, { title: "Theirs" });
+  expect((await x.call("POST", "/api/board/order", { input: { ids: [a, theirs] } })).body).toMatchObject({ code: "bad_order" });
+  expect((await x.call("POST", "/api/board/order", { input: { ids: [a, a] } })).body).toMatchObject({ code: "bad_order" });
+  expect((await x.call("POST", "/api/board/order", { input: { ids: [a, randomUUID()] } })).body).toMatchObject({ code: "not_found" });
+  expect(await inToday()).toEqual([b, c, a]);
+  // A drop from another column plans the task and ranks it in one write: it answers what it replaced, and a refusal leaves it where it was.
+  const other = await made("Elsewhere", "later");
+  const placed = await x.call("POST", "/api/board/order", { input: { ids: [b, other, c, a], move: { task: other, bucket: "today" } } });
+  expect(placed).toMatchObject({ status: 200, body: { undo: { bucket: "later" } } });
+  expect(await inToday()).toEqual([b, other, c, a]);
+  const stays = await made("Stays", "backlog");
+  expect((await x.call("POST", "/api/board/order", { input: { ids: [stays, theirs], move: { task: stays, bucket: "today" } } })).body).toMatchObject({ code: "bad_order" });
+  expect(await x.q("select bucket from core.tasks where id = $1", [stays])).toEqual([{ bucket: "backlog" }]);
+  expect((await x.call("POST", "/api/board/order", { input: { ids: [b], move: { task: a, bucket: "today" } } })).body).toMatchObject({ code: "bad_order" });
+  // A closed task has no place to rank.
+  const finished = await made("Finished");
+  expect((await x.call("POST", "/api/tasks/:id/close", { params: { id: finished }, input: { as: "done" } })).status).toBe(200);
+  expect((await x.call("POST", "/api/board/order", { input: { ids: [b, finished] } })).body).toMatchObject({ code: "bad_order" });
+  // Undoing a move can restore the day and carried-over count it replaced.
+  const back = await x.call("POST", "/api/board/order", { input: { ids: [stays], move: { task: stays, bucket: "today", planOn: null, since: "2026-12-01" } } });
+  expect(back.status).toBe(200);
+  expect((await x.q("select bucket_since::text as since from core.tasks where id = $1", [stays]))[0]).toEqual({ since: "2026-12-01" });
 });
 
 test("plan, merge, read, snooze, seen and search from the Board", async () => {

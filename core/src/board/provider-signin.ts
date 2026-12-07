@@ -373,7 +373,8 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
       await report(ws, id, { status: "connected" });
       return { state: "connected" };
     }
-    if (r.kind === "auth") return refuse("signin_failed", "The provider didn't accept that key. Check it and paste it again.");
+    // `key_rejected`: the key itself is wrong, so nothing is kept. A transient failure below is kept as `problem`.
+    if (r.kind === "auth") return refuse("key_rejected", "The provider didn't accept that key. Check it and paste it again.");
     if (working) return refuse("signin_failed", `That key didn't work, so the current one stays: ${r.message}`);
     d.credentials.saveSecret(k.secret, key);
     await report(ws, id, { status: "problem", problem: r.message });

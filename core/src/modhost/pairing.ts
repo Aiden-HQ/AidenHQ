@@ -10,16 +10,29 @@ import { HostRefused, type HostFn, type LiveCall } from "./workers.ts";
 // it. The kernel keeps the owner's identity per connection; the module reads it to say which messages are the owner's.
 
 const PAIR_CODE_MS = 15 * 60_000;
+// A code that has gone this long unused is stalled: the owner is shown what the connection can see of why (`pair_stalled`).
+const STALL_MS = 60_000;
+const OBSERVED_MS = 15_000;
+const PairLink = z.object({ link: z.string().min(1), label: z.string().min(1).optional() });
+const Observed = z.object({ observed: z.array(z.string().min(1).max(300)).max(8) });
 const hash = (code: string) => createHash("sha256").update(code).digest("hex");
 
 export type Pairing = {
-  /** `link`: the address that opens the pairing from the owner's phone, when the connection declares `pair_link`. */
-  mint(connection: string): Promise<{ code: string; expires_at: string; link?: string; command?: string } | Refusal>;
-  /** Whether the owner is paired on the connection, and when they last were. */
-  status(connection: string): Promise<{ paired: boolean; paired_at?: string } | Refusal>;
+  /** `link`: the address that opens the pairing from the owner's phone, when the connection declares `pair_link` (`link_label`: it carries no code). */
+  mint(connection: string): Promise<{ code: string; expires_at: string; link?: string; link_label?: string; command?: string } | Refusal>;
+  /** Whether the owner is paired on the connection, and when they last were; `stalled` once the live code has gone unused for a minute. */
+  status(connection: string): Promise<{ paired: boolean; paired_at?: string; stalled?: { observed: string[] } } | Refusal>;
 };
 
-export function pairing(d: { store: Store; ws: WorkspaceId; registry: Registry; linkBase?: (connection: string, tool: string) => Promise<string | undefined> }): Pairing {
+export function pairing(d: {
+  store: Store;
+  ws: WorkspaceId;
+  registry: Registry;
+  /** The connection's own read tool (`tool`, or `connection.tool` of another connection of its module), run as the owner's page reads run; undefined when it fails. */
+  read?: (connection: string, ref: string, args: Record<string, unknown>) => Promise<unknown>;
+}): Pairing {
+  // The board asks every two seconds; what a module saw is asked again only every so often (it may call the vendor).
+  const seen = new Map<string, { code: string; at: number; observed: Promise<string[]> }>();
   return {
     async mint(connection) {
       if (!d.registry.ownerOf(connection)) return refuse("unknown_connection", `no loaded module serves ${connection}`);
@@ -34,14 +47,37 @@ export function pairing(d: { store: Store; ws: WorkspaceId; registry: Registry; 
       );
       // A link that can't be made (the bot's token is not saved yet) leaves the code alone: the owner can still send it by hand.
       const decl = d.registry.ownerOf(connection)?.manifest.connections?.[connection];
-      const base = decl?.pair_link ? await d.linkBase?.(connection, decl.pair_link).catch(() => undefined) : undefined;
-      return { code, expires_at: expires.toISOString(), ...(base ? { link: `${base}${code}` } : {}), ...(decl?.pair_command ? { command: decl.pair_command.replaceAll("{code}", code) } : {}) };
+      const got = decl?.pair_link ? PairLink.safeParse(await d.read?.(connection, decl.pair_link, {}).catch(() => undefined)) : undefined;
+      const link = got?.success ? (got.data.label ? got.data.link : `${got.data.link}${code}`) : undefined;
+      return {
+        code,
+        expires_at: expires.toISOString(),
+        ...(link ? { link } : {}),
+        ...(got?.success && got.data.label ? { link_label: got.data.label } : {}),
+        ...(decl?.pair_command ? { command: decl.pair_command.replaceAll("{code}", code) } : {}),
+      };
     },
     async status(connection) {
       if (!d.registry.ownerOf(connection)) return refuse("unknown_connection", `no loaded module serves ${connection}`);
       if (!d.registry.attests(connection)) return refuse("no_pairing", `${connection} does not attest its sender, so it has no owner to pair`);
       const { rows } = await d.store.pool.query("select paired_at from core.connection_owners where workspace_id = $1 and connection = $2", [d.ws, connection]);
-      return rows[0] ? { paired: true, paired_at: new Date(String(rows[0].paired_at)).toISOString() } : { paired: false };
+      const owner = rows[0] ? { paired: true, paired_at: new Date(String(rows[0].paired_at)).toISOString() } : { paired: false };
+      // A live code that is still unused after a minute: what the connection can see of why (its own read, given when the code was shown).
+      const live = await d.store.pool.query("select expires_at, hash from core.pairing_codes where workspace_id = $1 and connection = $2 and used_at is null and expires_at > now()", [d.ws, connection]);
+      if (!live.rows[0]) return owner;
+      const since = new Date(new Date(String(live.rows[0].expires_at)).getTime() - PAIR_CODE_MS);
+      if (Date.now() - since.getTime() < STALL_MS) return owner;
+      const tool = d.registry.ownerOf(connection)?.manifest.connections?.[connection]?.pair_stalled;
+      const code = String(live.rows[0].hash);
+      const known = seen.get(connection);
+      // One look at a time per code: a slow vendor answer is shared by the polls that arrive while it is out.
+      if (known && known.code === code && Date.now() - known.at < OBSERVED_MS) return { ...owner, stalled: { observed: await known.observed } };
+      const observed = (async () => {
+        const got = tool ? Observed.safeParse(await d.read?.(connection, tool, { since: since.toISOString() }).catch(() => undefined)) : undefined;
+        return got?.success ? got.data.observed : [];
+      })();
+      seen.set(connection, { code, at: Date.now(), observed });
+      return { ...owner, stalled: { observed: await observed } };
     },
   };
 }

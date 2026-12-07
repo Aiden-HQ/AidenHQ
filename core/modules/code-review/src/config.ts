@@ -13,6 +13,8 @@ export const ENGINES = {
   "codex-native": { efforts: ["minimal", "low", "medium", "high", "xhigh"] },
 } as const;
 export type Engine = keyof typeof ENGINES;
+/** What a run can be made by: a combo's engine, or deepsec, which only a repository audit runs (it sets a repo up and scans it; never a PR's reviewer). */
+export type RunEngine = Engine | "deepsec";
 
 /** One review run's reviewer. A mandatory combo's review gates the repo's merges. */
 export type Combo = { engine: Engine; model: string; effort: string; mandatory: boolean };
@@ -38,7 +40,18 @@ export type Entry = {
   /** A hash of what classifies a PR (class and rules): a stored tier computed under another is stale. */
   hash: string;
 };
-export type Config = { repos: Entry[]; errors: string[] };
+/** `fleet`: the fleet's GitHub org (lower case, or ""): a repo in it is reviewed with the default entry unless the setting lists it (legacy). */
+export type Config = { repos: Entry[]; errors: string[]; fleet: string; named: string[] };
+
+/** The repo's entry: the one the setting lists, else the default entry for a repo of the fleet's org, else none (not watched). */
+export function entryOf(cfg: Config, repo: string): Entry | undefined {
+  const name = repo.toLowerCase();
+  const listed = cfg.repos.find((r) => r.repo === name);
+  // A repo the setting names (even with an entry it refuses) is the setting's: only a repo it never names takes the fleet default.
+  if (listed || cfg.named.includes(name) || !cfg.fleet || !name.startsWith(`${cfg.fleet}/`)) return listed;
+  const made = entry({ repo: name });
+  return "error" in made ? undefined : made;
+}
 
 export const DEFAULT_MODEL = "~deepseek/deepseek-flash-latest";
 const SOL = "openai/gpt-6.2-sol";
@@ -82,7 +95,7 @@ export const tierOf = (e: Entry, name: string): { name: Tier; cfg: TierCfg } | u
 };
 /** Whether any tier of the repo has a mandatory combo: the repo's merges wait on code review, so its heads carry the status. */
 export const gatesAny = (e: Entry) => TIERS.some((t) => gated(e.tiers[t]));
-export const label = (c: Pick<Combo, "engine" | "model" | "effort">) => `${c.engine} · ${c.model} · ${c.effort}`;
+export const label = (c: { engine: string; model: string; effort: string }) => `${c.engine} · ${c.model} · ${c.effort}`;
 export const sameCombo = (a: Pick<Combo, "engine" | "model" | "effort">, b: Pick<Combo, "engine" | "model" | "effort">) => a.engine === b.engine && a.model === b.model && a.effort === b.effort;
 
 const SLUG = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
@@ -174,11 +187,11 @@ function entry(raw: unknown): Entry | { error: string } {
 }
 
 /** The setting (an object, as `settings.get` returns it) as a config; every problem is listed in `errors`. */
-export function readConfig(raw: unknown): Config {
+export function readConfig(raw: unknown, fleet = ""): Config {
   const errors: string[] = [];
   const repos: Entry[] = [];
   const doc = raw === undefined || raw === null || raw === "" ? {} : raw;
-  if (!isMap(doc)) return { repos, errors: ["settings.code_review is a map"] };
+  if (!isMap(doc)) return { repos, errors: ["settings.code_review is a map"], fleet: fleet.toLowerCase(), named: [] };
   if (doc.repos !== undefined && !Array.isArray(doc.repos)) errors.push("settings.code_review.repos is a list of { repo: owner/name, … }");
   const given = Array.isArray(doc.repos) ? doc.repos : [];
   // A repo listed twice is refused whole: which entry counts would be a guess.
@@ -190,5 +203,5 @@ export function readConfig(raw: unknown): Config {
     else if (twice.has(v.repo)) errors.push(`repos[${i}]: ${v.repo} is listed more than once`);
     else repos.push(v);
   }
-  return { repos, errors };
+  return { repos, errors, fleet: fleet.toLowerCase(), named: names.filter(Boolean) };
 }

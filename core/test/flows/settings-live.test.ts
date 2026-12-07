@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
+import { reportStatus } from "../../src/modhost/index.ts";
 import { moduleScope, NO_MODULES, startHostApply, type Change, type HostConfig, type HostResult, type UpdaterClient } from "../../src/settings/index.ts";
 import { until } from "../until.ts";
 import { moduleFacts, settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
@@ -228,6 +229,42 @@ test("an enabled adapter's saved setting reaches the updater as its environment,
   await host.kick();
   // The setting is a host subject of an official adapter module, so the save is pushed.
   expect(u.pushes.map((p) => [p.foreign_enabled, p.foreign_env])).toEqual([[["chat"], { chat: { CHAT_EXCLUDE_CHATS: "12,-100345" } }]]);
+});
+
+test("a service that serves a connection is placed only while it is connected, and a connection coming or going wakes the host apply by itself", async () => {
+  const x = (w = await settingsWorld());
+  await x.addModule(moduleFacts("voice", { foreign: true, serviceSettings: ["connected_telegram_bot"] }), true);
+  await x.q("insert into core.modules (workspace_id, name, tier, digest, state, enabled) values ($1, 'channel-telegram', 'official', 'd', 'loaded', true)", [x.ws]);
+  await x.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'telegram_bot', 'channel-telegram', '{}', 'needs_connect')", [x.ws]);
+  const u = fakeUpdater();
+  const host = startHostApply(x.core.store, { modules: () => x.facts, ceilingOf: async (_tx, _ws, _a, tools) => tools }, u.client, { pollMs: 3_600_000 });
+  cleanups.push(() => host.close());
+  await host.kick();
+  expect(u.pushes.map((p) => [p.revision, p.foreign_env])).toEqual([["startup", { voice: { connected_telegram_bot: "false" } }]]);
+  await host.kick();
+  expect(u.pushes).toHaveLength(1);
+  const report = (status: "connected" | "needs_connect") => x.core.store.tx((tx) => reportStatus(tx, x.ws, "telegram_bot", { status }));
+  // The status report alone wakes it: no kick, no poll.
+  await report("connected");
+  await until("the connection reaches the updater", async () => (u.pushes.at(-1)?.foreign_env?.voice?.connected_telegram_bot === "true" ? true : undefined));
+  await report("needs_connect");
+  await until("its loss reaches the updater", async () => (u.pushes.at(-1)?.foreign_env?.voice?.connected_telegram_bot === "false" ? true : undefined));
+  // A passing problem of a connection that worked keeps the service; a connection never connected (or signed out) does not.
+  await report("connected");
+  await x.core.store.tx((tx) => reportStatus(tx, x.ws, "telegram_bot", { status: "problem", problem: "Telegram did not answer" }));
+  await host.kick();
+  expect(u.pushes.at(-1)?.foreign_env).toEqual({ voice: { connected_telegram_bot: "true" } });
+  // Disconnecting a bot that was in a passing problem wakes it too.
+  await report("needs_connect");
+  await until("the disconnect reaches the updater", async () => (u.pushes.at(-1)?.foreign_env?.voice?.connected_telegram_bot === "false" ? true : undefined));
+  await report("connected");
+  await until("connected once more", async () => (u.pushes.at(-1)?.foreign_env?.voice?.connected_telegram_bot === "true" ? true : undefined));
+  // A connected row of a module that is off serves nothing.
+  await report("connected");
+  await until("connected again", async () => (u.pushes.at(-1)?.foreign_env?.voice?.connected_telegram_bot === "true" ? true : undefined));
+  await x.q("update core.modules set enabled = false where workspace_id = $1 and name = 'channel-telegram'", [x.ws]);
+  await host.kick();
+  expect(u.pushes.at(-1)?.foreign_env).toEqual({ voice: { connected_telegram_bot: "false" } });
 });
 
 test("a kernel that starts with nothing pending tells the updater the current state once, so a default-enabled adapter is placed", async () => {

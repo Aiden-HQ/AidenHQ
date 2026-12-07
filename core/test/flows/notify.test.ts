@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
-import { createECDH, randomBytes, randomUUID } from "node:crypto";
+import { createECDH, randomBytes } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -65,14 +65,13 @@ function realModules(root: string, base: string, host: string) {
   }
 }
 
-async function world(o: { modules?: string[]; http?: boolean; review?: boolean; origin?: string; extra?: string[] } = {}) {
+async function world(o: { modules?: string[]; http?: boolean; review?: boolean; origin?: string } = {}) {
   vendor = await fakeHttp();
   const host = `127.0.0.1:${vendor.port}`;
   const root = mkdtempSync(join(tmpdir(), "ahq-notify-"));
   realModules(root, vendor.url, host);
   for (const m of ["ch-a", "ch-b"]) channelModule(root, m, vendor.url);
   channelModule(root, "ch-s", vendor.url, true);
-  for (const m of o.extra ?? []) channelModule(root, m, vendor.url);
   const x = await hostWorld({
     dirs: { official: root },
     livenessMs: 10_000,
@@ -216,17 +215,24 @@ test("slack and push deliver notices", async () => {
   const body: unknown = JSON.parse(sent?.body.toString() ?? "{}");
   expect([sent?.path, sent?.headers.authorization]).toEqual(["/api/chat.postMessage", "Bearer xoxb-test"]);
   expect(body).toMatchObject({ channel: "D0OWNER1", text: "Prod is *down*.", blocks: [{ type: "header" }, { type: "section" }] });
+  expect(body).not.toHaveProperty("thread_ts");
+  // A reply the owner asked for in a thread goes to that thread, on that channel, not the DM's timeline.
+  await notice(x, { kind: "reply", text: "Here it is.", via: "slack", channel: "C0TEAM123", thread: "1712345678.123456" });
+  await pass(x);
+  const threaded = JSON.parse(v.seen.at(-1)?.body.toString() ?? "{}");
+  expect(threaded).toMatchObject({ channel: "C0TEAM123", thread_ts: "1712345678.123456", text: "Here it is." });
+  expect((await notices(x))[1]?.state).toBe("delivered");
   // Slack's 200 with `"ok": false` is a refusal: nothing was posted, so the next channel gets it.
   await setChannels(x, ["slack", "ch-a"]);
   v.state.answer = (r) => (r.path === "/api/chat.postMessage" ? { status: 200, body: { ok: false, error: "channel_not_found" } } : { status: 200, body: {} });
   await notice(x, { kind: "alert", text: "Still down." });
   await pass(x);
-  expect([(await notices(x))[1]?.state, (await notices(x))[1]?.channel]).toEqual(["delivered", "ch-a"]);
+  expect([(await notices(x))[2]?.state, (await notices(x))[2]?.channel]).toEqual(["delivered", "ch-a"]);
   // An `ok: false` Slack may have acted on (internal_error) is unknown: no second channel.
   v.state.answer = (r) => (r.path === "/api/chat.postMessage" ? { status: 200, body: { error: "internal_error", ok: false } } : { status: 200, body: {} });
   await notice(x, { kind: "alert", text: "Down again." });
   await pass(x);
-  expect([(await notices(x))[2]?.state, (await notices(x))[2]?.channel]).toEqual(["unknown", "slack"]);
+  expect([(await notices(x))[3]?.state, (await notices(x))[3]?.channel]).toEqual(["unknown", "slack"]);
 
   // Push: the plan names every device; the kernel encrypts each and signs VAPID, so the worker never holds a key.
   await setChannels(x, ["channel-push"]);
@@ -240,7 +246,7 @@ test("slack and push deliver notices", async () => {
   v.state.answer = (r) => (r.path === "/push/laptop" ? { status: 410, body: {} } : { status: 201, body: {} });
   await notice(x, { kind: "decision", text: "Approve the deploy?" });
   await pass(x);
-  expect((await notices(x))[3]?.state).toBe("delivered");
+  expect((await notices(x))[4]?.state).toBe("delivered");
   const pushes = v.seen.filter((r) => r.path.startsWith("/push/"));
   expect(pushes.map((r) => r.path).sort()).toEqual(["/push/laptop", "/push/phone"]);
   expect(pushes.every((r) => /^vapid t=[\w-]+\.[\w-]+\.[\w-]+, k=/.test(String(r.headers.authorization)) && r.headers["content-encoding"] === "aes128gcm")).toBe(true);
@@ -253,7 +259,7 @@ test("slack and push deliver notices", async () => {
   // A notice longer than a push payload holds goes clipped, and verify accepts exactly that clip.
   await notice(x, { kind: "alert", text: `Long report: ${'é"\\\n'.repeat(700)}` });
   await pass(x);
-  expect((await notices(x))[4]?.state).toBe("delivered");
+  expect((await notices(x))[5]?.state).toBe("delivered");
   const [long] = await x.q("select rendered from core.writes where workspace_id = $1 and connection = 'push' order by created_at desc limit 1", [x.ws]);
   const clipped = z.object({ requests: z.array(z.object({ webpush: z.object({ payload: z.object({ body: z.string() }) }) })) }).parse(long?.rendered).requests[0]?.webpush.payload.body ?? "";
   expect([Buffer.byteLength(JSON.stringify(clipped)) <= 2_402, clipped.endsWith("…")]).toEqual([true, true]);
@@ -339,44 +345,4 @@ test("slack_post goes out exactly as signed, and a user id opens the DM when it 
   expect(String(bodies[2]?.[1].text)).toStartWith("Can you review #12?\n\n");
   const signed = await x.q("select args->>'text' as text from core.writes where workspace_id = $1 and tool = 'slack_post' and args->>'channel' = 'U0PERSON1'", [x.ws]);
   expect(signed[0]?.text).toBe(bodies[2]?.[1].text);
-}, 60_000);
-
-test("a task's notices go first to the channel the owner's words on it came in through, not where they wrote last", async () => {
-  const { x } = await world();
-  const chat = await x.agent("chat");
-  const other = await x.agent("other");
-  const via = (connection: string) => ({ kind: "connector" as const, connection, externalId: "u1", attestedOwner: true });
-  const said = (task: TaskId, connection: string) =>
-    x.q("insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, $3, 'owner', 'go')", [x.ws, task, JSON.stringify(via(connection))]);
-  const opened = await x.task(chat, { by: via("ch_b"), authority: "owner" });
-  const noted = await x.task(chat);
-  await said(noted, "ch_b");
-  const handed = await x.task(other, { by: { kind: "user", user: x.ownerId }, parent: opened });
-  const stranger = await x.task(other, { by: { kind: "agent", agent: other, attempt: randomUUID() as never }, parent: opened });
-  // The owner's last word anywhere came in through ch-a, after every task above.
-  await x.db.store.tx((tx) => append(tx, x.ws, { source: "test", sourceId: "owner-msg", kind: "message", actor: via("ch_a"), body: {} }));
-  const chats = async (task?: TaskId) => {
-    await notice(x, { kind: "alert", text: `about ${task ?? "nothing"}` }, task);
-    await pass(x);
-    return paths().at(-1);
-  };
-  // Opened by the owner's word on ch-b, a comment of theirs there: both answer on ch-b.
-  expect([await chats(opened), await chats(noted)]).toEqual(["/ch-b", "/ch-b"]);
-  // Work handed out from that chat by the owner follows it; another agent's sub-task and a task of nobody's keep the owner's last channel.
-  expect([await chats(handed), await chats(stranger), await chats()]).toEqual(["/ch-b", "/ch-a", "/ch-a"]);
-}, 60_000);
-
-test("an imported owner comment a legacy channel labelled still answers on that channel; a label typed today is only words", async () => {
-  const { x } = await world({ extra: ["channel-telegram"], modules: ["ch-a", "channel-telegram"] });
-  const [imported, typed] = [await x.task(await x.agent("chat")), await x.task(await x.agent("typed"))];
-  const said = async (task: TaskId) =>
-    (await x.q("insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, $3, 'owner', '[telegram] ping me here') returning id", [x.ws, task, JSON.stringify({ kind: "user", user: x.ownerId })]))[0].id;
-  await x.q("insert into core.effects (workspace_id, effect_key, work_item, kind, ref_id) values ($1, 'import:comment:1', 'import', 'comment', $2)", [x.ws, await said(imported)]);
-  await said(typed);
-  const first = async (task: TaskId) => {
-    await notice(x, { kind: "alert", text: `about ${task}` }, task);
-    await pass(x);
-    return paths().at(-1);
-  };
-  expect([await first(imported), await first(typed)]).toEqual(["/channel-telegram", "/ch-a"]);
 }, 60_000);

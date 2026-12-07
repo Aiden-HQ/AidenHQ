@@ -1085,11 +1085,13 @@ button.live-toggle:focus-visible { outline: 2px solid var(--accent); border-radi
 .ct-click:hover { background: var(--hover); }
 .ct-click.on { background: var(--accent-soft); }
 .ct-strong { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ct-stack { display: grid !important; gap: 1px; justify-items: start; }
+.ct-stack > a.ct-strong { display: block; max-width: 100%; color: inherit; text-decoration: none; }
+.ct-stack > a.ct-strong:hover { color: var(--accent); text-decoration: underline; }
+.ct-stack { display: grid !important; gap: 1px; justify-items: start; grid-template-columns: minmax(0, 1fr); min-width: 0; max-width: 100%; }
 .ct-sub { font-size: var(--text-xs); color: var(--muted); font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .ct-usd { font-weight: 650; }
 .ct-bad { color: var(--bad-text); font-weight: 600; }
-.ct-models .ct-row { grid-template-columns: minmax(140px, 2fr) 76px 52px 60px repeat(3, minmax(56px, 0.7fr)) 70px 80px 52px 76px; }
+.ct-models .ct-row { grid-template-columns: minmax(140px, 2fr) 76px 52px 60px repeat(3, minmax(56px, 0.7fr)) 70px; }
 .ct-agents .ct-row { grid-template-columns: minmax(0, 2fr) 72px 56px 66px 112px; }
 .ct-tasks .ct-row { grid-template-columns: minmax(0, 2.4fr) 72px 56px 66px; }
 .ct-features .ct-row { grid-template-columns: minmax(0, 2.4fr) 72px 96px 48px 72px 84px 52px; }
@@ -1153,7 +1155,7 @@ a.cost-top-name:focus-visible { outline: 2px solid var(--accent); outline-offset
   .cost-split, .cost-drill-grid { grid-template-columns: minmax(0, 1fr); }
   .ct-models .ct-wide, .ct-features .ct-wide { display: none; }
   .ct-features .ct-row { grid-template-columns: minmax(0, 2fr) 72px 96px 48px 84px; }
-  .ct-models .ct-row { grid-template-columns: minmax(120px, 2fr) 76px 52px 60px 70px 52px 76px; }
+  .ct-models .ct-row { grid-template-columns: minmax(120px, 2fr) 76px 52px 60px 70px; }
 }
 @media (max-width: 760px) {
   .cost-controls { width: 100%; }
@@ -1165,6 +1167,7 @@ a.cost-top-name:focus-visible { outline: 2px solid var(--accent); outline-offset
   .cost-tile-value { font-size: var(--text-2xl); }
   .cost-card { padding: 14px 12px; }
   .ct-row { column-gap: 8px; padding: 8px 4px; }
+  .ct-stack > a.ct-strong { white-space: normal; overflow-wrap: anywhere; }
   .ct-models .ct-row { grid-template-columns: minmax(0, 1fr) 64px 44px 56px; }
   .cost-overview > :first-child { grid-column: 1 / -1; }
   .ct-models .ct-row > :nth-child(n + 5) { display: none; }

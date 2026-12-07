@@ -36,6 +36,8 @@ export async function loopWorld(
     isolated?: ReturnType<typeof isolatedRunner>;
     ackAfterMs?: number;
     pauseMs?: number;
+    /** Collects every line the loop logs. */
+    logs?: string[];
     skills?: SkillIndex;
     setupGuide?: SetupGuidePort;
     deploy?: DeployPort;
@@ -61,7 +63,7 @@ export async function loopWorld(
     modules: () => [],
     attests: (c) => c === "attesting",
     now,
-    log: () => undefined,
+    log: (m, f) => void o.logs?.push(`${m} ${JSON.stringify(f ?? {})}`),
     heartbeatMs: o.heartbeatMs ?? 5_000,
     ...(isolated ? { isolated } : {}),
     ...(o.ackAfterMs ? { ackAfterMs: o.ackAfterMs } : {}),

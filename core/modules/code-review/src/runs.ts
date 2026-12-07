@@ -5,12 +5,14 @@
 import { createHash } from "node:crypto";
 import { text, type HostApi, isMap } from "@aidenhq/core-sdk";
 import { LENSES } from "../recipe/catalog.ts";
-import { readConfig } from "./config.ts";
-import { readSetting } from "./settings.ts";
+import { entryOf } from "./config.ts";
+import { loadConfig } from "./settings.ts";
 import { LINE, postOf } from "./post.ts";
 import { isCall, statusCall, type CallEffect } from "./status.ts";
 import { failRun, recordReview, type Tx } from "./state.ts";
 import { toldAsks, type Comment } from "./asks.ts";
+import { CATALOG } from "./catalog.ts";
+import { pendingFiles, setupCall } from "./setup.ts";
 
 const CHECK = "code-review";
 // A run claimed but never given its check (the worker stopped between the two) is claimed again after this long.
@@ -43,12 +45,16 @@ async function specOf(tx: Tx, ctx: HostApi, r: RunRow): Promise<Record<string, s
   const tree = r.number === 0;
   // A PR's base is its base branch, read fresh from the code host when the check is laid: a base merged into since the
   // PR's last event (Ship merging main) still gives the PR's current merge base. The recorded sha serves a PR without one,
-  // or one whose name the feed clipped at 200 characters.
+  // or one whose name the feed clipped at 200 characters. A merged PR's one-off carries the commit it merged onto (the merge
+  // commit's first parent), whose merge base with the head is what the PR changed.
   const base = tree ? r.head : r.base_ref && r.base_ref.length < 200 ? r.base_ref : r.base_sha;
   if (!base) throw new Error("the pull request's base is not known yet: its next event records it");
-  const entry = readConfig(await readSetting(ctx, "code_review")).repos.find((x) => x.repo === r.repo);
+  const entry = entryOf(await loadConfig(ctx), r.repo);
   const target = tree && r.why?.startsWith("audit:") ? r.why.slice("audit:".length) : "";
   const lens = LENSES.find((l) => l === target) ?? "";
+  // deepsec's own spend cap (its catalog option's) and, while a setup PR it opened waits for its merge, that branch's small files.
+  const cap = r.engine === "deepsec" ? CATALOG.find((o) => o.id === target)?.run.max_cost_usd : undefined;
+  const setup = r.engine === "deepsec" ? await pendingFiles(ctx, r.repo) : "{}";
   // The still-open findings of the PR, rechecked by this review.
   // A gating one (important, from a mandatory review that was posted) is always rechecked.
   const open = tree
@@ -62,7 +68,7 @@ async function specOf(tx: Tx, ctx: HostApi, r: RunRow): Promise<Record<string, s
       ).rows;
   return {
     base, run: r.id, incremental_from: base, pr: tree ? "" : String(r.number), target: tree ? "tree" : "pr", option: lens ? "" : target, lens,
-    combo: JSON.stringify({ engine: r.engine, model: r.model, effort: r.effort, ignore: entry?.ignore ?? [], max_nits: entry?.max_nits ?? 5, mandatory: r.mandatory }),
+    combo: JSON.stringify({ engine: r.engine, model: r.model, effort: r.effort, ignore: entry?.ignore ?? [], max_nits: entry?.max_nits ?? 5, mandatory: r.mandatory, ...(cap ? { max_cost_usd: cap } : {}) }), setup_files: setup,
     focus: tree ? "" : r.focus.slice(0, 300), intent: tree ? "" : r.intent.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, " ").slice(0, 2000), threads: "", area: "{}", area_map: "{}", unseen: "{}", ...shards(open),
   };
 }
@@ -73,8 +79,8 @@ type Head = { repo: string; number: number; head: string };
 export async function statusFor(ctx: HostApi, heads: Head[], position: string | undefined): Promise<CallEffect[]> {
   const prs = heads.filter((x) => x.number > 0);
   if (!position || !prs.length) return [];
-  const cfg = readConfig(await readSetting(ctx, "code_review"));
-  return ctx.db.tx(async (tx) => (await Promise.all(prs.map((x) => statusCall(tx, cfg.repos.find((r) => r.repo === x.repo), x, position)))).flat());
+  const cfg = await loadConfig(ctx);
+  return ctx.db.tx(async (tx) => (await Promise.all(prs.map((x) => statusCall(tx, entryOf(cfg, x.repo), x, position)))).flat());
 }
 
 /** Starts every queued run as its check: claimed first, so two workers never start one twice; a run the kernel refuses fails with
@@ -101,7 +107,9 @@ export async function startQueued(ctx: HostApi, position?: string): Promise<{ he
       const started = await ctx.host("checks.run", { check: CHECK, repo: r.repo, sha: r.head, spec });
       if (!isMap(started) || typeof started.id !== "string" || typeof started.hash !== "string") throw new Error("the kernel did not start the check");
       check = { id: started.id, hash: started.hash };
-      await ctx.db.tx((tx) => tx.query("update runs set check_id = $2, check_hash = $3 where id = $1", [r.id, check.id, check.hash]));
+      const linked = await ctx.db.tx((tx) => tx.query("update runs set check_id = $2, check_hash = $3 where id = $1 returning status", [r.id, check.id, check.hash]));
+      // A newer head superseded this run while its box was being laid: nobody will read it, so it stops now.
+      if (linked.rows[0]?.status === "skipped") await ctx.host("checks.stop", { id: check.id });
     } catch (e) {
       await ctx.db.tx((tx) => failRun(tx, r.id, `the review could not start: ${e instanceof Error ? e.message : String(e)}`));
       heads.push(r);
@@ -146,7 +154,12 @@ async function settle(ctx: HostApi, run: { id: string; repo: string; number: num
     // A review that withheld important findings did not finish (recordReview fails it): there is nothing to post.
     return (await tx.query("select status from runs where id = $1", [run.id])).rows[0]?.status === "done";
   });
-  return done ? owedPost(ctx, run.id, position) : [];
+  const owed = done ? await owedPost(ctx, run.id, position) : [];
+  // deepsec set the repository up in this run: its set-up files go up as one setup PR.
+  // Only a deepsec run's `setup` counts: another engine's result carries none.
+  const deepsec = done && run.number === 0 && isMap(review) && review.setup !== undefined && (await ctx.db.tx(async (tx) => (await tx.query("select engine from runs where id = $1", [run.id])).rows[0]?.engine)) === "deepsec";
+  const setup = deepsec && isMap(review) ? await setupCall(ctx, run.repo, review.setup, position) : [];
+  return [...owed, ...setup];
 }
 
 /** The run's one post, owed to the first event that settles it (the claim); a later event, or a start with no event, owes none. */
@@ -169,7 +182,11 @@ export async function onCheckFinished(input: unknown, ctx: HostApi): Promise<(Ca
       // A replay returns what the first delivery did, but never a post whose outcome is already recorded (no second review).
       for (const x of Array.isArray(prior.effects) ? prior.effects.filter(isCall) : []) {
         const run = x.ref?.split(LINE)[0];
-        const settled = (x.tool === "github_pr_review" || x.tool === "github_pr_line_comment") && run !== undefined && (await ctx.db.tx(async (tx) => (await tx.query("select 1 from runs where id = $1 and posted = 'pending'", [run])).rowCount === 0));
+        // A setup request whose outcome the kernel already told (its slot is no longer `asking`) is not sent again.
+        const asked = x.tool === "pr_setup" && x.ref?.startsWith("setup:") ? x.ref.slice("setup:".length) : undefined;
+        const settled = asked !== undefined
+          ? await ctx.db.tx(async (tx) => (await tx.query("select 1 from setups where repo = $1 and answer <> 'asking'", [asked])).rowCount > 0)
+          : (x.tool === "github_pr_review" || x.tool === "github_pr_line_comment") && run !== undefined && (await ctx.db.tx(async (tx) => (await tx.query("select 1 from runs where id = $1 and posted = 'pending'", [run])).rowCount === 0));
         if (!settled) out.push(x);
       }
       continue;

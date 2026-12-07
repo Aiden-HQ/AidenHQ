@@ -36,7 +36,7 @@ import { bindCodeHostFns, bindRepairFn, moduleFacts, securityPrsFrom } from "./c
 import { bindCheckFns, bindLocalRepoFns, type Checks } from "./checks.ts";
 import { registerRunnerOps, startCiRunners } from "./ci-runners.ts";
 
-export { declsOf, type BoardOpts } from "./board.ts";
+export { declsOf, seedProviders, type BoardOpts } from "./board.ts";
 export { todayPort } from "./today.ts";
 export { retireApps, type AppImages } from "./apps.ts";
 export { appImages, BuildFailed, launcherBuilds, type AppImage, type AppSource } from "./app-images.ts";
@@ -108,7 +108,7 @@ type CoreDeps = {
   apps?: Pick<AppsHost, "port" | "images" | "toolsUrl" | "identityKeys" | "appUrl" | "jobs" | "renderImage" | "lookup" | "agentsOrgs">;
   sources?: {
     ws: WorkspaceId;
-    loaded: { module: string; connection: string; decl: unknown; listen?: boolean; webhook?: SourceWebhook; reads?: string[]; summon?: { react?: string | undefined; by_entry?: Record<string, string> | undefined } }[];
+    loaded: { module: string; connection: string; decl: unknown; listen?: boolean; webhook?: SourceWebhook; reads?: string[]; summon?: { react?: string | undefined; by_entry?: Record<string, string> | undefined }; chats?: boolean }[];
     calls: SourceCalls;
     vault: Vault;
   };
@@ -366,7 +366,7 @@ export async function startCore(
   }
   const channels = (): Channel[] =>
     host
-      ? [...host.registry.modules.values()].flatMap((m) => Object.entries(m.manifest.connections ?? {}).flatMap(([connection, c]) => (c.channel ? [{ module: m.name, connection, tool: c.channel.send, silent: c.channel.silent === true, ...(c.channel.typing ? { typing: c.channel.typing } : {}), ...(c.channel.unpaired ? { unpaired: c.channel.unpaired } : {}) }] : [])))
+      ? [...host.registry.modules.values()].flatMap((m) => Object.entries(m.manifest.connections ?? {}).flatMap(([connection, c]) => (c.channel ? [{ module: m.name, connection, tool: c.channel.send, silent: c.channel.silent === true, ...(c.channel.typing ? { typing: c.channel.typing } : {}), ...(c.channel.unpaired ? { unpaired: c.channel.unpaired } : {}), ...(c.channel.by_entry ? { byEntry: c.channel.by_entry } : {}) }] : [])))
       : (deps.notices?.channels ?? []);
   // The runner runs wherever sources can load, even with none loaded yet: a module the owner turns on live brings its own.
   const runSources = srcCfg;
@@ -394,6 +394,12 @@ export async function startCore(
   const systemTools = () => [
     ...startReceipts,
     ...channels().flatMap((c) => [c.tool, c.typing, c.unpaired].flatMap((tool) => (tool ? [{ connection: c.connection, tool }] : []))),
+    // A notice into a thread that came in by another identity sends through that entry's tool (`slack:app:<id>`): the kernel
+    // receipt must name it, or the system write is refused as not allowed.
+    ...channels().flatMap((c) => Object.values(c.byEntry ?? {}).flatMap((ref) => {
+      const dot = ref.indexOf(".");
+      return dot > 0 ? [{ connection: ref.slice(0, dot), tool: ref.slice(dot + 1) }] : [{ connection: c.connection, tool: ref }];
+    })),
   ];
   const summonCheck: SourceCalls["summonCheck"] = runSources ? (...a) => runSources.calls.summonCheck(...a) : async () => {
     throw new Error("no source runs in this build");

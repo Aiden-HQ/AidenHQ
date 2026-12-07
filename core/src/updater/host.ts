@@ -14,6 +14,7 @@ import { seedSecrets } from "./seed.ts";
 import apparmor from "./profiles/aidenhq-kernel.apparmor" with { type: "text" };
 import seccomp from "./profiles/kernel.seccomp" with { type: "text" };
 import computerNetScript from "../../launcher/computer-net.sh" with { type: "text" };
+import { classicTags, imageArchives, mirrorTags } from "./mirror.ts";
 import type { Host } from "./run.ts";
 
 export type Result = { code: number; out: string; err: string };
@@ -25,6 +26,40 @@ export const CI_NET_ENV: Record<string, string> = { NET: "aidenhq-ci", BRIDGE: "
 /** The file that says the CI runners' firewall rule was loaded this boot: the launcher starts a runner only while it exists. */
 const ciFirewallMarker = (paths: Pick<Paths, "run">) => join(paths.run, "firewall", "ci");
 export type Exec = (argv: string[], o?: { stdinFile?: string; stdoutFile?: string; timeoutMs?: number; env?: Record<string, string> }) => Promise<Result>;
+
+/** Stack frames after an error (`    at foo (/x:1:2)`) carry locations, not the cause: the last non-frame line is the message. */
+const withoutStack = (lines: string[]): string => {
+  let end = lines.length;
+  while (end > 1 && /^\s+at\s/.test(lines[end - 1] ?? "")) end--;
+  return lines.slice(0, end).join("\n");
+};
+
+/** The end of a failed command's output for a one-line message: docker pull progress at the start never hides the real cause. */
+export const outputTail = (r: Pick<Result, "out" | "err">, limit = 400): string => {
+  const whole = (r.err.trim() ? r.err : r.out).trim();
+  const text = withoutStack(whole.split("\n")).replace(/\s+/g, " ").trim() || whole.replace(/\s+/g, " ").trim();
+  return text.length > limit ? `…${text.slice(-limit)}` : text;
+};
+
+/** A failed command. The message is one line (the output's end); `detail()` keeps both streams whole for the install log. */
+export class CommandFailed extends Error {
+  readonly what: string;
+  readonly code: number;
+  readonly out: string;
+  readonly err: string;
+  constructor(what: string, r: Result) {
+    super(`${what} failed (exit ${r.code}): ${outputTail(r)}`);
+    this.what = what;
+    this.code = r.code;
+    this.out = r.out.trim();
+    this.err = r.err.trim();
+  }
+  detail(): string {
+    return [`${this.what} failed (exit ${this.code})`, this.err && `stderr:\n${this.err}`, this.out && `stdout:\n${this.out}`].filter(Boolean).join("\n");
+  }
+}
+
+export const failure = (what: string, r: Result): CommandFailed => new CommandFailed(what, r);
 
 export const exec: Exec = async (argv, o = {}) => {
   const stdin = o.stdinFile ? Bun.file(o.stdinFile) : "ignore";
@@ -65,6 +100,10 @@ export type DockerHostOpts = {
   computerNet?: string;
   /** Docker's daemon.json (default /etc/docker/daemon.json). */
   daemonFile?: string;
+  /** An offline install's mirror directory: its `images/*.tar` are loaded and nothing is pulled (mirror.ts). */
+  mirror?: string;
+  /** Bytes of free disk a mirror load must leave (default the health loop's reserve); tests set 0. */
+  mirrorReserve?: number;
   now?(): number;
 } & Pick<Host, "verifyRoute" | "exposeLocal" | "selfReplace">;
 
@@ -135,13 +174,49 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
 
   const ok = async (argv: string[], what: string, x: Parameters<Exec>[1] = {}) => {
     const r = await run(argv, x);
-    if (r.code !== 0) throw new Error(`${what} failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 400)}`);
+    if (r.code !== 0) throw failure(what, r);
     return r;
   };
   // Inside the postgres container, as its own superuser over the local socket: the updater never sees a password.
   // The image's own defaults: the user is POSTGRES_USER (postgres), the database POSTGRES_DB (the user's name).
   const DB = dbName ? `"${dbName}"` : '"${POSTGRES_DB:-${POSTGRES_USER:-postgres}}"';
   const USER = '"${POSTGRES_USER:-postgres}"';
+  // An offline install: the images come from the mirror's archives, and one still missing afterwards is named, never pulled.
+  const fromMirror = async (images: string[]) => {
+    const missing = async () => {
+      const gone: string[] = [];
+      for (const ref of images) if ((await run(["docker", "image", "inspect", ref])).code !== 0) gone.push(ref);
+      return gone;
+    };
+    let gone = await missing();
+    if (gone.length && o.mirror) {
+      const archives = imageArchives(o.mirror);
+      // Room first (a load must not eat the reserve the database needs), and only archives that name nothing but `:mirror` tags: a
+      // load would otherwise move any tag on this host to the archive's image.
+      const need = archives.reduce((n, f) => n + statSync(f).size, 0);
+      // Where image data lands: Docker's root and, with the containerd image store, containerd's own root; the tightest one counts, and a
+      // load needs the archive's bytes again unpacked.
+      const root = (await run(["docker", "info", "-f", "{{.DockerRootDir}}"], { timeoutMs: 15_000 })).out.trim();
+      mkdirSync(paths.data, { recursive: true });
+      const where = [root, "/var/lib/containerd"].filter((d) => d && existsSync(d));
+      for (const dir of where.length ? where : [paths.data]) {
+        const fs = statfsSync(dir);
+        const free = fs.bavail * fs.bsize;
+        const reserve = o.mirrorReserve ?? Math.max(15_000_000_000, Math.ceil((fs.blocks * fs.bsize) / 10));
+        if (free < 2 * need + reserve) throw new Error(`not enough disk under ${dir} to load the mirror's images: ${free} bytes free, ${2 * need} needed (archives, unpacked) plus the ${reserve} reserve`);
+      }
+      for (const archive of archives) {
+        // Both tag lists a loader may read (the containerd store's index.json, the classic loader's manifest.json) must name only mirror tags.
+        const listed = await ok(["tar", "-xOf", archive, "index.json"], `reading ${archive}`);
+        const classic = await run(["tar", "-xOf", archive, "manifest.json"]);
+        const names = [...mirrorTags(listed.out), ...(classic.code === 0 ? classicTags(classic.out) : [])];
+        if (!names.length || names.some((n) => !n.endsWith(":mirror"))) throw new Error(`${archive} names ${names.join(", ") || "no image"}: a mirror archive may carry only <repository>:mirror tags`);
+        await ok(["docker", "load", "-i", archive], `loading ${archive}`);
+      }
+      gone = await missing();
+    }
+    if (gone.length) throw new Error(`the mirror ${o.mirror ?? ""} lacks ${gone.length} image${gone.length === 1 ? "" : "s"}, or this Docker does not keep digest references after a load (it needs the containerd image store, Docker 29's default on a new install): ${gone.join(", ")}`);
+  };
   const inPg = (script: string, what: string, x: Parameters<Exec>[1] = {}) => ok([...compose, "exec", "-T", pgService, "sh", "-c", script], what, x);
 
   // The kernel's profiles are loaded before any `up`: the AppArmor profile (and again by apparmor.service at boot, from
@@ -282,6 +357,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     },
 
     async pull(images) {
+      if (o.mirror) return fromMirror(images);
       for (const image of images) await ok(["docker", "pull", "--quiet", image], `pulling ${image}`);
     },
 
@@ -346,17 +422,18 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
       await render(release, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {});
       await loadProfiles();
       if (s.launcher) await networkUp();
-      await ok([...compose, "up", "-d", "--remove-orphans"], `starting ${release.release}`);
+      await ok([...compose, "up", "-d", ...(o.mirror ? ["--pull", "never"] : []), "--remove-orphans"], `starting ${release.release}`);
     },
 
     /** A clean host (or one whose containers are gone): the compose file written and Postgres running, so the upgrade's preflight can
      * read the schema and size before anything else starts. */
     async bootstrap(release: CoreManifest) {
+      if (o.mirror) await fromMirror(Object.values(release.images));
       const s = await o.state();
       // A host that already has its compose file keeps the running release's definition: only Postgres is brought up from it. The
       // target's topology is published by the upgrade itself, at its start phase.
       if (!existsSync(composeFile)) await render(release, s.exposure, [], s.launcher, s.front);
-      await ok([...compose, "up", "-d", pgService], "starting postgres");
+      await ok([...compose, "up", "-d", ...(o.mirror ? ["--pull", "never"] : []), pgService], "starting postgres");
       await poll("postgres to accept connections", 120_000, async () => (await run([...compose, "exec", "-T", pgService, "pg_isready", "-h", "127.0.0.1"])).code === 0);
     },
 

@@ -78,6 +78,10 @@ export const TaskEdit = z.object({
   // `provider`: the model provider the pick belongs to; on another provider the task runs on its agent's own pick.
   executor: z.object({ model: z.string().min(1).max(200).optional(), effort: z.string().regex(/^[a-z]{1,20}$/).optional(), provider: z.enum(["openrouter", "chatgpt", "claude"]).optional() }).nullable().optional(),
 });
+/** The owner's tasks in the order they are to rank, first on top; `move` first plans one of them (a drop from another column). */
+export const TaskOrder = z.object({ ids: z.array(z.uuid()).min(1).max(1000), move: z.object({ task: z.uuid(), bucket: Bucket, planOn: z.iso.date().nullable().optional(), since: z.iso.date().nullable().optional() }).optional() });
+/** What a `move` replaced (the web's Undo is one more plan with it), or null without one. */
+export const Ordered = z.object({ undo: Planned.shape.undo.nullable() });
 export const TaskMerge = z.object({ into: z.uuid() });
 
 // --- Home (Task 7) ---
@@ -435,7 +439,8 @@ export const AgentPage = z.object({
 });
 export type AgentPage = z.infer<typeof AgentPage>;
 /** `settled`: out of the active list until something is said on it. `current`: the one chat channels land in. */
-export const ChatRow = z.object({ task: TaskRef, open: z.boolean(), settled: z.boolean(), current: z.boolean(), updatedAt: At });
+/** `link`: the chat's own conversation in its source (a Slack thread's permalink), when it has one. */
+export const ChatRow = z.object({ task: TaskRef, open: z.boolean(), settled: z.boolean(), current: z.boolean(), updatedAt: At, link: z.string().nullable() });
 export type ChatRow = z.infer<typeof ChatRow>;
 /** An agent's chats, active before settled, newest first: `currentRow` is the channel chat, `earlier` every other one (side chats are on their task). */
 /** `more`: older chats follow past this page (`offset` in `ChatsPage`). */
@@ -520,6 +525,12 @@ export const LedgerPeriod = z.object({ usd: z.number(), calls: z.number(), prev:
 export const CostLedger = z.object({
   from: At,
   to: At,
+  /** How `series` is cut: by the hour (a slot is the UTC hour, named by the instant it starts, `YYYY-MM-DDTHH:00:00Z`) or the day (`YYYY-MM-DD`, in the owner's zone). */
+  bucket: z.enum(["hour", "day"]),
+  /** The owner's zone: the day a `YYYY-MM-DD` slot is, and how an hour's instant reads on the clock. */
+  zone: z.string(),
+  /** The first and last slot the window touches, cut like `series`: the chart draws every slot between them. */
+  span: z.object({ from: z.string(), to: z.string() }),
   overview: z.object({
     today: LedgerPeriod,
     week: LedgerPeriod,
@@ -536,6 +547,17 @@ export const CostLedger = z.object({
   series: z.array(z.object({ t: z.string(), model: z.string(), usd: z.number(), calls: z.number() })),
 });
 export type CostLedger = z.infer<typeof CostLedger>;
+/** The window of a Costs read: the last `days`, or `from` to `to` (a custom range, at most as long as spend is kept). */
+export const CostsWindow = z.object({ days: z.coerce.number().int().min(1).optional(), from: z.iso.datetime().optional(), to: z.iso.datetime().optional(), bucket: z.enum(["hour", "day"]).optional() });
+/** Where one agent's or model's spend went: split by model (an agent) or by agent (a model), its costliest tasks and runs, and the part no task claims. */
+export const CostTop = z.object({
+  total: LedgerMetrics,
+  split: z.array(LedgerMetrics.extend({ key: z.string(), name: z.string() })),
+  tasks: z.array(z.object({ task: TaskRef, agent: z.string().nullable(), usd: z.number(), calls: z.number() })),
+  runs: z.array(z.object({ run: Id, agent: z.string().nullable(), first: At, usd: z.number(), calls: z.number() })),
+  noTask: z.number(),
+});
+export type CostTop = z.infer<typeof CostTop>;
 
 // --- Flow (journeys only) ---
 export const Journey = z.object({
@@ -560,11 +582,31 @@ export const Lifecycle = z.object({
   name: z.string(),
   label: z.string(),
   open: z.number(),
+  /** Of the open ones, how many are waiting on something now (all of them, not only the rows below). */
+  waiting: z.number(),
   finished: z.number(),
   medianMs: z.number().nullable(),
+  /** The declared steps that took place, each with how many finished and how long they typically took. */
+  steps: z.array(z.object({ name: z.string(), label: z.string(), n: z.number(), medianMs: z.number().nullable() })),
+  /** The declared waits that took place: what items waited on, how many spans ended and how long they typically lasted. */
+  idle: z.array(z.object({ reason: z.string(), label: z.string(), n: z.number(), medianMs: z.number().nullable() })),
   /** In-progress ones first, the oldest start first, then the newest finished; at most 30. */
   /** `id`: stable per source, account and subject (two accounts may ingest one pull request); `subject` is what reads. */
-  rows: z.array(z.object({ id: z.string(), subject: z.string(), title: z.string().nullable(), url: z.string().nullable(), startedAt: At, endedAt: At.nullable() })),
+  rows: z.array(
+    z.object({
+      id: z.string(),
+      subject: z.string(),
+      title: z.string().nullable(),
+      url: z.string().nullable(),
+      startedAt: At,
+      endedAt: At.nullable(),
+      /** Who started it, as the source says: a person, a bot account, or one of our agents (the manifest says how to tell). */
+      author: z.object({ name: z.string(), kind: z.enum(["human", "bot", "agent"]) }).nullable(),
+      /** The item's steps in order (a step ends where the next begins; the last at the end, or still going) and where it waited on something. */
+      steps: z.array(z.object({ name: z.string(), label: z.string(), startedAt: At, endedAt: At.nullable(), rounds: z.number() })),
+      waits: z.array(z.object({ reason: z.string(), label: z.string(), startedAt: At, endedAt: At.nullable() })),
+    }),
+  ),
 });
 export type Lifecycle = z.infer<typeof Lifecycle>;
 export const Flow = z.object({ journeys: z.array(Journey), lifecycles: z.array(Lifecycle) });
@@ -796,6 +838,8 @@ export const ConnectionTile = z.object({
   /** `groups`: optional scope groups Connect may ask for (`granted`: per account, the groups its grant holds, where it records them; `readOnly`: the organisation's read-only app is the client, so none is asked); `many`: Connect may name another account to add. */
   signin: z.object({ id: z.string(), mode: z.enum(["redirect", "device", "qr", "none"]), offer: z.boolean(), phone: z.boolean(), groups: z.array(ScopeGroupView), granted: z.record(z.string(), z.array(z.string())), readOnly: z.boolean(), many: z.boolean() }).nullable(),
   setup: z.object({ flow: z.string(), done: z.boolean() }).nullable(),
+  /** Present when the connection works but a setup step still pairs the owner's own account on it: whether that pairing has landed on `connection`, the attesting one. */
+  pairing: z.object({ paired: z.boolean(), connection: z.string() }).optional(),
   /** The "Ingest everything" toggle (phase 4 reads it). */
   bulkIngest: z.boolean(),
   /** The agents holding any of its tools; `writes` when one of them writes. */
@@ -886,8 +930,10 @@ export const ConnectionTestInput = z.object({ code: z.string().max(4096).optiona
 export const PrimaryInput = z.object({ account: z.string().min(1).max(200) });
 export const DisconnectInput = z.object({ account: z.string().max(200).optional() });
 // A one-time pairing code: the owner sends it from their own account (Telegram's `/start <code>`) within 15 minutes.
-export const PairCode = z.object({ code: z.string(), expires_at: z.string(), link: z.string().optional(), command: z.string().optional() });
-export const OwnerPaired = z.object({ paired: z.boolean(), paired_at: z.string().optional() });
+// `link_label`: the link opens the conversation as it is (it carries no code): the owner sends the code as a message, and the button says this.
+export const PairCode = z.object({ code: z.string(), expires_at: z.string(), link: z.string().optional(), link_label: z.string().optional(), command: z.string().optional() });
+// `stalled`: a code has gone a minute unused; `observed` is what the connection's module can see of why.
+export const OwnerPaired = z.object({ paired: z.boolean(), paired_at: z.string().optional(), stalled: z.object({ observed: z.array(z.string()) }).optional() });
 /** `ended`: a device sign-in attempt that expired or was denied (`problem` says which). */
 export const ConnectionTested = z.object({ state: z.enum(["pending", "connected", "checked", "ended"]), status: z.string().optional(), account: z.string().optional(), problem: z.string().nullable().optional() });
 /**
@@ -898,7 +944,7 @@ export const ConnectionTested = z.object({ state: z.enum(["pending", "connected"
 export const ConnectionSetupFlows = z.object({
   module: z.string(),
   redirect: z.object({ url: z.string(), via: z.enum(["callback", "loopback"]) }).optional(),
-  flows: z.array(z.object({ id: z.string(), label: z.string(), steps: z.array(z.object({ id: z.string(), kind: z.enum(["paste", "choose", "action", "wait"]), title: z.string().optional(), text: z.string().optional(), pairs: z.string().optional(), ask: z.array(z.string()).optional(), secret: z.string().optional(), values: z.array(z.string()).optional() })) })),
+  flows: z.array(z.object({ id: z.string(), label: z.string(), steps: z.array(z.object({ id: z.string(), kind: z.enum(["paste", "choose", "action", "wait"]), title: z.string().optional(), text: z.string().optional(), pairs: z.string().optional(), check: z.array(z.string()).optional(), ask: z.array(z.string()).optional(), secret: z.string().optional(), saved: z.boolean().optional(), values: z.array(z.string()).optional() })) })),
 });
 /** `request`: this press's own id; an action sent again with it runs once. */
 export const ConnectionSetupStep = z.object({ flow: z.string().max(80), step: z.string().max(80), input: z.record(z.string(), z.unknown()).default({}), request: z.string().min(8).max(100).optional() });

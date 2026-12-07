@@ -105,9 +105,9 @@ describe("agent page", () => {
   });
 
   it("Flow's Overview shows a declared journey: how many are in progress or finished, how long they take, and the open ones first", async () => {
-    const lifecycles = [{ module: "github", name: "pull_request", label: "Pull request", open: 1, finished: 2, medianMs: 40 * 60_000, rows: [
-      { id: "github\u0000\u0000acme/api#3", subject: "acme/api#3", title: "Fix the export", url: "https://github.com/acme/api/pull/3", startedAt: new Date(Date.now() - 3 * 3600_000).toISOString(), endedAt: null },
-      { id: "github\u0000\u0000acme/api#1", subject: "acme/api#1", title: null, url: null, startedAt: "2026-12-01T10:00:00Z", endedAt: "2026-12-01T11:00:00Z" },
+    const lifecycles = [{ module: "github", name: "pull_request", label: "Pull request", open: 1, waiting: 0, finished: 2, medianMs: 40 * 60_000, steps: [], idle: [], rows: [
+      { id: "github\u0000\u0000acme/api#3", subject: "acme/api#3", title: "Fix the export", url: "https://github.com/acme/api/pull/3", startedAt: new Date(Date.now() - 3 * 3600_000).toISOString(), endedAt: null, author: null, steps: [], waits: [] },
+      { id: "github\u0000\u0000acme/api#1", subject: "acme/api#1", title: null, url: null, startedAt: "2026-12-01T10:00:00Z", endedAt: "2026-12-01T11:00:00Z", author: null, steps: [], waits: [] },
     ] }];
     kernel((p) => (p.startsWith("/api/flow") ? { journeys: [], lifecycles } : undefined));
     location.hash = "#/agents/flow";
@@ -118,6 +118,39 @@ describe("agent page", () => {
     expect(rows[0]).toContain("In progress for 3h");
     expect(rows[1]).toContain("Finished in 1h");
     expect(el.querySelector<HTMLAnchorElement>(".flow-list a")?.getAttribute("href")).toBe("https://github.com/acme/api/pull/3");
+  });
+
+  it("Flow shows each pull request's step, author and what it waits on, and the Steps dialog draws its steps and waits", async () => {
+    const t = (hoursAgo: number) => new Date(Date.now() - hoursAgo * 3600_000).toISOString();
+    const lifecycles = [{ module: "github", name: "pull_request", label: "Pull request", open: 2, waiting: 1, finished: 0, medianMs: null,
+      steps: [{ name: "open", label: "Open", n: 1, medianMs: 3600_000 }, { name: "ai_review", label: "AI review", n: 1, medianMs: 2 * 3600_000 }],
+      idle: [{ reason: "checks", label: "Waiting on checks", n: 2, medianMs: 3600_000 }],
+      rows: [
+        { id: "a", subject: "acme/api#3", title: "Fix the export", url: null, startedAt: t(5), endedAt: null, author: { name: "aiden-bot", kind: "agent" },
+          steps: [{ name: "open", label: "Open", startedAt: t(5), endedAt: t(4), rounds: 1 }, { name: "ai_review", label: "AI review", startedAt: t(4), endedAt: null, rounds: 2 }],
+          waits: [{ reason: "checks", label: "Waiting on checks", startedAt: t(3), endedAt: null }] },
+        { id: "b", subject: "acme/api#4", title: null, url: null, startedAt: t(1), endedAt: null, author: { name: "dependabot[bot]", kind: "bot" }, steps: [], waits: [] },
+      ] }];
+    kernel((p) => (p.startsWith("/api/flow") ? { journeys: [], lifecycles } : undefined));
+    location.hash = "#/agents/flow";
+    const el = await mount(createElement(FlowView, { onSignIn: () => {} }));
+    expect(el.textContent).toContain("2 in progress (1 waiting)");
+    expect(el.textContent).toContain("Slowest step: AI review, typically 2h.");
+    expect(el.textContent).toContain("Longest wait: waiting on checks, typically 1h.");
+    const rows = [...el.querySelectorAll(".flow-list li")];
+    expect(rows[0]!.textContent).toContain("Agent");
+    expect(rows[0]!.textContent).toContain("AI review · waiting on checks for 3h");
+    expect(rows[1]!.textContent).toContain("Bot");
+    // Only an item with steps or waits has a Steps button.
+    expect(el.querySelectorAll("button[aria-label^='Steps of']")).toHaveLength(1);
+    await act(async () => (el.querySelector("button[aria-label='Steps of acme/api#3']") as HTMLButtonElement).click());
+    const dialog = document.querySelector("dialog")!;
+    expect(dialog.textContent).toContain("Agent: aiden-bot");
+    const lines = [...dialog.querySelectorAll(".flow-wf-row")].map((r) => r.textContent ?? "");
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toMatch(/^Open.*1h$/);
+    expect(lines[1]).toMatch(/^AI review.*4h so far · 2 rounds$/);
+    expect(lines[2]).toMatch(/^Waiting on checks.*3h so far$/);
   });
 
   it("checks parallel jobs before saving", async () => {
@@ -279,7 +312,7 @@ describe("agent page: memory, the week, Pause and stop now", () => {
 
 const metrics = (usd: number) => ({ usd, calls: 10, input: 100, cached: 50, output: 20 });
 const ledger = {
-  from: "2026-11-30T00:00:00Z", to: "2026-12-07T00:00:00Z",
+  from: "2026-11-30T00:00:00Z", to: "2026-12-07T00:00:00Z", bucket: "day" as const, zone: "UTC", span: { from: "2026-12-01", to: "2026-12-06" },
   overview: { today: { usd: 1.5, calls: 3, prev: 3 }, week: { usd: 12, calls: 40, prev: 6 }, month: { usd: 50, calls: 200, prev: null }, limits: { day: { spent: 1.5, cap: 100 }, month: { spent: 50, cap: 100 } }, todayByAgent: [] },
   totals: metrics(12), models: [{ ...metrics(12), model: "openai/gpt-luna-latest" }],
   agents: [{ ...metrics(12), agentId: "id-iris", name: "Iris", model: "openai/gpt-luna-latest", today: 1.5 }],
@@ -305,6 +338,59 @@ describe("Costs", () => {
     await act(async () => ([...el.querySelectorAll("[role=radio], button")].find((b) => b.textContent === "30 days") as HTMLButtonElement).click());
     await settle();
     expect(sent.at(-1)!.path).toBe("/api/costs?days=30");
+  });
+
+  it("reads a custom From and To, and a day's range by the hour, and keeps them in the address", async () => {
+    const sent = kernel((p) => (p.startsWith("/api/costs") ? ledger : undefined));
+    const el = await mount(createElement(CostsView, { onSignIn: () => {} }));
+    await act(async () => ([...el.querySelectorAll("[role=radio], button")].find((b) => b.textContent === "24 hours") as HTMLButtonElement).click());
+    await settle();
+    expect(sent.at(-1)!.path).toBe("/api/costs?days=1");
+    expect(location.hash).toBe("#/agents/costs?range=24h");
+    await act(async () => ([...el.querySelectorAll("[role=radio], button")].find((b) => b.textContent === "By hour") as HTMLButtonElement).click());
+    await settle();
+    expect(sent.at(-1)!.path).toBe("/api/costs?days=1&bucket=hour");
+    await act(async () => ([...el.querySelectorAll("[role=radio], button")].find((b) => b.textContent === "Custom") as HTMLButtonElement).click());
+    await settle();
+    const from = el.querySelector<HTMLInputElement>("input[aria-label='From (UTC)']")!;
+    const to = el.querySelector<HTMLInputElement>("input[aria-label='To (UTC, inclusive)']")!;
+    await typeInto(from, "2026-12-01");
+    await typeInto(to, "2026-12-03");
+    await settle();
+    expect(sent.at(-1)!.path).toBe("/api/costs?from=2026-12-01T00%3A00%3A00.000Z&to=2026-12-04T00%3A00%3A00.000Z");
+    expect(location.hash).toBe("#/agents/costs?range=custom&from=2026-12-01&to=2026-12-03");
+  });
+
+  it("a custom range that is not one asks nothing and says so", async () => {
+    location.hash = "#/agents/costs?range=custom&from=2026-12-05&to=2026-12-01";
+    const sent = kernel((p) => (p.startsWith("/api/costs") ? ledger : undefined));
+    const el = await mount(createElement(CostsView, { onSignIn: () => {} }));
+    expect(sent).toEqual([]);
+    expect(el.querySelector("[role=alert]")?.textContent).toContain("From day");
+  });
+
+  it("an agent or a model picked shows where its money went: by model or agent, top tasks and runs", async () => {
+    const top = { total: metrics(12), split: [{ ...metrics(9), key: "openai/gpt-luna-latest", name: "openai/gpt-luna-latest" }], tasks: [{ task: { id: "t-9", identifier: "WOR-9", title: "Rebuild the digest" }, agent: "Iris", usd: 7.25, calls: 31 }], runs: [{ run: "run-1", agent: "Iris", first: "2026-12-05T08:00:00Z", usd: 4, calls: 9 }], noTask: 2 };
+    location.hash = "#/agents/costs";
+    const sent = kernel((p) => (p.startsWith("/api/costs/top") ? top : p.startsWith("/api/costs") ? ledger : undefined));
+    const el = await mount(createElement(CostsView, { onSignIn: () => {} }));
+    await act(async () => (el.querySelector("[role=row][aria-label^='Iris']") as HTMLButtonElement).click());
+    await settle();
+    // The drill-down reads the window the page shows, not a fresh one.
+    expect(sent.at(-1)!.path).toBe("/api/costs/top?from=2026-11-30T00%3A00%3A00Z&to=2026-12-07T00%3A00%3A00Z&agent=id-iris");
+    const drill = el.querySelector(".cost-drill")!;
+    expect(drill.textContent).toContain("Iris: where the money went");
+    expect(drill.textContent).toContain("By model");
+    expect(drill.querySelector("a[href='#/t/WOR-9']")?.textContent).toContain("Rebuild the digest");
+    expect(drill.querySelector("a[href='#/r/run-1']")).not.toBeNull();
+    expect(drill.textContent).toContain("$2.00 of it came from calls that name no task");
+    expect(location.hash).toContain("agent=id-iris");
+    await act(async () => (el.querySelector("[role=row][aria-label^='gpt-luna-latest']") as HTMLButtonElement).click());
+    await settle();
+    expect(sent.at(-1)!.path).toBe("/api/costs/top?from=2026-11-30T00%3A00%3A00Z&to=2026-12-07T00%3A00%3A00Z&model=openai%2Fgpt-luna-latest");
+    expect(el.querySelector(".cost-drill")?.textContent).toContain("By agent");
+    await act(async () => button(el, "Close").click());
+    expect(el.querySelector(".cost-drill")).toBeNull();
   });
 });
 

@@ -35,6 +35,9 @@ const NO_WORK_RETRIES = 5;
 // The same read made this many times since the last write moves the run to a fresh routing session (and again at each multiple).
 const REROUTE_AFTER = 3;
 const NO_WORK_CONTINUE = "You wrote a message and stopped, but nothing is done: do the work now (run code_session), or close, block or hand off the task, and then report what you did.";
+// A model call the provider refused for its key or sign-in ends the run: waiting five minutes would only repeat it, and the chat would say "working" forever.
+class AuthEnd extends Error {}
+const AUTH_STOPPED = "I couldn't think just now: the model provider didn't accept its key or sign-in. Reconnect it in Settings > Model and provider, then send this again.";
 const NO_WORK_STOPPED = "**Stopped before finishing:** the run stopped after only writing a message, with no code change. Say continue to try again.";
 // A run ending with nothing said, closed or armed, on a task its agent still holds, after a wake or a refused call, goes back
 // once: the follow-up it was woken for, or the one a refused call left, would otherwise be dropped without a word.
@@ -218,6 +221,25 @@ export function createBody(d: BodyDeps): AttemptBody {
             ),
           );
           if ("turn" in out) return out.turn;
+          if (out.paused === "auth") {
+            // Said once an hour on Home (and Get started asks for the model again), and logged for whoever reads the kernel. Journaled, so a replay
+            // of this attempt neither logs nor tells twice.
+            await a.step(`auth-notice:${label}`, async () => {
+              d.log("loop: a model call was refused for its key or sign-in; the run ends", { agent: a.agent, task: a.task, attempt: a.attempt, provider_said: out.message.slice(0, 200) });
+              const hour = d.now().toISOString().slice(0, 13);
+              await store.tx((tx) =>
+                recordNotice(tx, a.ws, {
+                  source: "core",
+                  key: `quota:auth:${hour}`,
+                  actor: { kind: "agent", agent: a.agent, attempt: a.attempt },
+                  task: a.task,
+                  notice: { kind: "alert", text: "Model calls are stopped: the model provider didn't accept its key or sign-in. Reconnect it in Settings > Model and provider." },
+                }),
+              );
+              return true;
+            });
+            throw new AuthEnd(out.message);
+          }
           // A plan or key limit: the owner hears once an hour per kind, and this same call runs again in 5 minutes.
           const hour = d.now().toISOString().slice(0, 13);
           await store.tx((tx) =>
@@ -251,7 +273,12 @@ export function createBody(d: BodyDeps): AttemptBody {
       for (;;) {
         const stalled = progress.check();
         if (stalled) throw new Error(stalled);
-        const turn = await call(label);
+        // A refused key ends the run, keeping a close this run already asked for.
+        const turn = await call(label).catch((e: unknown) => {
+          if (e instanceof AuthEnd) return { ended: { reply: AUTH_STOPPED, ...(close ? { close } : {}) } };
+          throw e;
+        });
+        if ("ended" in turn) return turn.ended;
         const action = next(state, parse(turn, offered));
         switch (action.kind) {
           case "run_tools": {

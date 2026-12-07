@@ -215,9 +215,14 @@ const Connection = z
     returns: z.enum(["trusted", "untrusted"]).default("untrusted"),
     read_hint: z.enum(["trust", "ignore"]).default("trust"),
     attests: z.boolean().optional(),
-    // With `attests`: a read tool that answers `{ link }`, the address the owner opens to send the pairing code from their own account
-    // (Telegram's `https://t.me/<bot>?start=`); the Board shows it with the code appended, and as a QR code.
+    // With `attests`: a read tool (`tool`, or `connection.tool` of another connection of this module) that answers `{ link, label? }`, the
+    // address the owner opens to send the pairing code from their own account. Without a `label` the link is the base the code is
+    // appended to (Telegram's `https://t.me/<bot>?start=`); with one it opens the conversation as it is (the label names the button)
+    // and the owner sends the code as a message (Slack's DM with the bot). The Board shows it as a button and a QR code.
     pair_link: text.optional(),
+    // With `attests`: a read tool (named like `pair_link`) the kernel asks, with `{ since }` (when the code was shown), once a code has
+    // gone a minute unused. It answers `{ observed: string[] }`: what the module can see of why nothing paired, shown on the setup page.
+    pair_stalled: text.optional(),
     // With `attests`: the message the owner sends from their own account to pair, `{code}` filled in (Telegram's `/start {code}`); shown when no link can be made.
     pair_command: text.regex(/\{code\}/).optional(),
     health: z.strictObject({ tool: text, args: z.record(z.string(), z.unknown()).optional() }).optional(),
@@ -240,7 +245,10 @@ const Connection = z
     // `typing`: the tool that shows the owner an answer is being written (no input), sent when a chat run starts on the
     // owner's word from this connection. `unpaired`: the tool that tells a chat that isn't the owner's this channel is
     // private (`{ chat_id }`), sent for each `unpaired` event the connection logs (its module limits how often).
-    channel: z.strictObject({ send: text, silent: z.boolean().optional(), typing: text.optional(), unpaired: text.optional() }).optional(),
+    // `by_entry`: a notice into a thread that came in through another of the module's identities sends through that one
+    // (`slack:app:<id>`: the agent's own app, the only bot in that DM), named `<connection>.<tool>`: it is a write tool of
+    // the module, and its plan routes to the credential that identity's own account names.
+    channel: z.strictObject({ send: text, silent: z.boolean().optional(), typing: text.optional(), unpaired: text.optional(), by_entry: z.record(text, text).optional() }).optional(),
     // A vendor that answers every call with a success status and says in the body whether it acted (Slack's `"ok":
     // true`): a 2xx answer whose body does not match is not proof of delivery, so it is `unknown` unless a `no_effect`
     // entry names it.
@@ -285,7 +293,11 @@ const Connection = z
       const t = c.channel?.[k];
       if (t !== undefined && !write.includes(t)) fail(["channel", k], `channel.${k} ${t} must be a write tool`);
     }
-    if (c.pair_link !== undefined && (c.attests !== true || !read.includes(c.pair_link))) fail(["pair_link"], `pair_link ${c.pair_link} must be a read tool of an attesting connection`);
+    // A bare name is a read tool of this connection; a `connection.tool` one is checked with the module's other connections.
+    for (const k of ["pair_link", "pair_stalled"] as const) {
+      const t = c[k];
+      if (t !== undefined && (c.attests !== true || (!t.includes(".") && !read.includes(t)))) fail([k], `${k} ${t} must be a read tool of an attesting connection`);
+    }
     if (c.health && !read.includes(c.health.tool)) fail(["health", "tool"], `health.tool ${c.health.tool} must be a read tool: the owner's Check runs it`);
   });
 export type Connection = z.infer<typeof Connection>;
@@ -379,6 +391,12 @@ const SetupFlow = z.strictObject({
     text: z.string().min(1).max(6000).optional(),
     // A wait step with `pairs: <attesting connection>` shows that connection's owner pairing: a code to send from the owner's own account (with `pair_link`, its link and QR code); the step ends when the pairing lands.
     pairs: text.optional(),
+    // `pending_on`, with `pairs`: the connection whose tile reads "Finish pairing" until this pairing lands (default: the attesting
+    // connection itself). Slack's owner pairs on the sign-in connection, but it is the bot's tile that waits for the pairing.
+    pending_on: text.optional(),
+    // What the owner can check themselves when nothing has paired after a minute (a list of short lines the module cannot see for them);
+    // shown with what `pair_stalled` observed.
+    check: z.array(text.max(300)).max(8).optional(),
     // An action's inputs the owner types before pressing it (each sent as the press's input under that name).
     ask: z.array(name).max(4).optional(),
     secret: text.optional(), values: z.array(z.string()).optional(), op: text.optional(), /** An action's fixed arguments; the press's own input adds to them. A string `{signin_url}` becomes the board's sign-in address (dropped when the board has no https address). */ args: z.record(z.string(), z.unknown()).optional() })).min(1),
@@ -412,6 +430,9 @@ const SourceEntry = z.strictObject({
   // `by_entry`: the reaction for conversations that came in through a named entry point (Slack's `slack:bot`: the instance's bot
   // received it, so only the bot can react), in place of `react`.
   summon: z.strictObject({ react: text.optional(), by_entry: z.record(text, text).optional() }).optional(),
+  // `chats`: a conversation's messages are one chat with the agent, so each source thread (a Slack thread) opens its own chat
+  // and the answer goes back there. A source without it (mail) files an ordinary task, whatever thread its `resource` names.
+  chats: z.boolean().optional(),
 });
 
 // A module's grant on one connection: `read` (its read tools), `write` (reads and writes) or a list of tools; named and
@@ -502,6 +523,9 @@ const Entry = z.looseObject({ id: name });
 // kernel places it (official modules through the release's foreign runtimes, others through module_services).
 // Core settings a service may read besides its module's own (the kernel fills them for official modules only).
 export const SERVICE_OWNER_SETTINGS: readonly string[] = ["owner_name", "owner_email"];
+/** A service's `when` may test `connected_<connection>`: "true" while that connection (any module's) is connected, else "false", as the host reads it
+ * at each push. A service that only serves a connection (Whisper for the Telegram bot's voice notes) runs only while one exists. */
+export const CONNECTED_KEY = /^connected_([a-z][a-z0-9_]{0,40})$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const SECRET_NAME = /(^|_)(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|CREDENTIALS?)(_|$)/i;
 const Service = z.strictObject({
@@ -627,7 +651,7 @@ const Provides = z.array(z.enum(["publish_facts", "review_gate", "security_prs",
 // Who may publish where, enforced by the kernel over its own tables: work created or held (itself or an ancestor) by an
 // agent granted `holder_tool` publishes only where the install's security fix PRs may go (product-only).
 const PublishScope = z.strictObject({ holder_tool: z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/, "connection.tool") });
-// Keys the module ports (phase 3b) carry until their owners (the code host, the service placement, Flow) replace them.
+// Keys the module ports (phase 3b) carry until their owners (the code host, the service placement) replace them. `journeys` is read by the Board's Flow (board/reads/flow.ts, which skips a malformed one).
 const portShape = { journeys: Later, codehost: Later, isolation: Later };
 const LATER_KEYS = Object.keys({ pages: Pages, ...laterShape, ...portShape });
 
@@ -735,6 +759,14 @@ export const Manifest = z.strictObject({
   // A module is one channel in the owner's `channels` order, so it names one connection to deliver through.
   const channels = Object.entries(m.connections ?? {}).filter(([, c]) => c.channel).map(([n]) => n);
   if (channels.length > 1) fail(["connections", channels[1] ?? ""], "a module has at most one channel connection");
+  // An entry's own transport is a write tool of another connection of the module: it exists, or the module is refused.
+  for (const [c, def] of Object.entries(m.connections ?? {})) {
+    for (const [entry, tool] of Object.entries(def.channel?.by_entry ?? {})) {
+      const dot = tool.indexOf(".");
+      if (dot <= 0) fail(["connections", c, "channel", "by_entry", entry], `${tool} names no connection: write <connection>.<tool>`);
+      else if (!m.connections?.[tool.slice(0, dot)]?.tools.write.includes(tool.slice(dot + 1))) fail(["connections", c, "channel", "by_entry", entry], `${tool} is not a write tool of a connection of this module`);
+    }
+  }
   for (const [id, pg] of Object.entries(m.pages ?? {})) if (!Object.hasOwn(m.connections ?? {}, pg.connection)) fail(["pages", id, "connection"], `page ${id} names ${pg.connection}, which is not one of this module's connections`);
   for (const [key, a] of Object.entries(m.agents ?? {})) {
     if (a.reports_to === key) fail(["agents", key, "reports_to"], "an agent does not report to itself");
@@ -742,9 +774,18 @@ export const Manifest = z.strictObject({
   }
   for (const [fi, f] of (m.setup_flows ?? []).entries())
     for (const [si, st] of f.steps.entries()) {
-      if (st.pairs === undefined) continue;
+      if (st.pairs === undefined) {
+        if (st.pending_on !== undefined || st.check !== undefined) fail(["setup_flows", fi, "steps", si], "pending_on and check belong to a step that pairs");
+        continue;
+      }
       if (st.kind !== "wait") fail(["setup_flows", fi, "steps", si, "pairs"], "pairs is for a wait step");
       else if (m.connections?.[st.pairs]?.attests !== true) fail(["setup_flows", fi, "steps", si, "pairs"], `${st.pairs} must be one of this module's attesting connections`);
+      if (st.pending_on !== undefined && !Object.hasOwn(m.connections ?? {}, st.pending_on)) fail(["setup_flows", fi, "steps", si, "pending_on"], `${st.pending_on} must be one of this module's connections`);
+    }
+  for (const [name, c] of Object.entries(m.connections ?? {}))
+    for (const k of ["pair_link", "pair_stalled"] as const) {
+      const [other, tool] = c[k]?.split(".") ?? [];
+      if (tool !== undefined && !m.connections?.[other ?? ""]?.tools.read.includes(tool)) fail(["connections", name, k], `${k} ${c[k]} must be a read tool of one of this module's connections`);
     }
   const once = (path: string, ids: (string | undefined)[]) => {
     const seen = new Set<string>();
@@ -766,7 +807,7 @@ export const Manifest = z.strictObject({
         if (!m.settings || !Object.hasOwn(m.settings, key)) fail(["services", svc, "env", k], `\${settings.${key}} names no setting of this module: declare it under settings, or write the value`);
       }
     }
-    for (const key of Object.keys(def.when ?? {})) if (!m.settings || !Object.hasOwn(m.settings, key)) fail(["services", svc, "when", key], `${key} names no setting of this module`);
+    for (const key of Object.keys(def.when ?? {})) if (!CONNECTED_KEY.test(key) && (!m.settings || !Object.hasOwn(m.settings, key))) fail(["services", svc, "when", key], `${key} names no setting of this module`);
   }
   for (const [c, def] of Object.entries(m.connections ?? {})) {
     const t = def.transport;
@@ -875,6 +916,10 @@ function tierErrors(m: Manifest, tier: Tier): string[] {
   const errors: string[] = [];
   if (tier !== "official") {
     for (const use of productOnlyUses(m)) errors.push(`${use} is on the product-only list (PRODUCT_ONLY): only an official module may declare it, so remove it`);
+  }
+  // The connection's state is the release's own to read: only an official module's services are placed from it.
+  if (tier !== "official") {
+    for (const [svc, def] of Object.entries(m.services ?? {})) for (const key of Object.keys(def.when ?? {})) if (CONNECTED_KEY.test(key) && !Object.hasOwn(m.settings ?? {}, key)) errors.push(`services.${svc}.when.${key}: a condition on a connection is open to official modules only: use one of this module's own settings`);
   }
   if (tier === "third-party") {
     if (m.agent_skills !== undefined) errors.push("agent_skills is not open to third-party modules: a skill steers an agent, so only the owner's own and official modules add them to other agents");
