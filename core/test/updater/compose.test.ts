@@ -3,7 +3,6 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HEADER, INTERNAL_NETWORK, Paths, provisionPlan, renderCaddy, renderCompose, type Exposure } from "../../src/updater/index.ts";
-import { doorOriginOf } from "../../src/updater/compose.ts";
 import { h, manifest } from "./world.ts";
 
 const exposures: Record<string, Exposure> = {
@@ -232,7 +231,8 @@ test("the release places the CI runners: the launcher gets the release's runner 
 });
 
 test("the module door has one origin per exposure, handed to the kernel and (with Caddy's site) served on 8447 where the board's host name is shared", () => {
-  expect(Object.fromEntries(Object.entries(exposures).map(([k, e]) => [k, doorOriginOf(e)]))).toEqual({
+  const door = (e: Exposure) => render(e).services.kernel?.environment?.AIDENHQ_DOOR_ORIGIN;
+  expect(Object.fromEntries(Object.keys(exposures).map((k) => [k, door(exposures[k]!)]))).toEqual({
     local: "http://localhost:3130",
     // A LAN board is not on loopback, so `localhost` would be the viewer's own machine.
     lan: undefined,
@@ -240,10 +240,6 @@ test("the module door has one origin per exposure, handed to the kernel and (wit
     tailscale: "https://host.tailnet.ts.net:8447",
     cloudflare: "https://door.example.test",
   });
-  for (const [k, e] of Object.entries(exposures)) {
-    const env = render(e).services.kernel?.environment ?? {};
-    expect([k, env.AIDENHQ_DOOR_ORIGIN]).toEqual([k, doorOriginOf(e)]);
-  }
   expect(renderCaddy(exposures.public!)).toContain("https://203.0.113.7:8447 {");
   expect(renderCaddy(exposures.tailscale!)).toContain("https://host.tailnet.ts.net:8447 {\n\timport gate_outside");
   for (const k of ["local", "cloudflare"] as const) expect(renderCaddy(exposures[k]!)).not.toContain("8447");

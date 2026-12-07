@@ -77,6 +77,9 @@ test("with every such module on, each service is placed on its module's network 
   const kernelNets = (t: string) => (doc(t).services.kernel as unknown as { networks: string[] }).networks;
   expect(kernelNets(text)).toEqual(["internal", "mod-monitoring", "mod-primer", "mod-server-manager", "mod-voice"]);
   expect(kernelNets(renderCompose(release, local, { launcher: false }, Paths))).toEqual(kernelNets(text));
+  // A LAN board has no door; Primer still gets a valid base URL (the board's own).
+  const lan = doc(renderCompose(release, { mode: "local", lan: true, ip: "192.168.1.20" }, { launcher: false, foreignEnabled: enabled, foreignEnv: SELF_HOST }, Paths)).services["primer-primer-server"] as unknown as { environment: Record<string, string> };
+  expect(lan.environment.AIDENHQ_APP_URL).toBe("http://192.168.1.20:3121");
   // The gate is on them too, to reach the module door's service (Primer's server).
   if (release.images.gate) expect((doc(text).services.gate as unknown as { networks: string[] }).networks).toEqual(kernelNets(text));
   expect(Object.keys(volumes ?? {})).toContain("primer-db");

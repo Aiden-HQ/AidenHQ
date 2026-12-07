@@ -301,15 +301,15 @@ export function createGate(d: GateDeps): Server {
     if (under(norm, raw, "aidenhq")) {
       // The gate's own paths on an app host: only the visitor's intake, and the kernel names the visitor, never the request's body.
       // The intake is the live app's, never a preview's (unreviewed code).
-      const i = ENCODED.test(raw) || site.parent ? undefined : intakeOf(req.method ?? "", norm.pathname);
+      const i = ENCODED.test(raw) || site.parent || site.module ? undefined : intakeOf(req.method ?? "", norm.pathname);
       if (!i || upgrade) return no(404, "not found");
       if (i.op === "new" && !sameOrigin(req, origin)) return no(403, "forbidden: cross-origin");
       return { intake: { ...i, who: sessions ? { host, session } : { host, email: fe?.email ?? "" } } };
     }
     if ((upgrade || !read) && !sameOrigin(req, origin)) return no(403, "forbidden: cross-origin");
-    const at = Object.hasOwn(t.apps, site.app) ? target(t.apps[site.app]?.address ?? null, d.pool, { service: site.door === true }) : undefined;
+    const at = Object.hasOwn(t.apps, site.app) ? target(t.apps[site.app]?.address ?? null, d.pool, { service: site.module === true }) : undefined;
     if (!at) return no(503, "unavailable: this app isn't running");
-    return { pass: { app: site.app, at, token: await signFor(site.app, who, idp), host, proto: new URL(origin).protocol.replace(":", ""), ...(t.identity ? { strip: t.identity.header } : {}) } };
+    return { pass: { app: site.app, at, token: await signFor(site.app, who, idp), host: new URL(origin).host, proto: new URL(origin).protocol.replace(":", ""), ...(t.identity ? { strip: t.identity.header } : {}) } };
   }
 
   // <app>.app-session.internal: the owner's own Claude, relayed by the kernel; the session token names the person and role.

@@ -1,7 +1,6 @@
 // The rendered compose file (plan p7 Task 3): the one topology a release runs. It holds only image digests, exposure ports and the
 // paths below, never a setting (spec 4.7); rendering twice with the same input is byte-identical. The body is JSON, which is valid
 // YAML, so the output has one stable shape and the updater needs no YAML library.
-import { SERVICE_DOOR_SETTING } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { CoreManifest } from "./decide.ts";
 import { isModuleServices, moduleNetwork, renderModuleServices, vaultFiles } from "./module-services.ts";
@@ -38,6 +37,8 @@ const BOARD_PORT = 3121;
 const APPS_PORT = 3130;
 /** The module door's port on the board's own host name, in public and tailscale (cloudflare's door is its own name; local's is the gate's port). */
 export const DOOR_PORT = 8447;
+/** `${settings.door_url}` in a module service's environment: filled here from the exposure (the SDK's SERVICE_DOOR_SETTING; the updater imports no SDK). */
+const DOOR_SETTING = "door_url";
 const KERNEL_PORT = 3000;
 // The computers network's gateway: where the launcher binds its box listener (core/launcher/computer-net.sh's host-network route).
 const BOX_GATEWAY = "10.231.10.1";
@@ -319,7 +320,7 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
   for (const name of [...(o.foreignEnabled ?? [])].sort()) {
     if (name in services || RESERVED.has(name)) throw new Error(`foreign module ${name} would replace the release's own service ${name}`);
     if (isModuleServices(m.foreign[name])) {
-      const r = renderModuleServices(m, name, { ...(o.foreignEnv?.[name] ?? {}), [SERVICE_DOOR_SETTING]: doorOriginOf(e) ?? "" }, paths, log);
+      const r = renderModuleServices(m, name, { ...(o.foreignEnv?.[name] ?? {}), [DOOR_SETTING]: doorOriginOf(e) ?? originOf(e) }, paths, log);
       for (const [k, svc] of Object.entries(r.services)) {
         if (k in services || RESERVED.has(k)) throw new Error(`foreign module ${name}'s service ${k} would replace the release's own service ${k}`);
         services[k] = svc;

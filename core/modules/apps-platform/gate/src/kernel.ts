@@ -13,7 +13,7 @@ const WHO_MS = 5000;
 const WHO_MAX = 1000;
 
 // `parent`: a pull request preview's host, opened with its parent app's access.
-const Site = z.object({ app: z.string(), origin: z.string(), aud: z.string().optional(), door: z.literal(true).optional(), parent: z.string().optional() });
+const Site = z.object({ app: z.string(), origin: z.string(), aud: z.string().optional(), door: z.literal(true).optional(), module: z.literal(true).optional(), parent: z.string().optional() });
 export const Table = z.object({
   login: z.enum(["password", "access", "header-jwt"]),
   signin: z.string(),
