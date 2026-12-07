@@ -92,8 +92,9 @@ export type ModuleHost = {
   skills(): SkillIndex;
   // Publishes one module revision's rows (the loader's entry on `module.changed`) against the loaded modules.
   publish(m: LoadedModule): Promise<{ ok: true } | { refused: string }>;
-  // Converges the running modules on their rows after a `module` revision; answers the modules it started or stopped.
-  converge(): Promise<string[]>;
+  // Converges the running modules on their rows after a `module` revision: the modules it started or stopped, and
+  // whether any failed and waits to be tried again.
+  converge(): Promise<{ changed: string[]; retry: boolean }>;
   workers: Workers;
   // The sandbox module code runs in, with the bwrap form its probe chose, or why none could start.
   sandbox: string;
@@ -379,7 +380,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
           console.error(`modhost: module ${m.name} did not start; it is tried again`, err);
         }
       }
-      return changed;
+      return { changed, retry: retry.size > 0 };
     });
     converging = run.catch(() => undefined);
     return run;

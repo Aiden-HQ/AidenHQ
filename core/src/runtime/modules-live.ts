@@ -9,6 +9,8 @@ import type { Store } from "../store/index.ts";
  * started or stopped. One pass at a time; the first runs as soon as the listener is up, so nothing saved during the
  * load is missed. `close` waits for the pass in flight.
  */
+const RETRY_MS = 2_000;
+
 export async function startModuleConvergence(store: Store, host: ModuleHost, changed: (modules: string[]) => Promise<void>) {
   let running: Promise<void> = Promise.resolve();
   let closed = false;
@@ -16,7 +18,10 @@ export async function startModuleConvergence(store: Store, host: ModuleHost, cha
   const owed = new Set<string>();
   const pass = async () => {
     if (closed) return;
-    for (const n of await host.converge()) owed.add(n);
+    const r = await host.converge();
+    for (const n of r.changed) owed.add(n);
+    // A module that failed (another kernel process publishing it at the same moment) is tried again shortly.
+    if (r.retry) setTimeout(() => void kick(), RETRY_MS).unref();
     if (!owed.size) return;
     const names = [...owed];
     await changed(names);
