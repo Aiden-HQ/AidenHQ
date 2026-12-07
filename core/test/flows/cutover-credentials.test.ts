@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { connectionsFor, credentialsCheck, importLegacy, verifyImport } from "../../src/cutover/index.ts";
 import { connectionDir, type NetPolicy } from "../../src/modhost/index.ts";
-import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
+import { createSettings, NO_MODULES, urlProblem } from "../../src/settings/index.ts";
 import { credentialsPort, manifestOf } from "../cutover-credentials.ts";
 import { EVENTS as KERNEL_EVENTS, importedWorld, KERNEL, type Imported } from "../cutover-world.ts";
 
@@ -199,6 +199,84 @@ describe("carrying legacy's sign-ins", () => {
     await importLegacy(i.w.core.store, i.owner, i.src, "tail", { now: () => new Date(), settings, only: ["credentials"], legacyVault: dir, vault: i.vault, credentials: port });
     expect(values.get("glean_mcp_url")).toBe("https://co.glean.example/mcp/default");
     expect(tokenOf(i, "glean", "default")).toMatchObject({ endpoint: "https://co.glean.example/mcp/default", resource: "https://co.glean.example/mcp/default" });
+    expect(await i.q("select ref from cutover.report where kind = 'connection'")).toEqual([]);
+  });
+});
+
+describe("a sign-in made at another address", () => {
+  const CLICKHOUSE = manifestOf(`
+protocol: 2
+name: clickhouse
+title: ClickHouse
+description: test
+connections:
+  clickhouse:
+    transport: { kind: mcp, url: "\${settings.clickhouse_mcp_url}", auth: { oauth: { register: dynamic, scopes: { always: [] } } } }
+    tools: { read: [], write: [], destructive: [] }
+settings:
+  clickhouse_mcp_url: { title: ClickHouse MCP address, default: "https://mcp.clickhouse.cloud/mcp", type: url, host: "*.clickhouse.cloud" }
+`);
+  const PRIMER = manifestOf(`
+protocol: 2
+name: primer
+title: Primer
+description: test
+connections:
+  primer:
+    transport: { kind: mcp, url: "\${settings.primer_mcp_url}", auth: { oauth: { register: dynamic, scopes: { always: [] } } } }
+    tools: { read: [], write: [], destructive: [] }
+settings:
+  primer_mcp_url: { title: Primer MCP address, required: true, type: url }
+`);
+  // The settings as the step uses them, over a map the port's registry reads; a refusal is the real URL rule's.
+  const settingsOver = (values: Map<string, unknown>, host: Record<string, string | undefined>) =>
+    // as: the two calls `saveIfDiffers` makes.
+    ({
+      read: async (_ws: unknown, subjects: { key: string }[]) => subjects.map((x) => ({ value: values.get(x.key) ?? "", rev: 0 })),
+      save: async (_ws: unknown, b: { changes: { subject: { key: string }; value: unknown }[] }) => {
+        const c = b.changes[0]!;
+        const why = urlProblem(c.value, host[c.subject.key]);
+        if (why) return { kind: "refused", why };
+        values.set(c.subject.key, c.value);
+        return {};
+      },
+    }) as unknown as ReturnType<typeof createSettings>;
+
+  async function run(files: Record<string, string>, values: Map<string, unknown>) {
+    open = await importedWorld();
+    const i = open;
+    const dir = mkdtempSync(join(tmpdir(), "legacy-vault-"));
+    for (const [rel, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, rel)), { recursive: true });
+      writeFileSync(join(dir, rel), text);
+    }
+    const port = await credentialsPort({ store: i.w.core.store, ws: i.w.ws, vault: i.vault, manifests: [CLICKHOUSE, PRIMER], settings: values });
+    await importLegacy(i.w.core.store, i.owner, i.src, "tail", { now: () => new Date(), settings: settingsOver(values, { clickhouse_mcp_url: "*.clickhouse.cloud" }), only: ["credentials"], legacyVault: dir, vault: i.vault, credentials: port });
+    return i;
+  }
+
+  test("the address legacy used becomes the setting, and the token goes there instead of being named to connect again", async () => {
+    const values = new Map<string, unknown>([["clickhouse_mcp_url", "https://mcp.clickhouse.cloud/mcp"]]);
+    const i = await run({ "modules/connections/clickhouse/token.json": token({ endpoint: "https://eu.mcp.clickhouse.cloud/mcp", resource: "https://eu.mcp.clickhouse.cloud/mcp" }) }, values);
+    expect(values.get("clickhouse_mcp_url")).toBe("https://eu.mcp.clickhouse.cloud/mcp");
+    expect(tokenOf(i, "clickhouse", "default")).toMatchObject({ access_token: `at-${SECRET}`, endpoint: "https://eu.mcp.clickhouse.cloud/mcp" });
+    expect(await i.q("select ref from cutover.report where kind = 'connection'")).toEqual([]);
+  });
+
+  test("an address the setting refuses stays unsaved, and the sign-in is named to connect again with why", async () => {
+    const values = new Map<string, unknown>([["clickhouse_mcp_url", "https://mcp.clickhouse.cloud/mcp"]]);
+    const i = await run({ "modules/connections/clickhouse/token.json": token({ endpoint: "https://elsewhere.example/mcp" }) }, values);
+    expect(values.get("clickhouse_mcp_url")).toBe("https://mcp.clickhouse.cloud/mcp");
+    expect(tokenOf(i, "clickhouse", "default")).toBeNull();
+    const [row] = await i.q("select why from cutover.report where kind = 'connection' and ref = 'clickhouse/default'");
+    expect(String(row?.why)).toContain("its sign-in is for https://elsewhere.example/mcp; the new connection reads https://mcp.clickhouse.cloud/mcp (setting clickhouse_mcp_url would not take it: the host must be a clickhouse.cloud address");
+  });
+
+  test("a connection with no address yet takes the one its sign-in was made at", async () => {
+    const values = new Map<string, unknown>();
+    const i = await run({ "modules/connections/primer/token.json": token({ endpoint: "https://primer.example.com/mcp" }) }, values);
+    expect(values.get("primer_mcp_url")).toBe("https://primer.example.com/mcp");
+    expect(tokenOf(i, "primer", "default")).toMatchObject({ access_token: `at-${SECRET}`, endpoint: "https://primer.example.com/mcp" });
     expect(await i.q("select ref from cutover.report where kind = 'connection'")).toEqual([]);
   });
 });

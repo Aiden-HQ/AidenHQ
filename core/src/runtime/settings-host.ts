@@ -18,7 +18,7 @@ const Read = z.strictObject({ keys: z.array(z.string().min(1)).max(100) });
 const Save = z.strictObject({ changes: z.array(z.strictObject({ key: z.string().min(1), value: z.unknown(), base: z.number().int().min(0).optional() })).min(1).max(50) });
 
 
-function factsOf(m: LoadedModule): ModuleFacts {
+export function factsOf(m: LoadedModule): ModuleFacts {
   const connections = Object.entries(m.manifest.connections ?? {});
   return {
     name: m.name,
@@ -27,7 +27,8 @@ function factsOf(m: LoadedModule): ModuleFacts {
     settings: m.manifest.settings ?? {},
     writeTools: connections.flatMap(([c, d]) => [...d.tools.write, ...(d.tools.destructive ?? [])].map((t) => `${c}.${t}`)),
     safeguard: m.manifest.provides !== undefined,
-    foreign: m.manifest.services !== undefined,
+    // An adapter's connection runs in the release's own container for the module (`foreign` in the release manifest), as a service of its own does.
+    foreign: m.manifest.services !== undefined || Object.values(m.manifest.connections ?? {}).some((c) => c.transport.kind === "adapter"),
     serviceSettings: serviceSettings(m.manifest.services),
     validates: m.bundle !== undefined,
     // Every secret the owner may paste: shapes come from the host-bound declarations.

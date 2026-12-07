@@ -81,13 +81,34 @@ const Foreign = z.strictObject({
   image: z.string(),
   // A foreign-runtime adapter (Telegram, WhatsApp): `adapter` is the kernel's transport service name (its bearer file is named after
   // it) and `secrets` the vault files it reads. The updater, never the fragment, sets its environment and mounts only those files.
-  adapter: z.strictObject({ service: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/), secrets: z.array(z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/)).default([]), generated: z.array(z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/)).default([]) }).optional(),
+  // `legacy`: where the legacy install kept this adapter's session (`dir` under its data directory, the `copy` entries inside it), which a
+  // cutover carries into the adapter's `/data` so the owner pairs nothing again (cutover-core `carryAdapters`).
+  adapter: z.strictObject({
+    service: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
+    secrets: z.array(z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/)).default([]),
+    generated: z.array(z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/)).default([]),
+    legacy: z.strictObject({ dir: z.string().regex(/^[a-z0-9][a-z0-9_-]*(\/[a-z0-9][a-z0-9_-]*)*$/), copy: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*$/)).min(1) }).optional(),
+  }).optional(),
   service: z.strictObject({
     command: z.array(z.string()).optional(),
     volumes: z.array(z.string()).optional(),
   }),
 });
+/** The adapters a release ships, by module: what the cutover carries from legacy and the compose service it lands in. */
+export function adaptersOf(m: CoreManifest): { module: string; image: string; service: string; secrets: string[]; generated: string[]; legacy?: { dir: string; copy: string[] } | undefined }[] {
+  const out: ReturnType<typeof adaptersOf> = [];
+  for (const [module, raw] of Object.entries(m.foreign).sort(([a], [b]) => a.localeCompare(b))) {
+    const f = Foreign.safeParse(raw);
+    if (f.success && f.data.adapter) out.push({ module, image: f.data.image, ...f.data.adapter });
+  }
+  return out;
+}
+/** The named volume compose creates for an adapter module's `/data`. */
+export const adapterVolume = (module: string) => `${PROJECT}_${module}-data`;
 const VOLUME = /^([a-z][a-z0-9-]{0,40}):(\/[A-Za-z0-9._/-]*)(:ro)?$/;
+
+/** Where the kernel's vault holds a secret the owner pastes for a module (`writeSecret`): the adapter's mount of it. */
+const pastedPath = (module: string, secret: string) => `secrets/${module}/${secret}`;
 
 /** What `aidenhq provision` must create before `up`: the gate's files (a release with a gate image) and each enabled adapter's service. */
 export function provisionPlan(m: CoreManifest, foreignEnabled: string[]): { gate: boolean; adapters: string[] } {
@@ -95,7 +116,8 @@ export function provisionPlan(m: CoreManifest, foreignEnabled: string[]): { gate
   const adapters: string[] = [];
   for (const name of foreignEnabled) {
     const f = Foreign.safeParse(m.foreign[name]);
-    if (f.success && f.data.adapter) adapters.push(`${f.data.adapter.service}:${f.data.adapter.secrets.join(",")}:${f.data.adapter.generated.join(",")}`);
+    // The pasted ones are the vault's `secrets/<module>/<name>` (where the board's paste writes them), the generated ones flat.
+    if (f.success && f.data.adapter) adapters.push(`${f.data.adapter.service}:${f.data.adapter.secrets.map((s) => pastedPath(name, s)).join(",")}:${f.data.adapter.generated.join(",")}`);
   }
   return { gate: Boolean(m.images.gate), adapters: adapters.sort() };
 }
@@ -119,9 +141,10 @@ function foreignService(m: CoreManifest, name: string, paths: Paths, workspace: 
   if (a && !workspace) throw new Error(`adapter module ${name} needs the install's workspace id, which the database does not have yet`);
   // The adapter's files: its own bearer and the kernel's public send key (made by `aidenhq provision` before `up`), plus the secrets
   // its manifest names, each a single read-only file; the vault's other files never reach it.
-  const files = a ? [`adapter_${a.service}_key`, "send_auth_key.pub", ...a.secrets, ...a.generated] : [];
+  // Each pasted secret is mounted from where the kernel writes it (`secrets/<module>/<name>`), under its own name.
+  const files: [string, string][] = a ? [[`adapter_${a.service}_key`, `adapter_${a.service}_key`], ["send_auth_key.pub", "send_auth_key.pub"], ...a.secrets.map((x): [string, string] => [pastedPath(name, x), x]), ...a.generated.map((x): [string, string] => [x, x])] : [];
   if (a) {
-    for (const f2 of files) volumes.push(`${paths.secrets}/${f2}:/run/secrets/${f2}:ro`);
+    for (const [from, as] of files) volumes.push(`${paths.secrets}/${from}:/run/secrets/${as}:ro`);
     volumes.push(`${name}-data:/data`);
     named.push(`${name}-data`);
   }
