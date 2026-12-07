@@ -112,6 +112,13 @@ test("task_block waits on tasks and resumes by itself once the last one closes; 
   expect((await l.q("select count(*)::int as n from core.task_blockers where task_id = $1", [task]))[0]?.n).toBe(2);
   // A blocker can't wait on the task it blocks.
   expect(await l.tx((x) => block(x, a, [task], { actor: l.owner, authority: "owner" }))).toMatchObject({ code: "cycle" });
+  // A wait keeps the least authority any of its blocks had, whichever blocker closes first.
+  const c = await agentTask(l, helper, { title: "c" });
+  await l.settled(c);
+  await l.tx((x) => block(x, c, [a], { actor: l.owner, authority: "owner" }));
+  await l.tx((x) => block(x, c, [b], { actor: l.owner, authority: "external" }));
+  expect(await l.q("select distinct authority from core.task_blockers where task_id = $1", [c])).toEqual([{ authority: "external" }]);
+  await l.tx((x) => close(x, c, "cancelled", l.owner));
 
   const runs = (await l.attempts(task)).length;
   await l.tx((x) => close(x, a, "done", l.owner));

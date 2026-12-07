@@ -345,6 +345,11 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
           if (!t || closed(t)) return refused("unknown_task", "no such open task");
           // Another task than this run's is only a part of yours: a run hands back no one else's work.
           if (t.id !== a.task && t.assignee_agent_id !== a.agent) return refused("not_yours", "you hand back this task or a part of yours");
+          // A part whose own run already waits on an answer keeps that wait: its run asks the owner itself.
+          if (t.id !== a.task) {
+            const live = await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and waiting_on ? 'run' for no key update", [ws, t.id]);
+            if (live.rowCount) return refused("already_waiting", `task #${t.number} already waits on an answer`);
+          }
           const parent = t.parent_id ? await infoById(w.tx, ws, t.parent_id) : undefined;
           const ownerFiled = t.created_by.kind === "user" || (t.created_by.kind === "connector" && t.created_by.attestedOwner);
           // The owner's own task goes back to them.
