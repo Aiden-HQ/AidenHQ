@@ -8,7 +8,7 @@ import { createAgent, importHistory, type HistoricalAttachment, type HistoricalC
 import { agentKey, commentAuthor, IMPORTED_ATTEMPT, legacyAgentKey, openOwnerWait, parentsFirst, taskStatus, type LegacyFact } from "./decide.ts";
 import { KIND, listed, mapped, upsertMapped } from "./idmap.ts";
 import type { Counts, ImportStep, StepCtx } from "./step.ts";
-import { withSqlite } from "./legacy.ts";
+import { legacyTime, withSqlite } from "./legacy.ts";
 
 // Paperclip's agents, issues, comments and attachments (plan "Legacy store mapping", Decisions 9 and 10), read from the
 // `cutover_pc` snapshot and written as history through `work.importHistory`. Only the instance's own company is
@@ -114,7 +114,19 @@ const Fact = z.object({ seq: z.number(), type: z.string(), subject: z.string(), 
 const PcUser = z.object({ id: z.string(), email: z.string() });
 const Owner = z.object({ id: UserId, email: z.string() });
 
+// A chat is a Paperclip issue labelled `chat`; its agent is the assignee, else the marker the board wrote at its end.
+const CHAT_LABEL = "chat";
+const CHAT_AGENT = /\n\n<!-- aidenhq-chat-agent:([A-Za-z0-9_-]+) -->\s*$/;
+const BOARD = "data/board/board.sqlite";
+const Settled = z.object({ issue_id: z.string(), at: legacyTime });
+const Chatted = z.object({ issue_id: z.string() });
+
+/** The newest word on an issue, as the legacy Board's `stillSettled` read it: a settlement older than that no longer holds. */
+const lastActivity = (issue: Issue, comments: { at: Date }[]) => new Date(Math.max(issue.updated_at.getTime(), ...comments.map((c) => c.at.getTime())));
+
 const MEETING_ACTION = /<!-- (?:merged-)?source:meeting:(\S+?):action:([0-9a-f]+) -->/g;
+/** The task `ensureLogTasks` filed for an app: the apps platform's import finds it by the marker `app-task:<name>`. */
+const APP_TASK = /<!-- source:app-task:(\S+?) -->/g;
 
 /** Paperclip issues with their threads and attachments → `core.tasks` through `work.importHistory`, numbers kept. */
 async function importTasks(ctx: StepCtx): Promise<Counts> {
@@ -139,6 +151,12 @@ async function importTasks(ctx: StepCtx): Promise<Counts> {
     const db = dbs.get("data/kernel/kernel.db");
     if (!db) return [];
     return db.rows(Fact, "select seq, type, subject, task, at, actor, data from facts where type in ('work.waiting', 'work.resumed', 'task.commented', 'task.status_changed')");
+  });
+  // Which issues are chats, and when the owner settled each (the board's own table).
+  const chats = new Set((await pcRows(ctx, Chatted, `select il.issue_id::text from {pc}.issue_labels il join {pc}.labels l on l.id = il.label_id where l.name = $1`, [CHAT_LABEL])).map((r) => r.issue_id));
+  const settledAt = await withSqlite(ctx.src.root, [BOARD], async (dbs) => {
+    const rows = dbs.get(BOARD)?.rows(Settled, "select issue_id, at from settled where kind = 'chat'") ?? [];
+    return new Map(rows.map((r) => [r.issue_id, r.at]));
   });
   const facts: LegacyFact[] = waits.map((f) => ({ ...f, data: safeJson(f.data) }));
   const factsByTask = new Map<string, LegacyFact[]>();
@@ -225,6 +243,23 @@ async function importTasks(ctx: StepCtx): Promise<Counts> {
       comments.push({ ref: `reassigned:${issue.id}`, body: note, by: { kind: "system" }, authority: "external", at: ctx.now() });
       await listed(tx, ws, ctx.stage, { kind: "task", ref: ref(issue), why: `reassigned: assignee retired, moved to ${CHIEF}` });
     }
+    // A chat belongs to an agent: the assignee, else (handed back to the owner) the marker's. An open chat is held by its agent, so the
+    // owner's next message reaches it.
+    let chat: AgentId | undefined;
+    const settled = settledAt.get(issue.id);
+    if (chats.has(issue.id)) {
+      const marked = CHAT_AGENT.exec(issue.description ?? "")?.[1];
+      chat = "agent" in assignee ? assignee.agent : marked ? agentOf(marked) : undefined;
+      // Handed back to the owner: the agent holds it again (a message sent in it, even in a finished chat, reaches that agent); an open one
+      // whose agent is retired goes to the chief of staff.
+      if (!("agent" in assignee)) {
+        const held = chat && (status !== "open" || (await enabled(tx, ws, chat))) ? chat : status === "open" ? (await agentByKey(tx, ws, CHIEF))?.id : undefined;
+        if (status === "open" && !held) throw new Error(`the open chat has no enabled agent or ${CHIEF} to hold it`);
+        chat = held;
+        if (held) assignee = { agent: held };
+      }
+      if (!chat) await listed(tx, ws, ctx.stage, { kind: "chat", ref: ref(issue), why: "imported as a task: its agent is not in the new core" });
+    }
     const parent = issue.parent_id ? await mapped(tx, ws, KIND.task, issue.parent_id) : undefined;
     if (issue.project && !projects.has(issue.project))
       await listed(tx, ws, ctx.stage, { kind: "task.project", ref: ref(issue), why: `project "${issue.project}" has no core.projects row; imported without a project` });
@@ -244,12 +279,15 @@ async function importTasks(ctx: StepCtx): Promise<Counts> {
       updatedAt: issue.updated_at,
       comments,
       attachments,
+      ...(chat ? { chat, ...(settled && settled >= lastActivity(issue, comments) ? { settledAt: settled } : {}) } : {}),
     } satisfies Omit<HistoricalTask, "status">;
     const h: HistoricalTask = wait ? { ...base, status: "waiting_owner", waitingOn: { kind: "reply", requester: await askerOf(tx, ws, wait.asker), question: wait.question, at: wait.at } } : { ...base, status };
     const { task, refs } = await importHistory(tx, ws, h);
     // A meeting action filed by legacy carries `<!-- source:meeting:<event>:action:<key> -->` (`merged-source:` on a survivor of a merge); Meetings now marks it `meeting:<event>:<key>`.
     for (const m of (issue.description ?? "").matchAll(MEETING_ACTION))
       await tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [ws, `meeting:${m[1]}:${m[2]}`, task]);
+    for (const m of (issue.description ?? "").matchAll(APP_TASK))
+      await tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [ws, `app-task:${m[1]}`, task]);
     // This runs once per task, inside the task's own idmap upsert, so its comments and attachments are new here too.
     await mapAll(tx, ws, KIND.comment, legacy, refs);
     await mapAll(tx, ws, KIND.attachment, files.map((a) => a.id), refs);

@@ -10,6 +10,7 @@ import { useEvents } from "./events";
 import type { C, Of } from "./kernel";
 import type { AgentTab } from "./AgentPage";
 import type { ModuleTab } from "./ModulePage";
+import { NATIVE_PAGES } from "./modules/apps-platform/data";
 import { QUERIES, VIEW_CHUNKS, hashPath, useQuery } from "./queries";
 import { HomeView } from "./Home";
 import { BriefDrawer } from "./Brief";
@@ -28,6 +29,7 @@ import { dayOf } from "./own-tasks";
 import { Icon } from "./ui/icons";
 import { Banner, Button, EmptyState } from "./ui";
 import { accountApi } from "./kernel-account";
+import { keepDeviceKey } from "./phone";
 import { setBoardTimezone } from "./ui/TaskState";
 import "./shell.css";
 
@@ -42,6 +44,7 @@ const AgentPage = lazy(() => VIEW_CHUNKS.agentPage().then((m) => ({ default: m.A
 const ModulePage = lazy(() => VIEW_CHUNKS.modulePage().then((m) => ({ default: m.ModulePage })));
 const RunPage = lazy(() => VIEW_CHUNKS.run().then((m) => ({ default: m.RunPage })));
 const ModuleView = lazy(() => VIEW_CHUNKS.moduleView().then((m) => ({ default: m.ModuleView })));
+const AppsPage = lazy(() => VIEW_CHUNKS.appsPage().then((m) => ({ default: m.AppsPage })));
 const DesignView = lazy(() => VIEW_CHUNKS.design().then((m) => ({ default: m.DesignView })));
 const TeamView = lazy(() => VIEW_CHUNKS.teammates().then((m) => ({ default: m.TeamView })));
 const TeammateView = lazy(() => VIEW_CHUNKS.teammate().then((m) => ({ default: m.TeammateView })));
@@ -95,6 +98,10 @@ const AGENT_PAGES = "all|hire|modules|library|costs|flow|decisions|m|t";
  * the row drops it. `#/t/`, `#/approvals/` and `#/r/` never move: agents' messages link them.
  */
 export const MOVED: { from: RegExp; to: (m: RegExpExecArray) => string; dropQuery?: true }[] = [
+  // The Apps page is a module page now (modules/apps-platform), with the Studio of an app and of a teammate being hired under it.
+  { from: /^team\/hire\/([a-z0-9-]{1,64})$/, to: (m) => `agents/m/apps/hire/${m[1]}`, dropQuery: true },
+  { from: /^apps$/, to: () => "agents/m/apps", dropQuery: true },
+  { from: /^apps\/([a-z0-9-]{1,40})$/, to: (m) => `agents/m/apps/${m[1]}`, dropQuery: true },
   { from: /^team\/agents\/([a-z0-9-]+)(\/[a-z]+)?$/, to: (m) => `agents/all/${m[1]}${m[2] ?? ""}` },
   { from: /^team\/agents$/, to: () => "agents/all" },
   { from: new RegExp(`^team/(?!(?:agents|${AGENT_PAGES})(?:/|$))([a-z0-9-]+)(/c/[A-Za-z0-9-]{1,40})?$`), to: (m) => `agents/t/${m[1]}${m[2] ?? ""}` },
@@ -104,6 +111,8 @@ export const MOVED: { from: RegExp; to: (m: RegExpExecArray) => string; dropQuer
   { from: /^(?:insight|tasks)\/(costs|flow|decisions)(\/[a-z]+)?$/, to: (m) => `agents/${m[1]}${m[2] ?? ""}` },
   { from: /^fleet\/library$/, to: () => "agents/library" },
   { from: /^settings\/connections(\/add)?$/, to: (m) => `connections${m[1] ?? ""}` },
+  // The legacy Board's Code review page was #/reviews[/…]; saved bookmarks open its module page.
+  { from: /^reviews(\/.*)?$/, to: (m) => `agents/m/code-review${m[1] ?? ""}` },
   { from: /^settings\/modules$/, to: () => "agents/modules" },
   { from: /^settings\/skills$/, to: () => "agents/library" },
   { from: /^setup\/([a-z0-9-]{1,63})$/, to: (m) => `connections/setup/${m[1]}` },
@@ -367,6 +376,8 @@ export function App() {
     setNeedsSignIn(false);
     setAccount(session.role === "owner" ? session.user : null);
     void reloadBoard();
+    // ignore: a phone without its key still gets notifications, only without Approve and Reject; the next start tries again
+    if (session.role === "owner") void keepDeviceKey().catch(() => {});
   }, [session, reloadBoard]);
 
 
@@ -502,7 +513,12 @@ export function App() {
       {view === "modules" && page.kind !== "module" && <Suspense fallback={<PageLoading />}><ModulesView onSignIn={signInNeeded} /></Suspense>}
       {view === "modules" && page.kind === "module" && <Suspense fallback={<PageLoading />}><ModulePage key={page.name} name={page.name} tab={page.tab} go={go} onSignIn={signInNeeded} /></Suspense>}
       {view === "design" && <Suspense fallback={<PageLoading />}><DesignView /></Suspense>}
-      {view === "page" && page.kind === "page" && <Suspense fallback={<PageLoading />}><ModuleView key={page.id} sub={page.sub} page={pages.find((p) => p.id === page.id)} onSignIn={signInNeeded} /></Suspense>}
+      {/* A page the Board draws itself (modules/): its module serves no frame. A module turned off takes its page away either way. */}
+      {view === "page" && page.kind === "page" && (NATIVE_PAGES.has(page.id) && pages.some((p) => p.id === page.id) ? (
+        <Suspense fallback={<PageLoading />}><AppsPage key={page.id} sub={page.sub} onSignIn={signInNeeded} mobile={mobile} go={go} toast={toast} /></Suspense>
+      ) : (
+        <Suspense fallback={<PageLoading />}><ModuleView key={page.id} sub={page.sub} page={pages.find((p) => p.id === page.id)} onSignIn={signInNeeded} /></Suspense>
+      ))}
       {view === "flow" && <Suspense fallback={<PageLoading />}><FlowView onSignIn={signInNeeded} /></Suspense>}
       {view === "costs" && <Suspense fallback={<PageLoading />}><CostsView onSignIn={signInNeeded} /></Suspense>}
       {view === "agents" && page.kind === "agent" && <Suspense fallback={<PageLoading />}><AgentPage key={page.key} agentKey={page.key} tab={page.tab} go={go} onSignIn={signInNeeded} /></Suspense>}
@@ -511,7 +527,7 @@ export function App() {
       </ErrorBoundary>
 
       <ErrorBoundary noun="panel" resetKey={`overlay:${JSON.stringify(route)}`}>
-      {route.kind === "task" && <TaskPage key={route.focus ?? route.ref} refId={route.focus ?? route.ref} t={tasks} onClose={closeOverlay} toast={toast} mobile={mobile} />}
+      {route.kind === "task" && <TaskPage key={route.focus ?? route.ref} refId={route.focus ?? route.ref} t={tasks} onClose={closeOverlay} onSignIn={signInNeeded} toast={toast} mobile={mobile} />}
       {route.kind === "run" && <Suspense fallback={null}><RunPage key={route.id} id={route.id} onClose={closeOverlay} onSignIn={signInNeeded} /></Suspense>}
       {route.kind === "brief" && homeQ.data?.brief && <BriefDrawer key={homeQ.data.brief.task} brief={homeQ.data.brief} onClose={closeOverlay} onRead={() => void homeQ.reload()} onSignIn={signInNeeded} toast={toast} />}
       {route.kind === "help" && <Help onClose={closeOverlay} />}

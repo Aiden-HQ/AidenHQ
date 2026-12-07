@@ -149,6 +149,24 @@ export const appEffectKey = (app: string, request: string) => sha256(`app:${app}
 const event = (tx: Tx, ws: WorkspaceId, kind: string, id: string, actor: Actor, task: TaskId | null, body: unknown = {}) =>
   append(tx, ws, { source: "core", sourceId: `${kind}:${id}`, kind, actor, ...(task ? { taskId: task } : {}), body });
 
+// Every decision the owner is asked for is announced, once per opening. The notice holds only who asks for what (agents read
+// notice history); the notice queue adds the reviewer's reason, the request and the buttons when it hands it to a channel.
+const Announced = z.object({ expires_at: z.date(), connection: z.string(), tool: z.string(), name: z.string().nullable() });
+async function announce(tx: Tx, ws: WorkspaceId, o: { decision: string; actor: Actor; task: TaskId }): Promise<void> {
+  const { rows } = await tx.query(
+    `select d.expires_at, w.connection, w.tool, g.name from core.decisions d
+     join core.writes w on w.workspace_id = d.workspace_id and w.id = d.write_id
+     left join core.agents g on g.workspace_id = w.workspace_id and g.id = w.agent_id
+     where d.workspace_id = $1 and d.id = $2`,
+    [ws, o.decision],
+  );
+  const r = Announced.parse(rows[0]);
+  const text = `${r.name ?? "An agent"} wants to ${r.tool} on ${r.connection}.`;
+  // A carried approval that lapsed opens the same decision again, with a new deadline: a new notice.
+  const key = `decision:${o.decision}:${r.expires_at.toISOString()}`;
+  await recordNotice(tx, ws, { source: "core", key, actor: o.actor, task: o.task, notice: { kind: "decision", text, dedupe_key: key, decision: o.decision } });
+}
+
 // Every transaction here that touches a task's attempt, decision or write locks the task first, the order assign and close
 // take, so an owner's decision racing a reassignment waits instead of deadlocking.
 const lockTask = (tx: Tx, ws: WorkspaceId, task: TaskId) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [ws, task]);
@@ -247,9 +265,9 @@ export function createWrites(d: WriteDeps) {
     if ("kind" in prepared) return prepared;
     const s = signed(prepared.args, signs, d.signature(ws), signer);
     if (s.kind === "refused") return s;
-    const account = prepared.account;
-    const rendered = ports.render ? await ports.render(ref, { connection: call.connection, tool: call.tool, args: s.args, ...(account ? { account } : {}) }) : undefined;
+    const rendered = ports.render ? await ports.render(ref, { connection: call.connection, tool: call.tool, args: s.args, ...(prepared.account ? { account: prepared.account } : {}) }) : undefined;
     if (rendered && "kind" in rendered) return rendered;
+    const account = rendered?.account ?? prepared.account;
     // Hashed in the form it is stored and sent, so the digest names exactly the request that executes.
     const args: unknown = JSON.parse(JSON.stringify(s.args));
     const sent: unknown = rendered === undefined || rendered.rendered === undefined ? undefined : JSON.parse(JSON.stringify(rendered.rendered));
@@ -447,6 +465,7 @@ export function createWrites(d: WriteDeps) {
       await move(tx, a.ws, w, { kind: "escalate" }, agent);
       if (!detach) await d.taskWaits.wait(tx, a.ws, a.task, { kind: "decision", run: a.runId, wait, decision });
       await event(tx, a.ws, "decision.opened", decision, agent, task, { write: w.id, reason });
+      await announce(tx, a.ws, { decision, actor: agent, task });
       return decision;
     }
 
@@ -585,6 +604,7 @@ export function createWrites(d: WriteDeps) {
                 await move(tx, a.ws, w, { kind: "escalate" }, agent);
                 const dec = z.object({ id: z.string(), origin_key: z.string() }).parse(asked.rows[0]);
                 await d.taskWaits.hold(tx, a.ws, a.task, { kind: "decision", wait: waitName(dec.origin_key, "decision", dec.id), decision: dec.id, write: id });
+                await announce(tx, a.ws, { decision: dec.id, actor: agent, task: a.task });
                 return refuse("expired", "the approval carried from before the cutover expired: the owner is asked again");
               }
             }
@@ -629,6 +649,7 @@ export function createWrites(d: WriteDeps) {
               await move(tx, a.ws, w, { kind: "escalate" }, agent);
               await d.taskWaits.hold(tx, a.ws, a.task, { kind: "decision", wait: waitName(a.origKey, "decision", decision), decision, write: WriteId.parse(id) });
               await event(tx, a.ws, "decision.opened", decision, agent, a.task, { write: id, reason: said.reason });
+              await announce(tx, a.ws, { decision, actor: agent, task: a.task });
               return refuse("awaiting_owner", said.reason);
             }),
           );
@@ -826,7 +847,9 @@ export function createWrites(d: WriteDeps) {
   // the reviewer decide: that reviewer approves it unread, so the write goes as a reversible one would.
   // `app`: an app's call (the apps platform's caller route), as the app's owner agent, signed and recorded as the app and
   // keyed by the app's own request id; `live` re-reads the app's entry wherever the grant is checked.
-  async function moduleWrite(ws: WorkspaceId, w: ToolCall & { module: string; agent: string; authority: Authority; key: string; app?: { name: string; live(tx: Tx): Promise<Refusal | undefined> } }): Promise<ToolResult> {
+  // `gated`: a destructive tool gated in code by its own check, made again right before sending (its owner's `tools.gated`,
+  // listed under the calling module's own `calls`): it goes with no review, its check being the gate.
+  async function moduleWrite(ws: WorkspaceId, w: ToolCall & { module: string; agent: string; authority: Authority; key: string; gated?: boolean; pausedBy?: { key: string; default: boolean } | undefined; app?: { name: string; live(tx: Tx): Promise<Refusal | undefined> } }): Promise<ToolResult> {
     const call = { connection: w.connection, tool: w.tool, args: w.args };
     const authorizeAgent = d.authorizeAgent;
     if (!authorizeAgent) return refuse("not_wired", "module calls are not wired in this build");
@@ -834,10 +857,15 @@ export function createWrites(d: WriteDeps) {
     const check = async (tx: Tx): Promise<Refusal | undefined> => {
       const gone = await w.app?.live(tx);
       if (gone) return gone;
+      // The module's own kill switch (`calls.paused_by`), read at intent and again right before sending.
+      if (w.pausedBy) {
+        const { rows } = await tx.query("select value from core.settings where workspace_id = $1 and key = $2", [ws, w.pausedBy.key]);
+        if ((rows.length ? rows[0]?.value : w.pausedBy.default) === true) return refuse("paused", `${w.module} is paused (${w.pausedBy.key}): its own writes wait for the resume`);
+      }
       const v = await authorizeAgent(tx, ws, { module: w.module, agent: w.agent }, call, w.authority);
       if (v.kind === "refused") return v;
       if (v.access === "read") return refuse("not_a_write", `${w.connection} ${w.tool} is a read`);
-      if (v.access === "destructive" && v.rule !== "none") return refuse("needs_review", `${w.connection} ${w.tool} is destructive: an agent's attempt makes it, where it is reviewed`);
+      if (v.access === "destructive" && v.rule !== "none" && w.gated !== true) return refuse("needs_review", `${w.connection} ${w.tool} is destructive: an agent's attempt makes it, where it is reviewed`);
       // No owner can be asked here: while the install's autonomy holds the write for the owner, a module's own write waits for an agent's attempt.
       if (d.route && (await d.route(tx, ws, v.access)) === "review_then_owner") return refuse("autonomy_holds", `the install's autonomy holds ${w.connection} ${w.tool} for the owner: an agent's attempt makes it`);
       return undefined;

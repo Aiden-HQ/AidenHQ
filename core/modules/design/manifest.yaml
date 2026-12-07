@@ -97,6 +97,8 @@ agents:
         - github_whoami
         - github_issue_read
         - github_search_issues
+      core?:
+        - fleet_catalog
     max_parallel: 2
     effort: high
   ui-reviewer:

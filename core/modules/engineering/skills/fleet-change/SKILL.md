@@ -54,7 +54,7 @@ after a later `product:` bump.
 
 ## Access proposals
 
-An agent changes its own handbook, skills and routines itself (`self_change`). What reaches you is the rest of an existing
+An agent changes its own handbook, skills and routines itself. What reaches you is the rest of an existing
 agent's upkeep: a grant, access or a module agent's schedule (marker `coach:<agent>:<slug>`, or an agent's request), and
 product text (a module handbook, skill or shared section); new agents go to the Agent Architect.
 

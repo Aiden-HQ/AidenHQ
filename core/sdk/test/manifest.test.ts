@@ -137,10 +137,13 @@ describe("manifest", () => {
     const productOnly: [string, Record<string, unknown>][] = [
       ["tools.review", { connections: { demo: conn({ tools: { read: [], write: [], destructive: ["wipe"], review: { wipe: "none" } }, sends: { wipe: { none: "no outward words here" } } }) } }],
       ["returns: trusted", { connections: { demo: conn({ returns: "trusted" }) } }],
+      ["tools.gated", { connections: { demo: conn({ transport: { kind: "http", base: "https://api.example.com", auth: "none" }, tools: { read: [], write: [], destructive: ["wipe"], gated: ["wipe"] }, sends: { wipe: { recheck: true, none: "no outward words here" } } }) } }],
       ["channel", { connections: { demo: conn({ channel: { send: "post" } }) } }],
       ["attests: true", { connections: { demo: conn({ attests: true }) } }],
       ["provides", { provides: ["fleet_ops"] }],
       ["publish_scope", { publish_scope: { holder_tool: "demo.list" } }],
+      ["local_repos: true", { local_repos: true }],
+      ["checks.scan.images: true", { checks: { scan: { recipe: "recipe", argv: ["bun", "/aidenhq-judge/scan.ts"], timeout_min: 30, title: "the scan", images: true } } }],
       ["prompts", { prompts: [{ id: "p", text: "Be brief.", when: { fields: { module: "other" } } }] }],
       ["default_grants", { default_grants: [{ id: "g", tools: ["demo.list"] }] }],
     ];
@@ -171,7 +174,10 @@ describe("manifest", () => {
     refuse(conn({ tools: { read: ["list"], write: [], destructive: [], named: ["x"] }, sends: {} }), "named tool x must be a read tool");
     refuse(conn({ tools: { read: ["list"], write: [], destructive: [], review: { list: "none" } }, sends: {} }), "destructive tools only");
     refuse(conn({ tools: { read: ["delete_item"], write: [], destructive: [] }, sends: {} }), "tag it under tools.destructive");
+    refuse(conn({ tools: { read: [], write: [], destructive: ["wipe"], gated: ["wipe"] }, sends: { wipe: { none: "no outward words here" } } }), "gated tool wipe must be destructive and declare sends.wipe.recheck");
+    refuse(conn({ transport: { kind: "http", base: "https://api.example.com", auth: "none" }, tools: { read: [], write: [], destructive: ["wipe"], gated: ["wipe"], review: { wipe: "owner" } }, sends: { wipe: { recheck: true, none: "no outward words here" } } }), "also declares tools.review");
     refuse(conn({ timeout_s: 181 }), "at most 180");
+    expect(errorsOf(base({ calls: { as: "x", paused_by: "nope" } })).join("\n")).toContain("nope must be one of this module's own settings, with a boolean default");
     refuse(conn({ deny: "(" }), "regular expression");
     refuse(conn({ sends: { post: { signs: "t" }, list: { none: "not a write tool at all" } } }), "not a write or destructive tool");
     for (const hosts of [["*"], ["*.com"], ["**.x.com"]]) expect(errorsOf(base({ http: { hosts } })).join("\n")).toContain("too broad");

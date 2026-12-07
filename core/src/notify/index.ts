@@ -37,6 +37,8 @@ type Deps = {
   setting(key: string): unknown;
   systemWrite: SystemWrite;
   systemResume: SystemResume;
+  // May a phone's Approve and Reject decide a write on this connection (the owner's Phone approvals setting)?
+  phoneDecides(tx: Tx, call: { connection: string; tool: string }): Promise<boolean>;
   now?: () => Date;
   backstopMs?: number;
   // How long a claimed notice is held before another pass may take it up (one that died mid-delivery).
@@ -65,7 +67,45 @@ const ROUTINE: readonly NoticeKind[] = ["done", "info"];
 const DEFAULT_CHANNELS = ["slack", "channel-telegram", "channel-push", "whatsapp"];
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
-const Row = z.object({ id: z.string(), kind: z.enum(NOTICE_KINDS), prefer: z.string().nullable(), text: z.string(), task_id: z.string().nullable(), questions: z.array(z.string()).nullable(), channels: z.array(z.string()), channel: z.string().nullable(), at: z.number(), attempts: z.number() });
+const Row = z.object({ id: z.string(), kind: z.enum(NOTICE_KINDS), prefer: z.string().nullable(), text: z.string(), task_id: z.string().nullable(), questions: z.array(z.string()).nullable(), channels: z.array(z.string()), channel: z.string().nullable(), at: z.number(), attempts: z.number(), decision_id: z.string().nullable() });
+const Viewed = z.object({ write_id: z.string(), digest: z.string(), open: z.boolean(), connection: z.string(), tool: z.string(), args: z.unknown(), rendered: z.unknown(), account: z.string().nullable(), reason: z.string().nullable() });
+
+// Approve and Reject go only beside the whole request: its text must fit one phone notification (as a JSON string).
+const WHOLE_BYTES = 2_400;
+// What each vendor request does: its method and address, then its query and body unless the body is the arguments
+// themselves (a planner may add fields the arguments don't name, such as a series' start and end). A request of another
+// shape is shown whole.
+const Sent = z.object({ requests: z.array(z.unknown()) });
+const Hop = z.object({ method: z.string(), path: z.string(), query: z.unknown().optional(), body: z.unknown().optional() });
+function sends(rendered: unknown, args: unknown): string {
+  const r = Sent.safeParse(rendered);
+  if (!r.success) return JSON.stringify(rendered) ?? "null";
+  const same = JSON.stringify(args);
+  return r.data.requests
+    .map((q) => {
+      const h = Hop.safeParse(q);
+      if (!h.success) return JSON.stringify(q) ?? "null";
+      const query = h.data.query === undefined ? "" : ` ${JSON.stringify(h.data.query)}`;
+      const body = h.data.body === undefined || JSON.stringify(h.data.body) === same ? "" : ` ${JSON.stringify(h.data.body)}`;
+      return `${h.data.method} ${h.data.path}${query}${body}`;
+    })
+    .join("; ");
+}
+
+/**
+ * A decision notice's text on a channel: the kernel's summary, the reviewer's reason (from `decision.opened`: the
+ * decision's own `reason` column takes the owner's word once decided) and the request whole (the arguments,
+ * the account, and what each vendor request does), or a pointer to the Board when it won't
+ * fit one notification (`whole: false`, so no buttons). A phone's tap is checked against this same text.
+ */
+export function decisionText(summary: string, w: { args: unknown; rendered: unknown; account: string | null; reason: string | null }): { text: string; whole: boolean } {
+  const on = w.account && w.account !== "default" ? ` (account ${w.account})` : "";
+  const why = w.reason ? `${summary}\nWhy it needs you: ${w.reason.slice(0, 1_000)}` : summary;
+  const sent = w.rendered === null || w.rendered === undefined ? "" : `\nSends: ${sends(w.rendered, w.args)}`;
+  const whole = `${why}\nRequest${on}: ${JSON.stringify(w.args) ?? "null"}${sent}`;
+  return Buffer.byteLength(JSON.stringify(whole)) <= WHOLE_BYTES ? { text: whole, whole: true } : { text: `${why}\nThe request is too long for a notification: open it on the Board to read it and decide.`, whole: false };
+}
+
 const Cursor = z.coerce.bigint();
 
 /** The order to try: the channel the owner last wrote from, then the owner's channel setting, among the connected
@@ -139,8 +179,8 @@ export function createNotices(d: Deps) {
     const prefer = (n.via ? d.moduleOf(n.via) : undefined) ?? null;
     const order = promote(channelOrder(d.setting("channels"), all, n.kind, last).map((c) => c.module), prefer, all);
     await tx.query(
-      `insert into core.notices (workspace_id, source, task_id, kind, text, questions, dedupe_key, state, channels, prefer) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) on conflict (workspace_id, source) do nothing`,
-      [d.ws, n.source, n.task ?? null, n.kind, n.text, n.questions ? JSON.stringify(n.questions) : null, key, state, order, prefer],
+      `insert into core.notices (workspace_id, source, task_id, kind, text, questions, dedupe_key, state, channels, prefer, decision_id) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) on conflict (workspace_id, source) do nothing`,
+      [d.ws, n.source, n.task ?? null, n.kind, n.text, n.questions ? JSON.stringify(n.questions) : null, key, state, order, prefer, n.decision ?? null],
     );
   }
 
@@ -206,7 +246,11 @@ export function createNotices(d: Deps) {
         const b = OwnerNotice.safeParse(e.body);
         if (!b.success) console.error(`notify: event ${e.position} (${e.source}) is not a notice: ${b.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
         // Keyed by the id the recorder gave it, so the notice is the same one however often it was handed over.
-        else await record(tx, { ...b.data, source: `${e.source}:${e.sourceId}`, ...(e.taskId ? { task: e.taskId } : {}) }, last, all);
+        else {
+          // Only the kernel's own notice names a decision to answer: from anything else the field is dropped.
+          const { decision, ...said } = b.data;
+          await record(tx, { ...said, ...(decision && e.source === "core" ? { decision } : {}), source: `${e.source}:${e.sourceId}`, ...(e.taskId ? { task: e.taskId } : {}) }, last, all);
+        }
       }
       const end = rows.at(-1)?.position;
       const to = end !== undefined && end > prunedThrough ? end : gap ? prunedThrough : end;
@@ -251,6 +295,25 @@ export function createNotices(d: Deps) {
     });
   }
 
+  // A decision notice as a channel gets it: the request read in whole (or a pointer to the Board), the card's address, and,
+  // while the owner can still make it from a notification and Phone approvals cover it, the id and digest a tap binds to.
+  async function decisionView(id: string | null, summary: string): Promise<{ text: string; decision: { write: string; id?: string; digest?: string } } | undefined> {
+    if (!id) return undefined;
+    return d.store.tx(async (tx) => {
+      const { rows } = await tx.query(
+        `select x.write_id, x.digest, x.state = 'pending' and x.expires_at > now() as open, w.connection, w.tool, w.args, w.rendered, w.account,
+         (select e.body->>'reason' from events.log e where e.workspace_id = x.workspace_id and e.source = 'core' and e.source_id = 'decision.opened:' || x.id::text) as reason from core.decisions x
+         join core.writes w on w.workspace_id = x.workspace_id and w.id = x.write_id where x.workspace_id = $1 and x.id = $2`,
+        [d.ws, id],
+      );
+      const r = Viewed.safeParse(rows[0]);
+      if (!r.success) return undefined;
+      const view = decisionText(summary, r.data);
+      const answerable = view.whole && r.data.open && (await d.phoneDecides(tx, r.data));
+      return { text: view.text, decision: { write: r.data.write_id, ...(answerable ? { id, digest: r.data.digest } : {}) } };
+    });
+  }
+
   // One notice: from its current channel on. A try already filed (a pass that died) is settled as it stands first,
   // before anything about the channel is looked at again, so it is never rendered or sent a second time.
   async function attempt(row: z.infer<typeof Row>): Promise<void> {
@@ -275,7 +338,8 @@ export function createNotices(d: Deps) {
         // A channel that is off or not connected now is passed over on this round.
         if (!c?.up) continue;
         await d.store.pool.query("update core.notices set at = $3, channel = $4 where workspace_id = $1 and id = $2", [d.ws, n.id, i, module]);
-        const args = { kind: n.kind, text: n.text, ...(n.task_id ? { task: n.task_id } : {}), ...(n.questions ? { questions: n.questions } : {}) };
+        const view = await decisionView(n.decision_id, n.text);
+        const args = { kind: n.kind, text: view?.text ?? n.text, ...(n.task_id ? { task: n.task_id } : {}), ...(n.questions ? { questions: n.questions } : {}), ...(view ? { decision: view.decision } : {}) };
         r = await d.systemWrite(d.ws, { connection: c.connection, tool: c.tool, args, run, name: "send", claim });
       }
       const write = (await d.store.pool.query("select id from core.writes where workspace_id = $1 and origin->>'run' = $2", [d.ws, run])).rows[0]?.id ?? null;
@@ -301,7 +365,7 @@ export function createNotices(d: Deps) {
     for (;;) {
       const claimed = await d.store.tx(async (tx) => {
         const { rows } = await tx.query(
-          `select id, kind, prefer, text, task_id, questions, channels, channel, at, attempts from core.notices where workspace_id = $1 and state = 'queued' and next_at <= $2 order by next_at limit 1 for update skip locked`,
+          `select id, kind, prefer, text, task_id, questions, channels, channel, at, attempts, decision_id from core.notices where workspace_id = $1 and state = 'queued' and next_at <= $2 order by next_at limit 1 for update skip locked`,
           [d.ws, now()],
         );
         if (!rows[0]) return undefined;

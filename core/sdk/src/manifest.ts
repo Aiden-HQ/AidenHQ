@@ -157,6 +157,9 @@ const Tools = z.strictObject({
   // Read tools that, called with no `account`, run across every connected account (the kernel binds each one).
   sweep: z.array(ToolName).optional(),
   review: z.record(z.string(), z.union([z.enum(["owner", "none"]), settingsRef])).optional(),
+  // Destructive tools gated in code by their own deterministic check, made again right before sending (product-only;
+  // `sends.<tool>.recheck: true`): a module that lists one under its own `calls` may make it with no agent and no review.
+  gated: z.array(ToolName).optional(),
 });
 
 const Connection = z
@@ -182,6 +185,16 @@ const Connection = z
     read_hint: z.enum(["trust", "ignore"]).default("trust"),
     attests: z.boolean().optional(),
     health: z.strictObject({ tool: text, args: z.record(z.string(), z.unknown()).optional() }).optional(),
+    // The install's code-host App as this connection's account `app` (docs/design/github-identity.md): a request whose path
+    // under the base names a `target` (its one capture group, whole match) and a `routes` entry (the first whose `path`
+    // matches whole) goes as the App, with that permission (read for GET and HEAD, else write), where it is installed on
+    // the target and has accepted it. Product-only.
+    app: z
+      .strictObject({
+        target: Regex,
+        routes: z.array(z.strictObject({ path: Regex, permission: z.string().regex(/^[a-z_]{1,40}$/) })).min(1),
+      })
+      .optional(),
     tools: Tools,
     sends: z.record(z.string(), Send).default({}),
     // `typing`: the tool that shows the owner an answer is being written (no input), sent when a chat run starts on the
@@ -205,11 +218,14 @@ const Connection = z
       .optional(),
   })
   .superRefine((c, ctx) => {
+    if (c.app && c.transport.kind !== "http") ctx.addIssue({ code: "custom", path: ["app"], message: "app signs planned http requests: only an http connection can declare it" });
     for (const [t, send] of Object.entries(c.sends)) {
       if (send.recheck && c.transport.kind !== "http") ctx.addIssue({ code: "custom", path: ["sends", t, "recheck"], message: "recheck runs before an http plan is sent: only an http connection's tool can declare it" });
     }
-    const { read, write, destructive, named = [], review = {} } = c.tools;
+    const { read, write, destructive, named = [], review = {}, gated = [] } = c.tools;
     const fail = (path: (string | number)[], message: string) => ctx.addIssue({ code: "custom", path, message });
+    for (const t of gated) if (!destructive.includes(t) || c.sends?.[t]?.recheck !== true) fail(["tools", "gated"], `gated tool ${t} must be destructive and declare sends.${t}.recheck: true`);
+    for (const t of gated) if (Object.hasOwn(review, t)) fail(["tools", "gated"], `gated tool ${t} also declares tools.review: a gated tool's own check is its review, so keep one`);
     const lists = { read, write, destructive };
     const where = new Map<string, string[]>();
     for (const [access, tools] of Object.entries(lists)) for (const t of tools) where.set(t, [...(where.get(t) ?? []), access]);
@@ -309,12 +325,15 @@ const Signin = z.strictObject({
 const SetupFlow = z.strictObject({
   id: name,
   label: text,
-  steps: z.array(z.strictObject({ id: name, kind: z.enum(["paste", "choose", "action", "wait"]), secret: text.optional(), values: z.array(z.string()).optional(), op: text.optional() })).min(1),
+  steps: z.array(z.strictObject({ id: name, kind: z.enum(["paste", "choose", "action", "wait"]), secret: text.optional(), values: z.array(z.string()).optional(), op: text.optional(), /** An action's fixed arguments; the press's own input adds to them. */ args: z.record(z.string(), z.unknown()).optional() })).min(1),
 });
 
+// `paused_by`: one of the module's own boolean settings; while it is true the kernel refuses the module's own writes, when they
+// are decided and again right before they are sent (a kill switch that holds work already filed).
 const Calls = z.record(z.string(), z.union([z.string(), z.array(z.string())])).superRefine((c, ctx) => {
   for (const [k, v] of Object.entries(c)) {
-    if (k === "as" ? typeof v !== "string" : !Array.isArray(v)) ctx.addIssue({ code: "custom", path: [k], message: k === "as" ? "calls.as is one agent key" : `calls.${k} is a list of tool names` });
+    const one = k === "as" || k === "paused_by";
+    if (one ? typeof v !== "string" : !Array.isArray(v)) ctx.addIssue({ code: "custom", path: [k], message: one ? `calls.${k} is one name` : `calls.${k} is a list of tool names` });
   }
 });
 
@@ -527,8 +546,40 @@ const Provides = z.array(z.enum(["publish_facts", "review_gate", "security_prs",
 // agent granted `holder_tool` publishes only where the install's security fix PRs may go (product-only).
 const PublishScope = z.strictObject({ holder_tool: z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/, "connection.tool") });
 // Keys the module ports (phase 3b) carry until their owners (the code host, the service placement, Flow) replace them.
-const portShape = { checks: Later, journeys: Later, codehost: Later, isolation: Later };
+const portShape = { journeys: Later, codehost: Later, isolation: Later };
 const LATER_KEYS = Object.keys({ pages: Pages, ...laterShape, ...portShape });
+
+// How a check's spec field is written (legacy `checkjobs.ts` KINDS): a commit, a repo, a policy hash, a folder in the
+// workspace, a whole number, dollars, short text, a JSON object, an uploaded input's sha256. `merge_base`: a commit the head
+// is compared against; the kernel lays the merge base of it and the head (a branch tip stands for its PR's base).
+export const CHECK_SPEC_KINDS = ["sha", "merge_base", "slug", "policy", "dir", "int", "usd", "text", "json", "input"] as const;
+export type CheckSpecKind = (typeof CHECK_SPEC_KINDS)[number];
+// A check recipe the kernel runs in a credential-free box (phase 6's `runCheck`), started through the host function `checks.run`:
+// `recipe` is the module's folder laid read-only at /aidenhq-judge, `argv` the command, `spec` the typed inputs the box reads at
+// $AIDENHQ_SPEC (every field always given, beside the run's own `repo` and `head`). `model`: a model credential for this check alone, billed to its own envelope;
+// `result`: the recipe writes one JSON object to $AIDENHQ_RESULT, whose sha256 the receipt binds; `cwd_from`: the `dir` field
+// naming the folder it runs in; `images` (product-only): the box also reads an SBOM of every running image; `keep`: one file
+// the recipe leaves for its module (not served yet).
+export const CheckRecipe = z.strictObject({
+  recipe: z.string().regex(/^[\w.-]+(\/[\w.-]+)*$/, "a folder inside the module").refine((d) => !d.split("/").includes(".."), "a folder inside the module"),
+  argv: z.array(text).min(1),
+  timeout_min: z.number().int().positive().max(24 * 60),
+  title: text,
+  spec: z.record(z.string().regex(/^[a-z][a-z0-9_]{0,40}$/, "a spec field: lowercase letters, digits and _"), z.enum(CHECK_SPEC_KINDS)).optional(),
+  model: z.literal(true).optional(),
+  result: z.literal(true).optional(),
+  keep: z.literal(true).optional(),
+  cwd_from: z.string().optional(),
+  images: z.literal(true).optional(),
+});
+export type CheckRecipe = z.infer<typeof CheckRecipe>;
+const Checks = z.record(name, CheckRecipe).superRefine((cs, ctx) => {
+  for (const [id, c] of Object.entries(cs)) {
+    if (c.cwd_from !== undefined && c.spec?.[c.cwd_from] !== "dir") ctx.addIssue({ code: "custom", path: [id, "cwd_from"], message: `cwd_from names a dir field of ${id}'s spec` });
+    // spec.json carries the run's own repo and head under these names.
+    for (const f of ["repo", "head"]) if (c.spec?.[f] !== undefined) ctx.addIssue({ code: "custom", path: [id, "spec", f], message: `${f} is the run's own (spec.json carries it): name the field otherwise` });
+  }
+});
 
 export const Manifest = z.strictObject({
   protocol: z.literal(2, { error: "set protocol: 2 (a legacy module.yaml is not a protocol 2 manifest)" }),
@@ -575,10 +626,15 @@ export const Manifest = z.strictObject({
   pages: Pages.optional(),
   provides: Provides.optional(),
   publish_scope: PublishScope.optional(),
+  checks: Checks.optional(),
+  // The local code host's powers: create repos of org `local` and open and merge their change requests (product-only).
+  local_repos: z.literal(true).optional(),
   ...laterShape,
   ...portShape,
 }).superRefine((m, ctx) => {
   const fail = (path: (string | number)[], message: string) => ctx.addIssue({ code: "custom", path, message });
+  const pausedBy = m.calls?.paused_by;
+  if (typeof pausedBy === "string" && typeof m.settings?.[pausedBy]?.default !== "boolean") fail(["calls", "paused_by"], `${pausedBy} must be one of this module's own settings, with a boolean default`);
   if (m.kind === "recipe") {
     for (const k of ["agents", "connections", "worker"] as const) if (m[k] !== undefined) fail([k], `a recipe has no ${k} of its own: it runs one routine as an existing agent`);
     if (Object.keys(m.routines ?? {}).length !== 1) fail(["routines"], "a recipe has exactly one routine");
@@ -641,13 +697,17 @@ export type Manifest = z.infer<typeof Manifest>;
 
 export const PRODUCT_ONLY = [
   "connections.<name>.tools.review: none | owner",
+  "connections.<name>.tools.gated",
   "connections.<name>.returns: trusted",
   "connections.<name>.channel",
   "connections.<name>.attests: true",
+  "connections.<name>.app",
   "provides",
   "publish_scope",
   "hub: true",
   "apps_host: true",
+  "local_repos: true",
+  "checks.<name>.images: true",
   "prompts and default_grants entries that reach other modules' agents (open: when.fields.module is the module's own name)",
 ] as const;
 
@@ -658,14 +718,18 @@ function productOnlyUses(m: Manifest): string[] {
   const out: string[] = [];
   for (const [c, def] of Object.entries(m.connections ?? {})) {
     for (const [t, v] of Object.entries(def.tools.review ?? {})) if (v === "none" || v === "owner") out.push(`connections.${c}.tools.review.${t}: ${v}`);
+    if (def.tools.gated?.length) out.push(`connections.${c}.tools.gated`);
     if (def.returns === "trusted") out.push(`connections.${c}.returns: trusted`);
     if (def.channel) out.push(`connections.${c}.channel`);
     if (def.attests === true) out.push(`connections.${c}.attests: true`);
+    if (def.app) out.push(`connections.${c}.app`);
   }
   if (m.provides !== undefined) out.push("provides");
   if (m.publish_scope !== undefined) out.push("publish_scope");
   if (m.hub) out.push("hub: true");
   if (m.apps_host) out.push("apps_host: true");
+  if (m.local_repos) out.push("local_repos: true");
+  for (const [id, c] of Object.entries(m.checks ?? {})) if (c.images) out.push(`checks.${id}.images: true`);
   const own = (e: unknown) => isMap(e) && isMap(e.when) && isMap(e.when.fields) && e.when.fields.module === m.name;
   for (const k of ["prompts", "default_grants"] as const) {
     asList(m[k]).forEach((e, i) => {

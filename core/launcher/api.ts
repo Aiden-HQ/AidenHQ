@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { randomBytes } from "node:crypto";
-import { chmodSync, closeSync, createReadStream, createWriteStream, existsSync, fstatSync, lstatSync, mkdirSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, cpSync, createReadStream, createWriteStream, existsSync, fstatSync, lstatSync, mkdirSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -10,7 +10,7 @@ import { type Box, boxes, docker, exec, EXTRA, removeBox } from "./docker.ts";
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
 import { ensureAppNetwork, memberHosts, removeAppNetwork } from "./appnet.ts";
 import { appNetwork, appVolume, baseDir, type Ctx, imagesDir, inDir, JOB_KEEP_MS, loadedMarker, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, sessionSecrets } from "./kinds.ts";
-import { type AppSpec, type AppStatus, appRunId, BuildResult, CheckpointManifest, CheckResult, containerName, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE } from "./protocol.ts";
+import { type AppSpec, type AppStatus, appRunId, BuildResult, CheckpointManifest, CheckResult, containerName, CONTEXT_MAX, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE } from "./protocol.ts";
 import { TERM_ROUTE, termProxy } from "./term.ts";
 
 class Problem extends Error {
@@ -23,7 +23,6 @@ class Problem extends Error {
   }
 }
 
-const CONTEXT_MAX = 2 * 1024 ** 3;
 const JSON_MAX = 1024 * 1024;
 const PROGRESS_PAGE = 1000;
 const digest = (v: string) => createHash("sha256").update(v).digest();
@@ -315,10 +314,18 @@ export function controlServer(cfg: Config, runtime: string) {
         if (resume) await stageCheckpoint(id, gen, resume.sandbox, resume.checkpoint);
         writeFileSync(join(out, "session.json"), JSON.stringify(spec.sessionJson));
       }
-      const envFile = spec.kind === "session" ? join(cfg.state, "env", `${id}-g${gen}.env`) : undefined;
-      if (envFile && spec.kind === "session") {
+      // A check's spec and the trees its spec names, sent in its context under out/, start in its out folder.
+      if (spec.kind === "check") {
+        if (existsSync(join(inDir(cfg.state, id), "out"))) cpSync(join(inDir(cfg.state, id), "out"), out, { recursive: true });
+        // The recipe's HOME, its own to write.
+        mkdirSync(join(out, "home"), { recursive: true });
+        chmodSync(join(out, "home"), 0o777);
+      }
+      const token = spec.kind === "session" || spec.kind === "check" ? spec.token : undefined;
+      const envFile = token ? join(cfg.state, "env", `${id}-g${gen}.env`) : undefined;
+      if (envFile && token) {
         mkdirSync(join(cfg.state, "env"), { recursive: true, mode: 0o700 });
-        writeFileSync(envFile, Object.entries(sessionSecrets(spec.token)).map(([k, v]) => `${k}=${v}\n`).join(""), { mode: 0o600 });
+        writeFileSync(envFile, Object.entries(sessionSecrets(token)).map(([k, v]) => `${k}=${v}\n`).join(""), { mode: 0o600 });
       }
       try {
         const r = await docker(runArgs(id, gen, spec, { ...ctx(), ...(envFile ? { envFile } : {}), ...(app ? { hosts: app.hosts } : {}), ...(spec.kind === "build" && spec.base ? { baseDigest: baseDigest(id) } : {}) }), { timeoutMs: RUN_MS });

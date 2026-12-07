@@ -226,7 +226,7 @@ test("a stream joining while the last one leaves still gets live events", async 
     const locked = Promise.withResolvers<void>();
     const held = hold;
     holder = db.owner.tx(async (tx) => {
-      await tx.query("lock table core.agents in access exclusive mode");
+      await tx.query("lock table core.tasks in access exclusive mode");
       locked.resolve();
       await held.promise;
     });

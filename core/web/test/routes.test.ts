@@ -17,6 +17,8 @@ const CASES: [string, string, Route["kind"]][] = [
   ["team/hire?install=pr-digest", "agents/hire?install=pr-digest", "hire"],
   ["team/modules/maintainer/settings", "agents/modules/maintainer/settings", "module"],
   ["team/m/code-review/runs", "agents/m/code-review/runs", "page"],
+  ["reviews", "agents/m/code-review", "page"],
+  ["reviews/runs?repo=acme", "agents/m/code-review/runs?repo=acme", "page"],
   ["insight/costs?range=7d", "agents/costs?range=7d", "costs"],
   ["insight/flow/timeline", "agents/flow/timeline", "flow"],
   ["insight/decisions", "agents/decisions", "decisions"],
@@ -29,8 +31,10 @@ const CASES: [string, string, Route["kind"]][] = [
   ["setup/google?return=scheduled", "connections/setup/google?return=scheduled", "setup"],
   ["tasks/sessions/WOR-3?new=1", "agents", "teammates"],
   ["tasks/sessions", "agents", "teammates"],
-  ["apps/roadmap-keeper", "agents", "teammates"],
-  ["apps", "agents", "teammates"],
+  ["apps/roadmap-keeper", "agents/m/apps/roadmap-keeper", "page"],
+  ["apps", "agents/m/apps", "page"],
+  ["apps/roadmap-keeper/extra", "agents", "teammates"],
+  ["team/hire/security-reviewer", "agents/m/apps/hire/security-reviewer", "page"],
   ["c/WOR-7", "t/WOR-7", "task"],
 ];
 

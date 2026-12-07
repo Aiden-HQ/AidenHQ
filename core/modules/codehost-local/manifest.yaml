@@ -1,0 +1,46 @@
+# Ported from modules/codehost-local/module.yaml (phase 3b Task 5). The org `local`'s repos are bare repos the kernel keeps
+# (`local_repos`: it alone runs git on them, src/sandbox/local-changes.ts); this module's tools create a repo, open a change
+# request from a pushed branch (and start its `change` check on the head) and merge one. A merge lands only the head whose
+# `change` check passed: the kernel reads that check's receipt and verifies it against this recipe before the
+# compare-and-swap. Flow facts and churn are Flow's (later).
+protocol: 2
+name: codehost-local
+title: Local code hosting
+description: "Keeps your code on this server instead of GitHub: repositories, change requests, check results and merging. No GitHub account needed."
+license: MIT
+connections:
+  codehost_local:
+    transport:
+      kind: worker
+    returns: untrusted
+    tools:
+      read:
+        # A change request's state: its head, base and whether its check passed.
+        - change_state
+      write:
+        - repo_create
+        # Opens a change request from a pushed branch, or moves the open one to the branch's tip; its check starts on that head.
+        - change_open
+      destructive:
+        # Squashes the change onto the default branch, only at the head its check passed on.
+        - change_merge
+    sends:
+      repo_create:
+        none: creates a repository on this server; nothing leaves the workspace
+      change_open:
+        none: opens a change request on this server; nothing leaves the workspace
+      change_merge:
+        none: merges a change request on this server; nothing leaves the workspace
+local_repos: true
+# A change's check (merges need its passing receipt on the exact head): the secret scan, supply-chain checks, lint, tests and
+# build, in a credential-free box on the change's snapshot, against its merge base.
+checks:
+  change:
+    recipe: checks
+    argv: [ bash, /aidenhq-judge/tests.sh ]
+    timeout_min: 30
+    title: the secret scan, supply-chain checks, lint, tests and build
+    spec: { base: merge_base }
+migrations: true
+worker:
+  entry: src/worker.ts

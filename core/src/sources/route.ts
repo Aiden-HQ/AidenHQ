@@ -20,9 +20,10 @@ export type RouterDeps = WorkDeps & {
   summonsOn(tx: Tx, ws: WorkspaceId): Promise<boolean>;
   // The workspace's agent signature template (an echo ends with it).
   signature(ws: WorkspaceId): string;
-  // A sign-in saved or removed on a connection (`connection.account`), or its link recorded (`connection.status`): its sources' accounts follow. Absent when no
-  // source runs.
-  accountsChanged?(tx: Tx, ws: WorkspaceId, connection: string, position: bigint): Promise<void>;
+  // A sign-in saved or removed on a connection (`connection.account`), or its link recorded (`connection.status`): its
+  // sources' accounts follow. `account` is the one a saved sign-in named (a `connection.account` body carries it), so only
+  // its scopes clear an authorization backoff. Absent when no source runs.
+  accountsChanged?(tx: Tx, ws: WorkspaceId, connection: string, position: bigint, account?: string): Promise<void>;
 };
 export type SettleDeps = RouterDeps & {
   calls: Pick<SourceCalls, "summonCheck">;
@@ -89,8 +90,9 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   }
   // An adapter link is a status change (the Board records it as the pairing finishes or ends), a saved sign-in an account event.
   if ((e.kind === "connection.account" || e.kind === "connection.status") && e.source === "connections" && e.actor.kind === "system") {
-    const c = z.object({ connection: z.string() }).safeParse(e.body);
-    if (c.success) await d.accountsChanged?.(tx, ws, c.data.connection, e.position);
+    const c = z.object({ connection: z.string(), account: z.string().optional(), signedIn: z.boolean().optional() }).safeParse(e.body);
+    // Only a saved sign-in (not a removal) names the account whose backoff it clears.
+    if (c.success) await d.accountsChanged?.(tx, ws, c.data.connection, e.position, c.data.signedIn === false ? undefined : c.data.account);
     return;
   }
   if (e.actor.kind !== "connector" || e.source === "core") return;

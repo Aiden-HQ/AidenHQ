@@ -97,10 +97,15 @@ function BrowserConnect({ c, launch, onClose }: { c: Connectable; launch: Launch
 
   const check = async (pasted?: string) => {
     try {
-      const r = await connectionsApi.test(c.id, pasted);
+      const r = await connectionsApi.test(c.id, pasted, c.account ?? "default");
       if (r.state === "connected" || (r.state === "checked" && r.status === "connected")) {
         done.current = true;
         onClose();
+      } else if (r.state === "ended") {
+        // The code expired or was denied: it is no use to enter, so stop asking and say why.
+        done.current = true;
+        setStarted(null);
+        setError(r.problem ?? "The sign-in ended before it finished.");
       } else if (r.problem) setError(r.problem);
     } catch (e) {
       if (!(e instanceof SignInRequired)) setError(message(e));

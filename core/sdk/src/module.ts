@@ -38,7 +38,8 @@ export type HttpRequest = {
   // `base64`: a 2xx answer comes as `body_base64` (a file, up to 10 MiB) with `body` empty; any other answer stays text.
   answer?: "text" | "base64";
 };
-export type HttpResponse = { status: number; headers: Record<string, string>; body: string; body_base64?: string };
+// `app`: the id of the install's code-host App the kernel sent a credentialed read as, instead of the connection's own sign-in.
+export type HttpResponse = { status: number; headers: Record<string, string>; body: string; body_base64?: string; app?: string };
 // A request to a module's own service: a path on it (never a URL), with no credential of any kind.
 export type ServiceRequest = { method?: string; path: string; headers?: Record<string, string>; body?: string; body_base64?: string };
 

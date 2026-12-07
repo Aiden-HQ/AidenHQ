@@ -15,7 +15,7 @@ class HostError extends Error {
 
 const Rows = z.object({ rows: z.array(z.record(z.string(), z.unknown())), rowCount: z.number() });
 const Appended = z.union([z.object({ position: z.string() }), z.object({ duplicate: z.literal(true) })]);
-const Fetched = z.object({ status: z.number(), headers: z.record(z.string(), z.string()), body: z.string(), body_base64: z.string().exactOptional() });
+const Fetched = z.object({ status: z.number(), headers: z.record(z.string(), z.string()), body: z.string(), body_base64: z.string().exactOptional(), app: z.string().exactOptional() });
 const Handle = z.object({ handle: z.string() });
 
 type Live = { abort: AbortController; deadline: number; onFrame?: (frame: unknown) => void };

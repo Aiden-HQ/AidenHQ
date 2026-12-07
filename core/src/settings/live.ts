@@ -5,6 +5,7 @@ import type { Limits } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { Catalog, ModuleFacts } from "./catalog.ts";
 import { AUTONOMY, whenActive, type Autonomy } from "./decide.ts";
+import { CORE_CONNECTION } from "./executor.ts";
 
 /**
  * Every workspace's setting values, held in memory for kernel readers that may lag a moment (the signature template,
@@ -139,6 +140,20 @@ export async function loginIn(tx: Tx, ws: WorkspaceId, catalog: Catalog): Promis
 export async function summonsOn(tx: { query(sql: string, params?: unknown[]): Promise<{ rows: Record<string, unknown>[] }> }, ws: WorkspaceId): Promise<boolean> {
   const { rows } = await tx.query("select value from core.settings where workspace_id = $1 and key = 'summon'", [ws]);
   return rows[0]?.value !== "off";
+}
+
+/**
+ * May a phone's Approve or Reject decide this write (`push_decide`, read from its row in the caller's transaction: it gates
+ * authority)? all; standard: everything but a change to settings, modules or agents (the core's own tools, and any tool a
+ * setting names as its writer); none, or a value it doesn't know: nothing.
+ */
+export async function phoneDecides(tx: Tx, ws: WorkspaceId, call: { connection: string; tool: string }, catalog: Catalog): Promise<boolean> {
+  const { rows } = await tx.query("select value from core.settings where workspace_id = $1 and key = 'push_decide'", [ws]);
+  const v: unknown = rows[0] ? rows[0].value : catalog.decl("push_decide")?.decl.default;
+  if (v === "all") return true;
+  if (v !== "standard") return false;
+  const writes = catalog.all().some(([, d]) => (d.decl.writers ?? []).includes(`${call.connection}.${call.tool}`));
+  return call.connection !== CORE_CONNECTION && !writes;
 }
 
 /** The agent signature template, live. */

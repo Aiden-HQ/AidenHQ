@@ -27,7 +27,7 @@ checks:
     recipe: checks
     argv:
       - bash
-      - /aidenhq-out/recipe/contract.sh
+      - /aidenhq-judge/contract.sh
     timeout_min: 15
     title: the module's contract kit
     spec:
