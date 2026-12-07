@@ -177,7 +177,7 @@ export function bindLocalRepoFns(host: ModuleHost, d: { store: Store; ws: Worksp
           if (!n.success) return "the call's task is gone";
           if (!a.branch.startsWith(`agent/${n.data}/`)) return `\`${a.branch}\` isn't this task's branch: name it \`agent/${n.data}/<topic>\` and publish again`;
         }
-        return (await publishScopeRefusal(tx, d.ws, task, a.repo, scope))?.why;
+        return (await publishScopeRefusal(tx, d.ws, task, a.repo, scope, undefined))?.why;
       });
       if (refused) throw new HostRefused(refused);
       if (a.dry) return local(async () => ((await d.changes.tip(a.repo, a.branch)) ? { ok: true } : Promise.reject(new LocalRefused(`${a.repo} has no branch ${a.branch}: push it first`))));

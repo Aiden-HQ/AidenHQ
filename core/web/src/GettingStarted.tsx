@@ -27,7 +27,7 @@ const LOOK: Record<NonNullable<GetStarted["teammate"]>["look"], (name: string) =
   failed: (name) => `${name}'s first look didn't finish. Open their page to see why.`,
 };
 
-function Item({ n, step, title, tag, open, onToggle, children }: { n: number; step: Step; title: string; tag?: string; open: boolean; onToggle: () => void; children: ReactNode }) {
+function Item({ n, step, title, tag, status, href, open, onToggle, children }: { n: number; step: Step; title: string; tag?: string; status?: string; href?: string; open: boolean; onToggle: () => void; children: ReactNode }) {
   const done = step.state === "done";
   const skipped = step.state === "skipped";
   return (
@@ -40,6 +40,8 @@ function Item({ n, step, title, tag, open, onToggle, children }: { n: number; st
         <svg className="gs-chev" width="14" height="14" viewBox="0 0 16 16" aria-hidden><path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
       </button>
       <div className="gs-body" hidden={!open}>{done ? <p className="gs-text">All set.</p> : children}</div>
+      {/* The teammate's first look stays in view (not folded into the step) while its trial runs or after it fails. */}
+      {status && <p className="gs-text gs-look">{status} {href && <a href={href}>Open their page</a>}</p>}
     </li>
   );
 }
@@ -121,7 +123,7 @@ export function GetStartedCard({ gs, reload, onSignIn }: { gs: GetStarted; reloa
         {steps.map((s, i) => {
           const skippable = s.id === "model" ? null : s.id;
           return (
-          <Item key={s.id} n={i + 1} step={s} title={titleOf(s.id, gs)} open={shown === s.id} onToggle={() => setOpen(shown === s.id ? null : s.id)} tag={s.id === "model" ? "Required" : undefined}>
+          <Item key={s.id} n={i + 1} step={s} title={titleOf(s.id, gs)} open={shown === s.id} onToggle={() => setOpen(shown === s.id ? null : s.id)} tag={s.id === "model" ? "Required" : undefined} status={s.id === "teammate" && gs.teammate && s.state === "done" ? LOOK[gs.teammate.look](gs.teammate.name) : undefined} href={gs.teammate ? `#/agents/t/${gs.teammate.key}` : undefined}>
             {!skippable ? (
               <Body id={s.id} gs={gs} />
             ) : s.state === "skipped" ? (

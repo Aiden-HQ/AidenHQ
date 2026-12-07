@@ -156,6 +156,9 @@ const Tools = z.strictObject({
   // Read tools that, called with no `account`, run across every connected account (the kernel binds each one).
   sweep: z.array(ToolName).optional(),
   review: z.record(z.string(), z.union([z.enum(["owner", "none"]), settingsRef])).optional(),
+  // Destructive tools gated in code by their own deterministic check, made again right before sending (product-only;
+  // `sends.<tool>.recheck: true`): a module that lists one under its own `calls` may make it with no agent and no review.
+  gated: z.array(ToolName).optional(),
 });
 
 const Connection = z
@@ -179,7 +182,10 @@ const Connection = z
     health: z.strictObject({ tool: text, args: z.record(z.string(), z.unknown()).optional() }).optional(),
     tools: Tools,
     sends: z.record(z.string(), Send).default({}),
-    channel: z.strictObject({ send: text, silent: z.boolean().optional() }).optional(),
+    // `typing`: the tool that shows the owner an answer is being written (no input), sent when a chat run starts on the
+    // owner's word from this connection. `unpaired`: the tool that tells a chat that isn't the owner's this channel is
+    // private (`{ chat_id }`), sent for each `unpaired` event the connection logs (its module limits how often).
+    channel: z.strictObject({ send: text, silent: z.boolean().optional(), typing: text.optional(), unpaired: text.optional() }).optional(),
     // A vendor that answers every call with a success status and says in the body whether it acted (Slack's `"ok":
     // true`): a 2xx answer whose body does not match is not proof of delivery, so it is `unknown` unless a `no_effect`
     // entry names it.
@@ -200,8 +206,10 @@ const Connection = z
     for (const [t, send] of Object.entries(c.sends)) {
       if (send.recheck && c.transport.kind !== "http") ctx.addIssue({ code: "custom", path: ["sends", t, "recheck"], message: "recheck runs before an http plan is sent: only an http connection's tool can declare it" });
     }
-    const { read, write, destructive, named = [], review = {} } = c.tools;
+    const { read, write, destructive, named = [], review = {}, gated = [] } = c.tools;
     const fail = (path: (string | number)[], message: string) => ctx.addIssue({ code: "custom", path, message });
+    for (const t of gated) if (!destructive.includes(t) || c.sends?.[t]?.recheck !== true) fail(["tools", "gated"], `gated tool ${t} must be destructive and declare sends.${t}.recheck: true`);
+    for (const t of gated) if (Object.hasOwn(review, t)) fail(["tools", "gated"], `gated tool ${t} also declares tools.review: a gated tool's own check is its review, so keep one`);
     const lists = { read, write, destructive };
     const where = new Map<string, string[]>();
     for (const [access, tools] of Object.entries(lists)) for (const t of tools) where.set(t, [...(where.get(t) ?? []), access]);
@@ -213,6 +221,11 @@ const Connection = z
     for (const t of [...read, ...write]) if (DESTRUCTIVE_NAME.test(t)) fail(["tools"], `tool ${t} looks destructive: tag it under tools.destructive`);
     for (const t of [...write, ...destructive]) if (!Object.hasOwn(c.sends, t)) fail(["sends", t], `add sends.${t}: { signs: <field> } or { none: <why> }`);
     for (const t of Object.keys(c.sends)) if (!write.includes(t) && !destructive.includes(t)) fail(["sends", t], `sends.${t} names a tool that is not a write or destructive tool: remove it`);
+    // The kernel sends these on its own, unreviewed: only a plain write tool qualifies.
+    for (const k of ["typing", "unpaired"] as const) {
+      const t = c.channel?.[k];
+      if (t !== undefined && !write.includes(t)) fail(["channel", k], `channel.${k} ${t} must be a write tool`);
+    }
     if (c.health && !read.includes(c.health.tool)) fail(["health", "tool"], `health.tool ${c.health.tool} must be a read tool: the owner's Check runs it`);
   });
 export type Connection = z.infer<typeof Connection>;
@@ -298,9 +311,12 @@ const SetupFlow = z.strictObject({
   steps: z.array(z.strictObject({ id: name, kind: z.enum(["paste", "choose", "action", "wait"]), secret: text.optional(), values: z.array(z.string()).optional(), op: text.optional() })).min(1),
 });
 
+// `paused_by`: one of the module's own boolean settings; while it is true the kernel refuses the module's own writes, when they
+// are decided and again right before they are sent (a kill switch that holds work already filed).
 const Calls = z.record(z.string(), z.union([z.string(), z.array(z.string())])).superRefine((c, ctx) => {
   for (const [k, v] of Object.entries(c)) {
-    if (k === "as" ? typeof v !== "string" : !Array.isArray(v)) ctx.addIssue({ code: "custom", path: [k], message: k === "as" ? "calls.as is one agent key" : `calls.${k} is a list of tool names` });
+    const one = k === "as" || k === "paused_by";
+    if (one ? typeof v !== "string" : !Array.isArray(v)) ctx.addIssue({ code: "custom", path: [k], message: one ? `calls.${k} is one name` : `calls.${k} is a list of tool names` });
   }
 });
 
@@ -505,9 +521,10 @@ const Pages = z.record(z.string().regex(PAGE_ID, "a page id: lowercase letters, 
 const Later = z.union([z.record(z.string(), z.unknown()), z.array(z.unknown()), z.string(), z.number(), z.boolean()]).optional();
 const laterShape = { teammate: Later, subscribes: Later, summon: Later };
 // What a module answers for the kernel (product-only): `publish_facts` is the op `codehost:facts`, who owns a branch's open
-// PRs; `review_gate` is the op `review:gate`, code review's verdict on a PR's head; `fleet_ops` makes the module's one agent
+// PRs, which the push gate reads; `review_gate` is the op `review:gate`, code review's verdict on a PR's head, which the
+// code host's merge rule reads; `security_prs` is the op `maintained:security_prs`; `fleet_ops` makes the module's one agent
 // the fleet's settler (the questions and failures nobody nearer answers, and the monitoring alerts).
-const Provides = z.array(z.enum(["publish_facts", "review_gate", "fleet_ops"])).min(1);
+const Provides = z.array(z.enum(["publish_facts", "review_gate", "security_prs", "fleet_ops"])).min(1);
 // Who may publish where, enforced by the kernel over its own tables: work created or held (itself or an ancestor) by an
 // agent granted `holder_tool` publishes only where the install's security fix PRs may go (product-only).
 const PublishScope = z.strictObject({ holder_tool: z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/, "connection.tool") });
@@ -599,6 +616,8 @@ export const Manifest = z.strictObject({
   ...portShape,
 }).superRefine((m, ctx) => {
   const fail = (path: (string | number)[], message: string) => ctx.addIssue({ code: "custom", path, message });
+  const pausedBy = m.calls?.paused_by;
+  if (typeof pausedBy === "string" && typeof m.settings?.[pausedBy]?.default !== "boolean") fail(["calls", "paused_by"], `${pausedBy} must be one of this module's own settings, with a boolean default`);
   if (m.kind === "recipe") {
     for (const k of ["agents", "connections", "worker"] as const) if (m[k] !== undefined) fail([k], `a recipe has no ${k} of its own: it runs one routine as an existing agent`);
     if (Object.keys(m.routines ?? {}).length !== 1) fail(["routines"], "a recipe has exactly one routine");
@@ -661,6 +680,7 @@ export type Manifest = z.infer<typeof Manifest>;
 
 export const PRODUCT_ONLY = [
   "connections.<name>.tools.review: none | owner",
+  "connections.<name>.tools.gated",
   "connections.<name>.returns: trusted",
   "connections.<name>.channel",
   "connections.<name>.attests: true",
@@ -680,6 +700,7 @@ function productOnlyUses(m: Manifest): string[] {
   const out: string[] = [];
   for (const [c, def] of Object.entries(m.connections ?? {})) {
     for (const [t, v] of Object.entries(def.tools.review ?? {})) if (v === "none" || v === "owner") out.push(`connections.${c}.tools.review.${t}: ${v}`);
+    if (def.tools.gated?.length) out.push(`connections.${c}.tools.gated`);
     if (def.returns === "trusted") out.push(`connections.${c}.returns: trusted`);
     if (def.channel) out.push(`connections.${c}.channel`);
     if (def.attests === true) out.push(`connections.${c}.attests: true`);

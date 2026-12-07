@@ -1,5 +1,6 @@
 import { noInstanceDetails, withoutInstanceDetails, z } from "@aidenhq/core-sdk";
 import { HttpError, NAME, parseRef, ref, Refused, request, splitRepo, type GitHub, type Ref } from "./client.ts";
+import { assertTrusted, maintained } from "./maintainer.ts";
 import { publicTerms, signedClean } from "./product.ts";
 import { labelNames, threads } from "./reads.ts";
 import { publicText } from "./scrub.ts";
@@ -129,20 +130,34 @@ const outside = (text: string, what: string) => noInstanceDetails(text, what, de
 
 export const writes: Record<string, Write> = {
   github_issue_comment: write(
-    "Post a comment, signed by you, on a GitHub issue or pull request. Markdown body; it can't be edited or deleted from here. On the product repo (the github_product_repo setting) owner data (names, emails, hosts, IPs, account and chat ids, uuids, credentials) is replaced with `[redacted]` before it is sent, and a form the rewrite can't reach refuses the whole comment.",
+    "Post a comment, signed by you, on a GitHub issue or pull request. Markdown body; it can't be edited or deleted from here. On the product repo (the github_product_repo setting) and the maintained repos (the maintainer_repos setting; refused there while the issue's fix label is untrusted) owner data (names, emails, hosts, IPs, account and chat ids, uuids, credentials) is replaced with `[redacted]` before it is sent, and a form the rewrite can't reach refuses the whole comment.",
     z.object({ ...ref, body: z.string().min(1).max(60_000) }),
-    async (a, { ctx }) => {
+    async (a, { gh, ctx }) => {
       const r = parseRef(a);
       const p = await publicTerms(ctx);
-      if (p.repo === `${r.owner}/${r.repo}`.toLowerCase()) signedClean(a.body, p.terms, "comment");
+      const slug = `${r.owner}/${r.repo}`;
+      const listed = (await maintained(ctx)).find((m) => m.repo.toLowerCase() === slug.toLowerCase());
+      // A maintained repo's issue is public text too, and it is refused while the issue's fix label is untrusted.
+      if (listed) {
+        signedClean(a.body, p.terms.filter((t) => t.toLowerCase() !== listed.owner.toLowerCase()), "comment");
+        await assertTrusted(gh, listed, r.number);
+      } else if (p.repo === slug.toLowerCase()) signedClean(a.body, p.terms, "comment");
       outside(a.body, "comment");
       return { requests: [request("POST", `/repos/${r.owner}/${r.repo}/issues/${r.number}/comments`, { body: a.body })] };
     },
-    async (a, { ctx }) => {
+    async (a, { gh, ctx }, recheck) => {
       const r = parseRef(a);
+      const slug = `${r.owner}/${r.repo}`.toLowerCase();
+      const listed = (await maintained(ctx)).find((m) => m.repo.toLowerCase() === slug);
+      // Right before sending, after any wait for approval: the issue's fix label must still be trusted.
+      if (recheck) {
+        if (listed) await assertTrusted(gh, listed, r.number);
+        return a;
+      }
       const p = await publicTerms(ctx);
       const body = withoutInstanceDetails(a.body);
-      return p.repo === `${r.owner}/${r.repo}`.toLowerCase() ? { ...a, body: publicText(body, p.terms, "comment") } : { ...a, body };
+      if (listed) return { ...a, body: publicText(body, p.terms.filter((t) => t.toLowerCase() !== listed.owner.toLowerCase()), "comment") };
+      return p.repo === slug ? { ...a, body: publicText(body, p.terms, "comment") } : { ...a, body };
     },
   ),
   github_issue_create: write(

@@ -131,7 +131,29 @@ export type AppPort = {
   stop(name: string, gen: number, o?: { remove?: boolean }): Promise<void>;
   status(name: string): Promise<AppStatus | null>;
   logs(name: string): Promise<string>;
+  // `npm run <script>` once inside the running generation `gen`, killed at `timeoutMs`; argv only, no shell. A deployer that
+  // cannot run commands in an app leaves it out.
+  run?(name: string, gen: number, script: string, timeoutMs: number): Promise<AppRun>;
 };
+export const AppRun = z.object({ exitCode: z.number().int().nullable(), timedOut: z.boolean(), output: z.string() }).strict();
+export type AppRun = z.infer<typeof AppRun>;
+
+// A one-shot program (a module's, such as the apps platform's page renderer) with no workspace and no credential of the box's
+// own. Its input is one file the caller wrote (it may carry a short-lived credential: never argv, env or a label), its answer
+// one file it writes (/aidenhq-in/input.json and /aidenhq-out/result.json). It runs non-root on a read-only root, on the boxes network (the public Internet:
+// computer-net.sh keeps it off the host, the LAN and the tailnet) or as a peer on one app's own network, which must exist.
+export const JOB_INPUT_MAX = 256 * 1024;
+export const JobSpec = z
+  .object({
+    kind: z.literal("job"),
+    image: z.string().min(1),
+    command: z.array(z.string()).min(1).max(16),
+    input: z.string().max(JOB_INPUT_MAX),
+    timeoutMs: z.number().int().positive().max(10 * 60_000),
+    network: z.union([z.literal("boxes"), z.object({ app: AppName }).strict()]),
+  })
+  .strict();
+export type JobSpec = z.infer<typeof JobSpec>;
 
 export const LaunchSpec = z.discriminatedUnion("kind", [
   z
@@ -168,6 +190,7 @@ export const LaunchSpec = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("build"), builder: z.string().min(1), tag: z.string().min(1), timeoutMs: z.number().int().positive(), base: z.string().min(1).optional() }).strict(),
   z.object({ kind: z.literal("claude"), image: z.string().min(1), limits: Limits }).strict(),
   AppSpec.extend({ kind: z.literal("app") }).strict(),
+  JobSpec,
 ]);
 export type LaunchSpec = z.infer<typeof LaunchSpec>;
 
@@ -226,6 +249,10 @@ export const CheckResult = z
   .object({ exitCode: z.number().int().nullable(), timedOut: z.boolean(), verdict: z.string().nullable(), result: z.string().nullable(), log: z.string() })
   .strict();
 export type CheckResult = z.infer<typeof CheckResult>;
+
+// A job's completion record; its answer is the file it wrote (`files/result.json`), read with a cap of the caller's.
+export const JobResult = z.object({ exitCode: z.number().int().nullable(), timedOut: z.boolean(), log: z.string() }).strict();
+export type JobResult = z.infer<typeof JobResult>;
 
 export const BuildResult = z.object({ exitCode: z.number().int().nullable(), tag: z.string().nullable(), log: z.string() }).strict();
 export type BuildResult = z.infer<typeof BuildResult>;

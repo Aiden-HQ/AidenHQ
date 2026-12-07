@@ -24,6 +24,9 @@ export const BackupCodes = z.object({ codes: z.array(z.string()) });
 // `stale`: a reject clearing a stale or duplicate decision, which never counts as the owner's veto.
 export const DeviceDecision = z.object({ digest: z.string(), decision: z.enum(["approve", "reject"]), reason: z.string().max(2000).optional(), stale: z.boolean().optional() });
 export const Decided = z.object({ id: z.string(), state: z.enum(["approved", "rejected"]) });
+// The consent page's client: the name the app registered under (the app's own claim), null when it registered none.
+export const ConsentClientQuery = z.object({ client_id: z.string().min(1).max(2048) });
+export const ConsentClient = z.object({ name: z.string().nullable() });
 export const ConsentInput = z.object({ accept: z.boolean(), oauth_query: z.string() });
 // Enrolment: an account's first authenticator, before its first sign-in. Refused once one is confirmed.
 export const EnrollInput = Credentials;
@@ -62,6 +65,8 @@ export const TaskPlan = z.object({
 });
 // The values `plan` replaced: Undo is one more plan with them.
 export const Planned = z.object({ undo: z.object({ bucket: Bucket.nullable(), planOn: z.string().nullable(), rank: z.number().nullable(), labels: z.array(z.string()), priority: Priority, since: z.string().nullable() }) });
+/** A reassignment's Undo: who held the task (an agent's id, or `me`) and, for a task that was the owner's, the placement the hand-over cleared. */
+export const Assigned = z.object({ ok: z.literal(true), undo: z.object({ to: z.string(), plan: Planned.shape.undo.nullable() }) });
 export const TaskMerge = z.object({ into: z.uuid() });
 
 // --- Home (Task 7) ---
@@ -192,6 +197,11 @@ export const IssueView = Card.extend({
   decisions: z.array(DecisionRow),
   attempts: z.array(AttemptRow),
   mergedInto: TaskRef.nullable(),
+  /** An owner chat: the agent it is with and whether it is settled. */
+  chat: z.object({ agent: z.object({ key: z.string(), name: z.string() }), settled: z.boolean() }).nullable(),
+  /** The side chat about this task, and (on a side chat) the task it is about. */
+  aside: TaskRef.nullable(),
+  asideOf: TaskRef.nullable(),
 });
 export type IssueView = z.infer<typeof IssueView>;
 
@@ -209,7 +219,8 @@ export const TaskCreate = z.object({
 });
 export const TaskCreated = z.object({ id: Id, identifier: z.string() });
 /** `wait`: the wait a reply answers (`TaskWait.wait`, a Needs row's `wait`); if the task no longer waits on it, the reply is refused as stale. */
-export const TaskComment = z.object({ body: z.string().trim().min(1).max(20_000), wait: Id.optional() });
+// `request`: made once per send and resent on a retry, so a chat message is posted once (the chat route's own key).
+export const TaskComment = z.object({ body: z.string().trim().min(1).max(20_000), wait: Id.optional(), request: z.uuid().optional() });
 export const TaskAssign = z.object({ to: z.string(), note: z.string().trim().max(20_000).optional() });
 export const TaskClose = z.object({ as: z.enum(["done", "cancelled"]).default("done") });
 export const TaskAttach = z.object({ name: z.string().min(1).max(200), mime: z.string().min(1).max(100), data: z.string() });
@@ -222,8 +233,14 @@ export const ChatMessage = z.object({ body: z.string().trim().min(1).max(20_000)
 // What was not right, tied to the agent reply it corrects (a comment on the task) when the owner names one.
 export const NotRight = z.object({ text: z.string().trim().min(1).max(500), reply: z.uuid().optional() });
 export const Stopped = z.object({ stopped: z.boolean() });
-export const NewChat = z.object({ text: z.string().trim().min(1).max(20_000), agent: z.string().max(80).optional() });
-export const NewChatOut = z.object({ identifier: z.string() });
+// `request`: made once per send and resent on a retry, so a chat is started once.
+export const NewChat = z.object({ text: z.string().trim().min(1).max(20_000), agent: z.string().max(80).optional(), request: z.uuid().optional() });
+export const NewChatOut = z.object({ identifier: z.string(), task: Id, comment: Id });
+export const ChatSettle = z.object({ settled: z.boolean() });
+export const ChatSettled = z.object({ settled: z.boolean() });
+// `agent`: the key of the agent that answers (the front agent, Aiden unless named), as for a new chat.
+export const SideChatAsk = z.object({ text: z.string().trim().min(1).max(20_000), agent: z.string().max(80).optional() });
+export const SideChat = z.object({ task: Id, identifier: z.string(), comment: Id });
 export const Posted = z.object({ task: Id, comment: Id });
 export const Resolved = z.object({ id: Id });
 export const RunStarted = z.object({ task: Id });
@@ -392,9 +409,13 @@ export const AgentPage = z.object({
   chatTask: Id.nullable(),
 });
 export type AgentPage = z.infer<typeof AgentPage>;
-export const ChatRow = z.object({ task: TaskRef, open: z.boolean(), updatedAt: At });
+/** `settled`: out of the active list until something is said on it. `current`: the one chat channels land in. */
+export const ChatRow = z.object({ task: TaskRef, open: z.boolean(), settled: z.boolean(), current: z.boolean(), updatedAt: At });
 export type ChatRow = z.infer<typeof ChatRow>;
-export const Chats = z.object({ current: Id.nullable(), earlier: z.array(ChatRow) });
+/** An agent's chats, active before settled, newest first: `currentRow` is the channel chat, `earlier` every other one (side chats are on their task). */
+/** `more`: older chats follow past this page (`offset` in `ChatsPage`). */
+export const Chats = z.object({ current: Id.nullable(), currentRow: ChatRow.nullable(), earlier: z.array(ChatRow), more: z.boolean() });
+export const ChatsPage = z.object({ offset: z.coerce.number().int().min(0).default(0), limit: z.coerce.number().int().min(1).max(100).default(50) });
 
 // --- Agents door: teammates, memory, scorecard, stop now, a module page's contents ---
 /** `ref` is `<module>:<key>`, what start takes; `connections` are its module's connections not yet connected. */
@@ -626,8 +647,10 @@ export const ModelCatalog = z.object({
 export const MarketplaceRow = z.object({ name: z.string(), url: z.string(), sha: z.string(), rev: z.number(), usedBy: z.array(z.string()) });
 export const Marketplaces = z.object({ marketplaces: z.array(MarketplaceRow) });
 /** A branch, tag or commit of a marketplace's repository (default: its default branch), resolved to the commit it names now. */
-export const MarketplaceResolve = z.object({ url: z.string().max(300), ref: z.string().regex(/^[\w][\w./-]{0,199}$/).default("HEAD") });
-export const MarketplaceResolved = z.object({ sha: z.string(), date: z.string() });
+/** `name`: the marketplace being added, so the answer carries that name's revision (a name removed earlier keeps its revision, and an add must base on it). */
+export const MarketplaceResolve = z.object({ url: z.string().max(300), ref: z.string().regex(/^[\w][\w./-]{0,199}$/).default("HEAD"), name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/).optional() });
+/** `rev`: the named marketplace's revision now (0 without a name or a history): the `base` of the save that adds it. */
+export const MarketplaceResolved = z.object({ sha: z.string(), date: z.string(), rev: z.number() });
 
 export const Ok = z.object({ ok: z.literal(true) });
 /** A disconnect: `revoked` is whether the vendor took the revoke (absent when it has no revocation endpoint); the disconnect stands either way. */

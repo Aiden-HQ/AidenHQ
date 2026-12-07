@@ -310,12 +310,11 @@ async function wakeAuthority(tx: Tx, ws: WorkspaceId, db: Sqlite, key: string): 
 
 /** The agent's chat task, made (waiting on the owner, as a chat is) when the cutover is the first to need it. */
 async function chatOf(tx: Tx, ws: WorkspaceId, work: WorkDeps, agent: AgentId): Promise<TaskId> {
-  const { rows } = await tx.query("select key, chat_task from core.agents where workspace_id = $1 and id = $2", [ws, agent]);
+  const { rows } = await tx.query("select chat_task from core.agents where workspace_id = $1 and id = $2", [ws, agent]);
   const have = rows[0]?.chat_task;
   if (have) return TaskId.parse(have);
-  const key = z.string().parse(rows[0]?.key);
   const chat = await createTask({ ...work, tx, ws }, {
-    title: "Chat", assignee: { agent }, by: SYSTEM, authority: "owner", markers: [`chat:${key}`], effect: { key: `import:chat:${agent}`, item: `import:chat:${agent}` },
+    title: "Chat", assignee: { agent }, by: SYSTEM, authority: "owner", chat: agent, effect: { key: `import:chat:${agent}`, item: `import:chat:${agent}` },
     waiting: { kind: "reply", wait: "import:chat", requester: { kind: "owner" } },
   });
   await tx.query("update core.agents set chat_task = $3 where workspace_id = $1 and id = $2", [ws, agent, chat]);

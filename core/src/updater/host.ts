@@ -16,18 +16,20 @@ import computerNetScript from "../../launcher/computer-net.sh" with { type: "tex
 import type { Host } from "./run.ts";
 
 export type Result = { code: number; out: string; err: string };
-/** One process to run. `stdinFile` feeds it a file and `stdoutFile` receives its output (a dump is never held in memory). */
-export type Exec = (argv: string[], o?: { stdinFile?: string; stdoutFile?: string; timeoutMs?: number }) => Promise<Result>;
+/** One process to run. `stdinFile` feeds it a file and `stdoutFile` receives its output (a dump is never held in memory). `env` adds
+ * variables to the child's environment: a secret a child passes on by name (`docker ... -e NAME`) never appears in any argv. */
+export type Exec = (argv: string[], o?: { stdinFile?: string; stdoutFile?: string; timeoutMs?: number; env?: Record<string, string> }) => Promise<Result>;
 
 export const exec: Exec = async (argv, o = {}) => {
   const stdin = o.stdinFile ? Bun.file(o.stdinFile) : "ignore";
+  const env = o.env ? { ...process.env, ...o.env } : undefined;
   let started: { exited: Promise<number>; out: Promise<string>; err: Promise<string>; kill(): void };
   try {
     if (o.stdoutFile) {
-      const p = Bun.spawn(argv, { stdin, stdout: Bun.file(o.stdoutFile), stderr: "pipe" });
+      const p = Bun.spawn(argv, { stdin, stdout: Bun.file(o.stdoutFile), stderr: "pipe", ...(env ? { env } : {}) });
       started = { exited: p.exited, out: Promise.resolve(""), err: new Response(p.stderr).text(), kill: () => p.kill(9) };
     } else {
-      const p = Bun.spawn(argv, { stdin, stdout: "pipe", stderr: "pipe" });
+      const p = Bun.spawn(argv, { stdin, stdout: "pipe", stderr: "pipe", ...(env ? { env } : {}) });
       started = { exited: p.exited, out: new Response(p.stdout).text(), err: new Response(p.stderr).text(), kill: () => p.kill(9) };
     }
   } catch (e) {
@@ -95,7 +97,7 @@ const Services = z.object({ services: z.object({ kernel: z.object({ image: z.str
 const ImageRow = z.object({ ID: z.string(), Digest: z.string() });
 
 /** The Host, plus `installProfiles` (what `up` does first), which the worker-boundary test calls on its own. */
-export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<void>; rerender(e: Exposure, foreignEnabled?: string[]): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean> } {
+export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promise<void>; render(release: CoreManifest): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<void>; rerender(e: Exposure, foreignEnabled?: string[]): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean> } {
   const paths = o.paths ?? Paths;
   const run = o.exec ?? exec;
   const composeFile = join(paths.opt, "compose.yaml");
@@ -151,7 +153,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
 
   // Seed the kernel's own secrets, provision the container-mounted vault files, learn the workspace an adapter needs, write the compose file and the manifest it is for.
   async function render(release: CoreManifest, exposure: Exposure, enabled: string[], launcher: boolean) {
-    seedSecrets(paths);
+    seedSecrets(paths, ["auth_secret"]);
     const plan = provisionPlan(release, enabled);
     if (plan.gate || plan.adapters.length) {
       const kernelImage = release.images.aidenhq;
@@ -188,6 +190,11 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
   return {
     installProfiles: loadProfiles,
     networkUp,
+    // The compose file and Caddyfile for `release`, written without starting anything (a cutover names each service it starts).
+    async render(release: CoreManifest) {
+      const s = await o.state();
+      await render(release, s.exposure, s.foreignEnabled ?? [], s.launcher);
+    },
 
     // runsc's `--overlay2=none` (and its path) merged into daemon.json; a changed file is reloaded without stopping a container
     // (SIGHUP carries `runtimes`). Returns whether it changed.

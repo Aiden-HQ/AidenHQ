@@ -20,6 +20,7 @@ agents:
       - engineering.supply-chain
       - engineering.engineering-standards
       - engineering.write-code
+      - ship.ship
     connections:
       apps?:
         - app_list

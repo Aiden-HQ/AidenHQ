@@ -135,6 +135,7 @@ async function settle(ctx: HostApi, run: { id: string; repo: string; number: num
   } catch {
     return fail("the review's result is not JSON");
   }
+  if (!isMap(review) || !Array.isArray(review.findings)) return fail("the review's result has no findings list");
   const done = await ctx.db.tx(async (tx) => {
     // A result that finishes after the PR moved on files its findings but closes none: a newer head may have brought one back.
     const current = run.number === 0 || (await tx.query("select head from prs where repo = $1 and number = $2", [run.repo, run.number])).rows[0]?.head === run.head;

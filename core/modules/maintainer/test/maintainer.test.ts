@@ -1,0 +1,78 @@
+import { afterEach, expect, test } from "bun:test";
+import type { HostWorld } from "../../../test/modhost-world.ts";
+import { admit } from "../src/rules.ts";
+import { applyChange } from "../src/tools.ts";
+import { maintainerWorld } from "./world.ts";
+
+let h: HostWorld | undefined;
+afterEach(async () => {
+  await h?.close();
+  h = undefined;
+});
+
+let pos = 100;
+const ev = (kind: string, data: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ position: String(pos++), source: "github", kind, actor: { kind: "connector", connection: "github" }, body: { resource: "acme/api", kind, data, ...extra } });
+
+async function deliver(x: HostWorld, events: unknown[]) {
+  const r = await x.host.workers.invoke("maintainer", "subscriber:maintainer.on_github", { events }, 20_000, {});
+  if (!("ok" in r)) throw new Error(r.why);
+  return r.value;
+}
+const rows = async (x: HostWorld, sql: string) => (await x.db.owner.pool.query(sql)).rows;
+
+test("a labelled issue becomes an engineer task, once, and only when a trusted collaborator labelled it", async () => {
+  h = await maintainerWorld();
+  const trusted = ev("issues.labeled", { number: 7, label: "agent-fix" });
+  expect(await deliver(h, [trusted, ev("issues.labeled", { number: 8, label: "agent-fix" })])).toEqual([expect.objectContaining({ kind: "create_task", agent: "maintainer", markers: ["maintainer-issue:acme/api#7"], position: trusted.position })]);
+  // The same position again returns the same effect and writes nothing new.
+  expect(await deliver(h, [trusted])).toHaveLength(1);
+  expect(await rows(h, "select 1 from mod_maintainer.deliveries")).toHaveLength(2);
+});
+
+test("a behaviour change waits on the owner: needs-decision opens its comments, and only a trusted comment files a decision task", async () => {
+  h = await maintainerWorld();
+  expect(await deliver(h, [ev("issues.labeled", { number: 9, label: "needs-decision" })])).toEqual([]);
+  expect(await rows(h, "select number from mod_maintainer.decisions")).toEqual([{ number: 9 }]);
+  const stranger = ev("issue_comment.created", { number: 9, author_kind: "other" }, { id: "comment:42" });
+  const untrusted = ev("issue_comment.created", { number: 9, author_kind: "owner" }, { id: "comment:43" });
+  const decided = ev("issue_comment.created", { number: 9, author_kind: "owner" }, { id: "comment:44" });
+  expect(await deliver(h, [stranger, untrusted, decided])).toEqual([expect.objectContaining({ markers: ["maintainer-decision:acme/api#9:44"] })]);
+  // Taking the label off, or closing the issue, ends it.
+  await deliver(h, [ev("issues.closed", { number: 9, state_reason: "completed" })]);
+  expect(await rows(h, "select 1 from mod_maintainer.decisions")).toEqual([]);
+});
+
+test("new issues are triaged by repo and number only, and an outside author past the rejected cap waits for the daily run", async () => {
+  h = await maintainerWorld();
+  const open = (n: number, author: string, member = false) => ev("issues.opened", { number: n, member, state: "open" }, { author });
+  expect(await deliver(h, [open(1, "stranger")])).toEqual([expect.objectContaining({ title: "Maintainer: triage acme/api#1", body: expect.not.stringContaining("stranger"), markers: ["maintainer-triage:acme/api#1"] })]);
+  await deliver(h, [open(2, "stranger"), ev("issues.labeled", { number: 1, label: "invalid" }), ev("issues.closed", { number: 2, state_reason: "not_planned" })]);
+  // Two rejected runs reach the cap of 2: the third is held back; a member is never capped.
+  expect(await deliver(h, [open(3, "stranger")])).toEqual([]);
+  expect(await deliver(h, [open(4, "member", true)])).toHaveLength(1);
+  // A labelled issue is the fix label's, not triage's.
+  expect(await deliver(h, [ev("issues.opened", { number: 5, state: "open" }, { author: "x", labels: ["agent-fix"] })])).toEqual([]);
+});
+
+test("an event on an unlisted repo files nothing", async () => {
+  h = await maintainerWorld();
+  const other = { ...ev("issues.labeled", { number: 7, label: "agent-fix" }), body: { resource: "other/repo", kind: "issues.labeled", data: { number: 7, label: "agent-fix" } } };
+  expect(await deliver(h, [other])).toEqual([]);
+});
+
+test("the cap counts only rejected runs and the unanswered ceiling, and never members", () => {
+  const run = (over: Partial<Parameters<typeof admit>[0][number]> = {}) => ({ author: "a", reject_labels: [], closed_reject: false, answered: false, ...over });
+  expect(admit([run({ closed_reject: true }), run({ reject_labels: ["invalid"] })], "a", false, 2).ok).toBe(false);
+  expect(admit([run({ closed_reject: true }), run({ answered: true })], "a", false, 2).ok).toBe(true);
+  expect(admit(Array.from({ length: 20 }, () => run()), "a", false, 5).ok).toBe(false);
+  expect(admit(Array.from({ length: 30 }, () => run({ closed_reject: true })), "a", true, 5).ok).toBe(true);
+});
+
+test("a repo is added, edited and removed as one typed settings change", () => {
+  const added = applyChange([{ repo: "acme/api" }], { add: ["acme/web"], edits: { repos: { "acme/api": { triage: "off" } } } });
+  expect(added.value).toEqual([{ repo: "acme/api", triage: "off" }, { repo: "acme/web" }]);
+  expect(applyChange(added.value, { edits: { repos: { "acme/api": { triage: null } } } }).value[0]).toEqual({ repo: "acme/api" });
+  expect(() => applyChange(added.value, { edits: { repos: { "acme/none": { triage: "off" } } } })).toThrow("add it first");
+  expect(() => applyChange(added.value, { edits: { repos: { "acme/api": { colour: "red" } } } })).toThrow("fields are");
+  expect(applyChange(added.value, { remove: "acme/web" }).value).toEqual([{ repo: "acme/api", triage: "off" }]);
+});

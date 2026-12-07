@@ -3,10 +3,19 @@
 // Kept as data; the importer's shells read it, `decide.ts` holds the mappings that branch.
 
 /**
- * The one legacy release the importer reads (Decision 11): the ordinary legacy release our instance runs at cutover. It is
- * set, with its product sha, in the `core-*` candidate that cuts our instance over; until then every import refuses.
+ * The one legacy release the importer reads (Decision 11): the product sha our instance runs at cutover (an install pinned by
+ * sha records no release name, so `name` is optional). It is set in the `core-*` candidate that cuts our instance over;
+ * until then every import refuses.
  */
-export const LEGACY_RELEASE: { name: string; sha: string } = { name: "", sha: "" };
+export const LEGACY_RELEASE: { name?: string; sha: string } = { sha: "" };
+
+/**
+ * Legacy vault files the new core reads under a known name (legacy file → new vault name), copied by the tail stage. Only a
+ * secret whose new shape is the same raw value is here; every other legacy secret is listed by name and connected again.
+ */
+export const VAULT_NAMES: Record<string, string> = {
+  openrouter_key: "openrouter_key",
+};
 
 /** Who carries a legacy table across: a core import stage, a module's `legacy_import` (Task 7), or nobody, with why. */
 export type Fate =
@@ -80,10 +89,12 @@ export const STORES: Record<string, Record<string, Fate>> = {
   },
   "data/board/board.sqlite": {
     ...allOf(["home_seen", "home_snoozes", "placements", "seen"], imp("board")),
+    // A settled chat carries as the chat's `settled_at` (tasks step); a settled task is a closed one already.
+    settled: imp("tasks"),
     scheduled_moves: imp("obligations"),
     views: { fate: "retired", why: "saved boards are dropped (2026-12-06)" },
     ...allOf(["grades", "grade_resubmits"], mod("grading")),
-    ...allOf(["approval_batches", "approvals", "authored", "meta", "repeats", "settled", "stale_mentions"], CACHE),
+    ...allOf(["approval_batches", "approvals", "authored", "meta", "repeats", "stale_mentions"], CACHE),
   },
   "data/modules/chat-lane/lane/lane.sqlite": { lane_owed: imp("obligations"), lane_wakes: imp("obligations"), lane_turns: HISTORY, kv: CACHE },
   "data/modules/owner-channel/slack-live/lane.sqlite": { lane_owed: imp("obligations"), lane_wakes: imp("obligations"), lane_turns: HISTORY, lane_messages: HISTORY },

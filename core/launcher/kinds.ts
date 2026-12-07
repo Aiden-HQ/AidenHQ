@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { EXTRA } from "./docker.ts";
-import { containerName, LABEL, type LaunchSpec, type Limits } from "./protocol.ts";
+import { appRunId, containerName, LABEL, type LaunchSpec, type Limits } from "./protocol.ts";
 
 export type Ctx = { state: string; runtime: string; network: string; boxUrl: string; user: string; now: number; envFile?: string; hosts?: string[]; baseDigest?: string };
 
@@ -26,6 +26,11 @@ export const loadedMarker = (state: string, id: string, gen: number) => join(run
 // Checks and builds carry no limits of their own on the wire.
 const FIXED: Limits = { memoryMb: 6144, cpus: 2, pids: 1024 };
 const BUILD_USER = "1000:1000";
+// A job runs as nobody, small: it is one program, never a workspace.
+const JOB_USER = "65534:65534";
+const JOB_LIMITS: Limits = { memoryMb: 1024, cpus: 1, pids: 512 };
+// How long after its deadline a finished or killed job's container and folder are kept (the caller reads its answer first).
+export const JOB_KEEP_MS = 10 * 60_000;
 const JUDGE = /^[a-z0-9][a-z0-9._-]*$/;
 const BUILDER = /@sha256:[0-9a-f]{64}$/;
 // No comma: the tag is one `--output` option of buildctl.
@@ -107,6 +112,18 @@ export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): stri
       ...Object.entries(spec.env).flatMap(([k, x]) => ["-e", `${k}=${x}`]),
       ...v(resolv, `${secretsDir(c.state, id, gen)}:/run/secrets:ro`, ...(spec.stateful ? [`${appVolume(id)}:/data`] : [])),
       spec.image,
+    ];
+  }
+
+  if (spec.kind === "job") {
+    // Nothing of the host but its input (read-only) and its out folder: no secret, socket or workspace; a read-only root
+    // with a small /tmp; no capability, as nobody.
+    const [cmd, ...rest] = spec.command;
+    return [
+      ...head(JOB_LIMITS, { user: JOB_USER, network: spec.network === "boxes" ? c.network : appNetwork(appRunId(spec.network.app)), extra: { [EXTRA.deadline]: String(c.now + spec.timeoutMs) } }),
+      "--cap-drop", "ALL", "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "-e", "HOME=/tmp", "-w", "/tmp",
+      ...v(resolv, `${inn}:/aidenhq-in:ro`, `${out}:/aidenhq-out`),
+      "--entrypoint", cmd ?? "", spec.image, ...rest,
     ];
   }
 

@@ -4,10 +4,10 @@ import { AgentId, refuse, TaskId, type Actor, type Refusal, type UserId, type Wo
 import type { Tx } from "../store/index.ts";
 import { scheduleProblem } from "../settings/index.ts";
 import { facts } from "../memory/index.ts";
-import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, markRead, merge, plan, RECORD_DAYS, recur, reopen, retry, runNow, seen, skipStep, snooze, stop, stopRun, type Plan, type W } from "../work/index.ts";
+import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, markRead, merge, plan, RECORD_DAYS, recur, reopen, retry, runNow, runTrial, seen, settleChat, sideChat, skipStep, snooze, startChat, stop, stopRun, type Plan, type W } from "../work/index.ts";
 import {
-  Agents, AgentPage as AgentPageOut, Board, ChatMessage, GetStartedSkip, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskMerge, TaskPlan, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
-  NewChat, NewChatOut, TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
+  Agents, AgentPage as AgentPageOut, Assigned, Board, Bucket, Priority, ChatMessage, GetStartedSkip, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskMerge, TaskPlan, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
+  ChatsPage, ChatSettle, ChatSettled, NewChat, NewChatOut, SideChat, SideChatAsk, TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
   AgentMemory, AgentStop, AgentStopped, ModuleContents, Scorecard, Teammates, TeammateStarted,
 } from "./contract.ts";
 import type { BoardDeps } from "./ports.ts";
@@ -145,12 +145,38 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         asOwner(ctx, async (tx, o) => {
           const t = await taskIn(tx, ctx.ws, ctx.params.id);
           if (!t) return notFound("task");
+          // A resent send claims the same key, so it returns the message it already posted (before any check the first send changed).
+          const key = ctx.input.request ? `chat:${t.id}:${ctx.input.request}` : undefined;
+          if (key) {
+            const posted = await tx.query("select ref_id from core.effects where workspace_id = $1 and effect_key = $2 and ref_id is not null", [ctx.ws, key]);
+            if (posted.rows[0]) return { task: t.id, comment: z.string().parse(posted.rows[0].ref_id) };
+          }
           // An answer names the wait it answers; one the task has moved past (answered, replaced) is refused, not applied.
           if (ctx.input.wait !== undefined) {
             const on = await tx.query("select waiting_on->>'wait' as wait from core.tasks where workspace_id = $1 and id = $2 and waiting_on->>'kind' = 'reply' and waiting_on->'requester'->>'kind' = 'owner' for no key update", [ctx.ws, t.id]);
             if (on.rows[0]?.wait !== ctx.input.wait) return refuse("stale", "this question was already answered or replaced");
           }
-          return { task: t.id, comment: await comment(w(tx, ctx.ws), t.id, { body: ctx.input.body, by: o.by }) };
+          return { task: t.id, comment: await comment(w(tx, ctx.ws), t.id, { body: ctx.input.body, by: o.by, ...(key ? { effect: { key, item: key } } : {}) }) };
+        }),
+    }),
+    route({
+      method: "POST",
+      path: "/api/tasks/:id/aside",
+      auth: "session",
+      input: SideChatAsk,
+      output: SideChat,
+      // The owner's question about this task, in its side chat (made on the first ask, the same one after). Nothing is posted on the task and its agent is not woken.
+      handle: (ctx) =>
+        asOwner(ctx, async (tx, o) => {
+          const t = await taskIn(tx, ctx.ws, ctx.params.id);
+          if (!t) return notFound("task");
+          const { rows: found } = await tx.query("select id from core.agents where workspace_id = $1 and key = $2", [ctx.ws, ctx.input.agent ?? "chief-of-staff"]);
+          const agent = AgentId.safeParse(found[0]?.id);
+          if (!agent.success) return refuse("unknown_agent", "no such teammate");
+          const said = await sideChat(w(tx, ctx.ws), t.id, o.by, ctx.input.text, agent.data);
+          if ("code" in said) return said;
+          const { rows } = await tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ctx.ws, said.task]);
+          return { identifier: identifier(Num.parse(rows[0]?.number)), ...said };
         }),
     }),
     route({
@@ -158,18 +184,25 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       path: "/api/tasks/:id/assign",
       auth: "session",
       input: TaskAssign,
-      output: Ok,
+      output: Assigned,
+      // Answers who held the task and where it sat, so the web's Undo hands it back without reading anything first.
       handle: (ctx) =>
         asOwner(ctx, async (tx, o) => {
           const t = await taskIn(tx, ctx.ws, ctx.params.id);
           if (!t) return notFound("task");
+          const was = (await tx.query("select assignee_agent_id, bucket, bucket_rank, labels, priority, bucket_since::text, plan_on::text from core.tasks where workspace_id = $1 and id = $2", [ctx.ws, t.id])).rows[0];
+          const held = z.object({ assignee_agent_id: z.string().nullable(), bucket: Bucket.nullable(), plan_on: z.string().nullable(), bucket_rank: z.coerce.number().nullable(), labels: z.array(z.string()), priority: Priority, bucket_since: z.string().nullable() }).parse(was);
           const agent = ctx.input.to === "me" ? undefined : AgentId.safeParse(ctx.input.to);
           if (agent && !(agent.success && (await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and enabled", [ctx.ws, agent.data])).rowCount)) return refuse("unknown_agent", "no such teammate");
           const x = w(tx, ctx.ws);
           // The reassignment stops the previous run (A7) first, so the note is input only for the new assignee.
           await assign(x, t.id, { to: agent?.success ? { agent: agent.data } : { user: o.user }, by: o.by, authority: await authorityFor(x, o.by) });
+          // A reassigned chat is that agent's chat from now on (assigned to the owner it keeps its agent, as legacy did).
+          if (agent?.success) await tx.query("update core.tasks set chat_agent = $3 where workspace_id = $1 and id = $2 and chat_agent is not null", [ctx.ws, t.id, agent.data]);
+          // An agent whose channel chat this was no longer has it: its next message makes a new one.
+          await tx.query("update core.agents set chat_task = null where workspace_id = $1 and chat_task = $2 and id is distinct from $3::uuid", [ctx.ws, t.id, agent?.success ? agent.data : null]);
           if (ctx.input.note) await comment(x, t.id, { body: ctx.input.note, by: o.by });
-          return { ok: true as const };
+          return { ok: true as const, undo: { to: held.assignee_agent_id ?? "me", plan: held.assignee_agent_id === null && held.bucket ? { bucket: held.bucket, planOn: held.plan_on, rank: held.bucket_rank, labels: held.labels, priority: held.priority, since: held.bucket_since } : null } };
         }),
     }),
     route({
@@ -392,9 +425,13 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       input: ExplainQuery,
       output: Explanation,
       async handle(ctx) {
-        const id = uuid(ctx.params.id);
         if (!ctx.user) return noOwner;
-        return (id ? await store.tx((tx) => explain(tx, ctx.ws, id, ctx.input.full === "true")) : undefined) ?? notFound("write");
+        const raw = ctx.params.id ?? "";
+        // An imported write opens by its own id or by the legacy record's id it came from.
+        return (await store.tx(async (tx) => {
+          const id = uuid(raw) ?? uuid(String((await tx.query("select id from core.writes where workspace_id = $1 and origin->>'legacy' = $2 limit 1", [ctx.ws, raw])).rows[0]?.id));
+          return id ? explain(tx, ctx.ws, id, ctx.input.full === "true") : undefined;
+        })) ?? notFound("write");
       },
     }),
     route({
@@ -459,11 +496,11 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       method: "GET",
       path: "/api/agents/:key/chats",
       auth: "session",
-      input: NoInput,
+      input: ChatsPage,
       output: Chats,
       async handle(ctx) {
         if (!ctx.user) return noOwner;
-        return (await store.tx((tx) => chatsOf(tx, ctx.ws, ctx.params.key ?? ""))) ?? notFound("agent");
+        return (await store.tx((tx) => chatsOf(tx, ctx.ws, ctx.params.key ?? "", ctx.input))) ?? notFound("agent");
       },
     }),
     route({
@@ -472,17 +509,29 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       auth: "session",
       input: NewChat,
       output: NewChatOut,
-      // Ask Aiden (or the named teammate): a new task for that agent, the owner's own words as its body; its answer is the thread.
+      // A new chat with Aiden (or the named teammate), alongside its others: the owner's own words are its first message, and its answer the thread.
       handle: (ctx) =>
         asOwner(ctx, async (tx, o) => {
           const { rows: found } = await tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled", [ctx.ws, ctx.input.agent ?? "chief-of-staff"]);
           const agent = AgentId.safeParse(found[0]?.id);
           if (!agent.success) return refuse("unknown_agent", "no such teammate");
-          const x = w(tx, ctx.ws);
-          const first = ctx.input.text.split("\n")[0] ?? ctx.input.text;
-          const id = await createTask(x, { title: first.length > 120 ? `${first.slice(0, 117)}...` : first, body: ctx.input.text, assignee: { agent: agent.data }, by: o.by, authority: await authorityFor(x, o.by) });
-          const { rows } = await tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ctx.ws, id]);
-          return { identifier: identifier(Num.parse(rows[0]?.number)) };
+          const said = await startChat(w(tx, ctx.ws), agent.data, o.by, ctx.input.text, ctx.input.request);
+          if ("code" in said) return said;
+          const { rows } = await tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ctx.ws, said.task]);
+          return { identifier: identifier(Num.parse(rows[0]?.number)), ...said };
+        }),
+    }),
+    route({
+      method: "POST",
+      path: "/api/chats/:id/settle",
+      auth: "session",
+      input: ChatSettle,
+      output: ChatSettled,
+      // Out of the active list once the chat is at rest, or back; anything said on it brings it back by itself.
+      handle: (ctx) =>
+        asOwner(ctx, async (tx, o) => {
+          const t = await taskIn(tx, ctx.ws, ctx.params.id);
+          return t ? settleChat(w(tx, ctx.ws), t.id, ctx.input.settled, o.by) : notFound("chat");
         }),
     }),
     route({
@@ -579,22 +628,32 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       async handle(ctx): Promise<unknown> {
         if (!ctx.user) return noOwner;
         const user = ctx.user;
+        // Setting a teammate up waits for a model, as chat does ("Connect a model first"), so its schedules stay paused until then.
+        if (!ports?.status) return refuse("not_wired", "the connection status is not available in this build");
+        if (!(await ports.status.facts(ctx.ws)).model.ready) return refuse("model_not_ready", "Connect a model first");
         const found = await store.tx(async (tx) => {
           const row = (await teammates(tx, ctx.ws, registry(ctx.ws))).rows.find((r) => r.ref === ctx.params.ref);
           if (!row) return notFound("teammate");
           if (!row.onTeam) return refuse("not_on_team", `${row.name} isn't on the team yet: turn on ${row.module} first`);
+          const keys = [row.key, ...row.staff];
           const { rows } = await tx.query(
             `select s.id, coalesce((select r.rev from core.subject_revs r where r.workspace_id = s.workspace_id and r.subject_key = 'schedule:' || s.id || ':paused'), 0) as rev
              from core.schedules s join core.agents g on g.workspace_id = s.workspace_id and g.id = s.agent_id
              where s.workspace_id = $1 and s.module = $2 and s.paused and g.key = any($3) order by s.key`,
-            [ctx.ws, row.module, [row.key, ...row.staff]],
+            [ctx.ws, row.module, keys],
           );
-          return rows.map((r) => z.object({ id: z.string(), rev: z.coerce.number() }).parse(r));
+          const agents = (await tx.query("select id from core.agents where workspace_id = $1 and key = any($2)", [ctx.ws, keys])).rows.map((r) => AgentId.parse(r.id));
+          return { trial: { module: row.module, agents }, paused: rows.map((r) => z.object({ id: z.string(), rev: z.coerce.number() }).parse(r)) };
         });
-        if (!Array.isArray(found)) return found;
-        if (!found.length) return { resumed: 0 };
-        const saved = await settings.ownerSave(ctx.ws, user, found.map((s) => ({ subject: { kind: "schedule" as const, schedule: s.id, field: "paused" as const }, value: false, base: s.rev })), ctx.via);
-        return "kind" in saved ? saved : { resumed: found.length };
+        if ("kind" in found) return found;
+        if (found.paused.length) {
+          const saved = await settings.ownerSave(ctx.ws, user, found.paused.map((s) => ({ subject: { kind: "schedule" as const, schedule: s.id, field: "paused" as const }, value: false, base: s.rev })), ctx.via);
+          if ("kind" in saved) return saved;
+        }
+        // The first look of the teammate's routines, once ever (its marker is the receipt); a refused save above files nothing.
+        // Start is idempotent: if the kernel stops right here, pressing it again files it.
+        await store.tx((tx) => runTrial(w(tx, ctx.ws), found.trial.module, found.trial.agents));
+        return { resumed: found.paused.length };
       },
     }),
     route({
@@ -790,7 +849,11 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       output: Ok,
       handle: async (ctx) => {
         const replay = sources?.replay;
-        return !replay ? unwired : asOwner(ctx, async (tx, o) => (await replay(tx, ctx.ws, ctx.params.id ?? "", BigInt(ctx.input.position), o.by)) ?? { ok: true as const });
+        if (!replay) return unwired;
+        // The owner check commits first: a replay delivers the event in the consumer's own transactions.
+        const o = await asOwner(ctx, async (_tx, owner) => owner);
+        if ("kind" in o) return o;
+        return (await replay(ctx.ws, ctx.params.id ?? "", BigInt(ctx.input.position), o.by)) ?? { ok: true as const };
       },
     }),
   ];
