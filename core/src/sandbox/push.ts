@@ -47,7 +47,7 @@ const isProposal = (tool: string) => tool === "propose_module" || tool === "libr
 const MAX_DEPTH = 25;
 const PushArgs = z.object({ session: SandboxId }).strict();
 // `head`: the commit the caller uploaded; a later upload of the branch in between refuses the call rather than push that one.
-const BoxPublishArgs = z.object({ repo: z.string().min(1).max(200), branch: z.string().min(1).max(200), head: z.string().regex(/^[0-9a-f]{40}$/).optional() }).strict();
+const BoxPublishArgs = z.object({ repo: z.string().min(1).max(200), branch: z.string().min(1).max(200), head: z.string().regex(/^[0-9a-f]{40}$/) }).strict();
 const PUSH_TOOLS = new Set(["push", "push_reviewed", "publish", "publish_reviewed"]);
 const isBoxPublish = (tool: string) => tool === "publish" || tool === "publish_reviewed";
 // A reviewed push carries the diff it publishes, so the reviewer reads the code itself; `cut` marks one past DIFF_MAX.
@@ -318,7 +318,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     let upload: { repo: string; branch: string } | undefined;
     if (isBoxPublish(c.tool)) {
       const args = BoxPublishArgs.safeParse(c.args);
-      if (!args.success) return refuse("bad_args", "pass { repo, branch }");
+      if (!args.success) return refuse("bad_args", "pass { repo, branch, head }");
       if (!ref.box) return refuse("not_in_computer", "code.publish publishes a branch from an agent's own run in its computer");
       id = ref.box.sandbox;
       upload = { repo: args.data.repo, branch: args.data.branch };
@@ -331,7 +331,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     if ("kind" in s) return s;
     const { repo, branch, head } = s;
     const wanted = isBoxPublish(c.tool) ? BoxPublishArgs.parse(c.args).head : undefined;
-    if (wanted && wanted !== head) return refuse("state_mismatch", `${branch} was uploaded again since ${wanted.slice(0, 12)}: publish again`);
+    if (wanted !== undefined && wanted !== head) return refuse("state_mismatch", `${branch} was uploaded again since ${wanted.slice(0, 12)}: publish again`);
     let p: Plan | Refusal;
     try {
       p = await plan(s, ref.agent);

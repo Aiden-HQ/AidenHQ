@@ -197,7 +197,7 @@ const PUBLISH_SCHEMA = {
 const PUSH_SCHEMA = { type: "object", required: ["session"], properties: { session: { type: "string", description: "The finished session to push (CodeResult.session)" } }, additionalProperties: false };
 const BOX_PUBLISH_SCHEMA = {
   type: "object",
-  required: ["repo", "branch"],
+  required: ["repo", "branch", "head"],
   properties: {
     repo: { type: "string", description: "The repository (owner/name)" },
     branch: { type: "string", description: "The branch `aidenhq publish` uploaded" },

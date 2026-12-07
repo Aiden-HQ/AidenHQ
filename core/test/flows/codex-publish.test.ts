@@ -89,6 +89,7 @@ async function rig(o: { facts?: PublishFacts } = {}) {
   const number = Number((await l.q("select number from core.tasks where id = $1", [task]))[0]?.number);
   const cache = gitCache(dir, codeHost);
   // `aidenhq publish`: a commit on `branch` in the clone, bundled as the box command bundles it and staged as the upload route stages it.
+  const uploaded = new Map<string, string>();
   const upload = async (branch: string, o: { repo?: string; file?: string; from?: string } = {}) => {
     await git(clone, "checkout", "-q", "-B", branch, o.from ?? base);
     await Bun.write(join(clone, o.file ?? "VERSION"), `${branch} ${Date.now()}\n`);
@@ -101,10 +102,11 @@ async function rig(o: { facts?: PublishFacts } = {}) {
     const repo = o.repo ?? "local/demo";
     await cache.fetch(repo);
     expect(await cache.stage(repo, file, stagedRef(SBX, branch))).toBe(sha);
+    uploaded.set(`${repo} ${branch}`, sha);
     return sha;
   };
   const publish = (branch: string, o: { repo?: string; tool?: string; untrusted?: boolean; head?: string } = {}) =>
-    ac.call(caller(o.untrusted), `code__${o.tool ?? "publish"}`, { repo: o.repo ?? "local/demo", branch, ...(o.head ? { head: o.head } : {}) });
+    ac.call(caller(o.untrusted), `code__${o.tool ?? "publish"}`, { repo: o.repo ?? "local/demo", branch, head: o.head ?? uploaded.get(`${o.repo ?? "local/demo"} ${branch}`) ?? "0".repeat(40) });
   const tip = async (branch: string, repo = "demo") => {
     const p = Bun.spawn(["git", "--git-dir", join(remotes, `${repo}.git`), "rev-parse", "--verify", "-q", `refs/heads/${branch}`], { stdout: "pipe" });
     const out = (await new Response(p.stdout).text()).trim();

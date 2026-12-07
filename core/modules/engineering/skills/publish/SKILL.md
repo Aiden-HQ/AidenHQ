@@ -30,9 +30,9 @@ description: "Publishes a branch with `aidenhq publish` and its PR with pr_open 
    - the commands you ran and their results;
    - before/after screenshots of a visible change (from `.aidenhq/out/`), numbers for performance work;
    - `Not verified: <why>` for anything unchecked.
-4. **Hold:** when the task says the PR must wait for something outside it (an owner decision, a host step), publish with
-   `--hold` (GitHub repos): the PR carries the `ship:stop` label and no automatic merge takes it. Publish again without
-   `--hold` once the wait is over (a person's own `ship:stop` stays until they remove it).
+4. **Hold:** when the task says the PR must wait for something outside it (an owner decision, a host step), open it as a
+   draft (`pr_open` with `draft: true`): no automatic merge takes a draft. Once the wait is over, say on the task that it
+   can be marked ready.
 5. **What lands:** the publish's answer names the PR's head (`at <sha>`): that is the head `aidenhq merge` takes. On a
    branch that requires signed commits, the publish is one commit GitHub makes and signs with your content, so that
    head is GitHub's. There GitHub writes regular files: leave a new executable, a symlink, a submodule or a mode change
