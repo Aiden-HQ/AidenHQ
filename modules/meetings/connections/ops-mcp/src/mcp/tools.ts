@@ -174,6 +174,24 @@ export function buildServer(deps: ToolDeps): McpServer {
   );
 
   server.registerTool(
+    "obsidian_list",
+    {
+      title: "List notes with mtime and size",
+      description:
+        "The way to diff the vault since a previous run: every note in the allowed vault folders as { path, mtime (ISO 8601 UTC), size (bytes) }, sorted by path, with an optional sha256 hash when `hash` is true. `since` keeps notes whose mtime is at or after an instant; `prefix` keeps one folder. At most `limit` notes (default 200, max 1000) come back, so page a larger vault with `after` set to the last path received. Read-only.",
+      inputSchema: {
+        since: z.string().max(64).optional().describe("ISO 8601 instant; only notes with mtime at or after it"),
+        prefix: z.string().max(512).optional().describe("Vault-relative folder to limit the listing to, e.g. 'Projects'"),
+        after: z.string().max(512).optional().describe("Return only notes whose path sorts after this one (the last path of the previous page)"),
+        hash: z.boolean().default(false).describe("Include a sha256 of each note's content (reads every listed file)"),
+        limit: z.number().int().min(1).max(1000).default(200),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    wrap("obsidian_list", (a: { since?: string; prefix?: string; after?: string; hash: boolean; limit: number }) => vault.list(a)),
+  );
+
+  server.registerTool(
     "obsidian_read",
     {
       title: "Read a note",
