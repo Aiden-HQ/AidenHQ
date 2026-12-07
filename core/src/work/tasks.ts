@@ -362,7 +362,11 @@ export async function chatTask(w: W, agent: AgentId, by: Actor): Promise<TaskId 
   // Only the first message locks the agent's row (to make one chat); later ones take only the task's lock, as runs do.
   const row = (lock: string) => w.tx.query(`select name, chat_task from core.agents where workspace_id = $1 and id = $2 and enabled ${lock}`, [w.ws, agent]);
   let { rows } = await row("");
-  if (rows[0] && !rows[0].chat_task) ({ rows } = await row("for update"));
+  if (rows[0] && !rows[0].chat_task) {
+    // The event head first, as every pending transition takes it: a run holding the head inserts a work item that needs this row shared.
+    await lockHead(w.tx, w.ws);
+    ({ rows } = await row("for update"));
+  }
   if (!rows[0]) return undefined;
   const current = TaskId.nullable().catch(null).parse(rows[0].chat_task ?? null);
   if (current) return current;
