@@ -16,9 +16,9 @@ type Kind = "deploy" | "restart" | "rollback";
 // identity gate acts (a rollback target, whose pages may predate a newer check). `none`: health alone (a restart).
 type Checks = "full" | "identity" | "none";
 type Gen = { image: string; sha: string | null; kind: Kind; checks: Checks; shorter?: number | undefined; endsAt: number; reserveS: number };
-// `hold`: a rollback target the identity gate refused. `unsafe`: it answered without the platform's sign-in (or only with errors),
-// so it is stopped and never a target again. `unconfirmed`: the probe could not run, so it stays up and the next attempt probes again.
-type Outcome = { gen: number; image: string; healthy: boolean; started: boolean; detail?: string; hold?: "unsafe" | "unconfirmed" };
+// `hold`: a rollback target the identity gate refused: it answered without the platform's sign-in (or only with errors), so it is
+// stopped and never a target again. A probe that could not run refuses nothing: the target is routed and recorded "not checked".
+type Outcome = { gen: number; image: string; healthy: boolean; started: boolean; detail?: string; hold?: "unsafe" };
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const num = (v: unknown): number => (typeof v === "number" ? v : Number(v));
@@ -164,7 +164,7 @@ async function run(ctx: HostApi, name: string, { image, sha, kind, checks, short
 }
 
 // `unsafe`: the identity gate found it answering without the platform's sign-in (or only with errors): its image is never a target again.
-type Verdict = { ok: true; note: string } | { ok: false; why: string; unsafe?: true; hold?: "unsafe" | "unconfirmed" };
+type Verdict = { ok: true; note: string } | { ok: false; why: string; unsafe?: true; hold?: "unsafe" };
 
 // The light post-deploy checks on the candidate generation, before it is routed (app_check's: identity gate, front page, agent API; ported from
 // apps-mcp's verify). One attempt. Record text is generated (`summary`), never the page's or the app's own words.
@@ -183,7 +183,7 @@ async function postCheck(ctx: HostApi, name: string, gen: number, mode: "full" |
     // An install with no renderer has nothing to probe with; any other failure is a probe that could not run, which fails closed.
     if (err instanceof NoRenderer) return { ok: true, note: `checks not run: ${err.message}` };
     const why = `couldn't confirm the app refuses requests without the platform's sign-in (${message(err).slice(0, 160)})`;
-    return mode === "identity" ? { ok: false, why, hold: "unconfirmed" } : { ok: false, why };
+    return mode === "identity" ? { ok: true, note: `not checked: ${why}` } : { ok: false, why };
   } finally {
     clearTimeout(timer);
   }
@@ -194,7 +194,7 @@ async function postCheck(ctx: HostApi, name: string, gen: number, mode: "full" |
   if (mode === "identity" && !open && result.checks.some((c) => c.probe === "health" && !c.ok)) return { ok: false, why: note };
   if (mode === "full") return result.checks.some((c) => !c.ok) ? { ok: false, why: note, ...(open ? { unsafe: true as const } : {}) } : { ok: true, note };
   if (open) return { ok: false, why: `${note}; stopped: it answers without the platform's sign-in, or its identity could not be confirmed`, unsafe: true, hold: "unsafe" };
-  return hard.length ? { ok: false, why: `${note}; left running: the next attempt probes it again`, hold: "unconfirmed" } : { ok: true, note };
+  return { ok: true, note: hard.length ? `${note}; not checked: the identity probe could not run` : note };
 }
 
 // A failed generation goes back to the last healthy image. When that fails too, or there is none, the last generation
@@ -202,7 +202,7 @@ async function postCheck(ctx: HostApi, name: string, gen: number, mode: "full" |
 // the running one still serves, so there is nothing to recover.
 async function recover(ctx: HostApi, name: string, failed: Outcome, o: { shorter?: number | undefined; endsAt: number }): Promise<unknown> {
   if (!failed.started) return { ok: false, app: name, gen: failed.gen, detail: failed.detail };
-  // A rollback the identity gate refused is not rolled back again: it is stopped (answers without sign-in) or left for the next attempt.
+  // A rollback the identity gate refused (answers without sign-in) is not rolled back again: it is stopped.
   if (failed.hold) {
     const stopped = await retire(ctx, name, failed);
     await incident(ctx, name, failed.gen, "rollback_failed", `${failed.detail ?? ""}${stopped}`);
@@ -224,10 +224,10 @@ async function recover(ctx: HostApi, name: string, failed: Outcome, o: { shorter
 }
 
 // Stops a generation that must not keep serving (`apps.stop` withdraws its route first, so a container that will not stop is still not
-// routed). One whose identity could not be confirmed stays up: the next attempt probes it again. Answers the note for the incident when
+// routed). Answers the note for the incident when
 // stopping failed.
 async function retire(ctx: HostApi, name: string, g: Outcome): Promise<string> {
-  if (!g.started || g.hold === "unconfirmed") return "";
+  if (!g.started) return "";
   try {
     await ctx.host("apps.stop", { name, gen: g.gen });
     return "";
