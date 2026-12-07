@@ -180,7 +180,7 @@ const numberOf = async (store: Store, ws: string, id: TaskId) =>
  * journaled as such. `web`: the provider's hosted search runs in the call; its fee is reserved beside the tokens, and the
  * answer comes back with the links it cites.
  */
-export async function sideCall(e: Pick<ToolEnv, "a" | "store" | "models" | "billedCall" | "taskSince">, step: string, role: Role, instructions: string, text: string, o: { web?: boolean } = {}): Promise<{ text: string } | { failed: string }> {
+export async function sideCall(e: Pick<ToolEnv, "a" | "store" | "models" | "billedCall" | "taskSince">, step: string, role: Role, instructions: string, text: string, o: { web?: boolean } = {}): Promise<{ text: string; searched?: boolean | undefined } | { failed: string }> {
   const { a } = e;
   const out = await a.step(step, async () => {
     const pick = e.models.resolve(`role:${role}`);
@@ -195,7 +195,7 @@ export async function sideCall(e: Pick<ToolEnv, "a" | "store" | "models" | "bill
         call: modelCall(e.models, { ...req, maxOutput: est.maxOutput }, ports),
       });
       // A cut-off or tool-calling answer is not an answer.
-      return turn.kind === "final" ? { text: o.web ? withSources(turn.text, turn.output) : turn.text } : { failed: turn.kind === "incomplete" ? `the answer was cut off (${turn.reason})` : "the answer was not plain text" };
+      return turn.kind === "final" ? (o.web ? { text: withSources(turn.text, turn.output), searched: searchRan(turn.output) } : { text: turn.text }) : { failed: turn.kind === "incomplete" ? `the answer was cut off (${turn.reason})` : "the answer was not plain text" };
     } catch (err) {
       // Only the provider's failure is this call's own: policy, billing and storage failures end the step as usual.
       ports.rethrow();
@@ -203,13 +203,15 @@ export async function sideCall(e: Pick<ToolEnv, "a" | "store" | "models" | "bill
       return { failed: err.message.slice(0, 300) };
     }
   });
-  return z.union([z.object({ text: z.string() }), z.object({ failed: z.string() })]).parse(out);
+  return z.union([z.object({ text: z.string(), searched: z.boolean().optional() }), z.object({ failed: z.string() })]).parse(out);
 }
 
 // What one hosted search may cost beyond its tokens (OpenRouter's Exa: about $0.007 a search, at most two a call, and the
 // results' text as input), held with the call's reservation and settled at the real cost.
 const WEB_SEARCH_RESERVE_USD = 0.05;
 const Cited = z.looseObject({ type: z.literal("message"), content: z.array(z.looseObject({ annotations: z.array(z.looseObject({ type: z.string(), url: z.string().optional(), title: z.string().optional() })).optional() })) });
+// Evidence the hosted search ran: a search call in the output, or a page it cited.
+const searchRan = (output: Record<string, unknown>[]) => output.some((i) => i["type"] === "web_search_call") || output.some((i) => Cited.safeParse(i).data?.content.some((p) => p.annotations?.some((n) => n.type === "url_citation")) === true);
 /** The answer, then each page its search cited (the Responses `url_citation` annotations) that the text doesn't already link. */
 function withSources(text: string, output: Record<string, unknown>[]): string {
   const seen = new Map<string, string>();

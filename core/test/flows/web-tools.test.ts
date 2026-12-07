@@ -32,6 +32,18 @@ test("a web search runs on OpenRouter's hosted search with zero retention, is bi
   expect(await w.q("select cost_usd::float8 as usd from core.spend where attempt_id = $1 and step like '%:search' and status = 'settled'", [run])).toEqual([{ usd: 0.012 }]);
 });
 
+test("an answer with no sign the search ran is never passed off as the web's", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("a");
+  await grantWeb(w, agent);
+  w.replyAs(agent, { events: calls(call("c1", "web__search", { query: "q" })) }, { events: answer("From memory: it shipped in 2019.") }, { events: answer("NO_REPLY") });
+  const task = await w.task(agent);
+  await w.settled(task);
+  const out = outputs(w.bodies(agent).at(-1))[0] ?? "";
+  expect(out).not.toContain("From memory");
+  expect(out).toContain("ran no query");
+});
+
 test("an agent without the web grant is refused", async () => {
   w = await loopWorld();
   const agent = await w.agent("a");
@@ -51,6 +63,7 @@ test("a page reads as text in parts, following redirects through the fetch port,
     fetchPage: async (url) => {
       asked.push(url.href);
       if (url.pathname === "/old") return { status: 301, headers: { location: "/new" }, body: Buffer.from("") };
+      if (url.pathname === "/nul.txt") return { status: 200, headers: { "content-type": "text/plain" }, body: Buffer.from("a\u0000b") };
       return {
         status: 200,
         headers: { "content-type": "text/html; charset=utf-8" },
@@ -62,12 +75,12 @@ test("a page reads as text in parts, following redirects through the fetch port,
   await grantWeb(w, agent);
   w.replyAs(
     agent,
-    { events: calls(call("c1", "web__fetch", { url: "https://site.example/old" }), call("c2", "web__fetch", { url: "https://site.example/old", from: 12_000 }), call("c3", "web__fetch", { url: "file:///etc/passwd" })) },
+    { events: calls(call("c1", "web__fetch", { url: "https://site.example/old" }), call("c2", "web__fetch", { url: "https://site.example/old", from: 12_000 }), call("c3", "web__fetch", { url: "file:///etc/passwd" }), call("c4", "web__fetch", { url: "https://site.example/nul.txt" })) },
     { events: answer("NO_REPLY") },
   );
   const task = await w.task(agent);
   await w.settled(task);
-  const [first = "", second = "", third = ""] = outputs(w.bodies(agent).at(-1));
+  const [first = "", second = "", third = "", fourth = ""] = outputs(w.bodies(agent).at(-1));
   expect(first).toContain("https://site.example/new");
   expect(first).toContain("News & notes");
   expect(first).toContain("Hello\n");
@@ -77,5 +90,6 @@ test("a page reads as text in parts, following redirects through the fetch port,
   expect(second).not.toContain("Hello");
   expect(second).toContain("word");
   expect(third).toContain("fetch_failed");
+  expect(fourth).toContain("ab");
   expect(asked.filter((u) => u.endsWith("/old"))).toHaveLength(2);
 });

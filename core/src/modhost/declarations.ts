@@ -45,7 +45,7 @@ const refuse = (why: string): never => {
 
 // The web connection's tools (loop/web.ts), which a recipe's `web_search: true` adds to its run's tools.
 export const WEB_SEARCH = "web.search";
-export const WEB_FETCH = "web.fetch";
+const WEB_FETCH = "web.fetch";
 // The coding tools (the core's `code` connection, sandbox/session.ts) an untrusted (third-party) module's agent never holds.
 const NEVER_UNTRUSTED = new Set(["code.code_session", "code.push", "code.push_reviewed", "code.propose_module", "code.library_change"]);
 

@@ -1,6 +1,7 @@
 import { z } from "zod";
+import { holds, scopeOf } from "../policy/index.ts";
 import type { Tx } from "../store/index.ts";
-import { error, ok, type CoreResult, type ToolEnv } from "./core-kit.ts";
+import { error, ok, refOf, type CoreResult, type ToolEnv } from "./core-kit.ts";
 import { isPdf, pdfText } from "./pdf.ts";
 import { sideCall } from "./tools.ts";
 
@@ -26,6 +27,7 @@ const Schemas = {
 } as const;
 type Name = keyof typeof Schemas;
 const isName = (n: string): n is Name => Object.hasOwn(Schemas, n);
+const NAMES: Name[] = Object.keys(Schemas).filter(isName);
 const DESCRIPTIONS: Record<Name, string> = {
   search: "Search the public web: the answer, with the link to each page it cites. Put only public words in the query, never private content.",
   fetch: "Read one public web page (http or https) as text, in parts of 12,000 characters: pass the `from` the last part names for the next.",
@@ -38,7 +40,7 @@ function schemaOf(n: Name): Record<string, unknown> {
 
 /** Writes the web tools' rows for every workspace (idempotent, at each start), so a default grant or a recipe names them like any connection's. */
 export async function installWebTools(tx: Tx): Promise<void> {
-  for (const n of Object.keys(Schemas) as Name[]) {
+  for (const n of NAMES) {
     await tx.query(
       `insert into core.tools (workspace_id, connection, tool, access, needs_owner, description, input_schema, fenced, review)
        select w.id, $1, $2, 'read', false, $3, $4, true, 'none' from core.workspaces w
@@ -48,41 +50,59 @@ export async function installWebTools(tx: Tx): Promise<void> {
   }
 }
 
+/**
+ * Whether the run may use the tool now: it still holds its task, its agent holds the grant, and a recipe's scope names
+ * the tool. Checked before the call and again before its answer is released, so a revocation while it runs withholds it.
+ */
+async function allowed(e: ToolEnv, tool: Name): Promise<boolean> {
+  const { a } = e;
+  return e.store.tx(async (tx) => {
+    if (!(await holds(tx, refOf(a)))) return false;
+    const grant = await tx.query("select 1 from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 and tool = $4 for share", [a.ws, a.agent, WEB, tool]);
+    const scope = await scopeOf(tx, a.ws, a.item);
+    return Boolean(grant.rowCount) && (scope === null || scope.includes(`${WEB}.${tool}`));
+  });
+}
+const notAllowed = (tool: Name) => error("not_granted", `web.${tool} is not one of your tools on this task`);
+
 export async function runWeb(e: ToolEnv, name: string, tool: string, raw: unknown): Promise<CoreResult> {
-  const { a, store } = e;
   if (!isName(tool)) return error("unknown_tool", `no web tool ${tool}`);
-  const may = await store.tx((tx) => tx.query("select 1 from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 and tool = $4", [a.ws, a.agent, WEB, tool]));
-  if (!may.rowCount) return error("not_granted", `web.${tool} is not one of your tools`);
+  if (!(await allowed(e, tool))) return notAllowed(tool);
+  let out: CoreResult;
   switch (tool) {
     case "search": {
       const p = Schemas.search.parse(raw);
       const r = await sideCall(e, `${name}:search`, "default", SEARCH_INSTRUCTIONS, p.query, { web: true });
-      return "failed" in r ? error("search_failed", r.failed) : ok(r.text.slice(0, SEARCH_MAX_CHARS));
+      out = "failed" in r ? error("search_failed", r.failed) : r.searched === false ? ok("The search ran no query, so there is no answer from the web. Try other words.") : ok(r.text.slice(0, SEARCH_MAX_CHARS));
+      break;
     }
     case "fetch": {
       const p = Schemas.fetch.parse(raw);
       const fetchPage = e.fetchPage;
       if (!fetchPage) return error("unavailable", "this install reads no web pages");
-      // A step, so a replay reads the page it read then.
-      const out = await a.step(name, async () => {
+      const from = p.from ?? 0;
+      // A step, so a replay reads the part it read then; only that part is journaled.
+      const got = await e.a.step(name, async () => {
         try {
-          return { page: await readPage(fetchPage, new URL(p.url), e) };
+          const page = await readPage(fetchPage, new URL(p.url), e);
+          return { page: { url: page.url, title: page.title, part: page.text.slice(from, from + PAGE_CHARS), total: page.text.length } };
         } catch (err) {
           return { failed: (err instanceof Error ? err.message : String(err)).slice(0, 300) };
         }
       });
-      const r = z.union([z.object({ page: z.object({ url: z.string(), title: z.string(), text: z.string() }) }), z.object({ failed: z.string() })]).parse(out);
+      const r = z.union([z.object({ page: z.object({ url: z.string(), title: z.string(), part: z.string(), total: z.number() }) }), z.object({ failed: z.string() })]).parse(got);
       if ("failed" in r) return error("fetch_failed", r.failed);
-      const from = p.from ?? 0;
-      const part = r.page.text.slice(from, from + PAGE_CHARS);
-      const next = from + PAGE_CHARS < r.page.text.length ? `\n\n[more: pass from ${from + PAGE_CHARS}; ${r.page.text.length} characters in all]` : "";
-      return ok(`${r.page.url}${r.page.title ? `\n${r.page.title}` : ""}\n\n${part || "(no text here)"}${next}`);
+      const { page } = r;
+      const next = from + PAGE_CHARS < page.total ? `\n\n[more: pass from ${from + PAGE_CHARS}; ${page.total} characters in all]` : "";
+      out = ok(`${page.url}${page.title ? `\n${page.title}` : ""}\n\n${page.part || "(no text here)"}${next}`);
+      break;
     }
     default: {
       const never: never = tool;
       return never;
     }
   }
+  return (await allowed(e, tool)) ? out : notAllowed(tool);
 }
 
 // GET with each redirect followed by hand, so every hop passes the net policy's address check.
@@ -104,7 +124,7 @@ async function readPage(fetchPage: NonNullable<ToolEnv["fetchPage"]>, start: URL
     const text = decode(res.body, /charset=([^;\s]+)/.exec(type)?.[1]);
     if (mime === "text/html" || mime === "application/xhtml+xml" || (!mime && /^\s*</.test(text))) return { url: url.href, ...(await htmlText(text)) };
     if (mime.startsWith("text/") || /[/+](json|xml)$/.test(mime)) return { url: url.href, title: "", text: tidy(text) };
-    throw new Error(`not a text page (${mime || "no type"})`);
+    throw new Error(`not a text page (${/^[\w.+-]{1,60}\/[\w.+-]{1,60}$/.test(mime) ? mime : "an unreadable type"})`);
   }
 }
 
@@ -123,8 +143,10 @@ const entities = (s: string) =>
     const n = k[1] === "x" || k[1] === "X" ? parseInt(k.slice(2), 16) : parseInt(k.slice(1), 10);
     return Number.isFinite(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : m;
   });
+// Control characters (a NUL breaks the journal) are dropped; tabs and line breaks stay as spacing.
 const tidy = (s: string) =>
   s
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
     .replace(/[^\S\n]+/g, " ")
     .replace(/ *\n */g, "\n")
     .replace(/\n{3,}/g, "\n\n")

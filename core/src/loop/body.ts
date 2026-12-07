@@ -251,7 +251,8 @@ export function createBody(d: BodyDeps): AttemptBody {
               } else if (c.tool.connection === WEB) {
                 const r = await beating(a, d.heartbeatMs, d.log, () => runWeb(env, name, c.tool.tool, c.args));
                 moved = !r.error;
-                output = r.error ? r.text : fence(cap(r.text, TOOL_RESULT_MAX), `${WEB}.${c.tool.tool}`);
+                // An error can carry what the remote side said too, so it is fenced like the answer.
+                output = fence(cap(r.text, TOOL_RESULT_MAX), `${WEB}.${c.tool.tool}`);
               } else if (isCodeSession(c.tool) && d.code) {
                 const code = d.code;
                 // A session waits up to hours on its box; the chat never waits [R:core.no-chat-suspension].
