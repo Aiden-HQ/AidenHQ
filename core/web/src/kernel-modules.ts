@@ -25,7 +25,7 @@ export const modulesApi = {
   /** Installs a marketplace listing at its pin and turns it on: a settings revision, so Undo works. */
   install: (marketplace: string, name: string, pin: { url: string; path: string; sha: string }) => kernel.post<Saved>("/api/library/install", { marketplace, name, pin } satisfies In<typeof C.LibraryInstall>),
   /** Moves an installed module to the commit its marketplace pins now (`ModuleRow.update`), keeping it on or off: a settings revision, so Undo works. */
-  update: (name: string) => kernel.post<Saved>(path`/api/modules/${name}/update`),
+  update: (name: string, pin: { url: string; path: string; sha: string }) => kernel.post<Saved>(path`/api/modules/${name}/update`, { pin } satisfies In<typeof C.ModuleUpdate>),
   secretMaps: (page: string) => kernel.get<SecretMaps>(path`/api/pages/${page}/secret-maps`),
   /** `values` null clears the key; otherwise it is the whole entry (Set and Replace are the same write). */
   setSecret: (page: string, secret: string, key: string, values: Record<string, string> | null) => kernel.post<Ok>(path`/api/pages/${page}/secret-maps`, { secret, key, values } satisfies In<typeof C.SecretMapInput>),

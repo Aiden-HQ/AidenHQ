@@ -721,8 +721,8 @@ export const ModuleRow = z.object({
   neededBy: z.array(z.string()),
   /** Open marketplace advisories against its pinned commit. */
   advisories: z.array(z.object({ id: z.string(), severity: z.string(), summary: z.string(), url: z.string(), fixed: z.string() })),
-  /** Its marketplace lists a different commit than the one it runs: Update moves it there. */
-  newer: z.boolean(),
+  /** Where its marketplace lists it now when that is not where it runs: Update moves it there (the update names this pin). */
+  newer: z.strictObject({ url: z.string(), path: z.string(), sha: z.string() }).nullable(),
 });
 export type ModuleRow = z.infer<typeof ModuleRow>;
 /** A module a marketplace lists at its pin that isn't installed (the Library). */
@@ -741,12 +741,16 @@ export const ModulesList = z.object({ modules: z.array(ModuleRow), library: z.ar
 export type ModulesList = z.infer<typeof ModulesList>;
 /** `base`: the `module` setting's revision the web showed; absent, the current one. */
 export const ModuleToggle = z.object({ on: z.boolean(), base: z.number().int().min(0).optional() });
+/** The repository, folder and commit a listing shows or an update moves to. */
+const ListedPin = z.strictObject({ url: z.string().max(2048), path: z.string().max(2048), sha: z.string().regex(/^[0-9a-f]{40}$/) });
 /** `pin` (required: a request without it, or from a board tab that still sends `sha`, is refused as invalid): the repository, folder and commit the dialog showed; if the marketplace lists another since, the install is refused (`moved`) before anything is recorded, so what the owner read is what installs. */
 export const LibraryInstall = z.strictObject({
   marketplace: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/),
   name: ModuleName,
-  pin: z.strictObject({ url: z.string().max(2048), path: z.string().max(2048), sha: z.string().regex(/^[0-9a-f]{40}$/) }),
+  pin: ListedPin,
 });
+/** The module's page showed an update to this pin; one that moved since is refused (`moved`). */
+export const ModuleUpdate = z.strictObject({ pin: ListedPin });
 
 // --- Connections (Task 9) ---
 

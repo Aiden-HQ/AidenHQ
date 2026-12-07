@@ -6,7 +6,7 @@ import { errText, PIN_URL, refuse, type UserId, type WorkspaceId } from "../kind
 import { browse, fetchListed, KERNEL_DIGEST, listedAt, marketplacesOf, resolveRef, type FetchOpts, type Marketplace, type Registry } from "../modhost/index.ts";
 import { urlProblem, type Settings } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
-import { LibraryInstall, MarketplaceResolve, MarketplaceResolved, ModuleRow, ModulesList, ModuleToggle, SettingsSaved } from "./contract.ts";
+import { LibraryInstall, MarketplaceResolve, MarketplaceResolved, ModuleRow, ModulesList, ModuleToggle, ModuleUpdate, SettingsSaved } from "./contract.ts";
 import { NoInput, route, type Route } from "./route.ts";
 
 /** The module host as these routes read it, and the owner's marketplace list as their settings hold it (phase 3b's `marketplace` kind). */
@@ -83,7 +83,7 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
               requires: needs(m.name),
               neededBy: [...enabled].filter((n) => n !== m.name && needs(n).includes(m.name)).sort(),
               advisories: open.filter((a) => a.module === m.name).map(({ id, severity, summary, url, fixed }) => ({ id, severity, summary, url, fixed })),
-              newer: listed !== undefined && !("refused" in listed) && src.success && (listed.sha !== src.data.sha || listed.url !== src.data.url || listed.path !== src.data.path),
+              newer: listed !== undefined && !("refused" in listed) && src.success && (listed.sha !== src.data.sha || listed.url !== src.data.url || listed.path !== src.data.path) ? { url: listed.url, path: listed.path, sha: listed.sha } : null,
             });
           }),
         );
@@ -133,10 +133,10 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
       method: "POST",
       path: "/api/modules/:name/update",
       auth: "session",
-      input: NoInput,
+      input: ModuleUpdate,
       output: SettingsSaved,
       // Moves an installed module to where its marketplace lists it now, keeping it on or off: one `module` save, so Undo works.
-      // A module already there answers `up_to_date`.
+      // The page names the pin it showed: a listing that moved since is refused (`moved`) before anything is fetched. A module already there answers `up_to_date`.
       async handle(ctx): Promise<unknown> {
         if (!ctx.user) return noOwner;
         const name = ctx.params.name ?? "";
@@ -146,6 +146,12 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
         if (!held.success) return refuse("not_updatable", `${name} is not installed from a marketplace: it has no pin to move`);
         const mkts = await marketplaces(ctx.ws);
         if (typeof mkts === "string") return refuse("invalid", `marketplaces: ${mkts}`);
+        const market = mkts.find((m) => m.name === held.data.source.marketplace);
+        if (!market) return refuse("fetch_refused", `there is no saved marketplace ${held.data.source.marketplace}`);
+        const now = await listedAt(d.fetch, market, name);
+        if ("refused" in now) return refuse("fetch_refused", now.refused);
+        const shown = ctx.input.pin;
+        if (now.url !== shown.url || now.path !== shown.path || now.sha !== shown.sha) return refuse("moved", `${name} changed while you were reading: its marketplace now lists another version. Read the update again.`);
         const got = await fetchListed(d.store, ctx.ws, { root: d.root, fetch: d.fetch, marketplaces: mkts }, held.data.source.marketplace, name);
         if ("refused" in got) return refuse("fetch_refused", got.refused);
         if (got.sha === held.data.source.sha && got.url === held.data.source.url && got.path === held.data.source.path) return refuse("up_to_date", `${name} is already at its marketplace's pin`);

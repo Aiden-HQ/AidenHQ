@@ -298,7 +298,7 @@ test("a pinned module installs from its sha", async () => {
   expect(fetched()).toEqual([expect.stringMatching(new RegExp(`^${sha}-[0-9a-f]{16}$`))]);
   const reg = await w.load({ pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: [] }) });
   expect(reg.modules.get("gadget")?.tier).toBe("third-party");
-  expect(await w.call("GET", "/api/modules")).toMatchObject({ body: { modules: [{ name: "gadget", on: true, running: true, tier: "third-party", requires: [], neededBy: [], advisories: [], newer: false }], library: [] } });
+  expect(await w.call("GET", "/api/modules")).toMatchObject({ body: { modules: [{ name: "gadget", on: true, running: true, tier: "third-party", requires: [], neededBy: [], advisories: [], newer: null }], library: [] } });
 
   // Turning it off and on keeps its pinned source.
   expect((await w.call("POST", "/api/modules/:name", { on: false }, { name: "gadget" })).status).toBe(200);
@@ -365,16 +365,22 @@ test("an installed module moves to where its marketplace lists it now, and one a
   w.setMarketplaces([{ name: "acme", source: { source: "url", url: mkt.url }, sha: mkt.sha }]);
   expect((await install(w, "gadget")).status).toBe(200);
   const before = String((await w.row("gadget"))?.source?.sha);
-  const update = (name: string) => w.call("POST", "/api/modules/:name/update", {}, { name });
+  // The update names the pin the page showed: the one the module list carries as `newer`, or the listed one as of now.
+  const shownPin = async (name: string) => ((await w.call("GET", "/api/modules")).body as { modules: { name: string; newer: { url: string; path: string; sha: string } | null }[] }).modules.find((m) => m.name === name)?.newer;
+  const update = async (name: string, pin?: { url: string; path: string; sha: string } | null) => w.call("POST", "/api/modules/:name/update", { pin: pin ?? (await shownPin(name)) ?? (await w.listedPin(name, "acme")) ?? { url: "https://github.com/none/none", path: "", sha: "0".repeat(40) } }, { name });
   expect((await update("gadget")).body).toMatchObject({ code: "up_to_date" });
   expect((await update("nothing")).body).toMatchObject({ code: "unknown_module" });
   // The marketplace moves on: Update takes the module there, on as it was, and the revision is one Undo can take back.
   const moved = mkt.commit({ "gadget/manifest.yaml": manifest("gadget", "settings: {}\n") });
   w.setMarketplaces([{ name: "acme", source: { source: "url", url: mkt.url }, sha: moved }]);
-  // The list says a newer version is there before the owner updates, and not after.
-  expect(await w.call("GET", "/api/modules")).toMatchObject({ body: { modules: [{ name: "gadget", newer: true }] } });
+  // The list says a newer version is there, and where, before the owner updates, and not after.
+  const newer = await shownPin("gadget");
+  expect(newer).toMatchObject({ path: "gadget", sha: expect.stringMatching(/^[0-9a-f]{40}$/) });
+  // An update to a pin the marketplace no longer lists is refused, and the module stays where it was.
+  expect(await update("gadget", { ...newer!, sha: "c".repeat(40) })).toMatchObject({ status: 409, body: { code: "moved" } });
+  expect(String((await w.row("gadget"))?.source?.sha)).toBe(before);
   expect(await update("gadget")).toMatchObject({ status: 200, body: { revision: expect.any(String) } });
-  expect(await w.call("GET", "/api/modules")).toMatchObject({ body: { modules: [{ name: "gadget", newer: false }] } });
+  expect(await w.call("GET", "/api/modules")).toMatchObject({ body: { modules: [{ name: "gadget", newer: null }] } });
   const after = await w.row("gadget");
   expect(after).toMatchObject({ enabled: true, source: { marketplace: "acme", path: "gadget" } });
   expect(String(after?.source?.sha)).not.toBe(before);
