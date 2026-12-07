@@ -46,18 +46,24 @@ export async function tapeRun(o: { module: string; connection: string; impl: (no
   try {
     const failed = await w.connect();
     if (failed) throw new Error(`connect: ${failed.why}`);
+    const summary = async (): Promise<Summary> => {
+      const tables: Summary["tables"] = {};
+      for (const t of impl(w.now).decl.tables) {
+        const rows = await w.rows(t.name);
+        tables[t.name] = { rows: rows.length, keys: digest(rows.map((r) => JSON.stringify(t.key.map((k) => r[k])))) };
+      }
+      const ids = (await w.events()).map((e) => String(e.source_id));
+      const scopes = (await w.w.q("select scope, state, live is not null as live, last_error from core.source_scopes order by scope")).map((s) => ({ scope: String(s.scope), state: String(s.state), live: s.live === true, last_error: s.last_error === null ? null : String(s.last_error) }));
+      return { tables, events: { count: ids.length, distinct: new Set(ids).size, ids: digest(ids) }, scopes };
+    };
     await w.settle({ failures: true });
+    // A failed first pass ends the run here: its retry must not hide it.
+    const first = await summary();
+    if (!clean(first)) return first;
     // Then one more pass of every recurring scope: the clock moves just past the latest one due.
     const due = (await w.scopes()).flatMap((x) => (x.next_at === null ? [] : [new Date(String(x.next_at)).getTime()]));
     await w.advance(Math.max(MIN, ...due.map((t) => t - w.now().getTime() + 1000)), { failures: true });
-    const tables: Summary["tables"] = {};
-    for (const t of impl(w.now).decl.tables) {
-      const rows = await w.rows(t.name);
-      tables[t.name] = { rows: rows.length, keys: digest(rows.map((r) => JSON.stringify(t.key.map((k) => r[k])))) };
-    }
-    const ids = (await w.events()).map((e) => String(e.source_id));
-    const scopes = (await w.w.q("select scope, state, live is not null as live, last_error from core.source_scopes order by scope")).map((s) => ({ scope: String(s.scope), state: String(s.state), live: s.live === true, last_error: s.last_error === null ? null : String(s.last_error) }));
-    return { tables, events: { count: ids.length, distinct: new Set(ids).size, ids: digest(ids) }, scopes };
+    return await summary();
   } finally {
     await w.close();
   }

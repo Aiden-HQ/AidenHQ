@@ -9,31 +9,40 @@
 //
 // A recording whose passes did not all end clean is not written: the run's failure is printed (and the exit is non-zero).
 import type { SourceImpl } from "@aidenhq/core-sdk";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { hubspot } from "../modules/hubspot/src/source.ts";
+import { jira } from "../modules/jira/src/source.ts";
+import { linear } from "../modules/linear/src/source.ts";
+import { notion } from "../modules/notion/src/source.ts";
+import { telegram } from "../modules/telegram/src/source.ts";
+import { whatsapp } from "../modules/whatsapp/src/source.ts";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 import { parse } from "yaml";
 import { z } from "zod";
 import { openTape, withToolTape, type ToolRead } from "../src/sources/index.ts";
 import { clean, tapeRun, type Meta } from "../test/fixtures/vendor-tapes.ts";
 
+// The sources that read through their connection's tools, each on the recording's clock (as its port suite builds it).
+const SOURCES: Record<string, (now: () => Date) => SourceImpl> = { linear, notion, telegram, whatsapp, jira: (now) => jira({ now }), hubspot: (now) => hubspot({ now }) };
+
 const { values } = parseArgs({ options: { module: { type: "string" }, days: { type: "string", default: "7" }, max: { type: "string", default: "1000" }, setting: { type: "string", multiple: true, default: [] }, out: { type: "string" } } });
 const module = values.module;
 const target = process.env.AIDENHQ_LEGACY_SSH;
-if (!module || !target) {
-  console.error('usage: AIDENHQ_LEGACY_SSH="ssh <args> <host>" bun scripts/record-legacy-tape.ts --module <m> [--days <history days>] [--max <reads>] [--setting key=value ...] [--out <dir>]');
+const impl = module ? SOURCES[module] : undefined;
+if (!module || !impl || !target) {
+  console.error(`usage: AIDENHQ_LEGACY_SSH="ssh <args> <host>" bun scripts/record-legacy-tape.ts --module <${Object.keys(SOURCES).join("|")}> [--days <history days>] [--max <reads>] [--setting key=value ...] [--out <dir>]`);
   process.exit(2);
 }
 const count = z.coerce.number().int().positive();
 const historyDays = count.parse(values.days);
 const max = count.parse(values.max);
-const settings = Object.fromEntries(values.setting.map((kv) => z.tuple([z.string().min(1), z.string()]).parse([kv.slice(0, kv.indexOf("=")), kv.slice(kv.indexOf("=") + 1)])));
+const settings = Object.fromEntries(values.setting.map((kv) => z.tuple([z.string(), z.string()]).parse(kv.match(/^([^=]+)=(.*)$/s)?.slice(1))));
 const dir = new URL(`../modules/${module}/`, import.meta.url).pathname;
 const manifest = z.object({ sources: z.record(z.string(), z.object({ connection: z.string() })) }).parse(parse(readFileSync(join(dir, "manifest.yaml"), "utf8")));
 const connection = manifest.sources[module]?.connection;
 if (!connection) throw new Error(`module ${module} declares no source ${module}`);
-const impl = z.custom<(now: () => Date) => SourceImpl>((v) => typeof v === "function").parse((await import(join(dir, "src/source.ts")))[module]);
 
 const at = new Date();
 const out = join(values.out ?? join(homedir(), "Development/Aiden/.private/core-rebuild-fixtures/tapes", module), `${at.toISOString().replaceAll(":", "-")}.tools.ndjson.gz`);
@@ -78,7 +87,10 @@ const tape = openTape({ record: out });
 try {
   const summary = await tapeRun({ module, connection, impl, tools: withToolTape(live, tape), at, historyDays, settings });
   if (!clean(summary)) {
-    console.error(`record-legacy-tape: not written, a pass failed: ${JSON.stringify(summary.scopes)}`);
+    // The vendor's error text can name the instance's own sites: it goes to the private folder, the terminal gets the scopes.
+    mkdirSync(dirname(out), { recursive: true, mode: 0o700 });
+    writeFileSync(`${out}.failed.json`, JSON.stringify(summary.scopes, null, 2), { mode: 0o600, flag: "wx" });
+    console.error(`record-legacy-tape: not written; failed scopes: ${summary.scopes.filter((s) => !clean({ ...summary, scopes: [s] })).map((s) => s.scope).join(", ")} (details: ${out}.failed.json)`);
     process.exitCode = 1;
   } else {
     tape.close();
