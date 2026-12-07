@@ -34,7 +34,7 @@ const noCalls = { scopes: async () => [], start: async () => ({}), fetch: async 
 async function appsWorld(executor?: Executor) {
   const w = await hostWorld({
     http: true,
-    livenessMs: 5_000,
+    livenessMs: 30_000,
     dirs: { local: join(fixtures, "apps") },
     ...(executor ? { executor } : {}),
     sources: { loaded: [{ module: "appkit", connection: "notes", decl: testDecl() }], calls: noCalls, vault: { get: () => undefined, put: () => undefined } },

@@ -23,7 +23,14 @@ answers with a `call.outcome` receipt (the effect's `ref` is the run), and only 
 `refused` with why. The PR's title and description go to the
 reviewer as `intent` (data); a review that left part of the change unread passes the head as "code review passed, with partial
 coverage" (legacy). Incremental reviews, check inputs and kept files (deepsec's records) are not ported yet, so an audit refuses
-the engines that need them.
+the engines that need them, except deepsec, which an audit runs afresh each time (no carried records yet).
+
+**deepsec's setup PR** (`src/setup.ts`). A deepsec audit that set the repository up returns its set-up files as the result's `setup`. A settled
+run files them once as the github module's gated `pr_setup` call (code review's own `calls`, no agent and no review): one commit adding the allowlisted
+`.deepsec/` files the default branch lacks (never overwriting one), off the default head the check read (checked again right before sending), on a new
+`aidenhq/setup-<12 hex>` branch, with a PR into the default branch; an earlier setup PR of the repository is closed with its branch. Nothing merges. An open
+setup PR (`setup_pending`) blocks a second request, and while it is unmerged its small files (config, matchers, repository summary) ride the next deepsec run's
+`setup_files` so it scans instead of setting up again. A refused or lost request is kept in `setups` and asked again after a day; a delivered one at once.
 ## Components
 
 | Part | What it does |

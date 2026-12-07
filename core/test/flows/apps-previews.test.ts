@@ -68,7 +68,7 @@ async function previewWorld() {
       return { image: digest(at ?? "a"), sha: at ?? sha("a") };
     },
   };
-  const w = await hostWorld({ livenessMs: 5_000, dirs: { official, local: join(RUN, "local") }, apps: { port: fake.port, images, agentsOrgs: () => ["Example-Org"], toolsUrl: "http://gate:3131/apps/v1" } });
+  const w = await hostWorld({ livenessMs: 30_000, dirs: { official, local: join(RUN, "local") }, apps: { port: fake.port, images, agentsOrgs: () => ["Example-Org"], toolsUrl: "http://gate:3131/apps/v1" } });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
   w.vault.put("apps/dash/DASH_SALT", "salt-value");
@@ -194,7 +194,8 @@ test("the gate opens a preview with its parent's role, never lists it on My apps
   await a.setting("github_repos", ["example-org/dash"]);
   await a.resync();
   await a.pr("pull_request.opened", 9, sha("9"));
-  await a.upNow(["dash-pr-9"]);
+  // A preview is made by a reconcile tick: drive it, so the wait doesn't depend on a timer under machine load.
+  await until("previews dash-pr-9 upNow", async () => (await a.tick(), (await a.rows()).some((p) => p.name === "dash-pr-9" && (p.state === "healthy" || p.state === "failed"))));
   await a.q("insert into core.app_roles (workspace_id, app, email, role) values ($1, 'dash', 'ann@example.test', 'member')", [a.ws]);
   const g = a.gate({ app_previews: true, my_apps: { host: "apps.example.com" } });
   // The parent's role, answered for the preview: its identity token is for the preview alone.

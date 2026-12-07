@@ -10,7 +10,7 @@ export type Ref = { repo: string; number: number };
 const num = (v: unknown): number => (typeof v === "number" ? v : Number(v));
 
 /** One review run's id: the same head, moment and combo give the same id, so a replayed event queues nothing twice. */
-export const runId = (r: Ref & { head: string; moment: Moment; kind: string }, c: Pick<Combo, "engine" | "model" | "effort"> & { mandatory?: boolean }) =>
+export const runId = (r: Ref & { head: string; moment: Moment; kind: string }, c: { engine: string; model: string; effort: string; mandatory?: boolean }) =>
   `cr-${createHash("sha256").update(JSON.stringify([r.repo, r.number, r.head, r.moment, r.kind, label(c), c.mandatory === true])).digest("hex").slice(0, 16)}`;
 
 function runOf(r: Record<string, unknown>): Run {

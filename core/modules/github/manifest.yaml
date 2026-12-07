@@ -85,6 +85,8 @@ connections:
         - workflow_run
         # What Ship's conflict repair check needs: the PR, its base's live tip and the generated paths found on that base.
         - pr_repair_plan
+        # A module's open setup PR and the allowed setup files it holds (code review's deepsec scans with them until it merges).
+        - setup_pending
         - branch_sweep
         - github_pr_threads
         - github_product_issue_status
@@ -113,6 +115,8 @@ connections:
         - pr_merge
         # Ship's conflict repair: one merge commit of the head and the base's tip with the repair check's generated files.
         - pr_apply_repair
+        # A module's setup PR (code review's deepsec): the missing setup files in one commit on a new branch and a PR; an earlier setup PR is closed.
+        - pr_setup
         - pr_close
         - branch_delete
         - pr_update_branch
@@ -150,6 +154,9 @@ connections:
         # Its own check (the kernel's merge with the check's files on generated paths and conflicted lockfiles only, the PR
         # still at the head it names and on its own repository) is its gate: Ship repairs with no agent and no review.
         - pr_apply_repair
+        # Its own check (the allowlisted setup paths the default branch lacks, the default branch still at the head it was checked at)
+        # is its gate: code review files it with no agent and no review.
+        - pr_setup
       # No AI review (owner, 2026-12-07: "reduce the red tape"): a close reopens, a thread resolve carries no text, and a
       # post (comment, issue, review, reply) is signed, with the instance's details and any credential taken out in code
       # before it goes. They stay destructive so only a grant that names one reaches it. A module's close is still bound by
@@ -276,6 +283,31 @@ connections:
             /parents: ["[0-9a-f]{40}"]
             /encoding: [base64]
             /force: ["false"]
+      pr_setup:
+        recheck: true
+        signs: body
+        verify:
+          format: json
+          routes:
+            - POST /repos/[^/]+/[^/]+/git/trees
+            - POST /repos/[^/]+/[^/]+/git/commits
+            - POST /repos/[^/]+/[^/]+/git/refs
+            - POST /repos/[^/]+/[^/]+/pulls
+            - PATCH /repos/[^/]+/[^/]+/pulls/\d+
+            - DELETE /repos/[^/]+/[^/]+/git/refs/heads/aidenhq/setup-[0-9a-f]{12}
+          content: { arg: body, at: /body, route: "POST /repos/[^/]+/[^/]+/pulls" }
+          member:
+            - { arg: base_tree, at: /base_tree, required: true, route: "POST /repos/[^/]+/[^/]+/git/trees" }
+            - { arg: message, at: /message, required: true, route: "POST /repos/[^/]+/[^/]+/git/commits" }
+            - { arg: ref, at: /ref, required: true, route: "POST /repos/[^/]+/[^/]+/git/refs" }
+            - { arg: branch, at: /head, required: true, route: "POST /repos/[^/]+/[^/]+/pulls" }
+            - { arg: base, at: /base, required: true, route: "POST /repos/[^/]+/[^/]+/pulls" }
+            - { arg: title, at: /title, required: true, route: "POST /repos/[^/]+/[^/]+/pulls" }
+          only: { body: [base_tree, tree, message, parents, ref, sha, title, body, head, base, state] }
+          allowed:
+            /state: [closed]
+            /parents: ["[0-9a-f]{40}"]
+            /ref: ["refs/heads/aidenhq/setup-[0-9a-f]{12}"]
       pr_retarget:
         recheck: true
         none: moves a pull request onto the repository's default branch; it carries no text
@@ -628,6 +660,30 @@ journeys:
     label: Pull request
     start: pull_request.opened
     end: pull_request.closed
+    reopen: [ pull_request.reopened ]
+    # A pull request's steps, from the feed's own events and the kernel's `check.started` / `check.finished` for code review's check. A step runs
+    # to the next step's first event; a step or wait left open lasts until the pull request ends. The feed names an event's pull request in its id
+    # (`<repo>#<n>:…`) except for reviews, checks and merge groups, which carry it in their data (`subjects` says where).
+    phases:
+      - { name: open, label: Open, from: [ pull_request.opened, pull_request.reopened, pull_request.ready_for_review ] }
+      - { name: pushed, label: New push, from: [ pull_request.synchronize ] }
+      - { name: ai_review, label: AI review, from: [ check.started ], where: { run: code-review }, by: sandbox, until: [ check.finished ] }
+      - { name: reviewed, label: Reviewed, from: [ pull_request_review.submitted ] }
+      - { name: merge_queue, label: Merge queue, from: [ merge_group.checks_requested ], by: data.head, until: [ merge_group.closed ] }
+    waits:
+      - { reason: checks, label: Waiting on the first check result, from: [ pull_request.opened, pull_request.synchronize ], to: [ check_run.completed, status ], end_where: { data.state: "!pending" } }
+      - { reason: review, label: Waiting on a review, from: [ pull_request.opened, pull_request.reopened, pull_request.ready_for_review ], to: [ pull_request_review.submitted ], where: { data.draft: "false" } }
+      - { reason: ai_review, label: Waiting on the AI review, from: [ check.started ], to: [ check.finished ], where: { run: code-review }, by: sandbox }
+      - { reason: merge_queue, label: In the merge queue, from: [ merge_group.checks_requested ], to: [ merge_group.closed ], by: data.head }
+    subjects:
+      pull_request_review.submitted: "{resource}#{data.number}"
+      check_run.completed: "{resource}#{data.prs[]}"
+      status: "{resource}#{data.prs[]}"
+      merge_group.checks_requested: "{resource}#{data.prs[].number}"
+      merge_group.closed: { from: merge_group.checks_requested, by: data.head }
+      check.started: "{repo}#{spec.pr}"
+      check.finished: { from: check.started, by: sandbox }
+    author_kind: data.author_kind
 # Who owns a branch's open PRs (`codehost:facts`), which the kernel's push gate reads.
 provides: [publish_facts, security_prs]
 sources:

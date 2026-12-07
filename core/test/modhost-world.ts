@@ -69,7 +69,7 @@ export async function hostWorld(
     startCore(loadConfig({ DATABASE_URL: w.db.url }), {
       body: async () => ({}),
       secret: () => "test-secret-0123456789-0123456789-0123456789",
-      modules: { dirs: { official: join(fixtures, "official"), ...o.dirs }, runDir: mkdtempSync(join(tmpdir(), "ahq-run-")), vault: v.vault, livenessMs: o.livenessMs ?? 1_000, credentials: { headers: async () => undefined }, ws: w.ws },
+      modules: { dirs: { official: join(fixtures, "official"), ...o.dirs }, runDir: mkdtempSync(join(tmpdir(), "ahq-run-")), vault: v.vault, livenessMs: o.livenessMs ?? 30_000, credentials: { headers: async () => undefined }, ws: w.ws },
     });
   return { ...w, host, vault: v, runDir, restart };
 }

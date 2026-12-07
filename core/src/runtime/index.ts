@@ -36,7 +36,7 @@ import { bindCodeHostFns, bindRepairFn, moduleFacts, securityPrsFrom } from "./c
 import { bindCheckFns, bindLocalRepoFns, type Checks } from "./checks.ts";
 import { registerRunnerOps, startCiRunners } from "./ci-runners.ts";
 
-export { declsOf, type BoardOpts } from "./board.ts";
+export { declsOf, seedProviders, type BoardOpts } from "./board.ts";
 export { todayPort } from "./today.ts";
 export { retireApps, type AppImages } from "./apps.ts";
 export { appImages, BuildFailed, launcherBuilds, type AppImage, type AppSource } from "./app-images.ts";

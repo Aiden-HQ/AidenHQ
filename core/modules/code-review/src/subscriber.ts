@@ -11,6 +11,7 @@ import { LINE, postOf, unplacedOf } from "./post.ts";
 import { headOf, isCall, statusCall, type CallEffect } from "./status.ts";
 import { startQueued, statusFor } from "./runs.ts";
 import { toldAsks, type Comment } from "./asks.ts";
+import { setupOutcome } from "./setup.ts";
 import { pushRounds, reservedRounds, runHead, runId, settlePost, type Tx } from "./state.ts";
 
 const AGENT = "reviewer-manager";
@@ -289,6 +290,10 @@ export async function onPostOutcome(input: unknown, ctx: HostApi): Promise<(Call
         const late = await unplacedOf(ctx, run, finding, text(e.position));
         if (late) out.push(late);
       }
+      continue;
+    }
+    if (b.tool === "pr_setup") {
+      if (b.ref.startsWith("setup:")) await setupOutcome(ctx, b.ref.slice("setup:".length), b);
       continue;
     }
     if (b.tool !== "github_pr_review") continue;

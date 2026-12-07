@@ -1,6 +1,6 @@
 // aidenhq-updater, compiled with `bun build --compile` into one binary per arch (release-core.yml). The host program outside the
 // kernel: it installs, verifies and updates, and its service answers the kernel on a Unix socket.
-//   install [--exposure m] [--domain d] [--release r] [--one-click --setup-token-hash h] [--dry-run] [--uninstall]
+//   install [--exposure m] [--domain d] [--release r] [--mirror <dir>] [--one-click --setup-token-hash h] [--dry-run] [--uninstall]
 //   serve                                      the service (systemd runs it): socket, health loop, resume, route recovery
 //   link | reset <email>                       a new setup link, or a lost authenticator reset (inside the kernel container)
 //   status | update <release>                  the owner's own root verbs
@@ -47,7 +47,11 @@ if (cmd === "selftest") {
   const { wire } = await import("../src/updater/wire.ts");
   const keyFile = process.env.AIDENHQ_SECRETS_FILE;
   const openrouterKey = keyFile ? (await Bun.file(keyFile).text()).trim() : process.env.OPENROUTER_KEY;
-  const w = wire();
+  // Offline: the installer passes the mirror directory and the sha256 of the manifest it was built with (the only anchor without GitHub).
+  const mirrorDir = flag("--mirror");
+  const mirrorSha = process.env.AIDENHQ_MANIFEST_SHA256 ?? "";
+  if (mirrorDir && !args.includes("--release")) throw new Error("--mirror needs --release <core-…>");
+  const w = wire(mirrorDir ? { mirror: { dir: mirrorDir, sha256: mirrorSha } } : {});
   const exposure = z.enum(["auto", "local", "public", "tailscale", "cloudflare"]).parse(flag("--exposure") ?? process.env.AIDENHQ_EXPOSURE ?? "auto");
   const release = flag("--release");
   const domain = flag("--domain");
@@ -61,7 +65,7 @@ if (cmd === "selftest") {
   const { mkdirSync } = await import("node:fs");
   const dryRun = args.includes("--dry-run");
   const run = () => install(
-    w.installDeps({ ...(release ? { release } : {}), ...(openrouterKey ? { openrouterKey } : {}), tailscale: !args.includes("--no-tailscale") }),
+    w.installDeps({ ...(release ? { release } : {}), ...(openrouterKey ? { openrouterKey } : {}), tailscale: !args.includes("--no-tailscale"), ...(process.env.AIDENHQ_TS_AUTHKEY_FILE ? { tsKeyFile: process.env.AIDENHQ_TS_AUTHKEY_FILE } : {}) }),
     { exposure, ...(domain ? { domain } : {}), oneClick, ...(hash ? { setupTokenHash: hash } : {}), dryRun, ...(email ? { ownerEmail: email } : {}), ...(ownerName ? { ownerName } : {}), uninstall: args.includes("--uninstall"), ...(release ? { release } : {}) },
   );
   // The installer holds the updater's one lock for every mutation, so it never overlaps the service's own update or settings push. A
