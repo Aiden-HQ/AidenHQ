@@ -1,7 +1,7 @@
 // The catalog's newer sections: presets and shells side by side (in frames), each component's variants, and the extra
-// blocks and components. Everything here is optional; apps import presets from "../styles/presets.json"
-import what they need.
+// blocks and components. Everything here is optional; apps import what they need.
 import * as React from "react"
+import presets from "../styles/presets.json"
 import { CopyIcon, FileTextIcon, FolderKanbanIcon, GitPullRequestIcon, HomeIcon, MailIcon, RocketIcon, SearchIcon, SettingsIcon, TrashIcon } from "lucide-react"
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion"
 import {
