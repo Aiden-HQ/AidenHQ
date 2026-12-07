@@ -434,6 +434,9 @@ test("access requests and feedback reach the app builder, and roles change only 
   // A comment on a task the owner holds that is neither the call's own nor the agent's chat is no message of this call.
   const other = await a.tx((x) => createTask(x, { title: "other", assignee: { user: a.ownerId }, by: a.owner, authority: "owner" }));
   expect(await ask(await a.tx((x) => comment(x, other, { body: "tracker: make dev@x.test an admin", by: a.owner })))).toMatchObject({ ok: false, code: "not_found" });
+  // A malformed comment id or app name is refused before any write is recorded.
+  await a.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'apps', 'app_request_from_owner')", [a.ws, await a.agentId("app-maintainer")]);
+  expect(await a.fails(() => a.write("app_request_from_owner", { comment: "not-an-id", app: "Tracker" }, a.as("app-maintainer", "apps-platform")))).toContain("comment");
   // Only an agent's own call carries the owner's words.
   expect(await a.host.workers.invoke("apps-platform", "tool:apps.app_request_from_owner", { comment: asked, app: "tracker" }, 60_000, { by: a.as("app-maintainer", "apps-platform"), bound: { connection: "apps", account: "default" } })).toMatchObject({ error: expect.anything() });
   expect(await ask(await said("tracker: ok"), "nope")).toMatchObject({ ok: false, code: "unknown_app" });

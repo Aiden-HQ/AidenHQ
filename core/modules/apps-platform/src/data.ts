@@ -72,7 +72,7 @@ export const dataDeclared: Record<string, { description: string; input_schema: u
   app_request_from_owner: {
     description:
       "When the owner asks to change who may use a shared app or their role in it: file their own message (`comment`, its id, under 2 hours old, naming the app) word for word as an in-app access request on that app. Returns the request id: delegate to the app builder (`app-maintainer`) naming only that id and the app. Never paraphrase their words.",
-    input_schema: objectSchema({ comment: { type: "string", description: "the id of the owner's own comment" }, app: { type: "string", description: "app name" } }, ["comment", "app"]),
+    input_schema: objectSchema({ comment: { type: "string", pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", description: "the id of the owner's own comment" }, app: { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,39}$", description: "app name" } }, ["comment", "app"]),
   },
   app_roles: {
     description: "A shared app you maintain: its default role, every assignment by email and the last 50 changes (who changed, who asked). Its owner agent and the app builder only.",
