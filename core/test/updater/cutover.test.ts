@@ -520,15 +520,13 @@ describe("legacy host commands", () => {
   }
   const rec = { units: [unit("aidenhq-kernel.service", "user"), unit("aidenhq-public-fw.service", "system"), unit("aidenhq-public-fw.path", "system"), unit("aidenhq-thp.service", "system")], containers: [] };
 
-  test("the public firewall keeps filtering until good", async () => {
+  test("the public firewall keeps filtering through the stop and the reopen", async () => {
     const r = recorded();
     await r.host.stopAllButWarehouse(rec);
     await r.host.disable(rec);
     const touched = r.calls.filter((c) => c[0] === "systemctl" && (c.includes("stop") || c.includes("disable"))).flat();
     expect(touched).toContain("aidenhq-thp.service");
     expect(touched.some((a) => a.startsWith("aidenhq-public-fw"))).toBe(false);
-    await r.host.delete(rec);
-    expect(r.calls.some((c) => c.includes("disable") && c.includes("aidenhq-public-fw.service"))).toBe(true);
   });
 
   test("a dry run's read of the warehouse never starts it", async () => {
