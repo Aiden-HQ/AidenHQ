@@ -90,6 +90,16 @@ test("removed from the queue: a conflict is repaired and queued again; its own r
   assert.match(x.of("comment").at(-1)!.body, /Ship won't queue this PR again\. A person queues it again, or pushes a fix\./);
 });
 
+test("an enqueue record the async-merge path left pending is asked again after the upgrade", async () => {
+  const w = world();
+  const ready = { do: "enqueue" as const, why: "ready" };
+  await round(w.deps as any, w.pr(), ready, { queue: true });
+  w.records["rec-1"] = { state: "failed", outcome: { ok: false, text: "ship-enqueue-pending: https://github.com/a/b/pull/7: GitHub accepted the async merge request u-1 for `111111111111` and is still processing it: not merged." } };
+  await round(w.deps as any, w.pr(), ready, { queue: true });
+  assert.equal(w.of("POST /v1/writes").length, 2, "one fresh attempt at the same head");
+  assert.doesNotMatch(w.of("comment").at(-1)?.body ?? "", /Ship blocked/);
+});
+
 // An enqueue GitHub didn't answer is not a hold: github.enqueue read the PR back and it isn't queued, so Ship asks again next
 // round at the same head.
 test("an enqueue GitHub didn't answer asks again next round, never a hold", async () => {
