@@ -19,12 +19,15 @@ test("a local and a third-party service are placed under the kernel's derived na
   const d = render([spec("alpha", "echo", { env: { A: "1" }, volume: true }), spec("beta", "tool", { tier: "third-party" })], true);
   const alpha = d.services[serviceName("alpha", "echo")];
   const beta = d.services[serviceName("beta", "tool")];
-  expect(alpha).toMatchObject({ runtime: "runsc", networks: ["aidenhq-mod-alpha"], mem_limit: "256m", cpus: 1.5, pids_limit: 300, environment: { A: "1" }, volumes: [`${Paths.data}/modules/alpha/echo:/data`], cap_drop: ["ALL"], read_only: true });
+  expect(alpha).toMatchObject({ runtime: "runsc", networks: ["aidenhq-mod-alpha"], mem_limit: "256m", cpus: 1.5, pids_limit: 300, environment: { A: "1" }, cap_drop: ["ALL"], read_only: true });
   expect(beta).toMatchObject({ runtime: "runsc", networks: ["aidenhq-mod-beta"] });
   // No alias a module chose: once the kernel joins the network, `postgres` or `gate` named there would shadow a core name for it.
   expect(JSON.stringify([alpha, beta])).not.toContain("aliases");
-  expect(alpha?.dns).toEqual(["1.1.1.1", "8.8.8.8"]);
-  expect(beta?.volumes).toBeUndefined();
+  // Docker's embedded resolver fails under gVisor: a runsc service mounts the public resolvers' file (and only a runsc one).
+  expect(alpha?.volumes).toEqual([`${Paths.data}/modules/alpha/echo:/data`, `${Paths.data}/modules/resolv.conf:/etc/resolv.conf:ro`]);
+  expect(alpha?.volumes).toContain(`${Paths.data}/modules/resolv.conf:/etc/resolv.conf:ro`);
+  expect(JSON.stringify(render([spec("alpha", "echo")], false).services)).not.toContain("resolv.conf");
+  expect(beta?.volumes).toEqual([`${Paths.data}/modules/resolv.conf:/etc/resolv.conf:ro`]);
   expect(d.networks["aidenhq-mod-alpha"]).toEqual({ name: "aidenhq-mod-alpha" });
   // No Docker socket, vault, secrets directory, updater socket, privilege or host port, and the only mount is its own data folder.
   for (const s of [alpha, beta]) {
@@ -38,7 +41,7 @@ test("runc is for a local service only: a host without runsc runs it, and a thir
   const d = render([spec("alpha", "echo"), spec("beta", "tool", { tier: "third-party" })], false);
   expect(d.services[serviceName("alpha", "echo")]?.runtime).toBe("runc");
   // Docker's own resolver works for runc, so a local service keeps it (and reaches its module's other services by name).
-  expect(d.services[serviceName("alpha", "echo")]?.dns).toBeUndefined();
+  
   expect(d.services[serviceName("beta", "tool")]).toBeUndefined();
   expect(d.networks["aidenhq-mod-beta"]).toBeUndefined();
 });
@@ -142,21 +145,38 @@ test("a docker that does not answer is not a host without runsc: nothing is drop
   await expect(w.h.joinModuleNetworks()).rejects.toThrow("reading docker's runtimes");
 });
 
-test("services placed without runsc are placed again once the host has it", async () => {
+test("services placed without runsc are placed again once the host has it, only they are started, and a failed start is tried again", async () => {
   let runsc = false;
+  let upFails = false;
+  const calls: string[] = [];
   const dir = mkdtempSync(join(tmpdir(), "ahq-placed-"));
   const paths = { ...Paths, opt: dir, data: join(dir, "data"), secrets: join(dir, "secrets"), dumps: join(dir, "dumps"), run: join(dir, "run") };
   mkdirSync(paths.secrets, { recursive: true });
   writeFileSync(join(paths.opt, "manifest.json"), `${JSON.stringify(m)}\n`);
-  const exec: Exec = async (argv) => ({ code: 0, out: argv[1] === "info" ? (runsc ? '{"runsc":{}}' : '{"runc":{}}') : "", err: "" });
-  const h = dockerHost({ paths, exec, compose: ["docker", "compose"], state: async () => ({ exposure: local, launcher: false, moduleServices: [spec("beta", "tool", { tier: "third-party" })] }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
-  // Nothing rendered yet (an updater just started): placed once, then it is settled.
-  expect(await h.placementStale()).toBe(true);
-  await h.rerender(local);
-  expect(await h.placementStale()).toBe(false);
+  const exec: Exec = async (argv) => {
+    calls.push(argv.join(" "));
+    if (argv[1] === "info") return { code: 0, out: runsc ? '{"runsc":{}}' : '{"runc":{}}', err: "" };
+    if (argv.includes("up") && upFails) return { code: 1, out: "", err: "pull failed" };
+    return { code: 0, out: "", err: "" };
+  };
+  const tool = spec("beta", "tool", { tier: "third-party" });
+  const echo = spec("alpha", "echo");
+  const h = dockerHost({ paths, exec, compose: ["docker", "compose"], state: async () => ({ exposure: local, launcher: true, moduleServices: [tool, echo] }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  const ups = () => calls.filter((c) => c.includes(" up "));
+  // Nothing placed yet (an updater just started): placed once, and only the module services are started (never the launcher or the rest).
+  await h.reconcilePlacement();
+  expect(ups()).toEqual([`docker compose up -d ${serviceName("alpha", "echo")}`]);
+  await h.reconcilePlacement();
+  expect(ups()).toHaveLength(1);
+  // gVisor arrives: the third-party service is placed, but the start fails: the next call tries again, then it is settled.
   runsc = true;
-  expect(await h.placementStale()).toBe(true);
-  await h.rerender(local);
-  expect(await h.placementStale()).toBe(false);
+  upFails = true;
+  await expect(h.reconcilePlacement()).rejects.toThrow("placing the module services");
+  upFails = false;
+  await h.reconcilePlacement();
+  expect(ups().slice(1).every((c) => c === `docker compose up -d ${serviceName("alpha", "echo")} ${serviceName("beta", "tool")}`)).toBe(true);
+  expect(ups()).toHaveLength(3);
+  await h.reconcilePlacement();
+  expect(ups()).toHaveLength(3);
   expect(Object.keys(doc(readFileSync(join(paths.opt, "compose.yaml"), "utf8")).services)).toContain(serviceName("beta", "tool"));
 });

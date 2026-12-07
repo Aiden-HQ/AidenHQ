@@ -10,7 +10,7 @@ import { CoreManifest } from "./decide.ts";
 import type { ModuleServiceSpec } from "../kinds/index.ts";
 import { HEADER, PROJECT, Paths, UID, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
 import { renderCaddy, renderFrontCaddy } from "./caddy.ts";
-import { placeModuleServices, volumeOwners } from "./module-services.ts";
+import { PLACED_RESOLV, placedResolv, placeModuleServices, volumeOwners } from "./module-services.ts";
 import { seedSecrets } from "./seed.ts";
 import apparmor from "./profiles/aidenhq-kernel.apparmor" with { type: "text" };
 import seccomp from "./profiles/kernel.seccomp" with { type: "text" };
@@ -149,7 +149,7 @@ const Services = z.object({ services: z.object({ kernel: z.object({ image: z.str
 const ImageRow = z.object({ ID: z.string(), Digest: z.string() });
 
 /** The Host, plus `installProfiles` (what `up` does first), which the worker-boundary test calls on its own. */
-export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promise<void>; render(release: CoreManifest): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; placementStale(): Promise<boolean>; applyDaemonConfig(runscPath: string): Promise<boolean> } {
+export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promise<void>; render(release: CoreManifest): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; reconcilePlacement(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean> } {
   const paths = o.paths ?? Paths;
   const run = o.exec ?? exec;
   // The host daemon's build cache (app images build there, core/launcher/appbuild.ts), as legacy ops/prune-docker.sh: what no
@@ -291,6 +291,11 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     const runsc = modules.length ? await hasRunsc() : false;
     renderedRunsc = modules.length ? runsc : undefined;
     const placed = placeModuleServices(modules, { paths, runsc, log: null });
+    if (placed.resolv) {
+      mkdirSync(dirname(placedResolv(paths)), { recursive: true });
+      chmodSync(dirname(placedResolv(paths)), 0o700);
+      writeWhole(placedResolv(paths), PLACED_RESOLV);
+    }
     for (const dir of placed.dirs) {
       mkdirSync(dir, { recursive: true });
       // Only root reaches it through the host: the folders above it are root's alone, and the folder is the image user's.
@@ -345,11 +350,23 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     }
   }
 
-  // Whether the services' runtime was chosen without runsc and the host has it now (or nothing is known of the last render): they are placed again.
-  async function placementStale(): Promise<boolean> {
+  /**
+   * Services placed without runsc are placed again once the host has it (or when nothing is known of the last placement, as after
+   * the updater started): the file rendered again and only the module services started, never the rest of the project. The
+   * placement counts as made only once `up` succeeded, so a failed one is tried again at the next call.
+   */
+  async function reconcilePlacement(): Promise<void> {
     const s = await o.state();
-    if (!(s.moduleServices ?? []).length) return false;
-    return renderedRunsc === undefined || renderedRunsc !== (await hasRunsc());
+    const modules = s.moduleServices ?? [];
+    if (!modules.length) return;
+    const runsc = await hasRunsc();
+    if (renderedRunsc !== undefined && renderedRunsc === runsc) return;
+    const running = CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, "manifest.json"), "utf8")));
+    await render(running, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {}, modules);
+    renderedRunsc = undefined;
+    const names = Object.keys(placeModuleServices(modules, { paths, runsc, log: null }).services);
+    if (names.length) await ok([...compose, "up", "-d", ...names], "placing the module services");
+    renderedRunsc = runsc;
   }
 
   // The install's one workspace row, read inside the postgres container.
@@ -525,7 +542,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
       await render(running, e, foreignEnabled ?? s.foreignEnabled ?? [], s.launcher, s.front, foreignEnv ?? s.foreignEnv ?? {}, moduleServices ?? s.moduleServices ?? []);
     },
     joinModuleNetworks,
-    placementStale,
+    reconcilePlacement,
 
     async prepared(timeoutMs) {
       await poll("the held kernel to report prepared", timeoutMs, async () => (await run([...compose, "exec", "-T", "kernel", "aidenhq", "prepared"])).code === 0);

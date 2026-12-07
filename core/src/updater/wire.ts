@@ -273,11 +273,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     // (a new release, an exposure switch) joins its module networks again. Under the lock: a busy one skips the round.
     networks: () =>
       withLock(dir, async () => {
-        if (await host.placementStale()) {
-          await host.rerender(expo.read());
-          const r = await exec([...compose, "up", "-d", "--remove-orphans"]);
-          if (r.code !== 0) throw new Error(`placing the module services failed: ${(r.err || r.out).trim().slice(0, 300)}`);
-        }
+        await host.reconcilePlacement();
         await host.joinModuleNetworks();
       }).catch((e: unknown) => {
         if (!(e instanceof Busy)) throw e;

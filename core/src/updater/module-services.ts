@@ -209,9 +209,12 @@ const PLACED_DATA = "/data";
 const placedNetwork = (module: string) => `aidenhq-mod-${module}`;
 /** The host folder a placed service's data lives in (its own, mounted at /data when the spec asks for a volume). */
 const placedDir = (paths: { data: string }, module: string, service: string) => `${paths.data}/modules/${module}/${service}`;
+/** The resolver file a runsc service mounts: docker's embedded resolver fails under gVisor, so it resolves through public ones (as the launcher's boxes do). */
+export const placedResolv = (paths: { data: string }) => `${paths.data}/modules/resolv.conf`;
+export const PLACED_RESOLV = "nameserver 1.1.1.1\nnameserver 8.8.8.8\n";
 const dollars = (v: string) => v.replaceAll("$", "$$$$");
 
-export type Placed = { services: Record<string, Service>; networks: string[]; dirs: string[]; disabled: { module: string; service: string; reason: string }[] };
+export type Placed = { services: Record<string, Service>; networks: string[]; dirs: string[]; /** Some service mounts the public resolver file. */ resolv: boolean; disabled: { module: string; service: string; reason: string }[] };
 
 /**
  * The compose services for the placed specs, strictly checked again here (never trusted from the socket): the container is
@@ -221,7 +224,7 @@ export type Placed = { services: Record<string, Service>; networks: string[]; di
  */
 export function placeModuleServices(raw: unknown[], o: { paths: { data: string }; runsc: boolean; log: unknown }): Placed {
   const specs = raw.map((r) => ModuleServiceSpec.parse(r));
-  const out: Placed = { services: {}, networks: [], dirs: [], disabled: [] };
+  const out: Placed = { services: {}, networks: [], dirs: [], resolv: false, disabled: [] };
   const nets = new Set<string>();
   const seen = new Set<string>();
   for (const spec of [...specs].sort((a, b) => `${a.module}/${a.service}`.localeCompare(`${b.module}/${b.service}`))) {
@@ -237,6 +240,7 @@ export function placeModuleServices(raw: unknown[], o: { paths: { data: string }
     nets.add(network);
     const dir = placedDir(o.paths, spec.module, spec.service);
     if (spec.volume) out.dirs.push(dir);
+    if (where.runtime === "runsc") out.resolv = true;
     const name = serviceName(spec.module, spec.service);
     if (name in out.services) throw new Error(`module service ${at} would replace another module's container ${name}`);
     out.services[name] = {
@@ -246,7 +250,7 @@ export function placeModuleServices(raw: unknown[], o: { paths: { data: string }
       ...(Object.keys(spec.env).length ? { environment: Object.fromEntries(Object.entries(spec.env).map(([k, v]) => [k, dollars(v)])) } : {}),
       read_only: true,
       tmpfs: ["/tmp:size=16m"],
-      ...(spec.volume ? { volumes: [`${dir}:${PLACED_DATA}`] } : {}),
+      ...(spec.volume || where.runtime === "runsc" ? { volumes: [...(spec.volume ? [`${dir}:${PLACED_DATA}`] : []), ...(where.runtime === "runsc" ? [`${placedResolv(o.paths)}:/etc/resolv.conf:ro`] : [])] } : {}),
       init: true,
       cap_drop: ["ALL"],
       security_opt: ["no-new-privileges:true"],
@@ -255,10 +259,8 @@ export function placeModuleServices(raw: unknown[], o: { paths: { data: string }
       pids_limit: spec.limits.pids,
       restart: "unless-stopped",
       // The kernel reaches it at its derived name (the compose service's own); no alias a module chose, which could shadow a core name
-      // such as postgres in the kernel's view once it joins the network. Outbound internet is the network's default; docker's embedded
-      // resolver fails under gVisor, so a runsc service resolves through public ones (the launcher's boxes do too).
+      // such as postgres in the kernel's view once it joins the network. Outbound internet is the network's default.
       networks: [network],
-      ...(where.runtime === "runsc" ? { dns: ["1.1.1.1", "8.8.8.8"] } : {}),
       logging: o.log,
     };
   }
