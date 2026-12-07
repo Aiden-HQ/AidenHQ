@@ -103,6 +103,9 @@ export interface WarehouseDeps {
  *            A scope needs at least two failed passes since then: one failure with no pass after it is not "every pass has
  *            failed", and that is the shape a scope left behind by a rename has (nothing syncs it any more).
  *   short:   its last two finished passes both fetched fewer records than the source held; recording within 8 days.
+ *            Its 8-day cut clause (a newest pass cut with no finish since) covers only a scope whose writer has ever reported
+ *            completion in this era (a finished pass, or a total). A writer that never sets either keeps writing rows without
+ *            the marker, so it is not cut and is in neither list.
  * Both apply one condition: a scope whose newest pass carries `status = 'retired'` (its source stopped syncing it, e.g. an
  * org dropped from the source's configured list) is in neither list. Its last failure would otherwise stay "latest" for up
  * to 8 days while nothing syncs it; a re-added scope whose latest pass is normal again returns by itself.
@@ -149,20 +152,27 @@ export async function scopeIssues(d: Pick<WarehouseDeps, "pool">): Promise<{ fai
           FROM src_meta.ingest_run i JOIN pass p USING (source, scope) LEFT JOIN since s USING (source, scope)
           WHERE i.error IS NULL AND i.finished IS TRUE AND i.total IS NOT NULL AND p.status IS DISTINCT FROM 'retired' AND i.status IS DISTINCT FROM 'gap' AND i.status IS DISTINCT FROM 'running' AND i.finished_at > COALESCE(s.at, '-infinity'))`;
   const last = `last AS (SELECT DISTINCT ON (source, scope) source, scope, total, fetched, finished_at AS last_counted_at FROM counted ORDER BY source, scope, finished_at DESC)`;
+  // Whether the scope's writer has ever reported completion since its last retirement: a finished pass, or a pass that
+  // reported a total. A writer that never sets either writes rows without the marker on every pass, so its newest row is
+  // not evidence of a cut and the 8-day clause below must not list it.
+  const completes = `completes AS (SELECT l.source, l.scope, EXISTS (SELECT 1 FROM src_meta.ingest_run w WHERE w.source = l.source AND w.scope = l.scope AND (w.finished IS TRUE OR w.total IS NOT NULL) AND w.finished_at > COALESCE(s.at, '-infinity')) AS reports_completion
+          FROM latest l LEFT JOIN since s USING (source, scope))`;
   // The two-pass count test: the last two finished passes that reported a total were both short. Its age decides only whether
   // the scope is listed now; a scope that keeps being cut keeps quoting the counts, so the open key still names the records
   // it last measured missing even after they age out of the listing window.
   const recent = `recent AS (SELECT source, scope, count(*) = 2 AND bool_and(fetched < total) AS shortfall, max(finished_at) AS last_short_at FROM counted WHERE n <= 2 GROUP BY source, scope)`;
   // A scope whose newest pass is cut and that has not finished for 8 days stays in the list even without that count history:
-  // fresh cut rows that keep arriving are the evidence, so an already-open key cannot disappear while the scope keeps being cut.
+  // fresh cut rows that keep arriving are the evidence, so an already-open key cannot disappear while the scope keeps being
+  // cut. The clause covers only a scope whose writer reports completion; one that never does writes an unfinished row on
+  // every pass without meaning it was cut, so its absence from the counts above is no evidence either.
   // `short` says the last two counted passes were both short: the key quotes its counts as a shortfall only then, whether or
   // not they are recent enough to list the scope on their own.
   const sh = await d.pool.query(
-    `WITH ${since}, ${pass}, ${latest}, ${done}, ${counted}, ${last}, ${recent}
-     SELECT l.source, l.scope, n.total, n.fetched, n.last_counted_at, d.last_finished_at, l.latest_at, l.latest_finished, l.detail, l.latest_error, coalesce(r.shortfall, false) AS short
-     FROM latest l LEFT JOIN last n USING (source, scope) LEFT JOIN done d USING (source, scope) LEFT JOIN recent r USING (source, scope)
+    `WITH ${since}, ${pass}, ${latest}, ${done}, ${counted}, ${last}, ${recent}, ${completes}
+     SELECT l.source, l.scope, n.total, n.fetched, n.last_counted_at, d.last_finished_at, l.latest_at, l.latest_finished, l.detail, l.latest_error, coalesce(r.shortfall, false) AS short, coalesce(c.reports_completion, false) AS reports_completion
+     FROM latest l LEFT JOIN last n USING (source, scope) LEFT JOIN done d USING (source, scope) LEFT JOIN recent r USING (source, scope) LEFT JOIN completes c USING (source, scope)
      WHERE (r.shortfall IS TRUE AND r.last_short_at > now() - interval '8 days')
-        OR (l.latest_finished IS FALSE AND l.latest_error IS NULL AND l.latest_at > now() - interval '8 days'
+        OR (c.reports_completion IS TRUE AND l.latest_finished IS FALSE AND l.latest_error IS NULL AND l.latest_at > now() - interval '8 days'
             AND (d.last_finished_at IS NULL OR d.last_finished_at < now() - interval '8 days'))
      ORDER BY l.source, l.scope`,
   );
