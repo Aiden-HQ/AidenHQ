@@ -4,9 +4,9 @@ import { AgentId, refuse, TaskId, type Actor, type Refusal, type UserId, type Wo
 import type { Tx } from "../store/index.ts";
 import { scheduleProblem } from "../settings/index.ts";
 import { facts } from "../memory/index.ts";
-import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, edit, markRead, merge, plan, RECORD_DAYS, recur, reopen, retry, runNow, runTrial, seen, settleChat, sideChat, skipStep, snooze, startChat, stop, stopRun, type Plan, type W } from "../work/index.ts";
+import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, edit, markRead, merge, order, plan, RECORD_DAYS, recur, reopen, retry, runNow, runTrial, seen, settleChat, sideChat, skipStep, snooze, startChat, stop, stopRun, type Plan, type W } from "../work/index.ts";
 import {
-  Agents, AgentPage as AgentPageOut, Assigned, Board, Bucket, Priority, ChatMessage, GetStartedSkip, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskEdit, TaskMerge, TaskPlan, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
+  Agents, AgentPage as AgentPageOut, Assigned, Board, Bucket, Priority, ChatMessage, GetStartedSkip, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskEdit, TaskMerge, TaskOrder, Ordered, TaskPlan, Chats, CostLedger, CostsWindow, CostTop, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
   ChatsPage, ChatSettle, ChatSettled, NewChat, NewChatOut, SideChat, SideChatAsk, TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
   AgentMemory, AgentStop, AgentStopped, ConnectionAccess, ModuleContents, Scorecard, Teammates, TeammateStarted,
 } from "./contract.ts";
@@ -14,7 +14,7 @@ import type { BoardDeps } from "./ports.ts";
 import { agentPageRest, attention, chatsOf, connectionAccess, roster, scorecard, teammateOrder, teammates } from "./reads/agents.ts";
 import { moduleContents } from "./reads/contents.ts";
 import { Day, identifier, Num } from "./reads/common.ts";
-import { costLedger } from "./reads/ledger.ts";
+import { costLedger, costTop } from "./reads/ledger.ts";
 import { decisionRows, explain } from "./reads/decisions.ts";
 import { declaredJourneys, flow } from "./reads/flow.ts";
 import { homeRead, needs } from "./reads/home.ts";
@@ -26,6 +26,17 @@ import { settingsRoutes } from "./settings-routes.ts";
 
 const noOwner = refuse("not_owner", "sign in as the owner");
 const notFound = (what: string) => refuse("not_found", `no such ${what}`);
+
+/** A Costs read's window: the last `days` (30 by default), or a custom `from` to `to` (at most now). Never wider than spend is kept; the series is hourly up to a week. */
+function costsWindow(now: Date, i: z.infer<typeof CostsWindow>): { from: Date; to: Date; bucket: "hour" | "day" } | Refusal {
+  if (i.from === undefined && i.to !== undefined) return refuse("bad_range", "a range that ends names where it starts");
+  const to = new Date(Math.min(i.to ? Date.parse(i.to) : now.getTime(), now.getTime()));
+  const from = i.from !== undefined ? new Date(i.from) : new Date(to.getTime() - (i.days ?? 30) * Day);
+  if (!(to.getTime() > from.getTime())) return refuse("bad_range", "the range ends after it starts");
+  if (to.getTime() - from.getTime() > RECORD_DAYS * Day || from.getTime() < now.getTime() - RECORD_DAYS * Day) return refuse("bad_range", `spend is kept for ${RECORD_DAYS} days`);
+  const span = to.getTime() - from.getTime();
+  return { from, to, bucket: span > 7 * Day ? "day" : (i.bucket ?? (span <= 2 * Day ? "hour" : "day")) };
+}
 
 /**
  * The Board's JSON routes over the core's entries: each read is SQL over the model, each mutation one thin call into the
@@ -284,6 +295,21 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
           if (!t) return notFound("task");
           const i = ctx.input;
           return edit(w(tx, ctx.ws), t.id, { ...(i.title !== undefined ? { title: i.title } : {}), ...(i.description !== undefined ? { body: i.description } : {}), ...(i.project !== undefined ? { project: i.project } : {}), ...(i.executor !== undefined ? { executor: i.executor } : {}) }, o.by);
+        }),
+    }),
+    route({
+      method: "POST",
+      path: "/api/board/order",
+      auth: "session",
+      input: TaskOrder,
+      output: Ordered,
+      handle: (ctx) =>
+        asOwner(ctx, async (tx, o) => {
+          const m = ctx.input.move;
+          const r = await order(w(tx, ctx.ws), ctx.input.ids.map((id) => TaskId.parse(id)), o.by, m ? { task: TaskId.parse(m.task), plan: { bucket: m.bucket, ...(m.planOn !== undefined ? { planOn: m.planOn } : {}), ...(m.since !== undefined ? { since: m.since } : {}) } } : undefined);
+          // The move was written before the order refused: the whole write is undone.
+          if ("kind" in r && m) throw new Rollback(r);
+          return r;
         }),
     }),
     route({
@@ -812,10 +838,27 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       method: "GET",
       path: "/api/costs",
       auth: "session",
-      // The window reaches no further than spend is kept, so a total never silently misses pruned days.
-      input: z.object({ days: z.coerce.number().int().min(1).max(RECORD_DAYS).default(30) }),
+      input: CostsWindow,
       output: CostLedger,
-      handle: (ctx) => reading(ctx, (tx, i) => costLedger(tx, ctx.ws, { now: i.now, days: ctx.input.days, limits: i.limits, tz: i.tz })),
+      handle: (ctx) =>
+        reading(ctx, async (tx, i) => {
+          const win = costsWindow(i.now, ctx.input);
+          return "kind" in win ? win : costLedger(tx, ctx.ws, { ...win, now: i.now, limits: i.limits, tz: i.tz });
+        }),
+    }),
+    route({
+      method: "GET",
+      path: "/api/costs/top",
+      auth: "session",
+      input: CostsWindow.extend({ agent: z.uuid().optional(), model: z.string().min(1).max(200).optional() }),
+      output: CostTop,
+      handle: (ctx) =>
+        reading(ctx, async (tx, i) => {
+          const win = costsWindow(i.now, ctx.input);
+          if ("kind" in win) return win;
+          if (!ctx.input.agent === !ctx.input.model) return refuse("bad_focus", "name one agent or one model");
+          return costTop(tx, ctx.ws, { ...win, now: i.now, limits: i.limits, tz: i.tz, ...(ctx.input.agent ? { agent: ctx.input.agent } : {}), ...(ctx.input.model ? { model: ctx.input.model } : {}) });
+        }),
     }),
     route({
       method: "GET",
