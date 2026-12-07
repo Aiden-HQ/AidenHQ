@@ -22,7 +22,7 @@ const thread = (o: Record<string, unknown> = {}) => ({
   comments: [], files: [], parentRef: null, children: [], waiting: null, decisions: [], attempts: [], mergedInto: null, ...o,
 });
 const agent = (key: string, name: string) => ({ id: `id-${key}`, key, name, model: "m", reportsTo: null, state: "idle", running: 0, queued: 0, workingSince: null, maxParallel: 1, schedules: [], lastRunAt: null, lastRunStatus: null, hasChat: true });
-const chatRow = (id: string, title: string, o: Record<string, unknown> = {}) => ({ task: { id, identifier: `WOR-${id.length}`, title }, open: true, settled: false, current: false, updatedAt: "2026-12-01T08:00:00Z", ...o });
+const chatRow = (id: string, title: string, o: Record<string, unknown> = {}) => ({ task: { id, identifier: `WOR-${id.length}`, title }, open: true, settled: false, current: false, updatedAt: "2026-12-01T08:00:00Z", link: null, ...o });
 const chats = (current: string | null, earlier: unknown[] = [], more = false) => ({ current, currentRow: current ? chatRow(current, "Chat with Aiden", { current: true }) : null, earlier, more });
 const agents = { roster: [agent("chief-of-staff", "Aiden"), agent("max", "Max")], attention: { failed: [], idle: [], behind: [] } };
 

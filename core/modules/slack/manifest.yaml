@@ -216,6 +216,8 @@ connections:
       read: []
       write:
         - add_reaction
+        # The kernel's notice into a DM thread this app's bot received: it answers as itself (`channel.by_entry` on the bot).
+        - send_notice
       destructive:
         - post
     sends:
@@ -228,6 +230,24 @@ connections:
             - POST /api/reactions\.add
           only:
             body: [channel, timestamp, name]
+      send_notice:
+        none: a notice into a thread the owner asked in, as this app's own bot
+        recheck: true
+        verify:
+          format: json
+          recipient:
+            arg: channel
+            at: /channel
+          content:
+            arg: text
+            at: /text
+          fixed:
+            /unfurl_links: false
+            /unfurl_media: false
+          routes:
+            - POST /api/chat\.postMessage
+          only:
+            body: [channel, text, blocks, unfurl_links, unfurl_media, thread_ts]
       post:
         signs: text
         recheck: true
@@ -323,6 +343,9 @@ connections:
             - POST /api/chat\.postMessage
     channel:
       send: send_notice
+      # A thread that came in through an agent's own app is answered by that app's bot: the instance bot is not in that DM.
+      by_entry:
+        "slack:app:*": slack_app.send_notice
   # The owner's App Configuration Token (pasted in the setup flow): only the owner's own setup action uses it.
   slack_config:
     title: Slack (app setup)
@@ -385,6 +408,8 @@ http:
 sources:
   slack:
     connection: slack
+    # Each thread the owner writes to the agent in is its own chat, and the answer goes back in that thread.
+    chats: true
     reads:
       - slack_read_channel
       - slack_read_thread

@@ -1,9 +1,10 @@
 import { z } from "zod";
+import { conversationKey } from "../conversation/index.ts";
 import { handler, isEngineControl, type Engine, type StepCtx } from "../engine/index.ts";
 import { append, read, type Logged } from "../events/index.ts";
 import { AgentId, TaskId, WorkspaceId, type Actor } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import { authorityFor, comment, createTask, type W, type WorkDeps } from "../work/index.ts";
+import { authorityFor, comment, conversationChat, createTask, eventConversation, type Conversation, type W, type WorkDeps } from "../work/index.ts";
 import { echoSigned, type ToolResult } from "../writes/index.ts";
 import { route, type OpenClaim, type Route, type Teammate } from "./decide.ts";
 import { reactFor, reactTarget, type LoadedSource, type SourceCalls } from "./pass.ts";
@@ -52,10 +53,7 @@ const Fields = z.looseObject({
 });
 type Fields = z.infer<typeof Fields>;
 
-// One conversation: the connection, its resource (channel, chat), the thread's root, if any, and the entry point it came
-// in by (the owner's account and an agent's bot in one channel are two conversations).
-export const conversationKey = (connection: string, account: string, resource: string, thread?: string, entry?: unknown) =>
-  `${connection}|${account}|${resource}|${thread ?? ""}${typeof entry === "string" && entry ? `|${entry}` : ""}`;
+export { conversationKey } from "../conversation/index.ts";
 
 // The settle run of a pending claim (phase 8's importer spawns it for imported claims too).
 export const spawnSettle = (engine: Engine, tx: Tx, ws: WorkspaceId, claim: string) => engine.spawn(tx, { kind: "summon", key: `summon:${claim}`, input: { ws, claim }, contract: 1 });
@@ -107,18 +105,25 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   const roster = await rosterOf(tx, ws);
   const summonable = message && d.summonOf(connection) !== undefined && f.id !== undefined;
   const echo = message && (await echoed(d, tx, ws, connection, f, owner, roster));
-  let claims: (OpenClaim & { conversation: string; task: string | null })[] = [];
+  type ClaimWithLines = OpenClaim & { conversation: string; task: string | null; lines: string[] };
+  let claims: ClaimWithLines[] = [];
   let conversation = "";
+  // An entry point counts only from a connection that attests, like the other owner fields.
+  const entry = attests && typeof f.entry === "string" ? f.entry : undefined;
+  // A claim this message opens is the message's own conversation (its thread), never the timeline claim whose context a reply
+  // under it inherits: a later top-level DM message must not land on a thread summons stored under the timeline's key.
+  const own = conversationKey(connection, account, f.resource ?? "", f.thread, entry);
   if (summonable && !echo) {
-    // An entry point counts only from a connection that attests, like the other owner fields.
-    const entry = attests ? f.entry : undefined;
     const flat = conversationKey(connection, account, f.resource ?? "", undefined, entry);
     const threaded = conversationKey(connection, account, f.resource ?? "", f.thread, entry);
-    const rows = await openClaims(tx, ws, connection, [flat, threaded]);
-    // A reply threaded under a summons that had no thread of its own (a DM's top-level message) is that conversation; a
-    // source may name the message `<resource>:<ts>` and the thread by its bare root.
-    const roots = f.thread ? [f.thread, `${f.resource ?? ""}:${f.thread}`] : [];
-    conversation = rows.some((c) => c.conversation === flat && roots.includes(c.message)) ? flat : threaded;
+    // A follow-up that names a thread but no entry (Slack only sets the entry on a message that addresses a target) may be
+    // continuing the claim a bot mention opened, keyed with `slack:bot` or an agent app's entry: those are looked up by the
+    // thread's base too. A claim's attached lines let a thread root match a later top-level message on the DM timeline.
+    // The entry follows a `|`, so the pattern can only match the thread's own key or that key plus an entry, never a longer
+    // thread id that shares its prefix (`2` vs `20`).
+    const loose = f.thread !== undefined && entry === undefined ? [`${conversationBase(connection, account, f.resource ?? "", f.thread)}|%`] : [];
+    const rows = await openClaims(tx, ws, connection, [flat, threaded], loose);
+    conversation = claimConversation(f, account, connection, entry, rows);
     claims = rows.filter((c) => c.conversation === conversation);
   }
   // Agents a mail's address already gave the ask to (its mailbox copy names them) are not summoned a second time by name.
@@ -142,12 +147,23 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   // follows from the claims already open: a held or pending line stays with them, any other goes to triage).
   if ("declined" in r && r.declined) await eventDisposition(tx, ws, e, "refused", "summons are off (the setting `summon`): this message opened no summons", { connection });
   if (r.route === "deliver") return;
-  // Each filed teammate's task gets the line as a comment: the owner's words as the owner's, anyone else's fenced.
+  // Each filed teammate's task gets the line as a comment: the owner's words as the owner's, anyone else's fenced. The
+  // owner's own reply in a thread under a claim opened on its timeline (a DM's top-level message) is that thread's chat, so
+  // it lands there and its answer goes back in the thread rather than onto the timeline the claim was opened on.
   const tasks: TaskId[] = [];
+  const chatty = d.summonOf(connection)?.src.chats === true;
   for (const id of r.filed) {
-    const task = claims.find((c) => c.id === id)?.task;
-    if (!task) continue;
-    const t = TaskId.parse(task);
+    const claim = claims.find((c) => c.id === id);
+    const task = claim?.task;
+    if (!task || !claim) continue;
+    // Only a reply in a thread the claim opened on its timeline (a DM's top-level message) is a different conversation: a
+    // claim already opened in the thread keeps its own task, so the owner's follow-up keeps that thread's history. Same rule
+    // as `file()`: a colleague's thread task stays that task whether the owner replies before or after it files.
+    const split = chatty && owner && (claim.conversation.split("|")[3] ?? "") === "" && f.thread !== undefined;
+    const where = split ? eventConversation(connection, e.body) : undefined;
+    // The new chat's first run carries the follow-up's own thread, so the agent can read the discussion it answers.
+    const context = where === undefined ? undefined : { body: { kind: "summon", connection, conversation: where.key, message: f.id ?? `${f.resource ?? ""}:${f.thread ?? ""}` } };
+    const t = (where ? await conversationChat(w, AgentId.parse(claim.agent), e.actor, where, undefined, context) : undefined) ?? TaskId.parse(task);
     await comment(w, t, { body: lineOf(f, owner), by: e.actor });
     // The filed claim holds the line too, so no other claim's release hands it to triage.
     await tx.query("update core.summon_claims set events = array_append(events, $3::bigint) where workspace_id = $1 and id = $2", [ws, id, e.position.toString()]);
@@ -160,7 +176,7 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
       const { rows } = await tx.query(
         `insert into core.summon_claims (workspace_id, connection, conversation, message, agent_id, account, state, events, opened_at) values ($1, $2, $3, $4, $5, $6, 'pending', $7, $8)
          on conflict (workspace_id, connection, conversation, agent_id) where state in ('pending', 'filed') do nothing returning id`,
-        [ws, connection, conversation, f.id, t.id, account, [e.position.toString()], d.now()],
+        [ws, connection, own, f.id, t.id, account, [e.position.toString()], d.now()],
       );
       if (rows[0]) await spawnSettle(d.engine, tx, ws, z.uuid().parse(rows[0].id));
     }
@@ -184,18 +200,50 @@ async function echoed(d: RouterDeps, tx: Tx, ws: WorkspaceId, connection: string
   return rowCount === 1;
 }
 
-async function openClaims(tx: Tx, ws: WorkspaceId, connection: string, conversations: string[]) {
+// Every claim open in the conversations a message belongs to: the exact keys it names, and — for a follow-up that carries no
+// `entry` because the source only sets one when it identifies a target — any entry that conversation came in by (`slack:bot`,
+// `slack:app:<id>`). The line ids attached to each claim let a thread root match a later top-level message.
+async function openClaims(tx: Tx, ws: WorkspaceId, connection: string, keys: string[], loose: string[]) {
   const { rows } = await tx.query(
-    `select c.id, c.agent_id, c.state, c.message, c.conversation, c.task_id, coalesce(t.status in ('open', 'waiting_owner') and t.assignee_agent_id = c.agent_id, false) as task_open
+    `select c.id, c.agent_id, c.state, c.message, c.conversation, c.task_id,
+            coalesce(t.status in ('open', 'waiting_owner') and t.assignee_agent_id = c.agent_id, false) as task_open,
+            coalesce((select array_agg(e.body->>'id') filter (where e.body->>'id' is not null)
+                      from events.log e where e.workspace_id = c.workspace_id and e.position = any(c.events)), '{}') as lines
      from core.summon_claims c left join core.tasks t on t.workspace_id = c.workspace_id and t.id = c.task_id
-     where c.workspace_id = $1 and c.connection = $2 and c.conversation = any($3) and c.state in ('pending', 'filed') order by c.opened_at for update of c`,
-    [ws, connection, conversations],
+     where c.workspace_id = $1 and c.connection = $2 and c.state in ('pending', 'filed')
+       and (c.conversation = any($3::text[]) or ($4::text[] <> '{}' and c.conversation like any($4::text[])))
+     order by c.opened_at for update of c`,
+    [ws, connection, keys, loose],
   );
   return rows.map((r) => {
-    const x = z.object({ id: z.uuid(), agent_id: z.uuid(), state: z.enum(["pending", "filed"]), message: z.string(), conversation: z.string(), task_id: z.uuid().nullable(), task_open: z.boolean() }).parse(r);
-    return { id: x.id, agent: x.agent_id, state: x.state, message: x.message, conversation: x.conversation, task: x.task_id, taskOpen: x.task_open };
+    const x = z.object({ id: z.uuid(), agent_id: z.uuid(), state: z.enum(["pending", "filed"]), message: z.string(), conversation: z.string(), task_id: z.uuid().nullable(), task_open: z.boolean(), lines: z.array(z.string()) }).parse(r);
+    return { id: x.id, agent: x.agent_id, state: x.state, message: x.message, conversation: x.conversation, task: x.task_id, taskOpen: x.task_open, lines: x.lines };
   });
 }
+
+// The conversation key without its entry point (`connection|account|resource|thread`), to match a follow-up that carries no
+// entry against the claim that did.
+const conversationBase = (connection: string, account: string, resource: string, thread: string | undefined) => `${connection}|${account}|${resource}|${thread ?? ""}`;
+const sameBase = (conversation: string, base: string) => conversation === base || conversation.startsWith(`${base}|`);
+
+// Which open claim this message belongs to: the thread it names (by its own key, an entry-less follow-up by the thread's base),
+// a thread hanging under the timeline claim (its original message or any line attached to it), else the timeline. Returns the
+// claim's stored conversation, so an entry-less follow-up continues the conversation that had an entry. A flat (timeline) key
+// ends in an empty thread segment, so only its exact key or a key with the entry after it is the timeline: a thread's own key is
+// never taken for it.
+const claimConversation = (f: Fields, account: string, connection: string, entry: string | undefined, rows: (OpenClaim & { conversation: string; lines: string[] })[]): string => {
+  const resource = f.resource ?? "";
+  const flat = conversationBase(connection, account, resource, undefined);
+  if (f.thread === undefined) return conversationKey(connection, account, resource, undefined, entry);
+  const threadBase = conversationBase(connection, account, resource, f.thread);
+  const own = rows.find((c) => c.conversation === conversationKey(connection, account, resource, f.thread, entry) || (entry === undefined && sameBase(c.conversation, threadBase)));
+  if (own) return own.conversation;
+  // A thread started under a top-level message is still that timeline claim's conversation. The claim's original message and
+  // every line attached to it name the roots the thread may hang under: a later top-level message's thread matches the line.
+  const roots = [f.thread, `${resource}:${f.thread}`];
+  const under = rows.find((c) => (c.conversation === flat || c.conversation.startsWith(`${flat}|`)) && c.lines.some((id) => roots.includes(id)));
+  return under ? under.conversation : conversationKey(connection, account, resource, f.thread, entry);
+};
 
 export function startRouter(d: RouterDeps, o: { backstopMs?: number } = {}) {
   const passWs = async (ws: WorkspaceId): Promise<boolean> =>
@@ -336,14 +384,24 @@ async function eventsAt(tx: Tx, ws: WorkspaceId, positions: bigint[]): Promise<L
 }
 
 // Filed: the entry task (created, or the conversation's open one reused) holds every attached line as a comment, the
-// owner's words as the owner's; the assignee runs once on all of them.
+// owner's words as the owner's; the assignee runs once on all of them. When the owner opened the conversation, the entry is
+// that conversation's chat instead: the DM's main-timeline chat for a top-level message, its own chat for a thread, so the
+// answer goes back where they wrote and the Board lists it with a link to the thread.
 async function file(d: RouterDeps, w: W, id: string, c: Claim, reacted: boolean) {
   const { tx, ws } = w;
-  const agent = await tx.query("select key from core.agents where workspace_id = $1 and id = $2", [ws, c.agent_id]);
-  const marker = `summon:${c.connection}:${c.conversation}:${z.string().parse(agent.rows[0]?.key)}`;
+  const agent = await tx.query("select key, name from core.agents where workspace_id = $1 and id = $2", [ws, c.agent_id]);
+  const key = z.string().parse(agent.rows[0]?.key);
+  const marker = `summon:${c.connection}:${c.conversation}:${key}`;
   const events = await eventsAt(tx, ws, c.events);
   const first = events[0];
   const by: Actor = first?.actor ?? { kind: "system" };
+  // The owner's own line opens their chat with the agent when the source declares chats (Slack): a channel thread is its own
+  // chat, and the DM's main timeline is the agent's channel chat. A colleague's mention, or a source without chats (mail),
+  // is an ordinary task. The chat comes from the event's own body, so a reply threaded under the DM's top-level message opens
+  // that thread's chat even though the claim's conversation stays the DM's.
+  const sum = d.summonOf(c.connection);
+  const chatty = sum?.src.chats === true;
+  const opened = chatty && first?.actor.kind === "connector" && first.actor.attestedOwner === true ? eventConversation(c.connection, first.body) : undefined;
   const reuse = await tx.query(
     `select t.id from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
      where m.workspace_id = $1 and m.marker = $2 and t.assignee_agent_id = $3 and t.status in ('open', 'waiting_owner') limit 1`,
@@ -351,7 +409,13 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim, reacted: boolean)
   );
   // Every line's input is due together, after the debounce, so the assignee's first attempt holds them all.
   const due = new Date(d.now().getTime() + DEBOUNCE_MS);
-  const task = reuse.rows[0]
+  // The chat keeps the first message as its history: a later message in the same thread lands on it, never a new one. A
+  // settled chat is reopened by that message, as the Board's own chats are. An agent turned off since the claim is no chat:
+  // the line stays on the conversation's task, which refuses it as any filing with no agent does. A new chat's own input is
+  // the summons, held beside its first line so the run that starts has the thread's identifiers, never a placeholder alone.
+  const summon = { key: `summon:${id}`, body: { kind: "summon", connection: c.connection, conversation: c.conversation, message: c.message } };
+  const chat = opened ? await conversationChat(w, c.agent_id, by, opened, `Chat with ${z.string().parse(agent.rows[0]?.name)}`, summon) : undefined;
+  const task = chat ?? (reuse.rows[0]
     ? TaskId.parse(reuse.rows[0].id)
     : await createTask(w, {
         title: `Conversation on ${c.connection}`,
@@ -360,24 +424,38 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim, reacted: boolean)
         by,
         authority: await authorityFor(w, by),
         due,
-        input: { key: `summon:${id}`, body: { kind: "summon", connection: c.connection, conversation: c.conversation, message: c.message } },
-      });
-  // Consecutive lines from one sender are one comment (as legacy folded the opener's quick lines into its summons), so
-  // the assignee's one attempt holds them all.
-  const groups: Logged[][] = [];
+        input: summon,
+      }));
+  // Each line's destination, before grouping: a reply the owner threads under the DM's own message is that thread's chat,
+  // while the claim's own conversation stays the DM's. A claim opened in a thread (a colleague's, or the owner's mention) keeps
+  // its own task, so the owner's reply lands there whether it arrived before or after filing. One sender, one destination: one
+  // comment, and a thread chat created here starts on the summons like the one `file()` makes for its own claim.
+  const destOf = (e: Logged): Conversation | undefined => {
+    const owner = d.attests(e.source) && e.actor.kind === "connector" && e.actor.attestedOwner;
+    const f = Fields.safeParse(e.body);
+    return chatty && owner && (c.conversation.split("|")[3] ?? "") === "" && f.success && f.data.thread !== undefined ? eventConversation(c.connection, e.body) : undefined;
+  };
+  const groups: { to: Conversation | undefined; lines: Logged[] }[] = [];
   for (const e of events) {
+    const to = destOf(e);
     const g = groups.at(-1);
-    if (g && JSON.stringify(g[0]?.actor) === JSON.stringify(e.actor)) g.push(e);
-    else groups.push([e]);
+    if (g && JSON.stringify(g.lines[0]?.actor) === JSON.stringify(e.actor) && g.to?.key === to?.key) g.lines.push(e);
+    else groups.push({ to, lines: [e] });
   }
   for (const g of groups) {
-    const head = g[0];
+    const head = g.lines[0];
     if (!head) continue;
     const owner = d.attests(head.source) && head.actor.kind === "connector" && head.actor.attestedOwner;
-    const text = g.map((e) => Fields.safeParse(e.body)).map((f) => (f.success ? (f.data.text ?? "") : "")).join("\n");
+    // A destination of its own (or the chat the claim opened): the line lands on that chat, never on another thread's. A chat
+    // made here is given the summons, so its first run carries the thread's channel, root and message, as `file()` gives its own.
+    const headFields = Fields.safeParse(head.body);
+    const headMessage = headFields.success && headFields.data.id !== undefined ? headFields.data.id : `${g.to?.channel ?? ""}:${g.to?.thread ?? ""}`;
+    const summons = g.to === undefined ? undefined : { body: { kind: "summon", connection: c.connection, conversation: g.to.key, message: headMessage } };
+    const onto = g.to && g.to.key !== opened?.key ? (await conversationChat(w, c.agent_id, head.actor, g.to, undefined, summons)) ?? task : task;
+    const text = g.lines.map((e) => Fields.safeParse(e.body)).map((f) => (f.success ? (f.data.text ?? "") : "")).join("\n");
     const f = Fields.safeParse(head.body);
-    await comment(w, task, { body: lineOf({ ...(f.success ? f.data : {}), text }, owner), by: head.actor, effect: { key: `summon:${id}:${head.position}`, item: `summon:${id}` }, due });
-    for (const e of g) await setRoute(tx, ws, e.position, "held", task);
+    await comment(w, onto, { body: lineOf({ ...(f.success ? f.data : {}), text }, owner), by: head.actor, effect: { key: `summon:${id}:${head.position}`, item: `summon:${id}` }, due });
+    for (const e of g.lines) await setRoute(tx, ws, e.position, "held", onto);
   }
   await tx.query("update core.summon_claims set state = 'filed', task_id = $3, reacted_at = coalesce($4, reacted_at), react_result = coalesce($5::jsonb, react_result) where workspace_id = $1 and id = $2", [ws, id, task, reacted ? d.now() : null, reacted ? '"delivered"' : null]);
   return { settled: "filed", task };

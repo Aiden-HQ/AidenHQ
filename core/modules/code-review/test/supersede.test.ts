@@ -46,6 +46,9 @@ test("a push supersedes the review of the head it replaced: it posts nothing, an
     { head: B, moment: "push", status: "skipped", why: "superseded: a newer head is being reviewed" },
     { head: C, moment: "push", status: "running", why: null },
   ]);
+  // Its box is stopped, to save the spend; the head's own review keeps running.
+  const stops = async () => (await h!.db.owner.pool.query("select r.head, s.stop_reason from core.sandboxes s join \"mod_code-review\".runs r on r.check_id = s.id order by r.created_at, r.id")).rows;
+  expect(await stops()).toEqual([{ head: A, stop_reason: null }, { head: B, stop_reason: "superseded" }, { head: C, stop_reason: null }]);
   // B's check still ends: its result is never recorded or posted.
   const late = (await finishCheck(h, atB!, { findings: [{ id: "f1", severity: "important", path: "src/a.ts", line: 3, title: "bug", why: "w", evidence: "e" }] })) as { tool?: string }[];
   expect(late.filter((e) => e.tool === "github_pr_review")).toEqual([]);
@@ -62,6 +65,8 @@ test("an opening review the new head's tier still opens with runs on; one it doe
   // The push round is left: the opening review stands for the PR and B gets the push review.
   await deliver(h, event("pull_request.synchronize", B));
   expect(await runs(h)).toEqual([{ head: A, moment: "open", status: "running", why: null }, { head: B, moment: "push", status: "running", why: null }]);
+  // The opening review that stands keeps its box.
+  expect((await h.core.store.pool.query("select stop_reason from core.sandboxes where kind = 'check'")).rows).toEqual([{ stop_reason: null }, { stop_reason: null }]);
   await h.close();
   // With no push review to follow it (push_rounds 0), the opening review is superseded and B is reviewed whole.
   h = await reviewWorld(watched({ push_rounds: 0 }), FILES);

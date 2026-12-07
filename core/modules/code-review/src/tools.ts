@@ -3,17 +3,17 @@
 import { text, type HostApi, isMap } from "@aidenhq/core-sdk";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
 import { CATALOG, described, detect, whyNot, type Mode } from "./catalog.ts";
-import { ENGINES, label, readConfig, type Entry } from "./config.ts";
+import { ENGINES, entryOf, label, readConfig, type Entry } from "./config.ts";
 import { answer, dismiss, FINDING_ID, SLUG } from "./findings.ts";
 import { verdict, waitsOn } from "./rubric.ts";
-import { readSetting } from "./settings.ts";
+import { loadConfig } from "./settings.ts";
 import { announce, headOf } from "./status.ts";
 import { startQueued } from "./runs.ts";
 import { factsFor } from "./state.ts";
 
 
 async function config(ctx: HostApi) {
-  return readConfig(await readSetting(ctx, "code_review"));
+  return loadConfig(ctx);
 }
 function ref(a: unknown): { repo: string; number: number } {
   const repo = isMap(a) ? text(a.repo).toLowerCase() : "";
@@ -36,7 +36,7 @@ export async function gate(input: unknown, ctx: HostApi) {
   const head = isMap(input) ? text(input.head) : "";
   if (!/^[0-9a-f]{7,64}$/.test(head)) throw new Error("give the head's sha");
   const cfg = await config(ctx);
-  const entry: Entry | undefined = cfg.repos.find((r) => r.repo === at.repo);
+  const entry: Entry | undefined = entryOf(cfg, at.repo);
   const facts = await ctx.db.tx((tx) => factsFor(tx, entry, at, head, cfg.errors));
   // An opening review the head owes but nobody queued (a combo added since) is queued by announcing the head: the gate's advice, "it starts by itself", then holds.
   if (ctx.call.bound && facts.watched && facts.seen === head && facts.tier) {
@@ -59,7 +59,7 @@ export const codeReviewCombos = async (a: unknown, ctx: HostApi) => {
   if (!SLUG.test(repo) || !base || !given || given.length > TOO_MANY_FILES + 1) throw new Error("repo is owner/name, base a branch and files a list");
   const files: FileChange[] = given.flatMap((f) => (isMap(f) && typeof f.path === "string" ? [{ path: f.path, ...(typeof f.previous === "string" ? { previous: f.previous } : {}), additions: Number(f.additions) || 0, deletions: Number(f.deletions) || 0 }] : []));
   const cfg = await config(ctx);
-  const entry = cfg.repos.find((r) => r.repo === repo) ?? readConfig({ repos: [{ repo }] }).repos[0];
+  const entry = entryOf(cfg, repo) ?? readConfig({ repos: [{ repo }] }).repos[0];
   if (!entry) throw new Error("repo is owner/name");
   // The instance's own App opens an Engineer's PR: a member's.
   const c = files.length > TOO_MANY_FILES ? tooMany(files.length) : classify(factsOf(files, { author: authorKind("", "MEMBER"), base, repo_class: entry.repo_class }), entry.rules);

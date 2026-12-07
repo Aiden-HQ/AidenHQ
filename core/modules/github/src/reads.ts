@@ -27,7 +27,7 @@ type Issue = {
   pull_request?: unknown;
 };
 type Comment = { id: number; html_url: string; user?: User; created_at: string; updated_at?: string; body?: string | null };
-type Pull = { draft?: boolean; merged?: boolean; merged_at?: string | null; merge_commit_sha?: string | null; base?: { ref: string }; head?: { ref: string; sha?: string }; additions?: number; deletions?: number; changed_files?: number };
+type Pull = { draft?: boolean; merged?: boolean; merged_at?: string | null; merge_commit_sha?: string | null; commits?: number; base?: { ref: string }; head?: { ref: string; sha?: string }; additions?: number; deletions?: number; changed_files?: number };
 type Review = { id?: number; user?: User; state: string; submitted_at?: string; body?: string | null };
 type CheckRun = { id: number; name: string; status: string; conclusion: string | null; html_url?: string | null; details_url?: string | null };
 
@@ -172,11 +172,15 @@ async function issueRead(r: Ref, opts: { since?: string | undefined; full_body?:
     const sha = /^[0-9a-f]{40}$/.test(String(pr.head?.sha)) ? pr.head?.sha : undefined;
     const statuses = sha ? await optional(() => gh.get<{ statuses?: { context: string; state: string; description?: string | null }[] }>(`${base}/commits/${sha}/status`)) : {};
     const checks = sha ? await optional(() => gh.get<{ check_runs?: CheckRun[] }>(`${base}/commits/${sha}/check-runs`, { filter: "latest", per_page: 100 })) : {};
+    // A merged PR's base is the first parent (none when the default branch fast-forwarded to a multi-commit head: its parent is a PR commit) of its merge commit (the base branch's tip before it landed): GitHub's own `base.sha` is stale.
+    const merge = pr.merged && pr.merge_commit_sha && (pr.merge_commit_sha !== pr.head?.sha || pr.commits === 1) ? await optional(() => gh.get<{ parents?: { sha?: string }[] }>(`${base}/commits/${pr.merge_commit_sha}`)) : {};
     out.pull_request = {
       draft: pr.draft,
       merged: pr.merged,
       merged_at: pr.merged_at ?? undefined,
       merge_commit_sha: pr.merge_commit_sha ?? undefined,
+      ...(merge.value?.parents?.[0]?.sha ? { merge_parent: merge.value.parents[0].sha } : {}),
+      ...(merge.error ? { merge_parent_error: merge.error } : {}),
       base: pr.base?.ref,
       head: pr.head?.ref,
       head_sha: pr.head?.sha,

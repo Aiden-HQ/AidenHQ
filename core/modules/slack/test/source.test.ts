@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { SourceKey } from "../../../src/kinds/index.ts";
 import { applyEffects, commitPage, loadScope } from "../../../src/sources/index.ts";
 import { sourcesDb } from "../../../test/sources-fixture.ts";
-import { isObj, tsAt, type Obj } from "../src/map.ts";
+import { isObj, toSourceEvent, tsAt, type Obj } from "../src/map.ts";
 import { APP_EVENTS, decl, fetchScope, RateLimited, scopes, SlackError, summonCheck, webhook, type Env, type From, type Paired, type Push } from "../src/source.ts";
 
 const tapes = (name: string): unknown => JSON.parse(readFileSync(join(import.meta.dir, "tapes", name), "utf8"));
@@ -562,4 +562,14 @@ test("the instance's own stream sees an owner DM with an agent's bot as that age
   const r = await webhook(pushOf({ owner }), { type: "events_api", payload: dm });
   if (!("items" in r)) throw new Error("not a delivery");
   expect(r.items[0]?.events?.[0]).toMatchObject({ id: "D5:1701000900.000100", to_agent: "ada", entry: "slack:app:A2APP" });
+});
+
+// The event's resource, thread root and permalink are what the router keys a conversation by and what a chat links back to.
+test("a channel message gives its thread root, a DM's top-level message gives none", () => {
+  const route = { isBot: () => false, bots: {} } as unknown as Parameters<typeof toSourceEvent>[2];
+  const base = { type: "message", text: "hello", user: "UOWNER", ts: "1712345678.000100" };
+  const inThread = toSourceEvent({ event: { ...base, channel: "C0TEAM", channel_type: "channel", thread_ts: "1712345600.000100" }, authorizations: [{ is_bot: false }] }, "UOWNER", route);
+  expect([inThread && "thread" in inThread ? inThread.thread : undefined, inThread?.url]).toEqual(["1712345600.000100", "https://slack.com/archives/C0TEAM/p1712345678000100"]);
+  const dm = toSourceEvent({ event: { ...base, channel: "D0OWNER1", channel_type: "im" }, authorizations: [{ is_bot: false }] }, "UOWNER", route);
+  expect(dm && "thread" in dm).toBe(false);
 });

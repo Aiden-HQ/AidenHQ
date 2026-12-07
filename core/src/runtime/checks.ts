@@ -13,7 +13,7 @@ import type { Store, Tx } from "../store/index.ts";
 // calling module's installed manifest and files, never from the call, and the run name is that recipe's name. The receipt's
 // `hash` binds the module, the recipe as declared and its folder's bytes, so no other module's (or older) recipe stands in.
 // `checks.result` reads only the caller's own checks; `checks.verify` checks a receipt against the caller's binding, whose
-// hash must be the recipe's as installed now; `checks.kept` serves the file a finished `keep: true` recipe left
+// hash must be the recipe's as installed now; `checks.stop` stops its own running check; `checks.kept` serves the file a finished `keep: true` recipe left
 // (/aidenhq-out/keep) to the module that ran it, and to no other.
 
 export type Checks = {
@@ -133,6 +133,24 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
         const v = await d.checks.result(tx, d.ws, id);
         if (!v) throw new HostRefused(`no check ${id}`);
         return v;
+      });
+    },
+    declaresChecks,
+  );
+  // The caller's own check, no longer wanted (a review of a head the PR has left): its box is stopped to save the spend, as any
+  // sandbox with a stop reason is (the reconciler's desired run). A finished check, and a repeat, change nothing.
+  host.registerHostFn(
+    "checks.stop",
+    ResultArgs,
+    async (call, args) => {
+      const { id } = ResultArgs.parse(args);
+      return d.store.tx(async (tx) => {
+        const { rows } = await tx.query("select state, spec->>'module' as module from core.sandboxes where workspace_id = $1 and id = $2 and kind = 'check' for update", [d.ws, id]);
+        if (rows[0]?.module !== call.module.name) throw new HostRefused(`no check ${id} of module ${call.module.name}`);
+        if (rows[0]?.state === "exited" || rows[0]?.state === "collected") return { stopped: false };
+        await tx.query("update core.sandboxes set stop_reason = coalesce(stop_reason, 'superseded'), updated_at = now() where workspace_id = $1 and id = $2", [d.ws, id]);
+        await tx.query("select pg_notify('sandbox', $1)", [id]);
+        return { stopped: true };
       });
     },
     declaresChecks,
