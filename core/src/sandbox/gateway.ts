@@ -1,6 +1,6 @@
 import { createParser } from "eventsource-parser";
 import { z } from "zod";
-import { GENERATION, OPENROUTER, OPENROUTER_WEB_SEARCH, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ZDR_ROUTING, type CatalogModel } from "../models/index.ts";
+import { GENERATION, OPENROUTER, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ZDR_ROUTING, type CatalogModel } from "../models/index.ts";
 import { chargeChild, releaseChild, settleChild, stampChild, type LimitsOf, type SpendRef, type TrueUp } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import { isMap } from "../kinds/index.ts";
@@ -118,7 +118,7 @@ const positive = (v: unknown) => (typeof v === "number" && Number.isInteger(v) &
 // output bound, which is always written into the body (the model's ceiling when the request sets none), so the upstream
 // never generates more than was reserved. ZDR is written last, so nothing in the body can unset it.
 // `web`: the box may search the web as legacy's Codex did (its agent's `web_search`): the Responses `web_search` tool goes up
-// as OpenRouter's bounded hosted search, and its most cost is reserved with the call.
+// unchanged, as legacy's gateway sent it, and an estimate of its searches is reserved with the call (the true-up settles it).
 function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>, p: CatalogModel, web: boolean): { body: Record<string, unknown>; usd: number } | Response {
   const body: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(parsed)) {
@@ -135,7 +135,6 @@ function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>
     return error(403, "not_allowed", "only tools the harness runs itself may be sent: a vendor's own tool is billed outside the call's reservation");
   }
   const searches = Array.isArray(tools) && tools.some(search);
-  if (searches && Array.isArray(tools)) body["tools"] = tools.map((t) => (search(t) ? OPENROUTER_WEB_SEARCH : t));
   const field = OUTPUT_FIELD[route];
   const given = route === "chat/completions" ? (body["max_completion_tokens"] ?? body["max_tokens"]) : body[field];
   // A bound the harness set must be one the upstream accepts; absent, the model's listed ceiling is written.

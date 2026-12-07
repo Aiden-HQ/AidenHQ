@@ -240,3 +240,14 @@ test("a turn starts only once the kernel serves the run's tools: it waits throug
     void refused.stop(true);
   }
 }, 30_000);
+
+test("a stop ends the wait for the run's tools at once, and a pick with no effort gives Codex none", async () => {
+  busy = 1000;
+  const abort = new AbortController();
+  const waiting = mcpReady(KERNEL, "tok", { deadline: new Date(Date.now() + 30_000), abort: abort.signal, progress() {} });
+  setTimeout(() => abort.abort(), 50);
+  await expect(waiting).rejects.toThrow("stopped");
+  busy = 0;
+  const flags = codexArgv(agentSpec({ effort: "" })).filter((_, i, a) => a[i - 1] === "-c");
+  expect(flags.some((f) => f.startsWith("model_reasoning_effort"))).toBe(false);
+}, 30_000);

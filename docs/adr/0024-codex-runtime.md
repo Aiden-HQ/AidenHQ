@@ -23,8 +23,8 @@ queue, which the new kernel removed. Owner, 2026-12-08: "Codex for all agents no
 - **The attempt waits on its box,** as `code_session` does: launch, the durable `sandbox` wait, collect. A kernel restart or
   deploy loses nothing and holds no engine slot while Codex works.
 - **Web search as legacy.** Codex's own `web_search` is live unless the agent's `web_search: disabled` (or its recipe)
-  turned it off, and never on an untrusted task. The box gateway sends it up as OpenRouter's bounded hosted search (the one
-  the loop's `web.search` uses) and reserves its most cost with the call. The kernel's `web` tools stay offered as well.
+  turned it off, and never on an untrusted task. The box gateway sends Codex's `web_search` tool up unchanged, as legacy's
+  did, and reserves an estimate of its searches with the call. The kernel's `web` tools stay offered as well.
 - **Tools over the kernel's MCP.** `/sandbox/mcp` lists the tools the loop would offer the item, less
   `code_session`, and runs each call through the loop's own dispatch as the attempt that holds the box's work item now
   (from the box token), one at a time per box. Grants,

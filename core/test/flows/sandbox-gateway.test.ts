@@ -10,7 +10,7 @@ import { startHttp, type Http } from "../../src/http/index.ts";
 import { createIdentity } from "../../src/identity/index.ts";
 import { resultText } from "../../src/loop/index.ts";
 import { AgentId, AttemptId, SandboxId, TaskId, WorkspaceId, type AttemptRef } from "../../src/kinds/index.ts";
-import { OPENROUTER_WEB_SEARCH, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ZDR_ROUTING, type CatalogModel } from "../../src/models/index.ts";
+import { OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ZDR_ROUTING, type CatalogModel } from "../../src/models/index.ts";
 import { reserveEnvelope } from "../../src/policy/index.ts";
 import { boxAppSessions } from "../../src/runtime/index.ts";
 import { codeHostFor, gitCache, githubCodeHost, localCodeHost, readTools, repoScope, sandboxRoutes, type AgentCalls, type CodeHost } from "../../src/sandbox/index.ts";
@@ -249,11 +249,11 @@ test("every call is bounded by what it reserved", async () => {
   expect(kids.slice(0, 3).map((k) => k.cost)).toEqual([0.001, 0.002, 0.003]);
 });
 
-test("an agent box searches the web as its agent may: OpenRouter's bounded search, reserved with the call", async () => {
+test("an agent box searches the web as its agent may: its search goes up as legacy sent it, estimated in the reservation", async () => {
   const w = await world({ agent: {} });
   w.or.reply({ status: 200, body: JSON.stringify({ id: "gen-w1", object: "response", usage: { input_tokens: 2, output_tokens: 1, cost: 0.01 } }), headers: { "content-type": "application/json" } });
   await (await w.post("/api/v1/responses", { model: MODEL, input: "a", tools: [{ type: "function", name: "f" }, { type: "web_search" }] })).text();
-  expect(w.or.requests[0]?.body["tools"]).toEqual([{ type: "function", name: "f" }, { ...OPENROUTER_WEB_SEARCH, parameters: { ...OPENROUTER_WEB_SEARCH.parameters } }]);
+  expect(w.or.requests[0]?.body["tools"]).toEqual([{ type: "function", name: "f" }, { type: "web_search" }]);
   // Its reservation held the searches' most cost beside the model's.
   const plain = (Math.ceil(Buffer.byteLength(JSON.stringify({ model: MODEL, input: "a", tools: [{ type: "function", name: "f" }, { type: "web_search" }] })) / 3) * PRICE.in + PRICE.output * PRICE.out) / 1e6;
   const held = await w.db.store.pool.query("select reserved_usd::float8 as r from core.spend where workspace_id = $1 and parent_id is not null order by at limit 1", [w.ws]);

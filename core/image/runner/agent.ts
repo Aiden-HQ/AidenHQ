@@ -138,13 +138,17 @@ async function syncRepo(repo: string, o: AgentRunOpts): Promise<string | undefin
 export async function mcpReady(url: string, token: string, o: { deadline: Date; abort: AbortSignal; progress(line: string): void }): Promise<void> {
   const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "aidenhq-runner", version: "1" } } });
   for (let said = false; ; said = true) {
-    const r = await fetch(`${url}/mcp`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body, signal: o.abort }).catch(() => undefined);
+    if (o.abort.aborted) throw new Error("the run was stopped before its tools were served");
+    const left = o.deadline.getTime() - Date.now();
+    if (left <= 0) throw new Error("the kernel never served this run's tools");
+    // Each ask is bounded by the run's deadline and its stop, so one that never answers cannot outlive either.
+    const signal = AbortSignal.any([o.abort, AbortSignal.timeout(Math.min(left, 30_000))]);
+    const r = await fetch(`${url}/mcp`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body, signal }).catch(() => undefined);
     await r?.body?.cancel();
     if (r && r.status !== 503) {
       if (!r.ok) throw new Error(`the kernel refused this run's tools (${r.status})`);
       return;
     }
-    if (Date.now() > o.deadline.getTime()) throw new Error("the kernel never served this run's tools");
     if (!said) o.progress("waiting for the run's tools");
     await new Promise((ok) => setTimeout(ok, 1000));
   }

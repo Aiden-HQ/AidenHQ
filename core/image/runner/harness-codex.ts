@@ -19,7 +19,7 @@ export function codexArgv(spec: SessionSpec): string[] {
   // on AI review, approved without asking.
   const web = agent && spec.web ? "live" : "disabled";
   const mcp = agent ? [...c("mcp_servers.aidenhq.startup_timeout_sec=20"), ...c(`mcp_servers.aidenhq.tool_timeout_sec=${AGENT_TOOL_TIMEOUT_SEC}`), ...c('mcp_servers.aidenhq.default_tools_approval_mode="approve"')] : [];
-  return ["codex", "app-server", ...c('sandbox_mode="danger-full-access"'), ...c('approval_policy="never"'), ...c(`model_reasoning_effort="${spec.effort}"`),
+  return ["codex", "app-server", ...c('sandbox_mode="danger-full-access"'), ...c('approval_policy="never"'), ...(spec.effort ? c(`model_reasoning_effort="${spec.effort}"`) : []),
     ...c(`web_search="${web}"`), ...c('model_provider="aidenhq"'), ...c(`${p}.name="AidenHQ"`), ...c(`${p}.base_url=${JSON.stringify(`${spec.kernelUrl}/api/v1`)}`),
     ...c(`${p}.env_key="AIDENHQ_SANDBOX_TOKEN"`), ...c(`${p}.wire_api="responses"`), ...c(`${p}.stream_max_retries=${RETRIES}`), ...c(`${p}.request_max_retries=${RETRIES}`),
     ...c(`mcp_servers.aidenhq.url=${JSON.stringify(`${spec.kernelUrl}/mcp`)}`), ...c('mcp_servers.aidenhq.bearer_token_env_var="AIDENHQ_SANDBOX_TOKEN"'), ...mcp,

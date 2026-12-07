@@ -12,10 +12,10 @@ export const IGNORED_UPSTREAMS = ["sail-research"] as const;
 export const ZDR_ROUTING: Readonly<{ zdr: true; ignore: readonly string[] }> = Object.freeze({ zdr: true, ignore: Object.freeze([...IGNORED_UPSTREAMS]) });
 // OpenRouter's hosted search (its `openrouter:web_search` server tool, billed per search on the generation), on Exa, a
 // few results and at most two searches a call, so one `web.search` stays a few cents.
-export const OPENROUTER_WEB_SEARCH = Object.freeze({ type: "openrouter:web_search", parameters: Object.freeze({ engine: "exa", max_results: 5, max_uses: 2 }) });
-/** The most one call's searches can cost (Exa at $4 per 1,000 results, 5 results, 2 searches): what a reservation holds for them. */
+const OPENROUTER_WEB_SEARCH = Object.freeze({ type: "openrouter:web_search", parameters: Object.freeze({ engine: "exa", max_results: 5, max_uses: 2 }) });
+/** An estimate of one call's searches (Exa at $4 per 1,000 results, 5 results, 2 searches): what a box call's reservation adds. */
 export const OPENROUTER_WEB_SEARCH_USD = (OPENROUTER_WEB_SEARCH.parameters.max_uses * OPENROUTER_WEB_SEARCH.parameters.max_results * 4) / 1000;
-/** The input the searches' results add to the call, at most (each result's text is capped near this many tokens). */
+/** An estimate of the input the searches' results add to the call: a reservation only, the true-up settles the real cost. */
 export const OPENROUTER_WEB_SEARCH_TOKENS = OPENROUTER_WEB_SEARCH.parameters.max_uses * OPENROUTER_WEB_SEARCH.parameters.max_results * 2000;
 export const OPENROUTER_PICKS: Picks = {
   default: { model: "~deepseek/deepseek-flash-latest", effort: "high" },

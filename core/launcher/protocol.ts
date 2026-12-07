@@ -113,7 +113,8 @@ export const AgentSessionSpec = z
     agent: z.string().min(1),
     harness: z.literal("codex"),
     model: z.string().min(1),
-    effort: z.string().min(1),
+    // "": the pick names no reasoning effort, and Codex is given none (legacy's adapter).
+    effort: z.string(),
     models: z.array(z.string().min(1)).min(1),
     skills: z.array(z.string().min(1)),
     deadlineAt: z.iso.datetime(),
