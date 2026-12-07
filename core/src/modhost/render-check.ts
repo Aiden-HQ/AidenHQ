@@ -313,6 +313,8 @@ async function checkRequest(v: Verify, req: PlanRequest, args: Record<string, un
   }
   if (v.only?.body && isMap(d.doc)) for (const k of Object.keys(d.doc)) if (!v.only.body.includes(k)) return `body field ${k} is not one the tool may send`;
   for (const pt of v.member ?? []) {
+    // A member pointer with a route binds only that route's requests (a tool that sends one of two shapes).
+    if (pt.route !== undefined && !onRoute(pt.route, req, url)) continue;
     const got = pointerGet(d.doc, pt.at);
     if (got === undefined && pt.required) return `the request leaves out ${pt.at}, which must be the argument ${pt.arg}`;
     if (got === undefined) continue;
