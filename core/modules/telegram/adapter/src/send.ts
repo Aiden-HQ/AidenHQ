@@ -69,7 +69,7 @@ const draftText = (m: Td.draftMessage): string | undefined => (m.content._ === "
 /** The last draft text an agent saved in each chat: only a draft still holding exactly that is the agent's to revise. */
 export type Drafts = { get(chatId: number): string | undefined; set(chatId: number, text: string): void };
 
-export function sender(d: { td: () => TdClient | undefined; me: () => Me | undefined; excluded: { has(chatId: number): boolean }; confirmations: Confirmations; drafts?: Drafts; /** Paces the account's actions (`sendPacer`): the 30 an hour and one per chat per 10 s a limited account needs. */ pacer?: { take(chat: string, account?: string): string | undefined }; timeoutMs?: number }) {
+export function sender(d: { td: () => TdClient | undefined; me: () => Me | undefined; excluded: { has(chatId: number): boolean }; confirmations: Confirmations; drafts?: Drafts; /** Paces the account's actions (`sendPacer`): the 30 an hour and one per chat per 10 s a limited account needs. */ pacer?: { take(chat: string, account?: string): string | undefined }; /** The temporary ids of the sends in flight: ingest stores their final messages without waking anyone. */ agentSends?: Set<string>; timeoutMs?: number }) {
   const saved = new Map<number, string>();
   const drafts: Drafts = d.drafts ?? { get: (c) => saved.get(c), set: (c, t) => void saved.set(c, t) };
   return {
@@ -146,6 +146,7 @@ export function sender(d: { td: () => TdClient | undefined; me: () => Me | undef
           input_message_content: content(text!),
         });
         if (typeof temp?.id !== "number") return { outcome: "unknown", why: "Telegram returned no message for the send" };
+        d.agentSends?.add(`${chatId}:${temp.id}`);
         const done = await d.confirmations.wait(chatId, temp.id, Date.now() + (d.timeoutMs ?? POLL_TIMEOUT_MS));
         if (!done) return { outcome: "unknown", why: UNKNOWN };
         if (!("error" in done)) return { outcome: "delivered", result: { message_id: done.id } };
