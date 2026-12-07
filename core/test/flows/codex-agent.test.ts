@@ -196,13 +196,15 @@ test("the task's repos are cloned at their default branch, then fetched without 
   expect(readFileSync(join(clone, "VERSION"), "utf8")).toBe("local edit\n");
   expect(git(clone, "rev-parse", "origin/main")).toBe(git(work, "rev-parse", "HEAD"));
 
-  // A folder of that name that is another repository's is never fetched into.
+  // A folder of that name that is another repository's is never fetched into: the clone goes beside it, as <org>--<name>.
   const other = box();
   mkdirSync(join(other.ws, "demo"));
   git(join(other.ws, "demo"), "init", "-q");
   const o = fakeHarness();
   await agentRun(agentSpec({ repos: ["acme/demo"] }), other, o.harness);
-  expect(o.calls[0]?.prompt).toContain("isn't a clone of acme/demo");
+  expect(o.calls[0]?.prompt).toBe("FULL");
+  expect(git(join(other.ws, "acme--demo"), "rev-parse", "origin/main")).toBe(git(work, "rev-parse", "HEAD"));
+  expect(() => git(join(other.ws, "demo"), "rev-parse", "HEAD")).toThrow();
 });
 
 test("a kernel that can't send a bundle now fails the run, and result.json says why", async () => {

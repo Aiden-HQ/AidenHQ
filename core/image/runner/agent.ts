@@ -99,9 +99,9 @@ async function syncRepo(repo: string, o: AgentRunOpts): Promise<string | undefin
   const there = [name, `${org}--${name}`].map((d) => join(o.ws, d)).filter((d) => existsSync(join(d, ".git")));
   let have: string | undefined;
   for (const d of there) if (!have && (await originIs(d, repo))) have = d;
-  if (!have && there[0]) return `${there[0]} isn't a clone of ${repo} (its origin names another repository, or none)`;
-  const dest = have ?? join(o.ws, name);
-  if (!have && existsSync(dest)) return `${dest} is already there and isn't a clone`;
+  // A folder of that name taken (another org's repo of the same name): the clone goes to <org>--<name>.
+  const dest = have ?? [name, `${org}--${name}`].map((d) => join(o.ws, d)).find((d) => !existsSync(d));
+  if (!dest) return `${join(o.ws, name)} and ${join(o.ws, `${org}--${name}`)} are taken by other repositories or files`;
   const file = join(o.out, `repo-${createHash("sha1").update(repo).digest("hex").slice(0, 8)}.bundle`);
   try {
     if (have) {

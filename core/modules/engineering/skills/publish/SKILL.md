@@ -21,7 +21,8 @@ description: "Publishes a branch with `aidenhq publish` and its PR with pr_open 
 
    `aidenhq publish` takes only a head self-review ran on: run it after every new commit.
    `aidenhq publish <org/repo> <branch>` pushes the branch; its PR is the `github` connection's `pr_open` (head: the
-   branch), or `pr_update` for the PR already open on it.
+   branch), or `pr_update` for the PR already open on it. A `local/…` repository has no GitHub: its change is
+   `codehost_local`'s `change_open` (which also updates an open one and starts its checks).
 2. **Title:** a Conventional Commit (`fix(scope): …`): the branch's first commit, or the PR's own title when it differs.
 3. **Body:** facts about the change, starting with why. `pr_update`'s body replaces the description whole, so pass all of
    it every time (on GitHub, `gh pr view <url> --json title,body` prints the current one). A `Fixes <owner>/<repo>#<n>` line
