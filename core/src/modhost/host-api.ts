@@ -12,7 +12,14 @@ import type { LoadedModule, Registry } from "./registry.ts";
 import { HostRefused, type HostFn, type LiveCall } from "./workers.ts";
 
 // The kernel's side of a connection credential (Task 6 binds the store): the headers to send for one account.
-export type Credentials = { headers(c: { connection: string; account: string }): Promise<Record<string, string> | undefined> };
+// Where a `path_token` connection's token goes in a path (`/bot<token>/getUpdates`, URL-encoded): the kernel fills it, for a
+// planned write (the executor) and a module's read alike, so the worker never holds the token.
+export const TOKEN_SLOT = "%3Ctoken%3E";
+// A `path_token` connection's token is not a header: `pathToken` gives it for the kernel to fill the URL's `<token>` slot.
+export type Credentials = {
+  headers(c: { connection: string; account: string }): Promise<Record<string, string> | undefined>;
+  pathToken?(c: { connection: string; account: string }): Promise<string | undefined>;
+};
 type HostDeps = {
   store: Store;
   ws: WorkspaceId;
@@ -86,7 +93,7 @@ type FetchArgs = z.infer<typeof Fetch>;
 // Builds the request a module asked for, with the injection the live invoke allows and nothing more. Credentials come
 // only from the kernel's record of the call (its bound connection and account), never from the worker's arguments;
 // a request carrying one may read (GET, HEAD, a declared read POST or a named query), never write.
-async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ url: URL; method: string; headers: Record<string, string>; body?: Buffer }> {
+async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ url: URL; method: string; headers: Record<string, string>; body?: Buffer; token?: string }> {
   const m = call.module.manifest;
   // The module's own connection with its settings resolved: the worker's copy of the manifest still holds placeholders.
   const ownConnection = (name: string) => {
@@ -115,14 +122,28 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ ur
   const headers: Record<string, string> = { ...a.headers };
   const method = a.graphql ? "POST" : (a.method ?? "GET");
   let injected = false;
+  let token: string | undefined;
   if (a.credential) {
     if (!call.bound) refuse("this call is bound to no connection, so it carries no credential");
     const bound = call.bound ?? refuse("unreachable");
     const conn = ownConnection(bound.connection) ?? refuse(`connection ${bound.connection} is not this module's`);
     if (!secureAt(connectionHosts(conn))) refuse(`${url.origin} is not an https origin of connection ${bound.connection}`);
-    const creds = (await d.credentials.headers(bound)) ?? refuse(`connection ${bound.connection} has no credential for account ${bound.account}: connect it`);
-    for (const k of Object.keys(creds)) if (Object.keys(headers).some((h) => h.toLowerCase() === k.toLowerCase())) refuse(`header ${k} is the kernel's to set`);
-    Object.assign(headers, creds);
+    const missing = () => refuse(`connection ${bound.connection} has no credential for account ${bound.account}: connect it`);
+    if (conn.transport.kind === "http" && conn.transport.auth !== "none" && "path_token" in conn.transport.auth) {
+      // The token goes only into the path's `<token>` slot (`/bot<token>/getUpdates`), filled after every check, never
+      // seen by the worker, and only for a method the connection declares a read.
+      const [, method, ...more] = url.pathname.split(TOKEN_SLOT);
+      if (method === undefined || more.length) refuse(`a request on ${bound.connection} names its token once, as <token> in the path`);
+      if (!(conn.transport.auth.reads ?? []).includes((method ?? "").replace(/^\//, ""))) refuse(`${bound.connection} declares no read ${method ?? ""}: a token call that is not a declared read is a planned write`);
+      if ((a.method !== undefined && a.method !== "GET") || a.graphql) refuse(`a read on ${bound.connection} is a GET`);
+      // A third-party module's own word that a token call only reads isn't enough to send it with the token.
+      if (call.module.tier === "third-party") refuse(`a third-party module's token calls are planned, so the kernel sends them`);
+      token = (await d.credentials.pathToken?.(bound)) ?? missing();
+    } else {
+      const creds = (await d.credentials.headers(bound)) ?? missing();
+      for (const k of Object.keys(creds)) if (Object.keys(headers).some((h) => h.toLowerCase() === k.toLowerCase())) refuse(`header ${k} is the kernel's to set`);
+      Object.assign(headers, creds);
+    }
     injected = true;
   } else if (a.secret) {
     const name = a.secret.replace(/^secret:/, "");
@@ -151,7 +172,9 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ ur
     if (call.module.tier === "third-party") refuse(`a third-party module's credentialed POST is planned, so the kernel sends it`);
   }
   const body = a.body_base64 !== undefined ? Buffer.from(a.body_base64, "base64") : a.body !== undefined ? Buffer.from(a.body) : undefined;
-  return { url, method, headers, ...(body ? { body } : {}) };
+  // The same spelling the executor sends: the token's `:` stays literal, as Telegram expects.
+  if (token) url.pathname = url.pathname.split(TOKEN_SLOT).join(encodeURIComponent(token).replace(/%3A/gi, ":"));
+  return { url, method, headers, ...(body ? { body } : {}), ...(token ? { token } : {}) };
 }
 
 export function hostFns(d: HostDeps): Map<string, HostFn> {
@@ -232,8 +255,14 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
     const r = await prepared(d, call, a);
     const e = ending(call);
     try {
-      const res = await d.net.request(r.url, { method: r.method, headers: r.headers, ...(r.body ? { body: r.body } : {}), timeoutMs: remaining(call), maxBytes: MAX_BODY, signal: e.ctrl.signal });
-      return { status: res.status, headers: res.headers, body: res.body.toString("utf8") };
+      // A vendor's answer, or a failure, may echo the path, and with it a path token.
+      const token = r.token;
+      const clean = (t: string) => (token ? t.split(token).join("<redacted>").split(encodeURIComponent(token)).join("<redacted>") : t);
+      const res = await d.net.request(r.url, { method: r.method, headers: r.headers, ...(r.body ? { body: r.body } : {}), timeoutMs: remaining(call), maxBytes: MAX_BODY, signal: e.ctrl.signal }).catch((err: unknown) => {
+        throw new Error(clean(err instanceof Error ? err.message : String(err)));
+      });
+      const text = res.body.toString("utf8");
+      return { status: res.status, headers: token ? Object.fromEntries(Object.entries(res.headers).map(([k, v]) => [k, clean(v)])) : res.headers, body: clean(text) };
     } finally {
       e.done();
     }
@@ -258,6 +287,8 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
     try {
       // The checks are the http ones: a ws url is its http twin.
       r = await prepared(d, call, { ...req, url: kind === "websocket" ? req.url.replace(/^ws(s?):/i, "http$1:") : req.url, method: "GET" });
+      // A stream's frames can't be redacted as they arrive, so a path token never opens one.
+      if (r.token) refuse("a path-token connection streams nothing");
       e = ending(call);
     } catch (err) {
       streams.delete(call);

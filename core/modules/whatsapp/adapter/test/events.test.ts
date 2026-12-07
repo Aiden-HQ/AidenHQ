@@ -86,3 +86,45 @@ test("a group stored without a name is asked of wa once", async () => {
   expect(s.wa.calls.filter((c) => c.call === "group_info")).toHaveLength(1);
   expect(s.store.db.prepare(`SELECT name, member_count FROM chat WHERE jid = '120363-2@g.us'`).get()).toEqual({ name: "Ops", member_count: 3 });
 });
+
+// The module's source reads what these tests queue (`whatsapp_updates`); each change is queued in the transaction that stored it.
+const updates = (s: ReturnType<typeof setup>, after = 0) => s.feed.page(after, 100).updates as Record<string, unknown>[]; // as: the queue holds what events pushed
+
+test("a message is queued with the facts only the account knows: a reply to the owner, a mention, the chain's root, history", () => {
+  const s = setup();
+  s.handle(message("5551@s.whatsapp.net", { id: "M0", from_me: true, text: "my question" }));
+  s.handle(message("5551@s.whatsapp.net", { id: "M1", quoted_id: "M0", text: "answer" }));
+  s.handle(message("5551@s.whatsapp.net", { id: "M2", quoted_id: "M1", text: "and again" }));
+  s.handle({ event: "history", data: { messages: [message("5551@s.whatsapp.net", { id: "H1", ts: NOW_S - 86_400 }).data] } });
+  expect(updates(s).filter((u) => u.kind === "message")).toMatchObject([
+    { message_id: "M0", outgoing: true, from_owner: true, replies_to_me: false, history: false, chat: { jid: "5551@s.whatsapp.net", type: "dm", muted: false } },
+    { message_id: "M1", replies_to_me: true, thread_root_id: "M0" },
+    { message_id: "M2", replies_to_me: false, thread_root_id: "M0" },
+    { message_id: "H1", history: true },
+  ]);
+});
+
+test("a redelivery, an excluded chat and a dropped chat queue nothing; edits, revokes, reactions and chat changes are queued", () => {
+  const s = setup({ exclude: ["5552"] });
+  const dm = "5551@s.whatsapp.net";
+  s.handle(message(dm, { id: "D1", text: "hi" }));
+  s.handle(message(dm, { id: "D1", text: "hi" }));
+  s.handle(message("5552@s.whatsapp.net", { id: "X1" }));
+  s.handle(message("status@broadcast", { id: "S1" }));
+  s.handle({ event: "message", data: { chat: dm, id: "E1", sender: dm, from_me: false, ts: NOW_S, is_edit: true, edit_target: "D1", text: "hi there" } });
+  s.handle({ event: "message", data: { chat: dm, id: "R1", sender: dm, from_me: false, ts: NOW_S, reaction: { target: "D1", emoji: "+" } } });
+  s.handle({ event: "mute", data: { chat: dm, until: -1 } });
+  s.handle({ event: "push_name", data: { jid: dm, name: "Synthetic Sam" } });
+  s.handle({ event: "message", data: { chat: dm, id: "V1", sender: dm, from_me: false, ts: NOW_S, is_revoke: true, revoke_target: "D1" } });
+  expect(updates(s).map((u) => u.kind)).toEqual(["message", "edit", "reaction", "chat", "user", "chat", "revoke"]);
+  expect(updates(s).at(3)).toMatchObject({ chat: { muted: true } });
+});
+
+test("an agent's own send, even when its echo comes first, is stored and queued without waking anyone; the Aiden group is not a source", () => {
+  const s = setup();
+  s.agentSends.add("5551@s.whatsapp.net:A1");
+  s.handle(message("5551@s.whatsapp.net", { id: "A1", from_me: true, text: "sent by an agent" }));
+  s.store.setKv("aiden_chat", "1203-9@g.us");
+  s.handle(message("1203-9@g.us", { id: "N1", text: "a notice" }));
+  expect(updates(s)).toMatchObject([{ kind: "message", message_id: "A1", from_owner: true, agent_sent: true }]);
+});
