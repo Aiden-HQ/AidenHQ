@@ -200,6 +200,11 @@ export const IssueView = Card.extend({
   decisions: z.array(DecisionRow),
   attempts: z.array(AttemptRow),
   mergedInto: TaskRef.nullable(),
+  /** An owner chat: the agent it is with and whether it is settled. */
+  chat: z.object({ agent: z.object({ key: z.string(), name: z.string() }), settled: z.boolean() }).nullable(),
+  /** The side chat about this task, and (on a side chat) the task it is about. */
+  aside: TaskRef.nullable(),
+  asideOf: TaskRef.nullable(),
 });
 export type IssueView = z.infer<typeof IssueView>;
 
@@ -217,7 +222,8 @@ export const TaskCreate = z.object({
 });
 export const TaskCreated = z.object({ id: Id, identifier: z.string() });
 /** `wait`: the wait a reply answers (`TaskWait.wait`, a Needs row's `wait`); if the task no longer waits on it, the reply is refused as stale. */
-export const TaskComment = z.object({ body: z.string().trim().min(1).max(20_000), wait: Id.optional() });
+// `request`: made once per send and resent on a retry, so a chat message is posted once (the chat route's own key).
+export const TaskComment = z.object({ body: z.string().trim().min(1).max(20_000), wait: Id.optional(), request: z.uuid().optional() });
 export const TaskAssign = z.object({ to: z.string(), note: z.string().trim().max(20_000).optional() });
 export const TaskClose = z.object({ as: z.enum(["done", "cancelled"]).default("done") });
 export const TaskAttach = z.object({ name: z.string().min(1).max(200), mime: z.string().min(1).max(100), data: z.string() });
@@ -229,8 +235,14 @@ export const ChatMessage = z.object({ body: z.string().trim().min(1).max(20_000)
 // What was not right, tied to the agent reply it corrects (a comment on the task) when the owner names one.
 export const NotRight = z.object({ text: z.string().trim().min(1).max(500), reply: z.uuid().optional() });
 export const Stopped = z.object({ stopped: z.boolean() });
-export const NewChat = z.object({ text: z.string().trim().min(1).max(20_000), agent: z.string().max(80).optional() });
-export const NewChatOut = z.object({ identifier: z.string() });
+// `request`: made once per send and resent on a retry, so a chat is started once.
+export const NewChat = z.object({ text: z.string().trim().min(1).max(20_000), agent: z.string().max(80).optional(), request: z.uuid().optional() });
+export const NewChatOut = z.object({ identifier: z.string(), task: Id, comment: Id });
+export const ChatSettle = z.object({ settled: z.boolean() });
+export const ChatSettled = z.object({ settled: z.boolean() });
+// `agent`: the key of the agent that answers (the front agent, Aiden unless named), as for a new chat.
+export const SideChatAsk = z.object({ text: z.string().trim().min(1).max(20_000), agent: z.string().max(80).optional() });
+export const SideChat = z.object({ task: Id, identifier: z.string(), comment: Id });
 export const Posted = z.object({ task: Id, comment: Id });
 export const Resolved = z.object({ id: Id });
 export const RunStarted = z.object({ task: Id });
@@ -399,9 +411,13 @@ export const AgentPage = z.object({
   chatTask: Id.nullable(),
 });
 export type AgentPage = z.infer<typeof AgentPage>;
-export const ChatRow = z.object({ task: TaskRef, open: z.boolean(), updatedAt: At });
+/** `settled`: out of the active list until something is said on it. `current`: the one chat channels land in. */
+export const ChatRow = z.object({ task: TaskRef, open: z.boolean(), settled: z.boolean(), current: z.boolean(), updatedAt: At });
 export type ChatRow = z.infer<typeof ChatRow>;
-export const Chats = z.object({ current: Id.nullable(), earlier: z.array(ChatRow) });
+/** An agent's chats, active before settled, newest first: `currentRow` is the channel chat, `earlier` every other one (side chats are on their task). */
+/** `more`: older chats follow past this page (`offset` in `ChatsPage`). */
+export const Chats = z.object({ current: Id.nullable(), currentRow: ChatRow.nullable(), earlier: z.array(ChatRow), more: z.boolean() });
+export const ChatsPage = z.object({ offset: z.coerce.number().int().min(0).default(0), limit: z.coerce.number().int().min(1).max(100).default(50) });
 
 // --- Agents door: teammates, memory, scorecard, stop now, a module page's contents ---
 /** `ref` is `<module>:<key>`, what start takes; `connections` are its module's connections not yet connected. */

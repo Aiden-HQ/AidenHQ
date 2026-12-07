@@ -12,7 +12,7 @@ export type BoardEvent = (typeof BOARD_EVENTS)[number];
 /** The loop's live-text bus, of which the Board only listens. */
 export type StreamBus = Pick<LoopStream, "subscribe">;
 
-/** The Board names one log event reaches. `chatTasks` are the task ids that are some agent's chat. */
+/** The Board names one log event reaches. `chatTasks` are the task ids that are one of an agent's chats. */
 export function boardEventOf(kind: string, task?: string | null, chatTasks?: ReadonlySet<string>): BoardEvent[] {
   const is = (...p: string[]) => p.some((x) => kind.startsWith(`${x}.`));
   const names: BoardEvent[] = [];
@@ -118,8 +118,9 @@ export function startHub(store: Store, o: { pingMs?: number } = {}): Hub {
 
   const batch = async (ws: WorkspaceId, after: bigint) => store.tx(async (tx) => {
     const r = await read(tx, ws, after, { limit: PAGE });
-    const chats = await tx.query("select chat_task from core.agents where workspace_id = $1 and chat_task is not null", [ws]);
-    return { ...r, chatTasks: new Set<string>(chats.rows.map((c) => z.string().parse(c.chat_task))) };
+    const ids = [...new Set(r.rows.flatMap((e) => (e.taskId ? [e.taskId] : [])))];
+    const chats = await tx.query("select id from core.tasks where workspace_id = $1 and id = any($2::uuid[]) and chat_agent is not null", [ws, ids]);
+    return { ...r, chatTasks: new Set<string>(chats.rows.map((c) => z.string().parse(c.id))) };
   });
   const headOf = async (ws: WorkspaceId) => store.tx(async (tx) => {
     const { rows } = await tx.query("select position from events.heads where workspace_id = $1", [ws]);

@@ -42,7 +42,7 @@ type BodyDeps = ContextDeps & {
   code?: CodeSession;
 };
 
-const AgentRow = z.object({ chat_task: z.string().nullable(), models: z.unknown(), skills: z.array(z.string()), standing: z.boolean() });
+const AgentRow = z.object({ chat: z.boolean(), models: z.unknown(), skills: z.array(z.string()), standing: z.boolean() });
 const Called = z.union([z.object({ turn: Turn }), z.object({ paused: z.enum(["quota", "auth"]), message: z.string() })]);
 const DecisionMade = z.object({ kind: z.literal("decision.made"), write: WriteId, decision: z.literal("approve") });
 const user = (content: string): Item => ({ role: "user", content });
@@ -86,8 +86,8 @@ export function createBody(d: BodyDeps): AttemptBody {
       (
         await store.tx((tx) =>
           tx.query(
-            `select g.chat_task, g.models, g.skills, (coalesce(g.chat_task = $3::uuid, false) or exists (select 1 from core.subscriptions s where s.workspace_id = $1 and s.task_id = $3)) as standing
-             from core.agents g where g.workspace_id = $1 and g.id = $2`,
+            `select t.chat_agent is not null as chat, g.models, g.skills, (t.chat_agent is not null or exists (select 1 from core.subscriptions s where s.workspace_id = $1 and s.task_id = $3)) as standing
+             from core.agents g join core.tasks t on t.workspace_id = g.workspace_id and t.id = $3 where g.workspace_id = $1 and g.id = $2`,
             [a.ws, a.agent, a.task],
           ),
         )
@@ -102,7 +102,7 @@ export function createBody(d: BodyDeps): AttemptBody {
       ),
     );
     if (settled.rowCount) return { close: "done" };
-    const chat = row.chat_task === a.task;
+    const chat = row.chat;
     const standing = row.standing === true;
     const scope = await store.tx((tx) => scopeOf(tx, a.ws, a.item));
     const taskSince = standing ? startOfDay(d.now(), d.facts().timezone) : undefined;
