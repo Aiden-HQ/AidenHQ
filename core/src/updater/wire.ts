@@ -15,6 +15,7 @@ import type { InstallDeps } from "./install.ts";
 import { Refused, fetchPublished, github, verifyManifest, type ReleaseSource } from "./manifest.ts";
 import { EXIT_RESTART, Restart, SelfUpdated, archKey, replaceBinary } from "./run.ts";
 export { SelfUpdated } from "./run.ts";
+import { mirrorSource, mirroredManifest } from "./mirror.ts";
 import { hostSetup } from "./setup.ts";
 import { Busy, STATE_DIR, fileStore, withLock } from "./state.ts";
 import { hostProbe, verifyRoute } from "./route.ts";
@@ -32,11 +33,12 @@ const good = (r: { status: number } | { error: string }) => "status" in r && r.s
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const envValue = (file: string, key: string): string | undefined => (existsSync(file) ? new RegExp(`^${key}=(.*)$`, "m").exec(readFileSync(file, "utf8"))?.[1] : undefined);
 
-export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: string): void; dir?: string } = {}) {
+/** `mirror`: an offline install (updater `--mirror`): its directory, and the sha256 the installer was baked with (mirror.ts). */
+export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: string): void; dir?: string; mirror?: { dir: string; sha256: string } } = {}) {
   const paths = o.paths ?? Paths;
   const dir = o.dir ?? STATE_DIR;
   const say = o.say ?? ((l: string) => console.log(l));
-  const source = o.source ?? github();
+  const source = o.source ?? (o.mirror ? mirrorSource(o.mirror.dir) : github());
   const store = fileStore(dir);
   const expo = exposureStore(dir);
   const cfg = configStore(dir);
@@ -57,6 +59,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   const host = dockerHost({
     paths,
     exec,
+    ...(o.mirror ? { mirror: o.mirror.dir } : {}),
     state: async () => {
       const front = stagedFront ? stagedFront.front : cfg.read().front;
       return { exposure: expo.read(), launcher: true, foreignEnabled: staged?.enabled ?? cfg.read().foreign_enabled, foreignEnv: staged?.env ?? cfg.read().foreign_env, ...(front ? { front } : {}) };
@@ -118,6 +121,8 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   };
   /** A published release, checked end to end (the owner's own authority for the root CLI and an explicit request). */
   async function verified(release: string, explicit: boolean, selfUpdate = false) {
+    // Offline there is no GitHub to check: the manifest is the installer's baked one (mirror.ts), and nothing replaces the updater.
+    if (o.mirror) return mirroredManifest({ dir: o.mirror.dir, release, sha256: o.mirror.sha256, running: (await running())?.release ?? null });
     const { raw, sha256 } = await fetchPublished(source, release);
     const v = await verifyManifest(raw, { source, assetSha256: sha256, runningKernel: (await running())?.kernel ?? null, explicit, origin: "cli", review: null });
     if ("needsSelfUpdate" in v) {
@@ -278,18 +283,28 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   };
 
   const setup = hostSetup({ run: exec, paths, log: say });
-  const installDeps = (f: { release?: string; openrouterKey?: string; tailscale?: boolean }): InstallDeps => ({
+  // A host that is not on a tailnet joins it with the install's auth key (read from a root-only file, never argv). A failure is told, and
+  // the install carries on with the mode that works (`tailscale` is then refused by resolve, naming the sign-in step).
+  let joined = false;
+  const joinTailnet = async (f: { tailscale?: boolean; tsKeyFile?: string }) => {
+    if (joined || f.tailscale === false || !f.tsKeyFile) return;
+    joined = true;
+    if (await probe().tailnet()) return;
+    const r = await exec(["tailscale", "up", `--auth-key=file:${f.tsKeyFile}`], { timeoutMs: 120_000 });
+    if (r.code !== 0) say(`joining the tailnet with TS_AUTHKEY failed: ${(r.err || r.out).trim().slice(0, 300)}`);
+  };
+  const installDeps = (f: { release?: string; openrouterKey?: string; tailscale?: boolean; tsKeyFile?: string }): InstallDeps => ({
     say,
     store,
     host,
     manifest: (release, x) => (release ? verified(release, true, x.selfUpdate) : newest(true)),
-    setup: { packages: () => hostSetup({ run: exec, paths, log: say, tailscale: f.tailscale !== false }).packages(), dirs: setup.dirs, vault: setup.vault, unit: (start) => setup.unit(BIN, start), removeUnit: setup.removeUnit },
+    setup: { packages: () => hostSetup({ run: exec, paths, log: say, tailscale: f.tailscale !== false, ...(o.mirror ? { mirror: o.mirror.dir } : {}) }).packages(), dirs: setup.dirs, vault: setup.vault, unit: (start) => setup.unit(BIN, start), removeUnit: setup.removeUnit },
     daemon: async (runsc) => void (await host.applyDaemonConfig(runsc)),
     seed: async () => {
       const { seedFiles } = await import("./seed.ts");
       seedFiles(paths, f.openrouterKey);
     },
-    exposure: { read: () => expo.read(), facts, resolve, switch: (prev, next) => switchExposure(ops, verifyExposure, expo, prev, next), verify: verifyExposure },
+    exposure: { read: () => expo.read(), facts: async () => (await joinTailnet(f), facts()), resolve: async (mode, domain) => (await joinTailnet(f), resolve(mode, domain)), switch: (prev, next) => switchExposure(ops, verifyExposure, expo, prev, next), verify: async (e) => (e.mode === "tailscale" && (await joinTailnet(f)), verifyExposure(e)) },
     kernel,
     down: async () => {
       const r = await exec([...compose, "down"]);

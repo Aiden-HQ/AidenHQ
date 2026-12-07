@@ -177,7 +177,8 @@ test("Stop ends a running run and a run parked on an ask, and nothing reruns unt
     return {};
   });
   const task = await x.task(agent, { title: "Long job" });
-  await until("running", async () => (await x.attempts(task)).length === 1);
+  // The body has started, not just the attempt row: a Stop before it starts would skip run 1 and shift the run numbers.
+  await until("running", async () => runs === 1 && (await x.attempts(task)).length === 1);
   expect((await x.call("POST", "/api/tasks/:id/stop", { params: { id: task } })).body).toEqual({ stopped: true });
   expect((await x.attempts(task))[0]).toMatchObject({ state: "superseded", why: "stopped by the owner" });
   expect(await x.pending(agent, task)).toMatchObject({ live_run: null });

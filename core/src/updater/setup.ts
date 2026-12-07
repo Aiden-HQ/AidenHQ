@@ -163,6 +163,23 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
       const repo = (k: keyof typeof pins.repos) => pins.repos[k].replace("{distro}", rel.distro).replace("{codename}", cn);
       mkdirSync(paths.opt, { recursive: true });
       noRestarts();
+      // Offline (`--mirror`): no apt source and no vendor key can be reached, so the pinned packages must already be installed.
+      if (o.mirror) {
+        // Docker, runsc and tailscale at the pinned versions; the base tools in any version. A held package ("hi") counts as installed.
+        const wanted: [string, string | null][] = [...Object.keys(rel.base ?? {}).map((k): [string, null] => [k, null]), ...Object.entries(rel.apt), ["runsc", pins.apt.runsc]];
+        if (o.tailscale !== false) wanted.push(["tailscale", pins.apt.tailscale]);
+        const missing: string[] = [];
+        for (const [pkg, version] of wanted) {
+          const r = await o.run(["dpkg-query", "-W", "-f", "${db:Status-Abbrev}|${Version}", pkg]);
+          const [status = "", have = ""] = r.out.trim().split("|");
+          if (!/^[ih]i/.test(status) || (version !== null && have !== version)) missing.push(version ? `${pkg}=${version}` : pkg);
+        }
+        if (missing.length) throw new Error(`an offline install needs these packages installed first, at these versions (no apt source is reachable): ${missing.join(", ")}`);
+        // The holds the online path applies, so a later apt update never replaces a pinned package.
+        await ok(["apt-mark", "hold", ...Object.keys(rel.apt), "runsc", ...(o.tailscale !== false ? ["tailscale"] : [])], "holding the pinned packages");
+        await this.autoUpdates(rel.distro, cn);
+        return (await ok(["sh", "-c", "command -v runsc"], "finding runsc")).out.trim();
+      }
       await apt("update");
       // The base tools at the exact versions the archive offered when they were pinned (host-pins.json), like Docker and runsc below.
       if (!rel.base) throw new Error(`no base package pins for ${cn}`);

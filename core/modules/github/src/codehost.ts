@@ -204,7 +204,7 @@ async function cleanText<T extends { title?: string | undefined; body?: string |
   if (p.repo !== repo.toLowerCase()) return a;
   return { ...a, ...(a.title === undefined ? {} : { title: publicText(a.title, p.terms, "pull request title") }), ...(a.body === undefined ? {} : { body: publicText(a.body, p.terms, "pull request") }) };
 }
-async function checkText(ctx: HostApi, repo: string, a: { title?: string | undefined; body?: string | undefined }): Promise<void> {
+export async function checkText(ctx: HostApi, repo: string, a: { title?: string | undefined; body?: string | undefined }): Promise<void> {
   const p = await publicTerms(ctx);
   if (p.repo !== repo.toLowerCase()) return;
   if (a.body !== undefined) signedClean(a.body, p.terms, "pull request");
