@@ -64,6 +64,16 @@ test("the previewed files and a marketplace entry become one GitHub-made commit 
   expect(changes.deletions).toEqual([{ path: "notes/old.md" }]);
 }, 90_000);
 
+test("a branch that moves after the check is a confirmed failure, never an unknown write, and an executable at a previewed path refuses", async () => {
+  g = await world({ tree: [{ path: "notes/manifest.yaml", type: "blob", mode: "100755" } as { path: string; type: string }, { path: "marketplace.json", type: "blob" }], market: JSON.stringify({ plugins: [{ name: "notes", source: "./notes" }] }) });
+  expect(await share(g)).toMatchObject({ kind: "refused", why: expect.stringContaining("executable file or link") });
+  await g.close();
+  g = await world();
+  const answer = g.vendor.state.answer;
+  g.vendor.state.answer = (r, n) => (path(r) === "/graphql" ? { status: 200, body: '{"data":{"createCommitOnBranch":null},"errors":[{"message":"Expected branch to point to the head"}]}' } : answer(r, n));
+  expect(await share(g)).toMatchObject({ kind: "failed" });
+}, 90_000);
+
 test("a repository with no marketplace.json gets one listing the module", async () => {
   g = await world();
   expect(await share(g)).toMatchObject({ kind: "ok" });

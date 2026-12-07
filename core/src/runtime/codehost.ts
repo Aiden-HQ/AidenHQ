@@ -221,9 +221,11 @@ function exportIgnored(root: string): (path: string) => boolean {
     }),
     ...lines(".gitignore"),
   ];
+  // `name/` names a folder only: a regular file called `name` is kept (its tail needs the slash).
   const rules = patterns.map((p) => {
+    const folder = p.endsWith("/");
     const anchored = p.replace(/\/$/, "").includes("/");
-    return new RegExp(`^${anchored ? "" : "(?:.*/)?"}${glob(p.replace(/^\//, "").replace(/\/$/, ""))}(?:/|$)`);
+    return new RegExp(`^${anchored ? "" : "(?:.*/)?"}${glob(p.replace(/^\//, "").replace(/\/$/, ""))}${folder ? "/" : "(?:/|$)"}`);
   });
   return (path) => rules.some((r) => r.test(path));
 }

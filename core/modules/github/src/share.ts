@@ -100,6 +100,9 @@ async function destination(a: z.infer<typeof input>, gh: GitHub, ctx: HostApi): 
   // A folder of that name the marketplace doesn't list as this module is someone else's.
   if (!listed2 && had.length) throw new Refused(`${slug} already has a ${a.module}/ folder its marketplace.json doesn't list as this module`);
   const mine = new Set(a.files.map((f) => `${a.module}/${f.path}`));
+  // GitHub keeps a file's mode when it replaces its content: an executable (or link) at a previewed path can't become the plain file previewed.
+  const odd = listed.tree.find((e) => e.type === "blob" && mine.has(e.path) && (e.mode ?? "100644") !== "100644");
+  if (odd) throw new Refused(`${slug} has ${odd.path} as an executable file or link, which a share can't turn into the previewed plain file: nothing was shared`);
   return { listing: listing === current ? undefined : listing, remove: had.filter((p) => !mine.has(p)) };
 }
 

@@ -208,7 +208,7 @@ connections:
       # answers 200 with a null updateRefs, and a refused queue entry with a null enqueuePullRequest (GitHub puts `data` before `errors`).
       # Either changed nothing.
       - status: [200]
-        error: '^\s*\{\s*"errors"\s*:|"updateRefs"\s*:\s*null|"enqueuePullRequest"\s*:\s*null'
+        error: '^\s*\{\s*"errors"\s*:|"updateRefs"\s*:\s*null|"enqueuePullRequest"\s*:\s*null|"createCommitOnBranch"\s*:\s*null'
         doc: https://docs.github.com/en/graphql/reference/mutations#updaterefs
     sends:
       pr_open:

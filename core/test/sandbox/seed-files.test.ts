@@ -25,9 +25,9 @@ test("the app starter and the CI template come out as plain text, minus what exp
 
 test("a working copy's build output and ignored files are never seeded", () => {
   const dir = mkdtempSync(join(tmpdir(), "seed-"));
-  for (const [p, t] of Object.entries({ "a.ts": "a", "dist/out.js": "x", "src/gen/c.ts": "c", "src/keep.ts": "k", "deep/node_modules/m.js": "m", ".gitignore": "dist/\nnode_modules/\nsrc/gen/\n*.log\n", "x.log": "l" })) {
+  for (const [p, t] of Object.entries({ "a.ts": "a", "dist/out.js": "x", "src/gen/c.ts": "c", "src/keep.ts": "k", "deep/node_modules/m.js": "m", ".gitignore": "dist/\nnode_modules/\nsrc/gen/\n*.log\n", "x.log": "l", "src/dist": "a regular file called dist" })) {
     mkdirSync(dirname(join(dir, p)), { recursive: true });
     writeFileSync(join(dir, p), t);
   }
-  expect(seedFiles(dir).map((f) => f.path).sort()).toEqual([".gitignore", "a.ts", "src/keep.ts"]);
+  expect(seedFiles(dir).map((f) => f.path).sort()).toEqual([".gitignore", "a.ts", "src/dist", "src/keep.ts"]);
 });
