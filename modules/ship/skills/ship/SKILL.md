@@ -30,9 +30,11 @@ side of generated paths and regenerating them. Its wake says what it left.
   command (its AGENTS.md or CI says which), unless the wake says the repo's CI regenerates them: then take the base side only.
 - If the generator command ship used is wrong for this repo, propose the right one with `ship_configure`
   (`generated: { globs, command }`; `{ globs, ci: <workflow file> }` when a workflow in the repo's CI regenerates those paths on the PR).
-- Test only what you changed: the conflicted paths (`git diff --name-only --diff-filter=U` before resolving) plus any file you
-  regenerated or edited after the merge. Run once the suites that use them; config, skills and manifests count as code.
-  The base's own changes passed on the base. A resolution only in prose docs needs no local run: CI checks the push.
+- Test the merged tree where the PR's code meets the base: the conflicted paths (`git diff --name-only --diff-filter=U` before
+  resolving), any file you regenerated or edited after the merge, and the files the PR itself changed (`git diff --name-only
+  origin/<base>...<head>` before the merge). Run each of their suites once; config, skills and manifests count as code. A clean
+  merge puts base changes beside the PR's code in files that did not conflict, so the base having passed its own run says
+  nothing about them. A PR that changes only prose docs needs no local run: CI checks the push.
 - Commit the merge and push it with the wake's `aidenhq ship push …` line.
 
 **Red required checks.** Read each failed job's failing step with `github_job_log` (`full: true` pages the whole log).
