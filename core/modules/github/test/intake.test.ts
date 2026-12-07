@@ -1,4 +1,4 @@
-// GitHub intake behaviours the legacy feed and client had to fix, held in the new source: each test names the fix it keeps.
+// GitHub intake behaviours the legacy feed and client had to fix, held in the new source.
 import type { HttpRequest, HttpResponse, Page } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
 import { client } from "../src/api.ts";
@@ -19,7 +19,7 @@ function setup(repo = "o/r") {
   return { gh, clock, scope: scopeDriver(source, `feed:${repo}`), repo, tip };
 }
 
-// Legacy abba76126 (#2505): the feed jumped to the newest item and #2490-#2497, listed late, were never triaged.
+// The legacy feed once jumped to the newest item, and issues GitHub listed late were never triaged.
 test("an issue GitHub lists late is announced once", async () => {
   const s = setup();
   s.gh.quietRepo(s.repo);
@@ -29,15 +29,15 @@ test("an issue GitHub lists late is announced once", async () => {
   expect(events(await s.scope.pass())).toEqual([]);
   // Created before the last pass, listed only now.
   s.clock.now += 60_000;
-  const issue = { id: 2490, number: 2490, created_at: stamp(T0 + 30_000), user: { login: "rep" }, author_association: "NONE", title: "late", body: "", labels: [], state: "open", html_url: `https://github.com/${s.repo}/issues/2490` };
+  const issue = { id: 90, number: 90, created_at: stamp(T0 + 30_000), user: { login: "rep" }, author_association: "NONE", title: "late", body: "", labels: [], state: "open", html_url: `https://github.com/${s.repo}/issues/90` };
   s.gh.set(`/repos/${s.repo}/issues?state=all&sort=created&direction=desc`, [issue]);
   s.gh.set(`/repos/${s.repo}/collaborators/rep/permission`, { permission: "read" });
-  expect(events(await s.scope.pass()).map((e) => [e.kind, e.data?.["number"]])).toEqual([["issues.opened", 2490]]);
+  expect(events(await s.scope.pass()).map((e) => [e.kind, e.data?.["number"]])).toEqual([["issues.opened", 90]]);
   s.clock.now += 60_000;
   expect(events(await s.scope.pass())).toEqual([]);
 });
 
-// feedback-ci-watch-statuscontext, e31c9222f: a check run and a commit status are both news for the PR at that head.
+// A check run and a commit status are both news for the PR at that head.
 test("a check run and a commit status at a PR head both reach its PR", async () => {
   const s = setup();
   s.gh.quietRepo(s.repo, { pulls: [pr(1, { head: HEAD })] });
@@ -57,7 +57,7 @@ test("a check run and a commit status at a PR head both reach its PR", async () 
   ]);
 });
 
-// Legacy 43cd2536a (#2839): one 502 from GitHub's edge cut a whole pass.
+// One 502 from GitHub's edge once cut a whole pass.
 test("a read GitHub's edge fails is sent again, a bounded number of times", async () => {
   const answers = (statuses: number[]) => {
     const sent: HttpRequest[] = [];

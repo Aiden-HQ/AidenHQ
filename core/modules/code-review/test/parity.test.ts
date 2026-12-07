@@ -1,4 +1,4 @@
-// Behaviours the legacy code review had to fix, held in the new module: each test names the legacy fix it keeps.
+// Behaviours the legacy code review had to fix, held in the new module.
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import type { HostWorld } from "../../../test/modhost-world.ts";
@@ -38,6 +38,11 @@ async function deliver(x: HostWorld, ...events: ReturnType<typeof event>[]): Pro
 }
 const runOf = (t: Effect | undefined) => (t?.markers[0] ?? "").replace("review:", "");
 type Verdict = { verdict: string; reasons: { code: string }[]; open_important: number };
+const opGate = async (x: HostWorld, head: string): Promise<Verdict> => {
+  const r = await x.host.workers.invoke("code-review", "review:gate", { repo: REPO, number: 7, head }, 20_000, {});
+  if (!("ok" in r)) throw new Error(r.why);
+  return r.value as Verdict;
+};
 const gate = async (x: HostWorld, head: string) => ((await tool(x, "code_review_gate", { repo: REPO, number: 7, head })) as { ok: Verdict }).ok;
 const record = (x: HostWorld, run: string, findings: unknown[], fixed: string[] = []) => tool(x, "code_review_record", { run, result: { findings, fixed } });
 const posted = (x: HostWorld, run: string) => tool(x, "code_review_posted", { run, state: "posted" });
@@ -48,28 +53,49 @@ async function save(x: HostWorld, value: unknown) {
   if ("code" in saved) throw new Error(`could not save code_review: ${saved.code}`);
 }
 
-// Legacy d69ceda68 (#1846): every merge card sat at "classifying" after a rule change, with nothing to re-read the head.
-test("a changed rule config reclassifies the head at the gate, not on the next push", async () => {
+// A rule change once left every merge waiting at "classifying", with nothing to re-read the head.
+test("a changed rule config is read again once it is saved, not on the next push", async () => {
   h = await reviewWorld({ code_review: WATCHED }, FILES);
   const [t] = await deliver(h, event("pull_request.opened", A));
   await record(h, runOf(t), []);
   await posted(h, runOf(t));
   expect((await gate(h, A)).verdict).toBe("pass");
   await save(h, { repos: [{ repo: REPO, rules: [{ when: { paths: ["docs/**"] }, tier: "trivial" }, { tier: "standard" }], by_tier: { standard: { push_rounds: 1 } } }] });
-  // The merge rule asks through the op (the module's own grant reads the files).
-  const r = await h.host.workers.invoke("code-review", "review:gate", { repo: REPO, number: 7, head: A }, 20_000, {});
-  expect(r).toMatchObject({ value: { verdict: "pass" } });
+  // The save is an event: the subscriber reads the head again, and the merge rule's op answers from the current tier.
+  await until("the head passes again", async () => (await opGate(h!, A)).verdict === "pass");
   expect(await rows(h, `select tier from ${T}.prs`)).toEqual([{ tier: "standard" }]);
 });
 
-// Legacy code-review-read.ts `own` was the instance's own login; the footer is text anyone can paste (552eec5b2, owner 2026-11-25).
+// A higher tier gets its whole opening review, whether a push, a retarget or a rule change raised it.
+test("a rule change that raises a reviewed head's tier queues that tier's opening review and fails nothing open", async () => {
+  h = await reviewWorld({ code_review: WATCHED }, FILES);
+  const [t] = await deliver(h, event("pull_request.opened", A));
+  await record(h, runOf(t), []);
+  await posted(h, runOf(t));
+  await save(h, { repos: [{ repo: REPO, rules: [{ when: { paths: ["src/**"] }, tier: "sensitive" }, { tier: "standard" }], by_tier: { standard: { push_rounds: 1 } } }] });
+  await until("the sensitive opening review is queued", async () => (await rows(h!, `select 1 from ${T}.runs where engine = 'codex-native' and moment = 'open'`)).length === 1);
+  expect(await rows(h, `select tier from ${T}.prs`)).toEqual([{ tier: "sensitive" }]);
+  await until("status pending for the new review", async () => (await h!.db.owner.pool.query("select args->>'state' as state from core.writes where tool = 'github_commit_status' order by created_at desc limit 1")).rows[0]?.state === "pending");
+});
+
+test("a retarget reads the tier again under the new base; one that keeps the tier buys no review", async () => {
+  const rules = { repos: [{ repo: REPO, rules: [{ when: { base: ["release"] }, tier: "sensitive" }, { tier: "standard" }], by_tier: { standard: { push_rounds: 1 } } }] };
+  h = await reviewWorld({ code_review: rules }, FILES);
+  expect(await deliver(h, event("pull_request.opened", A))).toHaveLength(1);
+  expect(await deliver(h, event("pull_request.edited", A, { base_ref: "develop" }))).toEqual([]);
+  expect(await rows(h, `select tier from ${T}.prs`)).toEqual([{ tier: "standard" }]);
+  expect(await deliver(h, event("pull_request.edited", A, { base_ref: "release" }))).toHaveLength(1);
+  expect(await rows(h, `select tier from ${T}.prs`)).toEqual([{ tier: "sensitive" }]);
+});
+
+// Own means the instance's own login; the footer is text anyone can paste.
 test("a fork PR carrying the AidenHQ footer is still an outsider's", async () => {
   h = await reviewWorld({ code_review: { repos: [{ repo: REPO, forks: "auto" }] } }, FILES);
   await deliver(h, event("pull_request.opened", A, { fork: true, author_kind: "agent" }));
   expect(await rows(h, `select own, tier from ${T}.prs`)).toEqual([{ own: false, tier: "sensitive" }]);
 });
 
-// Legacy 6cfff9387 (#1358): the dismissal changed the verdict but left the old status on GitHub.
+// A dismissal once changed the verdict but left the old status on GitHub.
 test("the owner's dismissal turns the head's status to success", async () => {
   h = await reviewWorld({ code_review: WATCHED }, FILES);
   const [t] = await deliver(h, event("pull_request.opened", A));
@@ -81,7 +107,7 @@ test("the owner's dismissal turns the head's status to success", async () => {
   expect(await last("success")).toEqual({ state: "success" });
 });
 
-// Legacy 0bf058e8b, a83628fce: only the mandatory recheck lifts a blocker.
+// Only the mandatory recheck lifts a blocker.
 test("an advisory review's fixed list never closes a blocker; the mandatory recheck does", async () => {
   const both = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1, on_open: [{ engine: "codex", model: "m/gate", effort: "low", mandatory: true }, { engine: "codex", model: "m/advice", effort: "low" }] } } }] };
   h = await reviewWorld({ code_review: both }, FILES);
@@ -101,7 +127,7 @@ test("an advisory review's fixed list never closes a blocker; the mandatory rech
   expect((await gate(h, B)).verdict).toBe("pass");
 });
 
-// Legacy 529e1e024, eb08f7819 (late outcomes): an answered finding keeps its outcome when a later review names it again.
+// An answered finding keeps its outcome when a later review names it again.
 test("a closed finding stays closed when a later review names it again", async () => {
   h = await reviewWorld({ code_review: WATCHED }, FILES);
   const [t] = await deliver(h, event("pull_request.opened", A));
@@ -115,7 +141,7 @@ test("a closed finding stays closed when a later review names it again", async (
   expect((await gate(h, B)).verdict).toBe("pass");
 });
 
-// Legacy fbe1b0cd6 (#1269), bc1364b92: a refused post never passes as reviewed.
+// A refused post never passes as reviewed.
 test("a refused post holds the head with not_posted and a failing status", async () => {
   h = await reviewWorld({ code_review: WATCHED }, FILES);
   const [t] = await deliver(h, event("pull_request.opened", A));
@@ -125,7 +151,7 @@ test("a refused post holds the head with not_posted and a failing status", async
   await until("status failure", async () => (await h!.db.owner.pool.query("select 1 from core.writes where tool = 'github_commit_status' and args->>'state' = 'failure'")).rowCount);
 });
 
-// Legacy 45378135d (#1361): findings gate once posted.
+// Findings gate once posted, never before.
 test("a review's findings gate only once it is posted", async () => {
   h = await reviewWorld({ code_review: WATCHED }, FILES);
   const [t] = await deliver(h, event("pull_request.opened", A));
@@ -135,7 +161,7 @@ test("a review's findings gate only once it is posted", async () => {
   expect(await gate(h, A)).toMatchObject({ verdict: "wait", reasons: [{ code: "findings" }], open_important: 1 });
 });
 
-// Legacy a115030d3 (#1706), owner 2026-11-25: the tier is read per head, and a higher tier gets its full opening review.
+// The tier is read per head, and a higher tier gets its full opening review.
 test("a push that raises the tier queues that tier's opening review", async () => {
   const rules = { repos: [{ repo: REPO, rules: [{ when: { base: ["release"] }, tier: "sensitive" }, { tier: "standard" }], by_tier: { standard: { push_rounds: 1 } } }] };
   h = await reviewWorld({ code_review: rules }, FILES);
@@ -145,7 +171,7 @@ test("a push that raises the tier queues that tier's opening review", async () =
   expect(await rows(h, `select head, moment, engine from ${T}.runs where head = '${B}' and moment = 'open'`)).toEqual([{ head: B, moment: "open", engine: "codex-native" }]);
 });
 
-// Legacy 4e4af606d: drafts and forks wait until asked.
+// Drafts and forks wait until asked.
 test("a draft is reviewed only once ready; a fork waits under forks manual", async () => {
   h = await reviewWorld({ code_review: WATCHED }, FILES);
   expect(await deliver(h, event("pull_request.opened", A, { draft: true }))).toEqual([]);
@@ -153,14 +179,14 @@ test("a draft is reviewed only once ready; a fork waits under forks manual", asy
   expect(await deliver(h, event("pull_request.opened", B, { number: 8, fork: true }))).toEqual([]);
 });
 
-// Legacy 0b5aee6cb, 45378135d: an edit that changes no code buys no review.
+// An edit that changes no code buys no review.
 test("an edit queues no review", async () => {
   h = await reviewWorld({ code_review: WATCHED }, FILES);
   expect(await deliver(h, event("pull_request.opened", A))).toHaveLength(1);
   expect(await deliver(h, event("pull_request.edited", A), event("pull_request.converted_to_draft", A, { draft: true }))).toEqual([]);
 });
 
-// Legacy 7c7b977b2, d76dc50b1: one review per head.
+// One review per head.
 test("a reopened PR at a reviewed head queues nothing", async () => {
   h = await reviewWorld({ code_review: WATCHED }, FILES);
   const [t] = await deliver(h, event("pull_request.opened", A));
@@ -179,7 +205,3 @@ test("recording a done run again files nothing", async () => {
   expect(await rows(h, `select id from ${T}.findings`)).toEqual([{ id: "f1" }]);
 });
 
-// Open: ledger CR1, CR3, CR5 (the #3101 lane).
-test.todo("CR1: a combo change after the opening review keeps the head's verdict and push rounds");
-test.todo("CR3: `aiden review` on a PR re-queues its failed mandatory review");
-test.todo("CR5: a push that only merges the base queues no push review");

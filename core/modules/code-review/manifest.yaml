@@ -78,6 +78,12 @@ events:
   kinds:
     - code_review.head_changed
 subscribes:
+  # A saved `code_review` setting: heads whose tier its rules no longer match are read again.
+  core:
+    handler: on_settings_changed
+    filter:
+      kind:
+        - settings.changed
   code_review:
     handler: on_head_changed
     filter:
