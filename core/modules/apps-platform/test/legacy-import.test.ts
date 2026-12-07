@@ -31,10 +31,6 @@ async function world() {
   const w = await hostWorld({ livenessMs: 5_000, dirs: { official, local: join(fixtures, "apps-run", "local") }, apps: { port, images: { image: async () => Promise.reject(new Error("no build")) } } });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
-  // The gate's tables come from the gate's migration (0078); a branch without it stands them in so the import can be proved.
-  await w.db.owner.pool.query(`
-    create table if not exists core.app_access (workspace_id uuid not null, app text not null, host text unique, aud text, default_role text not null default 'blocked', primary key (workspace_id, app), foreign key (workspace_id, app) references core.apps (workspace_id, name) on delete cascade);
-    create table if not exists core.app_roles (workspace_id uuid not null, app text not null, email text not null, role text not null, primary key (workspace_id, app, email), foreign key (workspace_id, app) references core.apps (workspace_id, name) on delete cascade)`);
   return w;
 }
 
