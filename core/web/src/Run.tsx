@@ -4,11 +4,10 @@ import { opsApi, type RunTrace } from "./kernel-ops";
 import { SkeletonLines } from "./Skeleton";
 import { StatusDot, type StatusTone } from "./ui/StatusDot";
 import { ago, clockOpts, stampOpts } from "./util";
-import { usdMin as usd } from "./format";
+import { duration as dur, usdMin as usd } from "./format";
 
-const dur = (ms: number | null) => (ms == null ? "—" : ms < 1000 ? `${ms}ms` : ms < 60_000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.floor(ms / 60_000)}m ${Math.round((ms % 60_000) / 1000)}s`);
 const tok = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
-const TONE: Record<string, StatusTone> = { running: "working", done: "done", succeeded: "done", failed: "failed", parked: "idle" };
+export const TONE: Record<string, StatusTone> = { running: "working", done: "done", succeeded: "done", failed: "failed", parked: "idle" };
 const time = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { ...clockOpts(), second: "2-digit" });
 
 /**

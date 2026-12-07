@@ -93,10 +93,12 @@ const VALID = new Map<string, Valid>([
   ...["cut", "part"].map((k): [string, Valid] => [k, any(uuid, re(PATH))]),
   ...["link", "connect_link", "add_connection"].map((k): [string, Valid] => [k, link]),
   ["position", re(/^\d{1,18}$/)],
-  ["base", re(/^[0-9a-f]{40}$/)],
+  ...["base", "commit"].map((k): [string, Valid] => [k, re(/^[0-9a-f]{40}$/)]),
   ["token", re(/^ahqs_[A-Za-z0-9_-]{43}$/)],
   ["app_origin", re(/^https:\/\/[a-z0-9][a-z0-9-]{0,39}\.app-session\.invalid$/)],
   ["relay", link],
+  // build_kit's one-time addresses (`/mcp/files/<token>`), the kernel's own.
+  ...["download", "upload"].map((k): [string, Valid] => [k, link]),
   ["header", oneOf("X-AidenHQ-App-Session")],
   ["role", re(/^[a-z][a-z0-9-]{1,30}$/)],
   ["next_cursor", re(/^[sk]?\d{1,9}$/)],

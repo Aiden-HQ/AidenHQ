@@ -12,3 +12,4 @@ export * from "./source-module.ts";
 export { z } from "zod";
 export * from "./searchable.ts";
 export * from "./legacy.ts";
+export * from "./util.ts";

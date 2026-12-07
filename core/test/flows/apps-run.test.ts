@@ -6,9 +6,9 @@ import { parseManifest } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { AppPort, AppSpec, AppStatus } from "../../launcher/protocol.ts";
 import { appTokenSecret, identityKeys } from "../../src/modhost/index.ts";
-import { retireApps, type AppImages } from "../../src/runtime/index.ts";
-import { until } from "../until.ts";
+import { BuildFailed, retireApps, type AppImages } from "../../src/runtime/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
+import { until } from "../until.ts";
 
 // Phase 3b Task 9, the run path: the real apps-platform module deploys, restarts and rolls back a local module's app on
 // the deploy port, with its spec assembled by the kernel from the app's declaration and the vault.
@@ -62,22 +62,25 @@ afterEach(async () => {
   h = undefined;
 }, 30_000);
 
-async function runWorld(o: { launcher?: boolean } = {}) {
+async function runWorld(o: { launcher?: boolean; images?: AppImages } = {}) {
   const official = mkdtempSync(join(tmpdir(), "ahq-apps-run-"));
   cpSync(join(RUN, "official"), official, { recursive: true });
   cpSync(join(MODULES, "apps-platform"), join(official, "apps-platform"), { recursive: true });
   const fake = fakePort();
   let built = 0;
   const images: AppImages = {
+    state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40),
     async image(app, sha) {
       built++;
       return { image: digest(built), sha: sha ?? "a".repeat(40) };
     },
   };
-  const w = await hostWorld({ livenessMs: 5_000, dirs: { official, local: join(RUN, "local") }, ...(o.launcher === false ? {} : { apps: { port: fake.port, images, toolsUrl: "http://gate:3130/apps/v1" } }) });
+  const w = await hostWorld({ livenessMs: 5_000, dirs: { official, local: join(RUN, "local") }, ...(o.launcher === false ? {} : { apps: { port: fake.port, images: o.images ?? images, toolsUrl: "http://gate:3130/apps/v1" } }) });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
   w.vault.put("apps/dash/DASH_SALT", "salt-value");
+  // The scheduler's own minute tick would land at a wall-clock minute inside a test and re-arm what it waits on: `tick()` is the only tick here.
+  await w.db.owner.pool.query("update core.module_ticks set next_at = now() + interval '1 day'");
   let n = 0;
   // The app builder's own write, through its grants, the write record and the executor, as any module write.
   const write = async (tool: string, args: Record<string, unknown>, as = { module: "apps-platform", agent: "app-maintainer" }) => {
@@ -90,7 +93,13 @@ async function runWorld(o: { launcher?: boolean } = {}) {
     if (r.kind !== "ok") throw new Error(`${tool}: ${JSON.stringify(r)}`);
     return r.result;
   };
-  return { ...w, fake, write, read };
+  // The platform's minute tick, as the scheduler delivers it: the effects it files.
+  const tick = async () => {
+    const r = await w.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: `tick-${n++}`, kind: "apps-platform.tick", body: { name: "previews" } }] }, 30_000);
+    if (!("ok" in r)) throw new Error(`tick: ${JSON.stringify(r)}`);
+    return r.value as { kind: string; connection: string; tool: string; args: Record<string, unknown> }[];
+  };
+  return { ...w, fake, write, read, tick };
 }
 
 test("an app declared by a local module deploys with the spec the kernel assembles", async () => {
@@ -137,6 +146,106 @@ test("an app declared by a local module deploys with the spec the kernel assembl
   expect(a.fake.starts[1]?.spec.image).toBe(digest(1));
   expect(a.fake.starts[1]?.spec.secrets.AIDENHQ_APP_TOKEN).not.toBe(before);
   expect(await a.host.apps.caller(undefined, before ?? "")).toBeUndefined();
+}, 60_000);
+
+test("a deploy whose image is still building deploys by itself once built, a newer ask wins, and a failed build raises an incident", async () => {
+  const SHA = "c".repeat(40), LOCAL = `sha256:${"d".repeat(64)}`;
+  let phase: "building" | "ready" | "failed" = "building";
+  const kept: string[][] = [];
+  const images: AppImages = {
+    async image(_app, sha, o) {
+      if (phase === "failed" && o?.retry === false) throw new BuildFailed("app dash's image didn't build: npm ci failed");
+      return phase === "ready" ? { image: LOCAL, sha: sha ?? SHA } : { building: true, sha: sha ?? SHA };
+    },
+    commit: async (_app, sha) => sha ?? SHA,
+    state: async () => ({ state: phase }),
+    keep: async (_name, keep) => void kept.push(keep),
+  };
+  const a = await runWorld({ images });
+  h = a;
+  expect(await a.write("app_deploy", { name: "dash", grace_sec: 30 })).toMatchObject({ ok: true, app: "dash", building: true, sha: SHA });
+  expect(a.fake.starts).toHaveLength(0);
+  // A tick while it builds re-arms the kernel's watch, and nothing starts.
+  expect(await a.tick()).toEqual([]);
+  expect(a.fake.starts).toHaveLength(0);
+  // Built: the kernel files the deploy as the app builder; it runs the built image, by its id, with the asked grace, and keeps it.
+  phase = "ready";
+  await until("the built image deployed", async () => a.fake.starts.length === 1 && (await a.events("app.deployed")).length === 1, 30_000);
+  expect(a.fake.starts[0]?.spec.image).toBe(LOCAL);
+  expect(kept).toEqual([[LOCAL]]);
+  expect((await a.db.owner.pool.query('select app from "mod_apps-platform".pending_deploys')).rows).toEqual([]);
+
+  // An older ask whose build ends after a newer deploy never deploys over it.
+  phase = "building";
+  expect(await a.write("app_deploy", { name: "dash", sha: "e".repeat(40) })).toMatchObject({ building: true });
+  expect(await a.write("app_deploy", { name: "dash", image: `example.test/dash@sha256:${"9".repeat(64)}` })).toMatchObject({ ok: true, gen: 2 });
+  phase = "ready";
+  await Bun.sleep(7_000);
+  expect(a.fake.starts).toHaveLength(2);
+
+  // A build that fails: its incident, once, and nothing deploys.
+  phase = "building";
+  expect(await a.write("app_deploy", { name: "dash", sha: "f".repeat(40) })).toMatchObject({ building: true });
+  phase = "failed";
+  await until("the build's incident", async () => ((await a.events("app.incident")).length === 1 ? true : undefined), 30_000);
+  expect(JSON.stringify((await a.events("app.incident"))[0])).toContain("build_failed");
+  expect(a.fake.starts).toHaveLength(2);
+}, 90_000);
+
+test("a built deploy that finds the app busy waits for the next tick, then deploys", async () => {
+  let phase: "building" | "ready" = "building";
+  const LOCAL = `sha256:${"e".repeat(64)}`;
+  const images: AppImages = {
+    image: async (_app, sha) => (phase === "ready" ? { image: LOCAL, sha: sha ?? "c".repeat(40) } : { building: true, sha: sha ?? "c".repeat(40) }),
+    commit: async (_app, sha) => sha ?? "c".repeat(40),
+    state: async () => ({ state: phase }),
+    keep: async () => undefined,
+  };
+  const a = await runWorld({ images });
+  h = a;
+  expect(await a.write("app_deploy", { name: "dash" })).toMatchObject({ building: true });
+  // Another operation holds the app.
+  await a.db.owner.pool.query("insert into \"mod_apps-platform\".ops (app) values ('dash')");
+  phase = "ready";
+  await until("the busy deploy re-armed for the tick", async () => ((await a.db.owner.pool.query('select tries from "mod_apps-platform".pending_deploys')).rows[0]?.tries === 2 ? true : undefined), 30_000);
+  // Not filed again until a tick: no loop while the app stays busy.
+  await Bun.sleep(6_000);
+  expect((await a.db.owner.pool.query('select tries from "mod_apps-platform".pending_deploys')).rows).toEqual([{ tries: 2 }]);
+  await a.db.owner.pool.query("delete from \"mod_apps-platform\".ops where app = 'dash'");
+  await a.tick();
+  await until("the deploy once the app is free", async () => (a.fake.starts.length === 1 ? true : undefined), 30_000);
+  expect(a.fake.starts[0]?.spec.image).toBe(LOCAL);
+}, 90_000);
+
+test("a pinned deploy a restart cut off before its hand-off is handed by the tick and deploys once built, never held for the owner a second time", async () => {
+  const LOCAL = `sha256:${"f".repeat(64)}`;
+  const images: AppImages = {
+    image: async (_app, sha) => ({ image: LOCAL, sha: sha ?? "d".repeat(40) }),
+    commit: async (_app, sha) => sha ?? "d".repeat(40),
+    state: async () => ({ state: "ready" }),
+    keep: async () => undefined,
+  };
+  const a = await runWorld({ images });
+  h = a;
+  // Autonomy off: the ask itself went through it; its continuation is not held again.
+  await a.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'autonomy', $2) on conflict (workspace_id, key) do update set value = excluded.value", [a.ws, JSON.stringify("off")]);
+  // As the call left it: the commit pinned, never handed, its call long over.
+  await a.db.owner.pool.query("insert into \"mod_apps-platform\".pending_deploys (app, req, sha, since) values ('dash', $2, $1, now() - interval '7 minutes')", ["d".repeat(40), crypto.randomUUID()]);
+  await a.tick();
+  await until("the cut-off deploy once built", async () => (a.fake.starts.length === 1 ? true : undefined), 30_000);
+  expect(a.fake.starts[0]?.spec.image).toBe(LOCAL);
+}, 60_000);
+
+test("an agent that may not act on an app never touches its waiting deploy", async () => {
+  const images: AppImages = { image: async (_app, sha) => ({ building: true, sha: sha ?? "c".repeat(40) }), commit: async (_app, sha) => sha ?? "c".repeat(40), state: async () => ({ state: "building" }), keep: async () => undefined };
+  const a = await runWorld({ images });
+  h = a;
+  expect(await a.write("app_deploy", { name: "dash" })).toMatchObject({ building: true });
+  const asked = (await a.db.owner.pool.query('select req from "mod_apps-platform".pending_deploys')).rows;
+  expect(asked).toHaveLength(1);
+  const r = await a.core.writes.moduleWrite(a.ws, { module: "pad", agent: "pad-bot", authority: "external", key: "intruder", connection: "apps", tool: "app_deploy", args: { name: "dash" } });
+  expect(JSON.stringify(r)).toMatch(/owner|refus|grant/);
+  expect((await a.db.owner.pool.query('select req from "mod_apps-platform".pending_deploys')).rows).toEqual(asked);
 }, 60_000);
 
 test("a deploy that never answers healthy rolls back to the last healthy image, and rollback runs the one before", async () => {

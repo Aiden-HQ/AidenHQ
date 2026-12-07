@@ -247,6 +247,14 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     const { rows } = await d.store.pool.query("select email, role from core.app_roles where workspace_id = $1 and app = $2 order by email", [d.ws, a.name]);
     return { app: a.name, host: s.host, default_role: s.defaultRole, roles: rows.map((r) => ({ email: String(r.email), role: String(r.role) })) };
   });
+  // Whether an enabled app exists and where it is shared (its host), for a tool that files something about an app for a caller who need not maintain it.
+  add("apps.sharing", z.strictObject({ name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/) }), async (_call, a) => {
+    const { rows } = await d.store.pool.query(
+      "select c.host from core.apps p left join core.app_access c on c.workspace_id = p.workspace_id and c.app = p.name where p.workspace_id = $1 and p.name = $2 and p.enabled",
+      [d.ws, a.name],
+    );
+    return rows[0] ? { host: typeof rows[0].host === "string" ? rows[0].host : null } : null;
+  });
   // The one check that matters: the request's requester is an admin of the app now. The worker names the requester from its
   // own record of the request; the platform's rule is then applied here, to the live roles.
   add("apps.role_set", z.strictObject({ name: NAME, requester: EMAIL, email: EMAIL, role: z.string().regex(ROLE).nullable(), request: z.string().max(40).optional() }), async (call, a) => {

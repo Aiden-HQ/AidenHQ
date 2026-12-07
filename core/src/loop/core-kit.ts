@@ -13,8 +13,6 @@ import type { IsolatedRun } from "./pdf.ts";
 
 export type BilledCall = <T>(ref: AttemptRef, step: string, o: BilledOpts<T>) => Promise<T>;
 export type Status = "done" | "cancelled";
-// Files the owner's own words as an in-app access request in the apps platform's store; throws when none is loaded.
-export type AppRequestPort = (a: { id: string; app: string; email: string; text: string }) => Promise<{ id: string }>;
 /** A module's setup steps as a person reads them here (the Board's setup page answer): the address its sign-in returns to, and each way's steps with their text. */
 export type SetupGuide = { redirect?: { url: string; via: "callback" | "loopback" } | undefined; flows: { id: string; label: string; steps: { id: string; kind: string; title?: string | undefined; text?: string | undefined; secret?: string | undefined }[] }[] };
 export type SetupGuidePort = (module: string) => Promise<SetupGuide | undefined>;
@@ -33,6 +31,8 @@ export type Deploy = {
   last_error: string | null;
 };
 export type DeployPort = () => Promise<Deploy>;
+/** A keyword search over tasks, best match first (`open`: only tasks not done or cancelled, before the limit applies), within the caller's transaction. */
+export type TaskSearch = (tx: Tx, ws: string, q: string, o: { limit: number; open: boolean }) => Promise<{ identifier: string; status: string; title: string }[]>;
 export type ToolEnv = {
   a: AttemptCtx;
   store: Store;
@@ -48,9 +48,10 @@ export type ToolEnv = {
   scope: string[] | null;
   taskSince?: Date;
   isolated?: IsolatedRun;
-  appRequest?: AppRequestPort;
   setupGuide?: SetupGuidePort;
   fetchPage?: PageFetch;
+  // Keyword search over the install's tasks (`task_search` with `query`); absent, a search by words finds nothing to read.
+  searchTasks?: TaskSearch;
   // The updater's view of the live deploy; absent where the install has no updater (a development run).
   deploy?: DeployPort;
   // Rebuilt in the same order on every replay, so they count what the journal holds.

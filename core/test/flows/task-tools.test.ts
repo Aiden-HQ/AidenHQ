@@ -347,21 +347,17 @@ test("task_pass_on carries the owner's own words to another agent once, and refu
   await until("kai runs on the owner's words", async () => (await l.attempts(part)).length > 0);
 }, 30_000);
 
-test("the chief of staff's fleet tools: costs, catalog, running a routine on the owner's quoted words, a chat opened on their message, an app request filed", async () => {
-  const filed: { id: string; app: string; email: string; text: string }[] = [];
-  w = await loopWorld({ appRequest: async (a) => (filed.push(a), { id: a.id }) });
+test("the chief of staff's fleet tools: costs, catalog, running a routine on the owner's quoted words, a chat opened on their message", async () => {
+  w = await loopWorld();
   const l = w;
   const aiden = await l.agent("chief-of-staff");
   const architect = await l.agent("architect");
-  const maint = await l.agent("app-maintainer");
-  await grantCore(l, aiden, "fleet_costs", "fleet_catalog", "fleet_control", "chat_open", "app_request_from_owner", "fleet_status");
+  await grantCore(l, aiden, "fleet_costs", "fleet_catalog", "fleet_control", "chat_open", "fleet_status");
   await l.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, key, module) values ($1, $2, $3, '0 8 * * *', 'UTC', now() + interval '1 day', 'chief-of-staff.daily-brief', 'chief-of-staff')", [
     l.ws,
     aiden,
     { title: "Prepare daily brief", body: "Brief." },
   ]);
-  await l.q("insert into core.apps (workspace_id, name, module, owner, decl) values ($1, 'roadmap', 'apps-platform', 'app-maintainer', '{}'), ($1, 'ledger', 'apps-platform', 'app-maintainer', '{}')", [l.ws]);
-  await l.q("insert into core.app_access (workspace_id, app, host, default_role) values ($1, 'roadmap', 'roadmap.team.example.com', 'member')", [l.ws]);
   const chat = await agentTask(l, aiden, { title: "chat" });
   await l.settled(chat);
   await l.q("update core.agents set chat_task = $2 where id = $1", [aiden, chat]);
@@ -373,11 +369,7 @@ test("the chief of staff's fleet tools: costs, catalog, running a routine on the
   };
   const brief = await say("run the daily brief now please");
   const build = await say("build me an agent that watches our status page");
-  const access = await say("make ann@x.test an editor of roadmap");
   await say("Don't trigger the daily brief tonight");
-  const longer = await say("make bob@x.test an editor of roadmap.example.com");
-  const emailed = await say("give roadmap@x.test member access to the ledger app");
-  const huge = await say(`make bob@x.test an editor of roadmap ${"x".repeat(8_001)}`);
   const r = await run(
     l,
     aiden,
@@ -389,14 +381,9 @@ test("the chief of staff's fleet tools: costs, catalog, running a routine on the
     ["fleet_control", { action: "run_routine", routine: "daily brief", quote: "run the daily brief twice" }],
     ["chat_open", { comment: build, agent: "architect" }],
     ["chat_open", { comment: brief, agent: "chief-of-staff" }],
-    ["app_request_from_owner", { comment: access, app: "roadmap" }],
     ["fleet_status", {}],
     ["fleet_control", { action: "run_routine", routine: "daily brief", quote: "the daily brief, as usual" }],
     ["fleet_control", { action: "run_routine", routine: "daily brief", quote: "trigger the daily brief tonight" }],
-    ["app_request_from_owner", { comment: longer, app: "roadmap" }],
-    ["app_request_from_owner", { comment: huge, app: "roadmap" }],
-    ["app_request_from_owner", { comment: emailed, app: "roadmap" }],
-    ["app_request_from_owner", { comment: emailed, app: "ledger" }],
   );
   expect(r.out[0]).toContain('"agent":"chief-of-staff"');
   expect(r.out[1]).toContain("chief-of-staff.daily-brief");
@@ -409,24 +396,11 @@ test("the chief of staff's fleet tools: costs, catalog, running a routine on the
   const archChat = TaskId.parse((await l.q("select chat_task from core.agents where id = $1", [architect]))[0]?.chat_task);
   expect((await l.q("select author, authority from core.comments where task_id = $1", [archChat]))[0]).toEqual({ author: l.owner, authority: "owner" });
   expect(r.out[5]).toContain("unknown_agent");
-  // The request lands in the apps platform's store (the port), as the owner's own words from the owner's email; no task is made.
-  expect(r.out[6]).toContain(`filed as request ${filed[0]?.id}`);
-  expect(filed).toHaveLength(1);
-  expect(filed[0]).toMatchObject({ app: "roadmap", email: String((await l.q("select email from core.users where role = 'owner'"))[0]?.email).toLowerCase(), text: "make ann@x.test an editor of roadmap" });
-  expect(filed[0]?.id).toMatch(/^req_[0-9a-f]{12}$/);
-  expect(await l.q("select id from core.tasks where assignee_agent_id = $1", [maint])).toHaveLength(0);
-  expect(r.out[7]).toContain("stuck");
+  expect(r.out[6]).toContain("stuck");
   // A refusal or a mention is no request to run it.
-  expect(r.out[8]).toContain("not_a_request");
+  expect(r.out[7]).toContain("not_a_request");
   // Nor is a request cut out of the owner's refusal.
-  expect(r.out[9]).toContain("not_quoted");
-  // A longer host that only starts with the app's name is another app; a message too long to file whole is never cut.
-  expect(r.out[10]).toContain("app_not_named");
-  expect(r.out[11]).toContain("too_long");
-  // An email's local part is no mention of an app; an app that is not shared has no roles to change.
-  expect(r.out[12]).toContain("app_not_named");
-  expect(r.out[13]).toContain("not_shared");
-  expect(filed).toHaveLength(1);
+  expect(r.out[8]).toContain("not_quoted");
 }, 60_000);
 
 test("words older than two hours never act now", async () => {

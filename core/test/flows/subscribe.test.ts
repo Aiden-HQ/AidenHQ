@@ -69,6 +69,30 @@ const drained = async (s: S, sub: string) => {
   throw new Error("the subscription never caught up");
 };
 
+test("a create_task marked once files one task per marker, ever", () =>
+  run(async (s) => {
+    await s.w.agent("worker");
+    const sub = await s.sub();
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "create_task", position: e.position, agent: "worker", title: "Fix f1", markers: ["finding:f1"], once: true }));
+    await s.post({ id: "o1" });
+    await drained(s, sub);
+    const filed = () => s.w.q("select t.id, t.status from core.task_markers m join core.tasks t on t.id = m.task_id where m.marker = 'finding:f1'");
+    expect(await filed()).toHaveLength(1);
+    // A second event asking again files nothing, even once the first task is done.
+    await s.w.q("update core.tasks set status = 'done' where id = $1", [(await filed())[0]?.id]);
+    await s.post({ id: "o2" });
+    await drained(s, sub);
+    expect(await filed()).toEqual([{ id: expect.any(String), status: "done" }]);
+    // An agent's own task carrying the marker does not count: only one this module's subscriber filed.
+    await s.w.q("update core.tasks set status = 'open' where id = $1", [(await filed())[0]?.id]);
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "create_task", position: e.position, agent: "worker", title: "Fix f2", markers: ["finding:f2"], once: true }));
+    const mine = await s.w.task(await s.w.agent("other"), { title: "an agent's note" });
+    await s.w.q("insert into core.task_markers (workspace_id, marker, task_id) values ($1, 'finding:f2', $2)", [s.w.ws, mine]);
+    await s.post({ id: "o3" });
+    await drained(s, sub);
+    expect(await s.w.q("select 1 from core.task_markers where marker = 'finding:f2'")).toHaveLength(2);
+  }));
+
 test("module effects commit with the checkpoint", () =>
   run(async (s) => {
     const agent = await s.w.agent("worker");
@@ -686,6 +710,31 @@ test("a stop batched after the owner's message stops the run that message starts
     await s.post({ id: "b3", text: "/stop", owner: true });
     await drained(s, sub);
     expect((await s.w.q("select body from events.log where kind = 'stop.outcome' order by position")).map((r) => r.body.why ?? r.body.outcome)).toEqual(["stopped", expect.stringContaining("has no chat it is assigned")]);
+  }));
+
+test("a stop in a thread with no chat of its own stops nothing, never the DM's chat", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("aide");
+    const dm = await s.w.task(agent, { title: "Chat with aide" });
+    await s.w.settled(dm);
+    await channelChat(s.w.q, agent, dm);
+    // A live run on the DM's chat: a stop asked in an unrelated thread (no chat of its own) must leave it running.
+    const gate = Promise.withResolvers<void>();
+    s.w.bodies.set(agent, async () => (await gate.promise, {}));
+    const sub = await s.sub();
+    s.ref.handle = async (events) =>
+      events.map((e) =>
+        (e.body as { text: string }).text === "/stop"
+          ? { kind: "stop", position: e.position, agent: "aide" }
+          : { kind: "reply", position: e.position, agent: "aide", body: (e.body as { text: string }).text },
+      );
+    await s.post({ id: "s1", text: "start", owner: true });
+    await s.post({ id: "s2", text: "/stop", owner: true, thread: "9.9" });
+    await drained(s, sub);
+    // The stop names no run in that thread, so it is idle; the DM's run was never touched.
+    expect((await s.w.q("select body from events.log where kind = 'stop.outcome' order by position")).map((r) => r.body.outcome)).toEqual(["idle"]);
+    expect((await s.w.attempts(dm)).some((a) => a.state === "running")).toBe(true);
+    gate.resolve();
   }));
 
 test("module code reads a source only as its owner or through a designated read grant; emitted events by producer", () =>

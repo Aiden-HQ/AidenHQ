@@ -56,7 +56,7 @@ const LEGACY = [
   "task_current", "task_team", "task_comments", "task_files", "task_file_read", "task_approvals", "fleet_costs", "fleet_catalog", "handbook_list",
   "handbook_read", "memory_read", "memory_rewrite", "routine_events", "self_change", "coach_record", "task_delegate", "task_route", "task_join",
   "task_schedule", "task_stale", "task_recurring", "task_merge", "task_update", "task_pass_on", "task_handoff", "task_file_upload", "task_finish",
-  "task_wait", "task_block", "task_cancel", "task_relay_owner_words", "chat_open", "app_request_from_owner", "fleet_control", "notify_owner",
+  "task_wait", "task_block", "task_cancel", "task_relay_owner_words", "chat_open", "fleet_control", "notify_owner",
   "fleet_stale_followups", "fleet_followup_snooze",
 ];
 
@@ -110,7 +110,9 @@ const OWED: Record<string, string> = {
   "aria skill google.gmail-writes: gmail_restore_to_inbox": "Aria sends and drafts only (legacy granted the same)",
   "aria skill google.gmail-writes: gmail_trash": "Aria sends and drafts only (legacy granted the same)",
   "aria skill google.gmail-writes: gmail_untrash": "Aria sends and drafts only (legacy granted the same)",
+  "aria skill google.gmail-writes: gmail_draft_delete": "Aria sends and drafts only; a single-draft delete is not granted",
   "assistant skill google.gmail-writes: gmail_label": "legacy never granted it to the Researcher",
+  "assistant skill google.gmail-writes: gmail_draft_delete": "the shared skill names every Gmail write; a single-draft delete is not granted to the Researcher",
   "assistant skill google.docs-writes: drive_create_file": "legacy never granted it to the Researcher",
   "assistant routine inbox-zero.inbox-zero: routine_events": "paused until phase 4 serves the event routine reads",
   "assistant skill chief-of-staff.research-tools: meeting_note_correct": "ops_mcp (the meeting notes) is not ported",

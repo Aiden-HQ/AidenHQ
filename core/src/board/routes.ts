@@ -4,9 +4,9 @@ import { AgentId, refuse, TaskId, type Actor, type Refusal, type UserId, type Wo
 import type { Tx } from "../store/index.ts";
 import { scheduleProblem } from "../settings/index.ts";
 import { facts } from "../memory/index.ts";
-import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, markRead, merge, plan, RECORD_DAYS, recur, reopen, retry, runNow, runTrial, seen, settleChat, sideChat, skipStep, snooze, startChat, stop, stopRun, type Plan, type W } from "../work/index.ts";
+import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, edit, markRead, merge, plan, RECORD_DAYS, recur, reopen, retry, runNow, runTrial, seen, settleChat, sideChat, skipStep, snooze, startChat, stop, stopRun, type Plan, type W } from "../work/index.ts";
 import {
-  Agents, AgentPage as AgentPageOut, Assigned, Board, Bucket, Priority, ChatMessage, GetStartedSkip, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskMerge, TaskPlan, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
+  Agents, AgentPage as AgentPageOut, Assigned, Board, Bucket, Priority, ChatMessage, GetStartedSkip, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskEdit, TaskMerge, TaskPlan, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
   ChatsPage, ChatSettle, ChatSettled, NewChat, NewChatOut, SideChat, SideChatAsk, TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
   AgentMemory, AgentStop, AgentStopped, ConnectionAccess, ModuleContents, Scorecard, Teammates, TeammateStarted,
 } from "./contract.ts";
@@ -16,7 +16,7 @@ import { moduleContents } from "./reads/contents.ts";
 import { Day, identifier, Num } from "./reads/common.ts";
 import { costLedger } from "./reads/ledger.ts";
 import { decisionRows, explain } from "./reads/decisions.ts";
-import { flow } from "./reads/flow.ts";
+import { declaredJourneys, flow } from "./reads/flow.ts";
 import { homeRead, needs } from "./reads/home.ts";
 import { boardRead, issueRead, type BoardIn } from "./reads/tasks.ts";
 import { trace } from "./reads/trace.ts";
@@ -270,6 +270,20 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
             ...(i.since !== undefined ? { since: i.since } : {}),
           };
           return plan(w(tx, ctx.ws), t.id, b, o.by);
+        }),
+    }),
+    route({
+      method: "POST",
+      path: "/api/tasks/:id/edit",
+      auth: "session",
+      input: TaskEdit,
+      output: Ok,
+      handle: (ctx) =>
+        asOwner(ctx, async (tx, o) => {
+          const t = await taskIn(tx, ctx.ws, ctx.params.id);
+          if (!t) return notFound("task");
+          const i = ctx.input;
+          return edit(w(tx, ctx.ws), t.id, { ...(i.title !== undefined ? { title: i.title } : {}), ...(i.description !== undefined ? { body: i.description } : {}), ...(i.project !== undefined ? { project: i.project } : {}), ...(i.executor !== undefined ? { executor: i.executor } : {}) }, o.by);
         }),
     }),
     route({
@@ -809,7 +823,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       auth: "session",
       input: z.object({ days: z.coerce.number().int().min(1).max(14).default(7), limit: z.coerce.number().int().min(1).max(200).default(50) }),
       output: Flow,
-      handle: async (ctx) => (ctx.user ? store.tx((tx) => flow(tx, ctx.ws, { since: new Date(d.work.now().getTime() - ctx.input.days * Day), limit: ctx.input.limit })) : noOwner),
+      handle: async (ctx) => (ctx.user ? store.tx((tx) => flow(tx, ctx.ws, { since: new Date(d.work.now().getTime() - ctx.input.days * Day), limit: ctx.input.limit, declared: declaredJourneys(registry(ctx.ws)?.modules.values() ?? []) })) : noOwner),
     }),
     route({
       method: "GET",

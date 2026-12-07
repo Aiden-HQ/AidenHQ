@@ -7,7 +7,7 @@
 //            (a title), `pr_note` (the status note) and `pr_assign`.
 //   member   `github.repo_permission({ repo, login })`: whether a login holds write access, for a hand-off.
 //   regen    `github.workflow_run({ repo, head, workflow })`: the newest run of the workflow that makes generated paths again.
-import { z, type HostApi } from "@aidenhq/core-sdk";
+import { readTool, z, type HostApi } from "@aidenhq/core-sdk";
 
 export const AGENT = "ship";
 const STATE = { connection: "github", tool: "pr_state" } as const;
@@ -143,12 +143,6 @@ function factsOf(s: z.infer<typeof State>): Facts {
 
 const Answer = z.discriminatedUnion("kind", [z.object({ kind: z.literal("ok"), result: z.unknown() }), z.object({ kind: z.literal("refused"), code: z.string(), why: z.string() }), z.object({ kind: z.literal("failed"), error: z.string() }), z.object({ kind: z.literal("unknown") })]);
 
-/** A read through the module's granted calls: the answer's value, or a loud failure naming why (the batch is retried). */
-async function read(ctx: HostApi, connection: string, tool: string, args: unknown): Promise<unknown> {
-  const a = Answer.parse(await ctx.tools.call(connection, tool, args));
-  if (a.kind === "ok") return a.result;
-  throw new Error(`${connection} ${tool}: ${a.kind === "refused" ? `${a.code}: ${a.why}` : a.kind === "failed" ? a.error : "no answer"}`);
-}
 
 
 /** Members' comments since the hand-off: `since`, the PR author's own and the repo's ignored logins left out. */
@@ -156,24 +150,24 @@ export type Comments = { since: string; author?: string; ignore: string[] };
 
 export async function readFacts(ctx: HostApi, repo: string, number: number, comments?: Comments): Promise<Facts> {
   const args = { repo, number, ...(comments ? { comments: { since: comments.since, ...(comments.author ? { author: comments.author } : {}), ...(comments.ignore.length ? { ignore: comments.ignore } : {}) } } : {}) };
-  return factsOf(State.parse(await read(ctx, STATE.connection, STATE.tool, args)));
+  return factsOf(State.parse(await readTool(ctx, STATE.connection, STATE.tool, args)));
 }
 
 /** A branch-sweep page: the branches the code host says may go, each at the tip to delete it from. */
 export async function sweepPage(ctx: HostApi, repo: string, after?: string): Promise<{ branches: { branch: string; tip: string }[]; next?: string }> {
-  const r = z.object({ branches: z.array(z.object({ branch: z.string(), tip: z.string() }).loose()), next: z.string().optional() }).parse(await read(ctx, SWEEP.connection, SWEEP.tool, { repo, ...(after ? { after } : {}) }));
+  const r = z.object({ branches: z.array(z.object({ branch: z.string(), tip: z.string() }).loose()), next: z.string().optional() }).parse(await readTool(ctx, SWEEP.connection, SWEEP.tool, { repo, ...(after ? { after } : {}) }));
   return { branches: r.branches.map((b) => ({ branch: b.branch, tip: b.tip })), ...(r.next ? { next: r.next } : {}) };
 }
 
 /** Whether `login` may hand a PR to Ship: write access or more in the repository, never a bot. */
 export async function isMember(ctx: HostApi, repo: string, login: string): Promise<boolean> {
   if (!login || login.endsWith("[bot]")) return false;
-  return z.object({ member: z.boolean() }).loose().parse(await read(ctx, PERMISSION.connection, PERMISSION.tool, { repo, login })).member;
+  return z.object({ member: z.boolean() }).loose().parse(await readTool(ctx, PERMISSION.connection, PERMISSION.tool, { repo, login })).member;
 }
 
 /** The newest run of one workflow at a head: done (succeeded), failed (ended any other way), running, or none yet. */
 export async function workflowRun(ctx: HostApi, repo: string, head: string, workflow: string): Promise<"done" | "failed" | "running" | "none"> {
-  const r = z.object({ run: z.object({ status: z.string(), conclusion: z.string().nullable().optional() }).loose().nullable() }).loose().parse(await read(ctx, WORKFLOW_RUN.connection, WORKFLOW_RUN.tool, { repo, head, workflow }));
+  const r = z.object({ run: z.object({ status: z.string(), conclusion: z.string().nullable().optional() }).loose().nullable() }).loose().parse(await readTool(ctx, WORKFLOW_RUN.connection, WORKFLOW_RUN.tool, { repo, head, workflow }));
   if (!r.run) return "none";
   if (r.run.status !== "completed") return "running";
   return r.run.conclusion === "success" ? "done" : "failed";
@@ -181,7 +175,7 @@ export async function workflowRun(ctx: HostApi, repo: string, head: string, work
 
 /** The approval check's verdict reason for a failing head, as Ship reads it. `null`: nothing to act on (judging, or no verdict). */
 export async function carryWhy(ctx: HostApi, repo: string, number: number, head: string): Promise<"outage" | "person" | "substantive" | null> {
-  const r = z.object({ reason: z.string().optional(), head: z.string().optional() }).loose().parse(await read(ctx, CARRY_STATUS.connection, CARRY_STATUS.tool, { repo, number }));
+  const r = z.object({ reason: z.string().optional(), head: z.string().optional() }).loose().parse(await readTool(ctx, CARRY_STATUS.connection, CARRY_STATUS.tool, { repo, number }));
   // The newest verdict is for another head: it says nothing of this one yet.
   if (r.head !== undefined && r.head !== head) return null;
   if (r.reason === "substantive") return "substantive";

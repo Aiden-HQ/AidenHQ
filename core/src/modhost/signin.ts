@@ -46,12 +46,15 @@ export type Signin = {
   // The device sign-in attempt on one account of a connection ("default" is its default account): an ended one stays readable for ENDED_KEPT_MS, so every dialog on that account sees it, then a later Test reads the connection itself.
   device(connection: string, account: string): Promise<{ state: DeviceState["state"]; why?: string } | undefined>;
   // `revoked`: whether the vendor took the revoke (absent when it names no revocation endpoint). The disconnect completes either way.
-  disconnect(connection: string, account: string): Promise<{ ok: true; revoked?: boolean } | Refusal>;
+  /** `account` absent: the main account; "default" is the account so named when one is saved, else the main one. */
+  disconnect(connection: string, account?: string): Promise<{ ok: true; revoked?: boolean } | Refusal>;
+  /** Makes `account` the connection's main one (calls naming none use it). */
+  primary(connection: string, account: string): Promise<{ ok: true } | Refusal>;
   // Every path a vendor may return to: each sign-in's `callback_path`, default `/<id>/callback`.
   callbackPaths(): string[];
   // What Connect may ask for this connection: `readOnly`, the organisation's read-only shared app is its client in place (no optional scope group is asked), and
   // `granted`, per account, the optional groups its grant already holds (the picker starts from the account being connected), for the grants that record their scopes.
-  access(connection: string): Promise<{ readOnly: boolean; granted?: Record<string, string[]>; defaultAccount?: string }>;
+  access(connection: string): Promise<{ readOnly: boolean; granted?: Record<string, string[]>; defaultAccount?: string; /** The saved accounts: what the tile lists when no module reported its own. */ accounts?: string[] }>;
   stop(): void;
 };
 
@@ -109,7 +112,9 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
   const accountFor = async (connection: string, account?: string): Promise<string | Refusal> => {
     const c = d.registry.ownerOf(connection)?.manifest.connections?.[connection];
     if (c?.accounts !== "many" && account !== undefined && account !== "default") return refuse("one_account", `${connection} holds one account`);
-    const name = c?.accounts === "many" && account !== undefined && account !== "default" ? account : ((await d.creds.accounts(connection)).find((a) => a.isDefault)?.account ?? "default");
+    const saved = await d.creds.accounts(connection);
+    // A saved account literally named "default" (the first sign-in's) is that account even once another is main.
+    const name = account === "default" && saved.some((a) => a.account === "default") ? "default" : c?.accounts === "many" && account !== undefined && account !== "default" ? account : (saved.find((a) => a.isDefault)?.account ?? "default");
     return ACCOUNT.test(name) ? name : refuse("bad_account", "an account name is letters, digits, '.', '_' and '-'");
   };
   // The organisation's shared app, while it is this sign-in's client: a Desktop one takes loopback only, a read-only one asks no optional scopes.
@@ -470,6 +475,21 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       return { status, problem: rows[0].problem, accounts, ...(pair && "state" in pair ? { pair } : {}), ...(signin ? { signin } : {}), ...(devicesNow.length ? { devices: devicesNow } : {}) };
     },
 
+    async primary(connection, account) {
+      if (!d.registry.ownerOf(connection)) return refuse("unknown_connection", `no loaded module serves ${connection}`);
+      if (!(await d.creds.setDefault(connection, account))) return refuse("unknown_account", `${connection} has no account ${account}`);
+      // The status follows the new main account: a healthy backup clears the reconnect the lapsed one raised, and the reverse.
+      // A refresh can take a while: the status is set only if this account is still the main one when it lands.
+      try {
+        const cred = await d.creds.get(connection);
+        const still = (await d.creds.accounts(connection)).find((a) => a.isDefault)?.account === account;
+        if (still) await d.creds.setStatus(connection, cred ? "connected" : "needs_connect");
+      } catch (err) {
+        if (!(err instanceof SignInUnavailable)) throw err;
+      }
+      return { ok: true };
+    },
+
     async disconnect(connection, which) {
       const m = d.registry.ownerOf(connection);
       if (!m) return refuse("unknown_connection", `no loaded module serves ${connection}`);
@@ -512,7 +532,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         if (scopes) granted[a.account] = Object.entries(optional).filter(([, list]) => list.every((x) => scopes.includes(x))).map(([g]) => g);
       }
       const defaultAccount = accounts.find((a) => a.isDefault)?.account;
-      return { readOnly, ...(Object.keys(granted).length ? { granted } : {}), ...(defaultAccount ? { defaultAccount } : {}) };
+      return { readOnly, ...(Object.keys(granted).length ? { granted } : {}), ...(defaultAccount ? { defaultAccount } : {}), ...(accounts.length ? { accounts: accounts.map((a) => a.account) } : {}) };
     },
     stop() {
       for (const r of devices.values()) r.cancel();

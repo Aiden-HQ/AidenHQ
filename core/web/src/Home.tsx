@@ -384,7 +384,8 @@ function NeedLine({ row, i, active, pick, receipt, onOpen, timezone, acts }: { r
   const who = row.kind === "open" ? row.task.title : (row.agent?.name ?? "An agent");
   const text =
     row.kind === "open" ? "Waiting for your reply"
-    : row.kind === "answer" ? firstLine(row.question.text) || row.task.title
+    // With one-tap options the row says the question they answer, not only the ask's lead-in.
+    : row.kind === "answer" ? (oneTap(row) ? row.questions[0]!.question : firstLine(row.question.text)) || row.task.title
     : row.kind === "approval" ? `Approve ${asks(row.decision)}?`
     : row.kind === "failed" ? `Couldn't finish: ${row.task.title}`
     : `Did it arrive? ${row.task.title}`;
@@ -407,6 +408,9 @@ function NeedLine({ row, i, active, pick, receipt, onOpen, timezone, acts }: { r
     />
   );
 }
+
+/** An ask with one single-choice question: answered on the row. */
+const oneTap = (row: Extract<NeedRow, { kind: "answer" }>) => row.questions.length === 1 && !row.questions[0]!.multi && row.options.length > 0;
 
 /** A row's buttons: Review for a card (decided in its drawer), Done and Dismiss for a person waiting, Retry for failed work; Later hides it. Anything else is answered in the drawer the row opens. */
 function RowActions({ row, timezone, acts, onOpen }: { row: NeedRow; timezone: string; acts: Acts; onOpen: () => void }) {
@@ -435,6 +439,17 @@ function RowActions({ row, timezone, acts, onOpen }: { row: NeedRow; timezone: s
     return (
       <>
         <Button size="sm" variant="primary" className="press" disabled={busy} onClick={run(() => acts.retry(row))}>Retry</Button>
+        {later}
+      </>
+    );
+  // An ask with one single-choice question is answered on the row: its first three options (the first is the agent's recommendation), a longer reply in the drawer.
+  if (row.kind === "answer" && oneTap(row))
+    return (
+      <>
+        {row.options.slice(0, 3).map((o, i) => (
+          <Button key={o} size="sm" variant={i === 0 ? "primary" : undefined} className="press" title={o} disabled={busy} onClick={run(() => acts.answer(row, o))}>{o}</Button>
+        ))}
+        <Button size="sm" variant="quiet" className="press" disabled={busy} onClick={onOpen}>Other…</Button>
         {later}
       </>
     );

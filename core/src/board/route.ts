@@ -85,7 +85,7 @@ export const isRefusal = (v: unknown): v is Refusal & Record<string, unknown> =>
   typeof v === "object" && v !== null && "kind" in v && v.kind === "refused" && "code" in v && typeof v.code === "string";
 
 // A conflict the caller can resolve by reloading answers 409; a missing thing 404; a forbidden one 403; the rest 422.
-const CONFLICT = new Set(["stale_base", "changed_since", "rating_changed", "duplicate", "already_decided", "stale", "chat_busy", "chat_taken"]);
+const CONFLICT = new Set(["stale_base", "changed_since", "rating_changed", "duplicate", "already_decided", "stale", "chat_busy", "chat_taken", "moved"]);
 const MISSING = new Set(["not_found", "unknown_task", "unknown_agent", "unknown_module", "unknown_connection"]);
 const FORBIDDEN = new Set(["not_owner", "forbidden", "oidc_only", "needs_owner_authority"]);
 export function statusOf(code: string): number {

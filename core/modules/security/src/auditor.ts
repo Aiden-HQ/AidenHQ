@@ -5,7 +5,7 @@
 // jobs, shared with people's /audit runs); a write is the agent's own call (`start_vibe_audit`, then `security_audit_started`),
 // never this module's. Only repos of the agents org go to it: its token can read every team's reports.
 import { createHash } from "node:crypto";
-import { text, type HostApi } from "@aidenhq/core-sdk";
+import { text, type HostApi, isMap } from "@aidenhq/core-sdk";
 import { upsertFinding } from "./record.ts";
 import type { Finding } from "./result.ts";
 
@@ -15,7 +15,6 @@ export type App = { name: string; repo: string };
 
 const SEV: Record<string, string> = { P0: "critical", P1: "high", P2: "medium", P3: "low" };
 const WEEK = 7 * 86_400_000;
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const clip = (s: string, n: number): string | null => (s ? s.slice(0, n) : null);
 
 /** A tool answer's body: structured content, JSON text, or the value itself. */

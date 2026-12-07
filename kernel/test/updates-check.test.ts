@@ -18,6 +18,8 @@ test("release names: a v name follows every plain one, and every updater before 
   assert.ok(order.every((n) => NAME.test(n)));
   const before = /^\d{4}\.\d{1,2}(\.\d+){0,2}$/; // the name rule of every updater shipped before the bridge
   assert.deepEqual(order.filter((n) => before.test(n)), order.slice(0, 4));
+  // The new core's releases are a separate line: legacy's updater never lists one, so it cannot jump past the checkpoint.
+  assert.ok(["core-2026.12.20", "core-2026.12.27.1"].every((n) => !NAME.test(n) && !before.test(n)));
 });
 
 test("a plain install takes a v which only an updater from the bridge on lists", async () => {

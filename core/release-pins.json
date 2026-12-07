@@ -258,6 +258,11 @@
       },
       "owners": {
         "state": "1000:1000"
+      },
+      "legacy": {
+        "volumes": {
+          "state": "modules/server-manager/state"
+        }
       }
     },
     "telegram": {

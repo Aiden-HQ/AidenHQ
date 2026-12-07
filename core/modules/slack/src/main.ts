@@ -4,7 +4,7 @@ import { argsOf, isMap, Refused, str } from "./args.ts";
 import page from "./page.html" with { type: "text" };
 import { appApi, ownerOf, sourceOp } from "./live.ts";
 import legacyImport from "./legacy-import.ts";
-import { APP_ENTRY } from "./map.ts";
+import { APP_ENTRY, BOT_ENTRY } from "./map.ts";
 import { wantedAgents } from "./agents.ts";
 import { listen } from "./socket.ts";
 import { handle } from "./owner.ts";
@@ -95,6 +95,13 @@ async function appArgs(input: unknown, ctx: HostApi) {
     agent = typeof row?.agent === "string" ? row.agent : undefined;
     if (!agent) return refuse("that conversation did not come in through an agent's own Slack app");
     if ((conversation.split("|")[2] ?? "").split(":").at(-1) !== (str(args, "message") ?? "").split(":").at(-2)) return refuse("that message is not in the conversation");
+  } else if (i.tool === "send_notice") {
+    // The kernel's notice into a DM thread this app received: the account is the app its entry names (`slack:app:<id>`), the
+    // only bot in that DM. An app with no connected entry refuses, so the reply never falls back to a timeline post.
+    const entry = str(args, "entry") ?? "";
+    const row = entry.startsWith(APP_ENTRY) ? (await ctx.db.query("select agent from agent_apps where app_id = $1 and state = 'connected'", [entry.slice(APP_ENTRY.length)])).rows[0] : undefined;
+    agent = typeof row?.agent === "string" ? row.agent : undefined;
+    if (!agent) return refuse("that thread's Slack app is no longer connected, so nothing can answer it there");
   } else {
     const who = z.object({ key: z.string() }).safeParse(await ctx.host("agent.key", {}).catch(() => undefined));
     if (!who.success) return refuse("only an agent's own call posts as its Slack app");
@@ -154,6 +161,16 @@ async function sendNotice(input: unknown, ctx: HostApi): Promise<PlanResult> {
   // Where a notice goes is the kernel's to name for a reply it composes (a system receipt with no attempt). An agent asking
   // for its own notice never picks a destination: its notices reach the owner's command DM, as every agent notice does.
   if (thread !== undefined && ctx.call.ref) throw new Refused("a threaded notice is only the kernel's: an agent's notice goes to the owner's command DM");
+  // A thread that came in through an agent's own app is answered as that app (`slack_app.send_notice`): the instance bot is
+  // not in that DM, so it can't post there. The app is the entry's, pinned by the hook, and a dead connection fails loudly.
+  const entry = str(a, "entry");
+  if (entry !== undefined && !entry.startsWith(APP_ENTRY) && entry !== BOT_ENTRY) throw new Refused("the notice's entry is not one the Slack bot serves");
+  if (entry !== undefined && entry.startsWith(APP_ENTRY) && ctx.call.bound?.connection !== "slack_app") throw new Refused("an agent-app thread is answered by that app's own send (`slack_app.send_notice`)");
+  if (ctx.call.bound?.connection === "slack_app" && thread === undefined) {
+    // An app's notice answers a thread where its own bot received the message; with no thread it would land on a timeline Slack
+    // may not let it post in, so it never goes out. A channel the bot is not in then fails as a normal send without one.
+    throw new Refused("a Slack app's notice answers a thread, with its channel and thread_ts");
+  }
   const channel = thread === undefined ? (await ownerOf(ctx)).channel ?? "" : str(a, "channel") ?? "";
   if (!channel) throw new Refused(thread === undefined ? "no owner is paired with the Slack bot yet" : "a threaded notice names no channel");
   if (!POST_CHANNEL.test(channel)) throw new Refused("the notice's channel is not a Slack channel id");
@@ -346,7 +363,7 @@ export default defineModule({
   plans: {
     slack_bot: { slack_post: botPost, send_notice: sendNotice, add_reaction: addReaction },
     slack_user: { add_reaction: addReaction },
-    slack_app: { post: (i: unknown) => slackPost(i), add_reaction: addReaction },
+    slack_app: { post: (i: unknown) => slackPost(i), send_notice: sendNotice, add_reaction: addReaction },
     slack_config: { create_app: createApp, update_app: updateApp },
   },
   tools: {

@@ -1,7 +1,6 @@
-import { defineModule, sourceOps, type HostApi } from "@aidenhq/core-sdk";
+import { defineModule, sourceOps, type HostApi, isMap } from "@aidenhq/core-sdk";
 import { jira } from "./source.ts";
 
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 // Every Atlassian call is pinned to the site the owner chose (legacy site.ts): a tool that takes `cloudId` gets the site's
 // address (Atlassian's tools take a site URL there), whatever the caller passed, so an account in several sites reaches

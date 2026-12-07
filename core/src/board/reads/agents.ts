@@ -4,7 +4,7 @@ import type { Registry } from "../../modhost/index.ts";
 import { isEnvelope } from "../../policy/index.ts";
 import { validZone } from "../../settings/index.ts";
 import type { Tx } from "../../store/index.ts";
-import type { ActivityItem, AgentPage, Attention, BehindRow, ChatRow, GrantConnection, RosterAgent, Scorecard, TeammateCard, TeammateRow, Teammates } from "../contract.ts";
+import type { AgentPage, AgentRun, Attention, BehindRow, ChatRow, GrantConnection, RosterAgent, Scorecard, TeammateCard, TeammateRow, Teammates } from "../contract.ts";
 import { identifier, iso, isoOrNull, Num, revsOf, revsSql } from "./common.ts";
 
 // A manifest's `teammate:` block is typed loosely until its strict schema lands: one that doesn't parse is no teammate.
@@ -144,9 +144,8 @@ export async function attention(tx: Tx, ws: WorkspaceId, now: Date): Promise<Att
 }
 
 // A quiet routine run found nothing to do: a routine's attempt that ended done having only closed its own task. It filed
-// no task, comment, write or notice, so its events (`l`) are left out of the agent's Activity, and with them the schedule's
-// own `task.created` for that run's task: a routine that found nothing doesn't fill the timeline. A run that did anything,
-// or was not a routine's, always shows.
+// no task, comment, write or notice, so it is left out of the agent's Activity: a routine that found nothing doesn't fill
+// the list. A run that did anything, or was not a routine's, always shows. `l` is the outer row (it names the workspace).
 const quietAttempt = (which: string) => `exists (
   select 1 from core.attempts q join core.tasks qt on qt.workspace_id = q.workspace_id and qt.id = q.task_id
   where q.workspace_id = l.workspace_id and ${which} and q.state = 'done'
@@ -154,8 +153,6 @@ const quietAttempt = (which: string) => `exists (
     and not exists (select 1 from events.log e where e.workspace_id = q.workspace_id and e.actor->>'attempt' = q.id::text and not (e.kind in ('attempt.started', 'attempt.done') or (e.kind in ('task.done', 'task.cancelled') and e.task_id = q.task_id)))
     and not exists (select 1 from core.comments c where c.workspace_id = q.workspace_id and c.author->>'attempt' = q.id::text)
     and not exists (select 1 from core.writes x where x.workspace_id = q.workspace_id and x.attempt_id = q.id))`;
-const QUIET_RUN_EVENT = `(${quietAttempt("q.id::text = l.actor->>'attempt'")}
-  or (l.kind = 'task.created' and l.actor->>'kind' = 'schedule' and ${quietAttempt("q.task_id = l.task_id")}))`;
 
 type PageRest = Omit<AgentPage, "settings">;
 export async function agentPageRest(tx: Tx, ws: WorkspaceId, key: string, reg?: Registry): Promise<PageRest | undefined> {
@@ -178,14 +175,30 @@ export async function agentPageRest(tx: Tx, ws: WorkspaceId, key: string, reg?: 
     g.tools.push({ name: t.tool, class: t.access, granted: t.granted });
     grants.set(t.connection, g);
   }
-  const events = await tx.query(
-    `select l.kind, l.at, t.id, t.number, t.title from events.log l left join core.tasks t on t.workspace_id = l.workspace_id and t.id = l.task_id
-     where l.workspace_id = $1 and (l.actor->>'agent' = $2 or t.assignee_agent_id::text = $2) and not ${QUIET_RUN_EVENT} order by l.position desc limit 30`,
+  const attempts = await tx.query(
+    `select l.id, l.state, l.why, l.started_at, l.ended_at, t.id as task_id, t.number, t.title,
+       (select coalesce(sum(lg.usd), 0) from core.spend s join core.ledger lg on lg.workspace_id = s.workspace_id and lg.id = s.id where s.workspace_id = l.workspace_id and s.attempt_id = l.id) as usd
+     from core.attempts l join core.tasks t on t.workspace_id = l.workspace_id and t.id = l.task_id
+     where l.workspace_id = $1 and l.agent_id = $2 and not ${quietAttempt("q.id = l.id")} order by l.started_at desc limit 30`,
     [ws, profile.id],
   );
-  const activity: ActivityItem[] = events.rows.map((x) => {
-    const e = z.object({ kind: z.string(), at: z.date(), id: z.string().nullable(), number: Num.nullable(), title: z.string().nullable() }).parse(x);
-    return { at: iso(e.at), kind: e.kind, task: e.id && e.number !== null && e.title !== null ? { id: e.id, identifier: identifier(e.number), title: e.title } : null };
+  const filed = attempts.rows.length ? await tx.query("select attempt_id, id, connection, tool, state from core.writes where workspace_id = $1 and attempt_id = any($2) order by created_at", [ws, attempts.rows.map((x) => x.id)]) : { rows: [] };
+  const Run = z.object({ id: z.string(), state: z.string(), why: z.string().nullable(), started_at: z.date(), ended_at: z.date().nullable(), task_id: z.string(), number: Num, title: z.string(), usd: Num });
+  const Filed = z.object({ attempt_id: z.string(), id: z.string(), connection: z.string(), tool: z.string(), state: z.string() });
+  const writesOf = filed.rows.map((x) => Filed.parse(x));
+  const runs: AgentRun[] = attempts.rows.map((x) => {
+    const r = Run.parse(x);
+    return {
+      id: r.id,
+      task: { id: r.task_id, identifier: identifier(r.number), title: r.title },
+      state: r.state,
+      startedAt: iso(r.started_at),
+      endedAt: isoOrNull(r.ended_at),
+      durationMs: r.ended_at ? r.ended_at.getTime() - r.started_at.getTime() : null,
+      usd: r.usd,
+      why: r.why ? { text: r.why, untrusted: true } : null,
+      writes: writesOf.filter((w) => w.attempt_id === r.id).map((w) => ({ id: w.id, connection: w.connection, tool: w.tool, state: w.state })),
+    };
   });
   // The page shows live work and finished work apart: each gets its own newest 20, so recent finished tasks never push open ones off.
   const tasks = await tx.query(
@@ -200,7 +213,7 @@ export async function agentPageRest(tx: Tx, ws: WorkspaceId, key: string, reg?: 
     handbook: a.handbook,
     rules: a.rules,
     grants: [...grants.values()],
-    activity,
+    runs,
     tasks: tasks.rows.map((x) => {
       const t = z.object({ id: z.string(), number: Num, title: z.string(), status: z.enum(["open", "waiting_owner", "done", "cancelled"]), updated_at: z.date() }).parse(x);
       return { task: { id: t.id, identifier: identifier(t.number), title: t.title }, status: t.status, updatedAt: iso(t.updated_at) };

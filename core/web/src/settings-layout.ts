@@ -8,6 +8,7 @@ export const CATEGORIES = [
   { key: "model", name: "Model and provider", group: "Agents" },
   { key: "autonomy", name: "Autonomy", group: "Agents" },
   { key: "spend", name: "Spend", group: "Agents" },
+  { key: "skills", name: "Skills", group: "Agents" },
   { key: "updates", name: "Updates", group: "System" },
   { key: "access", name: "Board access", group: "System" },
 ] as const;
@@ -21,6 +22,7 @@ export const PAGE_SETTINGS = {
   model: ["model_provider", "model_picks"],
   autonomy: ["autonomy"],
   spend: ["spend_day_usd", "spend_month_usd", "task_usd"],
+  skills: ["agent_skills_all"],
   updates: ["auto_update"],
   access: ["exposure"],
 } as const satisfies Partial<Record<Category, readonly string[]>>;

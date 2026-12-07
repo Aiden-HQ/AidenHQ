@@ -19,5 +19,8 @@ export const WRITES: Record<string, Write> = {
   whatsapp_forward: { description: "Forward one stored message to a chat as the owner. Agents cannot forward: send a new message with a note.", decl: { refuse: FORWARD }, input: z.strictObject({ from_chat_id: jid, message_id: msgId, chat_id: jid }), destructive: true },
   whatsapp_edit_own: { description: "Edit one of the owner's own messages.", decl: { signs: "text" }, input: z.strictObject({ chat_id: jid, message_id: msgId, text: messageText }), destructive: true },
   whatsapp_delete_own: { description: "Delete one of the owner's own messages for everyone.", decl: { none: "a delete carries no message text" }, input: z.strictObject({ chat_id: jid, message_id: msgId }), destructive: true },
-  send_notice: { description: "Tell the owner something in their own WhatsApp: the Aiden chat, a group that holds only them.", decl: { none: "a notice to the owner's own account, from Aiden, with no other reader" }, input: z.strictObject({ text: messageText }), destructive: false },
+  send_notice: { description: "Tell the owner something in their own WhatsApp: the Aiden chat, a group that holds only them.", decl: { none: "a notice to the owner's own account, from Aiden, with no other reader" }, // The kernel's notice carries its kind and what a channel may draw from it (the task, a question's options, a decision's id); only the text is sent.
+    input: z.strictObject({ text: messageText, kind: z.string().max(40).optional(), task: z.string().max(100).optional(), wait: z.string().max(500).optional(), questions: z.array(z.string().max(200)).max(5).optional(), decision: z.record(z.string(), z.unknown()).optional() }),
+    destructive: false,
+  },
 };

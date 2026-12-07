@@ -92,9 +92,17 @@ test("a notice goes to the Aiden chat, a group created once that holds only the 
   const members = [{ jid: ME.jid, lid: ME.lid }];
   const w = world({ answers: { group_create: () => ({ jid: "999-1@g.us" }), group_info: () => ({ members }) } });
   expect(await w.send.dispatch("notice", { text: "Approval needed" })).toEqual({ outcome: "delivered", result: { message_id: "ID1" } });
+  // A kernel notice carries its options: they follow the words as a numbered list.
+  await w.send.dispatch("notice", { text: "Which one?", questions: ["Staging", "Production"] });
+  expect(w.wa.calls.filter((c) => c.call === "send").at(-1)?.args.text).toBe("Aiden: Which one?\n1. Staging\n2. Production");
+  // An approval's request goes out exactly as written: a `**literal**` in a value is not turned into bold.
+  await w.send.dispatch("notice", { text: "Send **literal**", decision: { write: "w" } });
+  expect(w.wa.calls.filter((c) => c.call === "send").at(-1)?.args.text).toBe("Aiden: Send **literal**");
+  // Its echo, a message of the owner's own account, is told from the owner's words by this record.
+  expect(w.store.getKv("notice:ID1")).toBe("1");
   await w.send.dispatch("notice", { text: "again" });
   expect(w.wa.calls.filter((c) => c.call === "group_create")).toHaveLength(1);
-  expect(w.wa.calls.filter((c) => c.call === "send").map((c) => c.args.text)).toEqual(["Aiden: Approval needed", "Aiden: again"]);
+  expect(w.wa.calls.filter((c) => c.call === "send").map((c) => c.args.text)).toEqual(["Aiden: Approval needed", "Aiden: Which one?\n1. Staging\n2. Production", "Aiden: Send **literal**", "Aiden: again"]);
   // Someone else joins: nothing private goes there.
   members.push({ jid: "5551@s.whatsapp.net", lid: "" });
   w.wa.calls.length = 0;

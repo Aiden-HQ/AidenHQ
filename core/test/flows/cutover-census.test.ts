@@ -1,9 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
-import { JSON_STATE, STORE_PREFIXES, STORES, storeCensus } from "../../src/cutover/index.ts";
+import { DRAINED, JSON_STATE, STORE_PREFIXES, STORES, storeCensus } from "../../src/cutover/index.ts";
+import { deriveOfficial } from "../fixtures/legacy-official/derive.ts";
 import { buildLegacyMini, type LegacyMini } from "../fixtures/legacy-mini/index.ts";
 
 // Every legacy store our instance holds, by path and table only (no data): the SQLite stores and their tables are legacy-mini's
@@ -43,7 +45,34 @@ test("the census over every legacy store we know finds nothing unmapped or undec
     db.exec("create table t (x)");
     db.close();
   }
-  expect(storeCensus(mini.root, { declares: (m) => declared.get(m) }).unclassified).toEqual([]);
+  expect(storeCensus(mini.root, { declares: (m) => declared.get(m) })).toMatchObject({ unclassified: [], archive: [] });
+});
+
+test("the census over every store and file any official legacy module can create finds nothing unmapped or undeclared", () => {
+  // Scanned from the legacy source (fixtures/legacy-official), so a module that gains a store fails here, not at an install's cutover.
+  const official = deriveOfficial();
+  expect(official.stores["data/kernel/kernel.db"]).toEqual(expect.arrayContaining(["records", "jobs"]));
+  expect(Object.keys(official.stores)).toEqual(expect.arrayContaining(["data/board/board.sqlite", "data/modules/meetings/ops-mcp/state.sqlite", "data/modules/slack/slack-live/slack-live.sqlite"]));
+  expect(official.json).toEqual(expect.arrayContaining(["data/modules/ship/ship/state.json", "data/modules/github/cache/feed.json"]));
+  const root = mkdtempSync(join(tmpdir(), "legacy-official-"));
+  try {
+    for (const [rel, tables] of Object.entries(official.stores)) {
+      mkdirSync(dirname(join(root, rel)), { recursive: true });
+      const db = new DatabaseSync(join(root, rel));
+      // Every column the census reads a value or an owed count from; the tables hold no rows.
+      for (const t of tables) db.exec(`create table "${t}" (x, k, v, state, requester, release, reader, taken, done_at, fired_at, target, dead, final_message_id, error)`);
+      db.close();
+    }
+    for (const rel of official.json) {
+      mkdirSync(dirname(join(root, rel)), { recursive: true });
+      writeFileSync(join(root, rel), rel in DRAINED ? (rel.endsWith("feed.json") ? '{"outbox":[]}' : "[]") : "{}");
+    }
+    const c = storeCensus(root, { declares: (m) => declared.get(m) });
+    expect(c.unclassified).toEqual([]);
+    expect(c.archive).toEqual([]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("every module the map hands a legacy store to is a core module", () => {

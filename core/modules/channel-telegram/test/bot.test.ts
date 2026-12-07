@@ -12,6 +12,8 @@ import { until } from "../../../test/until.ts";
 import { chat } from "../src/chat.ts";
 import { sendNotice } from "../src/notice.ts";
 import { FILE_FAILED, FILE_TOO_BIG, IMAGE_FORMAT, NOT_HEARD, VOICE_OFF } from "../src/media.ts";
+import { declsOf } from "../../../src/runtime/board.ts";
+import { botLink } from "../src/pair.ts";
 import { listen, type ListenHost } from "../src/updates.ts";
 
 const here = new URL("..", import.meta.url).pathname;
@@ -53,6 +55,8 @@ function root(): string {
 async function botWorld(): Promise<HostWorld> {
   const x = await hostWorld({ dirs: { official: root() }, livenessMs: 5_000, review: async () => ({ decision: "escalate", reason: "it sends mail" }) });
   if (x.host.registry.refused.size || !x.host.registry.modules.has("channel-telegram")) throw new Error(`channel-telegram did not load: ${JSON.stringify([...x.host.registry.refused])}`);
+  // The source's schema is made by the sources reconcile that follows the load: an account can't be inserted before it.
+  await until("the bot's source", async () => (await x.q("select 1 from core.source_schemas where workspace_id = $1 and source = 'telegram_bot'", [x.ws]))[0], 60_000);
   await x.db.owner.tx(async (tx) => {
     await tx.query("update core.connections set status = 'connected' where workspace_id = $1 and name = 'telegram_bot'", [x.ws]);
     await tx.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'telegram_bot', 'default', '2020-01-01')", [x.ws]);
@@ -319,6 +323,33 @@ test("a long transcript is echoed clipped to one notice and delivered whole", ()
   expect(reply?.kind === "reply" ? reply.body : "").toBe(`(voice note, transcribed) ${heard}`);
 });
 
+test("the board's pairing shows whether the owner is paired, and the module answers the bot's link from getMe", async () => {
+  h = await botWorld();
+  const x = h;
+  expect(await x.host.pairing.status("telegram_bot")).toEqual({ paired: false });
+  expect(await x.host.pairing.status("nope")).toMatchObject({ code: "unknown_connection" });
+  // No bot token is saved here, so the link can't be made: the code still comes, for the owner to send by hand.
+  const r = await x.host.pairing.mint("telegram_bot");
+  if ("kind" in r) throw new Error(r.why);
+  expect(r.link).toBeUndefined();
+  expect(r.command).toBe(`/start ${r.code}`);
+  await message(x, { text: `/start ${r.code}` });
+  expect(await x.host.pairing.status("telegram_bot")).toMatchObject({ paired: true, paired_at: expect.any(String) });
+  // The link is the bot's own address with the code as /start's argument (the board appends it).
+  const seen: string[] = [];
+  const ask = (body: string) => botLink({}, { http: { fetch: async (a: { url: string; credential?: boolean }) => (seen.push(`${a.credential ? "cred " : ""}${a.url}`), { status: 200, headers: {}, body }) } } as never);
+  expect(await ask('{"ok":true,"result":{"username":"my_aiden_bot"}}')).toEqual({ link: "https://t.me/my_aiden_bot?start=" });
+  expect(seen).toEqual(["cred https://api.telegram.org/bot<token>/getMe"]);
+  await expect(ask('{"ok":false}')).rejects.toThrow("getMe failed");
+}, 60_000);
+
+test("a connected bot that is not paired yet is still offered its setup", async () => {
+  h = await botWorld();
+  const x = h;
+  const decl = declsOf(x.host.registry.modules.values(), undefined).find((d) => d.name === "telegram_bot");
+  expect(decl?.pairs).toBe(true);
+}, 60_000);
+
 const press = (callback: string, extra: Record<string, unknown> = {}) => [{ position: "9", kind: "callback", actor: { kind: "connector", attestedOwner: true }, body: { text: callback, data: { callback, ...extra } }, source: "telegram_bot" }];
 const ID = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d";
 
@@ -366,7 +397,8 @@ test("the owner's Approve button decides the decision it sat under, once, as the
   });
   const task = await x.task(agent, { title: "Send the note" });
   const dec = z.object({ id: z.string(), digest: z.string() }).parse(await until("a pending decision", async () => (await x.q("select id, digest from core.decisions where task_id = $1 and state = 'pending'", [task]))[0], 90_000));
-  const n = (await x.q("select n.text, w.args, w.rendered, w.account, (select e.body->>'reason' from events.log e where e.workspace_id = x.workspace_id and e.source = 'core' and e.source_id = 'decision.opened:' || x.id::text) as reason from core.notices n join core.decisions x on x.id = n.decision_id join core.writes w on w.id = x.write_id where n.decision_id = $1", [dec.id]))[0];
+  // The notice is made by a later pass than the decision's opening: its words are read once it is there.
+  const n = await until("the decision's notice", async () => (await x.core.pass(), (await x.q("select n.text, w.args, w.rendered, w.account, (select e.body->>'reason' from events.log e where e.workspace_id = x.workspace_id and e.source = 'core' and e.source_id = 'decision.opened:' || x.id::text) as reason from core.notices n join core.decisions x on x.id = n.decision_id join core.writes w on w.id = x.write_id where n.decision_id = $1", [dec.id]))[0]), 30_000);
   const shown = decisionText(String(n?.text), { args: n?.args, rendered: n?.rendered ?? null, account: n?.account ?? null, reason: n?.reason ?? null }).text;
   const api = x.core.sources;
   if (!api) throw new Error("the bot's source did not load");

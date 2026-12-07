@@ -1,0 +1,151 @@
+# CI on the org's self-hosted runners (one fresh container per job, no Docker): tests, a secret scan and, when a PR could change an image, an image scan without a build.
+# The job names `tests` and `image-scan` are the check names rubrics and reviews cite: don't rename them or add a matrix.
+# The AI code review is not a job here: AidenHQ's code review module reviews every repo of the agents org, and the repos listed in its setting.
+name: ci
+
+on:
+  pull_request:
+    # edited: a retarget (the base is a fact of the tier) re-classifies; an edit that changes nothing reuses the review.
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  # Runs the PR's code, so it gets no secrets.
+  tests:
+    runs-on: [self-hosted, aidenhq]
+    timeout-minutes: 20
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.x
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      # Everything is pinned, and what this PR adds or bumps (lockfile entries, images, actions, global installs) is 7+ days old or a security exception in
+      # .github/supply-chain-exceptions.yaml. The checks come from the base commit, so a PR can't loosen its own; the exceptions file is the head's.
+      - name: Supply chain
+        run: |
+          d="$RUNNER_TEMP/supply-chain"; mkdir -p "$d"
+          for f in best-version pins npm-age; do
+            git show "$BASE_SHA:.github/supply-chain/$f.ts" > "$d/$f.ts" 2>/dev/null || cp ".github/supply-chain/$f.ts" "$d/$f.ts"
+          done
+          status=0
+          node "$d/npm-age.ts" "$BASE_SHA" "$HEAD_SHA" || status=1
+          node "$d/pins.ts" "$BASE_SHA" "$HEAD_SHA" || status=1
+          exit $status
+      # .aidenhq/out/ holds an agent's evidence (screenshots and reports only): its reports are reviewed like any file. No app code may read from it: a tracked file outside .aidenhq/ that names it fails, except docs and the
+      # screenshot tooling that writes there (e2e/, playwright.config.*). Read from the PR's own ci.yml; editing it is a sensitive .github/ change.
+      - name: Evidence
+        run: |
+          bad=$(git diff --name-only --diff-filter=AMR "$BASE_SHA...$HEAD_SHA" -- .aidenhq/out | grep -viE '\.(png|jpe?g|webp|gif|json|txt)$' || true)
+          [ -z "$bad" ] || { echo "::error::.aidenhq/out/ takes only screenshots and reports (png, jpg, webp, gif, json, txt): $(printf '%s' "$bad" | head -5 | tr '\n' ' ')"; exit 1; }
+          refs=$(git grep -l -F '.aidenhq/out' "$HEAD_SHA" -- . ':(exclude).aidenhq/**' ':(exclude).github/**' ':(exclude,glob)**/*.md' ':(exclude)e2e/**' ':(exclude,glob)playwright.config.*' ':(exclude).gitignore' ':(exclude).dockerignore' | sed "s/^$HEAD_SHA://" || true)
+          [ -z "$refs" ] || { echo "::error::app code may not read an agent's evidence in .aidenhq/out/ (it is not reviewed as code): $(printf '%s' "$refs" | head -5 | tr '\n' ' ')"; exit 1; }
+      - name: Test
+        run: bun install --frozen-lockfile --ignore-scripts && bun run --if-present lint && bun run test
+
+  # Secret scan over the PR's new commits: the pinned, checksummed scanner binary (no licence key, no secrets used).
+  # Fake test values go in a .gitleaks.toml by exact value; it is read from the base commit, so land it in its own PR.
+  secrets:
+    runs-on: [self-hosted, aidenhq]
+    timeout-minutes: 10
+    env:
+      GITLEAKS_VERSION: 8.30.1 # released 2026-03-21
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb # gitleaks_8.30.1_linux_x64.tar.gz
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan
+        run: |
+          curl -sSfL -o gl.tgz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  gl.tgz" | sha256sum -c -
+          tar xzf gl.tgz gitleaks
+          # The config comes from the base, so a PR cannot allowlist its own findings (defaults if the base has none).
+          git show "${BASE_SHA}:.gitleaks.toml" > "$RUNNER_TEMP/gl.toml" 2>/dev/null || printf '[extend]\nuseDefault = true\n' > "$RUNNER_TEMP/gl.toml"
+          ./gitleaks git --redact --exit-code 1 --config "$RUNNER_TEMP/gl.toml" --log-opts "${BASE_SHA}..${HEAD_SHA}" .
+
+  # Each Dockerfile the PR changes, or whose directory gets a changed dependency manifest or lockfile; whatever its FROM (one that can't be resolved fails the scan, never skips it).
+  image-changes:
+    runs-on: [self-hosted, aidenhq]
+    timeout-minutes: 5
+    outputs:
+      dockerfiles: ${{ steps.find.outputs.dockerfiles }}
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: find
+        run: |
+          set -f # DOCKERFILES is split on spaces below, never globbed
+          changed=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")
+          found=""
+          while IFS= read -r -d '' df; do
+            # A path with whitespace would split in DOCKERFILES, one starting with - could pass for an option: refuse both.
+            case "$df" in *[[:space:]]*|-*) echo "::error::Dockerfile path $(printf '%q' "$df") has whitespace or starts with -"; exit 1 ;; esac
+            d=$(dirname "$df"); prefix=""; [ "$d" = . ] || prefix="$d/"
+            while IFS= read -r f; do
+              case "$f" in "$prefix"*) ;; *) continue ;; esac
+              case "${f##*/}" in
+                [Dd]ockerfile*|[Cc]ontainerfile*|*.dockerfile|.dockerignore|package.json|bun.lock|bunfig.toml|package-lock.json|npm-shrinkwrap.json|yarn.lock|pnpm-lock.yaml|requirements*.txt|poetry.lock|Pipfile.lock|uv.lock|go.mod|go.sum|Cargo.lock|Gemfile.lock)
+                  found="$found $df"; break ;;
+              esac
+            done <<< "$changed"
+          done < <(git ls-files -z | grep -izE '(^|/)(Dockerfile|Containerfile)[^/]*$|\.dockerfile$' | grep -zvE '\.dockerignore$')
+          echo "Images to scan:${found:- none}"
+          echo "dockerfiles=${found# }" >> "$GITHUB_OUTPUT"
+
+  # The `image-scan` check: grype scans each possibly-changed image's directory (lock files, manifests) and every base image its FROM and COPY --from
+  # lines name, and fails on a high or critical vulnerability that has a fix. Nothing is built and no PR code runs: .github/supply-chain/image-scan.ts reads
+  # each Dockerfile as text and passes grype only digest-pinned references. Packages RUN steps install are not covered. It is the evidence for image and
+  # CVE work (Engineers have no Docker). What a Dockerfile's own steps clear (a plain `apt-get upgrade`, an image only partly copied out) is
+  # listed in .github/image-scan-exceptions.yaml, and a finding no release fixes yet in .github/image-scan-accepted.yaml, both read from the base commit. grype is baked into AidenHQ's runner image (the security scanner's pin).
+  image-scan:
+    needs: image-changes
+    if: needs.image-changes.outputs.dockerfiles != ''
+    runs-on: [self-hosted, aidenhq]
+    timeout-minutes: 30
+    env:
+      DOCKERFILES: ${{ needs.image-changes.outputs.dockerfiles }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.x
+      - name: Scan (no build)
+        run: |
+          # The scanner and its exceptions come from the base commit, so a PR can't run its own code here or loosen its scan; a base without the scanner fails closed.
+          { git show "$BASE_SHA:.github/supply-chain/image-scan.ts" || git show "$BASE_SHA:.github/supply-chain/image-scan.mjs"; } > "$RUNNER_TEMP/image-scan.ts" \
+            || { echo "::error::the base commit has no .github/supply-chain/image-scan.ts: the PR that adds the scanner can't run it"; exit 1; }
+          git show "$BASE_SHA:.github/image-scan-exceptions.yaml" > "$RUNNER_TEMP/exceptions.yaml" 2>/dev/null || : > "$RUNNER_TEMP/exceptions.yaml"
+          git show "$BASE_SHA:.github/image-scan-accepted.yaml" > "$RUNNER_TEMP/accepted.yaml" 2>/dev/null || : > "$RUNNER_TEMP/accepted.yaml"
+          mkdir -p "$RUNNER_TEMP/grype-db"
+          # DOCKERFILES is split on spaces, never globbed (set -f); the find step refused any path with whitespace or a leading -, and
+          # -- ends the options.
+          set -f
+          GRYPE_DB_CACHE_DIR="$RUNNER_TEMP/grype-db" node "$RUNNER_TEMP/image-scan.ts" --exceptions "$RUNNER_TEMP/exceptions.yaml" --accepted "$RUNNER_TEMP/accepted.yaml" -- $DOCKERFILES

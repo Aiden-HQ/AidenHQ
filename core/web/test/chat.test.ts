@@ -316,6 +316,17 @@ describe("what the thread shows", () => {
     await typeAnswer(el, "#ops");
     expect(sent.find((s) => s.path === "/api/tasks/t-chat/comments")?.body).toEqual({ body: "#ops", wait: "w-ask" });
   });
+  const vendor = { question: "Which vendor should we shortlist?", options: ["Northwind", "Globex"] };
+  const waitingFor = { kind: "reply", wait: "w-ask", since: "2026-12-06T08:00:00Z", toOwner: true, questions: [vendor] };
+  it("offers the ask's options on a tap, and states the question when the message above does not", async () => {
+    const { el } = await open({ thread: thread({ comments: [comment("c1", "agent", "I checked both vendors.")], waiting: waitingFor }) });
+    expect(el.querySelector("#ask-aiden .qform legend")?.textContent).toContain("Which vendor should we shortlist?");
+    expect([...el.querySelectorAll("#ask-aiden .qform .q-opt")].map((b) => b.textContent?.replace("Recommended", ""))).toEqual(["Northwind", "Globex"]);
+  });
+  it("leaves the question out of the form when the message above already says it", async () => {
+    const { el } = await open({ thread: thread({ comments: [comment("c1", "agent", "Which vendor should we shortlist?")], waiting: waitingFor }) });
+    expect(el.querySelector("#ask-aiden .qform legend")).toBeNull();
+  });
   it("says a replaced question changed and reads the thread again", async () => {
     const { el, sent } = await open({ thread: asking() }, (path, method) => (path === "/api/tasks/t-chat/comments" && method === "POST" ? answer({ code: "stale", why: "no longer waits" }, 409) : undefined));
     const reads = sent.filter((s) => s.path === "/api/tasks/t-chat" && s.method === "GET").length;

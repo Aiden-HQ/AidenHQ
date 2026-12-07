@@ -1,6 +1,6 @@
 import type { HostApi } from "@aidenhq/core-sdk";
+import { isMap } from "@aidenhq/core-sdk";
 
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const task = (v: unknown): number => {
   if (typeof v !== "number" || !Number.isInteger(v) || v < 1) throw new Error("task is the task's number");
   return v;

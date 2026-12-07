@@ -33,7 +33,7 @@ const none = { failed: [], idle: [], behind: [] };
 const home = { asOf: "2026-12-07T08:00:00Z", greeting: { needs: 0 }, needs: { total: 0, rows: [] }, waiting: { total: 0, rows: [] }, since: { position: "0", from: "0", clamped: false, total: 0, items: [] }, team: [] };
 /** An agent's own page: its fields with the revisions a save is based on. */
 const page = (a: ReturnType<typeof agent>, revs: Record<string, number> = {}) => ({
-  profile: a, handbook: "", rules: null, grants: [], activity: [], tasks: [], behind: [], chatTask: null,
+  profile: a, handbook: "", rules: null, grants: [], runs: [], tasks: [], behind: [], chatTask: null,
   settings: ["name", "models", "enabled", "handbook", "rules", "max_parallel"].map((field) => ({ subject: { kind: "agent", agent: a.id, field }, key: `agent:${a.id}:${field}`, value: field === "enabled" ? a.state !== "paused" : a.name, rev: revs[field] ?? 0, overridden: false, active: true })),
 });
 

@@ -13,4 +13,5 @@ create unique index tasks_one_conversation on core.tasks (workspace_id, chat_age
 -- A reply's destination when the owner asked in a thread: the channel and thread root the chat's answer goes to.
 alter table core.notices
   add column to_channel text,
-  add column to_thread text;
+  add column to_thread text,
+  add column to_entry text;

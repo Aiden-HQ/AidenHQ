@@ -474,6 +474,10 @@ export async function createTask(
     // Work delegated to an agent (a task filed for it, a routine's run): one given to a team's address goes to a member.
     // Self-tasks, chats and conversations stay with the agent they name.
     route?: boolean;
+    // Filed once ever by this module: a task in any status that carries one of its markers and that the system filed for
+    // this module's own subscriber (its first subscriber input names the module) is returned instead. An agent's task_create
+    // may set any marker, so its tasks never count.
+    once?: { module: string };
   },
 ): Promise<TaskId> {
   if (b.effect) {
@@ -487,6 +491,22 @@ export async function createTask(
   const routed = b.route && "agent" in b.assignee && !(b.by.kind === "agent" && b.by.agent === b.assignee.agent) ? await routeTo(w.tx, w.ws, b.assignee.agent, { title: b.title, body: b.body ?? "", parent: b.parent ?? null }) : undefined;
   const assignee: Assignee = routed ? { agent: routed.agent } : b.assignee;
   await w.tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [w.ws]);
+  // Under the workspace's numbering lock, which every new task takes, so two filings of one marker cannot both pass.
+  if (b.once && b.markers?.length) {
+    const prior = await w.tx.query(
+      `select m.task_id from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
+       where m.workspace_id = $1 and m.marker = any($2) and t.created_by->>'kind' = 'system'
+         and (select i.body->>'module' from core.inputs i where i.workspace_id = t.workspace_id and i.task_id = t.id and i.body->>'kind' = 'subscriber'
+              order by i.revision limit 1) = $3
+       limit 1`,
+      [w.ws, b.markers, b.once.module],
+    );
+    if (prior.rows[0]) {
+      const id = TaskId.parse(prior.rows[0].task_id);
+      if (b.effect) await recordEffect(w, b.effect.key, id);
+      return id;
+    }
+  }
   const { rows } = await w.tx.query(
     `insert into core.tasks (workspace_id, number, title, body, project_id, parent_id, assignee_agent_id, assignee_user_id, created_by, created_authority, status, waiting_on, tools, chat_agent, aside_of, conversation, conversation_channel, conversation_thread, conversation_url)
      values ($1, (select coalesce(max(number), 0) + 1 from core.tasks where workspace_id = $1), $2, $3,

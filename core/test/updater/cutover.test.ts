@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { checkedProblems, DRAIN_MS, KEPT_UNITS, Paths, cutoverPaths, LEGACY_UNITS, Refused, cutover, cutoverDryRun, cutoverResume, cutoverStore, fileStore, legacyHost, unknownUnits, type Exec, type CoreSide, type CutoverDeps, type CutoverState, type LegacyContainer, type LegacyHost, type LegacyUnit } from "../../src/updater/index.ts";
 import { bundledManifests, connectionsPlan, modulesDir } from "../../src/cutover/index.ts";
 import { ciRunnerCounts, ciRunnersValue } from "../../src/updater/index.ts";
-import { TARGET, h, memFs } from "./world.ts";
+import { TARGET, h, manifest, memFs } from "./world.ts";
 
 const ROOT = "/home/owner/aidenhq";
 const DIR = "/var/lib/aidenhq/updater";
@@ -120,6 +120,8 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
     retireServe: async () => undefined,
     warehouseAccess: async () => ({ network: "app-warehouse", url: "postgres://u:p@wh:5432/d" }),
     dumpAppSchemas: () => call("legacy.dumpAppSchemas", () => undefined),
+    archiveWarehouse: () => call("legacy.archiveWarehouse", () => []),
+    localRepos: () => call("legacy.localRepos", () => []),
     exposureMode: async () => "tailscale",
     archiveVault: () => call("legacy.archiveVault", () => undefined),
     lockApply: () => call("legacy.lockApply", () => void (L.locked = true)),
@@ -221,6 +223,8 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
     appsPlan: () => call("core.appsPlan", () => C.apps),
     copyAppVolume: (_r, app) => call(`core.copyAppVolume ${app}`, () => void C.copied.push(app)),
     carryServices: (_r, data) => call(`core.carryServices ${data}`, () => []),
+    legacyArchive: () => call("core.legacyArchive", () => []),
+    carryLocalRepos: () => call("core.carryLocalRepos", () => []),
     restorePaperclip: () => call("core.restorePaperclip", () => undefined),
     prepared: () => call("core.prepared", () => undefined),
     stop: () => call("core.stop", () => C.running.clear()),
@@ -287,6 +291,30 @@ function expectLegacyAsBefore(w: World) {
 // A call log entry may carry a trailing argument (the vault path): match on its start.
 const callIndex = (log: string[], name: string) => log.findIndex((l) => l === name || l.startsWith(`${name} `));
 
+describe("the checkpoint", () => {
+  const PAST = manifest({ release: "core-2026.12.27", min_from: TARGET.release });
+  const needs = /core-2026\.12\.27 needs core-2026\.12\.20 installed first.*same cutover command.*with --release core-2026\.12\.20$/;
+
+  test("a legacy install cannot cut over straight to a release past the checkpoint: nothing runs, the command to run is named", async () => {
+    const t = setup();
+    await expect(cutover(t.deps(), ROOT, { ...opts, release: PAST })).rejects.toThrow(needs);
+    await expect(cutover(t.deps(), ROOT, { ...opts, release: PAST })).rejects.toBeInstanceOf(Refused);
+    expect(t.w.log).toEqual([]);
+    expect(t.fsLog.filter((l) => l.startsWith("write"))).toEqual([]);
+  });
+
+  test("the dry run refuses it the same way, before it reads the host", async () => {
+    const t = setup();
+    await expect(cutoverDryRun({ ...t.deps(), say: () => undefined }, ROOT, PAST)).rejects.toThrow(needs);
+    expect(t.w.log).toEqual([]);
+  });
+
+  test("the checkpoint release itself (no min_from) is cut over to", async () => {
+    const t = setup();
+    expect((await cutover(t.deps(), ROOT, opts)).phase).toBe("good");
+  });
+});
+
 describe("cutover", () => {
   test("a clean cutover runs every phase in order and ends good", async () => {
     const t = setup();
@@ -319,13 +347,13 @@ describe("cutover", () => {
   test("each stage reads a fresh staged copy; the DDL comes before pre, legacy's vault before tail, and good drops the copies", async () => {
     const t = setup();
     await cutover(t.deps(), ROOT, { ...opts, connections: { slack: { source: "slack", account: "T1" } } });
-    const steps = t.w.log.filter((l) => /^(core\.(stage|legacyVault|unstage|connections|carryServices)|legacy\.(dumpAppSchemas|archiveVault)|kernel import)/.test(l));
+    const steps = t.w.log.filter((l) => /^(core\.(stage|legacyVault|unstage|connections|carryServices|carryLocalRepos|legacyArchive)|legacy\.(dumpAppSchemas|archiveVault|archiveWarehouse)|kernel import)/.test(l));
     expect(steps).toEqual([
       "core.connections", "kernel import --check --owner owner@example.com",
       "core.connections", "legacy.dumpAppSchemas", "core.stage", "kernel import --stage pre --owner owner@example.com",
       "core.connections", "core.stage", "kernel import --stage final --owner owner@example.com",
-      // Legacy's own services' data goes over after its vault is unpacked and before the tail reads it.
-      "core.connections", "core.stage", "legacy.archiveVault", "core.legacyVault", `core.carryServices ${ROOT}/data`, "kernel import --stage tail --owner owner@example.com",
+      // Legacy's own services' data goes over after its vault is unpacked, and what no official module owns is archived, before the tail reads it.
+      "core.connections", "core.stage", "legacy.archiveVault", "core.legacyVault", `core.carryServices ${ROOT}/data`, "core.carryLocalRepos", "legacy.archiveWarehouse", "core.legacyArchive", "kernel import --stage tail --owner owner@example.com",
       "core.unstage", "kernel import --report --post",
     ]);
     expect((await t.read()).connections).toEqual({ slack: { source: "slack", account: "T1" } });

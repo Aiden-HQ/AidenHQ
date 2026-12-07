@@ -211,6 +211,8 @@ connections:
       read: []
       write:
         - add_reaction
+        # The kernel's notice into a DM thread this app's bot received: it answers as itself (`channel.by_entry` on the bot).
+        - send_notice
       destructive:
         - post
     sends:
@@ -223,6 +225,24 @@ connections:
             - POST /api/reactions\.add
           only:
             body: [channel, timestamp, name]
+      send_notice:
+        none: a notice into a thread the owner asked in, as this app's own bot
+        recheck: true
+        verify:
+          format: json
+          recipient:
+            arg: channel
+            at: /channel
+          content:
+            arg: text
+            at: /text
+          fixed:
+            /unfurl_links: false
+            /unfurl_media: false
+          routes:
+            - POST /api/chat\.postMessage
+          only:
+            body: [channel, text, blocks, unfurl_links, unfurl_media, thread_ts]
       post:
         signs: text
         recheck: true
@@ -318,6 +338,9 @@ connections:
             - POST /api/chat\.postMessage
     channel:
       send: send_notice
+      # A thread that came in through an agent's own app is answered by that app's bot: the instance bot is not in that DM.
+      by_entry:
+        "slack:app:*": slack_app.send_notice
   # The owner's App Configuration Token (pasted in the setup flow): only the owner's own setup action uses it.
   slack_config:
     title: Slack (app setup)
@@ -450,6 +473,7 @@ setup_flows:
         op: setup:slack_config.create_app
         args:
           part: basic
+          board_url: "{signin_url}"
       - id: slack_client_id
         kind: paste
         secret: slack_client_id
@@ -464,6 +488,12 @@ setup_flows:
       - id: update_app
         kind: action
         op: setup:slack_config.update_app
+        title: Update your Slack app
+        text: Paste your Slack app's ID (its Basic Information page, App ID, starting with A). AidenHQ adds the current sign-in address and scopes to it. Needs a fresh **Slack config token** (from Make your Slack app).
+        ask: [app_id]
+        args:
+          part: basic
+          board_url: "{signin_url}"
   - id: slack-bot
     label: Aiden's Slack bot
     steps:

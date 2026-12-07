@@ -1,5 +1,5 @@
 // The host health loop (plan p7 Task 5), one `tick` per minute with its own due times: disk every 15 minutes (a prune, then an alert
-// if still low), `/live` watched continuously (an alert after 5 minutes down; Docker's restart policy does the restarting) and,
+// if still low), the build cache capped every 4 hours (legacy prune-docker.timer), `/live` watched continuously (an alert after 5 minutes down; Docker's restart policy does the restarting) and,
 // when the owner gave a dead-man URL, a GET every 5 minutes while `/ready` is ok. It works while the kernel is down.
 import { z } from "zod";
 import { RESERVED } from "./compose.ts";
@@ -7,6 +7,7 @@ import { publicIPv4Problem } from "./exposure.ts";
 import type { StateStore } from "./state.ts";
 
 const DISK_MS = 15 * 60_000;
+const CACHE_MS = 4 * 60 * 60_000;
 const LIVE_DOWN_MS = 5 * 60_000;
 const DEADMAN_MS = 5 * 60_000;
 const SERVICE_DOWN_MS = 5 * 60_000;
@@ -17,6 +18,8 @@ export type HealthDeps = {
   disk(): Promise<{ free: number; reserve: number }>;
   /** Frees unused images and build cache outside the running and previous releases. */
   prune(): Promise<void>;
+  /** Caps the build cache (app images build on the host daemon). */
+  cache?(): Promise<void>;
   live(): Promise<boolean>;
   ready(): Promise<boolean>;
   deadman(): Promise<string | null>;
@@ -27,6 +30,7 @@ export type HealthDeps = {
 
 export function createHealth(d: HealthDeps) {
   let diskAt = Number.NEGATIVE_INFINITY;
+  let cacheAt = Number.NEGATIVE_INFINITY;
   let deadmanAt = Number.NEGATIVE_INFINITY;
   let downSince: number | null = null;
   const stopped = new Map<string, number>();
@@ -49,6 +53,10 @@ export function createHealth(d: HealthDeps) {
           disk = await d.disk();
           if (disk.free < disk.reserve) await once(`disk:${new Date(t).toISOString().slice(0, 13)}`, `The disk is nearly full: ${mb(disk.free)} free, ${mb(disk.reserve)} needed for the next update. Free some space or grow the disk.`);
         }
+      }
+      if (d.cache && t - cacheAt >= CACHE_MS) {
+        cacheAt = t;
+        await d.cache().catch((e: unknown) => console.error("updater: capping the build cache failed", e));
       }
       if (await d.live()) downSince = null;
       else {

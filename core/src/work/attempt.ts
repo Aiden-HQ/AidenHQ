@@ -521,7 +521,7 @@ async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: 
   // Any of the agent's chats answers on its connection: the DM's one (`agents.chat_task`) and a thread's. A task, or a chat
   // since reassigned, does not.
   const { rows } = await w.tx.query(
-    "select t.number, t.conversation_channel as channel, t.conversation_thread as thread from core.tasks t where t.workspace_id = $1 and t.id = $2 and t.assignee_agent_id = $3 and t.chat_agent = $3",
+    "select t.number, t.conversation, t.conversation_channel as channel, t.conversation_thread as thread from core.tasks t where t.workspace_id = $1 and t.id = $2 and t.assignee_agent_id = $3 and t.chat_agent = $3",
     [w.ws, r.task, r.agent],
   );
   if (!rows[0]) return;
@@ -534,9 +534,12 @@ async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: 
   const key = `chat.reply:${r.attempt}`;
   // The conversation the chat is for, when the agent made one for it: the answer goes back there (a Slack thread), not the
   // DM's main timeline.
-  const to = z.object({ channel: z.string().nullable(), thread: z.string().nullable() }).parse(rows[0]);
+  // The entry the conversation came in by (its conversation key's last segment, `slack:app:<id>`): a thread answered as that
+  // app's bot, the only identity in a DM with it. `onMainTimeline`'s chat carries no conversation, so none.
+  const to = z.object({ conversation: z.string().nullable(), channel: z.string().nullable(), thread: z.string().nullable() }).parse(rows[0]);
+  const entry = (to.conversation?.split("|")[4] ?? "") || undefined;
   // Its own dedupe key: two turns answering the same words both reach the owner.
-  await recordNotice(w.tx, w.ws, { source: "core", key, actor, task: r.task, notice: { kind: "reply", text, dedupe_key: key, via: asked.connection, ...(to.channel && to.thread ? { channel: to.channel, thread: to.thread } : {}) } });
+  await recordNotice(w.tx, w.ws, { source: "core", key, actor, task: r.task, notice: { kind: "reply", text, dedupe_key: key, via: asked.connection, ...(to.channel && to.thread ? { channel: to.channel, thread: to.thread, ...(entry ? { entry } : {}) } : {}) } });
 }
 
 // The notice an ask sends the owner: its words and the form's question (the Board's form marker never goes out) and, when it is

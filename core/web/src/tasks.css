@@ -290,3 +290,8 @@
 .aw-carry { margin: 0 8px 6px; }
 .tp-fields .tk-sel, .tp-sub .tk-sel { flex: none; }
 .tp-fields .tk-sel select, .tp-sub .tk-sel select { width: auto; max-width: 12rem; }
+
+/* Editing a task's title, description and model in place (TaskEdit.tsx). */
+.tk-edit { display: grid; gap: 12px; margin-bottom: 12px; }
+.tk-edit-body { width: 100%; min-height: 8rem; padding: 8px 10px; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); resize: vertical; }
+.tk-edit-body:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

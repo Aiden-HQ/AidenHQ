@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
-import { createECDH, randomBytes } from "node:crypto";
+import { createECDH, randomBytes, randomUUID } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -65,17 +65,18 @@ function realModules(root: string, base: string, host: string) {
   }
 }
 
-async function world(o: { modules?: string[]; http?: boolean; review?: boolean } = {}) {
+async function world(o: { modules?: string[]; http?: boolean; review?: boolean; origin?: string; extra?: string[] } = {}) {
   vendor = await fakeHttp();
   const host = `127.0.0.1:${vendor.port}`;
   const root = mkdtempSync(join(tmpdir(), "ahq-notify-"));
   realModules(root, vendor.url, host);
   for (const m of ["ch-a", "ch-b"]) channelModule(root, m, vendor.url);
   channelModule(root, "ch-s", vendor.url, true);
+  for (const m of o.extra ?? []) channelModule(root, m, vendor.url);
   const x = await hostWorld({
     dirs: { official: root },
     livenessMs: 10_000,
-    ...(o.http ? { withBoard: true } : {}),
+    ...(o.http ? { withBoard: o.origin ? { listen: { port: 0 }, origin: o.origin } : true } : {}),
     ...(o.review ? { review: async () => ({ decision: "approve" as const, reason: "test" }) } : {}),
     net: netPolicy({ allow: [host], allowHttp: true }),
     credentials: { "slack_bot/default": { authorization: "Bearer xoxb-test" }, "slack_config/default": { authorization: "Bearer xoxe.xoxp-test" } },
@@ -279,7 +280,8 @@ test("a test goes through one channel alone and reports what it answered", async
 }, 60_000);
 
 test("slack create-app is an owner write", async () => {
-  const { x, v } = await world({ http: true });
+  // On a board at an https IPv4 address: Slack refuses an IP as a redirect host, so the app is made with the sign-in name.
+  const { x, v } = await world({ http: true, origin: "https://203.0.113.9" });
   v.state.answer = () => ({ status: 200, body: { ok: true, app_id: "A0APP1", credentials: { client_id: "1.2", client_secret: "app-secret-value", signing_secret: "signing-secret-value" } } });
   const http = x.core.http;
   if (!http) throw new Error("no http listener");
@@ -293,7 +295,7 @@ test("slack create-app is an owner write", async () => {
   const signedIn = await id.signIn({ ...owner, totp: await createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp() });
   if (!("cookie" in signedIn)) throw new Error(signedIn.why);
   const press = (cookie: string, request = "press-0001") =>
-    fetch(`${http.url}/api/connections/setup/slack`, { method: "POST", headers: { cookie, origin: http.url, "content-type": "application/json" }, body: JSON.stringify({ flow: "slack", step: "create_app", request, input: { name: "Acme" } }) });
+    fetch(`${http.url}/api/connections/setup/slack`, { method: "POST", headers: { cookie, origin: "https://203.0.113.9", "content-type": "application/json" }, body: JSON.stringify({ flow: "slack", step: "create_app", request, input: { name: "Acme" } }) });
 
   // No owner session: refused, and nothing reaches Slack.
   expect((await press("")).status).toBe(401);
@@ -314,6 +316,7 @@ test("slack create-app is an owner write", async () => {
   expect(v.seen.map((s) => s.path)).toEqual(["/api/apps.manifest.create"]);
   const manifest: unknown = JSON.parse(String((JSON.parse(v.seen[0]?.body.toString() ?? "{}") as { manifest?: string }).manifest));
   expect(manifest).toMatchObject({ display_information: { name: "AidenHQ (acme)" } });
+  expect(manifest).toMatchObject({ oauth_config: { redirect_urls: ["http://localhost:3121/slack/callback", "https://0-signin.203-0-113-9.sslip.io/slack/callback"] } });
   // The app's new secrets are never recorded: only the kept fields of Slack's answer.
   const writes = await x.q("select origin, state, outcome from core.writes where workspace_id = $1 and tool = 'create_app'", [x.ws]);
   expect(writes).toEqual([{ origin: { kind: "owner", user }, state: "delivered", outcome: { ok: true, app_id: "A0APP1" } }]);
@@ -343,4 +346,44 @@ test("slack_post goes out exactly as signed, and a user id opens the DM when it 
   expect(String(bodies[2]?.[1].text)).toStartWith("Can you review #12?\n\n");
   const signed = await x.q("select args->>'text' as text from core.writes where workspace_id = $1 and tool = 'slack_post' and args->>'channel' = 'U0PERSON1'", [x.ws]);
   expect(signed[0]?.text).toBe(bodies[2]?.[1].text);
+}, 60_000);
+
+test("a task's notices go first to the channel the owner's words on it came in through, not where they wrote last", async () => {
+  const { x } = await world();
+  const chat = await x.agent("chat");
+  const other = await x.agent("other");
+  const via = (connection: string) => ({ kind: "connector" as const, connection, externalId: "u1", attestedOwner: true });
+  const said = (task: TaskId, connection: string) =>
+    x.q("insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, $3, 'owner', 'go')", [x.ws, task, JSON.stringify(via(connection))]);
+  const opened = await x.task(chat, { by: via("ch_b"), authority: "owner" });
+  const noted = await x.task(chat);
+  await said(noted, "ch_b");
+  const handed = await x.task(other, { by: { kind: "user", user: x.ownerId }, parent: opened });
+  const stranger = await x.task(other, { by: { kind: "agent", agent: other, attempt: randomUUID() as never }, parent: opened });
+  // The owner's last word anywhere came in through ch-a, after every task above.
+  await x.db.store.tx((tx) => append(tx, x.ws, { source: "test", sourceId: "owner-msg", kind: "message", actor: via("ch_a"), body: {} }));
+  const chats = async (task?: TaskId) => {
+    await notice(x, { kind: "alert", text: `about ${task ?? "nothing"}` }, task);
+    await pass(x);
+    return paths().at(-1);
+  };
+  // Opened by the owner's word on ch-b, a comment of theirs there: both answer on ch-b.
+  expect([await chats(opened), await chats(noted)]).toEqual(["/ch-b", "/ch-b"]);
+  // Work handed out from that chat by the owner follows it; another agent's sub-task and a task of nobody's keep the owner's last channel.
+  expect([await chats(handed), await chats(stranger), await chats()]).toEqual(["/ch-b", "/ch-a", "/ch-a"]);
+}, 60_000);
+
+test("an imported owner comment a legacy channel labelled still answers on that channel; a label typed today is only words", async () => {
+  const { x } = await world({ extra: ["channel-telegram"], modules: ["ch-a", "channel-telegram"] });
+  const [imported, typed] = [await x.task(await x.agent("chat")), await x.task(await x.agent("typed"))];
+  const said = async (task: TaskId) =>
+    (await x.q("insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, $3, 'owner', '[telegram] ping me here') returning id", [x.ws, task, JSON.stringify({ kind: "user", user: x.ownerId })]))[0].id;
+  await x.q("insert into core.effects (workspace_id, effect_key, work_item, kind, ref_id) values ($1, 'import:comment:1', 'import', 'comment', $2)", [x.ws, await said(imported)]);
+  await said(typed);
+  const first = async (task: TaskId) => {
+    await notice(x, { kind: "alert", text: `about ${task}` }, task);
+    await pass(x);
+    return paths().at(-1);
+  };
+  expect([await first(imported), await first(typed)]).toEqual(["/channel-telegram", "/ch-a"]);
 }, 60_000);
