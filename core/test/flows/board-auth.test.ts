@@ -250,9 +250,12 @@ test("a native MCP client authorizes and calls a tool", async () => {
   expect((await callMcp(b, live)).status).toBe(401);
 });
 
-test("a signed-out authorize goes to sign-in and resumes at the same authorize after it", async () => {
+test("a signed-out authorize goes to sign-in and resumes at the same authorize, which reaches consent", async () => {
   const b = await setup();
-  const q = new URLSearchParams({ response_type: "code", client_id: "x", redirect_uri: "http://127.0.0.1:9/cb", state: "s&1", scope: "offline_access" });
+  const redirect = "http://127.0.0.1:9/callback";
+  const reg = await fetch(`${b.base}/oauth2/register`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ redirect_uris: [redirect], token_endpoint_auth_method: "none", grant_types: ["authorization_code"], response_types: ["code"], client_name: "Claude" }) });
+  const clientId = String((await reg.json()).client_id);
+  const q = new URLSearchParams({ response_type: "code", client_id: clientId, redirect_uri: redirect, code_challenge: createHash("sha256").update("v").digest("base64url"), code_challenge_method: "S256", state: "s&1", resource: `${b.base}/mcp`, scope: "offline_access" });
   const out = await b.at(`/oauth2/authorize?${q}`);
   const to = out.headers.get("location") ?? "";
   expect([out.status, to.startsWith("/#/sign-in?next=")]).toEqual([302, true]);
@@ -260,8 +263,11 @@ test("a signed-out authorize goes to sign-in and resumes at the same authorize a
   const next = new URLSearchParams(to.split("?").slice(1).join("?")).get("next") ?? "";
   expect(next).toBe(`/oauth2/authorize?${q}`);
   const again = await b.at(next, { headers: { cookie: await b.signIn() } });
-  expect(again.status).not.toBe(401);
-  expect(again.headers.get("location") ?? "").not.toStartWith("/#/sign-in");
+  expect(again.status).toBe(302);
+  const consent = new URL(again.headers.get("location") ?? "", b.base);
+  expect(consent.hash.startsWith("#/consent")).toBe(true);
+  const carried = new URLSearchParams(consent.hash.slice(consent.hash.indexOf("?") + 1));
+  expect([carried.get("client_id"), carried.get("state")]).toEqual([clientId, "s&1"]);
 });
 
 test("a credential of another workspace opens nothing on this listener", async () => {

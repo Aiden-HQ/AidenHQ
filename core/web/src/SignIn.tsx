@@ -185,10 +185,15 @@ export function Consent() {
   // The signed authorize query carries the client's id and where Allow sends the browser; the kernel resolves the name the
   // client registered under (its own claim), so the owner checks that, the id and the redirect host.
   const client = params.get("client_id");
-  const [name, setName] = useState<string | null>(null);
+  // The name belongs to the client id it was looked up for: another client's name never shows beside this id.
+  const [named, setNamed] = useState<{ id: string; name: string | null } | null>(null);
   useEffect(() => {
-    if (client) accountApi.clientName(client).then((r) => setName(r.name), () => undefined);
+    if (!client) return;
+    let current = true;
+    accountApi.clientName(client).then((r) => current && setNamed({ id: client, name: r.name }), () => undefined);
+    return () => void (current = false);
   }, [client]);
+  const name = named?.id === client ? named.name : null;
   const host = (() => {
     try {
       return new URL(params.get("redirect_uri") ?? "").host || null;
