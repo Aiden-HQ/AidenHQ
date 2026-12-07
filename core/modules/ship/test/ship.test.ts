@@ -26,23 +26,23 @@ test("an adopted PR merges once green and its fixes go through code_session", as
   h = await shipWorld();
   await h.setting("ship", ship);
   // A member's `ship` label adopts the PR; red checks hand the fix to the Engineer as one keyed task.
-  h.facts({ checks: { state: "red", failing: 2 } });
+  await h.facts({ checks: { state: "red", failing: 2 } });
   const first = await feed(h, event("pull_request.labeled", { number: 7, label: "ship", actor: "maya" }));
   expect(first).toEqual([expect.objectContaining({ kind: "create_task", agent: "engineer", title: expect.stringContaining("fix ci"), markers: [`ship:fix:${REPO}#7:h1:g1:ci`] })]);
   expect(first[0]?.body).toContain("code_session");
   // The same fix at the same head is never asked twice, whatever event arrives.
   expect(await feed(h, event("check_run.completed", { head: "h1", prs: [7] }))).toEqual([]);
   // The Engineer pushed h2 and its checks went green: Ship asks for the merge at that head, once.
-  h.facts({ head: "h2" });
+  await h.facts({ head: "h2" });
   const green = await feed(h, event("check_run.completed", { head: "h2", prs: [7] }));
   expect(green).toEqual([expect.objectContaining({ kind: "call", connection: "github", tool: "pr_merge", args: { repo: REPO, number: 7, head: "h2" } })]);
   expect(await feed(h, event("status", { head: "h2", prs: [7] }))).toEqual([]);
   // A delivered position replays the effects it returned.
   const again = event("pull_request.synchronize", { number: 7, head: "h3" });
-  h.facts({ head: "h3" });
+  await h.facts({ head: "h3" });
   const one = await feed(h, again);
   expect(await feed(h, again)).toEqual(one);
-  h.facts({ head: "h3", state: "merged" });
+  await h.facts({ head: "h3", state: "merged" });
   await feed(h, event("pull_request.closed", { number: 7, merged: true }));
   expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("closed");
 });
@@ -53,32 +53,32 @@ test("a person's PR waits for a member, and conflicts and members' comments are 
   // Not handed over: an outsider's `ship` label and a non-member's `/ship` adopt nothing.
   expect(await feed(h, event("pull_request.labeled", { number: 8, label: "ship", actor: "rando" }), event("issue_comment.created", { number: 8, pr: true, author_kind: "outside" }, { author: "rando", text: "/ship" }))).toEqual([]);
   expect(await rows(h, "select 1 from mod_ship.adoptions")).toEqual([]);
-  h.facts({ dirty: true, member_comments: 2 });
+  await h.facts({ dirty: true, member_comments: 2 });
   const out = await feed(h, event("issue_comment.created", { number: 8, pr: true, author_kind: "owner" }, { author: "maya", text: "/ship please" }));
   expect(out[0]).toMatchObject({ kind: "create_task", title: expect.stringContaining("fix conflicts") });
-  h.facts({ dirty: false, member_comments: 2, head: "h2" });
+  await h.facts({ dirty: false, member_comments: 2, head: "h2" });
   expect((await feed(h, event("pull_request_review_comment.created", { number: 8, author_kind: "owner" }, { author: "maya" })))[0]).toMatchObject({ title: expect.stringContaining("fix review") });
 });
 
 test("ship:stop pauses it", async () => {
   h = await shipWorld();
   await h.setting("ship", ship);
-  h.facts({ checks: { state: "green", failing: 0 } });
+  await h.facts({ checks: { state: "green", failing: 0 } });
   await feed(h, event("pull_request.labeled", { number: 9, label: "ship", actor: "maya" }));
-  h.merges();
+  (await h.merges());
   // The stop label and a draft stop its rounds; removing the stop label resumes them.
   await feed(h, event("pull_request.labeled", { number: 9, label: "ship:stop", actor: "maya" }));
-  h.facts({ head: "h5", labels: ["ship:stop"] });
+  await h.facts({ head: "h5", labels: ["ship:stop"] });
   expect(await feed(h, event("check_run.completed", { head: "h5", prs: [9] }))).toEqual([]);
   expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("stopped");
-  h.facts({ head: "h5", labels: [] });
+  await h.facts({ head: "h5", labels: [] });
   expect(await feed(h, event("pull_request.unlabeled", { number: 9, label: "ship:stop" }))).toEqual([expect.objectContaining({ tool: "pr_merge" })]);
   await feed(h, event("pull_request.converted_to_draft", { number: 9 }));
-  h.facts({ head: "h6", draft: true });
+  await h.facts({ head: "h6", draft: true });
   expect(await feed(h, event("check_run.completed", { head: "h6", prs: [9] }))).toEqual([]);
   // The kill switch stops everything, and a loosening of it is the owner's.
   await h.setting("ship_paused", true);
-  h.facts({ head: "h7", draft: false });
+  await h.facts({ head: "h7", draft: false });
   await feed(h, event("pull_request.ready_for_review", { number: 9 }));
   expect(await feed(h, event("check_run.completed", { head: "h7", prs: [9] }))).toEqual([]);
 });
@@ -88,7 +88,7 @@ test("bulk off, ship still fed", async () => {
   await h.setting("ship", ship);
   // The subscriber reads only the events it is handed: no stored table of the feed is needed to adopt and merge.
   expect(await rows(h, "select count(*)::int as n from information_schema.tables where table_schema = 'src_github'")).toEqual([{ n: 0 }]);
-  h.facts({ task: "t1" });
+  await h.facts({ task: "t1" });
   const out = await feed(h, event("pull_request.opened", { number: 10, author_kind: "fleet", head: "h1" }, { author: "aiden-bot" }));
   expect(out).toEqual([expect.objectContaining({ tool: "pr_merge", args: { repo: REPO, number: 10, head: "h1" } })]);
 });
@@ -96,10 +96,10 @@ test("bulk off, ship still fed", async () => {
 test("a cap holds a PR for a person, and Dependabot is adopted by the repo's setting", async () => {
   h = await shipWorld();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { caps: { wakes_per_head: 1 }, dependabot: "failing" } } });
-  h.facts({ dirty: true });
+  await h.facts({ dirty: true });
   await feed(h, event("pull_request.opened", { number: 11, author_kind: "bot", head: "h1" }, { author: "dependabot[bot]" }));
   expect((await rows(h, "select via, state, wakes from mod_ship.adoptions"))[0]).toMatchObject({ via: "dependabot", wakes: 1 });
-  h.facts({ dirty: false, checks: { state: "red", failing: 1 } });
+  await h.facts({ dirty: false, checks: { state: "red", failing: 1 } });
   await feed(h, event("check_run.completed", { head: "h1", prs: [11] }));
   expect((await rows(h, "select state, held_why from mod_ship.adoptions"))[0]).toMatchObject({ state: "held", held_why: expect.stringContaining("cap") });
 });
@@ -143,14 +143,14 @@ test("ship's manifest loads, its agent holds the code host tools it calls, and t
 test("a fork PR is never adopted or repaired, and the fork stays on the row", async () => {
   h = await shipWorld();
   await h.setting("ship", ship);
-  h.facts({ dirty: true });
+  await h.facts({ dirty: true });
   expect(await feed(h, event("pull_request.labeled", { number: 20, label: "ship", actor: "maya", fork: true }))).toEqual([]);
   expect(await rows(h, "select 1 from mod_ship.adoptions")).toEqual([]);
   // Adopted as a base-repo PR, then the facts say fork: no repair task, now or on later events.
   expect((await feed(h, event("pull_request.labeled", { number: 21, label: "ship", actor: "maya" })))).toHaveLength(1);
-  h.facts({ dirty: true, fork: true, head: "h2" });
+  await h.facts({ dirty: true, fork: true, head: "h2" });
   expect(await feed(h, event("pull_request.synchronize", { number: 21 }))).toEqual([]);
-  h.facts({ dirty: true, fork: false, head: "h3" });
+  await h.facts({ dirty: true, fork: false, head: "h3" });
   expect(await feed(h, event("pull_request.synchronize", { number: 21 }))).toEqual([]);
   expect((await rows(h, "select fork from mod_ship.adoptions where number = 21"))[0]?.fork).toBe(true);
 });
@@ -158,7 +158,7 @@ test("a fork PR is never adopted or repaired, and the fork stays on the row", as
 test("a refused merge is asked again at the same head, and an ask in flight is not repeated", async () => {
   h = await shipWorld();
   await h.setting("ship", ship);
-  h.facts({ task: "t1" });
+  await h.facts({ task: "t1" });
   await feed(h, event("pull_request.opened", { number: 22, author_kind: "fleet", head: "h1" }, { author: "bot" }));
   expect(await feed(h, event("status", { head: "h1", prs: [22] }))).toEqual([]);
   await h.db.owner.pool.query("update mod_ship.adoptions set merge_asked_at = now() - interval '11 minutes'");
@@ -168,13 +168,13 @@ test("a refused merge is asked again at the same head, and an ask in flight is n
 test("caps judge new fix requests only, and a new hand-off resets the CI rounds", async () => {
   h = await shipWorld();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { caps: { wakes_per_head: 1, ci_rounds: 1 } } } });
-  h.facts({ checks: { state: "red", failing: 1 } });
+  await h.facts({ checks: { state: "red", failing: 1 } });
   await feed(h, event("pull_request.labeled", { number: 23, label: "ship", actor: "maya" }));
   // The fix for this head is already asked: a later event waits, and does not hold the PR on the cap.
   expect(await feed(h, event("check_run.completed", { head: "h1", prs: [23] }))).toEqual([]);
   expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("active");
   // Another head hits the CI cap; a fresh hand-off starts a new generation with room again.
-  h.facts({ checks: { state: "red", failing: 1 }, head: "h2" });
+  await h.facts({ checks: { state: "red", failing: 1 }, head: "h2" });
   await feed(h, event("check_run.completed", { head: "h2", prs: [23] }));
   expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("held");
   const again = await feed(h, event("issue_comment.created", { number: 23, pr: true, author_kind: "owner" }, { author: "maya", text: "/ship" }));
@@ -209,7 +209,7 @@ test("the quiet close uses the code host's PR close", async () => {
 test("the push gate asks codehost:facts: an adopted branch answers as Ship's adoption, a stopped one holds, others are not Ship's", async () => {
   h = await shipWorld();
   await h.setting("ship", ship);
-  h.facts({ checks: { state: "red", failing: 1 } });
+  await h.facts({ checks: { state: "red", failing: 1 } });
   await feed(h, event("pull_request.labeled", { number: 7, label: "ship", actor: "maya" }));
   const ask = (branch: string) => op(h as ShipWorld, "codehost:facts", { repo: REPO, branch, task: "t1" });
   // Until the fix task's own `task.created` is seen, no task is the adoption's: every push is refused by the gate (filedOn is empty).

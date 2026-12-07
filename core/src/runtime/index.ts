@@ -31,7 +31,7 @@ export { retireApps, type AppImages } from "./apps.ts";
 // The launcher's deploy port, for the kernel entry to bind (only loop and runtime import the sandbox module).
 export { launcherApps } from "../sandbox/index.ts";
 export { workerSourceCalls } from "./sources.ts";
-export { moduleFacts } from "./codehost.ts";
+export { moduleFacts, securityPrsFrom } from "./codehost.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
 type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined> };

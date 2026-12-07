@@ -1,6 +1,6 @@
 // Loads the real ship module beside stand-ins for the modules it names. The github stand-in answers `pr_state` from a
-// file the test rewrites and records every `pr_merge`; `github_official` lists one member and one outsider.
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+// row the test rewrites and records every `pr_merge`; `github_official` lists one member and one outsider.
+import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
@@ -8,7 +8,7 @@ import type { Facts } from "../src/codehost.ts";
 
 const here = new URL("..", import.meta.url).pathname;
 
-const stubs = (files: { facts: string; merges: string }): Record<string, { manifest: string; main?: string; agent?: string }> => ({
+const stubs = (): Record<string, { manifest: string; main?: string; agent?: string }> => ({
   github: {
     manifest: `connections:
   github:
@@ -22,17 +22,17 @@ const stubs = (files: { facts: string; merges: string }): Record<string, { manif
       pr_merge: { none: "merges a reviewed PR" }
       github_issue_comment: { none: "posts a comment on a PR" }
       pr_close: { none: "closes a PR" }
+migrations: true
 worker: { entry: src/main.ts }`,
-    main: `import { appendFileSync, readFileSync } from "node:fs";
-export default { tools: { github: {
+    main: `export default { tools: { github: {
   // The test writes the reduced facts; the stand-in answers in the code host's pr_state shape.
-  pr_state: () => {
-    const f = JSON.parse(readFileSync(${JSON.stringify(files.facts)}, "utf8"));
+  pr_state: async (_a, ctx) => {
+    const f = (await ctx.db.query("select f from facts")).rows[0].f;
     const status = f.checks.state === "red" ? "failure" : f.checks.state === "pending" ? "in_progress" : "success";
     return { state: f.state.toUpperCase(), head: f.head, head_ref: f.headRef ?? "agent/1/x", draft: f.draft, fork: f.fork, labels: f.labels, merge_state: f.dirty ? "DIRTY" : "CLEAN", task: f.task ?? null, member_comments: f.member_comments, checks: [{ name: "ci", status }], merge: { do: f.review.passed && f.checks.state === "green" ? "merge" : "wait" } };
   },
   github_issue_read: () => ({}),
-  pr_merge: (a) => { appendFileSync(${JSON.stringify(files.merges)}, JSON.stringify(a) + "\\n"); return { merged: true }; },
+  pr_merge: async (a, ctx) => { await ctx.db.query("insert into merges (args) values ($1)", [JSON.stringify(a)]); return { merged: true }; },
   github_issue_comment: () => ({}), pr_close: () => ({}),
 } } };`,
   },
@@ -53,15 +53,12 @@ worker: { entry: src/main.ts }`,
 
 const FACTS_OK: Facts = { task: null, headRef: "agent/1/x", state: "open", head: "h1", draft: false, fork: false, labels: [], dirty: false, checks: { state: "green", failing: 0 }, tier: "standard", review: { passed: true, open_findings: 0 }, member_comments: 0 };
 
-export type ShipWorld = HostWorld & { facts(f: Partial<Facts>): void; merges(): Record<string, unknown>[]; setting(key: string, value: unknown): Promise<void> };
+export type ShipWorld = HostWorld & { facts(f: Partial<Facts>): Promise<void>; merges(): Promise<Record<string, unknown>[]>; setting(key: string, value: unknown): Promise<void> };
 
 export async function shipWorld(): Promise<ShipWorld> {
   const dir = mkdtempSync(join(tmpdir(), "ahq-ship-"));
-  const files = { facts: join(dir, "facts.json"), merges: join(dir, "merges.log") };
-  writeFileSync(files.facts, JSON.stringify(FACTS_OK));
-  writeFileSync(files.merges, "");
   cpSync(here, join(dir, "ship"), { recursive: true, filter: (p) => !p.includes("/test") });
-  for (const [name, s] of Object.entries(stubs(files))) {
+  for (const [name, s] of Object.entries(stubs())) {
     mkdirSync(join(dir, name, "src"), { recursive: true });
     writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
     writeFileSync(join(dir, name, "src", "main.ts"), s.main ?? "export default { tools: {} };\n");
@@ -70,13 +67,21 @@ export async function shipWorld(): Promise<ShipWorld> {
       writeFileSync(join(dir, name, "agents", s.agent, "AGENTS.md"), "A stand-in agent.\n");
     }
   }
+  // The stand-in's own state is in its schema (a worker may be sandboxed away from the host's files): the facts the test sets and the merges it was asked for.
+  mkdirSync(join(dir, "github", "migrations"), { recursive: true });
+  writeFileSync(join(dir, "github", "migrations", "0001_stub.sql"), "create table facts (f jsonb not null);\ncreate table merges (args jsonb not null, at timestamptz not null default now());\n");
   mkdirSync(join(dir, "engineering", "skills", "ship"), { recursive: true });
   const h = await hostWorld({ dirs: { official: dir }, livenessMs: 5_000 });
   const refused = h.host.registry.refused.get("ship");
   if (refused || h.host.registry.refused.size || !h.host.registry.modules.has("ship")) throw new Error(`ship did not load: ${refused ?? "absent"}; ${JSON.stringify([...h.host.registry.refused])}`);
+  const setFacts = async (f: Partial<Facts>) => {
+    await h.db.owner.pool.query("delete from mod_github.facts");
+    await h.db.owner.pool.query("insert into mod_github.facts (f) values ($1)", [JSON.stringify({ ...FACTS_OK, ...f })]);
+  };
+  await setFacts({});
   return Object.assign(h, {
-    facts: (f: Partial<Facts>) => writeFileSync(files.facts, JSON.stringify({ ...FACTS_OK, ...f })),
-    merges: () => readFileSync(files.merges, "utf8").split("\n").filter(Boolean).map((l): Record<string, unknown> => JSON.parse(l)),
+    facts: setFacts,
+    merges: async () => (await h.db.owner.pool.query("select args from mod_github.merges order by at")).rows.map((r): Record<string, unknown> => r.args),
     async setting(key: string, value: unknown) {
       const subject = { kind: "setting" as const, key };
       const rev = (await h.core.settings.read(h.ws, [subject]))[0]?.rev ?? 0;

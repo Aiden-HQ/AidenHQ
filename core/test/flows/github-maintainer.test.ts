@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { securityPrsFrom } from "../../src/runtime/codehost.ts";
+import { securityPrsFrom } from "../../src/runtime/index.ts";
 import type { Seen } from "../fakes/http-vendor.ts";
 import { githubWorld, type GithubWorld } from "../github-world.ts";
 
