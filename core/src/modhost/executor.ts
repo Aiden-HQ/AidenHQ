@@ -312,12 +312,10 @@ export function createExecutor(d: Deps): Executor {
 
   // The lists a read-back looks in: the one at `at`, or the one at `each` in every item of the array at `at`; undefined when the answer has none.
   const readBack = (answer: unknown, e: { at: string; each?: string | undefined; omitted?: "empty" | undefined }): unknown[][] | undefined => {
+    // `omitted: "empty"`: an object that answers but leaves the list out holds none (Gmail drops an empty label list).
+    const orEmpty = (x: unknown, v: unknown) => (v === undefined && e.omitted === "empty" && isMap(x) && Object.keys(x).length > 0 ? [] : v);
     const at = pointerGet(answer, e.at);
-    const item = (x: unknown) => {
-      const v = pointerGet(x, e.each ?? "");
-      return v === undefined && e.omitted === "empty" && isMap(x) && Object.keys(x).length > 0 ? [] : v;
-    };
-    const lists = e.each === undefined ? [at] : Array.isArray(at) ? at.map(item) : [undefined];
+    const lists = e.each === undefined ? [orEmpty(answer, at)] : Array.isArray(at) ? at.map((x) => orEmpty(x, pointerGet(x, e.each ?? ""))) : [undefined];
     return lists.every(Array.isArray) && lists.length > 0 ? lists : undefined;
   };
 

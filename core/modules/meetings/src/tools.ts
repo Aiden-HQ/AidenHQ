@@ -268,7 +268,7 @@ async function match(input: unknown, ctx: HostApi): Promise<Dict> {
     const edit = Date.parse(s.modified_at);
     const fitsEdit = (e: { start: string; end: string }) => fitsWindow(edit, Date.parse(e.start), Date.parse(e.end), cfg);
     const sameMeeting = (e: CalendarEvent) => (carry?.series_id !== undefined && e.series_id === carry.series_id) || e.title.trim().toLowerCase() === carry?.title.trim().toLowerCase();
-    const moved = carry && a.events.some((e) => e.id !== carry.id && fitsEdit(e) && (sameMeeting(e) || (!e.all_day && e.status !== "cancelled" && !fitsEdit(carry))));
+    const moved = carry && a.events.some((e) => e.id !== carry.id && !e.all_day && e.status !== "cancelled" && fitsEdit(e) && ((sameMeeting(e) && Date.parse(e.start) > Date.parse(carry.start)) || !fitsEdit(carry)));
     if (carry && !moved) {
       await link(q, s.id, carry.id);
       await saveDecision(q, { source_id: s.id, status: "matched", score: null, event_id: carry.id, candidates: [], explanation: `A later revision of the document of "${carry.title}", written while it still fits that meeting.`, decided_by: "matcher" });

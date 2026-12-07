@@ -200,7 +200,7 @@ test("restore-to-Inbox stays unknown when its read-back answers nothing readable
   g = await googleWorld();
   g.vendor.state.answer = (r) => {
     if (path(r).endsWith("/messages") && r.method === "GET") return { status: 200, body: { messages: thread.messages } };
-    if (r.method === "GET" && r.path.includes("format=minimal")) return { status: 200, body: { id: "t-0001" } };
+    if (r.method === "GET" && r.path.includes("format=minimal")) return { status: 200, body: {} };
     if (r.method === "GET") return { status: 200, body: thread };
     return { status: 204 };
   };

@@ -164,7 +164,7 @@ export const gmailWrites: Record<string, Write> = {
         requests: [
           batchModify(c.g, a.message_ids, { addLabelIds: ["INBOX"] }),
           // One of the messages written, never the whole thread: a reply that arrived meanwhile may be in the Inbox already.
-          { ...request("GET", `${gmail(c.g)}/messages/${encodeURIComponent(a.message_ids[0] ?? "")}`, { query: { format: "minimal" } }), expect: { at: "/labelIds", includes: "INBOX", why: "Gmail did not put the thread back in the Inbox" } },
+          { ...request("GET", `${gmail(c.g)}/messages/${encodeURIComponent(a.message_ids[0] ?? "")}`, { query: { format: "minimal" } }), expect: { at: "/labelIds", omitted: "empty", includes: "INBOX", why: "Gmail did not put the thread back in the Inbox" } },
         ],
       };
     },
