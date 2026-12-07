@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { append, read, type Logged } from "../events/index.ts";
+import { append, read, recordNotice, type Logged } from "../events/index.ts";
 import { Actor, AgentId, Authority, refuse, TaskId, WorkspaceId, type Refusal } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolResult } from "../writes/index.ts";
@@ -660,6 +660,11 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         const outcome = why ? "refused" : done ? "stopped" : "idle";
         if (why) await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: stop refused: ${why}`, position: BigInt(e.position) });
         await recordEffect(w, sk, outcome);
+        // The owner hears how it went where they asked, as a reply on that channel.
+        if (owner && ev.actor.kind === "connector") {
+          const said = outcome === "stopped" ? "Stopped." : outcome === "idle" ? "Nothing was running to stop." : `Couldn't stop it: ${why ?? "refused"}.`;
+          await recordNotice(w.tx, w.ws, { source: "core", key: `${sk}:said`, actor: { kind: "system" }, ...(task ? { task } : {}), notice: { kind: "reply", text: said, dedupe_key: sk, via: ev.actor.connection } });
+        }
         await append(w.tx, w.ws, { source: s.module, sourceId: `${sk}:${outcome}`, kind: STOP_RECEIPT, actor: { kind: "system" }, body: { position: e.position, task, outcome, ...(why ? { why } : {}) } });
         break;
       }

@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { TaskId } from "../../src/kinds/index.ts";
 import { netPolicy } from "../../src/modhost/index.ts";
 import { comment } from "../../src/work/index.ts";
+import { recordNotice } from "../../src/events/index.ts";
+import { UNPAIRED } from "../../modules/channel-telegram/src/notice.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
 import { fakeHttp } from "../fakes/http-vendor.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
@@ -129,4 +131,61 @@ test("the owner's Telegram message reaches the agent's chat, the answer goes bac
   await say("production");
   await until("the answer after the ask reaches Telegram", async () => (await delivered(), sent().some((m) => m.text === "Deploying to production.")), 20_000);
   expect(sent().length).toBe(3);
+  // Each Telegram-asked run showed "typing…" in the owner's chat as it started; the Board-asked ones did not.
+  const typing = v.seen.filter((r) => r.path.endsWith("/sendChatAction")).map((r) => JSON.parse(r.body.toString("utf8")) as unknown);
+  expect(typing).toEqual([{ chat_id: "4242", action: "typing" }, { chat_id: "4242", action: "typing" }]);
+
+  // The owner's /stop with nothing running is told so.
+  await say("/stop");
+  await until("the stop is acknowledged", async () => (await delivered(), sent().some((m) => m.text === "Nothing was running to stop.")), 20_000);
+  // A stranger's private chat hears the private line once, and nothing of the owner's.
+  const stranger = (text: string) => w.core.sources?.push(w.ws, { source: "telegram_bot", account: "default" }, { type: "update", payload: { account: "default", update: { update_id: ++id, message: { message_id: id, date: 1765000000, chat: { id: 999, type: "private" }, from: { id: 999 }, text } } } }, { via: "replay" });
+  await stranger("hello?");
+  await stranger("hello again?");
+  await until("the stranger is told", async () => (await delivered(), sent().some((m) => m.chat_id === "999")), 20_000);
+  await delivered();
+  expect(sent().filter((m) => m.chat_id === "999").map((m) => m.text)).toEqual([UNPAIRED]);
+}, 90_000);
+
+test("a reply to one of the bot's notices goes to that notice's task and answers its question; a reply to anything else is a plain message", async () => {
+  const v = (vendor = await fakeHttp());
+  const root = mkdtempSync(join(tmpdir(), "ahq-tgbot-"));
+  cpSync(SRC, join(root, "channel-telegram"), { recursive: true });
+  const manifest = join(root, "channel-telegram", "manifest.yaml");
+  writeFileSync(manifest, readFileSync(manifest, "utf8").replace("base: https://api.telegram.org", `base: "${v.url}"`));
+  const w = (h = await hostWorld({ dirs: { official: root }, livenessMs: 10_000, net: netPolicy({ allow: [`127.0.0.1:${v.port}`], allowHttp: true }) }));
+  await w.host.credentials.put("telegram_bot", "default", { access_token: TOKEN });
+  await w.q("update core.connections set status = 'connected' where workspace_id = $1 and name = 'telegram_bot'", [w.ws]);
+  await w.host.refresh();
+  await w.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'channels', $2) on conflict (workspace_id, key) do update set value = excluded.value", [w.ws, JSON.stringify(["channel-telegram"])]);
+  await w.db.owner.pool.query("select pg_notify('core_settings', $1)", [w.ws]);
+  await w.agent("chief-of-staff");
+  let mid = 100;
+  v.state.answer = (r) => (r.path.endsWith("/sendMessage") ? { status: 200, body: { ok: true, result: { message_id: ++mid } } } : { status: 200, body: { ok: true, result: [] } });
+  await w.q("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'telegram_bot', 'default', '2020-01-01') on conflict (workspace_id, source, account) do update set live_since = excluded.live_since", [w.ws]);
+  let id = 0;
+  const say = (text: string, replyTo?: { message_id: number; is_bot: boolean }) =>
+    w.core.sources?.push(w.ws, { source: "telegram_bot", account: "default" }, { type: "update", payload: { account: "default", update: { update_id: ++id, message: { message_id: id, date: 1765000000, chat: { id: 4242, type: "private" }, from: { id: 4242 }, text, ...(replyTo ? { reply_to_message: { message_id: replyTo.message_id, from: { id: replyTo.is_bot ? 777 : 4242, is_bot: replyTo.is_bot }, chat: { id: 4242, type: "private" }, text: "anything" } } : {}) } } } }, { via: "replay" });
+  const code = await w.host.pairing.mint("telegram_bot");
+  if ("kind" in code) throw new Error(`no code: ${code.why}`);
+  await say(`/start ${code.code}`);
+  // A task that asks the owner a question, told on Telegram.
+  const worker = await w.agent("worker");
+  w.bodies.set(worker, async (a) => {
+    const said = await a.ask("which", "Staging or production?");
+    return { reply: said === "expired" ? "none" : `Chose ${said.reply}` };
+  });
+  const task = await w.task(worker, { title: "Deploy" });
+  await until("the task asks", async () => (await w.core.pass(), (await w.q("select status from core.tasks where id = $1", [task]))[0]?.status === "waiting_owner"), 20_000);
+  await w.db.store.tx((tx) => recordNotice(tx, w.ws, { source: "core", key: "ask:deploy", actor: { kind: "system" }, task, notice: { kind: "decision", text: "Staging or production?" } }));
+  await until("the question reaches Telegram", async () => (await w.core.notices?.pass(), (await w.q("select state from core.notices where source = 'core:ask:deploy'"))[0]?.state === "delivered"), 20_000);
+  const asked = mid;
+  // Replying to a message the bot never sent, or to the owner's own message: a plain message to Aiden.
+  await say("not this", { message_id: 5, is_bot: true });
+  await say("nor this", { message_id: asked, is_bot: false });
+  // Replying to the question answers it on its task.
+  await say("production", { message_id: asked, is_bot: true });
+  await until("the task finishes with the answer", async () => (await w.core.pass(), (await w.q("select body from core.comments where task_id = $1 and body = 'Chose production'", [task])).length === 1), 20_000);
+  const aiden = (await w.q("select chat_task from core.agents where key = 'chief-of-staff'"))[0]?.chat_task;
+  expect((await w.q("select body from core.comments where task_id = $1 and authority = 'owner' order by at", [aiden])).map((r) => r.body)).toEqual(["not this", "nor this"]);
 }, 90_000);

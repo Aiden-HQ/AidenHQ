@@ -37,6 +37,22 @@ export async function listen(input: unknown, ctx: ListenHost): Promise<void> {
   }
 }
 
+// Strangers' notices: once an hour per chat, and at most a few a minute across all chats, in this worker's memory.
+const HOUR_MS = 3_600_000;
+const PER_MINUTE = 5;
+const strangers = {
+  told: new Map<string, number>(),
+  recent: [] as number[],
+  allow(chat: string, now: number): boolean {
+    for (const [c, at] of this.told) if (now - at >= HOUR_MS) this.told.delete(c);
+    this.recent = this.recent.filter((at) => now - at < 60_000);
+    if (this.told.has(chat) || this.recent.length >= PER_MINUTE) return false;
+    this.told.set(chat, now);
+    this.recent.push(now);
+    return true;
+  },
+};
+
 // A forward's origin as one line: who sent it first, and when.
 function origin(f: Record<string, unknown>): string {
   const u = isMap(f.sender_user) ? f.sender_user : {};
@@ -67,15 +83,23 @@ export async function webhook(input: unknown, ctx: HostApi): Promise<{ account: 
     return none;
   }
   const owner = await ctx.host("pairing.owner", { connection: CONNECTION });
-  if (!isMap(owner) || owner.identity !== chatId || !text) return none;
+  // Anyone else's private chat (or the owner's before pairing) hears once an hour that the bot is private, under a small
+  // limit for the whole bot, decided here before anything is recorded.
+  if (!isMap(owner) || owner.identity !== chatId) return strangers.allow(chatId, Date.now()) ? { ...none, items: [{ at: new Date().toISOString(), events: [{ id: `unpaired:${str(u.update_id)}`, kind: "unpaired", resource: chatId, author: chatId, text: "(an unpaired chat)" }] }] } : none;
+  if (!text) return none;
   // A forward, or an inline bot's result sent from the owner's chat, is someone else's text.
   const f = isMap(msg.forward_origin) ? msg.forward_origin : isMap(msg.via_bot) ? { sender_user: msg.via_bot } : undefined;
   const at = typeof msg.date === "number" ? new Date(msg.date * 1000).toISOString() : new Date().toISOString();
+  // A reply to one of the bot's own messages answers the notice that message was: the kernel says which task, from the
+  // send it recorded (never from the message's own words).
+  const to = isMap(msg.reply_to_message) ? msg.reply_to_message : undefined;
+  const answered = to && isMap(to.from) && to.from.is_bot === true && !f ? await ctx.host("notices.answered", { connection: CONNECTION, at: "/result/message_id", value: str(to.message_id) }) : undefined;
+  const thread = isMap(answered) && typeof answered.task === "string" ? { task: answered.task, ...(typeof answered.wait === "string" ? { wait: answered.wait } : {}) } : undefined;
   const from = isMap(msg.from) ? str(msg.from.id) : chatId;
   return {
     account,
     scope: chatId,
     position,
-    items: [{ at, events: [{ id: `message:${str(u.update_id)}`, kind: "message", resource: chatId, author: from, text, from_owner: true, ...(f ? { data: { forwarded_from: origin(f) } } : {}) }] }],
+    items: [{ at, events: [{ id: `message:${str(u.update_id)}`, kind: "message", resource: chatId, author: from, text, from_owner: true, ...(f ? { data: { forwarded_from: origin(f) } } : thread ? { data: { reply_to: thread } } : {}) }] }],
   };
 }

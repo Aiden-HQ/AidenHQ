@@ -179,7 +179,10 @@ const Connection = z
     health: z.strictObject({ tool: text, args: z.record(z.string(), z.unknown()).optional() }).optional(),
     tools: Tools,
     sends: z.record(z.string(), Send).default({}),
-    channel: z.strictObject({ send: text, silent: z.boolean().optional() }).optional(),
+    // `typing`: the tool that shows the owner an answer is being written (no input), sent when a chat run starts on the
+    // owner's word from this connection. `unpaired`: the tool that tells a chat that isn't the owner's this channel is
+    // private (`{ chat_id }`), sent for each `unpaired` event the connection logs (its module limits how often).
+    channel: z.strictObject({ send: text, silent: z.boolean().optional(), typing: text.optional(), unpaired: text.optional() }).optional(),
     // A vendor that answers every call with a success status and says in the body whether it acted (Slack's `"ok":
     // true`): a 2xx answer whose body does not match is not proof of delivery, so it is `unknown` unless a `no_effect`
     // entry names it.

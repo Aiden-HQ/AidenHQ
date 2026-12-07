@@ -271,7 +271,7 @@ export async function startCore(
   }
   const channels = (): Channel[] =>
     host
-      ? [...host.registry.modules.values()].flatMap((m) => Object.entries(m.manifest.connections ?? {}).flatMap(([connection, c]) => (c.channel ? [{ module: m.name, connection, tool: c.channel.send, silent: c.channel.silent === true }] : [])))
+      ? [...host.registry.modules.values()].flatMap((m) => Object.entries(m.manifest.connections ?? {}).flatMap(([connection, c]) => (c.channel ? [{ module: m.name, connection, tool: c.channel.send, silent: c.channel.silent === true, ...(c.channel.typing ? { typing: c.channel.typing } : {}), ...(c.channel.unpaired ? { unpaired: c.channel.unpaired } : {}) }] : [])))
       : (deps.notices?.channels ?? []);
   // The runner runs wherever sources can load, even with none loaded yet: a module the owner turns on live brings its own.
   const runSources = srcCfg;
@@ -288,11 +288,12 @@ export async function startCore(
     const src = [...sourceList.values()].find((x) => x.connection === connection && x.summon);
     return src?.summon ? { src, react: src.summon.react } : undefined;
   };
-  // Kernel receipts: the caller's, each source's summon reaction and every channel's notice transport.
+  // Kernel receipts: the caller's, each source's summon reaction and every channel's notice transport, typing and
+  // unpaired line.
   const systemTools = [
     ...(deps.systemTools ?? []),
     ...[...sourceList.values()].flatMap((x) => (x.summon?.react ? [{ connection: x.connection, tool: x.summon.react }] : [])),
-    ...channels().map((c) => ({ connection: c.connection, tool: c.tool })),
+    ...channels().flatMap((c) => [c.tool, c.typing, c.unpaired].flatMap((tool) => (tool ? [{ connection: c.connection, tool }] : []))),
   ];
   const summonCheck: SourceCalls["summonCheck"] = runSources ? (...a) => runSources.calls.summonCheck(...a) : async () => {
     throw new Error("no source runs in this build");

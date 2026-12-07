@@ -227,6 +227,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
               const { rows } = await w.tx.query(`${SNAPSHOT} where wi.workspace_id = $1 and wi.id = $2 order by n.revision`, [w.ws, i.item]);
               const inputs = rows.map((r) => Input.parse(r));
               await w.tx.query("update core.attempts set handled = $3, revision = $3 where workspace_id = $1 and id = $2 and state = 'running'", [w.ws, ref.attempt, rows[0]?.to_rev ?? null]);
+              await chatWorking(w, { agent: i.agent, task: i.task, attempt: ref.attempt }, inputs);
               return { inputs, authority: lowest(inputs.map((n) => n.authority)), item: i.item };
             }),
           ),
@@ -450,6 +451,16 @@ const OwnerRow = z.object({
   task_id: TaskId.nullable(),
   holds: z.boolean().nullable(),
 });
+
+// A chat run answering the owner's word from a channel says it started (the kernel's `chat.working`, naming that
+// connection), so the notice queue shows the owner "typing…" there. Once per run.
+async function chatWorking(w: W, r: { agent: AgentId; task: TaskId; attempt: string }, inputs: Input[]) {
+  const asked = inputs.findLast((n) => n.authority === "owner" && ownerWord(n.sender))?.sender;
+  if (asked?.kind !== "connector") return;
+  const chat = await w.tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and chat_task = $3", [w.ws, r.agent, r.task]);
+  if (!chat.rowCount) return;
+  await emit(w, "chat.working", { task: r.task, body: { connection: asked.connection }, sourceId: `chat.working:${r.attempt}` });
+}
 
 const NOTICE_MAX = 4_000;
 // An agent's answer on its own chat goes back to the channel the owner asked on: when the owner's last word to this run
