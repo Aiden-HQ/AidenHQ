@@ -313,11 +313,12 @@ test("kernel killed between spawn and record adopts the container", async () => 
   expect(before).toHaveLength(1);
   await s.start();
   await until("the row adopts the container", async () => (await sessionOf(task)).state === "running" || undefined, 30_000);
+  // Adopted, not replaced: the same one container, while the latch still holds the box.
+  expect(containers(String(row.id))).toEqual(before);
   release(String(row.id), "w");
   await finished(task);
   expect(await sessionOf(task)).toMatchObject({ state: "collected", gen: 1, relaunches: 0 });
   expect(await result(task, "s1")).toMatchObject({ status: "done" });
-  expect(containers(String(row.id)).every((c) => before.includes(c))).toBe(true);
 }, 180_000);
 
 test("the caller cannot narrow the declared checks", async () => {
@@ -327,8 +328,7 @@ test("the caller cannot narrow the declared checks", async () => {
   const args = { repo: "local/demo", branch: "agent/{n}/topic", declared: [], prompt: script([{ do: "commit", file: "VERSION", content: "broken\n" }]) };
   const task = await s.task("n", [{ name: "s1", args }]);
   await finished(task);
-  const got = await result(task, "s1");
-  expect(got?.kind === "refused" || got?.status === "checks_failed").toBe(true);
+  expect(await result(task, "s1")).toMatchObject({ kind: "refused", code: "bad_args", why: expect.stringContaining("declared") });
 }, 180_000);
 
 test("launcher restarted mid-session loses nothing", async () => {
@@ -500,8 +500,7 @@ test("a session survives a real upgrade", async () => {
   // The box's model call while the new kernel is held: answered 503 and retried, and nothing is billed.
   release(id, "u1");
   await until("a held model call", async () => (existsSync(out(id, 1, "model.jsonl")) ? true : undefined), 30_000);
-  const [{ n: before }] = await g!.q("select count(*)::int as n from core.spend where status <> 'reserved' and parent_id is not null");
-  expect(before).toBe(0);
+  expect(await g!.q("select status from core.spend where parent_id is not null")).toEqual([]);
   expect((await cli(["prepared"], { AIDENHQ_PORT: String(kernelPort) })).code).toBe(0);
   expect((await cli(["open", "--release", "next"])).code).toBe(0);
   await finished(task);
@@ -524,7 +523,10 @@ test.skipIf(!linux)("box cannot reach host services or push", async () => {
   const task = await s.task("b", [{ name: "s1", args: { repo: "local/demo", branch: "agent/{n}/topic", prompt: script([...steps, { do: "wait", name: "b1" }]) } }]);
   const id = await atLatch(task, "b1");
   expect(JSON.parse(readFileSync(out(id, 1, "connect.json"), "utf8"))).toEqual(Object.fromEntries(targets.map((t, i) => [t, i === 0])));
-  expect(JSON.parse(readFileSync(out(id, 1, "push.json"), "utf8")).code).not.toBe(0);
+  // The checkout has no network remote under any name, and a push fails.
+  const pushed = JSON.parse(readFileSync(out(id, 1, "push.json"), "utf8"));
+  expect(pushed.remotes).not.toMatch(/https?:|ssh:|git@/);
+  expect(pushed.code).not.toBe(0);
   const calls = readFileSync(out(id, 1, "model.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
   expect(calls).toEqual([expect.objectContaining({ status: expect.any(Number) })]);
   expect(calls[0].status).toBeGreaterThanOrEqual(400);

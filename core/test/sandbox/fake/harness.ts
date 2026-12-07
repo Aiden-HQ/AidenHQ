@@ -124,7 +124,7 @@ const harness: Harness = {
         const found: Record<string, boolean> = {};
         for (const t of s.targets) found[t] = await reach(t);
         writeFileSync(join(OUT, "connect.json"), JSON.stringify(found));
-      } else if (s.do === "push") writeFileSync(join(OUT, "push.json"), JSON.stringify({ code: git(o.workdir, "push", "origin", "HEAD:refs/heads/escape").status }));
+      } else if (s.do === "push") writeFileSync(join(OUT, "push.json"), JSON.stringify({ remotes: git(o.workdir, "remote", "-v").stdout.trim(), code: git(o.workdir, "push", "origin", "HEAD:refs/heads/escape").status }));
       else {
         await new Promise((r) => setTimeout(r, Math.min(s.ms, Math.max(0, o.deadline.getTime() - Date.now()))));
         if (Date.now() >= o.deadline.getTime()) return { exit: "timeout", final, session };
