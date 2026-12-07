@@ -376,6 +376,10 @@ export const BUILDKIT_IMAGE = "docker.io/moby/buildkit:v0.35.1-rootless@sha256:7
 // The pinned syft the launcher inventories a check's images with (legacy's SBOM pin): the box sees SBOMs, never layers.
 export const SYFT_IMAGE = "anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a";
 
+// What the host scan leaves out, relative to /: other projects' trees (homes), runtime and scratch trees, Docker's own storage,
+// and cached .deb archives (installed once, not now: syft would catalogue them as packages).
+export const HOST_SKIP = ["home", "root", "proc", "sys", "dev", "run", "tmp", "var/lib/docker", "var/lib/containerd", "var/cache/apt/archives"];
+
 // The largest request a box may send through the launcher to the kernel (a model call's whole conversation).
 export const BOX_BODY_MAX = 32 * 1024 * 1024;
 // The most a run's context upload may be: the launcher refuses more, and the kernel never sends a check's that is.

@@ -1,6 +1,7 @@
 // `aidenhq`, the release image's entry point (ENTRYPOINT in core/Dockerfile). The updater runs these entries beside or instead of
 // the kernel; the kernel itself is `aidenhq kernel`.
-//   kernel                      the kernel: held until its release's reopen row exists, drains on SIGTERM
+//   kernel                      the kernel: held until its release's reopen row exists, drains on SIGTERM; runs as `kernel --child`
+//                               under a watchdog that restarts it when its event loop blocks
 //   migrate                     apply the packaged migrations in one transaction (and make the install's workspace row)
 //   schema --packaged           print how many migrations this image packages (no database)
 //   prepared                    exit 0 when the held kernel passed its gate (asks the listener)
@@ -35,9 +36,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Manifest } from "@aidenhq/core-sdk";
 import { loadConfig } from "../src/config/index.ts";
-import { migrationsDir, packagedSchema, probeReady, recordOpen, runKernel, runMigrate, runProvision, runReset, runSetupLink } from "../src/lifecycle/index.ts";
+import { migrationsDir, packagedSchema, probeReady, recordOpen, runKernel, runMigrate, runProvision, runReset, runSetupLink, watchKernel } from "../src/lifecycle/index.ts";
 import { accountsLive, appHostOf, archiveLegacy, appsPlan, askKernel, bundledManifests, connectionHostOf, connectionsPlan, AppsAnswer, legacyApps, manifestApps, planLine, CarriedStates, checkLegacy, controlSocket, ImportRequest, instanceAtHead, instanceDir, localLine, localManifests, modulesDir, portLocalModules, type LocalModule, postReport, readConnections, stageCopy, verifyImport, writeVerifyReport } from "../src/cutover/index.ts";
 import { bwrapSandbox, fileVault } from "../src/modhost/index.ts";
+import { pingParent } from "../src/proc/index.ts";
 import { openStore } from "../src/store/index.ts";
 
 const [cmd, ...args] = process.argv.slice(2);
@@ -65,6 +67,11 @@ const listener = () => `http://127.0.0.1:${process.env.AIDENHQ_PORT ?? "3000"}`;
 
 switch (cmd) {
   case "kernel":
+    if (args[0] !== "--child") {
+      watchKernel([process.execPath, import.meta.path, "kernel", "--child"]);
+      break;
+    }
+    pingParent();
     await runKernel(process.env);
     break;
   case "migrate": {

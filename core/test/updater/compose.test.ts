@@ -12,7 +12,7 @@ const exposures: Record<string, Exposure> = {
   tailscale: { mode: "tailscale", name: "host.tailnet.ts.net", ip: "100.64.0.7" },
   cloudflare: { mode: "cloudflare", domain: "example.test" },
 };
-type Svc = { image: string; ports?: string[]; volumes?: string[]; security_opt?: string[]; cap_add?: string[]; restart?: string; stop_grace_period?: string; network_mode?: string };
+type Svc = { image: string; ports?: string[]; volumes?: string[]; security_opt?: string[]; cap_add?: string[]; restart?: string; stop_grace_period?: string; network_mode?: string; init?: boolean };
 const parse = (text: string) => {
   expect(text.startsWith(HEADER)).toBe(true);
   return JSON.parse(text.slice(HEADER.length)) as { services: Record<string, Svc>; networks: unknown };
@@ -74,6 +74,7 @@ test("the kernel alone gets the sandbox's profiles, no added capability, a resta
   expect(services.kernel?.security_opt).toEqual(["apparmor=aidenhq-kernel", "seccomp=/opt/aidenhq/kernel-seccomp.json", "systempaths=unconfined"]);
   expect(services.kernel?.restart).toBe("unless-stopped");
   expect(services.kernel?.stop_grace_period).toBe("30s");
+  expect(services.kernel?.init).toBe(true);
   for (const [name, s] of Object.entries(services)) {
     expect([name, s.cap_add]).toEqual([name, undefined]);
     if (name !== "kernel") expect([name, s.security_opt]).toEqual([name, undefined]);
@@ -172,6 +173,11 @@ test("the launcher joins the gate and Postgres (not the kernel) to every app's n
   const launcher = parse(renderCompose(manifest({ images: gateImages }), exposures.local!, { launcher: true }, Paths)).services.launcher as unknown as { environment: Record<string, string> };
   expect(launcher.environment.LAUNCHER_APP_MEMBERS).toBe("gate=aidenhq-gate-1,postgres=aidenhq-postgres-1");
   expect(launcher.environment.LAUNCHER_APP_POOL).toBe("10.232.0.0/16");
+});
+
+test("the launcher's host package scan is told to leave the install's own folders out", () => {
+  const launcher = parse(renderCompose(m, exposures.local!, { launcher: true }, Paths)).services.launcher as unknown as { environment: Record<string, string> };
+  expect(launcher.environment.LAUNCHER_HOST_SKIP).toBe("/opt/aidenhq,/var/lib/aidenhq,/run/aidenhq");
 });
 
 test("an adapter module gets its workspace id and only its own secret files, under its transport service's name", () => {

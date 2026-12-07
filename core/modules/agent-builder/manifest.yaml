@@ -76,16 +76,6 @@ agents:
         - primer_list_suggestions
         - primer_withdraw_suggestion
         - primer_apply_ops
-      ops_mcp?:
-        - obsidian_search
-        - obsidian_list
-        - obsidian_read
-        - obsidian_read_document_map
-        - voice_note_read
-        - knowledge_list
-        - knowledge_index
-        - knowledge_search
-        - knowledge_read
     teammate:
       job: Agent Architect
       sample: "Board prep: a one-page brief the day before."

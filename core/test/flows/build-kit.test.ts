@@ -23,7 +23,7 @@ const fail = (why: string): never => {
 
 // The kit as the builder gets it, written into a fresh local root under its new name.
 function local(kind: KitKind, name: string): string {
-  const k = kitFiles(hub, kind, name);
+  const k = kitFiles(hub, kind, name, { org: "acme-agents" });
   if ("refused" in k) return fail(k.refused);
   const root = mkdtempSync(join(tmpdir(), "ahq-kit-"));
   for (const f of k.files) {
@@ -45,6 +45,9 @@ function chief(): string {
   mkdirSync(join(root, "tasks/skills/delegate-work"), { recursive: true });
   writeFileSync(join(root, "tasks/skills/delegate-work/SKILL.md"), "---\nname: delegate-work\ndescription: Stand-in.\n---\nDelegate.\n");
   writeFileSync(join(root, "tasks/manifest.yaml"), "protocol: 2\nname: tasks\ntitle: Tasks\ndescription: Stand-in.\n");
+  // The apps platform the app kit requires.
+  mkdirSync(join(root, "apps-platform"), { recursive: true });
+  writeFileSync(join(root, "apps-platform/manifest.yaml"), "protocol: 2\nname: apps-platform\ntitle: Apps\ndescription: Stand-in.\n");
   return root;
 }
 
@@ -137,4 +140,12 @@ test("the triage kit's routine is its agent's subscription to the feed", async (
   const w = await start("triage-bot", "my-feed");
   expect((await w.q("select key from core.agents where key = 'my-feed'")).length).toBe(1);
   expect((await w.q("select 1 from core.subscriptions s join core.agents a on a.id = s.agent_id where a.key = 'my-feed'")).length).toBeGreaterThan(0);
+}, 60_000);
+
+test("the app kit loads as an app and the agent that owns it, its repository in the agents org under the builder's name", async () => {
+  const w = await start("app", "my-tracker");
+  const manifest = w.host.registry.modules.get("my-tracker")?.manifest;
+  expect(manifest?.apps?.[0]).toMatchObject({ name: "my-tracker", own_repo: "acme-agents/my-tracker", owner: "my-tracker-agent" });
+  expect((await w.q("select key from core.agents where key = 'my-tracker-agent'")).length).toBe(1);
+  expect(await w.q("select key from core.schedules where key = 'my-tracker.my-tracker-agent-daily'")).toHaveLength(1);
 }, 60_000);

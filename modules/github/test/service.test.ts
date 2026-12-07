@@ -13,6 +13,7 @@ import { withActors } from "./actors.ts";
 import { serveOps } from "../service/src/ops.ts";
 import { render, validate } from "../../../kernel/src/writes.ts";
 import { githubWrites } from "./fake-github-writes.ts";
+import { withFooter } from "@aidenhq/sdk/attribution";
 
 const sh = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "a", GIT_AUTHOR_EMAIL: "a@example.com", GIT_COMMITTER_NAME: "a", GIT_COMMITTER_EMAIL: "a@example.com" } }).trim();
 /** What the in-box `aidenhq publish` does: the branch's bundle at <task>/.aidenhq/bundles/<sha>.bundle. Returns the sha. */
@@ -1088,3 +1089,58 @@ test("publish_app: the app's code is one commit on a new branch of its repo and 
   assert.ok(ghCalls.some((c) => c.path === "/repos/acme-agents/widget/issues/5/comments" && /^superseded by #\d+$/.test(c.body.body)));
   assert.ok(!ghCalls.some((c) => c.method === "PATCH" && c.path === "/repos/acme-agents/widget/pulls/3"), "a PR not from a build/ branch stays");
 });
+
+// A destination repo may name itself: its own `owner/name` in a PR's body or title, and the AidenHQ footer this write appends,
+// are public text about that repo. Every other internal name still refuses, and a differently-named repo's slug is not its own.
+test("a PR to a repo outside ours may name that same repo and carry the AidenHQ footer; other names still refuse", async (t) => {
+  const distro = "acme/aidenhq-distro", other = "acme/aidenhq-distro-x", homed = "home/alice", homehq = "home/aidenhq", codexed = "acme/aidenhq-codex";
+  const repos = [distro, other, homed, homehq, codexed];
+  const { root, call } = await setup(t, { routes: (m, p) => (m === "GET" && [...repos, "partner/lib"].map((r) => `/repos/${r}`).includes(p) ? { status: 200, body: { default_branch: "main" } }
+    : m === "GET" && repos.some((r) => p.startsWith(`/repos/${r}/pulls?`)) ? { status: 200, body: [] } : undefined) });
+  const seed = (slug: string) => {
+    const origin = join(root, "github", `${slug}.git`);
+    mkdirSync(origin, { recursive: true });
+    sh(origin, "init", "--quiet", "--bare", "-b", "main");
+    const ws = join(root, "tasks", "TASK-4", slug.replace("/", "-"));
+    sh(root, "init", "--quiet", "-b", "main", ws);
+    writeFileSync(join(ws, "README.md"), `${slug}\n`);
+    sh(ws, "add", "README.md");
+    sh(ws, "commit", "--quiet", "-m", "init");
+    sh(ws, "push", "--quiet", origin, "main");
+    sh(ws, "checkout", "--quiet", "-b", "agent/TASK-4/fix");
+    writeFileSync(join(ws, "fix.js"), "export const ok = true;\n");
+    sh(ws, "add", "fix.js");
+    sh(ws, "commit", "--quiet", "-m", "fix it");
+    return ws;
+  };
+  const pr = (ws, slug, text) => call("/aidenhq/v1/executor/plan", { kind: "github.pr", args: { workspace: "TASK-4", only: [{ repo: slug, branch: "agent/TASK-4/fix", sha: boxBundle(ws, "agent/TASK-4/fix") }], text }, requester: { kind: "job", roles: [] }, task: "t4" });
+
+  const distroWs = seed(distro);
+  const own = await pr(distroWs, distro, { title: "fix: close the gap", body: "Refs acme/aidenhq-distro#204" });
+  assert.equal(own.status, 200, JSON.stringify(own.json));
+  const footed = await pr(distroWs, distro, { title: "fix: close the gap", body: withFooter("Refs acme/aidenhq-distro#204", "Engineer") });
+  assert.equal(footed.status, 200, JSON.stringify(footed.json));
+  assert.equal(footed.json.args.text.body.split("[AidenHQ](https://aidenhq.ai)").length - 1, 1, "the footer is carried once");
+  const bare = await pr(distroWs, distro, { title: "fix: close the gap", body: "Found by the AidenHQ fleet." });
+  assert.match(bare.json.error, /mentions "AidenHQ"/);
+  // The footer exempts its fixed parts, never the agent's own words: a path in a footer line still refuses.
+  assert.match((await pr(distroWs, distro, { title: "fix: close the gap", body: withFooter("Refs acme/aidenhq-distro#204", "Engineer in /home/agent") })).json.error, /mentions "\/home\/"/);
+  // A destination whose own slug looks like a path prefix is stripped only for the `aidenhq` name itself: the path still refuses.
+  const homedWs = seed("home/alice");
+  assert.match((await pr(homedWs, "home/alice", { title: "fix: close the gap", body: "See /home/alice/.ssh/id_rsa" })).json.error, /mentions "\/home\/"/);
+  // And an exempt `aidenhq` match earlier in the text doesn't hide a path after it: every match is checked, not only the first.
+  const homehqWs = seed(homehq);
+  assert.match((await pr(homehqWs, homehq, { title: "fix: close the gap", body: "Refs home/aidenhq#1\nSee /home/aidenhq/.ssh/id_rsa" })).json.error, /mentions "\/home\/"/);
+  // A slug that itself carries another internal word may still name itself: only the match inside the destination's own slug is exempt.
+  const codexedWs = seed(codexed);
+  assert.equal((await pr(codexedWs, codexed, { title: "fix: close the gap", body: "Refs acme/aidenhq-codex#1" })).status, 200, "its own slug with `codex` in it names itself");
+  assert.match((await pr(codexedWs, codexed, { title: "fix: close the gap", body: "Refs acme/aidenhq-codex#1\nrun it from codex" })).json.error, /mentions "codex"/, "a `codex` outside the slug still refuses");
+
+  const otherWs = seed(other);
+  const foreign = await pr(otherWs, other, { title: "fix: close the gap", body: "Refs acme/aidenhq-distro#204" });
+  assert.match(foreign.json.error, /mentions "aidenhq"/, "another repo's slug is not the destination's");
+  // The other way round too: a neighbour name is not the destination's own, whether hyphen- or dot-separated.
+  assert.match((await pr(distroWs, distro, { title: "fix: close the gap", body: "Refs acme/aidenhq-distro-x#1" })).json.error, /mentions "aidenhq"/);
+  assert.match((await pr(distroWs, distro, { title: "fix: close the gap", body: "Refs acme/aidenhq-distro.private#1" })).json.error, /mentions "aidenhq"/);
+});
+
