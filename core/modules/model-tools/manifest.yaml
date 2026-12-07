@@ -2,7 +2,12 @@
 protocol: 2
 name: model-tools
 title: Advisor and helpers
-description: Lets an agent ask a stronger model for advice on a hard call, or hand a long list of small items to cheap helpers.
+description: Lets an agent ask a stronger model for advice on a hard call, hand a long list of small items to cheap helpers, and search and read the public web.
+# Every agent searches and reads the web (the core's web connection) unless its declaration says `web_search: disabled`.
+default_grants:
+  - id: web
+    tools: [web.search, web.fetch]
+    unless: { fields: { web_search: disabled } }
 prompts:
   - id: advisor
     file: prompts/advisor.md
@@ -14,3 +19,9 @@ prompts:
     when:
       tools:
         - core.fanout_map
+  - id: web
+    file: prompts/web.md
+    when:
+      tools_any:
+        - web.search
+        - web.fetch

@@ -14,7 +14,7 @@ connections:
     # A deploy waits for its app's health (up to grace_sec), then rolls back if it never answers.
     timeout_s: 180
     tools:
-      read: [app_list, app_status, app_logs, app_view, app_check, app_page_canary, web_view, warehouse_query, source_new, app_query, app_requests, app_roles]
+      read: [app_list, app_status, app_logs, app_view, app_check, app_page_canary, web_view, warehouse_query, source_new, app_query, app_requests, app_roles, source_sample]
       write: [app_deploy, app_restart, app_rollback, app_incident, app_api, app_build_update, source_ack, app_request_reply, app_role_set, person_identity_decide]
       # A one-off command changes the app's own data: the AI reviewer decides it first.
       destructive: [app_run_request]

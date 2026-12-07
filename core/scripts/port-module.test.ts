@@ -313,6 +313,24 @@ routines:
     expect(digest.findings.map((f) => f.message)).toContainEqual(expect.stringContaining("paperclip_tasks.task_files has no core tool"));
   });
 
+  test("an agent's web_search: disabled is its opt-out of the web, and cached or live is the default", () => {
+    const root = checkout({
+      web: `
+name: web
+description: Agents with and without the web.
+agents:
+  closed: { name: Closed, web_search: disabled }
+  cached: { name: Cached, web_search: cached }
+  live: { name: Live, web_search: live }
+`,
+    });
+    expect(portModule({ root, module: "web" }).status).toBe("written");
+    const m = manifestOf(root, "web");
+    expect(get(m, "agents", "closed", "web_search")).toBe("disabled");
+    expect(get(m, "agents", "cached", "web_search")).toBeUndefined();
+    expect(get(m, "agents", "live", "web_search")).toBeUndefined();
+  });
+
   test("owner review keeps a setting-switched send and a plain owner list", () => {
     const root = checkout({
       mailer: `name: mailer

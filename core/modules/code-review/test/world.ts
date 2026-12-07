@@ -28,8 +28,11 @@ const STUBS: Record<string, { manifest: string; main?: string; skills?: string[]
       github_issue_comment: { none: "a stand-in with no effect" }
       github_commit_status: { none: "a stand-in with no effect" }
 worker: { entry: src/main.ts }`,
-    main: `export default { tools: { github: {
-  github_pr_files: () => (__FILES__),
+    main: `import { readFileSync } from "node:fs";
+const FILES = __FILES__;
+export default { tools: { github: {
+  // A list answers for every PR; a path is read at each call, as \`{ "<repo>#<number>": [file, …] }\` (the evals' replay rewrites it per event).
+  github_pr_files: (a) => ({ files: Array.isArray(FILES) ? FILES : JSON.parse(readFileSync(FILES, "utf8"))[String(a.repo).toLowerCase() + "#" + a.number] ?? [] }),
   github_pr_threads: () => ({}), github_issue_read: () => ({}), github_pr_review: () => ({}), github_pr_line_comment: () => ({}), github_issue_comment: () => ({}), github_commit_status: () => ({}),
 } } };`,
   },
@@ -39,14 +42,14 @@ export type ReviewWorld = HostWorld;
 
 type FileStat = { filename: string; additions: number; deletions: number; patch?: string };
 
-/** `files`: what the github stand-in answers for every PR (the module reads them to classify the head). */
-export async function reviewWorld(settings: Record<string, unknown>, files: FileStat[] = []): Promise<ReviewWorld> {
+/** `files`: what the github stand-in answers for every PR (the module reads them to classify the head), or a JSON file's path read at each call, keyed `<repo>#<number>`. */
+export async function reviewWorld(settings: Record<string, unknown>, files: FileStat[] | string = []): Promise<ReviewWorld> {
   const dir = mkdtempSync(join(tmpdir(), "ahq-code-review-"));
   cpSync(here, join(dir, "code-review"), { recursive: true, filter: (p) => !p.includes("/test") });
   for (const [name, s] of Object.entries(STUBS)) {
     mkdirSync(join(dir, name, "src"), { recursive: true });
     writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
-    writeFileSync(join(dir, name, "src", "main.ts"), (s.main ?? "export default { tools: {} };\n").replace("__FILES__", JSON.stringify({ files })));
+    writeFileSync(join(dir, name, "src", "main.ts"), (s.main ?? "export default { tools: {} };\n").replace("__FILES__", JSON.stringify(files)));
     if (s.agent) {
       mkdirSync(join(dir, name, "agents", s.agent), { recursive: true });
       writeFileSync(join(dir, name, "agents", s.agent, "AGENTS.md"), "A stand-in agent.\n");
