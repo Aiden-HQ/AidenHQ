@@ -7,7 +7,7 @@ import { decl, fetchScope, RateLimited, scopes, SlackError, start, summonCheck, 
 export type Host = { http: Pick<HostApi["http"], "fetch">; db: Pick<HostApi["db"], "query">; host: HostApi["host"] };
 
 const API = "https://slack.com/api/";
-const BOT_SECRET = "slack_live_bot_token";
+const BOT_VAULT_NAME = "slack_live_bot_token";
 const HOME_TTL_MS = 10 * 60_000;
 
 const parse = (body: string): Obj => {
@@ -38,13 +38,13 @@ const botOf = async (ctx: Host): Promise<{ team: string; user: string } | undefi
   if (homeCache && homeCache.expires > Date.now()) return homeCache.bot;
   let found: { team: string; user: string } | undefined;
   try {
-    const me = await call(ctx, "auth.test", {}, { secret: BOT_SECRET });
+    const me = await call(ctx, "auth.test", {}, { secret: BOT_VAULT_NAME });
     const team = str(me.team_id);
     if (team) found = { team, user: str(me.user_id) ?? "" };
   } catch (err) {
     // No bot installed (the host refuses the unset secret) or its token is refused: there is no live workspace, and every
     // payload is a foreign one. Any other failure is a real one.
-    const unset = err instanceof Error && err.message === `secret ${BOT_SECRET} is not set`;
+    const unset = err instanceof Error && err.message === `secret ${BOT_VAULT_NAME} is not set`;
     if (!unset && !(err instanceof SlackError)) throw err;
   }
   // Only a present bot is remembered: the owner may install it at any moment, and the next delivery must see it.
@@ -63,7 +63,7 @@ async function readOf(ctx: Host, name: string, params: unknown[]): Promise<Obj[]
 export function envFor(ctx: Host, account: string): Env {
   return {
     api: (method, params = {}) => call(ctx, method, params, { credential: true }),
-    botApi: (method, params = {}) => call(ctx, method, params, { secret: BOT_SECRET }),
+    botApi: (method, params = {}) => call(ctx, method, params, { secret: BOT_VAULT_NAME }),
     read: (name, params) => readOf(ctx, name, params),
     async identity(refresh = false) {
       const known = identities.get(account);
