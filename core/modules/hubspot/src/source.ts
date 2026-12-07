@@ -207,8 +207,10 @@ export function hubspot(o: { now?: () => Date } = {}): SourceImpl {
       ];
       return [...base, ...kinds.map((k): ScopeDecl => ({ scope: scopeOf(k), retire: "keep", historyDays: HISTORY_DAYS, everyMs: EVERY_MS }))];
     },
-    async start(_at, since) {
-      return { kind: "time", high: (since === "now" ? now() : since).toISOString() };
+    async start(at, since) {
+      // The kernel's `now` (the scope's `live_since`), not this worker's later clock: an item landing between the two is
+      // news, and a later baseline would put it behind the cursor and drop its event.
+      return { kind: "time", high: (since === "now" ? (at.now ?? now()) : since).toISOString() };
     },
     async fetch({ scope }, from, mode, _state, ctx): Promise<Page> {
       const done = (items: Item[]): Page => ({ items, done: true, ...(mode === "live" ? { next: { kind: "time" as const, high: stamp() } } : {}) });
