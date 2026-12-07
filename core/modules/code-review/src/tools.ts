@@ -32,8 +32,9 @@ export async function gate(input: unknown, ctx: HostApi) {
   const at = ref(input);
   const head = isMap(input) ? text(input.head) : "";
   if (!/^[0-9a-f]{7,64}$/.test(head)) throw new Error("give the head's sha");
-  const entry: Entry | undefined = (await config(ctx)).repos.find((r) => r.repo === at.repo);
-  return ctx.db.tx(async (tx) => verdict(await factsFor(tx, entry, at, head)));
+  const cfg = await config(ctx);
+  const entry: Entry | undefined = cfg.repos.find((r) => r.repo === at.repo);
+  return ctx.db.tx(async (tx) => verdict(await factsFor(tx, entry, at, head, cfg.errors)));
 }
 
 export const codeReviewConfig = async (_a: unknown, ctx: HostApi) => {

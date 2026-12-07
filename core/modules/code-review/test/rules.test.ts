@@ -15,8 +15,9 @@ test("the rubric passes once the mandatory reviewers are done and no important f
 });
 
 test("the rubric waits for what cannot pass yet, each with its reason", () => {
-  expect(codes(facts({ watched: false }))).toEqual(["config"]);
-  expect(verdict(facts({ watched: false })).requires_review).toBe(false);
+  // A repo nobody watches has no review coming: it passes. While the setting has errors it may be a dropped entry: it waits.
+  expect(verdict(facts({ watched: false }))).toMatchObject({ verdict: "pass", requires_review: false });
+  expect(codes(facts({ watched: false, configErrors: ["repos[0]: repo is owner/name"] }))).toEqual(["config"]);
   expect(codes(facts({ seen: undefined }))).toEqual(["not_started"]);
   expect(codes(facts({ seen: "b".repeat(40) }))).toEqual(["moved"]);
   expect(codes(facts({ tier: undefined }))).toEqual(["not_started"]);
@@ -82,7 +83,7 @@ test("the commit status says pass, what is open, what cannot run, or that a revi
   expect(of(facts({ runs: [run({ status: "failed", posted: null, why: "no finder finished" })] }))).toMatchObject({ state: "failure", description: expect.stringContaining("failed past its retries") });
   expect(of(facts({ runs: [run({ status: "running", posted: null })] }))).toEqual({ state: "pending", description: "code review is running" });
   // Nothing is known about an unwatched repo, a head the module has not seen, a moved head or a tier still being read.
-  expect(of(facts({ watched: false }))).toBeUndefined();
+  expect(of(facts({ watched: false, configErrors: ["x"] }))).toBeUndefined();
   expect(of(facts({ seen: undefined }))).toBeUndefined();
   expect(of(facts({ seen: "b".repeat(40) }))).toBeUndefined();
   expect(of(facts({ tier: undefined }))).toBeUndefined();

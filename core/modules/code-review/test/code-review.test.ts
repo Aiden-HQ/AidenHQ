@@ -123,9 +123,9 @@ test("the review gate is an op the merge rule reads", async () => {
   const r = (await op(h, "review:gate", { repo: REPO, number: 7, head: A })) as { verdict: string; reasons: { code: string }[] };
   expect(r.verdict).toBe("wait");
   expect(r.reasons[0]?.code).toBe("not_started");
-  // A repo outside the watch list has no review coming: the gate does not wait on one.
-  const other = (await op(h, "review:gate", { repo: "acme/other", number: 1, head: A })) as { requires_review: boolean; reasons: { code: string }[] };
-  expect(other).toMatchObject({ requires_review: false, reasons: [{ code: "config" }] });
+  // A repo outside the watch list has no review coming: the gate passes it (the merge rule treats a missing verdict as a refusal).
+  const other = (await op(h, "review:gate", { repo: "acme/other", number: 1, head: A })) as { verdict: string; requires_review: boolean };
+  expect(other).toMatchObject({ verdict: "pass", requires_review: false });
 });
 
 test("the head's tier comes from the PR's changed files, and a refused read fails the delivery", async () => {

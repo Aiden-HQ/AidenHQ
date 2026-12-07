@@ -9,8 +9,10 @@ export type Reason = { code: string; text: string; unblock?: string };
 export type Run = { engine: Combo["engine"]; model: string; effort: string; moment: "open" | "push"; head: string; status: "queued" | "running" | "done" | "failed" | "skipped"; posted: "pending" | "posted" | "refused" | null; why: string | null; created: number };
 export type OpenFinding = { id: string; title: string; path: string; line: number };
 export type Facts = {
-  /** Whether the repo is in the watch list; an unwatched repo has no review coming. */
+  /** Whether the repo is in the watch list; an unwatched repo has no review coming, so the gate passes it. */
   watched: boolean;
+  /** The watch setting's errors: while it has any, an unwatched repo may be one whose entry was dropped, so the gate waits. */
+  configErrors?: string[] | undefined;
   /** The head module state has for the PR: undefined when the PR was never seen. */
   seen?: string | undefined;
   head: string;
@@ -62,7 +64,10 @@ const short = (sha: string) => sha.slice(0, 7);
 
 export function verdict(f: Facts): Verdict {
   const wait = (reasons: Reason[], requires_review = true): Verdict => ({ verdict: "wait", reasons, requires_review, ...(f.tier ? { tier: f.tier.name } : {}), open_important: f.open.length });
-  if (!f.watched) return wait([{ code: "config", text: "this repo isn't watched by code review", unblock: "watch it in settings.code_review" }], false);
+  if (!f.watched) {
+    if (!f.configErrors?.length) return { verdict: "pass", reasons: [], requires_review: false, open_important: 0 };
+    return wait([{ code: "config", text: `settings.code_review has errors, so this repo may be a watched one whose entry was dropped: ${f.configErrors.join("; ").slice(0, 300)}`, unblock: "fix settings.code_review" }], false);
+  }
   // Until the head is seen and classified nothing is known of it: these answers carry no tier.
   const bare = (r: Reason[]): Verdict => ({ verdict: "wait", reasons: r, requires_review: true, open_important: f.open.length });
   if (f.seen === undefined) return bare([{ code: "not_started", text: "code review hasn't seen this pull request yet", unblock: "it starts by itself within a minute or two" }]);
