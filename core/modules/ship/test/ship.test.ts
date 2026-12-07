@@ -21,8 +21,8 @@ const op = async (x: ShipWorld, name: string, input: unknown) => {
 const feed = async (x: ShipWorld, ...events: unknown[]) => (await op(x, "subscriber:ship.on_github", { events })) as Record<string, unknown>[];
 const rows = async (x: ShipWorld, sql: string) => (await x.db.owner.pool.query(sql)).rows;
 const ship = { defaults: "cautious", repos: { [REPO]: "cautious" } };
-// The merge Ship files for its own agent at one head.
-const merge = (n: number, head: string) => expect.objectContaining({ kind: "create_task", agent: "ship", title: `Ship: merge ${REPO}#${n}`, body: expect.stringContaining(`head ${head}`) });
+// Ship's own merge at one head: the code host's gated write, as a call effect.
+const merge = (n: number, head: string) => expect.objectContaining({ kind: "call", connection: "github", tool: "pr_merge", args: { repo: REPO, number: n, head, ask: expect.stringMatching(/^ship:/) } });
 
 test("an adopted PR merges once green and its fixes go through code_session", async () => {
   h = await shipWorld();
@@ -36,8 +36,13 @@ test("an adopted PR merges once green and its fixes go through code_session", as
   expect(await feed(h, event("check_run.completed", { head: "h1", prs: [7] }))).toEqual([]);
   // The Engineer pushed h2 and its checks went green: Ship asks for the merge at that head, once.
   await h.facts({ head: "h2" });
-  const green = await feed(h, event("check_run.completed", { head: "h2", prs: [7] }));
+  const greenEvent = event("check_run.completed", { head: "h2", prs: [7] });
+  const green = await feed(h, greenEvent);
   expect(green).toEqual([merge(7, "h2")]);
+  // Paused, a replay of that delivery no longer carries its merge.
+  await h.setting("ship_paused", true);
+  expect(await feed(h, greenEvent)).toEqual([]);
+  await h.setting("ship_paused", false);
   expect(await feed(h, event("status", { head: "h2", prs: [7] }))).toEqual([]);
   // A delivered position replays the effects it returned.
   const again = event("pull_request.synchronize", { number: 7, head: "h3" });

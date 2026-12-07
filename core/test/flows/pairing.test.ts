@@ -186,6 +186,19 @@ test("a Telegram link: the QR, then the two-step password, then linked and recor
   expect(seen.rows).toHaveLength(1);
 });
 
+test("Test on a link that held but can't be proven now records the problem; a link never made stays not connected", async () => {
+  const { w, fake, call, row } = await setup();
+  const TEST = "/api/connections/:id/test";
+  fake.s.wa.unreachable = true;
+  expect((await call("POST", TEST, { id: "pair_wa" })).body).toMatchObject({ state: "checked", status: "needs_connect" });
+  expect((await row("pair_wa")).status).toBe("needs_connect");
+  await w.core.store.pool.query("update core.connections set status = 'connected' where workspace_id = $1 and name = 'pair_tg'", [w.ws]);
+  fake.s.tg.unreachable = true;
+  const out = await call("POST", TEST, { id: "pair_tg" });
+  expect(out.body).toMatchObject({ state: "checked", status: "problem", problem: expect.stringContaining("can't be verified") });
+  expect((await row("pair_tg")).status).toBe("problem");
+});
+
 test("a WhatsApp link by QR, and by a code typed in WhatsApp for a number", async () => {
   const { fake, call, row } = await setup();
   expect((await call("POST", CONNECT, { id: "pair_wa", input: {} })).body).toMatchObject({ pair: { kind: "qr", value: "wa://login?token=1" } });

@@ -6,6 +6,7 @@ import type { Executor, ReviewHook, ToolPorts } from "../../src/writes/index.ts"
 import { world, type World } from "../fixture.ts";
 import { buildLegacyMini, type LegacyMini } from "../fixtures/legacy-mini/index.ts";
 import { until } from "../until.ts";
+import { channelChat } from "../chat-fixture.ts";
 
 setDefaultTimeout(30_000);
 const KERNEL = "data/kernel/kernel.db";
@@ -247,7 +248,7 @@ describe("cutover effects", () => {
   test("chat obligations become reminders on the chat, never early", async () => {
     const s = await setup();
     const chat = await s.w.task(s.ada, { title: "chat" });
-    await s.w.q("update core.agents set chat_task = $2 where id = $1", [s.ada, chat]);
+    await channelChat(s.w.q, s.ada, chat);
     s.mini.insert(LANE, "lane_wakes", { agent: "ada", due_at: Date.now() + 86_400_000, note: "call back", task: null, created_at: 1, fired_at: null, done_at: null });
     s.mini.insert(LANE, "lane_owed", { agent: "ada", kind: "deliver", ask: "9am digest", due_at: Date.now() + 86_400_000, created_at: 1, done_at: null, task: null } as never);
     s.mini.insert(LANE, "lane_owed", { agent: "ada", kind: "deliver", ask: "already due", due_at: Date.now() - 1000, created_at: 1, done_at: null, task: null } as never);

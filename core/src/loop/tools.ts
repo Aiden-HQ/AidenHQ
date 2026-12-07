@@ -179,7 +179,7 @@ export function billingPorts(store: Store, ws: WorkspaceId) {
 
 const standingTask = async (store: Store, ws: string, id: TaskId) =>
   ((
-    await store.tx((tx) => tx.query("select 1 from core.agents where workspace_id = $1 and chat_task = $2 union all select 1 from core.subscriptions where workspace_id = $1 and task_id = $2", [ws, id]))
+    await store.tx((tx) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and chat_agent is not null union all select 1 from core.subscriptions where workspace_id = $1 and task_id = $2", [ws, id]))
   ).rowCount ?? 0) > 0;
 const numberOf = async (store: Store, ws: string, id: TaskId) =>
   z.coerce.number().parse((await store.tx((tx) => tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ws, id]))).rows[0]?.number);

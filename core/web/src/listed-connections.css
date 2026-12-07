@@ -5,6 +5,8 @@
 .lc-step h3 { font-size: var(--text-md); }
 .lc-dialog .lc-step { padding: 0; border: 0; background: none; }
 .lc-dialog { display: grid; gap: 16px; }
+/* A long team scrolls inside its box, so Save changes stays within reach. */
+.lc-dialog .lc-who, .lc-dialog .lc-tool-list { max-height: min(40vh, 320px); overflow: auto; }
 .lc-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 12px; align-items: start; }
 .lc-row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
 .lc-muted { margin: 0; font-size: var(--text-sm); color: var(--muted); }

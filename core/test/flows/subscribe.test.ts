@@ -10,6 +10,7 @@ import { world } from "../fixture.ts";
 import { until } from "../until.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
 import { memVault, testDecl } from "../sources-fixture.ts";
+import { channelChat } from "../chat-fixture.ts";
 
 setDefaultTimeout(30_000);
 const CONN = "attesting";
@@ -412,7 +413,7 @@ test("a reply speaks only for an attested owner's event and only to the wait it 
     await s.post({ id: "s1", text: "stale", owner: true });
     await drained(s, sub);
     const refused = await s.w.q("select why from core.dispositions where outcome = 'refused' order by at");
-    expect(refused.map((r) => String(r.why))).toEqual([expect.stringContaining("does not carry the owner's authority"), expect.stringContaining("no longer waits on o:reply:old")]);
+    expect(refused.map((r) => String(r.why))).toEqual([expect.stringContaining("does not carry the owner's authority"), expect.stringContaining("waits on the owner's answer to another question")]);
     expect(await s.w.q("select 1 from core.comments where task_id = $1", [task])).toEqual([]);
     // A module that does not own the connection cannot reply, even for the owner's own message.
     const reader = await s.w.agent("reader", false, "other");
@@ -443,11 +444,17 @@ test("a reply speaks only for an attested owner's event and only to the wait it 
       ["watcher", "applied", String(await s.position("o1"))],
     ]);
     expect(outcomes.every((o) => o.actor.kind === "system")).toBe(true);
-    expect(outcomes[1]?.body.why).toContain("no longer waits on o:reply:old");
+    expect(outcomes[1]?.body.why).toContain("another question");
+    // The owner hears where they wrote that the stale answer did not land.
+    expect((await s.w.q("select body->>'text' as text from events.log where kind = 'notice.owner'")).map((r) => r.text)).toEqual([expect.stringContaining("didn't reach its task")]);
     // The owner replaying the event whose reply landed adds no second reply and no second receipt.
     expect(await s.w.core.subscriptions.replay(s.w.ws, sub, await s.position("o1"), s.w.owner)).toBeUndefined();
     expect((await s.w.q("select 1 from core.comments where task_id = $1", [task])).length).toBe(1);
     expect((await s.w.q("select 1 from events.log where kind = 'reply.outcome'")).length).toBe(4);
+    // Once nothing waits, a reply to the old question still reaches its task, as the owner's word.
+    await s.post({ id: "s2", text: "stale", owner: true });
+    await drained(s, sub);
+    expect((await s.w.q("select 1 from core.comments where task_id = $1", [task])).length).toBe(2);
   }));
 
 test("an unbound reply never answers a pending question, and its receipt reaches only its own module", () =>
@@ -473,7 +480,7 @@ test("an unbound reply never answers a pending question, and its receipt reaches
     await drained(s, otherSub);
     await drained(s, receiptsSub);
     expect(await s.w.q("select 1 from core.comments where task_id = $1 and kind = 'comment'", [task])).toEqual([]);
-    expect((await s.w.q("select body from events.log where kind = 'reply.outcome'"))[0]?.body).toMatchObject({ outcome: "refused", why: expect.stringContaining("does not name") });
+    expect((await s.w.q("select body from events.log where kind = 'reply.outcome'"))[0]?.body).toMatchObject({ outcome: "refused", why: expect.stringContaining("another question") });
     expect(seen.on_chat).toEqual(["message"]);
     expect(seen.receipts).toEqual(["reply.outcome"]);
     expect(seen.notes).toEqual([]);
@@ -489,7 +496,7 @@ test("a reply to an agent's chat lands on its chat task, and names one target", 
     const agent = await s.w.agent("aide");
     const chat = await s.w.task(agent, { title: "Chat with aide" });
     await s.w.settled(chat);
-    await s.w.q("update core.agents set chat_task = $2 where id = $1", [agent, chat]);
+    await channelChat(s.w.q, agent, chat);
     const sub = await s.sub();
     s.ref.handle = async (events) =>
       events.map((e) => {
@@ -510,7 +517,7 @@ test("an owner's stop ends the live run on that agent's chat only, once, and its
     const gate = Promise.withResolvers<void>();
     s.w.bodies.set(agent, async () => (await gate.promise, {}));
     const chat = await s.w.task(agent, { title: "Chat with aide" });
-    await s.w.q("update core.agents set chat_task = $2 where id = $1", [agent, chat]);
+    await channelChat(s.w.q, agent, chat);
     await until("the chat's run is live", async () => (await s.w.attempts(chat)).length === 1);
     // Another module reading everything the watcher module emits, and the watcher reading its own receipts.
     await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "other", [{ handler: "notes", filter: { connection: "watcher", resource: "*" } }]));
@@ -568,9 +575,9 @@ test("a stop batched after the owner's message stops the run that message starts
     expect(await s.w.pending(agent, chat)).toMatchObject({ live_run: null });
     expect((await s.w.attempts(chat)).filter((a) => a.state === "running")).toEqual([]);
     gate.resolve();
-    // The chat moved to another agent on the Board: the old pointer stops nothing of the new assignee's.
+    // The task moved to another agent (a chat no longer can; this is a pointer left from before): it stops nothing of the new assignee's.
     const other = await s.w.agent("other-aide");
-    await s.w.q("update core.tasks set assignee_agent_id = $2 where id = $1", [chat, other]);
+    await s.w.q("update core.tasks set assignee_agent_id = $2, chat_agent = null where id = $1", [chat, other]);
     await s.post({ id: "b3", text: "/stop", owner: true });
     await drained(s, sub);
     expect((await s.w.q("select body from events.log where kind = 'stop.outcome' order by position")).map((r) => r.body.why ?? r.body.outcome)).toEqual(["stopped", expect.stringContaining("has no chat it is assigned")]);

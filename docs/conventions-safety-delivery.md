@@ -37,7 +37,7 @@ Part 3 of 3; [conventions-code.md](conventions-code.md) (rule ids, how to cite t
   every surface it gives the owner: its board sign-in and Connect, status, setup help and secrets. Each mode gets one
   end-to-end test of the owner's setup from a fresh install to connected.
 - **[R:delivery.board-ui]** Board UI follows [docs/design/board-ui.md](design/board-ui.md): Home first, the frame and kit
-  in `services/board/web/src`, tokens only, both themes, motion tokens. Board and app UI meet the design-system floors in
+  in `core/web/src` (`services/board/web/src` is legacy: outage and security fixes only), tokens only, both themes, motion tokens. Board and app UI meet the design-system floors in
   [guidelines.md](../modules/apps-platform/design-system/guidelines.md#clarity) (plain words, high contrast, one visible
   primary action, low noise). Modules declare what the board and the owner's Claude draw and drive:
   [modules/AGENTS.md](../modules/AGENTS.md).
