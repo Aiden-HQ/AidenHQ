@@ -195,6 +195,8 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ ur
       const creds = minted ? { authorization: `Bearer ${minted.token}` } : ((await d.credentials.headers(appOf(bound.account) !== undefined ? { connection: bound.connection, account: "default" } : bound)) ?? missing());
       for (const k of Object.keys(creds)) if (Object.keys(headers).some((h) => h.toLowerCase() === k.toLowerCase())) refuse(`header ${k} is the kernel's to set`);
       Object.assign(headers, creds);
+      // A secret map's entry is cut out of what the vendor echoes, as a named secret is.
+      if (typeof conn.transport.kind === "string" && (conn.transport.kind === "http" || conn.transport.kind === "mcp") && typeof conn.transport.auth === "object" && "secret_map" in conn.transport.auth) redact = creds[conn.transport.auth.header]?.split(" ").at(-1);
     }
     injected = true;
   } else if (a.secret) {

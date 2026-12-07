@@ -110,7 +110,9 @@ export async function ownerOf(ctx: Pick<Host, "db" | "host">): Promise<{ user?: 
 // The owner with the bot's own user id, and the agents' own apps and the DM peers routing reads, for the source.
 async function pairedOwner(ctx: Host): Promise<Paired> {
   const bot = (await botOf(ctx))?.user;
-  const apps = (await ctx.db.query("select agent, app_id, bot_user from mod_slack.agent_apps where state = 'connected'")).rows.map((r) => ({ agent: String(r.agent), app_id: String(r.app_id), bot_user: String(r.bot_user) }));
+  // Every proven app, connected or between connections: a refresh must not make a DM to an agent's bot a plain one in the owner's
+  // own stream. (Only a connected app takes deliveries; a row goes when its agent is taken off the list.)
+  const apps = (await ctx.db.query("select agent, app_id, bot_user from mod_slack.agent_apps")).rows.map((r) => ({ agent: String(r.agent), app_id: String(r.app_id), bot_user: String(r.bot_user) }));
   // The peers matter only while an agent has an app: a DM with that agent's bot is what they say.
   const peers = apps.length ? new Map((await ctx.db.query("select channel, peer from mod_slack.dm_peers")).rows.map((r) => [String(r.channel), String(r.peer)] as const)) : undefined;
   return { ...(await ownerOf(ctx)), ...(bot ? { bot } : {}), ...(apps.length ? { apps } : {}), ...(peers ? { peers } : {}) };

@@ -108,6 +108,9 @@ describe("manifest", () => {
     expect(hostsOf(["slack.com:8443"], "https://slack.com:9000/api")).toContain("is declared for");
     expect(hostsOf(["*.slack.com"], "https://wss.slack.com/api")).toBe("");
     expect(hostsOf(["*.slack.com"], "https://a.b.slack.com/api")).toContain("is declared for");
+    // The connection's other origins are held to the secret's hosts too, not only its base.
+    const extra = base({ secrets, connections: { demo: conn({ transport: { kind: "http", base: "https://slack.com/api", auth: { header: "authorization", secret_map: "apps", field: "bot_token" } }, hosts: ["other.example"], accounts: "many" }) } });
+    expect(errorsOf(extra).join("\n")).toContain("other.example is not one of the hosts apps is declared for");
     expect(errorsOf(map({}, { kind: "mcp", url: "https://slack.com/mcp" })).join("\n")).toContain("sent by an http connection");
     const field = base({ secrets, connections: { demo: conn({ transport: { kind: "http", base: "https://slack.com/api", auth: { header: "authorization", secret_map: "apps", field: "nope" } }, accounts: "many" }) } });
     expect(errorsOf(field).join("\n")).toContain("not a map secret of this module with a field nope");
