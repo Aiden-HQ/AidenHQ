@@ -7,6 +7,7 @@ import { z } from "zod";
 import type { AppPort, AppSpec, AppStatus } from "../../launcher/protocol.ts";
 import { appTokenSecret, identityKeys } from "../../src/modhost/index.ts";
 import { retireApps, type AppImages } from "../../src/runtime/index.ts";
+import { until } from "../until.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 
 // Phase 3b Task 9, the run path: the real apps-platform module deploys, restarts and rolls back a local module's app on
@@ -308,6 +309,9 @@ test("the health tick opens one incident per outage, closes it when the app answ
   await tick();
   expect(await incidents()).toEqual([{ kind: "unhealthy", closed: false }]);
   expect(await a.events("app.incident")).toHaveLength(1);
+  // The event reaches the consumer and starts the app builder's incident routine (not just an appended event).
+  const routineTask = await until("the app-incident routine to start a task", async () => (await a.q("select t.id from core.tasks t join core.agents g on g.id = t.assignee_agent_id where g.key = 'app-maintainer' and t.title ilike '%incident%'"))[0]);
+  expect(routineTask).toBeDefined();
   // The container went down meanwhile: still the same incident.
   set({ state: "exited", exitCode: 1 });
   await tick();
@@ -423,4 +427,18 @@ test("an app with no health path is judged by staying up: restarted between two 
   // No further restarts: the next look finds it steady, and the incident closes.
   await tick();
   expect((await a.db.owner.pool.query('select closed_at is not null as closed from "mod_apps-platform".incidents')).rows).toEqual([{ closed: true }]);
+}, 60_000);
+
+test("after a refused deploy the generation still in service is the one judged", async () => {
+  const a = await runWorld();
+  h = a;
+  await a.write("app_deploy", { name: "dash" });
+  const serving = a.fake.now.get("dash");
+  if (!serving) throw new Error("dash is not running");
+  // Generation 2 is recorded failed (its image never started) while generation 1 keeps serving.
+  await a.db.owner.pool.query("insert into \"mod_apps-platform\".deploys (app, gen, image, kind, state) values ('dash', 2, 'x', 'deploy', 'failed')");
+  await a.db.owner.pool.query("update \"mod_apps-platform\".deploys set at = now() - interval '10 minutes'");
+  a.fake.now.set("dash", { ...serving, healthy: false });
+  const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: "5", kind: "apps-platform.tick", body: { name: "health" } }] }, 30_000);
+  expect("ok" in r && Array.isArray(r.value) ? r.value.length : -1).toBe(1);
 }, 60_000);

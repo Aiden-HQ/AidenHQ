@@ -42,6 +42,7 @@ async function look(ctx: HostApi, position: string, now: number): Promise<Effect
   for (const l of looks) {
     const { rows } = await ctx.db.query(
       `select gen, state, extract(epoch from at) * 1000 as at, exists (select 1 from deploys g where g.app = d.app and g.state = 'healthy') as good,
+              (select max(gen) from deploys g where g.app = d.app and g.state = 'healthy') as served,
               exists (select 1 from ops o where o.app = d.app and o.since > now() - make_interval(secs => $2)) as busy
        from deploys d where d.app = $1 order by gen desc limit 1`,
       [l.name, CLAIM_STALE_S],
@@ -50,8 +51,9 @@ async function look(ctx: HostApi, position: string, now: number): Promise<Effect
     if (!last || last.busy === true || (last.state === "failed" && last.good !== true) || now - Number(last.at) < l.grace_sec * 1000) continue;
     // A platform fault: unknown, no incident, nothing closed.
     if (l.fault !== undefined) continue;
-    // A container of another generation than the newest record (a deploy landed between the launcher's answer and this read) says nothing about it.
-    if (l.status && l.status.gen !== Number(last.gen)) continue;
+    // A container of another generation than the newest record or the one serving (a deploy landed between the launcher's answer and this read) says nothing about the app.
+    // The one that stays in service after a refused deploy (the newest healthy record, below the failed one) is the generation to judge.
+    if (l.status && l.status.gen !== Number(last.gen) && l.status.gen !== Number(last.served)) continue;
     // A liveness-only app (no health URL) shows only `running`: restarted since the last look, it is crash-looping.
     let crashLooping = false;
     if (l.status && l.liveness) {
