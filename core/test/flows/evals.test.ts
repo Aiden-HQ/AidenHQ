@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildCases, parsePrompt, readStore, vocabulary, type EvalCase } from "../../evals/cases.ts";
 import { textFree } from "../../evals/report.ts";
+import { moduleTools } from "../../evals/schemas.ts";
 import { evalModels, runEval } from "../../evals/run.ts";
 import { effectHolds, intakeReferences, scoreIntake, type ItemRef } from "../../evals/score.ts";
 import { evalDatabases, replayAiden, replayIntake, type IntakeReplay } from "../../evals/tape.ts";
@@ -107,7 +108,7 @@ function script(body: Record<string, unknown>): Reply | undefined {
     if (s.includes("itm-one"))
       return [
         { events: calls(call("a", "intake__intake_items", { batch: "b1" }), call("b", "core__team", {}), call("c", "core__task_create", { title: "Confirm the date", assignee: "owner", markers: ["source:conv-alpha"] })) },
-        { events: calls(call("d", "intake__intake_decide", { decisions: [{ item: "itm-one", outcome: "owner", task: "2" }] })) },
+        { events: calls(call("d", "intake__intake_decide", { decisions: [{ item: "itm-one", outcome: "owner", task: 2 }] })) },
         { events: answer("NO_REPLY") },
       ][n === 0 ? 0 : n === 3 ? 1 : 2];
     if (s.includes("itm-two"))
@@ -169,6 +170,8 @@ test("recorded tasks replay on the new loop and score with counts only", async (
     const bodies = or.requests.filter((r) => r.path === "/responses");
     expect(bodies.length).toBeGreaterThan(5);
     expect(bodies.every((r) => (r.body["provider"] as { zdr?: boolean } | undefined)?.zdr === true)).toBe(true);
+    // The tools offered carry the modules' real schemas (`intake_decide` needs an `outcome`), not ones inferred from the tape.
+    expect(bodies.some((r) => text(r.body).includes("intake__intake_decide") && text(r.body).includes("minItems"))).toBe(true);
     // The write was recorded as an outcome; nothing serves writes but the recording executor (no vendor exists here).
     expect(bodies.some((r) => text(r.body).includes("slack__slack_send_message"))).toBe(true);
   } finally {
@@ -212,7 +215,7 @@ test("an owner decision is backed only by an owner task, and noise past the cap 
   // A first run's note on a seeded task is measured against the state before the run.
   const seededTask = { number: 4, status: "open", assignee: "owner", markers: ["source:c1"], comments: 0, seeded: true };
   const noted: IntakeReplay = { runs: [], alerts: [], start: [seededTask], after: { r1: [{ ...seededTask, comments: 1 }] }, tasks: [] };
-  noted.runs.push({ id: "r1", writes: [], misses: [], attempts: [], actions: [], calls: 0, usd: 0, input: 0, cached: 0, fixed: false });
+  noted.runs.push({ id: "r1", writes: [], misses: [], attempts: [], ended: [], outputs: [], actions: [], calls: 0, usd: 0, input: 0, cached: 0, fixed: false });
   expect(effectHolds({ outcome: "note" }, noted, on)).toBe(true);
 
   const items: ItemRef[] = Array.from({ length: 100 }, (_, i) => ({ item: `i${i}`, conv: `c${i}`, day: "2030-01-01", run: "r", today: "nothing", reference: "nothing", corrected: false }));
@@ -230,14 +233,19 @@ test("the tool map and the prompt parser", () => {
   expect(toolMap("paperclip_tasks.task_team", {})).toEqual({ kind: "core", tool: "team" });
   expect(toolMap("shell", { cmd: "cat /codex-home/skills/triage/references/slack.md" })).toEqual({ kind: "core", tool: "skill_read" });
   const shell = (cmd: string) => toolMap("shell", { cmd });
-  const read = (tool: string, connection = "github_official") => ({ kind: "connection", connection, tool, loose: true });
+  const read = (tool: string, connection = "github_official") => ({ kind: "shell_read" as const, reads: [{ connection, tool }] });
   // `gh` reads go to the github module's tools; the plumbing around them (env, cd, date, loops, pipes, redirects) is ignored.
   expect(shell("GH_REPO=x gh pr list --state open")).toEqual(read("list_pull_requests"));
   expect(shell("cd /work && date -u; for n in 1 2; do gh -R o/r pr view $n --json files 2>&1 | head -5; done")).toEqual(read("pull_request_read"));
   expect(shell('gh api "repos/o/r/contents/a/b.ts" --jq .content | base64 -d')).toEqual(read("get_file_contents"));
   expect(shell("gh api repos/o/r/commits/main --jq .sha")).toEqual(read("get_commit"));
   expect(shell("gh issue view 4 --comments")).toEqual(read("issue_read"));
-  expect(shell("gh run view 9 --log")).toEqual(read("github_job_log", "github"));
+  expect(shell("gh pr list | head -3")).toEqual(read("list_pull_requests"));
+  expect(shell("gh pr list | rg foo src")).toEqual({ kind: "unmapped", why: "shell:rg" });
+  // Several reads in one entry: each tool it names answers once per read.
+  expect(shell("gh pr view 1; gh issue view 2")).toEqual({ kind: "shell_read", reads: [...read("pull_request_read").reads, ...read("issue_read").reads] });
+  expect(shell("for n in 1 2; do gh pr view $n; done; gh pr view 3")).toEqual({ kind: "shell_read", reads: [...read("pull_request_read").reads, ...read("pull_request_read").reads] });
+  expect(shell("gh run list")).toEqual({ kind: "unmapped", why: "shell:gh" });
   expect(shell("date; echo hi; cd /tmp")).toEqual({ kind: "none" });
   // Writes, verbs without a tool, and any other command stay unmapped, whatever surrounds them.
   expect(shell("gh api -X POST repos/o/r/issues/1/comments -f body=hi")).toEqual({ kind: "unmapped", why: "shell:gh_write" });
@@ -340,6 +348,30 @@ test("a failed attempt settles the case as failed, without waiting", async () =>
     const r = await replayAiden(replayDeps(m), syntheticCase());
     expect(r.failed).toBeDefined();
     expect(Date.now() - started).toBeLessThan(60_000);
+  } finally {
+    m.close();
+    await or.stop();
+  }
+}, 120_000);
+
+test("the modules' declared tools carry their real schemas", async () => {
+  const declared = await moduleTools(new URL("../../modules/", import.meta.url).pathname);
+  const decide = JSON.stringify(declared.get("intake.intake_decide")?.schema);
+  expect(decide).toContain('"outcome"');
+  expect(decide).toContain('"minItems"');
+});
+
+test("an Intake batch is read inline, never a tape miss", async () => {
+  const or = fakeServer({ models, route: (_h, body) => (outputs(body) === 0 ? { events: calls(call("a", "intake__intake_items", { after: "x" }), call("b", "intake__intake_rules", {})) } : { events: answer("NO_REPLY") }) });
+  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "inline");
+  try {
+    const store = await readStore(files);
+    // The tape's own reads are by a legacy batch id the new core never hands out: here no tape call matches either.
+    const { cases } = buildCases(store, "intake", "2030-01-05", "2030-01-05");
+    const deps = { models: m, databases: evalDatabases(adminUrl), skills: new Map(), team: ["inbox-agent"], tools: new Map([["intake.intake_items", [{ batch: "b3" }]], ["intake.intake_rules", [{}]]]), log: () => undefined };
+    const r = await replayIntake(deps, cases, []);
+    expect(r.runs[0]?.misses).toEqual([]);
+    expect(text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {})).toContain("itm-four");
   } finally {
     m.close();
     await or.stop();

@@ -308,11 +308,14 @@ export function vocabulary(s: Store, agent: string): Map<string, unknown[]> {
     if (rec.input.agent !== agent) continue;
     for (const c of rec.expected.tape ?? []) {
       const m = toolMap(c.tool, c.args);
-      if (m.kind !== "connection") continue;
-      const name = `${m.connection}.${m.tool}`;
-      const list = seen.get(name) ?? [];
-      if (!m.loose && list.length < 50) list.push(c.args);
-      seen.set(name, list);
+      // A read recorded as shell has no argument shapes.
+      const named = m.kind === "connection" ? [{ connection: m.connection, tool: m.tool, args: [c.args] }] : m.kind === "shell_read" ? m.reads.map((r) => ({ ...r, args: [] })) : [];
+      for (const n of named) {
+        const name = `${n.connection}.${n.tool}`;
+        const list = seen.get(name) ?? [];
+        if (list.length < 50) list.push(...n.args);
+        seen.set(name, list);
+      }
     }
   }
   return seen;

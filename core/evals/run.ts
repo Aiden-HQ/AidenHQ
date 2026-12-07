@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import { fence, loadPrompts, loadSkills, PROMPTS_DIR, type SkillIndex } from "../src/loop/index.ts";
@@ -10,6 +10,7 @@ import { action, effectful } from "./tool-map.ts";
 import { AGENTS, buildCases, readStore, vocabulary, type EvalCase, type Store, type Workload } from "./cases.ts";
 import { baselineOf, costOf, count, textFree, type Report } from "./report.ts";
 import { closedOnEvidence, MIN_DAYS, intakeReferences, outcomes, scoreAiden, scoreIntake, toJudge, type ItemRef, type JudgeVerdict } from "./score.ts";
+import { moduleTools, type ModuleTool } from "./schemas.ts";
 import { evalDatabases, replayAiden, replayIntake, type AidenReplay, type CaseRun, type OpenTask } from "./tape.ts";
 
 // The recorded-task eval: `bun run eval --workload intake|aiden --from YYYY-MM-DD --to YYYY-MM-DD [--model <id|role>,…]
@@ -37,6 +38,10 @@ type EvalOptions = {
   upstream?: string;
   cacheDir: string;
   skills?: SkillIndex;
+  // The modules' tool declarations; default: every worker under `modules/`.
+  declared?: ReadonlyMap<string, ModuleTool>;
+  // Each model's per-case results as they stand when its run ends (`--dump`); they hold text and never go in a report.
+  onDetail?: (detail: { model: string; runs: readonly CaseRun[]; extra: Record<string, unknown> }) => void;
   // Runs below the minimum of recorded days (the flow test's tiny store); the verdict still says `insufficient`.
   allowSmall?: boolean;
   log?: (msg: string, fields?: Record<string, unknown>) => void;
@@ -188,7 +193,7 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
   const skills = o.skills ?? loadSkills(readdirSync(SKILL_ROOTS).filter((m) => existsSync(join(SKILL_ROOTS, m, "skills"))).map((m) => ({ module: m, dir: join(SKILL_ROOTS, m) })));
   const databases = evalDatabases(o.adminUrl);
   const agent = AGENTS[o.workload];
-  const deps = { databases, skills, team: [...store.team].sort(), tools: vocabulary(store, agent), log };
+  const deps = { databases, skills, declared: o.declared ?? (await moduleTools(join(import.meta.dirname, "../modules"))), team: [...store.team].sort(), tools: vocabulary(store, agent), log };
   const prompts = Object.fromEntries([...Object.entries(loadPrompts(PROMPTS_DIR)).map(([k, v]) => [k, v.rev]), ["pairwise", PAIRWISE_REV]]);
 
   return Promise.all(
@@ -201,7 +206,9 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
         // A case with a tape miss, or one the judge never gave a valid verdict, is not covered.
         const coverageOf = (missed: readonly CaseRun[], unscored = 0) => {
           const miss = missed.filter((r) => r.misses.length).length;
-          const covered = cases.length - miss - unscored;
+          // A failed or unsettled replay never counts: it has no outcome to judge.
+          const failed = missed.filter((r) => r.failed && !r.misses.length).length;
+          const covered = cases.length - miss - failed - unscored;
           return {
             eligible,
             covered,
@@ -209,6 +216,7 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
             uncovered: count(uncovered.map((u) => u.why)),
             unmapped: count(uncovered.flatMap((u) => u.unmapped ?? [])),
             tape_miss: miss,
+            failed,
             unscored,
           };
         };
@@ -216,7 +224,7 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
         if (o.workload === "intake") {
           const seed = openAtStart(store, o.from);
           const [r1, r2] = await Promise.all([replayIntake({ ...deps, models: m1, ...(model ? { model } : {}) }, cases, seed), replayIntake({ ...deps, models: m2, ...(model ? { model } : {}) }, cases, seed)]);
-          const missed = new Set(r1.runs.filter((r) => r.misses.length).map((r) => r.id));
+          const missed = new Set(r1.runs.filter((r) => r.misses.length || r.failed).map((r) => r.id));
           const refs = intakeReferences(
             cases.filter((c) => !missed.has(c.id)),
             store.outcomes,
@@ -233,6 +241,7 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
             judged.set(it.item, v !== undefined && v.winner !== "today");
           });
           const coverage = { ...coverageOf(r1.runs), unscored: unscoredItems };
+          o.onDetail?.({ model: pick.model, runs: r1.runs, extra: { decisions: Object.fromEntries(got1), judged: Object.fromEntries(judged), tasks: r1.tasks, alerts: r1.alerts } });
           // Days that contribute scored items, not days merely read.
           const days = new Set(refs.items.map((i) => i.day)).size;
           const score = scoreIntake({ items: refs.items, run1: got1, run2: got2, judged, state: r1, closed: closedOnEvidence(store.outcomes, agent), coverage: coverage.rate, days });
@@ -242,7 +251,7 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
         const verdicts = new Map<string, JudgeVerdict>();
         const byId = new Map(cases.map((c) => [c.id, c]));
         await pool(
-          runs.filter((r) => !r.misses.length),
+          runs.filter((r) => !r.misses.length && !r.failed),
           o.concurrency ?? 4,
           async (r: AidenReplay) => {
             const c = byId.get(r.id);
@@ -258,7 +267,8 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
             if (v) verdicts.set(r.id, v);
           },
         );
-        const coverage = { ...coverageOf(runs, runs.filter((r) => !r.misses.length && !verdicts.has(r.id)).length) };
+        const coverage = { ...coverageOf(runs, runs.filter((r) => !r.misses.length && !r.failed && !verdicts.has(r.id)).length) };
+        o.onDetail?.({ model: pick.model, runs, extra: { verdicts: Object.fromEntries(verdicts) } });
         const days = new Set(cases.filter((c) => verdicts.has(c.id)).map((c) => c.day)).size;
         return { ...base, window: { from: o.from, to: o.to, days }, coverage, cost: costOf(runs), score: scoreAiden({ cases, runs, verdicts, coverage: coverage.rate, days }) };
       } finally {
@@ -271,7 +281,7 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
 
 if (import.meta.main) {
   const { values } = parseArgs({
-    options: { workload: { type: "string" }, from: { type: "string" }, to: { type: "string" }, model: { type: "string" }, limit: { type: "string" }, concurrency: { type: "string" }, coverage: { type: "boolean" } },
+    options: { workload: { type: "string" }, from: { type: "string" }, to: { type: "string" }, model: { type: "string" }, limit: { type: "string" }, concurrency: { type: "string" }, coverage: { type: "boolean" }, dump: { type: "string" } },
   });
   const workload = values.workload;
   if (workload !== "intake" && workload !== "aiden") throw new Error("--workload intake|aiden");
@@ -281,7 +291,12 @@ if (import.meta.main) {
     process.exit(0);
   }
   const key = evalKey(process.env["OPENROUTER_EVAL_KEY_FILE"]);
+  // `--dump <path>`: every case's result, text included, written only there and never inside the repository.
+  const dump = values.dump ? resolve(values.dump) : undefined;
+  if (dump && !relative(join(import.meta.dirname, "../.."), dump).startsWith("..")) throw new Error("--dump must name a path outside the repository");
+  const details: unknown[] = [];
   const reports = await runEval({
+    ...(dump ? { onDetail: (d: unknown) => details.push(d) } : {}),
     workload,
     from: values.from,
     to: values.to,
@@ -292,6 +307,10 @@ if (import.meta.main) {
     key,
     cacheDir: join(STORE_DIR, "eval-cache"),
   });
+  if (dump) {
+    mkdirSync(dirname(dump), { recursive: true });
+    writeFileSync(dump, JSON.stringify({ workload, from: values.from, to: values.to, details }), { mode: 0o600 });
+  }
   for (const r of reports) {
     if (!textFree(r)) throw new Error("the report carries text: refusing to print it");
     const name = [new Date().toISOString().slice(0, 10), r.workload, r.window.from, r.window.to, r.model, r.effort || "none"].join("-").replace(/[^a-z0-9.-]/gi, "_");

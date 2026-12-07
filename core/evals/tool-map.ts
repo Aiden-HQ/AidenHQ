@@ -1,15 +1,17 @@
 // Legacy tool → what it is in the new core, for a recorded tape. Pure.
 //
 // - `core`: a core tool the new loop runs for real on the replay's database (no recorded result is needed);
-// - `connection`: a connection tool under the same name, served its recorded result when it is a read; `loose` marks a
-//   read the legacy run made as shell (`gh`): the new agent's call to that tool, whatever its arguments, gets the output;
+// - `connection`: a connection tool under the same name, served its recorded result when it is a read;
+// - `shell_read`: reads the legacy run made as shell (`gh`), each answered by a github tool: the new agent's call to such a
+//   tool, whatever its arguments, gets the entry's output, once per read the entry made;
 // - `input`: covered by the work item's inputs (Intake's routine pages), never called;
 // - `none`: needs no call in the new core (a CLI's own help);
 // - `unmapped`: nothing serves it yet (shell work other than `gh` reads, tools later phases bring), so its case is incomplete.
 
 export type Mapped =
   | { kind: "core"; tool: string }
-  | { kind: "connection"; connection: string; tool: string; loose?: true }
+  | { kind: "connection"; connection: string; tool: string }
+  | { kind: "shell_read"; reads: { connection: string; tool: string }[] }
   | { kind: "input" }
   | { kind: "none" }
   | { kind: "unmapped"; why: string };
@@ -43,6 +45,8 @@ const NAME = /^[a-z][a-z0-9_]{0,40}$/;
 const CLI_TASKS = new Set(["task", "tasks", "routine_events"]);
 // Shell plumbing: moves around, prints or loops, and reads nothing a tool serves. A command made only of it needs no call.
 const PLUMBING = new Set(["cd", "date", "echo", "printf", "export", "env", "true", "mkdir", "sleep", "set", "test", "for", "while", "until", "done", "fi", "if", "[", "[[", "read", "seq"]);
+const FILTERS = new Set(["jq", "head", "tail", "sort", "uniq", "wc", "cut", "tr", "base64", "awk", "sed", "grep", "rg", "column", "paste"]);
+const FILTERS_THAT_READ_FILES = new Set(["awk", "sed", "grep", "rg"]);
 const KEYWORDS = new Set(["do", "then", "else", "elif", "!", "time", "in"]);
 
 const OFFICIAL = "github_official";
@@ -57,8 +61,6 @@ const GH_VERBS: Record<string, [string, string]> = {
   "pr list": [OFFICIAL, "list_pull_requests"],
   "issue view": [OFFICIAL, "issue_read"],
   "issue list": [OFFICIAL, "list_issues"],
-  "run view": [GITHUB, "github_job_log"],
-  "run list": [GITHUB, "github_job_log"],
   "release list": [OFFICIAL, "list_releases"],
   "release view": [OFFICIAL, "get_release_by_tag"],
   "search prs": [OFFICIAL, "search_pull_requests"],
@@ -81,7 +83,7 @@ const GH_API: [RegExp, string, string][] = [
   [/\/branches(\/|\?|$)/, OFFICIAL, "list_branches"],
   [/\/releases(\/|\?|$)/, OFFICIAL, "list_releases"],
   [/\/tags(\/|\?|$)/, OFFICIAL, "list_tags"],
-  [/\/actions\//, GITHUB, "github_job_log"],
+  [/\/actions\/jobs\/\d+\/logs/, GITHUB, "github_job_log"],
   [/^repos\/[^/]+\/[^/]+\/?(\?.*)?$/, OFFICIAL, "search_repositories"],
   [/^search\/issues/, OFFICIAL, "search_issues"],
   [/^search\/code/, OFFICIAL, "search_code"],
@@ -89,7 +91,7 @@ const GH_API: [RegExp, string, string][] = [
 // Flags of `gh` that take a value (so the value is not read as the path or the verb).
 const GH_VALUE_FLAGS = new Set(["-R", "--repo", "-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", "--field", "-q", "--jq", "-t", "--template", "--input", "--hostname", "--cache", "--state", "--limit", "--json", "-L", "-s", "--search", "-A", "--author", "-l", "--label", "-B", "--base", "--head", "-b", "--branch", "-w", "--workflow"]);
 
-/** One shell line as its simple commands' words, quotes removed: pipes keep only their first stage, redirects and `$(` are dropped. */
+/** One shell line as its simple commands' words, quotes removed; redirects and `$(` are dropped. A pipe's later stage is its own command, led by `|`. */
 function commands(line: string): string[][] {
   const out: string[][] = [];
   let words: string[] = [];
@@ -103,11 +105,11 @@ function commands(line: string): string[][] {
     word = undefined;
     if (skipNext) skipNext = false;
     else if (/^\d?>>?$/.test(w)) skipNext = true;
-    else if (!/^\d?>/.test(w) && !filter && w !== "$") words.push(w);
+    else if (!/^\d?>/.test(w) && w !== "$") words.push(w);
   };
   const endCommand = () => {
     endWord();
-    if (words.length) out.push(words);
+    if (words.length) out.push(filter ? ["|", ...words] : words);
     words = [];
     skipNext = false;
   };
@@ -140,6 +142,13 @@ function commands(line: string): string[][] {
 
 /** What one simple command is: nothing to serve (plumbing), a `gh` read a github tool answers, or unmapped. */
 function simpleMap(all: string[]): Mapped | undefined {
+  // A pipe's later stage is plumbing only when it filters the earlier stage's output: a known filter that names no path.
+  if (all[0] === "|") {
+    const [, head = "", ...rest] = all;
+    // A pattern or script, then a file: more than one operand reads a file instead of the pipe.
+    const reads = FILTERS_THAT_READ_FILES.has(head) && rest.filter((w) => !w.startsWith("-")).length > 1;
+    return FILTERS.has(head) && !reads ? undefined : { kind: "unmapped", why: SHELL_BUCKETS.has(head) ? `shell:${head}` : "shell:other" };
+  }
   let words = all;
   for (;;) {
     const w = words[0] ?? "";
@@ -170,7 +179,7 @@ function ghMap(args: string[], text: string): Mapped {
     } else positional.push(a);
   }
   const unmapped = (why: string): Mapped => ({ kind: "unmapped", why });
-  const found = (c: string, t: string): Mapped => ({ kind: "connection", connection: c, tool: t, loose: true });
+  const found = (c: string, t: string): Mapped => ({ kind: "shell_read", reads: [{ connection: c, tool: t }] });
   if (positional[0] === "api") {
     const method = (flags.get("-X") ?? flags.get("--method") ?? "").toUpperCase();
     const path = (positional[1] ?? "").replace(/^\//, "");
@@ -192,7 +201,10 @@ function shellMap(cmd: string): Mapped {
   const heads = cmd.split(/[;&|]+|\bdo\b|\bthen\b/).map((s) => s.trim().split(/\s+/)[0] ?? "").filter((c) => c && !c.includes("=") && !/^\d?>/.test(c));
   if (paths.length > 0 && paths.every((p) => p.includes("/skills/")) && heads.every((c) => READ_UTILS.has(c))) return { kind: "core", tool: "skill_read" };
   const maps = commands(cmd).flatMap((c) => simpleMap(c) ?? []);
-  return maps.find((m) => m.kind === "unmapped") ?? maps[0] ?? { kind: "none" };
+  const bad = maps.find((m) => m.kind === "unmapped");
+  if (bad) return bad;
+  const reads = maps.flatMap((m) => (m.kind === "shell_read" ? m.reads : []));
+  return reads.length ? { kind: "shell_read", reads } : (maps[0] ?? { kind: "none" });
 }
 
 export function toolMap(name: string, args: unknown): Mapped {
