@@ -4,7 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { z } from "zod";
-import { boardRoutes, indexTask, isRaw, isRefusal, OWNER_TOOLS, ownerMcp, ownerTool, refusalBody, statusOf, type BoardPorts, type McpPorts, type Route } from "../../src/board/index.ts";
+import { appsOwnerTools, boardRoutes, indexTask, isRaw, isRefusal, OWNER_TOOLS, ownerMcp, ownerTool, refusalBody, statusOf, type BoardPorts, type McpPorts, type Route } from "../../src/board/index.ts";
 import { TaskId, type UserId } from "../../src/kinds/index.ts";
 import { createTask, type AttemptCtx } from "../../src/work/index.ts";
 import type { Executor, ReviewHook } from "../../src/writes/index.ts";
@@ -24,7 +24,7 @@ afterEach(async () => {
   for (const c of cleanups.splice(0).reverse()) await c();
 });
 
-type Setup = { ports?: McpPorts; board?: BoardPorts; executor?: Executor; review?: ReviewHook; routes?: (r: Route[]) => Route[] };
+type Setup = { ports?: McpPorts; board?: BoardPorts; executor?: Executor; review?: ReviewHook; routes?: (r: Route[]) => Route[]; register?: (mcp: ReturnType<typeof ownerMcp>) => void };
 
 // A running core with the Board's routes and the owner MCP on one real listener, and an owner who signs in for real.
 async function setup(o: Setup = {}) {
@@ -41,6 +41,7 @@ async function setup(o: Setup = {}) {
   const routes = o.routes ? [...built.filter(isRaw), ...o.routes(built.filter((r): r is Route => !isRaw(r)))] : built;
   let base = "";
   const mcp = ownerMcp({ store: w.core.store, routes, settings: w.core.settings, origin: () => base, ...(o.ports ? { ports: o.ports } : {}) });
+  o.register?.(mcp);
   const http = boardHttp({ store: w.core.store, identity: w.core.identity, writes: w.core.writes, ws: w.ws, settingOf: (ws, k) => w.core.view.get(ws, k), login: (tx, ws) => w.core.settings.login(tx, ws), secret: vault, routes: [...routes, ...mcp.routes], listen: { port: 0, hostname: "127.0.0.1" } });
   cleanups.push(async () => http.stop());
   base = http.url;
@@ -509,4 +510,62 @@ test("app_session hands the owner's Claude a session, its relay and its header, 
   expect((await x.tool("app_session", { app: "dash", role: "blocked" })).isError).toBe(true);
   const bare = await setup();
   expect((await bare.tool("app_session", { app: "dash" })).structuredContent).toMatchObject({ code: "not_wired" });
+});
+
+// The apps tools: `apps` reads the apps platform through its own page route; `build_guide` is assembled from the product's files.
+const APPS_DIR = new URL("../../modules/apps-platform", import.meta.url).pathname;
+const pageTools = (answer: unknown, seen: unknown[] = []) => (rs: Route[]): Route[] => [
+  ...rs,
+  { method: "POST", path: "/api/pages/:id/tools/:tool", auth: "session", output: z.object({ result: z.unknown() }), handle: async (c) => (seen.push({ params: c.params, input: c.input }), { result: answer }) },
+];
+const apps = [{ name: "alpha", owner: "app-maintainer", title: "Alpha", status: null, last: null }];
+
+test("apps lists the apps and the builds through the apps page's app_list, as the owner's own call", async () => {
+  const seen: unknown[] = [];
+  const x = await setup({ routes: pageTools(apps, seen), register: (m) => appsOwnerTools({ dir: () => APPS_DIR }).forEach((t) => m.registerOwnerTool(t)) });
+  const r = await x.tool("apps");
+  expect(seen).toEqual([{ params: { id: "apps", tool: "app_list" }, input: { arguments: {} } }]);
+  expect(r.content[0]?.text).toContain("1 apps, 0 builds under way.");
+  expect(unfence(r.structuredContent)).toEqual({ apps, builds: [] });
+  const withBuilds = await setup({ routes: pageTools({ apps, builds: [{ name: "tracker" }] }), register: (m) => appsOwnerTools({ dir: () => APPS_DIR }).forEach((t) => m.registerOwnerTool(t)) });
+  expect(unfence((await withBuilds.tool("apps")).structuredContent)).toEqual({ apps, builds: [{ name: "tracker" }] });
+  // An answer that is no list is a refusal, never an empty list.
+  const odd = await setup({ routes: pageTools({ error: "x" }), register: (m) => appsOwnerTools({ dir: () => APPS_DIR }).forEach((t) => m.registerOwnerTool(t)) });
+  expect((await odd.tool("apps")).isError).toBe(true);
+});
+
+test("build_guide serves the product's files in pages, then the instance's facts, with the base bare", async () => {
+  const base = "a".repeat(40);
+  const x = await setup({ routes: pageTools(apps), register: (m) => appsOwnerTools({ dir: () => APPS_DIR, base: async () => base }).forEach((t) => m.registerOwnerTool(t)) });
+  const pages: string[] = [];
+  let cursor: string | undefined;
+  let facts = 0;
+  for (let i = 0; i < 60; i++) {
+    const r = await x.tool("build_guide", { kind: "app", ...(cursor ? { cursor } : {}) });
+    expect(r.isError ?? false).toBe(false);
+    const sc = unfence(r.structuredContent) as { page: number; pages: number; next_cursor: string | null; base?: string; facts?: Record<string, string[]> };
+    expect(sc.page).toBe(i + 1);
+    // The base is the instance's main, as one bare 40-character commit (a fence would break the proposal's `base`).
+    expect(r.structuredContent?.base).toBe(base);
+    if (sc.facts) facts++;
+    else pages.push(r.content[0]?.text.split("\n{")[0] ?? "");
+    if (!sc.next_cursor) break;
+    cursor = sc.next_cursor;
+  }
+  const text = pages.join("");
+  // The process, then each file under its source path, nothing cut between pages.
+  expect(text).toContain("You are the owner's own Claude, building a first version in AidenHQ's format.");
+  expect(text).toContain("# Source: apps-platform/design-system/guidelines.md");
+  expect(text).toContain("# Source: apps-platform/agents/app-maintainer/AGENTS.md#A new app");
+  expect(text).toContain("An app is a module (manifest, owning agent, routines)");
+  expect(text).not.toContain("## Teammate");
+  expect(facts).toBeGreaterThan(1);
+  // A cursor past the end is refused; the teammate guide names the files this product has not brought over.
+  expect((await x.tool("build_guide", { kind: "app", cursor: "999" })).isError).toBe(true);
+  const mate = await x.tool("build_guide", { kind: "teammate" });
+  expect(mate.isError).toBe(true);
+  expect(mate.content[0]?.text).toContain("agent-anatomy.md");
+  // Without the apps platform the guide is not available.
+  const bare = await setup({ register: (m) => appsOwnerTools({ dir: () => undefined }).forEach((t) => m.registerOwnerTool(t)) });
+  expect((await bare.tool("build_guide", { kind: "app" })).structuredContent).toMatchObject({ code: "not_wired" });
 });
