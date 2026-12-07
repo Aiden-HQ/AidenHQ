@@ -214,7 +214,7 @@ function latest(list: readonly StoreRead[] | undefined, at: number, args: unknow
   return same.length && noArgs(args) ? same.reduce((a, b) => (b.at < a.at ? b : a)).result : undefined;
 }
 
-export type StoreRead = { at: number; args: string; result: string };
+type StoreRead = { at: number; args: string; result: string };
 /** Every connection read in the store's tapes, by tool, with its record's time and its arguments but sizing. */
 export function storeReads(jobs: readonly { rec: { at: number; expected: { tape?: readonly TapeCall[] | undefined } } }[]): Map<string, StoreRead[]> {
   const out = new Map<string, StoreRead[]>();
