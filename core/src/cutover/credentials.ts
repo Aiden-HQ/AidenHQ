@@ -2,12 +2,12 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { Connection, Manifest } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { pasteableSecrets, StoredToken } from "../modhost/index.ts";
+import { connectionDir, pasteableSecrets, StoredToken } from "../modhost/index.ts";
 import { CARRIED_ACCOUNT } from "./connections.ts";
 import { KIND, listed } from "./idmap.ts";
 import { withSqlite } from "./legacy.ts";
 import { saveIfDiffers } from "./settings.ts";
-import type { Counts, StepCtx } from "./step.ts";
+import type { Binding, Counts, CredentialsPort, StepCtx } from "./step.ts";
 
 // The connections' sign-ins and pasted keys (plan Task 9's vault map, per connection). Legacy kept them in its vault: an OAuth
 // token file per module (`modules/<module>/token.json`, the connector's `modules/connections/<name>/token.json`), Slack's
@@ -16,25 +16,6 @@ import type { Counts, StepCtx } from "./step.ts";
 // account, under the name the connections map gives its events (`default`; Slack's other workspaces by team id, Google's other
 // accounts by address). Nothing is refreshed: the first refresh is the new core's, after the commit point.
 // A value never reaches a log, an error or the report: every message names only the file.
-
-/** What the import needs of the held kernel's module host. */
-export type CredentialsPort = {
-  /** Every loaded module's manifest, by name. */
-  manifests(): Map<string, Manifest>;
-  /** The connection as the kernel holds it now (its address with the settings put in), or none when no loaded module serves it. */
-  decl(connection: string): Connection | undefined;
-  /** The destination a token for this connection is bound to (`credentials.put` stamps it). */
-  binding(connection: string): Binding;
-  put(connection: string, account: string, token: StoredToken): Promise<boolean>;
-  saveSecret(module: string, name: string, value: string): Promise<{ ok: true } | { kind: "refused"; why: string }>;
-  /**
-   * The connection's declared health read, as the owner's own read; never reached for a token about to expire. `skipped` when
-   * the kernel did not send it (the tool not listed yet while held, a transport its client does not read): only a vendor's
-   * answer is a failure.
-   */
-  probe(connection: string, tool: string, args: unknown): Promise<{ kind: "ok" | "skipped" | "failed"; why?: string }>;
-};
-export type Binding = Pick<StoredToken, "endpoint" | "resource" | "tenant" | "auth">;
 
 const LegacyToken = z
   .object({
@@ -51,24 +32,50 @@ const LegacyToken = z
   })
   .loose();
 type LegacyToken = z.infer<typeof LegacyToken>;
-const SlackWorkspaces = z.object({ primary: z.string().optional(), workspaces: z.record(z.string(), LegacyToken) }).loose();
+const SlackWorkspaces = z.object({ primary: z.string().optional(), bot: z.string().optional(), workspaces: z.record(z.string(), LegacyToken) }).loose();
+const GoogleAccount = z.object({ refresh_token: z.string().min(1), scopes: z.array(z.string()).default([]), client_id: z.string().optional(), client_secret: z.string().optional() }).loose();
+// Legacy's two shapes: one account per address, or (an older install) one account at the top level.
 const GoogleAccounts = z
-  .object({
-    client_id: z.string().optional(),
-    client_secret: z.string().optional(),
-    primary: z.string().optional(),
-    accounts: z.record(z.string(), z.object({ refresh_token: z.string().min(1), scopes: z.array(z.string()).default([]), client_id: z.string().optional(), client_secret: z.string().optional() }).loose()),
-  })
+  .object({ client_id: z.string().optional(), client_secret: z.string().optional(), refresh_token: z.string().min(1).optional(), primary: z.string().optional(), accounts: z.record(z.string(), GoogleAccount).optional() })
   .loose();
 
 const SLACK = "modules/slack/workspaces.json";
 const GOOGLE = "modules/google/google_oauth.json";
 const CONNECTOR = "modules/connections";
-/** The account name of a carried sign-in: `ACCOUNT`'s letters, from a team id or an address. */
-const accountName = (s: string): string => s.toLowerCase().replace(/[^a-z0-9_.-]+/g, "-").replace(/^[^a-z0-9]+/, "").slice(0, 64) || "account";
+/** Code-point order: the same on every host, unlike a locale's. */
+const byCode = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
-/** One sign-in found in legacy's vault: the file it came from, the legacy connection name its state was kept under, and the token. */
-type Found = { file: string; legacy: string; connection: string; account: string; token: LegacyToken };
+/**
+ * The account names of a connection's several legacy sign-ins (Slack's teams, Google's addresses), by legacy key: the first is
+ * `default`, the others in `ACCOUNT`'s letters, made unique, so two keys never share a name.
+ */
+function accountNames(keys: string[]): Map<string, string> {
+  const out = new Map<string, string>();
+  const taken = new Set<string>();
+  for (const [i, key] of keys.entries()) {
+    const base = i === 0 ? CARRIED_ACCOUNT : key.toLowerCase().replace(/[^a-z0-9_.-]+/g, "-").replace(/^[^a-z0-9]+/, "").slice(0, 60) || "account";
+    let name = base;
+    for (let n = 2; taken.has(name); n++) name = `${base}-${n}`;
+    taken.add(name);
+    out.set(key, name);
+  }
+  return out;
+}
+
+/**
+ * Slack's legacy sign-ins, by team, under the account each is carried as: the bot's workspace (whose events carry no team)
+ * is `default`, then the primary, then the rest by id. Events name the same accounts (eventsTail).
+ */
+export function slackAccounts(dir: string | undefined): Map<string, string> {
+  if (!dir || !existsSync(join(dir, SLACK))) return new Map();
+  const s = readJson(dir, SLACK, SlackWorkspaces);
+  if (isBad(s)) return new Map();
+  const first = (t: string) => (t === s.bot ? 2 : t === s.primary ? 1 : 0);
+  return accountNames(Object.keys(s.workspaces).sort((a, b) => first(b) - first(a) || byCode(a, b)));
+}
+
+/** One sign-in found in legacy's vault: its file, the legacy connection and account its state was kept under, and the token. */
+type Found = { file: string; legacy: string; legacyAccount: string; connection: string; account: string; token: LegacyToken };
 
 /** A file's JSON, or why it can't be read: the message names the file only, never a fragment of what it holds. */
 function readJson<T>(dir: string, rel: string, schema: z.ZodType<T>): T | { bad: string } {
@@ -81,6 +88,9 @@ function readJson<T>(dir: string, rel: string, schema: z.ZodType<T>): T | { bad:
 }
 const isBad = (v: unknown): v is { bad: string } => typeof v === "object" && v !== null && "bad" in v;
 
+/** A legacy vault file's text, or "" when it is absent. */
+const text = (dir: string, name: string): string => (existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8").trim() : "");
+
 /** The one OAuth connection a module signs in with (a sibling borrowing it does not count), or none. */
 function oauthConnectionOf(m: Manifest | undefined): string | undefined {
   const own = Object.entries(m?.connections ?? {}).filter(([, c]) => (c.transport.kind === "mcp" || c.transport.kind === "http") && typeof c.transport.auth === "object" && "oauth" in c.transport.auth);
@@ -89,7 +99,7 @@ function oauthConnectionOf(m: Manifest | undefined): string | undefined {
 const oauthOf = (c: Connection | undefined) => (c && (c.transport.kind === "mcp" || c.transport.kind === "http") && typeof c.transport.auth === "object" && "oauth" in c.transport.auth ? c.transport.auth.oauth : undefined);
 
 /** Every sign-in legacy's vault holds, and the files that hold one the new core has no connection for. */
-function signins(dir: string, port: CredentialsPort): { found: Found[]; unmapped: { file: string; why: string }[] } {
+function signins(dir: string, port: CredentialsPort, added: string[]): { found: Found[]; unmapped: { file: string; why: string }[] } {
   const found: Found[] = [];
   const unmapped: { file: string; why: string }[] = [];
   const decls = new Map([...port.manifests().values()].flatMap((m) => Object.keys(m.connections ?? {}).map((c) => [c, m] as const)));
@@ -97,14 +107,16 @@ function signins(dir: string, port: CredentialsPort): { found: Found[]; unmapped
     if (!connection) return void unmapped.push({ file, why });
     const t = readJson(dir, file, LegacyToken);
     if (isBad(t)) unmapped.push({ file, why: t.bad });
-    else found.push({ file, legacy, connection, account: CARRIED_ACCOUNT, token: t });
+    else found.push({ file, legacy, legacyAccount: "", connection, account: CARRIED_ACCOUNT, token: t });
   };
   // The connector's connections first: a module's own older copy of the same connection is superseded by it.
   const connector = join(dir, CONNECTOR);
   for (const name of existsSync(connector) ? readdirSync(connector).sort() : []) {
     const file = `${CONNECTOR}/${name}/token.json`;
     if (!existsSync(join(dir, file))) continue;
-    token(file, name, decls.has(name) ? name : undefined, "a connection you added yourself in legacy: add it again in Settings → Connections");
+    // An owner-added connection's state folder is `<name>.<since>`: it is named once, from legacy's own list (`addedConnections`).
+    if (!decls.has(name) && added.some((a) => name === a || name.startsWith(`${a}.`))) continue;
+    token(file, name, decls.has(name) ? name : undefined, "no module of the new core declares this connection");
   }
   const modules = join(dir, "modules");
   for (const name of existsSync(modules) ? readdirSync(modules).sort() : []) {
@@ -117,12 +129,9 @@ function signins(dir: string, port: CredentialsPort): { found: Found[]; unmapped
   if (existsSync(join(dir, SLACK))) {
     const s = readJson(dir, SLACK, SlackWorkspaces);
     if (isBad(s)) unmapped.push({ file: SLACK, why: s.bad });
-    else {
-      const teams = Object.keys(s.workspaces).sort((a, b) => Number(b === s.primary) - Number(a === s.primary) || a.localeCompare(b));
-      teams.forEach((team, i) => {
-        const t = s.workspaces[team];
-        if (t) found.push({ file: SLACK, legacy: "slack", connection: "slack", account: i === 0 ? CARRIED_ACCOUNT : accountName(team), token: t });
-      });
+    else for (const [team, account] of slackAccounts(dir)) {
+      const t = s.workspaces[team];
+      if (t) found.push({ file: SLACK, legacy: "slack", legacyAccount: team, connection: "slack", account, token: t });
     }
   }
   if (existsSync(join(dir, GOOGLE))) {
@@ -130,51 +139,76 @@ function signins(dir: string, port: CredentialsPort): { found: Found[]; unmapped
     const endpoint = oauthOf(port.decl("google_workspace"))?.endpoints?.token;
     if (isBad(g)) unmapped.push({ file: GOOGLE, why: g.bad });
     else {
-      const emails = Object.keys(g.accounts).sort((a, b) => Number(b === g.primary) - Number(a === g.primary) || a.localeCompare(b));
-      emails.forEach((email, i) => {
-        const a = g.accounts[email];
-        const client = a?.client_id ?? g.client_id;
-        if (!a || !client || !endpoint) return void unmapped.push({ file: `${GOOGLE} (${email})`, why: "no OAuth client to refresh it with" });
-        const secret = a.client_secret ?? g.client_secret;
-        // Legacy keeps no access token: an expired placeholder, so the first use after the commit point refreshes it.
-        found.push({ file: GOOGLE, legacy: "google_workspace", connection: "google_workspace", account: i === 0 ? CARRIED_ACCOUNT : accountName(email), token: { access_token: "-", expires_at: 0, refresh_token: a.refresh_token, scope: a.scopes.join(" "), client_id: client, ...(secret ? { client_secret: secret } : {}), token_endpoint: endpoint } });
-      });
+      // Legacy's client precedence (its loadAccounts): a pasted client overrides the file's own; an account's own client goes with its own secret.
+      const pasted = text(dir, "google_client_id");
+      const top = pasted ? { id: pasted, secret: text(dir, "google_client_secret") } : { id: g.client_id, secret: g.client_secret };
+      const accounts = g.accounts ?? (g.refresh_token ? { default: { refresh_token: g.refresh_token, scopes: [] } } : {});
+      const emails = Object.keys(accounts).sort((a, b) => Number(b === g.primary) - Number(a === g.primary) || byCode(a, b));
+      for (const [email, account] of accountNames(emails)) {
+        const a = accounts[email];
+        const client = a?.client_id ? { id: a.client_id, secret: a.client_secret } : top;
+        if (!a || !client.id || !endpoint) {
+          unmapped.push({ file: `${GOOGLE} (${email})`, why: "no OAuth client to refresh it with" });
+          continue;
+        }
+        // Legacy keeps no access token: one already expired, so the first use after the commit point refreshes it.
+        found.push({ file: GOOGLE, legacy: "google_workspace", legacyAccount: email, connection: "google_workspace", account, token: { access_token: "-", expires_at: 1, refresh_token: a.refresh_token, scope: a.scopes.join(" "), client_id: client.id, ...(client.secret ? { client_secret: client.secret } : {}), token_endpoint: endpoint } });
+      }
     }
   }
   return { found, unmapped };
 }
 
-/** Why a token legacy holds cannot be sent where the new connection points, or none. Only an RFC 8707 audience binds it. */
-function mismatch(t: LegacyToken, decl: Connection, b: Binding): string | undefined {
-  const oauth = oauthOf(decl);
-  if (!oauth || oauth.resource === false) return undefined;
-  const was = t.resource ?? (t.endpoint && URL.canParse(t.endpoint) ? new URL(t.endpoint).origin + new URL(t.endpoint).pathname : undefined);
-  if (!was || !b.resource) return undefined;
-  return was === b.resource ? undefined : `its sign-in is for ${was}; the new connection reads ${b.resource}`;
-}
-
-const SETTING = /^\$\{settings\.([A-Za-z0-9_.-]+)\}$/;
 /**
- * A connection whose address is one setting the install has not set: legacy kept that address in its vault under the
- * setting's own name (`glean_mcp_url`), which becomes the setting. Returns the setting's name when it is still unset.
+ * Why a token legacy holds cannot be sent where the new connection points, or none: an MCP connection's address, its RFC 8707
+ * audience and the tenant headers it was signed in under must all be the ones legacy used. An API base (`http`) is the
+ * vendor's own, so a token for it is the same token wherever legacy routed it.
  */
-async function fillAddress(ctx: StepCtx, port: CredentialsPort, dir: string, connection: string): Promise<string | undefined> {
-  const raw = [...port.manifests().values()].map((m) => m.connections?.[connection]).find(Boolean);
-  const key = raw?.transport.kind === "mcp" ? SETTING.exec(raw.transport.url)?.[1] : undefined;
-  if (!key || port.binding(connection).endpoint) return undefined;
-  const file = join(dir, key);
-  const value = existsSync(file) ? readFileSync(file, "utf8").trim() : "";
-  if (!URL.canParse(value)) return key;
-  if ((await saveIfDiffers(ctx, { kind: "setting", key }, value)) !== "saved") return key;
-  // The kernel's view of its settings follows the saved row a moment later.
-  for (let i = 0; i < 100 && !port.binding(connection).endpoint; i++) await Bun.sleep(100);
-  return port.binding(connection).endpoint ? undefined : key;
+function mismatch(t: LegacyToken, decl: Connection, b: Binding): string | undefined {
+  if (decl.transport.kind !== "mcp") return undefined;
+  if (t.endpoint && t.endpoint !== b.endpoint) return `its sign-in is for ${t.endpoint}; the new connection reads ${b.endpoint ?? "no address"}`;
+  const was = t.resource ?? (t.endpoint && URL.canParse(t.endpoint) ? new URL(t.endpoint).origin + new URL(t.endpoint).pathname : undefined);
+  if (oauthOf(decl)?.resource !== false && was && b.resource && was !== b.resource) return `its sign-in is for ${was}; the new connection reads ${b.resource}`;
+  if ((t.tenant ?? "") !== (b.tenant ?? "")) return "its sign-in was made under other tenant headers than the new connection sends";
+  return undefined;
 }
 
-/** Legacy connections whose own last state was signed out (`connection_state`, `<connection>:<cause>`): carried, and named to connect again. */
-async function signedOut(root: string): Promise<Map<string, string>> {
-  const rows = await withSqlite(root, ["data/kernel/kernel.db"], async (dbs) => dbs.get("data/kernel/kernel.db")?.rows(z.object({ key: z.string(), cause: z.string() }), "select key, cause from connection_state") ?? []);
-  return new Map(rows.map((r) => [r.key.slice(0, r.key.indexOf(":") < 0 ? undefined : r.key.indexOf(":")), r.cause]));
+const SETTING = /\$\{settings\.([A-Za-z0-9_.-]+)\}/g;
+/** The settings a connection's address and headers still wait on, as the kernel holds it now. */
+const waitingOn = (decl: Connection | undefined): string[] => {
+  const t = decl?.transport;
+  const texts = t?.kind === "mcp" ? [t.url, ...Object.values(t.headers ?? {})] : t?.kind === "http" ? [t.base] : [];
+  return [...new Set(texts.flatMap((x) => [...x.matchAll(SETTING)].map((m) => m[1] ?? "")))];
+};
+
+/**
+ * A connection whose address or tenant header is a setting the install has not set: legacy kept that value in its vault
+ * under the setting's own name (`glean_mcp_url`, `grafana_url`), which becomes the setting. Returns the settings still unset.
+ */
+async function fillSettings(ctx: StepCtx, port: CredentialsPort, dir: string, connection: string): Promise<string[]> {
+  for (const key of waitingOn(port.decl(connection))) {
+    const value = text(dir, key);
+    if (value) await saveIfDiffers(ctx, { kind: "setting", key }, value);
+  }
+  // The kernel's view of its settings follows a saved row a moment later.
+  for (let i = 0; i < 100 && waitingOn(port.decl(connection)).length; i++) await Bun.sleep(100);
+  return waitingOn(port.decl(connection));
+}
+
+/** The connections the owner added in legacy, by name. */
+async function addedConnections(root: string): Promise<string[]> {
+  return withSqlite(root, ["data/kernel/kernel.db"], async (dbs) => {
+    const db = dbs.get("data/kernel/kernel.db");
+    return db?.tables().includes("listed_connections") ? db.rows(z.object({ name: z.string() }), "select name from listed_connections order by name").map((r) => r.name) : [];
+  });
+}
+
+/** Legacy's own sign-out causes (`connection_state`, keyed `<connection>:<cause>[:…]`); its other causes (a scope, SSO) leave the sign-in standing. */
+const SIGNED_OUT = ["expired", "not_connected"];
+/** The sign-outs legacy itself recorded, per connection and account (`""`: every account of it). */
+async function signedOut(root: string): Promise<{ connection: string; account: string; cause: string }[]> {
+  const rows = await withSqlite(root, ["data/kernel/kernel.db"], async (dbs) => dbs.get("data/kernel/kernel.db")?.rows(z.object({ key: z.string(), cause: z.string(), account: z.string() }), "select key, cause, account from connection_state") ?? []);
+  return rows.filter((r) => SIGNED_OUT.includes(r.cause)).map((r) => ({ connection: r.key.split(":")[0] ?? "", account: r.account, cause: r.cause }));
 }
 
 /** The connections of a module that sign with one of its keys (a key header or a path token). */
@@ -208,6 +242,11 @@ export async function importCredentials(ctx: StepCtx): Promise<Counts> {
       const value = readFileSync(path, "utf8").trim();
       if (!value) continue;
       counts.legacy++;
+      // Saved by an earlier run of this stage: saving again would log the connection's sign-in a second time.
+      if (ctx.vault?.get(`secrets/${module}/${name}`) === value) {
+        counts.imported++;
+        continue;
+      }
       const r = await port.saveSecret(module, name, value);
       if (!("ok" in r)) {
         drop("refused");
@@ -220,7 +259,11 @@ export async function importCredentials(ctx: StepCtx): Promise<Counts> {
     }
   }
 
-  const { found, unmapped } = signins(dir, port);
+  // The connections the owner added in legacy (`listed_connections`) are its own definitions, which the new core does not read:
+  // each is named to add again, whatever it signed in with.
+  const added = await addedConnections(ctx.src.root);
+  for (const a of added) await list("connection", a, "a connection you added yourself in legacy: add it again in Settings → Connections");
+  const { found, unmapped } = signins(dir, port, added);
   for (const u of unmapped) (counts.legacy++, drop("no connection"), await list("connection", u.file, u.why));
   const out = await signedOut(ctx.src.root);
   for (const f of found) {
@@ -232,11 +275,11 @@ export async function importCredentials(ctx: StepCtx): Promise<Counts> {
       await list("connection", ref, "its module is not enabled in the new core: enable it and connect it");
       continue;
     }
-    const unset = await fillAddress(ctx, port, dir, f.connection);
+    const unset = await fillSettings(ctx, port, dir, f.connection);
     const b = port.binding(f.connection);
-    if (unset || !b.endpoint) {
+    if (unset.length || !b.endpoint) {
       drop("no address");
-      await list("connection", ref, `legacy kept no address for it, and the new connection reads one from the setting ${unset ?? "its address"}: set it and connect again`);
+      await list("connection", ref, `legacy kept no value for the setting ${unset.join(", ") || "of its address"}, which the new connection reads: set it and connect again`);
       continue;
     }
     const wrong = mismatch(f.token, decl, b);
@@ -256,14 +299,24 @@ export async function importCredentials(ctx: StepCtx): Promise<Counts> {
       ...(t.token_endpoint ? { token_endpoint: t.token_endpoint } : {}),
       ...(t.issuer ? { issuer: t.issuer } : {}),
     };
-    if (!(await port.put(f.connection, f.account, token))) {
+    // Saved by an earlier run of this stage (the same pair, still bound): saving again would log a second sign-in.
+    const have = ctx.vault?.get(`${connectionDir(ctx.ws, f.connection)}/${f.account}.json`);
+    const same = (() => {
+      try {
+        const h = have ? StoredToken.safeParse(JSON.parse(have)) : undefined;
+        return h?.success === true && h.data.access_token === token.access_token && h.data.refresh_token === token.refresh_token && h.data.endpoint === b.endpoint;
+      } catch {
+        return false;
+      }
+    })();
+    if (!same && !(await port.put(f.connection, f.account, token))) {
       drop("refused");
       await list("connection", ref, "the new core did not take its sign-in: connect it again");
       continue;
     }
     counts.imported++;
     await carried(ctx, `${f.file}#${f.account}`, ref);
-    const cause = out.get(f.legacy);
+    const cause = out.find((o) => o.connection === f.legacy && (o.account === "" || o.account === f.legacyAccount))?.cause;
     if (cause) await list("connection", ref, `legacy itself had it signed out (${cause}): carried as it was; connect it again`);
   }
   return counts;
@@ -329,14 +382,17 @@ export async function carriedStates(d: { store: StepCtx["store"]; ws: StepCtx["w
 
 /** The module host as the credentials step uses it. */
 export function hostCredentials(host: {
-  registry: { modules: Map<string, { manifest: Manifest }>; ownerOf(connection: string): { manifest: Manifest } | undefined };
+  registry: { modules: Map<string, { manifest: Manifest; tier: string }>; ownerOf(connection: string): { manifest: Manifest; tier: string } | undefined };
   credentials: { put(connection: string, account: string, token: StoredToken): Promise<boolean>; binding(connection: string): Binding };
   saveSecret(module: string, name: string, value: string): Promise<{ ok: true } | { kind: "refused"; why: string }>;
   readOwner(c: { connection: string; tool: string; args: unknown }): Promise<{ kind: string; error?: string; why?: string; code?: string }>;
 }): CredentialsPort {
+  // Only the release's own modules: legacy's vault names are flat, and a local or third-party module declaring the same name
+  // never gets the value legacy kept for its own connection.
+  const official = <M extends { tier: string }>(m: M | undefined): M | undefined => (m?.tier === "official" ? m : undefined);
   return {
-    manifests: () => new Map([...host.registry.modules].map(([name, m]) => [name, m.manifest])),
-    decl: (connection) => host.registry.ownerOf(connection)?.manifest.connections?.[connection],
+    manifests: () => new Map([...host.registry.modules].filter(([, m]) => official(m)).map(([name, m]) => [name, m.manifest])),
+    decl: (connection) => official(host.registry.ownerOf(connection))?.manifest.connections?.[connection],
     binding: (connection) => host.credentials.binding(connection),
     put: (connection, account, token) => host.credentials.put(connection, account, token),
     saveSecret: (module, name, value) => host.saveSecret(module, name, value),

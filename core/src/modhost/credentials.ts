@@ -49,7 +49,7 @@ const lockKey = (ws: WorkspaceId, ...parts: string[]) => `core.credentials:${ws}
 const lock = (tx: Tx, key: string) => tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [key]);
 const Row = z.object({ account: z.string(), is_default: z.boolean() });
 
-export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault; registry: Registry; net: NetPolicy }): CredentialStore {
+export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault; registry: Registry; net: NetPolicy; held?: () => boolean }): CredentialStore {
   const tokenPath = (connection: string, account: string) => `${connectionDir(d.ws, connection)}/${account}.json`;
   const connOf = (connection: string): Connection | undefined => d.registry.ownerOf(connection)?.manifest.connections?.[connection];
   const authOf = (c: Connection) => (c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none");
@@ -198,9 +198,14 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     if (!name) return undefined;
     let t = read(connection, name);
     if (!t || !bound(connection, t)) return undefined;
-    if ("oauth" in auth) {
-      if (t.expires_at && t.expires_at - REFRESH_AHEAD_MS <= Date.now()) t = await refreshOnce(connection, name);
-      if (!t) return undefined;
+    if ("oauth" in auth && t.expires_at && t.expires_at - REFRESH_AHEAD_MS <= Date.now()) {
+      // Held: the token serves until it runs out, and nothing refreshes it until the kernel opens.
+      if (d.held?.()) {
+        if (t.expires_at <= Date.now()) return undefined;
+      } else {
+        t = await refreshOnce(connection, name);
+        if (!t) return undefined;
+      }
     }
     const kind = "oauth" in auth ? "bearer" : "path_token" in auth ? "path_token" : "header";
     return { kind, value: t.access_token, account: name, scopes: t.scope ? t.scope.split(/[\s,]+/).filter(Boolean) : [], ...(t.expires_at ? { expiresAt: new Date(t.expires_at) } : {}) };

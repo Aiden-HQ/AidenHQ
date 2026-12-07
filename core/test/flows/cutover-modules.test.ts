@@ -201,7 +201,7 @@ describe("cutover module imports", () => {
     expect(String(rep[0]?.why)).toContain("owed by the Maintainer port");
   });
 
-  test("the Slack store: the pairing is the core's, the rest is staged for the Slack module", async () => {
+  test("the Slack store is staged whole for the Slack module, the owner's pairing with it (for the DM it was made in)", async () => {
     const SLACK = "data/modules/slack/slack-live/slack-live.sqlite";
     const s = await setup(RESULT, [SLACK]);
     s.mini.insert(SLACK, "pair_owner", { id: 1, user_id: "U0OWNER", channel: "D1", paired_at: 1 });
@@ -224,9 +224,8 @@ describe("cutover module imports", () => {
       },
     };
     await importModuleStores(s.ctx);
-    // The module never sees the owner's pairing: that table is the core's.
     expect(tables).toContain("kv");
-    expect(tables).not.toContain("pair_owner");
+    expect(tables).toContain("pair_owner");
   });
 
   test("work a module's backlog needs is filed on its event routine as an external input of its own routine", async () => {

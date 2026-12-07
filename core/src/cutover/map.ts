@@ -109,8 +109,9 @@ export const STORES: Record<string, Record<string, Fate>> = {
   // `kv` holds the notifier's bookkeeping and its unread digest entries: those are carried as notices (importObligations), the rest dropped.
   "data/modules/owner-channel/notify/notify.sqlite": { told: HISTORY, kv: imp("obligations"), waiting: imp("obligations") },
   "data/modules/dispatch/dispatch/dispatch.sqlite": allOf(["delivered", "escalated", "greeted", "seen", "stopped", "summarized", "turns"], mod("dispatch")),
-  // The owner's pairing is the core's (`pairings`); the rest is the Slack module's, owed by its port (OWED_BY_PORT).
-  "data/modules/slack/slack-live/slack-live.sqlite": { pair_owner: imp("identity"), ...allOf(["events", "kv", "notify_sent", "outbox", "pair_codes", "pair_events", "pair_wrong", "thread", "urgent_dms"], mod("slack")) },
+  // The Slack module's whole store: the owner's pairing is read by the core's own step (`pairings`) too, and the module
+  // carries the command DM it was made in.
+  "data/modules/slack/slack-live/slack-live.sqlite": allOf(["events", "kv", "notify_sent", "outbox", "pair_codes", "pair_events", "pair_owner", "pair_wrong", "thread", "urgent_dms"], mod("slack")),
   "data/modules/owner-channel/slack-live/slack-live.sqlite": {
     events: drop("the old Slack bot's inbound queue; its events were forwarded to the kernel's event log, which the cutover carries"),
     kv: drop("the old bot's socket and offset bookkeeping; the new source starts its own"),

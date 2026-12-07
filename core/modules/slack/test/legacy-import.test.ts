@@ -35,6 +35,7 @@ test("the legacy slack-live store: bindings and notes carry, owed events are owe
   mini.insert(SLACK_DB, "kv", { k: "mem:C0GONE001", v: JSON.stringify({ note: "old", revision: 1, updated_at: 1, provenance: "" }) });
   mini.insert(SLACK_DB, "kv", { k: "1701000000.000100", v: "1" });
   mini.insert(SLACK_DB, "pair_codes", { hash: "h", expires_at: 1 });
+  mini.insert(SLACK_DB, "pair_owner", { id: 1, user_id: "UOWNER", channel: "D0OWNER", paired_at: 1 });
   const ada = "11111111-1111-4111-8111-111111111111";
   const run = () => legacyInvoke(h!, "slack", mini.root, [SLACK_DB], { keys: { ada } });
   for (let i = 0; i < 2; i++) {
@@ -45,7 +46,7 @@ test("the legacy slack-live store: bindings and notes carry, owed events are owe
       { legacyRef: "1", key: "outbox:Ev1", state: "outbox", file: SLACK_DB },
       { legacyRef: "replay:Ev3", key: "outbox:Ev3", state: "kv.replay", file: SLACK_DB },
     ]);
-    expect(v.counts).toEqual({ bindings: 1, channel_memory: 1 });
+    expect(v.counts).toEqual({ bindings: 1, channel_memory: 1, owner_dm: 1 });
     const why = v.dropped.map((d) => `${d.table}: ${d.why}`).sort();
     expect(why).toEqual([
       "kv.bind: 1 rows: a binding to a channel or agent the new core does not have",
@@ -57,6 +58,7 @@ test("the legacy slack-live store: bindings and notes carry, owed events are owe
   }
   const rows = await h.db.owner.pool.query("select channel, agent::text from mod_slack.bindings");
   expect(rows.rows).toEqual([{ channel: "C0BOUND01", agent: ada }]);
+  expect((await h.db.owner.pool.query("select owner, channel from mod_slack.owner_dm")).rows).toEqual([{ owner: "UOWNER", channel: "D0OWNER" }]);
   const notes = await h.db.owner.pool.query("select channel, note, revision, updated_at, task from mod_slack.channel_memory");
   expect(notes.rows).toEqual([{ channel: "C0BOUND01", note: "launch on Friday", revision: 3, updated_at: new Date("2026-11-20T10:00:00Z"), task: null }]);
 });

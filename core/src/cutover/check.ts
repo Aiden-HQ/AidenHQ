@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Manifest } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { census } from "./census.ts";
-import { deriveConnections } from "./connections.ts";
+import { deriveConnections, type Connections } from "./connections.ts";
 import { checkRelease } from "./decide.ts";
 import { eventScopes } from "./events.ts";
 import { legacyOwner } from "./identity.ts";
@@ -12,14 +12,6 @@ import { LEGACY_RELEASE } from "./map.ts";
 
 // `aidenhq import --check` (plan p8 Task 9, `checked`): the importer's own verdict on a legacy install, read only, before
 // the cutover changes anything. Each problem names what stops the cutover.
-
-/** Each legacy event connection's new source and account (legacy events carry no account): derived from the manifests, an entry of the operator's `--connections` file overriding it. */
-export const Connections = z.record(z.string(), z.object({ source: z.string().min(1), account: z.string().min(1) }));
-export type Connections = z.infer<typeof Connections>;
-
-export function readConnections(path: string): Connections {
-  return Connections.parse(JSON.parse(readFileSync(path, "utf8")));
-}
 
 const SHA = /^[0-9a-f]{40}$/;
 /** The legacy release as the install records it: the product sha its last apply checked out (`data/applied-product`). */

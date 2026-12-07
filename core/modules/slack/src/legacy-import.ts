@@ -1,7 +1,7 @@
 // Slack's cutover import (phase 8 Task 7): the legacy slack-live store. Channel bindings (`bind:`) and channel notes (`mem:`)
-// carry into `bindings` and `channel_memory`; what the old process still owed the kernel's log (an unsent outbox row, a `replay:`
-// not attested yet) is owed once per event id; everything else is listed with why. The owner's pairing (`pair_owner`) is the
-// core's own step. A re-run writes nothing new and returns the same result.
+// carry into `bindings` and `channel_memory`, and the DM the owner paired in into `owner_dm` (the pairing itself is the core's own
+// step); what the old process still owed the kernel's log (an unsent outbox row, a `replay:` not attested yet) is owed once per
+// event id; everything else is listed with why. A re-run writes nothing new and returns the same result.
 import { legacyImport, legacyTime, z, type LegacyResult } from "@aidenhq/core-sdk";
 
 export const SLACK_DB = "data/modules/slack/slack-live/slack-live.sqlite";
@@ -46,6 +46,12 @@ export default legacyImport("slack", async (run) => {
     for (const r of src.rows("select seq, payload from outbox where target = 'kernel' and dead = 0 order by seq")) owe(String(r.seq), Event.parse(JSON.parse(String(r.payload))).id, "outbox");
     const [n] = src.rows("select count(*) as n from outbox where not (target = 'kernel' and dead = 0)");
     if (Number(n?.n)) dropped.push({ table: "outbox", why: `${Number(n?.n)} rows: given up by legacy itself (dead) or not for the kernel's log` });
+  }
+  // The owner's command DM: owner notices go there.
+  const [paired] = src.has("pair_owner") ? src.rows("select user_id, channel from pair_owner where id = 1") : [];
+  if (paired?.user_id && paired.channel) {
+    await run.db.query("insert into owner_dm (owner, channel) values ($1, $2) on conflict (owner) do nothing", [String(paired.user_id), String(paired.channel)]);
+    counts.owner_dm = 1;
   }
   const bound = new Map<string, string>();
   const notes: { channel: string; m: z.infer<typeof Memory> }[] = [];

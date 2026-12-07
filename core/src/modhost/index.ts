@@ -38,7 +38,7 @@ export { adapterClient, adapterKeys, mcpCall, type AdapterAt, type AdapterCall, 
 export { ADDED_CALLBACK, ADDED_MODULE, ADDED_NAME, propose, type Added, type AddedAuth, type AddedDef, type AddedRow, type AddedSecrets, type AddedTool, type DraftTest } from "./added.ts";
 export { appSchema, appSources, appTokenSecret, mountAppCalls, type AppCaller, type AppCalls, type Apps } from "./apps.ts";
 export { appUrl, createGate, gateSecret, gateTable, identityKeys, whoIs, GATE_HEADER, type Gate, type GateDeps, type GateTable } from "./gate.ts";
-export { connectionDir, type Credential, type CredentialStore } from "./credentials.ts";
+export { connectionDir, credentialStore, type Credential, type CredentialStore } from "./credentials.ts";
 export type { AppMint } from "./app-account.ts";
 export { canRefresh, StoredToken } from "./oauth.ts";
 export { hostMatches, type Credentials } from "./host-api.ts";
@@ -75,6 +75,9 @@ export type ModuleHostOpts = {
   // The board's https address, if it has one: where a sign-in's vendor may return (route.ts).
   board?: string;
   net?: NetPolicy;
+  // While the kernel is held (a cutover or an upgrade before its commit point), no sign-in is refreshed: a vendor that rotates
+  // its refresh token would sign out the install that still owns it.
+  held?: () => boolean;
   livenessMs?: number;
   // The foreign-runtime adapters' client (Task 8); absent, adapter writes fail before anything is sent.
   adapter?: Executor & { account?(connection: string): Promise<string | undefined>; read?(connection: string, tool: string, args: unknown, timeoutMs?: number): Promise<{ ok: true; result: unknown } | { ok: false; error: string }>; pair?: AdapterPairing };
@@ -508,7 +511,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
 
   const net = o.net ?? netPolicy();
   // The kernel's store; a caller's own headers port, when given, is what every vendor call signs with.
-  const creds = credentialStore({ store, ws: o.ws, vault: o.vault, registry, net });
+  const creds = credentialStore({ store, ws: o.ws, vault: o.vault, registry, net, ...(o.held ? { held: o.held } : {}) });
   // A connection whose saved accounts no longer fit its destination (a setting or a new revision moved its endpoint or
   // tenant) can't be used: the status record says so, so every surface shows the reconnect. One signed out only for
   // that is connected again once its accounts fit once more.

@@ -13,12 +13,12 @@ export { hostImports, importModuleStores, legacyImportOp, registerLegacyImport }
 export { askKernel, controlSocket, credentialsCheck, ImportRequest, kernelRunDir, runStage, serveCutover, signinCheck, type ControlDeps } from "./control.ts";
 export { stageCopy } from "./copy.ts";
 export { accountsLive, postReport } from "./finish.ts";
-export type { ModuleImports } from "./step.ts";
+export type { CredentialsPort, ModuleImports } from "./step.ts";
 export { importSourceState, type SourceScopeState, type SourceState } from "./cursors.ts";
 export { translateOffset, type SeqMap } from "./decide.ts";
-export { checkLegacy, Connections, connectionsFor, eventConnections, legacyRelease, readConnections } from "./check.ts";
-export { CarriedStates, hostCredentials, importCredentials, type CarriedState, type CredentialsPort } from "./credentials.ts";
-export { ADAPTER_ACCOUNT, BUILTIN_ACCOUNT, CARRIED_ACCOUNT, deriveConnections } from "./connections.ts";
+export { checkLegacy, connectionsFor, eventConnections, legacyRelease } from "./check.ts";
+export { CarriedStates, hostCredentials, importCredentials, type CarriedState } from "./credentials.ts";
+export { ADAPTER_ACCOUNT, BUILTIN_ACCOUNT, CARRIED_ACCOUNT, Connections, deriveConnections, readConnections } from "./connections.ts";
 export { bundledManifests, modulesDir } from "./manifests.ts";
 export { importRuns, JOB_STATES, RUN_DAYS, runCutoff, transcript } from "./runs.ts";
 export { importVault, LEGACY_VAPID } from "./vault.ts";

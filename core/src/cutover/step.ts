@@ -3,7 +3,8 @@ import type { Settings } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
 import type { WorkDeps } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
-import type { CredentialsPort } from "./credentials.ts";
+import type { Connection, Manifest } from "@aidenhq/core-sdk";
+import type { StoredToken } from "../modhost/index.ts";
 import type { LegacySources } from "./legacy.ts";
 
 // The shape every import step shares, apart from the entry so the steps and the entry import it without a cycle.
@@ -38,3 +39,23 @@ export type StepCtx = { store: Store; owner: Store; ws: WorkspaceId; src: Legacy
  */
 export type ExtraCtx = { runnerLogs?: string; legacyVault?: string; vault?: { get(name: string): string | undefined; put(name: string, value: string): void }; credentials?: CredentialsPort };
 export type ImportStep = { name: string; stage: Stage; run(ctx: StepCtx): Promise<Counts> };
+
+/** What the import needs of the held kernel's module host. */
+export type CredentialsPort = {
+  /** Every loaded module's manifest, by name. */
+  manifests(): Map<string, Manifest>;
+  /** The connection as the kernel holds it now (its address with the settings put in), or none when no loaded module serves it. */
+  decl(connection: string): Connection | undefined;
+  /** The destination a token for this connection is bound to (`credentials.put` stamps it). */
+  binding(connection: string): Binding;
+  put(connection: string, account: string, token: StoredToken): Promise<boolean>;
+  saveSecret(module: string, name: string, value: string): Promise<{ ok: true } | { kind: "refused"; why: string }>;
+  /**
+   * The connection's declared health read, as the owner's own read; never reached for a token about to expire. `skipped` when
+   * the kernel did not send it (the tool not listed yet while held, a transport its client does not read): only a vendor's
+   * answer is a failure.
+   */
+  probe(connection: string, tool: string, args: unknown): Promise<{ kind: "ok" | "skipped" | "failed"; why?: string }>;
+};
+export type Binding = Pick<StoredToken, "endpoint" | "resource" | "tenant" | "auth">;
+

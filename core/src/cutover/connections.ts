@@ -1,8 +1,17 @@
+import { readFileSync } from "node:fs";
 import type { Manifest } from "@aidenhq/core-sdk";
-import type { Connections } from "./check.ts";
+import { z } from "zod";
 
 // The connections map (each legacy event, summons or scope connection → the new core's source and account), derived from the
 // new manifests: legacy's connection names are the new ones. The operator's `--connections` file overrides an entry.
+
+/** Each legacy event connection's new source and account (legacy events carry no account): derived from the manifests, an entry of the operator's `--connections` file overriding it. */
+export const Connections = z.record(z.string(), z.object({ source: z.string().min(1), account: z.string().min(1) }));
+export type Connections = z.infer<typeof Connections>;
+
+export function readConnections(path: string): Connections {
+  return Connections.parse(JSON.parse(readFileSync(path, "utf8")));
+}
 
 /** The account the cutover carries a connection's sign-in under, and a worker connection's built-in account. */
 export const CARRIED_ACCOUNT = "default";

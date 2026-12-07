@@ -1,9 +1,7 @@
 import { parseManifest, type Manifest } from "@aidenhq/core-sdk";
 import type { CredentialsPort } from "../src/cutover/index.ts";
 import type { WorkspaceId } from "../src/kinds/index.ts";
-import { credentialStore } from "../src/modhost/credentials.ts";
-import { pasteableSecrets, type Registry } from "../src/modhost/index.ts";
-import type { NetPolicy } from "../src/modhost/netpolicy.ts";
+import { credentialStore, pasteableSecrets, type NetPolicy, type Registry } from "../src/modhost/index.ts";
 import type { Store } from "../src/store/index.ts";
 
 // The module host as the cutover's credentials step sees it, for the cutover world: the real credential store (its binding,
@@ -22,7 +20,7 @@ export function manifestOf(yaml: string): Manifest {
   return p.manifest;
 }
 
-export async function credentialsPort(d: { store: Store; ws: WorkspaceId; vault: TestVault; manifests: Manifest[]; settings?: Map<string, unknown>; probe?: (connection: string) => { kind: "ok" | "skipped" | "failed"; why?: string } }): Promise<CredentialsPort & { probes: string[] }> {
+export async function credentialsPort(d: { store: Store; ws: WorkspaceId; vault: TestVault; manifests: Manifest[]; settings?: Map<string, unknown>; held?: () => boolean; net?: NetPolicy; probe?: (connection: string) => { kind: "ok" | "skipped" | "failed"; why?: string } }): Promise<CredentialsPort & { probes: string[]; get(connection: string): Promise<unknown> }> {
   const modules = new Map(d.manifests.map((m) => [m.name, { manifest: m }]));
   // The registry's view: an MCP address's `${settings.x}` replaced by the setting's value, as the kernel's loader does.
   const sub = (m: Manifest): Manifest => ({
@@ -32,8 +30,8 @@ export async function credentialsPort(d: { store: Store; ws: WorkspaceId; vault:
     ),
   });
   const ownerOf = (c: string) => [...modules.values()].map((m) => ({ manifest: sub(m.manifest) })).find((m) => m.manifest.connections?.[c]);
-  // as: the credential store reads only `ownerOf` of the registry and never the network for a save.
-  const creds = credentialStore({ store: d.store, ws: d.ws, vault: d.vault, registry: { ownerOf, modules } as unknown as Registry, net: {} as NetPolicy });
+  // as: the credential store reads only `ownerOf` of the registry, and the network only for a refresh (a test hands its own).
+  const creds = credentialStore({ store: d.store, ws: d.ws, vault: d.vault, registry: { ownerOf, modules } as unknown as Registry, net: d.net ?? ({} as NetPolicy), ...(d.held ? { held: d.held } : {}) });
   for (const m of d.manifests) {
     await d.store.pool.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, $2, 'official', 'd', 'loaded') on conflict do nothing", [d.ws, m.name]);
     for (const c of Object.keys(m.connections ?? {})) await d.store.pool.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, $2, $3, '{}', 'needs_connect') on conflict do nothing", [d.ws, c, m.name]);
@@ -41,6 +39,7 @@ export async function credentialsPort(d: { store: Store; ws: WorkspaceId; vault:
   const probes: string[] = [];
   return {
     probes,
+    get: (c) => creds.get(c),
     manifests: () => new Map(d.manifests.map((m) => [m.name, m])),
     decl: (c) => ownerOf(c)?.manifest.connections?.[c],
     binding: (c) => creds.binding(c),

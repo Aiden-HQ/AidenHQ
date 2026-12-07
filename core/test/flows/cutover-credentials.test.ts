@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { connectionsFor, credentialsCheck, importLegacy, verifyImport } from "../../src/cutover/index.ts";
-import { connectionDir } from "../../src/modhost/index.ts";
+import { connectionDir, type NetPolicy } from "../../src/modhost/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { credentialsPort, manifestOf } from "../cutover-credentials.ts";
 import { importedWorld, KERNEL, type Imported } from "../cutover-world.ts";
@@ -99,7 +99,8 @@ async function carry(o: { probe?: (c: string) => { kind: "ok" | "skipped" | "fai
   file("modules/connections/glean/token.json", token({ endpoint: "https://co.glean.example/mcp/default" }));
   file("modules/connections/aianalytics.1/token.json", token());
   file("modules/slack/workspaces.json", JSON.stringify({ primary: "T2", workspaces: { T1: JSON.parse(token({ team_id: "T1" })), T2: JSON.parse(token({ team_id: "T2" })) } }));
-  file("modules/google/google_oauth.json", JSON.stringify({ client_id: "g-client", client_secret: `gs-${SECRET}`, primary: "a@x.test", accounts: { "a@x.test": { refresh_token: `g1-${SECRET}`, scopes: ["s1", "s2"] }, "b@x.test": { refresh_token: `g2-${SECRET}`, scopes: [] } } }));
+  // Two addresses that name the same account letters get distinct accounts; the file's own client is overridden by the pasted one.
+  file("modules/google/google_oauth.json", JSON.stringify({ client_id: "stale-client", primary: "a@x.test", accounts: { "a@x.test": { refresh_token: `g1-${SECRET}`, scopes: ["s1", "s2"] }, "b+x@x.test": { refresh_token: `g2-${SECRET}`, scopes: [] }, "b-x@x.test": { refresh_token: `g3-${SECRET}`, scopes: [], client_id: "own-client" } } }));
   file("google_client_id", "g-client\n");
   file("google_client_secret", `gs-${SECRET}\n`);
   file("slack_live_bot_token", `xoxb-${SECRET}\n`);
@@ -108,6 +109,10 @@ async function carry(o: { probe?: (c: string) => { kind: "ok" | "skipped" | "fai
   file("paperclip_board_key", `internal-${SECRET}`);
   // Legacy had Google signed out itself.
   i.mini.insert(KERNEL, "connection_state", { key: "google_workspace:expired", module: "google", cause: "expired", account: "", detail: "x", url: null, since: 1, told: 0 });
+  // A scope problem on Notion is not a sign-out.
+  i.mini.insert(KERNEL, "connection_state", { key: "notion:scope:x", module: "notion", cause: "scope", account: "", detail: "x", url: null, since: 1, told: 0 });
+  // The connection the owner added in legacy.
+  i.mini.insert(KERNEL, "listed_connections", { name: "aianalytics", def: "{}", revision: 1, updated_at: "2026-11-01T00:00:00Z" });
   const port = await credentialsPort({ store: i.w.core.store, ws: i.w.ws, vault: i.vault, manifests: [NOTION, LINEAR, GLEAN, SLACK, GOOGLE], ...(o.probe ? { probe: o.probe } : {}) });
   const run = () => importLegacy(i.w.core.store, i.owner, i.src, "tail", { now: () => new Date(), settings: createSettings(i.w.core.store, NO_MODULES), only: ["credentials"], legacyVault: dir, vault: i.vault, credentials: port });
   return { i, port, run };
@@ -121,7 +126,8 @@ describe("carrying legacy's sign-ins", () => {
     const { i, run } = await carry();
     await run();
     expect(await i.q("select connection, account, is_default from core.connection_accounts where connection <> 'chat' order by 1, 2")).toEqual([
-      { connection: "google_workspace", account: "b-x.test", is_default: false },
+      { connection: "google_workspace", account: "b-x-x.test", is_default: false },
+      { connection: "google_workspace", account: "b-x-x.test-2", is_default: false },
       { connection: "google_workspace", account: "default", is_default: true },
       { connection: "notion", account: "default", is_default: true },
       { connection: "slack", account: "default", is_default: true },
@@ -133,23 +139,31 @@ describe("carrying legacy's sign-ins", () => {
     // Slack's primary workspace is the default account.
     expect(tokenOf(i, "slack", "default")?.refresh_token).toBe(`rt-${SECRET}`);
     // Google keeps no access token: an expired one the first use refreshes, with the client it signed in with.
-    expect(tokenOf(i, "google_workspace", "default")).toMatchObject({ access_token: "-", expires_at: 0, refresh_token: `g1-${SECRET}`, scope: "s1 s2", client_id: "g-client", client_secret: `gs-${SECRET}`, token_endpoint: "https://oauth2.example/token", endpoint: "https://www.googleapis.example" });
+    expect(tokenOf(i, "google_workspace", "default")).toMatchObject({ access_token: "-", expires_at: 1, refresh_token: `g1-${SECRET}`, scope: "s1 s2", client_id: "g-client", client_secret: `gs-${SECRET}`, token_endpoint: "https://oauth2.example/token", endpoint: "https://www.googleapis.example" });
+    // An account's own client goes with its own (absent) secret, never the pasted one.
+    const own = tokenOf(i, "google_workspace", "b-x-x.test-2");
+    expect(own?.client_id).toBe("own-client");
+    expect(own?.client_secret).toBeUndefined();
     // Pasted keys under the module's names; a key header is the bot connection's sign-in too; an empty file is nothing.
     expect(i.vault.get("secrets/google/google_client_id")).toBe("g-client");
     expect(i.vault.get("secrets/slack/slack_live_bot_token")).toBe(`xoxb-${SECRET}`);
     expect(tokenOf(i, "slack_bot", "default")?.access_token).toBe(`xoxb-${SECRET}`);
     expect(i.vault.get("secrets/slack/slack_signing_secret")).toBeUndefined();
     expect(await i.q("select ref, why from cutover.report where kind = 'connection' order by ref")).toEqual([
-      { ref: "glean/default", why: "legacy kept no address for it, and the new connection reads one from the setting glean_mcp_url: set it and connect again" },
-      { ref: "google_workspace/b-x.test", why: "legacy itself had it signed out (expired): carried as it was; connect it again" },
+      { ref: "aianalytics", why: "a connection you added yourself in legacy: add it again in Settings → Connections" },
+      { ref: "glean/default", why: "legacy kept no value for the setting glean_mcp_url, which the new connection reads: set it and connect again" },
+      { ref: "google_workspace/b-x-x.test", why: "legacy itself had it signed out (expired): carried as it was; connect it again" },
+      { ref: "google_workspace/b-x-x.test-2", why: "legacy itself had it signed out (expired): carried as it was; connect it again" },
       { ref: "google_workspace/default", why: "legacy itself had it signed out (expired): carried as it was; connect it again" },
       { ref: "linear/default", why: "its sign-in is for https://old.linear.example/sse; the new connection reads https://mcp.linear.example/mcp: connect it again" },
-      { ref: "modules/connections/aianalytics.1/token.json", why: "a connection you added yourself in legacy: add it again in Settings → Connections" },
     ]);
-    // A second run changes nothing.
+    // A second run changes nothing, and logs no sign-in again.
     const before = [...i.vault.all.entries()].sort();
+    const signins = async () => (await i.q("select count(*)::int as n from events.log where kind = 'connection.account'"))[0]?.n;
+    const once = await signins();
     await run();
     expect([...i.vault.all.entries()].sort()).toEqual(before);
+    expect(await signins()).toBe(once);
     // No value surfaces in the report, the id map or the console.
     const rows = JSON.stringify(await i.q("select * from cutover.report union all select workspace_id, kind, legacy_id, new_id, 'tail', at from cutover.idmap"));
     expect(rows).not.toContain(SECRET);
@@ -164,7 +178,7 @@ describe("carrying legacy's sign-ins", () => {
     writeFileSync(join(dir, "modules/connections/notion/token.json"), `{"access_token": ${SECRET}`);
     const port = await credentialsPort({ store: i.w.core.store, ws: i.w.ws, vault: i.vault, manifests: [NOTION] });
     await importLegacy(i.w.core.store, i.owner, i.src, "tail", { now: () => new Date(), settings: createSettings(i.w.core.store, NO_MODULES), only: ["credentials"], legacyVault: dir, vault: i.vault, credentials: port });
-    expect(await i.q("select ref, why from cutover.report where kind = 'connection'")).toEqual([{ ref: "modules/connections/notion/token.json", why: "modules/connections/notion/token.json is not JSON" }]);
+    expect(await i.q("select ref, why from cutover.report where kind = 'connection' and ref like 'modules/%'")).toEqual([{ ref: "modules/connections/notion/token.json", why: "modules/connections/notion/token.json is not JSON" }]);
   });
 
   test("a connection whose address is an unset setting takes it from legacy's vault file of that name", async () => {
@@ -186,6 +200,28 @@ describe("carrying legacy's sign-ins", () => {
     expect(values.get("glean_mcp_url")).toBe("https://co.glean.example/mcp/default");
     expect(tokenOf(i, "glean", "default")).toMatchObject({ endpoint: "https://co.glean.example/mcp/default", resource: "https://co.glean.example/mcp/default" });
     expect(await i.q("select ref from cutover.report where kind = 'connection'")).toEqual([]);
+  });
+});
+
+describe("a held kernel", () => {
+  test("never refreshes a sign-in: a token about to expire serves as it is, an expired one reads as signed out", async () => {
+    open = await importedWorld();
+    const i = open;
+    let asked = 0;
+    // as: only `request` is reached, by a refresh, which a held kernel never makes.
+    const net = { allowHttp: false, resolve: async () => [], request: async () => (asked++, { status: 500, headers: {}, body: Buffer.from("") }) } as unknown as NetPolicy;
+    let held = true;
+    const port = await credentialsPort({ store: i.w.core.store, ws: i.w.ws, vault: i.vault, manifests: [NOTION], held: () => held, net });
+    const save = (expires: number) => port.put("notion", "default", { access_token: `at-${SECRET}`, refresh_token: "r", expires_at: expires, client_id: "c", token_endpoint: "https://t.example/token" });
+    await save(Date.now() + 30_000);
+    expect(await port.get("notion")).toMatchObject({ value: `at-${SECRET}` });
+    await save(Date.now() - 1000);
+    expect(await port.get("notion")).toBeUndefined();
+    expect(asked).toBe(0);
+    // Open, the same expired token is refreshed.
+    held = false;
+    await port.get("notion");
+    expect(asked).toBe(1);
   });
 });
 

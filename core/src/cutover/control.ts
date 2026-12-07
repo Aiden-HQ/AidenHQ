@@ -9,12 +9,13 @@ import type { Store } from "../store/index.ts";
 import type { WorkDeps } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
 import { connectionDir } from "../modhost/index.ts";
-import { connectionsFor, legacyRelease, readConnections } from "./check.ts";
-import { carriedStates, type CarriedState, type CredentialsPort } from "./credentials.ts";
+import { connectionsFor, legacyRelease } from "./check.ts";
+import { readConnections } from "./connections.ts";
+import { carriedStates, type CarriedState } from "./credentials.ts";
 import { checkRelease } from "./decide.ts";
 import { importLegacy } from "./import.ts";
 import { LEGACY_RELEASE } from "./map.ts";
-import type { ImportReport, ModuleImports } from "./step.ts";
+import type { CredentialsPort, ImportReport, ModuleImports } from "./step.ts";
 
 // The held kernel's cutover control: `aidenhq import --stage …` and `aidenhq signin-check`, run beside the kernel in its own
 // container, ask the kernel process over a Unix socket in its private run directory, because only that process holds the
