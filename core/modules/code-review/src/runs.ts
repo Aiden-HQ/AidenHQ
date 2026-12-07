@@ -179,7 +179,11 @@ export async function onCheckFinished(input: unknown, ctx: HostApi): Promise<(Ca
       // A replay returns what the first delivery did, but never a post whose outcome is already recorded (no second review).
       for (const x of Array.isArray(prior.effects) ? prior.effects.filter(isCall) : []) {
         const run = x.ref?.split(LINE)[0];
-        const settled = (x.tool === "github_pr_review" || x.tool === "github_pr_line_comment") && run !== undefined && (await ctx.db.tx(async (tx) => (await tx.query("select 1 from runs where id = $1 and posted = 'pending'", [run])).rowCount === 0));
+        // A setup request whose outcome the kernel already told (its slot is no longer `asking`) is not sent again.
+        const asked = x.tool === "pr_setup" && x.ref?.startsWith("setup:") ? x.ref.slice("setup:".length) : undefined;
+        const settled = asked !== undefined
+          ? await ctx.db.tx(async (tx) => (await tx.query("select 1 from setups where repo = $1 and answer <> 'asking'", [asked])).rowCount > 0)
+          : (x.tool === "github_pr_review" || x.tool === "github_pr_line_comment") && run !== undefined && (await ctx.db.tx(async (tx) => (await tx.query("select 1 from runs where id = $1 and posted = 'pending'", [run])).rowCount === 0));
         if (!settled) out.push(x);
       }
       continue;

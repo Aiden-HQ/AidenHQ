@@ -345,9 +345,14 @@ test("a deepsec run's set-up files are filed once as a setup PR, only the allowe
   // A second deepsec run finishing while the first request is out asks for no second PR.
   const again = await deepsecRun(h, B);
   expect(setupCalls(await finishCheck(h, again, { findings: [], setup: SETUP_FILES }))).toEqual([]);
+  // The same check.finished delivered again returns the first delivery's effects while the request is out, and nothing once it was answered.
+  const first = String((await rows(h, `select position from ${T}.deliveries where effects::text like '%pr_setup%'`))[0]?.position);
+  const replay = async () => setupCalls(await op(h!, "subscriber:code-review.on_check_finished", { events: [{ position: first, kind: "check.finished", body: { sandbox: "again" } }] }));
+  expect(await replay()).toHaveLength(1);
   // The code host refused it: kept, so the next ask waits a day rather than asking at once.
   await h.tx((w) => append(w.tx, w.ws, { source: "code-review", sourceId: "sub:test:setup:refused", kind: "call.outcome", actor: { kind: "system" }, body: { position: "0", ref: `setup:${REPO}`, connection: "github", tool: "pr_setup", outcome: "refused", why: "nothing to add" } }));
   await until("the refusal to be kept", async () => (await rows(h!, "select answer from " + T + ".setups"))[0]?.answer?.startsWith("refused") || undefined);
+  expect(await replay()).toEqual([]);
   const third = await deepsecRun(h, C);
   expect(setupCalls(await finishCheck(h, third, { findings: [], setup: SETUP_FILES }))).toEqual([]);
   await h.db.owner.pool.query(`update ${T}.setups set asked_at = now() - interval '2 days'`);
