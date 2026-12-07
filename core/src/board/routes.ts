@@ -199,6 +199,8 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
           await assign(x, t.id, { to: agent?.success ? { agent: agent.data } : { user: o.user }, by: o.by, authority: await authorityFor(x, o.by) });
           // A reassigned chat is that agent's chat from now on (assigned to the owner it keeps its agent, as legacy did).
           if (agent?.success) await tx.query("update core.tasks set chat_agent = $3 where workspace_id = $1 and id = $2 and chat_agent is not null", [ctx.ws, t.id, agent.data]);
+          // An agent whose channel chat this was no longer has it: its next message makes a new one.
+          await tx.query("update core.agents set chat_task = null where workspace_id = $1 and chat_task = $2 and id is distinct from $3::uuid", [ctx.ws, t.id, agent?.success ? agent.data : null]);
           if (ctx.input.note) await comment(x, t.id, { body: ctx.input.note, by: o.by });
           return { ok: true as const, undo: { to: held.assignee_agent_id ?? "me", plan: held.assignee_agent_id === null && held.bucket ? { bucket: held.bucket, planOn: held.plan_on, rank: held.bucket_rank, labels: held.labels, priority: held.priority, since: held.bucket_since } : null } };
         }),

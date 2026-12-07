@@ -61,6 +61,10 @@ test("chats are listed a page at a time, and a reassigned chat follows its agent
   // Reassigning a chat moves it to that agent's chats; to the owner it keeps its agent, as in the legacy Board.
   await x.call("POST", "/api/tasks/:id/assign", { params: { id: made[0]! }, input: { to: other } });
   expect((await x.q("select chat_agent from core.tasks where id = $1", [made[0]]))[0]?.chat_agent).toBe(other);
+  // A channel chat that moves leaves its old agent's pointer.
+  const channel = z.object({ task: z.string() }).parse((await x.call("POST", "/api/agents/:key/chat", { params: { key: "helper" }, input: { body: "hi" } })).body).task;
+  await x.call("POST", "/api/tasks/:id/assign", { params: { id: channel }, input: { to: other } });
+  expect((await x.q("select chat_task from core.agents where key = 'helper'"))[0]?.chat_task).toBeNull();
   await x.call("POST", "/api/tasks/:id/assign", { params: { id: made[0]! }, input: { to: "me" } });
   expect((await x.q("select chat_agent from core.tasks where id = $1", [made[0]]))[0]?.chat_agent).toBe(other);
 });
