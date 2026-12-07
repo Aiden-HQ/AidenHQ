@@ -52,7 +52,9 @@ restore_tree() { # name dir
   docker run --rm -v "$dir:/d" -v "$work:/b:ro" -e PART="/b/$(basename "$part")" -e NAME="$name" -e ASIDE="/d/.pre-restore-$stamp" "$IMG" sh -euc '
     for top in $(tar -tf "$PART" | sed -n "s|^\./\([^/][^/]*\).*|\1|p" | sort -u); do
       [ -e "/d/$top" ] || continue
-      mkdir -p "$ASIDE"; mv "/d/$top" "$ASIDE/"
+      # Owned like the tree: the config step below, run as this user, puts replaced files in it too.
+      [ -d "$ASIDE" ] || { mkdir -p "$ASIDE"; chown --reference=/d "$ASIDE"; }
+      mv "/d/$top" "$ASIDE/"
     done
     tar -C /d -xpf "$PART"
     [ -d "/b/$NAME.sqlite" ] || exit 0
