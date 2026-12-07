@@ -120,6 +120,20 @@ connections:
           fixed:
             /sendResponse: true
     attests: true
+contributes:
+  intake.sources?:
+    - connection: microsoft_365
+      prefix: outlook
+      label: Email
+      channels: false
+      id: microsoft_365
+  intake.rules?:
+    - match:
+        connection: microsoft_365
+        kind:
+          - drive_file
+      action: leave
+      id: leave
 sources:
   microsoft:
     connection: microsoft_365
