@@ -6,8 +6,8 @@ import { type AddressInfo, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { SandboxId } from "../../src/kinds/index.ts";
-import { checkInputKey, codeHostFor, launcherClient, localCodeHost, resultHash, type CheckRequest } from "../../src/sandbox/index.ts";
+import { SandboxId, checkInputKey } from "../../src/kinds/index.ts";
+import { codeHostFor, launcherClient, localCodeHost, resultHash, type CheckRequest } from "../../src/sandbox/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 

@@ -1,6 +1,6 @@
 import { opParts } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import type { WorkspaceId } from "../kinds/index.ts";
+import { CHECK_INPUT_PREFIX, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { HostRefused, type HostFn } from "./workers.ts";
 
@@ -13,8 +13,6 @@ import { HostRefused, type HostFn } from "./workers.ts";
 export const STAGED_MAX = 10 * 1024 * 1024;
 // A check input (`checks.input`) rides one worker frame (16 MiB) as a JSON string, which can grow six-fold escaped: 2 MiB always fits.
 export const CHECK_INPUT_MAX = 2 * 1024 * 1024;
-// The keys of `checks.input` files: only the kernel's own `checks.input` writes them, never a module's `files.stage`.
-export const CHECK_INPUT_PREFIX = "check-input:";
 const Stage = z.strictObject({
   key: z.string().regex(/^[\w:.-]{1,200}$/).refine((k) => !k.startsWith(CHECK_INPUT_PREFIX), `keys starting ${CHECK_INPUT_PREFIX} are a check input's`),
   // A file name as one plain line: no control characters, no path marks.

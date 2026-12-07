@@ -3,9 +3,9 @@ import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "no
 import { join, relative, sep } from "node:path";
 import { z } from "zod";
 import type { CheckRecipe } from "@aidenhq/core-sdk";
-import { SandboxId, TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { SandboxId, TaskId, checkInputKey, type WorkspaceId } from "../kinds/index.ts";
 import { CHECK_INPUT_MAX, HostRefused, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
-import { CheckSpec, LocalRefused, checkInputKey, publishScopeRefusal, repoScope, type PushScope, type Binding, type CheckRequest, type CheckView, type CodeHost, type LocalChanges } from "../sandbox/index.ts";
+import { CheckSpec, LocalRefused, publishScopeRefusal, repoScope, type PushScope, type Binding, type CheckRequest, type CheckView, type CodeHost, type LocalChanges } from "../sandbox/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 
 // The module host's side of check runs (phase 6's `runCheck`, `checkResult` and `verifyReceipt`), for any module that declares
@@ -114,7 +114,7 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
       const sha256 = createHash("sha256").update(bytes).digest("hex");
       await d.store.pool.query(
         `insert into core.staged_files (workspace_id, module, key, name, mime, bytes) values ($1, $2, $3, 'input', 'application/octet-stream', $4)
-         on conflict (workspace_id, module, key) do update set created_at = now()`,
+         on conflict (workspace_id, module, key) do update set bytes = excluded.bytes, created_at = now()`,
         [d.ws, call.module.name, checkInputKey(sha256), bytes],
       );
       return { sha256 };
