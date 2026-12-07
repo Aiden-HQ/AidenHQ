@@ -111,7 +111,7 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   `task_merge` and `task_pass_on`. A tool that carries the owner's words (`task_pass_on`, `chat_open`,
   `fleet_control`'s quote) takes the id of the owner's own comment and copies it as theirs, never text from the agent. A module tool that does
   (the apps platform's `app_request_from_owner`: files the words as an in-app access request, which the app builder answers by id) reads them
-  through the host function `owner.words` (`src/runtime/owner-words.ts`, the same check), never from its arguments.
+  through the host function `owner.words` (`src/runtime/owner-words.ts`, the same check, for a module declaring `owner_words: true`), never from its arguments.
   `self_change` (every crew agent, a default grant of the tasks module) writes the caller's own rules (a module agent's instance rules, a hand-made agent's handbook) as a plain settings revision with Undo; skills, skill lists and routines are `code.library_change` (a reviewed commit on the local `library` module, then pinned: `src/sandbox/library.ts`; the module's `agent_skills` reach other modules' agents). `record_decision` is a plain revision with Undo, offered in the chat: its `decision` is the owner's own words, which must be in an owner message the run received (`ownerSaid` in `src/settings/executor.ts`; relayed and operator posts and quoted or fenced text are not theirs), dated by the core.
   `test/flows/real-modules-load.test.ts` fails when a handbook, skill or routine names a tool its agent isn't offered.
 - Agent teams (the core setting `teams`): each member is an agent copied from its team's template (`core.agents.template`,

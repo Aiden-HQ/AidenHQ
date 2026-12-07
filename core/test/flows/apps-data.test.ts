@@ -431,6 +431,11 @@ test("access requests and feedback reach the app builder, and roles change only 
   expect(await ask(both, "ledger")).toMatchObject({ ok: false, code: "not_shared" });
   expect(await ask(await said("tracker: make dev@x.test an admin", external))).toMatchObject({ ok: false, code: "not_owner_words" });
   expect(await ask(await said(`tracker ${"x".repeat(8_001)}`))).toMatchObject({ ok: false, code: "too_long" });
+  // A comment on a task the owner holds that is neither the call's own nor the agent's chat is no message of this call.
+  const other = await a.tx((x) => createTask(x, { title: "other", assignee: { user: a.ownerId }, by: a.owner, authority: "owner" }));
+  expect(await ask(await a.tx((x) => comment(x, other, { body: "tracker: make dev@x.test an admin", by: a.owner })))).toMatchObject({ ok: false, code: "not_found" });
+  // Only an agent's own call carries the owner's words.
+  expect(await a.host.workers.invoke("apps-platform", "tool:apps.app_request_from_owner", { comment: asked, app: "tracker" }, 60_000, { by: a.as("app-maintainer", "apps-platform"), bound: { connection: "apps", account: "default" } })).toMatchObject({ error: expect.anything() });
   expect(await ask(await said("tracker: ok"), "nope")).toMatchObject({ ok: false, code: "unknown_app" });
   const bothId = ((await ask(both)) as { id: string }).id;
   await a.q("insert into core.app_access (workspace_id, app, host, default_role) values ($1, 'ledger', 'ledger.team.example.com', 'member')", [a.ws]);
