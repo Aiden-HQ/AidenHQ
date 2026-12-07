@@ -48,6 +48,10 @@ const OWED: Record<string, string> = {
   "ui-reviewer skill engineering.write-code: code_review_findings": "only Engineers review code (legacy granted the same)",
   "ui-reviewer skill engineering.write-code: code_review_resolve": "only Engineers review code (legacy granted the same)",
   "ui-reviewer skill engineering.write-code: github_pr_threads": "only Engineers review code (legacy granted the same)",
+  "architect skill engineering.write-code: app_query": "the shared write-code skill names the App Maintainer's app_query; the apps platform grants it there",
+  "engineer skill engineering.write-code: app_query": "the shared write-code skill names the App Maintainer's app_query; the apps platform grants it there",
+  "ui-designer skill engineering.write-code: app_query": "the shared write-code skill names the App Maintainer's app_query; the apps platform grants it there",
+  "ui-reviewer skill engineering.write-code: app_query": "the shared write-code skill names the App Maintainer's app_query; the apps platform grants it there",
   "ui-reviewer skill design.ui-review: self_change": "an agent's proposals to change its own skills are not ported yet",
   // The shared Google skills name every Gmail and Drive write; each agent holds the ones legacy granted it.
   "aria skill google.gmail-writes: gmail_archive": "Aria sends and drafts only (legacy granted the same)",
