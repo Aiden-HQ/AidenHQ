@@ -50,15 +50,17 @@ export function maskSecrets(text: string, found?: (original: string) => void): s
 }
 
 // Code or a placeholder naming a credential is not one: `token: ${process.env.GITHUB_TOKEN}`, `password: <your-password>`,
-// `secret: "{{ .Values.secret }}"`, `api_key: config.apiKey` (legacy kernel/src/mask-secrets.ts).
-const REFERENCE = /^(?:\$\{[^{}]*\}$|\$[A-Z_][A-Z0-9_]*$|\$\(|%[A-Za-z_]\w*%|\{\{|<[^<>]*>$|(?:process|import|os|env|config|settings|options|props|this|ctx|context|secrets|secret|vars)\.[A-Za-z_$][\w$.]*$)/;
+// `secret: "{{ .Values.secret }}"`, `api_key: config.apiKey` (legacy kernel/src/mask-secrets.ts); nor is a manifest's
+// secret name (`secret: slack_bot_token`) or a plain endpoint (`token: https://oauth2.googleapis.com/token`).
+const REFERENCE = /^(?:[a-z][a-z0-9]*(?:_[a-z0-9]+)+$|https?:\/\/[^\s@?#]+$|\$\{[^{}]*\}$|\$[A-Z_][A-Z0-9_]*$|\$\(|%[A-Za-z_]\w*%|\{\{|<[^<>]*>$|(?:process|import|os|env|config|settings|options|props|this|ctx|context|secrets|secret|vars)\.[A-Za-z_$][\w$.]*$)/;
 const isReference = (value: string) => REFERENCE.test(/^["'`]/.test(value) ? value.slice(1, -1) : value);
 
 /** Whether text holds a literal credential (legacy's gate on proposed code): a known key shape, or a bearer/basic value
  *  or an assignment to a credential name whose value is not a reference. */
 export function secretIn(text: string): boolean {
   if (PATTERNS.some((p) => new RegExp(p.source, p.flags.replace("g", "")).test(text))) return true;
-  for (const m of text.matchAll(ASSIGNMENT)) if (!isReference(m[2] ?? "")) return true;
+  // A value on the next line is a YAML block (`secrets:` then its keys), not the one assigned.
+  for (const m of text.matchAll(ASSIGNMENT)) if (!m[1]?.includes("\n") && !isReference(m[2] ?? "")) return true;
   for (const m of text.matchAll(BEARER)) if (!isReference(m[2] ?? "")) return true;
   return false;
 }

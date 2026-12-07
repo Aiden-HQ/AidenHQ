@@ -6,6 +6,7 @@ import { z } from "zod";
 import { AttemptId, type TaskId } from "../../src/kinds/index.ts";
 import { codeHostFor, codePush, gitCache, launcherClient, localCodeHost, openPrFacts, publishParts, type CodeHost, type PublishFacts } from "../../src/sandbox/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
+import { secretIn } from "../../src/sources/index.ts";
 import { comment, createTask, grant, type AttemptCtx } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
@@ -404,6 +405,9 @@ test("a module proposal writes only its module path at its base", async () => {
   expect(code(p.got.get("outside"))).toBe("bad_proposal");
   expect(code(p.got.get("secret"))).toBe("bad_proposal");
   expect(code(p.got.get("bearer"))).toBe("bad_proposal");
+  // A manifest declares secrets by name and names its endpoints: neither is a credential.
+  expect(secretIn("secret: slack_live_bot_token\nid_secret: google_client_id\ntoken: https://oauth2.googleapis.com/token\nsecrets:\n  slack_live_bot_token:\n")).toBe(false);
+  expect(secretIn(`token: https://x:${"p".repeat(20)}@h.io/t`)).toBe(true);
   expect(JSON.stringify(p.got.get("hosted"))).not.toContain("sk-or-");
   expect(code(p.got.get("stale"))).toBe("base_moved");
   expect(await main()).toBe(base);
