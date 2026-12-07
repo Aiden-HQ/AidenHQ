@@ -192,8 +192,8 @@ export class ReviewPoster {
         if (fs.length < 100) break;
       }
     } else {
-      // The PR has moved on: compare the base branch tip to the reviewed head and anchor from that merge base. Compare is a Contents read a review's writer needn't hold, so it goes as the client picks (App where it may, else owner).
-      const tip = await gh.request<{ commit?: { sha?: string } }>("GET", `${api(ref)}/branches/${encodeURIComponent(pr.base.ref)}`);
+      // The PR has moved on: compare the base branch tip to the reviewed head and anchor from that merge base. Both reads are Contents, which a review's writer (pull requests) needn't hold, so they go as the client picks (App where it may, else owner).
+      const tip = await this.gh.request<{ commit?: { sha?: string } }>("GET", `${api(ref)}/branches/${encodeURIComponent(pr.base.ref)}`);
       if (!tip.commit?.sha) throw new GitHubRefused(`couldn't read ${ref.owner}/${ref.repo}'s base branch ${pr.base.ref}`);
       const compared = await this.gh.request<{ merge_base_commit?: { sha?: string }; files?: { filename: string; patch?: string }[] }>("GET", `${api(ref)}/compare/${tip.commit.sha}...${head}`, { query: { per_page: 1 } });
       if (!compared.merge_base_commit?.sha) throw new GitHubRefused(`GitHub's compare of ${ref.owner}/${ref.repo} ${tip.commit.sha.slice(0, 12)}...${head.slice(0, 12)} has no merge base`);
