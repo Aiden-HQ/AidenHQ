@@ -5,6 +5,7 @@ import page from "./page.html" with { type: "text" };
 import { appApi, ownerOf, sourceOp } from "./live.ts";
 import legacyImport from "./legacy-import.ts";
 import { APP_ENTRY } from "./map.ts";
+import { wantedAgents } from "./agents.ts";
 import { listen } from "./socket.ts";
 import { handle } from "./owner.ts";
 import { createApp, updateApp } from "./slack-apps.ts";
@@ -91,6 +92,8 @@ async function appArgs(input: unknown, ctx: HostApi) {
     const who = z.object({ key: z.string() }).safeParse(await ctx.host("agent.key", {}).catch(() => undefined));
     if (!who.success) return refuse("only an agent's own call posts as its Slack app");
     agent = who.data.key;
+    // The agent is still listed: a save that took it off the list is honoured at once, before the grant it derived is seeded away.
+    if (!(await wantedAgents(ctx).catch((): string[] => [])).includes(agent)) return refuse("your Slack app is no longer listed in slack_agent_apps");
   }
   const row = (await ctx.db.query("select bot_user from agent_apps where agent = $1 and state = 'connected'", [agent])).rows[0];
   const proven = typeof row?.bot_user === "string" ? row.bot_user : undefined;

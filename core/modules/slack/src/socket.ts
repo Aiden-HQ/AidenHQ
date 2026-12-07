@@ -93,6 +93,8 @@ export async function listen(at: { account: string; position: string | null }, c
         await sleep(IDLE_MS);
         continue;
       }
+      // This listen proves each app afresh: what an earlier one (perhaps a worker that died) left as connected is not.
+      await ctx.db.query("update mod_slack.agent_apps set state = 'disconnected'").catch(() => undefined);
       // Everything under one signal: losing the claim (another sign-in took the workspace's sockets) ends all of it.
       const hold = new AbortController();
       const stop = () => hold.abort();

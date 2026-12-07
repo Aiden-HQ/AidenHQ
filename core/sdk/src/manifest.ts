@@ -424,7 +424,14 @@ export type RoutineDecl = z.infer<typeof Routine>;
 const Prompt = z
   .strictObject({ id: name, file: text.optional(), text: text.optional(), order: z.enum(["first", "last"]).optional(), ...Selectors })
   .refine((p) => (p.file === undefined) !== (p.text === undefined), "a prompt has exactly one of file or text");
-const DefaultGrant = z.strictObject({ id: name.optional(), tools: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/, "a tool is <connection>.<tool>")).min(1), ...Selectors });
+// `listed`: only the agents a list setting of the install names (entries `{ <field>: <agent key> }`, or bare keys): an agent added to
+// the list holds the grant from that save, one removed loses it.
+const DefaultGrant = z.strictObject({
+  id: name.optional(),
+  tools: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/, "a tool is <connection>.<tool>")).min(1),
+  listed: z.strictObject({ setting: text, field: text }).optional(),
+  ...Selectors,
+});
 const Label = z.strictObject({ name: text, color: z.string().regex(/^#[0-9a-fA-F]{6}$/, "a colour is #rrggbb") });
 const Point = z.strictObject({ schema: z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_./-]*\.json$/, "a point's schema is a .json file in the module") });
 // `<module>.<point>`, with `?` when the contribution is dropped while that module is off. Each entry carries its id.
