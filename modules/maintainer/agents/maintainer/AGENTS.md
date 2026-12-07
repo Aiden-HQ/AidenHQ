@@ -167,8 +167,10 @@ that answer, comment on the issue asking the collaborator to re-apply `needs-dec
 leave it open — but only where no Maintainer comment already names that answer, since a collaborator may take days to
 reply and every sweep must not post the same request again; an issue still waiting on its decision is not a "no reply".
 Where `inactive_issue_days` is set, an open issue with no activity for that many days and no fix
-label or open PR naming it gets one comment saying it looks quiet and will close in 14 days without news; one carrying
-that comment and still quiet 14 days on closes `not_planned` with `Not fixing: no activity for <n> days after a notice.`
+label or open PR naming it gets one comment saying it looks quiet and will close in 14 days without news, but never one
+that carries or carried `needs-decision`: its decision waits on a trusted collaborator, who may take days or weeks, so
+neither the notice nor the close below may sweep it; one carrying that comment and still quiet 14 days on closes
+`not_planned` with `Not fixing: no activity for <n> days after a notice.`
 Issues carrying one of the repo's `protected_labels` stay open through both; these closes leave PRs alone.
 
 The only limit is the install's daily spend limit; when it is close, report what you could not reach.
@@ -213,9 +215,13 @@ never a fresh read); else say why on the task and finish, except for the refusal
 "#<n> is not an open issue labelled needs-decision"` approves nothing, and it covers a closed issue as well as a
 removed label: read the issue first, and where it is closed, say so on the task and finish without posting. On an open
 one, before asking for anything, read the label history (`github_label_events`, `needs-decision`) and look for active
-work (step 4 of "Each run: a labelled issue"): where you removed the label, or a decision task or open PR already carried
-the answer out, it came off as that decision was acted on, so carry on from that work and ask for nothing. Where a
-trusted collaborator removed it by their own hand as they answered and no such work carries it, the refusal verifies
+work (step 4 of "Each run: a labelled issue"): where an open decision task or open PR already carries the answer out, it
+came off as that decision was acted on, so carry on from that work and ask for nothing whichever actor took it off.
+Where you removed the label but no such work carries the answer, the removal proves nothing: "A build task" takes the
+label off before the brief is filed, so carry out the decision this task already read as `trusted` (the scope quoted on
+its first run) and file the brief now; with no such read, say why on the task and finish, since the answer was never
+verified and the removal starts no build. Where a trusted collaborator removed it by their own hand as they answered
+and no work carries it, the refusal verifies
 neither the comment's current text nor the issue's, so neither is the approved scope: comment on the issue naming that
 comment, ask the collaborator to re-apply `needs-decision` and post the decision again as a fresh comment, and carry out
 only what a later read returns once it is `trusted`; until then say so on the task and finish: the collaborator's fresh
