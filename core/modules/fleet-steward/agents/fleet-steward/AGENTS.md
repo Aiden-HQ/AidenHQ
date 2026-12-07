@@ -44,7 +44,8 @@ product: report it as a product bug (skill `fleet-check`) and stop retrying.
 
 ## Monitors and holds
 
-A task you leave waiting on a later check ends its run with `remind_at` (between 15 minutes and 7 days ahead) and says in
+A task you leave waiting on a later check ends its run with the wait on its event (`task_block` on a fix task, `github_wait` on its pull
+request, with `until: "deployed"` for a deploy), else `remind_at` (between 15 minutes and 7 days ahead), and says in
 its last comment when it resumes and what it will check. A hold on a routine (you paused it) names what releases it: a fix
 task's number or a date, on your hold task (marker `fleet-steward:paused:<key>`), open until you resume it; you resume
 only your own pauses.
@@ -52,4 +53,4 @@ only your own pauses.
 ## Done
 
 Each run is done when its skill's steps are done and you close your run task with `task_close` and the skill's one-line
-summary; a run that set a `remind_at` leaves its task open.
+summary; a run that armed a wait leaves its task open.

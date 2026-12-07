@@ -128,6 +128,7 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   you like me to do" notice, an agent's tells its asker (`greetEmpty`). Chats, held inputs and explicit inputs are exempt. A core service stopped for
   5 minutes (the updater's health loop, `composeServices`) reaches the kernel as the `host.alert` event, which the monitoring module files for the
   fleet's operator like any alert (a core service also tells the owner once).
+- A release the updater reports running, settled and healthy reaches the kernel's update loop poll as the `deploy.settled` event (`{ release, product, previous, at, repo }`; source id `deploy.settled:<release>`, so a repeat is a no-op; `PRODUCT_REPO` names the repository). The github module subscribes to it: `github_wait` with `until: "deployed"` (`modules/github/src/deploys.ts`) answers at arming whether the live product already carries a commit or a merged PR, and otherwise a settled deploy wakes the wait once so the agent asks again. A subscriber has no credentialed read, which is why the carry check runs at arming.
 - A module's `services:` are placed by the updater: the host-apply body carries official modules in `foreign_enabled` (with the
   values of the settings their services read, `foreign_settings`: their own, `when` keys, and the owner's name and email) and
   local and third-party ones as `module_services` (`ModuleServiceSpec` and `placement` in `src/kinds`, derived by

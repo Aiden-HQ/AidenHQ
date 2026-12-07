@@ -14,6 +14,7 @@ import { statusWrites } from "./status.ts";
 import type { Ctx, Read, Write } from "./tool.ts";
 import { sourceOp } from "./source-op.ts";
 import { upkeepReads, upkeepWrites } from "./upkeep.ts";
+import { onDeploy } from "./deploys.ts";
 import { onWait, waitReads } from "./waits.ts";
 import { writes as coreWrites } from "./writes.ts";
 
@@ -56,8 +57,9 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
       maintained: async (rest, _input, ctx) => (rest === "security_prs" ? securityPrRepos(ctx) : Promise.reject(new Error(`github has no op maintained:${rest}`))),
       // The github source (source-op.ts): decl, scopes, start, fetch.
       source: sourceOp,
-      // `subscriber:github.on_wait`: the feed's closes and default-branch pushes end the waits `github_wait` armed (waits.ts).
+      // `subscriber:github.on_wait`: the feed's closes and default-branch pushes end the waits `github_wait` armed (waits.ts); `on_deploy`: a settled deploy wakes the deployed waits (deploys.ts).
       subscriber: (rest, input, ctx) => {
+        if (rest === "github.on_deploy" || rest === "on_deploy") return onDeploy(input, ctx);
         if (rest !== "github.on_wait" && rest !== "on_wait") throw new Error(`github has no subscriber ${rest}`);
         return onWait(input, ctx);
       },

@@ -172,7 +172,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
             const on = await tx.query("select waiting_on->>'wait' as wait from core.tasks where workspace_id = $1 and id = $2 and waiting_on->>'kind' = 'reply' and waiting_on->'requester'->>'kind' = 'owner' for no key update", [ctx.ws, t.id]);
             if (on.rows[0]?.wait !== ctx.input.wait) return refuse("stale", "this question was already answered or replaced");
           }
-          return { task: t.id, comment: await comment(w(tx, ctx.ws), t.id, { body: ctx.input.body, by: o.by, ...(key ? { effect: { key, item: key } } : {}) }) };
+          return { task: t.id, comment: await comment(w(tx, ctx.ws), t.id, { body: ctx.input.body, by: o.by, operator: ctx.via === "mcp", ...(key ? { effect: { key, item: key } } : {}) }) };
         }),
     }),
     route({
@@ -615,7 +615,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
           if (!t) return notFound("chat");
           // A resent send claims the same key, so it returns the message it already posted.
           const key = ctx.input.request ? `chat:${t.id}:${ctx.input.request}` : undefined;
-          return { task: t.id, comment: await comment(w(tx, ctx.ws), t.id, { body: ctx.input.body, by: o.by, ...(key ? { effect: { key, item: key } } : {}) }) };
+          return { task: t.id, comment: await comment(w(tx, ctx.ws), t.id, { body: ctx.input.body, by: o.by, operator: ctx.via === "mcp", ...(key ? { effect: { key, item: key } } : {}) }) };
         }),
     }),
     // The agent page's Memory block: what the agent's memory holds, read-only (its memory tools change it).
