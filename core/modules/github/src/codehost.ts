@@ -229,7 +229,8 @@ export const codehostWrites: Record<string, Write> = {
       // the decided mark, whoever sends it (a chat's self-task resuming the owner's decision).
       // A module's own merge has no task: its `ask` makes each write's mark its own (a retry at the same head is another
       // write, never proved by this one's merge) and the same on a replay of that write.
-      const mark = recheck && a.mark ? a.mark : markOf(ctx.call.ref?.task ?? `module:${a.ask ?? ""}`, `${owner}/${name}`, a.number, a.head);
+      if (!ctx.call.ref?.task && !a.ask) throw new Refused("a module's own merge names its ask (its event position), so its mark is its own");
+      const mark = recheck && a.mark ? a.mark : markOf(ctx.call.ref?.task ?? `module:${a.ask}`, `${owner}/${name}`, a.number, a.head);
       return { ...a, repo: `${owner}/${name}`, method: d.method, mark };
     },
   ),
