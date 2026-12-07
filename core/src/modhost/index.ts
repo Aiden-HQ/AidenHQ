@@ -16,7 +16,7 @@ import { hostFns, ownSourceRead, localComputeRead, type Credentials } from "./ho
 import { createMcp } from "./mcp.ts";
 import { modDb, type Vault } from "./moddb.ts";
 import { netPolicy, type NetPolicy } from "./netpolicy.ts";
-import { readOrganisations, type OrgEntry } from "./organisations.ts";
+import { readOrganisations, sharedApp, type OrgEntry } from "./organisations.ts";
 import { tooShort } from "./redact.ts";
 import { loadSkills, type SkillIndex } from "../loop/index.ts";
 import { pointEntries, rezoneRoutines, type Seed } from "./declarations.ts";
@@ -669,6 +669,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     ...(o.adapter?.pair ? { pair: o.adapter.pair } : {}),
     ...(o.board ? { board: httpsBoard(o.board) } : {}),
     probe: (connection, tool, args) => toolHost.readFor(undefined, { connection, tool, args }),
+    shared: (module, idSecret) => sharedApp({ store, ws: o.ws, vault: o.vault, orgs: () => readOrganisations(join(o.dirs.official, "organisations.json"), registry.modules.values()) }, module, idSecret),
   });
 
   // The connections of a module that sign with one of its secrets (a key header or a path token).
