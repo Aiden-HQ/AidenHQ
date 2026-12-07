@@ -218,9 +218,8 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       front: async (front) => {
         stagedFront = { front };
         await host.rerender(expo.read());
-        // The front door's own Caddy: created, recreated for a new address (its file changed), or removed when unset.
-        const r = await exec([...compose, "up", "-d", "--remove-orphans"]);
-        const f = r.code === 0 && front ? await exec([...compose, "up", "-d", "--force-recreate", "front"]) : r;
+        // The front door's own Caddy: created, recreated for a new address, or removed when unset.
+        const f = await exec([...compose, "up", "-d", "--remove-orphans"]);
         if (f.code !== 0) throw new Error(`starting the front door's listener failed: ${(f.err || f.out).trim().slice(0, 300)}`);
         if (!front) return;
         // Up only once the gate answers through it, on the address the front door uses.

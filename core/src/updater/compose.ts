@@ -200,6 +200,8 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
       restart: "unless-stopped",
       depends_on: ["caddy"],
       network_mode: "host",
+      // The address it binds is in its own file: named here too, so compose recreates it whenever that changes.
+      labels: { "aidenhq.front": `${o.front.address}:${o.front.port}` },
       volumes: [`${paths.opt}/Caddyfile.front:/etc/caddy/Caddyfile:ro`],
       logging: log,
     };

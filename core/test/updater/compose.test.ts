@@ -43,6 +43,7 @@ test("a front door is its own Caddy on the host's network in every mode, and abs
   for (const [name, e] of Object.entries(exposures)) {
     const { services } = parse(renderCompose(m, e, { launcher: false, front: { address: "100.83.83.30", port: 8445 } }));
     expect([name, services.front?.image, services.front?.network_mode, services.front?.ports]).toEqual([name, m.images.caddy, "host", undefined]);
+    expect([name, (services.front as { labels?: unknown } | undefined)?.labels]).toEqual([name, { "aidenhq.front": "100.83.83.30:8445" }]);
     expect([name, services.front?.volumes]).toEqual([name, [`${Paths.opt}/Caddyfile.front:/etc/caddy/Caddyfile:ro`]]);
     // The board's Caddy is untouched by it.
     expect([name, services.caddy?.ports]).toEqual([name, render(e).services.caddy?.ports]);
