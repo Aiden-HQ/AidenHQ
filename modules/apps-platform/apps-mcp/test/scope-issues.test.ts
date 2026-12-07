@@ -98,6 +98,27 @@ it("a short scope's row carries its latest pass and cut reason and its last fini
   expect(hours(late.last_finished_at)).toBe(3);
 });
 
+it("a scope whose passes keep being cut stays listed after its counted shortfall ages out, and a fresh shortfall lists it at once", async () => {
+  const { run, deps } = await setup();
+  // Two finished short passes ten days ago opened the key; since then every pass is cut before finishing.
+  await run("org:cut", 240, { total: 558, fetched: 520, finished: true });
+  await run("org:cut", 230, { total: 558, fetched: 540, finished: true });
+  await run("org:cut", 3, { total: 558, fetched: 558, finished: false, detail: "the rate reserve ended this pass" });
+  // A scope cut within eight days with no finished pass at all: fresh cut rows alone list it, with no counts to quote.
+  await run("org:never", 2, { total: 558, fetched: 558, finished: false, detail: "a releases/deployments batch was refused" });
+
+  const out = await scopeIssues(deps);
+  const cut = out.short.find((r) => r.scope === "org:cut")!;
+  expect(cut).toMatchObject({ total: 558, fetched: 540, latest_finished: false, detail: "the rate reserve ended this pass" });
+  // The counted passes are 10 days back; the latest pass is the cut one three hours ago.
+  const hours = (d: unknown) => Math.round((Date.now() - new Date(d as Date).getTime()) / H);
+  expect(hours(cut.latest_at)).toBe(3);
+  expect(hours(cut.last_finished_at)).toBe(230);
+  const never = out.short.find((r) => r.scope === "org:never")!;
+  expect(never).toMatchObject({ total: null, fetched: null, latest_finished: false, detail: "a releases/deployments batch was refused", last_finished_at: null });
+  expect(hours(never.latest_at)).toBe(2);
+});
+
 it("a re-added scope starts fresh: failures and short passes from before its retirement never reopen its key", async () => {
   const { run, deps } = await setup();
   // Failed for days, retired, then re-added minutes ago and its first pass failed: not yet 24 hours of failures.

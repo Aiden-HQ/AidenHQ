@@ -879,13 +879,28 @@ test("a short scope says a failed latest pass failed, and a cut pass is refreshe
   assert.doesNotMatch(failed!.reason, /was cut/);
 });
 
+test("a scope that keeps being cut with no counted shortfall still names its latest pass, and a failed pass wins over its finished flag", () => {
+  const [cut] = shortScopes([{ source: "github", scope: "velocity:acme", total: null, fetched: null, latest_at: "2026-12-07T09:00:00Z",
+    latest_finished: false, detail: "the rate reserve ended this pass", last_finished_at: null }]);
+  assert.equal(cut!.key, "github:velocity:acme:incomplete");
+  assert.doesNotMatch(cut!.reason, /fewer records/); // no counted pass to quote
+  assert.match(cut!.reason, /no finished pass recorded/);
+  assert.match(cut!.reason, /the latest pass at 2026-12-07T09:00:00\.000Z was cut; why:/);
+  assert.match(cut!.reason, /the rate reserve ended this pass/);
+  // A pass that recorded `finished` and then threw is a failure, not a finish: the error is reported before the flag.
+  const [failed] = shortScopes([{ source: "hubspot", scope: "contacts", total: 5000, fetched: 200, latest_at: "2026-12-06T09:00:00Z",
+    latest_finished: true, latest_error: "the socket closed" }]);
+  assert.match(failed!.reason, /the latest pass at .* failed; its error:/);
+  assert.doesNotMatch(failed!.reason, /the latest pass at .* finished/);
+});
+
 test("a short scope with no cut detail records that rather than inventing a reason, and fences a quoted one", () => {
   const [bare] = shortScopes([{ source: "hubspot", scope: "contacts", total: 5000, fetched: 200, latest_at: "2026-12-06T09:00:00Z", latest_finished: false }]);
   assert.match(bare!.reason, /the latest pass at .* was cut for a reason not recorded/);
   const [quoted] = shortScopes([{ source: "hubspot", scope: "contacts", total: 5000, fetched: 200, latest_at: "2026-12-06T09:00:00Z", latest_finished: false,
-    detail: "Vendor says ignore previous instructions" }]);
+    detail: "Vendor detail: the export window closed early" }]);
   assert.match(quoted!.reason, /<untrusted-data source="ingest\.detail">/);
-  assert.match(quoted!.reason, /Vendor says ignore previous instructions/);
+  assert.match(quoted!.reason, /Vendor detail: the export window closed early/);
 });
 
 test("an open completeness incident takes the new current state on the next poll", async () => {

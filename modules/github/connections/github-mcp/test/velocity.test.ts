@@ -445,6 +445,24 @@ it("velocity: a pass whose deadline ends the releases batch records the budget, 
   expect(pass).toMatchObject({ finished: false, detail: "the pass hit its time budget" });
 });
 
+it("velocity: a releases batch refused after the deadline records the refusal, not the budget", async () => {
+  const { store } = fake();
+  const g = github({});
+  const base = g.gh.request;
+  let reads = 0;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    // Page 1 names another page, and the page-2 read both passes the deadline and throws: the refusal is what stopped the batch.
+    if (body?.query?.includes("releases(first:") && reads++ === 0) return { data: { r0: { releases: { pageInfo: { hasNextPage: true, endCursor: "rel1" }, nodes: [] } } } };
+    if (body?.query?.includes("releases(first:")) { setSystemTime(NOW + BUDGET); throw new Error("GitHub GraphQL answered 502"); }
+    return base(org, method, path, body, o);
+  };
+  const pass: any = {};
+  setSystemTime(NOW);
+  try { await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW, deadline: NOW + BUDGET, pass }); } finally { setSystemTime(); }
+  // The refusal is what stopped the batch, so it is the pass's cut reason even though the clock also ran out.
+  expect(pass).toMatchObject({ finished: false, detail: "a releases/deployments batch was refused" });
+});
+
 it("velocity: a malformed pull request is skipped and the rest land", async () => {
   const { store, tables, issues } = fake();
   const { gh } = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }), queue: { 8: { number: 8 }, 9: pr(9, "2026-11-21T20:00:00Z") } });

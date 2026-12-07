@@ -143,18 +143,24 @@ export async function scopeIssues(d: Pick<WarehouseDeps, "pool">): Promise<{ fai
           FROM src_meta.ingest_run i LEFT JOIN since s USING (source, scope)
           WHERE i.error IS NULL AND i.finished IS TRUE AND i.status IS DISTINCT FROM 'gap' AND i.status IS DISTINCT FROM 'running' AND i.status IS DISTINCT FROM 'retired' AND i.finished_at > COALESCE(s.at, '-infinity')
           GROUP BY i.source, i.scope)`;
+  // The scope's finished passes that reported a total, newest first: the counts the key quotes are the two that opened it,
+  // even when they have aged out of the evidence window (a persistent cut still names them as the last thing it measured).
+  const counted = `counted AS (SELECT i.source, i.scope, i.total, i.fetched, i.finished_at, row_number() OVER (PARTITION BY i.source, i.scope ORDER BY i.finished_at DESC) AS n
+          FROM src_meta.ingest_run i JOIN pass p USING (source, scope) LEFT JOIN since s USING (source, scope)
+          WHERE i.error IS NULL AND i.finished IS TRUE AND i.total IS NOT NULL AND p.status IS DISTINCT FROM 'retired' AND i.status IS DISTINCT FROM 'gap' AND i.status IS DISTINCT FROM 'running' AND i.finished_at > COALESCE(s.at, '-infinity'))`;
+  const last = `last AS (SELECT DISTINCT ON (source, scope) source, scope, total, fetched, finished_at AS last_counted_at FROM counted ORDER BY source, scope, finished_at DESC)`;
+  // The two-pass count test, kept for the shortfall it was built for: the last two finished passes both short, within 8 days.
+  const recent = `recent AS (SELECT source, scope, count(*) = 2 AND bool_and(fetched < total) AND max(finished_at) > now() - interval '8 days' AS short FROM counted WHERE n <= 2 GROUP BY source, scope)`;
+  // A scope whose newest pass is cut and that has not finished for 8 days stays in the list even without that count history:
+  // fresh cut rows that keep arriving are the evidence, so an already-open key cannot disappear while the scope keeps being cut.
   const sh = await d.pool.query(
-    `WITH ${since}, ${pass}, ${latest}, ${done}
-     SELECT t.source, t.scope, (array_agg(t.total ORDER BY t.finished_at DESC))[1] AS total, (array_agg(t.fetched ORDER BY t.finished_at DESC))[1] AS fetched,
-            max(t.finished_at) AS last_counted_at, d.last_finished_at, l.latest_at, l.latest_finished, l.detail, l.latest_error
-     FROM (SELECT i.source, i.scope, i.total, i.fetched, i.finished_at, row_number() OVER (PARTITION BY i.source, i.scope ORDER BY i.finished_at DESC) AS n
-           FROM src_meta.ingest_run i JOIN pass p USING (source, scope) LEFT JOIN since s USING (source, scope)
-           WHERE i.error IS NULL AND i.finished IS TRUE AND i.total IS NOT NULL AND p.status IS DISTINCT FROM 'retired' AND i.status IS DISTINCT FROM 'gap' AND i.status IS DISTINCT FROM 'running' AND i.finished_at > COALESCE(s.at, '-infinity')) t
-     JOIN latest l USING (source, scope) JOIN done d USING (source, scope)
-     WHERE t.n <= 2
-     GROUP BY t.source, t.scope, d.last_finished_at, l.latest_at, l.latest_finished, l.detail, l.latest_error
-     HAVING count(*) = 2 AND bool_and(t.fetched < t.total) AND max(t.finished_at) > now() - interval '8 days'
-     ORDER BY t.source, t.scope`,
+    `WITH ${since}, ${pass}, ${latest}, ${done}, ${counted}, ${last}, ${recent}
+     SELECT l.source, l.scope, n.total, n.fetched, n.last_counted_at, d.last_finished_at, l.latest_at, l.latest_finished, l.detail, l.latest_error
+     FROM latest l LEFT JOIN last n USING (source, scope) LEFT JOIN done d USING (source, scope) LEFT JOIN recent r USING (source, scope)
+     WHERE r.short IS TRUE
+        OR (l.latest_finished IS FALSE AND l.latest_error IS NULL AND l.latest_at > now() - interval '8 days'
+            AND (d.last_finished_at IS NULL OR d.last_finished_at < now() - interval '8 days'))
+     ORDER BY l.source, l.scope`,
   );
   return { failing: f.rows, short: sh.rows };
 }

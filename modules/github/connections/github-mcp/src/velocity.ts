@@ -1576,6 +1576,8 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           let results;
           try { results = await fetchPage([...pending.values()], kind, afters); } catch (err) {
             if (limited(err) || signInChanged(err)) throw err;
+            // The refusal itself stops this batch, so it is the pass's cut even if the clock ran out while the read was in flight.
+            cutPass("a releases/deployments batch was refused");
             log?.warn({ kind, err: String(err).slice(0, 200) }, "src_github velocity: a releases/deployments read failed");
             break;
           }
