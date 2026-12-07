@@ -118,8 +118,10 @@ async function watch(ctx: HostApi, l: z.infer<typeof Look>[number], seen: { ok: 
   // An answered status with no container counts against it; a container of another generation says nothing.
   const watched = !seen.ok && !!serving && (l.status === null || l.status?.gen === gen) && serving.auto === true && serving.no_auto_rollback !== true && l.stateful !== true;
   if (!watched) {
-    // A healthy look (or another generation) ends the streak and its filings: a rolled-back generation never serves again.
-    await ctx.db.query("delete from watch_streaks where app = $1", [l.name]);
+    // Another generation ends the streak; a healthy look restarts its evidence and withdraws a filed rollback (its filings
+    // keep counting, so each key stays new).
+    await ctx.db.query("delete from watch_streaks where app = $1 and gen <> $2", [l.name, gen]);
+    if (seen.ok) await ctx.db.query("update watch_streaks set count = 0, first = now(), filed_at = null where app = $1", [l.name]);
     return;
   }
   const { rows } = await ctx.db.query(
@@ -128,7 +130,7 @@ async function watch(ctx: HostApi, l: z.infer<typeof Look>[number], seen: { ok: 
        filed_at = case when watch_streaks.gen = excluded.gen then watch_streaks.filed_at end,
        tries = case when watch_streaks.gen = excluded.gen then watch_streaks.tries else 0 end,
        count = case when watch_streaks.gen = excluded.gen then watch_streaks.count + 1 else 1 end,
-       first = case when watch_streaks.gen = excluded.gen then watch_streaks.first else now() end
+       first = case when watch_streaks.gen = excluded.gen and watch_streaks.count > 0 then watch_streaks.first else now() end
      returning count, tries, filed_at is not null and filed_at > now() - make_interval(mins => $4) as recent, extract(epoch from first) * 1000 as first`,
     [l.name, gen, seen.why, REFILE_MIN],
   );
@@ -137,7 +139,7 @@ async function watch(ctx: HostApi, l: z.infer<typeof Look>[number], seen: { ok: 
   // Filed again while the generation still serves and fails (a busy app, a launcher that refused to start the rollback), a few times.
   if (!s || s.recent === true || Number(s.tries) >= ROLLBACK_TRIES || Number(s.count) < WATCH_FAILS || now - first < WATCH_SPAN_MS || first - Number(serving.at) > WATCH_MS) return;
   await ctx.db.query("update watch_streaks set filed_at = now(), tries = tries + 1 where app = $1 and gen = $2", [l.name, gen]);
-  await ctx.host("apps.file", { tool: "app_rollback", args: { name: l.name, gen }, key: `watch-rollback:${l.name}:${gen}:${Number(s.tries) + 1}` }).catch((err: unknown) => console.error(`apps: filing ${l.name}'s rollback failed`, err));
+  await ctx.host("apps.file", { tool: "app_rollback", args: { name: l.name, gen, watch: true }, key: `watch-rollback:${l.name}:${gen}:${Number(s.tries) + 1}` }).catch((err: unknown) => console.error(`apps: filing ${l.name}'s rollback failed`, err));
 }
 
 // The fleet's app alerts (legacy board app-watch.ts, plain code): a task for the fleet's settler while a module provides fleet_ops,

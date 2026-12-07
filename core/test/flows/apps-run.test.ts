@@ -612,7 +612,7 @@ test("a healthy auto-deploy that fails three looks over five minutes is rolled b
   expect((await tick()).map((c) => c.tool)).toEqual(["app_incident"]);
   expect(await tick()).toEqual([]);
   await mod(a, "update <m>.watch_streaks set first = now() - interval '6 minutes'");
-  expect(await tick()).toEqual([{ tool: "app_rollback", args: { name: "dash", gen: 2 } }]);
+  expect(await tick()).toEqual([{ tool: "app_rollback", args: { name: "dash", gen: 2, watch: true } }]);
   expect(await mod(a, "select gen, state from <m>.deploys order by gen")).toEqual([{ gen: 1, state: "healthy" }, { gen: 2, state: "rolled_back" }, { gen: 3, state: "healthy" }]);
   expect(await mod(a, "select kind from <m>.incidents where closed_at is null")).toEqual([{ kind: "rolled_back" }]);
   expect(a.fake.now.get("dash")?.gen).toBe(3);

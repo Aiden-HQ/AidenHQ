@@ -309,7 +309,7 @@ export async function deploy(input: unknown, ctx: HostApi): Promise<unknown> {
   } else {
     const asked = isMap(input) && typeof input.auto === "string" ? input.auto : null;
     // The pass's filing of an ask a newer push (or the app's leaving auto-deploy) replaced since: it touches nothing.
-    if (asked && !(await isAuto(ctx.db.query, name, asked))) return superseded;
+    if (asked !== null && !(await isAuto(ctx.db.query, name, asked))) return superseded;
     token = asked;
     await ctx.db.query(
       "insert into pending_deploys (app, req, sha, grace, auto) values ($1, $2, null, $3, $4) on conflict (app) do update set req = excluded.req, sha = null, grace = excluded.grace, auto = excluded.auto, handed = false, since = now()",
@@ -405,6 +405,7 @@ export async function rollback(input: unknown, ctx: HostApi): Promise<unknown> {
   const name = nameOf(input);
   const shorter = shorterGrace(input);
   const expected = isMap(input) && typeof input.gen === "number" ? input.gen : undefined;
+  const byWatch = isMap(input) && input.watch === true;
   return exclusive(ctx, name, async (endsAt) => {
     const current = await healthy(ctx, name);
     // `gen`: roll back only while that generation is the one serving (the post-deploy watch names the one it judged, so a fix
@@ -413,7 +414,9 @@ export async function rollback(input: unknown, ctx: HostApi): Promise<unknown> {
     const before = current ? await healthy(ctx, name, current.gen, current.image) : undefined;
     if (!before || !current) return { ok: false, app: name, detail: `app ${name} has no earlier healthy image to roll back to` };
     // The post-deploy watch's rollback (health.ts): its streak on the generation serving now.
-    const watch = expected !== undefined ? (await ctx.db.query("select why, count, extract(epoch from now() - first) as span from watch_streaks where app = $1 and gen = $2 and filed_at is not null", [name, current.gen])).rows[0] : undefined;
+    const watch = byWatch && expected !== undefined ? (await ctx.db.query("select why, count, extract(epoch from now() - first) as span from watch_streaks where app = $1 and gen = $2 and filed_at is not null", [name, current.gen])).rows[0] : undefined;
+    // The watch's filing whose streak a healthy look cleared since: the app recovered, nothing is rolled back.
+    if (byWatch && !watch) return { ok: false, app: name, detail: `app ${name}'s generation ${expected} looked healthy since the watch filed its rollback: nothing to roll back` };
     const at = (s: string | null) => (s ? s.slice(0, 12) : "its image");
     // Never a rollback target again, nor what a failed rollback recovers to; its commit stays deployable (the next one on its
     // branch deploys as usual, app_deploy redeploys it).
