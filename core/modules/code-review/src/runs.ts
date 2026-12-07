@@ -47,7 +47,16 @@ async function specOf(tx: Tx, ctx: HostApi, r: RunRow): Promise<Record<string, s
   const target = tree && r.why?.startsWith("audit:") ? r.why.slice("audit:".length) : "";
   const lens = LENSES.find((l) => l === target) ?? "";
   // The still-open findings of the PR, rechecked by this review.
-  const open = tree ? [] : (await tx.query("select id, severity, path, line, title, why from findings where repo = $1 and number = $2 and outcome is null order by id", [r.repo, r.number])).rows;
+  // A gating one (important, from a mandatory review that was posted) is always rechecked.
+  const open = tree
+    ? []
+    : (
+        await tx.query(
+          `select f.id, f.severity, f.path, f.line, f.title, f.why, f.evidence, (f.severity = 'important' and x.mandatory and x.posted = 'posted') as gating
+           from findings f join runs x on x.id = f.run where f.repo = $1 and f.number = $2 and f.outcome is null order by f.id`,
+          [r.repo, r.number],
+        )
+      ).rows;
   return {
     base, run: r.id, incremental_from: base, pr: tree ? "" : String(r.number), target: tree ? "tree" : "pr", option: lens ? "" : target, lens,
     combo: JSON.stringify({ engine: r.engine, model: r.model, effort: r.effort, ignore: entry?.ignore ?? [], max_nits: entry?.max_nits ?? 5, mandatory: r.mandatory }),
@@ -115,11 +124,15 @@ async function settle(ctx: HostApi, run: { id: string; repo: string; number: num
   } catch {
     return fail("the review's result is not JSON");
   }
-  await ctx.db.tx(async (tx) => {
-    await recordReview(tx, run.id, review);
+  const done = await ctx.db.tx(async (tx) => {
+    // A result that finishes after the PR moved on files its findings but closes none: a newer head may have brought one back.
+    const current = run.number === 0 || (await tx.query("select head from prs where repo = $1 and number = $2", [run.repo, run.number])).rows[0]?.head === run.head;
+    await recordReview(tx, run.id, review, { closes: current });
     await tx.query("update runs set receipt = $2 where id = $1", [run.id, JSON.stringify(receipt)]);
+    // A review that withheld important findings did not finish (recordReview fails it): there is nothing to post.
+    return (await tx.query("select status from runs where id = $1", [run.id])).rows[0]?.status === "done";
   });
-  return postTask(run, position);
+  return done ? postTask(run, position) : [];
 }
 
 /** A PR review recorded and waiting for its post: the PR reviewer posts it (an audit posts nothing). */
@@ -129,7 +142,7 @@ const postTask = (run: { id: string; repo: string; number: number; head: string 
     : [{
         position, kind: "create_task", agent: AGENT, markers: [`post:${run.id}`],
         title: `Post the code review: ${run.repo}#${run.number}`.slice(0, 200),
-        body: `The review run ${run.id} of ${run.repo}#${run.number} at ${run.head.slice(0, 12)} finished and its findings are recorded. Read them with code_review_findings, post them to the pull request as your handbook says, then record the post with code_review_posted.`,
+        body: `The review run ${run.id} of ${run.repo}#${run.number} at ${run.head} finished and its findings are recorded. Read them with code_review_findings (repo, number and run ${run.id}), post them to the pull request as your handbook says, then record the post with code_review_posted.`,
       }];
 
 /** `check.finished` (the kernel's, a trigger only): each of this module's runs whose check it names is settled from the kernel's record. */

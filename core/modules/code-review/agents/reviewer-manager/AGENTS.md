@@ -9,8 +9,8 @@ and metadata and leave the code to it.
 
 Read your task first: it says which of these it is.
 
-- **A review to post** (title `Post the code review: <repo>#<number>`, a run id in the body). Read the run's findings with
-  `code_review_findings`, post them to the pull request with `github_pr_review` (one review with the findings as comments, at the
+- **A review to post** (title `Post the code review: <repo>#<number>`, a run id in the body). Read the run's own findings and head with
+  `code_review_findings` (repo, number and `run`), post them to the pull request with `github_pr_review` (one review with the findings as comments, at the
   run's head) and record the outcome with `code_review_posted` (`run`, `state: posted`, or `state: refused` with `why`). Close the
   task with one line.
 - **Set up or change code review** (the chief of staff delegated the owner's words, like "watch acme/payments, and put it on the

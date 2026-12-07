@@ -439,7 +439,7 @@ function completion(kind: Row["kind"], raw: unknown): Completion | null {
 
 // The snapshot's tar file with the pinned `judge/` folder (the kernel's own tar of the module's files) appended, and `out/`:
 // the spec at `out/spec.json` (with the repo and head, each `merge_base` field resolved to the merge base of it and the
-// head) and each commit the spec names laid once as `out/<field>/` (legacy `checkjobs.ts` inBox), which start in the box's
+// head) and each commit the spec names laid as `out/<field>/` (legacy `checkjobs.ts` inBox), which start in the box's
 // out folder. A commit the repo can't give is no snapshot: the check ends with no receipt.
 async function checkContext(git: GitCache, spec: CheckSpec, judge: Buffer | null): Promise<{ file: string; done(): void }> {
   const tree = await git.archive(spec.repo, spec.sha, "ws/");
@@ -451,7 +451,6 @@ async function checkContext(git: GitCache, spec: CheckSpec, judge: Buffer | null
       await run(["tar", "-rf", tree.file, "-C", root, "judge"]);
     }
     const values = { ...spec.spec };
-    const seen = new Set<string>();
     mkdirSync(join(root, "out"));
     for (const [field, kind] of Object.entries(spec.recipe.kinds ?? {})) {
       if (kind !== "sha" && kind !== "merge_base") continue;
@@ -459,8 +458,6 @@ async function checkContext(git: GitCache, spec: CheckSpec, judge: Buffer | null
       const sha = kind === "merge_base" ? await git.commonBase(spec.repo, given, spec.sha) : given;
       if (!sha) throw new Error(`${spec.repo} has no merge base of ${given.slice(0, 12)} and the head`);
       values[field] = sha;
-      if (seen.has(sha)) continue;
-      seen.add(sha);
       const t = await git.archive(spec.repo, sha, `out/${field}/`);
       try {
         await run(["tar", "-xf", t.file, "-C", root]);

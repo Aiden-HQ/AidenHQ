@@ -155,8 +155,9 @@ test("a reopened PR at a reviewed head queues nothing", async () => {
 test("recording a done run again files nothing", async () => {
   h = await reviewWorld({ code_review: WATCHED }, FILES);
   const [t] = await deliver(h, event("pull_request.opened", A));
-  expect(await record(h, runOf(t), [imp("f1")])).toMatchObject({ ok: { filed: 1 } });
-  expect(await record(h, runOf(t), [imp("f1"), imp("f2")])).toMatchObject({ ok: { filed: 0, fixed: 0 } });
+  await record(h, runOf(t), [imp("f1")]);
+  // The same check's end delivered again (with another result) records nothing more.
+  await record(h, runOf(t), [imp("f1"), imp("f2")]);
   expect(await rows(h, `select id from ${T}.findings`)).toEqual([{ id: "f1" }]);
 });
 

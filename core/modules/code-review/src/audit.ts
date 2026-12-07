@@ -28,6 +28,8 @@ export async function audit(input: unknown, ctx: HostApi) {
       if (!o) throw new Error(`no review option ${id} (code_review_catalog lists them)`);
       const no = whyNot(o, paths, "one_off");
       if (no) throw new Error(`${id} can't run here: ${no}; nothing was queued`);
+      // Only an engine runs as the code-review check today; a skill or a tool needs its own recipe, not wired yet.
+      if (o.kind !== "engine") throw new Error(`${id} is a ${o.kind}, which a repository audit can't run yet; nothing was queued`);
       targets.push({ key: id, why: `audit:${id}`, combo: { engine: o.kind === "engine" ? engineOf(o.run.engine) : o.kind === "skill" ? "claude-code" : "codex", model: modelOf(o).model ?? DEFAULT_MODEL, effort: modelOf(o).effort ?? "medium", mandatory: false } });
     }
   } else {

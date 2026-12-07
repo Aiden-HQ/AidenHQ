@@ -3,9 +3,9 @@ import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { z } from "zod";
 import type { CheckRecipe } from "@aidenhq/core-sdk";
-import { SandboxId, type WorkspaceId } from "../kinds/index.ts";
-import { HostRefused, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
-import { CheckSpec, LocalRefused, repoScope, type Binding, type CheckRequest, type CheckView, type CodeHost, type LocalChanges } from "../sandbox/index.ts";
+import { SandboxId, TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { HostRefused, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
+import { CheckSpec, LocalRefused, publishScopeRefusal, repoScope, type PushScope, type Binding, type CheckRequest, type CheckView, type CodeHost, type LocalChanges } from "../sandbox/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 
 // The module host's side of check runs (phase 6's `runCheck`, `checkResult` and `verifyReceipt`), for any module that declares
@@ -56,14 +56,18 @@ export function recipeOf(m: LoadedModule, name: string): { decl: CheckRecipe; di
 
 const declaresChecks = (m: { manifest: { checks?: unknown } }) => m.manifest.checks !== undefined;
 
-export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceId; checks: Checks; codeHost: CodeHost; listed(repo: string): boolean }): void {
+export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceId; checks: Checks; codeHost: CodeHost; listed(repo: string): boolean; instanceRepo?(): string | undefined }): void {
   host.registerHostFn(
     "checks.run",
     RunArgs,
     async (call, args) => {
       const a = RunArgs.parse(args);
       const { decl, dir, hash } = recipeOf(call.module, a.check);
-      if (!(await repoScope(a.repo, { codeHost: d.codeHost, listed: d.listed }))) throw new HostRefused(`${a.repo} is not a repository this install's checks may read`);
+      // An official module may check any repo the code host reaches (code review's watched repos), but never the instance repo;
+      // any other only the install's own repos.
+      const instance = d.instanceRepo?.()?.toLowerCase();
+      const listed = call.module.tier === "official" ? (repo: string) => repo.toLowerCase() !== instance : (repo: string) => d.listed(repo) && repo.toLowerCase() !== instance;
+      if (!(await repoScope(a.repo, { codeHost: d.codeHost, listed }))) throw new HostRefused(`${a.repo} is not a repository this install's checks may read`);
       const spec = a.spec ?? {};
       // Uploaded inputs are not served yet: a recipe that needs one can't run, said loudly.
       const input = Object.entries(decl.spec ?? {}).find(([k, kind]) => kind === "input" && spec[k]);
@@ -113,10 +117,13 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
   );
 }
 
+type LocalScope = Pick<PushScope, "securityPrs" | "agentsOrgs" | "holderTools" | "instanceRepo" | "platform">;
 const LocalRepo = z.string().regex(/^local\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/, "local/<name>");
-const OpenArgs = z.strictObject({ repo: LocalRepo, branch: z.string().min(1).max(200), title: z.string().max(300).optional(), body: z.string().max(20_000).optional() });
+const Dry = z.boolean().optional();
+const CreateArgs = z.strictObject({ repo: LocalRepo, dry: Dry });
+const OpenArgs = z.strictObject({ repo: LocalRepo, branch: z.string().min(1).max(200), title: z.string().max(300).optional(), body: z.string().max(20_000).optional(), dry: Dry });
 const ReadArgs = z.strictObject({ repo: LocalRepo, number: z.number().int().positive() });
-const MergeArgs = z.strictObject({ repo: LocalRepo, number: z.number().int().positive(), head: Sha, check: z.string().min(1).max(100), id: SandboxId });
+const MergeArgs = z.strictObject({ repo: LocalRepo, number: z.number().int().positive(), head: Sha, check: z.string().min(1).max(100), id: SandboxId, dry: Dry });
 
 /**
  * The local code host's powers over the bare repos of org `local`, for a module declaring `local_repos: true`: create a repo,
@@ -124,7 +131,7 @@ const MergeArgs = z.strictObject({ repo: LocalRepo, number: z.number().int().pos
  * when the check `check` the caller started (`id`) passed on that exact head: the kernel reads its receipt and verifies it
  * against the caller's recipe as installed now, under the repo's lock, before the compare-and-swap.
  */
-export function bindLocalRepoFns(host: ModuleHost, d: { store: Store; ws: WorkspaceId; changes: LocalChanges; checks: Checks }): void {
+export function bindLocalRepoFns(host: ModuleHost, d: { store: Store; ws: WorkspaceId; changes: LocalChanges; checks: Checks; scope: LocalScope | undefined }): void {
   const declared = (m: { manifest: { local_repos?: boolean | undefined } }) => m.manifest.local_repos === true;
   const local = async <T>(f: () => Promise<T>): Promise<T> => {
     try {
@@ -133,13 +140,46 @@ export function bindLocalRepoFns(host: ModuleHost, d: { store: Store; ws: Worksp
       throw e instanceof LocalRefused ? new HostRefused(e.message) : e;
     }
   };
-  host.registerHostFn("codehost.local_create", ReadArgs.pick({ repo: true }), async (_call, args) => local(() => d.changes.create(ReadArgs.pick({ repo: true }).parse(args).repo)), declared);
+  // A change to the repos is only ever the executor sending the module's own reviewed write, never a read or a hook; never the
+  // instance repo, which changes only through apply. `dry`: the same checks with nothing changed, for the write's `hook:args`.
+  const writing = (call: LiveCall, repo: string, dry: boolean | undefined) => {
+    if (!dry && !call.execute) throw new HostRefused("the local repos change only through the module's own write");
+    if (!d.scope) throw new HostRefused("changes need the install's publish settings (its protected repos), as pushes do");
+    if (d.scope.instanceRepo()?.toLowerCase() === repo.toLowerCase()) throw new HostRefused("the instance repo changes only through apply");
+    return d.scope;
+  };
+  host.registerHostFn(
+    "codehost.local_create",
+    CreateArgs,
+    async (call, args) => {
+      const { repo, dry } = CreateArgs.parse(args);
+      writing(call, repo, dry);
+      return dry ? { ok: true } : local(() => d.changes.create(repo));
+    },
+    declared,
+  );
+  // As a GitHub PR opens: a task's work, from the task's own branch namespace (unless its agent holds the platform role), and
+  // scoped (security) work only where its publish scope allows.
   host.registerHostFn(
     "codehost.local_open",
     OpenArgs,
     async (call, args) => {
       const a = OpenArgs.parse(args);
-      return local(() => d.changes.open(a.repo, a.branch, { ...(a.title ? { title: a.title } : {}), ...(a.body ? { body: a.body } : {}) }, call.ref?.task ?? null));
+      const scope = writing(call, a.repo, a.dry);
+      const ref = call.ref;
+      if (!ref) throw new HostRefused("a change request is a task's work");
+      const task = TaskId.parse(ref.task);
+      const refused = await d.store.tx(async (tx) => {
+        if (!scope.platform(ref.agent)) {
+          const n = z.coerce.number().safeParse((await tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [d.ws, task])).rows[0]?.number);
+          if (!n.success) return "the call's task is gone";
+          if (!a.branch.startsWith(`agent/${n.data}/`)) return `\`${a.branch}\` isn't this task's branch: name it \`agent/${n.data}/<topic>\` and publish again`;
+        }
+        return (await publishScopeRefusal(tx, d.ws, task, a.repo, scope))?.why;
+      });
+      if (refused) throw new HostRefused(refused);
+      if (a.dry) return local(async () => ((await d.changes.tip(a.repo, a.branch)) ? { ok: true } : Promise.reject(new LocalRefused(`${a.repo} has no branch ${a.branch}: push it first`))));
+      return local(() => d.changes.open(a.repo, a.branch, { ...(a.title ? { title: a.title } : {}), ...(a.body ? { body: a.body } : {}) }, task));
     },
     declared,
   );
@@ -149,20 +189,31 @@ export function bindLocalRepoFns(host: ModuleHost, d: { store: Store; ws: Worksp
     MergeArgs,
     async (call, args) => {
       const a = MergeArgs.parse(args);
+      writing(call, a.repo, a.dry);
       const { hash } = recipeOf(call.module, a.check);
-      return local(() =>
-        d.changes.land(a.repo, a.number, a.head, async (head) => {
-          const view = await d.store.tx(async (tx) => {
-            const { rows } = await tx.query("select spec->>'module' as module from core.sandboxes where workspace_id = $1 and id = $2 and kind = 'check'", [d.ws, a.id]);
-            return rows[0]?.module === call.module.name ? d.checks.result(tx, d.ws, a.id) : undefined;
-          });
-          if (!view) return `no check ${a.id} of this module`;
-          if (!view.receipt) return view.state === "exited" ? "its check ended with no receipt" : "its check has not finished";
-          if (view.receipt.check !== a.id) return "it is another check's receipt";
-          const v = d.checks.verify(view.receipt, { repo: a.repo, head, run: a.check, hash });
-          return v.ok ? undefined : `its ${a.check} check's receipt is refused: ${v.why}`;
-        }),
-      );
+      // The check the caller started passed on exactly this head, by a receipt the kernel signed for this module's recipe as it is now.
+      const verified = async (head: string) => {
+        const view = await d.store.tx(async (tx) => {
+          const { rows } = await tx.query("select spec->>'module' as module from core.sandboxes where workspace_id = $1 and id = $2 and kind = 'check'", [d.ws, a.id]);
+          return rows[0]?.module === call.module.name ? d.checks.result(tx, d.ws, a.id) : undefined;
+        });
+        if (!view) return `no check ${a.id} of this module`;
+        if (!view.receipt) return view.state === "exited" ? "its check ended with no receipt" : "its check has not finished";
+        if (view.receipt.check !== a.id) return "it is another check's receipt";
+        const v = d.checks.verify(view.receipt, { repo: a.repo, head, run: a.check, hash });
+        return v.ok ? undefined : `its ${a.check} check's receipt is refused: ${v.why}`;
+      };
+      if (a.dry) {
+        return local(async () => {
+          const c = await d.changes.read(a.repo, a.number);
+          if (c.state !== "open") throw new LocalRefused(`change ${a.number} of ${a.repo} is ${c.state}`);
+          if (c.head !== a.head) throw new LocalRefused(`change ${a.number} of ${a.repo} moved since it was asked for (head-moved): it is ${c.head.slice(0, 12)} now`);
+          const why = await verified(a.head);
+          if (why) throw new LocalRefused(`checks-not-green: ${why}`);
+          return { ok: true };
+        });
+      }
+      return local(() => d.changes.land(a.repo, a.number, a.head, verified));
     },
     declared,
   );

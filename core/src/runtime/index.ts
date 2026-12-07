@@ -206,8 +206,8 @@ export async function startCore(
   // Check runs (phase 6), served to the modules that declare `checks:` (and the local code host's merges) through the host API.
   const checks: Checks | undefined = sb ? { run: (b) => runCheck(store, b, { now: now(), limits }), result: checkResult, verify: (receipt, binding) => verifyReceipt(deps.secret("receipt_secret"), receipt, binding) } : undefined;
   if (host && sb && checks) {
-    bindCheckFns(host, { store, ws: host.registry.ws, checks, codeHost: sb.codeHost, listed: sb.scope.listed });
-    if (sb.localRepos) bindLocalRepoFns(host, { store, ws: host.registry.ws, changes: localChanges(sb.localRepos), checks });
+    bindCheckFns(host, { store, ws: host.registry.ws, checks, codeHost: sb.codeHost, listed: sb.scope.listed, ...(sb.publish ? { instanceRepo: sb.publish.instanceRepo } : {}) });
+    if (sb.localRepos) bindLocalRepoFns(host, { store, ws: host.registry.ws, changes: localChanges(sb.localRepos), checks, scope: sb.publish ? { ...sb.publish, holderTools, agentsOrgs: sb.scope.agentsOrgs } : undefined });
   }
   const code =
     sb && git && launcher

@@ -68,7 +68,7 @@ const finding = (v: unknown): Finding | undefined => {
 };
 
 /** A finished review: the run is done and awaiting its post; its findings are filed (a finding still open stays one row, a closed one stays closed); the ones it says it saw fixed close. */
-export async function recordReview(tx: Tx, run: string, review: unknown): Promise<{ filed: number; fixed: number }> {
+export async function recordReview(tx: Tx, run: string, review: unknown, o: { closes: boolean } = { closes: true }): Promise<{ filed: number; fixed: number }> {
   const r = (await tx.query("select repo, number, status from runs where id = $1 for update", [run])).rows[0];
   if (!r) throw new Error(`no review run ${run}`);
   if (r.status === "done") return { filed: 0, fixed: 0 };
@@ -87,7 +87,7 @@ export async function recordReview(tx: Tx, run: string, review: unknown): Promis
   }
   const ids = Array.isArray(review.fixed) ? review.fixed.filter((x): x is string => typeof x === "string") : [];
   // Only a mandatory recheck closes a finding by seeing it gone: an advisory review never lifts a blocker.
-  const closed = ids.length && mandatory ? await tx.query("update findings set outcome = 'fixed', outcome_at = now(), outcome_reason = 'the review found it gone at the head', outcome_by = 'review' where repo = $1 and number = $2 and id = any($3) and outcome is null", [at.repo, at.number, ids]) : { rowCount: 0 };
+  const closed = ids.length && mandatory && o.closes ? await tx.query("update findings set outcome = 'fixed', outcome_at = now(), outcome_reason = 'the review found it gone at the head', outcome_by = 'review' where repo = $1 and number = $2 and id = any($3) and outcome is null", [at.repo, at.number, ids]) : { rowCount: 0 };
   // A review that had to drop important findings (its verifier did not finish, or the result was cut to fit) did not finish: the
   // gate waits on it as a failed run, never passes the head as clean.
   const lost = isMap(review.withheld) ? num(review.withheld.important) || 0 : 0;

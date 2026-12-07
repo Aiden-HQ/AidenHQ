@@ -293,7 +293,12 @@ export function controlServer(cfg: Config, runtime: string) {
         writeFileSync(join(out, "session.json"), JSON.stringify(spec.sessionJson));
       }
       // A check's spec and the trees its spec names, sent in its context under out/, start in its out folder.
-      if (spec.kind === "check" && existsSync(join(inDir(cfg.state, id), "out"))) cpSync(join(inDir(cfg.state, id), "out"), out, { recursive: true });
+      if (spec.kind === "check") {
+        if (existsSync(join(inDir(cfg.state, id), "out"))) cpSync(join(inDir(cfg.state, id), "out"), out, { recursive: true });
+        // The recipe's HOME, its own to write.
+        mkdirSync(join(out, "home"), { recursive: true });
+        chmodSync(join(out, "home"), 0o777);
+      }
       const token = spec.kind === "session" || spec.kind === "check" ? spec.token : undefined;
       const envFile = token ? join(cfg.state, "env", `${id}-g${gen}.env`) : undefined;
       if (envFile && token) {

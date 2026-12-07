@@ -218,11 +218,13 @@ test("the catalog lists the ready-made reviewers, says which fit a repo, and an 
   expect(fit.ok.unavailable).toContainEqual({ id: "maint.vulture", why: "Needs Python files" });
   expect(await tool(h, "code_review_available", {})).toMatchObject({ error: expect.stringContaining("paths") });
   // An audit of one option queues one run; an option the repo cannot run, or an unknown one, queues nothing.
-  const run = await tool(h, "code_review_audit", { repo: REPO, commit: A, options: ["sec.govulncheck"], paths: ["go.mod"] });
-  expect(run).toMatchObject({ ok: { runs: [{ target: "sec.govulncheck" }] } });
+  const run = await tool(h, "code_review_audit", { repo: REPO, commit: A, options: ["cor.codex-native"], paths: ["go.mod"] });
+  expect(run).toMatchObject({ ok: { runs: [{ target: "cor.codex-native" }] } });
+  // A tool or a skill needs its own recipe, not wired yet: it queues nothing.
+  expect(await tool(h, "code_review_audit", { repo: REPO, commit: A, options: ["sec.govulncheck"], paths: ["go.mod"] })).toMatchObject({ error: expect.stringContaining("can't run yet") });
   expect(await tool(h, "code_review_audit", { repo: REPO, commit: A, options: ["maint.vulture"], paths: ["go.mod"] })).toMatchObject({ error: expect.stringContaining("Needs Python files") });
   expect(await tool(h, "code_review_audit", { repo: REPO, commit: A, options: ["nope.x"] })).toMatchObject({ error: expect.stringContaining("no review option") });
-  expect(await rows(h, `select why from ${T}.runs`)).toEqual([{ why: "audit:sec.govulncheck" }]);
+  expect(await rows(h, `select why from ${T}.runs`)).toEqual([{ why: "audit:cor.codex-native" }]);
 });
 
 test("the page shows each watched repo's open pull requests with the gate's verdict and their open findings", async () => {

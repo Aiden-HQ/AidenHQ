@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { repoParts } from "./codehost.ts";
 
@@ -20,11 +20,22 @@ export type LocalChanges = {
   // The open change of `branch` moves to the branch's tip; else a new change opens from it.
   open(repo: string, branch: string, text: { title?: string; body?: string }, task: string | null): Promise<LocalChange & { opened: boolean }>;
   read(repo: string, n: number): Promise<LocalChange>;
+  // The branch's tip, or undefined when the repo has no such branch.
+  tip(repo: string, branch: string): Promise<string | undefined>;
   // Lands change `n` at exactly `head` once `verify(head)` (called under the lock) answers no reason; else throws the reason.
   land(repo: string, n: number, head: string, verify: (head: string) => Promise<string | undefined>): Promise<{ sha: string }>;
 };
 
 export class LocalRefused extends Error {}
+
+const GIT_ENV = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: "/nonexistent", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", GIT_NO_REPLACE_OBJECTS: "1", GIT_LITERAL_PATHSPECS: "1" };
+// One git command on the bare repo `gitDir`: its trimmed output and exit code, or a thrown error unless the code is in `ok`.
+async function gitRun(gitDir: string, args: string[], input: string | undefined, env: Record<string, string>, ok: number[]): Promise<{ out: string; code: number }> {
+  const p = Bun.spawn(["git", ...SAFE, "--git-dir", gitDir, ...args], { stdin: input === undefined ? "ignore" : new TextEncoder().encode(input), stdout: "pipe", stderr: "pipe", env: { ...GIT_ENV, ...env } });
+  const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+  if (code !== 0 && !ok.includes(code)) throw new Error(`git ${args[0] ?? ""} failed: ${err.trim().slice(0, 300)}`);
+  return { out: out.trim(), code };
+}
 
 export function localChanges(dir: string): LocalChanges {
   const bare = (repo: string) => {
@@ -32,17 +43,7 @@ export function localChanges(dir: string): LocalChanges {
     if (owner !== "local") throw new LocalRefused(`${repo} is not a repository on this server`);
     return join(dir, `${name}.git`);
   };
-  const run = async (repo: string, args: string[], o: { input?: string; env?: Record<string, string>; ok?: number[] } = {}) => {
-    const p = Bun.spawn(["git", ...SAFE, "--git-dir", bare(repo), ...args], {
-      stdin: o.input === undefined ? "ignore" : new TextEncoder().encode(o.input),
-      stdout: "pipe",
-      stderr: "pipe",
-      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: "/nonexistent", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", GIT_NO_REPLACE_OBJECTS: "1", GIT_LITERAL_PATHSPECS: "1", ...o.env },
-    });
-    const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
-    if (code !== 0 && !(o.ok ?? []).includes(code)) throw new Error(`git ${args[0] ?? ""} on ${repo} failed: ${err.trim().slice(0, 300)}`);
-    return { out: out.trim(), code };
-  };
+  const run = (repo: string, args: string[], o: { input?: string; env?: Record<string, string>; ok?: number[] } = {}) => gitRun(bare(repo), args, o.input, o.env ?? {}, o.ok ?? []);
   const g = async (repo: string, args: string[], o: { input?: string; env?: Record<string, string> } = {}) => (await run(repo, args, o)).out;
   const rev = async (repo: string, ref: string) => (await run(repo, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`], { ok: [1] })).out;
   const exists = (repo: string) => existsSync(join(bare(repo), "HEAD"));
@@ -85,14 +86,23 @@ export function localChanges(dir: string): LocalChanges {
 
   return {
     async create(repo) {
-      if (exists(repo)) return { created: false };
-      mkdirSync(dir, { recursive: true });
-      const p = Bun.spawn(["git", ...SAFE, "init", "--quiet", "--bare", "-b", "main", bare(repo)], { stdout: "ignore", stderr: "pipe", env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: "/nonexistent", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } });
-      if ((await p.exited) !== 0) throw new Error(`${repo} could not be created: ${(await new Response(p.stderr).text()).trim().slice(0, 300)}`);
-      const readme = await g(repo, ["hash-object", "-w", "--stdin"], { input: `# ${repoParts(repo)[1]}\n` });
-      const tree = await g(repo, ["mktree"], { input: `100644 blob ${readme}\tREADME.md\n` });
-      await g(repo, ["update-ref", "refs/heads/main", await g(repo, ["commit-tree", tree, "-m", "Initial commit"], { env: IDENTITY }), ZERO]);
-      return { created: true };
+      return locked(repo, async () => {
+        if (exists(repo)) return { created: false };
+        mkdirSync(dir, { recursive: true });
+        // Made whole in a scratch folder and renamed into place, so a repo half made is never taken for one that exists.
+        const work = mkdtempSync(join(dir, ".new-"));
+        try {
+          const at = async (args: string[], input?: string, env: Record<string, string> = {}) => (await gitRun(work, args, input, env, [])).out;
+          await at(["init", "--quiet", "--bare", "-b", "main", work]);
+          const readme = await at(["hash-object", "-w", "--stdin"], `# ${repoParts(repo)[1]}\n`);
+          const tree = await at(["mktree"], `100644 blob ${readme}\tREADME.md\n`);
+          await at(["update-ref", "refs/heads/main", await at(["commit-tree", tree, "-m", "Initial commit"], undefined, IDENTITY), ZERO]);
+          renameSync(work, bare(repo));
+        } finally {
+          rmSync(work, { recursive: true, force: true });
+        }
+        return { created: true };
+      });
     },
     open(repo, branch, text, task) {
       return locked(repo, async () => {
@@ -119,6 +129,11 @@ export function localChanges(dir: string): LocalChanges {
       });
     },
     read,
+    async tip(repo, branch) {
+      need(repo);
+      if (!BRANCH.test(branch)) throw new LocalRefused(`${branch} is not a branch name`);
+      return (await rev(repo, `refs/heads/${branch}`)) || undefined;
+    },
     land(repo, n, head, verify) {
       return locked(repo, async () => {
         const c = await read(repo, n);

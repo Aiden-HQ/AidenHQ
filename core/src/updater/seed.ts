@@ -23,10 +23,10 @@ export function seedFiles(paths: Paths, openrouterKey?: string): void {
   }
   chmodSync(pg, 0o600);
   chmodSync(kernel, 0o600);
-  // The secrets the kernel cannot start without (Better Auth's signing secret and the agent-token key): made once, written in place, and
+  // The secrets the kernel cannot start without (Better Auth's signing secret, the agent-token key and the check receipts' key): made once, written in place, and
   // never replaced (a cutover seeds `auth_secret` from the old install before the first start, so imported authenticators still decrypt).
   mkdirSync(paths.secrets, { recursive: true });
-  for (const name of ["auth_secret", "agent_token_key"]) {
+  for (const name of ["auth_secret", "agent_token_key", "receipt_secret"]) {
     const file = join(paths.secrets, name);
     if (existsSync(file) && statSync(file).size > 0) continue;
     const fd = openSync(file, "w", 0o600);

@@ -8,6 +8,7 @@ import { answer, dismiss, FINDING_ID, SLUG } from "./findings.ts";
 import { verdict, waitsOn } from "./rubric.ts";
 import { readSetting } from "./settings.ts";
 import { announce, headOf } from "./status.ts";
+import { startQueued } from "./runs.ts";
 import { factsFor, runHead, settlePost } from "./state.ts";
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -31,6 +32,8 @@ const by = (ctx: HostApi) => (ctx.call.ref ? `agent ${ctx.call.ref.agent}` : "ow
 /** The verdict for a PR head: what the merge rule and the review status read. */
 export async function gate(input: unknown, ctx: HostApi) {
   const at = ref(input);
+  // A run stranded before its check started (its worker stopped between the two) is started again here, as at every event.
+  await startQueued(ctx);
   const head = isMap(input) ? text(input.head) : "";
   if (!/^[0-9a-f]{7,64}$/.test(head)) throw new Error("give the head's sha");
   const cfg = await config(ctx);
@@ -79,13 +82,20 @@ export const codeReviewAvailable = async (a: unknown) => {
 
 export const codeReviewFindings = async (a: unknown, ctx: HostApi) => {
   const at = ref(a);
+  // `run`: one recorded review's own findings, with the head it reviewed (what its post carries).
+  const run = isMap(a) && typeof a.run === "string" ? a.run : undefined;
+  if (run !== undefined) {
+    const head = (await ctx.db.query("select head from runs where id = $1 and repo = $2 and number = $3 and receipt is not null", [run, at.repo, at.number])).rows[0]?.head;
+    if (typeof head !== "string") throw new Error(`no recorded review ${run} on ${at.repo}#${at.number}`);
+    const { rows } = await ctx.db.query("select id, severity, path, line, title, why, evidence, outcome from findings where repo = $1 and number = $2 and run = $3 order by id", [at.repo, at.number, run]);
+    return { run, head, findings: rows };
+  }
   const { rows } = await ctx.db.query("select id, severity, path, line, title, outcome, outcome_reason from findings where repo = $1 and number = $2 order by (outcome is null) desc, id", [at.repo, at.number]);
   return { findings: rows };
 };
 
 export const codeReviewGate = gate;
 
-/** A finished `code-review` check's result, recorded by the module itself (granted to no agent: the result reaches it as the PR reviewer's work). */
 /** A run's state changed: its head's status may too. */
 async function changed(ctx: HostApi, run: string, change: string): Promise<void> {
   const at = await ctx.db.tx((tx) => runHead(tx, run));
