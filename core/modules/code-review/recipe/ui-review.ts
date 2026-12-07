@@ -164,7 +164,7 @@ export async function review({ spec, ui, ws, env = process.env }: { spec: UiRevi
     writeFileSync(runFile, JSON.stringify(runInfo));
   }
   // The engine gets the tool allowlist's environment and the run's model token, and works in the bundle's folder only.
-  const modelEnv = { ...toolEnv(env, tmp), OPENROUTER_API_KEY: String(env.OPENROUTER_API_KEY ?? ""), OPENROUTER_BASE_URL: String(env.OPENROUTER_BASE_URL ?? "") };
+  const modelEnv = { ...toolEnv(env, tmp), OPENROUTER_API_KEY: env.OPENROUTER_API_KEY ?? "", OPENROUTER_BASE_URL: String(env.OPENROUTER_BASE_URL ?? "") };
   // A capture's fields reach the prompts as labels (its width, theme, state): anything but the engine's own values is refused.
   const STATES = ["default", "empty", "error", "loading"];
   if (captured.captures.some((c) => typeof c.page !== "string" || !Number.isInteger(c.width) || !["light", "dark"].includes(c.theme) || !STATES.includes((c as { state?: string | undefined }).state ?? "default")))

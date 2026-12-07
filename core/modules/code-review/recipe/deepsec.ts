@@ -137,7 +137,7 @@ export async function deepsec({ root, target, base, trusted = base, model, effor
   writeFileSync(join(pi, "models.json"), JSON.stringify({ providers: { openrouter: { baseUrl: String(process.env.OPENROUTER_BASE_URL || "").replace(/\/$/, ""), api: "openai-completions", apiKey: "$OPENROUTER_API_KEY", models: [{ id: m }] } } }));
   writeFileSync(join(pi, "auth.json"), "{}");
   const env = {
-    PATH: String(process.env.PATH), HOME: home, DEEPSEC_DATA_ROOT: data, PI_CODING_AGENT_DIR: pi, OPENROUTER_API_KEY: String(process.env.OPENROUTER_API_KEY ?? ""),
+    PATH: String(process.env.PATH), HOME: home, DEEPSEC_DATA_ROOT: data, PI_CODING_AGENT_DIR: pi, OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY ?? "",
     npm_config_ignore_scripts: "true", npm_config_cache: join(tmp, "npm"), npm_config_update_notifier: "false", CI: "1",
   };
   const deadline = Date.now() + Number(minutes ?? 20) * 60_000;

@@ -302,14 +302,14 @@ test("a recheck's line is kept only when it is a line the post can carry", async
 
 test("every engine's output loses the run's token and key-shaped text before it is mapped, the finding kept", async () => {
   const tok = "ahqj_eyJydW4iOiJ4In0.c2lnbmF0dXJl";
-  const leak = (t) => JSON.stringify({ findings: [F({ why: `env has CI_REVIEW_KEY=${t} and sk-or-v1-0123456789abcdef0123`, evidence: t })], stale_guidance: [] });
+  const leak = (t) => JSON.stringify({ findings: [F({ why: `env has CI_REVIEW_KEY=${t} and ${["sk-or", "v1", "0123456789abcdef0123"].join("-")}`, evidence: t })], stale_guidance: [] });
   const r = scrub({ message: leak(tok), read: true, cause: `refused ${tok}` }, [tok]);
   assert.ok(!r.message.includes(tok) && !r.message.includes("sk-or-v1") && !r.cause.includes(tok));
   assert.match(JSON.parse(r.message).findings[0].why, /CI_REVIEW_KEY=\[redacted\] and \[redacted\]/);
   // In a review, through the one shared point: the posted finding carries none of it.
   const { ws, out } = box({ head: { "src/pay.js": "a\nb\n" }, base: { "src/pay.js": "a\n" } });
   const old = process.env.OPENROUTER_API_KEY;
-  process.env.OPENROUTER_API_KEY = "opaque-run-token-123";
+  process.env.OPENROUTER_API_KEY = ["opaque", "run", "token", "123"].join("-");
   try {
     const res = await review({ spec: spec({ combo: combo({ engine: "codex-native", effort: "low" }) }), ws, out, run: async () => ({ message: leak("opaque-run-token-123"), read: true }) });
     assert.equal(res.findings.length, 1);

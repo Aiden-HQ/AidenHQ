@@ -348,7 +348,7 @@ async function claudeCode({ prompt, instructions, model, effort, root, base, min
   const env = {
     PATH: String(process.env.PATH), HOME: home, CLAUDE_CONFIG_DIR: join(home, ".claude"),
     // The gateway's Anthropic-format route (/api/v1/messages) with the run's capped token as bearer; every model id Claude Code might send is the combo's, so every call is priced and capped like the rest.
-    ANTHROPIC_BASE_URL: gateway().replace(/\/v1$/, ""), ANTHROPIC_AUTH_TOKEN: String(process.env.OPENROUTER_API_KEY ?? ""), ANTHROPIC_API_KEY: "",
+    ANTHROPIC_BASE_URL: gateway().replace(/\/v1$/, ""), ANTHROPIC_AUTH_TOKEN: process.env.OPENROUTER_API_KEY ?? "", ANTHROPIC_API_KEY: "",
     ANTHROPIC_DEFAULT_OPUS_MODEL: m, ANTHROPIC_DEFAULT_SONNET_MODEL: m, ANTHROPIC_DEFAULT_HAIKU_MODEL: m, CLAUDE_CODE_SUBAGENT_MODEL: m,
     CLAUDE_CODE_ALWAYS_ENABLE_EFFORT: "1", CLAUDE_CODE_EFFORT_LEVEL: effort,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
@@ -447,7 +447,7 @@ async function codegenie({ model, effort, root, base, minutes, scratch, own, tru
   const r = await run("codegenie", ["review", "--base", base, "--head", head, "--provider", "openrouter", "--model", String(model).replace(/^openrouter\//, ""), "--reasoning", REASONING[effort] ?? effort,
     "--depth", DEPTH[effort] ?? "normal", "--max-time", String(Math.max(1, Number(minutes ?? 20) - 2)), "--format", "json", "--no-progress", "--ci", "--no-cache"], {
     cwd: tree, minutes,
-    env: { PATH: String(process.env.PATH), HOME: home, OPENROUTER_API_KEY: String(process.env.OPENROUTER_API_KEY ?? ""), CODEGENIE_GATEWAY: gateway(), NODE_OPTIONS: `--import=${join(HERE, "gateway-fetch.ts")}` },
+    env: { PATH: String(process.env.PATH), HOME: home, OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY ?? "", CODEGENIE_GATEWAY: gateway(), NODE_OPTIONS: `--import=${join(HERE, "gateway-fetch.ts")}` },
   });
   let v: GenieReview | undefined;
   // ignore: a body that isn't JSON reads as none
@@ -486,7 +486,7 @@ function nativeFindings(v: NativeReview, roots: string[]) {
   });
 }
 
-const codexEnv = (home: string) => ({ PATH: String(process.env.PATH), HOME: home, CODEX_HOME: home, CI_REVIEW_KEY: String(process.env.OPENROUTER_API_KEY ?? "") });
+const codexEnv = (home: string) => ({ PATH: String(process.env.PATH), HOME: home, CODEX_HOME: home, CI_REVIEW_KEY: process.env.OPENROUTER_API_KEY ?? "" });
 
 /**
  * The codex config for both codex engines: the model through the gateway, the access policy (a read-only permission profile with

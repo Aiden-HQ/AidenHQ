@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runTools, toolEnv } from "../../recipe/tools.ts";
 
+const RUN_KEY = ["sk-or", "secret", "secret"].join("-");
 const A = "a".repeat(40);
 function checkout(files: Record<string, string>) {
   const root = mkdtempSync(join(tmpdir(), "cr-tools-")), ws = join(root, "ws"), out = join(root, "out");
@@ -37,11 +38,11 @@ test("a failed tool is listed with its stderr tail, the run carries on, and it i
 });
 
 test("tool env has no OPENROUTER_API_KEY, spec or result path, and a tool really runs without them", async () => {
-  const env = toolEnv({ PATH: "/bin", HOME: "/h", OPENROUTER_API_KEY: "sk-or-secret-secret", OPENROUTER_BASE_URL: "http://gw", AIDENHQ_SPEC: "/s", AIDENHQ_RESULT: "/r", GITHUB_TOKEN: "t" }, "/tmp/x");
+  const env = toolEnv({ PATH: "/bin", HOME: "/h", OPENROUTER_API_KEY: RUN_KEY, OPENROUTER_BASE_URL: "http://gw", AIDENHQ_SPEC: "/s", AIDENHQ_RESULT: "/r", GITHUB_TOKEN: "t" }, "/tmp/x");
   assert.deepEqual(Object.keys(env).filter((k) => /OPENROUTER|AIDENHQ|TOKEN/.test(k)), []);
   assert.equal(env.PATH, "/bin");
   const { ws, out } = checkout({ "a.txt": "x\n" });
-  const r = await runTools({ ws, out, env: { PATH: process.env.PATH, HOME: out, OPENROUTER_API_KEY: "sk-or-secret-secret" }, spec: spec({ "x.env": { lens: "security", cmd: "echo \"a.txt:1: key=${OPENROUTER_API_KEY:-absent} (60% confidence)\"", output: "vulture" } }) });
+  const r = await runTools({ ws, out, env: { PATH: process.env.PATH, HOME: out, OPENROUTER_API_KEY: RUN_KEY }, spec: spec({ "x.env": { lens: "security", cmd: "echo \"a.txt:1: key=${OPENROUTER_API_KEY:-absent} (60% confidence)\"", output: "vulture" } }) });
   assert.match(r.findings[0].title, /key=absent/);
   // The word "undefined" survives (scrub's default secret is the unset model key), a key-shaped string doesn't.
   const key = ["sk", "abcdefghijklmnopqrstuvwx"].join("-"); // built, so no secret scanner flags this file

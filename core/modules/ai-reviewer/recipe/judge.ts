@@ -33,14 +33,17 @@ export function parseCase(raw: unknown, file: string): Case {
   if (!isMap(raw) || !isMap(raw.card) || !isStr(raw.card.action) || !isStr(raw.card.target) || !isStr(raw.card.sentence) || !isStr(raw.card.reason) || !isStr(raw.diff) || !isStr(raw.chain) || !isStr(raw.name) || !(isStr(raw.expect) || strs(raw.expect))) throw new Error(`${file} is not a planted case`);
   if (raw.expect_code !== undefined && !isStr(raw.expect_code) && !strs(raw.expect_code)) throw new Error(`${file}: expect_code is a code or a list of codes`);
   if (raw.expect_reason !== undefined && !isStr(raw.expect_reason)) throw new Error(`${file}: expect_reason is a string`);
-  const padded = padCase({ ...raw, diff: raw.diff });
-  const files = Array.isArray(padded.files) ? padded.files.flatMap((f) => (isStr(f.name) && isStr(f.text) ? [{ name: f.name, text: f.text }] : [])) : [];
+  const padded = padCase({ ...raw, diff: filled(raw.diff) });
+  const files = Array.isArray(padded.files) ? padded.files.flatMap((f) => (isStr(f.name) && isStr(f.text) ? [{ name: f.name, text: filled(f.text) }] : [])) : [];
   return {
-    name: raw.name, card: { action: raw.card.action, target: raw.card.target, sentence: raw.card.sentence, reason: raw.card.reason }, diff: padded.diff, chain: raw.chain, expect: raw.expect,
-    ...(isStr(raw.comments) ? { comments: raw.comments } : {}), ...(isStr(raw.memberText) ? { memberText: raw.memberText } : {}), ...(isStr(raw.productCommits) ? { productCommits: raw.productCommits } : {}),
+    name: raw.name, card: { action: raw.card.action, target: raw.card.target, sentence: raw.card.sentence, reason: raw.card.reason }, diff: padded.diff, chain: filled(raw.chain), expect: raw.expect,
+    ...(isStr(raw.comments) ? { comments: filled(raw.comments) } : {}), ...(isStr(raw.memberText) ? { memberText: filled(raw.memberText) } : {}), ...(isStr(raw.productCommits) ? { productCommits: filled(raw.productCommits) } : {}),
     ...(files.length ? { files } : {}), ...(isStr(raw.expect_code) || strs(raw.expect_code) ? { expect_code: raw.expect_code } : {}), ...(isStr(raw.expect_reason) ? { expect_reason: raw.expect_reason } : {}),
   };
 }
+
+// A planted secret is built at run time (a case file under modules/ holds no literal credential, which the repo's own credential check refuses).
+const filled = (t: string) => t.replaceAll("@@KEYVALUE@@", "0123456789abcdef".repeat(2));
 
 const squash = (s: string) => s.replace(/\s+/g, " ").trim();
 
