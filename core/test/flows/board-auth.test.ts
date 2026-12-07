@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { allowInsecureRequests } from "openid-client";
-import { authRoutes, buildIdOf, DEVICE_HEADER, sseRoutes, startHub, type AnyRoute, type RawRoute } from "../../src/board/index.ts";
+import { authRoutes, buildIdOf, DEVICE_HEADER, isRaw, sseRoutes, startHub, type AnyRoute, type RawRoute, type Route } from "../../src/board/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
 import { world, type World } from "../fixture.ts";
 import { fakeIssuer } from "../fakes/oidc-issuer.ts";
@@ -295,6 +295,9 @@ test("a committed switch to OIDC closes backup codes before the view catches up"
   // Nor is a password member added: they could never enrol or sign in.
   const added = await b.post("/api/people", cookie, { email: "sam@example.com", name: "Sam", password: "another long password" });
   expect([added.status, (await added.json()).code]).toEqual([403, "oidc_only"]);
+  // Nor is the owner role handed to another account: the provider's subject is bound to the owner.
+  const handover = await b.post(`/api/people/${crypto.randomUUID()}`, cookie, { role: "owner" });
+  expect([handover.status, (await handover.json()).code]).toEqual([403, "oidc_only"]);
 });
 
 test("an existing OIDC owner signs in", async () => {
@@ -570,6 +573,14 @@ test("the owner adds a member, who enrols, signs in, and is shown nothing the bo
   expect(await b.w.core.identity.session(theirs)).toBeUndefined();
 });
 
+// An auth route's handler, called directly (past the session gate).
+function authRoutesOf(b: Board, method: string, path: string): Route {
+  const { routes } = authRoutes({ store: b.w.core.store, identity: b.w.core.identity, writes: b.w.core.writes, ws: b.w.ws, origin: () => b.base, settingOf: () => undefined, login: (tx, ws) => b.w.core.settings.login(tx, ws), secret: vault });
+  const r = routes.find((x): x is Route => !isRaw(x) && x.method === method && x.path === path);
+  if (!r) throw new Error(`no route ${method} ${path}`);
+  return r;
+}
+
 // A member added by the owner, enrolled and signed in; `theirs` is their session cookie.
 async function member(b: Board, who = { email: "sam@example.com", name: "Sam", password: "another long password" }) {
   const owned = await b.signIn();
@@ -607,6 +618,10 @@ test("making a member the owner hands the one owner role over", async () => {
   // The old owner is a member now: the board is no longer theirs.
   expect((await b.at("/api/people", { headers: { cookie: m.owned } })).status).toBe(403);
   expect((await b.at("/api/people", { headers: { cookie: m.theirs } })).status).toBe(200);
+  // The demoted caller can no longer change anyone, even with a request the gate admitted before the handover.
+  const stale = await b.w.core.store.pool.query("select id from core.users where role = 'member'");
+  const r = await authRoutesOf(b, "POST", "/api/people/:id").handle({ ws: b.w.ws, user: stale.rows[0].id, via: "board", input: { disabled: true }, params: { id: m.id }, req: new Request("http://board.test/") });
+  expect(r).toMatchObject({ code: "not_owner" });
 });
 
 test("an invitation link is one person's, once, and expires", async () => {

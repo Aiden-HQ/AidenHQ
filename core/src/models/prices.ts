@@ -54,8 +54,8 @@ export function openRouterModel(raw: unknown): CatalogModel | undefined {
     out: most(["completion"]),
     output: Math.min(MAX_OUTPUT, Math.max(1, Math.floor(ceiling))),
     ...(typeof e.name === "string" && e.name ? { name: e.name } : {}),
-    ...(context > 0 ? { context } : {}),
-    ...(created > 0 ? { created } : {}),
+    ...(Number.isFinite(context) && context > 0 ? { context } : {}),
+    ...(Number.isFinite(created) && created > 0 && created < 8.64e12 / 1000 ? { created } : {}),
     ...(supports ? { tools: supports.includes("tools"), reasoning: supports.includes("reasoning") } : {}),
   };
 }

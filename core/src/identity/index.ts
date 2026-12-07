@@ -199,9 +199,9 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
       return { code: invites.mint({ workspace: ws, email: email.toLowerCase(), until }), expires: new Date(until).toISOString() };
     },
 
-    async acceptInvite(code: string, b: { name: string; password: string }, now = Date.now()): Promise<UserId | Refusal> {
+    async acceptInvite(ws: WorkspaceId, code: string, b: { name: string; password: string }, now = Date.now()): Promise<UserId | Refusal> {
       const claim = invites.read(code);
-      if (!claim || claim.until < now) return refuse("invalid_invite", "this invitation is wrong or has expired");
+      if (!claim || claim.workspace !== ws || claim.until < now) return refuse("invalid_invite", "this invitation is wrong or has expired");
       return this.signUp(claim.workspace, { email: claim.email, ...b }, "member");
     },
 

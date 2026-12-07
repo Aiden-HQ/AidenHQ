@@ -206,7 +206,10 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
         if (!user) return refuse("not_owner", "sign in");
         const id = z.uuid().safeParse(params.id);
         if (!id.success) return refuse("not_found", "no such person");
+        if (input.role === "owner" && (await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
         return d.store.tx(async (tx) => {
+          // The gate checked the caller before this transaction: lock and check again, so a concurrent handover can't leave a demoted caller acting.
+          if (!(await tx.query("select 1 from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null for update", [ws, user])).rowCount) return refuse("not_owner", "sign in as the owner");
           const { rows } = await tx.query("select role, disabled_at is not null as disabled from core.users where workspace_id = $1 and id = $2 for update", [ws, id.data]);
           const who = rows[0];
           if (!who) return refuse("not_found", "no such person");
@@ -243,7 +246,7 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       output: PersonAdded,
       handle: async ({ ws, input }) => {
         if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
-        const id = await d.identity.acceptInvite(input.code, input);
+        const id = await d.identity.acceptInvite(ws, input.code, input);
         return typeof id === "string" ? { id } : id;
       },
     }),

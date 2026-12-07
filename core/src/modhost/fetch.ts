@@ -170,10 +170,16 @@ async function repoAt(w: Where, f: FetchOpts, deadline?: number): Promise<string
 export async function resolveRef(f: FetchOpts, url: string, ref: string): Promise<{ sha: string; date: string } | Refused> {
   try {
     const repo = await bareRepo(url, f);
-    await git(f, repo, ["fetch", "-q", "--no-tags", "--no-recurse-submodules", "--", url, ref], { owned: true, timeoutMs: NET_MS });
-    const sha = (await git(f, repo, ["rev-parse", "--verify", "FETCH_HEAD^{commit}"])).toString().trim();
-    const date = (await git(f, repo, ["log", "-1", "--format=%cI", sha])).toString().trim();
-    return { sha, date: new Date(date).toISOString() };
+    // Into a ref of its own: FETCH_HEAD is shared by every fetch into this cache.
+    const tmp = `refs/resolve/${randomBytes(8).toString("hex")}`;
+    try {
+      await git(f, repo, ["fetch", "-q", "--no-tags", "--no-recurse-submodules", "--", url, `${ref}:${tmp}`], { owned: true, timeoutMs: NET_MS });
+      const sha = (await git(f, repo, ["rev-parse", "--verify", `${tmp}^{commit}`])).toString().trim();
+      const date = (await git(f, repo, ["log", "-1", "--format=%cI", sha])).toString().trim();
+      return { sha, date: new Date(date).toISOString() };
+    } finally {
+      await git(f, repo, ["update-ref", "-d", tmp]).catch(() => undefined);
+    }
   } catch (e) {
     return { refused: message(e) };
   }
