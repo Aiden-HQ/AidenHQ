@@ -333,3 +333,64 @@ export function sourceReader(d: Pick<SchemaDeps, "databaseUrl" | "store" | "vaul
     },
   };
 }
+
+const AGENT_ROWS = 1_001;
+
+/**
+ * The read agents' SQL runs as (`warehouse_query`, `source_new`: the apps platform's warehouse tools): a login of its own and
+ * a member of `agents_open`, so it reads exactly the views granted to agents (and `src_meta.ingest_run`) and nothing else.
+ * One read-only statement under the call's deadline, at most 1,001 rows. The connection is destroyed afterwards, never
+ * pooled: session state a statement left behind (an advisory lock a rollback keeps) reaches no later query. `searchPath`
+ * names schemas a module granted agents_open (its own tables); an identifier that is not plain is refused.
+ */
+export function warehouseReader(d: Pick<SchemaDeps, "databaseUrl" | "admin" | "store" | "vault">) {
+  let login: Promise<{ role: string; password: string }> | undefined;
+  const provision = async () => {
+    const { rows } = await d.store.pool.query("select current_database() as db");
+    const role = `agents_read_${createHash("sha256").update(String(rows[0]?.db)).digest("hex").slice(0, 8)}`;
+    const password = passwordOf(d.vault, "sources/agents-read.pw");
+    const admin = d.admin();
+    try {
+      await admin.tx(async (tx) => {
+        await tx.query("select pg_advisory_xact_lock(hashtext('core.agents-read'))");
+        const exists = await tx.query("select 1 from pg_roles where rolname = $1", [role]);
+        await tx.query(`${exists.rowCount ? "alter" : "create"} role ${ident(role)} login inherit nocreatedb nocreaterole nobypassrls password ${lit(password)}`);
+        await tx.query(`do $$ begin execute format('grant connect on database %I to %I', current_database(), ${lit(role)}); end $$`);
+        await tx.query(`revoke create on schema public from ${ident(role)}`);
+        await tx.query(`grant agents_open to ${ident(role)}`);
+      });
+    } finally {
+      await admin.close();
+    }
+    return { role, password };
+  };
+  return {
+    async query(sql: string, values: unknown[], o: { timeoutMs: number; searchPath?: string[] }): Promise<Record<string, unknown>[]> {
+      login ??= provision();
+      const { role, password } = await login.catch((err: unknown) => {
+        login = undefined;
+        throw err;
+      });
+      const path = o.searchPath ?? [];
+      // Quoted as identifiers below; a module's schema carries its name (`mod_<tag>_<module>` with a hyphen for one).
+      if (path.some((s) => !/^[A-Za-z_][A-Za-z0-9_-]{0,62}$/.test(s))) throw new Error("searchPath names plain schema identifiers");
+      const url = new URL(d.databaseUrl);
+      url.username = role;
+      url.password = password;
+      for (const k of ["user", "password", "options"]) url.searchParams.delete(k);
+      const c = new pg.Client({ connectionString: url.toString() });
+      c.on("error", () => undefined);
+      await c.connect();
+      try {
+        await c.query("begin transaction read only");
+        await c.query(`set local statement_timeout = ${Math.max(1, Math.floor(o.timeoutMs))}`);
+        if (path.length) await c.query(`set local search_path = ${path.map(ident).join(", ")}`);
+        const q: pg.QueryConfig & { queryMode: "extended" } = { text: `SELECT * FROM (\n${sql}\n) AS r LIMIT ${AGENT_ROWS}`, values, queryMode: "extended" };
+        const r = await c.query(q);
+        return r.rows;
+      } finally {
+        await c.end().catch(() => undefined);
+      }
+    },
+  };
+}

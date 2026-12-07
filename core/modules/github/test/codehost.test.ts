@@ -40,20 +40,21 @@ async function callIn(w: GithubWorld, tool: string, args: (n: number) => unknown
 }
 
 // GitHub's answer for a branch's tip and open PRs (graphql/branch_prs.graphql); `null` for no such branch.
-function branchPrs(r: Seen, prs: (branch: string) => { number: number; repo: string; body?: string }[] | null, tip = "e".repeat(40)) {
+function branchPrs(r: Seen, prs: (branch: string) => { number: number; repo: string; body?: string }[] | null, tip = "e".repeat(40), closedAt = "e".repeat(40)) {
   const ref = z.object({ variables: z.object({ ref: z.string().startsWith("refs/heads/") }) }).parse(json(r)).variables.ref.slice("refs/heads/".length);
   const open = prs(ref);
-  return { status: 200, body: { data: { repository: { ref: open === null ? null : { target: { oid: tip }, associatedPullRequests: { nodes: open.map((p) => ({ number: p.number, url: `https://github.com/${p.repo}/pull/${p.number}`, body: p.body ?? "", baseRepository: { nameWithOwner: p.repo } })) } } } } } };
+  return { status: 200, body: { data: { repository: { id: "R_1", ref: open === null ? null : { target: { oid: tip }, closed: { nodes: [{ headRefOid: closedAt, baseRepository: { nameWithOwner: "acme/api" } }] }, associatedPullRequests: { nodes: open.map((p) => ({ number: p.number, url: `https://github.com/${p.repo}/pull/${p.number}`, body: p.body ?? "", baseRepository: { nameWithOwner: p.repo } })) } } } } } };
 }
 const isBranchQuery = (r: Seen) => path(r) === "/graphql" && String(json(r).query).includes("associatedPullRequests");
 
 // GitHub's merge state for a PR at HEAD: open on main, `ci` and the review status as given, mergeable as given.
-function mergeState(o: { checks?: { name: string; conclusion: string | null }[]; head?: string; merge?: string; fork?: boolean; labels?: string[]; filesCut?: boolean } = {}) {
+function mergeState(o: { checks?: { name: string; conclusion: string | null }[]; head?: string; merge?: string; fork?: boolean; labels?: string[]; filesCut?: boolean; base?: string; queue?: boolean; queued?: boolean } = {}) {
   const nodes = (o.checks ?? [{ name: "ci", conclusion: "SUCCESS" }]).map((c, i) => ({ __typename: "CheckRun", databaseId: 10 + i, name: c.name, status: c.conclusion ? "COMPLETED" : "IN_PROGRESS", conclusion: c.conclusion, startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:05:00Z" }));
   return {
     data: {
       repository: {
         defaultBranchRef: { name: "main" },
+        mergeQueue: o.queue ? { id: "MQ_1" } : null,
         squashMergeAllowed: true,
         mergeCommitAllowed: false,
         rebaseMergeAllowed: false,
@@ -64,7 +65,8 @@ function mergeState(o: { checks?: { name: string; conclusion: string | null }[];
           isCrossRepository: o.fork ?? false,
           headRefName: "fix",
           headRefOid: o.head ?? HEAD,
-          baseRefName: "main",
+          baseRefName: o.base ?? "main",
+          isInMergeQueue: o.queued ?? false,
           mergeStateStatus: o.merge ?? "CLEAN",
           reviewDecision: null,
           labels: { nodes: (o.labels ?? []).map((name) => ({ name })) },
@@ -265,6 +267,8 @@ test("a merge whose answer was lost is proved only by its own mark: an open PR o
   expect(await status()).toBe("unknown");
   merged = { message: `Fix (#7)\n\n${mark}` };
   expect(await status()).toMatchObject({ state: "delivered", result: { merged: true, sha: "d".repeat(40) } });
+  // Proved, so said at once, as a confirmed merge is.
+  expect(await until("the proved merge to be said", async () => (await fleetEvents(w)).length > 0 && fleetEvents(w))).toMatchObject([{ body: { data: { change: "merged", merge_sha: "d".repeat(40) } } }]);
   // The merge itself went out once.
   expect(sent(w).filter((r) => path(r).endsWith("/merge"))).toHaveLength(1);
 
@@ -283,19 +287,36 @@ test("a merge whose answer was lost is proved only by its own mark: an open PR o
   expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "ok", result: { merged: true, sha: "d".repeat(40) } });
 }, 90_000);
 
-test("the default branch is never deleted, and a branch name is sent as path data", async () => {
+test("a branch is deleted only at the tip it was decided on, never the default branch nor one an open PR uses", async () => {
   g = await githubWorld({ publish: {} });
   const w = g;
+  const TIP = "e".repeat(40);
+  const b = (r: Seen) => z.object({ variables: z.object({ ref: z.string() }) }).parse(json(r)).variables.ref.slice("refs/heads/".length);
+  let stale = false;
   w.vendor.state.answer = (r) => {
     const p = path(r);
     if (p === "/repos/acme/api") return { status: 200, body: { default_branch: "main" } };
-    if (isBranchQuery(r)) return branchPrs(r, () => []);
-    return { status: 204, body: "" };
+    if (p === "/repos/acme/api/pulls") return { status: 200, body: new URL(`http://x${r.path}`).searchParams.get("base") === "agent/3/base" ? [{ number: 9 }] : [] };
+    if (isBranchQuery(r)) return branchPrs(r, (b) => (b === "agent/3/upstream" ? [{ number: 4, repo: "upstream/api" }] : []), TIP, b(r) === "agent/3/unmerged" ? "1".repeat(40) : TIP);
+    // GitHub's answer to a compare-and-delete whose branch moved: 200, with errors, and nothing deleted.
+    if (p === "/graphql" && stale) return { status: 200, body: '{"data":{"updateRefs":null},"errors":[{"message":"Expected branch to point to beforeOid"}]}' };
+    return { status: 200, body: { data: { updateRefs: { clientMutationId: null } } } };
   };
-  expect(await w.call("branch_delete", { repo: "acme/api", branch: "main" })).toMatchObject({ kind: "refused", why: expect.stringContaining("never deleted") });
-  expect(await w.call("branch_delete", { repo: "acme/api", branch: "agent/3/fix" })).toMatchObject({ kind: "ok" });
-  expect(await w.call("branch_delete", { repo: "acme/api", branch: "agent/3/fix#2" })).toMatchObject({ kind: "ok" });
-  expect(sent(w).map((r) => `${r.method} ${r.path}`)).toEqual(["DELETE /repos/acme/api/git/refs/heads/agent/3/fix", "DELETE /repos/acme/api/git/refs/heads/agent/3/fix%232"]);
+  const del = (branch: string, tip?: string) => w.call("branch_delete", { repo: "acme/api", branch, ...(tip ? { tip } : {}) });
+  expect(await del("main")).toMatchObject({ kind: "refused", why: expect.stringContaining("never deleted") });
+  expect(await del("agent/3/fix", "f".repeat(40))).toMatchObject({ kind: "refused", why: expect.stringContaining("it moved") });
+  expect(await del("agent/3/upstream")).toMatchObject({ kind: "refused", why: expect.stringContaining("#4 (upstream/api) is open from") });
+  expect(await del("agent/3/base")).toMatchObject({ kind: "refused", why: expect.stringContaining("based on") });
+  expect(await del("agent/3/unmerged")).toMatchObject({ kind: "refused", why: expect.stringContaining("no closed or merged pull request's head") });
+  expect(await del("agent/3/fix", TIP)).toMatchObject({ kind: "ok" });
+  expect(await del("agent/3/fix#2")).toMatchObject({ kind: "ok" });
+  expect(sent(w).map((r) => json(r).variables)).toEqual([
+    { repo: "R_1", ref: "refs/heads/agent/3/fix", before: TIP },
+    { repo: "R_1", ref: "refs/heads/agent/3/fix#2", before: TIP },
+  ]);
+  // A push after the last read: GitHub's compare refuses, and the write fails rather than reading as done.
+  stale = true;
+  expect(await del("agent/3/fix", TIP)).toMatchObject({ kind: "failed", error: expect.stringContaining("refused") });
 }, 90_000);
 
 test("publish facts fail closed: an adoption wins, then the task's own PR, else the floor, and an error refuses", async () => {
@@ -407,7 +428,7 @@ test("a branch deletion whose repo left the install's scope while it waited send
   let listed = true;
   g = await githubWorld({ publish: { listed: () => listed }, review: async () => void (listed = false) });
   const w = g;
-  w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api" ? { status: 200, body: { default_branch: "main" } } : isBranchQuery(r) ? branchPrs(r, () => []) : { status: 204, body: "" });
+  w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api" ? { status: 200, body: { default_branch: "main" } } : path(r) === "/repos/acme/api/pulls" ? { status: 200, body: [] } : isBranchQuery(r) ? branchPrs(r, () => []) : { status: 204, body: "" });
   expect(await w.call("branch_delete", { repo: "acme/api", branch: "agent/3/fix" })).toMatchObject({ kind: "failed", error: expect.stringContaining("not one of this install's repositories") });
   expect(sent(w)).toHaveLength(0);
 }, 60_000);
@@ -416,8 +437,8 @@ test("a branch that moved while its deletion waited is not deleted", async () =>
   let tip = "e".repeat(40);
   g = await githubWorld({ publish: {}, review: async () => void (tip = "f".repeat(40)) });
   const w = g;
-  w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api" ? { status: 200, body: { default_branch: "main" } } : isBranchQuery(r) ? branchPrs(r, () => [], tip) : { status: 204, body: "" });
-  expect(await w.call("branch_delete", { repo: "acme/api", branch: "agent/3/fix" })).toMatchObject({ kind: "failed", error: expect.stringContaining("moved to") });
+  w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api" ? { status: 200, body: { default_branch: "main" } } : path(r) === "/repos/acme/api/pulls" ? { status: 200, body: [] } : isBranchQuery(r) ? branchPrs(r, () => [], tip) : { status: 204, body: "" });
+  expect(await w.call("branch_delete", { repo: "acme/api", branch: "agent/3/fix" })).toMatchObject({ kind: "failed", error: expect.stringContaining("it moved") });
   expect(sent(w)).toHaveLength(0);
 }, 60_000);
 
@@ -489,3 +510,175 @@ test("a module that doesn't list the gated merge under its calls can't make it: 
   expect(r.puts).toHaveLength(0);
   expect(r.reviews).toBe(0);
 }, 90_000);
+
+// Which of the module's GraphQL documents a request is, by a phrase only that document has.
+const doc = (r: Seen): string => {
+  const q = String(json(r).query);
+  return q.includes("mergeQueue") ? "merge_state" : q.includes("states: [OPEN, MERGED], first: 20") ? "pr_parent" : q.includes("reviewThreads(last") ? "member_comments" : q.includes("deleteBranchOnMerge") ? "branch_sweep" : "other";
+};
+const fleetEvents = async (w: GithubWorld) => (await w.h.q("select kind, body from events.log where source = 'github' and kind = 'codehost.pr_changed' order by position")) as { kind: string; body: Record<string, unknown> }[];
+
+test("a stacked PR waits on its parent, then moves onto the default branch once the parent merged there, and says so at once", async () => {
+  g = await githubWorld({ publish: {}, stubs: { "code-review": REVIEW } });
+  const w = g;
+  const BASE_TIP = "9".repeat(40);
+  let parent = { number: 5, state: "OPEN", baseRefName: "main", headRefOid: BASE_TIP, baseRepository: { nameWithOwner: "acme/api" } };
+  let base = "agent/1/base";
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/graphql") return doc(r) === "pr_parent" ? { status: 200, body: { data: { repository: { nameWithOwner: "acme/api", ref: { target: { oid: BASE_TIP }, associatedPullRequests: { nodes: [parent] } } } } } } : { status: 200, body: mergeState({ base }) };
+    if (p === "/repos/acme/api/pulls/7" && r.method === "PATCH") return { status: 200, body: { number: 7 } };
+    return { status: 404 };
+  };
+  const state = () => w.call("pr_state", { repo: "acme/api", number: 7 });
+  expect(await state()).toMatchObject({ kind: "ok", result: { merge: { do: "wait", why: expect.stringContaining("stacked on #5") } } });
+  expect(await w.call("pr_retarget", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "refused", why: expect.stringContaining("nothing to retarget") });
+  expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "refused", why: expect.stringContaining("stacked on #5") });
+  // Merged somewhere other than this repository's default branch, or from an older tip of the branch: it stays where it is.
+  for (const p of [{ baseRefName: "release" }, { baseRepository: { nameWithOwner: "fork/api" } }, { headRefOid: "8".repeat(40) }]) {
+    parent = { ...parent, state: "MERGED", baseRefName: "main", baseRepository: { nameWithOwner: "acme/api" }, headRefOid: BASE_TIP, ...p };
+    expect(await state()).toMatchObject({ kind: "ok", result: { merge: { do: "fail" } } });
+  }
+  parent = { ...parent, state: "MERGED", baseRefName: "main", baseRepository: { nameWithOwner: "acme/api" }, headRefOid: BASE_TIP };
+  expect(await state()).toMatchObject({ kind: "ok", result: { merge: { do: "wait", retarget: "main" } } });
+  expect(await w.call("pr_retarget", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok" });
+  expect(sent(w).map((r) => [r.method, path(r), json(r)])).toEqual([["PATCH", "/repos/acme/api/pulls/7", { base: "main" }]]);
+  expect(await until("the retarget to be said", async () => (await fleetEvents(w)).length > 0 && fleetEvents(w))).toMatchObject([{ kind: "codehost.pr_changed", body: { resource: "acme/api", data: { number: 7, change: "retargeted", base_ref: "main", subject: "pr:acme/api#7" } } }]);
+  base = "main";
+  expect(await w.call("pr_retarget", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "refused", why: expect.stringContaining("on the default branch") });
+}, 90_000);
+
+test("on a merge-queue branch a ready PR enters the queue at its head, then waits while queued; a direct merge is said at once", async () => {
+  g = await githubWorld({ publish: {}, stubs: { "code-review": REVIEW } });
+  const w = g;
+  let state = mergeState({ queue: true, merge: "BLOCKED" });
+  let request = "pending";
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/graphql") return { status: 200, body: state };
+    if (p === "/repos/acme/api/pulls/7/merge-async" && r.method === "PUT") return { status: 202, body: { status: "pending", details: { uuid: "u-1" } } };
+    if (p === "/repos/acme/api/pulls/7/merge-async/u-1") return { status: 200, body: { status: request, details: {} } };
+    if (p === "/repos/acme/api/pulls/7/merge" && r.method === "PUT") return { status: 200, body: { merged: true, sha: "c".repeat(40) } };
+    return { status: 404 };
+  };
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "merge", via: "queue" } } });
+  expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "ok" });
+  expect(sent(w).map((r) => [path(r), json(r)])).toEqual([["/repos/acme/api/pulls/7/merge-async", { sha: HEAD, merge_action: "merge_queue" }]]);
+  // Entering the queue is not a merge: nothing is said until GitHub merges it.
+  expect(await fleetEvents(w)).toEqual([]);
+  // While GitHub still holds the request it is followed, never asked again; once it failed, the PR may enter again.
+  await until("the request to be kept", async () => (await w.h.db.owner.pool.query("select uuid from mod_github.queue_requests")).rows.length === 1);
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "wait", why: expect.stringContaining("still putting it in the merge queue") } } });
+  expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "refused", why: expect.stringContaining("still putting it in the merge queue") });
+  // Once GitHub says it got in, that read still waits (the PR read before it may not show it yet); the next one goes by the
+  // PR's own state, so a PR taken out of the queue may enter again.
+  request = "enqueued";
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "wait", why: expect.stringContaining("put it in the merge queue") } } });
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "merge", via: "queue" } } });
+  expect(sent(w)).toHaveLength(1);
+  state = mergeState({ queue: true, queued: true, merge: "BLOCKED" });
+  expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "refused", why: expect.stringContaining("in the merge queue") });
+  // Taken out of the queue (its queue run failed and was fixed), it enters again.
+  state = mergeState({ queue: true, merge: "BLOCKED" });
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "merge", via: "queue" } } });
+  // Without a queue the merge is direct, and the closed PR is a feed event at once.
+  state = mergeState();
+  expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "ok", result: { merged: true } });
+  expect(await until("the merge to be said", async () => (await fleetEvents(w)).length > 0 && fleetEvents(w))).toMatchObject([{ kind: "codehost.pr_changed", body: { resource: "acme/api", data: { number: 7, change: "merged", head: HEAD, merge_sha: "c".repeat(40), subject: "pr:acme/api#7" } } }]);
+}, 90_000);
+
+const FINDINGS = {
+  manifest: "provides: [review_gate]\nworker: { entry: src/main.ts }",
+  main: `export default { ops: { review: () => ({ verdict: "wait", reasons: [{ code: "findings", text: "2 important findings open" }], open_important: 2, tier: "sensitive" }) } };`,
+};
+const who = (login: string, association = "MEMBER") => ({ author: { __typename: "User", login }, authorAssociation: association });
+const SIGNED = "\n\nSent by engineer from [AidenHQ](https://aidenhq.ai)";
+
+test("a PR's state carries code review's open findings and tier, and members' comments nobody answered", async () => {
+  g = await githubWorld({ stubs: { "code-review": FINDINGS } });
+  const w = g;
+  const comments = {
+    reviewThreads: {
+      pageInfo: { hasPreviousPage: false },
+      nodes: [
+        // Open: a member's thread with no reply.
+        { id: "T1", isResolved: false, path: "a.ts", line: 3, comments: { nodes: [{ fullDatabaseId: "11", body: "rename this", ...who("ana") }] }, last: { nodes: [{ fullDatabaseId: "11", body: "rename this", ...who("ana") }] } },
+        // Answered by a signed reply; resolved; an outsider's.
+        { id: "T2", isResolved: false, comments: { nodes: [{ fullDatabaseId: "21", body: "x", ...who("ana") }] }, last: { nodes: [{ fullDatabaseId: "21", body: "x", ...who("ana") }, { fullDatabaseId: "22", body: `fixed in abc${SIGNED}`, ...who("bo") }] } },
+        { id: "T3", isResolved: true, comments: { nodes: [{ fullDatabaseId: "31", body: "x", ...who("ana") }] }, last: { nodes: [] } },
+        { id: "T4", isResolved: false, comments: { nodes: [{ fullDatabaseId: "41", body: "x", ...who("eve", "NONE") }] }, last: { nodes: [] } },
+      ],
+    },
+    comments: {
+      pageInfo: { hasPreviousPage: false },
+      nodes: [
+        { fullDatabaseId: "50", createdAt: "2026-12-01T00:00:00Z", body: "before the hand-off", ...who("ana") },
+        { fullDatabaseId: "51", createdAt: "2026-12-07T01:00:00Z", body: "please add a test", ...who("ana") },
+        { fullDatabaseId: "52", createdAt: "2026-12-07T01:00:00Z", body: "an ignored reviewer", ...who("lint-person") },
+        { fullDatabaseId: "53", createdAt: "2026-12-07T01:00:00Z", body: "/ship", ...who("ana") },
+        { fullDatabaseId: "56", createdAt: "2026-12-07T01:00:00Z", body: "aiden review", ...who("ana") },
+        { fullDatabaseId: "54", createdAt: "2026-12-07T02:00:00Z", body: "answered below", ...who("bo") },
+        { fullDatabaseId: "55", createdAt: "2026-12-07T03:00:00Z", body: `54: done${SIGNED}`, ...who("bo") },
+      ],
+    },
+  };
+  let cut = false;
+  w.vendor.state.answer = (r) => {
+    if (path(r) !== "/graphql") return { status: 404 };
+    if (doc(r) !== "member_comments") return { status: 200, body: mergeState() };
+    const page = cut ? { ...comments, reviewThreads: { ...comments.reviewThreads, pageInfo: { hasPreviousPage: true, startCursor: "t0" } } } : comments;
+    return { status: 200, body: { data: { repository: { pullRequest: page } } } };
+  };
+  const ask = { repo: "acme/api", number: 7, comments: { since: "2026-12-07T00:00:00Z", ignore: ["lint-person"] } };
+  expect(await w.call("pr_state", ask)).toMatchObject({
+    kind: "ok",
+    result: { open_findings: 2, tier: "sensitive", member_comments: 2, open_comments: [{ id: "thread:T1:11", kind: "thread", author: "ana", path: "a.ts", line: 3 }, { id: "comment:51", kind: "comment", author: "ana" }], merge: { do: "wait" } },
+  });
+  // Without `comments` nothing is counted; with more comments than can be read, nothing is called clear.
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { open_findings: 2 } });
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).not.toMatchObject({ result: { member_comments: expect.anything() } });
+  cut = true;
+  expect(await w.call("pr_state", ask)).toMatchObject({ kind: "failed", error: expect.stringContaining("more comments than can be read") });
+}, 60_000);
+
+test("a deleted PR is a permanent refusal, and a read GitHub's edge failed is read again", async () => {
+  g = await githubWorld({ publish: {}, stubs: { "code-review": REVIEW } });
+  const w = g;
+  let fails = 0;
+  let gone = false;
+  w.vendor.state.answer = (r) => {
+    if (path(r) !== "/graphql") return { status: 404 };
+    if (gone) return { status: 200, body: { data: { repository: { pullRequest: null } }, errors: [{ type: "NOT_FOUND", message: "Could not resolve to a PullRequest with the number of 7." }] } };
+    if (fails > 0) {
+      fails--;
+      return { status: 502, body: "bad gateway" };
+    }
+    return { status: 200, body: mergeState() };
+  };
+  fails = 2;
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { state: "OPEN" } });
+  gone = true;
+  expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "refused", why: expect.stringContaining("not found on GitHub") });
+  expect(sent(w)).toHaveLength(0);
+}, 60_000);
+
+test("the sweep lists only merged or closed same-repo branches at their PR's head, unused, where head branches are deleted on merge", async () => {
+  g = await githubWorld();
+  const w = g;
+  let onMerge = true;
+  const ref = (name: string, tip: string, closed: { number: number; headRefOid: string; isCrossRepository: boolean }[]) => ({ name, target: { oid: tip }, associatedPullRequests: { nodes: closed } });
+  w.vendor.state.answer = (r) => {
+    if (doc(r) !== "branch_sweep") return { status: 404 };
+    const after = z.object({ variables: z.object({ after: z.string().nullable() }) }).parse(json(r)).variables.after;
+    const refs = after
+      ? [ref("agent/4/moved", "b".repeat(40), [{ number: 4, headRefOid: "a".repeat(40), isCrossRepository: false }]), ref("agent/5/fork", "c".repeat(40), [{ number: 5, headRefOid: "c".repeat(40), isCrossRepository: true }])]
+      : [ref("main", "d".repeat(40), [{ number: 1, headRefOid: "d".repeat(40), isCrossRepository: false }]), ref("agent/2/done", "e".repeat(40), [{ number: 2, headRefOid: "e".repeat(40), isCrossRepository: false }]), ref("agent/3/base", "f".repeat(40), [{ number: 3, headRefOid: "f".repeat(40), isCrossRepository: false }])];
+    return {
+      status: 200,
+      body: { data: { repository: { deleteBranchOnMerge: onMerge, defaultBranchRef: { name: "main" }, refs: { pageInfo: { hasNextPage: !after, endCursor: "r1" }, nodes: refs }, pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: after ? [] : [{ headRefName: "agent/9/child", baseRefName: "agent/3/base", isCrossRepository: false }] } } } },
+    };
+  };
+  expect(await w.call("branch_sweep", { repo: "acme/api" })).toMatchObject({ kind: "ok", result: { branches: [{ branch: "agent/2/done", tip: "e".repeat(40), pr: 2 }] } });
+  onMerge = false;
+  expect(await w.call("branch_sweep", { repo: "acme/api" })).toMatchObject({ kind: "ok", result: { branches: [] } });
+}, 60_000);

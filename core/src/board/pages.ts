@@ -91,7 +91,8 @@ function mapKeys(keysFrom: string, settingValue: unknown): string[] {
 
 // The host's answer to `page:<id>`: the MCP resources/read result holding the page's view.
 const PageResource = z.object({ contents: z.array(z.object({ uri: z.string(), mimeType: z.string().optional(), text: z.string().optional(), blob: z.string().optional() })) });
-const Proposed = z.object({ structuredContent: z.object({ _aidenhq: z.object({ settings_change: z.array(z.unknown()) }) }) });
+// What a module tool answers with, as the host reads it: a proposal is its `_aidenhq.settings_change`.
+const Proposed = z.object({ _aidenhq: z.object({ settings_change: z.array(z.unknown()) }) });
 
 function viewHtml(page: PageDecl, value: unknown): string | undefined {
   const r = PageResource.safeParse(value);
@@ -103,7 +104,7 @@ function viewHtml(page: PageDecl, value: unknown): string | undefined {
 
 const answer = (value: unknown) => {
   const p = Proposed.safeParse(value);
-  return { result: value, ...(p.success ? { proposal: p.data.structuredContent._aidenhq.settings_change } : {}) };
+  return { result: value, ...(p.success ? { proposal: p.data._aidenhq.settings_change } : {}) };
 };
 
 /** The page routes: the frame, the page's tool calls and its secret maps, all from the owner's session. */

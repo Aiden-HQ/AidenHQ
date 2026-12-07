@@ -6,7 +6,7 @@
 //   status | update <release>                  the owner's own root verbs
 //   restore-dump                               restore the one pre-upgrade dump
 //   selftest [--dir <state dir>]               parse state.json and print the manifest format this binary reads
-//   cutover --legacy-root <dir> --release <core-…> [--owner <email>] [--rollback] [--dry-run]
+//   cutover --legacy-root <dir> --release <core-…> [--connections <file>] [--owner <email>] [--rollback] [--dry-run]
 //                                              move a legacy install onto the new core, or resume or roll back one
 import { z } from "zod";
 import { FORMAT, STATE_DIR, fileStore } from "../src/updater/index.ts";
@@ -19,7 +19,7 @@ const flag = (name: string) => {
   if (!v || v.startsWith("--")) throw new Error(`${name} needs a value`);
   return v;
 };
-const usage = "usage: aidenhq-updater install | serve | link | reset <email> | status | update <release> | restore-dump | selftest [--dir <state dir>] | cutover --legacy-root <dir> --release <core-…> [--owner <email>] [--rollback] [--dry-run]";
+const usage = "usage: aidenhq-updater install | serve | link | reset <email> | status | update <release> | restore-dump | selftest [--dir <state dir>] | cutover --legacy-root <dir> --release <core-…> [--connections <file>] [--owner <email>] [--rollback] [--dry-run]";
 
 if (cmd === "selftest") {
   await fileStore(flag("--dir") ?? STATE_DIR).read();
@@ -33,7 +33,8 @@ if (cmd === "selftest") {
     process.exit(2);
   }
   const owner = flag("--owner");
-  process.exit(await cutoverCli({ root, release, ...(owner ? { owner } : {}), rollback: args.includes("--rollback"), dryRun: args.includes("--dry-run") }));
+  const connections = flag("--connections");
+  process.exit(await cutoverCli({ root, release, ...(owner ? { owner } : {}), ...(connections ? { connections } : {}), rollback: args.includes("--rollback"), dryRun: args.includes("--dry-run") }));
 } else if (cmd === "install") {
   const { install } = await import("../src/updater/install.ts");
   const { wire } = await import("../src/updater/wire.ts");
