@@ -1,6 +1,6 @@
 import type { SourceImpl } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { openTape, withToolTape, type ToolRead } from "../../src/sources/index.ts";
@@ -115,18 +115,19 @@ export function outputSummary(o: Output): z.infer<typeof OutputSummary> {
 export function httpTapes(): { tape: string; meta: HttpMeta }[] {
   const root = TAPES;
   if (!root || !existsSync(root)) return [];
-  return readdirSync(root, { withFileTypes: true })
-    .filter((d) => d.isDirectory())
+  // A source's folder may be a link to a private store: its target decides.
+  return readdirSync(root)
+    .filter((d) => statSync(join(root, d)).isDirectory())
     .flatMap((d) =>
-      readdirSync(join(root, d.name))
-        .filter((f) => f.endsWith(".ndjson.gz") && !f.endsWith(".tools.ndjson.gz") && existsSync(join(root, d.name, `${f}.json`)))
+      readdirSync(join(root, d))
+        .filter((f) => f.endsWith(".ndjson.gz") && !f.endsWith(".tools.ndjson.gz") && existsSync(join(root, d, `${f}.json`)))
         .flatMap((f) => {
-          const raw: unknown = JSON.parse(readFileSync(join(root, d.name, `${f}.json`), "utf8"));
+          const raw: unknown = JSON.parse(readFileSync(join(root, d, `${f}.json`), "utf8"));
           if (typeof raw !== "object" || raw === null || !("summary" in raw)) {
-            console.warn(`vendor tapes: ${d.name}/${f} predates replay summaries; record it again`);
+            console.warn(`vendor tapes: ${d}/${f} predates replay summaries; record it again`);
             return [];
           }
-          return [{ tape: join(root, d.name, f), meta: HttpMeta.parse(raw) }];
+          return [{ tape: join(root, d, f), meta: HttpMeta.parse(raw) }];
         }),
     );
 }

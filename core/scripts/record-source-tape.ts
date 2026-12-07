@@ -1,6 +1,6 @@
 // Records a vendor tape for a ported source (phase 4 Task 7): the module's own `fetch`, through the real module host, against
 // the live vendor, read-only by the host's own rules (a credentialed write is refused before it leaves) and by this script's
-// (GETs only, up to --max requests), into a scratch database. The tape stays outside every repo; it holds
+// (GETs and read-only GraphQL queries, up to --max requests), into a scratch database. The tape stays outside every repo; it holds
 // message text.
 //
 //   AIDENHQ_TAPE_AUTH="Bearer $(gh auth token)" bun scripts/record-source-tape.ts --module github --source github --account <a> \
@@ -20,7 +20,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
-import { netPolicy, type NetPolicy } from "../src/modhost/index.ts";
+import { netPolicy, notReadOnly, type NetPolicy } from "../src/modhost/index.ts";
 import { runPorted } from "../test/fixtures/ported-run.ts";
 import { outputSummary, type HttpMeta } from "../test/fixtures/vendor-tapes.ts";
 
@@ -54,11 +54,18 @@ for (const p of [out, `${out}.json`]) {
     process.exit(2);
   }
 }
-// Reads only, and at most `max` of them: GETs alone (a source that reads through POSTs, GraphQL included, is not recorded here).
+// Reads only, and at most `max` of them: a GET, or a POST to a GraphQL endpoint whose document the host's own check finds
+// read-only (queries and fragments alone).
 let sent = 0;
 const base = netPolicy();
+const Query = z.object({ query: z.string() });
+const readQuery = (url: URL, body: Buffer | undefined) => {
+  if (!url.pathname.endsWith("/graphql") || !body) return false;
+  const doc = Query.safeParse(JSON.parse(body.toString("utf8"))).data?.query;
+  return doc !== undefined && notReadOnly(doc) === undefined;
+};
 const vendor: NetPolicy["request"] = async (url, o) => {
-  if (o.method !== "GET") throw new Error(`record-source-tape: ${o.method} ${url.pathname} is not a GET`);
+  if (o.method !== "GET" && !(o.method === "POST" && readQuery(url, o.body))) throw new Error(`record-source-tape: ${o.method} ${url.pathname} is not a read`);
   if (++sent > max) throw new Error(`record-source-tape: the cap of ${max} requests is spent`);
   return base.request(url, o);
 };
