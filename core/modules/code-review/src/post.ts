@@ -62,6 +62,10 @@ export function plain(t: string, max: number): string {
     .replace(/</g, "&lt;")
     .replace(/!\[[^\]]{0,200}\]\([^)]{0,500}\)/g, "[image removed]")
     .replace(/\[([^\]]{0,200})\]\(([^)\s]{1,500})[^)]*\)/g, (_m, label: string, url: string) => `${label} (\`${url.replace(/`/g, "")}\`)`)
+    // Every other bracket escaped (no reference-style link or definition), and a line that would open a fence escaped too, so
+    // one finding's text can't link anywhere or swallow the formatting of the rest of the post.
+    .replace(/[[\]]/g, (c) => `\\${c}`)
+    .replace(/^(\s*)(`{3,}|~{3,})/gm, (_m, sp: string, f: string) => `${sp}\\${f}`)
     .replace(/@(?=[A-Za-z0-9_-])/g, AT)
     .replace(/\n{3,}/g, "\n\n")
     .trim();
