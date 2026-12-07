@@ -32,7 +32,7 @@ import { startModuleConvergence } from "./modules-live.ts";
 import { declsOf, seedProviders, setupFlows, startBoard, type BoardOpts, type OwnerUpdates } from "./board.ts";
 import { boxAppSessions } from "./app-sessions.ts";
 import { bindBoxOps } from "./box-ops.ts";
-import { bindCodeHostFns, bindRepairFn, moduleFacts, securityPrsFrom } from "./codehost.ts";
+import { bindCodeHostFns, bindRepairFn, moduleFacts, securityPrsFrom, securityPrsKnown } from "./codehost.ts";
 import { bindCheckFns, bindLocalRepoFns, type Checks } from "./checks.ts";
 import { registerRunnerOps, startCiRunners } from "./ci-runners.ts";
 
@@ -46,7 +46,7 @@ export { authorize, checkRead, parseRoute, plainPath, type ApiDecl } from "./app
 export { launcherApps, launcherClient, launcherJobs } from "../sandbox/index.ts";
 export { hostSources, workerSourceCalls, type DeclHost } from "./sources.ts";
 export { boxAppSessions } from "./app-sessions.ts";
-export { moduleFacts, securityPrsFrom } from "./codehost.ts";
+export { moduleFacts, securityPrsFrom, securityPrsKnown } from "./codehost.ts";
 export { bindCheckFns, bindLocalRepoFns, recipeOf, type Checks } from "./checks.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
@@ -536,7 +536,7 @@ export async function startCore(
             scanScope: async (repo) => {
               const product = sb.publish?.productRepo?.();
               if (!product) return { scanProduct: false, productRepo: false };
-              return { scanProduct: securityPrsOpen(product, await publish?.securityPrs(product), sb.scope.agentsOrgs()), productRepo: product.toLowerCase() === repo.toLowerCase() };
+              return { scanProduct: securityPrsOpen(product, await securityPrsKnown(host, sb.publish?.securityPrs ?? (() => undefined))(product), sb.scope.agentsOrgs()), productRepo: product.toLowerCase() === repo.toLowerCase() };
             },
             git,
             // Empty when the vault has none: the check then ends with no receipt, said loudly.

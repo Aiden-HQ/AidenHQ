@@ -284,7 +284,14 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     }
     const { command, timeoutMs, readOnly, images, model, cwdFrom } = spec.recipe;
     const cwd = cwdFrom === undefined ? undefined : spec.spec[cwdFrom];
-    const scope = images ? await d.scanScope?.(spec.repo) : undefined;
+    // A scope that cannot be known yet (the Maintainer's setting unreadable) is no scope: the check stays launching and asks again.
+    let scope: Awaited<ReturnType<NonNullable<ReconcileDeps["scanScope"]>>> | undefined;
+    try {
+      scope = images ? await d.scanScope?.(spec.repo) : undefined;
+    } catch (e) {
+      console.error(`sandbox: check ${r.id}'s scan scope is not known yet`, e instanceof Error ? e.message : e);
+      return false;
+    }
     const out = await launch_(r, gen, {
       kind: "check", image: d.image(), command, timeoutMs, readOnly, repo: spec.repo, head: spec.sha,
       ...(judge ? { judge: "judge" } : {}), ...(images ? { images } : {}), ...(scope?.scanProduct ? { scanProduct: true as const } : {}), ...(scope?.productRepo ? { productRepo: true as const } : {}), ...(model ? { token: d.mint(r.id, gen) } : {}), ...(cwd && cwd !== "." ? { cwd } : {}),
