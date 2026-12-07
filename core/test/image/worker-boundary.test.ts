@@ -102,6 +102,10 @@ afterAll(async () => {
 
 const bw = linux ? test : test.skip;
 
+test("the image's docker client carries buildx, which the launcher builds app images with", async () => {
+  expect(await ok(["docker", "run", "--rm", "--entrypoint", "docker", IMAGE, "buildx", "version"])).toContain("github.com/docker/buildx");
+}, 60_000);
+
 bw("the held kernel reports prepared, so a worker sandbox starts under the profiles", async () => {
   await host.prepared(120_000);
   const profile = (await ok(["docker", "inspect", "--format", "{{.HostConfig.SecurityOpt}}|{{.AppArmorProfile}}", `${project}-kernel-1`])).trim();

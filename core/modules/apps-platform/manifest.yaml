@@ -11,8 +11,9 @@ legacy_import:
 connections:
   apps:
     transport: { kind: worker }
-    # A deploy waits for its app's health (up to grace_sec), then rolls back if it never answers.
-    timeout_s: 180
+    # A deploy waits up to 100 s for its image to build, then for its app's health (up to grace_sec), then rolls back if it
+    # never answers.
+    timeout_s: 300
     tools:
       read: [app_list, app_status, app_logs, app_view, app_check, app_page_canary, web_view, warehouse_query, source_new, app_query, app_requests, app_roles]
       write: [app_deploy, app_restart, app_rollback, app_api, app_build_update, source_ack, app_request_reply, app_role_set, person_identity_decide]
@@ -33,6 +34,7 @@ connections:
       person_identity_decide: { none: "records the librarian's decision on a proposed identity link in the warehouse; it sends no message to anyone" }
 # Pull request previews (src/previews.ts): the change feed's PR events keep the open PRs, and the tick runs a pass; the kernel runs
 # each preview (core/src/runtime/app-previews.ts). Each PR's one note is the module's own reversible write, as the app builder.
+# The same tick re-arms the deploys waiting on a build (src/pending.ts); the kernel files each, as the app builder, once built.
 calls:
   as: app-maintainer
   github: [pr_note_put]

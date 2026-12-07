@@ -23,6 +23,7 @@ import { consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
 import type { SandboxOpts } from "./computers.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
 import { bindAppHostFns, retireApps, type AppsHost } from "./apps.ts";
+import { appImages, launcherBuilds } from "./app-images.ts";
 import { bindPreviewHostFns } from "./app-previews.ts";
 import { bindAppDataHostFns } from "./apps-data.ts";
 import { mountAppRequests, ownerAppRequest } from "./app-requests.ts";
@@ -36,6 +37,7 @@ import { registerRunnerOps, startCiRunners } from "./ci-runners.ts";
 
 export { declsOf, type BoardOpts } from "./board.ts";
 export { retireApps, type AppImages } from "./apps.ts";
+export { appImages, BuildFailed, launcherBuilds, type AppImage, type AppSource } from "./app-images.ts";
 export { CANARY_DISCOVERY, CANARY_SCRIPT } from "./canary.ts";
 export { authorize, checkRead, parseRoute, plainPath, type ApiDecl } from "./app-api.ts";
 // The launcher's deploy port, for the kernel entry to bind (only loop and runtime import the sandbox module).
@@ -330,7 +332,12 @@ export async function startCore(
   if (host && deps.apps && gateDeps) {
     const db = String((await store.pool.query("select current_database() as db")).rows[0]?.db);
     const g = gateDeps;
-    const appsHost = { identityKeys: async () => identityKeys(g.vault), appUrl: (name: string) => appUrl(g, name), appUrls: () => appUrls(g), setting: g.setting, ...deps.apps, ws: host.registry.ws, store, vault: g.vault, database: db };
+    // App images build from source on the computers launcher, from the kernel's git cache, for the repos sessions may reach.
+    const images = deps.apps.images ?? (sb && git ? appImages({ ws: host.registry.ws, git, builds: launcherBuilds({ url: sb.launcher.url, key: sb.launcher.key }), listed: sb.scope.listed }) : undefined);
+    const ws = host.registry.ws;
+    // `writes` is set once the engine starts; a deploy filed before then is refused and filed again on the next tick.
+    const moduleWrite: AppsHost["moduleWrite"] = async (w) => (writes ? writes.moduleWrite(ws, { ...w, authority: "external" }) : Promise.reject(new Error("the kernel's writes are not up yet")));
+    const appsHost = { identityKeys: async () => identityKeys(g.vault), appUrl: (name: string) => appUrl(g, name), appUrls: () => appUrls(g), setting: g.setting, ...deps.apps, ...(images ? { images } : {}), moduleWrite, ws, store, vault: g.vault, database: db };
     bindAppHostFns(host, appsHost);
     bindPreviewHostFns(host, appsHost);
   }

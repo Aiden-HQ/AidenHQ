@@ -1,5 +1,6 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { z } from "@aidenhq/core-sdk";
+import { pendingDeploys } from "./pending.ts";
 
 // Pull request previews (ported from legacy apps-mcp previews.ts): the newest PER_APP open PRs of each app that gets previews
 // (the kernel says which: `apps.previewable`) run at their heads; every other preview goes. Only same-repository PRs into the
@@ -172,5 +173,6 @@ export const onPreviews = (input: unknown, ctx: HostApi) =>
       else if (!sent) await q("update previews set said = null where name = $1 and said = $2", [name, key]);
     }
     const tick = events.findLast((e) => e.kind.endsWith(".tick"));
+    if (tick) await pendingDeploys(q, ctx);
     return tick ? pass(q, ctx, tick.position) : [];
   });

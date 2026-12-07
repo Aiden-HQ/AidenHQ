@@ -124,12 +124,14 @@ export async function runKernel(env: Env): Promise<void> {
       ...(claudeBox ? { claude: { spawn: claudeBox.spawn, changed: () => claude?.close?.() } } : {}),
       ...(keyed ? { keys: { openrouter: { secret: keyed.secret, check: keyCheck((key) => createOpenRouter({ secret: { secret: (n) => (n === keyed.secret ? key : vault.get(n)) } })) } } } : {}),
     });
+  // The agents org: the github module's `github_fleet_org` (legacy's fleet org), read live like every setting.
+  const agentsOrgs = () => [String(view?.get(ws, "github_fleet_org") ?? "").trim()].filter(Boolean);
   const isolated = isolatedRunner();
   const loop = createLoop({
     models,
     prompts: loadPrompts(PROMPTS_DIR),
     skills: () => new Map(),
-    facts: () => ({ ownerName: "Owner", timezone: env.AIDENHQ_TIMEZONE ?? "UTC", timeFormat: "12h", agentsOrgs: [] }),
+    facts: () => ({ ownerName: "Owner", timezone: env.AIDENHQ_TIMEZONE ?? "UTC", timeFormat: "12h", agentsOrgs: agentsOrgs() }),
     modules: () => [],
     attests: () => false,
     now: () => new Date(),
@@ -152,7 +154,6 @@ export async function runKernel(env: Env): Promise<void> {
   // The launcher runs the declared apps when the updater gives the kernel its address and key; the gate's app door is
   // where an app reaches the caller route.
   // Page renders run the computer image as one-shot jobs on the same launcher.
-  const agentsOrgs = () => (env.AIDENHQ_AGENTS_ORGS ?? "").split(",").map((o) => o.trim()).filter(Boolean);
   const apps = launcherUrl && launcherKey ? { port: launcherApps({ url: launcherUrl, key: readFileSync(launcherKey, "utf8").trim() }), agentsOrgs, toolsUrl: "http://gate:3131/apps/v1", jobs: launcherJobs(launcherClient({ url: launcherUrl, key: () => readFileSync(launcherKey, "utf8").trim() })), ...(env.AIDENHQ_COMPUTER_IMAGE ? { renderImage: env.AIDENHQ_COMPUTER_IMAGE } : {}) } : undefined;
   const dataDir = env.AIDENHQ_DATA_DIR ?? join(tmpdir(), "aidenhq-data");
   const computers = computersOpts(env, { vault, models, dataDir, agentsOrgs });

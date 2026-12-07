@@ -3,7 +3,7 @@
 import { kernel, path, type C, type In, type Of } from "../../kernel";
 import { modulesApi } from "../../kernel-modules";
 import { tasksApi } from "../../kernel-tasks";
-import { APPS_PAGE, BUILDER_KEYS, readApps, readDeploys, readLogs, writeFailure, type AppAccess } from "./data";
+import { APPS_PAGE, BUILDER_KEYS, readApps, readDeploys, readLogs, writeBuilding, writeFailure, type AppAccess } from "./data";
 
 type RunTool = "app_deploy" | "app_restart" | "app_rollback";
 
@@ -13,8 +13,9 @@ export const appsApi = {
   teammateBuilds: () => appsApi.list().then((d) => ({ builds: d.builds.filter((b) => b.kind === "teammate") })),
   status: (name: string) => modulesApi.tool(APPS_PAGE, "app_status", { name }).then((r) => readDeploys(r.result)),
   logs: (name: string) => modulesApi.tool(APPS_PAGE, "app_logs", { name }).then((r) => readLogs(r.result)),
-  /** Deploy (the app's newest commit), restart or roll back: one press, one `request` id. Resolves to why the platform did not, or nothing. */
-  run: (tool: RunTool, name: string, request: string) => modulesApi.tool(APPS_PAGE, tool, { name }, request).then((r) => writeFailure(r.result)),
+  /** Deploy (the app's newest commit), restart or roll back: one press, one `request` id. Resolves to why the platform did not,
+   * and whether a deploy is still building its image. */
+  run: (tool: RunTool, name: string, request: string) => modulesApi.tool(APPS_PAGE, tool, { name }, request).then((r) => ({ failure: writeFailure(r.result), building: writeBuilding(r.result) })),
   access: () => kernel.get<Of<typeof C.AppAccessList>>("/api/app-access").then((r) => r.apps),
   setAccess: (app: string, body: In<typeof C.AppAccessSet>) => kernel.post<AppAccess>(path`/api/apps/${app}/access`, body satisfies In<typeof C.AppAccessSet>),
   /** `role` null removes the person's row. */

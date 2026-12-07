@@ -1,0 +1,145 @@
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import { AppBuildView, appImageTag, CONTEXT_MAX } from "../../launcher/protocol.ts";
+import type { WorkspaceId } from "../kinds/index.ts";
+import { HostRefused } from "../modhost/index.ts";
+import type { GitCache } from "../sandbox/index.ts";
+
+// Where an app's image comes from (legacy apps-mcp's checkout and `compose up --build`): the app's folder at one commit of
+// its repository, built by the launcher on the host daemon's BuildKit (core/launcher/appbuild.ts). A deploy takes its
+// branch's head or a commit on that branch; a preview its pull request's head as the code host names it now. The image is
+// the build's local id (`sha256:…`), which the deploy pins.
+
+export type AppSource = { name: string; repo?: string; path?: string; branch?: string; pr?: number };
+export type AppImage = { image: string; sha: string };
+export type Building = { building: true; sha: string };
+type BuildState = { state: z.infer<typeof AppBuildView>["state"] };
+export type AppImages = {
+  // Waits up to `waitMs` (default 0) for the build; still running then, `building` (it carries on, and a later call joins it).
+  // An earlier build of the commit that failed is built again, unless `retry` is false (then its failure is the answer).
+  image(app: AppSource, sha?: string, o?: { waitMs?: number; retry?: boolean }): Promise<AppImage | Building>;
+  // The full commit `image` would build, checked the same way, building nothing.
+  commit(app: AppSource, sha?: string): Promise<string>;
+  // The build of `sha` as it stands, without starting one.
+  state(app: AppSource, sha: string): Promise<BuildState>;
+  // Removes the app's built images but `keep` (Docker keeps one a container still uses).
+  keep(name: string, keep: string[]): Promise<void>;
+};
+
+const POLL_MS = 2_000;
+
+/** A build that ran and failed: the commit's own (its log, the repo's output, is data). */
+export class BuildFailed extends HostRefused {}
+const SHORT = /^[0-9a-f]{7,40}$/;
+const PATH = /^(?!\/)(?!.*(^|\/)\.\.?(\/|$))[\w.@+-]+(\/[\w.@+-]+)*$/;
+
+/** The launcher's app builds over HTTP. */
+export function launcherBuilds(o: { url: string; key(): string; fetchImpl?: typeof fetch }) {
+  const base = o.url.replace(/\/$/, "");
+  const call = async (method: string, path: string, body?: BodyInit, timeoutMs = 60_000) => {
+    const res = await (o.fetchImpl ?? fetch)(`${base}${path}`, {
+      method,
+      headers: { authorization: `Bearer ${o.key()}`, ...(body ? { "content-type": "application/x-tar" } : {}) },
+      ...(body ? { body } : {}),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) throw new Error(`launcher: ${method} ${path.split("?")[0]} answered ${res.status}: ${(await res.text()).slice(0, 300)}`);
+    return res.json();
+  };
+  return {
+    status: async (app: string, id: string) => AppBuildView.parse(await call("GET", `/app-builds/${id}?app=${app}`)),
+    // The upload may be large: as long as the launcher's own cap allows.
+    start: async (app: string, id: string, tar: Blob) => AppBuildView.parse(await call("PUT", `/app-builds/${id}?app=${app}`, tar, 30 * 60_000)),
+    prune: async (app: string, keep: string[]) => void (await call("DELETE", `/app-images/${app}?${keep.map((k) => `keep=${encodeURIComponent(k)}`).join("&")}`)),
+  };
+}
+type LauncherBuilds = ReturnType<typeof launcherBuilds>;
+
+// One build per app, repository, folder and commit in this install: a second caller, a restarted kernel or a preview's
+// next pass joins it.
+const buildId = (ws: WorkspaceId, app: AppSource & { repo: string }, path: string, sha: string) =>
+  `ab-${createHash("sha256").update([ws, app.name, app.repo, path, sha].join("\n")).digest("hex").slice(0, 40)}`;
+
+export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherBuilds; listed(repo: string): boolean; now?: () => number }): AppImages {
+  const now = d.now ?? Date.now;
+  const sourceOf = (app: AppSource) => {
+    const repo = app.repo;
+    if (!repo) throw new HostRefused(`app ${app.name} names no repository to build from: deploy a digest-pinned image`);
+    if (!d.listed(repo)) throw new HostRefused(`app ${app.name}'s repository ${repo} is outside the repositories this install builds from (the agents orgs and local/*)`);
+    const path = (app.path ?? ".").replace(/^\.\/|\/$/g, "") || ".";
+    if (path !== "." && !PATH.test(path)) throw new HostRefused(`app ${app.name}'s path ${app.path} is not a folder inside its repository`);
+    return { ...app, repo, path };
+  };
+
+  // The commit to build: a preview's PR head now; a deploy's branch head, or a commit on that branch (legacy checkout).
+  async function commitOf(app: AppSource & { repo: string }, sha?: string): Promise<string> {
+    if (sha !== undefined && !SHORT.test(sha)) throw new HostRefused("sha is 7-40 hex characters");
+    if (app.pr !== undefined) {
+      if (!sha || sha.length !== 40) throw new HostRefused("a preview builds one pull request head by its full sha");
+      const head = await d.git.prHead(app.repo, app.pr);
+      if (head !== sha) throw new HostRefused(`pull request #${app.pr} of ${app.repo} moved to ${head?.slice(0, 12) ?? "nothing"}`);
+      await d.git.fetch(app.repo, sha);
+      return sha;
+    }
+    await d.git.fetch(app.repo, sha?.length === 40 ? sha : undefined);
+    // An app's branch is `main` unless it names one (legacy's registry default, and the previews').
+    const branch = app.branch ?? "main";
+    const tip = await d.git.resolve(app.repo, `refs/heads/${branch}`);
+    if (!tip) throw new HostRefused(`branch ${branch} not found in ${app.repo}`);
+    if (sha === undefined) return tip;
+    // A commit's id or a unique prefix of it, never another name git would also read (a branch named in hex).
+    const full = await d.git.resolve(app.repo, sha);
+    if (!full?.startsWith(sha)) throw new HostRefused(`commit ${sha} is not in ${app.repo} (or names more than one)`);
+    if (!(await d.git.descends(app.repo, full, tip))) throw new HostRefused(`commit ${full.slice(0, 12)} is not on ${app.repo}'s ${branch}`);
+    return full;
+  }
+
+  // The log's last lines, at most 4,000 characters: the reply stays small, the whole log stays on the launcher.
+  const failed = (app: AppSource, sha: string, log: string) =>
+    new BuildFailed(`app ${app.name}'s image didn't build at ${sha.slice(0, 12)}:\n${log.trim().split("\n").slice(-30).join("\n").slice(-4000)}`);
+
+  return {
+    async image(raw, sha, o = {}) {
+      const deadline = now() + (o.waitMs ?? 0);
+      const app = sourceOf(raw);
+      const full = await commitOf(app, sha);
+      const id = buildId(d.ws, app, app.path, full);
+      let sent = false;
+      for (;;) {
+        const s = await d.builds.status(app.name, id);
+        if (s.state === "ready") return { image: s.image, sha: full };
+        // A failure seen before this call sent anything is an earlier attempt's: this call builds again (legacy rebuilt on
+        // every deploy). One it sent itself is the answer.
+        if (s.state === "failed" && (sent || o.retry === false)) throw failed(app, full, s.log);
+        if (s.state === "missing" || s.state === "failed") {
+          // Sent once per call: a launcher that restarts mid-build is joined again by the next call.
+          if (sent) throw new HostRefused(`app ${app.name}'s build at ${full.slice(0, 12)} was interrupted (the launcher restarted): deploy again`);
+          const ctx = await d.git.appContext(app.repo, full, app.path, CONTEXT_MAX).catch((e: unknown) => {
+            throw new HostRefused(e instanceof Error ? e.message : String(e));
+          });
+          if (!ctx) throw new HostRefused(`${app.repo} has no folder ${app.path} at ${full.slice(0, 12)}`);
+          try {
+            const started = await d.builds.start(app.name, id, Bun.file(ctx.file));
+            if (started.state === "ready") return { image: started.image, sha: full };
+          } finally {
+            ctx.done();
+          }
+          sent = true;
+        }
+        if (now() >= deadline) return { building: true, sha: full };
+        await Bun.sleep(Math.min(POLL_MS, Math.max(deadline - now(), 0) + 10));
+      }
+    },
+    commit: async (raw, sha) => commitOf(sourceOf(raw), sha),
+    async state(raw, sha) {
+      const app = sourceOf(raw);
+      if (!/^[0-9a-f]{40}$/.test(sha)) throw new HostRefused("sha is a full commit sha");
+      return { state: (await d.builds.status(app.name, buildId(d.ws, app, app.path, sha))).state };
+    },
+    async keep(name, keep) {
+      // The tag grammar checks the name before the launcher sees it.
+      appImageTag(name, `ab-${"0".repeat(40)}`);
+      await d.builds.prune(name, keep.filter((k) => /^sha256:[0-9a-f]{64}$/.test(k)));
+    },
+  };
+}

@@ -15,7 +15,8 @@ You are woken by an `app-incident` task, an `app-request` task (people asking ab
 
 ## Tools
 
-- **`apps`:** `app_list`, `app_status`, `app_logs`, `app_deploy`, `app_restart`, `app_rollback`,
+- **`apps`:** `app_list`, `app_status`, `app_logs`, `app_deploy` (builds the app's repository at its branch's head, or at
+  `sha`; a build still running after 100 s answers `building`, and the app deploys by itself once it is built), `app_restart`, `app_rollback`,
   `app_run_request`, `app_view` (an app's live page: check it before and after a restart, rollback or deploy, not only
   `app_status`), `app_check` (the light checks every deploy runs: health, pages render styled, agent API answers; run it
   before you say an app change is live), `warehouse_query`, `app_requests` and `app_request_reply` (access requests), and for shared apps' people `app_roles`,
