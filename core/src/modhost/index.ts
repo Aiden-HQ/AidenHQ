@@ -105,6 +105,9 @@ export type ModuleHost = {
   settingsChanged(): Promise<void>;
   credentials: CredentialStore;
   signin: Signin;
+  // The account an adapter connection is linked as, which its sources follow: `[account]` while linked, `[]` once unlinked, undefined
+  // when the connection is not an adapter's or its state is unknown (a failing health read changes nothing).
+  pairedAccounts(connection: string): Promise<string[] | undefined>;
   // The runtime's review hook, with each destructive tool's declared `review` applied first.
   review(inner: ReviewHook): ReviewHook;
   registerHostFn(name: string, args: z.ZodType, run: (call: LiveCall, args: unknown) => Promise<unknown>, declared: HostFn["declared"]): void;
@@ -478,6 +481,14 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     },
     credentials: creds,
     signin,
+    async pairedAccounts(connection) {
+      if (registry.ownerOf(connection)?.manifest.connections?.[connection]?.transport.kind !== "adapter") return undefined;
+      const { rows } = await store.pool.query("select status, account from core.connections where workspace_id = $1 and name = $2", [o.ws, connection]);
+      const r = z.object({ status: z.string(), account: z.string().nullable() }).safeParse(rows[0]);
+      if (!r.success) return undefined;
+      if (r.data.status === "connected" && r.data.account) return [r.data.account];
+      return r.data.status === "needs_connect" ? [] : undefined;
+    },
     review: (inner) => async (r) => {
       // This host's workspace only; a write it can't find there goes to the owner, the strictest rule.
       const { rows } = await store.pool.query(
