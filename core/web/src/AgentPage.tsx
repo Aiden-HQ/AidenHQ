@@ -1,198 +1,156 @@
-// An agent's page (#/team/agents/<key>/<tab>): who it is and what it is doing, what waits on you, its tasks (each opens its
-// thread), its week, what it did run by run (Activity), its handbook and its settings. A teammate's chats are on its own page. Reads: agent-page.ts; writes: the settings editor's (SettingsAgents AgentDetails).
-import { useCallback, useEffect, useRef, useState } from "react";
+// An agent's page (#/agents/all/<key>/<tab>): who it is and what it is doing, what waits on you, its tasks, what happened
+// (Activity), its handbook and its settings. Every edit here is a setting saved at once, with "Saved · Undo". A teammate's chat
+// is on its own page.
+import { useCallback, useEffect, useState } from "react";
 import { AgentActivity } from "./AgentActivity";
-import { SignInRequired, api } from "./api";
-import { load } from "./cache";
-import { agentOpenQuery, agentProfileQuery, QUERIES, scorecardQuery, useQuery } from "./queries";
 import { AgentHandbook } from "./AgentHandbook";
 import { AgentSettings } from "./AgentSettings";
+import { useLive } from "./events";
+import { SignInRequired } from "./kernel";
+import { usdFine as usd } from "./format";
+import { agentChange, agentRev, agentsApi, takesChat, teammateOf, type AgentPage as AgentView, type BehindRow, type Scorecard } from "./kernel-agents";
+import { SavedReceipt, useLiveSave } from "./live-save";
+import { QUERIES, useQuery } from "./queries";
 import { SkeletonLines } from "./Skeleton";
-import type { Scorecard, TaskRow } from "./types";
-import { ago, agoLabel, stampOpts } from "./util";
-import { EmptyState } from "./ui/EmptyState";
-import { hueClass } from "./ui/hue";
-import { ListRow, ListRows } from "./ui/ListRow";
-import { Menu } from "./ui/Menu";
-import { PageHeader } from "./ui/PageHeader";
-import { Section } from "./ui/Section";
-import { Segmented } from "./ui/Segmented";
-import { StatBlock } from "./ui/StatBlock";
-import { StatusDot } from "./ui/StatusDot";
-import { TaskState } from "./ui/TaskState";
+import { ago, stampOpts } from "./util";
+import { Button, EmptyState, Face, ListRow, ListRows, Menu, PageHeader, Section, StatBlock, StatusDot, Tabs, hueClass, faceProps, faceStateOf } from "./ui";
 import "./settings.css";
 import "./agent-page.css";
-import { Face, Tabs, faceProps } from "./ui";
-import { usdFine as usd } from "./format";
+import "./agent-work.css";
 
 export type AgentTab = "overview" | "activity" | "handbook" | "settings";
 const TABS: [AgentTab, string][] = [["overview", "Overview"], ["activity", "Activity"], ["handbook", "Handbook"], ["settings", "Settings"]];
+const TASK_WORD: Record<string, string> = { open: "Open", waiting_owner: "Needs you", done: "Done", cancelled: "Stopped" };
+const TASK_TONE = { open: "working", waiting_owner: "needs", done: "done", cancelled: "idle" } as const;
 
-/** When the agent last finished a task (the newest done task), for the idle status line. */
-const lastDoneQuery = (key: string) => ({ key: `agents.${key}.last-done`, fetch: () => api.agentHistory(key, { status: "done" }).then((r) => r.rows.reduce<string | null>((a, x) => (!a || x.updatedAt > a ? x.updatedAt : a), null)), persist: false as const });
-
-export function AgentPage({ agentKey, tab, onSignIn }: { agentKey: string; tab: AgentTab; go: (hash: string) => void; onSignIn: () => void }) {
-  const profileQ = useQuery(agentProfileQuery(agentKey), onSignIn);
-  const open = useQuery(agentOpenQuery(agentKey), onSignIn);
-  const lastDone = useQuery(lastDoneQuery(agentKey), onSignIn).data;
-  const [note, setNote] = useState("");
-  const profile = profileQ.data;
-  if (!profile) {
-    if (profileQ.error)
-      return (
-        <main className="page wide agp">
-          <EmptyState action={<a className="btn" href="#/team/agents">Back to All agents</a>}>{/no such agent/.test(profileQ.error) ? `No agent called ${agentKey}.` : `Couldn't load this agent: ${profileQ.error}`}</EmptyState>
-        </main>
-      );
-    return <main className="page wide agp" aria-busy="true"><SkeletonLines lines={6} /></main>;
-  }
-  const needs = open.data?.needs ?? [];
-  const ongoing = [...(open.data?.ongoing ?? [])].sort((a, b) => Number(b.state?.kind === "working") - Number(a.state?.kind === "working"));
-  const working = ongoing.find((r) => r.state?.kind === "working");
-  const paused = profile.state === "paused";
-  const status = paused ? (
-    <StatusDot tone="idle">Paused</StatusDot>
-  ) : needs.length ? (
-    <><StatusDot tone="needs">Needs you</StatusDot><span className="agp-ctx">{needs.length === 1 ? "1 task is waiting on you" : `${needs.length} tasks are waiting on you`}</span></>
-  ) : profile.state === "working" || working ? (
-    <><StatusDot tone="hue">Working</StatusDot>{working && <a className="agp-ctx" href={`#/t/${working.identifier}`} title={working.title}>on {working.title}</a>}</>
-  ) : profile.state === "failing" ? (
-    <><StatusDot tone="failed">Failing</StatusDot>{profile.stateNote && <span className="agp-ctx">{profile.stateNote}</span>}</>
-  ) : (
-    <>
-      <StatusDot tone="idle">Idle</StatusDot>
-      <span className="agp-ctx">{ongoing.length ? `${ongoing.length} open task${ongoing.length === 1 ? "" : "s"} waiting to start` : lastDone ? `last finished a task ${agoLabel(lastDone)}` : ""}</span>
-    </>
+export function AgentPage({ agentKey, tab, onSignIn }: { agentKey: string; tab: AgentTab; go?: (hash: string) => void; onSignIn: () => void }) {
+  const [page, setPage] = useState<AgentView | null>(null);
+  const [error, setError] = useState("");
+  const load = useCallback(
+    () => agentsApi.page(agentKey).then((p) => (setPage(p), setError("")), (e) => (e instanceof SignInRequired ? onSignIn() : setError(e instanceof Error ? e.message : String(e)))),
+    [agentKey, onSignIn],
   );
-  // Only a teammate takes chats and tasks from the owner (on its own page); a hidden agent works through its teammate.
-  const mate = profile.teammate ? `#/team/${agentKey}` : null;
-  const task = mate ? <a className="btn primary" href={mate}>Give it a task</a> : null;
-  const pause = async (body: { paused: boolean; stop?: boolean }) => {
+  const [note, setNote] = useState("");
+  const roster = useQuery(QUERIES.roster, onSignIn);
+  // One reload for what this page and the roster behind the sidebar show, after a save or an event.
+  const reload = useCallback(() => Promise.all([load(), roster.reload()]), [load, roster.reload]);
+  useLive(["fleet", "tasks", "settings"], load);
+  const live = useLiveSave(reload, onSignIn);
+  if (!page)
+    return (
+      <main className="page wide agp" aria-busy={!error}>
+        {error ? <EmptyState action={<a className="btn" href="#/agents/all">Back to All agents</a>}>{/not found|no such/i.test(error) ? `No agent called ${agentKey}.` : `Couldn't load this agent: ${error}`}</EmptyState> : <SkeletonLines lines={6} />}
+      </main>
+    );
+  const p = page.profile;
+  const paused = p.state === "paused";
+  const needs = page.tasks.filter((t) => t.status === "waiting_owner");
+  const open = page.tasks.filter((t) => t.status === "open");
+  const finished = page.tasks.filter((t) => t.status === "done" || t.status === "cancelled");
+  const status =
+    paused ? <StatusDot tone="idle">Paused</StatusDot>
+    : needs.length ? <><StatusDot tone="needs">Needs you</StatusDot><span className="agp-ctx">{needs.length === 1 ? "1 task is waiting on you" : `${needs.length} tasks are waiting on you`}</span></>
+    : p.state === "working" ? <StatusDot tone="hue">Working</StatusDot>
+    : p.state === "failing" ? <><StatusDot tone="failed">Failing</StatusDot>{p.stateNote && <span className="agp-ctx">{p.stateNote}</span>}</>
+    : <><StatusDot tone="idle">Idle</StatusDot>{p.lastRunAt && <span className="agp-ctx">last ran {ago(p.lastRunAt)}</span>}</>;
+  const pause = () => void live.save([agentChange(p.id, "enabled", paused, agentRev(page, "enabled"))]).catch(live.fail);
+  // Pause and stop now: the pause is a save on what this page showed (Undo resumes), then every running attempt stops.
+  const stop = async () => {
+    const base = agentRev(page, "enabled");
     try {
-      await api.pauseAgent(agentKey, body);
-      setNote("");
-      const p = agentProfileQuery(agentKey);
-      // ignore: the roster refreshes on the next event or poll
-      void load(p.key, p.fetch, p.persist, true).catch(() => {});
-      // ignore: the roster refreshes on the next event or poll
-      void load(QUERIES.roster.key, QUERIES.roster.fetch, QUERIES.roster.persist, true).catch(() => {});
+      const r = await agentsApi.stop(agentKey, base);
+      live.adopt(r.revision);
+      setNote(r.stopped ? `${r.stopped === 1 ? "One running task was" : `${r.stopped} running tasks were`} stopped.` : "Nothing was running.");
+      await reload();
     } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else setNote(`Couldn't ${body.paused ? "pause" : "resume"} ${profile.name}: ${(e as Error).message}`);
+      live.fail(e);
     }
   };
   return (
-    <main className={`page wide agp ${hueClass(profile.name)}`}>
+    <main className={`page wide agp ${hueClass(p.name)}`}>
       <PageHeader
-        crumb={<><a href="#/team/agents">All agents</a> / {profile.name}</>}
-        face={<Face seed={profile.key} {...faceProps(profile.teammate?.face)} state={profile.state === "working" || profile.state === "queued" ? "working" : "idle"} size={56} label={profile.name} />}
-        title={profile.name}
+        crumb={<><a href="#/agents/all">All agents</a> / {p.name}</>}
+        face={<Face seed={p.key} {...faceProps(teammateOf(p)?.face)} state={faceStateOf(p)} size={56} label={p.name} />}
+        title={p.name}
         status={status}
-        sub={profile.title}
         actions={
           <>
-            {mate && <a className="btn" href={mate}>Chat</a>}
-            {task}
-            <Menu label={`More for ${profile.name}`} items={[paused ? { label: `Resume ${profile.name}`, onSelect: () => void pause({ paused: false }) } : { label: `Pause ${profile.name}`, onSelect: () => void pause({ paused: true }) }, ...(paused ? [] : [{ label: `Pause and stop ${profile.name} now`, onSelect: () => void pause({ paused: true, stop: true }) }])]} />
+            {takesChat(p) && <a className="btn primary" href={`#/agents/t/${agentKey}`}>Chat with {p.name}</a>}
+            <Menu label={`More for ${p.name}`} items={[{ label: paused ? `Resume ${p.name}` : `Pause ${p.name}`, onSelect: () => void pause() }, ...(paused ? [] : [{ label: `Pause and stop ${p.name} now`, onSelect: () => void stop() }])]} />
           </>
         }
       />
-      {note && <p className="agp-note" role="status">{note}</p>}
-      <Tabs label={`${profile.name} sections`} tabs={TABS} value={tab} href={(t) => `#/team/agents/${agentKey}${t === "overview" ? "" : `/${t}`}`} />
+      <div className="agp-saved"><SavedReceipt live={live} />{note && live.receipt && <span className="agp-note" role="status"> {note}</span>}</div>
+      <Tabs label={`${p.name} sections`} tabs={TABS} value={tab} href={(t) => `#/agents/all/${agentKey}${t === "overview" ? "" : `/${t}`}`} />
       {tab === "overview" && (
         <div className="agp-grid">
-          <div className="agp-main">
-            {needs.length > 0 && <Section title="Needs you" count={needs.length}><Rows rows={needs} /></Section>}
-            {ongoing.length > 0 && <Section title="Open tasks" count={ongoing.length}><Rows rows={ongoing} /></Section>}
-            <Tasks agentKey={agentKey} name={profile.name} task={task} hasOpen={needs.length + ongoing.length > 0} onSignIn={onSignIn} />
-          </div>
-          <Week id={profile.id} />
+        <div className="agp-main">
+          {page.behind.length > 0 && <Behind rows={page.behind} onDone={reload} onSignIn={onSignIn} />}
+          {needs.length > 0 && <Section title="Needs you" count={needs.length}><Rows rows={needs} /></Section>}
+          {open.length > 0 && <Section title="Open tasks" count={open.length}><Rows rows={open} /></Section>}
+          <Section title="Finished tasks" count={finished.length || undefined}>
+            {finished.length ? <Rows rows={finished} /> : <EmptyState>{needs.length + open.length ? "No finished tasks yet." : `No tasks yet. Give ${p.name} something to do and it shows up here.`}</EmptyState>}
+          </Section>
+        </div>
+        <Week agentKey={agentKey} onSignIn={onSignIn} />
         </div>
       )}
-      {tab === "activity" && <AgentActivity agentKey={agentKey} onSignIn={onSignIn} />}
-      {tab === "handbook" && <AgentHandbook agentKey={agentKey} onSignIn={onSignIn} />}
-      {tab === "settings" && <AgentSettings agentKey={agentKey} profile={profile} onSignIn={onSignIn} />}
+      {tab === "activity" && <AgentActivity page={page} />}
+      {tab === "handbook" && <AgentHandbook page={page} live={live} onSignIn={onSignIn} />}
+      {tab === "settings" && <AgentSettings page={page} live={live} reload={reload} onSignIn={onSignIn} />}
     </main>
   );
 }
 
-const Rows = ({ rows }: { rows: TaskRow[] }) => (
+const Rows = ({ rows }: { rows: AgentView["tasks"] }) => (
   <ListRows>
-    {rows.map((r) => <ListRow key={r.identifier} href={`#/t/${r.identifier}`} status={<TaskState state={r.state} />} title={r.title} id={r.identifier} from={r.from} time={ago(r.updatedAt)} timeTitle={new Date(r.updatedAt).toLocaleString(undefined, stampOpts())} />)}
+    {rows.map((r) => <ListRow key={r.task.id} href={`#/t/${r.task.id}`} status={<StatusDot tone={TASK_TONE[r.status]}>{TASK_WORD[r.status]}</StatusDot>} title={r.task.title} tip={`${r.task.identifier} · ${r.task.title}`} time={ago(r.updatedAt)} timeTitle={new Date(r.updatedAt).toLocaleString(undefined, stampOpts())} />)}
   </ListRows>
 );
 
-/** The agent's finished tasks: filter, search, page through. */
-function Tasks({ agentKey, name, task, hasOpen, onSignIn }: { agentKey: string; name: string; task: React.ReactNode; hasOpen: boolean; onSignIn: () => void }) {
-  const [status, setStatus] = useState<"" | "done" | "cancelled">("");
-  const [text, setText] = useState("");
-  const [q, setQ] = useState("");
-  const [rows, setRows] = useState<TaskRow[] | null>(null);
-  const [next, setNext] = useState<number | null>(null);
+/** Subscriptions of this agent that fell behind the log's retention: Resync starts each again from now. */
+function Behind({ rows, onDone, onSignIn }: { rows: BehindRow[]; onDone: () => unknown; onSignIn: () => void }) {
+  const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState("");
-  const seq = useRef(0);
-  useEffect(() => {
-    const t = setTimeout(() => setQ(text), 300);
-    return () => clearTimeout(t);
-  }, [text]);
-  // Only the newest request may change what is shown: a slow answer to an old search, or a Load more begun before the term changed, is dropped.
-  const load = useCallback(
-    (offset?: number) => {
-      const mine = ++seq.current;
-      return api.agentHistory(agentKey, { q, ...(status ? { status } : {}), ...(offset ? { offset } : {}) }).then(
-        (r) => {
-          if (mine !== seq.current) return;
-          setError("");
-          setRows((old) => (offset && old ? [...old, ...r.rows] : r.rows));
-          setNext(r.next);
-        },
-        (e) => {
-          if (mine !== seq.current) return;
-          if (e instanceof SignInRequired) onSignIn();
-          else setError((e as Error).message);
-        },
-      );
-    },
-    [agentKey, q, status, onSignIn],
-  );
-  useEffect(() => {
-    void load();
-    return () => void seq.current++;
-  }, [load]);
-  const filtered = Boolean(status || q);
+  const resync = async (b: BehindRow) => {
+    setBusy(b.id);
+    setError("");
+    try {
+      await agentsApi.resync(b.id);
+      await onDone();
+    } catch (e) {
+      if (e instanceof SignInRequired) onSignIn();
+      else setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
   return (
-    <Section
-      title="Tasks"
-      aside={
-        <>
-          <Segmented label="Show" options={[["", "All"], ["done", "Done"], ["cancelled", "Stopped"]] as const} value={status} onChange={setStatus} />
-          <input className="agp-search" type="search" placeholder="Search tasks" value={text} onChange={(e) => setText(e.target.value)} aria-label="Search finished tasks" />
-        </>
-      }
-    >
-      {error ? (
-        <EmptyState>Couldn't load tasks: {error}</EmptyState>
-      ) : !rows ? (
-        <SkeletonLines lines={3} />
-      ) : !rows.length ? (
-        filtered ? <EmptyState>No tasks match.</EmptyState> : hasOpen ? <EmptyState>No finished tasks yet.</EmptyState> : <EmptyState action={task}>No tasks yet. Give {name} something to do and it shows up here.</EmptyState>
-      ) : (
-        <Rows rows={rows} />
-      )}
-      {next !== null && <button className="btn agp-more" onClick={() => void load(next)}>Load more</button>}
+    <Section title="Behind">
+      {rows.map((b) => (
+        <div key={b.id} className="attn-behind">
+          <StatusDot tone="needs">Behind</StatusDot>
+          <span>It fell behind on {b.kinds.join(", ") || "what it listens for"}{b.sources.length ? ` from ${b.sources.join(", ")}` : ""}. Resync starts it again from now.</span>
+          <Button size="sm" disabled={busy === b.id} onClick={() => void resync(b)}>{busy === b.id ? "Resyncing…" : "Resync"}</Button>
+        </div>
+      ))}
+      {error && <p className="agp-note" role="alert">{error}</p>}
     </Section>
   );
 }
 
 /** The week at a glance: tasks done and cost per day, and the counts worth a look. Diagnostics, not a ranking. */
-function Week({ id }: { id: string }) {
-  const { data: s, error } = useQuery(scorecardQuery(id));
+function Week({ agentKey, onSignIn }: { agentKey: string; onSignIn: () => void }) {
+  const [s, setS] = useState<Scorecard | null>(null);
+  const [error, setError] = useState("");
+  const load = useCallback(() => agentsApi.scorecard(agentKey).then(setS, (e) => (e instanceof SignInRequired ? onSignIn() : setError(e instanceof Error ? e.message : String(e)))), [agentKey, onSignIn]);
+  useEffect(() => void load(), [load]);
+  useLive(["tasks", "fleet"], load);
   const info = "Diagnostics, not a ranking: agents have different jobs.";
   if (!s) return <Section title="This week" info={info} className="agp-rail">{error ? <EmptyState>Couldn't load this week's numbers.</EmptyState> : <SkeletonLines lines={5} />}</Section>;
   const day = (d: string) => new Date(`${d}T12:00:00`);
   const bars = (f: (d: Scorecard["daily"][number]) => number, say: (n: number) => string) =>
     s.daily.map((d) => ({ label: day(d.day).toLocaleDateString(undefined, { weekday: "narrow" }), value: f(d), title: `${day(d.day).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}: ${say(f(d))}` }));
-  const dash = (title: string) => <span title={title}>—</span>;
   return (
     <Section title="This week" info={info} className="agp-rail">
       <div className="agp-week">
@@ -204,11 +162,10 @@ function Week({ id }: { id: string }) {
           bars={bars((d) => d.costUsd, usd)}
         />
         <div className="agp-counts">
-          <StatBlock label="Cards rejected" value={s.approvals.filed ? <span title={`${s.approvals.rejected} of ${s.approvals.filed} filed`}>{s.approvals.rejected}</span> : dash("No cards filed this week")} tone={s.approvals.rejected ? "bad" : undefined} />
+          <StatBlock label="Cards rejected" value={s.approvals.filed ? <span title={`${s.approvals.rejected} of ${s.approvals.filed} filed`}>{s.approvals.rejected}</span> : <span title="No cards filed this week">0</span>} tone={s.approvals.rejected ? "bad" : undefined} />
           <StatBlock label="Runs failed" value={s.runsFailed} tone={s.runsFailed ? "bad" : undefined} />
         </div>
       </div>
     </Section>
   );
 }
-

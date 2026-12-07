@@ -98,6 +98,9 @@ connections:
         github_issue_label: none
         github_issue_state: none
         github_pr_thread_reply: none
+    # A GraphQL write answers 200 with `errors` when it did nothing, so a 2xx body holding an `errors` list is not proof it
+    # acted (an escaped quote inside a string never matches); an empty body (a 204) is.
+    delivered: '^(?![\s\S]*(?:^|[^\\])"errors"\s*:\s*\[)[\s\S]*$'
     # A merge GitHub refuses as not mergeable (405) or at another head (409) changed nothing.
     no_effect:
       - status: [405]
