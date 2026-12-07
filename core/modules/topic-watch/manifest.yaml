@@ -8,7 +8,7 @@ requires:
 kind: recipe
 needs: []
 uses:
-  apps:
+  apps?:
     - web_view
   core:
     - notify

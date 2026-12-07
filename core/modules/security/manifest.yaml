@@ -120,7 +120,7 @@ agents:
       - tasks.delegate-work
       - tasks.owner-triage
     connections:
-      apps:
+      apps?:
         - app_list
         - app_status
         - app_view
@@ -161,7 +161,7 @@ agents:
     skills:
       - tasks.delegate-work
     connections:
-      apps:
+      apps?:
         - app_list
         - app_status
         - app_view
