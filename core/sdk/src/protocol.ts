@@ -29,7 +29,9 @@ const connectionTool = z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/);
 // `status`: an http write whose answer was lost, asked of its module with the stored arguments and the connection's
 // credential, answers { state: "delivered", result? } only from its own mark at the vendor, else failed or unknown.
 // `delivered`: an http write the vendor confirmed, with its result, for the module to record what it made.
-export const HOOKS = ["tools", "args", "result", "health", "status", "validate", "delivered"] as const;
+// `refused`: an http write the vendor answered with an error, sent with the connection's own sign-in, for the module to read
+// a need it names (one organization's single sign-on); it changes nothing about the write.
+export const HOOKS = ["tools", "args", "result", "health", "status", "validate", "delivered", "refused"] as const;
 export type HookName = (typeof HOOKS)[number];
 
 // The op namespaces every worker speaks; later phases add theirs through the module host's `registerOpNamespace`.

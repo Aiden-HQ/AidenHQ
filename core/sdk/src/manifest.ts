@@ -177,6 +177,16 @@ const Connection = z
     read_hint: z.enum(["trust", "ignore"]).default("trust"),
     attests: z.boolean().optional(),
     health: z.strictObject({ tool: text, args: z.record(z.string(), z.unknown()).optional() }).optional(),
+    // The install's code-host App as this connection's account `app` (docs/design/github-identity.md): a request whose path
+    // under the base names a `target` (its one capture group, whole match) and a `routes` entry (the first whose `path`
+    // matches whole) goes as the App, with that permission (read for GET and HEAD, else write), where it is installed on
+    // the target and has accepted it. Product-only.
+    app: z
+      .strictObject({
+        target: Regex,
+        routes: z.array(z.strictObject({ path: Regex, permission: z.string().regex(/^[a-z_]{1,40}$/) })).min(1),
+      })
+      .optional(),
     tools: Tools,
     sends: z.record(z.string(), Send).default({}),
     channel: z.strictObject({ send: text, silent: z.boolean().optional() }).optional(),
@@ -197,6 +207,7 @@ const Connection = z
       .optional(),
   })
   .superRefine((c, ctx) => {
+    if (c.app && c.transport.kind !== "http") ctx.addIssue({ code: "custom", path: ["app"], message: "app signs planned http requests: only an http connection can declare it" });
     for (const [t, send] of Object.entries(c.sends)) {
       if (send.recheck && c.transport.kind !== "http") ctx.addIssue({ code: "custom", path: ["sends", t, "recheck"], message: "recheck runs before an http plan is sent: only an http connection's tool can declare it" });
     }
@@ -629,6 +640,7 @@ export const PRODUCT_ONLY = [
   "connections.<name>.returns: trusted",
   "connections.<name>.channel",
   "connections.<name>.attests: true",
+  "connections.<name>.app",
   "provides",
   "publish_scope",
   "hub: true",
@@ -646,6 +658,7 @@ function productOnlyUses(m: Manifest): string[] {
     if (def.returns === "trusted") out.push(`connections.${c}.returns: trusted`);
     if (def.channel) out.push(`connections.${c}.channel`);
     if (def.attests === true) out.push(`connections.${c}.attests: true`);
+    if (def.app) out.push(`connections.${c}.app`);
   }
   if (m.provides !== undefined) out.push("provides");
   if (m.publish_scope !== undefined) out.push("publish_scope");

@@ -4,6 +4,7 @@ import { z } from "zod";
 import { AgentId, AttemptId, Authority, TaskId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import type { Executor } from "../writes/index.ts";
+import { APP_ACCOUNT, planNeed, type AppMint } from "./app-account.ts";
 import type { CredentialStore } from "./credentials.ts";
 import { TOKEN_SLOT, type Credentials } from "./host-api.ts";
 import type { Mcp, McpOutcome } from "./mcp.ts";
@@ -29,6 +30,8 @@ type Deps = {
   // The header credentials every vendor call signs with, and the store that holds a path token's value.
   credentials: Credentials;
   creds: CredentialStore;
+  // The install's code-host App, for writes filed as a connection's account `app`.
+  app?: AppMint;
   // Holds the Web Push VAPID key.
   vault: Vault;
   timeoutOf(connection: string): number;
@@ -211,6 +214,13 @@ export function createExecutor(d: Deps): Executor {
     if (!("ok" in out) && out.error !== "no_handler") console.error(`executor: ${r.connection}.${r.tool}'s hook:delivered failed: ${out.why}`);
   }
 
+  async function refused(r: Row, answer: { status: number; headers: Record<string, string>; body: string; path: string }): Promise<void> {
+    const m = d.registry.ownerOf(r.connection);
+    if (!m?.bundle) return;
+    const out = await d.workers.invoke(m.name, "hook:refused", { connection: r.connection, tool: r.tool, ...answer }, d.timeoutOf(r.connection), callOpts(r));
+    if (!("ok" in out) && out.error !== "no_handler") console.error(`executor: ${r.connection}.${r.tool}'s hook:refused failed: ${out.why}`);
+  }
+
   async function worker(r: Row, m: LoadedModule): Promise<Outcome> {
     const done = await receipt(r.effect_key);
     if (done) return { outcome: "delivered", result: capped(done.result, r) };
@@ -307,7 +317,19 @@ export function createExecutor(d: Deps): Executor {
     const auth = c.transport.auth;
     let headers: Record<string, string> = {};
     let token: string | undefined;
-    if (auth !== "none") {
+    // A write filed as the App goes as the App or not at all: no answer here, nor GitHub's refusal later, sends it as the owner.
+    const app = r.account === APP_ACCOUNT && c.app ? planNeed(c, rendered.data.requests) : undefined;
+    if (r.account === APP_ACCOUNT && c.app) {
+      if (!app || !d.app) return failed(`${r.connection}'s App can't send this write, so nothing was sent`);
+      let minted: string | undefined;
+      try {
+        minted = await d.app.token(app.target, app.permissions);
+      } catch (err) {
+        return failed(`${r.connection}'s App can't be used, so nothing was sent: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      if (!minted) return failed(`${r.connection}'s App no longer covers ${app.target} with what this write needs, so nothing was sent: ask for it again`);
+      headers = { authorization: `Bearer ${minted}` };
+    } else if (auth !== "none") {
       const have = "path_token" in auth ? (await d.creds.get(r.connection, r.account ?? undefined).catch(() => undefined))?.value : await d.credentials.headers({ connection: r.connection, account: r.account ?? "default" }).catch(() => undefined);
       if (!have) return failed(`${r.connection} has no credential for account ${r.account ?? "default"}: connect it in Settings → Connections`);
       if (typeof have === "string") token = have;
@@ -384,9 +406,13 @@ export function createExecutor(d: Deps): Executor {
       }
       sent.push(i);
       const text = res.body.toString("utf8");
+      // A refusal of the sign-in's own request may name a need the module raises; the App's refusals are its own.
+      if ((res.status < 200 || res.status > 299) && !app) await refused(r, { status: res.status, headers: res.headers, body: redact(text).slice(0, 4000), path: url.pathname });
       if (res.status < 200 || res.status > 299) {
         // Redacted before it is cut, so a token cut in two can't slip through.
         const shown = redact(text).slice(0, 300);
+        // A refused App reads its installation again before the next filing chooses who sends.
+        if (app && (res.status === 401 || res.status === 403)) d.app?.forget(app.target);
         if (i === 0 && (res.status === 401 || res.status === 403 || noEffect(c, { status: res.status, error: text }))) return failed(`the vendor refused the write: ${res.status} ${shown}`);
         return { outcome: "unknown", why: `the vendor answered ${res.status} to request ${i}: ${shown}`, sent };
       }

@@ -2,6 +2,7 @@ import { defineModule, z, type HostApi, type ModuleDef } from "@aidenhq/core-sdk
 import { client, GITHUB, Refused, type Api } from "./client.ts";
 import { codehostReads, codehostWrites, proveWrite, publishFacts, recordDelivered } from "./codehost.ts";
 import { maintainerReads, maintainerWrites } from "./maintainer.ts";
+import { noteAnswer } from "./needs.ts";
 import { linkReads, productReads, productWrites } from "./product.ts";
 import { reads as coreReads } from "./reads.ts";
 import { statusWrites } from "./status.ts";
@@ -59,6 +60,12 @@ export function github(api: Api): ModuleDef {
       delivered: async (input, ctx) => {
         const c = z.object({ connection: z.string(), tool: z.string(), args: z.unknown(), result: z.unknown(), task: z.string().nullable() }).safeParse(input);
         if (c.success && c.data.connection === CONNECTION) await recordDelivered(c.data.tool, c.data.args, c.data.result, c.data.task, ctx);
+        return {};
+      },
+      // A write GitHub refused the sign-in: an organization's single sign-on or app restriction is a need the owner is told.
+      refused: async (input, ctx) => {
+        const c = z.object({ connection: z.string(), status: z.number(), headers: z.record(z.string(), z.string()), body: z.string(), path: z.string() }).safeParse(input);
+        if (c.success && c.data.connection === CONNECTION) await noteAnswer(ctx, c.data.path, c.data);
         return {};
       },
       args: async (input, ctx) => {

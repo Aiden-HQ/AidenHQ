@@ -52,7 +52,8 @@ export type Executor = {
 // always the write's workspace.
 export type ToolPorts = {
   prepare(ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }): Promise<{ args: unknown; account?: string } | Refusal>;
-  render?(ref: AttemptRef | undefined, c: ToolCall & { account?: string }): Promise<{ rendered: unknown } | Refusal>;
+  // `account`: the account the rendered request goes as, when the render binds another than prepare fixed (a connection's App).
+  render?(ref: AttemptRef | undefined, c: ToolCall & { account?: string }): Promise<{ rendered: unknown; account?: string } | Refusal>;
   read(ref: AttemptRef, c: ToolCall): Promise<ToolResult>;
 };
 export const defaultPorts: ToolPorts = {

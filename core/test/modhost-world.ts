@@ -27,7 +27,7 @@ function testVault() {
 }
 
 export async function hostWorld(
-  o: { restart?: WorldOpts["restart"]; dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; pathTokens?: Record<string, string>; attempts?: number; executor?: Executor; review?: ReviewHook; seed?: Seed; instance?: { agentRules: Record<string, string> }; http?: boolean; probeKey?: string; board?: string; serviceUrl?: (module: string, service: string, port: number) => string; settings?: SettingsView; withBoard?: boolean; sources?: WorldOpts["sources"]; sourceNeeds?: WorldOpts["sourceNeeds"]; apps?: WorldOpts["apps"]; repos?: RepoTrees; marketplaces?: MarketplaceHeads; adapter?: ModuleHostOpts["adapter"]; code?: WorldOpts["sandbox"] } = {},
+  o: { restart?: WorldOpts["restart"]; dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; pathTokens?: Record<string, string>; attempts?: number; executor?: Executor; review?: ReviewHook; seed?: Seed; instance?: { agentRules: Record<string, string> }; http?: boolean; probeKey?: string; board?: string; serviceUrl?: (module: string, service: string, port: number) => string; settings?: SettingsView; withBoard?: boolean; sources?: WorldOpts["sources"]; sourceNeeds?: WorldOpts["sourceNeeds"]; apps?: WorldOpts["apps"]; repos?: RepoTrees; marketplaces?: MarketplaceHeads; adapter?: ModuleHostOpts["adapter"]; app?: ModuleHostOpts["app"]; code?: WorldOpts["sandbox"] } = {},
 ) {
   const v = testVault();
   const runDir = mkdtempSync(join(tmpdir(), "ahq-run-"));
@@ -58,6 +58,7 @@ export async function hostWorld(
       ...(o.repos ? { repos: o.repos } : {}),
       ...(o.marketplaces ? { marketplaces: o.marketplaces } : {}),
       ...(o.adapter ? { adapter: o.adapter } : {}),
+      ...(o.app ? { app: o.app } : {}),
       credentials: { headers: async (c) => o.credentials?.[`${c.connection}/${c.account}`], pathToken: async (c) => o.pathTokens?.[`${c.connection}/${c.account}`] },
     },
   });

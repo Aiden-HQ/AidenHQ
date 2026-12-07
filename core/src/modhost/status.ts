@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { append } from "../events/index.ts";
+import { append, recordNotice } from "../events/index.ts";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 
@@ -8,7 +8,8 @@ import type { Tx } from "../store/index.ts";
 // connection's status in `core.connections`; every surface reads that row.
 
 export type Status = "connected" | "needs_connect" | "problem" | "disabled";
-const StatusLine = z.object({ label: z.string(), value: z.string(), time: z.string().optional(), state: z.enum(["ok", "warn", "error"]), hint: z.string().optional() });
+// `key`: a need's own name (`reportNeed`), so raising and clearing it touches only its line.
+const StatusLine = z.object({ label: z.string(), value: z.string(), time: z.string().optional(), state: z.enum(["ok", "warn", "error"]), hint: z.string().optional(), key: z.string().optional() });
 const StatusAccount = z.object({ id: z.string(), label: z.string(), detail: z.string().optional(), state: z.enum(["ok", "expired", "unknown"]), primary: z.boolean().optional() });
 type Line = z.infer<typeof StatusLine>;
 type Account = z.infer<typeof StatusAccount>;
@@ -62,4 +63,27 @@ export async function reportStatus(tx: Tx, ws: WorkspaceId, connection: string, 
 export async function reportModuleStatus(tx: Tx, ws: WorkspaceId, module: string, s: StatusReport): Promise<void> {
   const { rows } = await tx.query(`select name from core.connections where workspace_id = $1 and module = $2 order by name collate "C" for update`, [ws, module]);
   for (const r of rows) await reportStatus(tx, ws, z.string().parse(r.name), s);
+}
+
+/**
+ * A need of one part of a working connection (an organization's single sign-on): a warning line under `key`, never
+ * `problem`, since the rest still works. The owner is told when it appears, once; `null` clears it. Returns the keys
+ * raised now.
+ */
+export async function reportNeed(tx: Tx, ws: WorkspaceId, connection: string, key: string, need: { label: string; value: string; hint?: string } | null): Promise<{ keys: string[] } | Refusal> {
+  const got = await tx.query(`select ${STATUS_COLS} from core.connections where workspace_id = $1 and name = $2 for update`, [ws, connection]);
+  if (!got.rows[0]) return refuse("unknown_connection", `no connection ${connection}`);
+  const was = StatusRow.parse(got.rows[0]);
+  const lines = was.lines ?? [];
+  const had = lines.find((l) => l.key === key);
+  const next = need ? [...lines.filter((l) => l.key !== key), { label: need.label, value: need.value, state: "warn" as const, ...(need.hint ? { hint: need.hint } : {}), key }] : lines.filter((l) => l.key !== key);
+  const keysOf = (ls: Line[]) => ls.flatMap((l) => (l.key ? [l.key] : []));
+  if (was.status === "disabled") return { keys: keysOf(lines) };
+  const keys = keysOf(next);
+  if (need ? same(had, next.at(-1)) : !had) return { keys };
+  const r = await reportStatus(tx, ws, connection, { status: was.status, ...(was.problem ? { problem: was.problem } : {}), lines: next.length ? next : null, ...(was.last_ok_at ? { at: was.last_ok_at } : {}) });
+  if ("kind" in r) return r;
+  // Once a day at most per need, however often it comes and goes (a public repo's answer clears what a private one raised).
+  if (need && !had) await recordNotice(tx, ws, { source: "connections", key: `need:${connection}:${key}:${new Date().toISOString().slice(0, 10)}`, actor: { kind: "system" }, notice: { kind: "info", text: `${need.value}${need.hint ? `: ${need.hint}` : ""}` } });
+  return { keys };
 }

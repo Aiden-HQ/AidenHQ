@@ -1,8 +1,9 @@
 import { z, type HostApi, type PlanRequest } from "@aidenhq/core-sdk";
+import { watched } from "./needs.ts";
 
 // GitHub as module code reaches it: reads through the kernel's `http.fetch` with the connection's credential (the kernel
-// picks the token: today the owner's sign-in, later the instance's GitHub App where it is installed), GraphQL reads as the
-// module's declared documents, and writes as planned requests the kernel checks and sends itself.
+// picks the token: the install's GitHub App where it covers a repository read, else the owner's sign-in), GraphQL reads as
+// the module's declared documents, and writes as planned requests the kernel checks and sends itself.
 
 /** Where GitHub lives. Production uses api.github.com; a test points it at its fake vendor. */
 export type Api = { rest: string };
@@ -78,10 +79,11 @@ const GraphqlAnswer = z.object({ data: z.unknown().optional(), errors: z.array(z
 const HEADERS = { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28" };
 
 export function client(ctx: HostApi, api: Api): GitHub {
+  const fetch = watched(ctx);
   const raw = async (path: string, query: Record<string, string | number> = {}) => {
     const url = new URL(`${api.rest}${path}`);
     for (const [k, v] of Object.entries(query)) url.searchParams.set(k, String(v));
-    return ctx.http.fetch({ url: url.toString(), credential: true, headers: HEADERS });
+    return fetch({ url: url.toString(), credential: true, headers: HEADERS });
   };
   return {
     api,
@@ -94,7 +96,7 @@ export function client(ctx: HostApi, api: Api): GitHub {
     },
     raw: (path) => raw(path),
     async graphql(document, variables) {
-      const r = await ctx.http.fetch({ url: `${api.rest}/graphql`, method: "POST", credential: true, headers: HEADERS, graphql: { document, variables } });
+      const r = await fetch({ url: `${api.rest}/graphql`, method: "POST", credential: true, headers: HEADERS, graphql: { document, variables } });
       const body = GraphqlAnswer.safeParse(parse(r.body));
       const data = body.success ? body.data.data : undefined;
       const errors = body.success ? (body.data.errors ?? []) : [];

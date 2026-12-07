@@ -246,9 +246,9 @@ export function createWrites(d: WriteDeps) {
     if ("kind" in prepared) return prepared;
     const s = signed(prepared.args, signs, d.signature(ws), signer);
     if (s.kind === "refused") return s;
-    const account = prepared.account;
-    const rendered = ports.render ? await ports.render(ref, { connection: call.connection, tool: call.tool, args: s.args, ...(account ? { account } : {}) }) : undefined;
+    const rendered = ports.render ? await ports.render(ref, { connection: call.connection, tool: call.tool, args: s.args, ...(prepared.account ? { account: prepared.account } : {}) }) : undefined;
     if (rendered && "kind" in rendered) return rendered;
+    const account = rendered?.account ?? prepared.account;
     // Hashed in the form it is stored and sent, so the digest names exactly the request that executes.
     const args: unknown = JSON.parse(JSON.stringify(s.args));
     const sent: unknown = rendered === undefined || rendered.rendered === undefined ? undefined : JSON.parse(JSON.stringify(rendered.rendered));
