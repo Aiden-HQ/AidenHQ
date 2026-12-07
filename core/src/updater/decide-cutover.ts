@@ -28,6 +28,9 @@ export const CutoverState = z.object({
   legacy: z.object({ units: z.array(LegacyUnit), containers: z.array(LegacyContainer) }).nullable(),
   /** Legacy jobs still running when the drain's bound passed: killed once the legacy kernel is stopped, imported as interrupted. */
   interrupted: z.array(z.string()),
+  /** A cutover attempt laid out the new core on this host and nothing has removed it since: the next attempt drops it first.
+   * Carried from attempt to attempt, so only a core this verb made is ever discarded. */
+  coreLeft: z.boolean(),
   /** `good` and `rolled_back` are steps of their own: settled once they ran to the end. */
   settled: z.boolean(),
   /** The phase whose failure settled or started the rollback. */
@@ -72,7 +75,9 @@ export function cutoverStep(s: CutoverState, r: CutoverResult): CutoverState {
     if (s.phase === "checked") return { ...s, phase: "failed", why: why(r), last: "checked" };
     return { ...s, phase: "rolled_back", settled: false, why: why(r), last: s.phase };
   }
-  return { ...s, phase: FORWARD[s.phase], ...(r.legacy ? { legacy: r.legacy } : {}), ...(r.interrupted ? { interrupted: r.interrupted } : {}) };
+  // From `installed` on (written before its step runs) the host may hold a core this verb made.
+  const coreLeft = s.coreLeft || s.phase === "checked";
+  return { ...s, phase: FORWARD[s.phase], coreLeft, ...(r.legacy ? { legacy: r.legacy } : {}), ...(r.interrupted ? { interrupted: r.interrupted } : {}) };
 }
 
 export type Resume = { run: CutoverState } | { done: CutoverState } | { refused: string };
@@ -89,16 +94,20 @@ export function cutoverResume(s: CutoverState, o: { rollback: boolean }): Resume
     case "good":
     case "failed_forward":
       if (o.rollback) return { refused: "the new core has reopened: legacy is never restarted after the commit point, fixes go forward" };
-      if (s.phase === "failed_forward" || (s.phase === "good" && s.settled)) return { done: s };
-      // Every reopening step is idempotent and a crash may have stopped between any two: all of them run again.
-      return { run: s };
+      if (s.phase === "good" && s.settled) return { done: s };
+      // Every reopening step is idempotent and a crash may have stopped between any two: all of them run again. Running the verb
+      // again after a failed reopen is the owner's forward retry, once the cause is fixed.
+      return { run: s.phase === "failed_forward" ? { ...s, phase: "reopening" } : s };
     case "rolled_back":
       return s.settled && !o.rollback ? { done: s } : { run: { ...s, settled: false } };
     case "failed_hard":
       // The rollback itself failed: `--rollback` runs every rollback step again (each is idempotent).
       return o.rollback ? { run: { ...s, phase: "rolled_back", settled: false } } : { done: s };
+    // `checked` changed nothing: there is nothing to roll back, and a crash in it simply stops.
     case "failed":
-      return o.rollback ? back() : { done: s };
+      return { done: s };
+    case "checked":
+      return o.rollback ? { run: { ...s, phase: "failed", why: "stopped before anything changed", last: "checked" } } : { run: s };
     case "imported":
       return o.rollback ? back() : { run: { ...s, phase: "frozen" } };
     case "verified":
@@ -166,6 +175,11 @@ type CheckedFacts = {
   sizes: { warehouse: number; paperclip: number; data: number };
   /** A new-core install already holds this host and no earlier attempt of this cutover made it. */
   coreInstalled: boolean;
+  /** Legacy keeps its data outside the checkout (`AIDENHQ_DATA_DIR`): the importer reads `<checkout>/data`. */
+  dataElsewhere: string | null;
+  /** Legacy is already frozen, or its warehouse already read-only: a rollback would undo what someone else set. */
+  frozen: boolean;
+  warehouseReadOnly: boolean;
   /** Legacy compose services in the new core's project that hold a name the held core starts before reopen. */
   clashes: string[];
 };
@@ -179,6 +193,9 @@ export function checkedProblems(f: CheckedFacts): string[] {
   const need = Math.ceil((copy * 13) / 10) + reserveBytes(f.disk.total);
   if (f.disk.free < need) out.push(`not enough disk: ${f.disk.free} bytes free, ${need} needed (1.3 x ${copy} copied + reserve ${reserveBytes(f.disk.total)})`);
   if (f.coreInstalled) out.push("a new-core install already runs on this host");
+  if (f.dataElsewhere) out.push(`legacy keeps its data at ${f.dataElsewhere}, outside the checkout: the importer reads <checkout>/data`);
+  if (f.frozen) out.push("legacy is already frozen: run aidenhq-freeze off first");
+  if (f.warehouseReadOnly) out.push("the legacy warehouse is already read-only: reset its default_transaction_read_only first");
   if (f.clashes.length) out.push(`legacy compose services clash with the new core's: ${f.clashes.join(", ")}`);
   return out;
 }

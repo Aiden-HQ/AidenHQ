@@ -19,7 +19,7 @@ if (cmd === "selftest") {
   await fileStore(flag("--dir") ?? STATE_DIR).read();
   console.log(`aidenhq-updater format ${FORMAT}`);
 } else if (cmd === "cutover") {
-  const { cutoverCli } = await import("../src/updater/cutover.ts");
+  const { cutoverCli } = await import("../src/updater/index.ts");
   const root = flag("--legacy-root");
   const release = flag("--release");
   if (!root || !release) {

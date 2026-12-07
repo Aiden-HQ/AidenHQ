@@ -4,7 +4,7 @@ import { dlopen, FFIType } from "bun:ffi";
 import { closeSync, fsyncSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { CutoverState } from "./cutover-decide.ts";
+import { CutoverState } from "./decide-cutover.ts";
 import { UpdaterState } from "./decide.ts";
 
 export const STATE_DIR = "/var/lib/aidenhq/updater";

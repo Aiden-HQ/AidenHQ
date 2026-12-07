@@ -5,7 +5,7 @@ import { existsSync, realpathSync, statfsSync } from "node:fs";
 import { join } from "node:path";
 import { type CoreManifest } from "./decide.ts";
 import { Paths } from "./compose.ts";
-import { type CutoverResult, type CutoverState, checkedProblems, cutoverResume, cutoverSettled, cutoverStep } from "./cutover-decide.ts";
+import { type CutoverResult, type CutoverState, checkedProblems, cutoverResume, cutoverSettled, cutoverStep } from "./decide-cutover.ts";
 import { type LegacyHost, type LegacyRecord, legacyHost } from "./legacy-host.ts";
 import { Refused, fetchPublished, github, verifyManifest } from "./manifest.ts";
 import { type CutoverStore, type StateStore, STATE_DIR, cutoverStore } from "./state.ts";
@@ -59,7 +59,7 @@ export type CutoverDeps = {
   sleep?(ms: number): Promise<void>;
   say?(line: string): void;
 };
-export type CutoverOpts = { release: CoreManifest; manifestSha256: string; owner?: string; rollback?: boolean; dryRun?: boolean };
+export type CutoverOpts = { release: CoreManifest; manifestSha256: string; owner?: string; rollback?: boolean };
 
 const GATE_MS = 180_000;
 /** How long the drain waits for running legacy jobs before they are ended (plan: "wait for running jobs ≤ 20 min"). */
@@ -73,20 +73,25 @@ function importArgs(s: CutoverState, stage: "pre" | "final" | "tail"): string[] 
 const recOf = (s: CutoverState): LegacyRecord => s.legacy ?? { units: [], containers: [] };
 
 type FactsDeps = { legacy: LegacyHost; core: Pick<CoreSide, "disk" | "installed"> };
-async function facts(d: FactsDeps, retry: boolean) {
+/** `coreLeft`: an earlier attempt of this verb laid out the core that may be on the host now. */
+async function facts(d: FactsDeps, coreLeft: boolean) {
   const containers = await d.legacy.containers();
+  const data = await d.legacy.dataDir();
   return {
     units: await d.legacy.unitNames(),
     disk: await d.core.disk(),
     sizes: await d.legacy.sizes(),
-    coreInstalled: !retry && (await d.core.installed()),
+    coreInstalled: !coreLeft && (await d.core.installed()),
+    dataElsewhere: data === join(d.legacy.root, "data") ? null : data,
+    frozen: (await d.legacy.status()).frozen,
+    warehouseReadOnly: await d.legacy.warehouseReadOnly(),
     // The held core runs only these two services in the shared project before reopen.
     clashes: containers.filter((c) => c.project === "aidenhq" && (c.service === "postgres" || c.service === "kernel")).map((c) => c.service),
     containers,
   };
 }
 
-async function step(d: CutoverDeps, s: CutoverState, retry: boolean): Promise<CutoverResult> {
+async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
   const { legacy, core } = d;
   const sleep = d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const now = d.now ?? (() => new Date());
@@ -94,7 +99,7 @@ async function step(d: CutoverDeps, s: CutoverState, retry: boolean): Promise<Cu
     switch (s.phase) {
       case "checked": {
         await legacy.lockApply();
-        const f = await facts(d, retry);
+        const f = await facts(d, s.coreLeft);
         const problems = checkedProblems(f);
         if (problems.length) return { ok: false, why: problems.join("; ") };
         // The importer's own verdict, read-only: the legacy release it supports and exactly one owner.
@@ -102,7 +107,8 @@ async function step(d: CutoverDeps, s: CutoverState, retry: boolean): Promise<Cu
         return { ok: true, legacy: { units: await legacy.units(), containers: f.containers } };
       }
       case "installed": {
-        if (retry) await core.discard();
+        // `checked` refused any core this verb did not make, so one here is an earlier attempt's (or this one's, resumed).
+        if (await core.installed()) await core.discard();
         await core.layout(s.to);
         // Board auth's key, before the kernel's first start (it signs cookies and decrypts the imported TOTP secrets).
         const secret = await legacy.authSecret();
@@ -140,7 +146,8 @@ async function step(d: CutoverDeps, s: CutoverState, retry: boolean): Promise<Cu
         return { ok: true, interrupted: [...new Set([...s.interrupted, ...killed])].sort() };
       }
       case "verified":
-        await core.kernel(["verify", "--from", s.legacyRoot]);
+        // `aidenhq verify` exits 0 only when every check passes; it runs while the warehouse still answers and before `open`.
+        await core.kernel(["verify", "--from", s.legacyRoot, "--pc-schema", "cutover_pc"]);
         await core.prepared(GATE_MS);
         break;
       case "reopening":
@@ -189,7 +196,7 @@ function tell(d: CutoverDeps, s: CutoverState) {
   return Promise.resolve();
 }
 
-async function drive(d: CutoverDeps, from: CutoverState, retry: boolean): Promise<CutoverState> {
+async function drive(d: CutoverDeps, from: CutoverState): Promise<CutoverState> {
   const now = d.now ?? (() => new Date());
   let s = from;
   for (;;) {
@@ -200,7 +207,7 @@ async function drive(d: CutoverDeps, from: CutoverState, retry: boolean): Promis
       return s;
     }
     d.say?.(`cutover: ${s.phase}`);
-    const r = await step(d, s, retry);
+    const r = await step(d, s);
     // A finish that failed stays unsettled for the next run, never retried in a loop.
     if (s.phase === "good" && !r.ok) throw new Error(`finishing the cutover failed: ${r.why}`);
     s = cutoverStep(s, r);
@@ -208,11 +215,9 @@ async function drive(d: CutoverDeps, from: CutoverState, retry: boolean): Promis
 }
 
 /**
- * Starts a cutover, resumes one (a crash, a reboot: the same command again), or rolls one back (`rollback`). `dryRun` reads the
- * host and prints what would happen; it changes nothing.
+ * Starts a cutover, resumes one (a crash, a reboot: the same command again), or rolls one back (`rollback`).
  */
-export async function cutover(d: CutoverDeps, root: string, o: CutoverOpts): Promise<CutoverState | null> {
-  if (o.dryRun) return cutoverDryRun({ ...d, say: d.say ?? (() => undefined) }, root, o.release);
+export async function cutover(d: CutoverDeps, root: string, o: CutoverOpts): Promise<CutoverState> {
   const cur = await d.store.read();
   if (cur && cur.legacyRoot !== root) throw new Refused(`a cutover of ${cur.legacyRoot} is recorded: finish or roll it back first`);
   if (cur) {
@@ -224,26 +229,24 @@ export async function cutover(d: CutoverDeps, root: string, o: CutoverOpts): Pro
       if ("done" in r) return (await tell(d, r.done), r.done);
       // Legacy's apply lock dies with the process that held it: a resumed run takes it again before it acts.
       if (r.run.phase !== "checked") await d.legacy.lockApply();
-      return drive(d, r.run, r.run.legacy !== null);
+      return drive(d, r.run);
     }
-    if (cur.to.release !== o.release.release && cur.phase !== "failed") d.say?.(`retrying with ${o.release.release} (the last attempt was ${cur.to.release})`);
   } else if (o.rollback) throw new Refused("no cutover is recorded: there is nothing to roll back");
   const now = d.now ?? (() => new Date());
   const start: CutoverState = {
     phase: "checked", legacyRoot: root, owner: o.owner ?? null, to: o.release, manifestSha256: o.manifestSha256, attempt: now().toISOString(),
-    legacy: null, interrupted: [], settled: false, last: null, why: null, at: "",
+    legacy: null, interrupted: [], coreLeft: cur?.coreLeft ?? false, settled: false, last: null, why: null, at: "",
   };
-  // An earlier attempt left the new core installed (its data kept for diagnosis): `installed` drops it first.
-  return drive(d, start, cur !== null && cur.phase !== "failed");
+  return drive(d, start);
 }
 
-/** What `checked` would find, read only: no lock, no image, no write. */
-export async function cutoverDryRun(d: FactsDeps & { store: CutoverStore; say(line: string): void }, root: string, release: CoreManifest): Promise<CutoverState | null> {
+/** What `checked` would find, read only: no lock, no image, no write. Returns the reasons it would stop (none: it would go on). */
+export async function cutoverDryRun(d: FactsDeps & { store: CutoverStore; say(line: string): void }, root: string, release: CoreManifest): Promise<string[]> {
   const cur = await d.store.read();
-  const problems = checkedProblems(await facts(d, cur !== null && cur.phase !== "failed"));
+  const problems = checkedProblems(await facts(d, cur?.coreLeft ?? false));
   d.say(cur ? `dry run: a cutover of ${cur.legacyRoot} is recorded at ${cur.phase}` : `dry run: would cut ${root} over to ${release.release}`);
   d.say(problems.length ? `dry run: checked would stop: ${problems.join("; ")}` : "dry run: the host checks pass; the importer checks the legacy release and the owner at checked");
-  return cur;
+  return problems;
 }
 
 /**
@@ -267,8 +270,8 @@ export async function cutoverCli(o: { root: string; release: string; owner?: str
       installed: async () => existsSync(join(STATE_DIR, "state.json")),
     };
     const store = cutoverStore(STATE_DIR);
-    if (o.dryRun) return (await cutoverDryRun({ legacy: legacyHost({ root }), core, store, say }, root, m), 0);
-    throw new Refused("a real cutover needs the new core's install side (phase 7 install, #3062), which is not in this build: only --dry-run runs");
+    if (o.dryRun) return (await cutoverDryRun({ legacy: legacyHost({ root }), core, store, say }, root, m)).length ? 1 : 0;
+    throw new Refused("a real cutover needs the new core's install side (phase 7's install), which is not in this build yet: only --dry-run runs");
   } catch (e) {
     console.error(`cutover: ${e instanceof Error ? e.message : String(e)}`);
     return 1;

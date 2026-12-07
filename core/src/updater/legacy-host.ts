@@ -2,9 +2,9 @@
 // the warehouse's quiesce, and the rollback that starts it again. Nothing here deletes legacy state before `good`, and every
 // method is idempotent, so a resumed or repeated step converges. Every method throws on failure; the state machine decides.
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
-import { type LegacyContainer, type LegacyUnit, isLegacyUnit } from "./cutover-decide.ts";
+import { type LegacyContainer, type LegacyUnit, isLegacyUnit } from "./decide-cutover.ts";
 import { type Exec, exec as realExec } from "./host.ts";
 import { holdLock } from "./state.ts";
 
@@ -17,6 +17,10 @@ export interface LegacyHost {
   /** The checkout, its vault and its warehouse container, which the importer reads read-only. */
   readonly root: string;
   vaultDir(): Promise<string>;
+  /** Where legacy keeps its data (`AIDENHQ_DATA_DIR` in its `.env`, else `<checkout>/data`). */
+  dataDir(): Promise<string>;
+  /** The warehouse database's default is already read-only (a fresh session there is read-only). */
+  warehouseReadOnly(): Promise<boolean>;
   /** Every legacy unit found in either scope (names only, for the unknown-unit check). */
   unitNames(): Promise<string[]>;
   /** The legacy units this cutover manages, with whether each is enabled and active. */
@@ -37,15 +41,18 @@ export interface LegacyHost {
   /** `pg_dump -Fc` of Paperclip's database (started if a reboot stopped it) with `image`'s pg_dump, to `file`. */
   dumpPaperclip(rec: LegacyRecord, image: string, file: string): Promise<void>;
   stopPaperclip(rec: LegacyRecord): Promise<void>;
-  /** Stops every legacy unit and container except the warehouse's Postgres (nothing is disabled). */
+  /** Stops every legacy unit and container except the warehouse's Postgres (nothing is disabled), and returns once the legacy
+   * kernel's process itself has exited (its unit's main process only signals it to drain). */
   stopAllButWarehouse(rec: LegacyRecord): Promise<void>;
-  /** With the legacy kernel stopped: ends every job still admitted or running (its process group, as the kernel does); returns their ids. */
+  /** With the legacy kernel stopped: ends every job still admitted or running whose process is still that job's run (its process
+   * group, as the kernel does); returns their ids. */
   killJobs(): Promise<string[]>;
   /** `default_transaction_read_only = on` for the warehouse database, every other backend ended, no transaction open but ours. */
   quiesceWarehouse(rec: LegacyRecord): Promise<void>;
   /** Undoes the quiesce (from a session that is not read-only); a no-op when it was never set. */
   resetWarehouse(rec: LegacyRecord): Promise<void>;
-  /** Reopen step (1): every legacy unit disabled and stopped, every legacy container (warehouse included) without a restart policy and stopped. */
+  /** Reopen step (1): every legacy unit disabled and stopped, any queued legacy apply ended, every legacy container (warehouse
+   * included) without a restart policy and stopped. */
   disable(rec: LegacyRecord): Promise<void>;
   /** `good`: the unit files and the containers go; `data/` stays as the read-only archive. */
   delete(rec: LegacyRecord): Promise<void>;
@@ -69,7 +76,7 @@ export const RESET_SQL = "DO $$BEGIN EXECUTE format('ALTER DATABASE %I RESET def
 export const WRITABLE_SESSION = "-c default_transaction_read_only=off";
 
 const DRAIN_KILL_GRACE_MS = 10_000;
-const ContainerRow = z.object({ ID: z.string(), Names: z.string(), State: z.string(), Labels: z.string() });
+const KERNEL_EXIT_MS = 10 * 60_000;
 
 type LegacyHostOpts = { root: string; exec?: Exec; sleep?(ms: number): Promise<void> };
 
@@ -77,25 +84,37 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
   const root = o.root;
   const run = o.exec ?? realExec;
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-  const data = join(root, "data");
   const ok = async (argv: string[], what: string, x: Parameters<Exec>[1] = {}) => {
     const r = await run(argv, x);
     if (r.code !== 0) throw new Error(`${what} failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 400)}`);
     return r;
   };
-  // The checkout's owner runs the legacy user units and the kernel's stores.
-  const user = () => statSync(root).uid;
+  // As aidenhq-freeze resolves it: `AIDENHQ_DATA_DIR` in the checkout's .env, relative to the checkout, else `data`.
+  const dataDir = () => {
+    const env = existsSync(join(root, ".env")) ? readFileSync(join(root, ".env"), "utf8") : "";
+    const set = [...env.matchAll(/^\s*AIDENHQ_DATA_DIR=["']?([^"'\n]*)["']?\s*$/gm)].pop()?.[1]?.trim() || "data";
+    return isAbsolute(set) ? set : join(root, set);
+  };
+  const data = dataDir();
+  // The checkout's owner runs the legacy user units, the kernel and its stores.
   let name: string | null = null;
-  const userName = async () => (name ??= (await ok(["id", "-nu", String(user())], "reading the legacy user")).out.trim());
+  const userName = async () => (name ??= (await ok(["id", "-nu", String(statSync(root).uid)], "reading the legacy user")).out.trim());
   const ctl = async (scope: LegacyUnit["scope"]) => (scope === "user" ? ["systemctl", "--user", "--machine", `${await userName()}@.host`] : ["systemctl"]);
-  // As the kernel's own user: a root read of its SQLite stores would leave root-owned WAL files it then can't open.
+  // As the kernel's own user: the checkout's code never runs as root, and a root read of its SQLite stores would leave
+  // root-owned WAL files it then can't open.
   const asUser = async (argv: string[], what: string) => ok(["runuser", "-u", await userName(), "--", ...argv], what);
+  const node = ["node", "--disable-warning=ExperimentalWarning"];
   const kernelDb = join(data, "kernel", "kernel.db");
-  const jobsSql = (sql: string) =>
-    asUser(["node", "--disable-warning=ExperimentalWarning", "-e", `const { DatabaseSync } = require("node:sqlite"); const db = new DatabaseSync(process.argv[1], { readOnly: true }); console.log(JSON.stringify(db.prepare(${JSON.stringify(sql)}).all())); db.close();`, kernelDb], "reading the legacy kernel's jobs");
-
+  const jobs = async () => {
+    if (!existsSync(kernelDb)) return [];
+    const script = 'const { DatabaseSync } = require("node:sqlite"); const db = new DatabaseSync(process.argv[1], { readOnly: true }); console.log(JSON.stringify(db.prepare("select id, pid, log from jobs where state in (\'admitted\', \'running\') order by id").all())); db.close();';
+    const r = await asUser([...node, "-e", script, kernelDb], "reading the legacy kernel's jobs");
+    return z.array(z.object({ id: z.string(), pid: z.number(), log: z.string() })).parse(JSON.parse(r.out));
+  };
+  // The kernel's own identity check (kernel/src/jobs.ts runAlive): the pid still runs that job's wrapper, never a reused pid.
+  const isRun = async (j: { pid: number; log: string }) => j.pid > 1 && (await run(["ps", "-ww", "-o", "args=", "-p", String(j.pid)])).out.includes(`${j.log}.exit`);
   const freezeCli = async (arg: "on" | "off" | "status") => {
-    const r = await ok([join(root, "ops", "aidenhq-freeze"), arg], `aidenhq-freeze ${arg}`);
+    const r = await asUser([...node, join(root, "kernel", "src", "freeze.ts"), arg, data], `the legacy freeze (${arg})`);
     return FreezeStatus.parse(JSON.parse(r.out.trim().split("\n").pop() ?? "{}"));
   };
 
@@ -110,18 +129,22 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
 
   // A container is legacy's when a compose file under the checkout made it, or it is an agent computer (no compose project).
   async function containers(): Promise<LegacyContainer[]> {
-    const r = await ok(["docker", "ps", "-a", "--no-trunc", "--format", "{{json .}}"], "listing containers");
+    const format = ["{{.ID}}", "{{.Names}}", "{{.State}}", '{{.Label "com.docker.compose.project"}}', '{{.Label "com.docker.compose.service"}}', '{{.Label "com.docker.compose.project.config_files"}}'].join("\t");
+    const r = await ok(["docker", "ps", "-a", "--no-trunc", "--format", format], "listing containers");
     const out: LegacyContainer[] = [];
     for (const line of r.out.split("\n").filter(Boolean)) {
-      const row = ContainerRow.parse(JSON.parse(line));
-      const labels = new Map(row.Labels.split(",").map((kv) => [kv.slice(0, kv.indexOf("=")), kv.slice(kv.indexOf("=") + 1)] as const));
-      const files = labels.get("com.docker.compose.project.config_files") ?? "";
-      const project = labels.get("com.docker.compose.project") ?? "";
-      const ours = files.split(",").some((f) => f.startsWith(`${root}/`)) || (!project && row.Names.startsWith("aidenhq-computer-"));
-      if (ours) out.push({ id: row.ID, name: row.Names, project, service: labels.get("com.docker.compose.service") ?? "", running: row.State === "running" });
+      const [id = "", cname = "", state = "", project = "", service = "", files = ""] = line.split("\t");
+      const ours = files.split(",").some((f) => f.startsWith(`${root}/`)) || (!project && cname.startsWith("aidenhq-computer-"));
+      if (ours) out.push({ id, name: cname, project, service, running: state === "running" });
     }
     return out;
   }
+  // The snapshot (for what rollback restores) and whatever legacy made since (a computer a job started, a recreated service).
+  const current = async (rec: LegacyRecord) => {
+    const live = await containers();
+    const ids = new Set(live.map((c) => c.id));
+    return [...live, ...rec.containers.filter((c) => !ids.has(c.id))];
+  };
 
   const warehouse = (rec: LegacyRecord) => {
     const w = rec.containers.find(isWarehouse);
@@ -131,18 +154,35 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
   // Inside the warehouse container, as its superuser over the local socket, on its own database.
   const inWarehouse = (rec: LegacyRecord, sql: string, what: string, options = "") =>
     ok(["docker", "exec", ...(options ? ["-e", `PGOPTIONS=${options}`] : []), warehouse(rec).id, "sh", "-c", `psql -v ON_ERROR_STOP=1 -U "\${POSTGRES_USER:-postgres}" -d "\${POSTGRES_DB:-\${POSTGRES_USER:-postgres}}" -tAc '${sql.replaceAll("'", "'\\''")}'`], what);
+  // Started (a reboot or reopen step stopped it) and answering before any SQL.
+  const warehouseUp = async (rec: LegacyRecord) => {
+    const id = warehouse(rec).id;
+    await ok(["docker", "start", id], "starting the warehouse");
+    for (let i = 0; (await run(["docker", "exec", id, "sh", "-c", 'pg_isready -q -U "${POSTGRES_USER:-postgres}"'])).code !== 0; i++) {
+      if (i >= 60) throw new Error("the warehouse did not accept connections within 2 minutes");
+      await sleep(2_000);
+    }
+  };
 
   const stop = async (ids: string[]) => {
     if (ids.length) await ok(["docker", "stop", ...ids], "stopping legacy containers");
   };
   const unitsBy = (rec: LegacyRecord, scope: LegacyUnit["scope"], pick: (u: LegacyUnit) => boolean = () => true) => rec.units.filter((u) => u.scope === scope && pick(u)).map((u) => u.name);
+  const kernelRunning = async () => (await run(["pgrep", "-u", await userName(), "-f", join(root, "kernel", "src", "main.ts")])).code === 0;
 
   return {
     root,
     async vaultDir() {
       const env = existsSync(join(root, ".env")) ? readFileSync(join(root, ".env"), "utf8") : "";
-      const set = /^\s*AIDENHQ_SECRETS_DIR=["']?([^"'\n]+)["']?\s*$/m.exec(env)?.[1];
+      const set = [...env.matchAll(/^\s*AIDENHQ_SECRETS_DIR=["']?([^"'\n]+)["']?\s*$/gm)].pop()?.[1];
       return set ?? join("/home", await userName(), ".config", "aidenhq");
+    },
+    dataDir: async () => data,
+    async warehouseReadOnly() {
+      const rec = { units: [], containers: await containers() };
+      if (!rec.containers.some(isWarehouse)) return false;
+      await warehouseUp(rec);
+      return (await inWarehouse(rec, "show default_transaction_read_only", "reading the warehouse's read-only default")).out.trim() === "on";
     },
     async unitNames() {
       return (await Promise.all(scopes.map(listNames))).flat();
@@ -169,22 +209,18 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       return { warehouse: wh, paperclip: await du(join(data, "paperclip", "instances")), data: await du(data) };
     },
     async lockApply() {
-      mkdirSync(data, { recursive: true });
-      holdLock(join(data, "apply.lock"), "a legacy apply is running: wait for it to end, then run the cutover again");
+      // The lock is at the checkout's fixed path whatever the data dir (ops/apply-config.sh).
+      mkdirSync(join(root, "data"), { recursive: true });
+      holdLock(join(root, "data", "apply.lock"), "a legacy apply is running: wait for it to end, then run the cutover again");
     },
     async authSecret() {
       return readFileSync(join(data, "kernel", "auth", "auth.secret"), "utf8");
     },
     freeze: (on) => freezeCli(on ? "on" : "off"),
     status: () => freezeCli("status"),
-    async runningJobs() {
-      if (!existsSync(kernelDb)) return [];
-      return z.array(z.object({ id: z.string() })).parse(JSON.parse((await jobsSql("select id from jobs where state in ('admitted', 'running') order by id")).out)).map((j) => j.id);
-    },
+    runningJobs: async () => (await jobs()).map((j) => j.id),
     async stopWriters(rec) {
-      const live = await containers();
-      const running = new Set(live.filter((c) => c.running).map((c) => c.id));
-      await stop(rec.containers.filter((c) => running.has(c.id) && !INGRESS.has(c.service) && !isWarehouse(c) && !isPaperclip(c) && !isComputer(c)).map((c) => c.id));
+      await stop((await current(rec)).filter((c) => c.running && !INGRESS.has(c.service) && !isWarehouse(c) && !isPaperclip(c) && !isComputer(c)).map((c) => c.id));
     },
     async dumpPaperclip(rec, image, file) {
       const pc = rec.containers.find(isPaperclip);
@@ -196,7 +232,7 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
         if (i >= 60) throw new Error("Paperclip's database did not answer within 2 minutes");
         await sleep(2_000);
       }
-      mkdirSync(join(file, ".."), { recursive: true, mode: 0o700 });
+      mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
       const partial = `${file}.partial`;
       rmSync(partial, { force: true });
       await ok([...base, "pg_dump", ...pg, "-Fc", "--no-owner", "--no-privileges"], "dumping Paperclip", { stdoutFile: partial });
@@ -211,20 +247,28 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
         const names = unitsBy(rec, scope);
         if (names.length) await ok([...(await ctl(scope)), "stop", ...names], `stopping legacy ${scope} units`);
       }
-      const live = new Set((await containers()).filter((c) => c.running).map((c) => c.id));
-      await stop(rec.containers.filter((c) => live.has(c.id) && !isWarehouse(c)).map((c) => c.id));
+      await stop((await current(rec)).filter((c) => c.running && !isWarehouse(c)).map((c) => c.id));
+      // The unit stops when its wrapper exits; the kernel itself drains its writes first. The tail reads its stores after that.
+      for (let waited = 0; await kernelRunning(); waited += 2_000) {
+        if (waited >= KERNEL_EXIT_MS) throw new Error("the legacy kernel is still draining after 10 minutes");
+        await sleep(2_000);
+      }
     },
     async killJobs() {
-      if (!existsSync(kernelDb)) return [];
-      const jobs = z.array(z.object({ id: z.string(), pid: z.number() })).parse(JSON.parse((await jobsSql("select id, pid from jobs where state in ('admitted', 'running') order by id")).out));
-      const signal = (sig: string) => Promise.all(jobs.filter((j) => j.pid > 1).map((j) => run(["kill", `-${sig}`, "--", `-${j.pid}`])));
-      await signal("TERM");
+      const all = await jobs();
+      const live = async () => {
+        const out: typeof all = [];
+        for (const j of all) if (await isRun(j)) out.push(j);
+        return out;
+      };
+      for (const j of await live()) await run(["kill", "-TERM", "--", `-${j.pid}`]);
       await sleep(DRAIN_KILL_GRACE_MS);
-      await signal("KILL");
-      return jobs.map((j) => j.id);
+      // Checked again before KILL: a group that ended in the grace is never signalled by number again.
+      for (const j of await live()) await run(["kill", "-KILL", "--", `-${j.pid}`]);
+      return all.map((j) => j.id);
     },
     async quiesceWarehouse(rec) {
-      await ok(["docker", "start", warehouse(rec).id], "starting the warehouse");
+      await warehouseUp(rec);
       await inWarehouse(rec, QUIESCE_SQL, "making the warehouse read-only", WRITABLE_SESSION);
       for (let i = 0; ; i++) {
         await inWarehouse(rec, TERMINATE_SQL, "ending the warehouse's other sessions");
@@ -234,9 +278,8 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       }
     },
     async resetWarehouse(rec) {
-      const w = rec.containers.find(isWarehouse);
-      if (!w) return;
-      await ok(["docker", "start", w.id], "starting the warehouse");
+      if (!rec.containers.some(isWarehouse)) return;
+      await warehouseUp(rec);
       await inWarehouse(rec, RESET_SQL, "resetting the warehouse's read-only default", WRITABLE_SESSION);
     },
     async disable(rec) {
@@ -244,7 +287,9 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
         const names = unitsBy(rec, scope);
         if (names.length) await ok([...(await ctl(scope)), "disable", "--now", ...names], `disabling legacy ${scope} units`);
       }
-      const ids = rec.containers.map((c) => c.id);
+      // A legacy apply queued behind the lock this process holds would run once it exits: end it now.
+      await ok([...(await ctl("user")), "stop", "aidenhq-apply-*"], "ending queued legacy applies");
+      const ids = (await current(rec)).map((c) => c.id);
       const present = new Set((await containers()).map((c) => c.id));
       const still = ids.filter((id) => present.has(id));
       if (still.length) {
@@ -263,9 +308,10 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
         for (const n of new Set(names.map((n) => n.replace(/@[^.]+\./, "@.")))) rmSync(join(dir, n), { force: true });
         await ok([...c, "daemon-reload"], `reloading ${scope} units`);
       }
+      const gone = (await current(rec)).map((c) => c.id);
       const present = new Set((await containers()).map((c) => c.id));
-      const gone = rec.containers.map((c) => c.id).filter((id) => present.has(id));
-      if (gone.length) await ok(["docker", "rm", "-f", ...gone], "removing legacy containers");
+      const ids = gone.filter((id) => present.has(id));
+      if (ids.length) await ok(["docker", "rm", "-f", ...ids], "removing legacy containers");
     },
     async restore(rec) {
       const present = new Set((await containers()).map((c) => c.id));
