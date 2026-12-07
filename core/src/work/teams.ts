@@ -103,7 +103,7 @@ const repoMatches = (pattern: string, repo: string) => {
 };
 
 type Candidate = { id: AgentId; key: string; repos: string[]; maxParallel: number; open: number; continuity: boolean };
-type Scored = { key: string; id: AgentId; score: number; repo: number; continuity: number; load: number };
+export type Scored = { key: string; id: AgentId; score: number; repo: number; continuity: number; load: number };
 type Excluded = { key: string; why: string };
 
 /**
@@ -122,8 +122,8 @@ function pickMember(repos: string[], candidates: Candidate[], w: Weights): Score
 
 const n = (x: number) => String(Math.round(x * 100) / 100);
 /** The record on a routed task (legacy's fixed format): who it went to, or that no member could take it; `from`: the busy member a never-started task left. */
-function decisionText(team: string, repos: string[], w: Weights, scored: Scored[], excluded: Excluded[], from?: string): string {
-  const pick = scored[0];
+function decisionText(team: string, repos: string[], w: Weights, scored: Scored[], excluded: Excluded[], from?: string, chosen?: Scored): string {
+  const pick = chosen ?? scored[0];
   return [
     !pick ? `**Blocked:** no member of team ${team} can take this task.` : from ? `**Re-routed to ${pick.key}** (team ${team}): it never started and ${from} is busy.` : `**Routed to ${pick.key}** (team ${team}).`,
     "",
@@ -181,7 +181,7 @@ export async function rank(tx: Tx, ws: WorkspaceId, agent: AgentId, t: { title: 
 }
 
 /** The record a ranking makes (`from`: the busy member a never-started task leaves). */
-export const recordOf = (r: Ranked, from?: string) => decisionText(r.team, r.repos, r.weights, r.scored, r.excluded, from);
+export const recordOf = (r: Ranked, from?: string, pick?: Scored) => decisionText(r.team, r.repos, r.weights, r.scored, r.excluded, from, pick);
 
 /**
  * Where work given to `agent` goes: a member of the team `agent` is the address of, else `agent` itself. Called where a

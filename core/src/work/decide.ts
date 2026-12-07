@@ -56,7 +56,7 @@ export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effect
       }
       if (closed(t.status)) {
         if (e.authority !== "owner") return { state: t, effects: [] };
-        return { state: { ...t, status: "open" }, effects: [...enqueue(input, e.id), { kind: "event", event: "task.reopened" }] };
+        return { state: { ...t, status: "open" }, effects: [...(t.parked ? [] : enqueue(input, e.id)), { kind: "event", event: "task.reopened" }] };
       }
       return { state: t, effects: own || t.parked ? [] : enqueue(input, e.id) };
     }
@@ -93,7 +93,7 @@ export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effect
     case "reopen": {
       if (!closed(t.status)) return { state: t, effects: [] };
       const input: Input = { sender: e.by, authority: e.authority, body: { kind: "reopened" } };
-      return { state: { ...t, status: "open" }, effects: [...enqueue(input), { kind: "event", event: "task.reopened" }] };
+      return { state: { ...t, status: "open" }, effects: [...(t.parked ? [] : enqueue(input)), { kind: "event", event: "task.reopened" }] };
     }
     default: {
       const never: never = e;

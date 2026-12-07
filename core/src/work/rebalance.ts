@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { AgentId, Authority, Input, TaskId, WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
-import { applyTask, enqueue, notice, type W, type WorkDeps } from "./tasks.ts";
+import { applyPending, applyTask, enqueue, notice, type W, type WorkDeps } from "./tasks.ts";
 import { rank, recordOf } from "./teams.ts";
 
 // A never-started task on a busy team member goes to a free one (legacy `move`, wakes.ts). The router placed it (core.team_routes:
@@ -27,7 +27,7 @@ const FROM = `from core.team_routes r
   join core.agents m on m.workspace_id = r.workspace_id and m.id = r.member and m.enabled and m.template is not null`;
 
 const Row = z.object({ workspace_id: WorkspaceId, task_id: TaskId });
-const Task = z.object({ title: z.string(), body: z.string(), parent_id: TaskId.nullable(), member: AgentId, member_key: z.string(), template_id: AgentId });
+const Task = z.object({ title: z.string(), body: z.string(), parent_id: TaskId.nullable(), member: AgentId, member_key: z.string(), template_id: AgentId, due_at: z.date() });
 const Queued = z.object({ key: z.string().nullable(), sender: z.unknown(), authority: Authority, body: z.unknown(), tools: z.array(z.string()).nullable(), comment_id: z.string().nullable() });
 
 /** Moves each task that qualifies; returns how many moved. */
@@ -45,7 +45,7 @@ export async function rebalance(store: Store, deps: WorkDeps): Promise<number> {
 
 async function moveOne(w: W, task: TaskId): Promise<boolean> {
   const { rows } = await w.tx.query(
-    `select t.title, t.body, t.parent_id, r.member, m.key as member_key,
+    `select t.title, t.body, t.parent_id, r.member, m.key as member_key, (select p.due_at from core.pending p where p.workspace_id = r.workspace_id and p.agent_id = r.member and p.task_id = r.task_id) as due_at,
             (select id from core.agents g where g.workspace_id = m.workspace_id and g.key = m.template and g.module = m.module and g.template is null) as template_id
      ${FROM} where r.workspace_id = $1 and r.task_id = $2 and ${MOVABLE}`,
     [w.ws, task],
@@ -74,9 +74,11 @@ async function moveOne(w: W, task: TaskId): Promise<boolean> {
     )
   ).rows.map((x) => Queued.parse(x));
   await applyTask(w, task, { kind: "assign", to: { agent: pick.id }, by: { kind: "system" }, authority: "external", quiet: true }, { kind: "system" });
+  // All of them queue before the first attempt can spawn (it would otherwise end at the first input's revision), due when they were.
   for (const [n, q] of queued.entries())
-    await enqueue(w, { agent: pick.id, task, key: `moved:${task}:${q.key ?? n}`, input: Input.parse({ sender: q.sender, authority: q.authority, body: q.body }), ...(q.comment_id ? { comment: q.comment_id } : {}), ...(q.tools ? { tools: q.tools } : {}) });
+    await enqueue(w, { agent: pick.id, task, key: `moved:${task}:${q.key ?? n}`, due: t.due_at, hold: true, input: Input.parse({ sender: q.sender, authority: q.authority, body: q.body }), ...(q.comment_id ? { comment: q.comment_id } : {}), ...(q.tools ? { tools: q.tools } : {}) });
+  await applyPending(w, { agent: pick.id, task }, { kind: "due", now: w.now() });
   await w.tx.query("update core.team_routes set member = $3, at = now(), checked = null where workspace_id = $1 and task_id = $2", [w.ws, task, pick.id]);
-  await notice(w, task, { body: recordOf(ranked, t.member_key), by: { kind: "system" }, effectKey: `rerouted:${task}:${pick.id}` });
+  await notice(w, task, { body: recordOf(ranked, t.member_key, pick), by: { kind: "system" }, effectKey: `rerouted:${task}:${pick.id}` });
   return true;
 }
