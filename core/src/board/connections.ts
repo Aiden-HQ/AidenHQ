@@ -39,7 +39,7 @@ export type ConnectionDecl = {
   signin?: SigninDecl;
   setup?: { flow: string; done: boolean };
 };
-import type { Organisation } from "../settings/kinds.ts";
+import type { Organisation } from "../settings/index.ts";
 export type { Organisation };
 /** Phase 3a's registry as the Connections door reads it: each connection's declaration, and the organisations' shared apps. */
 export type ConnectionsPort = { decls(ws: WorkspaceId): ConnectionDecl[]; organisations?(ws: WorkspaceId): Organisation[] };

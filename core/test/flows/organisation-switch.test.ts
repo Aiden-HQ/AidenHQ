@@ -34,3 +34,10 @@ test("a generic save of the organisation swaps the sign-in clients, and a switch
   expect(await go("nobody")).toMatchObject({ kind: "refused", code: "not_found" });
   expect(vault.values).toEqual(OWN);
 });
+
+test("a batch another change refuses leaves the sign-in clients alone", async () => {
+  const { x: w, vault } = await open();
+  const r = await w.s.ownerSave(w.ws, w.ownerId, [{ subject: { kind: "setting", key: "organisation" }, value: "acme", base: 0 }, { subject: { kind: "setting", key: "model_provider" }, value: "chatgpt", base: 0 }], "board");
+  expect(r).toMatchObject({ kind: "refused", code: "not_connected" });
+  expect(vault.values).toEqual(OWN);
+});

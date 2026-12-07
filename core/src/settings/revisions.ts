@@ -132,7 +132,9 @@ export async function save(tx: Tx, ws: WorkspaceId, b: SaveInput, ctx: KindCtx, 
   };
   for (const c of changes) if (lockOf(c).rev !== c.base) return stale(tx, ws, c, lockOf(c), ctx);
   const plan: { c: Change; key: string; before: { value: unknown; inherited: boolean }; store: { value: unknown } }[] = [];
-  for (const c of changes) {
+  // The organisation switch writes the vault, outside this transaction: its check runs after every other check has passed.
+  const lastCheck = (c: Change) => (c.subject.kind === "setting" && c.subject.key === "organisation" ? 1 : 0);
+  for (const c of [...changes].sort((a, b) => lastCheck(a) - lastCheck(b))) {
     const key = subjectKey(c.subject);
     const before = await current(tx, ws, c.subject, lockOf(c), ctx);
     if (!before) return { ...refuse("not_found", `there is no ${key.replace(/:/g, " ")}`), subject: key };
