@@ -13,14 +13,13 @@ import { composeServices, createHealth, publicPing } from "./health.ts";
 import { dockerHost, exec } from "./host.ts";
 import type { InstallDeps } from "./install.ts";
 import { Refused, fetchPublished, github, verifyManifest, type ReleaseSource } from "./manifest.ts";
-import { EXIT_RESTART, Restart, archKey, replaceBinary } from "./run.ts";
+import { EXIT_RESTART, Restart, SelfUpdated, archKey, replaceBinary } from "./run.ts";
+export { SelfUpdated } from "./run.ts";
 import { hostSetup } from "./setup.ts";
 import { Busy, STATE_DIR, fileStore, withLock } from "./state.ts";
 import { hostProbe, verifyRoute } from "./route.ts";
 import type { ApiDeps, Available, Config, ConfigResult } from "./api.ts";
 
-/** The updater replaced its own binary: the same command is run again by the new one (bin/updater.ts, after every lock is released). */
-export class SelfUpdated extends Error {}
 export const BIN = "/usr/local/lib/aidenhq/aidenhq-updater";
 const LOCAL: Exposure = { mode: "local", lan: false };
 /** sha256 hex of a file, streamed (a dump can be large). */

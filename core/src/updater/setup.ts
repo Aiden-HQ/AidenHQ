@@ -6,7 +6,7 @@ import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, rmSync, writ
 import { dirname, join } from "node:path";
 import { buildCacheCeilingGb, dataRootOf, diskBytesAt, mergeCaps } from "./daemon.ts";
 import { Paths, UID } from "./compose.ts";
-import { type Exec } from "./host.ts";
+import { failure, type Exec } from "./host.ts";
 import pins from "./host-pins.json" with { type: "json" };
 import kernelUpdatesScript from "./kernel-updates.sh" with { type: "text" };
 
@@ -97,7 +97,7 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
   const unitDir = join(roots.etc, "systemd", "system");
   const ok = async (argv: string[], what: string, x: { stdinFile?: string } = {}) => {
     const r = await o.run(argv, { timeoutMs: 15 * 60_000, ...x });
-    if (r.code !== 0) throw new Error(`${what} failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 400)}`);
+    if (r.code !== 0) throw failure(what, r);
     return r;
   };
   const apt = (...args: string[]) => ok(["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-y", ...args], `apt-get ${args[0] ?? ""}`);

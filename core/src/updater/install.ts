@@ -5,8 +5,9 @@ import { type CoreManifest, type UpdaterState, runningOf, settled } from "./deci
 import { type Exposure } from "./compose.ts";
 import { chooseDefault, type HostFacts, type Switch } from "./exposure.ts";
 import { Refused } from "./manifest.ts";
-import { repair, resume, runUpgrade, type Host } from "./run.ts";
+import { Restart, SelfUpdated, repair, resume, runUpgrade, type Host } from "./run.ts";
 import type { StateStore } from "./state.ts";
+import { closeSync, openSync, writeSync } from "node:fs";
 import { errText } from "../kinds/index.ts";
 
 export type Mode = Exposure["mode"];
@@ -42,18 +43,74 @@ export type InstallDeps = {
   /** `docker compose down` for this install (data kept). */
   down(): Promise<void>;
   sshTunnel(): string | undefined;
+  /** Where a failed install appends the step's untruncated output (default INSTALL_LOG); tests point it at a temp dir. */
+  logFile?: string;
 };
 
 const STEPS = ["host packages", "directories and vault", "release", "route", "setup link"];
+/** The step install() is in, so a failure names it: a step from STEPS, or the work before the first or outside them. */
+type Track = { enter(n: number): void; at(label: string): void };
+/** The work before the first step: the release is fetched and verified, then the host is inspected. */
+const BEFORE = "fetching the release";
 const progress = (say: InstallDeps["say"], n: number) => say(`AIDENHQ_PROGRESS=${n + 1}/${STEPS.length} ${Math.round(((n + 1) / STEPS.length) * 100)}% ${STEPS[n]}`);
 
-/** Returns the process exit code. */
+/** Where a failed install keeps the failing step's untruncated output (the design's path; the legacy installer logs there too). */
+export const INSTALL_LOG = "/var/log/aidenhq-install.log";
+
+/** Append to the install log, creating it `0600` like the legacy installer. Returns the write's error text, or null when it landed. */
+export function appendInstallLog(text: string, path = INSTALL_LOG): string | null {
+  try {
+    const fd = openSync(path, "a", 0o600);
+    try {
+      writeSync(fd, text.endsWith("\n") ? text : `${text}\n`);
+    } finally {
+      closeSync(fd);
+    }
+    return null;
+  } catch (e) {
+    return errText(e);
+  }
+}
+
+const failureDetail = (e: unknown): string =>
+  e instanceof Error && "detail" in e && typeof e.detail === "function" ? String(e.detail()) : errText(e);
+
+/** Returns the process exit code. An unexpected failure prints one line (the step, the cause and the log) and exits 1. */
 export async function install(d: InstallDeps, f: InstallFlags): Promise<number> {
+  let step = BEFORE;
+  const track: Track = {
+    enter(n) {
+      step = STEPS[n] ?? step;
+      progress(d.say, n);
+    },
+    at(label) {
+      step = label;
+    },
+  };
+  try {
+    return await installSteps(d, f, track);
+  } catch (e) {
+    if (e instanceof Refused) {
+      d.say(`install refused: ${e.message}`);
+      return 1;
+    }
+    if (e instanceof Restart || e instanceof SelfUpdated) throw e;
+    const path = d.logFile ?? INSTALL_LOG;
+    const logged = appendInstallLog(`${new Date().toISOString()} ${step}: ${failureDetail(e)}`, path);
+    const where = logged === null ? path : `${path} (could not write it: ${logged})`;
+    const line = errText(e).replace(/\s+/g, " ").trim();
+    d.say(`install failed at ${step}: ${line} (full output in ${where})`);
+    return 1;
+  }
+}
+
+async function installSteps(d: InstallDeps, f: InstallFlags, track: Track): Promise<number> {
   if (f.uninstall && f.dryRun) {
     d.say("dry run: would stop AidenHQ's containers and remove the updater service; nothing changed");
     return 0;
   }
   if (f.uninstall) {
+    track.at("the uninstall");
     await d.down();
     await d.setup.removeUnit();
     d.say("AidenHQ is stopped and its service removed; your data and vault are kept under /var/lib/aidenhq.");
@@ -72,14 +129,14 @@ export async function install(d: InstallDeps, f: InstallFlags): Promise<number> 
   const before = await d.store.read();
   const fresh = before === null;
 
-  progress(d.say, 0);
+  track.enter(0);
   if (fresh) await d.daemon(await d.setup.packages());
-  progress(d.say, 1);
+  track.enter(1);
   d.setup.dirs();
   await d.setup.vault();
   await d.seed();
 
-  progress(d.say, 2);
+  track.enter(2);
   // An unfinished run (the updater replaced itself and was restarted by hand, a kill) carries on from its recorded phase first.
   if (before && !settled(before)) await resume(d.host, d.store);
   // A rollback that failed hard is repaired by this very command (the message a refused run gives): its failed step runs again first.
@@ -109,7 +166,7 @@ export async function install(d: InstallDeps, f: InstallFlags): Promise<number> 
   }
   await d.setup.unit(true);
 
-  progress(d.say, 3);
+  track.enter(3);
   const current = d.exposure.read();
   const mode = f.exposure === "auto" ? chooseDefault(await d.exposure.facts()) : f.exposure;
   let live = current;
@@ -147,7 +204,7 @@ export async function install(d: InstallDeps, f: InstallFlags): Promise<number> 
   }
   const url = route.url;
 
-  progress(d.say, 4);
+  track.enter(4);
   const args = ["setup-link", ...(f.oneClick && f.setupTokenHash ? ["--hash", f.setupTokenHash] : []), ...(f.ownerEmail ? ["--email", f.ownerEmail] : []), ...(f.ownerName ? ["--name", f.ownerName] : [])];
   const out = (await d.kernel(args)).trim().split("\n").pop() ?? "";
   d.say(`AIDENHQ_EXPOSURE=${live.mode}`);

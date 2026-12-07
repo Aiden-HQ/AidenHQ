@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, statfsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { buildCacheCeilingGb, dockerHost, hostSetup, mergeDaemon, Paths, type Exec } from "../../src/updater/index.ts";
+import { buildCacheCeilingGb, CommandFailed, dockerHost, hostSetup, mergeDaemon, Paths, type Exec } from "../../src/updater/index.ts";
 
 const RUNSC = "/usr/bin/runsc";
 const diskBytes = (path: string) => {
@@ -160,4 +160,21 @@ test("an update replaces the 5 GB cap an earlier installer wrote, and keeps an o
   writeFileSync(daemonFile, JSON.stringify({ builder: { gc: { enabled: true, defaultKeepStorage: "8GB" } } }));
   await host().applyDaemonConfig(RUNSC);
   expect(JSON.parse(readFileSync(daemonFile, "utf8")).builder.gc.defaultKeepStorage).toBe("8GB");
+});
+
+test("a failed docker pull keeps the end of its output, marked as truncated, and the whole output in detail", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-pull-tail-"));
+  const progress = "Pulling fs layer:".padEnd(500, "x");
+  const exec: Exec = async () => ({ code: 1, out: "", err: `${progress} EACCES: provisioning the vault files` });
+  const host = dockerHost({ paths: { ...Paths, opt: dir }, exec, daemonFile: join(dir, "daemon.json"), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  const error = await host.pull(["ghcr.io/aiden-hq/aidenhq:x"]).then(() => null, (e: unknown) => e);
+  expect(error).toBeInstanceOf(CommandFailed);
+  if (!(error instanceof CommandFailed)) throw new Error("pull did not fail with CommandFailed");
+  const message = error.message;
+  expect(message).toContain("pulling ghcr.io/aiden-hq/aidenhq:x failed (exit 1):");
+  expect(message).toContain("EACCES: provisioning the vault files");
+  expect(message.startsWith("pulling") && message.includes("…")).toBe(true);
+  expect(message).not.toContain("Pulling fs layer:xxxxx");
+  expect(error.detail()).toContain("Pulling fs layer:");
+  expect(error.detail().length).toBeGreaterThan(message.length);
 });
