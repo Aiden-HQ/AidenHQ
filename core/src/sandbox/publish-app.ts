@@ -23,7 +23,6 @@ const APP_PATH = /^(?!.*(^|\/)\.{1,2}(\/|$))(?!\.git(\/|$))[\w.-]+(\/[\w.-]+)*$/
 const NEW_REPO_NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const BRANCH = /^build\/[0-9a-f]{12}$/;
 const TEXT = /^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*$/;
-const SIGNATURE_RULE = /verified signatures|signed commits|required_signatures/i;
 const WORKFLOWS = /(^|\/)\.github\/workflows\//;
 const WHO = { name: "AidenHQ", email: "aidenhq@users.noreply.github.com" };
 const SEED_MESSAGE = "chore: start from the app starter\n\nWritten by the code host when it created this repository; no agent wrote it.\n";
@@ -145,13 +144,13 @@ export function publishApp(d: PublishDeps & { tickets: OwnerTickets }) {
   const edits = (a: PublishArgs): Record<string, string | null> => ({ ...Object.fromEntries((a.delete ?? []).filter((p) => !a.files.some((f) => f.path === p)).map((p) => [p, null])), ...Object.fromEntries(a.files.map((f) => [f.path, f.text])) });
   /** A push that changes a workflow file needs the App's workflows permission; any other does not. The App's credential where it is installed, else the owner's own sign-in (legacy's actor for a publication). */
   const tokenFor = async (repo: string, paths: string[]) => (await d.codeHost.as(repo, paths.some((p) => WORKFLOWS.test(p)) ? "workflows" : "write")).token;
-  type Landed = { ok: true } | { unknown: string } | { failed: string };
+  type Landed = { ok: true } | { unknown: string } | { failed: string; signatures?: true };
   /** Pushes `sha` onto `branch` where it stands at `expected`: landed, refused, or unknown when only a lost answer says otherwise (the remote is read back). */
   async function land(repo: string, sha: string, branch: string, token: string, expected: string | null): Promise<Landed> {
     const out = await d.git.push(repo, sha, branch, token, expected, Date.now() + WINDOW_MS);
     if (out === "pushed") return { ok: true };
     if ("refused" in out) return { failed: out.refused };
-    if ("rejected" in out) return { failed: out.rejected };
+    if ("rejected" in out) return { failed: out.rejected, ...(out.signatures ? { signatures: true as const } : {}) };
     return (await d.git.remoteTip(repo, branch).catch(() => null)) === sha ? { ok: true } : { unknown: out.lost };
   }
 
@@ -196,7 +195,7 @@ export function publishApp(d: PublishDeps & { tickets: OwnerTickets }) {
     const landed = await land(a.repo, seed, def, await tokenFor(a.repo, [...s.files.keys()]), head);
     if ("ok" in landed) return seed;
     // A rule nothing could read beforehand (classic protection, without administration) is GitHub's own answer to the unsigned push: the signed way then.
-    if ("failed" in landed && SIGNATURE_RULE.test(landed.failed)) return signedSeed(a, head, def, seed, s.files);
+    if ("failed" in landed && landed.signatures) return signedSeed(a, head, def, seed, s.files);
     return "unknown" in landed ? landed : refuse("seed_failed", `the starter could not be pushed to ${a.repo}'s ${def}: ${landed.failed}`);
   }
 

@@ -189,8 +189,10 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg): Promise
   switch (e.kind) {
     case "pull_request.opened":
       if (!adopting) break;
-      if (ours && !row) await adopt(q, e, n, "task", null);
-      else if (isDependabot(e) && s.dependabot !== "off") {
+      if (ours) {
+        // Adopted already by the code host's word that it opened (below): its opening adds nothing.
+        if (!row) await adopt(q, e, n, "task", null);
+      } else if (isDependabot(e) && s.dependabot !== "off") {
         await adopt(q, e, n, "dependabot", null);
         if (s.dependabot === "all") {
           // Kept with the fixes, so the task filed under it is one the push gate lets push to the PR.

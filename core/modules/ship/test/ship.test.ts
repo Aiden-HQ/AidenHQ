@@ -133,7 +133,8 @@ test("a member's PR gets a status note at hand-off and a new one only when Ship'
 
 test("a PR the kernel opened for the owner's app code is adopted when it opens, as a fleet task's is, whoever the code host made its author, and is never watched as a quiet one", async () => {
   h = await shipWorld();
-  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: {} } });
+  // Every person's PR is handed over here: the app's own is still adopted as the install's own, once.
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { handoff: "all" } } });
   // Published, no task, authored by a person (the owner's own sign-in made it where the App was not installed): adopted at once, silently.
   await h.facts({ published: true, checks: { state: "pending", failing: 0 } });
   expect(await feed(h, event("pull_request.opened", { number: 45, head: "h1" }, { author: "mudit" }))).toEqual([]);
@@ -145,15 +146,15 @@ test("a PR the kernel opened for the owner's app code is adopted when it opens, 
   expect(await feed(h, codehost(47))).toEqual([]);
   expect(await rows(h, "select state, via, generation from mod_ship.adoptions where number = 47")).toEqual([{ state: "active", via: "task", generation: 1 }]);
   expect(await feed(h, event("pull_request.opened", { number: 47, head: "h1" }, { author: "mudit" }))).toEqual([]);
-  expect(await rows(h, "select generation from mod_ship.adoptions where number = 47")).toEqual([{ generation: 1 }]);
+  expect(await rows(h, "select via, generation from mod_ship.adoptions where number = 47")).toEqual([{ via: "task", generation: 1 }]);
   // Not the install's own: the code host's word alone adopts nothing.
   await h.facts({ published: false, checks: { state: "pending", failing: 0 } });
   await feed(h, codehost(48));
   expect(await rows(h, "select number from mod_ship.adoptions where number = 48")).toEqual([]);
-  // The same person's ordinary PR is neither adopted nor spared from the quiet watch.
+  // The same person's ordinary PR is neither spared from the quiet watch, nor (where handoff is not "all") adopted.
   await h.facts({ published: false, checks: { state: "pending", failing: 0 } });
   await feed(h, event("pull_request.opened", { number: 46, head: "h1" }, { author: "mudit" }));
-  expect(await rows(h, "select number from mod_ship.adoptions where number = 46")).toEqual([]);
+  expect(await rows(h, "select number, via from mod_ship.adoptions where number = 46")).toEqual([{ number: 46, via: "label" }]);
   expect(await rows(h, "select number from mod_ship.watched where number = 46")).toEqual([{ number: 46 }]);
 });
 

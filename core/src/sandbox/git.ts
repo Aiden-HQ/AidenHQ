@@ -62,7 +62,7 @@ export type GitCache = {
   commitEdits(repo: string, base: string, edits: Record<string, string | null>, message: string, who: { name: string; email: string }): Promise<string>;
   // `notAfter`: a push still queued then is not started (rejected, nothing sent). `gate`: run inside the repo's queue just
   // before git; a reason refuses the push with nothing sent.
-  push(repo: string, sha: string, branch: string, token: string, expected: string | null, notAfter: number, gate?: () => Promise<string | undefined>): Promise<"pushed" | { refused: string } | { rejected: string } | { lost: string }>;
+  push(repo: string, sha: string, branch: string, token: string, expected: string | null, notAfter: number, gate?: () => Promise<string | undefined>): Promise<"pushed" | { refused: string } | { rejected: string; signatures?: true } | { lost: string }>;
   // A conflict repair's merge of `head` and `base` with a check's kept files over it (repair.ts), both fetched first, and only
   // while `base` is still on the history of the branch `baseRef`: a base force-pushed away is never merged in.
   repairMerge(repo: string, baseRef: string, a: RepairAsk): Promise<RepairMerge>;
@@ -451,7 +451,8 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
           const [flag, refs, summary] = l.split("\t");
           return flag === "!" && refs?.endsWith(`:${ref}`) && /^\[(rejected|remote rejected)\]/.test(summary ?? "");
         });
-        if (refused) return { rejected: said.trim().slice(0, 300) };
+        // `signatures`: the remote's refusal names a signed-commits rule, read before the words are cut for display.
+        if (refused) return { rejected: said.trim().slice(0, 300), ...(/verified signatures|signed commits|required_signatures/i.test(said) ? { signatures: true as const } : {}) };
         return { lost: said.trim().slice(0, 300) || `git push exited ${r.code}` };
       }),
     async repairMerge(repo, baseRef, a) {
