@@ -1,0 +1,126 @@
+// Agents › Modules and the Library: each module's on/off is its `module` setting, saved by the owner (which applies at
+// once, with Undo); an install fetches the listed module at its pinned sha first. The module host starts or stops a
+// module from the `module.changed` event, never from here.
+import { z } from "zod";
+import { PIN_URL, refuse, type UserId, type WorkspaceId } from "../kinds/index.ts";
+import { browse, fetchListed, KERNEL_DIGEST, marketplacesOf, resolveRef, type FetchOpts, type Marketplace, type Registry } from "../modhost/index.ts";
+import { urlProblem, type Settings } from "../settings/index.ts";
+import type { Store } from "../store/index.ts";
+import { LibraryInstall, MarketplaceResolve, MarketplaceResolved, ModuleRow, ModulesList, ModuleToggle, SettingsSaved } from "./contract.ts";
+import { NoInput, route, type Route } from "./route.ts";
+
+/** The module host as these routes read it, and the owner's marketplace list as their settings hold it (phase 3b's `marketplace` kind). */
+export type LibraryPort = {
+  registry(ws: WorkspaceId): Registry | undefined;
+  marketplaces(ws: WorkspaceId): Promise<unknown>;
+};
+export type ModulesDeps = {
+  store: Store;
+  settings: Pick<Settings, "ownerSave" | "read">;
+  modules: LibraryPort;
+  fetch: FetchOpts;
+  // `data/modules`: fetched modules land in its `third-party/` and `local/`.
+  root: string;
+};
+
+const Row = z.object({ name: z.string(), tier: z.enum(["official", "local", "third-party"]), state: z.string(), why: z.string().nullable(), enabled: z.boolean(), source: z.unknown() });
+
+export function moduleRoutes(d: ModulesDeps): Route[] {
+  const noOwner = refuse("not_owner", "sign in as the owner");
+  const subject = (module: string) => ({ kind: "module" as const, module });
+  const marketplaces = async (ws: WorkspaceId): Promise<Marketplace[] | string> => {
+    try {
+      return marketplacesOf((await d.modules.marketplaces(ws)) ?? []);
+    } catch (e) {
+      return e instanceof Error ? e.message : String(e);
+    }
+  };
+  const current = async (ws: WorkspaceId, module: string) => (await d.settings.read(ws, [subject(module)]))[0];
+  const save = (ws: WorkspaceId, user: UserId, module: string, value: unknown, base: number, via: "board" | "mcp") =>
+    d.settings.ownerSave(ws, user, [{ subject: subject(module), value, base }], via);
+
+  return [
+    route({
+      method: "GET",
+      path: "/api/modules",
+      auth: "session",
+      input: NoInput,
+      output: ModulesList,
+      async handle(ctx) {
+        if (!ctx.user) return noOwner;
+        const { rows } = await d.store.pool.query("select name, tier, state, why, enabled, source from core.modules where workspace_id = $1 and digest <> $2 order by name", [ctx.ws, KERNEL_DIGEST]);
+        const mods = rows.map((r) => Row.parse(r));
+        const revs = new Map((await d.settings.read(ctx.ws, mods.map((m) => subject(m.name)))).map((r) => [r.key, r.rev]));
+        const reg = d.modules.registry(ctx.ws);
+        const modules = mods.map((m) => {
+          const loaded = reg?.modules.get(m.name);
+          return ModuleRow.parse({
+            name: m.name,
+            title: loaded?.manifest.title ?? m.name,
+            description: loaded?.manifest.description ?? "",
+            tier: m.tier,
+            on: m.enabled,
+            running: loaded !== undefined,
+            why: m.state === "refused" ? m.why : null,
+            source: m.source ?? null,
+            rev: revs.get(`module:${m.name}`) ?? 0,
+          });
+        });
+        const mkts = await marketplaces(ctx.ws);
+        if (typeof mkts === "string") return { modules, library: [], problems: [`marketplaces: ${mkts}`] };
+        const { listings, problems } = await browse(d.fetch, mkts, new Set(mods.map((m) => m.name)));
+        return { modules, library: listings, problems };
+      },
+    }),
+    route({
+      method: "POST",
+      path: "/api/modules/:name",
+      auth: "session",
+      input: ModuleToggle,
+      output: SettingsSaved,
+      async handle(ctx): Promise<unknown> {
+        if (!ctx.user) return noOwner;
+        const name = ctx.params.name ?? "";
+        const cur = await current(ctx.ws, name);
+        if (!cur) return refuse("unknown_module", `there is no module ${name}`);
+        // The pinned source rides along, so turning a module off and on keeps the code it was approved at.
+        const source = z.object({ source: z.unknown() }).safeParse(cur.value);
+        const value = { on: ctx.input.on, ...(source.success && source.data.source !== undefined ? { source: source.data.source } : {}) };
+        return save(ctx.ws, ctx.user, name, value, ctx.input.base ?? cur.rev, ctx.via);
+      },
+    }),
+    route({
+      method: "POST",
+      path: "/api/marketplaces/resolve",
+      auth: "session",
+      input: MarketplaceResolve,
+      output: MarketplaceResolved,
+      // A saved marketplace is pinned at a commit, never a ref: this turns the owner's branch or tag into that commit and
+      // its date, the way a save checks the address.
+      async handle(ctx): Promise<unknown> {
+        if (!ctx.user) return noOwner;
+        const bad = urlProblem(ctx.input.url);
+        if (bad || !PIN_URL.test(ctx.input.url)) return refuse("invalid", `url: ${bad ?? "an address starting https://"}`);
+        const got = await resolveRef(d.fetch, ctx.input.url, ctx.input.ref);
+        return "refused" in got ? refuse("fetch_refused", got.refused) : got;
+      },
+    }),
+    route({
+      method: "POST",
+      path: "/api/library/install",
+      auth: "session",
+      input: LibraryInstall,
+      output: SettingsSaved,
+      async handle(ctx): Promise<unknown> {
+        if (!ctx.user) return noOwner;
+        const mkts = await marketplaces(ctx.ws);
+        if (typeof mkts === "string") return refuse("invalid", `marketplaces: ${mkts}`);
+        const got = await fetchListed(d.store, ctx.ws, { root: d.root, fetch: d.fetch, marketplaces: mkts }, ctx.input.marketplace, ctx.input.name);
+        if ("refused" in got) return refuse("fetch_refused", got.refused);
+        const cur = await current(ctx.ws, ctx.input.name);
+        if (!cur) return refuse("unknown_module", `there is no module ${ctx.input.name}`);
+        return save(ctx.ws, ctx.user, ctx.input.name, { on: true, source: got }, cur.rev, ctx.via);
+      },
+    }),
+  ];
+}

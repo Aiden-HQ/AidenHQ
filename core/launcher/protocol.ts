@@ -72,6 +72,59 @@ export const SessionSpec = z
   });
 export type SessionSpec = z.infer<typeof SessionSpec>;
 
+// A long-running app (the apps platform's, or any caller's). Its run id is `appRunId(name)`; a deploy, a redeploy, a secret
+// rotation and a rollback are each a new generation, and a rollback is the previous image digest at the next generation.
+const AppName = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/, "an app name is 1-40 of [a-z0-9-]");
+export const appRunId = (name: string) => `app-${AppName.parse(name)}`;
+// A registry digest (`name@sha256:…`) or a local image id (`sha256:…`, what a `build` run loads): content, never a moving tag.
+const PinnedImage = z.string().regex(/^(?:[a-z0-9][a-z0-9._/:-]*@)?sha256:[0-9a-f]{64}$/, "an image pinned by digest");
+const EnvName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/, "an environment or secret name");
+export const AppSpec = z
+  .object({
+    image: PinnedImage,
+    // The port the app listens on inside its container, and the path on it that answers 2xx when the app is healthy.
+    port: z.number().int().min(1).max(65535),
+    health: z.string().regex(/^\/[\x21-\x7e]*$/, "a path starting with /"),
+    limits: Limits,
+    // A volume of the app's own at /data, kept across generations and stops; only `remove` deletes it. A new volume takes the
+    // image's /data owner and mode, so an image that runs as another user makes /data its own.
+    stateful: z.boolean(),
+    // Plain settings (visible to anyone who can inspect the container): never a secret.
+    env: z.record(EnvName, z.string()),
+    // The app's own secrets, AIDENHQ_APP_TOKEN included, read by the caller from the vault: each is the file /run/secrets/<NAME>.
+    secrets: z.record(EnvName, z.string()),
+  })
+  .strict();
+export type AppSpec = z.infer<typeof AppSpec>;
+
+export const AppStatus = z
+  .object({
+    gen: z.number().int().positive(),
+    state: z.enum(["running", "exited", "missing"]),
+    // Running, and its health path answered 2xx just now.
+    healthy: z.boolean(),
+    // How often the restart policy restarted this generation: a climbing count is a crash loop.
+    restarts: z.number().int().nonnegative(),
+    exitCode: z.number().int().nullable(),
+    oom: z.boolean(),
+    // `ip:port` on the app's own network, where the gate reaches it; a new generation gets a new address.
+    address: z.string().nullable(),
+    startedAt: z.string().nullable(),
+  })
+  .strict();
+export type AppStatus = z.infer<typeof AppStatus>;
+
+// The deploy port the apps platform runs apps through: the launcher implements it on a host (`launcherApps`), a hosted
+// deployer the same. An app reaches the launcher's members (LAUNCHER_APP_MEMBERS: the gate, Postgres) by role name.
+export type AppPort = {
+  // Idempotent per generation; a higher generation replaces the running one.
+  start(name: string, gen: number, spec: AppSpec): Promise<AppStatus>;
+  // Stops every generation up to `gen`, keeping its data; `remove` also deletes the container, network, secrets and data.
+  stop(name: string, gen: number, o?: { remove?: boolean }): Promise<void>;
+  status(name: string): Promise<AppStatus | null>;
+  logs(name: string): Promise<string>;
+};
+
 export const LaunchSpec = z.discriminatedUnion("kind", [
   z
     .object({
@@ -96,6 +149,7 @@ export const LaunchSpec = z.discriminatedUnion("kind", [
     .strict(),
   z.object({ kind: z.literal("build"), builder: z.string().min(1), tag: z.string().min(1), timeoutMs: z.number().int().positive() }).strict(),
   z.object({ kind: z.literal("claude"), image: z.string().min(1), limits: Limits }).strict(),
+  AppSpec.extend({ kind: z.literal("app") }).strict(),
 ]);
 export type LaunchSpec = z.infer<typeof LaunchSpec>;
 

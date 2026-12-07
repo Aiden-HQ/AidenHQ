@@ -2,23 +2,27 @@ import { Cron } from "croner";
 import pg from "pg";
 import { z } from "zod";
 import { prune } from "../events/index.ts";
-import { AgentId, AttemptId, Authority, TaskId, WorkspaceId } from "../kinds/index.ts";
+import { AgentId, AttemptId, Authority, TaskId, WorkspaceId, type Actor } from "../kinds/index.ts";
+import { lowest } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import { agentOn } from "../policy/index.ts";
 import { end } from "./attempt.ts";
 import { serialPass } from "./loop.ts";
 import { plan } from "./board.ts";
-import { applyPending, createTask, emit, type W, type WorkDeps } from "./tasks.ts";
+import { applyPending, authorityFor, createTask, emit, fireWake, type W, type WorkDeps } from "./tasks.ts";
 
 const DAY = 86_400_000;
 const STALE_DAYS = 14;
+/** How long spend rows (and the other run records) are kept: the Board's cost windows reach no further. */
+export const RECORD_DAYS = 62;
 const Key = z.object({ workspace_id: WorkspaceId, agent_id: AgentId, task_id: TaskId });
 const Orphan = Key.extend({ live_run: AttemptId });
 const StaleKey = z.object({ workspace_id: WorkspaceId, id: TaskId });
 const RunRow = z.object({ fence: z.number(), authority: Authority });
 // `settings`: each setting the body names (`${settings.<key>}`) with its declared default, so a run reads the saved value.
-const Template = z.object({ title: z.string(), body: z.string().default(""), tools: z.array(z.string()).optional(), settings: z.record(z.string(), z.unknown()).optional() });
-const Schedule = z.object({ workspace_id: WorkspaceId, id: z.uuid(), agent_id: AgentId, task_template: Template, cron: z.string(), tz: z.string(), next_at: z.date(), last_slot: z.date().nullable(), needs: z.array(z.string()), paused: z.boolean() });
+// `authority`: a task made recurring keeps the authority it was made with; a routine's runs are the owner's.
+const Template = z.object({ title: z.string(), body: z.string().default(""), tools: z.array(z.string()).optional(), settings: z.record(z.string(), z.unknown()).optional(), authority: Authority.optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional() });
+const Schedule = z.object({ workspace_id: WorkspaceId, id: z.uuid(), agent_id: AgentId, task_template: Template, cron: z.string(), tz: z.string(), next_at: z.date(), last_slot: z.date().nullable(), needs: z.array(z.string()), paused: z.boolean(), module: z.string().nullable(), key: z.string().nullable() });
 const OneOff = z.object({ id: z.uuid(), agent_id: AgentId, key: z.string(), task_template: Template, tz: z.string().nullable() });
 
 // A setting's value as a run's text: a list as its entries joined, a string as is, anything else as JSON.
@@ -48,13 +52,48 @@ async function fileRun(w: W, s: { id: string; agent_id: AgentId; task_template: 
     body: await render(w, s.task_template, w.now(), s.tz),
     assignee: { agent: s.agent_id },
     by: { kind: "schedule", schedule: s.id },
-    authority: "owner",
+    authority: s.task_template.authority ?? "owner",
     ...(s.task_template.tools ? { tools: s.task_template.tools } : {}),
     input,
     ...(markers ? { markers } : {}),
   });
   await w.tx.query("update core.tasks set schedule_id = $3 where workspace_id = $1 and id = $2 and schedule_id is null", [w.ws, id, s.id]);
   return id;
+}
+
+// A routine's run (from any of its schedule lines: `<module>.<routine>` and `#2`, `#3`...) is active while its task is open and its agent holds a live attempt or has input it has not yet answered
+// (a failed revision is answered). A task waiting on the owner still counts while its attempt is parked.
+async function active(w: W, schedule: string): Promise<boolean> {
+  const { rowCount } = await w.tx.query(
+    `select 1 from core.schedules s join core.schedules me on me.workspace_id = s.workspace_id and me.module = s.module and split_part(me.key, '#', 1) = split_part(s.key, '#', 1)
+       join core.tasks t on t.workspace_id = s.workspace_id and t.schedule_id = s.id join core.pending p on p.workspace_id = t.workspace_id and p.task_id = t.id
+     where me.workspace_id = $1 and me.id = $2 and t.status in ('open', 'waiting_owner')
+       and (p.live_run is not null or (p.revision > p.acked and (p.failed_rev is null or p.revision > p.failed_rev))) limit 1`,
+    [w.ws, schedule],
+  );
+  return (rowCount ?? 0) > 0;
+}
+
+/**
+ * The owner's Run now: one run of the schedule, rendered and scoped as the scheduler files it, under the click's own
+ * request id (a resent click returns the recorded task). It sets no `schedule_id`: the run is a one-off, not the routine.
+ */
+export async function runNow(w: W, schedule: string, b: { request: string; by: Actor }): Promise<TaskId | undefined> {
+  const { rows } = await w.tx.query("select agent_id, task_template, tz from core.schedules where workspace_id = $1 and id = $2", [w.ws, schedule]);
+  const s = z.object({ agent_id: AgentId, task_template: Template, tz: z.string().nullable() }).safeParse(rows[0]);
+  if (!s.success) return undefined;
+  const t = s.data.task_template;
+  const key = `run:${schedule}:${b.request}`;
+  return createTask(w, {
+    title: t.title,
+    body: await render(w, t, w.now(), s.data.tz),
+    ...(t.tools ? { tools: t.tools } : {}),
+    assignee: { agent: s.data.agent_id },
+    by: b.by,
+    authority: lowest([t.authority ?? "owner", await authorityFor(w, b.by)]),
+    effect: { key, item: key },
+    input: { key, body: { kind: "run_now" } },
+  });
 }
 
 // A routine's one-off runs (after its connection first connects, after Get started, the teammate's trial) are owed on
@@ -127,8 +166,8 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
       `select workspace_id, agent_id, task_id from core.pending
        where live_run is null and revision > acked and due_at <= $1 and (failed_rev is null or revision > failed_rev)
          -- Agents already at max_parallel are skipped here so they never crowd the batch; the spawn rechecks under lock.
-         and (select count(*) from core.pending q join absurd.t_runs r on r.task_id::text = q.live_run
-              where q.workspace_id = core.pending.workspace_id and q.agent_id = core.pending.agent_id and r.state in ('pending', 'running'))
+         and (select count(*) from core.pending q join core.engine_runs r on r.run = q.live_run
+              where q.workspace_id = core.pending.workspace_id and q.agent_id = core.pending.agent_id and r.holds_slot)
              < (select max_parallel from core.agents g where g.workspace_id = core.pending.workspace_id and g.id = core.pending.agent_id)
        limit 500`,
       [now],
@@ -137,7 +176,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
     // A run killed on its last engine try never reaches its handler's catch: settle it as failed (A6, P4) here.
     const orphans = await store.pool.query(
       `select p.workspace_id, p.agent_id, p.task_id, p.live_run from core.pending p
-       join absurd.t_runs t on t.task_id::text = p.live_run where t.state = 'failed' limit 500`,
+       join core.engine_runs t on t.run = p.live_run where t.outcome = 'failed' limit 500`,
     );
     for (const r of orphans.rows.map((x) => Orphan.parse(x))) {
       await inWs(r.workspace_id, async (w) => {
@@ -168,8 +207,15 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
         const cron = new Cron(s.cron, { timezone: s.tz, domAndDow: true });
         let slot: Date | null = s.last_slot ? cron.nextRun(s.last_slot) : s.next_at;
         let last = s.last_slot;
+        // `skip_if_active`: while an earlier run of the routine is still going, its slots pass with one event saying why.
+        const skipping = files && (s.task_template.concurrency === "skip_if_active" || s.task_template.concurrency === "coalesce_if_active");
+        // One claim at a time across the routine's cron lines (sibling rows, other schedulers): the check and the filing are one step.
+        if (skipping) await w.tx.query("select pg_advisory_xact_lock(hashtext('core.routine:' || $1 || ':' || $2 || ':' || split_part($3, '#', 1)))", [w.ws, s.module ?? "", s.key ?? ""]);
+        let running = skipping && (await active(w, s.id));
         while (slot && slot <= now) {
-          if (files) await fileRun(w, s, { key: `schedule:${s.id}:${slot.toISOString()}`, body: { kind: "schedule", slot: slot.toISOString() } });
+          if (running) await emit(w, "schedule.skipped", { body: { schedule: s.id, slot: slot.toISOString(), why: "an earlier run is still active" } });
+          else if (files) await fileRun(w, s, { key: `schedule:${s.id}:${slot.toISOString()}`, body: { kind: "schedule", slot: slot.toISOString() } });
+          if (skipping) running = true;
           last = slot;
           slot = cron.nextRun(slot);
         }
@@ -221,7 +267,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
   const retention = async () => {
     const now = deps.now().getTime();
     const events = new Date(now - 14 * DAY);
-    const record = new Date(now - 62 * DAY);
+    const record = new Date(now - RECORD_DAYS * DAY);
     const wss = await store.pool.query("select id from core.workspaces");
     for (const ws of wss.rows.map((r) => WorkspaceId.parse(r.id))) {
       await prune(store, ws, events);
@@ -232,6 +278,14 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
           `with gone as (delete from core.spend where workspace_id = $1 and status <> 'reserved' and at < $2 returning attempt_id, cost_usd)
            insert into core.task_spend_pruned (workspace_id, task_id, usd)
            select $1, a.task_id, sum(coalesce(g.cost_usd, 0)) from gone g join core.attempts a on a.workspace_id = $1 and a.id = g.attempt_id group by a.task_id
+           on conflict (workspace_id, task_id) do update set usd = core.task_spend_pruned.usd + excluded.usd`,
+          [ws, record],
+        );
+        // Imported spend (E8-4) ages out with the ledger; a task's imported total moves to its pruned total like a call's cost.
+        await w.tx.query(
+          `with gone as (delete from core.spend_imported where workspace_id = $1 and day < $2::date returning task_id, usd)
+           insert into core.task_spend_pruned (workspace_id, task_id, usd)
+           select $1, task_id, sum(usd) from gone where task_id is not null group by task_id
            on conflict (workspace_id, task_id) do update set usd = core.task_spend_pruned.usd + excluded.usd`,
           [ws, record],
         );
@@ -268,9 +322,17 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
     if (o.owner) await partitionUpkeep(o.owner);
   };
 
+  // Timed wakes due now become input on their tasks, before the due pass starts runs.
+  const wakes = async () => {
+    const now = deps.now();
+    const { rows } = await store.pool.query("select workspace_id, key from core.wakes where due_at <= $1 order by due_at limit 500", [now]);
+    for (const r of rows.map((x) => z.object({ workspace_id: WorkspaceId, key: z.string() }).parse(x))) await inWs(r.workspace_id, (w) => fireWake(w, r.key, now));
+  };
+
   const loop = serialPass(
     "scheduler",
     async () => {
+      await wakes();
       await due();
       await schedules();
       if (Date.now() - lastStale >= 3_600_000) {

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { AgentId, TaskId } from "../../src/kinds/index.ts";
 import { writeHome, type LoadedModule, type ModuleDirs, type Seed } from "../../src/modhost/index.ts";
 import { append } from "../../src/events/index.ts";
+import { installCodeTools } from "../../src/sandbox/index.ts";
 import { runAfterSetup } from "../../src/work/index.ts";
 import { fixtures, hostWorld, linux, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
@@ -315,6 +316,9 @@ test("a failed reload leaves the previous revision whole", async () => {
   const peerConn = mod(h, "peer").manifest.connections?.peer ?? fail("no peer connection");
   const clash = await h.host.publish({ ...m, manifest: { ...m.manifest, connections: { ...m.manifest.connections, peer: { ...peerConn, tools: { ...peerConn.tools, read: ["peer_read", "kit_extra"] } } } } });
   expect(clash).toEqual({ refused: "connection peer belongs to module peer" });
+  // The core's own coding connection is never a module's.
+  const code = await h.host.publish({ ...m, manifest: { ...m.manifest, connections: { ...m.manifest.connections, code: { ...peerConn, tools: { read: [], write: ["push_reviewed"], destructive: [] } } } } });
+  expect(code).toEqual({ refused: "connection code is the core's own" });
   // A late failure (an agent key the install owns) rolls back every row the revision had written.
   await h.q("insert into core.agents (workspace_id, key, name, model) values ($1, 'hand-made', 'Hand', 'role:default')", [h.ws]);
   const kitBot = m.manifest.agents?.["kit-bot"] ?? fail("no agent");
@@ -332,15 +336,18 @@ test("a failed reload leaves the previous revision whole", async () => {
 }, 60_000);
 
 test("the untrusted ceiling holds after expansion", async () => {
-  h = await world({ local: root({ kit, peer: join(decl, "peer"), codehost: join(decl, "codehost") }) });
+  h = await world({ local: root({ kit, peer: join(decl, "peer") }) });
+  // The core's own coding tools, as a kernel with computers installs them.
+  const ws = h.ws;
+  await h.db.owner.tx((t) => installCodeTools(t, ws));
   const m = mod(h, "kit");
   const kitBot = m.manifest.agents?.["kit-bot"] ?? fail("no agent");
-  const wide = { ...m, manifest: { ...m.manifest, agents: { "kit-bot": { ...kitBot, connections: { kit: "write" as const, peer: "write" as const, code: ["status", "session", "push"] } } } } };
+  const wide = { ...m, manifest: { ...m.manifest, agents: { "kit-bot": { ...kitBot, connections: { kit: "write" as const, peer: "write" as const, code: ["code_session", "push"] } } } } };
   expect(await h.host.publish(wide)).toEqual({ ok: true });
-  expect(await grantsOf(h, "kit-bot")).toEqual(["code.push", "code.session", "code.status", "kit.kit_list", "kit.kit_note", "kit.kit_points", "peer.peer_points", "peer.peer_read", "peer.peer_write"]);
-  // As a third-party module: writes only on its own connection, reads elsewhere, never the code-host powers.
+  expect(await grantsOf(h, "kit-bot")).toEqual(["code.code_session", "code.push", "kit.kit_list", "kit.kit_note", "kit.kit_points", "peer.peer_points", "peer.peer_read", "peer.peer_write"]);
+  // As a third-party module: writes only on its own connection, reads elsewhere, never the coding tools.
   expect(await h.host.publish({ ...wide, tier: "third-party" })).toEqual({ ok: true });
-  expect(await grantsOf(h, "kit-bot")).toEqual(["code.status", "kit.kit_list", "kit.kit_note", "kit.kit_points", "peer.peer_points", "peer.peer_read"]);
+  expect(await grantsOf(h, "kit-bot")).toEqual(["kit.kit_list", "kit.kit_note", "kit.kit_points", "peer.peer_points", "peer.peer_read"]);
   // A grant the owner saved, on a tool the peer later makes a write, still stays under the ceiling.
   const owner = ownerSaves();
   await h.close();
@@ -392,4 +399,33 @@ test("a routine's event block is its agent's subscription, bound to its schedule
   const { "kit-events": _gone, ...routines } = m.manifest.routines ?? {};
   expect(await x.host.publish({ ...m, manifest: { ...m.manifest, routines } })).toEqual({ ok: true });
   expect(await x.q("select 1 from core.subscriptions where routine = 'kit.kit-events'")).toEqual([]);
+}, 60_000);
+
+test("a subscribes block that stops parsing keeps its subscriptions and their checkpoints, loudly", async () => {
+  const dir = root({ kit });
+  const file = join(dir, "kit", "manifest.yaml");
+  const original = readFileSync(file, "utf8");
+  writeFileSync(file, `${original}subscribes:\n  kit: { handler: on_note, filter: { resource: "*", kind: [note] } }\n  core: { handler: on_task, filter: { resource: "*", kind: [task.done] } }\n`);
+  h = await world({ local: dir });
+  const x = h;
+  const rows = () => x.q("select id, handler, filter, position, state from core.subscriptions where module = 'kit' order by handler");
+  await x.q("update core.subscriptions set position = 42 where module = 'kit'");
+  const before = await rows();
+  expect(before.map((r) => [r.handler, r.filter])).toEqual([
+    ["on_note", { connection: "kit", resource: "*", kind: ["note"] }],
+    ["on_task", { connection: "core", resource: "*", kind: ["task.done"] }],
+  ]);
+  // The next start reads a block with one entry that no longer parses (a filter value of the wrong type) beside a
+  // changed valid one: the whole block is left as it was.
+  writeFileSync(file, `${original}subscribes:\n  kit: { handler: on_note, filter: { resource: 5 } }\n  core: { handler: on_task, filter: { resource: "*", kind: [task.created] } }\n`);
+  const logged: string[] = [];
+  const error = console.error;
+  console.error = (...a: unknown[]) => void logged.push(a.map(String).join(" "));
+  const second = await x.restart().finally(() => (console.error = error));
+  try {
+    expect(await rows()).toEqual(before);
+    expect(logged.some((l) => l.includes("module kit's subscribes block does not parse"))).toBe(true);
+  } finally {
+    await second.close();
+  }
 }, 60_000);

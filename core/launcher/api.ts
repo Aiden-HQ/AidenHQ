@@ -1,15 +1,16 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { randomBytes } from "node:crypto";
-import { chmodSync, closeSync, createReadStream, createWriteStream, fstatSync, mkdirSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, createReadStream, createWriteStream, existsSync, fstatSync, mkdirSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { z } from "zod";
 import type { Config } from "./config.ts";
-import { type Box, boxes, docker, exec, removeBox } from "./docker.ts";
+import { type Box, boxes, docker, exec, EXTRA, removeBox } from "./docker.ts";
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
-import { type Ctx, inDir, loginDir, outDir, outRoot, Refused, runArgs, runDir, sessionSecrets } from "./kinds.ts";
-import { BuildResult, CheckpointManifest, CheckResult, containerName, PutRun, type RunResult, RunId, type RunView } from "./protocol.ts";
+import { ensureAppNetwork, memberHosts, removeAppNetwork } from "./appnet.ts";
+import { appNetwork, appVolume, type Ctx, inDir, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, sessionSecrets } from "./kinds.ts";
+import { type AppSpec, type AppStatus, BuildResult, CheckpointManifest, CheckResult, containerName, PutRun, type RunResult, RunId, type RunView } from "./protocol.ts";
 import { TERM_ROUTE, termProxy } from "./term.ts";
 
 class Problem extends Error {
@@ -53,6 +54,15 @@ const PROGRESS_BYTES = 256 * 1024;
 const LINE_MAX = 16 * 1024;
 const TermJson = z.object({ username: z.string().min(1), credential: z.string().min(1) });
 const CKPT_FILES = ["state.bundle", "harness.tar", "manifest.json"];
+// A `docker run` may pull its image first.
+const RUN_MS = 10 * 60_000;
+const HEALTH_MS = 2000;
+const AppLabels = z.array(
+  z.object({
+    Config: z.object({ Labels: z.record(z.string(), z.string()).nullable() }),
+    NetworkSettings: z.object({ Networks: z.record(z.string(), z.object({ IPAddress: z.string() })).nullable() }),
+  }),
+);
 
 export function controlServer(cfg: Config, runtime: string) {
   const ctx = (): Ctx => ({ state: cfg.state, runtime, network: cfg.network.name, boxUrl: cfg.boxUrl, user: `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`, now: Date.now() });
@@ -83,21 +93,23 @@ export function controlServer(cfg: Config, runtime: string) {
     return out;
   };
 
-  // A relaunch that resumes this run's own checkpoint gets it as /aidenhq-in/checkpoint, copied from the latest earlier generation.
-  async function stageCheckpoint(id: string, gen: number, n: number) {
-    const root = outRoot(cfg.state, id);
+  // A resumed session gets the checkpoint as /aidenhq-in/checkpoint: a relaunch from its own latest earlier generation, a
+  // `continue` from the session it continues (any generation; the kernel authorized it before asking).
+  async function stageCheckpoint(id: string, gen: number, from: string, n: number) {
+    const root = outRoot(cfg.state, from);
     const prev = listConfined(root, "")
-      .flatMap((x) => (/^g\d+$/.test(x) && Number(x.slice(1)) < gen ? [Number(x.slice(1))] : []))
+      .flatMap((x) => (/^g\d+$/.test(x) && (from !== id || Number(x.slice(1)) < gen) ? [Number(x.slice(1))] : []))
       .sort((a, b) => b - a)
       .find((g) => listConfined(root, `g${g}/checkpoint/${n}`).length > 0);
-    if (prev === undefined) throw new Problem(409, "resume_missing", `run ${id} has no checkpoint ${n} to resume`);
+    if (prev === undefined) throw new Problem(409, "resume_missing", `run ${from} has no checkpoint ${n} to resume`);
     const stage = join(runDir(cfg.state, id), `ckpt-${randomBytes(6).toString("hex")}`);
-    mkdirSync(stage);
+    mkdirSync(stage, { recursive: true });
     try {
       for (const name of listConfined(root, `g${prev}/checkpoint/${n}`).filter((x) => CKPT_FILES.includes(x))) {
         const fd = openConfined(root, `g${prev}/checkpoint/${n}/${name}`);
         await pipeline(createReadStream("", { fd }), createWriteStream(join(stage, name)));
       }
+      mkdirSync(inDir(cfg.state, id), { recursive: true });
       rmSync(join(inDir(cfg.state, id), "checkpoint"), { recursive: true, force: true });
       renameSync(stage, join(inDir(cfg.state, id), "checkpoint"));
     } finally {
@@ -113,11 +125,17 @@ export function controlServer(cfg: Config, runtime: string) {
       const same = have.find((b) => b.gen === gen);
       // A container that never started (the launch was cut off) is removed and run again.
       if (same && same.state !== "created") return view(same);
-      for (const b of have) await removeBox(b.name);
+      // A running app keeps serving until its replacement's image, network, volume and secrets are ready.
+      const app = spec.kind === "app" ? await prepareApp(id, gen, spec) : undefined;
+      // A generation that will not stop never runs beside the next (an app's would share its volume). A stopped app is kept
+      // until its replacement starts, and started again if it does not; anything else goes now.
+      const kept = have.filter((b) => b.kind === "app" && b.state !== "created");
+      for (const b of kept) await stopBox(b.name);
+      for (const b of have.filter((x) => !kept.includes(x))) await rmBox(b.name);
       const out = freshOut(id, gen, spec.kind);
       if (spec.kind === "session") {
         const resume = spec.sessionJson.resumeFrom;
-        if (resume?.sandbox === id) await stageCheckpoint(id, gen, resume.checkpoint);
+        if (resume) await stageCheckpoint(id, gen, resume.sandbox, resume.checkpoint);
         writeFileSync(join(out, "session.json"), JSON.stringify(spec.sessionJson));
       }
       const envFile = spec.kind === "session" ? join(cfg.state, "env", `${id}-g${gen}.env`) : undefined;
@@ -126,20 +144,82 @@ export function controlServer(cfg: Config, runtime: string) {
         writeFileSync(envFile, Object.entries(sessionSecrets(spec.token)).map(([k, v]) => `${k}=${v}\n`).join(""), { mode: 0o600 });
       }
       try {
-        const r = await docker(runArgs(id, gen, spec, { ...ctx(), ...(envFile ? { envFile } : {}) }));
+        const r = await docker(runArgs(id, gen, spec, { ...ctx(), ...(envFile ? { envFile } : {}), ...(app ? { hosts: app.hosts } : {}) }), { timeoutMs: RUN_MS });
         if (r.exitCode !== 0) {
           await removeBox(containerName(id, gen));
           throw new Problem(500, "docker_run_failed", r.stderr.trim());
         }
       } catch (e) {
+        const back = latest(kept);
+        if (back) await docker(["start", back.name], { timeoutMs: 30_000 });
         throw e instanceof Refused ? new Problem(400, "refused", e.message) : e;
       } finally {
         if (envFile) rmSync(envFile, { force: true });
       }
+      for (const b of kept) await rmBox(b.name);
       const made = latest(await boxes(id));
       if (!made) throw new Problem(500, "docker_run_failed", "the container is gone");
+      if (app) for (const g of listConfined(join(runDir(cfg.state, id), "app"), "")) if (g !== `g${gen}`) rmSync(join(runDir(cfg.state, id), "app", g), { recursive: true, force: true });
       return view(made);
     });
+  }
+
+  async function prepareApp(id: string, gen: number, spec: AppSpec) {
+    if ((await docker(["image", "inspect", spec.image])).exitCode !== 0) {
+      const p = await docker(["pull", spec.image], { timeoutMs: RUN_MS });
+      if (p.exitCode !== 0) throw new Problem(500, "docker_pull_failed", p.stderr.trim());
+    }
+    const subnet = await ensureAppNetwork(appNetwork(id), id, cfg.apps.pool, cfg.apps.members);
+    if (spec.stateful) {
+      const owner = await volumeOwner(id);
+      if (owner === undefined) {
+        const v = await docker(["volume", "create", "--label", `${EXTRA.app}=${id}`, appVolume(id)]);
+        if (v.exitCode !== 0) throw new Problem(500, "docker_volume_failed", v.stderr.trim());
+      } else if (owner !== id) throw new Problem(409, "volume_taken", `volume ${appVolume(id)} is not this app's`);
+    }
+    writeSecrets(id, gen, spec.secrets);
+    return { hosts: memberHosts(subnet, cfg.apps.members) };
+  }
+
+  // The run an app's volume belongs to (its label), or undefined when Docker says there is no such volume.
+  async function volumeOwner(id: string) {
+    const r = await docker(["volume", "inspect", "-f", "{{json .Labels}}", appVolume(id)]);
+    if (r.exitCode !== 0 && /no such volume/i.test(r.stderr)) return undefined;
+    if (r.exitCode !== 0) throw new Problem(500, "docker_volume_failed", r.stderr.trim());
+    return (z.record(z.string(), z.string()).nullable().parse(JSON.parse(r.stdout)) ?? {})[EXTRA.app] ?? "";
+  }
+
+  // Readable by any uid in the box (the app runs as its image's user); on the host the run's 0700 `app` folder keeps them.
+  // Modes are set after creation, whatever the launcher's umask.
+  function writeSecrets(id: string, gen: number, secrets: Record<string, string>) {
+    const top = join(runDir(cfg.state, id), "app"), dir = secretsDir(cfg.state, id, gen);
+    mkdirSync(top, { recursive: true });
+    chmodSync(top, 0o700);
+    rmSync(dir, { recursive: true, force: true });
+    mkdirSync(dir, { recursive: true });
+    for (const [k, v] of Object.entries(secrets)) {
+      writeFileSync(join(dir, k), v);
+      chmodSync(join(dir, k), 0o444);
+    }
+    chmodSync(join(dir, ".."), 0o755);
+    chmodSync(dir, 0o755);
+  }
+
+  async function appStatus(b: Box): Promise<AppStatus> {
+    let address: string | null = null, healthy = false;
+    if (b.state === "running") {
+      const r = await docker(["inspect", b.name]);
+      const x = r.exitCode === 0 ? AppLabels.parse(JSON.parse(r.stdout))[0] : undefined;
+      const ip = x?.NetworkSettings.Networks?.[appNetwork(b.id)]?.IPAddress, l = x?.Config.Labels ?? {};
+      if (ip && l[EXTRA.port]) {
+        address = `${ip}:${l[EXTRA.port]}`;
+        // Built from the inspected address and the labels the launcher set, never a URL from the caller.
+        healthy = await fetch(`http://${address}${l[EXTRA.health] ?? "/"}`, { redirect: "manual", signal: AbortSignal.timeout(HEALTH_MS) })
+          .then((res) => (res.body?.cancel(), res.ok))
+          .catch(() => false);
+      }
+    }
+    return { gen: b.gen, state: b.state === "created" ? "missing" : b.state, healthy, restarts: b.restarts, exitCode: b.exitCode, oom: b.oom, address, startedAt: b.startedAt };
   }
 
   // The upload is staged under names of its own and published atomically under the run's lock.
@@ -167,7 +247,7 @@ export function controlServer(cfg: Config, runtime: string) {
   }
 
   const logs = async (name: string) => {
-    const r = await docker(["logs", "--tail", "400", name]);
+    const r = await docker(["logs", "--tail", "400", name], { max: 64 * 1024 });
     return (r.stdout + r.stderr).slice(-64 * 1024);
   };
 
@@ -226,45 +306,88 @@ export function controlServer(cfg: Config, runtime: string) {
     if (!authorized(req)) throw new Problem(401, "unauthorized");
     if (m === "GET" && p === "/runs") {
       const by = new Map<string, Box[]>();
-      for (const b of await boxes()) by.set(b.id, [...(by.get(b.id) ?? []), b]);
+      // Apps are listed through their own port (status per app), so a sandbox reconciler never sees one.
+      for (const b of await boxes()) if (b.kind !== "app") by.set(b.id, [...(by.get(b.id) ?? []), b]);
       return json(res, 200, [...by.values()].flatMap((l) => (latest(l) ? [view(latest(l)!)] : [])).sort((a, b) => a.id.localeCompare(b.id)));
     }
     if (TERM_ROUTE.test(p)) return term.http(req, res);
-    const r = /^\/runs\/([^/]+)(?:\/(context|result|progress|files\/.+))?$/.exec(p);
+    const r = /^\/runs\/([^/]+)(?:\/(context|result|progress|app|logs|files\/.+))?$/.exec(p);
     if (!r) throw new Problem(404, "not_found");
     const id = RunId.parse(r[1]), sub = r[2];
     if (m === "PUT" && !sub) return json(res, 200, await put(id, JSON.parse((await body(req, JSON_MAX)).toString("utf8"))));
     if (m === "PUT" && sub === "context") return await putContext(id, req), json(res, 200, { ok: true });
     if (m === "DELETE" && !sub) {
       const gen = z.coerce.number().int().positive().parse(url.searchParams.get("gen") ?? "");
-      return json(res, 200, await serial(id, () => stop(id, gen, url.searchParams.get("purge") === "1")));
+      const mode = url.searchParams.get("purge") === "1" ? "purge" : url.searchParams.get("remove") === "1" ? "remove" : "stop";
+      return json(res, 200, await serial(id, () => stop(id, gen, mode)));
     }
     if (m !== "GET" || !sub) throw new Problem(404, "not_found");
     const b = latest(await boxes(id));
-    if (!b) throw new Problem(404, "not_found");
-    if (sub === "result") return json(res, 200, await resultOf(b));
-    if (sub === "progress") return json(res, 200, progress(b, z.coerce.number().int().nonnegative().catch(0).parse(url.searchParams.get("after") ?? "0")));
+    // A removed run's files stay readable from its newest folder until it is purged (a collected session's checkpoint).
+    const folder = b ? dir(b) : newestOut(id);
+    if (!folder) throw new Problem(404, "not_found");
+    // With no container left, a run's latest checkpoint still answers, so a relaunch resumes from it.
+    // A session's own result stays in its generation's folder: `gen` reads it when Docker has removed the container.
+    if (sub === "result") {
+      const gen = z.coerce.number().int().positive().optional().catch(undefined).parse(url.searchParams.get("gen") ?? undefined);
+      if (b && (gen === undefined || b.gen === gen)) return json(res, 200, await resultOf(b));
+      const out = gen === undefined ? undefined : outDir(cfg.state, id, gen);
+      return json(res, 200, { result: out && existsSync(out) ? readConfinedJson(out, "result.json") : null, checkpoint: checkpoint(folder) });
+    }
+    if (sub === "logs" || sub === "app" || sub === "progress") {
+      if (!b) throw new Problem(404, "not_found");
+      if (sub === "logs") return json(res, 200, { log: await logs(b.name) });
+      if (sub === "app") {
+        if (b.kind !== "app") throw new Problem(404, "not_found");
+        return json(res, 200, await appStatus(b));
+      }
+      return json(res, 200, progress(b, z.coerce.number().int().nonnegative().catch(0).parse(url.searchParams.get("after") ?? "0")));
+    }
     const rel = sub.slice(6);
     let fd: number;
     try {
-      fd = openConfined(dir(b), rel.split("/").map(decodeURIComponent).join("/"));
+      fd = openConfined(folder, rel.split("/").map(decodeURIComponent).join("/"));
     } catch (e) {
       throw e instanceof Missing || e instanceof URIError ? new Problem(404, "not_found") : e;
     }
     res.writeHead(200, { "content-type": "application/octet-stream" });
-    createReadStream("", { fd }).on("error", () => res.destroy()).pipe(res);
+    // Torn down with the response: a client that stops reading never leaves the file open.
+    void pipeline(createReadStream("", { fd }), res).catch(() => res.destroy());
   }
 
-  // Stop keeps the exited containers and the folder, so the result is still there to collect; purge removes them.
-  async function stop(id: string, gen: number, purge: boolean) {
+  // A stop or removal that Docker refuses fails the call; a container already gone counts as done.
+  const done = (r: { exitCode: number | null; stderr: string }, code: string) => {
+    if (r.exitCode !== 0 && !r.stderr.includes("No such container")) throw new Problem(500, code, r.stderr.trim());
+  };
+  const stopBox = async (name: string) => done(await docker(["stop", "-t", "10", name], { timeoutMs: 30_000 }), "docker_stop_failed");
+  const rmBox = async (name: string) => done(await removeBox(name), "docker_rm_failed");
+
+  // Stop keeps the exited containers and the folder, so the result is still there to collect; remove takes the containers
+  // and keeps the folder (a collected session's checkpoint and files); purge takes both.
+  async function stop(id: string, gen: number, mode: "stop" | "remove" | "purge") {
     const some = (await boxes(id)).filter((b) => b.gen <= gen);
-    for (const b of some) await docker(["stop", "-t", "10", b.name], { timeoutMs: 30_000 });
-    if (!purge) return { stopped: some.map((b) => b.name) };
-    for (const b of some) await removeBox(b.name);
-    // The folder goes only when no container of the run remains.
-    if ((await boxes(id)).length === 0) rmSync(runDir(cfg.state, id), { recursive: true, force: true });
+    for (const b of some) await stopBox(b.name);
+    if (mode === "stop") return { stopped: some.map((b) => b.name) };
+    for (const b of some) await rmBox(b.name);
+    // Acknowledged only once they are gone: the kernel records the removal and stops asking.
+    const left = (await boxes(id)).filter((b) => b.gen <= gen);
+    if (left.length) throw new Problem(500, "remove_failed", `${left.map((b) => b.name).join(", ")} could not be removed`);
+    // The folder, and an app's network and data, go only when no container of the run remains.
+    if (mode === "purge" && (await boxes(id)).length === 0) {
+      await removeAppNetwork(appNetwork(id));
+      if ((await volumeOwner(id)) === id) {
+        const v = await docker(["volume", "rm", appVolume(id)]);
+        if (v.exitCode !== 0) throw new Problem(500, "docker_volume_failed", v.stderr.trim());
+      }
+      rmSync(runDir(cfg.state, id), { recursive: true, force: true });
+    }
     return { removed: some.map((b) => b.name) };
   }
+
+  const newestOut = (id: string) => {
+    const g = Math.max(...listConfined(outRoot(cfg.state, id), "").flatMap((x) => (/^g\d+$/.test(x) ? [Number(x.slice(1))] : [])));
+    return Number.isFinite(g) ? outDir(cfg.state, id, g) : undefined;
+  };
 
   const server = http.createServer((req, res) => {
     route(req, res).catch((e: unknown) => {

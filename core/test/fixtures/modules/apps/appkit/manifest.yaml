@@ -1,0 +1,18 @@
+protocol: 2
+name: appkit
+title: App kit
+description: The connection and the agent the test apps act through.
+connections:
+  notes:
+    transport: { kind: worker }
+    tools: { read: [notes_list], write: [notes_add, notes_owner_only], destructive: [] }
+    sends:
+      notes_add: { none: "a test note carries no message for people" }
+      notes_owner_only: { none: "a test note carries no message for people" }
+agents:
+  keeper:
+    name: Keeper
+    description: Keeps the notes and owns the alpha app.
+    connections:
+      notes: write
+worker: { entry: src/main.ts }

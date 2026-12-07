@@ -48,6 +48,7 @@ const MAX_QUEUED = 8 * 1024 * 1024;
 const frame = (event: string, data: unknown, id?: bigint) => `${id === undefined ? "" : `id: ${id}\n`}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 const HEADERS = { "content-type": "text/event-stream", "cache-control": "no-cache, no-transform", connection: "keep-alive", "x-accel-buffering": "no" };
 const Pos = z.coerce.bigint();
+const ConnectionIds = z.object({ connection: z.string(), module: z.string() });
 
 function sse(req: Request, open: (sink: Sink) => (() => void) | Promise<() => void>, o: { pingMs: number; track: (s: Sink) => () => void; alive: Alive }): Response {
   const { pingMs, track, alive } = o;
@@ -125,10 +126,13 @@ export function startHub(store: Store, o: { pingMs?: number } = {}): Hub {
     return rows[0] ? Pos.parse(rows[0].position) : 0n;
   });
   // Only a position's last frame carries its id, so a stream cut mid-position replays the whole position on reconnect.
+  // A connection's status change names the connection and its module, so a page waiting on that sign-in knows its own.
   const frames = (rows: Awaited<ReturnType<typeof batch>>["rows"], chatTasks: ReadonlySet<string>) =>
     rows.flatMap((e) => {
       const names = boardEventOf(e.kind, e.taskId, chatTasks);
-      return names.map((n, i) => frame(n, e.taskId ? { task: e.taskId } : {}, i === names.length - 1 ? e.position : undefined));
+      const conn = e.kind === "connection.status" ? ConnectionIds.safeParse(e.body) : undefined;
+      const data = { ...(e.taskId ? { task: e.taskId } : {}), ...(conn?.success ? { connection: conn.data.connection, module: conn.data.module } : {}) };
+      return names.map((n, i) => frame(n, data, i === names.length - 1 ? e.position : undefined));
     });
 
   // Reads past the room's head and fans out; a room is advanced only here, in its own chain.

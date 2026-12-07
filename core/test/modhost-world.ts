@@ -1,10 +1,12 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ModuleDirs, ModuleHost, NetPolicy, Sandbox, Seed, SettingsView } from "../src/modhost/index.ts";
+import type { MarketplaceHeads, ModuleDirs, ModuleHost, ModuleHostOpts, NetPolicy, RepoTrees, Sandbox, Seed, SettingsView } from "../src/modhost/index.ts";
 import { fileVault } from "../src/modhost/index.ts";
 import type { Executor, ReviewHook } from "../src/writes/index.ts";
-import { world } from "./fixture.ts";
+import { loadConfig } from "../src/config/index.ts";
+import { startCore } from "../src/runtime/index.ts";
+import { world, type WorldOpts } from "./fixture.ts";
 
 export const fixtures = new URL("./fixtures/modules/", import.meta.url).pathname;
 export const linux = process.platform === "linux";
@@ -25,22 +27,26 @@ function testVault() {
 }
 
 export async function hostWorld(
-  o: { dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; attempts?: number; executor?: Executor; review?: ReviewHook; seed?: Seed; instance?: { agentRules: Record<string, string> }; http?: boolean; board?: string; serviceUrl?: (module: string, service: string, port: number) => string; settings?: SettingsView; withBoard?: boolean; off?: string[] } = {},
+  o: { restart?: WorldOpts["restart"]; dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; pathTokens?: Record<string, string>; attempts?: number; executor?: Executor; review?: ReviewHook; seed?: Seed; instance?: { agentRules: Record<string, string> }; http?: boolean; probeKey?: string; board?: string; serviceUrl?: (module: string, service: string, port: number) => string; settings?: SettingsView; withBoard?: boolean; sources?: WorldOpts["sources"]; sourceNeeds?: WorldOpts["sourceNeeds"]; repos?: RepoTrees; marketplaces?: MarketplaceHeads; deliver?: ModuleHostOpts["deliver"]; adapter?: ModuleHostOpts["adapter"]; off?: string[] } = {},
 ) {
   const v = testVault();
   const runDir = mkdtempSync(join(tmpdir(), "ahq-run-"));
   const w = await world({
+    ...(o.restart ? { restart: o.restart } : {}),
     ...(o.attempts ? { attempts: o.attempts } : {}),
     ...(o.executor ? { executor: o.executor } : {}),
     ...(o.review ? { review: o.review } : {}),
     ...(o.http ? { http: { port: 0 } } : {}),
+    ...(o.probeKey ? { probeKey: o.probeKey } : {}),
     ...(o.off ? { before: async (tx, ws) => void (await tx.query("insert into core.modules (workspace_id, name, tier, digest, state, enabled) select $1, n, 'official', '', 'loaded', false from unnest($2::text[]) n", [ws, o.off])) } : {}),
     ...(o.withBoard ? { board: { listen: { port: 0 } } } : {}),
+    ...(o.sources ? { sources: o.sources } : {}),
+    ...(o.sourceNeeds ? { sourceNeeds: o.sourceNeeds } : {}),
     modules: {
       dirs: { official: join(fixtures, "official"), ...o.dirs },
       runDir,
       vault: v.vault,
-      livenessMs: o.livenessMs ?? 1_000,
+      livenessMs: o.livenessMs ?? 30_000,
       ...(o.sandbox ? { sandbox: o.sandbox } : {}),
       ...(o.net ? { net: o.net } : {}),
       ...(o.seed ? { seed: o.seed } : {}),
@@ -48,15 +54,27 @@ export async function hostWorld(
       ...(o.board ? { board: o.board } : {}),
       ...(o.serviceUrl ? { serviceUrl: o.serviceUrl } : {}),
       ...(o.settings ? { settings: o.settings } : {}),
-      credentials: { headers: async (c) => o.credentials?.[`${c.connection}/${c.account}`] },
+      ...(o.repos ? { repos: o.repos } : {}),
+      ...(o.marketplaces ? { marketplaces: o.marketplaces } : {}),
+      ...(o.deliver ? { deliver: o.deliver } : {}),
+      ...(o.adapter ? { adapter: o.adapter } : {}),
+      credentials: { headers: async (c) => o.credentials?.[`${c.connection}/${c.account}`], pathToken: async (c) => o.pathTokens?.[`${c.connection}/${c.account}`] },
     },
   });
   const host: ModuleHost | undefined = w.core.modules;
   if (!host) throw new Error("the module host did not start");
-  return { ...w, host, vault: v, runDir };
+  // A second core on the same database and module dirs: what a restart loads. The caller closes it.
+  const restart = () =>
+    startCore(loadConfig({ DATABASE_URL: w.db.url }), {
+      body: async () => ({}),
+      secret: () => "test-secret-0123456789-0123456789-0123456789",
+      modules: { dirs: { official: join(fixtures, "official"), ...o.dirs }, runDir: mkdtempSync(join(tmpdir(), "ahq-run-")), vault: v.vault, livenessMs: o.livenessMs ?? 1_000, credentials: { headers: async () => undefined }, ws: w.ws },
+    });
+  return { ...w, host, vault: v, runDir, restart };
 }
 export type HostWorld = Awaited<ReturnType<typeof hostWorld>>;
 
 // The probe's tool runs these host calls in order and returns each result or error.
-export const probe = (h: HostWorld, steps: unknown[], o: { deadlineMs?: number; ref?: Parameters<ModuleHost["workers"]["invoke"]>[4] } = {}) =>
-  h.host.workers.invoke("probe", "tool:probe.run", { steps }, o.deadlineMs ?? 10_000, { bound: { connection: "probe", account: "default" }, ...o.ref });
+// A `tag` keeps the run's results in the worker once it finishes, for a later `{ recall: tag }` step.
+export const probe = (h: HostWorld, steps: unknown[], o: { deadlineMs?: number; ref?: Parameters<ModuleHost["workers"]["invoke"]>[4]; tag?: string } = {}) =>
+  h.host.workers.invoke("probe", "tool:probe.run", { steps, ...(o.tag ? { tag: o.tag } : {}) }, o.deadlineMs ?? 10_000, { bound: { connection: "probe", account: "default" }, ...o.ref });

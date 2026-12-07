@@ -84,7 +84,7 @@ export async function syncSubscribers(store: Store, ws: WorkspaceId, host: Modul
 // A summon reaction is a kernel receipt only when the module declares it a reversible write on the source's connection.
 export function reactionAllowed(host: ModuleHost | undefined, src: LoadedSource): boolean {
   if (!src.summon) return false;
-  if (!host) return true;
+  if (src.summon.react === undefined || !host) return true;
   const conn = host.registry.modules.get(src.module)?.manifest.connections?.[src.connection];
   return conn?.tools.write.includes(src.summon.react) === true;
 }

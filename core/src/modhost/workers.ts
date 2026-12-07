@@ -1,4 +1,4 @@
-import { CallId, CORE_OPS, encode, ERR, HostCall, lineReader, MAX_LINE, opParts, parseJson, Response, WorkerRequest, type Bound } from "@aidenhq/core-sdk";
+import { CallId, CORE_OPS, encode, ERR, HostCall, lineReader, MAX_LINE, opParts, parseJson, Response, toolsOf, WorkerRequest, type Bound } from "@aidenhq/core-sdk";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
@@ -12,7 +12,13 @@ import { GIB, type Sandbox } from "./sandbox.ts";
 // `no_handler`: the module defines nothing for the op, which an optional hook may leave out.
 type InvokeError = "timeout" | "worker_restarted" | "refused" | "cancelled" | "failed" | "no_handler";
 export type InvokeResult = { ok: true; value: unknown } | { error: InvokeError; why: string };
-type InvokeOpts = { ref?: AttemptRef; bound?: Bound; execute?: { effectKey: string }; renew?: { everyMs: number; extendMs: number; holds(): boolean }; signal?: AbortSignal };
+// `read`: the op is a tool call authorized as a read.
+type InvokeOpts = { ref?: AttemptRef; bound?: Bound; execute?: { effectKey: string }; renew?: { everyMs: number; extendMs: number; holds(): boolean }; signal?: AbortSignal; read?: boolean };
+const readIn = (m: LoadedModule, op: string) => {
+  const [conn = "", tool = ""] = op.startsWith("tool:") ? op.slice(5).split(".") : [];
+  const c = m.manifest.connections?.[conn];
+  return c !== undefined && toolsOf(c).some((t) => t.tool === tool && t.access === "read");
+};
 
 // The kernel's record of one invoke in flight: every host call acts with these values, never ones the worker names.
 export type LiveCall = {
@@ -49,6 +55,11 @@ export type Workers = {
   workerOf(module: string): string | undefined;
   // Restarts each worker whose modules changed in the registry, starts new ones and stops those left with none.
   sync(): Promise<void>;
+  /**
+   * Readies a revision's code before it is published: a worker serving its bundle answers for it, while the previous
+   * revision keeps serving. `commit` routes calls to it; `abort` (its publish refused) leaves the previous one.
+   */
+  stage(m: LoadedModule): Promise<{ commit(): void; abort(): Promise<void> } | { refused: string }>;
   stop(): Promise<void>;
 };
 type WorkersDeps = {
@@ -66,7 +77,10 @@ type WorkersDeps = {
 };
 
 type Worker = {
+  // The slot (`official`, or `tp:<module>`), and this process's own key: a replacement in the slot gets a new key, so
+  // a call or token of the one it replaced never passes for its own.
   id: string;
+  key: string;
   modules: LoadedModule[];
   gen: number;
   sup?: Supervised;
@@ -93,10 +107,13 @@ export function startWorkers(d: WorkersDeps): Workers {
   const live = new Map<CallId, LiveCall & { resolve(r: InvokeResult): void; timer?: ReturnType<typeof setTimeout>; renewTimer?: ReturnType<typeof setInterval> }>();
   const workers = new Map<string, Worker>();
   const byModule = new Map<string, Worker>();
+  // Every worker process until it is retired: routed, staged for a publish, or draining. Liveness pings them all.
+  const running = new Set<Worker>();
   const kills = new Map<string, number[]>();
   // Signed into every token, so a token from an earlier kernel run never matches a worker of this one.
   const run = randomUUID();
-  const tokenId = (w: { id: string }) => `${w.id}#${run}`;
+  const tokenId = (w: { key: string }) => `${w.key}#${run}`;
+  let spawned = 0;
 
   const end = (id: CallId, r: InvokeResult) => {
     const c = live.get(id);
@@ -135,15 +152,14 @@ export function startWorkers(d: WorkersDeps): Workers {
     const claims = d.verify(msg.cap);
     if (!claims || claims.worker !== tokenId(w) || claims.gen !== w.gen) return { refused: "the capability token is not this worker's current one" };
     const call = live.get(msg.call);
-    if (!call || call.worker !== w.id || call.gen !== w.gen || call.ended || Date.now() >= call.deadline) return { refused: "no live call with that id on this worker" };
-    if (!w.modules.includes(call.module)) return { refused: "the call's module is not in this worker" };
+    if (!call || call.worker !== w.key || call.gen !== w.gen || call.ended || Date.now() >= call.deadline) return { refused: "no live call with that id on this worker" };
+    if (!w.modules.some((m) => m.name === call.module.name)) return { refused: "the call's module is not in this worker" };
     const fn = d.hostFns.get(msg.fn);
     if (!fn || !fn.declared(call.module)) return { refused: `${msg.fn} is not declared by module ${call.module.name}` };
     return { call, fn };
   };
 
-  async function dispatch(workerId: string, msg: HostCall): Promise<{ ok: unknown } | { error: { code: number; message: string } }> {
-    const w = workers.get(workerId);
+  async function dispatch(w: Worker | undefined, msg: HostCall): Promise<{ ok: unknown } | { error: { code: number; message: string } }> {
     if (!w) return { error: { code: ERR.refused, message: "no such worker" } };
     const v = check(w, msg);
     if ("refused" in v) return { error: { code: ERR.refused, message: v.refused } };
@@ -164,7 +180,7 @@ export function startWorkers(d: WorkersDeps): Workers {
     const msg = parseJson(line);
     const req = WorkerRequest.safeParse(msg);
     if (req.success) {
-      void dispatch(w.id, req.data.params).then((r) => {
+      void dispatch(w, req.data.params).then((r) => {
         if (conn.destroyed || w.conn !== conn) return;
         const line = encode("ok" in r ? { jsonrpc: "2.0", id: req.data.id, result: r.ok } : { jsonrpc: "2.0", id: req.data.id, error: r.error });
         // A frame the worker's reader would refuse would drop the whole worker; the one call gets an error instead.
@@ -187,7 +203,7 @@ export function startWorkers(d: WorkersDeps): Workers {
     const suspects = new Set<string>(w.stuck);
     w.stuck.clear();
     for (const c of [...live.values()]) {
-      if (c.worker !== w.id) continue;
+      if (c.worker !== w.key) continue;
       suspects.add(c.module.name);
       end(c.id, { error: "worker_restarted", why: `the worker restarted: ${why}` });
     }
@@ -195,7 +211,8 @@ export function startWorkers(d: WorkersDeps): Workers {
     w.conn?.destroy();
     w.conn = undefined;
     w.queue = [];
-    if (why !== SILENT) return;
+    // A replaced worker's trouble is not the live revision's.
+    if (why !== SILENT || retiring.has(w)) return;
     const now = Date.now();
     for (const m of suspects) {
       const recent = [...(kills.get(m) ?? []), now].filter((t) => now - t < HUNG_WINDOW_MS);
@@ -204,14 +221,13 @@ export function startWorkers(d: WorkersDeps): Workers {
     }
   };
 
-  let spawned = 0;
-  const spawnWorker = (id: string, modules: LoadedModule[]) => {
+  const spawnWorker = (id: string, modules: LoadedModule[]): Worker => {
     const index = spawned++;
     const sockDir = join(d.runDir, "w", String(index));
     rmSync(sockDir, { recursive: true, force: true });
     mkdirSync(sockDir, { recursive: true, mode: 0o700 });
     const server = createServer();
-    const w: Worker = { id, modules, gen: 0, server, conn: undefined, queue: [], waiting: new Map(), next: 1, stuck: new Set() };
+    const w: Worker = { id, key: `${id}@${index}`, modules, gen: 0, server, conn: undefined, queue: [], waiting: new Map(), next: 1, stuck: new Set() };
     server.on("connection", (conn) => {
       // Exactly one connection per generation: the worker just started.
       if (w.conn) {
@@ -263,8 +279,38 @@ export function startWorkers(d: WorkersDeps): Workers {
       down(w, why);
       w.gen++;
     });
-    workers.set(id, w);
-    for (const m of modules) byModule.set(m.name, w);
+    running.add(w);
+    return w;
+  };
+  const route = (w: Worker) => {
+    workers.set(w.id, w);
+    for (const m of w.modules) byModule.set(m.name, w);
+  };
+  const retiring = new Set<Worker>();
+  const retire = async (w: Worker) => {
+    retiring.delete(w);
+    running.delete(w);
+    await w.sup?.stop();
+    down(w, "it was replaced");
+    await new Promise<void>((r) => w.server.close(() => r()));
+  };
+  // A replaced worker gets no new calls; its calls in flight (every call has a deadline) end before it stops.
+  const drain = async (w: Worker) => {
+    retiring.add(w);
+    while (retiring.has(w) && [...live.values()].some((c) => c.worker === w.key)) await Bun.sleep(200);
+    if (retiring.has(w)) await retire(w);
+  };
+  const slotOf = (m: LoadedModule) => (m.tier === "third-party" ? `tp:${m.name}` : "official");
+  // A worker is ready for a module once it answers for it: a module whose code failed to load answers why, any other
+  // answers that it has no handler for this op. With no module named, it is ready once it answers a ping.
+  const READY_OP = "hook:ready";
+  const ready = async (w: Worker, m?: LoadedModule): Promise<string | undefined> => {
+    const limit = Math.max(10_000, 5 * d.livenessMs);
+    const timer = new Promise<{ late: true }>((r) => setTimeout(() => r({ late: true }), limit));
+    const asked = m ? request(w, "invoke", { call: CallId.parse(randomUUID()), deadline: Date.now() + limit, module: m.name, op: READY_OP, input: null }) : request(w, "ping");
+    const res = await Promise.race([asked, timer]);
+    if ("late" in res) return `its worker did not answer within ${limit / 1000} s`;
+    return "error" in res && res.error.code !== ERR.none ? res.error.message : undefined;
   };
 
   // One worker for the official and local modules with code, one per third-party module.
@@ -273,23 +319,15 @@ export function startWorkers(d: WorkersDeps): Workers {
     const trusted = withCode.filter((m) => m.tier !== "third-party");
     const want = new Map<string, LoadedModule[]>();
     if (trusted.length) want.set("official", trusted);
-    for (const m of withCode) if (m.tier === "third-party") want.set(`tp:${m.name}`, [m]);
+    for (const m of withCode) if (m.tier === "third-party") want.set(slotOf(m), [m]);
     return want;
   };
-  const stopWorker = async (w: Worker, why: string) => {
-    workers.delete(w.id);
-    for (const m of w.modules) if (byModule.get(m.name) === w) byModule.delete(m.name);
-    for (const c of [...live.values()]) if (c.worker === w.id) end(c.id, { error: "worker_restarted", why });
-    await w.sup?.stop();
-    w.conn?.destroy();
-    await new Promise<void>((r) => w.server.close(() => r()));
-  };
   const same = (a: LoadedModule[], b: LoadedModule[]) => a.length === b.length && a.every((m, i) => m.name === b[i]?.name && m.digest === b[i]?.digest && m.bundle === b[i]?.bundle);
-  for (const [id, modules] of wanted()) spawnWorker(id, modules);
+  for (const [id, modules] of wanted()) route(spawnWorker(id, modules));
 
   // Liveness: a ping from the kernel each half interval; an answer marks the worker alive, silence gets it killed.
   const pinger = setInterval(() => {
-    for (const w of workers.values()) {
+    for (const w of running) {
       if (!w.conn) continue;
       void request(w, "ping").then((r) => {
         if ("result" in r && r.result === "pong") w.sup?.alive();
@@ -311,9 +349,12 @@ export function startWorkers(d: WorkersDeps): Workers {
 
   return {
     invoke(module, op, input, deadlineMs, o = {}) {
-      const m = d.registry.modules.get(module);
+      // The revision the worker serves, so a call always runs as the code it reaches.
       const w = byModule.get(module);
+      const m = w?.modules.find((x) => x.name === module);
       if (!m || !w) return Promise.resolve({ error: "refused", why: `module ${module} has no running code` });
+      // A read runs only on a revision that declares it a read: one published since its authorization may not.
+      if (o.read && !readIn(m, op)) return Promise.resolve({ error: "refused", why: `${op} is not a read in the revision now running: ask again` });
       const bad = parseOp(m, op);
       if (bad) return Promise.resolve({ error: "refused", why: bad });
       if (o.bound && !m.manifest.connections?.[o.bound.connection]) return Promise.resolve({ error: "refused", why: `connection ${o.bound.connection} is not module ${module}'s` });
@@ -324,7 +365,7 @@ export function startWorkers(d: WorkersDeps): Workers {
       return new Promise<InvokeResult>((resolve) => {
         const c: LiveCall & { resolve(r: InvokeResult): void; timer?: ReturnType<typeof setTimeout>; renewTimer?: ReturnType<typeof setInterval> } = {
           id,
-          worker: w.id,
+          worker: w.key,
           gen: w.gen,
           module: m,
           op,
@@ -383,7 +424,7 @@ export function startWorkers(d: WorkersDeps): Workers {
         });
       });
     },
-    dispatch,
+    dispatch: (worker, msg) => dispatch(workers.get(worker), msg),
     pid: (worker) => workers.get(worker)?.sup?.pid(),
     token: (worker) => {
       const w = workers.get(worker);
@@ -394,14 +435,66 @@ export function startWorkers(d: WorkersDeps): Workers {
       const want = wanted();
       for (const w of [...workers.values()]) {
         const modules = want.get(w.id);
-        if (!modules || !same(w.modules, modules)) await stopWorker(w, "its modules changed");
+        if (modules && same(w.modules, modules)) continue;
+        workers.delete(w.id);
+        for (const m of w.modules) if (byModule.get(m.name) === w) byModule.delete(m.name);
+        void drain(w);
       }
-      for (const [id, modules] of want) if (!workers.has(id)) spawnWorker(id, modules);
+      for (const [id, modules] of want) if (!workers.has(id)) route(spawnWorker(id, modules));
+    },
+    async stage(m) {
+      const prev = byModule.get(m.name);
+      // The same bundle in the same slot: the worker already runs this code.
+      if (m.bundle && prev && prev.id === slotOf(m) && prev.modules.find((x) => x.name === m.name)?.bundle === m.bundle) {
+        return { commit: () => void (prev.modules = prev.modules.map((x) => (x.name === m.name ? m : x))), abort: async () => undefined };
+      }
+      // The slot's worker replaced by one serving `modules` (none left: no worker), the old one drained.
+      // `check`: the module the replacement must answer for; a slot left to its peers needs only to answer a ping.
+      const replace = async (slot: string, modules: LoadedModule[], check: LoadedModule | undefined) => {
+        const old = workers.get(slot);
+        const next = modules.length ? spawnWorker(slot, modules) : undefined;
+        const bad = next ? await ready(next, check) : undefined;
+        if (bad) {
+          if (next) await retire(next);
+          return { refused: bad };
+        }
+        return {
+          commit() {
+            if (next) route(next);
+            else if (old && workers.get(slot) === old) workers.delete(slot);
+            if (old) void drain(old);
+          },
+          abort: async () => void (next && (await retire(next))),
+        };
+      };
+      const steps = [];
+      // Leaving its old slot (no code now, or another tier): that slot runs on without it.
+      if (prev && (!m.bundle || prev.id !== slotOf(m))) {
+        const rest = prev.modules.filter((x) => x.name !== m.name);
+        steps.push(await replace(prev.id, rest, undefined));
+      }
+      if (m.bundle) steps.push(await replace(slotOf(m), [...(workers.get(slotOf(m))?.modules ?? []).filter((x) => x.name !== m.name), m], m));
+      const ok = steps.flatMap((s) => ("refused" in s ? [] : [s]));
+      const refused = steps.find((s) => "refused" in s);
+      if (refused && "refused" in refused) {
+        for (const s of ok) await s.abort();
+        return { refused: `module ${m.name}'s code did not start: ${refused.refused}` };
+      }
+      return {
+        commit() {
+          for (const s of ok) s.commit();
+          if (!m.bundle) byModule.delete(m.name);
+        },
+        abort: async () => {
+          for (const s of ok) await s.abort();
+        },
+      };
     },
     async stop() {
       clearInterval(pinger);
       for (const c of [...live.values()]) end(c.id, { error: "worker_restarted", why: "the module host stopped" });
-      await Promise.all([...workers.values()].map(async (w) => {
+      retiring.clear();
+      await Promise.all([...running].map(async (w) => {
         await w.sup?.stop();
         w.conn?.destroy();
         await new Promise<void>((r) => w.server.close(() => r()));

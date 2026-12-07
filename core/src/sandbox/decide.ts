@@ -88,13 +88,15 @@ function observed(s: SandboxState, view: RunView | undefined, result: Completion
   if (view?.state === "running") {
     return s.state === "launching" ? { state: { ...s, state: "running" }, effects: [{ kind: "event", event: "sandbox.running" }] } : none(s);
   }
-  // Never launched yet: ask for it (the shell gates capacity and the queue).
-  if (view === undefined && s.state === "launching") return { state: s, effects: [{ kind: "ensure", gen: s.gen }] };
+  // Never launched yet: ask for it (the shell gates capacity and the queue),
+  // unless this generation already ran and left its result (Docker removed the container before it was seen).
+  if (view === undefined && s.state === "launching") return s.kind === "session" && result && isSessionResult(result) ? exit(s, result) : { state: s, effects: [{ kind: "ensure", gen: s.gen }] };
   if (s.kind !== "session") {
     if (view?.state === "exited" && result) return exit(s, result);
     return exit(s, { exit: "lost", why: view === undefined ? "missing" : "no_result", checkpoint: null });
   }
-  if (view?.state === "exited" && result && isSessionResult(result)) return exit(s, result);
+  // The runner's result stands even when Docker removed its container (the launcher reads it from the folder).
+  if (result && isSessionResult(result)) return exit(s, result);
   if (view?.oom) return exit(s, { exit: "harness_failed", why: "oom", checkpoint });
   if (s.relaunches < MAX_RELAUNCHES) {
     const gen = s.gen + 1;
@@ -132,7 +134,8 @@ export function desiredRun(row: DesiredRow, owner: ItemOwner | null, now: Date):
   }
 }
 
-export type CodeStatus = "done" | "checks_failed" | "unverified" | "uncommitted" | "no_changes" | "timed_out" | "failed" | "stopped" | "lost";
+export const CODE_STATUSES = ["done", "checks_failed", "unverified", "uncommitted", "no_changes", "timed_out", "failed", "stopped", "lost"] as const;
+export type CodeStatus = (typeof CODE_STATUSES)[number];
 
 // Done means every declared check passed at the final head on a clean tree [R:core.evidence-bound].
 export function codeStatus(r: SessionResult | Synthesized, declared: EvidenceName[]): CodeStatus {

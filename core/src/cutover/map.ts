@@ -1,0 +1,151 @@
+// The legacy store map (plan "Legacy store mapping"): what every table of every legacy SQLite store becomes. The census
+// diffs the stores it finds against this table, so a store or table this file does not name stops the cutover by name.
+// Kept as data; the importer's shells read it, `decide.ts` holds the mappings that branch.
+
+/**
+ * The one legacy release the importer reads (Decision 11): the ordinary legacy release our instance runs at cutover. It is
+ * set, with its product sha, in the `core-*` candidate that cuts our instance over; until then every import refuses.
+ */
+export const LEGACY_RELEASE: { name: string; sha: string } = { name: "", sha: "" };
+
+/** Who carries a legacy table across: a core import stage, a module's `legacy_import` (Task 7), or nobody, with why. */
+export type Fate =
+  | { fate: "import"; into: Into }
+  | { fate: "module"; module: string }
+  | { fate: "dropped"; why: string }
+  | { fate: "retired"; why: string };
+export type Into =
+  | "identity"
+  | "tasks"
+  | "projects"
+  | "markers"
+  | "memory"
+  | "spend"
+  | "settings"
+  | "board"
+  | "events"
+  | "cursors"
+  | "routing"
+  | "obligations"
+  | "writes";
+
+const imp = (into: Into): Fate => ({ fate: "import", into });
+const mod = (module: string): Fate => ({ fate: "module", module });
+const drop = (why: string): Fate => ({ fate: "dropped", why });
+const HISTORY = drop("run history (spec 11.3)");
+const CACHE = drop("derived or cached state the new core rebuilds");
+const REMINTED = drop("credentials are re-minted by the new core");
+const allOf = (names: string[], f: Fate): Record<string, Fate> => Object.fromEntries(names.map((n) => [n, f]));
+
+/** Every SQLite store, by path under the legacy root, and the fate of each of its tables. */
+export const STORES: Record<string, Record<string, Fate>> = {
+  "data/kernel/kernel.db": {
+    ...allOf(
+      ["applies", "caps", "checks", "escalations", "filed", "job_migrations", "job_refusals", "job_untrusted", "jobtool_reviews", "jobtools", "pc_writes", "provenance", "provenance_intents", "provenance_ops", "provenance_windows", "reply_latency", "runs", "summon_sends", "swept", "task_facts_seen", "task_filers", "task_notices", "update_notices", "unblocking"],
+      HISTORY,
+    ),
+    ...allOf(
+      ["answer_claims", "board_routines", "channel_noticed", "channel_noticed_content", "chat_reopen", "cost_rollup", "cost_state", "dispatch_since", "kernel_once", "kernel_pids", "lane_owner_posts", "model_cooldown", "notify_brake", "ops_audit", "ops_pauses", "ops_state", "owner_lines", "project_backfilled", "project_pending", "wake_cursor", "wake_dispatchers", "wake_first", "wake_tasks"],
+      CACHE,
+    ),
+    ...allOf(["app_tokens", "channel_tokens", "ci_tokens"], REMINTED),
+    owner_secrets: drop("secrets move by the cutover verb's vault map (Task 9)"),
+    ...allOf(["connection_revisions", "connection_schemas", "connection_state", "connection_waits", "listed_connections"], drop("connections re-register from module manifests; credentials move by the vault map (Task 9)")),
+    ...allOf(["advisories", "advisory_notices"], drop("marketplace advisories are fetched again by the ported feature")),
+    routing_experiments: { fate: "retired", why: "the routing tuner is retired (2026-12-06)" },
+    ...allOf(["channel_kv", "channel_outbox"], mod("owner-channel")),
+    team_routes: mod("intake"),
+    calls: imp("spend"),
+    spend_day: imp("spend"),
+    spend_task: imp("spend"),
+    project_repos: imp("projects"),
+    project_tasks: drop("a task's project is read from Paperclip"),
+    facts: imp("tasks"),
+    fleet_pauses: imp("settings"),
+    event_scopes: imp("cursors"),
+    ...allOf(["summons", "summon_lines"], imp("routing")),
+    summon_events: drop("which events a summons consumed: its claim carries the positions it holds"),
+    ...allOf(["records", "write_objects"], imp("writes")),
+    ...allOf(["wakes", "jobs", "wait_parks", "wait_holds", "owner_notify"], imp("obligations")),
+  },
+  "data/kernel/events.db": { events: imp("events"), meta: imp("events"), readers: imp("cursors"), ranges: drop("a reader redelivers from its acked position; a range only says how far a run had read"), dispatches: HISTORY, seen: CACHE },
+  "data/kernel/auth/auth.db": {
+    ...allOf(["user", "account", "twoFactor"], imp("identity")),
+    // No legacy session reaches the new core (Review Focus 8): the owner signs in once with the same password and TOTP.
+    ...allOf(["session", "handoff_session", "ui_session", "test_session", "test_account", "test_audit", "setup_token", "verification", "totp_spent"], drop("sessions and sign-in scratch are not carried; the owner signs in once")),
+    ...allOf(["oauthAccessToken", "oauthClient", "oauthClientAssertion", "oauthClientResource", "oauthConsent", "oauthRefreshToken", "oauthResource"], drop("MCP OAuth clients connect again to the new core's OAuth provider")),
+    ...allOf(["app_access_log", "app_defaults", "app_requests", "app_roles"], mod("apps-platform")),
+  },
+  "data/board/board.sqlite": {
+    ...allOf(["home_seen", "home_snoozes", "placements", "seen"], imp("board")),
+    scheduled_moves: imp("obligations"),
+    views: { fate: "retired", why: "saved boards are dropped (2026-12-06)" },
+    ...allOf(["grades", "grade_resubmits"], mod("grading")),
+    ...allOf(["approval_batches", "approvals", "authored", "meta", "repeats", "settled", "stale_mentions"], CACHE),
+  },
+  "data/modules/chat-lane/lane/lane.sqlite": { lane_owed: imp("obligations"), lane_wakes: imp("obligations"), lane_turns: HISTORY, kv: CACHE },
+  "data/modules/owner-channel/slack-live/lane.sqlite": { lane_owed: imp("obligations"), lane_wakes: imp("obligations"), lane_turns: HISTORY, lane_messages: HISTORY },
+  "data/modules/intake/intake/intake.db": {
+    markers: imp("markers"),
+    ...allOf(["batches", "counts", "decisions", "effects", "meta", "outbox", "pending", "processed", "proposals", "replies", "rules"], mod("intake")),
+  },
+  "data/modules/owner-channel/notify/notify.sqlite": { told: HISTORY, kv: mod("owner-channel"), waiting: mod("owner-channel") },
+  "data/modules/dispatch/dispatch/dispatch.sqlite": allOf(["delivered", "escalated", "greeted", "seen", "stopped", "summarized", "turns"], mod("dispatch")),
+  "data/modules/slack/slack-live/slack-live.sqlite": allOf(["events", "kv", "notify_sent", "outbox", "pair_codes", "pair_events", "pair_owner", "pair_wrong", "thread", "urgent_dms"], mod("slack")),
+  "data/modules/owner-channel/slack-live/slack-live.sqlite": allOf(["events", "kv", "notify_sent", "thread", "urgent_dms"], mod("owner-channel")),
+  "data/modules/channel-telegram/telegram/telegram.sqlite": allOf(["events", "kv", "notify_sent", "pair_code", "thread", "urgent_dms"], mod("channel-telegram")),
+  "data/modules/telegram/telegram-live/telegram-live.sqlite": allOf(
+    ["agent_pending", "agent_sent", "backfill", "checkpoint", "ingested", "kv", "message_edits", "msg_root", "outbox", "send_log", "summoned_chats", "writes"],
+    mod("telegram"),
+  ),
+  "data/modules/whatsapp/whatsapp-live/whatsapp-live.sqlite": allOf(
+    ["agent_sent", "alias", "card_msg", "chat", "contact", "ingested", "kv", "message", "msg_thread", "outbox", "send_log", "summoned_chats", "writes"],
+    mod("whatsapp"),
+  ),
+  "data/modules/code-review/reviews/code-review.sqlite": allOf(
+    ["area_seen", "askers", "batches", "comments", "covered", "cursors", "cutoffs", "dispositions", "due", "findings", "judges", "prs", "replies", "reviews", "runs", "seen", "setups", "statuses"],
+    mod("code-review"),
+  ),
+  "data/modules/grading/grades/grades.sqlite": allOf(["grade_resubmits", "rubrics"], mod("grading")),
+  "data/modules/meetings/ops-mcp/state.sqlite": allOf(
+    ["_health", "drive_registrations", "external_tasks", "match_decisions", "meeting_sources", "meeting_targets", "meetings", "processing_runs", "routing_memory", "schema_version", "sources", "sync_cursors"],
+    mod("meetings"),
+  ),
+  "data/modules/channel-push/push/push.sqlite": { device: mod("channel-push") },
+  "data/modules/warehouse/search/search.db": allOf(["search_dirty", "search_meta"], CACHE),
+  "data/modules/design/evidence/design.sqlite": allOf(["deploys", "issues", "runs"], mod("design")),
+  "data/modules/notion/notion-sync/notion-sync.sqlite": { outbox: mod("notion") },
+  "data/modules/linear/linear-sync/linear-sync.sqlite": { outbox: mod("linear") },
+  "data/apps-mcp/apps-mcp.sqlite": allOf(["builds", "deploys", "incidents", "ports", "previews", "running", "shots", "withheld"], mod("apps-platform")),
+  "data/modules/sessions/sessions/sessions.db": allOf(["meta", "watches"], { fate: "retired", why: "the Sessions module is retired (2026-12-06)" }),
+};
+
+/**
+ * Whole stores no table-level row names: Paperclip's runtime homes (Paperclip is read from its dump, Decision 5), app
+ * volumes (the apps platform carries them, 3b Handoff to p8), Grafana's own database and the scanner's cache.
+ */
+export const STORE_PREFIXES: { prefix: string; fate: Fate }[] = [
+  { prefix: "data/paperclip/", fate: drop("Paperclip's runtime homes; Paperclip itself is read from its dump") },
+  { prefix: "data/apps/", fate: mod("apps-platform") },
+  { prefix: "data/modules/monitoring/", fate: mod("monitoring") },
+  { prefix: "data/modules/security/cache/", fate: drop("the vulnerability database is fetched again") },
+];
+
+/** Legacy record requester kinds (`records.requester.kind`); a kind not named here fails the census (Decision 6). */
+export const REQUESTER_KINDS = ["run", "module", "runner", "kernel", "app"] as const;
+
+/** Legacy event release values (`events.release`): `""` an original, `reoffer` a released copy (Task 5). */
+export const EVENT_RELEASES = ["", "reoffer"] as const;
+
+/** Legacy event-log reader names: a module subscriber (`module:<m>:<selector>`) or an event routine (`routine:<key>`). */
+export const READER = /^(?:module:(?<module>[a-z0-9-]+):.+|routine:(?<routine>[a-z0-9_-]+))$/;
+
+/** Schemas of the legacy warehouse and who carries them (Task 4): `src_*` and `src_meta` by the reconciliation, `app_*` with their data. */
+export const WAREHOUSE_SCHEMAS = /^(?:src_[a-z0-9_]+|app_[a-z0-9_]+)$/;
+export const WAREHOUSE_IGNORED = ["public"] as const;
+
+/**
+ * Legacy `connection.tool` names whose new manifests renamed them; a grant on a tool neither name finds is listed and
+ * dropped (Task 4, "imported grants never widen").
+ */
+export const TOOL_RENAMES: Record<string, string> = {};

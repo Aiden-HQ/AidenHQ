@@ -1,0 +1,197 @@
+// Reads and writes of Meetings' own schema (mod_meetings), shared by the tools and the source.
+import type { HostApi } from "@aidenhq/core-sdk";
+import type { Extraction } from "./extraction.ts";
+import type { CalendarEvent, ScoredCandidate } from "./types.ts";
+
+export type Query = HostApi["db"]["query"];
+type Dict = Record<string, unknown>;
+export const isMap = (v: unknown): v is Dict => typeof v === "object" && v !== null && !Array.isArray(v);
+const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+const iso = (v: unknown): string => (v instanceof Date ? v.toISOString() : String(v));
+
+export type Hints = { title_hint?: string; date_hint?: string; start_hint?: string };
+export type Status = "pending" | "matched" | "needs_review" | "unmatched" | "processed" | "failed" | "superseded" | "ignored";
+export type Source = {
+  id: string;
+  file_id: string;
+  version: string;
+  account?: string;
+  title: string;
+  modified_at: string;
+  web_link?: string;
+  content: string;
+  hints: Hints;
+  status: Status;
+  detail?: string;
+  attempts: number;
+  user_note?: string;
+  seq: number;
+};
+export type StoredCandidate = ScoredCandidate & { event: CalendarEvent };
+export type Decision = { source_id: string; status: "matched" | "needs_review" | "unmatched" | "ignored"; score: number | null; event_id?: string; candidates: StoredCandidate[]; explanation: string; decided_by: "matcher" | "owner" };
+export type Meeting = {
+  id: string;
+  series_id?: string;
+  title: string;
+  start_at: string;
+  end_at: string;
+  timezone?: string;
+  attendees: { name?: string; email?: string }[];
+  html_link?: string;
+  extraction?: Extraction;
+  note?: string;
+  note_hash?: string;
+  published_at?: string;
+  deleted: boolean;
+  rev: number;
+  changed_at: string;
+  pub_rev?: number;
+};
+
+const STATUSES: readonly Status[] = ["pending", "matched", "needs_review", "unmatched", "processed", "failed", "superseded", "ignored"];
+const statusOf = (v: unknown): Status => STATUSES.find((s) => s === v) ?? "pending";
+
+function hintsOf(v: unknown): Hints {
+  if (!isMap(v)) return {};
+  const out: Hints = {};
+  for (const k of ["title_hint", "date_hint", "start_hint"] as const) {
+    const x = str(v[k]);
+    if (x) out[k] = x;
+  }
+  return out;
+}
+
+export function sourceOf(r: Dict): Source {
+  return {
+    id: String(r.id),
+    file_id: String(r.file_id),
+    version: String(r.version),
+    ...(str(r.account) ? { account: String(r.account) } : {}),
+    title: String(r.title),
+    modified_at: iso(r.modified_at),
+    ...(str(r.web_link) ? { web_link: String(r.web_link) } : {}),
+    content: String(r.content ?? ""),
+    hints: hintsOf(r.hints),
+    status: statusOf(r.status),
+    ...(str(r.detail) ? { detail: String(r.detail) } : {}),
+    attempts: Number(r.attempts ?? 0),
+    ...(str(r.user_note) ? { user_note: String(r.user_note) } : {}),
+    seq: Number(r.seq),
+  };
+}
+
+// as: our own rows, written only by this module from values the kernel checked against each tool's input schema.
+const stored = <T>(v: unknown): T => v as T;
+
+export function meetingOf(r: Dict): Meeting {
+  return {
+    id: String(r.id),
+    ...(str(r.series_id) ? { series_id: String(r.series_id) } : {}),
+    title: String(r.title),
+    start_at: iso(r.start_at),
+    end_at: iso(r.end_at),
+    ...(str(r.timezone) ? { timezone: String(r.timezone) } : {}),
+    attendees: Array.isArray(r.attendees) ? r.attendees.filter(isMap).map((a) => ({ ...(str(a.name) ? { name: String(a.name) } : {}), ...(str(a.email) ? { email: String(a.email) } : {}) })) : [],
+    ...(str(r.html_link) ? { html_link: String(r.html_link) } : {}),
+    ...(isMap(r.extraction) ? { extraction: stored<Extraction>(r.extraction) } : {}),
+    ...(str(r.note) ? { note: String(r.note) } : {}),
+    ...(str(r.note_hash) ? { note_hash: String(r.note_hash) } : {}),
+    ...(r.published_at ? { published_at: iso(r.published_at) } : {}),
+    deleted: r.deleted === true,
+    rev: Number(r.rev),
+    changed_at: iso(r.changed_at),
+    ...(r.pub_rev !== null && r.pub_rev !== undefined ? { pub_rev: Number(r.pub_rev) } : {}),
+  };
+}
+
+export async function source(q: Query, id: string): Promise<Source | undefined> {
+  const { rows } = await q("select * from sources where id = $1", [id]);
+  return rows[0] ? sourceOf(rows[0]) : undefined;
+}
+
+export async function decision(q: Query, sourceId: string): Promise<Decision | undefined> {
+  const { rows } = await q("select * from decisions where source_id = $1", [sourceId]);
+  const r = rows[0];
+  if (!r) return undefined;
+  return {
+    source_id: String(r.source_id),
+    status: r.status === "matched" || r.status === "needs_review" || r.status === "ignored" ? r.status : "unmatched",
+    score: typeof r.score === "number" ? r.score : null,
+    ...(str(r.event_id) ? { event_id: String(r.event_id) } : {}),
+    candidates: Array.isArray(r.candidates) ? stored<StoredCandidate[]>(r.candidates) : [],
+    explanation: String(r.explanation ?? ""),
+    decided_by: r.decided_by === "owner" ? "owner" : "matcher",
+  };
+}
+
+export async function saveDecision(q: Query, d: Decision): Promise<void> {
+  await q(
+    `insert into decisions (source_id, status, score, event_id, candidates, explanation, decided_by) values ($1, $2, $3, $4, $5, $6, $7)
+     on conflict (source_id) do update set status = excluded.status, score = excluded.score, event_id = excluded.event_id, candidates = excluded.candidates,
+       explanation = excluded.explanation, decided_by = excluded.decided_by`,
+    [d.source_id, d.status, d.score, d.event_id ?? null, JSON.stringify(d.candidates), d.explanation, d.decided_by],
+  );
+}
+
+export async function meeting(q: Query, id: string): Promise<Meeting | undefined> {
+  const { rows } = await q("select * from meetings where id = $1", [id]);
+  return rows[0] ? meetingOf(rows[0]) : undefined;
+}
+
+export async function setStatus(q: Query, id: string, status: Status, detail?: string): Promise<void> {
+  await q("update sources set status = $2, detail = $3 where id = $1", [id, status, detail ?? null]);
+}
+
+/** The meeting a source is linked to. */
+export async function meetingOfSource(q: Query, sourceId: string): Promise<Meeting | undefined> {
+  const { rows } = await q("select m.* from meetings m join meeting_sources l on l.meeting_id = m.id where l.source_id = $1", [sourceId]);
+  return rows[0] ? meetingOf(rows[0]) : undefined;
+}
+
+/** Links a source to one meeting only, and tombstones a published meeting the source leaves with no source at all. */
+export async function link(q: Query, sourceId: string, meetingId: string): Promise<void> {
+  const { rows } = await q("delete from meeting_sources where source_id = $1 and meeting_id <> $2 returning meeting_id", [sourceId, meetingId]);
+  for (const r of rows) await orphan(q, String(r.meeting_id));
+  await q("insert into meeting_sources (meeting_id, source_id) values ($1, $2) on conflict do nothing", [meetingId, sourceId]);
+}
+
+export async function unlink(q: Query, sourceId: string): Promise<void> {
+  const { rows } = await q("delete from meeting_sources where source_id = $1 returning meeting_id", [sourceId]);
+  for (const r of rows) await orphan(q, String(r.meeting_id));
+}
+
+/**
+ * Taken before any change that draws a new `rev`, and held to the commit: revisions then commit in the order they were
+ * drawn, so the `meetings` source, reading past the last one it committed, never steps over one still in flight.
+ */
+export async function lockRevs(q: Query): Promise<void> {
+  await q("select pg_advisory_xact_lock(hashtext('mod_meetings.meetings_rev'))");
+}
+
+/** Serializes the writes about one Drive file (registering a revision, publishing one) to the end of the transaction. */
+export async function lockFile(q: Query, fileId: string): Promise<void> {
+  await q("select pg_advisory_xact_lock(hashtext('mod_meetings.file:' || $1))", [fileId]);
+}
+
+/** Tombstones a published meeting that no live source holds up any more. */
+export async function orphan(q: Query, meetingId: string): Promise<void> {
+  // A superseded or ignored revision's link no longer holds the meeting up.
+  const left = await q("select 1 from meeting_sources l join sources s on s.id = l.source_id where l.meeting_id = $1 and s.status not in ('superseded', 'ignored') limit 1", [meetingId]);
+  if (!left.rowCount) await lockRevs(q);
+  if (!left.rowCount) await q("update meetings set deleted = true, rev = nextval('meetings_rev'), changed_at = now() where id = $1 and published_at is not null and not deleted", [meetingId]);
+}
+
+/** The meeting row for a calendar occurrence, created or refreshed from the event (a published meeting comes back). */
+export async function upsertMeeting(q: Query, e: CalendarEvent, unscheduled?: { id: string; title: string; start: string; end: string; timezone: string }): Promise<string> {
+  const m = unscheduled
+    ? { id: unscheduled.id, series_id: null, title: unscheduled.title, start: unscheduled.start, end: unscheduled.end, timezone: unscheduled.timezone, attendees: [], html_link: null }
+    : { id: e.id, series_id: e.series_id ?? null, title: e.title || "Untitled meeting", start: e.start, end: e.end, timezone: e.timezone ?? null, attendees: e.attendees.filter((a) => !a.self).map((a) => ({ name: a.name, email: a.email })), html_link: e.html_link ?? null };
+  await lockRevs(q);
+  await q(
+    `insert into meetings (id, series_id, title, start_at, end_at, timezone, attendees, html_link) values ($1, $2, $3, $4, $5, $6, $7, $8)
+     on conflict (id) do update set series_id = excluded.series_id, title = excluded.title, start_at = excluded.start_at, end_at = excluded.end_at,
+       timezone = excluded.timezone, attendees = excluded.attendees, html_link = excluded.html_link, deleted = false, rev = nextval('meetings_rev'), changed_at = now()`,
+    [m.id, m.series_id, m.title, m.start, m.end, m.timezone, JSON.stringify(m.attendees), m.html_link],
+  );
+  return m.id;
+}

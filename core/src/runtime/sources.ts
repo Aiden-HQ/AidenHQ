@@ -2,7 +2,7 @@ import { DeclResult, Envelope, opParts } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { HostRefused, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
-import { applySchema, push, sourceReader, type LoadedSource, type PushDeps, type SchemaDeps, type SourceCalls, type SourceWebhook } from "../sources/index.ts";
+import { applySchema, connectAccount, push, sourceReader, type LoadedSource, type PushDeps, type SchemaDeps, type SourceCalls, type SourcesDeps, type SourceWebhook } from "../sources/index.ts";
 
 // The source runner's binding to module workers: the `source` and `subscriber` op namespaces, `SourceCalls` on
 // `Workers.invoke`, each module's declarations read through its `decl` op, and the `sources.*` host functions.
@@ -15,7 +15,7 @@ const RENEW_MS = 20_000;
 // The one place a `LoadedSource` is built: the module, its manifest entry and the declaration the kernel applied.
 export function loadedSource(
   module: string,
-  entry: { connection: string; webhook?: SourceWebhook | undefined; reads?: string[] | undefined; summon?: { react: string } | undefined },
+  entry: { connection: string; webhook?: SourceWebhook | undefined; reads?: string[] | undefined; summon?: { react?: string | undefined } | undefined },
   decl: LoadedSource["decl"],
   listen: boolean,
 ): LoadedSource {
@@ -32,12 +32,14 @@ const ok = (what: string, r: Awaited<ReturnType<ModuleHost["workers"]["invoke"]>
   throw new Error(`${what}: ${r.error}: ${r.why}`);
 };
 
+// The kernel's `now` goes with every `start`: a module times "now" by it, never by its own clock, so a replay at another
+// time sends the requests its tape holds.
 export function workerSourceCalls(host: ModuleHost): SourceCalls {
   const call = async (src: LoadedSource, op: (typeof SOURCE_OPS)[number], input: unknown, deadlineMs: number, account?: string) =>
     ok(`source ${src.decl.name}.${op}`, await host.workers.invoke(src.module, `source:${src.decl.name}.${op}`, input, deadlineMs, account === undefined ? {} : { bound: { connection: src.connection, account } }));
   return {
     scopes: (src, account, ms) => call(src, "scopes", { account }, ms, account),
-    start: (src, account, scope, since, ms) => call(src, "start", { account, scope, since: since === "now" ? "now" : since.toISOString() }, ms, account),
+    start: (src, account, scope, since, ms, now) => call(src, "start", { account, scope, since: since === "now" ? "now" : since.toISOString(), now: now.toISOString() }, ms, account),
     fetch: (src, account, scope, from, mode, state, ms) => call(src, "fetch", { account, scope, from, mode, state }, ms, account),
     // A webhook names its account in its answer, so the call is bound to none.
     webhook: (src, envelope, ms) => call(src, "webhook", { envelope }, ms),
@@ -72,6 +74,23 @@ export async function hostSources(host: ModuleHost, schema: SchemaDeps, ws: Work
     }
   }
   return out;
+}
+
+// The one account of a source the module serves from its own worker connection (its product state, no vendor sign-in).
+const BUILTIN_ACCOUNT = "local";
+
+// A source whose connection is the module's own worker connection has nothing to sign in to: it is connected under
+// `local` when its module loads, once. A row already there (connected, or disconnected by the owner) is left as it is.
+export async function connectBuiltinSources(host: ModuleHost, d: SourcesDeps, ws: WorkspaceId): Promise<void> {
+  for (const src of d.loaded()) {
+    const kind = host.registry.modules.get(src.module)?.manifest.connections?.[src.connection]?.transport.kind;
+    if (kind !== "worker") continue;
+    const held = await d.store.pool.query("select 1 from core.source_accounts where workspace_id = $1 and source = $2 and account = $3", [ws, src.decl.name, BUILTIN_ACCOUNT]);
+    if (held.rowCount) continue;
+    // One source failing (a worker that times out listing its scopes) never stops the kernel starting; the periodic scope reconcile retries it.
+    const r = await connectAccount(d, ws, src.decl.name, BUILTIN_ACCOUNT).catch((err: unknown) => ({ why: err instanceof Error ? err.message : String(err) }));
+    if (r) console.error(`sources: built-in source ${src.decl.name} not connected`, r.why);
+  }
 }
 
 const Read = z.strictObject({ name: z.string().min(1), params: z.array(z.unknown()).default([]) });

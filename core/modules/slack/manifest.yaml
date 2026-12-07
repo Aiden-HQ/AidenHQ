@@ -57,6 +57,7 @@ connections:
           endpoints:
             authorize: https://slack.com/oauth/v2_user/authorize
             token: https://slack.com/api/oauth.v2.user.access
+            revoke: https://slack.com/api/auth.revoke
           scope_separator: ","
           token_in: authed_user
     guide: "Slack directly: a full thread or channel history, exact messages and their timestamps, the newest messages Glean hasn't indexed yet, in every connected workspace (`workspace` picks one; searches name each result's). Search Glean first to find where to look."
@@ -165,6 +166,17 @@ connections:
         none: notices to the owner's own command channel
     channel:
       send: send_notice
+# The owner's button presses and the kernel's outcome of each press's reply (src/owner.ts). The Slack source logs
+# `slack.action` on the attesting `slack` connection.
+worker: { entry: src/worker.ts }
+migrations: true
+subscribes:
+  slack:
+    handler: owner_input
+    filter: { kind: [slack.action, reply.outcome] }
+# A press's own response_url: the edit of the pressed message.
+http:
+  hosts: [hooks.slack.com]
 settings:
   slack_events:
     title: Slack events

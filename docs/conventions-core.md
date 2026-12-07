@@ -81,8 +81,12 @@ cite them) for any change under `core/`.
   and arguments' digest, unexpired, and for a signed tool the agent signature its signed field must close with. Every
   write handler goes through the SDK's `adapterGuard`, which claims the effect key in the adapter's own ledger before
   the vendor call, so a replay, a duplicate or a restart never calls the vendor twice and a send cut off mid-call stays
-  `unknown`. Adapters hold only the public key and their own session; every call carries the adapter's own bearer.
-  Enforced by: `core/test/restart/signed-send.test.ts`.
+  `unknown`. A write approved for one account is refused once the adapter is signed in as another (`SendAuth.account`), and an
+  adapter that sends as the owner's own account paces its actions (`sendPacer`: 30 an hour, one per chat per 10 s). Adapters hold
+  only the public key and their own session; every call carries the adapter's own bearer. An adapter whose vendor pushes
+  (a chat account) keeps a durable queue of normalized updates (`updateFeed`) that its module's source reads as a token
+  cursor through a `named` tool; the read with `after` is the acknowledgement, so rows go only after the kernel committed.
+  Enforced by: `core/test/restart/signed-send.test.ts`, and each adapter's `test/signed.test.ts` (over its real server).
 - **[R:core.one-executor]** Every vendor write, whatever its origin, is sent by the module host's one executor. It
   re-reads the write row, recomputes its digest, checks a signing tool's field against the signature recorded at
   intent (`core.writes.signed`), then sends exactly the stored request with the row's own connection and account. Once a
@@ -122,8 +126,9 @@ cite them) for any change under `core/`.
   tool turn, the history holds the model's own output items, then one `function_call_output` per `call_id`, in the same
   order. Three malformed turns in a row fail the attempt, and the receipt still settles. Enforced by:
   `core/test/flows/loop.test.ts`.
-- **[R:core.no-chat-suspension]** A chat task never waits on a timer, a decision or a delivery. Reminders and checks
-  are self-tasks with `due`, and destructive tools are not offered there. Each send detaches an unknown delivery, or an
+- **[R:core.no-chat-suspension]** A chat task never waits on a timer, a decision or a delivery. A reminder is a timed
+  wake (`core.wakes`) that runs the agent again on its task, and one set in the chat follows the chat across a rollover;
+  checks are self-tasks with `due`, and destructive tools are not offered there. Each send detaches an unknown delivery, or an
   escalated one, to a self-task. The chat waits only on the owner's own reply to `ask` and on a plan-limit pause.
   Enforced by: `core/test/flows/chat.test.ts`.
 - **[R:core.evals-on-recorded-tasks]** A change to a prompt file, a model pick or the loop's render cites an eval
@@ -160,17 +165,46 @@ cite them) for any change under `core/`.
   transaction, never the in-memory view. Enforced by: `core/test/flows/settings-revisions.test.ts`,
   `core/test/flows/settings-authority.test.ts`, `core/test/flows/settings-live.test.ts`, `core/test/flows/autonomy.test.ts`, `core/test/flows/modhost.test.ts`.
 - **[R:core.sandbox-one-record]** A sandbox's state lives only in `core.sandboxes`. The launcher keeps none: container
-  names and labels (sandbox id and generation) are its only memory, and its run folders hold runner output only. After
-  any restart a sandbox is found by its id, never by a remembered process. Enforced by: `core/test/flows/sandbox-decide.test.ts`,
-  `.dependency-cruiser.mjs` (`launcher-standalone`, `sandbox-launcher-protocol-only`).
+  names and labels (sandbox id and generation) are its only memory, and its run folders hold runner output and an app's
+  secrets only. After any restart a sandbox is found by its id, never by a remembered process. The committed row is the
+  launch intent: only the reconciler starts, stops and removes boxes. Enforced by: `core/test/flows/sandbox-decide.test.ts`,
+  `core/test/sandbox/code-session.test.ts`, `.dependency-cruiser.mjs` (`launcher-standalone`, `sandbox-launcher-protocol-only`).
 - **[R:core.box-token]** A box's one credential is its sandbox token, bound to its sandbox id and generation and
   verified against the `core.sandboxes` row on every call: valid only while the row is at that generation and launching
   or running, and, for a session, while its work item is live. It never names an attempt, so it survives lease
   reclaims, retries and contract successors and dies with a relaunch. No vendor credential ever enters a box. Enforced
   by: `core/test/flows/identity.test.ts`, `core/test/flows/sandbox-gateway.test.ts`.
+- **[R:core.box-no-credentials]** No vendor credential ever enters a box: repos arrive as kernel-made bundles, reads go
+  through granted read tools, and writes go through write tools (`code.push`), where the kernel pushes what the session
+  left. An untrusted session (its task's code came from outside the repository) gets no read tools and is never pushed.
+  Enforced by: `core/test/flows/sandbox-gateway.test.ts`, `core/test/flows/code-push.test.ts`. See ADR 0022.
 - **[R:core.repo-declares-computer]** A repo's coding environment and evidence are declared in its own
   `.aidenhq/computer.yaml`, read at launch from the default-branch head; the core assumes no repo, toolchain or host.
-  Enforced by: `core/test/flows/sandbox-decide.test.ts`.
+  Enforced by: `core/test/flows/sandbox-decide.test.ts`, `core/test/sandbox/code-session.test.ts`.
 - **[R:core.evidence-bound]** A coding session is `done` only when every check its repo declares ran at the final head
   on a clean tree and passed; missing evidence never passes, and the caller cannot narrow the declared set. Enforced by:
   `core/test/flows/sandbox-decide.test.ts`.
+- **[R:core.board-contract]** Every Board API route is one `Route` in `core/src/board`, with a Zod input and output in
+  `core/src/board/contract.ts`; the gate parses both and returns a refusal whole (`{ code, why, subject?, value?, rev? }`)
+  at its status. Each credential keeps its own check: the session cookie (plus the JSON and same-origin check on
+  mutations), the owner MCP's bearer for `/mcp` only, the paired device key, or a route's own single-use state. Reads are
+  SQL over the core tables; every write goes through its owning entry (`work`, `writes`, `settings`, `identity`). The
+  owner MCP's tools are adapters over those routes (`via: "mcp"`), and every string they return that the kernel can't
+  prove its own is fenced. The web imports only the contract, type-only (dependency-cruiser `web-contract-only`).
+  Enforced by: `core/test/flows/board-auth.test.ts`, `core/test/flows/board-api.test.ts`,
+  `core/test/flows/owner-mcp.test.ts`.
+- **[R:core.live-updates]** The Board's live view is one SSE stream per tab relaying `events.log` positions as view
+  names (ids only), from one `LISTEN events` per process. A reconnect resumes from `Last-Event-ID`; a pruned gap or an id
+  past the head sends `reset` and the client refetches. A stream ends when its session does. Live chat text is a second,
+  per-task stream; the journaled reply is the final rendering. Enforced by: `core/test/flows/board-sse.test.ts`.
+- **[R:core.page-sandbox]** A module page is served only in the sandboxed frame with the exact CSP in
+  `core/src/board/pages.ts`, and calls only the tools its page declares, never a destructive one; a page's write tool is
+  an owner write with a receipt, and a page's settings proposal is inert until the owner saves it, limited to the page's
+  own keys. Enforced by: `core/test/flows/board-pages.test.ts`.
+- **[R:core.connection-status]** A connection's status lives in one row of `core.connections`, written only by
+  `reportStatus` (which appends `connection.status`), and "what to do" is derived once by the pure `connectionView`. Every
+  surface (Connections, the banner, Get started, the owner MCP) reads that row. Enforced by:
+  `core/test/flows/connection-status.test.ts`.
+- **[R:core.migration-order]** The migrator applies every unapplied migration in number order, even one numbered below the
+  newest applied (lanes merge in parallel), and refuses one whose applied file was edited; numbers are unique. Enforced by:
+  `core/test/flows/store.test.ts`, `core/test/flows/migrations.test.ts`.

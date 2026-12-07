@@ -1,7 +1,8 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { z } from "zod";
 import { append, prune } from "../../src/events/index.ts";
-import { TaskId, type AgentId } from "../../src/kinds/index.ts";
+import { TaskId, type AgentId, type WorkspaceId } from "../../src/kinds/index.ts";
+import type { Tx } from "../../src/store/index.ts";
 import { whyNot } from "../../src/sources/index.ts";
 import { assign, close, matches, resync, Selector, syncModuleSubscriptions, syncRoutineSubscription, type Delivered } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
@@ -28,12 +29,15 @@ async function setup() {
       callsOf: () => ref.calls,
     },
   });
-  const post = (m: { id: string; text?: string; owner?: boolean; connection?: string }) =>
-    w.tx((x) => {
-      const connection = m.connection ?? CONN;
-      const body = { id: m.id, kind: "message", resource: "C1", text: m.text ?? m.id, author: m.owner ? "UOWNER" : "U9", connection, ...(m.owner === undefined ? {} : { from_owner: m.owner }) };
-      return append(x.tx, x.ws, { source: connection, sourceId: m.id, kind: "message", actor: { kind: "connector", connection, externalId: body.author, attestedOwner: m.owner === true && connection === CONN }, body });
-    });
+  type Post = { id: string; text?: string; owner?: boolean; connection?: string };
+  const one = (tx: Tx, ws: WorkspaceId, m: Post) => {
+    const connection = m.connection ?? CONN;
+    const body = { id: m.id, kind: "message", resource: "C1", text: m.text ?? m.id, author: m.owner ? "UOWNER" : "U9", connection, ...(m.owner === undefined ? {} : { from_owner: m.owner }) };
+    return append(tx, ws, { source: connection, sourceId: m.id, kind: "message", actor: { kind: "connector", connection, externalId: body.author, attestedOwner: m.owner === true && connection === CONN }, body });
+  };
+  const post = (m: Post) => w.tx((x) => one(x.tx, x.ws, m));
+  // Several events in one commit, so one pass reads them as one batch.
+  const postAll = (ms: Post[]) => w.tx(async (x) => { for (const m of ms) await one(x.tx, x.ws, m); });
   const position = async (id: string) => BigInt((await w.q("select position from events.log where source_id = $1", [id]))[0].position);
   const sub = async () => {
     await w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_chat", filter: { connection: CONN, resource: "*" } }]));
@@ -41,7 +45,7 @@ async function setup() {
   };
   const subRow = async (id: string) => (await w.q("select position, state, tries from core.subscriptions where id = $1", [id]))[0];
   const head = async () => BigInt((await w.q("select position from events.heads"))[0].position);
-  return { w, sent, handled, ref, post, position, sub, subRow, head };
+  return { w, sent, handled, ref, post, postAll, position, sub, subRow, head };
 }
 type S = Awaited<ReturnType<typeof setup>>;
 async function run(fn: (s: S) => Promise<void>) {
@@ -430,6 +434,146 @@ test("a reply speaks only for an attested owner's event and only to the wait it 
     const said = await s.w.q("select authority, author from core.comments where task_id = $1", [task]);
     expect(said).toEqual([{ authority: "owner", author: expect.objectContaining({ kind: "connector", attestedOwner: true }) }]);
     expect((await s.w.q("select status, waiting_on from core.tasks where id = $1", [task]))[0]).toEqual({ status: "open", waiting_on: null });
+    // Each reply's outcome comes back as its module's own event, once, naming the event that asked.
+    const outcomes = await s.w.q("select source, actor, body from events.log where kind = 'reply.outcome' order by position");
+    expect(outcomes.map((o) => [o.source, o.body.outcome, o.body.position])).toEqual([
+      ["watcher", "refused", String(await s.position("n1"))],
+      ["watcher", "refused", String(await s.position("s1"))],
+      ["other", "refused", String(await s.position("x1"))],
+      ["watcher", "applied", String(await s.position("o1"))],
+    ]);
+    expect(outcomes.every((o) => o.actor.kind === "system")).toBe(true);
+    expect(outcomes[1]?.body.why).toContain("no longer waits on o:reply:old");
+    // The owner replaying the event whose reply landed adds no second reply and no second receipt.
+    expect(await s.w.core.subscriptions.replay(s.w.ws, sub, await s.position("o1"), s.w.owner)).toBeUndefined();
+    expect((await s.w.q("select 1 from core.comments where task_id = $1", [task])).length).toBe(1);
+    expect((await s.w.q("select 1 from events.log where kind = 'reply.outcome'")).length).toBe(4);
+  }));
+
+test("an unbound reply never answers a pending question, and its receipt reaches only its own module", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("asker");
+    const task = await s.w.task(agent, { title: "asks the owner" });
+    await s.w.settled(task);
+    await s.w.q("update core.tasks set status = 'waiting_owner', waiting_on = $2 where id = $1", [task, JSON.stringify({ kind: "reply", run: "r-ask", wait: "o:reply:q", requester: { kind: "owner" } })]);
+    // Another module reading everything the watcher module emits.
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "other", [{ handler: "notes", filter: { connection: "watcher", resource: "*" } }]));
+    const otherSub = z.string().parse((await s.w.q("select id from core.subscriptions where module = 'other'"))[0]?.id);
+    const sub = await s.sub();
+    // The watcher module also reads its own emitted events.
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_chat", filter: { connection: CONN, resource: "*" } }, { handler: "receipts", filter: { connection: "watcher", resource: "*" } }]));
+    const receiptsSub = z.string().parse((await s.w.q("select id from core.subscriptions where module = 'watcher' and handler = 'receipts'"))[0]?.id);
+    const seen: Record<string, string[]> = { notes: [], on_chat: [], receipts: [] };
+    s.ref.handle = async (events, handler) => {
+      seen[handler ?? ""]?.push(...events.map((e) => e.kind));
+      return handler === "on_chat" ? events.filter((e) => e.kind === "message").map((e) => ({ kind: "reply", position: e.position, task, body: "yes" })) : [];
+    };
+    await s.post({ id: "u1", text: "now", owner: true });
+    await drained(s, sub);
+    await drained(s, otherSub);
+    await drained(s, receiptsSub);
+    expect(await s.w.q("select 1 from core.comments where task_id = $1 and kind = 'comment'", [task])).toEqual([]);
+    expect((await s.w.q("select body from events.log where kind = 'reply.outcome'"))[0]?.body).toMatchObject({ outcome: "refused", why: expect.stringContaining("does not name") });
+    expect(seen.on_chat).toEqual(["message"]);
+    expect(seen.receipts).toEqual(["reply.outcome"]);
+    expect(seen.notes).toEqual([]);
+    // A wait on another agent's answer is not the owner's to answer: the owner's unbound reply lands beside it.
+    await s.w.q("update core.tasks set waiting_on = $2 where id = $1", [task, JSON.stringify({ kind: "reply", run: "r-ask", wait: "o:reply:p", requester: { kind: "agent", agent: agent, task } })]);
+    await s.post({ id: "u2", text: "now", owner: true });
+    await drained(s, sub);
+    expect((await s.w.q("select 1 from core.comments where task_id = $1 and kind = 'comment'", [task])).length).toBe(1);
+  }));
+
+test("a reply to an agent's chat lands on its chat task, and names one target", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("aide");
+    const chat = await s.w.task(agent, { title: "Chat with aide" });
+    await s.w.settled(chat);
+    await s.w.q("update core.agents set chat_task = $2 where id = $1", [agent, chat]);
+    const sub = await s.sub();
+    s.ref.handle = async (events) =>
+      events.map((e) => {
+        const text = (e.body as { text: string }).text;
+        return text === "both" ? { kind: "reply", position: e.position, agent: "aide", task: chat, body: text } : text === "waited" ? { kind: "reply", position: e.position, agent: "aide", wait: "o:reply:q", body: text } : { kind: "reply", position: e.position, agent: "aide", body: text };
+      });
+    await s.post({ id: "a1", text: "both", owner: true });
+    await s.post({ id: "a2", text: "waited", owner: true });
+    await s.post({ id: "a3", text: "hello", owner: true });
+    await drained(s, sub);
+    expect(await s.w.q("select body, authority from core.comments where task_id = $1 and kind = 'comment'", [chat])).toEqual([{ body: "hello", authority: "owner" }]);
+    expect((await s.w.q("select why from core.dispositions where outcome = 'refused'")).map((r) => String(r.why))).toEqual([expect.stringContaining("names one task"), expect.stringContaining("names one task")]);
+  }));
+
+test("an owner's stop ends the live run on that agent's chat only, once, and its receipt reaches only its own module", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("aide");
+    const gate = Promise.withResolvers<void>();
+    s.w.bodies.set(agent, async () => (await gate.promise, {}));
+    const chat = await s.w.task(agent, { title: "Chat with aide" });
+    await s.w.q("update core.agents set chat_task = $2 where id = $1", [agent, chat]);
+    await until("the chat's run is live", async () => (await s.w.attempts(chat)).length === 1);
+    // Another module reading everything the watcher module emits, and the watcher reading its own receipts.
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "other", [{ handler: "notes", filter: { connection: "watcher", resource: "*" } }]));
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_chat", filter: { connection: CONN, resource: "*" } }, { handler: "receipts", filter: { connection: "watcher", resource: "*" } }]));
+    const subOf = async (m: string, h: string) => z.string().parse((await s.w.q("select id from core.subscriptions where module = $1 and handler = $2", [m, h]))[0]?.id);
+    const [sub, otherSub, receiptsSub] = [await subOf("watcher", "on_chat"), await subOf("other", "notes"), await subOf("watcher", "receipts")];
+    const seen: Record<string, string[]> = { notes: [], receipts: [] };
+    s.ref.handle = async (events, handler) => {
+      if (handler !== "on_chat") return (seen[handler ?? ""]?.push(...events.map((e) => e.kind)), []);
+      return events.map((e) => ({ kind: "stop", position: e.position, agent: (e.body as { text: string }).text }));
+    };
+    // Not the owner's word, and an agent with no chat: both refused, and the run goes on.
+    await s.post({ id: "t1", text: "aide" });
+    await s.post({ id: "t2", text: "nobody", owner: true });
+    await drained(s, sub);
+    expect((await s.w.attempts(chat))[0]).toMatchObject({ state: "running" });
+    await s.post({ id: "t3", text: "aide", owner: true });
+    await drained(s, sub);
+    expect((await s.w.attempts(chat))[0]).toMatchObject({ state: "superseded", why: "stopped by the owner" });
+    gate.resolve();
+    // With no live run left, a second stop is idle; a replay of the one that stopped stops nothing and adds no receipt.
+    await s.post({ id: "t4", text: "aide", owner: true });
+    await drained(s, sub);
+    expect(await s.w.core.subscriptions.replay(s.w.ws, sub, await s.position("t3"), s.w.owner)).toBeUndefined();
+    await drained(s, sub);
+    await drained(s, otherSub);
+    await drained(s, receiptsSub);
+    const outcomes = await s.w.q("select source, body from events.log where kind = 'stop.outcome' order by position");
+    expect(outcomes.map((o) => [o.source, o.body.outcome])).toEqual([["watcher", "refused"], ["watcher", "refused"], ["watcher", "stopped"], ["watcher", "idle"]]);
+    expect(outcomes[0]?.body.why).toContain("does not carry the owner's authority");
+    expect(outcomes[1]?.body.why).toContain("agent nobody has no chat");
+    expect(seen.receipts).toEqual(["stop.outcome", "stop.outcome", "stop.outcome", "stop.outcome"]);
+    expect(seen.notes).toEqual([]);
+  }));
+
+test("a stop batched after the owner's message stops the run that message starts; a reassigned chat is not the agent's", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("aide");
+    const gate = Promise.withResolvers<void>();
+    s.w.bodies.set(agent, async () => (await gate.promise, {}));
+    const sub = await s.sub();
+    s.ref.handle = async (events) =>
+      events.map((e) => {
+        const text = (e.body as { text: string }).text;
+        return text === "/stop" ? { kind: "stop", position: e.position, agent: "aide" } : { kind: "reply", position: e.position, agent: "aide", body: text };
+      });
+    // Both in one batch: the message's run starts before the stop is applied, so the stop ends it.
+    await s.postAll([{ id: "b1", text: "start something", owner: true }, { id: "b2", text: "/stop", owner: true }]);
+    await drained(s, sub);
+    expect(s.handled.some((b) => ids(b).join(",") === "b1,b2")).toBe(true);
+    const chat = TaskId.parse((await s.w.q("select chat_task from core.agents where id = $1", [agent]))[0]?.chat_task);
+    expect((await s.w.q("select body from events.log where kind = 'stop.outcome'")).map((r) => r.body.outcome)).toEqual(["stopped"]);
+    // Stopped before it ran: no run is live, and none runs after.
+    await s.w.core.pass();
+    expect(await s.w.pending(agent, chat)).toMatchObject({ live_run: null });
+    expect((await s.w.attempts(chat)).filter((a) => a.state === "running")).toEqual([]);
+    gate.resolve();
+    // The chat moved to another agent on the Board: the old pointer stops nothing of the new assignee's.
+    const other = await s.w.agent("other-aide");
+    await s.w.q("update core.tasks set assignee_agent_id = $2 where id = $1", [chat, other]);
+    await s.post({ id: "b3", text: "/stop", owner: true });
+    await drained(s, sub);
+    expect((await s.w.q("select body from events.log where kind = 'stop.outcome' order by position")).map((r) => r.body.why ?? r.body.outcome)).toEqual(["stopped", expect.stringContaining("has no chat it is assigned")]);
   }));
 
 test("module code reads a source only as its owner or through a designated read grant; emitted events by producer", () =>

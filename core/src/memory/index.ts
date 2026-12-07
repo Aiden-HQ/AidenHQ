@@ -61,6 +61,16 @@ export async function view(tx: Tx, ws: WorkspaceId, agent: AgentId): Promise<str
   return lines.join("\n");
 }
 
+/** The agent's live facts, newest first, each with its day and source, and when its memory last changed (a note or a forget). */
+export async function facts(tx: Tx, ws: WorkspaceId, agent: AgentId): Promise<{ facts: { date: string; src: string; fact: string }[]; updated: Date | null }> {
+  const { rows } = await tx.query(
+    "select fact, src, to_char(day, 'YYYY-MM-DD') as day from core.memory where workspace_id = $1 and agent_id = $2 and forgotten_at is null order by at desc, id",
+    [ws, agent],
+  );
+  const last = await tx.query("select max(greatest(at, coalesce(forgotten_at, at))) as at from core.memory where workspace_id = $1 and agent_id = $2", [ws, agent]);
+  return { facts: rows.map((r) => Row.parse(r)).map((m) => ({ date: m.day, src: m.src, fact: m.fact })), updated: z.date().nullable().parse(last.rows[0]?.at ?? null) };
+}
+
 type Write = { attempt: string; effectKey: string; item: string };
 
 // One write of an attempt's budget, claimed by its effect key: a replay returns the first answer and spends nothing.
@@ -136,4 +146,29 @@ export async function forget(tx: Tx, ws: WorkspaceId, agent: AgentId, match: str
   }
   await record(tx, ws, w, result);
   return result;
+}
+
+/**
+ * The cutover's entry (phase 8): one agent's legacy facts and tombstones, as they were. Each fact is redacted like a note
+ * and cut at a word to `FACT_MAX`; one already live (same normal form) is skipped, so a re-run adds nothing. It is not
+ * an attempt's write: no budget, no effect key. Returns the facts it had to cut.
+ */
+export async function importMemory(tx: Tx, ws: WorkspaceId, agent: AgentId, facts: { fact: string; src: string; day: string }[], marks: string[]): Promise<{ cut: string[] }> {
+  const cut: string[] = [];
+  const { rows } = await tx.query("select fact from core.memory where workspace_id = $1 and agent_id = $2 and forgotten_at is null", [ws, agent]);
+  const live = new Set(rows.map((r) => norm(z.string().parse(r.fact))));
+  for (const f of facts) {
+    let fact = redactLine(f.fact);
+    if (fact.length > FACT_MAX) {
+      cut.push(fact.slice(0, 60));
+      const head = fact.slice(0, FACT_MAX);
+      const space = head.lastIndexOf(" ");
+      fact = (space > 0 ? head.slice(0, space) : head).trimEnd();
+    }
+    if (!fact || live.has(norm(fact))) continue;
+    live.add(norm(fact));
+    await tx.query("insert into core.memory (workspace_id, agent_id, fact, src, day) values ($1, $2, $3, $4, $5)", [ws, agent, fact, redactLine(f.src).slice(0, SOURCE_MAX), f.day]);
+  }
+  for (const m of marks) await tx.query("insert into core.memory_tombstones (workspace_id, agent_id, mark) values ($1, $2, $3) on conflict do nothing", [ws, agent, m]);
+  return { cut };
 }

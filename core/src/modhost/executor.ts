@@ -1,11 +1,10 @@
-import { canonicalJson, endsSigned, type Connection } from "@aidenhq/core-sdk";
-import { createHash } from "node:crypto";
+import { endsSigned, fieldAt, writeDigest, type Connection } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { AgentId, AttemptId, Authority, TaskId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import type { Executor } from "../writes/index.ts";
 import type { CredentialStore } from "./credentials.ts";
-import type { Credentials } from "./host-api.ts";
+import { TOKEN_SLOT, type Credentials } from "./host-api.ts";
 import type { Mcp, McpOutcome } from "./mcp.ts";
 import type { Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
@@ -78,7 +77,6 @@ function encodeBody(req: PlanRequest, headers: Record<string, string>, fill: (v:
   return Buffer.from(JSON.stringify(f.value));
 }
 
-const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const failed = (error: string): Outcome => ({ outcome: "failed", error });
 const ToolAnswer = z.object({ content: z.array(z.unknown()) }).loose();
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -89,11 +87,12 @@ const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object
 function unsound(r: Row): string | undefined {
   if (!r.offered) return `${r.connection}.${r.tool} is no longer offered`;
   if (r.drift) return r.drift;
-  const digest = sha256(canonicalJson({ connection: r.connection, tool: r.tool, account: r.account ?? undefined, args: r.args, rendered: r.rendered ?? undefined }));
-  if (digest !== r.digest) return "the stored request no longer matches what was authorized";
+  if (writeDigest(r) !== r.digest) return "the stored request no longer matches what was authorized";
   const field = r.origin?.kind === "owner" ? null : (r.signs ?? r.signed?.field ?? null);
   if (field === null) return undefined;
-  const text = isMap(r.args) ? r.args[field] : undefined;
+  // Left out, the field is not sent, so it carries no signature; set, it must end with the one recorded at intent.
+  if (fieldAt(r.args, field) === undefined && !r.signed) return undefined;
+  const text = fieldAt(r.args, field);
   if (!r.signed || r.signed.field !== field || typeof text !== "string" || !endsSigned(r.signed.signature, text)) return `${field} does not end with the signature it was signed with`;
   return undefined;
 }
@@ -135,7 +134,6 @@ function classifyMcp(c: Connection, r: McpOutcome): Outcome {
 // connection's token goes (`/bot<token>/sendMessage`): the executor fills it at send time, so it is stored nowhere.
 const MAX_HTTP_REPLY = 8 * 1024 * 1024;
 const PLAN_MS = 10 * 60_000;
-const TOKEN_SLOT = "%3Ctoken%3E";
 const REF = /^(\d+)#(\/.*)?$/;
 const PushRow = z.object({ endpoint: z.string(), p256dh: z.string(), auth: z.string() });
 const Vapid = z.object({ subject: z.string().min(1), publicKey: z.string().min(1), privateKey: z.string().min(1) });
@@ -330,7 +328,7 @@ export function createExecutor(d: Deps): Executor {
       if (!o) return failed(`no loaded module serves ${r.connection}`);
       const bad = unsound(r) ?? (await accountGone(r));
       if (bad) return failed(bad);
-      const call = { writeId: w.writeId, connection: r.connection, tool: r.tool, ...(r.account ? { account: r.account } : {}), args: r.args, ...(r.rendered !== null ? { rendered: r.rendered } : {}), effectKey: r.effect_key };
+      const call = { ws: w.ws, writeId: w.writeId, connection: r.connection, tool: r.tool, ...(r.account ? { account: r.account } : {}), args: r.args, ...(r.rendered !== null ? { rendered: r.rendered } : {}), effectKey: r.effect_key };
       switch (o.c.transport.kind) {
         case "mcp":
         {

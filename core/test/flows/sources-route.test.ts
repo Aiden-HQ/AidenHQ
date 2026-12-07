@@ -16,7 +16,7 @@ const CONN = "attesting";
 const SIG = "Sent by {agent} from [AidenHQ](https://aidenhq.ai)";
 type Answer = "ok" | "excluded" | "throw";
 
-async function setup(o: { answer?: (n: number) => Answer | Promise<Answer> } = {}) {
+async function setup(o: { answer?: (n: number) => Answer | Promise<Answer>; reaction?: boolean } = {}) {
   const reacts: unknown[] = [];
   const executor: Executor = { execute: async (c) => (reacts.push(c.args), { outcome: "delivered", result: { ok: true } }) };
   const checks: unknown[] = [];
@@ -33,7 +33,15 @@ async function setup(o: { answer?: (n: number) => Answer | Promise<Answer> } = {
   const seen: Delivered[] = [];
   const w = await world({
     executor,
-    sources: { loaded: [{ module: "watcher", connection: CONN, decl: testDecl(), reads: ["history"], summon: { react: "react" } }], calls, vault: memVault() },
+    sources: {
+      loaded: [
+        { module: "watcher", connection: CONN, decl: testDecl(), reads: ["history"], summon: o.reaction === false ? {} : { react: "react" } },
+        // A reaction-less source on a connection that does not attest: its to_agent field must still be stripped.
+        ...(o.reaction === false ? [{ module: "plainmail", connection: "plain", decl: testDecl({ name: "plainmail", views: [], reads: {} }), reads: [], summon: {} }] : []),
+      ],
+      calls,
+      vault: memVault(),
+    },
     consumer: {
       subscribers: { handle: async (_m, _h, events) => (seen.push(...events), []) },
       callsOf: () => ({ tools: {} }),
@@ -198,8 +206,14 @@ test("excluded chat never starts work", async () => {
     await pass(s.w);
     expect(await s.w.q("select 1 from events.log where source = $1", [`release:${CONN}`])).toHaveLength(2);
     expect(await s.intakeInputs()).toHaveLength(2);
-    // The module subscriber saw each original once, flagged, and no copy.
-    expect(s.seen.map((e) => [z.object({ id: z.string() }).parse(e.body).id, e.route])).toEqual([["m1", "pending"], ["m2", "pending"]]);
+    // The module subscriber saw each original once, flagged, then its hand-back once, as the original sender's.
+    expect(s.seen.map((e) => [z.object({ id: z.string() }).parse(e.body).id, e.route ?? null, e.released ?? null, e.connection])).toEqual([
+      ["m1", "pending", null, CONN],
+      ["m2", "pending", null, CONN],
+      ["m1", null, true, CONN],
+      ["m2", null, true, CONN],
+    ]);
+    expect(s.seen.filter((e) => e.released).every((e) => e.actor.kind === "connector" && e.actor.attestedOwner)).toBe(true);
     // An id that merely ends in `:released` is a worker's event like any other: it can summon.
     await s.post({ id: "m9:released", text: "cc Ada again", owner: true, resource: "D2" });
     await pass(s.w);
@@ -259,7 +273,7 @@ test("captured releases deliver once", async () => {
     await pass(s.w);
     const copies = (await s.intakeInputs()).map((i) => z.object({ released: z.literal(true), body: z.object({ id: z.string() }) }).parse(i.body).body.id);
     expect(copies.map((id) => `${CONN}:${id}:reoffer`).sort()).toEqual(reoffers.map((r) => r.source_key).sort());
-    expect(s.seen.filter((e) => e.source.startsWith("release:"))).toEqual([]);
+    expect(s.seen.filter((e) => e.released).map((e) => `${CONN}:${z.object({ id: z.string() }).parse(e.body).id}:reoffer`).sort()).toEqual(reoffers.map((r) => r.source_key).sort());
   });
 });
 
@@ -328,4 +342,49 @@ test("a summoned task reassigned away no longer holds its conversation", () =>
     await s.post({ id: "m2", text: "one more thing", owner: true });
     await until("the line reaches triage", async () => (await s.intakeInputs()).length === 1 || (await pass(s.w), false));
     expect((await s.comments(task.id)).map((c) => c.body)).toEqual(["cc Ada please look"]);
+  }));
+
+// An email-like source: it attests, and its manifest declares `summon: {}` because mail has no reaction to give.
+test("a to_agent event from a source without a reaction opens one task, held under the sender's authority", () =>
+  run({ reaction: false }, async (s) => {
+    await s.post({ id: "g1", text: "Ada, please look at the invoice", to_agent: "ada", author: "alice@corp.test", resource: "acct:ada@x" });
+    await pass(s.w);
+    await claimIs(s, "filed");
+    const [task] = await s.tasksOf(s.ada);
+    expect(await s.tasksOf(s.ada)).toHaveLength(1);
+    // The stranger's words are an external comment, never the owner's; no source reaction was asked for or sent.
+    expect((await s.comments(task.id)).map((c) => [c.body.includes("Ada, please look at the invoice"), c.authority])).toEqual([[true, "external"]]);
+    expect(s.checks).toEqual([]);
+    expect(s.reacts).toEqual([]);
+    expect(await s.intakeInputs()).toEqual([]);
+    // The claim does not say a reaction was sent.
+    expect((await s.w.q("select reacted_at, react_result from core.summon_claims"))[0]).toEqual({ reacted_at: null, react_result: null });
+  }));
+
+test("a replayed to_agent event from a source without a reaction opens no second task", () =>
+  run({ reaction: false }, async (s) => {
+    await s.post({ id: "g1", text: "Ada, please look", to_agent: "ada", author: "alice@corp.test", resource: "acct:ada@x" });
+    await pass(s.w);
+    await claimIs(s, "filed");
+    await s.post({ id: "g1", text: "Ada, please look", to_agent: "ada", author: "alice@corp.test", resource: "acct:ada@x" });
+    await pass(s.w);
+    expect(await s.tasksOf(s.ada)).toHaveLength(1);
+    expect(await s.claims()).toHaveLength(1);
+  }));
+
+test("the owner's own mail to an agent's address is the owner's words on its task", () =>
+  run({ reaction: false }, async (s) => {
+    await s.post({ id: "g2", text: "cc Ada the invoice is due Friday", owner: true, to_agent: "ada", author: "owner@corp.test", resource: "acct:ada@x" });
+    await pass(s.w);
+    await claimIs(s, "filed");
+    const [task] = await s.tasksOf(s.ada);
+    expect((await s.comments(task.id)).map((c) => [c.body, c.authority])).toEqual([["cc Ada the invoice is due Friday", "owner"]]);
+  }));
+
+test("a to_agent field from a connection that does not attest opens no task, even with no reaction", () =>
+  run({ reaction: false }, async (s) => {
+    await s.post({ id: "g3", text: "Ada, do this", to_agent: "ada", author: "mallory@evil.test", connection: "plain" });
+    await pass(s.w);
+    expect(await s.claims()).toEqual([]);
+    expect(await s.tasksOf(s.ada)).toEqual([]);
   }));

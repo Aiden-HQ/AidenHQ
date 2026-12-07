@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Http, HttpOptions } from "../http/index.ts";
 import { authRoutes, type AuthDeps } from "./auth-routes.ts";
 import { SECURITY_HEADERS, serveBoard } from "./http.ts";
@@ -19,6 +21,14 @@ const SLOW = [
   { path: /^\/api\/pages\//, seconds: 90 },
   { path: /^\/api\/search$/, seconds: 45 },
   { path: /^\/(?:api\/sign-in\/oidc|auth\/oidc\/callback)$/, seconds: 45 },
+  // A model sign-in's test call (90 s), a Library browse (90 s) and an install's two pinned git fetches (120 s each).
+  { path: /^\/api\/connections\/[^/]+\/test$/, seconds: 100 },
+  // An adapter's pairing: starting waits for the vendor's first step and signing out for its logout, each each up to 60 s after a 60 s session setup, behind a status read of the same size.
+  { path: /^\/api\/connections\/[^/]+\/(?:connect|disconnect)$/, seconds: 250 },
+  { path: /^\/api\/modules$/, seconds: 100 },
+  { path: /^\/api\/library\/install$/, seconds: 255 },
+  // Resolving a marketplace's branch is one bounded git fetch (120 s).
+  { path: /^\/api\/marketplaces\/resolve$/, seconds: 125 },
 ];
 
 /** The listener options the Board needs: its upload bound, its slow paths and its headers on static files. */
@@ -37,4 +47,20 @@ export function mountBoard(http: Http, d: BoardMountDeps): void {
     seen.add(k);
   }
   http.catchAll(serveBoard({ identity: d.identity, ws: d.ws, origin: () => origin, closed: auth.closed }, [...auth.routes, ...(d.routes ?? [])]));
+}
+
+/**
+ * The web build's id: its entry script's hashed name as index.html names it (`/assets/index-<hash>.js`), which the page
+ * reads from its own script too, so a deploy's new entry is the one value both compare. No readable index.html (a dev
+ * server, a test) has no id. Read once at start: a deploy restarts the kernel.
+ */
+export function buildIdOf(webDir: string | undefined): string {
+  if (!webDir) return "";
+  try {
+    const html = readFileSync(join(webDir, "index.html"), "utf8");
+    const src = /<script[^>]*\btype="module"[^>]*\bsrc="([^"]+)"/.exec(html)?.[1] ?? "";
+    return /\/assets\/([^/]+)$/.exec(src)?.[1] ?? "";
+  } catch {
+    return "";
+  }
 }

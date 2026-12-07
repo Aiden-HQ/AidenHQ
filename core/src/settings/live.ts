@@ -106,7 +106,8 @@ export async function limitsIn(tx: Tx, ws: WorkspaceId, catalog: Catalog): Promi
   return { dayUsd: r.day, monthUsd: r.month, taskUsd: r.task, ...(tz ? { timezone: tz } : {}) };
 }
 
-function validZone(tz: string): boolean {
+/** Whether `tz` is a time zone this runtime knows. */
+export function validZone(tz: string): boolean {
   try {
     new Intl.DateTimeFormat("en-US", { timeZone: tz });
     return true;

@@ -87,8 +87,10 @@ test("meaning finds a task with no shared word", async () => {
   expect(s.fake.requests.every((q) => q.model === EMBEDDING_MODEL && q.zdr === true)).toBe(true);
 });
 
-test("a changed path's segment finds its task", async () => {
-  w = await world({ executor: { execute: async () => ({ outcome: "delivered", result: { html_url: "https://github.com/acme/app/pull/7", title: "Faster jobs" } }) }, review: async () => ({ decision: "approve", reason: "fine" }) });
+test("a write's searchable paths and links find its task, whatever the code host", async () => {
+  // The tool says what it changed and made (here in an MCP result's structured part); core reads no vendor's answer shape.
+  const searchable = { paths: ["kernel/src/jobs.ts"], links: [{ title: "Faster jobs", url: "https://git.example.org/acme/app/-/merge_requests/7" }] };
+  w = await world({ executor: { execute: async () => ({ outcome: "delivered", result: { content: [], structuredContent: { id: 7, searchable } } }) }, review: async () => ({ decision: "approve", reason: "fine" }) });
   await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'git', 'commit', 'write')", [w.ws]);
   const agent = await w.agent("coder");
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'git', 'commit')", [w.ws, agent]);
@@ -102,7 +104,7 @@ test("a changed path's segment finds its task", async () => {
   closers.push(() => indexer.close());
   await indexer.pass();
   const find = (q: string) => w.core.store.tx((tx) => search(tx, w.ws, q, { limit: 10, model: EMBEDDING_MODEL }));
-  for (const q of ["jobs.ts", "kernel", "jobs", "kernel/src/jo", "acme/app"]) expect((await find(q)).rows.map((x) => x.id)).toEqual([t]);
+  for (const q of ["jobs.ts", "kernel", "jobs", "kernel/src/jo", "Faster", "git.example.org"]) expect((await find(q)).rows.map((x) => x.id)).toEqual([t]);
   expect((await find("elsewhere")).rows).toEqual([]);
 });
 
@@ -247,4 +249,45 @@ test("a renamed agent's tasks are found by the new name", async () => {
   await s.indexer.pass();
   expect((await s.find("Ranger")).rows.map((x) => x.id)).toEqual([t]);
   expect((await s.find("Scout")).rows).toEqual([]);
+});
+
+test("a change of embedding model re-embeds every row through the same pass", async () => {
+  const s = await setup();
+  const t = await s.task("Invoice reconciliation");
+  await s.indexer.pass();
+  await s.indexer.close();
+  // The install now embeds with another model: the next pass hashes the row again for it and embeds it anew.
+  const embedded: string[] = [];
+  const embed = s.ports.embed;
+  if (!embed) throw new Error("the setup embeds");
+  const next = startSearchIndexer(w.core.store, { ...s.ports, model: "next/embedder", embed: (texts, x) => (embedded.push(...texts), embed(texts, x)) }, { backstopMs: 3_600_000 });
+  closers.push(() => next.close());
+  const before = s.fake.requests.length;
+  await next.pass();
+  // The replacement embedder made the vector, under a spend key of the new model's hash.
+  expect(embedded).toHaveLength(1);
+  expect(s.fake.requests.length).toBe(before + 1);
+  expect((await w.q("select count(*)::int as n from core.spend where component = 'search'"))[0].n).toBe(2);
+  expect((await w.q("select model, embed_hash = content_hash as settled from core.task_search where task_id = $1", [t]))[0]).toEqual({ model: "next/embedder", settled: true });
+  // Unchanged rows of the current model are left alone.
+  await next.pass();
+  expect(s.fake.requests.length).toBe(before + 1);
+});
+
+test("a row still waiting to embed takes the new model's hash before it is billed", async () => {
+  const s = await setup();
+  const t = await s.task("Invoice reconciliation");
+  s.fake.state.fail = true;
+  await s.indexer.pass();
+  await s.indexer.close();
+  s.fake.state.fail = false;
+  // Still inside the old embedder's backoff: the switch clears it.
+  const old = (await w.q("select content_hash from core.task_search where task_id = $1", [t]))[0].content_hash;
+  const next = startSearchIndexer(w.core.store, { ...s.ports, model: "next/embedder" }, { backstopMs: 3_600_000 });
+  closers.push(() => next.close());
+  await next.pass();
+  const row = (await w.q("select content_hash, embed_hash, model from core.task_search where task_id = $1", [t]))[0];
+  expect(row.content_hash).not.toBe(old);
+  expect(row).toMatchObject({ embed_hash: row.content_hash, model: "next/embedder" });
+  expect((await w.q("select effect_key from core.spend where status = 'settled' and component = 'search'")).map((r) => r.effect_key)).toEqual([`embed:${t}:${row.content_hash}`]);
 });
