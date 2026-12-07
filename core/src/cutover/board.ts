@@ -128,8 +128,15 @@ export async function importBoard(ctx: StepCtx): Promise<Counts> {
     const placements = board?.rows(Placement, "select issue_id, bucket, rank from placements order by issue_id") ?? [];
     const seen = board?.rows(Seen, "select issue_id, seen_at from seen order by issue_id") ?? [];
     const snoozes = board?.rows(Snooze, "select account_id, item_id, until from home_snoozes order by account_id, item_id") ?? [];
-    const steward = existsSync(join(ctx.src.root, STEWARD)) ? StewardSnoozes.parse(JSON.parse(readFileSync(join(ctx.src.root, STEWARD), "utf8"))).followup_snoozes : undefined;
-    const briefSnoozes = Object.entries(z.record(z.string(), z.string()).parse(JSON.parse(steward ?? "{}")));
+    // An unreadable file or map is listed and leaves only these snoozes out, never the rest of the Board.
+    let briefSnoozes: [string, string][] = [];
+    let unreadable: string | undefined;
+    try {
+      const steward = existsSync(join(ctx.src.root, STEWARD)) ? StewardSnoozes.parse(JSON.parse(readFileSync(join(ctx.src.root, STEWARD), "utf8"))).followup_snoozes : undefined;
+      briefSnoozes = Object.entries(z.record(z.string(), z.string()).parse(JSON.parse(steward ?? "{}")));
+    } catch (e) {
+      unreadable = String(e instanceof Error ? e.message : e).slice(0, 300);
+    }
     await ctx.owner.tx(async (tx) => {
       const owner = UserId.optional().parse((await tx.query("select id from core.users where workspace_id = $1 and role = 'owner'", [ctx.ws])).rows[0]?.id);
       for (const p of placements) {
@@ -189,6 +196,7 @@ export async function importBoard(ctx: StepCtx): Promise<Counts> {
         );
         c.imported++;
       }
+      if (unreadable) await listed(tx, ctx.ws, ctx.stage, { kind: "brief_snoozes", ref: STEWARD, why: `unreadable, so the brief snoozes are not carried: ${unreadable}` });
       // The owner's snoozes of brief lines (by task identifier) are snoozes of that task on Home; the later end wins.
       for (const [identifier, until] of briefSnoozes) {
         c.legacy++;

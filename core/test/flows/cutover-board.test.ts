@@ -112,4 +112,11 @@ describe("projects, markers, memory and Board state", () => {
     await final();
     expect(await q("select (select count(*) from core.memory) m, (select count(*) from core.task_markers) k, (select count(*) from core.labels) l, (select count(*) from core.projects) p")).toEqual(before);
   });
+
+  test("an unreadable Steward state is listed and leaves the rest of the Board import standing", async () => {
+    writeFileSync(join(mini.root, "data/modules/fleet-steward/steward/state.json"), "{not json");
+    const report = await final();
+    expect(report.listed.filter((l) => l.kind === "brief_snoozes").map((l) => l.ref)).toEqual(["data/modules/fleet-steward/steward/state.json"]);
+    expect(await q("select ref from core.snoozes where ref = $1", [`task:${tasks.mine}`])).toHaveLength(1);
+  });
 });
