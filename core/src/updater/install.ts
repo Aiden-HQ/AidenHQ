@@ -9,7 +9,7 @@ import { repair, resume, runUpgrade, type Host } from "./run.ts";
 import type { StateStore } from "./state.ts";
 
 export type Mode = Exposure["mode"];
-export type InstallFlags = { exposure: "auto" | Mode; domain?: string; oneClick: boolean; setupTokenHash?: string; dryRun: boolean; ownerEmail?: string; uninstall: boolean; release?: string };
+export type InstallFlags = { exposure: "auto" | Mode; domain?: string; oneClick: boolean; setupTokenHash?: string; dryRun: boolean; ownerEmail?: string; ownerName?: string; uninstall: boolean; release?: string };
 
 export type InstallDeps = {
   say(line: string): void;
@@ -148,7 +148,7 @@ export async function install(d: InstallDeps, f: InstallFlags): Promise<number> 
   const url = route.url;
 
   progress(d.say, 4);
-  const args = ["setup-link", ...(f.oneClick && f.setupTokenHash ? ["--hash", f.setupTokenHash] : []), ...(f.ownerEmail ? ["--email", f.ownerEmail] : [])];
+  const args = ["setup-link", ...(f.oneClick && f.setupTokenHash ? ["--hash", f.setupTokenHash] : []), ...(f.ownerEmail ? ["--email", f.ownerEmail] : []), ...(f.ownerName ? ["--name", f.ownerName] : [])];
   const out = (await d.kernel(args)).trim().split("\n").pop() ?? "";
   d.say(`AIDENHQ_EXPOSURE=${live.mode}`);
   d.say(`AIDENHQ_BOARD_URL=${url}`);

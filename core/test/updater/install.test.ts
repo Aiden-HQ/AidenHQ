@@ -76,6 +76,9 @@ test("the setup link is bound to AIDENHQ_OWNER_EMAIL; one-click stores the suppl
   const bound = world();
   await install(bound.deps, { ...FLAGS, ownerEmail: "me@example.com" });
   expect(bound.log).toContain("kernel setup-link --email me@example.com");
+  const named = world();
+  await install(named.deps, { ...FLAGS, ownerEmail: "me@example.com", ownerName: "Alex Doe" });
+  expect(named.log).toContain("kernel setup-link --email me@example.com --name Alex Doe");
   const one = world();
   await install(one.deps, { ...FLAGS, oneClick: true, setupTokenHash: "b".repeat(64) });
   expect(one.log).toContain(`kernel setup-link --hash ${"b".repeat(64)}`);

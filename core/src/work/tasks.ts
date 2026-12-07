@@ -5,6 +5,7 @@ import type { Engine } from "../engine/index.ts";
 import { append, lockHead, recordNotice } from "../events/index.ts";
 import { Actor as ActorSchema, AgentId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input, type Refusal } from "../kinds/index.ts";
 import { authorityOf, isOwnerPrincipal, scopeOf } from "../policy/index.ts";
+import { maskSecrets } from "../text/index.ts";
 import type { Tx } from "../store/index.ts";
 import type { TaskWaits } from "../writes/index.ts";
 import { routeTo } from "./teams.ts";
@@ -347,7 +348,8 @@ export async function stop(w: W, task: TaskId, by: Actor): Promise<boolean | Ref
 const agentOf = (a: Assignee): AgentId | undefined => ("agent" in a ? a.agent : undefined);
 
 /** "Not right": the owner's word on the task (which wakes its agent, or reopens it) and a correction the evals read, tied to the reply it corrects. */
-export async function correct(w: W, task: TaskId, b: { text: string; reply?: string; user: UserId }): Promise<string | Refusal> {
+export async function correct(w: W, task: TaskId, b0: { text: string; reply?: string; user: UserId }): Promise<string | Refusal> {
+  const b = { ...b0, text: maskSecrets(b0.text) };
   if (b.reply) {
     const r = await w.tx.query("select 1 from core.comments where workspace_id = $1 and id = $2 and task_id = $3 and author->>'kind' = 'agent'", [w.ws, b.reply, task]);
     if (!r.rowCount) return refuse("not_found", "no such agent reply on this task");
@@ -417,6 +419,9 @@ export async function createTask(
     if (!c.fresh) return TaskId.parse(c.ref);
   }
   const tools = b.tools ?? (await scopeOfActor(w, b.by));
+  // The owner's own typed words are masked; an agent's or a schedule's task text is not the owner's.
+  const owned = b.authority === "owner" && (b.by.kind === "user" || b.by.kind === "connector");
+  if (owned) b = { ...b, title: maskSecrets(b.title), ...(b.body === undefined ? {} : { body: maskSecrets(b.body) }) };
   const routed = b.route && "agent" in b.assignee && !(b.by.kind === "agent" && b.by.agent === b.assignee.agent) ? await routeTo(w.tx, w.ws, b.assignee.agent, { title: b.title, body: b.body ?? "", parent: b.parent ?? null }) : undefined;
   const assignee: Assignee = routed ? { agent: routed.agent } : b.assignee;
   await w.tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [w.ws]);
@@ -484,19 +489,21 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
   // The task lock comes before the event head's, the order every attempt transaction takes.
   await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
   const authority = await authorityFor(w, b.by);
+  const role = b.by.kind === "user" ? await userRole(w, b.by.user) : undefined;
+  const ownerPrincipal = isOwnerPrincipal(b.by, { userRole: () => role, attests: w.attests });
+  // A key the owner types or pastes never becomes task or model content.
+  const body = ownerPrincipal ? maskSecrets(b.body) : b.body;
   const { rows } = await w.tx.query(
     "insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, $3, $4, $5) returning id",
-    [w.ws, task, JSON.stringify(b.by), authority, b.body],
+    [w.ws, task, JSON.stringify(b.by), authority, body],
   );
   const id = z.string().parse(rows[0]?.id);
   // Anything said on a settled chat brings it back to the active list.
   await w.tx.query("update core.tasks set settled_at = null where workspace_id = $1 and id = $2 and settled_at is not null", [w.ws, task]);
   await emit(w, "comment.added", { actor: b.by, task, body: { comment: id }, sourceId: `comment:${id}` });
-  const role = b.by.kind === "user" ? await userRole(w, b.by.user) : undefined;
-  const ownerPrincipal = isOwnerPrincipal(b.by, { userRole: () => role, attests: w.attests });
   const fromTask = b.by.kind === "agent" ? await attemptTask(w, b.by.attempt) : undefined;
   const starts = b.by.kind !== "agent" || (await startsWork(w, task, b.by.agent));
-  await applyTask(w, task, { kind: "comment", id, from: b.by, ...(fromTask ? { fromTask } : {}), authority, ownerPrincipal, body: b.body, ...(starts ? {} : { starts: false }) }, b.by, b.due, b.hold);
+  await applyTask(w, task, { kind: "comment", id, from: b.by, ...(fromTask ? { fromTask } : {}), authority, ownerPrincipal, body, ...(starts ? {} : { starts: false }) }, b.by, b.due, b.hold);
   if (b.effect) await recordEffect(w, b.effect.key, id);
   return id;
 }

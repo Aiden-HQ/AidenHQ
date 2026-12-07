@@ -29,6 +29,12 @@ import { TOOL_RESULT_MAX } from "../kinds/index.ts";
 export const PAUSE_MS = 5 * 60_000;
 // The coding tool is granted as a read but its run edits, commits and tests in the box: for the watchdog it is a write.
 const isCodeSession = (t: Pick<ToolView, "connection" | "tool">) => t.connection === "code" && t.tool === "code_session";
+// An engineer run (one granted code_session) whose only tool calls were these status calls made no work: this list,
+// so a report built from any other read (GitHub, Glean) is work. Its retries are legacy's six tries less the first.
+const STATUS_CALLS = new Set(["task_comment", "task_get", "task_files", "task_file_read", "task_approvals"]);
+const NO_WORK_RETRIES = 5;
+const NO_WORK_CONTINUE = "You wrote a message and stopped, but nothing is done: do the work now (run code_session), or close, block or hand off the task, and then report what you did.";
+const NO_WORK_STOPPED = "**Stopped before finishing:** the run stopped after only writing a message, with no code change. Say continue to try again.";
 export { startOfDay };
 
 type BodyDeps = ContextDeps & {
@@ -116,6 +122,8 @@ export function createBody(d: BodyDeps): AttemptBody {
       const ctx = await store.tx((tx) => readContext(tx, a));
       const input: Item[] = [...ctx.input];
 
+      // Whether a tool other than the run's own status calls went through (a resumed approved write counts), for the engineer's no-work check.
+      let worked = false;
       // A self-task holding a write the owner approved sends that same write, then reports the outcome. A send whose
       // delivery is unknown stays held here: the turn ends, and the owner's word on it is the next input.
       for (const n of a.inputs) {
@@ -123,6 +131,7 @@ export function createBody(d: BodyDeps): AttemptBody {
         if (!made.success) continue;
         const r = await beating(a, d.heartbeatMs, d.log, () => a.tool(`resume:${made.data.write}`, { resume: made.data.write }));
         if (r.kind === "refused" && r.code === "delivery_unknown") return {};
+        if (r.kind === "ok" || r.kind === "unknown") worked = true;
         input.push(user(`The owner approved the held write ${made.data.write}. Its result:\n${fence(resultText(r, { connection: "write", tool: "result", fenced: false }), "write result")}`));
       }
 
@@ -200,6 +209,9 @@ export function createBody(d: BodyDeps): AttemptBody {
       let m = 0;
       let fixes = 0;
       let judged = 0;
+      // How often a plan-line-only reply was sent back.
+      const engineer = offered.some(isCodeSession);
+      let nudged = 0;
       let label = `m${++m}`;
       for (;;) {
         const stalled = progress.check();
@@ -246,6 +258,8 @@ export function createBody(d: BodyDeps): AttemptBody {
                 moved = r.kind === "ok" || r.kind === "unknown";
                 output = resultText(r, c.tool);
               }
+              // Work is a call that went through, never a refused one, and never the run's own status calls.
+              if (moved && c.kind === "run" && !(c.tool.connection === "core" && STATUS_CALLS.has(c.tool.tool))) worked = true;
               if (moved && c.kind === "run" && (c.tool.access !== "read" || isCodeSession(c.tool))) progress.wrote(`${c.tool.connection}.${c.tool.tool}`);
               input.push({ type: "function_call_output", call_id: c.id, output });
             }
@@ -263,6 +277,17 @@ export function createBody(d: BodyDeps): AttemptBody {
                 label = `m${++m}`;
                 break;
               }
+            }
+            // An engineer run that only wrote status messages and ended on a plan line did no work: it goes back (bounded), then says so
+            // instead of posting the plan line as its reply. A closing call ended it on purpose.
+            if (engineer && !chat && !worked && !close) {
+              if (nudged < NO_WORK_RETRIES) {
+                nudged++;
+                input.push(...turn.output, user(NO_WORK_CONTINUE));
+                label = `m${++m}`;
+                break;
+              }
+              return { reply: NO_WORK_STOPPED };
             }
             return { reply: closeNote ? `${action.text}\n\n${closeNote}` : action.text, ...(close ? { close } : {}) };
           }

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { AgentId, type TaskId, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
+import { agentTextProblem } from "../text/index.ts";
 
 // Agent teams (the `teams` setting): a team is one address, its template agent (`<module>.<agent>`), over named members,
 // each a real agent copied from the template (modhost `syncTeams`). Work given to the address goes to one member, picked
@@ -10,7 +11,7 @@ import type { Tx } from "../store/index.ts";
 export type Weights = { repo: number; continuity: number; load: number };
 const DEFAULT_WEIGHTS: Weights = { repo: 3, continuity: 1, load: 1 };
 /** Fields a member, or the team's `defaults`, may set over its template. */
-const MEMBER_FIELDS = ["name", "repos", "model", "reasoning_effort", "max_parallel", "handbook"] as const;
+const MEMBER_FIELDS = ["name", "repos", "model", "reasoning_effort", "max_parallel", "handbook", "title", "description"] as const;
 const TEAM_FIELDS = ["template", "members", "defaults", "routing"];
 const KEY = /^[a-z][a-z0-9-]{0,39}$/;
 const NAME = /^\p{L}[\p{L} .'-]{0,29}$/u;
@@ -35,6 +36,10 @@ function memberProblems(where: string, m: unknown, named: boolean): string[] {
   if (m.reasoning_effort != null && (typeof m.reasoning_effort !== "string" || !/^[a-z]{1,20}$/.test(m.reasoning_effort))) out.push(`${where}.reasoning_effort: an effort level`);
   if (m.max_parallel != null && !(typeof m.max_parallel === "number" && Number.isInteger(m.max_parallel) && m.max_parallel >= 1 && m.max_parallel <= 10)) out.push(`${where}.max_parallel: 1 to 10`);
   if (m.handbook != null && (typeof m.handbook !== "string" || !m.handbook.trim() || m.handbook.length > 300 || /[\r\n]/.test(m.handbook))) out.push(`${where}.handbook: one line, at most 300 characters`);
+  for (const f of ["title", "description"] as const) {
+    const why = m[f] == null ? null : agentTextProblem(f, m[f]);
+    if (why) out.push(`${where}.${f}: ${why}`);
+  }
   return out;
 }
 
@@ -63,7 +68,7 @@ function teamProblems(name: string, t: unknown): string[] {
 }
 
 // A null field reads as one left out, as legacy read it.
-const Member = z.strictObject({ name: z.string().nullish(), repos: z.array(z.string()).nullish(), model: z.string().nullish(), reasoning_effort: z.string().nullish(), max_parallel: z.number().nullish(), handbook: z.string().nullish() });
+const Member = z.strictObject({ name: z.string().nullish(), repos: z.array(z.string()).nullish(), model: z.string().nullish(), reasoning_effort: z.string().nullish(), max_parallel: z.number().nullish(), handbook: z.string().nullish(), title: z.string().nullish(), description: z.string().nullish() });
 const Team = z.strictObject({
   template: z.string(),
   members: z.record(z.string(), Member),
