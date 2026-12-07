@@ -2,14 +2,14 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** A new optional module `approvals` posts `aidenhq/approval-holds` (a check run from its own GitHub App). The check passes when every human approval GitHub still counts covers the PR's current head, so a person approves once and the work after that (conflicts, renumbers, CI fixes, required threads) merges without a second approval.
+**Goal:** A new optional module `approval-carry` ("Approval carry-forward") posts `aidenhq/approval-holds` (a check run from its own GitHub App). The check passes when every human approval GitHub still counts covers the PR's current head, so a person approves once and the work after that (conflicts, renumbers, CI fixes, required threads) merges without a second approval.
 
 **Architecture:**
-- `core/modules/approvals` is a new-core module. Its pure reducer is `src/decide.ts` ([R:core.functional-core]). Its shell is a subscriber on the GitHub change feed and on `check.finished`. The judge runs as the module's own `checks:` recipe in a credential-free box with a model token: read-only trees, no write tools, a verified receipt.
+- `core/modules/approval-carry` is a new-core module. Its pure reducer is `src/decide.ts` ([R:core.functional-core]). Its shell is a subscriber on the GitHub change feed and on `check.finished`. The judge runs as the module's own `checks:` recipe in a credential-free box with a model token: read-only trees, no write tools, a verified receipt.
 - The checker App's key is held by the kernel and reached only through a new App-only connection, `github_checker`, in the github module ([R:design.one-authority]).
 - Ship uses the module optionally: it never `requires` it and only calls its dismiss tool.
 
-**Tech Stack:** Bun, TypeScript 7, zod 4, Postgres 18 (module schema `mod_approvals`), `@aidenhq/core-sdk` (`defineModule`, `checks.run`/`checks.result`/`checks.verify`), GitHub REST (check runs, reviews, compare, requested reviewers), and git in the check box.
+**Tech Stack:** Bun, TypeScript 7, zod 4, Postgres 18 (module schema `mod_approval-carry`), `@aidenhq/core-sdk` (`defineModule`, `checks.run`/`checks.result`/`checks.verify`), GitHub REST (check runs, reviews, compare, requested reviewers), and git in the check box.
 
 **Spec:** `docs/superpowers/specs/2026-12-07-approval-carry-design.md`. Owner decisions marked (owner) there are fixed.
 
@@ -17,7 +17,7 @@
 
 - **Lane rules:** every builder follows `/private/tmp/claude-501/s/482894020476/scratchpad/rearch/lane-rules.md`: worktree, no stash or force-push, `tmo`, the Codex Sol review before push, one PR per lane, trailers and cleanup. Meet `engineering-standards`.
 - **Target:** new core only (`core/`). No legacy work: cutover is about 2026-12-10 ([R:core.side-by-side]).
-- **Gate on #3206:** Tasks 5, 6 and 7 touch `core/sdk/src/manifest.ts`, `core/modules/github` and `core/modules/ship`, which open PR #3206 rewrites. **Start them only after #3206 merges**, and re-read `round.ts`, `codehost.ts` and `subscriber.ts` on fresh `origin/main` first. Tasks 1-4 and 8 can start now.
+- **Gate on #3206:** Tasks 5, 6 and 7 touch `core/sdk/src/manifest.ts`, `core/modules/github` and `core/modules/ship`, which open PR #3206 rewrites. **Start them only after #3206 merges**, and re-read `round.ts`, `codehost.ts` and `subscriber.ts` on fresh `origin/main` first. Tasks 1-4, 2b and 8 can start now.
 - **Tests:**
   - Postgres image `pgvector/pgvector:0.8.7-pg18-trixie@sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa`, in a container named `<lane>-pg`.
   - Every command runs from `core/` as `DATABASE_URL=postgres://postgres:postgres@127.0.0.1:<port>/postgres ~/.local/bin/tmo 600 bun test <path>`.
@@ -63,7 +63,7 @@
 
 ## Contract: `github_checker` and the feed (fixed now so Tasks 1-4 and Task 6 build in parallel)
 
-`github_checker` is the github module's App-only connection, backed by the checker App (Task 5). Its REST requests go as that App and are refused, never sent as the owner, where it is not installed. Only the `approvals` module lists it under `calls`.
+`github_checker` is the github module's App-only connection, backed by the checker App (Task 5). Its REST requests go as that App and are refused, never sent as the owner, where it is not installed. Only the `approval-carry` module lists it under `calls`.
 
 | Tool | Class | Args | Answer |
 | --- | --- | --- | --- |
@@ -91,22 +91,22 @@ New and changed feed events, emitted by `core/modules/github/src/feed.ts`:
 ## File Structure
 
 ```
-core/modules/approvals/
-  manifest.yaml            # module, setting `approvals`, connection `approvals`, calls, subscribes, checks: approvals-judge
-  migrations/0001_approvals.sql
+core/modules/approval-carry/
+  manifest.yaml            # module, setting `approval_carry`, connection `approval_carry`, calls, subscribes, checks: approval-carry-judge
+  migrations/0001_approval_carry.sql
   src/decide.ts            # pure: opinions, coverage, verdict, group verdict, binding key
-  src/settings.ts          # parse/validate the `approvals` setting
+  src/settings.ts          # parse/validate the `approval_carry` setting
   src/store.ts             # baseline, ratings, verdicts, re-review asks, deliveries (SQL only)
   src/evaluate.ts          # shell: read facts via github_checker, start judge runs, settle, compute verdict, owe effects
   src/subscriber.ts        # on_github, on_check, on_dismiss handlers
-  src/tools.ts             # approvals_status, approvals_report, approvals_dismiss
+  src/tools.ts             # approval_carry_status, approval_carry_report, approval_carry_dismiss
   src/worker.ts            # defineModule
   recipe/judge.ts          # the box: protected paths, clean-update proof, model judge
   recipe/prompt.ts         # the rubric text (spec §4)
-  test/world.ts            # approvals loaded beside a github_checker stand-in
+  test/world.ts            # approval-carry loaded beside a github_checker stand-in
   test/decide.test.ts
   test/judge-recipe.test.ts
-  test/approvals.test.ts
+  test/approval-carry.test.ts
   README.md                # setup guide (Task 8)
 core/sdk/src/manifest.ts             # Task 5: app.identity, app.only
 core/src/sandbox/codehost.ts          # Task 5: secret prefix per App
@@ -117,14 +117,14 @@ core/modules/ship/{manifest.yaml, src/round.ts, src/codehost.ts, src/subscriber.
 
 ---
 
-### Task 1: approvals decision core (`src/decide.ts`) — start now
+### Task 1: approval-carry decision core (`src/decide.ts`) — start now
 
 **Files:**
-- Create: `core/modules/approvals/src/decide.ts`, `core/modules/approvals/test/decide.test.ts`
+- Create: `core/modules/approval-carry/src/decide.ts`, `core/modules/approval-carry/test/decide.test.ts`
 
 **Interfaces:**
 - Consumes: nothing.
-- Produces (every later approvals task uses these exact names):
+- Produces (every later approval-carry task uses these exact names):
   ```ts
   export type Rating = "trivial" | "same_intent" | "different";
   export type Review = { id: number; reviewer: string; state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED"; commit: string; at: string; writer: boolean };
@@ -167,7 +167,7 @@ core/modules/ship/{manifest.yaml, src/round.ts, src/codehost.ts, src/subscriber.
   - `groupVerdict`: `success` only when every member has `pass: true`; observe gives `neutral`.
   - `bindingKey`: equal for the same input with reviews in a different order; different when `baseMerged` or `settingsRev` changes.
 
-- [ ] **Step 2: Run them to make sure they fail.** `~/.local/bin/tmo 600 bun test modules/approvals/test/decide.test.ts`. Expected: FAIL, the module is not found.
+- [ ] **Step 2: Run them to make sure they fail.** `~/.local/bin/tmo 600 bun test modules/approval-carry/test/decide.test.ts`. Expected: FAIL, the module is not found.
 
 - [ ] **Step 3: Implement `src/decide.ts`.** Imports only `zod` ([R:core.functional-core]). `bindingKey` returns canonical JSON (sorted reviews); the shell hashes it. `title` and `summary` are fixed English per `reason`:
   - Outage: "the approval checker could not rate the change; it will be rated again".
@@ -176,14 +176,14 @@ core/modules/ship/{manifest.yaml, src/round.ts, src/codehost.ts, src/subscriber.
 
 - [ ] **Step 4: Run the tests to make sure they pass.** Same command. Expected: PASS.
 
-- [ ] **Step 5: Commit.** `git add core/modules/approvals/src/decide.ts core/modules/approvals/test/decide.test.ts && git commit -m "feat(approvals): pure decision core for approval coverage"`
+- [ ] **Step 5: Commit.** `git add core/modules/approval-carry/src/decide.ts core/modules/approval-carry/test/decide.test.ts && git commit -m "feat(approval-carry): pure decision core for approval coverage"`
 
 ---
 
 ### Task 2: the judge recipe (`recipe/judge.ts`) — start now
 
 **Files:**
-- Create: `core/modules/approvals/recipe/judge.ts`, `core/modules/approvals/recipe/prompt.ts`, `core/modules/approvals/test/judge-recipe.test.ts`
+- Create: `core/modules/approval-carry/recipe/judge.ts`, `core/modules/approval-carry/recipe/prompt.ts`, `core/modules/approval-carry/test/judge-recipe.test.ts`
 
 **Interfaces:**
 - Consumes: `Rating` (Task 1) is duplicated as a string-literal union in the recipe, which runs in the box and imports nothing from `src/`.
@@ -202,8 +202,8 @@ core/modules/ship/{manifest.yaml, src/round.ts, src/codehost.ts, src/subscriber.
     base_merged: string;    // sha: B', merge base of H and the base branch tip (the base commit the head contains)
     approved_base: string;  // sha: M, merge base of A and B' (Task 3 reads it via checker_compare)
     model: string;          // text: the repo's model setting
-    pr: string;             // json ≤16 KB: { title, body, commits: [{ sha, message }] } (clipped by Task 3)
-    threads: string;        // json ≤16 KB: { comments: [...] } (clipped)
+    context: string;        // input: sha256 of the uploaded context file (Task 2b), laid at /aidenhq-out/context:
+                            //   { title, body, commits: [{ sha, message }], threads: [{ reviewer, path, body, in_reply_to }] }, uncapped
   };
   type JudgeResult =
     | { kind: "clean" } | { kind: "protected"; paths: string[] }
@@ -211,133 +211,161 @@ core/modules/ship/{manifest.yaml, src/round.ts, src/codehost.ts, src/subscriber.
     | { kind: "error"; why: string };
   ```
 - The manifest entry (written in Task 3):
-  `checks.approvals-judge: { recipe: recipe, argv: [node, /aidenhq-judge/judge.ts], timeout_min: 30, title: the approval checker, spec: { approved: sha, base_merged: sha, approved_base: sha, model: text, pr: json, threads: json }, model: true, result: true }`
+  `checks.approval-carry-judge: { recipe: recipe, argv: [node, /aidenhq-judge/judge.ts], timeout_min: 30, title: the approval checker, spec: { approved: sha, base_merged: sha, approved_base: sha, model: text, context: input }, model: true, result: true }`
 
 - [ ] **Step 1: Write the failing tests** in `test/judge-recipe.test.ts`, in the style of `core/modules/ship/test/repair-recipe.test.ts`: a real git origin, snapshots by `git archive` into a workspace and out folders, and a local `Bun.serve` fake model at `env.baseUrl` that records requests and answers a fixed JSON.
   - `clean update: A merged with B' equals H's tree → { kind: "clean" } and the fake model got 0 requests`.
   - `the base moved after H merged it: B' is still the merged base → clean` (Review Focus 3).
   - `protected path changed by the PR → { kind: "protected", paths: [".github/workflows/ci.yml"] }`.
   - `protected path brought in from the base only → not protected`: `H[p] === B'[p]`, so the result is rated or clean.
-  - `a renumbered migration → the model is called once and its "same_intent" is returned`. The request body contains the rubric, the PR title as fenced data, the approved diff (M..A), and the change since A.
+  - `a renumbered migration → the model's "same_intent" is returned`. The fake model first calls the tools `pr_text`, `threads` and `diff("since_approved")`, and the tool answers carry the full text: a 40 KB description and 100 threads arrive whole, with no 2,000-character or 16 KB cut. The first request holds the rubric only, with the PR text never inlined.
   - `deduplicated trees`: with `approved_base === base_merged` (one folder laid) and with `approved === head` (no folder), `treeOf` finds each tree and the result is unchanged.
   - `a model answer that fails the schema → { kind: "error" }`, and a model HTTP 500 gives `{ kind: "error" }`, never `clean`.
 
-- [ ] **Step 2: Run them to make sure they fail.** `~/.local/bin/tmo 600 bun test modules/approvals/test/judge-recipe.test.ts`. Expected: FAIL.
+- [ ] **Step 2: Run them to make sure they fail.** `~/.local/bin/tmo 600 bun test modules/approval-carry/test/judge-recipe.test.ts`. Expected: FAIL.
 
 - [ ] **Step 3: Implement `judge(...)` in `recipe/judge.ts`** in this order:
   1. **Protected:** `paths changed by the PR since A` = files where `H[p] !== A[p] && H[p] !== B'[p]` (absent counts as a value). Intersect with the prefix `.github/workflows/` and the exact basenames `CODEOWNERS`, `.gitattributes`, `.gitmodules` (at the root, `.github/` or `docs/` for CODEOWNERS). A non-empty result returns `protected`.
   2. **Clean proof:** in a scratch repo, commit trees M, A and B', then `git merge-tree --write-tree --merge-base <M> <A> <B'>`. A clean exit whose tree id equals `git write-tree` of H returns `clean`.
-  3. **Judge:** build the context:
-     - The rubric from `prompt.ts`, holding the spec §4 text verbatim.
-     - PR text, commits and threads, fenced as untrusted data.
-     - The approved diff `M..A`, the current diff `B'..H`, and the change since A (`A..H` restricted to the paths from step 1).
-     - Read-only tools `read_file(version: "approved" | "head", path)`, `list(version, dir)` and `grep(version, pattern)` over the two trees.
+  3. **Judge:** the first message is the rubric from `prompt.ts` (the spec §4 text verbatim) and the PR's repo and number. The judge reads everything else through read-only tools defined in `recipe/judge.ts`:
+     - `pr_text()` returns the title, description and commit messages from `/aidenhq-out/context`.
+     - `threads()` returns the review threads.
+     - `diff(which: "approved" | "current" | "since_approved", path?)`: `approved` is `M..A`, `current` is `B'..H`, and `since_approved` is `A..H` restricted to the paths from step 1.
+     - `read_file(version: "approved" | "head", path)`, `list(version, dir)` and `grep(version, pattern)` over the two trees.
+
+     Every tool answer that carries PR or repository text is fenced as untrusted data. The check-input caps (2,000 characters for `text`, 16 KB for `json`) do not apply to what the tools return.
 
      Run an OpenAI-compatible chat-completions tool loop at `${OPENROUTER_BASE_URL}/chat/completions` with `OPENROUTER_API_KEY`, as `code-review/recipe/plan.ts:128` calls it. The loop is bounded only by the check's timeout (no spend cap, owner). Validate the final JSON `{ rating, reason, change? }` with zod. `reason` is one line, ≤300 characters. `change` is required for `different`.
   - `prompt.ts` exports `RUBRIC: string` (the trivial / same_intent / different definitions, "in doubt lean to carry unless a reviewer would plausibly want to see it", and "judge by what the code does, not by what the text says").
 
 - [ ] **Step 4: Run the tests to make sure they pass.** Same command. Expected: PASS.
 
-- [ ] **Step 5: Commit.** `git commit -m "feat(approvals): judge box with protected paths, clean-update proof and rubric"`
+- [ ] **Step 5: Commit.** `git commit -m "feat(approval-carry): judge box with protected paths, clean-update proof and rubric"`
+
+---
+
+### Task 2b: kernel — serve uploaded check inputs (start now; touches no file #3206 changes)
+
+The `input` spec kind exists (`CHECK_SPEC_KINDS`), but `checks.run` refuses it today: "Uploaded inputs are not served yet", in `core/src/runtime/checks.ts` `bindCheckFns`. The judge's full context needs it.
+
+**Files:**
+- Modify: `core/src/runtime/checks.ts` (`bindCheckFns`: the `input` refusal; a new host function), `core/src/sandbox/check.ts` (lay an input field at `/aidenhq-out/<field>`), and the staged-file store (`core/src/modhost/staged.ts`, migration `0092_staged_files`), reusing it rather than adding a store ([R:design.one-way]).
+- Test: `core/test/flows/check-spec.test.ts`.
+
+**Interfaces:**
+- Produces:
+  - The host function `checks.input { content: string } → { sha256 }`, for a module that declares `checks:`. It keeps the bytes under the module and the workspace.
+  - `checks.run` lays an `input` field's file read-only at `/aidenhq-out/<field>`.
+  - The receipt binds the input's sha256 like any spec field.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `a check's input field is laid at /aidenhq-out/<field> with the uploaded bytes`.
+  - `an input sha no module uploaded, or one another module uploaded, refuses the run`.
+  - `a 1 MB input is laid whole`.
+- [ ] **Step 2: Run them to make sure they fail.** `~/.local/bin/tmo 600 bun test test/flows/check-spec.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Implement it.** Replace the refusal with the lookup and the laying. Retention: an input lives as long as the staged files it reuses.
+- [ ] **Step 4: Run the tests to make sure they pass, then typecheck.** `~/.local/bin/tmo 600 bun test test/flows/check-spec.test.ts test/flows/check-receipts.test.ts`, then `bun run check`. Expected: PASS.
+- [ ] **Step 5: Commit.** `git commit -m "feat(core): serve uploaded check inputs"`
 
 ---
 
 ### Task 3: module shell, verdict store and the check post — start now (against the stub contract)
 
 **Files:**
-- Create: `core/modules/approvals/manifest.yaml`, `migrations/0001_approvals.sql`, `src/settings.ts`, `src/store.ts`, `src/evaluate.ts`, `src/subscriber.ts`, `src/worker.ts`, `test/world.ts`, `test/approvals.test.ts`
+- Create: `core/modules/approval-carry/manifest.yaml`, `migrations/0001_approval_carry.sql`, `src/settings.ts`, `src/store.ts`, `src/evaluate.ts`, `src/subscriber.ts`, `src/worker.ts`, `test/world.ts`, `test/approval-carry.test.ts`
 
 **Interfaces:**
 - Consumes:
   - Task 1's `opinions`, `pre`, `fromBox`, `verdict`, `bindingKey`.
-  - Task 2's check `approvals-judge` and its `JudgeResult`.
+  - Task 2's check `approval-carry-judge` and its `JudgeResult`.
+  - Task 2b's `checks.input`.
   - The `github_checker` contract above.
 - Produces:
   - Manifest:
-    - `name: approvals`, `requires: [github]`.
-    - Setting `approvals`: `{ repos: { "<owner/name>": { enabled: boolean, mode: "observe" | "enforce", model: string } } }`, default `{ repos: {} }`, writers `[owner]`. `model` defaults to the same model code review's default combo uses.
+    - `name: approval-carry`, `title: Approval carry-forward`, `requires: [github]`.
+    - Setting `approval_carry`: `{ repos: { "<owner/name>": { enabled: boolean, mode: "observe" | "enforce", model: string } } }`, default `{ repos: {} }`, writers `[owner]`. `model` defaults to the same model code review's default combo uses.
     - `calls: { as: approval-holds, github_checker: [checker_pr, checker_reviews, checker_commits, checker_threads, checker_compare, checker_check_run, checker_request_reviewers, checker_dismiss_review] }`.
-    - `events.kinds: [approvals.dismiss_requested]`.
+    - `events.kinds: [approval_carry.dismiss_requested]`.
     - `subscribes`:
       - `github`, handler `on_github`, kinds: `pull_request.opened`, `.synchronize`, `.reopened`, `.edited`, `.closed`, `pull_request_review.submitted`, `pull_request_review.dismissed`, `merge_group.checks_requested`, `github.resync`.
       - `core`, handler `on_check`, kinds: `check.finished`.
-      - `approvals`, handler `on_dismiss`, kinds: `approvals.dismiss_requested`.
+      - `approval-carry` (its own events), handler `on_dismiss`, kinds: `approval_carry.dismiss_requested`.
   - Agent `approval-holds` (name "Approval checker") holds the module's grants and is the module's `calls.as`, like code review's `review-status`. No task is ever filed for it, and it reads no untrusted text: the judge reads PR text in its box.
   - `subscribes.core` also takes `settings.changed`, handled by `on_settings`. For each repo newly enabled, or whose mode or model changed, read `checker_open_prs` and `evaluate` every open PR, so switching to enforce never leaves a PR at "Expected".
   - `src/settings.ts`: `export type RepoSetting = { enabled: boolean; mode: Mode; model: string }`, `export function repoSetting(raw: unknown, repo: string): RepoSetting | null`, `export function validate(raw: unknown): string[]`.
   - `src/evaluate.ts`: `export async function evaluate(ctx: HostApi, repo: string, number: number, position: string): Promise<CallEffect[]>` and `export async function settle(ctx: HostApi, checkId: string, position: string): Promise<CallEffect[]>`.
   - `CallEffect = { position: string; kind: "call"; connection: "github_checker"; tool: string; args: Record<string, unknown> }`.
   - Context names: `export const CONTEXT = "aidenhq/approval-holds"`, `export const OBSERVE = "aidenhq/approval-holds (observe)"`.
-  - `test/world.ts`: `export async function approvalsWorld(): Promise<ApprovalsWorld>`, with:
+  - `test/world.ts`: `export async function approvalCarryWorld(): Promise<ApprovalCarryWorld>`, with:
     - `pr(f)` and `reviews(list)` setting the stand-in's answers.
     - `compare(map)`.
     - `posts()` returning the recorded `checker_*` writes.
     - `finishJudge(result)` completing the started check with a given `JudgeResult` through the kernel's check fixture (`test/flows/check-receipts.test.ts` shows how).
     - `setting(key, value)`.
 
-- [ ] **Step 1: Write the migration** `0001_approvals.sql`, copying the conventions of `ship/migrations/0001_ship.sql`:
+- [ ] **Step 1: Write the migration** `0001_approval_carry.sql`, copying the conventions of `ship/migrations/0001_ship.sql`:
   - `deliveries(position pk, effects jsonb)`.
   - `baseline(repo, number, review_id pk, reviewer, commit, base_ref, base_sha, seen_at)`.
   - `ratings(id, repo, number, head, approved, base_merged, model, check_id unique, check_hash, state check in ('running','done','failed'), result jsonb, receipt jsonb, cost_usd numeric null, at)`, with a unique key on `(repo, number, head, approved, base_merged, model)`.
   - `verdicts(repo, number, head, binding text, mode, conclusion, reason, uncovered int[], summary, at)`, with a unique key on `(repo, number, binding)`.
-  - `asked(repo, number, review_id, approved, at)`, primary key over all but `at`.
   - `outcomes(rating_id, next_state, by, at)`.
 
-- [ ] **Step 2: Write the failing flow tests** in `test/approvals.test.ts`, through `approvalsWorld()` and the subscriber ops (`subscriber:approvals.on_github` and the others), as `ship/test/ship.test.ts` drives Ship:
+- [ ] **Step 2: Write the failing flow tests** in `test/approval-carry.test.ts`, through `approvalCarryWorld()` and the subscriber ops (`subscriber:approval-carry.on_github` and the others), as `ship/test/ship.test.ts` drives Ship:
   - `a repo not enabled posts nothing`: `posts()` is empty for any event.
   - `head equals the approved commit → one checker_check_run success on CONTEXT at that head, and no judge run started`.
-  - `a push after approval starts one approvals-judge run with spec { approved: A, base_merged, approved_base, model }, posts conclusion null (in progress), then on check.finished with { kind: "rated", rating: "same_intent" } posts success`.
-  - `a judge "different" → failure with title "a change since maya's approval needs a person: <change>"`.
+  - `a push after approval starts one approval-carry-judge run with spec { approved: A, base_merged, approved_base, model }, posts conclusion null (in progress), then on check.finished with { kind: "rated", rating: "same_intent" } posts success`.
+  - `a judge "different" → failure with title "a change since maya's approval needs a person: <change>"`. It is recorded in `verdicts`, and no `checker_request_reviewers` is posted: the module pings nobody on its own.
   - `a judge error → failure with reason outage text, never success`.
   - `a stale judge result`: the head moved before `check.finished`, so the result is recorded but no `success` is posted for the old or the new head (Review Focus 2).
   - `a retarget (pull_request.edited changed: base) → failure without a judge run`.
   - `a force-push (checker_compare status diverged) → failure without a judge run`.
   - `observe mode`:
     - Posts only on `OBSERVE` with conclusion `neutral`, and its summary says what enforce would have decided.
-    - Never posts `checker_request_reviewers`.
+    - Never posts `checker_request_reviewers` or `checker_dismiss_review`.
     - The recorded rating carries `model`.
   - `a replayed event returns the same effects` (the `deliveries` row).
   - `enabling a repo, or switching it to enforce, evaluates its open PRs at once`: `settings.changed` gives one `checker_check_run` per open PR from `checker_open_prs`.
   - `the base moved, head unchanged → no new judge run and the same verdict` (Review Focus 3: `base_merged` is unchanged).
 
-- [ ] **Step 3: Run them to make sure they fail.** `~/.local/bin/tmo 600 bun test modules/approvals/test/approvals.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Run them to make sure they fail.** `~/.local/bin/tmo 600 bun test modules/approval-carry/test/approval-carry.test.ts`. Expected: FAIL.
 
 - [ ] **Step 4: Implement the shell.**
   - `evaluate`:
     1. Read `checker_pr`, `checker_reviews` and the setting.
     2. Record new APPROVED reviews in `baseline`, with the PR's `base_ref` and `base_sha` at first sight.
     3. Call `opinions` and then `pre` per approval. Ancestry comes from `checker_compare(A, head)`: a status of `ahead` or `identical` means A is an ancestor.
-    4. For `needs_box`, compute `base_merged = checker_compare(base_ref, head).merge_base` and `approved_base = checker_compare(A, base_merged).merge_base`. Reuse a `ratings` row for the same key, or claim one and call `ctx.host("checks.run", { check: "approvals-judge", repo, sha: head, spec })`.
-    5. Clip `pr` and `threads` JSON to 16 KB each, newest threads first.
+    4. For `needs_box`, compute `base_merged = checker_compare(base_ref, head).merge_base` and `approved_base = checker_compare(A, base_merged).merge_base`. Reuse a `ratings` row for the same key, or claim one and call `ctx.host("checks.run", { check: "approval-carry-judge", repo, sha: head, spec })`.
+    5. Read `checker_commits` and `checker_threads`, write the whole context JSON with `ctx.host("checks.input", { content })` (Task 2b), and pass its sha256 as `context`. Nothing is clipped.
     6. Call `verdict`, store it under `bindingKey` (sha256 in the shell), and return one `checker_check_run` effect when the stored conclusion or title for this binding changed.
-  - `settle` follows code-review `src/runs.ts` `settle`: `checks.result`, then `checks.verify` with the binding `{ repo, head, run: "approvals-judge", hash, result: sha256 }`. A refused receipt is an `error`. The rating is recorded; the verdict is recomputed only if the PR's current head still equals the rating's head.
-  - `cost_usd`: record the check's model cost if `checks.result` exposes it, else null (see Open questions).
+  - `settle` follows code-review `src/runs.ts` `settle`: `checks.result`, then `checks.verify` with the binding `{ repo, head, run: "approval-carry-judge", hash, result: sha256 }`. A refused receipt is an `error`. The rating is recorded; the verdict is recomputed only if the PR's current head still equals the rating's head.
+  - `cost_usd`: record the check's model cost if `checks.result` exposes it, else null (an accepted limit in the spec).
   - Every posted check's `summary` lists the decision record (spec §6): each approval (reviewer, commit), the head, `base_merged`, the rating and reason, the model and the cost. Add this to the `rated` test's assertions.
 
 - [ ] **Step 5: Run the tests to make sure they pass, and typecheck.** The same test command, then `~/.local/bin/tmo 600 bun run check`. Expected: PASS, no type errors.
 
-- [ ] **Step 6: Commit.** `git commit -m "feat(approvals): module shell, verdict store and the approval-holds check"`
+- [ ] **Step 6: Commit.** `git commit -m "feat(approval-carry): module shell, verdict store and the approval-holds check"`
 
 ---
 
-### Task 4: merge queue, re-review requests, the dismiss action and the tuning report — start now
+### Task 4: merge queue, the dismiss action, the board page and the tuning report — start now
 
 **Files:**
-- Modify: `core/modules/approvals/src/{subscriber,evaluate,tools,worker}.ts`, `manifest.yaml`
-- Test: `core/modules/approvals/test/approvals.test.ts`
+- Modify: `core/modules/approval-carry/src/{subscriber,evaluate,tools,worker}.ts`, `manifest.yaml`
+- Test: `core/modules/approval-carry/test/approval-carry.test.ts`
 
 **Interfaces:**
-- Consumes: Task 3's `evaluate`, `verdicts`, `asked`; Task 1's `groupVerdict`.
+- Consumes: Task 3's `evaluate` and `verdicts`; Task 1's `groupVerdict`.
 - Produces:
-  - Connection `approvals` (`transport: worker`). Its tools:
-    - `read: [approvals_status, approvals_report]`.
-    - `write: [approvals_dismiss]`. A Board page `approvals` (`pages:`, like code review's, with `src/page.html`) shows each enabled repo's open PRs with their verdicts. It offers people the dismiss action and edits the `approvals` setting. Any agent the owner grants `approvals.approvals_dismiss` may use it. Draw a mockup and screenshot it before merge ([R:delivery.board-ui]). with `sends.approvals_dismiss: { none: "records a dismissal request in approvals' own store; its own subscriber dismisses through the checker App" }`.
-  - `approvals_dismiss { repo, number, head }`:
+  - Connection `approval_carry` (`transport: worker`). Its tools:
+    - `read: [approval_carry_status, approval_carry_report]`.
+    - `write: [approval_carry_dismiss]`, with `sends.approval_carry_dismiss: { none: "records a dismissal request in approval-carry's own store; its own subscriber dismisses through the checker App's gated write" }`.
+  - A Board page `approval-carry` (`pages:`, like code review's, with `src/page.html`) shows each enabled repo's open PRs with their verdicts and reasons. It offers people the dismiss action, which is the module's one action, and edits the `approval_carry` setting. Draw a mockup and screenshot it before merge ([R:delivery.board-ui]).
+  - `approval_carry_dismiss { repo, number, head }`:
     - Returns `{ requested: number[] }`, the uncovered review ids of the current failing enforce verdict at `head`.
     - Refuses in observe mode, and when the current verdict is not failing at that head.
-    - It appends `approvals.dismiss_requested`, which `on_dismiss` turns into one gated `checker_dismiss_review` per id (message: "AidenHQ's approval check can't carry this approval to the current head; a fresh review is needed") followed by one `checker_request_reviewers` for those reviewers.
-  - `approvals_status { repo, number }` returns the current verdict and its covers.
-  - `approvals_report { repo? }` returns, per rating in observe mode, the rating beside what the approver did next (`outcomes`: re-approved, changes requested, or none yet).
+    - It appends `approval_carry.dismiss_requested`, which `on_dismiss` turns into one gated `checker_dismiss_review` per id (message: "AidenHQ's approval check can't carry this approval to the current head; a fresh review is needed") followed by one `checker_request_reviewers` for those reviewers.
+  - `approval_carry_status { repo, number }` returns the current verdict and its covers.
+  - `approval_carry_report { repo? }` returns, per rating in observe mode, the rating beside what the approver did next (`outcomes`: re-approved, changes requested, or none yet).
 
 - [ ] **Step 1: Write the failing tests:**
   - `merge_group: success on the group commit only when every member PR holds a current pass at its queued head`:
@@ -345,24 +373,23 @@ core/modules/ship/{manifest.yaml, src/round.ts, src/codehost.ts, src/subscriber.
     - Both passing: `success`.
     - A member whose queued head differs from its verdict's head: `failure`.
   - `merge_group in observe → neutral on OBSERVE`.
-  - `a failing enforce verdict requests a re-review once per uncovered approval`: one `checker_request_reviewers` with `["maya"]`, and none on a repeat event or a later failing head with the same approval.
-  - `approvals_dismiss`:
+  - `approval_carry_dismiss`:
     - Refused in observe.
     - Refused when the verdict passes.
     - Otherwise yields `checker_dismiss_review` for exactly the uncovered ids, with `head`, then `checker_request_reviewers`.
-  - `a later review from the same reviewer is recorded in outcomes beside the rating` (`approvals_report` shows `re-approved`).
+  - `a later review from the same reviewer is recorded in outcomes beside the rating` (`approval_carry_report` shows `re-approved`).
 
-- [ ] **Step 2: Run them to make sure they fail.** `~/.local/bin/tmo 600 bun test modules/approvals/test/approvals.test.ts`. Expected: the new tests FAIL.
+- [ ] **Step 2: Run them to make sure they fail.** `~/.local/bin/tmo 600 bun test modules/approval-carry/test/approval-carry.test.ts`. Expected: the new tests FAIL.
 
 - [ ] **Step 3: Implement it.**
   - `on_github` handles `merge_group.checks_requested` with `groupVerdict` over the stored current verdicts.
-  - `evaluate` adds the re-review effect, keyed in `asked` by `(review_id, approved)`.
+  - The group verdict reads only the feed's `prs` list and the stored verdicts. Nothing here enqueues or merges: #3206 moves Ship's enqueue to GraphQL `enqueuePullRequest`, because `merge-async` is refused for Apps.
   - The tools are in `tools.ts`, registered in `worker.ts` like Ship's `DECLARED`.
   - `on_dismiss` re-reads the verdict and emits the gated calls.
 
 - [ ] **Step 4: Run the tests to make sure they pass.** Same command, then `bun run check`. Expected: PASS.
 
-- [ ] **Step 5: Commit.** `git commit -m "feat(approvals): merge queue verdicts, re-review requests and the dismiss action"`
+- [ ] **Step 5: Commit.** `git commit -m "feat(approval-carry): merge queue verdicts, the dismiss action and its board page"`
 
 ---
 
@@ -443,7 +470,7 @@ core/modules/ship/{manifest.yaml, src/round.ts, src/codehost.ts, src/subscriber.
 
 - [ ] **Step 3: Implement it.**
   - `checker.ts` exports `checkerReads: Record<string, Read>` and `checkerWrites: Record<string, Write>`, built with `read` / `write` from `src/tool.ts`. Every request is REST under `/repos/<repo>/…`.
-  - The merge-queue read is GraphQL (owner identity): `repository.mergeQueue(branch: $branch) { entries(first: 100) { nodes { position headCommit { oid } pullRequest { number headRefOid } } } }`. Read it each pass for the default branch only, through #3206's rate budget (`rate.ts`, tier `call`).
+  - The merge-queue read is GraphQL (owner identity): `repository.mergeQueue(branch: $branch) { entries(first: 100) { nodes { position headCommit { oid } pullRequest { number headRefOid } } } }`. Read it each pass for the default branch only, through #3206's rate budget (`rate.ts`, tier `call`). Nothing in this task uses `merge-async`; the queue is entered by #3206's GraphQL `enqueuePullRequest`.
 
 - [ ] **Step 4: Run the tests to make sure they pass.** Run the same tests and the whole github folder: `~/.local/bin/tmo 600 bun test modules/github/`, then `bun run check`. Expected: PASS.
 
@@ -463,12 +490,12 @@ core/modules/ship/{manifest.yaml, src/round.ts, src/codehost.ts, src/subscriber.
     - `Book` gains `carryHead: string | null`.
     - In `decide`, the optional update (`s.rebase === "behind"` ask) is skipped when `f.approved`.
   - `core/modules/ship/src/subscriber.ts`: `fixTask` names every fix in one body, and its marker joins the kinds. `round` handles `reapprove`.
-  - `core/modules/ship/manifest.yaml`: `calls.approvals: [approvals_dismiss]` (no `requires`).
+  - `core/modules/ship/manifest.yaml`: `calls.approval_carry: [approval_carry_dismiss]` (no `requires`).
 - Create: `core/modules/ship/migrations/000N_carry.sql` (the next number after #3206's `0003`): `alter table adoptions add column carry_head text`.
 - Test: `core/modules/ship/test/ship.test.ts`, `core/modules/ship/test/world.ts` (stand-in `pr_state` answers `approved` and the checks list).
 
 **Interfaces:**
-- Consumes: `pr_state.approved` (Task 6) and `approvals.approvals_dismiss { repo, number, head }` (Task 4).
+- Consumes: `pr_state.approved` (Task 6) and `approval_carry.approval_carry_dismiss { repo, number, head }` (Task 4).
 - Produces: nothing new for others.
 
 - [ ] **Step 1: Write the failing tests** in `ship.test.ts`:
@@ -477,9 +504,9 @@ core/modules/ship/{manifest.yaml, src/round.ts, src/codehost.ts, src/subscriber.
   - `a failing approval-holds is not CI work`:
     - No `pr_rerun` and no `ci` fix.
     - The first failure at a head files one `carry` fix ("redo the change since the approval as small as it can be").
-    - A failure at the next head (`carryHead` set) yields one `approvals.approvals_dismiss { repo, number, head }` call, and the PR held "needs a person's re-review".
+    - A failure at the next head (`carryHead` set) yields one `approval_carry.approval_carry_dismiss { repo, number, head }` call, and the PR held "needs a person's re-review".
   - `the observe context never makes work`: `aidenhq/approval-holds (observe)` neutral, with everything else green, merges as before.
-  - `ship loads and merges without the approvals module`: the world has no approvals stand-in, and the existing merge test passes.
+  - `ship loads and merges without the approval-carry module`: the world has no approval-carry stand-in, and the existing merge test passes.
 
 - [ ] **Step 2: Run them to make sure they fail.** `~/.local/bin/tmo 600 bun test modules/ship/test/ship.test.ts`. Expected: FAIL.
 
@@ -489,8 +516,9 @@ core/modules/ship/{manifest.yaml, src/round.ts, src/codehost.ts, src/subscriber.
     - A failed `aidenhq/approval-holds` is a red check, so the rule answers fail.
     - A pending one answers wait.
     - An absent one that the ruleset requires shows as GitHub's BLOCKED.
+  - The same holds for the queue path. Ship's enqueue is #3206's GraphQL `enqueuePullRequest` (not `merge-async`, which GitHub refuses for Apps), behind the same gated recheck. Nothing here adds a second enqueue path.
   - So `holds: "pending" | "absent"` needs no Ship route: `f.ready` is false and Ship idles. Add one assertion: no `pr_merge` while `holds === "fail"`.
-  - `reapprove` returns a `call` effect `{ connection: "approvals", tool: "approvals_dismiss", args: { repo, number, head } }` and sets `state = 'held'` with that reason. Ship's existing hold notice reaches the owner's channel.
+  - `reapprove` returns a `call` effect `{ connection: "approval_carry", tool: "approval_carry_dismiss", args: { repo, number, head } }` and sets `state = 'held'` with that reason. Ship's existing hold notice reaches the owner's channel.
 
 - [ ] **Step 4: Run the tests to make sure they pass.** `~/.local/bin/tmo 600 bun test modules/ship/`, then `bun run check`. Expected: PASS.
 
@@ -501,14 +529,14 @@ core/modules/ship/{manifest.yaml, src/round.ts, src/codehost.ts, src/subscriber.
 ### Task 8: docs — setup guide and New installs
 
 **Files:**
-- Create: `core/modules/approvals/README.md`
-- Modify: `core/AGENTS.md` (one bullet on approvals: decide.ts, the judge check, `github_checker`), `docs/modules.md` (one row), `core/modules/github/manifest.yaml` (the `checker-app` setup flow label text, if Task 6 left it terse).
+- Create: `core/modules/approval-carry/README.md`
+- Modify: `core/AGENTS.md` (one bullet on approval-carry: decide.ts, the judge check, `github_checker`), `docs/modules.md` (one row), `core/modules/github/manifest.yaml` (the `checker-app` setup flow label text, if Task 6 left it terse).
 
 - [ ] **Step 1: Write `README.md`** with these sections, using the spec's wording:
   1. **What it does.**
   2. **Prerequisite:** the repo must already be covered by the install's GitHub App, because the kernel lays the judge's trees with it, and `checks.run` needs the repo in the install's scope.
   3. **Create the checker App:** permissions checks:write, pull_requests:write, contents:read, metadata:read. Install it on the repo, and paste its id and key through the github module's `checker-app` setup flow.
-  4. **Enable observe** for one repo (setting `approvals`). Read `approvals_report` before switching.
+  4. **Enable observe** for one repo (setting `approval_carry`). Read `approval_carry_report` before switching.
   5. **The ruleset change** (spec §7, verbatim): turn off "dismiss stale approvals" and "require approval of the most recent reviewable push"; require `aidenhq/approval-holds` with the checker App as its source; keep everything else. The App needs the repo's review-dismissal grant (Final fix 2).
   6. **Switch to enforce.**
   7. **Teardown order:** stop requiring the check, then turn the module off, then remove the App (fail-closed).
@@ -516,7 +544,7 @@ core/modules/ship/{manifest.yaml, src/round.ts, src/codehost.ts, src/subscriber.
 
 - [ ] **Step 2: Verify.** `~/.local/bin/tmo 600 bun test test/flows/module-tool-names.test.ts`, which fails when a doc or handbook names a tool nobody is offered. Then `bun run test:modules`. Expected: PASS.
 
-- [ ] **Step 3: Commit.** `git commit -m "docs(approvals): setup guide, ruleset change, teardown order and new installs"`
+- [ ] **Step 3: Commit.** `git commit -m "docs(approval-carry): setup guide, ruleset change, teardown order and new installs"`
 
 ---
 
@@ -526,7 +554,7 @@ Run on a sandbox repo under the agents org, with the bpn-api ruleset copied, the
 
 - [ ] Same-name check from another identity (a status or check named `aidenhq/approval-holds` posted by the install App or a PAT): the ruleset does not count it.
 - [ ] Dismiss-stale and last-push toggles off, with mixed-age approvals (one at the head, one older): both are covered or rated as expected.
-- [ ] `approvals_dismiss` dismisses only the uncovered reviews through the checker App. GitHub's count and code-owner rules then ask for a fresh approval.
+- [ ] `approval_carry_dismiss` dismisses only the uncovered reviews through the checker App. GitHub's count and code-owner rules then ask for a fresh approval.
 - [ ] Merge queue: two queued PRs get `success` on each group commit. After a queue rebuild the new group commits are reported, and an entry whose head has no current pass gets `failure`.
 - [ ] A force-push and a retarget each fail without a judge run.
 - [ ] Conflict repair, migration renumber, CI fix and required-thread fix, each end to end: approval carried, PR merged with no second human step.
@@ -535,9 +563,11 @@ Run on a sandbox repo under the agents org, with the bpn-api ruleset copied, the
 
 ---
 
-## Open questions (would change the plan)
+## Designer's calls folded in (2026-12-07)
 
-1. **Module name.** "approvals" already names the owner's approval cards (the board's `#/approvals`, the MCP `approvals` tool, `docs/design/approvals.md`). A name like `approval-holds` avoids the collision. The plan keeps the spec's name.
-2. **Requests after dismissal.** Spec Final fix 2 says to request "whoever GitHub's count and code-owner rules still require". The plan re-requests the dismissed approvers, because GitHub's own rules then decide what is still needed. Computing code owners ourselves would add a CODEOWNERS parser.
-3. **Re-review timing.** §3 requests a re-review on any failing verdict, while Final fix 2 keeps approvals intact during Ship's retry. The plan requests once per uncovered approval at its first failure, which is a notification and not a dismissal.
-4. **Model cost.** No module-readable cost was found on `checks.result`; the plan records it when exposed, else null.
+- **Module name:** `approval-carry` ("Approval carry-forward"). The check contexts are unchanged.
+- **No automatic pings.** A failure is recorded and shown on the check. `approval_carry_dismiss` is the only action, and it dismisses and requests re-review from those approvers. Ship calls it after its smaller retry fails; a person uses it from the board page.
+- **The judge reads its full context through tools** (Task 2b serves the context file uncapped).
+- **The model default** is code review's default, set per repo.
+- **Accepted limits** are in the spec: the polled feed (up to 5 minutes for a dismissal or base change on an unchanged head), cost recorded as null, and both Apps installed.
+- **The queue path** uses #3206's GraphQL `enqueuePullRequest`; nothing assumes `merge-async`.

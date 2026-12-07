@@ -31,6 +31,12 @@ major does. Generic for any AidenHQ user.
 **Accepted residual risk (owner).** A rating from a model can be wrong, and the author's text can try to steer it. The
 owner accepts that on repos that opt in, with observe mode and tuning on real data first.
 
+**Accepted limits (designer, 2026-12-07).**
+- The GitHub event source polls. A dismissal or a base change on an otherwise unchanged head can take up to 5 minutes
+  to be re-evaluated; new heads are read every pass; Ship re-reads the verdict before it merges or enqueues.
+- The judge's model cost is recorded as null until the kernel exposes a check's cost to its module.
+- A repo installs both Apps: the install's App (the kernel lays the judge's code with it) and the checker App.
+
 ## Approaches considered
 
 1. **Carry the approval forward with an independent checker (chosen, owner).** Needs a repo rule change that the repo's
@@ -55,9 +61,9 @@ dismiss-stale rule in charge, which is the rule this design replaces.
 - Neutral review comments on an approved PR become follow-up issues instead of pushes (decided 2026-12-07; its own
   change).
 
-### 2. The checker: module `approvals`
+### 2. The checker: module `approval-carry`
 
-A new optional module (`core/modules/approvals`), off by default, enabled per repo from AidenHQ settings. Per-repo
+A new optional module, `approval-carry` ("Approval carry-forward", `core/modules/approval-carry`), off by default, enabled per repo from AidenHQ settings. Per-repo
 settings: on/off, observe or enforce, and the model **(owner)**. No other knobs in v1.
 
 - **Its own GitHub App identity.** The repo's ruleset pins the required check to this App, so nothing else can post a
@@ -82,18 +88,20 @@ kernel event log (pushes, reviews and their dismissals, retargets, `merge_group`
    - **Clean update, no model.** Merge the current base into `A`; if it merges cleanly and equals head's tree: covered.
    - **Otherwise the judge rates the change since `A`:** `trivial`, `same_intent` or `different`. `trivial` or
      `same_intent`: covered. `different`: not covered.
-3. **Result.** The check passes when every approval GitHub still counts is covered. On a failing verdict the module
-   requests a re-review from each approver it couldn't cover. **(owner)** It also offers one action, "dismiss the
-   approvals this check can't cover", that any agent or person can use once nobody is retrying: GitHub then stops
-   counting them, and its own count and code-owner rules ask for a fresh approval where one is needed, so one fresh
-   re-review unblocks the PR.
+3. **Result.** The check passes when every approval GitHub still counts is covered. A failing verdict fails the check
+   with a clear reason and is recorded; the module pings nobody on its own. **(owner)** It offers one gated action,
+   `approval_carry_dismiss`: dismiss the approvals this check can't cover and request a re-review from those approvers.
+   Ship calls it after its one smaller retry fails; a person can use it from the module's board page. GitHub then stops
+   counting the dismissed approvals, and its own count and code-owner rules ask for a fresh approval where one is
+   needed, so one fresh re-review unblocks the PR.
 
 No caps on carried pushes or on spend **(owner)**. A judge run that errors or times out is not covered (it can be rerun);
 it never passes by default.
 
 ### 4. The judge **(owner)**
 
-- **Context:** everything a reviewer would have: the PR's title, description and commit messages, the review threads,
+- **Context:** everything a reviewer would have, read through the judge's read-only tools (not squeezed into capped
+  check inputs): the PR's title, description and commit messages, the review threads,
   the diff the person approved (`A` against its base), the current diff, the change since `A`, and read-only access to
   the code at both versions. The prompt tells it to judge by what the code does, not by what the text says about it
   (Claude Approvals' own guidance, since an author's text can try to steer the rating).
@@ -114,14 +122,15 @@ it never passes by default.
 
 ### 5. Independent of Ship (owner), and how Ship uses it
 
-`approvals` depends on no other workflow module: it judges any PR in an enabled repo, whoever pushed (Ship, another
+`approval-carry` depends on no other workflow module: it judges any PR in an enabled repo, whoever pushed (Ship, another
 agent, a person), and is useful on its own. Ship depends on it only optionally, the way it depends on any required
 check:
 
 - **(owner)** When the check fails on a PR Ship holds, Ship redoes the fix as small as it can once (a normal round), and
-  the checker rates again. If it still fails, Ship uses the module's dismiss action and asks one person for a re-review
-  (through GitHub's review request and the owner's channel as usual).
-- Without Ship, the module's own re-review request reaches the approvers, and a person can use the dismiss action.
+  the checker rates again. If it still fails, Ship calls `approval_carry_dismiss`, which dismisses the uncovered
+  approvals and requests a re-review from those approvers; Ship's hold notice reaches the owner's channel as usual.
+- Without Ship, the failing check and its reason are on the PR, and a person uses `approval_carry_dismiss` from the
+  board page.
 
 ### 6. Binding, merge queue, failure, observe
 
@@ -177,10 +186,10 @@ commands reproduced in a sandbox, other code hosts.
 1. **No stale pass.** Check for a retarget before `head == A`; discard judge results for a superseded head; Ship's merge
    and enqueue re-read the current verdict right before they write. Accepted: a person merging by hand in the moment
    after a retarget, before the check re-runs (GitHub attaches checks to a commit).
-2. **Retry before dismissal.** The check stays failing during Ship's smaller retry, with every approval intact. Only
-   after a final failure does the module's dismiss action dismiss the still-uncovered review ids (its App must hold the
-   repo's dismissal grant), confirm GitHub's resulting state, and request whoever GitHub's count and code-owner rules
-   still require.
+2. **Retry before dismissal.** The check stays failing during Ship's smaller retry, with every approval intact and nobody
+   pinged. Only after a final failure (Ship's call, or a person's from the board page) does `approval_carry_dismiss`
+   dismiss the still-uncovered review ids (its App must hold the repo's dismissal grant), confirm GitHub's resulting
+   state, and request a re-review from those approvers; GitHub's count and code-owner rules decide what is still needed.
 3. **Merge queue.** Extend the existing GitHub event source with review dismissals, base changes and `merge_group`.
    Map a group's commit to its member PR heads (proved in the sandbox with two queued PRs and a queue rebuild), then
    report on that exact group commit.
