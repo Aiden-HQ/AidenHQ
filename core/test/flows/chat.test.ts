@@ -233,6 +233,26 @@ test("a held chat write the owner approves is sent by its self-task", async () =
   expect((await w.comments(chat)).filter((c) => c.kind === "notice" && c.body.includes("Posted after")).length).toBe(1);
 });
 
+test("an engineer's self-task that sends the owner-approved write may report it without another call", async () => {
+  const executor: Executor = { execute: async () => ({ outcome: "delivered", result: { ok: true } }) };
+  w = await loopWorld({ executor, gate: async () => "escalate" });
+  const { agent, chat } = await chatAgent(w);
+  await w.tool(agent, "code", "code_session");
+  await w.tool(agent, "slack", "post", { access: "write" });
+  w.replyAs(agent, { events: calls(call("s1", "slack__post", { q: "hello" })) }, { events: answer("That post waits on your approval.") });
+  await say(w, chat, "post hello");
+  await w.settled(chat, 2);
+  const dec = (await w.q("select id, digest, task_id from core.decisions where workspace_id = $1", [w.ws]))[0];
+  const self = TaskId.parse(dec?.task_id);
+  w.replyAs(agent, { events: answer("Posted after your approval.") });
+  const user = w.ownerId;
+  await w.tx((x) => w?.core.writes.decide(x.tx, x.ws, String(dec?.id), { digest: String(dec?.digest), decision: "approve", by: { user }, via: "board" }) ?? Promise.resolve(undefined));
+  await w.settled(self);
+  const said = [...(await w.comments(self)), ...(await w.comments(chat))].map((c) => c.body);
+  expect(said.some((b) => b.includes("Posted after your approval."))).toBe(true);
+  expect(said.some((b) => b.includes("Stopped before finishing"))).toBe(false);
+});
+
 test("an owner-key comment as the newest owner input keeps the reply off the channel ", async () => {
   w = await loopWorld();
   const { agent, chat } = await chatAgent(w);

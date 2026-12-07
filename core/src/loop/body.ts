@@ -122,6 +122,8 @@ export function createBody(d: BodyDeps): AttemptBody {
       const ctx = await store.tx((tx) => readContext(tx, a));
       const input: Item[] = [...ctx.input];
 
+      // Whether a tool other than the run's own status calls went through (a resumed approved write counts), for the engineer's no-work check.
+      let worked = false;
       // A self-task holding a write the owner approved sends that same write, then reports the outcome. A send whose
       // delivery is unknown stays held here: the turn ends, and the owner's word on it is the next input.
       for (const n of a.inputs) {
@@ -129,6 +131,7 @@ export function createBody(d: BodyDeps): AttemptBody {
         if (!made.success) continue;
         const r = await beating(a, d.heartbeatMs, d.log, () => a.tool(`resume:${made.data.write}`, { resume: made.data.write }));
         if (r.kind === "refused" && r.code === "delivery_unknown") return {};
+        if (r.kind === "ok" || r.kind === "unknown") worked = true;
         input.push(user(`The owner approved the held write ${made.data.write}. Its result:\n${fence(resultText(r, { connection: "write", tool: "result", fenced: false }), "write result")}`));
       }
 
@@ -206,9 +209,8 @@ export function createBody(d: BodyDeps): AttemptBody {
       let m = 0;
       let fixes = 0;
       let judged = 0;
-      // Whether a tool other than the run's own status calls ran, and how often a plan-line-only reply was sent back.
+      // How often a plan-line-only reply was sent back.
       const engineer = offered.some(isCodeSession);
-      let worked = false;
       let nudged = 0;
       let label = `m${++m}`;
       for (;;) {
