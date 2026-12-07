@@ -19,8 +19,9 @@ import type { ToolCall, ToolResult } from "../writes/index.ts";
 
 type NoticeKind = (typeof NOTICE_KINDS)[number];
 type Notice = OwnerNotice & { source: string; task?: TaskId };
-/** A channel module's notice transport: its connection's declared `channel.send` tool. */
-export type Channel = { module: string; connection: string; tool: string; silent: boolean };
+/** A channel module's notice transport: its connection's declared `channel.send` tool, and its optional `typing` and
+ *  `unpaired` tools. */
+export type Channel = { module: string; connection: string; tool: string; silent: boolean; typing?: string; unpaired?: string };
 /** A notice transport, and whether its connection can send now. */
 type Live = Channel & { up: boolean };
 type SystemWrite = (ws: WorkspaceId, w: ToolCall & { run: string; name: string; claim?: string }) => Promise<ToolResult>;
@@ -43,6 +44,9 @@ type Deps = {
 };
 
 const DEDUPE_MS = 10 * 60_000;
+const HOUR_MS = 3_600_000;
+const MINUTE_MS = 60_000;
+const UNPAIRED_PER_MINUTE = 5;
 // Longer than any channel's send can take, so a pass that still holds its notice is never taken for dead.
 // Longer than the executor's 10-minute plan deadline, so a live send is never taken for a dead pass's.
 const LEASE_MS = 12 * 60_000;
@@ -140,10 +144,52 @@ export function createNotices(d: Deps) {
     );
   }
 
+  // A channel's own small sends the log asks for, each once (keyed by its event): "typing…" when a chat run starts on
+  // the owner's word from that connection, and the private line for a chat that isn't the owner's. They go one at a
+  // time on their own path after the intake commits, never holding up the notice queue; a failure is logged and never
+  // retried (both are cosmetic).
+  type Chore = { connection: string; tool: string; args: Record<string, unknown>; run: string; chat?: string };
+  const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+  function choresOf(rows: { kind: string; source: string; sourceId: string; actor: { kind: string; connection?: string }; body: unknown }[], all: Channel[]): Chore[] {
+    return rows.flatMap((e) => {
+      const body = isRecord(e.body) ? e.body : {};
+      if (e.kind === "chat.working" && e.source === "core") {
+        const c = all.find((x) => x.connection === body.connection && x.typing);
+        return c?.typing ? [{ connection: c.connection, tool: c.typing, args: {}, run: `typing:${e.sourceId}` }] : [];
+      }
+      if (e.kind === "unpaired" && e.actor.kind === "connector" && typeof body.resource === "string") {
+        const c = all.find((x) => x.connection === e.actor.connection && x.unpaired);
+        return c?.unpaired ? [{ connection: c.connection, tool: c.unpaired, args: { chat_id: body.resource }, run: `unpaired:${e.source}:${e.sourceId}`, chat: body.resource }] : [];
+      }
+      return [];
+    });
+  }
+  // The private line goes to a chat once an hour, and to a few chats a minute per connection, in this kernel's memory.
+  const told = new Map<string, number>();
+  const recent = new Map<string, number[]>();
+  const allowUnpaired = (connection: string, chat: string, at: number): boolean => {
+    for (const [k, t] of told) if (at - t >= HOUR_MS) told.delete(k);
+    const last = (recent.get(connection) ?? []).filter((t) => at - t < MINUTE_MS);
+    if (told.has(`${connection}\n${chat}`) || last.length >= UNPAIRED_PER_MINUTE) return false;
+    told.set(`${connection}\n${chat}`, at);
+    recent.set(connection, [...last, at]);
+    return true;
+  };
+  let chores: Promise<void> = Promise.resolve();
+  const sendChores = (list: Chore[]) => {
+    chores = chores.then(async () => {
+      for (const c of list) {
+        const r = await d.systemWrite(d.ws, { connection: c.connection, tool: c.tool, args: c.args, run: c.run, name: "send", claim: c.run }).catch((err: unknown) => ({ kind: "failed" as const, error: String(err) }));
+        if (r.kind !== "ok") console.error(`notify: ${c.connection} ${c.tool} (${c.run}) did not go: ${JSON.stringify(r).slice(0, 300)}`);
+      }
+    });
+  };
+
   // Follows the log from its own cursor, in the cursor's transaction: each `notice.owner` event becomes a notice, and
   // each message from the owner (attested by its connection) marks the channel module they last wrote from.
   async function intake(): Promise<boolean> {
-    return d.store.tx(async (tx) => {
+    const found: Chore[] = [];
+    const more = await d.store.tx(async (tx) => {
       await tx.query("insert into core.notice_cursor (workspace_id) values ($1) on conflict do nothing", [d.ws]);
       const locked = await tx.query("select position, last_channel from core.notice_cursor where workspace_id = $1 for update skip locked", [d.ws]);
       if (!locked.rowCount) return false;
@@ -151,6 +197,7 @@ export function createNotices(d: Deps) {
       const { rows, gap, prunedThrough } = await read(tx, d.ws, Cursor.parse(locked.rows[0]?.position), { limit: BATCH });
       // Every channel is kept in the notice's order, connected now or not: one that comes back later still gets it.
       const all = await d.channels();
+      found.push(...choresOf(rows, all));
       if (gap) console.error(`notify: events up to ${prunedThrough} were pruned before the notice intake read them`);
       for (const e of rows) {
         if (e.actor.kind === "connector" && e.actor.attestedOwner) last = d.moduleOf(e.actor.connection) ?? last;
@@ -166,6 +213,11 @@ export function createNotices(d: Deps) {
       if (to !== undefined) await tx.query("update core.notice_cursor set position = $2, last_channel = $3 where workspace_id = $1", [d.ws, to.toString(), last]);
       return rows.length === BATCH;
     });
+    // Only what a committed intake read.
+    const at = now().getTime();
+    const go = found.filter((c) => c.chat === undefined || allowUnpaired(c.connection, c.chat, at));
+    if (go.length) sendChores(go);
+    return more;
   }
 
   // Once a day at 9:00 owner-local, the routine notices held since the last digest go as one or more digest notices

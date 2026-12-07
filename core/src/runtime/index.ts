@@ -317,7 +317,7 @@ export async function startCore(
   }
   const channels = (): Channel[] =>
     host
-      ? [...host.registry.modules.values()].flatMap((m) => Object.entries(m.manifest.connections ?? {}).flatMap(([connection, c]) => (c.channel ? [{ module: m.name, connection, tool: c.channel.send, silent: c.channel.silent === true }] : [])))
+      ? [...host.registry.modules.values()].flatMap((m) => Object.entries(m.manifest.connections ?? {}).flatMap(([connection, c]) => (c.channel ? [{ module: m.name, connection, tool: c.channel.send, silent: c.channel.silent === true, ...(c.channel.typing ? { typing: c.channel.typing } : {}), ...(c.channel.unpaired ? { unpaired: c.channel.unpaired } : {}) }] : [])))
       : (deps.notices?.channels ?? []);
   // The runner runs wherever sources can load, even with none loaded yet: a module the owner turns on live brings its own.
   const runSources = srcCfg;
@@ -334,11 +334,17 @@ export async function startCore(
     const src = [...sourceList.values()].find((x) => x.connection === connection && x.summon);
     return src?.summon ? { src, react: src.summon.react } : undefined;
   };
-  // Kernel receipts: the caller's, each source's summon reaction and every channel's notice transport.
-  const systemTools = [
+  // Kernel receipts: the caller's, each source's summon reaction and every channel's notice transport, typing and
+  // unpaired line.
+  // The summon reactions are this start's (a module reload keeps them); the channels' are read at each write, so a
+  // channel turned on live can send.
+  const startReceipts = [
     ...(deps.systemTools ?? []),
     ...[...sourceList.values()].flatMap((x) => (x.summon?.react ? [{ connection: x.connection, tool: x.summon.react }] : [])),
-    ...channels().map((c) => ({ connection: c.connection, tool: c.tool })),
+  ];
+  const systemTools = () => [
+    ...startReceipts,
+    ...channels().flatMap((c) => [c.tool, c.typing, c.unpaired].flatMap((tool) => (tool ? [{ connection: c.connection, tool }] : []))),
   ];
   const summonCheck: SourceCalls["summonCheck"] = runSources ? (...a) => runSources.calls.summonCheck(...a) : async () => {
     throw new Error("no source runs in this build");
@@ -359,7 +365,7 @@ export async function startCore(
         gate: deps.gate ?? settings.gate,
         route: settings.route,
         ports: tools,
-        ...(systemTools.length ? { systemTools } : {}),
+        systemTools,
         authorize: async (tx, ref, call) => authorize(tx, ref, call, await limits(tx, ref.ws)),
         authorizeAgent: async (tx, ws, by, call, authority) => authorizeAgent(tx, ws, by, call, authority, await limits(tx, ws)),
         signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE),
@@ -487,7 +493,7 @@ export async function startCore(
     for (const l of await hostSources(host, schemaDeps, host.registry.ws, changed)) {
       const { summon, ...rest } = l;
       // A reaction-less summon needs no receipt; a reaction must be one of this start's.
-      const receipt = summon && reactionAllowed(host, l) && (summon.react === undefined || systemTools.some((t) => t.connection === l.connection && t.tool === summon.react));
+      const receipt = summon && reactionAllowed(host, l) && (summon.react === undefined || startReceipts.some((t) => t.connection === l.connection && t.tool === summon.react));
       const src = receipt ? l : rest;
       sourceList.set(l.decl.name, src);
       added.push(src);

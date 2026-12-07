@@ -412,7 +412,7 @@ test("a reply speaks only for an attested owner's event and only to the wait it 
     await s.post({ id: "s1", text: "stale", owner: true });
     await drained(s, sub);
     const refused = await s.w.q("select why from core.dispositions where outcome = 'refused' order by at");
-    expect(refused.map((r) => String(r.why))).toEqual([expect.stringContaining("does not carry the owner's authority"), expect.stringContaining("no longer waits on o:reply:old")]);
+    expect(refused.map((r) => String(r.why))).toEqual([expect.stringContaining("does not carry the owner's authority"), expect.stringContaining("waits on the owner's answer to another question")]);
     expect(await s.w.q("select 1 from core.comments where task_id = $1", [task])).toEqual([]);
     // A module that does not own the connection cannot reply, even for the owner's own message.
     const reader = await s.w.agent("reader", false, "other");
@@ -443,11 +443,17 @@ test("a reply speaks only for an attested owner's event and only to the wait it 
       ["watcher", "applied", String(await s.position("o1"))],
     ]);
     expect(outcomes.every((o) => o.actor.kind === "system")).toBe(true);
-    expect(outcomes[1]?.body.why).toContain("no longer waits on o:reply:old");
+    expect(outcomes[1]?.body.why).toContain("another question");
+    // The owner hears where they wrote that the stale answer did not land.
+    expect((await s.w.q("select body->>'text' as text from events.log where kind = 'notice.owner'")).map((r) => r.text)).toEqual([expect.stringContaining("didn't reach its task")]);
     // The owner replaying the event whose reply landed adds no second reply and no second receipt.
     expect(await s.w.core.subscriptions.replay(s.w.ws, sub, await s.position("o1"), s.w.owner)).toBeUndefined();
     expect((await s.w.q("select 1 from core.comments where task_id = $1", [task])).length).toBe(1);
     expect((await s.w.q("select 1 from events.log where kind = 'reply.outcome'")).length).toBe(4);
+    // Once nothing waits, a reply to the old question still reaches its task, as the owner's word.
+    await s.post({ id: "s2", text: "stale", owner: true });
+    await drained(s, sub);
+    expect((await s.w.q("select 1 from core.comments where task_id = $1", [task])).length).toBe(2);
   }));
 
 test("an unbound reply never answers a pending question, and its receipt reaches only its own module", () =>
@@ -473,7 +479,7 @@ test("an unbound reply never answers a pending question, and its receipt reaches
     await drained(s, otherSub);
     await drained(s, receiptsSub);
     expect(await s.w.q("select 1 from core.comments where task_id = $1 and kind = 'comment'", [task])).toEqual([]);
-    expect((await s.w.q("select body from events.log where kind = 'reply.outcome'"))[0]?.body).toMatchObject({ outcome: "refused", why: expect.stringContaining("does not name") });
+    expect((await s.w.q("select body from events.log where kind = 'reply.outcome'"))[0]?.body).toMatchObject({ outcome: "refused", why: expect.stringContaining("another question") });
     expect(seen.on_chat).toEqual(["message"]);
     expect(seen.receipts).toEqual(["reply.outcome"]);
     expect(seen.notes).toEqual([]);
