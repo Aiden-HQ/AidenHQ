@@ -327,7 +327,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   // `turnsBefore`: for each unanswered read, the model turns that existed when it was answered (the turn that asked for it
   // among them), so a later turn is told from one decided in the same step.
   // On the Codex runtime, its calls as the box made them (`calls`, with what was unanswered before each) and its shell's answers.
-  const current: { tape: TapeCall[]; uses: Map<string, number>; writes: Recorded[]; misses: string[]; unanswered: Unanswered[]; turnsBefore: Set<string>[]; started: Date; batch: Batch; calls: string[]; marked: Marked[]; shell: { served: number; skill: number; missed: number } } = { tape: [], uses: new Map(), writes: [], misses: [], unanswered: [], turnsBefore: [], started: new Date(), batch: [], calls: [], marked: [], shell: { served: 0, skill: 0, missed: 0 } };
+  const current: { tape: TapeCall[]; uses: Map<string, number>; writes: Recorded[]; misses: string[]; unanswered: Unanswered[]; turnsBefore: Set<string>[]; started: Date; batch: Batch; calls: string[]; marked: Marked[]; shell: { served: number; skill: number; missed: number }; skills: Set<string> } = { tape: [], uses: new Map(), writes: [], misses: [], unanswered: [], turnsBefore: [], started: new Date(), batch: [], calls: [], marked: [], shell: { served: 0, skill: 0, missed: 0 }, skills: new Set() };
   const unanswered = async (tool: string, why: string) => {
     current.unanswered.push({ at: Date.now(), tool, why });
     // Only this case's turns: those since it started.
@@ -441,7 +441,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   const box = d.codex ? await d.codex.world(d.models).catch(async (e: unknown) => Promise.reject(await db.drop().then(() => e))) : undefined;
   const shell = tapeShell({
     tape: () => current.tape,
-    skills: () => d.skills,
+    skills: () => new Map([...d.skills].filter(([id]) => current.skills.has(id))),
     miss: async (cmd) => {
       current.misses.push("shell");
       await unanswered(`shell ${cmd.replace(/\s+/g, " ").slice(0, 60)}`, "not_recorded");
@@ -653,6 +653,8 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     current.calls = [];
     current.marked = [];
     current.shell = { served: 0, skill: 0, missed: 0 };
+    // The skills the agent's box holds: its own, as seeded for this case.
+    current.skills = new Set(z.array(z.string()).parse((await q("select skills from core.agents where id = $1", [replayed.id]))[0]?.skills ?? []));
     o.clock.at = c.at;
     const stubs = await seed(c);
     await profile(c.profile);

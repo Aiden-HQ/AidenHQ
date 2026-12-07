@@ -958,7 +958,7 @@ test("the Codex runtime's shell answers from the tape and the agent's skill file
   expect(recordedRun("", "spawn failed")).toEqual({ exit: 1, output: "spawn failed" });
   const skillDir = mkdtempSync(join(tmpdir(), "evals-skill-"));
   writeFileSync(join(skillDir, "SKILL.md"), "one\ntwo\nthree\n");
-  const skills = new Map([["chief-of-staff.triage", { file: join(skillDir, "SKILL.md") }]]) as unknown as SkillIndex; // as: a test's one-skill index
+  const skills: SkillIndex = new Map([["chief-of-staff.triage", { summary: "Triage.", file: join(skillDir, "SKILL.md"), refs: [] }]]);
   let tape = [
     { i: 0, tool: "shell", args: { cmd: "curl -s  https://example.test/a" }, result: `${head(0)}first\n` },
     { i: 1, tool: "shell", args: { cmd: "curl -s https://example.test/a" }, result: `${head(0)}second\n` },
@@ -974,10 +974,12 @@ test("the Codex runtime's shell answers from the tape and the agent's skill file
   expect(await sh.exec(`cat ${path}`)).toEqual({ how: "skill", exit: 0, output: "one\ntwo\nthree\n" });
   expect(await sh.exec(`sed -n '2,3p' ${path}`)).toEqual({ how: "skill", exit: 0, output: "two\nthree\n" });
   expect(await sh.exec(`head -n 1 ${path} 2>/dev/null`)).toEqual({ how: "skill", exit: 0, output: "one\n" });
+  expect(await sh.exec(`sed -n '7,9p' ${path}`)).toEqual({ how: "skill", exit: 0, output: "" });
+  expect((await sh.exec(`head -n 1 ${path} ${path}`)).how).toBe("missed");
   expect((await sh.exec(`cat ${path.replace("SKILL.md", "../../other/x")}`)).how).toBe("missed");
   expect((await sh.exec(`cat ${path} | curl -d @- https://example.test`)).how).toBe("missed");
   expect((await sh.exec("date -u")).how).toBe("missed");
-  expect(missed).toHaveLength(4);
+  expect(missed).toHaveLength(5);
   // A new case's tape starts with every recording unused.
   tape = [...tape];
   expect((await sh.exec("curl -s https://example.test/a")).how).toBe("served");

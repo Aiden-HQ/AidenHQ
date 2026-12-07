@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import type { SkillIndex } from "../src/loop/index.ts";
 import type { TapeCall } from "./cases.ts";
@@ -26,7 +26,8 @@ export function recordedRun(result: string, error?: string): { exit: number; out
 }
 
 const SKILL_FILE = /\/skills\/([^/]+)\/(.+)$/;
-/** One read of skill files, as one simple command: `cat f…`, `sed -n 'a,bp' f…` or `head -n N f…` (redirects aside). */
+/** One read of skill files, as one simple command: `cat f…`, `sed -n 'a,bp' f` or `head -n N f` (redirects aside). Only the
+ * agent's own skills, as its box holds them: a path through a link is not one. */
 function skillRead(cmd: string, skills: SkillIndex): string | undefined {
   const all = commands(cmd);
   const [head = "", ...rest] = all.length === 1 ? (all[0] ?? []) : [];
@@ -36,18 +37,20 @@ function skillRead(cmd: string, skills: SkillIndex): string | undefined {
   if (head === "sed" && rest[0] === "-n" && range) [lines, files] = [[Number(range[1]), Number(range[2])], rest.slice(2)];
   else if (head === "head" && rest[0] === "-n" && /^\d+$/.test(rest[1] ?? "")) [lines, files] = [[1, Number(rest[1])], rest.slice(2)];
   else if (head !== "cat") return undefined;
-  if (!files.length || files.some((f) => f.startsWith("-"))) return undefined;
+  if (!files.length || (head !== "cat" && files.length > 1) || files.some((f) => f.startsWith("-"))) return undefined;
   const texts = files.map((f) => {
     const m = SKILL_FILE.exec(normalize(f));
     const skill = m?.[1] ? skills.get(m[1]) : undefined;
     if (!skill || !m?.[2]) return undefined;
-    const root = dirname(skill.file);
+    const root = realpathSync(dirname(skill.file));
     const file = normalize(join(root, m[2]));
-    return file.startsWith(`${root}/`) && existsSync(file) && statSync(file).isFile() ? readFileSync(file, "utf8") : undefined;
+    return existsSync(file) && realpathSync(file) === file && file.startsWith(`${root}/`) && statSync(file).isFile() ? readFileSync(file, "utf8") : undefined;
   });
   if (texts.some((t) => t === undefined)) return undefined;
   const text = texts.join("");
-  return head === "cat" ? text : `${text.split("\n").slice(lines[0] - 1, lines[1]).join("\n")}\n`;
+  if (head === "cat") return text;
+  const picked = text.replace(/\n$/, "").split("\n").slice(lines[0] - 1, lines[1]);
+  return picked.length ? `${picked.join("\n")}\n` : "";
 }
 
 /** One world's shell: `tape` is read at each command, so a world serving case after case swaps it under the same shell. */
