@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AppResponse, AppRun, type AppPort, type AppSpec, AppStatus, appRunId } from "../../launcher/protocol.ts";
+import { AppRequestRefused, AppResponse, AppRun, type AppPort, type AppSpec, AppStatus, appRunId } from "../../launcher/protocol.ts";
 
 // The launcher's implementation of the apps platform's deploy port, over its control API.
 export function launcherApps(o: { url: string; key: string }): AppPort {
@@ -31,9 +31,11 @@ export function launcherApps(o: { url: string; key: string }): AppPort {
       return AppRun.parse(r);
     },
     async request(name, gen, request) {
-      const r = await call(`/runs/${appRunId(name)}/request`, { method: "POST", body: JSON.stringify({ gen, request }) });
-      if (r === undefined) throw new Error(`app ${name} has no run to send to`);
-      return AppResponse.parse(r);
+      const r = await fetch(`${o.url}/runs/${appRunId(name)}/request`, { method: "POST", body: JSON.stringify({ gen, request }), headers: { authorization: `Bearer ${o.key}`, "content-type": "application/json" }, signal: AbortSignal.timeout(5 * 60_000) });
+      // Refused before sending (no such run, another generation, a bad request): the app never saw it.
+      if ([400, 404, 409].includes(r.status)) throw new AppRequestRefused(`the launcher didn't send it (${r.status}): ${(await r.text()).slice(0, 500)}`);
+      if (!r.ok) throw new Error(`the launcher's request to ${name} failed (${r.status}): ${(await r.text()).slice(0, 500)}`);
+      return AppResponse.parse(await r.json());
     },
     async logs(name) {
       const r = await call(`/runs/${appRunId(name)}/logs`);

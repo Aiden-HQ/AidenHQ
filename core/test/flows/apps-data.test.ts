@@ -3,7 +3,7 @@ import { createPublicKey, verify } from "node:crypto";
 import { cpSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AppPort, AppSpec, AppStatus } from "../../launcher/protocol.ts";
+import { AppRequestRefused, type AppPort, type AppSpec, type AppStatus } from "../../launcher/protocol.ts";
 import { GATE_HEADER, appTokenSecret, gateSecret, identityKeys } from "../../src/modhost/index.ts";
 import type { AppImages } from "../../src/runtime/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
@@ -52,6 +52,7 @@ async function dataWorld(o: { run?: boolean } = {}) {
     logs: async () => "",
     // The launcher sends to the address it inspects; the routed address stands in for it here.
     request: async (_n, gen, r) => {
+      if (r.path.startsWith("/api/agent/gone")) throw new AppRequestRefused("app run app-tracker is not running generation 3");
       sent.push({ url: `http://10.232.0.5:8080${r.path}`, method: r.method, headers: r.headers, ...(r.body !== undefined ? { body: r.body } : {}), gen });
       return { ...answer };
     },
@@ -134,6 +135,9 @@ test("app_query reads api.reads for any granted agent; app_api only for declared
   expect(await a.fails(() => a.read("app_query", { name: "tracker", path: "/api/read/items" }))).toContain("isn't running");
   await a.q("update core.apps set address = '10.232.0.5:8080', gen = 3 where workspace_id = $1 and name = 'tracker'", [a.ws]);
   expect(a.sent).toHaveLength(1);
+
+  // A request the launcher refused before sending is a refusal, never a write of unknown outcome.
+  expect(await a.write("app_api", { name: "tracker", method: "POST", path: "/api/agent/gone", body: {} })).toMatchObject({ ok: false, error: expect.stringContaining("not sent") });
 
   // A long answer is paged and fenced; the token and the app's session headers never reach the agent.
   a.answer.body = "x".repeat(9000);

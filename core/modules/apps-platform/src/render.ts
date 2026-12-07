@@ -90,7 +90,7 @@ export async function webView(input: unknown, ctx: HostApi): Promise<unknown> {
 type Facts = { running: boolean; healthy: boolean; state: string | null; health_path: string | null; expose: boolean; api_paths: string[]; render_paths: string[] | null };
 function factsOf(v: unknown): Facts {
   if (!isMap(v)) throw new Error("apps.facts gave no answer");
-  return { running: v.running === true, healthy: v.healthy === true, state: typeof v.state === "string" ? v.state : null, health_path: typeof v.health_path === "string" ? v.health_path : null, expose: v.expose === true, api_paths: strs(v.api_paths, 10, 200), render_paths: Array.isArray(v.render_paths) ? strs(v.render_paths, 5, 200) : null };
+  return { running: v.running === true, healthy: v.healthy === true, state: typeof v.state === "string" ? v.state : null, health_path: typeof v.health_path === "string" ? v.health_path : null, expose: v.expose === true, api_paths: strs(v.api_paths, 10, 200), render_paths: Array.isArray(v.render_paths) ? strs(v.render_paths, 5, 2000) : null };
 }
 type AgentProbe = { path: string; declared: boolean; status: number; json: boolean; error?: string };
 function agentProbesOf(v: unknown): AgentProbe[] {

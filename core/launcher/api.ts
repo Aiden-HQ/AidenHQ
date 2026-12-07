@@ -119,12 +119,36 @@ export function controlServer(cfg: Config, runtime: string) {
   const latest = (list: Box[]) => list.sort((a, b) => b.gen - a.gen)[0];
   const locks = new Map<string, Promise<unknown>>();
   // One mutation of a run at a time (launch, publish a context, stop, purge), so two PUTs of one generation make one container.
+  // An app's requests in flight (shared): a lifecycle step on the run waits for them, and they wait for it, so a request never
+  // reaches a generation other than the one it checked, nor an address another container took over meanwhile.
+  const inflight = new Map<string, Set<Promise<unknown>>>();
   const serial = <T>(id: string, f: () => Promise<T>): Promise<T> => {
-    const run = (locks.get(id) ?? Promise.resolve()).then(f, f);
+    const step = async () => {
+      await Promise.allSettled([...(inflight.get(id) ?? [])]);
+      return f();
+    };
+    const run = (locks.get(id) ?? Promise.resolve()).then(step, step);
     const tail = run.catch(() => undefined);
     locks.set(id, tail);
     void tail.then(() => locks.get(id) === tail && locks.delete(id));
     return run;
+  };
+
+  const shared = async <T>(id: string, f: () => Promise<T>): Promise<T> => {
+    for (;;) {
+      const tail = locks.get(id);
+      await tail;
+      if (locks.get(id) === tail) break;
+    }
+    const p = f();
+    const set = inflight.get(id) ?? new Set<Promise<unknown>>();
+    inflight.set(id, set.add(p));
+    try {
+      return await p;
+    } finally {
+      set.delete(p);
+      if (!set.size && inflight.get(id) === set) inflight.delete(id);
+    }
   };
 
   const dir = (b: Box) => outDir(cfg.state, b.id, b.gen);
@@ -437,16 +461,21 @@ export function controlServer(cfg: Config, runtime: string) {
     const dec = new TextDecoder();
     let text = "";
     let cut = false;
-    while (reader) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      text += dec.decode(value, { stream: true });
-      if (text.length >= APP_BODY_CAP) {
-        await reader.cancel();
-        text = text.slice(0, APP_BODY_CAP);
-        cut = true;
-        break;
+    // The status stands even when the body breaks off: what arrived is returned, marked cut.
+    try {
+      while (reader) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        text += dec.decode(value, { stream: true });
+        if (text.length >= APP_BODY_CAP) {
+          await reader.cancel();
+          text = text.slice(0, APP_BODY_CAP);
+          cut = true;
+          break;
+        }
       }
+    } catch {
+      cut = true;
     }
     return { status: res.status, headers, body: text, ...(cut ? { cut: true as const } : {}) };
   }
@@ -577,7 +606,7 @@ export function controlServer(cfg: Config, runtime: string) {
     }
     if (m === "POST" && sub === "request") {
       const a = AppRequestBody.parse(JSON.parse((await body(req, JSON_MAX + 64 * 1024)).toString("utf8")));
-      return json(res, 200, await appRequest(id, a.gen, a.request));
+      return json(res, 200, await shared(id, () => appRequest(id, a.gen, a.request)));
     }
     if (m !== "GET" || !sub) throw new Problem(404, "not_found");
     const b = latest(await boxes(id));

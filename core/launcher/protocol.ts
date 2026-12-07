@@ -166,6 +166,8 @@ export const AppRequest = z
 export type AppRequest = z.infer<typeof AppRequest>;
 export const AppResponse = z.object({ status: z.number().int(), headers: z.record(z.string(), z.union([z.string(), z.array(z.string())])), body: z.string(), cut: z.literal(true).optional() }).strict();
 export type AppResponse = z.infer<typeof AppResponse>;
+/** The deployer refused the request before sending it (another generation runs, a bad path): the app never saw it. */
+export class AppRequestRefused extends Error {}
 export const AppRun = z.object({ exitCode: z.number().int().nullable(), timedOut: z.boolean(), output: z.string() }).strict();
 export type AppRun = z.infer<typeof AppRun>;
 

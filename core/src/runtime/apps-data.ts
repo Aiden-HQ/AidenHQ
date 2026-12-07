@@ -1,6 +1,6 @@
 import { createHash, createPrivateKey, createPublicKey, sign } from "node:crypto";
 import { z } from "zod";
-import { APP_BODY_CAP, type AppPort, type AppResponse } from "../../launcher/protocol.ts";
+import { APP_BODY_CAP, AppRequestRefused, type AppPort, type AppResponse } from "../../launcher/protocol.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { HostRefused, identityKeys, lockRole, setRole, type LiveCall, type LoadedModule, type ModuleHost, type Vault } from "../modhost/index.ts";
 import type { warehouseReader } from "../sources/index.ts";
@@ -106,6 +106,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     try {
       res = await request(app.name, app.gen, { method: req.method, path: `${url.pathname}${url.search}`, headers, ...(body !== undefined ? { body } : {}) });
     } catch (e) {
+      if (e instanceof AppRequestRefused) throw new HostRefused(hide(`${app.name} API call not sent: ${e.message}`));
       // Not a refusal: the request may have reached the app, so its outcome is unknown.
       throw new Error(hide(`${app.name} API call failed: ${e instanceof Error ? e.message : String(e)}`));
     }
