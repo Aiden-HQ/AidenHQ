@@ -66,6 +66,7 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
          and not exists (select 1 from core.pending p where p.workspace_id = t.workspace_id and p.task_id = t.id and (p.revision > p.acked or p.live_run is not null))
          and not exists (select 1 from core.wakes k where k.workspace_id = t.workspace_id and k.task_id = t.id and k.due_at > $3)
          and not exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id and s.task_id = t.id)
+         and not exists (select 1 from core.task_blockers b where b.workspace_id = t.workspace_id and b.task_id = t.id)
        order by t.updated_at`,
       [ws, before(STUCK_MS), now],
     ),
@@ -161,5 +162,51 @@ export async function agentReview(tx: Tx, ws: string, key: string, memory: (agen
     grants,
     runs: runs.rows.map((r) => Run.parse(r)),
     memory: cut(await memory(a.id), MEMORY_MAX),
+  };
+}
+
+const Cost = z.object({ day: z.string(), agent: z.string(), calls: z.coerce.number(), usd: z.coerce.number(), tokens_in: z.coerce.number(), tokens_out: z.coerce.number() });
+/**
+ * Model spend per agent per day (UTC) over the last `days`, from the spend ledger: calls and settled dollars, newest day
+ * first. A call the provider priced at nothing adds nothing, so tokens and calls are the volume to rely on.
+ */
+export async function fleetCosts(tx: Tx, ws: string, now: Date, days: number) {
+  const since = new Date(now.getTime() - days * 24 * HOUR).toISOString().slice(0, 10);
+  const { rows } = await tx.query(
+    `select s.day::text as day, coalesce(a.key, 'kernel') as agent, count(*) as calls, coalesce(sum(s.cost_usd), 0) as usd,
+            coalesce(sum((s.tokens->>'input')::numeric), 0) as tokens_in, coalesce(sum((s.tokens->>'output')::numeric), 0) as tokens_out
+     from core.spend s left join core.attempts x on x.workspace_id = s.workspace_id and x.id = s.attempt_id left join core.agents a on a.workspace_id = x.workspace_id and a.id = x.agent_id
+     where s.workspace_id = $1 and s.day >= $2::date and s.status = 'settled'
+     group by s.day, a.key order by s.day desc, usd desc`,
+    [ws, since],
+  );
+  return rows.map((r) => Cost.parse(r));
+}
+
+// Each routine with what a pause or resume through change_settings / change_authority names: its schedule and the revision of `paused`.
+const CatalogRoutine = z.object({ routine: z.string(), title: z.string(), schedule: z.string(), paused: z.boolean(), paused_rev: z.coerce.number() });
+const CatalogAgent = z.object({ id: z.string(), key: z.string(), name: z.string(), description: z.string(), module: z.string().nullable(), reports_to: z.string().nullable(), enabled: z.boolean(), routines: z.array(CatalogRoutine) });
+const CatalogModule = z.object({ name: z.string(), tier: z.string(), state: z.string(), enabled: z.boolean() });
+const CatalogApp = z.object({ name: z.string(), module: z.string(), owner: z.string(), enabled: z.boolean() });
+const CatalogConnection = z.object({ name: z.string(), module: z.string(), status: z.string() });
+export const CATALOG_SECTIONS = ["agents", "modules", "apps", "connections"] as const;
+/** What the fleet can do and who owns what: its agents (with their routines), modules, apps and connections. */
+export async function fleetCatalog(tx: Tx, ws: string) {
+  const agents = await tx.query(
+    `select a.id, a.key, a.name, a.description, a.module, r.key as reports_to, a.enabled,
+            coalesce((select json_agg(json_build_object('routine', s.key, 'title', s.task_template->>'title', 'schedule', s.id, 'paused', s.paused,
+              'paused_rev', coalesce((select r.rev from core.subject_revs r where r.workspace_id = s.workspace_id and r.subject_key = 'schedule:' || lower(s.id::text) || ':paused'), 0)) order by s.key)
+              from core.schedules s where s.workspace_id = a.workspace_id and s.agent_id = a.id and s.key is not null), '[]') as routines
+     from core.agents a left join core.agents r on r.workspace_id = a.workspace_id and r.id = a.reports_to where a.workspace_id = $1 order by a.key`,
+    [ws],
+  );
+  const modules = await tx.query("select name, tier, state, enabled from core.modules where workspace_id = $1 order by name", [ws]);
+  const apps = await tx.query("select name, module, owner, enabled from core.apps where workspace_id = $1 order by name", [ws]);
+  const connections = await tx.query("select name, module, status from core.connections where workspace_id = $1 order by name", [ws]);
+  return {
+    agents: agents.rows.map((r) => CatalogAgent.parse(r)),
+    modules: modules.rows.map((r) => CatalogModule.parse(r)),
+    apps: apps.rows.map((r) => CatalogApp.parse(r)),
+    connections: connections.rows.map((r) => CatalogConnection.parse(r)),
   };
 }

@@ -72,6 +72,9 @@ export async function claimEffect(w: Pick<W, "tx" | "ws">, key: string, item: st
   const { rows } = await w.tx.query("select ref_id, result from core.effects where workspace_id = $1 and effect_key = $2", [w.ws, key]);
   return { fresh: false, ref: z.string().parse(rows[0]?.ref_id), result: rows[0]?.result };
 }
+/** True the first time `key` is claimed: an act that may happen once, whatever run asks. */
+export const claimOnce = async (w: Pick<W, "tx" | "ws">, key: string, item: string, kind: string) =>
+  ((await w.tx.query("insert into core.effects (workspace_id, effect_key, work_item, kind) values ($1, $2, $3, $4) on conflict do nothing", [w.ws, key, item, kind])).rowCount ?? 0) > 0;
 export const recordEffect = (w: Pick<W, "tx" | "ws">, key: string, ref: string, result: unknown = null) =>
   w.tx.query("update core.effects set ref_id = $3, result = $4 where workspace_id = $1 and effect_key = $2", [w.ws, key, ref, JSON.stringify(result)]);
 
@@ -534,7 +537,30 @@ export const assign = (w: W, task: TaskId, b: { to: Assignee; by: Actor; authori
 export async function close(w: W, task: TaskId, as: "done" | "cancelled", by: Actor, effect?: { key: string; item: string }): Promise<void> {
   if (effect && !(await claimEffect(w, effect.key, effect.item, "close")).fresh) return;
   await applyTask(w, task, { kind: "close", as }, by);
+  await releaseBlocked(w, task, by);
   if (effect) await recordEffect(w, effect.key, task);
+}
+
+/**
+ * The close of `closed`: its own waits go, and every task it blocked whose last blocker it was runs again (its agent gets
+ * an `unblocked` input). Called inside close's transaction, so a close and the wake it owes commit together.
+ */
+async function releaseBlocked(w: W, closed: TaskId, by: Actor): Promise<void> {
+  await w.tx.query("delete from core.task_blockers where workspace_id = $1 and task_id = $2", [w.ws, closed]);
+  const freed = await w.tx.query("delete from core.task_blockers where workspace_id = $1 and blocker_id = $2 returning task_id", [w.ws, closed]);
+  if (!freed.rowCount) return;
+  const number = z.coerce.number().parse((await w.tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [w.ws, closed])).rows[0]?.number);
+  for (const id of [...new Set(freed.rows.map((r) => TaskId.parse(r.task_id)))].sort()) {
+    const { rows } = await w.tx.query(
+      `select t.assignee_agent_id, t.status, t.created_authority, exists (select 1 from core.task_blockers b where b.workspace_id = t.workspace_id and b.task_id = t.id) as still
+       from core.tasks t where t.workspace_id = $1 and t.id = $2`,
+      [w.ws, id],
+    );
+    const t = z.object({ assignee_agent_id: z.string().nullable(), status: z.string(), created_authority: z.enum(["owner", "external"]), still: z.boolean() }).parse(rows[0]);
+    if (t.still || !t.assignee_agent_id || t.status === "done" || t.status === "cancelled") continue;
+    // The wake carries the blocked task's own authority: a blocker closing never raises what the waiting work may do.
+    await enqueue(w, { agent: AgentId.parse(t.assignee_agent_id), task: id, key: `unblocked:${id}:${closed}`, input: { sender: by, authority: t.created_authority, body: { kind: "unblocked", last: number } } });
+  }
 }
 
 // A labelled agent line that wakes no one: it never goes through the task reducer (which could enqueue the assignee,
@@ -686,19 +712,20 @@ export async function attach(w: Pick<W, "tx" | "ws">, task: TaskId, b: { name: s
   return id;
 }
 
-// A recurring task: the schedule files the task's agent a copy of the template (with the task's tools and the authority it
-// was made with) on its cron, and
-// the task points at it. The first slot is found the way the scheduler finds each next one.
-export async function recur(w: W, task: TaskId, b: { cron: string; tz: string; by: Actor }): Promise<string | Refusal> {
+// A recurring task: the schedule files its agent (the task's own, or `agent` for an owner's task an agent runs) a copy of
+// the template (with the task's tools and the authority it was made with) on its cron, and the task points at it. The
+// first slot is found the way the scheduler finds each next one.
+export async function recur(w: W, task: TaskId, b: { cron: string; tz: string; by: Actor; agent?: AgentId }): Promise<string | Refusal> {
   const { rows } = await w.tx.query("select title, body, assignee_agent_id, schedule_id, tools, created_authority from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
   const t = z.object({ title: z.string(), body: z.string(), assignee_agent_id: AgentId.nullable(), schedule_id: z.string().nullable(), tools: z.array(z.string()).nullable(), created_authority: Authority }).parse(rows[0]);
-  if (!t.assignee_agent_id) throw new Error("recur: only an agent's task repeats");
+  const agent = b.agent ?? t.assignee_agent_id;
+  if (!agent) throw new Error("recur: only a task an agent runs repeats");
   if (t.schedule_id) return t.schedule_id;
   const next = new Cron(b.cron, { timezone: b.tz, domAndDow: true, paused: true }).nextRun(w.now());
   if (!next) return refuse("invalid", "that schedule never runs");
   const made = await w.tx.query(
     "insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at) values ($1, $2, $3, $4, $5, $6) returning id",
-    [w.ws, t.assignee_agent_id, JSON.stringify({ title: t.title, body: t.body, authority: t.created_authority, ...(t.tools ? { tools: t.tools } : {}) }), b.cron, b.tz, next],
+    [w.ws, agent, JSON.stringify({ title: t.title, body: t.body, authority: t.created_authority, ...(t.tools ? { tools: t.tools } : {}) }), b.cron, b.tz, next],
   );
   const id = z.string().parse(made.rows[0]?.id);
   await w.tx.query("update core.tasks set schedule_id = $3 where workspace_id = $1 and id = $2", [w.ws, task, id]);

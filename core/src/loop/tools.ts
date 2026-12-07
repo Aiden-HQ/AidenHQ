@@ -13,7 +13,11 @@ import { toolView } from "./context.ts";
 import { cap, fence, stripHidden } from "./fence.ts";
 import type { Prompts } from "./prompts.ts";
 import type { Facts, ToolView } from "./render.ts";
-import type { SkillIndex } from "./skills.ts";
+import { error, Num, ok, refOf, stale, taskByNumber, type BilledCall, type CoreResult, type Status, type ToolEnv } from "./core-kit.ts";
+import { GRANTED_TOOLS, SETTLER_TOOLS } from "./core-sets.ts";
+import { isTaskTool, TASK_DESCRIPTIONS, TASK_SCHEMAS, runTaskTool } from "./task-tools.ts";
+
+export { refOf, type BilledCall, type Status, type ToolEnv } from "./core-kit.ts";
 
 // The core tools (connection `core`): tasks, reports, memory, skills, reminders, the advisor and fan-out. Each is a
 // local action keyed by its step name, so a replay acts once; reads are steps too, so a replay sees the same answer.
@@ -32,29 +36,6 @@ const ADVICE_MAX_CHARS = 6_000;
 const FANOUT_RESULT_MAX = 2_000;
 const LIST_MAX = 50;
 
-export type BilledCall = <T>(ref: AttemptRef, step: string, o: BilledOpts<T>) => Promise<T>;
-export type Status = "done" | "cancelled";
-export type ToolEnv = {
-  a: AttemptCtx;
-  store: Store;
-  models: Models;
-  prompts: Prompts;
-  skills(): SkillIndex;
-  billedCall: BilledCall;
-  facts(): Facts;
-  now(): Date;
-  agentSkills: string[];
-  chat: boolean;
-  standing: boolean;
-  scope: string[] | null;
-  taskSince?: Date;
-  // Rebuilt in the same order on every replay, so they count what the journal holds.
-  counters: { created: number };
-};
-// `error` marks the core's own typed error, which is never fenced; anything else a fenced tool returns is.
-type CoreResult = { text: string; error?: true; close?: Status; note?: string };
-
-const Num = z.number().int().positive();
 const Schemas = {
   task_create: z.object({
     title: z.string().min(1).max(200),
@@ -76,8 +57,9 @@ const Schemas = {
     question: z.string().min(1).max(4_000),
     questions: z.array(z.object({ question: z.string().min(1).max(300), options: z.array(z.string().min(1).max(100)).min(1).max(5), multi: z.boolean().optional() })).min(1).max(4).optional(),
   }),
-  task_list: z.object({ mine: z.boolean().optional(), due: z.boolean().optional() }),
-  task_get: z.object({ task: Num }),
+  // `done_since`: tasks closed as done since that UTC instant, instead of open ones.
+  task_list: z.object({ mine: z.boolean().optional(), due: z.boolean().optional(), label: z.string().min(1).max(60).optional(), done_since: z.iso.datetime({ offset: true }).optional() }),
+  task_get: z.object({ task: Num.optional() }),
   task_search: z.object({ marker: z.string().min(1).max(300), closed: z.boolean().optional() }),
   task_close: z.object({ task: Num.optional(), status: z.enum(["done", "cancelled"]), note: z.string().max(4_000).optional() }),
   // A UTC instant with an offset, to the minute or finer, as the facts line shows them (2026-11-28T05:00Z).
@@ -93,7 +75,7 @@ const Schemas = {
 type Name = keyof typeof Schemas;
 const isName = (n: string): n is Name => Object.hasOwn(Schemas, n);
 /** A core tool the loop runs itself; the others on connection `core` (the settings tools) are grant-checked writes. */
-export const isLocalCore = (tool: string): boolean => isName(tool);
+export const isLocalCore = (tool: string): boolean => isName(tool) || isTaskTool(tool);
 
 const DESCRIPTIONS: Record<Name, { text: string; access: "read" | "write"; fenced: boolean }> = {
   task_create: { access: "write", fenced: false, text: "Create a task for an agent (by key, yourself included) or the owner, with a clear title and what done looks like. `markers` (such as source:<conversation>) let a later run find it with task_search. `priority` (none, low, medium, high, urgent) only when it is known; left out, the task has none." },
@@ -108,8 +90,8 @@ const DESCRIPTIONS: Record<Name, { text: string; access: "read" | "write"; fence
   notify_recent: { access: "read", fenced: true, text: "What the owner was told in the last 14 days, from any agent or task, and what waits in their next digest: each notice's time, kind, text, task and state, newest first. A long history comes in pages: pass `more_before` back as `before`." },
   task_assign: { access: "write", fenced: false, text: "Reassign this task, or a task under it, to another agent by key. The fleet's settler may move any open agent task." },
   ask: { access: "write", fenced: false, text: "Ask whoever decides this task a question, and wait for the answer. Offer `questions` with options (recommended first) when the answer is a choice: the owner taps one." },
-  task_list: { access: "read", fenced: true, text: "Open tasks: `mine` for those assigned to you, `due` for your own reminders and checks still to come." },
-  task_get: { access: "read", fenced: true, text: "A task by number: its title, status, body and latest comments." },
+  task_list: { access: "read", fenced: true, text: "Open tasks, newest first: `mine` for those assigned to you, `due` for your own reminders and checks still to come, `label` for those carrying a label. `done_since` (a UTC instant) lists the tasks done since then instead." },
+  task_get: { access: "read", fenced: true, text: "A task by number (this task when omitted): its title, status, the task it is part of, its body and latest comments, each with its id and who wrote it." },
   task_search: { access: "read", fenced: true, text: "Open tasks carrying a marker (such as source:<conversation>), whoever filed them; `closed: true` includes done and cancelled ones." },
   task_close: { access: "write", fenced: false, text: "Close a task (by number) as done or cancelled, with an optional note. Without a task it closes this one when your run ends; in a standing chat, your reply ends the turn instead." },
   remind_at: { access: "write", fenced: false, text: "Set a reminder: at the given UTC instant you run again on this task, with the note as your input. The chat stays free meanwhile." },
@@ -122,31 +104,40 @@ const DESCRIPTIONS: Record<Name, { text: string; access: "read" | "write"; fence
   fleet_status: {
     access: "read",
     fenced: true,
-    text: "The fleet's open problems, each a list of at most 20 (oldest first, `more` when cut): agent tasks nobody is moving, work owed that has not started, children waiting on an agent's answer (with that agent's task), the owner's tasks untouched 48 hours (by number; `owner_after` a number pages on), agents and routines whose last 3 runs failed, routines whose schedule is overdue, and paused routines (each with its schedule id and the revision of its `paused` field, for change_settings). With `agent` (a key): that agent's handbook, skills, grants, latest 20 runs and memory, to review it.",
+    text: "The fleet's open problems, each a list of at most 20 (oldest first, `more` when cut): agent tasks nobody is moving, work owed that has not started, children waiting on an agent's answer (with that agent's task), the owner's tasks untouched 48 hours (by number; `owner_after` a number pages on), agents and routines whose last 3 runs failed, routines whose schedule is overdue, and paused routines (each with its schedule id and the revision of its `paused` field, for change_settings). The fleet's settler may pass `agent` (a key) for that agent's handbook, skills, grants, latest 20 runs and memory, to review it.",
   },
 };
 
-function schemaOf(n: Name): Record<string, unknown> {
-  const { $schema: _drop, ...rest } = z.toJSONSchema(Schemas[n]);
+function schemaOf(n: Name | keyof typeof TASK_SCHEMAS): Record<string, unknown> {
+  const { $schema: _drop, ...rest } = z.toJSONSchema(isName(n) ? Schemas[n] : TASK_SCHEMAS[n]);
   return rest;
 }
+const describe = (n: string) => (isName(n) ? DESCRIPTIONS[n] : isTaskTool(n) ? TASK_DESCRIPTIONS[n] : undefined);
+const localNames = (): string[] => [...Object.keys(Schemas), ...Object.keys(TASK_SCHEMAS)];
 
-/** The core tools as offered: every run has them, except what a recipe scope leaves out. */
+/** Every local core tool's view; the context offers the granted ones only where granted (and the settler's to the settler). */
 export function coreTools(): ToolView[] {
-  return Object.keys(Schemas).filter(isName).map((n) => toolView("core", n, { description: DESCRIPTIONS[n].text, parameters: schemaOf(n), access: DESCRIPTIONS[n].access, fenced: DESCRIPTIONS[n].fenced }));
+  return localNames().flatMap((n) => {
+    const d = describe(n);
+    return d && (isName(n) || isTaskTool(n)) ? [toolView("core", n, { description: d.text, parameters: schemaOf(n), access: d.access, fenced: d.fenced })] : [];
+  });
 }
+/** The local core tools every run of an agent is offered (before a recipe scope), by name. */
+export const offeredCore = (settler: boolean): string[] => localNames().filter((n) => !GRANTED_TOOLS.has(n) || (settler && SETTLER_TOOLS.has(n)));
 
-const error = (code: string, why: string): CoreResult => ({ text: `error: ${code}: ${why}`, error: true });
-const ok = (text: string): CoreResult => ({ text });
-
-const TaskRef = z.object({ id: TaskId, number: z.coerce.number(), status: z.string(), parent_id: TaskId.nullable() });
-async function taskByNumber(tx: Tx, ws: string, n: number) {
-  const { rows } = await tx.query("select id, number, status, parent_id from core.tasks where workspace_id = $1 and number = $2", [ws, n]);
-  return rows[0] ? TaskRef.parse(rows[0]) : undefined;
+/** Writes the granted local core tools' rows (idempotent, at each start), so a module grants them like any connection's tools. */
+export async function installLocalTools(tx: Tx): Promise<void> {
+  for (const n of GRANTED_TOOLS) {
+    const d = describe(n);
+    if (!d || !(isName(n) || isTaskTool(n))) throw new Error(`granted core tool ${n} has no definition`);
+    await tx.query(
+      `insert into core.tools (workspace_id, connection, tool, access, needs_owner, description, input_schema, fenced, review)
+       select w.id, 'core', $1, $2, false, $3, $4, $5, 'none' from core.workspaces w
+       on conflict (workspace_id, connection, tool) do update set access = excluded.access, description = excluded.description, input_schema = excluded.input_schema, fenced = excluded.fenced, review = 'none'`,
+      [n, d.access, d.text, JSON.stringify(schemaOf(n)), d.fenced],
+    );
+  }
 }
-export const refOf = (a: AttemptCtx): AttemptRef => ({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, fence: a.fence, authority: a.authority });
-// Thrown inside a local step when the attempt lost its task: the run ends as superseded, and nothing acts.
-const stale = () => new PolicyRefused("stale_authority", "this attempt no longer holds the task");
 
 /**
  * The policy's stamp and release for one paid call. A storage failure there is the core's, not the provider's: it is
@@ -233,9 +224,19 @@ async function agentByKey(store: Store, ws: string, key: string) {
 }
 
 export async function runCore(e: ToolEnv, name: string, tool: string, raw: unknown): Promise<CoreResult> {
-  if (!isName(tool)) return error("unknown_tool", `no core tool ${tool}`);
   const { a, store } = e;
   const ws = a.ws;
+  if (GRANTED_TOOLS.has(tool)) {
+    const may = await store.tx((tx) =>
+      tx.query(
+        "select 1 from core.grants where workspace_id = $1 and agent_id = $2 and connection = 'core' and tool = $3 union all select 1 from core.agents where workspace_id = $1 and id = $2 and settler and enabled and $4",
+        [ws, a.agent, tool, SETTLER_TOOLS.has(tool)],
+      ),
+    );
+    if (!may.rowCount) return error("not_granted", `${tool} is not one of your tools`);
+  }
+  if (isTaskTool(tool)) return runTaskTool(e, name, tool, raw);
+  if (!isName(tool)) return error("unknown_tool", `no core tool ${tool}`);
   const read = <T>(fn: (tx: Tx) => Promise<T>) => a.step(name, () => store.tx(fn));
   switch (tool) {
     case "task_create": {
@@ -331,11 +332,12 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
           `select t.number, t.title, t.status, least(case when pe.due_at > $5 and pe.revision > pe.acked then pe.due_at end, k.due_at) as due_at from core.tasks t
            left join core.pending pe on pe.workspace_id = t.workspace_id and pe.task_id = t.id and pe.agent_id = t.assignee_agent_id
            left join lateral (select min(due_at) as due_at from core.wakes k where k.workspace_id = t.workspace_id and k.task_id = t.id and k.agent_id = $3 and k.agent_id = t.assignee_agent_id and k.due_at > $5) k on true
-           where t.workspace_id = $1 and t.status not in ('done', 'cancelled')
+           where t.workspace_id = $1 and (case when $7::timestamptz is null then t.status not in ('done', 'cancelled') else t.status = 'done' and t.updated_at >= $7 end)
              and ($2::boolean is not true or t.assignee_agent_id = $3)
              and ($4::boolean is not true or (t.assignee_agent_id = $3 and ((pe.due_at > $5 and pe.revision > pe.acked) or k.due_at is not null)))
+             and ($6::text is null or $6 = any(t.labels))
            order by t.number desc limit ${LIST_MAX}`,
-          [ws, p.mine === true || due, a.agent, due, e.now()],
+          [ws, p.mine === true || due, a.agent, due, e.now(), p.label ?? null, p.done_since ?? null],
         );
         return rows.map((r) => ({ number: Number(r.number), title: String(r.title), status: String(r.status), due: r.due_at instanceof Date ? r.due_at.toISOString() : null }));
       });
@@ -344,10 +346,27 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
     case "task_get": {
       const p = Schemas.task_get.parse(raw);
       const out = await read(async (tx) => {
-        const { rows } = await tx.query("select id, number, title, body, status from core.tasks where workspace_id = $1 and number = $2", [ws, p.task]);
+        const { rows } = await tx.query(
+          `select t.id, t.number, t.title, t.body, t.status, p.number as parent from core.tasks t left join core.tasks p on p.workspace_id = t.workspace_id and p.id = t.parent_id
+           where t.workspace_id = $1 and (($2::bigint is null and t.id = $3) or t.number = $2)`,
+          [ws, p.task ?? null, a.task],
+        );
         if (!rows[0]) return null;
-        const c = await tx.query("select body from core.comments where workspace_id = $1 and task_id = $2 order by at desc, id desc limit 10", [ws, rows[0].id]);
-        return { head: `#${rows[0].number} [${rows[0].status}] ${rows[0].title}`, body: cap(stripHidden(String(rows[0].body)), 6_000), comments: c.rows.map((r) => cap(stripHidden(String(r.body)), 1_000)).reverse() };
+        const c = await tx.query(
+          `select c.id, c.author, c.authority, c.body, g.key as agent from core.comments c left join core.agents g on g.workspace_id = c.workspace_id and g.id::text = c.author->>'agent'
+           where c.workspace_id = $1 and c.task_id = $2 order by c.at desc, c.id desc limit 10`,
+          [ws, rows[0].id],
+        );
+        // Who wrote each comment, as the core knows it: the owner, an agent by key, or the source it came from.
+        const who = (r: Record<string, unknown>) => {
+          const author = z.object({ kind: z.string(), connection: z.string().optional() }).parse(r.author);
+          return author.kind === "agent" ? `agent ${String(r.agent ?? "?")}` : r.authority === "owner" && (author.kind === "user" || author.kind === "connector") ? "owner" : author.kind === "connector" ? `via ${author.connection ?? "?"}` : author.kind;
+        };
+        return {
+          head: `#${rows[0].number} [${rows[0].status}] ${rows[0].title}${rows[0].parent ? ` (part of #${Number(rows[0].parent)})` : ""}`,
+          body: cap(stripHidden(String(rows[0].body)), 6_000),
+          comments: c.rows.map((r) => `[${String(r.id)}] ${who(r)}:\n${cap(stripHidden(String(r.body)), 1_000)}`).reverse(),
+        };
       });
       const t = z.object({ head: z.string(), body: z.string(), comments: z.array(z.string()) }).nullable().parse(out);
       if (!t) return error("unknown_task", `no task #${p.task}`);
@@ -431,13 +450,13 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
       // replay returns the journaled answer of that same check.
       const out = await read(async (tx) => {
         if (!(await holds(tx, refOf(a)))) throw stale();
+        if (p.agent === undefined) return { status: await fleetStatus(tx, ws, e.now(), p.owner_after) };
         const settler = await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and settler and enabled", [ws, a.agent]);
         if (!settler.rowCount) return { refused: true };
-        if (p.agent === undefined) return { status: await fleetStatus(tx, ws, e.now(), p.owner_after) };
         return { agent: (await agentReview(tx, ws, p.agent, (id) => memoryView(tx, ws, AgentId.parse(id)))) ?? null };
       });
       const r = z.object({ refused: z.literal(true).optional(), status: z.unknown().optional(), agent: z.unknown().optional() }).parse(out);
-      if (r.refused) return error("not_the_settler", "only the agent of the module providing fleet_ops reads the fleet's status");
+      if (r.refused) return error("not_the_settler", "only the fleet's settler reviews one agent");
       if (p.agent !== undefined && r.agent === null) return error("unknown_agent", `no agent with key ${p.agent.slice(0, 60)}; core__team lists them`);
       return ok(fitted(p.agent === undefined ? r.status : r.agent));
     }

@@ -1,0 +1,35 @@
+import { z } from "zod";
+import { TaskId, refuse, type Actor, type Refusal } from "../kinds/index.ts";
+import { emit, type W } from "./tasks.ts";
+
+// First-class blockers: a task waits on other open tasks and resumes by itself once the last of them closes. A row lives
+// only while its blocker is open, so "blocked" is simply "has a row".
+
+const MAX_BLOCKERS = 10;
+
+/** Blocks `task` on `blockers` (open tasks, none of them waiting on `task` in turn). Its agent runs again once all close. */
+export async function block(w: W, task: TaskId, blockers: TaskId[], by: Actor): Promise<{ ok: true } | Refusal> {
+  const want = [...new Set(blockers)];
+  if (!want.length || want.length > MAX_BLOCKERS) return refuse("bad_blockers", `block on 1 to ${MAX_BLOCKERS} tasks`);
+  if (want.includes(task)) return refuse("self_block", "a task cannot wait on itself");
+  // Every task touched is locked in id order, the order close takes, so two blocks or a block and a close never deadlock.
+  const { rows } = await w.tx.query("select id, number, status from core.tasks where workspace_id = $1 and id = any($2::uuid[]) order by id for no key update", [w.ws, [task, ...want]]);
+  const found = rows.map((r) => z.object({ id: TaskId, number: z.coerce.number(), status: z.string() }).parse(r));
+  const self = found.find((r) => r.id === task);
+  if (!self || self.status === "done" || self.status === "cancelled") return refuse("not_open", "only an open task waits on others");
+  for (const id of want) {
+    const b = found.find((r) => r.id === id);
+    if (!b) return refuse("not_found", "no such task");
+    if (b.status === "done" || b.status === "cancelled") return refuse("closed_blocker", `task #${b.number} is already ${b.status}`);
+  }
+  // A blocker that already waits on this task, directly or through others, would never close: refused.
+  const cycle = await w.tx.query(
+    `with recursive up(id) as (select unnest($2::uuid[]) union select b.blocker_id from core.task_blockers b join up on b.workspace_id = $1 and b.task_id = up.id)
+     select 1 from up where id = $3 limit 1`,
+    [w.ws, want, task],
+  );
+  if (cycle.rowCount) return refuse("cycle", "one of those tasks already waits on this one");
+  for (const id of want) await w.tx.query("insert into core.task_blockers (workspace_id, task_id, blocker_id) values ($1, $2, $3) on conflict do nothing", [w.ws, task, id]);
+  await emit(w, "task.blocked", { actor: by, task, body: { blockers: found.filter((r) => r.id !== task).map((r) => r.number) } });
+  return { ok: true };
+}

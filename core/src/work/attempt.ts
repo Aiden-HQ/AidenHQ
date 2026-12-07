@@ -61,6 +61,9 @@ export type AttemptCtx = {
   // A timed wake of this task: at `due` its agent runs again on it with the note as input.
   wake(name: string, b: { due: Date; note: string }): Promise<void>;
   assign(name: string, task: TaskId, to: AgentId): Promise<void>;
+  // One journaled local action in a transaction that still holds this attempt's task: a replay returns its first result.
+  // `by` is who acts and with what authority, and `effect` the step's own effect key, for an op that claims one.
+  act<T>(name: string, fn: (w: W, by: { actor: Actor; authority: Authority; effect: { key: string; item: string } }) => Promise<T>): Promise<T>;
   ask(name: string, question: string): Promise<{ reply: string } | "expired">;
   sleepUntil(name: string, at: Date): Promise<void>;
   // The work item's wait-name prefix: a wait `<origKey>:<kind>:<key>` is found by every retry and successor of the item.
@@ -284,6 +287,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
                 await recordEffect(w, k.key, task);
               }
             })),
+          act: (name, fn) => local(`act:${name}`, (w) => fn(w, { actor, authority: ref.authority, effect: key(`act:${name}`) })),
           async notice(name, text, on) {
             await tx(async (w) => {
               // A superseded attempt posts nothing.
