@@ -58,10 +58,11 @@ replay in parallel (`--concurrency`, default 4); Intake replays its window in or
   `rate_strict`). A write is recorded as an outcome and never sent. Core tools run for real.
 - The agent runs as its module ships it: the module's handbook (`agents/<key>/AGENTS.md`, plus the instance repo's
   `agents/<key>.md` with `--instance <checkout>`), its skills, every module's prompts, and the tools its manifest grants on
-  each connection the install had connected (one any recorded run called), never the recorded legacy handbook. A tool
-  gets the module's declared schema when one exists, else one inferred from the shape most recorded calls used. With no
-  module defining the agent, the recorded handbook and the tools its tapes called run instead. A tool name's verb decides
-  read or write until phase 3a's manifests carry access tags.
+  each connection the install had connected (one any recorded run called, or one a module serves itself, whose grant
+  expands as the module host expands it), never the recorded legacy handbook. A tool gets the module's declared schema when
+  one exists, else one inferred from the shape most recorded calls used. With no module defining the agent (a local
+  module's), the recorded handbook and the tools its tapes called run instead. A tool is a write when a module declares it
+  write or destructive on that connection, when legacy recorded it as a write, or when its name has a write verb.
 - What started the legacy job reaches the agent as the core delivers it: a due wait is the agent's own reminder (its
   note), a module's notice a comment from outside, a closed blocker `unblocked`, a scheduled run or a module's task the
   one handing the task over. Notes only the legacy kernel wrote (an armed wait ending at every job start, a parked task)
