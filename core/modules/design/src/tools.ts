@@ -32,7 +32,7 @@ export const DESCRIPTIONS: Record<keyof typeof Inputs, string> = {
   design_configure: "Propose the apps tested by the UI Reviewer (settings.ui_testing), the whole list: { apps: [{ name, url, repo?, aidenhq_app?, live_mode?, schedule?, day_cap_usd?, spend?, models?, recording? }] }. Checked whole; on the owner's UI testing page it only proposes: the owner's Save applies it.",
   design_pass_start: "Start a UI review pass of a configured app: one task for the UI Reviewer against the app's url (or its repo's default branch, never a PR head). depth (default from the app's spend mode): scan (signed out), signed-in or tester (clicking pass). mode may only narrow the app's live_mode. One pass runs per app; a request while one runs is refused.",
   design_pass_stop: "Stop an app's running pass: it frees the app for a new pass.",
-  design_image: "One evidence file of a run as base64 data with its media type and size in bytes; with offset and length, only those bytes of it.",
+  design_image: "One evidence file of a run with its media type and size in bytes: a picture or recording as base64 `data`, a .json, .md or .diff file as `text`; with offset and length, only those bytes of it (read a long file in parts of 10,000 bytes).",
 };
 
 const rank = (m: Mode) => MODES.indexOf(m);

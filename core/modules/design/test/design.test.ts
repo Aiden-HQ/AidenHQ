@@ -108,6 +108,8 @@ test("evidence is stored for the run's own agent and read back in parts", async 
   expect(await tool(x, "design_evidence_put", { run: "r-1", files: [{ name: "a.png", data: "aGVsbG8=" }] }, true)).toEqual({ error: expect.stringContaining("belongs to another agent") });
   await x.db.owner.pool.query("insert into mod_design.evidence (run, name, data) values ('r-1','a.png', 'aGVsbG8=')");
   expect(await tool(x, "design_image", { run: "r-1", name: "a.png", offset: 1, length: 3 })).toEqual({ ok: { data: Buffer.from("ell").toString("base64"), type: "image/png", size: 5 } });
+  await x.db.owner.pool.query("insert into mod_design.evidence (run, name, data) values ('r-1','report.json', $1)", [Buffer.from('{"bugs":[]}').toString("base64")]);
+  expect(await tool(x, "design_image", { run: "r-1", name: "report.json", offset: 1, length: 6 })).toEqual({ ok: { text: '"bugs"', type: "application/json", size: 11 } });
 });
 
 test("design's agents hold only the tools they need", async () => {

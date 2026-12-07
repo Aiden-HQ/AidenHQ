@@ -17,7 +17,7 @@ You have no shell of your own: the engine runs in a coding session's computer. S
 branch) and a prompt that holds every command below you want run, the run id, and what to return: `report.json`'s
 and a final message under 4 KB: coverage counts, the titles of the top improvements and bugs, and the names of the files it
 put. The full `report.json` (and `issues.json`, `ui-review issue-body`'s output, for a pass with a repo) goes on the run as
-evidence; read them with `design_image`. Keep `state.json` and every login outside `/workspace/repo` (in `/workspace/review`),
+evidence; read them with `design_image` (text, in parts of 10,000 bytes with `offset` and `length`). Keep `state.json` and every login outside `/workspace/repo` (in `/workspace/review`),
 so nothing of a sign-in is ever committed. The session's computer has the engine, Chrome and `agent-browser`, with the repo checked out at the branch's base in
 `/workspace/repo`; it reaches the public Internet but no private address. Model calls there go through the session's gateway,
 which allows only the session's own model (your own pick): name it with `--model` wherever a command takes one, in place
@@ -35,7 +35,7 @@ For a UI testing pass (a task titled "UI review pass: …"), read `references/te
 - **A repo or a PR:** the session's repo is at `/workspace/repo`; start it as its `AGENTS.md` or README says, on seed, fixture
   or demo data and a local port (never a real database). For a PR, start the session at the PR's head (`base: <head sha>`) and have it add
   the base beside it (`git -C /workspace/repo worktree add /workspace/base <base sha>`: the default branch's history is in the
-  checkout), install each as the repo says and run each server from its own folder on its own port.
+  checkout; a PR into another branch whose base isn't there is reviewed at its head alone, said in the notes), install each as the repo says and run each server from its own folder on its own port.
 - **No repo (a URL):** review the URL as given. A live URL is read only: the engine captures and hovers, never clicks, and
   aborts every request that isn't GET, HEAD or OPTIONS (and every WebSocket) from the first page load, so the app's own code
   writes nothing either. The route check and any click run only on a local build (`127.0.0.1` or `localhost`).
