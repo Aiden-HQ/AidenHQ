@@ -38,10 +38,10 @@ function fakeLauncher() {
   };
 }
 
-function world(o: { plan?: RunnerDeps["plan"]; mint?: (org: string) => Promise<Mint> } = {}) {
+function world(o: { plan?: RunnerDeps["plan"]; mint?: (org: string) => Promise<Mint>; raised?: { org: string; since?: number }[] } = {}) {
   const l = fakeLauncher();
   let clock = 1_000_000;
-  const needs: { org: string; need: unknown }[] = [];
+  const needs: { org: string; need: unknown; since?: number }[] = [];
   const logs: string[] = [];
   const alerts: { id: string; text: string }[] = [];
   let tokens = 0;
@@ -52,9 +52,9 @@ function world(o: { plan?: RunnerDeps["plan"]; mint?: (org: string) => Promise<M
       plan: o.plan ?? (async () => ({ runners: [{ org: "aidenhq-alpha", slots: 2 }, { org: "Aiden-HQ", slots: 1 }], group: "ex44", repos: ["Aiden-HQ/AidenHQ"] })),
       orgs: async () => ORGS,
       mint: o.mint ?? (async () => ({ token: `TOKEN${++tokens}abcdefgh` })),
-      need: async (org, need) => void needs.push({ org, need }),
+      need: async (org, need, since) => void needs.push({ org, need, ...(since === undefined ? {} : { since }) }),
       alert: async (id, text) => void alerts.push({ id, text }),
-      raisedOrgs: async () => [],
+      raisedOrgs: async () => o.raised ?? [],
       whenOpen: async () => undefined,
       now: () => clock,
     },
@@ -137,7 +137,7 @@ test("a refused mint backs off 1 s doubling to a minute, tells the owner of a mi
   const w = world({ plan: async () => ({ runners: [{ org: "aidenhq-alpha", slots: 1 }], group: "", repos: [] }), mint: async () => (asked++, refuse ?? { token: "TOKENabcdefghij" }) });
   await w.r.pass();
   expect(asked).toBe(1);
-  expect(w.needs).toEqual([{ org: "aidenhq-alpha", need: { label: "CI runners for aidenhq-alpha", value: expect.stringContaining("admin:org") } }]);
+  expect(w.needs).toEqual([{ org: "aidenhq-alpha", need: { label: "CI runners for aidenhq-alpha", value: expect.stringContaining("admin:org") }, since: 1_000_000 }]);
   // Within the wait: no second mint.
   await w.r.pass();
   expect(asked).toBe(1);
@@ -171,6 +171,44 @@ test("a refusal that is not a missing permission alerts the operator after ten m
     w.advance(61_000);
   }
   expect(w.alerts).toEqual([{ id: expect.any(String), text: expect.stringContaining("502: bad gateway") }]);
+  await w.r.close();
+});
+
+test("a kernel restarted mid-outage files the outage's alert once, under the id the line already carries", async () => {
+  const since = 900_000;
+  const w = world({ plan: async () => ({ runners: [{ org: "aidenhq-alpha", slots: 1 }], group: "", repos: [] }), mint: async () => ({ refused: "other", why: "502: bad gateway" }), raised: [{ org: "aidenhq-alpha", since }] });
+  await w.r.pass();
+  // The earlier kernel's episode, not this kernel's first refusal, so the event log drops it as the same alert.
+  expect(w.alerts).toEqual([{ id: `ci-runners-aidenhq-alpha-${since}`, text: expect.stringContaining("502: bad gateway") }]);
+  expect(w.needs.at(-1)).toMatchObject({ org: "aidenhq-alpha", since });
+  await w.r.close();
+});
+
+test("a later outage on the same day files its own alert", async () => {
+  let refuse = true;
+  const w = world({ plan: async () => ({ runners: [{ org: "aidenhq-alpha", slots: 1 }], group: "", repos: [] }), mint: async () => (refuse ? { refused: "other", why: "502: bad gateway" } : { token: "TOKENabcdefghij" }) });
+  for (let i = 0; i < 12; i++) {
+    await w.r.pass();
+    w.advance(61_000);
+  }
+  const first = w.alerts[0]?.id;
+  expect(first).toBe(`ci-runners-aidenhq-alpha-${1_000_000}`);
+  // Back up past the quick window: the org is healthy and its episode ends.
+  refuse = false;
+  w.advance(61_000);
+  await w.r.pass();
+  w.advance(10_000);
+  await w.r.pass();
+  expect(w.needs.at(-1)).toEqual({ org: "aidenhq-alpha", need: null });
+  // A second outage that day is a new episode, not the first alert's id.
+  refuse = true;
+  w.l.runs.clear();
+  for (let i = 0; i < 12; i++) {
+    await w.r.pass();
+    w.advance(61_000);
+  }
+  expect(w.alerts.length).toBe(2);
+  expect(w.alerts[1]?.id).not.toBe(first);
   await w.r.close();
 });
 
