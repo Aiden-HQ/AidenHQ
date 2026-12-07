@@ -430,6 +430,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     skills: () => d.skills,
     facts: () => ({ ownerName: o.ownerName, timezone: "Asia/Dubai", timeFormat: "12h", agentsOrgs: [] }),
     modules: () => [...(d.modules ?? [])],
+    guides: () => new Map(),
     attests: () => false,
     // The render's clock is the recorded run's, so "now" in the context is the moment the case happened.
     now: () => new Date(o.clock.at),

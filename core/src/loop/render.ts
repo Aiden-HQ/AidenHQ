@@ -61,6 +61,8 @@ export type Context = {
   handbook: string;
   fields: Record<string, unknown>;
   modules: string[];
+  // The guides of the connections whose tools are offered.
+  guides: { connection: string; text: string; fenced: boolean }[];
   modulePrompts: ModulePrompt[];
   skills: { id: string; summary: string }[];
   // The tools this work item is offered: granted, core and inside its recipe scope.
@@ -76,6 +78,7 @@ export type Context = {
 
 // A sender's label is outside the fence, so it stays one short line that cannot open a turn of its own.
 const label = (s: string) => head(s.replace(/[\u0000-\u001f\u007f[\]]+/g, " ").trim(), 80);
+const GUIDE_MAX = 3000;
 const byteOrder = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const user = (content: string): Item => ({ role: "user", content });
 
@@ -85,6 +88,10 @@ export function render(c: Context, o: { chat: boolean }): { instructions: string
   const prompts = c.modulePrompts
     .filter((p) => applies(p.applies, view))
     .sort((a, b) => byteOrder(a.module, b.module) || byteOrder(a.id, b.id));
+  // What a connection is best for. An owner's notes are data (capped, as legacy capped them); a product's own guide is trusted.
+  const guides = [...c.guides]
+    .sort((a, b) => byteOrder(a.connection, b.connection))
+    .map((g) => (g.fenced ? `- \`${g.connection}\`, the owner's notes on it:\n${fence(head(g.text, GUIDE_MAX), "connection-notes")}` : `- \`${g.connection}\`: ${g.text}`));
   const skills = [...c.skills].sort((a, b) => byteOrder(a.id, b.id));
   const instructions = [
     c.prompts.rules.text,
@@ -92,6 +99,7 @@ export function render(c: Context, o: { chat: boolean }): { instructions: string
     ...prompts.filter((p) => p.first).map((p) => p.text),
     c.handbook,
     ...prompts.filter((p) => !p.first).map((p) => p.text),
+    guides.length ? `## Your sources\n\n${guides.join("\n\n")}` : "",
     skills.length ? `## Skills\n\n${skills.map((s) => `- ${s.id}: ${s.summary}`).join("\n")}` : "",
   ]
     .map((s) => s.trim())

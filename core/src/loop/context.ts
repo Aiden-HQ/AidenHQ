@@ -25,6 +25,8 @@ export type ContextDeps = {
   facts(): Facts;
   // The names of the loaded modules, for prompts' `modules` selector: the module host's `loaded()`.
   modules(): string[];
+  // What each connection's guide tells its agents, by connection name; `fenced` for one an owner or a non-official module wrote.
+  guides(): Map<string, { text: string; fenced: boolean }>;
   // The core tools (connection `core`), always offered unless a recipe scope leaves them out.
   coreTools(): CoreToolView[];
   attests(connection: string): boolean;
@@ -240,6 +242,10 @@ async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): Promise<
       handbook: [agent.handbook.trim(), agent.rules?.trim()].filter(Boolean).join("\n\n"),
       fields,
       modules: d.modules(),
+      guides: [...new Set(tools.map((x) => x.connection))].flatMap((connection) => {
+        const g = d.guides().get(connection);
+        return g ? [{ connection, ...g }] : [];
+      }),
       modulePrompts,
       skills,
       tools,

@@ -138,6 +138,7 @@ export async function runKernel(env: Env): Promise<void> {
     skills: () => new Map(),
     facts: kernelFacts(env, repos),
     modules: () => [],
+    guides: () => new Map(),
     attests: () => false,
     now: () => new Date(),
     log: (m, f) => console.error(m, f ?? ""),

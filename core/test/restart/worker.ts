@@ -223,6 +223,7 @@ const loop =
         skills: () => new Map(),
         facts: () => ({ ownerName: "Owner", timezone: "Asia/Dubai", timeFormat: "12h", agentsOrgs: [] }),
         modules: () => [],
+        guides: () => new Map(),
         attests: () => false,
         now: () => new Date(),
         log: () => undefined,
