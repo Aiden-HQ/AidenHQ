@@ -231,7 +231,7 @@ test("each ported tool matches its route", async () => {
 
   // The table covers every tool this phase registers, and the board tools are the model's.
   const listed = z.object({ result: z.object({ tools: z.array(z.object({ name: z.string(), _meta: z.unknown() }).loose()) }) }).parse(await (await x.rpc("tools/list", {})).json()).result.tools;
-  expect(listed.map((t) => t.name).sort()).toEqual(["app_session", "approvals", "ask", "change_settings", "connect", "costs", "create_task", "decide", "finish_onboarding", "fleet", "get_task", "modules", "notify_test", "set_up_teammate", "status", "tasks", "teammates", "update", "update_task"]);
+  expect(listed.map((t) => t.name).sort()).toEqual(["app_session", "approvals", "ask", "attach_file", "change_settings", "connect", "costs", "create_task", "decide", "finish_onboarding", "fleet", "get_task", "modules", "notify_test", "set_up_teammate", "status", "tasks", "teammates", "update", "update_task"]);
   expect(listed.every((t) => JSON.stringify(t._meta) === JSON.stringify({ ui: { visibility: ["model"] } }))).toBe(true);
 });
 
@@ -371,6 +371,28 @@ test("ask reaches a teammate before it has a chat", async () => {
   const first = z.object({ chat: z.string(), replied: z.boolean(), reply: z.string().nullable() }).parse(unfence(await x.data("ask", { agent: "solo", text: "First?", wait_seconds: 20 })));
   expect(first).toMatchObject({ replied: true, reply: "answer 1" });
   expect((await x.w.q("select chat_task from core.agents where id = $1", [solo]))[0]?.chat_task).toEqual(expect.any(String));
+});
+
+test("attach_file puts the owner's file on the task, and status reads the needs-you rows from an offset", async () => {
+  const x = await setup();
+  const mine = z.object({ id: z.string(), identifier: z.string() }).parse(await x.direct("POST", "/api/tasks", { input: { title: "Design reference", assignee: "me", bucket: "today" } }));
+  const bytes = Buffer.from("fake png bytes");
+  const sent = z.object({ task: z.string(), id: z.string() }).parse(await x.data("attach_file", { id: mine.identifier, name: "mock.png", mime: "image/png", data: bytes.toString("base64") }));
+  expect(sent.task).toBe(mine.id);
+  expect(sent.id).toMatch(/^[0-9a-f-]{36}$/);
+  expect((await x.w.q("select name, mime, bytes from core.attachments where task_id = $1", [mine.id]))[0]).toMatchObject({ name: "mock.png", mime: "image/png", bytes });
+  // Past the listener's small default body: the advertised 25 MB goes through.
+  const big = Buffer.alloc(3 * 1024 * 1024, 7);
+  expect(z.object({ id: z.string() }).parse(await x.data("attach_file", { id: mine.identifier, name: "big.png", mime: "image/png", data: big.toString("base64") }))).toBeTruthy();
+  expect((await x.w.q("select length(bytes)::int n from core.attachments where task_id = $1 and name = 'big.png'", [mine.id]))[0]).toMatchObject({ n: big.length });
+  // An image past what agents view is attached, with a note saying so.
+  const huge = Buffer.alloc(5 * 1024 * 1024 + 1024, 7).toString("base64");
+  expect(await x.data("attach_file", { id: mine.identifier, name: "huge.png", mime: "image/png", data: huge })).toMatchObject({ note: expect.stringContaining("5 MB") });
+  expect((await x.tool("attach_file", { id: mine.identifier, name: "x.png", mime: "image/png", data: "" })).isError).toBe(true);
+  expect((await x.tool("attach_file", { id: "T-999999", name: "x.png", mime: "image/png", data: "AA==" })).structuredContent).toMatchObject({ code: "not_found" });
+  // The needs rows come from the Board's own paging route, and past the end the answer says there is no more.
+  expect(steady(await x.data("status", { needs_from: 0 }))).toMatchObject({ needs: steady(await x.direct("GET", "/api/home/needs", { input: { offset: 0, limit: 50 } })), next_offset: null });
+  expect(await x.data("status", { needs_from: 5000 })).toMatchObject({ needs: { rows: [] }, next_offset: null });
 });
 
 test("decide: a decision that throws fails alone and every outcome comes back", async () => {

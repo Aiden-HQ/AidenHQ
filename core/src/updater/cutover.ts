@@ -8,6 +8,7 @@ import { Paths } from "./compose.ts";
 import { APP_HOST_ENV, Connections, type CutoverResult, type CutoverState, checkedProblems, cutoverResume, cutoverSettled, cutoverStep } from "./decide-cutover.ts";
 import { type CoreSide, type CutoverPaths, cutoverCore } from "./cutover-core.ts";
 import { adapterLine, adapterPlans } from "./adapters-plan.ts";
+import { serviceLine, servicePlans } from "./services-carry.ts";
 import { exec } from "./host.ts";
 import { archKey, replaceBinary } from "./run.ts";
 import { hostSetup } from "./setup.ts";
@@ -143,6 +144,8 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
         // Legacy's adapters are stopped now (one client per session): their sessions and keys go to the new adapters before the tail reads the vault.
         const mounts = await legacy.mounts();
         for (const line of await core.carryAdapters(s.to, mounts.data ?? join(mounts.root, "data"))) d.say?.(`cutover: ${line}`);
+        // Legacy's own services are stopped too: their data and keys go to the release's before anything provisions new ones.
+        for (const line of await core.carryServices(s.to, mounts.data ?? join(mounts.root, "data"))) d.say?.(`cutover: ${line}`);
         await core.kernel([...importArgs(s, P, "tail"), "--legacy-vault", P.vault], s.to, { [APP_HOST_ENV]: JSON.stringify(facts) });
         return { ok: true, interrupted: [...new Set([...s.interrupted, ...killed])].sort() };
       }
@@ -275,6 +278,8 @@ export async function cutoverDryRun(d: FactsDeps & { core: Pick<CoreSide, "appsP
     const data = mounts.data ?? join(mounts.root, "data");
     const adapters = adapterPlans(release, { dataHas: (rel) => existsSync(join(data, rel)), vaultNames: facts.files.filter((f) => !f.includes("/")) });
     for (const a of adapters) d.say(`dry run: ${adapterLine(a)}`);
+    // Official modules' own services legacy ran (self-hosted Primer's database and documents), as the carry will copy them.
+    for (const p of servicePlans(release, { dataHas: (rel) => existsSync(join(data, rel)), vaultNames: facts.files.filter((f) => !f.includes("/")) })) d.say(`dry run: ${serviceLine(p)}`);
     for (const c of await d.core.connectionsPlan(release, facts)) d.say(`dry run: connection ${c.line}`);
     if (facts.files.includes("grafana_admin_password")) d.say("dry run: grafana: legacy's database is not carried; once the release has placed monitoring's Grafana, a Viewer service-account token is minted through its API with the admin password (carried) and stored in the vault (grafana_service_account_token)");
   } catch (e) {

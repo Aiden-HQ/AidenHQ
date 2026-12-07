@@ -21,4 +21,6 @@ export { LAYOUT_MARK, cutoverCore, cutoverPaths, type CoreSide, type CoreSideDep
 export { FreezeStatus, OPEN_SQL, QUIESCE_SQL, RESET_SQL, TERMINATE_SQL, WRITABLE_SESSION, legacyHost, type LegacyHost, type LegacyMounts, type LegacyRecord, type WarehouseAccess } from "./legacy-host.ts";
 export { install, type InstallDeps, type InstallFlags } from "./install.ts";
 export { seedFiles } from "./seed.ts";
+export { volumeOwners } from "./module-services.ts";
+export { carryServices, serviceLine, servicePlans, type ServicePlan } from "./services-carry.ts";
 export { VAULT_SERVICE, hostSetup, type Roots } from "./setup.ts";

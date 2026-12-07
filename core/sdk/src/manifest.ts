@@ -448,6 +448,8 @@ const Entry = z.looseObject({ id: name });
 // A module's own foreign-runtime container (decisions.md, 2026-12-06), open to every tier. It never holds a credential:
 // its environment is literals or the module's own settings, its image is pinned by digest, and it states its limits. The
 // kernel places it (official modules through the release's foreign runtimes, others through module_services).
+// Core settings a service may read besides its module's own (the kernel fills them for official modules only).
+export const SERVICE_OWNER_SETTINGS: readonly string[] = ["owner_name", "owner_email"];
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const SECRET_NAME = /(^|_)(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|CREDENTIALS?)(_|$)/i;
 const Service = z.strictObject({
@@ -465,6 +467,8 @@ const Service = z.strictObject({
       }
     })
     .optional(),
+  // The module's settings that must hold for the service to run (`primer_mode: self-host`); otherwise it is not placed.
+  when: z.record(z.string(), z.string()).optional(),
   volume: z.boolean().optional(),
   limits: z.strictObject(
     {
@@ -696,9 +700,12 @@ export const Manifest = z.strictObject({
   for (const [svc, def] of Object.entries(m.services ?? {})) {
     for (const [k, v] of Object.entries(def.env ?? {})) {
       for (const [, key = ""] of v.matchAll(/\$\{settings\.([A-Za-z0-9_.-]+)\}/g)) {
+        // The owner's name and email are the core's: an official module's service gets them, any other module's an empty value.
+        if (SERVICE_OWNER_SETTINGS.includes(key)) continue;
         if (!m.settings || !Object.hasOwn(m.settings, key)) fail(["services", svc, "env", k], `\${settings.${key}} names no setting of this module: declare it under settings, or write the value`);
       }
     }
+    for (const key of Object.keys(def.when ?? {})) if (!m.settings || !Object.hasOwn(m.settings, key)) fail(["services", svc, "when", key], `${key} names no setting of this module`);
   }
   for (const [c, def] of Object.entries(m.connections ?? {})) {
     const t = def.transport;
