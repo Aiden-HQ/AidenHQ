@@ -39,7 +39,7 @@ function legacyFake(): LegacyHost {
     units: async () => [{ name: "aidenhq-kernel.service", scope: "user", enabled: true, active: true }],
     containers: async () => [{ id: "c-wh", name: "app-warehouse-postgres-1", project: "app-warehouse", service: "postgres", running: true, restart: "unless-stopped" }],
     appHost: async () => ({ secrets: [], volumes: [] }),
-    sizes: async () => ({ warehouse: 1, paperclip: 1, data: 1, logs: 1 }),
+    sizes: async () => ({ warehouse: 1, paperclip: 1, data: 1, logs: 1, volumes: 1 }),
     mounts: async () => ({ root: "/home/owner/aidenhq", uid: 1000, gid: 1000, instance: "/home/owner/aidenhq-instance", logs: "/home/owner/.local/state/aidenhq-runner/logs", data: "/mnt/storage/aidenhq-data" }),
     retireServe: nothing,
     warehouseAccess: async () => ({ network: "app-warehouse", url: `postgres://postgres:${PASSWORD}@app-warehouse-postgres-1:5432/warehouse` }),
@@ -135,10 +135,11 @@ describe("the new core's cutover adapter", () => {
   test("legacy's app volume is copied read-only into the new app's own, before the tail and with the host's facts", async () => {
     const t = setup();
     expect((await t.run()).phase).toBe("good");
+    // The held kernel's own apps decide what is copied; the vault copy is unpacked only after the copies.
     const plan = t.calls.find((c) => c.argv.includes("--apps"))!;
     expect(plan.phase).toBe("ingress_stopped");
-    expect(plan.argv[plan.argv.indexOf("--network") + 1]).toBe("none");
-    expect(plan.argv).toContain("AIDENHQ_LEGACY_APP_HOST");
+    expect(plan.argv).toEqual(expect.arrayContaining(["exec", "-e", "AIDENHQ_LEGACY_APP_HOST", "kernel", "--held"]));
+    expect(t.calls.findIndex((c) => c.argv[0] === "tar")).toBeGreaterThan(t.calls.indexOf(plan));
     expect(JSON.parse(plan.env?.AIDENHQ_LEGACY_APP_HOST ?? "")).toEqual({ secrets: [], volumes: [] });
     const made = t.calls.findIndex((c) => c.argv.join(" ").startsWith("docker volume create"));
     expect(t.calls[made]!.argv).toEqual(["docker", "volume", "create", "--label", "aidenhq.app=app-notes", "--label", "aidenhq.cutover=1", "aidenhq-app-notes-data"]);

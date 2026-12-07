@@ -18,8 +18,8 @@
 //                               (run as legacy's own user)
 //   import --stage pre|final|tail --from <staged root> [--pc-schema s] [--ddl d] [--runner-logs d] [--connections f]
 //          [--owner e] [--legacy-vault d]   one import stage, run by the held kernel (asked over its cutover socket)
-//   import --apps --from <legacy root>   each legacy app and what carries into it, as JSON (read only; the release's bundled
-//                               and the instance's own manifests, and the host's facts in AIDENHQ_LEGACY_APP_HOST)
+//   import --apps [--held] --from <legacy root>   each legacy app and what carries into it, as JSON (read only: the release's
+//                               own manifests, or with --held the held kernel's loaded apps; the host's facts in AIDENHQ_LEGACY_APP_HOST)
 //   import --report --post      the import report to the owner channel, once
 //   accounts --live             every imported source account live (the cutover's commit point)
 //   signin-check                each connection's live sign-in check, run by the kernel; failures are named to the owner
@@ -27,7 +27,7 @@
 //   launcher                    the sandbox launcher (the compose service `launcher`)
 import { loadConfig } from "../src/config/index.ts";
 import { migrationsDir, packagedSchema, probeReady, recordOpen, runKernel, runMigrate, runProvision, runReset, runSetupLink } from "../src/lifecycle/index.ts";
-import { accountsLive, appHostOf, appsPlan, askKernel, bundledManifests, instanceManifests, legacyApps, manifestApps, planLine, CarriedStates, checkLegacy, controlSocket, ImportRequest, modulesDir, postReport, readConnections, stageCopy, verifyImport, writeVerifyReport } from "../src/cutover/index.ts";
+import { accountsLive, appHostOf, appsPlan, askKernel, bundledManifests, AppsAnswer, legacyApps, manifestApps, planLine, CarriedStates, checkLegacy, controlSocket, ImportRequest, modulesDir, postReport, readConnections, stageCopy, verifyImport, writeVerifyReport } from "../src/cutover/index.ts";
 import { bwrapSandbox, fileVault } from "../src/modhost/index.ts";
 import { openStore } from "../src/store/index.ts";
 
@@ -130,8 +130,11 @@ switch (cmd) {
       }
     } else if (args.includes("--apps")) {
       if (!from) throw new Error(`import --apps needs --from\n${usage}`);
-      const declared = manifestApps([...bundledManifests(modulesDir(process.env)).manifests.values(), ...instanceManifests(from)]);
-      console.log(JSON.stringify({ apps: appsPlan(declared, legacyApps(from), appHostOf(process.env)).map((p) => ({ ...p, line: planLine(p) })) }));
+      // `--held`: the held kernel's own apps (the ones the tail writes to); else the release's own manifests (the dry run).
+      const plans = args.includes("--held")
+        ? AppsAnswer.parse(await askKernel(controlSocket(process.env), "/apps", { from, appHost: appHostOf(process.env) })).apps
+        : appsPlan(manifestApps(bundledManifests(modulesDir(process.env)).manifests.values()), legacyApps(from), appHostOf(process.env));
+      console.log(JSON.stringify({ apps: plans.map((p) => ({ ...p, line: planLine(p) })) }));
     } else if (args.includes("--check")) {
       const connections = flag("--connections");
       if (!from || !warehouseUrl) throw new Error(`import --check needs --from and AIDENHQ_LEGACY_WAREHOUSE_URL\n${usage}`);

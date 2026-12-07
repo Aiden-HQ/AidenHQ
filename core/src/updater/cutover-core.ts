@@ -57,8 +57,9 @@ export interface CoreSide {
    * legacy warehouse is named by `AIDENHQ_LEGACY_WAREHOUSE_URL` in the environment (never argv: it carries a password). Its output,
    * or a throw naming the verb. */
   kernel(args: string[], release: CoreManifest, env?: Record<string, string>): Promise<string>;
-  /** Each legacy app and what carries into it (`import --apps`, a one-shot on the release's manifests and the host's facts). */
-  appsPlan(release: CoreManifest, facts: AppHostFacts): Promise<AppsPlanOut["apps"]>;
+  /** Each legacy app and what carries into it (`import --apps`): `held`, the held kernel's loaded apps over the staged copy (what the
+   * tail writes to); else a one-shot on the release's own manifests over legacy's root (the dry run). */
+  appsPlan(release: CoreManifest, facts: AppHostFacts, held: boolean): Promise<AppsPlanOut["apps"]>;
   /** A legacy app's volume copied into the new app's own (made again whole, so a repeat converges); legacy's stays as it is. */
   copyAppVolume(release: CoreManifest, app: string, from: { name: string; kind: "volume" | "dir" }): Promise<void>;
   /** Where the importer reads and writes (`--from`, `--ddl`, `--runner-logs`, `--connections`, `--legacy-vault`). */
@@ -182,7 +183,7 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
       return oneShot(release, args, { rw: [to, logs], warehouse: false });
     }
     if (args[0] === "import" && args.includes("--check")) return oneShot(release, args, { ro: [P.connections], warehouse: true });
-    if (args[0] === "import" && args.includes("--apps")) return oneShot(release, args, { warehouse: false, env: extra });
+    if (args[0] === "import" && args.includes("--apps") && !args.includes("--held")) return oneShot(release, args, { warehouse: false, env: extra });
     // Reopen step (2): a one-off container from the kernel's own definition, so a resumed reopening works whether or not the kernel
     // container is up (a crash in the route step can leave it stopped or gone); postgres is started first if it is down.
     if (args[0] === "accounts") return (await ok([...compose, "run", "--rm", "-T", "kernel", ...args], "aidenhq accounts --live")).out;
@@ -270,9 +271,9 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
 
     kernel,
 
-    async appsPlan(release, facts) {
-      const m = await d.legacy.mounts();
-      return AppsPlanOut.parse(JSON.parse(await kernel(["import", "--apps", "--from", m.root], release, { [APP_HOST_ENV]: JSON.stringify(facts) }))).apps;
+    async appsPlan(release, facts, held) {
+      const args = held ? ["import", "--apps", "--held", "--from", P.staged] : ["import", "--apps", "--from", (await d.legacy.mounts()).root];
+      return AppsPlanOut.parse(JSON.parse(await kernel(args, release, { [APP_HOST_ENV]: JSON.stringify(facts) }))).apps;
     },
 
     // With legacy stopped: the new volume made again, then legacy's files copied in as they are (owners and modes kept), by the
@@ -281,7 +282,11 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
       const image = release.images.postgres;
       if (!image) throw new Error(`${release.release} pins no postgres image`);
       const to = appVolume(app);
-      if ((await run(["docker", "volume", "inspect", to])).code === 0) await ok(["docker", "volume", "rm", to], `removing ${to} before copying again`);
+      // Only a volume a cutover made is replaced: any other of that name is someone's data, and the copy stops on it.
+      const have = await run(["docker", "volume", "inspect", "-f", `{{index .Labels "${CUTOVER_VOLUME}"}}`, to]);
+      if (have.code === 0 && have.out.trim() !== "1") throw new Error(`${to} already exists and no cutover made it: move its data aside, then run the cutover again`);
+      if (have.code === 0) await ok(["docker", "volume", "rm", to], `removing ${to} before copying again`);
+      else if (!/no such volume/i.test(have.err)) throw new Error(`reading ${to} failed (exit ${have.code}): ${have.err.trim().slice(0, 200)}`);
       await ok(["docker", "volume", "create", "--label", `aidenhq.app=app-${app}`, "--label", `${CUTOVER_VOLUME}=1`, to], `making ${to}`);
       await ok(["docker", "run", "--rm", "--network", "none", "--user", "0:0", "--entrypoint", "cp", "-v", `${from.name}:/from:ro`, "-v", `${to}:/to`, image, "-a", "/from/.", "/to/"], `copying ${app}'s volume`);
     },

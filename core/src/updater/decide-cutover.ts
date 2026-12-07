@@ -25,7 +25,7 @@ export const AppHostFacts = z.object({
 });
 export type AppHostFacts = z.infer<typeof AppHostFacts>;
 /** `aidenhq import --apps`: each legacy app's line, and the one volume the verb copies into the app's new one. */
-export const AppsPlanOut = z.object({ apps: z.array(z.object({ app: z.string(), line: z.string(), copy: z.object({ name: z.string(), kind: z.enum(["volume", "dir"]) }).nullable() })) });
+export const AppsPlanOut = z.object({ apps: z.array(z.object({ app: z.string(), line: z.string(), copy: z.object({ name: z.string(), kind: z.enum(["volume", "dir"]) }).loose().nullable() }).loose()) });
 export type AppsPlanOut = z.infer<typeof AppsPlanOut>;
 export const APP_HOST_ENV = "AIDENHQ_LEGACY_APP_HOST";
 
@@ -197,7 +197,7 @@ type CheckedFacts = {
   units: string[];
   disk: { free: number; total: number };
   /** Bytes the import copies: the warehouse, Paperclip's database, legacy `data/` and the runner logs. */
-  sizes: { warehouse: number; paperclip: number; data: number; logs: number };
+  sizes: { warehouse: number; paperclip: number; data: number; logs: number; volumes: number };
   /** New-core data on this host that no attempt of this cutover made. */
   coreInstalled: boolean;
   /** Legacy keeps its data outside the checkout (`AIDENHQ_DATA_DIR`): the importer reads `<checkout>/data`. */
@@ -216,7 +216,7 @@ export function checkedProblems(f: CheckedFacts): string[] {
   if (unknown.length) out.push(`legacy units this cutover does not know: ${unknown.join(", ")}`);
   // `data/` twice: imported into the new database, and staged as the copy the held kernel reads (its stores and files, at most
   // `data/` itself); the runner logs are staged once.
-  const copy = f.sizes.warehouse + f.sizes.paperclip + 2 * f.sizes.data + f.sizes.logs;
+  const copy = f.sizes.warehouse + f.sizes.paperclip + 2 * f.sizes.data + f.sizes.logs + f.sizes.volumes;
   const need = Math.ceil((copy * 13) / 10) + reserveBytes(f.disk.total);
   if (f.disk.free < need) out.push(`not enough disk: ${f.disk.free} bytes free, ${need} needed (1.3 x ${copy} copied + reserve ${reserveBytes(f.disk.total)})`);
   if (f.coreInstalled) out.push("a new-core install already runs on this host");

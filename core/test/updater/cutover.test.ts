@@ -79,7 +79,7 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
     units: () => call("legacy.units", () => L.units.filter((u) => u.present).map(({ present: _p, ...u }) => u)),
     containers: () => call("legacy.containers", live),
     appHost: () => call("legacy.appHost", () => ({ secrets: [], volumes: [] })),
-    sizes: () => call("legacy.sizes", () => ({ warehouse: 10e9, paperclip: 1e9, data: 5e9, logs: 2e9 })),
+    sizes: () => call("legacy.sizes", () => ({ warehouse: 10e9, paperclip: 1e9, data: 5e9, logs: 2e9, volumes: 0 })),
     mounts: async () => ({ root: ROOT, uid: 1000, gid: 1000, instance: null, logs: null, data: null }),
     retireServe: async () => undefined,
     warehouseAccess: async () => ({ network: "app-warehouse", url: "postgres://u:p@wh:5432/d" }),

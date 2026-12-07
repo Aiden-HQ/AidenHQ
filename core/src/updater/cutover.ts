@@ -132,11 +132,12 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
         // Restaged from the stopped state; the vault copy goes into the new (encrypted) vault, which the tail stage empties.
         await core.connections(s.connections);
         await core.stage(s.to);
+        // Each app's volume, with its app stopped, into the app the held kernel loaded; the tail carries its host and secrets. The
+        // vault copy is unpacked only then, so a failed copy leaves none behind.
+        const facts = await legacy.appHost();
+        for (const a of await core.appsPlan(s.to, facts, true)) if (a.copy) await core.copyAppVolume(s.to, a.app, a.copy);
         await legacy.archiveVault(P.archive);
         await core.legacyVault(P.archive);
-        // Each app's volume, from the stopped app containers, into the new app's own; the tail carries its host and secrets.
-        const facts = await legacy.appHost();
-        for (const a of await core.appsPlan(s.to, facts)) if (a.copy) await core.copyAppVolume(s.to, a.app, a.copy);
         await core.kernel([...importArgs(s, P, "tail"), "--legacy-vault", P.vault], s.to, { [APP_HOST_ENV]: JSON.stringify(facts) });
         return { ok: true, interrupted: [...new Set([...s.interrupted, ...killed])].sort() };
       }
@@ -259,11 +260,14 @@ export async function cutoverDryRun(d: FactsDeps & { core: Pick<CoreSide, "appsP
   d.say(cur ? `dry run: a cutover of ${cur.legacyRoot} is recorded at ${cur.phase}` : `dry run: would cut ${root} over to ${release.release}`);
   d.say(problems.length ? `dry run: checked would stop: ${problems.join("; ")}` : "dry run: the host checks pass; the importer checks the legacy release and the owner at checked");
   try {
-    const apps = await d.core.appsPlan(release, await d.legacy.appHost());
-    d.say(apps.length ? `dry run: ${apps.length} legacy apps` : "dry run: legacy has no apps");
+    const apps = await d.core.appsPlan(release, await d.legacy.appHost(), false);
+    d.say(apps.length ? `dry run: ${apps.length} legacy apps (as the release's own modules declare them)` : "dry run: legacy has no apps");
     for (const a of apps) d.say(`dry run: app ${a.line}`);
   } catch (e) {
-    d.say(`dry run: the apps could not be read: ${why(e)}`);
+    // The cutover reads the same plan, so a dry run that cannot is a failed one.
+    const p = `the apps could not be read: ${why(e)}`;
+    d.say(`dry run: ${p}`);
+    problems.push(p);
   }
   return problems;
 }

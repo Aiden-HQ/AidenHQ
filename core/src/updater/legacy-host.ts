@@ -1,7 +1,7 @@
 // The legacy install as the cutover sees it (plan p8 Task 9): its units, its containers, the freeze, the drain, Paperclip's dump,
 // the warehouse's quiesce, and the rollback that starts it again. Nothing here deletes legacy state before `good`, and every
 // method is idempotent, so a resumed or repeated step converges. Every method throws on failure; the state machine decides.
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { type AppHostFacts, type LegacyContainer, type LegacyUnit, isLegacyUnit } from "./decide-cutover.ts";
@@ -33,7 +33,7 @@ export interface LegacyHost {
   units(): Promise<LegacyUnit[]>;
   /** Legacy's containers: those of compose files under the checkout (the main project and the `app-*` ones) and the agent computers. */
   containers(): Promise<LegacyContainer[]>;
-  sizes(): Promise<{ warehouse: number; paperclip: number; data: number; logs: number }>;
+  sizes(): Promise<{ warehouse: number; paperclip: number; data: number; logs: number; volumes: number }>;
   mounts(): Promise<LegacyMounts>;
   /** Legacy's exposure mode (`config/exposure`: local, tailscale, public or cloudflare), or null. */
   exposureMode(): Promise<string | null>;
@@ -231,6 +231,38 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
     return set ?? join(await home(), ".config", "aidenhq");
   };
 
+  // Each legacy app's persistent data: the named volumes of its compose project (mounted or not: `down` keeps them), and a kube
+  // install's folders under `data/apps/.volumes`, which must be real folders inside it (never a link out of it).
+  async function appVolumes(): Promise<AppHostFacts["volumes"]> {
+    const out: AppHostFacts["volumes"] = [];
+    const app = (project: string) => (/^app-([a-z][a-z0-9-]*)$/.exec(project)?.[1] ?? "");
+    // The warehouse's own data is carried by the warehouse steps; a preview's project is `app-<name>-pr-<n>`.
+    const ours = (project: string) => app(project) !== "" && project !== "app-warehouse" && !/-pr-\d+$/.test(project);
+    const apps = (await containers()).filter((c) => ours(c.project) && !isWarehouse(c));
+    if (apps.length) {
+      const r = await ok(["docker", "inspect", "--format", "{{json .Mounts}}", ...apps.map((c) => c.id)], "reading the apps' volumes");
+      const Mounts = z.array(z.object({ Type: z.string(), Name: z.string().optional(), Destination: z.string() }));
+      r.out.split("\n").filter(Boolean).forEach((line, i) => {
+        for (const m of Mounts.parse(JSON.parse(line))) if (m.Type === "volume" && m.Name && !out.some((v) => v.name === m.Name)) out.push({ app: app(apps[i]?.project ?? ""), name: m.Name, kind: "volume", target: m.Destination });
+      });
+    }
+    const vols = await ok(["docker", "volume", "ls", "--filter", "label=com.docker.compose.project", "--format", '{{.Name}}\t{{.Label "com.docker.compose.project"}}'], "listing the apps' volumes");
+    for (const line of vols.out.split("\n").filter(Boolean)) {
+      const [name = "", project = ""] = line.split("\t");
+      if (ours(project) && !out.some((v) => v.name === name)) out.push({ app: app(project), name, kind: "volume", target: null });
+    }
+    const kube = join(data, "apps", ".volumes");
+    const real = existsSync(kube) ? realpathSync(kube) : "";
+    for (const name of real ? readdirSync(kube).sort() : []) {
+      const m = /^app-([a-z][a-z0-9-]*)_(.+)$/.exec(name);
+      const at = join(kube, name);
+      if (!m?.[1]) continue;
+      if (!lstatSync(at).isDirectory() || dirname(realpathSync(at)) !== real) throw new Error(`${at} is not a folder inside ${kube}: refusing to copy it`);
+      out.push({ app: m[1], name: realpathSync(at), kind: "dir", target: null });
+    }
+    return out.sort((a, b) => (a.app === b.app ? (a.name < b.name ? -1 : 1) : a.app < b.app ? -1 : 1));
+  }
+
   const kernelRunning = async () => (await run(["pgrep", "-u", await userName(), "-f", join(root, "kernel", "src", "main.ts")])).code === 0;
 
   return {
@@ -268,7 +300,10 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       const wh = Number((await inWarehouse(rec, "select pg_database_size(current_database())", "reading the warehouse size")).out.trim());
       const du = async (path: string) => (existsSync(path) ? Number((await ok(["du", "-sb", path], `sizing ${path}`)).out.split(/\s/)[0]) : 0);
       // `data/` includes Paperclip's files: counted twice, the estimate errs on the side of refusing.
-      return { warehouse: wh, paperclip: await du(join(data, "paperclip", "instances")), data: await du(data), logs: await du(await runnerLogs()) };
+      // The apps' Docker volumes are copied too (a kube install's folders are inside `data/` already).
+      let volumes = 0;
+      for (const v of (await appVolumes()).filter((v) => v.kind === "volume")) volumes += await du((await ok(["docker", "volume", "inspect", "-f", "{{.Mountpoint}}", v.name], `finding ${v.name}`)).out.trim());
+      return { warehouse: wh, paperclip: await du(join(data, "paperclip", "instances")), data: await du(data), logs: await du(await runnerLogs()), volumes };
     },
     async mounts() {
       const st = statSync(root);
@@ -290,23 +325,7 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       // Names only: `find` prints each path below `apps/`, never a file's contents.
       const listed = await asUser(["find", vault, "-mindepth", "2", "-maxdepth", "2", "-type", "f", "-printf", "%P\\n"], "listing legacy's app secrets").catch(() => ({ out: "" }));
       const secrets = listed.out.split("\n").filter((l) => /^[^/]+\/[^/]+$/.test(l)).sort();
-      const volumes: AppHostFacts["volumes"] = [];
-      // The warehouse's own data is carried by the warehouse steps, not as an app's volume.
-      const apps = (await containers()).filter((c) => c.project.startsWith("app-") && !isWarehouse(c));
-      if (apps.length) {
-        const r = await ok(["docker", "inspect", "--format", "{{json .Mounts}}", ...apps.map((c) => c.id)], "reading the apps' volumes");
-        const Mounts = z.array(z.object({ Type: z.string(), Name: z.string().optional(), Destination: z.string() }));
-        r.out.split("\n").filter(Boolean).forEach((line, i) => {
-          const app = apps[i]?.project.slice("app-".length) ?? "";
-          for (const m of Mounts.parse(JSON.parse(line))) if (m.Type === "volume" && m.Name && !volumes.some((v) => v.name === m.Name)) volumes.push({ app, name: m.Name, kind: "volume", target: m.Destination });
-        });
-      }
-      const kube = join(data, "apps", ".volumes");
-      for (const name of existsSync(kube) ? readdirSync(kube).sort() : []) {
-        const m = /^app-([a-z][a-z0-9-]*)_(.+)$/.exec(name);
-        if (m?.[1]) volumes.push({ app: m[1], name: join(kube, name), kind: "dir", target: null });
-      }
-      return { secrets, volumes };
+      return { secrets, volumes: await appVolumes() };
     },
     async archiveVault(file) {
       const dir = await vaultDir();
