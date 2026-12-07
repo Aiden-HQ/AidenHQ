@@ -1,13 +1,12 @@
 // The fix task each new high or critical finding owes. Medium and low findings go to the weekly summary, as before.
 // One task per finding: `filed` and the task's own marker (`finding:<id>`) say the same thing, so a changed row, a repeat
 // scan or a re-delivered batch files nothing twice.
-import type { HostApi } from "@aidenhq/core-sdk";
+import { text, type HostApi } from "@aidenhq/core-sdk";
 
 const AGENT = "security-watch";
 const URGENT = new Set(["critical", "high"]);
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
-const text = (v: unknown): string => (typeof v === "string" ? v : "");
 type Delivered = { position: string; body: unknown };
 const isDelivered = (v: unknown): v is Delivered => isMap(v) && typeof v.position === "string";
 

@@ -35,4 +35,3 @@ export function capText(s: string | null | undefined, cap = TEXT_CAP): { text: s
   if (buf.length <= cap) return { text: clean, truncated: false };
   return { text: buf.subarray(0, cap).toString("utf8").replace(/�+$/, ""), truncated: true };
 }
-export const iso = (ms: number): string => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");

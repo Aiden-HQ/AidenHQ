@@ -1,6 +1,6 @@
 // The adapter's normalized updates (adapter/src/updates.ts) as the source reads them, and the rows and events each one becomes. Which messages wake
 // triage is a fixed rule here: a muted group only when it tags or replies to the owner; DMs and the owner's own words always.
-import { capText, type Item, type Row, z } from "@aidenhq/core-sdk";
+import { capText, z, clipTruncated, type Item, type Row } from "@aidenhq/core-sdk";
 
 const Chat = z.object({ jid: z.string(), type: z.enum(["dm", "group"]), name: z.string().nullable(), muted: z.boolean(), archived: z.boolean(), member_count: z.number().int().nullable() });
 const seq = { seq: z.number().int() };
@@ -16,7 +16,6 @@ export type Update = z.infer<typeof Update>;
 type ChatFacts = z.infer<typeof Chat>;
 
 const chatRow = (c: ChatFacts): Row => ({ chat_jid: c.jid, type: c.type, name: c.name, muted: c.muted, archived: c.archived, member_count: c.member_count });
-const clip = (s: string, n: number) => ({ text: s.slice(0, n), ...(s.length > n ? { truncated: true } : {}) });
 
 /** What one update becomes. `at` is the time of an update that carries none: the pass's own. */
 export function items(u: Update, o: { at: string }): Item[] {
@@ -39,7 +38,7 @@ export function items(u: Update, o: { at: string }): Item[] {
         at: u.at, table: "message",
         row: { ...key(u.message_id), sender_jid: u.sender, outgoing: u.outgoing, sent_at: u.at, text: t.text, text_truncated: t.truncated, reply_to_message_id: u.reply_to_message_id, thread_root_id: u.thread_root_id, mentions_me: u.mentions_me, replies_to_me: u.replies_to_me, media_kind: u.media_kind, edited_at: null, deleted: false },
         ...(event ? { events: [{
-          resource: c.jid, id: `${c.jid}:${u.message_id}`, kind: "message", ...(u.sender ? { author: u.sender } : {}), ...clip(u.text ?? `[${kind}]`, 2000), from_owner: u.from_owner, labels,
+          resource: c.jid, id: `${c.jid}:${u.message_id}`, kind: "message", ...(u.sender ? { author: u.sender } : {}), ...clipTruncated(u.text ?? `[${kind}]`, 2000), from_owner: u.from_owner, labels,
           data: { chat_type: c.type, ...(c.name ? { resource_name: c.name.slice(0, 120) } : {}), mentions_me: u.mentions_me, replies_to_me: u.replies_to_me, outgoing: u.outgoing, ...(u.thread_root_id ? { thread: u.thread_root_id } : {}) },
         }] } : {}),
       }];
@@ -47,7 +46,7 @@ export function items(u: Update, o: { at: string }): Item[] {
     case "edit": {
       const t = capText(u.text);
       // The edit's own timestamp is its revision: a redelivered edit is the same event, a later one another.
-      const event = { resource: c.jid, id: `${c.jid}:${u.message_id}:edit:${Date.parse(u.at) / 1000}`, kind: "message", object: `${c.jid}:${u.message_id}`, revision: String(Date.parse(u.at) / 1000), ...clip(u.text ?? "", 2000) };
+      const event = { resource: c.jid, id: `${c.jid}:${u.message_id}:edit:${Date.parse(u.at) / 1000}`, kind: "message", object: `${c.jid}:${u.message_id}`, revision: String(Date.parse(u.at) / 1000), ...clipTruncated(u.text ?? "", 2000) };
       return [{ at: o.at, table: "message", row: { ...key(u.message_id), text: t.text, text_truncated: t.truncated, edited_at: u.at }, events: [event] }];
     }
     case "revoke":
