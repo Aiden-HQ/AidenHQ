@@ -9,7 +9,7 @@ import { adapterClient, detectSandbox, fileVault, type Registry } from "../modho
 import { keyCheck, markSignedOut, providerReadiness, providerSignin } from "../board/index.ts";
 import { activeFromSettings, createChatGPT, createModels, createOpenRouter } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
-import { computersOpts, launcherApps, startCore } from "../runtime/index.ts";
+import { computersOpts, installApp, launcherApps, launcherClient, launcherJobs, startCore } from "../runtime/index.ts";
 import { migrate, openStore, type Store } from "../store/index.ts";
 import { controlSocket, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
 import { adapterAt } from "./adapters.ts";
@@ -145,9 +145,12 @@ export async function runKernel(env: Env): Promise<void> {
   // where an app reaches the caller route.
   const launcherUrl = env.AIDENHQ_LAUNCHER_URL;
   const launcherKey = env.AIDENHQ_LAUNCHER_KEY_FILE;
-  const apps = launcherUrl && launcherKey ? { port: launcherApps({ url: launcherUrl, key: readFileSync(launcherKey, "utf8").trim() }), toolsUrl: "http://gate:3131/apps/v1" } : undefined;
+  // Page renders run the computer image as one-shot jobs on the same launcher.
+  const apps = launcherUrl && launcherKey ? { port: launcherApps({ url: launcherUrl, key: readFileSync(launcherKey, "utf8").trim() }), toolsUrl: "http://gate:3131/apps/v1", jobs: launcherJobs(launcherClient({ url: launcherUrl, key: () => readFileSync(launcherKey, "utf8").trim() })), ...(env.AIDENHQ_COMPUTER_IMAGE ? { renderImage: env.AIDENHQ_COMPUTER_IMAGE } : {}) } : undefined;
   const dataDir = env.AIDENHQ_DATA_DIR ?? join(tmpdir(), "aidenhq-data");
   const computers = computersOpts(env, { vault, models, dataDir, agentsOrgs: () => (env.AIDENHQ_AGENTS_ORGS ?? "").split(",").map((o) => o.trim()).filter(Boolean) });
+  // Fetched third-party modules land in `<data>/modules` (its git cache beside it): the Library lists and installs from it and the module host loads each pin from it.
+  const library = { root: join(dataDir, "modules"), fetch: { cacheDir: join(dataDir, "modules-cache") } };
   const core = await startCore(cfg, {
     ...(computers ? { sandbox: computers } : {}),
     ...(updater ? { updater } : {}),
@@ -159,8 +162,9 @@ export async function runKernel(env: Env): Promise<void> {
     appsGate: { ...(env.AIDENHQ_APP_ORIGIN ? { appOrigin: env.AIDENHQ_APP_ORIGIN } : {}), ...(env.AIDENHQ_GATE_URL ? { url: env.AIDENHQ_GATE_URL } : {}) },
     ...(env.AIDENHQ_PROBE_KEY ? { probeKey: env.AIDENHQ_PROBE_KEY } : {}),
     // The Board is the listener: its API, the sign-in callbacks, first run and the built web (core/web/dist in the image).
-    board: { ws, stream: loop.stream, models, providers: [{ id: "openrouter", label: "OpenRouter", terms: openrouter.terms, key: Boolean(keyed) }, { id: "chatgpt", label: "ChatGPT", terms: chatgpt.terms }], provider, routes: (p) => firstRunRoutes({ store: p.store, identity: p.identity, ws: p.ws, vault, verifyKey: openRouterAccepts, admit: async (own) => (own !== p.ws ? undefined : (await p.store.tx((tx) => p.settings.login(tx, p.ws))).oidc ? { kind: "refused" as const, code: "oidc_only", why: "this install signs in through its identity provider" } : undefined) }), ...(env.AIDENHQ_BOARD_ORIGIN ? { origin: env.AIDENHQ_BOARD_ORIGIN } : {}), listen: { port: Number(env.AIDENHQ_PORT ?? 3000), hostname: env.AIDENHQ_HOST ?? "0.0.0.0", webDir: env.AIDENHQ_WEB_DIR ?? new URL("../../web/dist", import.meta.url).pathname } },
-    modules: { ws, adapter, ...(env.AIDENHQ_BOARD_ORIGIN?.startsWith("https://") ? { board: env.AIDENHQ_BOARD_ORIGIN } : {}), dirs: { official: env.AIDENHQ_MODULES_DIR ?? new URL("../../modules/", import.meta.url).pathname }, runDir, vault, sandbox: sandbox.sandbox },
+    board: { ws, library, stream: loop.stream, models, providers: [{ id: "openrouter", label: "OpenRouter", terms: openrouter.terms, key: Boolean(keyed) }, { id: "chatgpt", label: "ChatGPT", terms: chatgpt.terms }], provider, routes: (p) => firstRunRoutes({ store: p.store, identity: p.identity, ws: p.ws, vault, verifyKey: openRouterAccepts, admit: async (own) => (own !== p.ws ? undefined : (await p.store.tx((tx) => p.settings.login(tx, p.ws))).oidc ? { kind: "refused" as const, code: "oidc_only", why: "this install signs in through its identity provider" } : undefined) }), ...(env.AIDENHQ_BOARD_ORIGIN ? { origin: env.AIDENHQ_BOARD_ORIGIN } : {}), listen: { port: Number(env.AIDENHQ_PORT ?? 3000), hostname: env.AIDENHQ_HOST ?? "0.0.0.0", webDir: env.AIDENHQ_WEB_DIR ?? new URL("../../web/dist", import.meta.url).pathname } },
+    // GitHub writes and repository reads go as the install's App where it covers them (docs/design/github-identity.md).
+    modules: { ws, adapter, app: installApp(vault), pins: library, ...(env.AIDENHQ_BOARD_ORIGIN?.startsWith("https://") ? { board: env.AIDENHQ_BOARD_ORIGIN } : {}), dirs: { official: env.AIDENHQ_MODULES_DIR ?? new URL("../../modules/", import.meta.url).pathname }, runDir, vault, sandbox: sandbox.sandbox },
   });
   started = { registry: core.modules?.registry };
   view = core.view;

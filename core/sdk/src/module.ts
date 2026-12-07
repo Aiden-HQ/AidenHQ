@@ -36,7 +36,8 @@ export type HttpRequest = {
   // A named query document from the module's graphql/ folder, for a declared graphql read_posts template.
   graphql?: { document: string; variables?: Record<string, unknown> };
 };
-export type HttpResponse = { status: number; headers: Record<string, string>; body: string };
+// `app`: the id of the install's code-host App the kernel sent a credentialed read as, instead of the connection's own sign-in.
+export type HttpResponse = { status: number; headers: Record<string, string>; body: string; app?: string };
 // A request to a module's own service: a path on it (never a URL), with no credential of any kind.
 export type ServiceRequest = { method?: string; path: string; headers?: Record<string, string>; body?: string; body_base64?: string };
 

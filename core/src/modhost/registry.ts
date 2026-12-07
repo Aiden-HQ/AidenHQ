@@ -226,6 +226,7 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpt
     const taken = await tx.query("select name, module from core.connections where workspace_id = $1 and name = any($2) and module <> $3", [ws, names, m.name]);
     if (taken.rows[0]) return { refused: `connection ${String(taken.rows[0].name)} belongs to module ${String(taken.rows[0].module)}` };
     await upsertModule(tx, ws, m.name, { tier: m.tier, digest: m.digest, why: null, later: m.later, services: m.manifest.services ?? {} });
+    if (m.manifest.publish_scope) await tx.query("insert into core.publish_scopes (workspace_id, module, holder_tool) values ($1, $2, $3) on conflict do nothing", [ws, m.name, m.manifest.publish_scope.holder_tool]);
     // Every row this revision may report on is locked before the first status event takes the event head.
     await tx.query(`select 1 from core.connections where workspace_id = $1 and name = any($2) order by name collate "C" for update`, [ws, names]);
     for (const [name, c] of declared) {
@@ -256,6 +257,13 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpt
     const stale = await tx.query("delete from core.connections where workspace_id = $1 and module = $2 and not (name = any($3)) returning name", [ws, m.name, names]);
     if (stale.rows.length) await tx.query("delete from core.tools where workspace_id = $1 and connection = any($2)", [ws, stale.rows.map((r) => String(r.name))]);
     await loadDeclarations({ tx, ws, all: new Map([...o.all, [m.name, m]]), admitted: new Map([...o.admitted, [m.name, m]]), settled: o.settled }, m, o);
+    // Its holders granted before the rule was first recorded (later grants are remembered as they are made).
+    if (m.manifest.publish_scope) {
+      await tx.query(
+        "insert into core.publish_scope_holders (workspace_id, holder_tool, agent_id) select workspace_id, connection || '.' || tool, agent_id from core.grants where workspace_id = $1 and connection || '.' || tool = $2 on conflict do nothing",
+        [ws, m.manifest.publish_scope.holder_tool],
+      );
+    }
     const appTaken = await writeApps(tx, ws, m);
     if (appTaken) throw new DeclRefused(appTaken);
     return { ok: true };

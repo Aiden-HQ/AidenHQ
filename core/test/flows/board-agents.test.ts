@@ -42,7 +42,7 @@ test("agent reads carry each field's and grant's revision, and pausing every age
   expect(saved.status).toBe(200);
   const page = AgentPage.parse((await x.call("GET", "/api/agents/:key", { params: { key: "alpha" } })).body);
   expect(page.profile.revs).toEqual({ enabled: 0, max_parallel: 1, models: 0 });
-  expect(page.grants).toMatchObject([{ id: "chat", rev: 1 }]);
+  expect(page.grants.find((g) => g.id === "chat")).toMatchObject({ rev: 1 });
 
   // Pause every agent: the roster's rows give each `enabled` base, and one save pauses them all.
   const rows = Agents.parse((await x.call("GET", "/api/agents")).body).roster.filter((r) => r.state !== "paused");
@@ -54,6 +54,22 @@ test("agent reads carry each field's and grant's revision, and pausing every age
     ["alpha", "paused", 1],
     ["beta", "paused", 1],
   ]);
+});
+
+test("an agent's page lists every connection it could be granted, so the last grant removed can be given again", async () => {
+  const x = await open();
+  const a = await x.agent("alpha");
+  await x.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'cal', 'official', 'd', 'loaded') on conflict do nothing", [x.ws]);
+  await x.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'cal', 'cal', '{\"kind\":\"http\"}', 'connected')", [x.ws]);
+  await x.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'cal', 'list', 'read'), ($1, 'cal', 'move', 'write')", [x.ws]);
+  const grants = async () => AgentPage.parse((await x.call("GET", "/api/agents/:key", { params: { key: "alpha" } })).body).grants.filter((g) => g.id === "cal");
+  // Never granted: its tools are still there to tick.
+  expect(await grants()).toMatchObject([{ id: "cal", rev: 0, tools: [{ name: "list", granted: false }, { name: "move", granted: false }] }]);
+  expect((await x.call("POST", "/api/settings", { input: { changes: [{ subject: { kind: "grant", agent: a, connection: "cal" }, value: ["list"], base: 0 }] } })).status).toBe(200);
+  expect(await grants()).toMatchObject([{ id: "cal", rev: 1, tools: [{ name: "list", granted: true }, { name: "move", granted: false }] }]);
+  // Removing the last grant leaves the connection to edit.
+  expect((await x.call("POST", "/api/settings", { input: { changes: [{ subject: { kind: "grant", agent: a, connection: "cal" }, value: [], base: 1 }] } })).status).toBe(200);
+  expect(await grants()).toMatchObject([{ id: "cal", rev: 2, tools: [{ name: "list", granted: false }, { name: "move", granted: false }] }]);
 });
 
 test("teammates come from manifests: the list, the roster's card, and start resumes their paused routines", async () => {
@@ -207,4 +223,16 @@ test("a module page's contents: its connections, routines and README", async () 
   // A module not loaded here has no README to read.
   expect((await x.call("GET", "/api/modules/:name/contents", { params: { name: "quiet" } })).body).toEqual({ connections: [], routines: [], readme: null });
   expect((await x.call("GET", "/api/modules/:name/contents", { params: { name: "nothing" } })).status).toBe(404);
+});
+
+test("an agent's page keeps its open tasks when finished ones are more recent", async () => {
+  const x = await open();
+  const a = await x.agent("alpha");
+  // One old open task, then more finished ones than the page holds.
+  const by = `'{"kind":"system"}', 'owner'`;
+  await x.q(`insert into core.tasks (workspace_id, number, title, status, assignee_agent_id, updated_at, created_by, created_authority) values ($1, 900, 'still open', 'open', $2, now() - interval '30 days', ${by})`, [x.ws, a]);
+  await x.q(`insert into core.tasks (workspace_id, number, title, status, assignee_agent_id, updated_at, created_by, created_authority) select $1, 1000 + g, 'finished ' || g, 'done', $2, now() - make_interval(mins => g), ${by} from generate_series(1, 25) g`, [x.ws, a]);
+  const tasks = AgentPage.parse((await x.call("GET", "/api/agents/:key", { params: { key: "alpha" } })).body).tasks;
+  expect(tasks.filter((t) => t.status === "open").map((t) => t.task.title)).toContain("still open");
+  expect(tasks.filter((t) => t.status === "done")).toHaveLength(20);
 });

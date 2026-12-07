@@ -17,12 +17,12 @@ integrated and checked once at the end:
   one before has merged; slices meant to land side by side go to separate Engineer tasks.
 
 A task is one PR; past about 2,000 changed lines it is split by area into as few PRs as the areas need. A brief that needs more than one PR (the CI code review gate refuses a diff
-much over ~2,000 lines) goes back to the delegator with `task_wait` (`for: delegator`) and a `question` proposing the split at file
+much over ~2,000 lines) goes back to the delegator with `ask`, a question proposing the split at file
 seams: one task per slice, each delegated once the one before has merged.
 
 The original task is the delegator's to settle before it files the first slice, or the slice files are refused as duplicates of
 it (`delegate-work` files each slice under the same parent, and a similar title to an open sibling is a duplicate). Once the
-delegator agrees, it cancels the original (`task_cancel`, with why: split into slices), then delegates the slices in order; a
+delegator agrees, it cancels the original (`task_close` with status "cancelled" and the note: split into slices), then delegates the slices in order; a
 task narrowed to the first slice instead needs its brief rewritten to that slice, not only a new title. Doing nothing leaves the
 original open and no slice can start.
 

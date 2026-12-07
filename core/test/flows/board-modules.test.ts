@@ -205,7 +205,7 @@ test("approving one module leaves another on its pin", async () => {
 
 // A marketplace repository with one good module, entries that must be refused, and a module whose tree holds a `..`
 // entry (git stores one if asked; `git archive` would write it outside the folder).
-function fakeMarketplace(): { url: string; sha: string } {
+function fakeMarketplace(): { url: string; sha: string; commit(files: Record<string, string>): string } {
   const repo = fakeRepo();
   const sha = repo.commit({
     "marketplace.json": JSON.stringify({
@@ -243,7 +243,8 @@ function fakeMarketplace(): { url: string; sha: string } {
   const rootLines = git("ls-tree", sha).split("\n");
   const tree = mktree([...rootLines, `040000 tree ${sneaky}\tsneaky`, `040000 tree ${linky}\tlinky`, `040000 tree ${subby}\tsubby`]);
   const crafted = git("commit-tree", tree, "-p", sha, "-m", "crafted");
-  return { url: repo.dir, sha: crafted };
+  // `commit` moves the repository on with more files: the marketplace's next pin.
+  return { url: repo.dir, sha: crafted, commit: repo.commit };
 }
 
 test("a pinned module installs from its sha", async () => {
@@ -327,6 +328,31 @@ test("a saved marketplace at its sha lists its modules", async () => {
   expect(got.problems.length).toBeGreaterThan(0);
 }, 30_000);
 
+test("an installed module moves to where its marketplace lists it now, and one already there is refused", async () => {
+  const w = await modulesWorld();
+  const mkt = fakeMarketplace();
+  w.setMarketplaces([{ name: "acme", source: { source: "url", url: mkt.url }, sha: mkt.sha }]);
+  expect((await w.call("POST", "/api/library/install", { marketplace: "acme", name: "gadget" })).status).toBe(200);
+  const before = String((await w.row("gadget"))?.source?.sha);
+  const update = (name: string) => w.call("POST", "/api/modules/:name/update", {}, { name });
+  expect((await update("gadget")).body).toMatchObject({ code: "up_to_date" });
+  expect((await update("nothing")).body).toMatchObject({ code: "unknown_module" });
+  // The marketplace moves on: Update takes the module there, on as it was, and the revision is one Undo can take back.
+  const moved = mkt.commit({ "gadget/manifest.yaml": manifest("gadget", "settings: {}\n") });
+  w.setMarketplaces([{ name: "acme", source: { source: "url", url: mkt.url }, sha: moved }]);
+  expect(await update("gadget")).toMatchObject({ status: 200, body: { revision: expect.any(String) } });
+  const after = await w.row("gadget");
+  expect(after).toMatchObject({ enabled: true, source: { marketplace: "acme", path: "gadget" } });
+  expect(String(after?.source?.sha)).not.toBe(before);
+  expect((await update("gadget")).body).toMatchObject({ code: "up_to_date" });
+  // Off stays off.
+  expect((await w.call("POST", "/api/modules/:name", { on: false }, { name: "gadget" })).status).toBe(200);
+  const evenLater = mkt.commit({ "gadget/manifest.yaml": manifest("gadget", "settings: {}\n# again\n") });
+  w.setMarketplaces([{ name: "acme", source: { source: "url", url: mkt.url }, sha: evenLater }]);
+  expect((await update("gadget")).status).toBe(200);
+  expect(await w.row("gadget")).toMatchObject({ enabled: false });
+}, 60_000);
+
 test("a branch or commit of a marketplace resolves to the commit it names and its date", async () => {
   const w = await modulesWorld();
   const repo = fakeRepo();
@@ -355,6 +381,19 @@ test("a branch or commit of a marketplace resolves to the commit it names and it
   expect(await resolve({ url: "http://github.com/acme/market" })).toMatchObject({ status: 422, body: { code: "invalid" } });
   await expect(resolve({ url, ref: "--upload-pack=x" })).rejects.toThrow();
   expect((await resolve({ url }, null)).status).toBe(403);
+
+  // A name saved and removed earlier keeps its revision: the resolve answers it, and an add based on it lands (one based on 0 conflicts).
+  const save = (value: { url: string; sha: string } | null, base: number) => w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject: { kind: "marketplace", name: "acme" }, value, base }], "board");
+  expect(isRefusal(await save({ url, sha: first }, 0))).toBe(false);
+  expect(isRefusal(await save(null, 1))).toBe(false);
+  expect(await resolve({ url, name: "acme" })).toMatchObject({ status: 200, body: { rev: 2 } });
+  expect(await resolve({ url })).toMatchObject({ status: 200, body: { rev: 0 } });
+  // A name in use is refused, so adding never silently replaces a saved source.
+  expect(isRefusal(await save({ url, sha: first }, 2))).toBe(false);
+  expect(await resolve({ url, name: "acme" })).toMatchObject({ status: 422, body: { code: "name_taken" } });
+  expect(isRefusal(await save(null, 3))).toBe(false);
+  expect(await save({ url, sha: first }, 0)).toMatchObject({ code: "stale_base" });
+  expect(isRefusal(await save({ url, sha: first }, 4))).toBe(false);
 }, 30_000);
 
 test("the credential helper and local paths reach only a repository the owner named", async () => {

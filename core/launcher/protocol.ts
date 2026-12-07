@@ -131,7 +131,29 @@ export type AppPort = {
   stop(name: string, gen: number, o?: { remove?: boolean }): Promise<void>;
   status(name: string): Promise<AppStatus | null>;
   logs(name: string): Promise<string>;
+  // `npm run <script>` once inside the running generation `gen`, killed at `timeoutMs`; argv only, no shell. A deployer that
+  // cannot run commands in an app leaves it out.
+  run?(name: string, gen: number, script: string, timeoutMs: number): Promise<AppRun>;
 };
+export const AppRun = z.object({ exitCode: z.number().int().nullable(), timedOut: z.boolean(), output: z.string() }).strict();
+export type AppRun = z.infer<typeof AppRun>;
+
+// A one-shot program (a module's, such as the apps platform's page renderer) with no workspace and no credential of the box's
+// own. Its input is one file the caller wrote (it may carry a short-lived credential: never argv, env or a label), its answer
+// one file it writes (/aidenhq-in/input.json and /aidenhq-out/result.json). It runs non-root on a read-only root, on the boxes network (the public Internet:
+// computer-net.sh keeps it off the host, the LAN and the tailnet) or as a peer on one app's own network, which must exist.
+export const JOB_INPUT_MAX = 256 * 1024;
+export const JobSpec = z
+  .object({
+    kind: z.literal("job"),
+    image: z.string().min(1),
+    command: z.array(z.string()).min(1).max(16),
+    input: z.string().max(JOB_INPUT_MAX),
+    timeoutMs: z.number().int().positive().max(10 * 60_000),
+    network: z.union([z.literal("boxes"), z.object({ app: AppName }).strict()]),
+  })
+  .strict();
+export type JobSpec = z.infer<typeof JobSpec>;
 
 export const LaunchSpec = z.discriminatedUnion("kind", [
   z
@@ -158,12 +180,17 @@ export const LaunchSpec = z.discriminatedUnion("kind", [
       head: sha.optional(),
       // An SBOM of every image a running container uses, and of this check's own, read-only at /aidenhq-images.
       images: z.literal(true).optional(),
+      // A model check's sandbox token: its only credential, which opens the box listener's model routes and nothing else.
+      token: z.string().min(1).optional(),
+      // The folder inside the workspace the recipe runs in.
+      cwd: z.string().regex(/^(?!.*(^|\/)\.\.(\/|$))[\w.-]+(\/[\w.-]+)*$/, "a folder inside the workspace").optional(),
     })
     .strict(),
   // `base`: an image of the launcher's Docker the Dockerfile builds `FROM base` (laid as an OCI layout: a build box reaches no registry).
   z.object({ kind: z.literal("build"), builder: z.string().min(1), tag: z.string().min(1), timeoutMs: z.number().int().positive(), base: z.string().min(1).optional() }).strict(),
   z.object({ kind: z.literal("claude"), image: z.string().min(1), limits: Limits }).strict(),
   AppSpec.extend({ kind: z.literal("app") }).strict(),
+  JobSpec,
 ]);
 export type LaunchSpec = z.infer<typeof LaunchSpec>;
 
@@ -223,6 +250,10 @@ export const CheckResult = z
   .strict();
 export type CheckResult = z.infer<typeof CheckResult>;
 
+// A job's completion record; its answer is the file it wrote (`files/result.json`), read with a cap of the caller's.
+export const JobResult = z.object({ exitCode: z.number().int().nullable(), timedOut: z.boolean(), log: z.string() }).strict();
+export type JobResult = z.infer<typeof JobResult>;
+
 export const BuildResult = z.object({ exitCode: z.number().int().nullable(), tag: z.string().nullable(), log: z.string() }).strict();
 export type BuildResult = z.infer<typeof BuildResult>;
 
@@ -254,6 +285,8 @@ export const SYFT_IMAGE = "anchore/syft:v1.57.1@sha256:03215d0e98b661d0ecbc8575d
 
 // The largest request a box may send through the launcher to the kernel (a model call's whole conversation).
 export const BOX_BODY_MAX = 32 * 1024 * 1024;
+// The most a run's context upload may be: the launcher refuses more, and the kernel never sends a check's that is.
+export const CONTEXT_MAX = 2 * 1024 ** 3;
 
 // Header names on the box route: the launcher's key proves the request came through the launcher.
 export const LAUNCHER_HEADER = "x-aidenhq-launcher";

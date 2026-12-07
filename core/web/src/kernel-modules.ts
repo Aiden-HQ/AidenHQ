@@ -16,12 +16,14 @@ export const modulesApi = {
   /** The saved sources, each with its revision (the `base` of a save) and the enabled modules that run from it. Changing one is a save of the `marketplace` subject (settings API). */
   marketplaces: () => kernel.get<Of<typeof C.Marketplaces>>("/api/marketplaces"),
   /** A branch or tag of a source's repository (blank: its default branch) as the commit it names now, and that commit's date. Answers 422 `invalid` (a bad address) or `fetch_refused` (it couldn't be read). */
-  resolveMarketplace: (url: string, ref?: string) => kernel.post<Of<typeof C.MarketplaceResolved>>("/api/marketplaces/resolve", { url, ...(ref ? { ref } : {}) } satisfies In<typeof C.MarketplaceResolve>),
+  resolveMarketplace: (url: string, ref?: string, name?: string) => kernel.post<Of<typeof C.MarketplaceResolved>>("/api/marketplaces/resolve", { url, ...(ref ? { ref } : {}), ...(name ? { name } : {}) } satisfies In<typeof C.MarketplaceResolve>),
   pages: () => kernel.get<Of<typeof C.PagesList>>("/api/pages"),
   /** A module page's Contents: its connections, routines (with their revisions) and README. */
   contents: (name: string) => kernel.get<ModuleContents>(path`/api/modules/${name}/contents`),
   /** Installs a marketplace listing at its pin and turns it on: a settings revision, so Undo works. */
   install: (marketplace: string, name: string) => kernel.post<Saved>("/api/library/install", { marketplace, name } satisfies In<typeof C.LibraryInstall>),
+  /** Moves an installed module to the commit its marketplace pins now (`ModuleRow.update`), keeping it on or off: a settings revision, so Undo works. */
+  update: (name: string) => kernel.post<Saved>(path`/api/modules/${name}/update`),
   secretMaps: (page: string) => kernel.get<SecretMaps>(path`/api/pages/${page}/secret-maps`),
   /** `values` null clears the key; otherwise it is the whole entry (Set and Replace are the same write). */
   setSecret: (page: string, secret: string, key: string, values: Record<string, string> | null) => kernel.post<Ok>(path`/api/pages/${page}/secret-maps`, { secret, key, values } satisfies In<typeof C.SecretMapInput>),

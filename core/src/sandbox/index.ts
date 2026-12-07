@@ -28,6 +28,7 @@ export { readTools, type ReadTool, type ReadTools } from "./tools.ts";
 export { launcherApps } from "./apps.ts";
 export { sandboxRoutes, type SandboxDeps, type SandboxRoute } from "./listener.ts";
 export { launcherClient, type LauncherClient } from "./client.ts";
+export { launcherJobs, type JobOutcome, type JobPort, type JobRun } from "./job.ts";
 export { CODE, CodeResult, CodeSessionArgs, codeSession, installCodeTools, markUntrusted, openRouterHarness, sandboxIdOf, stopSandbox, type CodeSession, type SessionDeps, type SessionHarness } from "./session.ts";
 export { sandboxRetention, SESSION_LIMITS, startReconciler, type ReconcileDeps } from "./reconcile.ts";
 export { checkResult, CheckSpec, runCheck, type CheckRequest, type CheckView } from "./check.ts";
@@ -36,3 +37,4 @@ export { buildDockerfile, repoImageTag, startPrebuilder, type PrebuildDeps } fro
 export { proposalRefusal, ProposeArgs } from "./propose.ts";
 export { codePush, openPrFacts, publishScopeRefusal, unverifiedFacts, type PublishFacts, type PushDeps, type PushScope } from "./push.ts";
 export { holdAdmits, publishParts, shipRefusal, type Branch, type Part, type PublishState, type Ship, type ShipHold } from "./publish.ts";
+export { localChanges, LocalRefused, type LocalChange, type LocalChanges } from "./local-changes.ts";

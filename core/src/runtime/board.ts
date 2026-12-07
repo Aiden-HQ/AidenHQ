@@ -31,17 +31,19 @@ import {
   type SetupPort,
   type SourcesPort,
   type StreamBus,
+  type WhyHit,
 } from "../board/index.ts";
 import type { Http, HttpOptions } from "../http/index.ts";
 import type { Identity } from "../identity/index.ts";
-import { refuse, type WorkspaceId } from "../kinds/index.ts";
+import { refuse, type Actor, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { createStream } from "../loop/index.ts";
+import { whyNot, type WhyNot } from "../sources/index.ts";
 import type { Connection, Manifest } from "@aidenhq/core-sdk";
-import { ADDED_MODULE, KERNEL_DIGEST, libraryListings, resolveRoute, savedMarketplaces, seedKernelModule, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
+import { ADDED_MODULE, KERNEL_DIGEST, libraryListings, ownerAction, resolveRoute, savedMarketplaces, seedKernelModule, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
 import { EMBEDDING_MODEL } from "../models/index.ts";
 import type { Settings, SettingsPorts, SettingsView } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
-import { runAfterSetup, type WorkDeps } from "../work/index.ts";
+import { resync as resyncSubscription, runAfterSetup, type WorkDeps } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
 
 export type BoardOpts = {
@@ -82,7 +84,8 @@ type Parts = {
   // The vault holding `vapid.json` and the notice queue, for the devices card.
   vault?: { get(name: string): string | undefined; put(name: string, value: string): void };
   notices?: { test(module: string): Promise<{ sent: boolean; off?: true; reason?: string }> };
-  sources?: Pick<SourcesPort, "resync">;
+  // The source runner's resync (absent where no runner runs) and the consumer's replay; the rest of `SourcesPort` is built here from the store.
+  sources?: { resync?: SourcesPort["resync"]; replay: (ws: WorkspaceId, subscription: string, position: bigint, by: Actor) => Promise<void | Refusal> };
   // The apps gate's app sessions, for the owner MCP's `app_session`.
   appSessions?: AppSessionsPort;
 };
@@ -131,15 +134,22 @@ export function declsOf(modules: Iterable<{ name: string; manifest: Manifest }>,
 // A module's setup flows (its manifest's `setup_flows`): a step that names an op runs it in the module's worker; a paste
 // step without one stores its secret, checked as any pasted secret is.
 const SETUP_MS = 30_000;
-function setupPort(m: ModuleHost, settings: Settings): SetupPort {
+function setupPort(m: ModuleHost, settings: Settings, writes: Pick<Writes, "ownerWrite">): SetupPort {
   const flowsOf = (module: string) => m.registry.modules.get(module)?.manifest.setup_flows;
   return {
     flows(_ws, module) {
       return flowsOf(module)?.map((f) => ({ id: f.id, label: f.label, steps: f.steps.map((s) => ({ id: s.id, kind: s.kind, ...(s.secret ? { secret: s.secret } : {}), ...(s.values ? { values: s.values } : {}) })) }));
     },
-    async run(ws, module, flow, step, input) {
+    async run(ws, module, flow, step, input, press) {
       const s = flowsOf(module)?.find((f) => f.id === flow)?.steps.find((x) => x.id === step);
       if (!s) return refuse("not_found", `${module} has no setup step ${flow}.${step}`);
+      // An action whose op names one of the module's write tools is the owner's press: one owner write, keyed by the press.
+      const manifest = m.registry.modules.get(module)?.manifest;
+      const action = manifest ? ownerAction(manifest, flow, step) : undefined;
+      if (action) {
+        const r = await writes.ownerWrite(ws, { ...action, args: { ...s.args, ...input }, user: press.user, key: `setup:${flow}:${step}:${press.request}` });
+        return r.kind === "ok" ? { ok: true, value: r.result } : r.kind === "refused" ? refuse(r.code, r.why) : refuse(r.kind === "failed" ? "failed" : "unknown", r.kind === "failed" ? r.error : "the press may or may not have reached the vendor: check before pressing again");
+      }
       // A pasted value is the kernel's alone: it never reaches module code, whatever the step declares.
       if (s.kind !== "paste") {
         if (!s.op) return refuse("invalid", `${flow}.${step} has nothing to run here`);
@@ -156,6 +166,19 @@ function setupPort(m: ModuleHost, settings: Settings): SetupPort {
     },
   };
 }
+
+// A disposition as the Board's "why didn't it arrive" answers it: a scope's subject reads as its name, a subscription's as its id.
+const whyHit = (r: WhyNot): WhyHit => ({
+  outcome: r.outcome,
+  at: r.at.toISOString(),
+  scope: r.subject_kind === "source" ? r.subject : null,
+  subscription: r.subject_kind === "subscription" ? r.subject.replace(/^subscription:/, "") : null,
+  // Replay re-delivers one poisoned event; every other record is not replayable (a subscription behind retention is resynced).
+  position: r.outcome === "poison" && r.position !== null ? r.position.toString() : null,
+  detail: r.why,
+  // A replay's own receipt is a settled record, never an action.
+  resolved: r.resolved_at !== null || r.outcome === "replayed",
+});
 
 const ModRow = z.object({ name: z.string(), tier: z.enum(["official", "local", "third-party"]), enabled: z.boolean(), state: z.enum(["loaded", "refused"]), why: z.string().nullable() });
 const ConnRow = z.object({ name: z.string(), module: z.string(), status: z.enum(["connected", "needs_connect", "problem", "disabled"]), problem: z.string().nullable() });
@@ -243,7 +266,12 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
             return page ? allowedKeysOf(page, settings.catalog(ws), p.ports.modules(ws)) : undefined;
           },
         },
-        ...(p.sources ? { sources: { resync: p.sources.resync } } : {}),
+        sources: {
+          resync: p.sources?.resync ?? (async () => refuse("not_wired", "this kernel runs no source runner")),
+          whyNot: async (tx, ws, q, o) => (await whyNot(tx, ws, q, o)).map(whyHit),
+          resyncSubscription: async (tx, ws, subscription, by) => (await resyncSubscription({ ...p.work, tx, ws }, subscription, by)) ?? undefined,
+          replay: p.sources?.replay ?? (async () => refuse("not_wired", "no consumer runs in this build")),
+        },
         ...(m ? { modules: { registry: (ws: WorkspaceId) => (ws === m.registry.ws ? m.registry : undefined) } } : {}),
         ...(o.models ? { models: o.models } : {}),
       },
@@ -272,7 +300,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       connections: { decls: () => (m ? declsOf(m.registry.modules.values(), https) : []) },
       providers: o.providers ?? [],
       ...(o.provider ? { provider: o.provider(store) } : {}),
-      ...(m ? { added: m.added, setup: setupPort(m, settings), secrets: { save: (_ws, module, secret, value) => m.saveSecret(module, secret, value), share: (_ws, set, unset) => m.shareSecrets(set, unset) } } : {}),
+      ...(m ? { added: m.added, setup: setupPort(m, settings, p.writes), secrets: { save: (_ws, module, secret, value) => m.saveSecret(module, secret, value), share: (_ws, set, unset) => m.shareSecrets(set, unset) } } : {}),
     }),
     ...(o.routes ? o.routes({ ...p, ws: o.ws }) : []),
     ...(m && o.library ? moduleRoutes({ store, settings, modules: { registry: () => m.registry, marketplaces: (ws) => savedMarketplaces(store, ws) }, fetch: o.library.fetch, root: o.library.root }) : []),

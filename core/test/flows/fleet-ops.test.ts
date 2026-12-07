@@ -10,6 +10,7 @@ import { answer, calls, fnCall, inputOf, loopWorld, type LoopWorld } from "../lo
 import { fakeVendor } from "../fixtures/fake-source.ts";
 import { memVault } from "../sources-fixture.ts";
 import { until } from "../until.ts";
+import { channelChat } from "../chat-fixture.ts";
 
 // The fleet's settler (the agent of the module providing fleet_ops, the Fleet Steward): its seams on the core. A stuck task
 // is settled with its reads and writes, a question nobody nearer answers reaches it and is answered from the owner's recorded
@@ -114,7 +115,7 @@ test("work the Steward files for the chief of staff that a decision settles goes
   l.replyAs(chief, { events: answer("NO_REPLY") });
   const chat = await l.task(chief, { title: "chat" });
   await l.settled(chat);
-  await l.q("update core.agents set chat_task = $2 where id = $1", [chief, chat]);
+  await channelChat(l.q, chief, chat);
   const before = (await l.comments(chat)).length;
   l.replyAs(steward, { events: calls(call("f1", "core__task_create", { title: "Decide for the owner: #1", body: "The owner's decision already covers it.", assignee: { agent: "chief" } })) }, { events: answer("Filed.") });
   l.replyAs(chief, { events: calls(call("c1", "core__task_close", { status: "done" })) }, { events: answer("Settled: the owner's decision covers it.") });
@@ -189,10 +190,26 @@ test("fleet_status names a routine whose schedule stopped, a paused routine, an 
     );
   await scope("a1", "messages", "live", 3);
   await scope("a1", "channels", "needs_resync", 0);
+  // A history walk backed off while its live read still succeeds: `fails` is 1 (a live page resets it) but `auth` carries the wait.
+  await w.q(
+    `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history, history_days, every_ms, fails, last_error, next_at, auth)
+     values ($1, 'slack', 'a1', 'archive', 'history', 'keep', '{}', now(), '{}', 7, 60000, 1, 'Bad credentials', now() + interval '30 minutes',
+             '{"cause":"expired","message":"Bad credentials","url":"https://board.example/#/settings/connections?connect=slack","fails":3,"walk":"history"}')`,
+    [w.ws],
+  );
   await scope("a1", "users", "live", 0);
   await scope("a2", "messages", "live", 5);
+  // A scope under the bound: one refusal, still polling at its cadence, with the streak stored. The settler must not surface
+  // it as a source to reconnect, so it is left out of `failing_sources` even though its `auth` is set.
+  await w.q(
+    `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, fails, last_error, next_at, auth)
+     values ($1, 'slack', 'a1', 'dms', 'live', 'keep', '{}', now(), 0, 60000, 1, 'Bad credentials', now() + interval '1 minute',
+             '{"cause":"expired","message":"Bad credentials","url":"https://board.example/#/settings/connections?connect=slack","fails":1,"walk":"live"}')`,
+    [w.ws],
+  );
   const s = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date(Date.now() + 30 * 60_000)));
-  expect(s.failing_sources.items.map((f) => `${f.account}/${f.scope} ${f.state} ${f.last_error ?? ""}`.trim())).toEqual(["a1/channels needs_resync", "a1/messages live 401 invalid_auth"]);
+  expect(s.failing_sources.items.map((f) => `${f.account}/${f.scope} ${f.state} ${f.last_error ?? ""}`.trim())).toEqual(["a1/archive history Bad credentials", "a1/channels needs_resync", "a1/messages live 401 invalid_auth"]);
+  expect(s.failing_sources.items[0]?.auth).toMatchObject({ cause: "expired", url: "https://board.example/#/settings/connections?connect=slack" });
   expect(s.missed_routines.items.map((r) => r.routine)).toEqual(["m.late"]);
   expect(s.paused_routines).toEqual({ items: [{ routine: "m.held", agent: "b", schedule: expect.any(String), paused_rev: 0 }], more: false });
   expect(s.failing_agents).toEqual({ items: [{ name: "b", last_why: expect.stringContaining("the vendor refused the key") }], more: false });

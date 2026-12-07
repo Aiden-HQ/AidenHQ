@@ -15,6 +15,9 @@ export const LEGACY_RELEASE: { name?: string; sha: string } = { sha: "" };
  */
 export const VAULT_NAMES: Record<string, string> = {
   openrouter_key: "openrouter_key",
+  // The GitHub App legacy's admin page made into the github module's vault dir: the new core's mint reads it at the root.
+  "modules/github/github-app/app_id": "github-app/app_id",
+  "modules/github/github-app/key.pem": "github-app/key.pem",
 };
 
 /** Who carries a legacy table across: a core import stage, a module's `legacy_import` (Task 7), or nobody, with why. */
@@ -89,10 +92,12 @@ export const STORES: Record<string, Record<string, Fate>> = {
   },
   "data/board/board.sqlite": {
     ...allOf(["home_seen", "home_snoozes", "placements", "seen"], imp("board")),
+    // A settled chat carries as the chat's `settled_at` (tasks step); a settled task is a closed one already.
+    settled: imp("tasks"),
     scheduled_moves: imp("obligations"),
     views: { fate: "retired", why: "saved boards are dropped (2026-12-06)" },
     ...allOf(["grades", "grade_resubmits"], mod("grading")),
-    ...allOf(["approval_batches", "approvals", "authored", "meta", "repeats", "settled", "stale_mentions"], CACHE),
+    ...allOf(["approval_batches", "approvals", "authored", "meta", "repeats", "stale_mentions"], CACHE),
   },
   "data/modules/chat-lane/lane/lane.sqlite": { lane_owed: imp("obligations"), lane_wakes: imp("obligations"), lane_turns: HISTORY, kv: CACHE },
   "data/modules/owner-channel/slack-live/lane.sqlite": { lane_owed: imp("obligations"), lane_wakes: imp("obligations"), lane_turns: HISTORY, lane_messages: HISTORY },

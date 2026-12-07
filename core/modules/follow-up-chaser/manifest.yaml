@@ -43,7 +43,7 @@ routines:
 
       Read:
       1. `task_list` with `label: "waiting-on"` for the open items others owe the owner. Skip an item whose latest comment says it was delivered.
-      2. `task_get` and `task_comments` on each (the 8 oldest): who owes what, since when, and what was promised.
+      2. `task_get` on each (body and latest comments) (the 8 oldest): who owes what, since when, and what was promised.
       3. Look for a reply since the item was filed: `gmail_search` (`from:<their email> newer_than:<days>d`), and `slack_search_public_and_private` (`from:<their name> after:<date>`) when Slack is connected; `gmail_read_thread` or `slack_read_thread` only to confirm a hit. Slack is optional: when you hold no Slack tools or Slack answers that it isn't connected, check email only and add "(email only)" to the headline. An item with a reply is left out ("replied").
       An item is overdue when nobody has answered for ${settings.follow_up_chaser_quiet_days} days or more, or its stated date has passed.
 

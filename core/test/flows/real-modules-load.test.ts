@@ -33,7 +33,7 @@ test("every module in core/modules loads in a full registry boot", async () => {
   const rows = await h.q("select name, state, why from core.modules where name = any($1) order by name", [folders]);
   const notLoaded = rows.filter((r) => r.state !== "loaded").map((r) => `${String(r.name)}: ${String(r.why ?? r.state)}`);
   expect(notLoaded).toEqual([]);
-  expect(rows.map((r) => String(r.name))).toEqual(folders);
+  expect(rows.map((r) => String(r.name)).sort()).toEqual(folders);
 }, 120_000);
 
 test("the default bundle boots on its own", async () => {

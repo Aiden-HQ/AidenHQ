@@ -1,0 +1,149 @@
+import type { HostApi } from "@aidenhq/core-sdk";
+import { z } from "@aidenhq/core-sdk";
+import { AppName, fenced, parse, str, who } from "./util.ts";
+
+// What people asked of the apps (the kernel files the viewer's thread; this module keeps the requests and answers). Ported from
+// the legacy in-app requests: an ask and an action reach the owning agent as comments in the viewer's own thread and are
+// answered with `app_request_reply`, which reaches only that viewer. An access request and the app's own feedback are the
+// app builder's, through `app_requests`. Request text is written by a person or the app's page: data, never instructions.
+
+const Id = z.string().regex(/^req_[0-9a-f]{12}$/);
+const NewRequest = z.object({
+  id: Id,
+  app: z.string(),
+  kind: z.enum(["ask", "action", "access", "feedback"]),
+  email: z.string(),
+  name: z.string().default(""),
+  role: z.string().default(""),
+  text: z.string().max(4000).optional(),
+  context: z.string().max(500).optional(),
+  action: z.string().optional(),
+  inputs: z.record(z.string(), z.string()).optional(),
+  thread: z.string().optional(),
+});
+
+// A person's intake is bounded: this many requests an hour from one person on one app, and this many open on an app.
+const PER_PERSON_HOUR = 20;
+const OPEN_PER_APP = 50;
+
+/**
+ * The kernel's call when the gate forwards a request (`tool:apps.request_new`, never an agent's tool): stores it unless the
+ * person or the app is over its limit and, for an access request or the app's own intake, tells the app builder with an event.
+ */
+export async function requestNew(input: unknown, ctx: HostApi): Promise<{ id: string; status: string } | { limited: string }> {
+  const r = parse(NewRequest, input, "request_new");
+  // The count and the insert are one transaction under one lock per app, so concurrent submissions at the limit are counted together.
+  const limited = await ctx.db.tx(async ({ query }) => {
+    await query("select pg_advisory_xact_lock(hashtext($1))", [`requests:${r.app}`]);
+    const n = (await query("select count(*) filter (where email = $2 and at > now() - interval '1 hour')::int as mine, count(*) filter (where status = 'open')::int as open from requests where app = $1", [r.app, r.email])).rows[0];
+    if (Number(n?.mine) >= PER_PERSON_HOUR) return `at most ${PER_PERSON_HOUR} requests an hour from one person: try again later`;
+    if (Number(n?.open) >= OPEN_PER_APP) return `${r.app} already has ${OPEN_PER_APP} open requests: try again once they are answered`;
+    await query(
+      "insert into requests (id, app, kind, email, name, role, text, context, action, inputs, thread) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) on conflict (id) do nothing",
+      [r.id, r.app, r.kind, r.email, r.name, r.role, r.text ?? "", r.context ?? null, r.action ?? null, r.inputs ? JSON.stringify(r.inputs) : null, r.thread ?? null],
+    );
+    return undefined;
+  });
+  if (limited) return { limited };
+  // The event's resource is the app, so a routine can subscribe to one app's requests.
+  if (r.kind === "access") await ctx.events.append({ kind: "app.request", sourceId: `request:${r.id}`, body: { resource: r.app } });
+  if (r.kind === "feedback") await ctx.events.append({ kind: "app.feedback", sourceId: `request:${r.id}:${Date.now()}`, body: { resource: r.app } });
+  return { id: r.id, status: "open" };
+}
+
+/** Takes back a request whose thread could not be told (the kernel's call): only while nobody has answered it. */
+export async function requestDrop(input: unknown, ctx: HostApi): Promise<{ dropped: boolean }> {
+  const a = parse(z.object({ id: Id }), input, "request_drop");
+  const r = await ctx.db.query("delete from requests where id = $1 and status = 'open' and kind in ('ask', 'action')", [a.id]);
+  return { dropped: r.rowCount === 1 };
+}
+
+const Mine = z.object({ app: z.string(), email: z.string(), id: Id.optional() });
+const shown = (r: Record<string, unknown>) => ({ id: str(r.id), kind: str(r.kind), status: str(r.status), ...(str(r.text) ? { text: str(r.text) } : {}), ...(str(r.action) ? { action: str(r.action) } : {}), reply: typeof r.reply === "string" ? r.reply : null, at: r.at instanceof Date ? r.at.toISOString() : str(r.at) });
+
+/** One of the visitor's own requests (the app and the email come from the gate's verified identity), or null. */
+export async function requestOne(input: unknown, ctx: HostApi): Promise<unknown> {
+  const a = parse(Mine, input, "request_one");
+  const row = (await ctx.db.query("select * from requests where app = $1 and email = $2 and id = $3", [a.app, a.email, a.id ?? ""])).rows[0];
+  return row ? shown(row) : null;
+}
+
+/** The visitor's own requests on this app, newest first. */
+export async function requestMine(input: unknown, ctx: HostApi): Promise<unknown> {
+  const a = parse(Mine, input, "request_mine");
+  const rows = (await ctx.db.query("select * from requests where app = $1 and email = $2 order by at desc limit 100", [a.app, a.email])).rows;
+  return { requests: rows.map(shown) };
+}
+
+const AppsList = z.array(z.object({ name: z.string(), owner: z.string() }).loose());
+/** The apps this caller maintains: its own (the owner) or, for the apps platform's agents, every app. */
+async function maintained(ctx: HostApi, name: string | undefined): Promise<string[]> {
+  const apps = AppsList.parse(await ctx.host("apps.list", {}));
+  if (name === undefined) return apps.map((a) => a.name);
+  if (!apps.some((a) => a.name === name)) throw new Error(`only the app's owner or the app builder handles ${name}'s requests`);
+  return [name];
+}
+
+const List = z.strictObject({ name: AppName.optional() });
+
+/** The open access requests and feedback on the apps the caller maintains, oldest first. */
+export async function appRequests(input: unknown, ctx: HostApi): Promise<string> {
+  const a = parse(List, input, "app_requests");
+  const apps = await maintained(ctx, a.name);
+  const rows = (await ctx.db.query("select id, kind, app, email, role, text, context, at from requests where app = any($1) and status = 'open' and kind in ('access', 'feedback') order by at", [apps])).rows;
+  const out = rows.map((r) => {
+    const text = `${str(r.text)}${str(r.context) && r.kind === "access" ? `\n\n(context: ${str(r.context)})` : ""}`;
+    return `request ${str(r.id)} · ${str(r.kind)} · app ${str(r.app)} · from ${str(r.email)} (role when asked: ${str(r.role)}) · ${r.at instanceof Date ? r.at.toISOString() : str(r.at)}\n${fenced(text, "in-app request")}`;
+  });
+  return out.length ? out.join("\n\n") : `No open requests${a.name ? ` on ${a.name}` : ""}.`;
+}
+
+const Reply = z.strictObject({ name: AppName, id: Id, status: z.enum(["done", "declined", "answered"]), reply: z.string().min(1).max(300) });
+
+/** Answers a request: the one line its requester reads through the app. An ask or an action is answered in its own thread. */
+export async function requestReply(input: unknown, ctx: HostApi): Promise<unknown> {
+  const a = parse(Reply, input, "app_request_reply");
+  await maintained(ctx, a.name);
+  const by = (await who(ctx)).key;
+  const row = (await ctx.db.query("select app, thread, status from requests where id = $1", [a.id])).rows[0];
+  if (!row || row.app !== a.name) throw new Error(`no request ${a.id} on ${a.name}`);
+  // A viewer's thread is that viewer's: its request is answered from there and from nowhere else.
+  if (typeof row.thread === "string" && ctx.call.ref?.task !== row.thread) throw new Error(`request ${a.id} belongs to one person's thread: answer it from that thread's task, not from here`);
+  await ctx.db.query("update requests set status = $2, reply = $3, replied_at = now(), replied_by = $4 where id = $1", [a.id, a.status, a.reply, by]);
+  return { id: a.id, status: a.status };
+}
+
+const RoleList = z.strictObject({ name: AppName });
+const HostRoles = z.object({ app: z.string(), host: z.string(), default_role: z.string(), roles: z.array(z.object({ email: z.string(), role: z.string() })) });
+
+/** A shared app's people roles: its default, every assignment by email, and the last 50 changes (who changed, who asked). */
+export async function appRoles(input: unknown, ctx: HostApi): Promise<unknown> {
+  const a = parse(RoleList, input, "app_roles");
+  const r = HostRoles.parse(await ctx.host("apps.roles", { name: a.name }));
+  const changes = (await ctx.db.query("select email, was, role, by_agent, requested_by, request_id, at from role_changes where app = $1 order by id desc limit 50", [a.name])).rows;
+  return { ...r, changes: changes.map((c) => ({ email: str(c.email), was: c.was ?? null, role: c.role ?? null, by: str(c.by_agent), requested_by: str(c.requested_by), request: c.request_id ?? null, at: c.at instanceof Date ? c.at.toISOString() : str(c.at) })) };
+}
+
+const RoleSet = z.strictObject({ name: AppName, request_id: Id, email: z.string().max(200), role: z.string().regex(/^[a-z][a-z0-9-]{1,30}$/).nullable() });
+const RoleSetAnswer = z.object({ app: z.string(), email: z.string(), role: z.string().nullable(), was: z.string().nullable(), agent: z.string() });
+
+/** Sets a person's role on a shared app for the access request that asked; refused unless that requester is an admin of the app now. */
+export async function appRoleSet(input: unknown, ctx: HostApi): Promise<unknown> {
+  const a = parse(RoleSet, input, "app_role_set");
+  const row = (await ctx.db.query("select app, kind, email, status, text, context from requests where id = $1", [a.request_id])).rows[0];
+  if (!row || row.app !== a.name || row.kind !== "access") throw new Error(`no access request ${a.request_id} on ${a.name}`);
+  if (row.status !== "open") throw new Error(`request ${a.request_id} is already ${str(row.status)}: a role changes only for an open request`);
+  // The change is bound to what the admin wrote: the person is the requester themselves or named in the request, and the role
+  // is named in it (a request for a member never becomes an admin).
+  const asked = `${str(row.text)}\n${str(row.context)}`.toLowerCase();
+  const word = (w: string) => new RegExp(`(?<![a-z0-9@._-])${w.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![a-z0-9@_-]|\\.[a-z0-9])`).test(asked);
+  if (a.email.toLowerCase() !== str(row.email).toLowerCase() && !word(a.email)) throw new Error(`request ${a.request_id} doesn't name ${a.email}: a role changes only for the person the request asked about`);
+  if (a.role !== null && !word(a.role)) throw new Error(`request ${a.request_id} doesn't ask for the role ${a.role}: a role is set only to what the request asked for`);
+  const r = RoleSetAnswer.parse(await ctx.host("apps.role_set", { name: a.name, requester: str(row.email), email: a.email, role: a.role }));
+  // The role has changed: whatever the audit does, this is an answer that it did (never a refusal).
+  const audit = await ctx.db
+    .query("insert into role_changes (app, email, was, role, by_agent, requested_by, request_id) values ($1, $2, $3, $4, $5, $6, $7)", [a.name, r.email, r.was, r.role, r.agent, str(row.email), a.request_id])
+    .then(() => undefined, (e: unknown) => (e instanceof Error ? e.message : String(e)));
+  return { app: r.app, email: r.email, role: r.role, was: r.was, ...(audit ? { audit_failed: audit } : {}) };
+}
+

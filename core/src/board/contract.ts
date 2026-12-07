@@ -65,6 +65,8 @@ export const TaskPlan = z.object({
 });
 // The values `plan` replaced: Undo is one more plan with them.
 export const Planned = z.object({ undo: z.object({ bucket: Bucket.nullable(), planOn: z.string().nullable(), rank: z.number().nullable(), labels: z.array(z.string()), priority: Priority, since: z.string().nullable() }) });
+/** A reassignment's Undo: who held the task (an agent's id, or `me`) and, for a task that was the owner's, the placement the hand-over cleared. */
+export const Assigned = z.object({ ok: z.literal(true), undo: z.object({ to: z.string(), plan: Planned.shape.undo.nullable() }) });
 export const TaskMerge = z.object({ into: z.uuid() });
 
 // --- Home (Task 7) ---
@@ -195,6 +197,11 @@ export const IssueView = Card.extend({
   decisions: z.array(DecisionRow),
   attempts: z.array(AttemptRow),
   mergedInto: TaskRef.nullable(),
+  /** An owner chat: the agent it is with and whether it is settled. */
+  chat: z.object({ agent: z.object({ key: z.string(), name: z.string() }), settled: z.boolean() }).nullable(),
+  /** The side chat about this task, and (on a side chat) the task it is about. */
+  aside: TaskRef.nullable(),
+  asideOf: TaskRef.nullable(),
 });
 export type IssueView = z.infer<typeof IssueView>;
 
@@ -212,7 +219,8 @@ export const TaskCreate = z.object({
 });
 export const TaskCreated = z.object({ id: Id, identifier: z.string() });
 /** `wait`: the wait a reply answers (`TaskWait.wait`, a Needs row's `wait`); if the task no longer waits on it, the reply is refused as stale. */
-export const TaskComment = z.object({ body: z.string().trim().min(1).max(20_000), wait: Id.optional() });
+// `request`: made once per send and resent on a retry, so a chat message is posted once (the chat route's own key).
+export const TaskComment = z.object({ body: z.string().trim().min(1).max(20_000), wait: Id.optional(), request: z.uuid().optional() });
 export const TaskAssign = z.object({ to: z.string(), note: z.string().trim().max(20_000).optional() });
 export const TaskClose = z.object({ as: z.enum(["done", "cancelled"]).default("done") });
 export const TaskAttach = z.object({ name: z.string().min(1).max(200), mime: z.string().min(1).max(100), data: z.string() });
@@ -225,8 +233,14 @@ export const ChatMessage = z.object({ body: z.string().trim().min(1).max(20_000)
 // What was not right, tied to the agent reply it corrects (a comment on the task) when the owner names one.
 export const NotRight = z.object({ text: z.string().trim().min(1).max(500), reply: z.uuid().optional() });
 export const Stopped = z.object({ stopped: z.boolean() });
-export const NewChat = z.object({ text: z.string().trim().min(1).max(20_000), agent: z.string().max(80).optional() });
-export const NewChatOut = z.object({ identifier: z.string() });
+// `request`: made once per send and resent on a retry, so a chat is started once.
+export const NewChat = z.object({ text: z.string().trim().min(1).max(20_000), agent: z.string().max(80).optional(), request: z.uuid().optional() });
+export const NewChatOut = z.object({ identifier: z.string(), task: Id, comment: Id });
+export const ChatSettle = z.object({ settled: z.boolean() });
+export const ChatSettled = z.object({ settled: z.boolean() });
+// `agent`: the key of the agent that answers (the front agent, Aiden unless named), as for a new chat.
+export const SideChatAsk = z.object({ text: z.string().trim().min(1).max(20_000), agent: z.string().max(80).optional() });
+export const SideChat = z.object({ task: Id, identifier: z.string(), comment: Id });
 export const Posted = z.object({ task: Id, comment: Id });
 export const Resolved = z.object({ id: Id });
 export const RunStarted = z.object({ task: Id });
@@ -395,9 +409,13 @@ export const AgentPage = z.object({
   chatTask: Id.nullable(),
 });
 export type AgentPage = z.infer<typeof AgentPage>;
-export const ChatRow = z.object({ task: TaskRef, open: z.boolean(), updatedAt: At });
+/** `settled`: out of the active list until something is said on it. `current`: the one chat channels land in. */
+export const ChatRow = z.object({ task: TaskRef, open: z.boolean(), settled: z.boolean(), current: z.boolean(), updatedAt: At });
 export type ChatRow = z.infer<typeof ChatRow>;
-export const Chats = z.object({ current: Id.nullable(), earlier: z.array(ChatRow) });
+/** An agent's chats, active before settled, newest first: `currentRow` is the channel chat, `earlier` every other one (side chats are on their task). */
+/** `more`: older chats follow past this page (`offset` in `ChatsPage`). */
+export const Chats = z.object({ current: Id.nullable(), currentRow: ChatRow.nullable(), earlier: z.array(ChatRow), more: z.boolean() });
+export const ChatsPage = z.object({ offset: z.coerce.number().int().min(0).default(0), limit: z.coerce.number().int().min(1).max(100).default(50) });
 
 // --- Agents door: teammates, memory, scorecard, stop now, a module page's contents ---
 /** `ref` is `<module>:<key>`, what start takes; `connections` are its module's connections not yet connected. */
@@ -629,8 +647,10 @@ export const ModelCatalog = z.object({
 export const MarketplaceRow = z.object({ name: z.string(), url: z.string(), sha: z.string(), rev: z.number(), usedBy: z.array(z.string()) });
 export const Marketplaces = z.object({ marketplaces: z.array(MarketplaceRow) });
 /** A branch, tag or commit of a marketplace's repository (default: its default branch), resolved to the commit it names now. */
-export const MarketplaceResolve = z.object({ url: z.string().max(300), ref: z.string().regex(/^[\w][\w./-]{0,199}$/).default("HEAD") });
-export const MarketplaceResolved = z.object({ sha: z.string(), date: z.string() });
+/** `name`: the marketplace being added, so the answer carries that name's revision (a name removed earlier keeps its revision, and an add must base on it). */
+export const MarketplaceResolve = z.object({ url: z.string().max(300), ref: z.string().regex(/^[\w][\w./-]{0,199}$/).default("HEAD"), name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/).optional() });
+/** `rev`: the named marketplace's revision now (0 without a name or a history): the `base` of the save that adds it. */
+export const MarketplaceResolved = z.object({ sha: z.string(), date: z.string(), rev: z.number() });
 
 export const Ok = z.object({ ok: z.literal(true) });
 /** A disconnect: `revoked` is whether the vendor took the revoke (absent when it has no revocation endpoint); the disconnect stands either way. */
@@ -743,6 +763,8 @@ export const AddedSave = z.object({
 });
 export const AddedSaved = z.object({ revision: z.number().int() });
 export const AddedRemove = z.object({ revision: z.number().int().min(1) });
+/** One connection's tools as every agent holds them: `rev` is the grant subject's revision, the `base` of a save. */
+export const ConnectionAccess = z.object({ agents: z.array(z.object({ id: z.string(), key: z.string(), name: z.string(), job: z.string().nullable(), rev: z.number(), tools: z.array(z.object({ name: z.string(), class: ToolClass, granted: z.boolean() })) })) });
 export const AddedRefreshed = z.object({ tools: z.array(AddedTool), revision: z.number().int() });
 
 export const Connections = z.object({
@@ -770,17 +792,20 @@ export const ConnectStarted = z.union([
 export const PairState = z.object({ state: z.enum(["waiting", "linked", "failed"]), step: PairStep.optional(), account: z.string().optional(), why: z.string().optional() });
 export const PairSubmit = z.object({ value: z.string().min(1).max(256) });
 /** `code`: what the vendor showed after sign-in (Claude's paste-back); `url`: the address a loopback sign-in ended on. */
-export const ConnectionTestInput = z.object({ code: z.string().max(4096).optional(), url: z.string().max(8192).optional() });
+/** `account`: the account a device sign-in was started for, so its dialog reads its own attempt. */
+export const ConnectionTestInput = z.object({ code: z.string().max(4096).optional(), url: z.string().max(8192).optional(), account: z.string().max(200).optional() });
 /** `account`: which account of a connection holding several; absent, the default one. */
 export const DisconnectInput = z.object({ account: z.string().max(200).optional() });
 // A one-time pairing code: the owner sends it from their own account (Telegram's `/start <code>`) within 15 minutes.
 export const PairCode = z.object({ code: z.string(), expires_at: z.string() });
-export const ConnectionTested = z.object({ state: z.enum(["pending", "connected", "checked"]), status: z.string().optional(), account: z.string().optional(), problem: z.string().nullable().optional() });
+/** `ended`: a device sign-in attempt that expired or was denied (`problem` says which). */
+export const ConnectionTested = z.object({ state: z.enum(["pending", "connected", "checked", "ended"]), status: z.string().optional(), account: z.string().optional(), problem: z.string().nullable().optional() });
 export const ConnectionSetupFlows = z.object({
   module: z.string(),
   flows: z.array(z.object({ id: z.string(), label: z.string(), steps: z.array(z.object({ id: z.string(), kind: z.enum(["paste", "choose", "action", "wait"]), secret: z.string().optional(), values: z.array(z.string()).optional() })) })),
 });
-export const ConnectionSetupStep = z.object({ flow: z.string().max(80), step: z.string().max(80), input: z.record(z.string(), z.unknown()).default({}) });
+/** `request`: this press's own id; an action sent again with it runs once. */
+export const ConnectionSetupStep = z.object({ flow: z.string().max(80), step: z.string().max(80), input: z.record(z.string(), z.unknown()).default({}), request: z.string().min(8).max(100).optional() });
 export const ConnectionSetupDone = z.object({ result: z.unknown() });
 /** `id: null` returns to the owner's own apps. */
 export const OrganisationChoice = z.object({ id: z.string().regex(/^[a-z][a-z0-9-]{1,40}$/).nullable() });

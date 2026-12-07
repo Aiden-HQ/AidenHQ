@@ -1,4 +1,4 @@
-import type { FetchFrom, HttpRequest, HttpResponse, Json } from "@aidenhq/core-sdk";
+import type { AuthNeed, FetchFrom, HttpRequest, HttpResponse, Json } from "@aidenhq/core-sdk";
 import { dig, isRec, str } from "./json.ts";
 
 // What the module reaches GitHub through: the host's `http.fetch` (credential injected by the kernel for the bound account),
@@ -18,6 +18,89 @@ export class RateLimited extends Error {
 // A GraphQL or REST cursor GitHub no longer accepts (the item it pointed at moved, or the page is gone).
 export class CursorRejected extends Error {}
 
+// GitHub refused a read for authorization only: the owner must fix it (a sign-in that expired or was revoked, an org's SAML SSO,
+// an OAuth app an org restricts, a GitHub App not installed). A transient refusal (a timeout, a 5xx, a rate limit) is never this.
+export class NeedsAuthorization extends Error {
+  readonly need: AuthNeed;
+  constructor(need: AuthNeed) {
+    super(need.message);
+    this.need = need;
+  }
+}
+
+// A read whose path names a repository (`/repos/owner/name/...`): a 403 on one is a grant to that one repo, not the
+// credential's, so it stays an ordinary failed pass (the App loses access to one repo; the owner grants it back and the next
+// pass reads it). Every other read is credential-level (a user/org/account, a search, a listing): a 403 there is the sign-in's.
+const REPO_PATH = /^\/repos\/[^/]+\/[^/]+(?:[/?#]|$)/;
+
+// The need a REST refusal means, or undefined when it is an ordinary error. A 401 is a sign-in the owner reconnects; an org's
+// SAML SSO (the 422 search refusal, or the `x-github-sso: required` header on a 403) and an OAuth app it restricts are their
+// own pages; a GitHub App not installed is a 404 on an org read. A generic 403 only counts on a credential-level read (any
+// path that is not one repository's): on one repository it is that repo's grant, which a backoff would not fix. GitHub's own
+// words travel in `message`.
+export function authNeed(status: number, headers: Record<string, string>, body: unknown, path: string): AuthNeed | undefined {
+  const message = str(dig(body, "message"));
+  const sso = headers["x-github-sso"] ?? "";
+  const ssoUrl = /\burl=(\S+)/.exec(sso)?.[1];
+  const org = /\/orgs\/([^/]+)\/sso/.exec(ssoUrl ?? "")?.[1];
+  if (status === 403 && /^required/i.test(sso) && ssoUrl) return { cause: "sso", message: message || `the ${org ?? "organization"} organization needs single sign-on authorized`, url: ssoUrl };
+  const saml = /Access to the requested organization \(([A-Za-z0-9][A-Za-z0-9-]*)\) is blocked by SAML/i.exec(message);
+  if (status === 422 && saml) return { cause: "sso", message, url: `https://github.com/orgs/${saml[1]}/sso` };
+  if (status === 403 && /OAuth App access restrictions/i.test(message)) {
+    const who = /the [`'"]?([A-Za-z0-9-]+)[`'"]? organization/i.exec(message)?.[1];
+    return { cause: "restricted", message, ...(who ? { url: `https://github.com/orgs/${who}/settings/oauth_application_policy` } : {}) };
+  }
+  if (status === 401) return { cause: "expired", message: message || "GitHub refused the sign-in (401)" };
+  // A read of an org GitHub answers 404 for is the App not installed on it (the read that made the detector open the agglayer
+  // source): the owner installs the App there, which a retry cannot do. A 404 on one repo, or on any other path, is a gone
+  // object and stays an ordinary failure.
+  const missingOrg = /^\/orgs\/([A-Za-z0-9-]+)(?:[/?#]|$)/.exec(path)?.[1];
+  if (status === 404 && missingOrg) return { cause: "app_not_installed", message: message || `the App may not be installed on ${missingOrg}`, url: `https://github.com/organizations/${missingOrg}/settings/installations` };
+  if (status === 403 && !REPO_PATH.test(path)) return { cause: "forbidden", message: message || "GitHub refused the read (403)" };
+  return undefined;
+}
+
+// A GraphQL answer with no data at all: every top-level field is null (or `data` is null), so a denial in `errors` refused the
+// whole query rather than one item in it.
+const deniedWhole = (body: unknown): boolean => {
+  const data = dig(body, "data");
+  if (data === null || data === undefined) return true;
+  return isRec(data) && Object.values(data).every((v) => v === null);
+};
+
+// The need a GraphQL `FORBIDDEN` means: an org's SSO, its IP allow-list or OAuth-app policy, or a plain refusal. `org` is
+// the organization the query named (its `org` variable), used only when the message does not name one itself: a bare word
+// in a sentence ("organization SAML enforcement") is never read as a login. A plain refusal carries no page: the policy page
+// only fits a refusal GitHub names as an OAuth-policy restriction, so anything else keeps the provider's words and lets the
+// kernel fall back to the connection's Connect dialog (a board the account lost access to cannot be fixed on a policy page).
+export function forbiddenNeed(error: unknown, text: string, org?: unknown): AuthNeed {
+  const message = str(dig(error, "message")) || text;
+  const extensions = dig(error, "extensions");
+  const ext = isRec(extensions) ? extensions : {};
+  const named = /organization\s*\(([A-Za-z0-9][A-Za-z0-9-]*)\)/i.exec(message)?.[1];
+  const who = named ?? (typeof org === "string" && org ? org : undefined);
+  const sso = ext["saml_failure"] === true || /single sign-on|SAML/i.test(message);
+  if (ext["ip_allow_list_failure"] === true) return { cause: "restricted", message, ...(who ? { url: `https://github.com/orgs/${who}/settings/security` } : {}) };
+  if (sso) return { cause: "sso", message, ...(who ? { url: `https://github.com/orgs/${who}/sso` } : {}) };
+  if (/OAuth App access restrictions|OAuth application policy/i.test(message))
+    return { cause: "restricted", message, ...(who ? { url: `https://github.com/orgs/${who}/settings/oauth_application_policy` } : {}) };
+  return { cause: "forbidden", message };
+}
+
+// Whether a GraphQL `FORBIDDEN` is the credential's (an org's SSO, IP allow-list or OAuth policy, or a board it cannot read),
+// not one repository's grant. A bare refusal on a per-repo query (no `org` variable, no org-level extension) is that repo's,
+// so it stays an ordinary failed pass: the owner grants the App that repo and the next pass reads it, rather than backing the
+// whole scope off for a day. Org-level signals (the extensions, an OAuth-policy message, or a query that named an org) are
+// the credential's.
+export function orgLevelForbidden(error: unknown, variables: Record<string, unknown>): boolean {
+  const extensions = dig(error, "extensions");
+  const ext = isRec(extensions) ? extensions : {};
+  if (ext["saml_failure"] === true || ext["ip_allow_list_failure"] === true) return true;
+  const message = str(dig(error, "message"));
+  if (/OAuth App access restrictions|OAuth application policy/i.test(message)) return true;
+  return typeof variables["org"] === "string" && variables["org"] !== "";
+}
+
 const API = "https://api.github.com";
 const REST_HEADERS = { accept: "application/vnd.github+json", "user-agent": "aidenhq", "x-github-api-version": "2022-11-28" };
 // A background read leaves this share of GitHub's hourly allowance to the readers that wait on an answer (legacy client.ts:
@@ -26,6 +109,15 @@ const RESERVE = 0.2;
 const EDGE_FAILURE = new Set([408, 500, 502, 503, 504]);
 const READ_ATTEMPTS = 3;
 const REST_REJECTED = /INVALID_CURSOR_ARGUMENTS|does not appear to be a valid cursor/i;
+
+/** A read GitHub's edge failed as a whole (a 502 or 504 on a heavy page, a request-level GraphQL 5xx) sent again, a bounded
+ *  number of times: a read creates nothing, and one blink must not cut a whole pass. Never for a write. */
+export async function readAgain(send: () => Promise<HttpResponse>): Promise<HttpResponse> {
+  for (let attempt = 1; ; attempt++) {
+    const r = await send();
+    if (!EDGE_FAILURE.has(r.status) || attempt >= READ_ATTEMPTS) return r;
+  }
+}
 
 type Answer = { status: number; body: unknown; headers: Record<string, string>; etag: string };
 
@@ -57,17 +149,19 @@ export function client(deps: Pick<Deps, "http" | "now">) {
   const done = (r: HttpResponse): Answer => {
     const body = parse(r);
     note(r.headers);
+    // A rate limit is transient (the walk pauses its scope), never an authorization refusal the owner must clear.
     const limited = refused(r.status, r.headers, body);
     if (limited) throw limited;
     return { status: r.status, body, headers: r.headers, etag: r.headers["etag"] ?? "" };
   };
-  // A read GitHub's edge failed as a whole (a 502 or 504 on a heavy page) is sent again, a bounded number of times: a read creates
-  // nothing, and one blink must not cut a whole pass.
-  const send = async (req: HttpRequest): Promise<HttpResponse> => {
-    for (let attempt = 1; ; attempt++) {
-      const r = await deps.http(req);
-      if (!EDGE_FAILURE.has(r.status) || attempt >= READ_ATTEMPTS) return r;
-    }
+  const send = (req: HttpRequest): Promise<HttpResponse> => readAgain(() => deps.http(req));
+  // A REST or GraphQL read GitHub answered with an authorization refusal only is a typed need, so the kernel backs its scope
+  // off instead of retrying every pass; every other failure stays the ordinary error the walk already raises.
+  const authorized = (r: Answer, path: string): Answer => {
+    if (r.status < 300) return r;
+    const need = authNeed(r.status, r.headers, r.body, path);
+    if (need) throw new NeedsAuthorization(need);
+    return r;
   };
   const read = async (path: string, etag?: string): Promise<Answer> => done(await send({ url: `${API}${path}`, credential: true, headers: { ...REST_HEADERS, ...(etag ? { "if-none-match": etag } : {}) } }));
   return {
@@ -75,19 +169,25 @@ export function client(deps: Pick<Deps, "http" | "now">) {
     read,
     // A conditional read of the REST API: 304 and 410 are answers, any other failure throws.
     async get(path: string, etag?: string): Promise<Answer> {
-      const r = await read(path, etag);
+      const r = authorized(await read(path, etag), path);
       if (r.status >= 300 && r.status !== 304 && r.status !== 410) throw new Error(`GitHub GET ${path.split("?")[0]}: ${r.status} ${str(dig(r.body, "message")).slice(0, 120)}`.trim());
       return r;
     },
     // A named query document (graphql/<name>.graphql) with its variables. A cursor GitHub rejects is CursorRejected; any
     // other error GitHub answers with fails the read, except errors that name single nodes (`partial`), which the caller reads.
     async graphql(document: string, variables: Record<string, unknown>, o: { partial?: boolean } = {}): Promise<{ data: unknown; errors: unknown[] }> {
-      const r = done(await send({ url: `${API}/graphql`, credential: true, graphql: { document, variables }, headers: { "user-agent": "aidenhq" } }));
+      const r = authorized(done(await send({ url: `${API}/graphql`, credential: true, graphql: { document, variables }, headers: { "user-agent": "aidenhq" } })), "/graphql");
       if (r.status >= 300) throw new Error(`GitHub GraphQL ${document}: ${r.status} ${str(dig(r.body, "message")).slice(0, 120)}`.trim());
       const errors = isRec(r.body) && Array.isArray(r.body["errors"]) ? r.body["errors"] : [];
       const text = JSON.stringify(errors).slice(0, 400);
       if (errors.some((e) => str(dig(e, "type")) === "RATE_LIMITED")) throw new RateLimited(undefined, `GitHub rate limit: ${text.slice(0, 120)}`);
       if (REST_REJECTED.test(text)) throw new CursorRejected(text);
+      // A GraphQL 200 carries its refusal inside `errors`: a FORBIDDEN the org's SSO or OAuth-app policy causes is the same
+      // authorization refusal a REST 403 is, so the scope backs off rather than retrying every pass. An item's own refusal
+      // (`partial`) leaves the rest of the read readable; a denial of the whole query (every `data` field null, no path) is
+      // never one of those, so it still backs off.
+      const forbidden = errors.find((e) => str(dig(e, "type")) === "FORBIDDEN");
+      if (forbidden && (!o.partial || deniedWhole(r.body)) && orgLevelForbidden(forbidden, variables)) throw new NeedsAuthorization(forbiddenNeed(forbidden, text, variables["org"]));
       if (errors.length && !o.partial) throw new Error(`GitHub answered with errors: ${text.slice(0, 300)}`);
       return { data: isRec(r.body) ? r.body["data"] : null, errors };
     },

@@ -9,6 +9,7 @@ import { close, comment, createTask, enqueue } from "../../src/work/index.ts";
 import { external } from "../fixture.ts";
 import { answer, calls, fnCall, inputOf, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
+import { channelChat } from "../chat-fixture.ts";
 
 // The core tools on the loop: tasks, reports, reminders, memory, skills, the advisor, fan-out and recipe scope.
 
@@ -28,7 +29,7 @@ async function chatAgent(l: LoopWorld, key: string): Promise<{ agent: AgentId; c
   l.replyAs(agent, { events: answer("NO_REPLY") });
   const chat = await l.task(agent, { title: "chat" });
   await l.settled(chat);
-  await l.q("update core.agents set chat_task = $2 where id = $1", [agent, chat]);
+  await channelChat(l.q, agent, chat);
   return { agent, chat };
 }
 const say = (l: LoopWorld, task: TaskId, body: string) => {
@@ -78,7 +79,7 @@ test("a reminder set in the chat reaches the chat after a rollover", async () =>
   w.replyAs(agent, { events: answer("NO_REPLY") });
   const next = await w.task(agent, { title: "chat 2" });
   await w.settled(next);
-  await w.q("update core.agents set chat_task = $2 where id = $1", [agent, next]);
+  await channelChat(w.q, agent, next);
   await w.tx((x) => close(x, chat, "done", w?.owner ?? external));
   w.replyAs(agent, { events: answer("Time to call the bank.") });
   const before = w.bodies(agent).length;
@@ -336,4 +337,41 @@ test("an agent's notices about one task stop at five until the owner writes ther
   w.replyAs(agent, { events: calls(notice(8, "info")) }, { events: answer("NO_REPLY") });
   await say(w, task, "Got it.");
   await until("the next notice", async () => ((await told()).includes("Update 8") ? true : undefined));
+});
+
+test("an agent lists a task's attachments and reads a text one, and a binary one is refused", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("reader");
+  const filed = await w.task(agent, { title: "has files" });
+  await w.settled(filed);
+  const number = Number((await w.q("select number from core.tasks where id = $1", [filed]))[0]?.number);
+  const put = (name: string, mime: string, bytes: Buffer) => w?.q("insert into core.attachments (workspace_id, task_id, name, mime, bytes, sha256) values ($1, $2, $3, $4, $5, 'x')", [w.ws, filed, name, mime, bytes]);
+  await put("notes.md", "text/markdown", Buffer.from("the plan: ship it"));
+  await put("photo.png", "image/png", Buffer.from([137, 80, 78, 71]));
+  await put("utf16.txt", "text/plain", Buffer.from("hi", "utf16le"));
+  await put("emoji.txt", "text/plain", Buffer.from("😀😀"));
+  await put("long.txt", "text/plain", Buffer.from(`${"a".repeat(8_000)}${"b".repeat(500)}`));
+  const asker = await w.task(agent, { title: "read them" });
+  w.replyAs(
+    agent,
+    { events: calls(call("c1", "core__task_attachment", { task: number }), call("c2", "core__task_attachment", { task: number, file: "notes.md" }), call("c3", "core__task_attachment", { task: number, file: "photo.png" }), call("c4", "core__task_attachment", { task: number, file: "gone.txt" }), call("c5", "core__task_attachment", { task: number, file: "long.txt" }), call("c6", "core__task_attachment", { task: number, file: "long.txt", from: 8_000 }), call("c7", "core__task_attachment", { task: number, file: "emoji.txt", from: 1 }), call("c8", "core__task_attachment", { task: number, file: "utf16.txt" })) },
+    { events: answer("NO_REPLY") },
+  );
+  await w.settled(asker);
+  const out = outputs(w.bodies().at(-1));
+  expect(out[0]).toContain("notes.md (text/markdown, 17 bytes");
+  expect(out[0]).toContain("photo.png (image/png, 4 bytes");
+  expect(out[1]).toContain("the plan: ship it");
+  // Errors name no attachment: its name and type are the uploader's words, carried only by the fenced list.
+  expect(out[2]).toStartWith("error: not_text");
+  expect(out[2]).not.toContain("photo");
+  expect(out[3]).toStartWith("error: unknown_file");
+  // A long file comes in pages, each saying where the next starts.
+  expect(out[4]).toContain("…more: call again with from=8000");
+  expect(out[5]).toContain("b".repeat(500));
+  expect(out[5]).not.toContain("…more");
+  // An offset inside a character is refused, never cut into one.
+  expect(out[6]).toStartWith("error: bad_offset");
+  // Text with NUL bytes (a UTF-16 file) is refused, not journaled.
+  expect(out[7]).toStartWith("error: not_text");
 });

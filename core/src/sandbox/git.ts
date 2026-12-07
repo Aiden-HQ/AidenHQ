@@ -1,5 +1,5 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { TreeEntry } from "../kinds/index.ts";
 import { repoParts, type CodeHost } from "./codehost.ts";
 
@@ -21,8 +21,9 @@ export type GitCache = {
   // git mode, and its size and bytes when it is a regular file; undefined when the commit has no such folder. Past
   // `maxBytes` of files in all, no bytes are read.
   tree(repo: string, sha: string, dir: string, maxBytes: number): Promise<TreeEntry[] | undefined>;
-  // A tar of the tree at `sha` under `prefix` (no `.git`), fetched by its sha if missing. Symbolic links are left out: a box
-  // context carries regular files only, and a link is never followed. The caller removes the file once used.
+  // A tar of the tree at `sha` under `prefix` (no `.git`), fetched by its sha if missing. A box context carries regular files
+  // only, so a symbolic link is a file holding its target and a submodule a file holding `Subproject commit <sha>` (git
+  // diff's words): inert data that still shows a change to either. The caller removes the file once used.
   archive(repo: string, sha: string, prefix: string): Promise<{ file: string; done(): void }>;
   // A session's final state bundle, fetched into `refs/aidenhq/push/<id>` (outside refs/heads, so a fetch never prunes it):
   // the commit it holds, or undefined when the bundle does not apply. `dropRef` releases it once the push is decided.
@@ -32,6 +33,8 @@ export type GitCache = {
   descends(repo: string, base: string, head: string): Promise<boolean>;
   // The merge base of `head` and the cached branch `onto`, or null when the branch does not exist or shares nothing.
   mergeBase(repo: string, head: string, onto: string): Promise<string | null>;
+  // The merge base of two commits (each fetched by its sha if missing), or null when they share nothing.
+  commonBase(repo: string, a: string, b: string): Promise<string | null>;
   // What `head` changes against each of `from` (commits; null: the empty tree): the paths, and the unified diff with
   // every file's content (a binary one as a base85 patch), cut past `max` characters and never buffered past that. A failed diff throws.
   publishes(repo: string, head: string, from: (string | null)[], max: number): Promise<{ files: string[]; diff: string; cut: boolean }>;
@@ -231,14 +234,32 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
       writeFileSync(join(pathOf(repo), "info", "attributes"), "* -export-ignore -export-subst -ident -text -eol -filter -working-tree-encoding\n");
       const tree = await git(repo, ["ls-tree", "-r", "-z", "--full-tree", sha]);
       if (tree.code !== 0) throw new Error(`git ls-tree on ${repo} failed: ${tree.err.trim().slice(0, 300)}`);
-      const links = tree.out
+      const special = tree.out
         .toString("utf8")
         .split("\0")
-        .flatMap((e) => (e.startsWith("120000 ") ? [e.slice(e.indexOf("\t") + 1)] : []));
+        .flatMap((e) => {
+          const [meta = "", path = ""] = [e.slice(0, e.indexOf("\t")), e.slice(e.indexOf("\t") + 1)];
+          const [mode, , oid = ""] = meta.split(" ");
+          return mode === "120000" || mode === "160000" ? [{ path, link: mode === "120000", oid }] : [];
+        });
       const d = mkdtempSync(join(tmp, "a-"));
       const file = join(d, "tree.tar");
       try {
-        await ok(repo, ["archive", "--format=tar", `--prefix=${prefix}`, "-o", file, sha, "--", ".", ...links.map((l) => `:(top,literal,exclude)${l}`)]);
+        await ok(repo, ["archive", "--format=tar", `--prefix=${prefix}`, "-o", file, sha, "--", ".", ...special.map((x) => `:(top,literal,exclude)${x.path}`)]);
+        if (special.length) {
+          const x = join(d, "x");
+          for (const e of special) {
+            const at = join(x, prefix, e.path);
+            mkdirSync(dirname(at), { recursive: true });
+            const target = e.link ? await git(repo, ["cat-file", "blob", e.oid]) : undefined;
+            if (target && target.code !== 0) throw new Error(`git cat-file on ${repo} failed: ${target.err.trim().slice(0, 300)}`);
+            writeFileSync(at, target ? target.out : `Subproject commit ${e.oid}\n`);
+          }
+          writeFileSync(join(d, "list"), special.map((e) => `${prefix}${e.path}\0`).join(""));
+          const p = Bun.spawn(["tar", "-rf", file, "-C", x, "--null", "-T", join(d, "list")], { stdout: "ignore", stderr: "pipe", env: { PATH: process.env.PATH ?? "", COPYFILE_DISABLE: "1" } });
+          const [err, code] = await Promise.all([new Response(p.stderr).text(), p.exited]);
+          if (code !== 0) throw new Error(`the tree's links could not be added: ${err.trim().slice(0, 300)}`);
+        }
       } catch (e) {
         rmSync(d, { recursive: true, force: true });
         throw e;
@@ -260,6 +281,12 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
       }),
     async descends(repo, base, head) {
       return SHA.test(base) && SHA.test(head) && (await git(repo, ["merge-base", "--is-ancestor", base, head])).code === 0;
+    },
+    async commonBase(repo, a, b) {
+      if (!SHA.test(a) || !SHA.test(b)) return null;
+      for (const sha of [a, b]) if (!(await has(repo, sha))) await fetchRepo(repo, sha);
+      const mb = (await git(repo, ["merge-base", a, b])).out.toString("utf8").trim();
+      return SHA.test(mb) ? mb : null;
     },
     async mergeBase(repo, head, onto) {
       if (!SHA.test(head) || !(await has(repo, `refs/heads/${onto}`))) return null;

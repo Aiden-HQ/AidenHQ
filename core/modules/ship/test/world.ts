@@ -17,6 +17,7 @@ const stubs = (): Record<string, { manifest: string; main?: string; agent?: stri
       read: [pr_state, github_issue_read]
       write: []
       destructive: [pr_merge, pr_close, github_issue_comment]
+      # The real pr_merge is gated by its own merge rule (an http tool's recheck); this worker stand-in only records the ask.
       review: { pr_merge: none, pr_close: none, github_issue_comment: none }
     sends:
       pr_merge: { none: "merges a reviewed PR" }

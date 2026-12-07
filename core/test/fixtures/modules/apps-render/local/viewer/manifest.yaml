@@ -1,0 +1,23 @@
+protocol: 2
+name: viewer
+title: Viewer
+description: A local module whose agent looks at apps and web pages, and an exposed app to look at.
+agents:
+  scout:
+    name: Scout
+    description: Looks at apps and web pages.
+    connections:
+      apps: [app_view, web_view, app_check, app_page_canary]
+  site-bot:
+    name: Site bot
+    description: Owns the site app; it may list apps but not look at pages.
+    connections:
+      apps: [app_list]
+apps:
+  - name: site
+    description: An exposed app with a health path and an agent API.
+    owner: site-bot
+    expose: true
+    port: 8085
+    health: { url: "http://app:8080/health" }
+    api: { callers: [scout], paths: [/api/agent] }
