@@ -10,6 +10,7 @@ import { SHA, type GitCache } from "./git.ts";
 import { verifySandboxToken, type SandboxCaller } from "./token.ts";
 import { serveMcp, type ReadTools, type RenderResult } from "./tools.ts";
 import { serveAgentMcp, type AgentCalls } from "./agent-mcp.ts";
+import { serveAck, serveInput, type AgentInbox } from "./agent-input.ts";
 
 // The kernel's side of the box route, mounted under `/sandbox/` on the one kernel listener. Every request must come
 // through the launcher (its key in `x-aidenhq-launcher`, else 403); every box route then verifies the box's sandbox
@@ -34,6 +35,8 @@ type SandboxDeps = {
   render: RenderResult;
   // An agent box's MCP calls (ADR 0024), answered as the attempt that holds its work item.
   agentCalls?: AgentCalls;
+  // The comments that reach an agent's run while it runs (ADR 0024).
+  agentInbox?: AgentInbox;
   gateway: Omit<GatewayDeps, "store">;
   // Wakes the reconciler (a launcher's exit hint).
   wake(): void;
@@ -195,6 +198,14 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     });
   });
 
+  // An agent run's inbox: only an agent box asks, as the attempt that holds its work item now.
+  const input = (ack: boolean) =>
+    box(async (who, req) => {
+      if (who.spec?.mode !== "agent") return status(403, "forbidden");
+      if (!d.agentInbox) return status(503, "this kernel answers no agent box");
+      return ack ? serveAck(who.c, req, { inbox: d.agentInbox }) : serveInput(who.c, req, { inbox: d.agentInbox, again: async () => (await caller(req))?.c });
+    });
+
   // A module's box op (legacy's job tools, same path): only a trusted session whose work item an attempt holds now asks, and the
   // module answers from the kernel's record of that attempt, never from what the box names. The answer may hold a released
   // secret, so it is never logged or cached.
@@ -245,6 +256,9 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     { method: "POST", pattern: "/sandbox/mcp", maxBody: MCP_MAX, stream: true, handler: mcp },
     // A stateless server has no stream to offer: 405 tells a client not to reconnect for one.
     { method: "GET", pattern: "/sandbox/mcp", handler: box(async () => new Response("this server answers POST only", { status: 405, headers: { allow: "POST" } })) },
+    // A long poll: the connection may stay silent until a comment arrives.
+    { method: "GET", pattern: "/sandbox/input", stream: true, handler: input(false) },
+    { method: "POST", pattern: "/sandbox/input/ack", maxBody: 4096, handler: input(true) },
     { method: "GET", pattern: "/sandbox/git/:owner/:repo/bundle", stream: true, handler: bundle },
     { method: "POST", pattern: "/sandbox/git-token", maxBody: 4096, handler: gitToken },
     {

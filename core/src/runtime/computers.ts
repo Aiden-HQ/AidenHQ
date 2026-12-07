@@ -36,6 +36,8 @@ export type SandboxOpts = {
   computersMax?(ws: WorkspaceId): number;
   upstream?: string;
   backstopMs?: number;
+  // How long an agent box may show no progress before it is stopped (default legacy's 35 minutes; a test shortens it).
+  stallMs?: number;
   prebuildEveryMs?: number;
   // GitHub's API address for the CI runners' registration tokens (tests: a stub); unset, api.github.com.
   githubApi?: string;

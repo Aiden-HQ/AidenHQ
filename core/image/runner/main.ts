@@ -6,7 +6,7 @@ import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { type AgentSessionSpec, type CodeSessionSpec, SessionResult, SessionSpec, setupDecl } from "../../launcher/protocol.ts";
-import { BundleUnavailable, runAgent } from "./agent.ts";
+import { BundleUnavailable, kernelInbox, runAgent } from "./agent.ts";
 import { checkpointer, restore } from "./checkpoint.ts";
 import { gatherEvidence } from "./evidence.ts";
 import { CONTINUE, installSkills, isHarness, lineSink, loadSession, redact, runHarness, type Harness, type HarnessResult } from "./harness.ts";
@@ -45,6 +45,8 @@ async function loadHarness(spec: SessionSpec, module: string | undefined): Promi
 }
 
 const progress = (line: string) => appendFileSync(join(OUT, "progress.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), line: redact(line) })}\n`);
+// A harness step, marked so the kernel's progress judge reads it and not the runner's own words.
+const step = (text: string) => appendFileSync(join(OUT, "progress.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), line: redact(text), step: true })}\n`);
 const bash = async (cmd: string, o: { cwd: string; log: string; timeoutMs?: number }) => {
   const sink = lineSink((s) => appendFileSync(join(OUT, o.log), s));
   try {
@@ -271,8 +273,8 @@ async function agentMain(spec: AgentSessionSpec, deadline: Date) {
     if (!token) throw new Failed("AIDENHQ_SANDBOX_TOKEN is not set");
     writeResult(
       await runAgent(spec, {
-        ws: WS, in: IN, out: OUT, token, harness: await loadHarness(spec, env.AIDENHQ_HARNESS_MODULE), deadline, abort: ABORT.signal, progress,
-        log: (chunk) => sink.write(chunk), bundle: (repo, to, have) => download(spec, repo, to, have),
+        ws: WS, in: IN, out: OUT, token, harness: await loadHarness(spec, env.AIDENHQ_HARNESS_MODULE), deadline, abort: ABORT.signal, progress, step,
+        log: (chunk) => sink.write(chunk), bundle: (repo, to, have) => download(spec, repo, to, have), inbox: kernelInbox(spec.kernelUrl, token),
       }),
     );
   } finally {

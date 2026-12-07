@@ -17,6 +17,7 @@ import { CheckSpec } from "./check.ts";
 import { BUILD_MS, BuildSpec } from "./prebuild.ts";
 import { checkVerdict, desiredRun, queuedExpiryMs, sandboxStep, type Completion, type ItemOwner, type SandboxEffect, type SandboxState, type StopReason } from "./decide.ts";
 import { SHA, type GitCache } from "./git.ts";
+import { stallJudge, WINDOW_MS } from "./stall.ts";
 import { resultHash, signReceipt, type Receipt } from "./receipts.ts";
 
 // The one mover of sandboxes: it drives the launcher toward what each row and its work item want. Launcher hints and
@@ -48,8 +49,11 @@ type ReconcileDeps = {
   // A plan session's CLI said the owner's Claude login is no good (revoked or expired): the connection needs a reconnect,
   // unless the owner signed in again after `startedAt` (epoch ms).
   planSignedOut?(ws: WorkspaceId, startedAt: number): Promise<void>;
+  // How long an agent box may show no progress before it is stopped (legacy's 35 minutes; a test shortens it).
+  stallMs?: number;
 };
 
+const AgentBox = z.looseObject({ mode: z.literal("agent") });
 const SESSION_LIMITS: Limits = { memoryMb: 8192, cpus: 4, pids: 4096 };
 const LOCK = "select pg_try_advisory_lock(hashtext('sandbox-reconciler')) as ok";
 const UNLOCK = "select pg_advisory_unlock(hashtext('sandbox-reconciler'))";
@@ -65,7 +69,7 @@ const Row = z.object({
   state: z.enum(["launching", "running", "stopping"]),
   gen: z.number(),
   relaunches: z.number(),
-  stop_reason: z.enum(["deadline", "stopped", "superseded", "reassigned", "disabled", "closed"]).nullable(),
+  stop_reason: z.enum(["deadline", "stopped", "superseded", "reassigned", "disabled", "closed", "progress"]).nullable(),
   queued_at: z.date(),
   deadline_at: z.date().nullable(),
   spec: z.unknown(),
@@ -143,7 +147,14 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     const busy = new Map<string, number>();
     // A row whose launch the launcher is still staging (images, a base) holds a computer too.
     for (const r of live) if (runs.get(r.id)?.state === "running" || [...contexted].some((k) => k.startsWith(`${r.id}:`))) busy.set(r.workspace_id, (busy.get(r.workspace_id) ?? 0) + 1);
+    const alive = new Set(live.map((r) => `${r.id}:${r.gen}`));
+    for (const k of judges.keys()) if (!alive.has(k)) judges.delete(k);
     for (const r of live) {
+      try {
+        await watch(r, runs.get(r.id));
+      } catch (e) {
+        console.error(`sandbox: ${r.id}'s progress could not be read`, e);
+      }
       try {
         await one(r, runs.get(r.id), busy);
       } catch (e) {
@@ -151,6 +162,30 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       }
     }
     await removeFinished();
+  }
+
+  // An agent box that shows no progress (stall.ts, legacy's dispatch judge) is stopped: the row's stop reason says so and keeps the
+  // reason's words for the notice its task gets. An earlier stop (the owner's, a reassignment) stands, and a restart judges afresh.
+  const judges = new Map<string, { judge: ReturnType<typeof stallJudge>; after: number }>();
+  async function watch(r: Row, view: RunView | undefined) {
+    if (r.kind !== "session" || r.state !== "running" || r.stop_reason || view?.state !== "running" || !AgentBox.safeParse(r.spec).success) return;
+    const key = `${r.id}:${r.gen}`;
+    const now = d.now().getTime();
+    const had = judges.get(key) ?? { judge: stallJudge({ start: now, windowMs: d.stallMs ?? WINDOW_MS }), after: 0 };
+    judges.set(key, had);
+    const got = await d.launcher.progress(r.id, had.after);
+    had.after = got.next;
+    had.judge.add(got.lines.filter((l) => l.step).map((l) => ({ at: l.at, text: l.line })));
+    const why = had.judge.check(now);
+    if (!why) return;
+    const stopped = await store.pool.query(
+      `update core.sandboxes set stop_reason = 'progress', run_state = coalesce(run_state, '{}'::jsonb) || jsonb_build_object('stalled', $3::text), updated_at = now()
+       where workspace_id = $1 and id = $2 and gen = $4 and state = 'running' and stop_reason is null`,
+      [r.workspace_id, r.id, why.slice(0, 500), r.gen],
+    );
+    if (!stopped.rowCount) return;
+    r.stop_reason = "progress";
+    console.error(`sandbox: ${r.id} stopped for lack of progress: ${why}`);
   }
 
   async function one(r: Row, view: RunView | undefined, busy: Map<string, number>) {

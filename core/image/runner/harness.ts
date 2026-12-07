@@ -15,7 +15,13 @@ export type HarnessOpts = {
   abort: AbortSignal;
   progress(line: string): void;
   log(chunk: string): void;
+  // A step the harness took (a command, an edit, a tool call), in legacy's words: what the kernel's progress judge reads.
+  step?(text: string): void;
+  // An agent run's inbox (ADR 0024): the comments that arrive while it runs, for a harness that can steer its turn.
+  inbox?: Inbox;
 };
+/** `poll` answers the comments not yet read, held open a while for one to arrive; `read` says which the turn has read. */
+export type Inbox = { poll(signal: AbortSignal): Promise<{ id: string; text: string }[]>; read(ids: string[]): Promise<void> };
 export type HarnessResult = { exit: "done" | "timeout" | "failed"; final: string; session: string | null; costUsd?: number; error?: string };
 export type Harness = { name: "codex" | "claude"; run(spec: SessionSpec, o: HarnessOpts): Promise<HarnessResult> };
 

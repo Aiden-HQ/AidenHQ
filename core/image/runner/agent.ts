@@ -3,10 +3,11 @@
 // `reset`), writes the handbook the kernel froze, brings the task's named repos and runs the turn. No setup, services, evidence or
 // checkpoint: the volume is the state.
 import { createHash, randomBytes } from "node:crypto";
+import { z } from "zod";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { AgentSessionSpec, SessionResult } from "../../launcher/protocol.ts";
-import { forgetSession, installSkills, loadSession, runHarness, type Harness, type HarnessResult } from "./harness.ts";
+import { forgetSession, installSkills, loadSession, runHarness, type Harness, type HarnessResult, type Inbox } from "./harness.ts";
 import { git, run } from "./proc.ts";
 
 /** What no run leaves for a later one (legacy modules/engine-codex/module.yaml `reset`). */
@@ -33,9 +34,34 @@ export type AgentRunOpts = {
   deadline: Date;
   abort: AbortSignal;
   progress(line: string): void;
+  // A step the harness took, apart from the runner's own words: what the kernel's progress judge reads.
+  step?(text: string): void;
   log(chunk: string): void;
   bundle(repo: string, to: string, have?: string): Promise<void>;
+  // The comments that arrive while the run runs (the kernel's `/input`), steered into the turn.
+  inbox?: Inbox;
 };
+
+const Comments = z.object({ comments: z.array(z.object({ id: z.string(), text: z.string() })) });
+/** The kernel's inbox for this box (`GET /input`, held open; `POST /input/ack`), as the box's one credential reaches it. */
+export function kernelInbox(url: string, token: string): Inbox {
+  const headers = { authorization: `Bearer ${token}` };
+  return {
+    async poll(signal) {
+      const res = await fetch(`${url}/input?wait=20`, { headers, signal });
+      if (!res.ok) {
+        await res.body?.cancel();
+        throw new Error(`the kernel answered ${res.status}`);
+      }
+      return Comments.parse(await res.json()).comments;
+    },
+    async read(ids) {
+      const res = await fetch(`${url}/input/ack`, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ ids }), signal: AbortSignal.timeout(30_000) });
+      await res.body?.cancel();
+      if (!res.ok) throw new Error(`the kernel answered ${res.status}`);
+    },
+  };
+}
 
 /** Removes an entry without following a link (legacy kernel/src/sandbox.ts removeEntry); a folder installSkills left read-only goes too. */
 function removeEntry(p: string) {
@@ -158,6 +184,16 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
   const home = join(o.ws, ".aidenhq", "codex");
   let harness: HarnessResult = { exit: "failed", final: "", session: null };
   let why: string | undefined;
+  // The comments the turn read, across a stale rerun and a reconnect: the result says which.
+  const steered: string[] = [];
+  const raw = o.inbox;
+  const inbox: Inbox | undefined = raw && {
+    poll: (signal) => raw.poll(signal),
+    async read(ids) {
+      await raw.read(ids);
+      steered.push(...ids);
+    },
+  };
   try {
     prepareHome(home, spec.handbook, join(o.in, "skills"), spec.skills);
     // Codex runs in the workspace, which is no repository: instructions left at its root (by an earlier run) would load
@@ -181,6 +217,7 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
       tail = "";
       return runHarness(o.harness, spec, {
         workdir: o.ws, stateDir: home, resume: from, prompt, deadline: o.deadline, token: o.token, abort: o.abort, progress: o.progress,
+        ...(o.step ? { step: o.step } : {}), ...(inbox ? { inbox } : {}),
         log: (chunk) => {
           o.log(chunk);
           tail = (tail + chunk).slice(-LOG_TAIL);
@@ -202,6 +239,6 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
   if (exit === "harness_failed") why ??= harness.final.slice(0, 2000) || "the harness failed";
   return {
     exit, base: "", head: null, dirty: false, commits: 0, diffstat: { files: 0, added: 0, removed: 0 }, final: harness.final, evidence: [], checkpoint: 0,
-    harnessSession: harness.session, steered: [], ...(why === undefined ? {} : { why }), ...(harness.error === undefined ? {} : { harnessError: harness.error }),
+    harnessSession: harness.session, steered, ...(why === undefined ? {} : { why }), ...(harness.error === undefined ? {} : { harnessError: harness.error }),
   };
 }

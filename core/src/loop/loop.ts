@@ -14,7 +14,8 @@ import { coreTools, type BilledCall } from "./tools.ts";
 import { codexCalls } from "./codex-tools.ts";
 import { createCodexBody, type CodexBodyDeps } from "./codex-body.ts";
 import { codexPrompt } from "./codex-prompt.ts";
-import type { AgentCalls, AgentRuns } from "../sandbox/index.ts";
+import type { AgentCalls, AgentInbox, AgentRuns } from "../sandbox/index.ts";
+import { codexInbox } from "./codex-input.ts";
 import type { AttemptCtx } from "../work/index.ts";
 import type { AttemptRef } from "../kinds/index.ts";
 
@@ -55,6 +56,8 @@ export function createLoop(d: LoopDeps): {
     failedReply: typeof failedReply;
     // An agent box's MCP calls (ADR 0024), acting as `attempt` makes the attempt that holds the box's work item.
     agentCalls(attempt: (ref: AttemptRef, item: string, sandbox: string) => Promise<AttemptCtx | undefined>): AgentCalls;
+    // The comments that reach a Codex run while it runs (ADR 0024).
+    agentInbox: AgentInbox;
   };
 } {
   const stream = d.stream ?? createStream(d.log);
@@ -69,6 +72,7 @@ export function createLoop(d: LoopDeps): {
       // The reviewer of destructive writes, billed and replayed like the loop's own calls.
       review: createReviewer({ store, models: d.models, prompts: d.prompts, billedCall: billing.billedCall, dayStart: (now) => startOfDay(now, d.facts().timezone), now: d.now }),
       failedReply,
+      agentInbox: codexInbox({ store, attests: d.attests, facts: d.facts }),
       agentCalls: (attempt) =>
         codexCalls({
           ...d,

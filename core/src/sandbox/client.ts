@@ -23,7 +23,13 @@ export type LauncherClient = {
   removeImage(ref: string): Promise<boolean>;
   // The same file streamed into `dest`: false when absent or larger than `max` (the partial file is removed).
   save(id: string, path: string, max: number, dest: string): Promise<boolean>;
+  // The runner's progress lines from byte `after` (whole lines; `next` is where to read on). A box not running reads as none.
+  progress(id: string, after: number): Promise<{ lines: ProgressLine[]; next: number }>;
 };
+/** One line of a runner's progress file; `step` marks a harness step (a command, an edit, a tool call), not the runner's own words. */
+type ProgressLine = z.infer<typeof ProgressLine>;
+const ProgressLine = z.object({ at: z.string(), line: z.string(), step: z.literal(true).optional() });
+const Progress = z.object({ lines: z.array(z.string()), next: z.number().int().nonnegative() });
 
 const TIMEOUT_MS = 60_000;
 const Problem = z.object({ error: z.string(), message: z.string().optional() });
@@ -80,6 +86,22 @@ export function launcherClient(o: { url: string; key(): string; fetchImpl?: type
       if (res.status === 404) return undefined;
       if (!res.ok) return fail(`GET /runs/${id}/result`, res);
       return RunResult.parse(await res.json());
+    },
+    async progress(id, after) {
+      const res = await call("GET", `${path(id)}/progress?after=${after}`);
+      if (res.status === 404) return { lines: [], next: after };
+      if (!res.ok) return fail(`GET /runs/${id}/progress`, res);
+      const p = Progress.parse(await res.json());
+      const lines = p.lines.flatMap((l) => {
+        try {
+          const v = ProgressLine.safeParse(JSON.parse(l));
+          return v.success ? [v.data] : [];
+        } catch {
+          // ignore: a line that isn't JSON is no step
+          return [];
+        }
+      });
+      return { lines, next: p.next };
     },
     async removeImage(ref) {
       const res = await call("DELETE", `/images/${encodeURIComponent(ref)}`);

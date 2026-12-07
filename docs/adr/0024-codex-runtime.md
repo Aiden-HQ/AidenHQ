@@ -33,8 +33,16 @@ queue, which the new kernel removed. Owner, 2026-12-08: "Codex for all agents no
   - A question never blocks either: `ask` (or `task_handoff` with `questions`) posts it with its one-tap options and
     ends the turn, and the answer wakes the task.
   - What a call leaves for the finish (a close and its note, a report) is written on the box's row before Codex hears it.
-  - A comment that arrives mid-run steers the turn (`turn/steer`), as legacy did.
-  - The reply, close note and `NO_REPLY` follow legacy's `outcome()`. Legacy's progress watchdog stops a box that stalls.
+  - A comment that arrives mid-run steers the turn (`turn/steer`), as legacy did. The runner long-polls `/input` with the box's
+    token for the comments the core filed as input for this agent and task after the run's snapshot (the owner's raw, anyone
+    else's fenced), as an unbroken run from the oldest; once Codex has read one (its user message started) the runner acks it at
+    `/input/ack`, which grows the run's work item to cover it, so the finish counts it answered and no second run starts. One
+    Codex refuses, or never reads, stays owed and starts the next run (legacy ran another turn in the same job).
+  - The reply, close note and `NO_REPLY` follow legacy's `outcome()`. Legacy's progress watchdog stops a box that stalls: the
+    reconciler reads each running agent box's progress steps (the harness's, in legacy's words: `Running …`, `Editing …`,
+    `<server> · <tool>`) through legacy's judge (`sandbox/stall.ts`: no edit, commit or run for 35 minutes, or one identical
+    read 20 times with none between), sets the box's stop reason `progress` and the reason's words on its run state, and the
+    task gets `**Stopped:** <reason>. Rethink the approach, or say **continue** to pick up where it stopped.`
 - **Owner chat** runs the same way, under the lane's rules kept in code: the 8 s acknowledgement, the promise check (one
   more turn on the thread), the failure reply after the last retry, the 30-minute check on filed work, no destructive
   tools.
