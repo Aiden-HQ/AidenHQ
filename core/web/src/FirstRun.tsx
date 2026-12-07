@@ -205,7 +205,7 @@ export function FirstRun({ token }: { token: string }) {
           )}
           <Button type="submit" variant="primary" disabled={busy}>Say hello to Aiden</Button>
           {/* A code typed from the wrong authenticator entry: back to the QR code, which asks for the password again. */}
-          <Button variant="quiet" size="sm" onClick={() => (store.clear(token), setUri(""), setHaveCode(false), setError(""), setStep(1))}>Back to the authenticator</Button>
+          <Button variant="quiet" size="sm" disabled={busy} onClick={() => (store.clear(token), setUri(""), setCode(""), setHaveCode(false), setError(""), setStep(1))}>Back to the authenticator</Button>
         </form>
       )}
     </main>

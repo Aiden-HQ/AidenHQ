@@ -121,16 +121,22 @@ test("a revoked sign-in marks the connection, so the next call refuses with the 
   expect(x.codex.requests).toHaveLength(sent);
 });
 
-test("a rejected OpenRouter key marks its connection, and a failure older than the latest check (a replaced key) does not", async () => {
+test("a rejected OpenRouter key marks its connection, and a late refusal of the key it replaced does not", async () => {
   const x = await setup();
   const status = async () => (await x.w.q("select status from core.connections where workspace_id = $1 and name = 'openrouter'", [x.w.ws]))[0]?.status;
   const ok = () => x.w.core.store.tx((tx) => reportStatus(tx, x.w.ws, "openrouter", { status: "connected" }));
+  const reject = { status: 401, body: JSON.stringify({ error: { message: "User not found." } }) };
   await ok();
-  // The key was saved again while it stayed connected: a call that began before that save and was refused changes nothing.
+  // The old key's call is in flight (its refusal is slow); the owner saves a working key meanwhile, and the row stays connected throughout.
+  x.or.reply({ ...reject, headersMs: 300 });
+  const old = x.turn("~deepseek/deepseek-flash-latest").catch((e: unknown) => e);
+  await until("the old call to reach the vendor", async () => x.or.requests.some((r) => r.path !== "/models"));
   await ok();
-  await x.w.core.store.tx((tx) => markSignedOut(tx, x.w.ws, "openrouter", Date.now() - 60_000));
+  expect(await old).toMatchObject({ kind: "auth" });
   expect(await status()).toBe("connected");
-  await x.w.core.store.tx((tx) => markSignedOut(tx, x.w.ws, "openrouter", Date.now() + 60_000));
+  // A rejection of the current key marks it, so Get started asks for a model again.
+  x.or.reply(reject);
+  expect(await x.turn("~deepseek/deepseek-flash-latest").catch((e: unknown) => e)).toMatchObject({ kind: "auth" });
   expect(await status()).toBe("needs_connect");
 });
 
