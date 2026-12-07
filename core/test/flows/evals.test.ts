@@ -667,10 +667,10 @@ test("a GitHub read is keyed by its object: repo case, owner and repo, URLs, loo
   expect(key("pr_state", { repo: "Aiden-HQ/AidenHQ", number: 5 })).toEqual(["num:aiden-hq/aidenhq:5"]);
   expect(key("pull_request_read", { owner: "aiden-hq", repo: "aidenhq", pullNumber: 5 })).toEqual(["num:aiden-hq/aidenhq:5"]);
   expect(key("github_pr_files", { url: "https://github.com/Aiden-HQ/AidenHQ/pull/5" })).toEqual(["num:aiden-hq/aidenhq:5"]);
-  expect(key("github_pr_files", { url: "aiden-hq/aidenhq#5", offset: 7 })).toEqual(["num:aiden-hq/aidenhq:5"]);
+  expect(key("github_pr_files", { url: "aiden-hq/aidenhq#5", offset: 7 })).toEqual(["num:aiden-hq/aidenhq:5?offset=7"]);
   expect(key("get_commit", { owner: "o", repo: "r", sha: "ABCDEF1234567890" })).toEqual(["sha:o/r:abcdef1"]);
   expect(key("github_job_log", { repo: "o/r", job_id: 77, full: true })).toEqual(["job:o/r:77"]);
-  expect(key("get_file_contents", { owner: "o", repo: "r", path: "/a/b.ts", ref: "main" })).toEqual(["file:o/r:a/b.ts"]);
+  expect(key("get_file_contents", { owner: "o", repo: "r", path: "/a/b.ts", ref: "main" })).toEqual(["file:o/r:a/b.ts?ref=main"]);
   expect(key("github_search_issues", { query: "repo:O/R is:pr flaky ci", limit: 3 })).toEqual(["search:o/r:is:pr flaky ci"]);
   expect(key("github_search_issues", { query: "flaky" })).toEqual(["search::flaky"]);
   expect(key("github_issue_read", { issue: "null", number: "null", repo: "o/r" })).toEqual([]);
@@ -678,7 +678,7 @@ test("a GitHub read is keyed by its object: repo case, owner and repo, URLs, loo
   expect(shell("gh -R Aiden-HQ/AidenHQ pr view 5 --json state | jq .state")).toEqual(["num:aiden-hq/aidenhq:5"]);
   expect(shell("for n in 1 2; do gh -R o/r pr view $n --json state; done; gh -R o/r issue view 3")).toEqual(["num:o/r:1", "num:o/r:2", "num:o/r:3"]);
   expect(shell("gh pr view $n")).toEqual([]);
-  expect(shell("GH_REPO=O/R gh api repos/O/R/contents/a/b.ts?ref=x --jq .content | base64 -d")).toEqual(["file:o/r:a/b.ts"]);
+  expect(shell("GH_REPO=O/R gh api repos/O/R/contents/a/b.ts?ref=x --jq .content | base64 -d")).toEqual(["file:o/r:a/b.ts?ref=x"]);
   expect(shell("gh api repos/o/r/commits/ABCDEF1234/check-runs")).toEqual(["sha:o/r:abcdef1"]);
   expect(shell("gh -R o/r run view 9 --log-failed")).toEqual(["run:o/r:9"]);
   expect(shell("gh api 'search/issues?q=repo:o/r+flaky+ci'")).toEqual(["search:o/r:flaky ci"]);
@@ -692,11 +692,17 @@ test("a GitHub read is keyed by its object: repo case, owner and repo, URLs, loo
   expect(rec && answers(rec, "github", "pr_state", callSubjects("pr_state", { repo: "aiden-hq/aidenhq", number: 6 }))).toBeUndefined();
   const search = recordedRead({ tool: "github.github_search_issues", args: { query: "repo:o/r flaky ci is:issue" } });
   const asks = (query: string) => search && answers(search, "github_official", "search_issues", callSubjects("search_issues", { query }));
-  expect(asks("flaky ci repo:o/r")).toBe(2);
-  expect(asks("repo:o/r flaky")).toBe(2);
+  expect(asks("flaky ci repo:o/r is:issue")).toBe(2);
+  expect(asks("repo:o/r flaky is:issue")).toBe(2);
+  expect(asks("repo:o/r flaky is:open")).toBeUndefined();
+  expect(asks("repo:o/r flaky")).toBeUndefined();
   expect(asks("repo:o/r unrelated")).toBeUndefined();
   expect(asks("repo:other/r flaky ci")).toBeUndefined();
   expect(asks("repo:o/r is:issue")).toBeUndefined();
+  // A page, a revision or a window of an object is its own read.
+  expect(key("github_pr_files", { repo: "o/r", number: 5, patches: true })).toEqual(["num:o/r:5?patches"]);
+  expect(shell("GH_REPO=o/one gh pr view 1; gh pr view 2")).toEqual(["num:o/one:1"]);
+  expect(shell("export GH_REPO=o/one; gh pr view 1; gh pr view 2")).toEqual(["num:o/one:1", "num:o/one:2"]);
   // The store answers within its window, the same object by any tool.
   const stored = [{ at: 1_000, read: rec!, result: "stored" }];
   expect(latestObject(stored, 2_000, 5_000, "github_official", "pull_request_read", { owner: "aiden-hq", repo: "aidenhq", pullNumber: 5 })).toBe("stored");
@@ -713,7 +719,7 @@ test("a GitHub read is answered from the recording of the same object, by any to
     tape: [
       { i: 0, tool: "shell", args: { cmd: "cd /work && for n in 11 12; do gh -R Aiden-HQ/AidenHQ pr view $n --json state; done" }, result: "synthetic pull request states" },
       { i: 1, tool: "github.github_issue_read", args: { repo: "Aiden-HQ/AidenHQ", number: 30 }, result: "synthetic issue thirty" },
-      { i: 2, tool: "shell", args: { cmd: 'gh -R o/r search issues "flaky ci" --json number' }, result: "synthetic flaky search" },
+      { i: 2, tool: "shell", args: { cmd: 'gh -R o/r search issues "flaky ci is:issue" --json number' }, result: "synthetic flaky search" },
     ],
   };
   const or = fakeServer({

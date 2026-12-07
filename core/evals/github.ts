@@ -34,8 +34,8 @@ function urlObject(s: string): { repo: string; number?: string; sha?: string } |
 /** A search's repo (its `repo:` qualifier) and the rest of its text. */
 function splitQuery(q: string): { repo?: string; text: string } {
   let repo: string | undefined;
-  const text = q.replace(/(^|\s)(-?)repo:"?([^\s"]+)"?/gi, (_all, _lead, neg: string, r: string) => {
-    if (!neg) repo ??= repoOf(r);
+  const text = q.replace(/(^|\s)repo:"?([^\s"]+)"?/gi, (_all, _lead, r: string) => {
+    repo ??= repoOf(r);
     return " ";
   });
   return { ...(repo ? { repo } : {}), text: text.replace(/\s+/g, " ").trim() };
@@ -56,8 +56,10 @@ export function callSubjects(tool: string, args: unknown): Subject[] {
   if (repo && !repo.includes("/") && owner) repo = `${owner}/${repo}`.toLowerCase();
   const at = repo ?? named?.repo ?? found?.repo;
   const out: Subject[] = [];
+  // What changes the evidence a read returns: a page, a window, a revision.
+  const sel = [str("ref") && !SHA.test(str("ref") ?? "") ? `ref=${str("ref")}` : "", ...["offset", "body_offset", "page"].map((k) => (digits(a[k]) && !(k === "page" && a[k] === 1) ? `${k}=${String(a[k])}` : "")), str("since") ? `since=${str("since")}` : "", a["patches"] === true ? "patches" : ""].filter(Boolean).join("&");
   const add = (kind: Subject["kind"], id: string | undefined) => {
-    if (id && at && clean(id)) out.push({ kind, repo: at, id });
+    if (id && at && clean(id)) out.push({ kind, repo: at, id: sel && kind !== "sha" ? `${id}?${sel}` : id });
   };
   add("num", first("number", "pullNumber", "pull_number", "issue_number", "issueNumber", "prNumber", "pr") ?? named?.number);
   const path = str("path");
@@ -113,7 +115,8 @@ function ghSubjects(args: string[], envRepo: string | undefined): Subject[] {
       else if (k[3]) add("run", k[3][1], repo);
       else if (k[4]) {
         try {
-          add("file", decodeURIComponent(k[4][1] ?? ""), repo);
+          const ref = new URLSearchParams(cut < 0 ? "" : path.slice(cut + 1)).get("ref");
+          add("file", decodeURIComponent(k[4][1] ?? "") + (ref ? `?ref=${ref}` : ""), repo);
         } catch {
           // an undecodable path names no file
         }
@@ -142,11 +145,15 @@ export function shellSubjects(cmd: string): Subject[] {
   for (let w of commands(cmd)) {
     if (w[0] === "|") continue;
     if (w[0] === "for" && w[2] === "in") vars.set(w[1] ?? "", w.slice(3));
+    // An assignment before a command is that command's; alone, or exported, it holds for the commands after.
+    let local = env;
+    let scoped = false;
     while (/^[A-Za-z_]\w*=/.test(w[0] ?? "") || w[0] === "export" || LEAD.has(w[0] ?? "")) {
       const assign = /^([A-Za-z_]\w*)=(.*)$/s.exec(w[0] === "export" ? (w[1] ?? "") : (w[0] ?? ""));
-      if (assign?.[1] === "GH_REPO") env = repoOf(assign[2] ?? "");
+      if (assign?.[1] === "GH_REPO") [local, scoped] = [repoOf(assign[2] ?? ""), w[0] !== "export"];
       w = w.slice(w[0] === "export" ? 2 : 1);
     }
+    if (local !== env && (!scoped || w.length === 0)) env = local;
     if (w[0] !== "gh") continue;
     let variants = [w.slice(1)];
     for (const [name, values] of vars) {
@@ -155,7 +162,7 @@ export function shellSubjects(cmd: string): Subject[] {
       const swap = (a: string, x: string) => a.replaceAll(braced, x).replaceAll(bare, x);
       variants = variants.flatMap((v) => (v.some((a) => a.includes(bare) || a.includes(braced)) ? values.map((x) => v.map((a) => swap(a, x))) : [v]));
     }
-    for (const v of variants) out.push(...ghSubjects(v, env));
+    for (const v of variants) out.push(...ghSubjects(v, local));
   }
   return out;
 }
@@ -187,11 +194,12 @@ const words = (q: string) => {
   return { free: new Set(all.filter((w) => !/^-?[a-z-]+:/.test(w))), quals: new Set(all.filter((w) => /^-?[a-z-]+:/.test(w))) };
 };
 const subset = (a: ReadonlySet<string>, b: ReadonlySet<string>) => [...a].every((x) => b.has(x));
-/** Two searches ask alike when one's words are all in the other's (never an empty one); two with no words alike by their qualifiers. */
+/** Two searches ask alike when their qualifiers are the same and one's words are all in the other's (never an empty one). */
 function looseQuery(a: string, b: string): boolean {
   const [x, y] = [words(a), words(b)];
   if (x.free.size === 0 && y.free.size === 0) return x.quals.size === y.quals.size && subset(x.quals, y.quals);
-  return x.free.size > 0 && y.free.size > 0 && (subset(x.free, y.free) || subset(y.free, x.free));
+  const sameQuals = x.quals.size === y.quals.size && subset(x.quals, y.quals);
+  return sameQuals && x.free.size > 0 && y.free.size > 0 && (subset(x.free, y.free) || subset(y.free, x.free));
 }
 const sameObject = (a: Subject, b: Subject) => a.kind === b.kind && sameRepo(a.repo, b.repo) && (a.kind === "search" ? looseQuery(a.id, b.id) : a.id === b.id);
 
