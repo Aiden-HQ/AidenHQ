@@ -169,7 +169,7 @@ function Detail({ t, addedTile, onClose, reload, onSignIn }: { t: ConnectionTile
             {t.lines.map((l) => (
               <li key={l.label} title={l.hint}>
                 <StatusDot tone={l.state === "ok" ? "ok" : l.state === "warn" ? "needs" : "failed"}>{l.label}</StatusDot>
-                <span>{l.value}{l.time ? ` · ${when(l.time)}` : ""}</span>
+                <span>{l.hint?.startsWith("https://") ? <a href={l.hint} target="_blank" rel="noreferrer">{l.value}</a> : l.value}{l.time ? ` · ${when(l.time)}` : ""}</span>
               </li>
             ))}
           </ul>

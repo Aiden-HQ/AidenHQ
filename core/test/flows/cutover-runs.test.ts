@@ -48,6 +48,8 @@ describe("run history and the vault map", () => {
   test("the vault map carries what the new core reads by name and lists the rest", async () => {
     open = await importedWorld();
     expect(open.vault.get("openrouter_key")).toBe("sk-or-legacy");
+    // The GitHub App legacy made goes where the new core's mint reads it.
+    expect(open.vault.get("github-app/app_id")).toBe("12345");
     expect(await open.q("select ref, why from cutover.report where kind = 'vault'")).toEqual([{ ref: "github_token", why: "not carried: connect it again after the cutover" }]);
   });
 

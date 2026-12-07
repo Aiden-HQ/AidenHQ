@@ -39,6 +39,9 @@ export type SandboxOpts = {
   prebuildEveryMs?: number;
 };
 
+// The install's GitHub App as connections' account `app`: wired whether or not computers run, so writes go as it too.
+export const installApp = (vault: ReturnType<typeof fileVault>) => githubCodeHost((name) => vault.get(name)).app;
+
 export function computersOpts(env: Env, o: { vault: ReturnType<typeof fileVault>; models: Models; dataDir: string; agentsOrgs(): string[] }): SandboxOpts | undefined {
   const image = env.AIDENHQ_COMPUTER_IMAGE;
   const url = env.AIDENHQ_LAUNCHER_URL;
