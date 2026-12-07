@@ -243,16 +243,26 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   }),
   task_search: coreTool({
     access: "read", fenced: true,
-    text: "Open tasks carrying a marker (such as source:<conversation>), whoever filed them; `closed: true` includes done and cancelled ones.",
-    schema: z.object({ marker: z.string().min(1).max(300), closed: z.boolean().optional() }),
-    run: async ({ ws, read }, p) => {
+    text: "Tasks, whoever filed them: those carrying a `marker` (such as source:<conversation>), or those matching `query` (the words of a request: look for a recurring task that already does it before making one). Open ones only; `closed: true` includes done and cancelled ones; `limit` at most 25 for a `query`.",
+    // Either a marker (an exact lookup) or `query` (the request's words, matched against tasks' titles, descriptions and comments).
+    schema: z.object({ marker: z.string().min(1).max(300).optional(), query: z.string().min(1).max(300).optional(), closed: z.boolean().optional(), limit: z.number().int().min(1).max(25).optional() }),
+    run: async ({ e, ws, read }, p) => {
+      if ((p.marker === undefined) === (p.query === undefined)) return error("invalid", "give `marker` or `query`, not both");
+      if (p.query !== undefined) {
+        const q = p.query;
+        const search = e.searchTasks;
+        if (!search) return error("unavailable", "this install searches no tasks by words");
+        const found = await read((tx) => search(tx, ws, q, { limit: p.limit ?? 10, open: p.closed !== true }));
+        const hits = found;
+        return ok(hits.map((r) => `${r.identifier} [${r.status}] ${r.title}`).join("\n") || (p.closed ? "No task matches those words." : "No open task matches those words."));
+      }
       const rows = await read(async (tx) =>
         (
           await tx.query(
             `select t.number, t.title, t.status from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
              where m.workspace_id = $1 and m.marker = $2 and ($3::boolean or t.status not in ('done', 'cancelled'))
              order by t.status in ('done', 'cancelled'), case when t.status in ('done', 'cancelled') then -t.number else t.number end limit ${LIST_MAX}`,
-            [ws, p.marker, p.closed === true],
+            [ws, p.marker ?? "", p.closed === true],
           )
         ).rows.map((r) => `#${Number(r.number)} [${String(r.status)}] ${String(r.title)}`),
       );
@@ -416,7 +426,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   }),
   fleet_status: coreTool({
     access: "read", fenced: true, granted: true, settler: true,
-    text: "The fleet's open problems, each a list of at most 20 (oldest first, `more` when cut): agent tasks nobody is moving, work owed that has not started, children waiting on an agent's answer (with that agent's task), the owner's tasks untouched 48 hours (by number; `owner_after` a number pages on), agents and routines whose last 3 runs failed, routines whose schedule is overdue, paused routines (each with its schedule id and the revision of its `paused` field, for change_settings), connected sources that failed 3 passes in a row or need a resync, scopes whose last two finished passes read fewer records than the source held (`incomplete_sources`: counts, the last finished pass and the newest pass's own words, as data), and modules that report their own work failing (`degraded_modules`, their words as data). `deploy` is the live deploy, read from the updater now: the release running and its `product` commit, `healthy` (only once an update settled good), `phase`, `since` (when the last update run began), the `previous` release, an `update_waiting`, and the last update's error. The fleet's settler may pass `agent` (a key) for that agent's handbook, skills, grants, latest 20 runs and memory, to review it.",
+    text: "The fleet's open problems, each a list of at most 20 (oldest first, `more` when cut): agent tasks nobody is moving, work owed that has not started, children waiting on an agent's answer (with that agent's task), the owner's tasks untouched 48 hours (by number; `owner_after` a number pages on), agents and routines whose last 3 runs failed, routines whose schedule is overdue, paused routines (each with its schedule id and the revision of its `paused` field, for change_settings), connected sources that failed 3 passes in a row or need a resync, scopes whose last two finished passes read fewer records than the source held (`incomplete_sources`: counts, the last finished pass and the newest pass's own words, as data), no source pass in 10 minutes (`all_sources_silent`: `since`/`until`, `gap_ms`, `expected` true only when a boot or suspend mark shows a host sleep or restart, with its `reason` (a heartbeat that went stale on a running host is an incident, not a note)), and modules that report their own work failing (`degraded_modules`, their words as data). `deploy` is the live deploy, read from the updater now: the release running and its `product` commit, `healthy` (only once an update settled good), `phase`, `since` (when the last update run began), the `previous` release, an `update_waiting`, and the last update's error. The fleet's settler may pass `agent` (a key) for that agent's handbook, skills, grants, latest 20 runs and memory, to review it.",
     schema: z.object({ agent: z.string().min(1).max(100).optional(), owner_after: z.number().int().positive().optional() }),
     run: async ({ e, a, store, ws, name }, p) => {
       // One transaction: the attempt still holds its task and its agent is still the settler when the read is taken, and a

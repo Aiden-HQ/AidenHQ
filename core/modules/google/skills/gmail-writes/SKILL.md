@@ -1,6 +1,6 @@
 ---
 name: gmail-writes
-description: "How to write email from the owner's Gmail: drafts, sends and replies, marking a thread read or unread, archiving or trashing it, restoring it from Trash or from an archive back to the Inbox, and a permanent delete (gmail_draft, gmail_send, gmail_mark_read, gmail_archive, gmail_restore_to_inbox, gmail_trash, gmail_untrash). Use before any Gmail write."
+description: "How to write email from the owner's Gmail: drafts, sends and replies, marking a thread read or unread, archiving or trashing it, restoring it from Trash or from an archive back to the Inbox, and a permanent delete (gmail_draft, gmail_send, gmail_draft_delete, gmail_mark_read, gmail_archive, gmail_restore_to_inbox, gmail_trash, gmail_untrash). Use before any Gmail write."
 ---
 
 # Writing email from the owner's Gmail
@@ -19,6 +19,14 @@ meeting: skill `scheduling`'s `references/email-thread.md` has you send the conf
   when he asked you to send ("send it", "reply and tell her yes"), when a brief delegates the follow-up or send, or with
   approved text you showed him on the task. When the owner's setting for email sends is on, the send waits for his approval
   card (the call says so); nothing else changes for you.
+- **Sending a draft you created.** If you drafted the approved text with `gmail_draft`, pass the id that call answered as
+  `draft_id` to `gmail_send` (Gmail's own Draft object, which a core connection returns unchanged, names that same id
+  `id`): it sends the approved text through the draft (Gmail's `drafts/send`, keeping the draft's thread and subject) and
+  removes the draft as it sends, so no stray draft is left in Drafts to be sent a second time. Do not send the same email
+  twice — once by `gmail_send` and once from the leftover draft. To drop a draft without sending it, use
+  `gmail_draft_delete` with that same draft id: it deletes exactly that draft and touches no message or thread.
+  The send posts the approved text on the card, not whatever the draft holds: do not edit that draft in Gmail
+  after asking to send it — its edits are not sent and the draft is consumed.
 - **Replies.** Read the thread with `gmail_read_thread` first, then pass its `thread_id` and the same `account`, and no
   `subject`: the reply takes the thread's, so Gmail keeps it in the conversation. Put the recipients in `to` and `cc` yourself: usually the
   sender of the message he is answering, plus whoever he names.
@@ -42,7 +50,7 @@ thread. `gmail_untrash` restores a trashed thread to the Inbox exactly like un-t
 adds INBOX, leaving every other label as it is.
 `gmail_restore_to_inbox` is the inverse of `gmail_archive`: it puts an archived thread back in the Inbox, adding INBOX and
 leaving TRASH, its unread state and every other label as they are. It is how a mistaken archive is undone. After the
-change it reads the thread back and fails with "Gmail did not put the thread back in the Inbox" rather than
+change it reads a restored message back and fails with "Gmail did not put the thread back in the Inbox" rather than
 reporting success, so a call that succeeds really moved it. It takes the same `message_ids` guard and is
 reviewed before it runs.
 Use them only when the owner asked to archive, delete or restore that thread, in his own words or in a task he assigned
@@ -51,7 +59,9 @@ Archive, restore-to-Inbox, trash, permanent and untrash are reviewed before they
 an account connected before it answers that the owner must reconnect Google once, and that call changes nothing until he
 has. Each acts on exactly the messages you passed, so a reply that arrives later is never touched. Read the thread with
 `gmail_read_thread` first, following `next_cursor` until it has none, and pass every page's `message_ids` (together, the thread's whole set) as `message_ids`: the write checks the thread and
-refuses if it gained or lost a message since your read. On that refusal, re-read the thread and ask the owner again rather than retrying as it was.
+refuses if a message you read is gone; archive, trash and mark-read also refuse one that arrived since your read, while
+untrash and restore-to-Inbox go ahead (a restore can't lose a message, and it touches only the ones you read). On that
+refusal, re-read the thread and ask the owner again rather than retrying as it was.
 Pass the `account` `gmail_search` or `gmail_read_thread` named, so the write lands in the mailbox the thread is in.
 `gmail_label` stays limited to the owner's own labels: it changes no system label and runs without review.
 

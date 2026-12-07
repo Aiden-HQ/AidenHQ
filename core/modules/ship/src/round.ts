@@ -188,22 +188,27 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
   return { kind: "merge" };
 }
 
+// A held or paused status: the next round that works the PR again says so with the hand-off line.
+export const HELD = "Ship stopped working on this pull request: ";
+export const PAUSED = "Ship is paused on this pull request (a draft or the stop label). Take it off to resume.";
+
 /** The status note a person reads on the PR, in fixed words: what Ship is doing, coarsely, so it changes only with the state. */
 export function statusLine(d: Decision | { kind: "adopted" } | { kind: "stopped" }): string | undefined {
   switch (d.kind) {
     case "adopted":
-    case "fix":
-    case "ask":
-    case "resolve":
       return "Ship is taking this pull request to merge: it fixes conflicts, red checks and review comments, and merges once everything passes. Add the `ship:stop` label to stop it.";
     case "merge":
       return "Ship asked to merge this pull request: everything passed at its current head.";
     case "reapprove":
       return "Ship asked for a fresh review of this pull request: the approval check could not carry the earlier approval to its current head. A person's new approval resumes it.";
     case "hold":
-      return `Ship stopped working on this pull request: ${d.why}. A new commit or a new hand-off (the \`ship\` label or \`/ship\`) resumes it.`;
+      return `${HELD}${d.why}. A new commit or a new hand-off (the \`ship\` label or \`/ship\`) resumes it.`;
     case "stopped":
-      return "Ship is paused on this pull request (a draft or the stop label). Take it off to resume.";
+      return PAUSED;
+    // The hand-off is acknowledged once (`adopted`); a later fix round has nothing of its own to say, so the last status stands.
+    case "fix":
+    case "ask":
+    case "resolve":
     case "idle":
     case "done":
       return undefined;

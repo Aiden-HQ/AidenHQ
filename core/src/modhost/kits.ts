@@ -1,0 +1,30 @@
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join, relative } from "node:path";
+
+// A module's build kits (`kits/<kind>/`): the starting files `build_kit` serves for one module archetype, each a
+// complete module named `kit`. Served under the builder's chosen name, so a template proposed unchanged loads as that
+// module: the name `kit` is replaced as a whole word in every path and text (`kit-bot`, `kit.kit-howto`, connection
+// `kit`), and never inside a longer name (`kit_note`, a tool's id). A setting key is global to the install, so a kit's own are hyphenated (`kit-url`) and take the module's name.
+// Archetypes first, then the named teammate templates (the Agent Architect starts a teammate from the closest): every kind is a
+// folder `kits/<kind>/`, served by the one mechanism.
+export const KIT_KINDS = ["connection", "agent", "feature", "app", "recipe", "pr-review-chaser", "digest-writer", "triage-bot"] as const;
+export type KitKind = (typeof KIT_KINDS)[number];
+const NAME = /^[a-z][a-z0-9-]{0,40}$/;
+const TOKEN = /(?<![A-Za-z0-9_])kit(?![A-Za-z0-9_])/g;
+
+/** The kit of `kind` in module folder `dir`, renamed to `name`, or why not. */
+export function kitFiles(dir: string, kind: KitKind, name: string): { files: { path: string; text: string }[] } | { refused: string } {
+  if (!NAME.test(name)) return { refused: "name: a module name (lowercase letters, digits and hyphens, at most 41 characters)" };
+  const root = join(dir, "kits", kind);
+  if (!statSync(root, { throwIfNoEntry: false })?.isDirectory()) return { refused: `there is no ${kind} kit yet` };
+  const files: { path: string; text: string }[] = [];
+  const walk = (d: string) => {
+    for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.isFile()) files.push({ path: relative(root, p).replace(TOKEN, name), text: readFileSync(p, "utf8").replace(TOKEN, name) });
+    }
+  };
+  walk(root);
+  return { files };
+}

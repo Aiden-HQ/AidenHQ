@@ -10,6 +10,7 @@ import { BUCKETS, numberOf, prefixOf, tasksApi, type Board, type IssueView, type
 import { assignable, personOf, shortName } from "./own-tasks";
 import { ScheduleField } from "./ScheduleField";
 import { SideChat } from "./SideChat";
+import { TaskEdit } from "./TaskEdit";
 import { cronText } from "./settings-format";
 import { LaterButton, MergeButton, TaskBody } from "./Tasks";
 import type { TasksState, Toast } from "./tasks-state";
@@ -24,6 +25,7 @@ export function TaskPage({ refId, t, onClose, onSignIn, toast, mobile }: { refId
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [assign, setAssign] = useState<HTMLElement | null>(null);
+  const [editing, setEditing] = useState(false);
   // A task the board holds is read by its id at once (an old link's prefix matches by number: an imported task keeps its number);
   // any other reference is looked up first, under this board's prefix.
   const prefix = prefixOf(t.board);
@@ -83,6 +85,8 @@ export function TaskPage({ refId, t, onClose, onSignIn, toast, mobile }: { refId
               {mine && board && <LaterButton card={issue} t={t} board={board} />}
               {mine && board && <MergeButton card={issue} targets={BUCKETS.flatMap((b) => board.buckets[b])} onPick={(into) => void t.actions.merge(issue, into).then(onClose)} />}
               {failed && <Button disabled={busy} onClick={() => void run("retry", () => tasksApi.retry(issue.id), "Trying again")}>Try again</Button>}
+              {issue.lane === "working" && <Button variant="danger" disabled={busy} onClick={() => void run("stop", () => tasksApi.stop(issue.id), "Stopped")}>Stop</Button>}
+              {!editing && <Button disabled={busy} onClick={() => setEditing(true)}>Edit</Button>}
               <Button disabled={busy} onClick={() => void run("dismiss", () => tasksApi.close(issue.id, "cancelled"), "Dismissed")}>Dismiss</Button>
             </>
           )}
@@ -94,7 +98,11 @@ export function TaskPage({ refId, t, onClose, onSignIn, toast, mobile }: { refId
           {!issue && !error && <p className="drawer-loading">Loading…</p>}
           {issue && (
             <div className="tk-d">
-              <h2 className="tk-title">{issue.title}</h2>
+              {editing ? (
+                <TaskEdit key={issue.id} issue={issue} projects={board?.projects ?? []} busy={busy} save={(e) => run("save", () => tasksApi.edit(issue.id, e), "Saved")} cancel={() => setEditing(false)} onSignIn={onSignIn} />
+              ) : (
+                <h2 className="tk-title">{issue.title}</h2>
+              )}
               {issue.asideOf && <p className="tk-dwait calm">A side chat about <a href={`#/t/${issue.asideOf.id}`}>{issue.asideOf.title}</a></p>}
               {issue.mergedInto && <p className="tk-dwait calm">Merged into <a href={`#/t/${issue.mergedInto.identifier}`}>{issue.mergedInto.title}</a></p>}
               {issue.waiting?.toOwner && <p className="tk-dwait">{issue.waiting.kind === "decision" ? "A card waits on you" : issue.waiting.kind === "delivery" ? "Did it arrive? Say on Home" : "Waiting on your reply"} · {ago(issue.waiting.since)}</p>}

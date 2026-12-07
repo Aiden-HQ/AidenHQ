@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { z } from "zod";
 import { Actor, AgentId, refuse, TaskId, UserId, type Refusal } from "../kinds/index.ts";
 import { isOwnerPrincipal } from "../policy/index.ts";
@@ -64,8 +63,6 @@ const plain = (v: string) => v.replace(/[^\w ./-]/g, "_").slice(0, 60);
 // A page and its heading stay inside one fenced tool result (TOOL_RESULT_MAX).
 const READ_CHUNK = 12_000;
 const LIST_MAX = 50;
-// The longest owner message filed as an access request (the apps platform stores up to this).
-const REQUEST_MAX = 8000;
 
 // A task's who and where, for the authority checks.
 const Info = z.object({
@@ -126,7 +123,7 @@ const mimeOf = (name: string) => MIME[name.split(".").pop()?.toLowerCase() ?? ""
  * The owner's own comment `id`, as its words may travel: on one of `on`, written by the owner principal (never a notice,
  * an agent's line, or text the core relayed), not forwarded or fenced content, and under FRESH_MS old when `fresh`.
  */
-async function ownerWords(w: W, id: string, on: TaskId[], fresh: boolean, ownerTasks = false): Promise<{ id: string; task: TaskId; author: Actor; body: string } | Refusal> {
+export async function ownerWords(w: Pick<W, "tx" | "ws" | "now" | "attests">, id: string, on: TaskId[], fresh: boolean, ownerTasks = false): Promise<{ id: string; task: TaskId; author: Actor; body: string } | Refusal> {
   const { rows } = await w.tx.query(
     `select c.task_id, c.author, c.authority, c.body, c.kind, c.at,
        exists (select 1 from core.tasks t join core.users u on u.workspace_id = t.workspace_id and u.id = t.assignee_user_id and u.role = 'owner' where t.workspace_id = c.workspace_id and t.id = c.task_id) as owner_held
@@ -135,7 +132,7 @@ async function ownerWords(w: W, id: string, on: TaskId[], fresh: boolean, ownerT
   );
   const c = z.object({ task_id: TaskId, author: Actor, authority: z.string(), body: z.string(), kind: z.string(), at: z.date(), owner_held: z.boolean() }).optional().parse(rows[0]);
   // `ownerTasks`: also a comment on any task the owner holds (a reply run reads the owner's tasks from its own task).
-  if (!c || !(on.includes(c.task_id) || (ownerTasks && c.owner_held))) return refused("not_found", "no such comment on this task, your chat or a task the owner holds");
+  if (!c || !(on.includes(c.task_id) || (ownerTasks && c.owner_held))) return refused("not_found", `no such comment on this task, your chat${ownerTasks ? " or a task the owner holds" : ""}`);
   const role = c.author.kind === "user" ? z.string().optional().parse((await w.tx.query("select role from core.users where workspace_id = $1 and id = $2 and disabled_at is null", [w.ws, c.author.user])).rows[0]?.role) : undefined;
   if (c.kind !== "comment" || c.authority !== "owner" || !isOwnerPrincipal(c.author, { userRole: () => (role === "owner" || role === "member" ? role : undefined), attests: w.attests }))
     return refused("not_owner_words", "that comment is not the owner's own");
@@ -152,14 +149,10 @@ async function deliver(w: W, words: { id: string; author: Actor; body: string },
   return undefined;
 }
 
-// Whether the owner's words name an app (its name or host) as a word of their own, never inside a longer name.
-// A name followed by a dot and another label is a longer host, and one beside an @ is part of an email address: never this name.
-const namesApp = (words: string, name: string) => new RegExp(`(^|[^a-z0-9.@-])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![a-z0-9@-]|\\.[a-z0-9])`, "i").test(words);
-
 // One agent's part of one owner task at a time: two runs looking for it at once find, or make, the same one.
 const onePart = (w: W, parent: TaskId, agent: AgentId) => w.tx.query("select pg_advisory_xact_lock(hashtext('core.part:' || $1 || ':' || $2))", [parent, agent]);
 
-const myChat = async (tx: Tx, ws: string, agent: AgentId): Promise<TaskId[]> => {
+export const myChat = async (tx: Tx, ws: string, agent: AgentId): Promise<TaskId[]> => {
   const { rows } = await tx.query("select chat_task from core.agents where workspace_id = $1 and id = $2 and chat_task is not null", [ws, agent]);
   return rows.map((r) => TaskId.parse(r.chat_task));
 };
@@ -679,44 +672,6 @@ export const TASK_TOOLS = {
           if (r) return r;
           const n = await infoById(w.tx, ws, chat);
           return { text: `the owner's message opened ${p.agent}'s chat, task #${n?.number ?? "?"}: link it as [the chat](#/c/${chat})` };
-        }),
-      );
-    },
-  }),
-  app_request_from_owner: taskTool({
-    access: "write", fenced: false, granted: true,
-    text: "When the owner asks to change who may use a shared app or their role in it: file their own message (`comment`, its id, under 2 hours old, naming the app) word for word as an in-app access request on that app, in the apps platform. Returns the request id: delegate to the app builder (`app-maintainer`) naming only that id and the app. Never paraphrase their words.",
-    schema: z.object({ comment: CommentId, app: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/) }),
-    run: async ({ e, a, ws, name, act }, p) => {
-      return answer(
-        act(async (w) => {
-          if (!e.appRequest) return refused("no_apps_platform", "this server has no apps platform to file it with");
-          const words = await ownerWords(w, p.comment, [a.task, ...(await myChat(w.tx, ws, a.agent))], true);
-          if (isRefusal(words)) return words;
-          const { rows: apps } = await w.tx.query(
-            "select p.name, c.host from core.apps p left join core.app_access c on c.workspace_id = p.workspace_id and c.app = p.name where p.workspace_id = $1 and p.name = $2 and p.enabled",
-            [ws, p.app],
-          );
-          const app = z.object({ name: z.string(), host: z.string().nullable() }).optional().parse(apps[0]);
-          if (!app) return refused("unknown_app", `no app ${p.app}`);
-          // An app that is not shared has no people roles to change: the request would only wait for a refusal.
-          if (!app.host) return refused("not_shared", `${p.app} isn't a shared app, so it has no people or roles to change: share it first`);
-          // The owner's words name the app by name or host, so what they say about one app is never filed against another.
-          if (!namesApp(words.body, app.name) && !(app.host && namesApp(words.body, app.host))) return refused("app_not_named", `the owner's message doesn't name ${p.app}: ask them which app`);
-          const owner = z.string().optional().parse((await w.tx.query("select email from core.users where workspace_id = $1 and role = 'owner' and disabled_at is null order by id limit 1", [ws])).rows[0]?.email);
-          if (!owner) return refused("no_owner", "the owner has no account");
-          if (words.body.length > REQUEST_MAX) return refused("too_long", `the owner's message is over ${REQUEST_MAX} characters: ask them for a shorter request`);
-          // One request per message: its id comes from the comment, so a replay files once and the apps platform refuses a second app.
-          const id = `req_${createHash("sha256").update(`owner-words:${words.id}`).digest("hex").slice(0, 12)}`;
-          try {
-            const filed = await e.appRequest({ id, app: app.name, email: owner.trim().toLowerCase(), text: words.body });
-            return { text: `filed as request ${filed.id} on ${app.name}: delegate to the app builder (\`app-maintainer\`) naming only that id and the app; it acts with app_role_set` };
-          } catch (err) {
-            // Only the platform's own refusal is an answer; anything else (a timeout, a failed event) throws, and the replay files the same request again.
-            if (err instanceof Error && err.message.includes("was already filed as a request")) return refused("already", err.message.slice(0, 300));
-            if (err instanceof Error && err.message === "no apps platform is loaded") return refused("no_apps_platform", "this server has no apps platform to file it with");
-            throw err;
-          }
         }),
       );
     },

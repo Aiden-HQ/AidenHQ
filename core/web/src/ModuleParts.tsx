@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useLiveSave } from "./live-save";
 import type { ModuleRow } from "./kernel-modules";
-import { Button, Dialog, StatusDot, Switch, type StatusTone } from "./ui";
+import { Banner, Button, Dialog, StatusDot, Switch, type StatusTone } from "./ui";
 
 /** "Official", "Local", or the marketplace a third-party module comes from. */
 export const publisher = (m: Pick<ModuleRow, "tier" | "source">) =>
@@ -19,6 +19,16 @@ export function moduleState(m: Pick<ModuleRow, "on" | "running" | "why">): { ton
   // Turned off, but its service keeps running until the updater applies the change.
   if (!m.on && m.running) return { tone: "needs", word: "Turning off" };
   return m.on ? { tone: "working", word: "On" } : { tone: "done", word: "Off" };
+}
+
+/** A marketplace advisory against the commit a module runs at: said at the top, with its details. The fix is an ordinary update; nothing changes by itself. */
+export function AdvisoryBanner({ m, a }: { m: Pick<ModuleRow, "name" | "title">; a: ModuleRow["advisories"][number] }) {
+  const details = a.url.startsWith("https://") ? a.url : "";
+  return (
+    <Banner tone={a.severity === "high" || a.severity === "critical" ? "danger" : "warn"} action={<>{details && <a className="btn" href={details} target="_blank" rel="noreferrer noopener">Details</a>}<a className="btn" href={`#/agents/modules/${m.name}`}>{a.fixed ? "Review the fix" : "Open it"}</a></>}>
+      <b>Security advisory for {m.title} ({a.severity}).</b> {a.summary}
+    </Banner>
+  );
 }
 
 export function ModuleStatus({ s }: { s: { tone: StatusTone; word: string } }) {
@@ -55,6 +65,7 @@ export function useModuleSwitch(reload: () => unknown, onSignIn?: () => void) {
       }
     >
       <p>Its agents, routines and connections stop. Their tasks and the module's data are kept, and turning it back on resumes. You can undo this for 30 seconds.</p>
+      {ask && ask.neededBy.length > 0 && <p><b>Also stops {ask.neededBy.join(", ")}:</b> {ask.neededBy.length > 1 ? "they need" : "it needs"} {ask.title}.</p>}
     </Dialog>
   );
   return { live, switchFor, dialog };

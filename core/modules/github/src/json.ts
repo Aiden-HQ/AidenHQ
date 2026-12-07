@@ -26,12 +26,3 @@ export const lower = (v: unknown): string | null => (typeof v === "string" ? v.t
 export type Row = Record<string, Json>;
 export const sorted = (xs: string[]): string[] => [...xs].sort();
 
-// Text kept to `cap` bytes of UTF-8 without a NUL or a split character (legacy source-store capText; its 4 KB default).
-const TEXT_CAP = 4096;
-export function capText(s: string | null | undefined, cap = TEXT_CAP): { text: string | null; truncated: boolean } {
-  if (s === null || s === undefined) return { text: null, truncated: false };
-  const clean = s.replace(/\u0000/g, "");
-  const buf = Buffer.from(clean, "utf8");
-  if (buf.length <= cap) return { text: clean, truncated: false };
-  return { text: buf.subarray(0, cap).toString("utf8").replace(/�+$/, ""), truncated: true };
-}

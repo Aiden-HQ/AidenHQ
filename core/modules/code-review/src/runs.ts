@@ -3,7 +3,7 @@
 // check, after its receipt verifies against this module's recipe, that head and that result's exact bytes. Nothing an agent
 // says becomes a review. Ported from the legacy state service's runner (`kernelRunner`, `checkSpec`).
 import { createHash } from "node:crypto";
-import { text, type HostApi } from "@aidenhq/core-sdk";
+import { text, type HostApi, isMap } from "@aidenhq/core-sdk";
 import { LENSES } from "../recipe/catalog.ts";
 import { entryOf } from "./config.ts";
 import { loadConfig } from "./settings.ts";
@@ -15,7 +15,6 @@ import { toldAsks, type Comment } from "./asks.ts";
 const CHECK = "code-review";
 // A run claimed but never given its check (the worker stopped between the two) is claimed again after this long.
 const STRANDED = "15 minutes";
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** The previous findings ride in six json spec fields of at most ~15 KB each (legacy `shards`); one that fits none stays open, counted in `cut`. */
 function shards(findings: unknown[]): Record<string, string> {

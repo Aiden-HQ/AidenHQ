@@ -105,11 +105,12 @@ export function sourceOps(sources: Record<string, SourceImpl>): NonNullable<Modu
 }
 
 // One read of the module's own connection as the source it runs in: the vendor's answer, or an error naming the tool.
-export async function readTool(ctx: HostApi, connection: string, tool: string, args: Record<string, unknown>): Promise<unknown> {
+export async function readTool(ctx: Pick<HostApi, "tools">, connection: string, tool: string, args: unknown): Promise<unknown> {
   const r = z
-    .union([z.object({ kind: z.literal("ok"), result: z.unknown() }), z.object({ kind: z.literal("failed"), error: z.string() }), z.object({ kind: z.literal("refused"), why: z.string() })])
+    .union([z.object({ kind: z.literal("ok"), result: z.unknown() }), z.object({ kind: z.literal("failed"), error: z.string() }), z.object({ kind: z.literal("refused"), why: z.string() }), z.object({ kind: z.literal("unknown") })])
     .parse(await ctx.tools.call(connection, tool, args));
   if (r.kind === "ok") return r.result;
+  if (r.kind === "unknown") throw new Error(`${tool} failed: no answer`);
   throw new Error(`${tool} failed: ${(r.kind === "failed" ? r.error : r.why).slice(0, 300)}`);
 }
 

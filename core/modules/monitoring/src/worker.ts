@@ -1,4 +1,4 @@
-import { defineModule, str, type HostApi } from "@aidenhq/core-sdk";
+import { defineModule, deliverOnce, isMap, str, type HostApi } from "@aidenhq/core-sdk";
 import legacyImport from "./legacy-import.ts";
 import { alertKey, isCritical, noticeFor, parseAlerts, taskFor, type Alert } from "./alerts.ts";
 
@@ -10,7 +10,6 @@ const SOURCE = "alerts";
 const SCOPE = "alertmanager";
 const EVERY_MS = 60_000;
 
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 const DECL = {
   name: SOURCE,
@@ -79,31 +78,27 @@ function alertOf(e: Delivered): Alert | undefined {
   return { fingerprint, starts_at: startsAt, ends_at: str(d.ends_at) ?? null, status: d.status, alertname, severity, summary: typeof d.summary === "string" ? d.summary : "", labels };
 }
 
+// A position already delivered returns the effects it returned before (rows and effects commit together).
+const storedEffects = (effects: unknown) => (Array.isArray(effects) ? effects.filter(isMap) : []);
+
 /** One task per firing alert, and one owner notice for a critical one, each keyed to the event that announced it. */
 async function onAlert(input: unknown, ctx: HostApi) {
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
   return ctx.db.tx(async ({ query }) => {
     const out: Record<string, unknown>[] = [];
     for (const e of events) {
-      // A position already delivered returns the effects it returned before (rows and effects commit together).
-      const prior = (await query("select effects from deliveries where position = $1", [e.position])).rows[0];
-      if (prior) {
-        out.push(...(Array.isArray(prior.effects) ? prior.effects.filter(isMap) : []));
-        continue;
-      }
-      const mine: Record<string, unknown>[] = [];
-      const a = alertOf(e);
-      // A suppressed (silenced or inhibited) alert is the owner's own choice to hear nothing.
-      if (a && a.status === "firing") {
+      const mine = await deliverOnce(query, e.position, storedEffects, async () => {
+        const a = alertOf(e);
+        // A suppressed (silenced or inhibited) alert is the owner's own choice to hear nothing.
+        if (!a || a.status !== "firing") return [];
         const key = alertKey(a);
         const claimed = await query("insert into filed (alert, critical) values ($1, $2) on conflict (alert) do nothing returning alert", [key, isCritical(a)]);
-        if (claimed.rowCount) {
-          const t = taskFor(a);
-          mine.push({ position: e.position, kind: "create_task", agent: AGENT, prefer: "fleet_ops", title: t.title, body: t.body, markers: [`alert:${key}`] });
-          if (isCritical(a)) mine.push({ position: e.position, kind: "call", connection: "core", tool: "notify", args: { text: noticeFor(a), urgency: "high" } });
-        }
-      }
-      await query("insert into deliveries (position, effects) values ($1, $2)", [e.position, JSON.stringify(mine)]);
+        if (!claimed.rowCount) return [];
+        const t = taskFor(a);
+        const owed: Record<string, unknown>[] = [{ position: e.position, kind: "create_task", agent: AGENT, prefer: "fleet_ops", title: t.title, body: t.body, markers: [`alert:${key}`] }];
+        if (isCritical(a)) owed.push({ position: e.position, kind: "call", connection: "core", tool: "notify", args: { text: noticeFor(a), urgency: "high" } });
+        return owed;
+      });
       out.push(...mine);
     }
     return out;
@@ -116,26 +111,19 @@ async function onHostAlert(input: unknown, ctx: HostApi) {
   return ctx.db.tx(async ({ query }) => {
     const out: Record<string, unknown>[] = [];
     for (const e of events) {
-      const prior = (await query("select effects from deliveries where position = $1", [e.position])).rows[0];
-      if (prior) {
-        out.push(...(Array.isArray(prior.effects) ? prior.effects.filter(isMap) : []));
-        continue;
-      }
-      const mine: Record<string, unknown>[] = [];
-      const body = isMap(e.body) ? e.body : {};
-      const id = str(body.id);
-      const text = str(body.text);
-      const at = str(body.at) ?? e.position;
-      if (id && text) {
+      const mine = await deliverOnce(query, e.position, storedEffects, async (): Promise<Record<string, unknown>[]> => {
+        const body = isMap(e.body) ? e.body : {};
+        const id = str(body.id);
+        const text = str(body.text);
+        const at = str(body.at) ?? e.position;
+        if (!id || !text) return [];
         const a: Alert = { fingerprint: id, starts_at: at, ends_at: null, status: "firing", alertname: "HostServiceDown", severity: body.severity === "critical" ? "critical" : "warning", summary: text, labels: {} };
         const key = `host:${alertKey(a)}`;
         const claimed = await query("insert into filed (alert, critical) values ($1, $2) on conflict (alert) do nothing returning alert", [key, isCritical(a)]);
-        if (claimed.rowCount) {
-          const t = taskFor(a);
-          mine.push({ position: e.position, kind: "create_task", agent: AGENT, prefer: "fleet_ops", title: t.title, body: t.body, markers: [`alert:${key}`] });
-        }
-      }
-      await query("insert into deliveries (position, effects) values ($1, $2)", [e.position, JSON.stringify(mine)]);
+        if (!claimed.rowCount) return [];
+        const t = taskFor(a);
+        return [{ position: e.position, kind: "create_task", agent: AGENT, prefer: "fleet_ops", title: t.title, body: t.body, markers: [`alert:${key}`] }];
+      });
       out.push(...mine);
     }
     return out;

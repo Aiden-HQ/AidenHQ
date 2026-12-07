@@ -114,3 +114,8 @@ test.skipIf(!docker)("a fixture legacy Primer database carries over and opens", 
     rmSync(root, { recursive: true, force: true });
   }
 }, 120_000);
+
+test("the server manager's state folder, the owner's host key pins included, carries into its service's volume", () => {
+  const plans = servicePlans(release, facts(["modules/server-manager/state"], []));
+  expect(plans).toEqual([{ module: "server-manager", volumes: [{ from: "modules/server-manager/state", volume: "aidenhq_server-manager-state", owner: "1000:1000" }], secrets: [], not: [] }]);
+});

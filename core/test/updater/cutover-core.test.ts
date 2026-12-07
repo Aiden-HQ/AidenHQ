@@ -2,10 +2,11 @@
 // Exec and file roots in a temp dir: before the commit point it never touches what legacy owns (its units, its vault's paths,
 // Docker's daemon.json, its containers and compose services), and the warehouse password never reaches an argv.
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { cutover, cutoverCore, cutoverStore, dockerHost, fileStore, hostSetup, isLegacyUnit, seedFiles, type CutoverState, type Exec, type LegacyHost, type Paths } from "../../src/updater/index.ts";
+import { cutover, cutoverCore, cutoverStore, dockerHost, exec as realExec, fileStore, hostSetup, isLegacyUnit, legacyHost, seedFiles, type CutoverState, type Exec, type LegacyHost, type Paths } from "../../src/updater/index.ts";
+import { provisionInstanceRepo } from "../../src/runtime/index.ts";
 import { TARGET, h } from "./world.ts";
 
 // The release's own adapters, as `release-pins.json` names them, on images this test pins.
@@ -50,6 +51,8 @@ function legacyFake(): LegacyHost {
     retireServe: nothing,
     warehouseAccess: async () => ({ network: "app-warehouse", url: `postgres://postgres:${PASSWORD}@app-warehouse-postgres-1:5432/warehouse` }),
     dumpAppSchemas: nothing,
+    archiveWarehouse: async () => [{ name: "odd", file: "odd.dump", size: 2048 }],
+    localRepos: async () => [],
     exposureMode: async () => "tailscale",
     archiveVault: nothing,
     lockApply: nothing,
@@ -96,6 +99,7 @@ function setup(o: { fetch?: typeof fetch } = {}) {
     if (argv[0] === "apparmor_parser") return { code: 1, out: "", err: "" };
     if (line.startsWith("sh -c command -v runsc")) return { code: 0, out: "/usr/bin/runsc\n", err: "" };
     if (line.startsWith("docker info")) return { code: 0, out: `${tmp}\n`, err: "" };
+    if (argv.includes("--archive")) return { code: 0, out: `${JSON.stringify({ archived: [{ path: "data/modules/relay/relay.sqlite", from: "data/modules/relay/relay.sqlite", size: 4096, module: "relay" }] })}\n`, err: "" };
     if (argv.includes("--local-modules")) return { code: 0, out: `${JSON.stringify({ modules: [{ module: "notes", state: "ported", written: true, apps: [], agents: ["note-taker"], line: "local module notes: ports clean" }] })}\n`, err: "" };
     if (argv.includes("--apps")) return { code: 0, out: `${JSON.stringify({ apps: [{ app: "notes", line: "notes: carries its volume", copy: { name: "app-notes_data", kind: "volume" } }, { app: "gone", line: "gone: not declared", copy: null }] })}\n`, err: "" };
     if (line.startsWith("docker volume inspect")) {
@@ -255,6 +259,91 @@ describe("the new core's cutover adapter", () => {
     // and names the core's database by container name.
     for (const c of t.calls.filter((c) => c.argv[0] === "chown")) expect(c.argv.at(-1)).not.toBe(join(t.paths.data, "cutover"));
   });
+});
+
+describe("the legacy archive", () => {
+  test("what no official module owns is copied by a root one-shot with no network into the core's archive, and the tail reports it", async () => {
+    const t = setup();
+    await t.run();
+    const archive = t.calls.find((c) => c.argv.includes("--archive"))!;
+    expect(archive.phase).toBe("ingress_stopped");
+    const to = join(t.paths.data, "legacy-archive");
+    expect(archive.argv.slice(0, 5)).toEqual(["docker", "run", "--rm", "--user", "0:0"]);
+    expect(archive.argv[archive.argv.indexOf("--network") + 1]).toBe("none");
+    expect(archive.argv).toContain("/home/owner/aidenhq:/home/owner/aidenhq:ro");
+    expect(archive.argv).toContain(`${to}:${to}`);
+    expect(archive.argv.slice(-6)).toEqual(["import", "--archive", "--from", "/home/owner/aidenhq", "--to", to]);
+    // The archive folder is root's alone, and stays after the cutover is good.
+    expect(statSync(to).mode & 0o777).toBe(0o700);
+    expect(existsSync(to)).toBe(true);
+    // The tail is handed the list (in the cutover folder the held kernel reads), after the archive is made.
+    const tail = t.calls.findIndex((c) => c.argv.includes("tail"));
+    expect(tail).toBeGreaterThan(t.calls.indexOf(archive));
+    const argv = t.calls[tail]!.argv;
+    expect(argv[argv.indexOf("--archived") + 1]).toBe(t.core.cutoverPaths.archived);
+  });
+
+  test("the warehouse's dumps join the list the tail reports", async () => {
+    const t = setup();
+    await t.core.legacyArchive(TARGET, [{ name: "odd", file: "odd.dump", size: 2048 }]);
+    expect(JSON.parse(readFileSync(t.core.cutoverPaths.archived, "utf8")).archived).toEqual([
+      { path: "data/modules/relay/relay.sqlite", from: "data/modules/relay/relay.sqlite", size: 4096, module: "relay" },
+      { path: "warehouse/odd.dump", from: "warehouse:odd", size: 2048, module: null },
+    ]);
+  });
+});
+
+describe("the local code host's repositories", () => {
+  // A bare repository with `n` commits, as legacy's local code host kept it.
+  async function bareWith(dir: string, n: number): Promise<string[]> {
+    const git = async (args: string[]) => {
+      const r = await realExec(["git", ...args], { env: { GIT_AUTHOR_NAME: "a", GIT_AUTHOR_EMAIL: "a@x", GIT_COMMITTER_NAME: "a", GIT_COMMITTER_EMAIL: "a@x", GIT_CONFIG_NOSYSTEM: "1" } });
+      if (r.code !== 0) throw new Error(r.err);
+      return r.out.trim();
+    };
+    const work = mkdtempSync(join(tmpdir(), "work-"));
+    await git(["init", "-q", "-b", "main", work]);
+    for (let i = 0; i < n; i++) {
+      writeFileSync(join(work, "f"), String(i));
+      await git(["-C", work, "add", "f"]);
+      await git(["-C", work, "commit", "-q", "-m", `c${i}`]);
+    }
+    await git(["-C", work, "branch", "side"]);
+    await git(["clone", "-q", "--bare", work, dir]);
+    return (await git(["--git-dir", dir, "log", "--all", "--format=%H"])).split("\n");
+  }
+  const log = async (dir: string) => (await realExec(["git", "--git-dir", dir, "log", "--all", "--format=%H"])).out.trim().split("\n");
+
+  test("each bare repository, the local instance repository kept elsewhere included, is carried whole over what the held kernel provisioned", async () => {
+    const t = setup();
+    // Real paths: legacy-host resolves its data folder (macOS's /var is a link).
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "legacy-root-")));
+    const org = join(root, "data/codehost/local");
+    mkdirSync(org, { recursive: true });
+    const tools = await bareWith(join(org, "tools.git"), 3);
+    const site = await bareWith(join(org, "site.git"), 2);
+    // Legacy's setup kept the instance repository outside the org folder.
+    const remote = join(mkdtempSync(join(tmpdir(), "instance-remote-")), "aidenhq-instance.git");
+    const instance = await bareWith(remote, 4);
+    writeFileSync(join(root, ".env"), `AIDENHQ_INSTANCE_REPO=local/aidenhq-instance\nAIDENHQ_INSTANCE_REMOTE=${remote}\n`);
+    // A link in the org folder is no repository of legacy's.
+    symlinkSync(join(org, "tools.git"), join(org, "linked.git"));
+    const repos = await legacyHost({ root, exec: realExec, sleep: async () => undefined }).localRepos();
+    expect(repos).toEqual([{ name: "aidenhq-instance", dir: remote }, { name: "site", dir: join(org, "site.git") }, { name: "tools", dir: join(org, "tools.git") }]);
+    // The held kernel's first start made an empty local instance repository: the carry replaces it.
+    const local = join(t.paths.data, "kernel", "codehost-local");
+    await provisionInstanceRepo(local, "local/aidenhq-instance");
+    expect((await log(join(local, "aidenhq-instance.git"))).length).toBe(1);
+    expect(await t.core.carryLocalRepos(repos)).toHaveLength(3);
+    expect(await log(join(local, "tools.git"))).toEqual(tools);
+    expect(await log(join(local, "site.git"))).toEqual(site);
+    expect(await log(join(local, "aidenhq-instance.git"))).toEqual(instance);
+    expect(tools).toHaveLength(3);
+    // Handed to the kernel's uid; a repeat converges.
+    expect(t.calls.some((c) => c.argv[0] === "chown" && c.argv.at(-1) === local && c.argv.includes("10001:10001"))).toBe(true);
+    await t.core.carryLocalRepos(repos);
+    expect(await log(join(local, "tools.git"))).toEqual(tools);
+  }, 60_000);
 });
 
 describe("the adapters' sessions", () => {

@@ -27,7 +27,7 @@ async function world() {
   cpSync(join(fixtures, "apps-run", "official"), official, { recursive: true });
   cpSync(join(import.meta.dir, ".."), join(official, "apps-platform"), { recursive: true });
   const port: AppPort = { start: async () => Promise.reject(new Error("no start")), stop: async () => undefined, status: async () => null, logs: async () => "" };
-  const w = await hostWorld({ livenessMs: 5_000, dirs: { official, local: join(fixtures, "apps-run", "local") }, apps: { port, images: { image: async () => Promise.reject(new Error("no build")) } } });
+  const w = await hostWorld({ livenessMs: 5_000, dirs: { official, local: join(fixtures, "apps-run", "local") }, apps: { port, images: { state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40), image: async () => Promise.reject(new Error("no build")) } } });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
   return w;

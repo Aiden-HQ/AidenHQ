@@ -7,11 +7,12 @@ import { chownSync, closeSync, cpSync, existsSync, lstatSync, mkdirSync, openSyn
 import { dirname, join } from "node:path";
 import { type CoreManifest, type UpdaterState } from "./decide.ts";
 import { z } from "zod";
-import { APP_HOST_ENV, type AppHostFacts, AppsPlanOut, CONNECTION_HOST_ENV, type ConnectionHostFacts, ConnectionsPlanOut, type Connections, LOCAL_ARCHIVE, LocalPortOut } from "./decide-cutover.ts";
+import { APP_HOST_ENV, type AppHostFacts, ArchiveOut, AppsPlanOut, CONNECTION_HOST_ENV, type ConnectionHostFacts, ConnectionsPlanOut, type Connections, LocalPortOut } from "./decide-cutover.ts";
+import { LEGACY_ARCHIVE, LOCAL_ARCHIVE } from "../kinds/index.ts";
 import { adapterVolume, HEADER, PROJECT, type Paths, UID } from "./compose.ts";
 import { adapterLine, adapterPlans } from "./adapters-plan.ts";
 import { type Exec, writeWhole } from "./host.ts";
-import type { LegacyHost, LegacyMounts } from "./legacy-host.ts";
+import type { LegacyHost, LegacyMounts, LocalRepo } from "./legacy-host.ts";
 import type { Host } from "./run.ts";
 import type { StateStore } from "./state.ts";
 import { carryServices, servicePlans } from "./services-carry.ts";
@@ -35,6 +36,10 @@ export type CutoverPaths = {
   vault: string;
   /** Legacy's vault in transit, on tmpfs, as legacy's owner archived it. */
   archive: string;
+  /** The list of what `legacyArchive` kept, for the tail stage to report (`--archived`). */
+  archived: string;
+  /** The core's archive of legacy data no official module owns (`legacy-archive/` in its data folder); never removed. */
+  kept: string;
 };
 /**
  * The new core as the cutover drives it. Until `reopening` nothing here may change a legacy unit, legacy's vault view or a
@@ -73,6 +78,13 @@ export interface CoreSide {
   /** With legacy stopped and its vault unpacked: each official module's services' data and keys legacy kept (self-hosted Primer's
    * database and documents), into the release's volumes and the new vault. One line per module. */
   carryServices(release: CoreManifest, legacyData: string): Promise<string[]>;
+  /** With legacy stopped: whatever of legacy's data no official module owns, copied untouched (owner, mode, times) into the core's
+   * `legacy-archive/` folder by `import --archive` as root, never deleted; its list, with the warehouse dumps legacy's host made under
+   * `warehouse/` (`legacy.archiveWarehouse`), written to `cutoverPaths.archived`. One line per item. */
+  legacyArchive(release: CoreManifest, warehouse: { name: string; file: string; size: number }[]): Promise<string[]>;
+  /** With legacy stopped: each local code host repository copied whole (every ref and object) into the kernel's local repos, the kernel's
+   * uid's, replacing what the held kernel made there (its first start provisions an empty local instance repository). One line per repo. */
+  carryLocalRepos(repos: LocalRepo[]): Promise<string[]>;
   /** Each adapter's session and generated keys carried from legacy (stopped by now: one client per session) into the adapter's volume
    * and the vault, so it starts signed in; returns one line per adapter. Needs legacy's vault unpacked (`legacyVault`). `data` is legacy's data directory. */
   carryAdapters(release: CoreManifest, data: string): Promise<string[]>;
@@ -122,7 +134,7 @@ export interface CoreSide {
 
 export function cutoverPaths(paths: Paths): CutoverPaths {
   const dir = join(paths.data, "cutover");
-  return { dir, local: join(dir, "local-port"), staged: join(dir, "legacy"), next: join(dir, "legacy.next"), logs: join(dir, "runner-logs"), ddl: join(dir, "warehouse-ddl"), connections: join(dir, "connections.json"), vault: join(paths.secrets, "cutover-legacy"), archive: join(paths.run, "cutover-vault.tar") };
+  return { dir, local: join(dir, "local-port"), staged: join(dir, "legacy"), next: join(dir, "legacy.next"), logs: join(dir, "runner-logs"), ddl: join(dir, "warehouse-ddl"), connections: join(dir, "connections.json"), vault: join(paths.secrets, "cutover-legacy"), archive: join(paths.run, "cutover-vault.tar"), archived: join(dir, "archived.json"), kept: join(paths.data, LEGACY_ARCHIVE) };
 }
 
 /** The file in the core's data directory that names the cutover attempt that laid it out. */
@@ -193,14 +205,14 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
   };
 
   /** A verb on the release image with legacy mounted read-only, run as the checkout's owner: no database, no kernel. */
-  async function oneShot(release: CoreManifest, args: string[], o: { rw?: string[]; ro?: string[]; warehouse: boolean; env?: Record<string, string> }) {
+  async function oneShot(release: CoreManifest, args: string[], o: { rw?: string[]; ro?: string[]; warehouse: boolean; env?: Record<string, string>; root?: boolean }) {
     const m: LegacyMounts = await d.legacy.mounts();
     const wh = o.warehouse ? await d.legacy.warehouseAccess() : null;
     const ro = [m.root, ...(m.data ? [m.data] : []), ...(m.instance ? [m.instance] : []), ...(m.logs ? [m.logs] : []), ...(args.includes("--notes-from") && m.notes ? [m.notes] : []), ...(o.ro ?? [])];
     const image = release.images.aidenhq;
     if (!image) throw new Error(`${release.release} pins no kernel image`);
     const argv = [
-      "docker", "run", "--rm", "--user", `${m.uid}:${m.gid}`, "--network", wh ? wh.network : "none", "--security-opt", "no-new-privileges",
+      "docker", "run", "--rm", "--user", o.root ? "0:0" : `${m.uid}:${m.gid}`, "--network", wh ? wh.network : "none", "--security-opt", "no-new-privileges",
       ...ro.flatMap((p) => ["-v", `${p}:${p}:ro`]),
       ...(o.rw ?? []).flatMap((p) => ["-v", `${p}:${p}`]),
       ...(wh ? ["-e", WAREHOUSE_ENV] : []),
@@ -354,6 +366,34 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
       else if (!/no such volume/i.test(have.err)) throw new Error(`reading ${to} failed (exit ${have.code}): ${have.err.trim().slice(0, 200)}`);
       await ok(["docker", "volume", "create", "--label", `aidenhq.app=app-${app}`, "--label", `${CUTOVER_VOLUME}=1`, to], `making ${to}`);
       await ok(["docker", "run", "--rm", "--network", "none", "--user", "0:0", "--entrypoint", "cp", "-v", `${from.name}:/from:ro`, "-v", `${to}:/to`, image, "-a", "/from/.", "/to/"], `copying ${app}'s volume`);
+    },
+
+    // As root (legacy's modules' services wrote files under their own users), with no network and legacy read-only: only the archive is written.
+    async legacyArchive(release, warehouse) {
+      const to = P.kept;
+      mkdirSync(to, { recursive: true, mode: 0o700 });
+      const out = await oneShot(release, ["import", "--archive", "--from", (await d.legacy.mounts()).root, "--to", to], { rw: [to], warehouse: false, root: true });
+      const archived: ArchiveOut["archived"] = [...ArchiveOut.parse(JSON.parse(out)).archived, ...warehouse.map((w) => ({ path: `warehouse/${w.file}`, from: `warehouse:${w.name}`, size: w.size, module: null }))];
+      mkdirSync(P.dir, { recursive: true, mode: 0o755 });
+      writeWhole(P.archived, `${JSON.stringify({ archived })}\n`, 0o644);
+      return archived.map((a) => `kept ${a.from}${a.tables ? ` (tables ${a.tables.join(", ")})` : ""} untouched in ${LEGACY_ARCHIVE}/${a.path} (${a.size} bytes${a.module ? `, module ${a.module}` : ""})`);
+    },
+
+    async carryLocalRepos(repos) {
+      // Where the kernel keeps org `local` (runtime/computers.ts `localRepos`: its data dir's codehost-local).
+      const to = join(paths.data, "kernel", "codehost-local");
+      mkdirSync(to, { recursive: true });
+      const lines: string[] = [];
+      for (const r of repos) {
+        const dest = join(to, `${r.name}.git`);
+        // Made again whole: the held kernel's own provisioning (an empty local instance repository) or an earlier attempt's copy goes.
+        rmSync(dest, { recursive: true, force: true });
+        cpSync(r.dir, dest, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
+        lines.push(`local repository local/${r.name}: carried whole`);
+      }
+      // The kernel's alone, as its own repos are (`-h`: a link copied in is changed itself).
+      if (repos.length) await owner(to, UID, UID);
+      return lines;
     },
 
     async carryServices(release, legacyData) {

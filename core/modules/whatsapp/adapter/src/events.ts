@@ -102,14 +102,37 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
     });
   }
 
+  /**
+   * The owner's own line in their Aiden group, once and live: a notice the adapter sent there (and its echo), a reaction, an edit, a
+   * revoke, a line with no text or history are not. It is no row and no chat message: the source turns it into the owner's message
+   * to Aiden.
+   */
+  function ownerMessage(d: Msg, chat: string, history: boolean): boolean {
+    // A forwarded line is someone else's words, never the owner's instruction.
+    if (history || d.reaction || d.is_revoke || d.is_edit || !d.from_me || d.forwarded) return false;
+    const text = typeof d.text === "string" ? d.text.trim() : "";
+    if (!text) return false;
+    // Each text the adapter sends into the group records its id, and keeps it: its echo (and any redelivery of it) comes back as a
+    // message the owner's own account wrote.
+    if (store.getKv(`notice:${d.id}`)) return false;
+    // Seen and queued together, so a crash between them loses neither the dedupe nor the message.
+    return store.tx(() => {
+      if (store.getKv(`owner:${d.id}`)) return false;
+      store.setKv(`owner:${d.id}`, "1");
+      feed.push({ kind: "owner_message", chat, message_id: d.id, at: new Date(secs(d.ts) * 1000).toISOString(), text, reply_to_message_id: d.quoted_id || null });
+      return true;
+    });
+  }
+
   function message(d: Msg, history = false): boolean {
     if (dropped(stripDevice(d.chat)) || !d.id) return false;
     aliases.learn(d.chat, d.chat_alt);
     aliases.learn(d.sender, d.sender_alt);
     purgeExcluded();
     const chat = canon(d.chat);
-    // The owner-only group the notices go to is the channel's, never the source's.
-    if (!storesChat(chat, excluded, canon) || chat === store.getKv("aiden_chat")) return false;
+    if (!storesChat(chat, excluded, canon)) return false;
+    // The owner-only group the notices go to is the channel's, never the source's: what the owner writes there is their message to Aiden.
+    if (chat === store.getKv("aiden_chat")) return ownerMessage(d, chat, history);
     if (d.reaction) {
       const { target, emoji } = d.reaction;
       if (q.stored.get(chat, target)) store.tx(() => feed.push({ kind: "reaction", chat: facts(chat), message_id: target, reactor: canon(d.sender), emoji }));

@@ -53,7 +53,7 @@ export async function tapDecision(tx: Tx, ws: WorkspaceId, d: TapDeps, t: Tap): 
 }
 
 /** `all`: every decision whose notification this channel delivered, and that showed its whole request, delivered no later than `before` (epoch milliseconds: when the button's notification was composed), and the decision (`decision`) that notification is about. */
-export type ChannelTap = { answer: "approve" | "reject"; decision?: string | undefined; digest?: string | undefined; shown?: string | undefined; all?: boolean | undefined; before?: number | undefined };
+export type ChannelTap = { answer: "approve" | "reject"; decision?: string | undefined; digest?: string | undefined; shown?: string | undefined; all?: boolean | undefined; before?: number | undefined; quoted?: { at: string; id: string } | undefined };
 
 const sentence = (text: unknown) => String(text ?? "").split("\n")[0]?.replace(/\s+/g, " ").trim().slice(0, 200) || "the request";
 
@@ -67,7 +67,18 @@ export async function tapFromChannel(tx: Tx, ws: WorkspaceId, d: TapDeps, connec
   const by = { channel: connection };
   if (!t.all) {
     if (!t.decision || !t.digest) return "That button is not a decision I can act on: open it on the Board.";
-    const r = await tapDecision(tx, ws, d, { id: t.decision, digest: t.digest, decision: t.answer, by, via: "channel", needShown: true, shown: t.shown });
+    // Quoting the notification stands for the text a button names, so long as that notification showed the request whole.
+    if (t.quoted) {
+      // The quoted message is a notification this channel delivered for this very decision, and it showed the request whole.
+      const sent = await tx.query(
+        `select 1 from core.notices n join core.writes w on w.workspace_id = n.workspace_id and w.id = n.write_id
+         where n.workspace_id = $1 and n.decision_id = $2 and w.connection = $3 and w.state = 'delivered' and w.outcome #>> $4::text[] = $5 limit 1`,
+        [ws, t.decision, connection, t.quoted.at.split("/").slice(1), t.quoted.id],
+      );
+      if (!sent.rowCount) return "That is not the notification of this request: quote the request's own message, or decide it on the Board.";
+      if (!(await shownTexts(tx, ws, t.decision)).some((v) => v.whole)) return "That request was too long to show here: decide it on the Board.";
+    }
+    const r = await tapDecision(tx, ws, d, { id: t.decision, digest: t.digest, decision: t.answer, by, via: "channel", needShown: t.quoted === undefined, shown: t.shown });
     const n = await tx.query("select text from core.notices where workspace_id = $1 and decision_id = $2 limit 1", [ws, t.decision]);
     const what = sentence(n.rows[0]?.text);
     if ("state" in r) return r.state === "rejected" ? `Rejected: ${what} Nothing will run.` : `Approved: ${what} It runs now; the result shows on the Board's card and the task.`;

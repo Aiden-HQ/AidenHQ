@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, statfsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { buildCacheCeilingGb, dockerHost, hostSetup, mergeDaemon, Paths, type Exec } from "../../src/updater/index.ts";
+import { buildCacheCeilingGb, CommandFailed, dockerHost, hostSetup, mergeDaemon, Paths, type Exec } from "../../src/updater/index.ts";
 
 const RUNSC = "/usr/bin/runsc";
 const diskBytes = (path: string) => {
@@ -119,7 +119,7 @@ test("daemon.json gets the ceiling where it has no builder, replaces only the 5 
   expect(await caps(JSON.stringify(own))).toEqual(own);
 });
 
-test("the prune caps the build cache at the ceiling, trying buildx's flag first and the classic builder's after it", async () => {
+test("the prune caps the build cache as legacy's prune-docker: a week's unused first, then the ceiling (buildx's flag, then the classic builder's), each bounded", async () => {
   const root = mkdtempSync(join(tmpdir(), "ahq-docker-root-"));
   const gb = buildCacheCeilingGb(diskBytes(root));
   for (const buildxKnown of [true, false]) {
@@ -132,8 +132,9 @@ test("the prune caps the build cache at the ceiling, trying buildx's flag first 
     };
     const host = dockerHost({ exec, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
     await host.prune([]);
-    const caps = seen.filter((a) => a.startsWith("docker builder prune"));
-    expect(caps).toEqual(buildxKnown ? [`docker builder prune -af --max-used-space ${gb}GB`] : [`docker builder prune -af --max-used-space ${gb}GB`, `docker builder prune -af --keep-storage ${gb}GB`]);
+    const caps = seen.filter((a) => a.includes("docker builder prune"));
+    const t = "timeout -k 30s 15m docker builder prune -af";
+    expect(caps).toEqual([`${t} --filter until=168h`, `${t} --max-used-space ${gb}GB`, ...(buildxKnown ? [] : [`${t} --keep-storage ${gb}GB`])]);
   }
 });
 
@@ -159,4 +160,56 @@ test("an update replaces the 5 GB cap an earlier installer wrote, and keeps an o
   writeFileSync(daemonFile, JSON.stringify({ builder: { gc: { enabled: true, defaultKeepStorage: "8GB" } } }));
   await host().applyDaemonConfig(RUNSC);
   expect(JSON.parse(readFileSync(daemonFile, "utf8")).builder.gc.defaultKeepStorage).toBe("8GB");
+});
+
+test("a failed docker pull keeps the end of its output, marked as truncated, and the whole output in detail", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-pull-tail-"));
+  const progress = "Pulling fs layer:".padEnd(500, "x");
+  const exec: Exec = async () => ({ code: 1, out: "", err: `${progress} EACCES: provisioning the vault files` });
+  const host = dockerHost({ paths: { ...Paths, opt: dir }, exec, daemonFile: join(dir, "daemon.json"), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  const error = await host.pull(["ghcr.io/aiden-hq/aidenhq:x"]).then(() => null, (e: unknown) => e);
+  expect(error).toBeInstanceOf(CommandFailed);
+  if (!(error instanceof CommandFailed)) throw new Error("pull did not fail with CommandFailed");
+  const message = error.message;
+  expect(message).toContain("pulling ghcr.io/aiden-hq/aidenhq:x failed (exit 1):");
+  expect(message).toContain("EACCES: provisioning the vault files");
+  expect(message.startsWith("pulling") && message.includes("…")).toBe(true);
+  expect(message).not.toContain("Pulling fs layer:xxxxx");
+  expect(error.detail()).toContain("Pulling fs layer:");
+  expect(error.detail()).toContain("stderr:");
+  expect(error.detail().length).toBeGreaterThan(message.length);
+});
+
+test("CommandFailed keeps both streams whole in detail() and only the end in its message", () => {
+  const err = new CommandFailed("running apt-get install", { code: 100, out: "Setting up docker-ce\nstdout cause", err: "Reading package lists...\nerr cause" });
+  expect(err.message).toContain("running apt-get install failed (exit 100):");
+  const detail = err.detail();
+  expect(detail).toContain("stderr:\nReading package lists...\nerr cause");
+  expect(detail).toContain("stdout:\nSetting up docker-ce\nstdout cause");
+});
+
+test("outputTail drops trailing stack frames so the error line survives, keeping the end and marking the cut", async () => {
+  const progress = "Pulling fs layer:".padEnd(500, "x");
+  const frames = Array.from({ length: 40 }, (_, i) => `    at frame${i} (/home/runner/x.ts:${i}:1)`).join("\n");
+  const exec: Exec = async () => ({ code: 1, out: "", err: `Pulling fs layer: ${progress}\nEACCES: provisioning the vault files\n${frames}` });
+  const host = dockerHost({ paths: { ...Paths, opt: mkdtempSync(join(tmpdir(), "ahq-tail-stack-")) }, exec, daemonFile: join(mkdtempSync(join(tmpdir(), "ahq-tail-stack-")), "daemon.json"), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  const error = await host.pull(["ghcr.io/aiden-hq/aidenhq:x"]).then(() => null, (e: unknown) => e);
+  if (!(error instanceof CommandFailed)) throw new Error("pull did not fail with CommandFailed");
+  expect(error.message).toContain("EACCES: provisioning the vault files");
+  expect(error.message).not.toContain("at frame");
+  expect(error.message).not.toContain("Pulling fs layer:xxxxx");
+  expect(error.message).toContain("…");
+  // detail() still carries the frames whole for the log.
+  expect(error.detail()).toContain("at frame39");
+});
+
+test("outputTail reports the last characters of long output when there is no stack", async () => {
+  const head = "start ".repeat(200);
+  const exec: Exec = async () => ({ code: 1, out: "", err: `${head}the real cause at the end` });
+  const host = dockerHost({ paths: { ...Paths, opt: mkdtempSync(join(tmpdir(), "ahq-tail-end-")) }, exec, daemonFile: join(mkdtempSync(join(tmpdir(), "ahq-tail-end-")), "daemon.json"), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  const error = await host.pull(["ghcr.io/aiden-hq/aidenhq:x"]).then(() => null, (e: unknown) => e);
+  if (!(error instanceof CommandFailed)) throw new Error("pull did not fail with CommandFailed");
+  expect(error.message.endsWith("the real cause at the end")).toBe(true);
+  expect(error.message.startsWith("pulling ghcr.io/aiden-hq/aidenhq:x failed (exit 1): …")).toBe(true);
+  expect(error.message.length).toBeLessThan(470);
 });

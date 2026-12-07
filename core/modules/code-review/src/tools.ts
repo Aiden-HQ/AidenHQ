@@ -1,6 +1,6 @@
 // The module's tools. Reads answer from its rows; the writes are its own: a check's result and the post's outcome
 // (granted to the PR reviewer), an answer to a finding, and the owner's dismissal.
-import { text, type HostApi } from "@aidenhq/core-sdk";
+import { text, type HostApi, isMap } from "@aidenhq/core-sdk";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
 import { CATALOG, described, detect, whyNot, type Mode } from "./catalog.ts";
 import { ENGINES, entryOf, label, readConfig, type Entry } from "./config.ts";
@@ -11,7 +11,6 @@ import { announce, headOf } from "./status.ts";
 import { startQueued } from "./runs.ts";
 import { factsFor } from "./state.ts";
 
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 async function config(ctx: HostApi) {
   return loadConfig(ctx);

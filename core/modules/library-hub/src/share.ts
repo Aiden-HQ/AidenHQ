@@ -1,6 +1,6 @@
 import type { HostApi } from "@aidenhq/core-sdk";
+import { isMap } from "@aidenhq/core-sdk";
 
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 // What sharing a local module would send: the kernel reads it at the install's pinned commit and scans it before any
 // file reaches this worker, so a refused module arrives here as findings only. A clean one answers its digest and file

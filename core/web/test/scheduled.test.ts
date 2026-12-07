@@ -35,6 +35,7 @@ const row: ScheduledRow = {
   tz: "UTC",
   nextRunAt: "2026-12-08T08:00:00Z",
   lastRunAt: null,
+  last: null,
   paused: false,
   task: null,
   revs: { paused: 3, cron: 0, tz: 0 },

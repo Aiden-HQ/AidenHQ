@@ -12,7 +12,6 @@ connections:
     tools:
       read:
         - approval_carry_status
-        - approval_carry_report
         # What Ship reads right before a merge or an enqueue: the stored verdict held to the pull request as it stands now.
         - approval_carry_verify
         # The board page's view: each enabled repository's open pull requests with their verdicts.
@@ -90,12 +89,13 @@ subscribes:
         - merge_group.closed
         - github.resync
       resource: "*"
-  # A judge check ended (its result is read from the kernel, verified and recorded).
+  # A judge check ended (its result is read from the kernel, verified and recorded), and this module's setting changed.
   core:
     handler: on_core
     filter:
       kind:
         - check.finished
+        - settings.changed
   # The module's own events, appended by its tools: a dismissal asked for, and a verdict found out of date.
   approval_carry:
     handler: on_own

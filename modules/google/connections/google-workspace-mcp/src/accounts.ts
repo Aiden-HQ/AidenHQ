@@ -618,6 +618,10 @@ export class MultiWorkspace {
     return { ...s, link: gmailLink(s.thread_id, s.account) };
   }
 
+  gmailDraftDelete(draftId: string, account?: string) {
+    return this.write(account, WRITE_SCOPE.gmail, (w) => w.gmailDraftDelete(draftId));
+  }
+
   gmailLabel(threadId: string, add: string[], remove: string[], account?: string) {
     return this.write(account, WRITE_SCOPE.gmail, (w) => w.gmailLabel(threadId, add, remove));
   }

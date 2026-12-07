@@ -37,8 +37,10 @@ export interface Host {
   disk(): Promise<{ free: number; total: number }>;
   dbBytes(): Promise<number>;
   missingImageBytes(images: string[]): Promise<number>;
-  /** Remove unused images outside these releases. */
+  /** Remove unused images outside these releases, and cap the build cache. */
   prune(keep: CoreManifest[]): Promise<void>;
+  /** Cap the host daemon's build cache (legacy prune-docker.sh's ceiling). */
+  capBuildCache(): Promise<void>;
   /** `sha256:<hex>` of the running updater binary. */
   selfDigest(): Promise<string>;
   /** Replace the updater binary with the release's (replaceBinary). */
@@ -47,6 +49,8 @@ export interface Host {
 
 /** The updater replaced its binary: the process exits with EXIT_RESTART and systemd starts the new one, which resumes. */
 export class Restart extends Error {}
+/** A newer-format release replaced the binary: the caller runs the same command again, by the new one. */
+export class SelfUpdated extends Error {}
 export const EXIT_RESTART = 75;
 /** A step whose outcome could not be read: the run stops at its recorded phase and the next start (resume) decides. */
 class Uncertain extends Error {}
@@ -82,7 +86,8 @@ async function settle(host: Host, store: StateStore, s: UpdaterState) {
   } catch (e) {
     await store.alert(said(s, "prune"), `Pruning old images after ${s.to.release} failed: ${why(e)}`);
   }
-  await store.alert(said(s, "good"), `AidenHQ is updated to ${s.to.release}.`);
+  // A fresh install (no release was running before) is not an update: it announces nothing here.
+  if (s.from) await store.alert(said(s, "good"), `AidenHQ is updated to ${s.to.release}.`);
 }
 
 async function step(host: Host, store: StateStore, s: UpdaterState): Promise<StepResult> {

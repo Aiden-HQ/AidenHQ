@@ -120,29 +120,38 @@ const Pointer = z.strictObject({ arg: text, at: text, each: text.optional(), rou
 // `recipient` lists several pointers for a message with To, Cc and Bcc; `raw` names the JSON body field that carries a
 // `mime` message as base64url; `related` is a multipart/related upload ({ metadata, media } as base64); a `fixed` key
 // `?name` pins a query parameter.
+const ArgWhen = z.strictObject({ arg: text, in: z.array(z.union([z.string(), z.number(), z.boolean()])).min(1) });
+// A tool that sends two shapes names a raw per route (Gmail's messages/send at /raw, its drafts/send at /message/raw).
+const RoutedRaw = z.strictObject({ at: text, route: Regex });
 const Verify = z.strictObject({
   format: z.enum(["json", "mime", "form", "webpush", "related"]),
   recipient: z.union([Pointer, z.array(Pointer).min(1)]).optional(),
   // `clip`: the request carries the argument cut to that many bytes by `clipText` (a webpush payload's size limit).
   content: Pointer.extend({ clip: z.number().int().min(64).optional() }).optional(),
-  raw: text.optional(),
+  raw: z.union([text, z.array(RoutedRaw).min(1)]).optional(),
   // `METHOD /path` patterns (regular expressions, whole match) each request must fit: a tool reaches only its own routes.
-  // An entry `{ route, when: { arg, in } }` holds only when the argument has one of those values.
-  routes: z.array(z.union([Regex, z.strictObject({ route: Regex, when: z.strictObject({ arg: text, in: z.array(z.union([z.string(), z.number(), z.boolean()])).min(1) }) })])).min(1).optional(),
+  // An entry `{ route, when: { arg, in } }` holds only when the argument has one of those values; `{ route, when: { present } }`
+  // only while that argument is given (a draft's send only with a draft id, its plain send without).
+  routes: z.array(z.union([Regex, z.strictObject({ route: Regex, when: z.union([ArgWhen, z.strictObject({ present: text }), z.strictObject({ absent: text })]) })])).min(1).optional(),
   // A recipient the vendor resolves first (Slack's DM with a user): an earlier request on `route` whose body is exactly
   // `{ <at>: <the recipient argument> }`, and the recipient field of the request after it is a reference to that
   // request's answer at `answer`. The opening request carries nothing else.
   via: z.strictObject({ route: Regex, at: text, answer: text }).optional(),
   // The top-level body fields and query parameters a request may carry at all.
   only: z.strictObject({ body: z.array(text).optional(), query: z.array(text).optional() }).optional(),
-  // A body value, when present, must equal the argument or be one of its items.
-  member: z.array(Pointer).optional(),
+  // A body value, when present, must equal the argument or be one of its items; `when` names an argument it holds only while given.
+  member: z.array(Pointer.extend({ when: text.optional() })).optional(),
+  // A path segment (`at`: its 0-based index in the path as sent) that must be the argument itself: a delete acts on the one
+  // draft its argument names, and a plan naming another id is refused. `route` limits the pin to that route's requests.
+  path: z.array(z.strictObject({ arg: text, at: z.number().int().min(0), route: Regex.optional() })).min(1).optional(),
+  // The plan holds exactly this many requests (a call that deletes one draft sends one DELETE).
+  requests: z.number().int().min(1).max(20).optional(),
   // Patterns (regular expressions, whole match) for the values a body field may hold: a scalar or each item of a list.
   allowed: z.record(z.string(), z.array(Regex)).optional(),
   fixed: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
   // The pins hold only on requests whose body value at `at` is one of `in`.
   fixed_when: z.strictObject({ at: text, in: z.array(z.union([z.string(), z.number(), z.boolean()])).min(1) }).optional(),
-}).refine((v) => (v.allowed === undefined && v.member === undefined && v.only?.body === undefined) || ["json", "form", "related"].includes(v.format), { message: "allowed, member and only.body check body fields: they apply to json, form and related requests", path: ["allowed"] })
+}).refine((v) => (v.allowed === undefined && v.member === undefined && v.only?.body === undefined) || ["json", "form", "related"].includes(v.format) || (v.format === "mime" && v.raw !== undefined), { message: "allowed, member and only.body check body fields: they apply to json, form and related requests, or a mime message carried in a JSON body (raw)", path: ["allowed"] })
   .refine((v) => v.content?.clip === undefined || v.format === "webpush", { message: "content.clip fits a push payload's size limit: it applies to webpush only", path: ["content", "clip"] });
 
 // Exactly one of signs, none, refuse; a flat object keeps the error path on the tool.
@@ -206,6 +215,11 @@ const Connection = z
     returns: z.enum(["trusted", "untrusted"]).default("untrusted"),
     read_hint: z.enum(["trust", "ignore"]).default("trust"),
     attests: z.boolean().optional(),
+    // With `attests`: a read tool that answers `{ link }`, the address the owner opens to send the pairing code from their own account
+    // (Telegram's `https://t.me/<bot>?start=`); the Board shows it with the code appended, and as a QR code.
+    pair_link: text.optional(),
+    // With `attests`: the message the owner sends from their own account to pair, `{code}` filled in (Telegram's `/start {code}`); shown when no link can be made.
+    pair_command: text.regex(/\{code\}/).optional(),
     health: z.strictObject({ tool: text, args: z.record(z.string(), z.unknown()).optional() }).optional(),
     // The install's code-host App as this connection's account `app` (docs/design/github-identity.md): a request whose path
     // under the base names a `target` (its one capture group, whole match) and a `routes` entry (the first whose `path`
@@ -271,6 +285,7 @@ const Connection = z
       const t = c.channel?.[k];
       if (t !== undefined && !write.includes(t)) fail(["channel", k], `channel.${k} ${t} must be a write tool`);
     }
+    if (c.pair_link !== undefined && (c.attests !== true || !read.includes(c.pair_link))) fail(["pair_link"], `pair_link ${c.pair_link} must be a read tool of an attesting connection`);
     if (c.health && !read.includes(c.health.tool)) fail(["health", "tool"], `health.tool ${c.health.tool} must be a read tool: the owner's Check runs it`);
   });
 export type Connection = z.infer<typeof Connection>;
@@ -362,7 +377,11 @@ const SetupFlow = z.strictObject({
     // run: the host fills `{redirect_url}`, `{callback_note}` and `{scopes}` and marks a step's list items `{#id}`.
     title: text.max(120).optional(),
     text: z.string().min(1).max(6000).optional(),
-    secret: text.optional(), values: z.array(z.string()).optional(), op: text.optional(), /** An action's fixed arguments; the press's own input adds to them. */ args: z.record(z.string(), z.unknown()).optional() })).min(1),
+    // A wait step with `pairs: <attesting connection>` shows that connection's owner pairing: a code to send from the owner's own account (with `pair_link`, its link and QR code); the step ends when the pairing lands.
+    pairs: text.optional(),
+    // An action's inputs the owner types before pressing it (each sent as the press's input under that name).
+    ask: z.array(name).max(4).optional(),
+    secret: text.optional(), values: z.array(z.string()).optional(), op: text.optional(), /** An action's fixed arguments; the press's own input adds to them. A string `{signin_url}` becomes the board's sign-in address (dropped when the board has no https address). */ args: z.record(z.string(), z.unknown()).optional() })).min(1),
 });
 
 // `paused_by`: one of the module's own boolean settings; while it is true the kernel refuses the module's own writes, when they
@@ -688,6 +707,8 @@ export const Manifest = z.strictObject({
   hub: z.literal(true).optional(),
   // The apps platform's host powers: run the declared apps on the launcher (start, stop, status, logs, images).
   apps_host: z.literal(true).optional(),
+  // Reads the owner's own comment a tool carries (`owner.words`): a tool that files something in the owner's words.
+  owner_words: z.literal(true).optional(),
   services: z.record(name, Service).optional(),
   // An official adapter's environment from its module's settings (`NAME: ${settings.<key>}`): the host-apply body carries the values and the updater puts them in the adapter's container (a chat exclusion list).
   adapter_env: z.record(z.string().regex(ENV_NAME, "an environment name is letters, digits and _"), z.string().regex(/^\$\{settings\.[A-Za-z0-9_.-]+\}$/, "a single ${settings.<key>}")).optional(),
@@ -719,6 +740,12 @@ export const Manifest = z.strictObject({
     if (a.reports_to === key) fail(["agents", key, "reports_to"], "an agent does not report to itself");
     if (RESERVED_AGENT_KEYS.has(key)) fail(["agents", key], `an agent key can't be one of the board's page names (${[...RESERVED_AGENT_KEYS].join(", ")})`);
   }
+  for (const [fi, f] of (m.setup_flows ?? []).entries())
+    for (const [si, st] of f.steps.entries()) {
+      if (st.pairs === undefined) continue;
+      if (st.kind !== "wait") fail(["setup_flows", fi, "steps", si, "pairs"], "pairs is for a wait step");
+      else if (m.connections?.[st.pairs]?.attests !== true) fail(["setup_flows", fi, "steps", si, "pairs"], `${st.pairs} must be one of this module's attesting connections`);
+    }
   const once = (path: string, ids: (string | undefined)[]) => {
     const seen = new Set<string>();
     for (const id of ids) {
@@ -809,6 +836,7 @@ export const PRODUCT_ONLY = [
   "publish_scope",
   "hub: true",
   "apps_host: true",
+  "owner_words: true",
   "local_repos: true",
   "checks.<name>.images: true",
   "prompts and default_grants entries that reach other modules' agents (open: when.fields.module is the module's own name)",
@@ -831,6 +859,7 @@ function productOnlyUses(m: Manifest): string[] {
   if (m.publish_scope !== undefined) out.push("publish_scope");
   if (m.hub) out.push("hub: true");
   if (m.apps_host) out.push("apps_host: true");
+  if (m.owner_words) out.push("owner_words: true");
   if (m.local_repos) out.push("local_repos: true");
   for (const [id, c] of Object.entries(m.checks ?? {})) if (c.images) out.push(`checks.${id}.images: true`);
   const own = (e: unknown) => isMap(e) && isMap(e.when) && isMap(e.when.fields) && e.when.fields.module === m.name;
