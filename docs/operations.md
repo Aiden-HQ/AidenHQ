@@ -171,9 +171,10 @@ It is idempotent. The Engineer runs it for you after you approve a change.
   `ops/vm/kernel-updates.sh`): unattended-upgrades installs the distro's security origins, and the shipped file also admits the
   release pocket, but its origin lists merge with the distro's and its package whitelist is global, so it cannot admit the
   `-updates` pocket for `linux*` packages alone. setup writes `/etc/apt/preferences.d/52aidenhq-kernel-updates`: a pin that
-  lifts the host's own release of `linux*` (its Origin and Codename, so `-updates` and `-security`, but not another release of
-  the same Origin) above any other repo (990, below 1000, so a newer installed kernel is never downgraded); a kernel published
-  only to `-security` still wins, and every other package stays on the default policy. The timer runs daily
+  lifts the host's own release of `linux*` (its base, `-updates` and `-security` pockets, per distro: Ubuntu by Suite, Debian by
+  Codename) above any other repo, `-backports`/`-proposed` and another release of the same Origin (990, below 1000, so a newer
+  installed kernel is never downgraded); a kernel published only to `-security` still wins, and every other package stays on
+  the default policy. The timer runs daily
   (`OnCalendar=04:30`, `Persistent=true`): it refreshes the package lists, runs `apt-get install --only-upgrade` for the
   installed `linux*` packages, so a kernel published only to the `-updates` pocket arrives without a manual apt run, then
   `apt-get autoremove --purge`, so a kernel the new one supersedes is pruned (apt's own kernel protection keeps the running and

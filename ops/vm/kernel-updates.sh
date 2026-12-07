@@ -26,10 +26,14 @@ run() {
 # A mirror's transient error or another apt run's lock is waited out instead of failing the day's run.
 apt_get() { apt-get -o DPkg::Lock::Timeout=600 "$@"; }
 
-# The installed packages whose name starts with "linux": apt-get's `^linux` regex, the same release-independent form apt has
-# always read. `--only-upgrade` then upgrades these installed matches only; a kernel image not installed yet is never added on
-# its own, while the new image and modules an upgraded meta package depends on are pulled in.
-linux_pkgs() { dpkg-query -W -f='${binary:Package}\n' 'linux*' 2>/dev/null | sort -u; }
+# The installed packages whose name starts with "linux". dpkg-query's `${db:Status-Abbrev}` is three chars (desired, status,
+# error); the status char is the second, and only `i` is installed (`hi` is a held package that is still installed, `rc` one
+# whose conffiles remain after `apt remove`). A config-only name must never reach apt-get: it fails the whole install with "has
+# no installation candidate" before --only-upgrade can skip it, so a host with a removed kernel would never take a new one.
+linux_pkgs() {
+  dpkg-query -W -f='${db:Status-Abbrev}\t${binary:Package}\n' 'linux*' 2>/dev/null |
+    awk -F'\t' 'substr($1, 2, 1) == "i" { print $2 }' | sort -u
+}
 # A held package is taken out of the explicit targets: apt-get refuses the WHOLE transaction (`held packages were changed and -y
 # was used`) when one requested package is on hold, so an operator's `apt-mark hold linux-firmware` would stop that day's
 # kernel too. Hold stays on (`--allow-change-held-packages` is never passed), so a held package simply keeps its version.

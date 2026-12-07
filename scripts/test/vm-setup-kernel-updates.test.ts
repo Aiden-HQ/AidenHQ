@@ -16,12 +16,19 @@ const service = readFileSync(join(repo, "ops/units/aidenhq-kernel-updates.servic
 const timer = readFileSync(join(repo, "ops/units/aidenhq-kernel-updates.timer"), "utf8");
 
 // The script with stub apt-get, dpkg-query and apt-mark: apt-get logs its argv (one call per line) and exits what `fails`
-// names; `installed` is the host's linux* packages and `held` the ones apt-mark reports held. So the run's steps, its order,
-// its targets and its failure semantics are all observable without root or a real dpkg database.
+// names; `installed` is the host's linux* packages (a bare name is an installed `ii ` package; `rc:name` emulates a kernel
+// `apt remove` left configured only) and `held` the ones apt-mark reports held. So the run's steps, its order, its targets and
+// its failure semantics are all observable without root or a real dpkg database.
 function run(opts: { fails?: string[]; installed?: string[]; held?: string[] } = {}) {
   const fails = opts.fails ?? [];
   const installed = opts.installed ?? ["linux-image-test", "linux-meta", "linux-tools-common"];
   const held = opts.held ?? [];
+  // dpkg-query's ${db:Status-Abbrev} is three chars; the script reads the status (second) char.
+  const dpkgLines = installed.map((e) => {
+    const [s, name] = e.includes(":") ? e.split(":") : ["ii", e];
+    const abbrev = s === "rc" ? "rc " : `${s.slice(0, 2)} `;
+    return `${abbrev}\t${name}`;
+  });
   const dir = mkdtempSync(join(tmpdir(), "kernel-updates-"));
   const bin = join(dir, "bin");
   mkdirSync(bin);
@@ -40,7 +47,7 @@ exit 0
 `,
     { mode: 0o755 },
   );
-  writeFileSync(join(bin, "dpkg-query"), `#!/usr/bin/env bash\nprintf '%s\\n' ${installed.map((p) => `'${p}'`).join(" ") || "''"}\n`, { mode: 0o755 });
+  writeFileSync(join(bin, "dpkg-query"), `#!/usr/bin/env bash\nprintf '%s\\n' ${dpkgLines.map((l) => `'${l}'`).join(" ") || "''"}\n`, { mode: 0o755 });
   writeFileSync(join(bin, "apt-mark"), `#!/usr/bin/env bash\nprintf '%s\\n' ${held.map((p) => `'${p}'`).join(" ") || "''"}\n`, { mode: 0o755 });
   const r = spawnSync("bash", [join(repo, "ops/vm/kernel-updates.sh")], {
     encoding: "utf8",
@@ -103,6 +110,20 @@ test("a held linux* package is left out of the upgrade, so it never fails the wh
   assert.match(all.out, /no linux\* packages to upgrade/);
 });
 
+test("a kernel left configured-only (apt remove) is not asked of apt-get, and a held-but-installed one still is", () => {
+  // A removed-but-configured kernel (`rc `) is no longer a target: apt-get rejects the whole install with "has no
+  // installation candidate" before --only-upgrade can skip it, so it must be filtered out of the query's names.
+  const r = run({ installed: ["linux-image-test", "linux-meta", "rc:linux-image-7.0.0-40-generic"] });
+  assert.equal(r.status, 0, r.out);
+  assert.ok(!r.calls[1].includes("linux-image-7.0.0-40-generic"), r.calls[1]);
+  assert.match(r.calls[1], / install --only-upgrade linux-image-test linux-meta$/);
+  // A held package that is installed (`hi `) is still a target candidate (it is dropped by the hold filter, not the status
+  // filter); the test's apt-mark stub reports it held, so it does not reach apt-get.
+  const held = run({ installed: ["linux-image-test", "hi:linux-firmware"], held: ["linux-firmware"] });
+  assert.equal(held.status, 0, held.out);
+  assert.match(held.calls[1], / install --only-upgrade linux-image-test$/);
+});
+
 test("setup installs the script and both units, enables the timer, and keeps the manual reboot", () => {
   assert.match(setup, /^install -m 0755 "\$src\/kernel-updates\.sh" \/usr\/local\/sbin\/aidenhq-kernel-updates$/m);
   assert.match(setup, /^install -m 0644 "\$src\/\.\.\/units\/aidenhq-kernel-updates\.service" \/etc\/systemd\/system\/aidenhq-kernel-updates\.service$/m);
@@ -115,14 +136,14 @@ test("setup installs the script and both units, enables the timer, and keeps the
   assert.match(service, /^ExecStart=\/usr\/local\/sbin\/aidenhq-kernel-updates$/m);
   assert.match(service, /^Type=oneshot$/m);
   assert.ok(Number(/^TimeoutStartSec=(\d+)min$/m.exec(service)?.[1]) >= 30, "above an apt install and an initramfs rebuild");
-  // Every linux* candidate stays on the distro: the pin lifts its pockets above a third-party repo's (500) at 990, below 1000
-  // so a newer installed kernel is never downgraded. It names the Origin, not `-updates` alone: a kernel published only to
-  // -security must still win, so a `-updates`-only pin is a security regression and the test refuses it.
-  assert.match(setup, /^cat >\/etc\/apt\/preferences\.d\/52aidenhq-kernel-updates <<CONF$/m);
-  assert.match(setup, /^Package: linux\*$/m);
-  assert.match(setup, /^Pin: release o=\$\{distro\},n=\$\{codename\}$/m, "the host's own release: -updates and -security, not another release of the same Origin");
-  assert.doesNotMatch(setup, /^Pin: release .*\ba=\$\{codename\}-(updates|security)$/m, "a -updates-only pin would hold back a newer -security kernel");
-  assert.match(setup, /^Pin-Priority: 990$/m);
+  // Every linux* candidate stays on the distro: base, -updates and -security all pinned at 990 — above another repo's 500,
+  // below 1000 (no downgrade) — so the newest official kernel wins whichever pocket it is in. Only one identifier tells each
+  // pocket apart from -backports/-proposed and another release of the same Origin: Ubuntu's share the Codename and differ by
+  // Suite (a=), Debian's differ by Codename (n=) while Suite is the moving stable/oldstable.
+  assert.match(setup, /^case "\$distro" in$/m);
+  assert.match(setup, /ubuntu\) kernel_pockets="a=\$\{codename\} a=\$\{codename\}-updates a=\$\{codename\}-security" ;;/m);
+  assert.match(setup, /\*\) kernel_pockets="n=\$\{codename\} n=\$\{codename\}-updates n=\$\{codename\}-security" ;;/m);
+  assert.match(setup, /^\s*printf 'Package: linux\*\\nPin: release o=%s,%s\\nPin-Priority: 990\\n\\n'/m);
   assert.doesNotMatch(setup, /^Pin-Priority: 10\d\d$/m, "at 1000+ apt would downgrade a newer installed kernel");
   assert.match(timer, /^OnCalendar=\*-\*-\* 04:30$/m);
   assert.match(timer, /^Persistent=true$/m);
