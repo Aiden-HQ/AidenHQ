@@ -89,7 +89,8 @@ export function churn(prs: ChurnPr[], opts: { windowDays: number; exclude: strin
           else if (l.op === "-") {
             while (cells.length <= i) cells.push({ text: "", owner: null });
             const [gone] = cells.splice(i, 1);
-            if (gone) removed.push({ ...gone, text: l.text });
+            // A tracked line that is not the text the patch removes means the history here was not replayed (a direct push): no one owns it.
+            if (gone) removed.push({ text: l.text, owner: gone.text !== "" && gone.text !== l.text ? null : gone.owner });
             shift--;
           } else {
             const c: Cell = { text: l.text, owner: { pr: p.pr, at } };

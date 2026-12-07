@@ -36,6 +36,14 @@ test("a pure rename moves a line's owner with the file", () => {
   expect(out.rewritten).toEqual([{ pr: "a/b#1", by_pr: "a/b#3", lines: 1, days: 2 }]);
 });
 
+test("a removal that is not the text the patch tracked there is no one's rewrite", () => {
+  const added = diffOf([file("a.ts", `@@ -0,0 +1,1 @@\n+const xValue = compute(1);`, "added")]);
+  // A direct push (not replayed) put a line above it, and a PR edits that line: its hunk names line 1.
+  const edit = diffOf([file("a.ts", patch(1, ["const yValue = compute(0);"], ["const yValue = compute(5);"]))]);
+  const out = churn([{ pr: "a/b#1", mergedAt: DAYS(0), diff: added }, { pr: "a/b#2", mergedAt: DAYS(1), diff: edit }], { windowDays: 30, exclude: [] });
+  expect(out.rewritten).toEqual([]);
+});
+
 test("a merge event only queues the PR; the tick counts it from the merge commit's files and recounts the window, whatever order the merges came in", async () => {
   g = await githubWorld();
   const w = g;
@@ -114,4 +122,27 @@ test("a recount drops a stale rewrite row of the window; a failing read waits lo
   await deliver("4", [tick]);
   expect(await queue()).toEqual([]);
   expect((await w.h.q("select kind, pr, by_pr, lines from core.flow_churn order by key")).map((r) => [r.kind, r.pr, r.by_pr, r.lines])).toEqual([["added", "acme/api#1", null, 1], ["rewritten", "acme/api#0", "acme/api#8", 3]]);
+}, 120_000);
+
+test("a rebase merge of several commits reads the PR's files, not just the last commit's", async () => {
+  g = await githubWorld();
+  const w = g;
+  const merged_at = new Date(Date.now() - 86_400_000).toISOString();
+  const seen: string[] = [];
+  w.vendor.state.answer = (r) => {
+    const p = r.path.split("?")[0] ?? "";
+    seen.push(p);
+    if (p === "/repos/acme/api/pulls/1") return { status: 200, body: { commits: 2, merged_at, merge_commit_sha: "d".repeat(40), base: { ref: "main", repo: { default_branch: "main" } } } };
+    if (p === `/repos/acme/api/commits/${"d".repeat(40)}`) return { status: 200, body: { parents: [{}], commit: { message: "second commit" }, files: [file("b.ts", "@@ -0,0 +1,1 @@\n+const only = last(1);", "added")] } };
+    if (p === "/repos/acme/api/pulls/1/files") return { status: 200, body: [file("a.ts", "@@ -0,0 +1,1 @@\n+const first = one(1);", "added"), file("b.ts", "@@ -0,0 +1,1 @@\n+const only = last(1);", "added")] };
+    return { status: 404, body: {} };
+  };
+  const deliver = async (events: { kind: string; body: unknown }[]) => {
+    const r = await w.h.host.workers.invoke("github", "subscriber:github.on_wait", { events: events.map((e, i) => ({ position: `r.${i}`, ...e })) }, 30_000, {});
+    if (!("ok" in r)) throw new Error(`on_wait: ${r.why}`);
+  };
+  await deliver([{ kind: "pull_request.closed", body: { resource: "Acme/Api", data: { number: 1, merged: true } } }]);
+  await deliver([{ kind: "github.tick", body: { name: "churn", slot: "r" } }]);
+  expect(seen).toContain("/repos/acme/api/pulls/1/files");
+  expect((await w.h.q("select lines from core.flow_churn where key = 'added:acme/api#1'")).map((r) => r.lines)).toEqual([2]);
 }, 120_000);
