@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseManifest } from "@aidenhq/core-sdk";
-import { planNeed } from "../src/modhost/app-account.ts";
+import { planNeed } from "../src/modhost/index.ts";
 
 // The GitHub module's App routes mint what each write needs: a merge (queued or not) needs contents, a branch update both
 // contents and pull requests (docs/design/github-identity.md).

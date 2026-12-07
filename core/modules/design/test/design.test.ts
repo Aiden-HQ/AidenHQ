@@ -168,7 +168,7 @@ test("a pass's session gets its app's supplied login only while it runs that pas
   const boxOp = x.core.boxOp;
   if (!boxOp) throw new Error("the kernel has no box ops");
   await setting(x, "ui_testing", { apps: [APP, { name: "board-app", url: "https://board-app.example.com", aidenhq_app: true }] });
-  const login = { login_url: "https://acme.example.com/login", username: "reviewer@acme.example.com", password: "pw-7f3c9a-never-shown" };
+  const login = { login_url: "https://acme.example.com/login", username: "reviewer@acme.example.com", password: "pw-7f3c-hidden" };
   x.vault.put("secrets/design/ui_logins", JSON.stringify({ acme: { ...login, extra: "not a declared field" }, "board-app": login }));
   const reviewer = String((await rows(x, "select id from core.agents where key = 'ui-reviewer'"))[0]?.id);
   const pass = await heldTask(x, reviewer, { kind: "system" }, ["design:pass:acme:r-pass", "design:pass:board-app:r-board"]);
