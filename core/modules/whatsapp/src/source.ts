@@ -53,8 +53,7 @@ export function whatsapp(now: () => Date = callNow): SourceImpl {
   return {
     decl,
     async scopes() {
-      // The module itself keeps the feed read: the owner chats with Aiden through it, whatever bulk ingestion stores.
-      return [{ scope: "chats", retire: "keep", requiredBy: [...FEATURE, ...PEOPLE, "whatsapp"] }];
+      return [{ scope: "chats", retire: "keep", requiredBy: [...FEATURE, ...PEOPLE] }];
     },
     // The whole queue is the live walk: what it holds from before the connect (the history sync) is older than the connect time, so it is stored as baseline and never posted.
     // A dead cursor restarts from the queue's start, the same token.
