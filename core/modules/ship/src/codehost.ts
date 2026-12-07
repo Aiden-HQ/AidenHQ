@@ -25,8 +25,8 @@ const State = z.object({
   fork: z.boolean().default(false),
   labels: z.array(z.string()).default([]),
   merge_state: z.string().nullish().transform((v) => v ?? ""),
-  // GitHub's review decision; absent from an older code host, which reads as not approved.
-  review_decision: z.string().nullish().transform((v) => v ?? ""),
+  // A person has approved this head and nobody asks for changes; absent from an older code host, which reads as not approved.
+  approved: z.boolean().default(false),
   // The task that opened the PR (the code host's pr_tasks record), when an agent's task did: a fleet task PR.
   task: z.string().nullable().default(null),
   checks: z.array(z.object({ name: z.string(), status: z.string() })).default([]),
@@ -50,7 +50,7 @@ export type Facts = {
   ready: boolean;
   /** GitHub cannot merge it as it stands: a conflict with the base. */
   dirty: boolean;
-  /** GitHub's review decision on the PR is APPROVED: a person has signed it off, so a push would change what they approved. */
+  /** A person has signed the PR off at its head (and nobody asks for changes): a push would change what they approved. */
   approved: boolean;
   checks: { state: "green" | "red" | "pending"; failing: number };
   tier: "skip" | "trivial" | "standard" | "sensitive" | null;
@@ -74,7 +74,7 @@ function factsOf(s: z.infer<typeof State>): Facts {
     task: s.task,
     ready: s.merge.do === "merge",
     dirty: s.merge_state.toUpperCase() === "DIRTY",
-    approved: s.review_decision.toUpperCase() === "APPROVED",
+    approved: s.approved,
     checks: { state: failing ? "red" : pending ? "pending" : "green", failing },
     tier: null,
     // The code host's verdict weighs review and receipts: only "merge" (or already merged) means they passed.
@@ -95,8 +95,15 @@ async function read(ctx: HostApi, connection: string, tool: string, args: unknow
 const TIERS = ["skip", "trivial", "standard", "sensitive"] as const;
 const Gate = z.object({ tier: z.enum(TIERS).optional() }).loose();
 
+const readState = async (ctx: HostApi, repo: string, number: number) => State.parse(await read(ctx, STATE.connection, STATE.tool, { repo, number }));
+
+/** Whether a person has approved the PR's head right now: the push gate's own read, with no tier or merge verdict asked. */
+export async function readApproved(ctx: HostApi, repo: string, number: number): Promise<boolean> {
+  return (await readState(ctx, repo, number)).approved;
+}
+
 export async function readFacts(ctx: HostApi, repo: string, number: number): Promise<Facts> {
-  const f = factsOf(State.parse(await read(ctx, STATE.connection, STATE.tool, { repo, number })));
+  const f = factsOf(await readState(ctx, repo, number));
   // Only a PR ready to merge needs its tier: a repo code review doesn't watch answers none, and its `unwatched` rule applies.
   if (!f.ready) return f;
   return { ...f, tier: Gate.parse(await read(ctx, "code_review", "code_review_gate", { repo, number, head: f.head })).tier ?? null };

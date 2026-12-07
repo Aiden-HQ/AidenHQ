@@ -1,5 +1,7 @@
 import { defineModule, z } from "@aidenhq/core-sdk";
-import { handle } from "./subscriber.ts";
+import { readApproved } from "./codehost.ts";
+import { effective } from "./settings.ts";
+import { handle, readConfig } from "./subscriber.ts";
 import { checkArgs, shipTools, validateSettings } from "./tools.ts";
 
 const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: "object", properties, required, additionalProperties: false });
@@ -36,7 +38,13 @@ export default defineModule({
       if (q.open.some((p) => p.number !== Number(r.number) || p.repo.toLowerCase() !== q.repo.toLowerCase())) return {};
       // The kill switch stops pushes too, read live: work filed before the pause doesn't land while it holds.
       const paused = z.object({ ship_paused: z.object({ value: z.unknown() }).optional() }).parse(await ctx.host("settings.read", { keys: ["ship_paused"] })).ship_paused?.value === true;
-      const hold = !q.task ? { kind: "no-task", reason: "the push names no task" } : paused ? { kind: "paused", reason: "Ship is paused" } : r.state === "active" ? undefined : { kind: String(r.state), ...(r.held_why ? { reason: String(r.held_why) } : {}) };
+      let hold: { kind: string; reason?: string } | undefined = !q.task ? { kind: "no-task", reason: "the push names no task" } : paused ? { kind: "paused", reason: "Ship is paused" } : r.state === "active" ? undefined : { kind: String(r.state), ...(r.held_why ? { reason: String(r.held_why) } : {}) };
+      // An approved PR keeps the head its reviewer signed off, whatever was filed before the approval came: read live, as the pause is.
+      // Read only when nothing else holds it, and only for a push that names a task (a push without one is refused anyway).
+      if (!hold && q.task) {
+        const cfg = await readConfig(ctx);
+        if (effective(cfg.raw, q.repo, cfg.fleet)?.approved === "hold" && (await readApproved(ctx, q.repo, Number(r.number)))) hold = { kind: "approved", reason: "a person approved this PR: Ship doesn't push to it (approved: hold)" };
+      }
       // The tasks Ship filed for this adoption's current generation, and the task that opened a fleet PR: a push from any other
       // task is refused by the gate, and so is every push while none is known yet (fail closed).
       const fixes = (await ctx.db.query("select task from fixes where repo = $1 and number = $2 and generation = $3 and task is not null", [q.repo.toLowerCase(), r.number, r.generation])).rows.map((x) => String(x.task));

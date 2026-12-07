@@ -31,7 +31,7 @@ worker: { entry: src/main.ts }`,
   pr_state: async (_a, ctx) => {
     const f = (await ctx.db.query("select f from facts")).rows[0].f;
     const status = f.checks.state === "red" ? "failure" : f.checks.state === "pending" ? "in_progress" : "success";
-    return { state: f.state.toUpperCase(), head: f.head, head_ref: f.headRef ?? "agent/1/x", draft: f.draft, fork: f.fork, labels: f.labels, merge_state: f.dirty ? "DIRTY" : null, review_decision: f.approved ? "APPROVED" : null, task: f.task ?? null, member_comments: f.member_comments, checks: [{ name: "ci", status }], merge: { do: f.review.passed && f.checks.state === "green" ? "merge" : "wait" } };
+    return { state: f.state.toUpperCase(), head: f.head, head_ref: f.headRef ?? "agent/1/x", draft: f.draft, fork: f.fork, labels: f.labels, merge_state: f.dirty ? "DIRTY" : null, approved: f.approved === true, task: f.task ?? null, member_comments: f.member_comments, checks: [{ name: "ci", status }], merge: { do: f.review.passed && f.checks.state === "green" ? "merge" : "wait" } };
   },
   github_issue_read: () => ({}),
   pr_merge: async (a, ctx) => { await ctx.db.query("insert into merges (args) values ($1)", [JSON.stringify(a)]); return { merged: true }; },

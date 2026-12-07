@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z, type HostApi } from "@aidenhq/core-sdk";
 import { HttpError, Refused, request, splitRepo, UNTRUSTED, type GitHub } from "./client.ts";
-import { checksOf, decide, MergeState, UNCHECKED, type Path, type Review } from "./merge-rule.ts";
+import { approved, checksOf, decide, MergeState, UNCHECKED, type Path, type Review } from "./merge-rule.ts";
 import { openMemberComments } from "./member-comments.ts";
 import { publicTerms, signedClean } from "./product.ts";
 import { publicText } from "./scrub.ts";
@@ -235,7 +235,7 @@ export const codehostReads: Record<string, Read> = {
     },
   ),
   pr_state: read(
-    "A pull request as the merge rule sees it: open, merged or closed, head commit and branch, draft, from a fork or not, labels, the task that opened it (`task`, null for a PR no task opened), GitHub's merge state, its review decision (`review_decision`: APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED, or null when the branch requires no review), its checks by name (newest run each), code review's open important findings and risk tier (null when unknown), and `merge`: what pr_merge would do at its head now (merge, with `via` direct or the merge queue; wait, with `retarget` when the PR it was stacked on merged; fail or done; each with why). With `comments`, also `member_comments`: the members' review threads and conversation comments nobody has answered, and their ids.",
+    "A pull request as the merge rule sees it: open, merged or closed, head commit and branch, draft, from a fork or not, labels, the task that opened it (`task`, null for a PR no task opened), GitHub's merge state, its review decision (`review_decision`: APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED, or null when the branch requires no review) and `approved` (nobody asks for changes, and GitHub's decision is APPROVED or a person's latest review approves this head, even before the branch's whole quota is met), its checks by name (newest run each), code review's open important findings and risk tier (null when unknown), and `merge`: what pr_merge would do at its head now (merge, with `via` direct or the merge queue; wait, with `retarget` when the PR it was stacked on merged; fail or done; each with why). With `comments`, also `member_comments`: the members' review threads and conversation comments nobody has answered, and their ids.",
     z.object({ repo: repoArg, number, comments: commentsArg.optional() }),
     async (a, { gh, ctx }) => {
       const { owner, name } = splitRepo(a.repo);
@@ -262,6 +262,7 @@ export const codehostReads: Record<string, Read> = {
         labels: (pr.labels?.nodes ?? []).map((l) => l.name),
         merge_state: pr.mergeStateStatus ?? null,
         review_decision: pr.reviewDecision ?? null,
+        approved: approved(pr, pr.headRefOid),
         checks: checksOf(pr),
         open_findings: seen.findings,
         tier: seen.tier,

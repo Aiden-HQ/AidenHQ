@@ -109,6 +109,7 @@ subscribes:
         - pull_request.labeled
         - pull_request.unlabeled
         - pull_request_review.submitted
+        - pull_request_review.dismissed
         - pull_request_review_comment.created
         - issue_comment.created
         - check_run.completed

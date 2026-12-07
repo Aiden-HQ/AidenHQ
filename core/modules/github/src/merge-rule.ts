@@ -61,7 +61,7 @@ export const MergeState = z.looseObject({
           reviewDecision: z.string().nullish(),
           mergeCommit: z.looseObject({ oid: z.string(), message: z.string() }).nullish(),
           labels: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(), nodes: z.array(z.looseObject({ name: z.string() })) }).nullish(),
-          latestOpinionatedReviews: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(), nodes: z.array(z.looseObject({ state: z.string() })) }).nullish(),
+          latestOpinionatedReviews: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(), nodes: z.array(z.looseObject({ state: z.string(), commit: z.looseObject({ oid: z.string() }).nullish(), author: z.looseObject({ __typename: z.string() }).nullish() })) }).nullish(),
           files: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }), nodes: z.array(z.looseObject({ path: z.string(), changeType: z.string().nullish() })) }).nullish(),
           commits: z.looseObject({ nodes: z.array(z.looseObject({ commit: z.looseObject({ statusCheckRollup: Rollup }) })) }).nullish(),
           baseRef: z.looseObject({ target: z.looseObject({ statusCheckRollup: Rollup.optional() }).nullish() }).nullish(),
@@ -72,6 +72,17 @@ export const MergeState = z.looseObject({
 });
 export type MergeState = z.infer<typeof MergeState>;
 type Pr = NonNullable<NonNullable<MergeState["repository"]>["pullRequest"]>;
+
+/**
+ * Whether a person has signed this PR off as it stands: nobody asks for changes, and either GitHub's own decision is APPROVED
+ * or a person's (never a bot's) latest review approves the current head. GitHub's decision alone stays REVIEW_REQUIRED until the
+ * branch's whole quota is met, so a PR with one of two approvals would read as unreviewed.
+ */
+export function approved(pr: Pr, head: string): boolean {
+  const reviews = pr.latestOpinionatedReviews?.nodes ?? [];
+  if (pr.reviewDecision === "CHANGES_REQUESTED" || reviews.some((r) => r.state === "CHANGES_REQUESTED")) return false;
+  return pr.reviewDecision === "APPROVED" || reviews.some((r) => r.state === "APPROVED" && r.commit?.oid === head && r.author?.__typename !== "Bot");
+}
 
 type Check = { name: string; status: string | null; kind: "run" | "status"; rank?: number; ok: boolean; success: boolean; pending: boolean; skipped: boolean; at?: string };
 

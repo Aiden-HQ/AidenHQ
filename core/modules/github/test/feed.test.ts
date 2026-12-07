@@ -124,3 +124,21 @@ test("a feed read is timed by the kernel's now, not the worker's clock, so a rep
   expect(r.page.state.set.feed.gen).toBe(Date.parse(now).toString(36));
   expect(r.page.items.map((i) => i.at)).toEqual([now]);
 });
+
+test("a review that turns dismissed is announced once, so Ship can fix a PR whose approval ended", async () => {
+  const s = setup();
+  const sha = "b".repeat(40);
+  const review = (state: string) => ({ id: 81, state, commit_id: sha, submitted_at: "2026-12-01T11:00:00Z", user: { login: "lead" }, html_url: "https://github.com/o/r/pull/1#review-81" });
+  s.gh.quietRepo(s.repo, { pulls: [pr(1)] });
+  s.gh.head(s.repo, sha, 1, { reviews: [review("APPROVED")] });
+  s.gh.head(s.repo, "a".repeat(40), 0);
+  await s.scope.pass();
+  // The same review, same id, now dismissed: its state changed and nothing else did.
+  s.clock.now += 600_000;
+  s.gh.head(s.repo, sha, 1, { reviews: [review("DISMISSED")] });
+  const dismissed = events(await s.scope.pass()).filter((e) => e.kind === "pull_request_review.dismissed");
+  expect(dismissed).toEqual([expect.objectContaining({ id: "review_dismissed:81", data: expect.objectContaining({ number: 1, state: "DISMISSED", head: sha }) })]);
+  // Read again later, it is not announced again.
+  s.clock.now += 600_000;
+  expect(kinds(await s.scope.pass())).not.toContain("pull_request_review.dismissed");
+});

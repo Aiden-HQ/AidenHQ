@@ -394,6 +394,12 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
       for (const v of reviews) {
         // Once per review (its key remembered, the 2-day window): a new head reads the PR's earlier reviews again.
         if (v.state !== "PENDING" && fresh(`review:${v.id}`, v.at)) emit({ id: `review:${v.id}`, kind: "pull_request_review.submitted", author: v.author, bot: bot(v.author), url: v.url, data: { number: v.n, state: v.state, head: v.commit } });
+        // A review that turns DISMISSED keeps its id, so the line above never announces it: Ship waits on an approval's end.
+        const was = h.reviews[String(v.id)];
+        if (was && was.state !== "DISMISSED" && v.state === "DISMISSED" && !rs.sent[`review_dismissed:${v.id}`]) {
+          rs.sent[`review_dismissed:${v.id}`] = t;
+          emit({ id: `review_dismissed:${v.id}`, kind: "pull_request_review.dismissed", author: v.author, bot: bot(v.author), url: v.url, data: { number: v.n, state: v.state, head: v.commit } });
+        }
         h.reviews[String(v.id)] = v;
       }
     }

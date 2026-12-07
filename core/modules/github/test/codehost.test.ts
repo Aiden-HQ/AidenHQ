@@ -48,7 +48,7 @@ function branchPrs(r: Seen, prs: (branch: string) => { number: number; repo: str
 const isBranchQuery = (r: Seen) => path(r) === "/graphql" && String(json(r).query).includes("associatedPullRequests");
 
 // GitHub's merge state for a PR at HEAD: open on main, `ci` and the review status as given, mergeable as given.
-function mergeState(o: { checks?: { name: string; conclusion: string | null }[]; head?: string; merge?: string; fork?: boolean; labels?: string[]; filesCut?: boolean; base?: string; queue?: boolean; queued?: boolean; decision?: string } = {}) {
+function mergeState(o: { checks?: { name: string; conclusion: string | null }[]; head?: string; merge?: string; fork?: boolean; labels?: string[]; filesCut?: boolean; base?: string; queue?: boolean; queued?: boolean; decision?: string; reviews?: { state: string; head?: string; bot?: boolean }[] } = {}) {
   const nodes = (o.checks ?? [{ name: "ci", conclusion: "SUCCESS" }]).map((c, i) => ({ __typename: "CheckRun", databaseId: 10 + i, name: c.name, status: c.conclusion ? "COMPLETED" : "IN_PROGRESS", conclusion: c.conclusion, startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:05:00Z" }));
   return {
     data: {
@@ -70,7 +70,7 @@ function mergeState(o: { checks?: { name: string; conclusion: string | null }[];
           mergeStateStatus: o.merge ?? "CLEAN",
           reviewDecision: o.decision ?? null,
           labels: { nodes: (o.labels ?? []).map((name) => ({ name })) },
-          latestOpinionatedReviews: { nodes: [] },
+          latestOpinionatedReviews: { nodes: (o.reviews ?? []).map((r) => ({ state: r.state, commit: { oid: r.head ?? o.head ?? HEAD }, author: { __typename: r.bot ? "Bot" : "User" } })) },
           files: { pageInfo: { hasNextPage: o.filesCut ?? false }, nodes: [{ path: "src/a.ts", changeType: "MODIFIED" }] },
           commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes } } } }] },
           baseRef: { target: { statusCheckRollup: { contexts: { nodes: [] } } } },
@@ -356,10 +356,20 @@ test("a PR's state shows what a merge would do now, and whether it comes from a 
     result: { state: "OPEN", head: HEAD, head_ref: "fix", fork: true, draft: false, checks: [{ name: "ci", status: "PENDING" }], merge: { do: "wait", why: "checks are still running on its head" } },
   });
   // GitHub's review decision is passed on for Ship, which leaves an approved PR alone; null when no review is required.
-  g.vendor.state.answer = () => ({ status: 200, body: mergeState({ decision: "APPROVED" }) });
-  expect(await g.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { review_decision: "APPROVED" } });
-  g.vendor.state.answer = () => ({ status: 200, body: mergeState() });
-  expect(await g.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { review_decision: null } });
+  const world = g;
+  const approvedOf = async (o: Parameters<typeof mergeState>[0]) => {
+    world.vendor.state.answer = () => ({ status: 200, body: mergeState(o) });
+    return (await world.call("pr_state", { repo: "acme/api", number: 7 })) as { result: { review_decision: string | null; approved: boolean } };
+  };
+  expect((await approvedOf({ decision: "APPROVED" })).result).toMatchObject({ review_decision: "APPROVED", approved: true });
+  expect((await approvedOf({})).result).toMatchObject({ review_decision: null, approved: false });
+  // A branch that wants two approvals stays REVIEW_REQUIRED after the first: a person's approval of this head still counts.
+  expect((await approvedOf({ decision: "REVIEW_REQUIRED", reviews: [{ state: "APPROVED" }] })).result).toMatchObject({ review_decision: "REVIEW_REQUIRED", approved: true });
+  // Not a bot's approval, not one of an older head, and never with changes requested.
+  expect((await approvedOf({ decision: "REVIEW_REQUIRED", reviews: [{ state: "APPROVED", bot: true }] })).result.approved).toBe(false);
+  expect((await approvedOf({ decision: "REVIEW_REQUIRED", reviews: [{ state: "APPROVED", head: "f".repeat(40) }] })).result.approved).toBe(false);
+  expect((await approvedOf({ decision: "REVIEW_REQUIRED", reviews: [{ state: "APPROVED" }, { state: "CHANGES_REQUESTED" }] })).result.approved).toBe(false);
+  expect((await approvedOf({ decision: "CHANGES_REQUESTED" })).result.approved).toBe(false);
   // With no code review module on, a green PR has no verdict to merge on.
   g.vendor.state.answer = () => ({ status: 200, body: mergeState() });
   expect(await g.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "wait", why: expect.stringContaining("no code review module is on") } } });

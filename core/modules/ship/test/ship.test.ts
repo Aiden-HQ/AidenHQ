@@ -267,10 +267,36 @@ test("an approved PR gets no fix from Ship, but still merges; the owner can let 
   // Approval gone (dismissed on a new push, say): a red PR is fixed as before.
   await h.facts({ head: "h2", checks: { state: "red", failing: 1 }, approved: false });
   expect(await feed(h, event("pull_request.synchronize", { number: 9, head: "h2" }))).toEqual([expect.objectContaining({ kind: "create_task", title: expect.stringContaining("fix ci") })]);
+  // A dismissed approval is an event of its own: with no new head, it is what wakes Ship to fix the red PR.
+  await h.facts({ head: "h2", checks: { state: "red", failing: 1 }, approved: true });
+  expect(await feed(h, event("check_run.completed", { head: "h2", prs: [9] }))).toEqual([]);
+  await h.facts({ head: "h2", checks: { state: "red", failing: 1 }, approved: false });
+  expect(await feed(h, event("pull_request_review.dismissed", { number: 9, state: "DISMISSED", head: "h2" }))).toEqual([]);
   // `approved: fix` is the owner's setting: it loosens, so an agent cannot make it.
   const { plan } = await import("../src/tools.ts");
   expect(plan({ repo: REPO, change: { approved: "fix" } }, ship, false, []).loosened).toEqual([`${REPO}.approved`]);
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { approved: "fix" } } });
   await h.facts({ head: "h3", checks: { state: "red", failing: 1 }, approved: true });
   expect(await feed(h, event("pull_request.synchronize", { number: 9, head: "h3" }))).toEqual([expect.objectContaining({ kind: "create_task", title: expect.stringContaining("fix ci") })]);
+});
+
+test("the push gate holds a fix filed before the approval came, unless the repo lets Ship push to approved PRs", async () => {
+  h = await shipWorld();
+  await h.setting("ship", ship);
+  await h.facts({ checks: { state: "red", failing: 1 } });
+  await feed(h, event("pull_request.labeled", { number: 7, label: "ship", actor: "maya" }));
+  const marker = String((await rows(h, "select marker from mod_ship.fixes"))[0]?.marker);
+  await op(h, "subscriber:ship.on_task", { events: [{ position: "1", kind: "task.created", taskId: "t1", body: { number: 5, markers: [marker] } }] });
+  const ask = () => op(h as ShipWorld, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "t1" });
+  expect(await ask()).not.toMatchObject({ ship: { hold: expect.anything() } });
+  // A reviewer approves while the Engineer is still working: its push is held, as the filing was before the approval.
+  await h.facts({ checks: { state: "red", failing: 1 }, approved: true });
+  expect(await ask()).toMatchObject({ ship: { task: "t1", filedOn: ["t1"], hold: { kind: "approved" } } });
+  // Approval gone: the push is admitted again.
+  await h.facts({ checks: { state: "red", failing: 1 }, approved: false });
+  expect(await ask()).not.toMatchObject({ ship: { hold: expect.anything() } });
+  // The owner's `approved: fix` lets Ship push to an approved PR.
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { approved: "fix" } } });
+  await h.facts({ checks: { state: "red", failing: 1 }, approved: true });
+  expect(await ask()).not.toMatchObject({ ship: { hold: expect.anything() } });
 });
