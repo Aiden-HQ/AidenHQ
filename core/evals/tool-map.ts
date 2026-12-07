@@ -344,10 +344,13 @@ export const action = (tool: string, args: unknown) => {
   return `${name} ${(typeof args === "string" ? args : JSON.stringify(args ?? {})).slice(0, 300)}`;
 };
 
-/** Whether a tape is fully served in the new core: every call is mapped. Lists what is not, by legacy tool. */
-export function coverage(tape: readonly { tool: string; args: unknown }[]): { complete: boolean; unmapped: string[] } {
+/** Whether a tape is fully served in the new core: every call is mapped. Lists what is not, by legacy tool. With `shell` (an
+ * agent with a shell, as on the Codex runtime), legacy shell work is answered from its recording (shell-tape.ts); a `gh` write
+ * still is not. */
+export function coverage(tape: readonly { tool: string; args: unknown }[], o: { shell?: boolean } = {}): { complete: boolean; unmapped: string[] } {
   const unmapped = tape.flatMap((c) => {
     const m = toolMap(c.tool, c.args);
+    if (o.shell && m.kind === "unmapped" && c.tool === "shell" && m.why !== "shell:gh_write") return [];
     return m.kind === "unmapped" ? [m.why] : [];
   });
   return { complete: unmapped.length === 0, unmapped };

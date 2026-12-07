@@ -10,6 +10,8 @@ import { beyond, evalModels, offered, runEval } from "../../evals/run.ts";
 import { effectHolds, intakeReferences, scoreIntake, type ItemRef } from "../../evals/score.ts";
 import { byOperator, deployOf, evalDatabases, latestWarehouse, tablesOf, replayAiden, replayIntake, type IntakeReplay } from "../../evals/tape.ts";
 import { action, coverage, effectful, SAME_ANSWER, sideEffect, toolMap } from "../../evals/tool-map.ts";
+import { NOT_RECORDED, recordedRun, tapeShell } from "../../evals/shell-tape.ts";
+import { sessionToolTimes } from "../../evals/codex.ts";
 import { OPENROUTER_PICKS } from "../../src/models/index.ts";
 import { answer, fakeServer, fnCall, type Reply } from "../fake-openrouter.ts";
 
@@ -946,4 +948,40 @@ test("a recorded gh pr view or diff answers the github module's pr_state and git
   for (const tool of ["pr_state", "github_pr_files"]) expect(answers(recorded, "github", tool, callSubjects(tool, { repo: "o/r", number: 5 }))).toBe(1);
   const byTool = recordedRead({ tool: "github.pr_state", args: { repo: "o/r", number: 5 } })!;
   expect(answers(byTool, "github", "github_pr_files", callSubjects("github_pr_files", { repo: "o/r", number: 5 }))).toBe(2);
+});
+
+test("the Codex runtime's shell answers from the tape, runs only plumbing and skill reads, and counts the rest as misses", async () => {
+  const head = (code: number) => `Chunk ID: ab12\nWall time: 0.1 seconds\nProcess exited with code ${code}\nOriginal token count: 3\nOutput:\n`;
+  expect(recordedRun(`${head(2)}no such file\n`)).toEqual({ exit: 2, output: "no such file\n" });
+  expect(recordedRun("bare output")).toEqual({ exit: 0, output: "bare output" });
+  expect(recordedRun("", "spawn failed")).toEqual({ exit: 1, output: "spawn failed" });
+  let tape = [
+    { i: 0, tool: "shell", args: { cmd: "curl -s  https://example.test/a" }, result: `${head(0)}first\n` },
+    { i: 1, tool: "shell", args: { cmd: "curl -s https://example.test/a" }, result: `${head(0)}second\n` },
+  ];
+  const missed: string[] = [];
+  const sh = tapeShell({ tape: () => tape, miss: (cmd) => void missed.push(cmd) });
+  // The same command (white space aside), once per recording, in order; then a miss.
+  expect(await sh.exec("curl -s https://example.test/a")).toEqual({ how: "served", exit: 0, output: "first\n" });
+  expect(await sh.exec("curl -s https://example.test/a")).toEqual({ how: "served", exit: 0, output: "second\n" });
+  expect(await sh.exec("curl -s https://example.test/a")).toEqual({ how: "missed", exit: 1, output: NOT_RECORDED });
+  // Plumbing and the agent's own skill files run in the box; a network command never does.
+  expect(await sh.exec("date -u")).toEqual({ how: "local", local: true });
+  expect(await sh.exec("sed -n '1,80p' /workspace/.aidenhq/codex/skills/chief-of-staff.triage/SKILL.md")).toEqual({ how: "local", local: true });
+  expect((await sh.exec("git log -3")).how).toBe("missed");
+  expect(missed).toEqual(["curl -s https://example.test/a", "git log -3"]);
+  // A new case's tape starts with every recording unused.
+  tape = [...tape];
+  expect((await sh.exec("curl -s https://example.test/a")).how).toBe("served");
+  // With a shell, legacy shell work no longer leaves a case uncovered; a `gh` write still does.
+  const t = [{ tool: "shell", args: { cmd: "ls /workspace" } }];
+  expect(coverage(t)).toEqual({ complete: false, unmapped: ["shell:ls"] });
+  expect(coverage(t, { shell: true })).toEqual({ complete: true, unmapped: [] });
+  expect(coverage([{ tool: "shell", args: { cmd: "gh api -X POST repos/o/r/issues -f title=x" } }], { shell: true }).complete).toBe(false);
+});
+
+test("Codex's time per tool call is read from its session log, each call's begin to its end", () => {
+  const line = (at: string, type: string, id: string) => JSON.stringify({ timestamp: at, payload: { type, call_id: id } });
+  const log = [line("2026-12-08T00:00:00.000Z", "function_call", "a"), line("2026-12-08T00:00:00.500Z", "mcp_tool_call_begin", "b"), line("2026-12-08T00:00:01.200Z", "function_call_output", "a"), "not json", line("2026-12-08T00:00:03.500Z", "mcp_tool_call_end", "b")].join("\n");
+  expect(sessionToolTimes(log)).toEqual([1200, 3000]);
 });

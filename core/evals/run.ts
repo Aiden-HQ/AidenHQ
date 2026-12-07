@@ -13,6 +13,7 @@ import { baselineOf, costOf, count, textFree, type Report } from "./report.ts";
 import { closedOnEvidence, MIN_DAYS, intakeReferences, outcomes, scoreAiden, scoreIntake, toJudge, type ItemRef, type JudgeVerdict } from "./score.ts";
 import { agentGrants, checkIns, connectionTools, defaultGrants, moduleNames, moduleTools, shippedAgent, shippedPrompts, type ModuleTool } from "./schemas.ts";
 import { evalDatabases, replayAiden, replayIntake, type AidenReplay, type CaseRun, type OpenTask } from "./tape.ts";
+import { codexEval } from "./codex.ts";
 
 // The recorded-task eval: `bun run eval --workload intake|aiden --from YYYY-MM-DD --to YYYY-MM-DD [--model <id|role>,…]
 // [--limit n]`. It runs only on the owner's Mac, from the private fixture store, on OpenRouter with ZDR and the capped eval
@@ -50,6 +51,9 @@ type EvalOptions = {
   onDetail?: (detail: { model: string; runs: readonly CaseRun[]; extra: Record<string, unknown> }) => void;
   // Runs below the minimum of recorded days (the flow test's tiny store); the verdict still says `insufficient`.
   allowSmall?: boolean;
+  // `codex`: the agent runs as Codex in a box (ADR 0024), with a shell answered from the legacy recordings, so legacy shell
+  // work no longer leaves a case uncovered. Default: the owned loop.
+  runtime?: "loop" | "codex";
   log?: (msg: string, fields?: Record<string, unknown>) => void;
 };
 
@@ -235,9 +239,9 @@ function openAtStart(s: Store, from: string): OpenTask[] {
 }
 
 /** How many eligible jobs of a window have a tape the new core can serve, and why the rest are not: no model call, no database. */
-async function coverageOnly(o: Pick<EvalOptions, "workload" | "from" | "to" | "files" | "modulesDir">) {
+async function coverageOnly(o: Pick<EvalOptions, "workload" | "from" | "to" | "files" | "modulesDir" | "runtime">) {
   const store = await readStore(o.files ?? defaultFiles(STORE_DIR, o.from, o.to));
-  const built = buildCases(store, o.workload, o.from, o.to, checkIns(o.modulesDir ?? MODULES_DIR));
+  const built = buildCases(store, o.workload, o.from, o.to, checkIns(o.modulesDir ?? MODULES_DIR), { shell: o.runtime === "codex" });
   return {
     workload: o.workload,
     eligible: built.cases.length + built.uncovered.length,
@@ -251,7 +255,10 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
   const log = o.log ?? (() => undefined);
   const files = o.files ?? defaultFiles(STORE_DIR, o.from, o.to);
   const store = await readStore(files);
-  const built = buildCases(store, o.workload, o.from, o.to, checkIns(o.modulesDir ?? MODULES_DIR));
+  const codex = o.runtime === "codex";
+  const built = buildCases(store, o.workload, o.from, o.to, checkIns(o.modulesDir ?? MODULES_DIR), { shell: codex });
+  // The cases the loop's own run covers (no shell): the Codex run is also scored on these, to compare with a loop baseline.
+  const loopCases = codex ? new Set(buildCases(store, o.workload, o.from, o.to, checkIns(o.modulesDir ?? MODULES_DIR)).cases.map((c) => c.id)) : undefined;
   // Every recorded day is run; fewer than MIN_DAYS stop the run before any spend.
   const recordedDays = new Set([...built.cases, ...built.uncovered].map((c) => c.day)).size;
   if (recordedDays < MIN_DAYS && !o.allowSmall) throw new Error(`only ${recordedDays} recorded day(s) in the window; ${MIN_DAYS} are needed`);
@@ -285,11 +292,12 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
     wrote: store.wrote,
     tasks: store.tasks,
     ...(shipped ? { shipped, prompts: shippedPrompts(modulesDir), modules: moduleNames(modulesDir) } : {}),
+    ...(codex ? { codex: codexEval({ key: o.key, log }) } : {}),
     log,
   };
   const prompts = Object.fromEntries([...Object.entries(loadPrompts(PROMPTS_DIR)).map(([k, v]) => [k, v.rev]), ["pairwise", PAIRWISE_REV]]);
 
-  return Promise.all(
+  const reports = Promise.all(
     (o.models?.length ? o.models : ["default"]).map(async (named) => {
       const choice = ROLES.some((r) => r === named) ? `role:${named}` : named;
       const [m1, m2] = await Promise.all([evalModels(o, "1"), evalModels(o, "2")]);
@@ -389,24 +397,54 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
           },
         });
         const days = new Set(cases.filter((c) => verdicts.has(c.id)).map((c) => c.day)).size;
-        return { ...base, window: { from: o.from, to: o.to, days }, coverage, cost: costOf(runs), score: scoreAiden({ cases, runs: runs.filter((r) => !r.failed), verdicts, coverage: coverage.rate, days }) };
+        const score = scoreAiden({ cases, runs: runs.filter((r) => !r.failed), verdicts, coverage: coverage.rate, days });
+        const onLoop = loopCases && runs.filter((r) => !r.failed && loopCases.has(r.id));
+        return {
+          ...base,
+          window: { from: o.from, to: o.to, days },
+          coverage,
+          cost: costOf(runs),
+          score,
+          ...(codex && onLoop ? { runtime: "codex" as const, codex: codexReport(runs, scoreAiden({ cases, runs: onLoop, verdicts, coverage: coverage.rate, days })) } : {}),
+        };
       } finally {
         m1.close();
         m2.close();
       }
     }),
   );
+  try {
+    return await reports;
+  } finally {
+    deps.codex?.close();
+  }
+}
+
+/** The Codex run's own counts: its shell's answers, Codex's time per tool call, and its score on the loop's cases alone. */
+function codexReport(runs: readonly CaseRun[], loopSet: ReturnType<typeof scoreAiden>): NonNullable<Report["codex"]> {
+  const sum = (k: "served" | "local" | "missed") => runs.reduce((n, r) => n + (r.shell?.[k] ?? 0), 0);
+  const ms = runs.flatMap((r) => r.toolMs ?? []).sort((a, b) => a - b);
+  const pct = (p: number) => ms[Math.min(ms.length - 1, Math.ceil((p / 100) * ms.length) - 1)] ?? 0;
+  return {
+    shell: { served: sum("served"), local: sum("local"), missed: sum("missed"), cases_missed: runs.filter((r) => (r.shell?.missed ?? 0) > 0).length },
+    other_miss_cases: runs.filter((r) => r.misses.some((m) => m !== "shell")).length,
+    tool_ms: { n: ms.length, p50: pct(50), p90: pct(90) },
+    web_search: "disabled",
+    loop_cases: loopSet,
+  };
 }
 
 if (import.meta.main) {
   const { values } = parseArgs({
-    options: { workload: { type: "string" }, from: { type: "string" }, to: { type: "string" }, model: { type: "string" }, limit: { type: "string" }, concurrency: { type: "string" }, coverage: { type: "boolean" }, dump: { type: "string" }, instance: { type: "string" } },
+    options: { workload: { type: "string" }, from: { type: "string" }, to: { type: "string" }, model: { type: "string" }, limit: { type: "string" }, concurrency: { type: "string" }, coverage: { type: "boolean" }, dump: { type: "string" }, instance: { type: "string" }, runtime: { type: "string" } },
   });
   const workload = values.workload;
   if (!workload) throw new Error("--workload intake|aiden|<agent key>");
   if (!values.from || !values.to) throw new Error("--from YYYY-MM-DD --to YYYY-MM-DD");
+  if (values.runtime !== undefined && values.runtime !== "loop" && values.runtime !== "codex") throw new Error("--runtime loop|codex");
+  const runtime = values.runtime === "codex" ? "codex" : undefined;
   if (process.argv.includes("--coverage")) {
-    console.log(JSON.stringify(await coverageOnly({ workload, from: values.from, to: values.to })));
+    console.log(JSON.stringify(await coverageOnly({ workload, from: values.from, to: values.to, ...(runtime ? { runtime } : {}) })));
     process.exit(0);
   }
   const key = evalKey(process.env["OPENROUTER_EVAL_KEY_FILE"]);
@@ -426,6 +464,7 @@ if (import.meta.main) {
     ...(values.limit ? { limit: Number(values.limit) } : {}),
     ...(values.concurrency ? { concurrency: Number(values.concurrency) } : {}),
     ...(values.instance ? { instanceDir: values.instance } : {}),
+    ...(runtime ? { runtime } : {}),
     adminUrl: ADMIN_URL,
     key,
     cacheDir: join(STORE_DIR, "eval-cache"),
@@ -436,7 +475,7 @@ if (import.meta.main) {
   }
   for (const r of reports) {
     if (!textFree(r)) throw new Error("the report carries text: refusing to print it");
-    const name = [new Date().toISOString().slice(0, 10), r.workload, r.window.from, r.window.to, r.model, r.effort || "none"].join("-").replace(/[^a-z0-9.-]/gi, "_");
+    const name = [new Date().toISOString().slice(0, 10), r.workload, r.window.from, r.window.to, r.model, r.effort || "none", ...(r.runtime ? [r.runtime] : [])].join("-").replace(/[^a-z0-9.-]/gi, "_");
     const out = join(STORE_DIR, "reports", `${name}.json`);
     mkdirSync(dirname(out), { recursive: true });
     writeFileSync(out, `${JSON.stringify(r, null, 2)}\n`, { mode: 0o600 });

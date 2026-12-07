@@ -465,7 +465,7 @@ function firstPerItem(ds: readonly Decision[]): Decision[] {
 }
 
 /** One case per eligible job in [from, to] for the workload; every other eligible job is listed with why it is uncovered. */
-export function buildCases(s: Store, workload: Workload, from: string, to: string, checkIns?: ReadonlyMap<string, CheckIn>): { cases: EvalCase[]; uncovered: { id: string; day: string; at: number; why: Uncovered; unmapped?: string[] }[] } {
+export function buildCases(s: Store, workload: Workload, from: string, to: string, checkIns?: ReadonlyMap<string, CheckIn>, o: { shell?: boolean } = {}): { cases: EvalCase[]; uncovered: { id: string; day: string; at: number; why: Uncovered; unmapped?: string[] }[] } {
   const agent = agentOf(workload);
   const cases: EvalCase[] = [];
   const uncovered: { id: string; day: string; at: number; why: Uncovered; unmapped?: string[] }[] = [];
@@ -481,7 +481,7 @@ export function buildCases(s: Store, workload: Workload, from: string, to: strin
       uncovered.push({ id, day, at: rec.at, why: "tape_unpaired" });
       continue;
     }
-    const cov = coverage(e.tape);
+    const cov = coverage(e.tape, o);
     if (!cov.complete) {
       uncovered.push({ id, day, at: rec.at, why: "tape_incomplete", unmapped: cov.unmapped });
       continue;

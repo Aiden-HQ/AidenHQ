@@ -1,0 +1,6 @@
+# The Codex replay eval's box only (Dockerfile): Codex reads this above its command-line flags.
+web_search = "disabled"
+
+[features]
+shell_snapshot = false
+shell_snapshot_v2 = false

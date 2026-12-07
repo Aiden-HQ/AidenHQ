@@ -17,6 +17,32 @@ bun run eval --workload fleet-steward --from 2026-12-06 --to 2026-12-07 --limit 
 `--workload` is `intake` (Intake's batches), `aiden` (the chief of staff) or any agent's key: one replay and one judge for every
 agent, from its own jobs, handbook and memory in the store.
 
+### On the Codex runtime
+
+`--runtime codex` runs the agent as ADR 0024 does: a Codex turn (0.166.0) in a box on the real launcher, its tool calls over
+the box's MCP back to the replay's own tools, so reads and writes are served and recorded exactly as on the loop.
+
+```sh
+docker build -f core/evals/codex/Dockerfile -t aidenhq-codex-eval:dev .   # from the repository root, once
+bun run eval --workload aiden --from 2026-12-05 --to 2026-12-07 --runtime codex --concurrency 2
+```
+
+- Each case's world starts a launcher of its own (a launcher serves one kernel) on one box network the run makes and removes;
+  boxes run on runc. The world removes its boxes and volumes when the case ends.
+- The model calls go through the box gateway to OpenRouter on the eval key, ZDR, with no answer cache: a re-run spends again.
+  The judge still uses the cache.
+- Codex's shell is the image's tape shim (`codex/tape-shell.ts`): Codex runs every command as `bash -lc <command>`, and the shim
+  sends it to the replay (`shell-tape.ts`, from the agent-shell spike), never to a real shell. A command the legacy run's shell
+  recorded gets that output and exit code, once per recording; one that only reads the agent's own skill files or is
+  plumbing (`date`, `cd`, `echo`) runs in the box; anything else answers `not_recorded` and counts as a tape miss. So legacy
+  shell work no longer leaves a case uncovered (a `gh` write still does), and the shell reaches no network. The shim's tool
+  is answered by the replay and never listed to Codex.
+- The image's `/etc/codex/managed_config.toml` turns off Codex's hosted `web_search` (no tape serves it) and its shell
+  snapshot, above the runner's flags.
+- The report adds `runtime: "codex"` and `codex`: the shell's answers (`served`, `local`, `missed`), the cases with a non-shell
+  miss, Codex's own time per tool call (from its session log), and the score on the cases the loop's run covers alone, to
+  compare with a loop baseline.
+
 ## Every agent's eval
 
 | Who | Eval | Run |
