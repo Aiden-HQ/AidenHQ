@@ -534,6 +534,8 @@ export type Journey = z.infer<typeof Journey>;
  * source's own words, shown as data.
  */
 export const Lifecycle = z.object({
+  /** The declaring module: two modules may declare a journey of one name. */
+  module: z.string(),
   name: z.string(),
   label: z.string(),
   open: z.number(),

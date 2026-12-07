@@ -19,14 +19,14 @@ const Row = z.object({
 });
 
 /** A module's declared journey: the event kind that starts it and the one that ends it, among the events the module and its own connections record. */
-export type JourneyDecl = { name: string; label: string; start: string; end: string; sources: string[] };
+export type JourneyDecl = { module: string; name: string; label: string; start: string; end: string; sources: string[] };
 const Decl = z.record(z.string(), z.object({ label: z.string(), start: z.string(), end: z.string() }));
 /** The journeys the loaded modules declare (a malformed or foreign `journeys:` is left out). */
 export function declaredJourneys(modules: Iterable<{ name: string; manifest: { journeys?: unknown; connections?: Record<string, unknown> | undefined } }>): JourneyDecl[] {
   const out = new Map<string, JourneyDecl>();
   for (const { name: module, manifest: m } of modules) {
     const d = Decl.safeParse(m.journeys);
-    if (d.success) for (const [name, j] of Object.entries(d.data)) if (!out.has(name)) out.set(name, { name, label: j.label, start: j.start, end: j.end, sources: [module, ...Object.keys(m.connections ?? {})] });
+    if (d.success) for (const [name, j] of Object.entries(d.data)) out.set(`${module}\0${name}`, { module, name, label: j.label, start: j.start, end: j.end, sources: [module, ...Object.keys(m.connections ?? {})] });
   }
   return [...out.values()];
 }
@@ -59,6 +59,7 @@ export async function lifecycles(tx: Tx, ws: WorkspaceId, decls: JourneyDecl[], 
     const spans = done.map((s) => s.endedAt!.getTime() - s.startedAt.getTime()).sort((a, b) => a - b);
     const mid = spans.length ? (spans.length % 2 ? spans[(spans.length - 1) / 2]! : (spans[spans.length / 2 - 1]! + spans[spans.length / 2]!) / 2) : null;
     out.push({
+      module: d.module,
       name: d.name,
       label: d.label,
       open: open.length,

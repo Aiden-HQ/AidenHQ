@@ -63,7 +63,7 @@ function Lifecycles({ lifecycles }: { lifecycles: Lifecycle[] }) {
   return (
     <>
       {lifecycles.filter((l) => l.rows.length).map((l) => (
-        <Section key={l.name} title={l.label} info="Counted from the events the module records: it starts at one kind of event and ends at another.">
+        <Section key={`${l.module}/${l.name}`} title={l.label} info="Counted from the events the module records: it starts at one kind of event and ends at another.">
           <p className="flow-note">{l.open} in progress · {l.finished} finished{l.medianMs !== null ? ` · typically ${dur(l.medianMs)} to finish` : ""}</p>
           <ul className="flow-list">
             {l.rows.map((r) => (
