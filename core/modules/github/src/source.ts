@@ -79,10 +79,12 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
     // The time of the read, with its milliseconds: an event is news only when it is not before the scope started.
     const at = new Date(t).toISOString();
     const lost = pass.loss ? { lost: { from: iso(pass.state.base), to: iso(t) } } : {};
+    // The feed's position (its ETags), as the token cursor carries it.
+    const position = tokenOf(pass.state);
     return {
       page: {
         items: pass.events.map((e) => ({ at, events: [eventOf(e)] })),
-        next: { kind: "token", token: tokenOf(pass.state) },
+        next: { kind: "token", token: position },
         done: true,
         state: { set: { feed: json(pass.state) } },
         ...lost,
