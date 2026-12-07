@@ -16,10 +16,9 @@ import { Markdown } from "./markdown";
 import { QUERIES, chatsQuery, threadQuery, useQuery } from "./queries";
 import { SkeletonLines } from "./Skeleton";
 import { Face, Tag } from "./ui";
-import { MAX_FILE, clockOpts, elapsed, fileSize, stampOpts } from "./util";
+import { MAX_FILE, clockTime as clock, elapsed, fileSize, stamp } from "./util";
 
 type Toast = (text: string) => void;
-const clock = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { ...clockOpts() });
 
 function dayLabel(iso: string): string {
   const d = new Date(iso);
@@ -405,7 +404,7 @@ const LineView = memo(function LineView({ l, mates, prefix, notRight }: { l: Lin
     return (
       <div className="msg owner">
         <div className="bubble"><Markdown text={l.text} prefix={prefix} className="md" /></div>
-        <div className="msg-meta" title={new Date(l.at).toLocaleString(undefined, stampOpts())}>{clock(l.at)}</div>
+        <div className="msg-meta" title={stamp(l.at)}>{clock(l.at)}</div>
       </div>
     );
   if (l.who === "note") return <div className="notice">{l.text}</div>;

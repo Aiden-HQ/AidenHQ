@@ -1,6 +1,5 @@
 /* The board's design tokens: every colour, the type scale, spacing, radius, elevation and motion, in one place.
-   Each colour is light-dark(light, dark): the page follows the system theme, and [data-theme] forces one on any subtree
-   (the #/design page shows both side by side). Raw colours and px font sizes live only here (stylelint enforces it:
+   Each colour is light-dark(light, dark): the page follows the system theme, and [data-theme] forces one on any subtree. Raw colours and px font sizes live only here (stylelint enforces it:
    web/.stylelintrc.json). What to use for what: docs/design/board-ui.md. */
 :root { color-scheme: light dark; }
 [data-theme="light"] { color-scheme: light; }

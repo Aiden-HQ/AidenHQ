@@ -14,10 +14,9 @@ import { OrganisationPicker } from "./Organisation";
 import { QUERIES, useQuery } from "./queries";
 import { SkeletonLines } from "./Skeleton";
 import { Banner, Button, Dialog, Disclosure, EmptyState, Facts, FieldRow, PageHeader, Section, StatusDot, Switch, Tag, Tile, TileGrid } from "./ui";
-import { clockOpts } from "./util";
+import { when } from "./util";
 import "./connections.css";
 
-const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", ...clockOpts() }) : "never");
 const message = (e: unknown) => (e instanceof HttpStatusError ? e.body.why : e instanceof Error ? e.message : String(e));
 
 /** The tile's one action: the kernel's own (Connect, Reconnect, Change access, Set up); none leaves the tile without a footer. */

@@ -35,8 +35,8 @@ type ModulesPort = { list(ws: WorkspaceId): Promise<ModuleRow[]>; browse?(ws: Wo
 type ConnectRow = { module: string; connection: string; title: string; status: "connected" | "needs_connect" | "problem" | "disabled"; problem?: string };
 /** Task 9's connection tiles (`GET /api/connections`) over 3a's `core.connections`. */
 type ConnectPort = { tiles(ws: WorkspaceId): Promise<ConnectRow[]> };
-/** Phase 7's updater: Update now. */
-type UpdaterPort = { update(ws: WorkspaceId, to: string, by: Actor): Promise<{ said: string } | Refusal> };
+/** Phase 7's updater: Update now, and Retry of the refused update. `to: "retry"` re-runs the refused release itself. */
+type UpdaterPort = { update(ws: WorkspaceId, to: "main" | "retry", by: Actor, manifestSha256?: string): Promise<{ said: string } | Refusal> };
 type McpPage = { id: string; module: string; title: string; view: string; tools: string[] };
 type PageContent = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 type PageAnswer = { content: PageContent[]; structuredContent?: Record<string, unknown>; isError?: boolean };
@@ -727,13 +727,13 @@ function boardTools(): OwnerTool[] {
     }),
     ownerTool({
       name: "update",
-      description: "Move this install to a commit on AidenHQ's main now (`main` or a 40-character commit), instead of waiting for the next release. The updater checks it first and says why not when it refuses.",
-      input: z.object({ to: z.union([z.literal("main"), z.string().regex(/^[0-9a-f]{40}$/)]) }),
+      description: "Update now (`main`) or retry the update the reviewer refused (`retry`). An update checks the release first and says why not when it refuses; a retry re-runs the refused release as your own request.",
+      input: z.object({ to: z.enum(["main", "retry"]), manifestSha256: z.string().optional() }),
       access: "destructive",
       async run(c, a) {
         const port = c.ports.updater;
         if (!port) return refuse("not_installed", "the updater is not installed");
-        const r = await port.update(c.ws, a.to, c.by);
+        const r = await port.update(c.ws, a.to, c.by, a.manifestSha256);
         return fail(r) ? r : { text: "The updater answered.", data: r };
       },
     }),

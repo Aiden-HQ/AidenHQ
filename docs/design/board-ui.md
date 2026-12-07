@@ -2,8 +2,7 @@
 
 The Board (`core/web`) is the owner's daily surface, a React app the kernel serves on its one listener and feeds from its
 Board API. It has one kit: tokens in `core/web/src/ui/tokens.css`, components in `core/web/src/ui/` (import from `./ui`),
-their styles in `ui.css`, the frame in `Shell.tsx` and `shell.css`. Every part is on `#/design`, light and dark side by
-side. Agent-built apps have their own system (shadcn on Radix palettes): [design-system.md](design-system.md). The two
+their styles in `ui.css`, the frame in `Shell.tsx` and `shell.css`. Agent-built apps have their own system (shadcn on Radix palettes): [design-system.md](design-system.md). The two
 share the taste below, not tokens; change one without the other.
 
 The legacy copy (`services/board/web/src`) takes only outage and security fixes; new UI work goes to `core/web/src`.
@@ -29,7 +28,7 @@ count; Agents carries a live dot while agents work and today's spend. A door wit
 | Connections | `#/connections`, `#/connections/add`, `#/connections/setup/<module>` | Outside systems only: every connection's tile, Add connection, Organisation, setup flows. No AI-model sign-in lives here. |
 | Settings | `#/settings[/<page>]` | You (General, Notifications, Accounts and devices), Agents (Model and provider, Autonomy, Spend), System (Updates, Board access). |
 
-Also `#/help`, `#/design`, `#/sign-in` and `#/consent` (no door).
+Also `#/help`, `#/sign-in` and `#/consent` (no door).
 
 - **Teammates** live in their own namespace, `#/agents/t/<key>`, so no agent key can collide with a page name; `#/agents/all/<key>`
   is the agent's page (Overview, Activity, Handbook, Settings tabs).

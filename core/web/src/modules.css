@@ -96,24 +96,9 @@
 .mv-signin-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: var(--sp-3); padding: 4px 14px 14px; align-items: start; }
 .mv-signin-buttons { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: 8px; }
 
-/* A module's Settings tab (module-settings.tsx): a row per setting, then one Save bar. */
-.mset { display: grid; gap: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); overflow: hidden; }
-.mset-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 22rem); gap: var(--sp-4); align-items: center; padding: 12px 16px; }
-.mset-row + .mset-row { border-top: 1px solid var(--border); }
-.mset-row.wide { grid-template-columns: minmax(0, 1fr); }
-.mset-words { display: grid; gap: 2px; min-width: 0; }
-.mset-words > span { color: var(--muted); font-size: var(--text-sm); }
+/* A module's Settings tab (module-settings.tsx): a map is edited as JSON. */
 .mset-bad { color: var(--bad-text); }
-.mset-control { display: grid; justify-items: start; gap: var(--sp-2); min-width: 0; }
-.mset-control > * { max-width: 100%; }
-.mset-list { display: grid; gap: var(--sp-2); width: 100%; }
-.mset-entry { display: flex; gap: var(--sp-2); align-items: center; }
-.mset-entry .ui-input { flex: 1; min-width: 0; }
 .mset-json { width: 100%; font-family: var(--mono); font-size: var(--text-xs); }
-.mset-bar { display: flex; align-items: center; justify-content: flex-end; gap: var(--sp-2); flex-wrap: wrap; padding: 10px 16px; border-top: 1px solid var(--border); background: var(--surface-2); }
-.mset-bar > span:first-child { margin-right: auto; color: var(--muted); font-size: var(--text-sm); }
-.mset-bar.quiet { min-height: 3rem; }
-@media (max-width: 700px) { .mset-row { grid-template-columns: minmax(0, 1fr); } }
 
 /* A module's Changes tab and the receipt under its header. */
 .mod-saved { min-height: 1.25rem; }

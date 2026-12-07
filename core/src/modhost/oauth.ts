@@ -20,9 +20,19 @@ import { errText, isMap } from "../kinds/index.ts";
 // only https endpoints, metadata whose issuer names itself, and a resource on the MCP server's own origin.
 
 export class SignInError extends Error {}
+/** The vendor's token endpoint is down (a 502, 503, 504 or no answer): the grant is fine, so the sign-in is never expired. */
+export class SignInUnavailable extends SignInError {}
 
 const TIMEOUT_MS = 15_000;
 const MAX_BYTES = 1024 * 1024;
+// A refresh the vendor can't answer (its token endpoint is having an outage) is tried again after these waits, 3 tries in all.
+// One budget for the whole sequence, so a hanging endpoint costs one timeout, not one per try.
+const REFRESH_RETRY_MS = [300, 900];
+// The whole retry sequence, kept under the callers' 20 s ceiling while leaving the first try room for a slow answer.
+const REFRESH_BUDGET_MS = 18_000;
+// Each attempt keeps a floor for the ones after it, so a hung first request still leaves a retry time to answer.
+const REFRESH_ATTEMPT_MIN_MS = 1_500;
+const UNAVAILABLE = new Set([502, 503, 504]);
 
 // The token file (`connections/<connection>/<account>.json`): the pair, and what it is bound to. A refresh answer
 // updates the pair and never the binding or where the next refresh goes.
@@ -55,7 +65,11 @@ const strings = (v: unknown): string[] | undefined => (Array.isArray(v) && v.eve
 const sameIssuer = (a: string, b: string) => a.replace(/\/+$/, "") === b.replace(/\/+$/, "");
 const Obj = z.record(z.string(), z.unknown());
 
-type OAuthNet = { net: NetPolicy };
+// `vendor`: the name an outage's message uses (the connection's title, the module's title, else its name).
+// `wait`: how a retry waits (tests pass a no-wait).
+// `retry` (default true): false makes one attempt. A proactive refresh of a token that has not run out keeps serving on an
+// outage instead of waiting out the retry budget a caller's deadline may not have.
+type OAuthNet = { net: NetPolicy; vendor?: string; wait?: (ms: number) => Promise<void>; retry?: boolean };
 
 // An endpoint a credential may go to: https, or plain http where the net policy allows it (a test's fake vendor).
 const secureUrl = (net: NetPolicy, u: string): boolean => {
@@ -68,12 +82,12 @@ const NULL_BODY = new Set([101, 103, 204, 205, 304]);
 
 // The SDK's fetch: https only, through the net policy, 1 MiB and 15 s at most. A redirect comes back without its
 // location, so neither the SDK nor anything else follows it. `seen` hears each answer's status.
-function policyFetch(net: NetPolicy, seen?: (status: number) => void): FetchLike {
+function policyFetch(net: NetPolicy, seen?: (status: number) => void, timeoutMs = TIMEOUT_MS): FetchLike {
   return async (input, init) => {
     const req = new Request(input, init);
     if (!secureUrl(net, req.url)) throw new SignInError(`refused ${req.url.slice(0, 100)}: only https addresses`);
     const body = req.body ? Buffer.from(await req.arrayBuffer()) : undefined;
-    const r = await net.request(new URL(req.url), { method: req.method, headers: Object.fromEntries(req.headers), ...(body ? { body } : {}), timeoutMs: TIMEOUT_MS, maxBytes: MAX_BYTES });
+    const r = await net.request(new URL(req.url), { method: req.method, headers: Object.fromEntries(req.headers), ...(body ? { body } : {}), timeoutMs, maxBytes: MAX_BYTES });
     seen?.(r.status);
     const headers = new Headers(r.headers);
     if (r.status >= 300 && r.status < 400) headers.delete("location");
@@ -256,8 +270,8 @@ const refusal = (status: number, raw: Record<string, unknown>): string | undefin
   status >= 400 && status < 500 && typeof raw.error === "string" ? `${raw.error}${typeof raw.error_description === "string" ? `: ${raw.error_description}` : ""}`.slice(0, 200) : undefined;
 
 // A token request posted through the net policy with the client in the form body, as every connected vendor takes it.
-async function tokenRequest(d: OAuthNet, endpoint: string, form: URLSearchParams): Promise<{ status: number; body: Record<string, unknown> | undefined }> {
-  const r = await policyFetch(d.net)(endpoint, { method: "POST", headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" }, body: form });
+async function tokenRequest(d: OAuthNet, endpoint: string, form: URLSearchParams, timeoutMs = TIMEOUT_MS): Promise<{ status: number; body: Record<string, unknown> | undefined }> {
+  const r = await policyFetch(d.net, undefined, timeoutMs)(endpoint, { method: "POST", headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" }, body: form });
   const body = (await r.json().catch(() => undefined)) as unknown;
   return { status: r.status, body: isMap(body) ? body : undefined };
 }
@@ -274,7 +288,8 @@ export async function exchange(d: OAuthNet, tokenEndpoint: string, o: { code: st
 }
 
 // A refresh: the new pair, `refused` when the vendor said the grant is dead (the owner must connect again), or a throw
-// for a failure that may pass (a 5xx, a rate limit, a timeout, an answer that fails to parse).
+// for a failure that may pass (a 5xx, a rate limit, an answer that fails to parse). A token endpoint that is down (502,
+// 503, 504 or no answer) is retried a few times, then reported as `SignInUnavailable`.
 export async function refresh(d: OAuthNet, t: StoredToken, tokenIn?: "authed_user"): Promise<Pair | { refused: string }> {
   if (!canRefresh(t)) return { refused: "the sign-in has no refresh token" };
   // A refresh token goes only to an https token endpoint (one saved before this check included).
@@ -282,16 +297,48 @@ export async function refresh(d: OAuthNet, t: StoredToken, tokenIn?: "authed_use
   const form = new URLSearchParams({ grant_type: "refresh_token", refresh_token: t.refresh_token, client_id: t.client_id });
   if (t.client_secret) form.set("client_secret", t.client_secret);
   if (t.resource) form.set("resource", t.resource);
-  const r = await tokenRequest(d, t.token_endpoint, form).catch(() => undefined);
-  // No answer, a 5xx or a rate limit may pass: none says the grant was revoked.
-  if (!r || r.status === 0 || r.status >= 500 || r.status === 429) throw new SignInError(`the token endpoint answered ${r?.status || "nothing"}`);
+  const wait = d.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const vendor = d.vendor ?? "the vendor";
+  // `tried`: how many attempts may have reached the vendor. A refusal after an ambiguous one (a 502, 504 or timeout
+  // may have been acted on, and a single-use refresh token may have rotated) is not proof the grant is dead.
+  const answered = async (): Promise<{ status: number; body: Record<string, unknown> | undefined; tried: number }> => {
+    // A token that has not run out is refreshed proactively: one attempt, so a still-serving token is not held past the
+    // caller's deadline by an outage. Only a token that has run out waits out the retry sequence.
+    const waits = d.retry === false ? [] : REFRESH_RETRY_MS;
+    const deadline = Date.now() + (waits.length ? REFRESH_BUDGET_MS : TIMEOUT_MS);
+    const unanswered = (tried: number) => new SignInUnavailable(`${vendor} is unavailable: its token endpoint did not answer after ${tried} tries`);
+    for (let tries = 1; ; tries++) {
+      // One budget for the whole sequence: each attempt may use what is left after the waits still owed, so a slow but
+      // live answer is kept while a hanging endpoint ends in ~15 s rather than 15 s per try.
+      const future = waits.length - tries;
+      const waitsLeft = waits.slice(tries - 1).reduce((sum, ms) => sum + ms, 0);
+      const left = Math.floor(deadline - Date.now() - waitsLeft - REFRESH_ATTEMPT_MIN_MS * future);
+      if (left <= 0) throw unanswered(tries - 1);
+      const r = await tokenRequest(d, t.token_endpoint, form, Math.max(1, Math.min(TIMEOUT_MS, left))).catch(() => undefined);
+      if (r && r.status !== 0 && !UNAVAILABLE.has(r.status)) return { ...r, tried: tries };
+      const delay = waits[tries - 1];
+      if (delay === undefined) throw new SignInUnavailable(`${vendor} is unavailable: its token endpoint ${r && r.status !== 0 ? `answered ${r.status}` : "did not answer"} after ${tries} tries`);
+      await wait(Math.min(delay, Math.max(0, deadline - Date.now())));
+    }
+  };
+  const r = await answered();
+  // A 4xx after an ambiguous attempt is only reported as a refusal when the current token still works: a rotated token's
+  // refusal says nothing about the grant, so the caller keeps the token it has and the sign-in is not lapsed.
+  if (r.status >= 400 && r.status < 500 && r.tried > 1) throw new SignInUnavailable(`${vendor} is unavailable: its token endpoint refused after a retry (${r.body ? refusal(r.status, r.body) ?? `it answered ${r.status}` : `it answered ${r.status}`})`);
+  // A 5xx or a rate limit may pass: neither says the grant was revoked.
+  if (r.status >= 500 || r.status === 429) throw new SignInError(`the token endpoint answered ${r.status}`);
   // Any other non-2xx (a 4xx refusal, a 3xx redirect never followed) is the vendor saying no: the owner must connect again.
   if (r.status < 200 || r.status >= 300) {
     const said = r.body ? refusal(r.status, r.body) : undefined;
     return { refused: said ?? `the token endpoint answered ${r.status}` };
   }
-  // A 2xx that still names an error is a refusal too (some vendors answer 200 with `{error: "invalid_grant"}`).
-  if (r.body && typeof r.body.error === "string") return { refused: `${r.body.error}${typeof r.body.error_description === "string" ? `: ${r.body.error_description}` : ""}`.slice(0, 200) };
+  // A 2xx that still names an error is a refusal too (some vendors answer 200 with `{error: "invalid_grant"}`). After an
+  // ambiguous retry it is not proof the grant is dead, for the same reason as the 4xx above.
+  if (r.body && typeof r.body.error === "string") {
+    const said = `${r.body.error}${typeof r.body.error_description === "string" ? `: ${r.body.error_description}` : ""}`.slice(0, 200);
+    if (r.tried > 1) throw new SignInUnavailable(`${vendor} is unavailable: its token endpoint refused after a retry (${said})`);
+    return { refused: said };
+  }
   // Otherwise a 2xx answer is read as the pre-SDK code read it: a bad body throws so the sign-in is kept and retried.
   const p = parsePair(r.body, tokenIn);
   return { ...p, refresh_token: p.refresh_token ?? t.refresh_token, scope: p.scope ?? t.scope };

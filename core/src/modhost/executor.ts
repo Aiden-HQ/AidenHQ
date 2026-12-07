@@ -10,6 +10,7 @@ import { TOKEN_SLOT, type Credentials } from "./host-api.ts";
 import type { Mcp, McpOutcome } from "./mcp.ts";
 import type { Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
+import { SignInUnavailable } from "./oauth.ts";
 import { redactText, redactValue, secretsOf } from "./redact.ts";
 import { pointerGet, pushRequest, Rendered, targetOf, type PlanRequest } from "./plan-check.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
@@ -171,7 +172,11 @@ export function createExecutor(d: Deps): Executor {
   // write whose account was removed (or replaced by another under the name `default`) is not sent as another.
   const accountGone = async (r: Row): Promise<string | undefined> => {
     if (!r.account) return undefined;
-    const cred = await d.creds.get(r.connection, r.account).catch(() => undefined);
+    // An outage here is the answer: throw it so the write stops after this one refresh sequence, not a second one.
+    const cred = await d.creds.get(r.connection, r.account).catch((err: unknown) => {
+      if (err instanceof SignInUnavailable) throw err;
+      return undefined;
+    });
     return cred && cred.account !== r.account ? `${r.connection} no longer holds the account ${r.account} this write was filed under` : undefined;
   };
 
@@ -348,7 +353,16 @@ export function createExecutor(d: Deps): Executor {
       if (minted.app !== filedAs) return failed(`${r.connection}'s App was replaced since this write was filed, so nothing was sent: ask for it again`);
       headers = { authorization: `Bearer ${minted.token}` };
     } else if (auth !== "none") {
-      const have = "path_token" in auth ? (await d.creds.get(r.connection, r.account ?? undefined).catch(() => undefined))?.value : await d.credentials.headers({ connection: r.connection, account: r.account ?? "default" }).catch(() => undefined);
+      // An outage reads as the vendor's sentence; only a missing sign-in sends the owner to reconnect.
+      let outage: SignInUnavailable | undefined;
+      const note = (err: unknown) => {
+        if (err instanceof SignInUnavailable) outage = err;
+        return undefined;
+      };
+      const have = "path_token" in auth
+        ? (await d.creds.get(r.connection, r.account ?? undefined).catch(note))?.value
+        : await d.credentials.headers({ connection: r.connection, account: r.account ?? "default" }).catch(note);
+      if (outage) return failed(outage.message);
       if (!have) return failed(`${r.connection} has no credential for account ${r.account ?? "default"}: connect it in Settings → Connections`);
       if (typeof have === "string") token = have;
       else headers = have;
@@ -498,7 +512,13 @@ export function createExecutor(d: Deps): Executor {
       if (!o) return failed(`no loaded module serves ${r.connection}`);
       // A setup action runs only as the owner's own press (an owner write), whoever else filed it.
       if (ownerOnly(o.m, r.connection, r.tool) && r.origin?.kind !== "owner") return failed(`${r.connection}.${r.tool} is the owner's own setup action`);
-      const bad = unsound(r) ?? (await accountGone(r));
+      let bad: string | undefined;
+      try {
+        bad = unsound(r) ?? (await accountGone(r));
+      } catch (err) {
+        if (err instanceof SignInUnavailable) return failed(err.message);
+        throw err;
+      }
       if (bad) return failed(bad);
       const call = { ws: w.ws, writeId: w.writeId, connection: r.connection, tool: r.tool, ...(r.account ? { account: r.account } : {}), args: r.args, ...(r.rendered !== null ? { rendered: r.rendered } : {}), effectKey: r.effect_key };
       switch (o.c.transport.kind) {
