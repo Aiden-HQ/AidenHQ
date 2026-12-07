@@ -200,6 +200,7 @@ agents:
     title: Sets up code review when the owner asks, starts one-off reviews and answers questions on its reviews.
     description: "Code review's agent: watches repos and sets which combos (engine, model, effort) review them when the owner asks the chief of staff (one reviewed settings change), runs a one-off review of a PR link or a whole repository and answers `aiden` questions on its reviews (the module posts each review itself). It never reviews code itself: the review runs in the code-review check's box."
     reports_to: chief-of-staff
+    web_search: disabled
     teammate:
       job: PR reviewer
       sample: "PR #812: 2 findings, one real bug. Fix suggested."

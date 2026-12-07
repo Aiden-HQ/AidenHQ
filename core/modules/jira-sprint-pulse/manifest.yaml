@@ -28,7 +28,7 @@ routines:
     title: Jira sprint pulse
     agent: assistant
     schedules:
-      - schedule: every weekday at 9:30
+      - schedule: "30 9 * * 1-5"
     description: |
       Today is {{date}}, now {{timestamp}}. Report the Jira issues that are blocked or slipping in the owner's projects. You read only.
       Project keys: ${settings.jira_sprint_pulse_projects} (empty: find them with `searchJiraIssuesUsingJql` on `assignee = currentUser() OR reporter = currentUser() ORDER BY updated DESC`, at most 20, and take their projects).

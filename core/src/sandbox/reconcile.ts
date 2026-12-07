@@ -23,7 +23,7 @@ import { resultHash, signReceipt, type Receipt } from "./receipts.ts";
 // NOTIFY only wake it; the row is the record [R:core.sandbox-one-record]. One kernel holds it at a time (an advisory
 // lock per pass); every row state has this as its next mover and `deadline_at` or the queue expiry as its deadline.
 
-export type ReconcileDeps = {
+type ReconcileDeps = {
   launcher: LauncherClient;
   engine: Engine;
   // The box's one credential, bound to the sandbox and generation.
@@ -47,7 +47,7 @@ export type ReconcileDeps = {
   planSignedOut?(ws: WorkspaceId, startedAt: number): Promise<void>;
 };
 
-export const SESSION_LIMITS: Limits = { memoryMb: 8192, cpus: 4, pids: 4096 };
+const SESSION_LIMITS: Limits = { memoryMb: 8192, cpus: 4, pids: 4096 };
 const LOCK = "select pg_try_advisory_lock(hashtext('sandbox-reconciler')) as ok";
 const UNLOCK = "select pg_advisory_unlock(hashtext('sandbox-reconciler'))";
 const RECORD_DAYS = 62;

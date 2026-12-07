@@ -265,7 +265,7 @@ test("oversized reply is cut, never passed whole; a trusted connection's results
   v.state.answer = () => ({ result: v.text(big) });
   const { result } = await call(w, agent, { connection: "exmail", tool: "search", args: { query: "all" } });
   expect(result).toEqual({ kind: "ok", result: oversized("exmail", "search", big.length) });
-  expect(await w.q("select connection, fenced from core.tools where workspace_id = $1 and tool = 'search' order by connection", [w.ws])).toEqual([
+  expect(await w.q("select connection, fenced from core.tools where workspace_id = $1 and tool = 'search' and connection like 'ex%' order by connection", [w.ws])).toEqual([
     { connection: "exmail", fenced: true },
     { connection: "exnotes", fenced: false },
   ]);

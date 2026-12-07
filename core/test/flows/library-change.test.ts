@@ -12,7 +12,7 @@ test("a skill, the skill list and a routine make a manifest the module checks ac
   const built = applyLibrary(undefined, caller, args([
     { kind: "skill", name: "owner-taste", text: SKILL },
     { kind: "skills", add: ["library.owner-taste"] },
-    { kind: "routine_def", key: "taste-review", routine: { title: "Taste review", description: "Read the taste skill and report.", schedules: [{ schedule: "every weekday at 9:00" }] } },
+    { kind: "routine_def", key: "taste-review", routine: { title: "Taste review", description: "Read the taste skill and report.", schedules: [{ schedule: "0 9 * * 1-5" }] } },
   ]));
   if ("kind" in built) throw new Error(built.why);
   expect(Object.keys(built.files).sort()).toEqual(["manifest.yaml", "skills/owner-taste/SKILL.md"]);

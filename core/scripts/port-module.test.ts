@@ -250,6 +250,7 @@ contributes:
     expect(get(m, "migrations")).toBe(true);
     expect(get(m, "agents", "bot")).toEqual({ name: "Bot", effort: "high", connections: { vendor: "read" } });
     expect(get(m, "routines", "daily", "concurrency")).toBe("skip_if_active");
+    expect(get(m, "routines", "daily", "schedules", 0, "schedule")).toBe(`${PORT_TODO} write "every weekday at 8:00" as a five-field cron line (minute hour day month weekday)`);
     expect(get(m, "routines", "hook", "webhook")).toContain(PORT_TODO);
     expect(get(m, "prompts", 0)).toEqual({ id: "p1", file: "prompts/p1.md", when: { tools: [expect.stringContaining(PORT_TODO)] } });
     expect(get(m, "subscribes", "vendor?")).toEqual({ handler: "on_vendor", filter: { kind: ["vendor.event"], resource: { setting: "repos", path: "repos[].repo" } } });
@@ -311,6 +312,24 @@ routines:
     const digest = portModule({ root, module: "digest" });
     expect(get(manifestOf(root, "digest"), "uses")).toEqual({ glean: ["search"], core: ["notify", "task_list"] });
     expect(digest.findings.map((f) => f.message)).toContainEqual(expect.stringContaining("paperclip_tasks.task_files has no core tool"));
+  });
+
+  test("an agent's web_search: disabled is its opt-out of the web, and cached or live is the default", () => {
+    const root = checkout({
+      web: `
+name: web
+description: Agents with and without the web.
+agents:
+  closed: { name: Closed, web_search: disabled }
+  cached: { name: Cached, web_search: cached }
+  live: { name: Live, web_search: live }
+`,
+    });
+    expect(portModule({ root, module: "web" }).status).toBe("written");
+    const m = manifestOf(root, "web");
+    expect(get(m, "agents", "closed", "web_search")).toBe("disabled");
+    expect(get(m, "agents", "cached", "web_search")).toBeUndefined();
+    expect(get(m, "agents", "live", "web_search")).toBeUndefined();
   });
 
   test("owner review keeps a setting-switched send and a plain owner list", () => {

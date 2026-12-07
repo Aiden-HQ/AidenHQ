@@ -5,6 +5,7 @@ import { z } from "zod";
 import { CLAUDE_MODELS, CLAUDE_OUTPUT_MAX, type ClaudeRun } from "../../../launcher/protocol.ts";
 import { ModelErrorKind, type CatalogModel, type Classified, type Log, type Picks, type Provider, type RequestBody } from "../types.ts";
 import { finalStreamer, outputItems, readAnswer, userContent, type Answer, type Ask, type Block } from "./claude-envelope.ts";
+import { errText } from "../../kinds/index.ts";
 
 // Trust boundary: the plan login stays inside the claude box; nothing here reads, copies or forwards it.
 
@@ -211,6 +212,8 @@ export function askOf(body: RequestBody): { ask: Ask; shape: Shape } {
   const model = b.success ? b.data.model : String(body["model"]);
   const m = MODELS.find((x) => x.id === model);
   if (!b.success || !m) throw new ClaudeError("refused", `Claude on a plan runs ${MODELS.map((x) => x.id).join(", ")}, not ${model}`);
+  // The Claude box answers through the CLI with no hosted search: a search asked of it is refused, never answered from memory.
+  if ((b.data.tools ?? []).some((t) => z.looseObject({ type: z.literal("web_search") }).safeParse(t).success)) throw new ClaudeError("refused", "Claude on a plan has no web search here: choose OpenRouter or ChatGPT as the model provider for web.search");
   const tools = (b.data.tools ?? []).flatMap((t) => {
     const d = ToolDef.safeParse(t);
     return d.success && d.data.type === "function" ? [{ name: d.data.name, description: d.data.description ?? "", parameters: d.data.parameters }] : [];
@@ -384,7 +387,7 @@ export function createClaude(o: ClaudePorts): Provider {
             close();
             return;
           }
-          const err = e instanceof ClaudeError ? e : new ClaudeError("transient", `Claude: ${e instanceof Error ? e.message : String(e)}`);
+          const err = e instanceof ClaudeError ? e : new ClaudeError("transient", `Claude: ${errText(e)}`);
           // Only a confirmed refusal (a plan limit, a sign-in, a refused model, a run that never started) answers as one; any
           // other failure may have reached Anthropic, so it fails in-band and the hold stays.
           if (!opened && (err.kind !== "transient" || err.down)) {

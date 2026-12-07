@@ -9,13 +9,13 @@ import type { ContextDeps } from "./context.ts";
 import { createReviewer } from "./review.ts";
 import type { IsolatedRun } from "./pdf.ts";
 import { createStream, type StreamBus } from "./stream.ts";
-import type { AppRequestPort, SetupGuidePort } from "./core-kit.ts";
+import type { AppRequestPort, PageFetch, SetupGuidePort } from "./core-kit.ts";
 import { coreTools, type BilledCall } from "./tools.ts";
 
 // What the context reads from the module host, when the core runs one: the loaded modules and their skills.
 export type HostPorts = Pick<ContextDeps, "modules" | "skills"> & { appRequest?: AppRequestPort; setupGuide?: SetupGuidePort };
 
-export type LoopDeps = Omit<ContextDeps, "coreTools"> & {
+type LoopDeps = Omit<ContextDeps, "coreTools"> & {
   models: Models;
   // A third of the engine's lease: long model and tool calls heartbeat at this pace.
   heartbeatMs: number;
@@ -24,6 +24,8 @@ export type LoopDeps = Omit<ContextDeps, "coreTools"> & {
   stream?: StreamBus;
   // Where untrusted attachments are parsed (the module host's sandbox); without it a PDF reads as having no text.
   isolated?: IsolatedRun;
+  // How `web.fetch` reaches the public web (the module host's net policy); without it no page is read.
+  fetchPage?: PageFetch;
 };
 
 /** One loop for every non-coding agent and owner chat; `build` binds it to the core's store and billing, and to the

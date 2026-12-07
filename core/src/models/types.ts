@@ -35,6 +35,8 @@ export type TurnRequest = {
   affinity: string;
   /** 0 means up to the model's ceiling; `estimateUsd` returns the bound to send. */
   maxOutput: number;
+  /** The provider's own hosted web search may run in this call (the `web.search` tool), billed with it. */
+  web?: boolean;
 };
 
 const ItemSchema = z.record(z.string(), z.unknown());

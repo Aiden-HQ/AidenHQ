@@ -34,7 +34,7 @@ routines:
     title: Calendar guard
     agent: assistant
     schedules:
-      - schedule: every weekday at 7:00
+      - schedule: "0 7 * * 1-5"
     description: |
       Today is {{date}}, now {{timestamp}}. Check the owner's calendar for the next ${settings.calendar_guard_days_ahead} working days. You read only: no event is moved, declined or edited.
 

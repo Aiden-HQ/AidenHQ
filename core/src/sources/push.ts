@@ -2,7 +2,7 @@ import { Envelope, WebhookResult, type Json } from "@aidenhq/core-sdk";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import type { Http } from "../http/index.ts";
-import { refuse, WorkspaceId, type Refusal, type SourceKey } from "../kinds/index.ts";
+import { errText, type Refusal, refuse, type SourceKey, WorkspaceId } from "../kinds/index.ts";
 import { CHUNK, commitPage, disposition, type Guard } from "./commit.ts";
 import { writesOf, type LoadedSource, type SourcesDeps, type SourceWebhook } from "./pass.ts";
 import type { Vault } from "./schema.ts";
@@ -24,7 +24,6 @@ const SLACK_TOLERANCE_S = 300;
 // Request headers never handed to module code.
 const PRIVATE_HEADERS = new Set(["authorization", "proxy-authorization", "cookie"]);
 
-const errText = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 500);
 
 async function refused(deps: Pick<PushDeps, "store">, ws: WorkspaceId, source: string, why: "signature" | "installation" | "account", detail: Record<string, Json>) {
   await deps.store.tx((tx) => disposition(tx, ws, source, { outcome: "refused", why, detail }, { kind: "source" }));
@@ -48,7 +47,7 @@ export async function push(deps: PushDeps, ws: WorkspaceId, key: { source: strin
   try {
     raw = await deps.calls.webhook(src, env.data, WEBHOOK_MS);
   } catch (err) {
-    return refuse("failed", `the module's webhook failed: ${errText(err)}`);
+    return refuse("failed", `the module's webhook failed: ${errText(err).slice(0, 500)}`);
   }
   const answer = WebhookResult.safeParse(raw);
   if (!answer.success) return refuse("failed", `the module's webhook answered something that is not a delivery: ${answer.error.issues[0]?.message ?? "invalid"}`);
@@ -81,7 +80,7 @@ export async function push(deps: PushDeps, ws: WorkspaceId, key: { source: strin
       if (last) break;
     }
   } catch (err) {
-    return refuse("failed", `the page did not commit: ${errText(err)}`);
+    return refuse("failed", `the page did not commit: ${errText(err).slice(0, 500)}`);
   }
   return { committed: true };
 }
@@ -143,7 +142,7 @@ function envelopeOf(wh: SourceWebhook, raw: Buffer, headers: Headers): Parsed {
   }
 }
 
-export type WebhookDeps = PushDeps & { ws: WorkspaceId; vault: Pick<Vault, "get">; loaded(): LoadedSource[] };
+type WebhookDeps = PushDeps & { ws: WorkspaceId; vault: Pick<Vault, "get">; loaded(): LoadedSource[] };
 
 // One verified route per source that declares a webhook: its manifest path, or `/hooks/<source>/<account>`. The
 // signature is checked over the raw bytes with the module's vault secret before anything is parsed or module code runs;
@@ -221,11 +220,11 @@ export function startListeners(deps: PushDeps & { loaded(): LoadedSource[] }, o:
       .then(
         () => undefined,
         (err: unknown) => {
-          if (!h.ctrl.signal.aborted) console.error(`sources: listen of ${h.src.decl.name}/${h.account} ended`, errText(err));
+          if (!h.ctrl.signal.aborted) console.error(`sources: listen of ${h.src.decl.name}/${h.account} ended`, errText(err).slice(0, 500));
         },
       )
       .then(() => lose(k, entry))
-      .catch((err: unknown) => console.error(`sources: releasing the lease of ${h.src.decl.name}/${h.account} failed`, errText(err)));
+      .catch((err: unknown) => console.error(`sources: releasing the lease of ${h.src.decl.name}/${h.account} failed`, errText(err).slice(0, 500)));
   };
 
   const tick = async () => {
@@ -274,7 +273,7 @@ export function startListeners(deps: PushDeps & { loaded(): LoadedSource[] }, o:
     chain = p.catch(() => undefined);
     return p;
   };
-  const timer = setInterval(() => void pass().catch((err: unknown) => console.error("sources: the lease keeper failed", errText(err))), RENEW_MS);
+  const timer = setInterval(() => void pass().catch((err: unknown) => console.error("sources: the lease keeper failed", errText(err).slice(0, 500))), RENEW_MS);
   return {
     holder,
     pass,

@@ -1,4 +1,5 @@
 import { DESTRUCTIVE_NAME, PORT_TODO } from "@aidenhq/core-sdk";
+import { cronProblem } from "../src/schedule/index.ts";
 
 // The pure half of the port codemod: one legacy `module.yaml` (parsed) in, a protocol 2 manifest object, the files to
 // copy and a list of findings out. Nothing is dropped silently: a legacy key either maps, retires with its reason (a
@@ -58,11 +59,10 @@ const AGENT_DROPPED: Record<string, string> = {
   isolation: "the grant ceiling follows the module's tier (3a Task 7b); code_session needs a code grant (phase 6)",
   chat: "the chat lane is retired: the loop answers directly (phase 2)",
   delegate_to: "delegation is core task_create plus assign: restrict it with grants",
-  web_search: "the web search tool is granted through connections",
   jobcaps: "retired with the phase 1 trust model",
   roles: "roles become writer-tool grants (phase 5 Decision 6)",
 };
-const AGENT_KEYS = new Set([...AGENT_KEEP, "reasoning_effort", ...Object.keys(AGENT_DROPPED)]);
+const AGENT_KEYS = new Set([...AGENT_KEEP, "reasoning_effort", "web_search", ...Object.keys(AGENT_DROPPED)]);
 const ROUTINE_KEYS = new Set(["title", "agent", "schedules", "description", "concurrency", "wake", "event", "needs", "when", "after_setup", "after_connect", "trial", "status", "webhook", "model"]);
 const CONNECTION_KEYS = new Set(["setup", "guide", "url", "auth", "tools", "returns", "model_as_caller", "events", "tool_timeout_sec", "health_probes", "upstream"]);
 const TOOL_KEYS = new Set(["read", "write", "destructive", "named", "app", "unreviewed", "signed", "owner"]);
@@ -551,6 +551,9 @@ function mapAgents(L: Obj, f: Findings, out: Obj, assets: string[]): void {
     f.closed(["agents", key], a, AGENT_KEYS);
     const copy = pick(a, AGENT_KEEP);
     if (a.reasoning_effort !== undefined) copy.effort = a.reasoning_effort;
+    // Legacy `web_search: disabled` is the agent's opt-out of the web (model-tools' default grant); `cached` and `live` are the default.
+    if (a.web_search === "disabled") copy.web_search = "disabled";
+    else if (a.web_search !== undefined && a.web_search !== "cached" && a.web_search !== "live") f.note(["agents", key, "web_search"], `web_search ${String(a.web_search)} is not disabled, cached or live`, "write web_search: disabled to keep the web off, or drop it");
     // A legacy agent's `models` is the allow-list of model ids it may be run with, not the per-provider picks the loader stores
     // from `models` (core/models AgentModels); copying it would make the loader read a list as picks. Drop it with a note.
     if (Array.isArray(a.models)) {
@@ -574,6 +577,9 @@ function mapRoutines(L: Obj, f: Findings, out: Obj): void {
     if (!isObj(r)) continue;
     f.closed(["routines", key], r, ROUTINE_KEYS);
     const copy: Obj = { ...r };
+    // A schedule is a cron line: a legacy one in words is left for a person to write as cron.
+    if (Array.isArray(r.schedules))
+      copy.schedules = r.schedules.map((s) => (isObj(s) && typeof s.schedule === "string" && cronProblem(s.schedule) ? { ...s, schedule: todo(`write "${s.schedule}" as a five-field cron line (minute hour day month weekday)`) } : s));
     if (r.webhook !== undefined) {
       copy.webhook = todo(`declare the webhook as a source and replace this routine's webhook with an event`);
     }
