@@ -614,7 +614,7 @@ export const ConnectionTile = z.object({
   accounts: z.array(ConnAccount).nullable(),
   connectedAt: z.string().nullable(),
   lastOkAt: z.string().nullable(),
-  signin: z.object({ id: z.string(), mode: z.enum(["redirect", "device", "qr", "none"]), offer: z.boolean() }).nullable(),
+  signin: z.object({ id: z.string(), mode: z.enum(["redirect", "device", "qr", "none"]), offer: z.boolean(), phone: z.boolean() }).nullable(),
   setup: z.object({ flow: z.string(), done: z.boolean() }).nullable(),
   /** The "Ingest everything" toggle (phase 4 reads it). */
   bulkIngest: z.boolean(),
@@ -628,12 +628,19 @@ export const Connections = z.object({
   organisations: z.array(z.object({ id: z.string(), name: z.string() })),
   model: z.object({ active: z.string(), providers: z.array(ProviderTile) }),
 });
-export const ConnectInput = z.object({ account: z.string().max(200).optional(), returnTo: z.string().max(500).default("/") });
+/** `phone`: link an adapter by a code typed in the vendor's app for this number, instead of a QR code. */
+export const ConnectInput = z.object({ account: z.string().max(200).optional(), returnTo: z.string().max(500).default("/"), phone: z.string().max(20).optional() });
+/** What the owner does next to link their own account: scan `value` as a QR code, type `value` in the vendor's app, or give the password (`label`, `hint`). */
+export const PairStep = z.object({ kind: z.enum(["qr", "code", "password_needed"]), value: z.string().optional(), label: z.string().optional(), hint: z.string().optional() });
 export const ConnectStarted = z.union([
   z.object({ url: z.string(), paste: z.literal("code").optional() }),
   z.object({ device: z.object({ code: z.string(), verifyUrl: z.string(), expiresAt: z.number().optional() }) }),
-  z.object({ qr: z.string() }),
+  // `expiresAt` (epoch ms) the step stays good; `interval` seconds between reads of `GET /api/connections/:id/pair`.
+  z.object({ pair: PairStep.extend({ expiresAt: z.number().optional(), interval: z.number().optional() }) }),
 ]);
+/** A pairing in progress: waiting (its current step: a QR code refreshes, a wrong password asks again with `why`), linked, or failed. */
+export const PairState = z.object({ state: z.enum(["waiting", "linked", "failed"]), step: PairStep.optional(), account: z.string().optional(), why: z.string().optional() });
+export const PairSubmit = z.object({ value: z.string().min(1).max(256) });
 /** `code`: what the vendor showed after sign-in (Claude's paste-back). */
 export const ConnectionTestInput = z.object({ code: z.string().max(4096).optional() });
 export const ConnectionTested = z.object({ state: z.enum(["pending", "connected", "checked"]), status: z.string().optional(), account: z.string().optional(), problem: z.string().nullable().optional() });

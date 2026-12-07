@@ -106,7 +106,7 @@ test("every write tool the server registers is in the guarded table, and none ru
   const c = await w.client();
   const { tools } = await c.listTools();
   const others = ["whatsapp_owner", "whatsapp_list_chats", "whatsapp_read_chat", "whatsapp_search", "whatsapp_get_message", "whatsapp_chat_info", "whatsapp_notices", STATUS_TOOL, "aidenhq_account"];
-  const writes = tools.map((t) => t.name).filter((n) => !others.includes(n) && !n.startsWith("whatsapp_signin_") && n !== "whatsapp_disconnect");
+  const writes = tools.map((t) => t.name).filter((n) => !others.includes(n) && !n.startsWith("aidenhq_pair_") && n !== "aidenhq_unpair");
   expect(writes.sort()).toEqual(["send_notice", "whatsapp_delete_own", "whatsapp_edit_own", "whatsapp_forward", "whatsapp_react", "whatsapp_reply", "whatsapp_send"]);
   const args: Record<string, Record<string, unknown>> = {
     send_notice: { text: "x" },
