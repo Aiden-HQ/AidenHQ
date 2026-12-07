@@ -38,14 +38,14 @@ test("a key the owner types is stored masked at every entry point", async () => 
   expect(`${row.title} ${row.body}`).not.toContain(KEY);
   expect(row.body).toContain(MASK);
 
-  const entries: [string, Promise<{ status: number }>][] = [
-    ["comment", x.call("POST", "/api/tasks/:id/comments", { params: { id: task }, input: { body: `c ${KEY}` } })],
-    ["aside", x.call("POST", "/api/tasks/:id/aside", { params: { id: task }, input: { text: `a ${KEY}` } })],
-    ["not-right", x.call("POST", "/api/tasks/:id/not-right", { params: { id: task }, input: { text: `n ${KEY}` } })],
-    ["agent chat", x.call("POST", "/api/agents/:key/chat", { params: { key: "chief-of-staff" }, input: { body: `m ${KEY}` } })],
-    ["assign note", x.call("POST", "/api/tasks/:id/assign", { params: { id: task }, input: { to: "me", note: `h ${KEY}` } })],
+  const entries: [string, () => Promise<{ status: number }>][] = [
+    ["comment", () => x.call("POST", "/api/tasks/:id/comments", { params: { id: task }, input: { body: `c ${KEY}` } })],
+    ["aside", () => x.call("POST", "/api/tasks/:id/aside", { params: { id: task }, input: { text: `a ${KEY}` } })],
+    ["not-right", () => x.call("POST", "/api/tasks/:id/not-right", { params: { id: task }, input: { text: `n ${KEY}` } })],
+    ["agent chat", () => x.call("POST", "/api/agents/:key/chat", { params: { key: "chief-of-staff" }, input: { body: `m ${KEY}` } })],
+    ["assign note", () => x.call("POST", "/api/tasks/:id/assign", { params: { id: task }, input: { to: "me", note: `h ${KEY}` } })],
   ];
-  for (const [name, p] of entries) expect([name, (await p).status]).toEqual([name, 200]);
+  for (const [name, p] of entries) expect([name, (await p()).status]).toEqual([name, 200]);
   const chat = await x.call("POST", "/api/chats", { input: { text: `${"x".repeat(100)} ${KEY}` } });
   expect(chat.status).toBe(200);
 
