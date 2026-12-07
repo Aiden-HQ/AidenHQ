@@ -45,7 +45,7 @@ export type Google = {
   readPost<S extends z.ZodType>(schema: S, url: string, body: unknown): Promise<z.infer<S>>;
 };
 
-export function client(ctx: HostApi, api: Api): Google {
+export function client(ctx: Pick<HostApi, "http">, api: Api): Google {
   const call = async (url: string, method: "GET" | "POST", body?: unknown, extra: Record<string, string> = {}) => {
     const res = await ctx.http.fetch({ url, method, credential: true, headers: { accept: "application/json", ...extra, ...(body === undefined ? {} : { "content-type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     if (res.status < 200 || res.status > 299) throw problem(res.status, res.body);

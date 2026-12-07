@@ -155,18 +155,3 @@ test("a rollback to an earlier contract gets a fresh run, never the completed on
   expect(moved.map(([old]) => old)).toEqual([a, b]);
   expect(new Set(moved.map(([, s]) => s)).size).toBe(2);
 });
-
-test("wake latency (printed, not asserted)", async () => {
-  const d = await db();
-  let started = Promise.withResolvers<number>();
-  const engine = await engineOn(d.store, { lat: handler({ contract: 1, input: z.object({}), run: async () => started.resolve(performance.now()) }) });
-  const samples: number[] = [];
-  for (let i = 0; i < 200; i++) {
-    started = Promise.withResolvers<number>();
-    await d.store.tx((tx) => engine.spawn(tx, spec("lat", `lat:${i}`)));
-    const committed = performance.now();
-    samples.push(Math.max(0, (await started.promise) - committed));
-  }
-  samples.sort((a, b) => a - b);
-  console.log(`wake latency commit -> first step: p50 ${samples[100]?.toFixed(1)} ms, p95 ${samples[190]?.toFixed(1)} ms`);
-}, 60_000);

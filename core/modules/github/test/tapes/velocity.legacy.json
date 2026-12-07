@@ -1,0 +1,523 @@
+{
+ "tables": {
+  "users": {
+   "key": [
+    "user_id"
+   ],
+   "rows": [
+    {
+     "user_id": "11",
+     "handle": "dev",
+     "is_bot": false
+    },
+    {
+     "user_id": "13",
+     "handle": "lead",
+     "is_bot": false
+    },
+    {
+     "user_id": "14",
+     "handle": "review-bot[bot]",
+     "is_bot": true
+    }
+   ]
+  },
+  "pr_stat": {
+   "key": [
+    "repo",
+    "pr_number"
+   ],
+   "rows": [
+    {
+     "repo": "o/r",
+     "pr_number": 5,
+     "url": "https://github.com/o/r/pull/5",
+     "title": "Speed up the cache",
+     "labels": [
+      "backend",
+      "perf"
+     ],
+     "author": "dev",
+     "state": "merged",
+     "draft": false,
+     "created_at_src": "2026-11-26T09:00:00Z",
+     "merged_at": "2026-11-28T11:00:00Z",
+     "closed_at": "2026-11-28T11:00:00Z",
+     "merged_by": "lead",
+     "additions": 120,
+     "deletions": 30,
+     "changed_files": 3,
+     "commit_count": 4,
+     "first_commit_authored_at": "2026-11-25T18:00:00Z",
+     "first_commit_committed_at": "2026-11-25T18:05:00Z",
+     "head_sha": "1111111111111111111111111111111111111111",
+     "base_ref": "main",
+     "merge_commit_sha": "2222222222222222222222222222222222222222",
+     "source_updated_at": "2026-11-28T12:00:00Z",
+     "author_type": "User",
+     "ai_tools": [
+      "claude"
+     ]
+    },
+    {
+     "repo": "o/r",
+     "pr_number": 6,
+     "url": "https://github.com/o/r/pull/6",
+     "title": "Draft idea",
+     "labels": [],
+     "author": "ci-bot[bot]",
+     "state": "open",
+     "draft": true,
+     "created_at_src": "2026-11-29T09:00:00Z",
+     "merged_at": null,
+     "closed_at": null,
+     "merged_by": null,
+     "additions": 1,
+     "deletions": 0,
+     "changed_files": 1,
+     "commit_count": 1,
+     "first_commit_authored_at": "2026-11-29T08:00:00Z",
+     "first_commit_committed_at": "2026-11-29T08:00:00Z",
+     "head_sha": "3333333333333333333333333333333333333333",
+     "base_ref": "main",
+     "merge_commit_sha": null,
+     "source_updated_at": "2026-11-29T09:30:00Z",
+     "author_type": "Bot",
+     "ai_tools": []
+    }
+   ]
+  },
+  "pr_review": {
+   "key": [
+    "repo",
+    "review_id"
+   ],
+   "rows": [
+    {
+     "repo": "o/r",
+     "pr_number": 5,
+     "review_id": "PRR_1",
+     "reviewer": "lead",
+     "state": "approved",
+     "submitted_at": "2026-11-27T09:00:00Z",
+     "commit_sha": "1111111111111111111111111111111111111111"
+    },
+    {
+     "repo": "o/r",
+     "pr_number": 5,
+     "review_id": "PRR_3",
+     "reviewer": "review-bot[bot]",
+     "state": "commented",
+     "submitted_at": "2026-11-27T10:00:00Z",
+     "commit_sha": null
+    }
+   ]
+  },
+  "pr_event": {
+   "key": [
+    "repo",
+    "event_id"
+   ],
+   "rows": [
+    {
+     "repo": "o/r",
+     "pr_number": 5,
+     "event_id": "RRE_1",
+     "kind": "review_requested",
+     "actor": "dev",
+     "subject": "lead",
+     "at": "2026-11-27T11:00:00Z"
+    },
+    {
+     "repo": "o/r",
+     "pr_number": 5,
+     "event_id": "RRE_2",
+     "kind": "review_requested",
+     "actor": "dev",
+     "subject": "core",
+     "at": "2026-11-27T11:00:00Z"
+    },
+    {
+     "repo": "o/r",
+     "pr_number": 5,
+     "event_id": "RFR_1",
+     "kind": "ready_for_review",
+     "actor": "dev",
+     "subject": null,
+     "at": "2026-11-27T11:00:00Z"
+    },
+    {
+     "repo": "o/r",
+     "pr_number": 5,
+     "event_id": "ME_1",
+     "kind": "merged",
+     "actor": "dev",
+     "subject": null,
+     "at": "2026-11-27T11:00:00Z"
+    },
+    {
+     "repo": "o/r",
+     "pr_number": 5,
+     "event_id": "CE_1",
+     "kind": "closed",
+     "actor": "dev",
+     "subject": null,
+     "at": "2026-11-27T11:00:00Z"
+    },
+    {
+     "repo": "o/r",
+     "pr_number": 5,
+     "event_id": "HRF_1",
+     "kind": "head_ref_force_pushed",
+     "actor": "dev",
+     "subject": "1111111111111111111111111111111111111111",
+     "at": "2026-11-27T11:00:00Z"
+    },
+    {
+     "repo": "o/r",
+     "pr_number": 5,
+     "event_id": "LE_1",
+     "kind": "labeled",
+     "actor": "dev",
+     "subject": "perf",
+     "at": "2026-11-27T11:00:00Z"
+    },
+    {
+     "repo": "o/r",
+     "pr_number": 5,
+     "event_id": "RDE_1",
+     "kind": "review_dismissed",
+     "actor": "dev",
+     "subject": "lead",
+     "at": "2026-11-27T11:00:00Z"
+    },
+    {
+     "repo": "o/r",
+     "pr_number": 5,
+     "event_id": "BRC_1",
+     "kind": "base_ref_changed",
+     "actor": "dev",
+     "subject": "dev->main",
+     "at": "2026-11-27T11:00:00Z"
+    },
+    {
+     "repo": "o/r",
+     "pr_number": 5,
+     "event_id": "AE_1",
+     "kind": "assigned",
+     "actor": "dev",
+     "subject": "lead",
+     "at": "2026-11-27T11:00:00Z"
+    }
+   ]
+  },
+  "pr_comment": {
+   "key": [
+    "repo",
+    "comment_id"
+   ],
+   "rows": [
+    {
+     "repo": "o/r",
+     "pr_number": 5,
+     "comment_id": "IC_1",
+     "kind": "issue",
+     "review_id": null,
+     "author": "dev",
+     "author_type": "User",
+     "path": null,
+     "in_reply_to": null,
+     "thread_id": null,
+     "created_at_src": "2026-11-27T12:00:00Z"
+    },
+    {
+     "repo": "o/r",
+     "pr_number": 5,
+     "comment_id": "IC_2",
+     "kind": "issue",
+     "review_id": null,
+     "author": "dependabot[bot]",
+     "author_type": "Bot",
+     "path": null,
+     "in_reply_to": null,
+     "thread_id": null,
+     "created_at_src": "2026-11-27T13:00:00Z"
+    },
+    {
+     "repo": "o/r",
+     "pr_number": 5,
+     "comment_id": "RC_1",
+     "kind": "review",
+     "review_id": "PRR_1",
+     "author": "lead",
+     "author_type": "User",
+     "path": "src/cache.ts",
+     "in_reply_to": null,
+     "thread_id": "PRT_1",
+     "created_at_src": "2026-11-27T09:30:00Z"
+    },
+    {
+     "repo": "o/r",
+     "pr_number": 5,
+     "comment_id": "RC_2",
+     "kind": "review",
+     "review_id": null,
+     "author": "dev",
+     "author_type": "User",
+     "path": "src/cache.ts",
+     "in_reply_to": "RC_1",
+     "thread_id": "PRT_1",
+     "created_at_src": "2026-11-27T09:45:00Z"
+    }
+   ]
+  },
+  "pr_thread": {
+   "key": [
+    "repo",
+    "thread_id"
+   ],
+   "rows": [
+    {
+     "repo": "o/r",
+     "pr_number": 5,
+     "thread_id": "PRT_1",
+     "is_resolved": true,
+     "resolved_by": "dev",
+     "is_outdated": false,
+     "path": "src/cache.ts",
+     "comment_count": 12
+    },
+    {
+     "repo": "o/r",
+     "pr_number": 5,
+     "thread_id": "PRT_2",
+     "is_resolved": false,
+     "resolved_by": null,
+     "is_outdated": true,
+     "path": null,
+     "comment_count": 0
+    }
+   ]
+  },
+  "pr_file": {
+   "key": [
+    "repo",
+    "pr_number",
+    "path"
+   ],
+   "rows": [
+    {
+     "repo": "o/r",
+     "pr_number": 5,
+     "path": "src/cache.ts",
+     "additions": 100,
+     "deletions": 20,
+     "status": "modified",
+     "previous_path": null,
+     "head_sha": "1111111111111111111111111111111111111111"
+    },
+    {
+     "repo": "o/r",
+     "pr_number": 5,
+     "path": "src/new.ts",
+     "additions": 20,
+     "deletions": 0,
+     "status": "added",
+     "previous_path": null,
+     "head_sha": "1111111111111111111111111111111111111111"
+    },
+    {
+     "repo": "o/r",
+     "pr_number": 5,
+     "path": "src/renamed.ts",
+     "additions": 0,
+     "deletions": 0,
+     "status": "renamed",
+     "previous_path": null,
+     "head_sha": "1111111111111111111111111111111111111111"
+    },
+    {
+     "repo": "o/r",
+     "pr_number": 5,
+     "path": "src/old.ts",
+     "additions": 0,
+     "deletions": 10,
+     "status": "removed",
+     "previous_path": null,
+     "head_sha": "1111111111111111111111111111111111111111"
+    },
+    {
+     "repo": "o/r",
+     "pr_number": 6,
+     "path": "README.md",
+     "additions": 1,
+     "deletions": 0,
+     "status": "added",
+     "previous_path": null,
+     "head_sha": "3333333333333333333333333333333333333333"
+    }
+   ]
+  },
+  "ci_check": {
+   "key": [
+    "repo",
+    "pr_number",
+    "head_sha",
+    "check_id"
+   ],
+   "rows": [
+    {
+     "repo": "o/r",
+     "head_sha": "1111111111111111111111111111111111111111",
+     "check_id": "run:CR_1",
+     "pr_number": 5,
+     "kind": "check_run",
+     "name": "build",
+     "app": "GitHub Actions",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-11-26T10:00:00Z",
+     "completed_at": "2026-11-26T10:05:00Z"
+    },
+    {
+     "repo": "o/r",
+     "head_sha": "1111111111111111111111111111111111111111",
+     "check_id": "run:CR_2",
+     "pr_number": 5,
+     "kind": "check_run",
+     "name": "lint",
+     "app": null,
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-11-26T10:00:00Z",
+     "completed_at": null
+    },
+    {
+     "repo": "o/r",
+     "head_sha": "1111111111111111111111111111111111111111",
+     "check_id": "status:ci/legacy",
+     "pr_number": 5,
+     "kind": "status",
+     "name": "ci/legacy",
+     "app": null,
+     "status": "pending",
+     "conclusion": "pending",
+     "started_at": null,
+     "completed_at": null
+    },
+    {
+     "repo": "o/r",
+     "head_sha": "1111111111111111111111111111111111111111",
+     "check_id": "status:ci/deploy",
+     "pr_number": 5,
+     "kind": "status",
+     "name": "ci/deploy",
+     "app": null,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": null,
+     "completed_at": "2026-11-26T10:30:00Z"
+    }
+   ]
+  },
+  "repo_commit": {
+   "key": [
+    "repo",
+    "sha"
+   ],
+   "rows": [
+    {
+     "repo": "o/r",
+     "sha": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+     "author_login": "dev",
+     "author_email": "dev@example.com",
+     "authored_at": "2026-11-28T09:00:00Z",
+     "committed_at": "2026-11-28T10:00:00Z",
+     "pr_number": 5,
+     "is_revert": false,
+     "message_line": "Fix cache",
+     "ai_tools": [
+      "copilot"
+     ],
+     "additions": 5,
+     "deletions": 2,
+     "changed_files": 1
+    },
+    {
+     "repo": "o/r",
+     "sha": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+     "author_login": null,
+     "author_email": null,
+     "authored_at": "2026-11-29T09:00:00Z",
+     "committed_at": "2026-11-29T09:00:00Z",
+     "pr_number": null,
+     "is_revert": true,
+     "message_line": "Revert \"Fix cache\"",
+     "ai_tools": [],
+     "additions": 2,
+     "deletions": 5,
+     "changed_files": null
+    }
+   ]
+  },
+  "gh_release": {
+   "key": [
+    "repo",
+    "release_id"
+   ],
+   "rows": [
+    {
+     "repo": "o/r",
+     "release_id": "RE_2",
+     "tag": "v1.1.0",
+     "name": null,
+     "draft": true,
+     "prerelease": false,
+     "target_sha": null,
+     "created_at_src": "2026-11-29T10:00:00Z",
+     "published_at": null,
+     "url": "https://github.com/o/r/releases/tag/untagged"
+    },
+    {
+     "repo": "o/r",
+     "release_id": "RE_1",
+     "tag": "v1.0.0",
+     "name": "One",
+     "draft": false,
+     "prerelease": true,
+     "target_sha": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+     "created_at_src": "2026-11-20T10:00:00Z",
+     "published_at": "2026-11-20T11:00:00Z",
+     "url": "https://github.com/o/r/releases/tag/v1.0.0"
+    }
+   ]
+  },
+  "deployment": {
+   "key": [
+    "repo",
+    "deployment_id"
+   ],
+   "rows": [
+    {
+     "repo": "o/r",
+     "deployment_id": "DE_2",
+     "environment": "staging",
+     "sha": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+     "created_at_src": "2026-11-29T11:00:00Z",
+     "state": null,
+     "state_at": null
+    },
+    {
+     "repo": "o/r",
+     "deployment_id": "DE_1",
+     "environment": "production",
+     "sha": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+     "created_at_src": "2026-11-28T11:00:00Z",
+     "state": "success",
+     "state_at": "2026-11-28T11:05:00Z"
+    }
+   ]
+  }
+ },
+ "events": []
+}
