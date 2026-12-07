@@ -89,9 +89,17 @@ export function useTasks(toast: Toast, onSignIn: () => void) {
       const back = r.undo;
       toast(move ? `Moved to ${BUCKET_NAMES[bucket]}` : `${c.title} · ranked`, undo("move", async () => {
         if (!back) return void (await tasksApi.order(was));
-        // The task goes back to its bucket, day and carried-over count, at the place it held among the cards it left.
+        // The task goes back to its stored bucket, day and carried-over count, at the place it held among the cards it left. A card
+        // that closed or moved on since refuses the order: the task still goes back, with the place it held.
         const home = opts.source ?? [];
-        await (home.length ? tasksApi.order(home, { task: c.id, bucket: from, planOn: back.planOn, since: back.since }) : tasksApi.plan(c.id, placeOf(back)));
+        if (home.length && back.bucket) {
+          try {
+            return void (await tasksApi.order(home, { task: c.id, bucket: back.bucket, planOn: back.planOn, since: back.since }));
+          } catch {
+            // falls through to the single-task restore
+          }
+        }
+        await tasksApi.plan(c.id, placeOf(back));
       }));
     },
     someday: (c: Card) => planned(c, { bucket: "backlog", planOn: null }, "backlog", "Moved to Later, no date"),

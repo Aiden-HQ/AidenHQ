@@ -7,10 +7,11 @@ import { useEffect, useRef } from "react";
 export type TaskAction = "down" | "up" | "open" | "done" | "dismiss" | "assign" | "later" | "page" | "merge" | "rankDown" | "rankUp" | "left" | "right" | "showDone";
 
 // L is Later, so the columns hop on the arrow keys.
-export const KEYS: Readonly<Record<string, TaskAction>> = { j: "down", ArrowDown: "down", k: "up", ArrowUp: "up", J: "rankDown", K: "rankUp", Enter: "open", o: "page", e: "done", x: "dismiss", a: "assign", l: "later", m: "merge", ArrowLeft: "left", ArrowRight: "right", d: "showDone" };
+export const KEYS: Readonly<Record<string, TaskAction>> = { j: "down", ArrowDown: "down", k: "up", ArrowUp: "up", Enter: "open", o: "page", e: "done", x: "dismiss", a: "assign", l: "later", m: "merge", ArrowLeft: "left", ArrowRight: "right", d: "showDone" };
 
-/** What a key press means: an action, a column number (1-based), or nothing. */
-export function keyOf(key: string): { action: TaskAction } | { column: number } | null {
+/** What a key press means: an action, a column number (1-based), or nothing. J and K rank with Shift held, never by the letter's case (Caps Lock types J). */
+export function keyOf(key: string, shift = false): { action: TaskAction } | { column: number } | null {
+  if (/^[jk]$/i.test(key)) return { action: shift ? (key.toLowerCase() === "j" ? "rankDown" : "rankUp") : key.toLowerCase() === "j" ? "down" : "up" };
   const action = KEYS[key];
   if (action) return { action };
   const n = /^[1-9]$/.test(key) ? Number(key) : 0;
@@ -53,7 +54,7 @@ export function useTaskKeys(view: TaskKeysView, on = true) {
       const el = e.target as HTMLElement;
       if (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable) return;
       if (document.querySelector(LAYERS) || el.closest("#ask-aiden")) return;
-      const k = keyOf(e.key);
+      const k = keyOf(e.key, e.shiftKey);
       if (!k) return;
       const v = ref.current;
       // The row holding focus wins over the one J/K picked, so a click then a key acts on what was clicked.

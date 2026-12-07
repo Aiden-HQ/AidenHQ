@@ -62,7 +62,7 @@ const settle = async (n = 6) => {
   for (let i = 0; i < n; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 25))));
 };
 /** A key press where a person's would land: on what holds focus. */
-const key = async (k: string) => (await act(async () => void (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }))), await settle(3));
+const key = async (k: string, shiftKey = false) => (await act(async () => void (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: k, shiftKey, bubbles: true, cancelable: true }))), await settle(3));
 const click = async (el: Element | null | undefined) => {
   expect(el).toBeTruthy();
   await act(async () => (el as HTMLElement).click());
@@ -163,14 +163,23 @@ describe("Tasks › ranking", () => {
     await key("j");
     await key("j");
     expect(document.querySelector(".ui-digest-open:focus")?.textContent).toBe("Write the plan");
-    await key("J");
+    await key("J", true);
     expect(orders(sent)).toEqual([[uuid(7), uuid(2), uuid(8)]]);
     await act(async () => actions.at(-1)!.run());
     await settle();
     expect(orders(sent).at(-1)).toEqual([uuid(2), uuid(7), uuid(8)]);
     // The top task cannot go higher: nothing is sent.
-    await key("K");
+    await key("K", true);
     expect(orders(sent).length).toBe(2);
+  });
+
+  it("a capital J without Shift (Caps Lock) only moves the selection", async () => {
+    localStorage.setItem("aidenhq.tasks.mine", "list");
+    const { sent } = await mount("mine", route);
+    await key("j");
+    await key("J");
+    expect(orders(sent)).toEqual([]);
+    expect(document.querySelector(".ui-digest-open:focus")?.textContent).toBe("Write the plan");
   });
 
   it("a card dropped between two cards of its column ranks there; dropped below the last one it goes last", async () => {
@@ -195,6 +204,20 @@ describe("Tasks › ranking", () => {
     expect(orders(sent)).toEqual([[uuid(1), uuid(2), uuid(7), uuid(8)]]);
     expect(moves(sent)).toEqual([{ task: uuid(1), bucket: "today", planOn: null }]);
     expect(sent.some((s) => s.path.endsWith("/plan"))).toBe(false);
+  });
+
+  it("Undo of a move whose neighbour has closed since still puts the task back, with the place it held", async () => {
+    localStorage.setItem("aidenhq.tasks.mine", "board");
+    let orders = 0;
+    const undone = { bucket: "triage", planOn: null, rank: 3, labels: [], priority: "none", since: null };
+    const { el, sent, actions } = await mount("mine", (path) => (path === "/api/board/order" ? (orders++ === 0 ? answer({ undo: undone }) : answer({ code: "bad_order", why: "closed" }, 422)) : undefined));
+    const drop = new Event("drop", { bubbles: true, cancelable: true }) as Event & { dataTransfer: unknown };
+    Object.defineProperty(drop, "dataTransfer", { value: { getData: () => uuid(1) } });
+    await act(async () => void section(el, "Today").dispatchEvent(drop));
+    await settle();
+    await act(async () => actions.at(-1)!.run());
+    await settle();
+    expect(posts(sent).at(-1)).toEqual({ path: `/api/tasks/${uuid(1)}/plan`, body: { bucket: "triage", planOn: null, rank: 3, since: null } });
   });
 
   it("a drop in the gap between two cards lands there, not last", async () => {
@@ -371,8 +394,13 @@ describe("review fixes", () => {
 
 describe("the one key map", () => {
   it("binds each key to one action", () => {
-    expect(KEYS).toEqual({ j: "down", ArrowDown: "down", k: "up", ArrowUp: "up", J: "rankDown", K: "rankUp", Enter: "open", o: "page", e: "done", x: "dismiss", a: "assign", l: "later", m: "merge", ArrowLeft: "left", ArrowRight: "right", d: "showDone" });
+    expect(KEYS).toEqual({ j: "down", ArrowDown: "down", k: "up", ArrowUp: "up", Enter: "open", o: "page", e: "done", x: "dismiss", a: "assign", l: "later", m: "merge", ArrowLeft: "left", ArrowRight: "right", d: "showDone" });
     expect(keyOf("3")).toEqual({ column: 3 });
+    // Rank with Shift held; Caps Lock alone types a capital J and is only a move.
+    expect(keyOf("J", true)).toEqual({ action: "rankDown" });
+    expect(keyOf("k", true)).toEqual({ action: "rankUp" });
+    expect(keyOf("J", false)).toEqual({ action: "down" });
+    expect(keyOf("k")).toEqual({ action: "up" });
   });
 
   // Each view: J picks its first row, then E, X and A do the same thing to it; a number key moves it to that column of the view.
