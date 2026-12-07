@@ -176,6 +176,7 @@ export async function runKernel(env: Env): Promise<void> {
         updateNow: () => ownerUpdatesNow().updateNow(),
         retryRefused: (manifestSha256?: string) => ownerUpdatesNow().retryRefused(manifestSha256),
         refused: () => ownerUpdatesNow().refused(),
+        status: () => ownerUpdatesNow().status(),
       }
     : undefined;
   const core = await startCore(cfg, {

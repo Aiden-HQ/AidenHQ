@@ -28,7 +28,7 @@ import { bindPreviewHostFns } from "./app-previews.ts";
 import { bindAppDataHostFns } from "./apps-data.ts";
 import { mountAppRequests, ownerAppRequest } from "./app-requests.ts";
 import { startModuleConvergence } from "./modules-live.ts";
-import { declsOf, seedProviders, setupFlows, startBoard, type BoardOpts } from "./board.ts";
+import { declsOf, seedProviders, setupFlows, startBoard, type BoardOpts, type OwnerUpdates } from "./board.ts";
 import { boxAppSessions } from "./app-sessions.ts";
 import { bindBoxOps } from "./box-ops.ts";
 import { bindCodeHostFns, bindRepairFn, moduleFacts, securityPrsFrom } from "./codehost.ts";
@@ -86,7 +86,7 @@ type CoreDeps = {
   // Phase 7's updater, to which host settings are pushed; absent, host revisions wait.
   updater?: UpdaterClient;
   // The update loop the owner's Update now and Retry ask (lifecycle `startUpdates`): absent, those tools refuse `not_wired`.
-  updates?: { updateNow(): Promise<string>; retryRefused(manifestSha256?: string): Promise<string>; refused(): Promise<{ release: string; manifestSha256: string; reason: string; at: Date } | undefined> };
+  updates?: OwnerUpdates;
   // Off in a test that counts the pushes: the one-time push of the current host state at start.
   hostStartup?: boolean;
   // The reply A6/P4 posts on the task after the engine's last retry (the loop's, for a chat task).
@@ -166,7 +166,7 @@ export async function startCore(
   // A module's box op as a session's box asks it (box-ops.ts), the same function the box route calls.
   boxOp?: ReturnType<typeof bindBoxOps>;
   notices?: Notices;
-  updates?: { updateNow(): Promise<string>; retryRefused(manifestSha256?: string): Promise<string>; refused(): Promise<{ release: string; manifestSha256: string; reason: string; at: Date } | undefined> };
+  updates?: OwnerUpdates;
   http?: Http;
   sources?: SourcesApi;
   subscriptions: SubscriptionsApi;

@@ -41,7 +41,7 @@ const SLOW = [
   // Resolving a marketplace's branch is one bounded git fetch (120 s).
   { path: /^\/api\/marketplaces\/resolve$/, seconds: 125 },
   // A Retry re-runs the update review: two bounded checker calls (120 s each), then the updater starts it.
-  { path: /^\/api\/settings\/updates\/retry$/, seconds: 255 },
+  { path: /^\/api\/settings\/updates\/(?:retry|now)$/, seconds: 255 },
 ];
 
 /** The listener options the Board needs: its upload bound, its slow paths and its headers on static files. */

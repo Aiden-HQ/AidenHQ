@@ -183,24 +183,36 @@ test("recipe scope reaches work on an existing task", async () => {
   expect(woke[0]?.tools).toEqual(["slack.slack_history", "core.task_comment"]);
 });
 
-test("skill_read serves only the agent's skills", async () => {
+test("skill_read serves only the agent's skills, and those every agent gets", async () => {
   const root = mkdtempSync(join(tmpdir(), "kit-"));
   try {
-    for (const name of ["brief", "other"]) {
+    for (const name of ["brief", "other", "style"]) {
       mkdirSync(join(root, "skills", name), { recursive: true });
       writeFileSync(join(root, "skills", name, "SKILL.md"), `---\ndescription: ${name} skill\n---\n\nBODY OF ${name.toUpperCase()}\n`);
     }
     w = await loopWorld({ skills: loadSkills([{ module: "kit", dir: root }]) });
     const agent = await w.agent("a");
     await w.q("update core.agents set skills = '{kit.brief}' where id = $1", [agent]);
-    w.replyAs(agent, { events: calls(call("c1", "core__skill_read", { id: "kit.brief" }), call("c2", "core__skill_read", { id: "kit.other" })) }, { events: answer("NO_REPLY") });
+    // `kit.style` is on the owner's every-agent list, not on this agent's own.
+    await w.q("insert into core.settings (workspace_id, key, value) values ($1, 'agent_skills_all', '[\"kit.style\"]')", [w.ws]);
+    w.replyAs(agent, { events: calls(call("c1", "core__skill_read", { id: "kit.brief" }), call("c2", "core__skill_read", { id: "kit.other" }), call("c3", "core__skill_read", { id: "kit.style" })) }, { events: answer("NO_REPLY") });
     await w.settled(await w.task(agent));
-    const [mine, theirs] = outputs(w.bodies().at(-1));
+    const [mine, theirs, everyone] = outputs(w.bodies().at(-1));
     expect(mine).toContain("BODY OF BRIEF");
     expect(theirs).toStartWith("error: not_your_skill");
+    expect(everyone).toContain("BODY OF STYLE");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("a malformed every-agent skills value never stops an agent's run", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("a");
+  await w.q("insert into core.settings (workspace_id, key, value) values ($1, 'agent_skills_all', '[1, true]')", [w.ws]);
+  w.replyAs(agent, { events: answer("Done.") });
+  await w.settled(await w.task(agent));
+  expect(w.bodies().length).toBeGreaterThan(0);
 });
 
 test("every advisor question is answered and billed to the attempt", async () => {

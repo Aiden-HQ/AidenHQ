@@ -180,6 +180,13 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     default: "on",
     values: ["on", "off"],
   },
+  agent_skills_all: {
+    title: "Skills every agent gets",
+    doc: "Skill ids (<module>.<skill>) every agent gets beside its own list, such as a brand kit or a writing style. A skill's own description tells an agent when it applies. An id whose module is off is ignored.",
+    type: "array",
+    default: [],
+    writers: ["owner"],
+  },
   agent_signature: {
     title: "Agent signature",
     doc: "The line every message an agent sends to people ends with: an email, a Slack or Telegram message from your account, a summoned teammate's reply ({agent} is its name; markdown links render in each chat's own markup). Code appends it; drafts and what you send yourself carry none. Never empty: it tells the other person an AI wrote it, and it keeps a teammate from reading its own reply as a new summons.",

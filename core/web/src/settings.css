@@ -325,3 +325,7 @@ button.st-row-hit:hover { background: var(--hover); }
 .ph-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 .st-card-wrap { scroll-margin-top: 72px; }
 @media (max-width: 640px) { .ph-actions { justify-content: flex-start; } }
+
+.st-skills { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.st-skills li { display: grid; gap: 2px; }
+.st-save-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding-top: 12px; }

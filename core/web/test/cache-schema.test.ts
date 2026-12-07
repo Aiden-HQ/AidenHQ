@@ -1,5 +1,5 @@
 // The device cache (web/src/cache.ts) never paints an entry an older board wrote: the Tasks page reads cards with a `lane`,
-// which an older `board` entry lacks, so the stored blob carries the schema and the account.
+// which an older `board` entry lacks, and the agent page reads `runs` where an older one has `activity`: the stored blob carries the schema and the account.
 import { afterEach, expect, it } from "bun:test";
 import { adoptStoredAccount, clearCache, peek } from "../src/cache";
 
@@ -20,13 +20,13 @@ const stored = (buster: string) =>
 
 it("drops entries written in an old shape or for another account, and keeps the current one", () => {
   localStorage.setItem("aidenhq.cache.account", "u1");
-  localStorage.setItem("aidenhq.cache.data", stored("3:u1"));
-  adoptStoredAccount();
-  expect(peek("home")).toBeUndefined();
-  localStorage.setItem("aidenhq.cache.data", stored("4:u2"));
-  adoptStoredAccount();
-  expect(peek("home")).toBeUndefined();
   localStorage.setItem("aidenhq.cache.data", stored("4:u1"));
+  adoptStoredAccount();
+  expect(peek("home")).toBeUndefined();
+  localStorage.setItem("aidenhq.cache.data", stored("5:u2"));
+  adoptStoredAccount();
+  expect(peek("home")).toBeUndefined();
+  localStorage.setItem("aidenhq.cache.data", stored("5:u1"));
   adoptStoredAccount();
   expect(peek("home")?.data).toEqual({ ok: true });
 });
