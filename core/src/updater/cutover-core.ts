@@ -52,7 +52,8 @@ export interface CoreSide {
   /** Phase 7's install steps up to the release, without Caddy and without a published port: host packages, directories, the
    * vault, env files, images, Postgres up and `migrate`. The kernel is not started. `mark` is written durably to the core's
    * data directory before anything that makes `installed()` true, so an interrupted layout is still recognisably this verb's. */
-  layout(release: CoreManifest, mark: string): Promise<void>;
+  /** `runners`: legacy runs CI runners, so their image is pulled and their firewall rule loaded before anything of legacy is retired. */
+  layout(release: CoreManifest, mark: string, runners?: boolean): Promise<void>;
   /** The mark the layout that made this host's core data wrote, or null. */
   layoutMark(): Promise<string | null>;
   /** The kernel started held (it opens only at `open`). */
@@ -131,7 +132,7 @@ export type CoreSideDeps = {
   paths: Paths;
   exec: Exec;
   /** The release Host (its compose prefix is this install's base file) and the render it writes before anything starts. */
-  host: Pick<Host, "pull" | "migrate" | "prepared" | "ready" | "open" | "up"> & { render(release: CoreManifest): Promise<void>; installProfiles(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean> };
+  host: Pick<Host, "pull" | "migrate" | "prepared" | "ready" | "open" | "up"> & { render(release: CoreManifest): Promise<void>; installProfiles(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean>; networkUp(): Promise<{ ci: boolean }> };
   setup: { dirs(): void; vault(v: { docker?: boolean }): Promise<unknown>; dockerCaps(): Promise<void>; dockerNeedsVault(): Promise<void>; dropLegacyVaultRequirement(): Promise<void>; unit(bin: string, start: boolean): Promise<void> };
   /** postgres.env, kernel.env and the vault's generated secrets, except `skip`. */
   seed(skip: readonly string[]): void;
@@ -282,7 +283,7 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
     },
     vaultWrite,
 
-    async layout(release, attempt) {
+    async layout(release, attempt, runners = false) {
       for (const tool of NEEDED) await ok(["sh", "-c", `command -v ${tool}`], `finding ${tool} (the cutover installs no package: install it first)`);
       await ok(["docker", "compose", "version"], "finding docker compose");
       // The mark first: from here on an interrupted layout is recognisably this attempt's.
@@ -293,7 +294,10 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
       // `auth_secret` is legacy's, written by the cutover after this step and before the kernel's first start.
       d.seed(["auth_secret"]);
       await d.host.installProfiles();
-      await d.host.pull([release.images.postgres, release.images.aidenhq].filter((i): i is string => Boolean(i)));
+      // Legacy's runners' image too, before anything of legacy is retired: a release whose runners can't be pulled here stops now.
+      await d.host.pull([release.images.postgres, release.images.aidenhq, ...(runners ? [release.images["ci-runner"]] : [])].filter((i): i is string => Boolean(i)));
+      // And their firewall rule: without it the new core would start no runner after legacy's are gone.
+      if (runners && !(await d.host.networkUp()).ci) throw new Error("the CI runners' firewall rule did not load on this host: legacy's runners would have no replacement");
       await d.host.render(release);
       await ok([...compose, "up", "-d", "postgres"], "starting the new core's postgres");
       for (let i = 0; (await run([...compose, "exec", "-T", "postgres", "pg_isready", "-h", "127.0.0.1"])).code !== 0; i++) {

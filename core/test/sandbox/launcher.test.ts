@@ -684,7 +684,7 @@ test("a canary's job reaches the gate on its own internal network and nothing el
 }, 180_000);
 
 test("the sweep removes a job long past its deadline and keeps a fresh one", async () => {
-  const box = (id: string, deadline: number) => ({ name: `aidenhq-sbx-${id}-g1`, id, gen: 1, kind: "job", deadline, tag: null, state: "exited" as const, exitCode: 0, oom: false, restarts: 0, startedAt: null, finishedAt: null });
+  const box = (id: string, deadline: number) => ({ name: `aidenhq-sbx-${id}-g1`, cid: id, id, gen: 1, kind: "job", deadline, tag: null, state: "exited" as const, exitCode: 0, oom: false, restarts: 0, startedAt: null, finishedAt: null, config: null, image: null });
   const old = `${RUN}js`, fresh = `${RUN}jf`;
   for (const id of [old, fresh]) mkdirSync(join(state, "runs", id, "in"), { recursive: true });
   await sweepJobs(state, [box(old, Date.now() - 11 * 60_000), box(fresh, Date.now() - 60_000)], Date.now());

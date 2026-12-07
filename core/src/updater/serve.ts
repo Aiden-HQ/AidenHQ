@@ -21,7 +21,12 @@ export async function serve(): Promise<void> {
   await w.host.networkUp().catch(async (e: unknown) => {
     console.error("updater: the computers network did not come up", e);
     await w.ops.run([...w.compose, "stop", "launcher"]);
-    await w.store.alert(`firewall:${Date.now()}`, `The firewall rules that keep agent computers off the host and your network could not be loaded (${e instanceof Error ? e.message : String(e)}), so the launcher is stopped. Agent computers pause until this is fixed: check \`journalctl -u aidenhq-updater\`.`);
+    // CI runners outlive the launcher (Docker's live restore keeps them): none runs without its firewall rule.
+    const ps = await w.ops.run(["docker", "ps", "-q", "--filter", "label=aidenhq.kind=runner"]);
+    const ids = ps.out.split("\n").filter(Boolean);
+    const rm = ids.length ? await w.ops.run(["docker", "rm", "-f", ...ids]) : { code: 0, err: "" };
+    if (ps.code !== 0 || rm.code !== 0) console.error("updater: the CI runners could not be removed", ps.err, rm.err);
+    await w.store.alert(`firewall:${Date.now()}`, `The firewall rules that keep agent computers off the host and your network could not be loaded (${e instanceof Error ? e.message : String(e)}), so the launcher and the CI runners are stopped. Agent computers and self-hosted CI pause until this is fixed: check \`journalctl -u aidenhq-updater\`.`);
   });
   // Under the updater lock: a switch the root installer is making now is not an interrupted one.
   const undone = await withLock(w.dir, () => recoverExposure(w.ops, w.verifyExposure, w.expo)).catch((e: unknown) => {

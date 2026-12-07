@@ -555,12 +555,23 @@ settings:
     default: []
     writers:
       - owner
+  # The org the fleet's repositories live in. The self-hosted CI runners serve every repo of it, and only its runners join
+  # its Default runner group.
+  github_fleet_org:
+    title: Fleet's GitHub org
+    default: ""
+    pattern: ^([A-Za-z0-9][A-Za-z0-9-]{0,38})?$
+    writers:
+      - owner
   github_orgs:
     title: Synced organizations and users
     doc: "Organizations and users whose issues, pull requests and Projects boards are copied into the warehouse (bulk ingest)."
     type: array
     default: []
     pattern: ^[A-Za-z0-9_.-]{1,100}$
+    # Also the orgs the CI runners may register in as the owner (legacy: owner-only).
+    writers:
+      - owner
   github_warehouse_coverage:
     title: Warehouse coverage
     doc: "An organization or user (all its repositories but forks and archived ones) or owner/repo whose pull requests, reviews, checks and commits get delivery data. Empty: every repository of the synced organizations."

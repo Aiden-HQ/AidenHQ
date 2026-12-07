@@ -23,10 +23,12 @@ export const docker = (args: string[], o: { timeoutMs?: number; max?: number; st
 
 // The label names the launcher adds beside protocol.ts's: when a check or build must be killed, and what a build tags.
 // `app` marks an app's own network (appnet.ts); `port` and `health` are where an app's health is probed.
-export const EXTRA = { deadline: "aidenhq.deadline", tag: "aidenhq.tag", app: "aidenhq.app", port: "aidenhq.port", health: "aidenhq.health", canary: "aidenhq.canary" } as const;
+// `config` and `image` are a runner's: the plan it was started under and the runner image it runs.
+export const EXTRA = { deadline: "aidenhq.deadline", tag: "aidenhq.tag", app: "aidenhq.app", port: "aidenhq.port", health: "aidenhq.health", canary: "aidenhq.canary", config: "aidenhq.config", image: "aidenhq.image" } as const;
 
 const Inspect = z.array(
   z.object({
+    Id: z.string(),
     Name: z.string(),
     RestartCount: z.number(),
     Config: z.object({ Labels: z.record(z.string(), z.string()).nullable() }),
@@ -36,11 +38,15 @@ const Inspect = z.array(
 
 export type Box = {
   name: string;
+  // Docker's own id: a name a later container may take again, this never.
+  cid: string;
   id: string;
   gen: number;
   kind: string;
   deadline: number | null;
   tag: string | null;
+  config: string | null;
+  image: string | null;
   state: "running" | "created" | "exited";
   exitCode: number | null;
   oom: boolean;
@@ -73,11 +79,14 @@ export async function boxes(sandbox?: string): Promise<Box[]> {
     return [
       {
         name: x.Name.replace(/^\//, ""),
+        cid: x.Id,
         id,
         gen,
         kind: l[LABEL.kind] ?? "",
         deadline: l[EXTRA.deadline] ? Number(l[EXTRA.deadline]) : null,
         tag: l[EXTRA.tag] ?? null,
+        config: l[EXTRA.config] ?? null,
+        image: l[EXTRA.image] ?? null,
         state: created ? "created" : running ? "running" : "exited",
         exitCode: running || created ? null : x.State.ExitCode,
         oom: x.State.OOMKilled,

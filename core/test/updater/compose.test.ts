@@ -207,3 +207,13 @@ test("an adapter module gets its workspace id and only its own secret files, und
   }
   expect(provisionPlan(manifest({ images: gateImages }), [])).toMatchObject({ gate: true, adapters: [] });
 });
+
+test("the release places the CI runners: the launcher gets the release's runner image, and only a release that has one", () => {
+  const image = `ghcr.io/aiden-hq/ci-runner@${DIGEST}`;
+  const launcher = (mm: ReturnType<typeof manifest>) => parse(renderCompose(mm, exposures.local!, { launcher: true }, Paths)).services.launcher as unknown as { environment: Record<string, string>; volumes: string[] };
+  const withRunner = launcher(manifest({ images: { ...m.images, "ci-runner": image } }));
+  expect(withRunner.environment.LAUNCHER_CI_RUNNER_IMAGE).toBe(image);
+  // The runners are the launcher's containers, never compose services of their own.
+  expect(Object.keys(parse(renderCompose(manifest({ images: { ...m.images, "ci-runner": image } }), exposures.local!, { launcher: true }, Paths)).services).some((s) => s.includes("runner"))).toBe(false);
+  expect(launcher(m).environment.LAUNCHER_CI_RUNNER_IMAGE).toBeUndefined();
+});

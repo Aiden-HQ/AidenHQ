@@ -16,7 +16,7 @@
 //   import --check --from <legacy root> [--connections <file>] [--owner e]   the importer's verdict on a legacy install, read only
 //   import --stage-copy --from <legacy root> --to <dir> [--runner-logs <dir> --logs-to <dir>] [--notes-from <notes vault>]   copy what the import reads
 //                               (run as legacy's own user)
-//   import --stage pre|final|tail --from <staged root> [--pc-schema s] [--ddl d] [--runner-logs d] [--connections f]
+//   import --stage pre|final|tail --from <staged root> [--pc-schema s] [--ddl d] [--runner-logs d] [--connections f] [--ci-runners "org:n …"]
 //          [--owner e] [--legacy-vault d]   one import stage, run by the held kernel (asked over its cutover socket)
 //   import --connections-plan --from <legacy root>   what carries of each connection (read only; names from AIDENHQ_LEGACY_CONNECTIONS), as JSON
 //   import --apps [--held] --from <legacy root>   each legacy app and what carries into it, as JSON (read only: the release's
@@ -168,7 +168,7 @@ switch (cmd) {
       const opt = (name: string) => flag(name);
       const req = ImportRequest.parse({
         stage: flag("--stage"), from, warehouseUrl, pcSchema: opt("--pc-schema") ?? "cutover_pc",
-        ddl: opt("--ddl"), runnerLogs: opt("--runner-logs"), connections: opt("--connections"), legacyVault: opt("--legacy-vault"), owner: opt("--owner"),
+        ddl: opt("--ddl"), runnerLogs: opt("--runner-logs"), connections: opt("--connections"), legacyVault: opt("--legacy-vault"), owner: opt("--owner"), ciRunners: opt("--ci-runners"),
         appHost: appHostOf(process.env),
       });
       const out = await askKernel(controlSocket(process.env), "/import", req);

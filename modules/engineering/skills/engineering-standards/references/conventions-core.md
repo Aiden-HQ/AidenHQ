@@ -166,7 +166,8 @@ cite them) for any change under `core/`.
 - **[R:core.sandbox-one-record]** A sandbox's state lives only in `core.sandboxes`. The launcher keeps none: container
   names and labels (sandbox id and generation) are its only memory, and its run folders hold runner output, an app's
   secrets, a check's image SBOMs and a build's base only. After any restart a sandbox is found by its id, never by a remembered process. The committed row is the
-  launch intent: only the reconciler starts, stops and removes boxes. Enforced by: `core/test/flows/sandbox-decide.test.ts`,
+  launch intent: only the reconciler starts, stops and removes boxes. A self-hosted CI runner is no sandbox: its plan is the
+  `ci_runners` settings and its live set the launcher's `ci-` containers, which only the runner reconciler (`core/src/sandbox/runners.ts`) starts and removes. Enforced by: `core/test/flows/sandbox-decide.test.ts`,
   `core/test/sandbox/code-session.test.ts`, `.dependency-cruiser.mjs` (`launcher-standalone`, `sandbox-launcher-protocol-only`).
 - **[R:core.box-token]** A box's one credential is its sandbox token, bound to its sandbox id and generation and
   verified against the `core.sandboxes` row on every call: valid only while the row is at that generation and launching
@@ -194,7 +195,10 @@ cite them) for any change under `core/`.
   `/claude-login`, so the unmodified CLI calls Anthropic and refreshes the login itself. Its shell can read the login. AidenHQ
   code never reads, relays or refreshes it; no other box mounts it, nor a session whose task holds code from outside
   the repository.
-  Enforced by: `core/test/flows/sandbox-gateway.test.ts`, `core/test/flows/code-push.test.ts`, `core/test/sandbox/tools.test.ts`,
+  A CI runner (the launcher's `runner` kind) is handed one org's one-hour runner registration token, minted by the kernel as the
+  owner, as a file copied into the fresh container before it starts and deleted by its entrypoint before it registers: never in
+  argv, env, a label or a mount, and never to a box (legacy ci-runner parity).
+  Enforced by: `core/test/flows/sandbox-gateway.test.ts`, `core/test/flows/code-push.test.ts`, `core/test/sandbox/tools.test.ts`, `core/test/sandbox/launcher-runner.test.ts`,
   `core/test/flows/claude-argv.test.ts`, `core/test/flows/plan-session.test.ts`, `core/test/sandbox/launcher.test.ts`,
   `core/image/claude-check.ts`, `core/modules/design/test/design.test.ts`. See ADR 0022.
 - **[R:core.repo-declares-computer]** A repo's coding environment and evidence are declared in its own

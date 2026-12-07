@@ -42,6 +42,8 @@ const BOX_GATEWAY = "10.231.10.1";
 // rule (one allowed port, 8200) keeps every box out.
 const LAUNCHER_CONTROL_PORT = 8201;
 
+/** The release's CI runner image key: the core release builds it from core/modules/ci/runner. */
+const CI_RUNNER_IMAGE = "ci-runner";
 export const RESERVED = new Set(["postgres", "kernel", "caddy", "cloudflared", "launcher", "gate", "front"]);
 // The apps gate: its visitor door is Caddy's upstream (3130), its app door (3131) is reached over the app networks.
 const GATE_CONTAINER = `${PROJECT}-gate-1`;
@@ -280,8 +282,11 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
         LAUNCHER_APP_MEMBERS: `gate=${GATE_CONTAINER},postgres=${POSTGRES_CONTAINER}`,
         LAUNCHER_APP_POOL: APP_POOL,
         ...(m.images.computer ? { LAUNCHER_CLAUDE_IMAGE: m.images.computer } : {}),
+        // The CI runners' image (core/modules/ci/runner): the launcher runs it on the CI network computer-net.sh makes.
+        ...(m.images[CI_RUNNER_IMAGE] ? { LAUNCHER_CI_RUNNER_IMAGE: m.images[CI_RUNNER_IMAGE], LAUNCHER_CI_FIREWALL: `${paths.run}/firewall/ci` } : {}),
       },
-      volumes: ["/var/run/docker.sock:/var/run/docker.sock", `${paths.data}/launcher:${paths.data}/launcher`],
+      // The CI firewall's marker (host.ts networkUp), read-only: a runner starts only while the rule is in place this boot.
+      volumes: ["/var/run/docker.sock:/var/run/docker.sock", `${paths.data}/launcher:${paths.data}/launcher`, ...(m.images[CI_RUNNER_IMAGE] ? [`${paths.run}/firewall:${paths.run}/firewall:ro`] : [])],
       logging: log,
     };
   }

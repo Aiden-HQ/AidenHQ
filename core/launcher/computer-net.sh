@@ -5,7 +5,8 @@
 # its members. Idempotent; run as root after Docker starts, so it survives reboots and Docker restarts.
 #   core/launcher/computer-net.sh            apply
 #   core/launcher/computer-net.sh --remove   take the rule and the network away
-# Env: NET, BRIDGE, SUBNET, GATEWAY, GATEWAY_PORT, TABLE, APP_BRIDGES.
+# Env: NET, BRIDGE, SUBNET, GATEWAY, GATEWAY_PORT, TABLE, APP_BRIDGES. The CI runners' network (legacy aidenhq-ci's values) runs it
+# with GATEWAY_PORT and APP_BRIDGES set empty: nothing on the host is open to it, and it writes no app rules.
 # The launcher runs with host networking and binds its box listener on GATEWAY:GATEWAY_PORT, so the input accept below is the one
 # explicit allow: it names one address and one port.
 set -euo pipefail
@@ -13,9 +14,9 @@ NET="${NET:-aidenhq-core-boxes}"
 BRIDGE="${BRIDGE:-ahq-core-boxes}"
 SUBNET="${SUBNET:-10.231.10.0/24}"
 GATEWAY="${GATEWAY:-10.231.10.1}"
-GATEWAY_PORT="${GATEWAY_PORT:-8200}"
+GATEWAY_PORT="${GATEWAY_PORT-8200}"
 TABLE="${TABLE:-aidenhq_core_boxes}"
-APP_BRIDGES="${APP_BRIDGES:-ahqa*}"
+APP_BRIDGES="${APP_BRIDGES-ahqa*}"
 
 if [ "${1:-}" = "--remove" ]; then
   nft delete table inet "$TABLE" 2>/dev/null || true
@@ -40,6 +41,17 @@ fi
 
 # Our own nft table: an accept elsewhere never overrides a drop here. Input = anything addressed to the host itself (its LAN,
 # tailnet and bridge-gateway addresses, the launcher's control port); forward = anywhere else. Boxes keep the public Internet.
+PRIVATE="{ 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/3 }"
+gw_in=""; app_in=""; app_fwd=""
+[ -z "$GATEWAY_PORT" ] || gw_in="iifname \"$BRIDGE\" ip daddr $GATEWAY tcp dport $GATEWAY_PORT accept"
+if [ -n "$APP_BRIDGES" ]; then
+  app_in="iifname \"$APP_BRIDGES\" ct state established,related accept
+    iifname \"$APP_BRIDGES\" counter drop"
+  app_fwd="iifname \"$APP_BRIDGES\" ct state established,related accept
+    iifname \"$APP_BRIDGES\" oifname \"$APP_BRIDGES\" accept
+    iifname \"$APP_BRIDGES\" meta nfproto ipv6 counter drop
+    iifname \"$APP_BRIDGES\" ip daddr $PRIVATE counter drop"
+fi
 nft -f - <<RULES
 table inet $TABLE
 delete table inet $TABLE
@@ -47,19 +59,15 @@ table inet $TABLE {
   chain input {
     type filter hook input priority filter - 1; policy accept;
     iifname "$BRIDGE" ct state established,related accept
-    iifname "$BRIDGE" ip daddr $GATEWAY tcp dport $GATEWAY_PORT accept
+    $gw_in
     iifname "$BRIDGE" counter drop
-    iifname "$APP_BRIDGES" ct state established,related accept
-    iifname "$APP_BRIDGES" counter drop
+    $app_in
   }
   chain forward {
     type filter hook forward priority filter - 1; policy accept;
     iifname "$BRIDGE" meta nfproto ipv6 counter drop
-    iifname "$BRIDGE" ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/3 } counter drop
-    iifname "$APP_BRIDGES" ct state established,related accept
-    iifname "$APP_BRIDGES" oifname "$APP_BRIDGES" accept
-    iifname "$APP_BRIDGES" meta nfproto ipv6 counter drop
-    iifname "$APP_BRIDGES" ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/3 } counter drop
+    iifname "$BRIDGE" ip daddr $PRIVATE counter drop
+    $app_fwd
   }
 }
 RULES

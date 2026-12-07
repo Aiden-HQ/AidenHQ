@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { checkedProblems, DRAIN_MS, KEPT_UNITS, Paths, cutoverPaths, LEGACY_UNITS, Refused, cutover, cutoverDryRun, cutoverResume, cutoverStore, fileStore, legacyHost, unknownUnits, type Exec, type CoreSide, type CutoverDeps, type CutoverState, type LegacyContainer, type LegacyHost, type LegacyUnit } from "../../src/updater/index.ts";
 import { bundledManifests, connectionsPlan, modulesDir } from "../../src/cutover/index.ts";
+import { ciRunnerCounts, ciRunnersValue } from "../../src/updater/index.ts";
 import { TARGET, h, memFs } from "./world.ts";
 
 const ROOT = "/home/owner/aidenhq";
@@ -26,6 +27,8 @@ type World = {
   legacy: {
     units: Unit[]; extraUnits: string[]; containers: Box[]; frozen: boolean; locked: boolean;
     warehouseRO: boolean; warehouseOthers: number; claimed: number; paperclipRO: boolean; vault: Map<string, string>; jobs: { id: string; running: boolean }[]; killed: string[];
+    /** Legacy's ci module and instance settings, and the runner units whose container runs a job now. */
+    ci: { enabled: boolean; fleetOrg: string | null; group: string }; busyRunners: string[];
   };
   core: { mark: string | null; installed: boolean; running: Set<string>; vault: Map<string, string>; live: boolean; routed: number; opened: Set<string>; adopted: string | null; started: number; layouts: number; discards: number; apps: { app: string; line: string; copy: { name: string; kind: "volume" | "dir" } | null }[]; copied: string[] };
   /** What the warehouse looked like when `import --stage tail` was called. */
@@ -46,6 +49,7 @@ function world(): World {
       extraUnits: [],
       containers: [box("c-board", "aidenhq", "board"), box("c-pc", "aidenhq", "paperclip"), box("c-slack", "aidenhq", "slack-live"), box("c-intake", "aidenhq", "intake-intake"), box("c-gate", "aidenhq", "gate"), box("c-wh", "app-warehouse", "postgres"), box("c-old", "aidenhq", "notion-sync", false)],
       frozen: false, locked: false, warehouseRO: false, warehouseOthers: 3, claimed: 0, paperclipRO: false, vault: new Map([["slack_bot_token", "xoxb"]]), jobs: [], killed: [],
+      ci: { enabled: false, fleetOrg: null, group: "" }, busyRunners: [],
     },
     core: { mark: null, installed: false, running: new Set(), vault: new Map(), live: false, routed: 0, opened: new Set(), adopted: null, started: 0, layouts: 0, discards: 0, apps: [], copied: [] },
     tailSaw: null, verifySaw: null,
@@ -95,6 +99,15 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
     freeze: (on) => call(`legacy.freeze ${on ? "on" : "off"}`, () => ((L.frozen = on), status())),
     status: () => call("legacy.status", status),
     runningJobs: () => call("legacy.runningJobs", () => L.jobs.filter((j) => j.running).map((j) => j.id)),
+    ciFacts: () => call("legacy.ciFacts", () => L.ci),
+    // As the real host: up runner units stop unless their container runs a job (or `force`); stopped, never disabled.
+    drainRunners: (force) => call(`legacy.drainRunners${force ? " force" : ""}`, () => {
+      const up = L.units.filter((u) => u.present && u.active && /^aidenhq-ci-runner@/.test(u.name));
+      const busy = up.filter((u) => L.busyRunners.includes(u.name)).map((u) => u.name);
+      const stopped = up.filter((u) => force || !busy.includes(u.name));
+      for (const u of stopped) u.active = false;
+      return { stopped: stopped.map((u) => u.name), busy };
+    }),
     stopWriters: () => call("legacy.stopWriters", () => {
       for (const c of L.containers) if (!["slack-live", "paperclip"].includes(c.service) && c.project !== "app-warehouse") c.running = false;
     }),
@@ -219,7 +232,7 @@ function setup(w = world()) {
 }
 const opts = { release: TARGET, manifestSha256: h("9"), owner: "owner@example.com" };
 // The calls `checked` and the dry run make that only read.
-const READS = /^(legacy\.(containers|unitNames|sizes|status|warehouseReadOnly|appHost|connectionFacts)|core\.(disk|dockerDisk|installed|layoutMark|appsPlan|connectionsPlan))$/;
+const READS = /^(legacy\.(containers|unitNames|units|ciFacts|sizes|status|warehouseReadOnly|appHost|connectionFacts)|core\.(disk|dockerDisk|installed|layoutMark|appsPlan|connectionsPlan))$/;
 const PHASES_BEFORE = ["installed", "precopied", "frozen", "imported", "ingress_stopped", "verified"] as const;
 // The call each phase makes that a test fails to force a rollback from that phase.
 const FAIL_IN: Record<(typeof PHASES_BEFORE)[number], string> = {
@@ -629,6 +642,96 @@ describe("cutover", () => {
   });
 });
 
+describe("CI runners", () => {
+  const RUNNER_IMAGE = { ...TARGET, images: { ...TARGET.images, "ci-runner": `ghcr.io/aiden-hq/ci-runner@sha256:${h("c")}` } };
+  // Legacy with its ci module on: two fleet runners, one for Aiden-HQ waiting out a refused token, and one the owner disabled.
+  function withRunners(t: ReturnType<typeof setup>) {
+    const L = t.w.legacy;
+    L.ci = { enabled: true, fleetOrg: "aidenhq-alpha", group: "ex44" };
+    L.units = L.units.filter((u) => !u.name.startsWith("aidenhq-ci-runner@"));
+    L.units.push(unit("aidenhq-ci-runner@1.service", "user"), unit("aidenhq-ci-runner@2.service", "user"), unit("aidenhq-ci-runner@Aiden-HQ-1.service", "user"), unit("aidenhq-ci-runner@9.service", "user", false, false));
+    return t;
+  }
+  const runOpts = { ...opts, release: RUNNER_IMAGE };
+
+  test("ciRunnerCounts reads each org's enabled units as legacy ran them", () => {
+    const u = (name: string, enabled = true) => ({ name, scope: "user" as const, enabled, active: false });
+    const units = [u("aidenhq-ci-runner@1.service"), u("aidenhq-ci-runner@2.service"), u("aidenhq-ci-runner@my-org-x-1.service"), u("aidenhq-ci-runner@My-Org-X-2.service"), u("aidenhq-ci-runner@3.service", false), u("aidenhq-ci-runner@bad_org.service"), u("aidenhq-kernel.service")];
+    expect(ciRunnerCounts(units, "Fleet")).toEqual({ counts: [{ org: "Fleet", count: 2 }, { org: "my-org-x", count: 2 }], unnamed: 1 });
+    expect(ciRunnersValue(ciRunnerCounts(units, "Fleet").counts)).toBe("Fleet:2 my-org-x:2");
+    // No fleet org: legacy's `@<n>` units could not mint a token, so they name no org.
+    expect(ciRunnerCounts(units, null)).toEqual({ counts: [{ org: "my-org-x", count: 2 }], unnamed: 3 });
+  });
+
+  test("--dry-run lists each org's runners and group, and refuses a release without the runner image", async () => {
+    const t = withRunners(setup());
+    const said: string[] = [];
+    const say = (l: string) => void said.push(l);
+    expect(await cutoverDryRun({ ...t.deps(), say }, ROOT, RUNNER_IMAGE)).toEqual([]);
+    expect(said).toContain("dry run: ci runners: aidenhq-alpha x2 (Default group)");
+    expect(said).toContain("dry run: ci runners: Aiden-HQ x1 (group ex44)");
+    expect(t.w.log.every((l) => READS.test(l))).toBe(true);
+    expect(await cutoverDryRun({ ...t.deps(), say }, ROOT, TARGET)).toEqual([expect.stringContaining("no ci-runner image")]);
+    // Legacy's ci module off: its units are said and not carried; nothing is refused.
+    t.w.legacy.ci = { ...t.w.legacy.ci, enabled: false };
+    said.length = 0;
+    expect(await cutoverDryRun({ ...t.deps(), say }, ROOT, TARGET)).toEqual([]);
+    expect(said).toContain("dry run: ci runners: legacy's ci module is off, so its 3 enabled runner units are not carried");
+  });
+
+  test("checked refuses before anything is retired when the release has no runner image", async () => {
+    const t = withRunners(setup());
+    const s = await cutover(t.deps(), ROOT, opts);
+    expect(s).toMatchObject({ phase: "failed", last: "checked" });
+    expect(s.why).toContain("no ci-runner image");
+    expect(t.w.log.filter((l) => l !== "legacy.lockApply" && !READS.test(l))).toEqual([]);
+  });
+
+  test("every import stage carries the same per-org counts", async () => {
+    const t = withRunners(setup());
+    expect((await cutover(t.deps(), ROOT, runOpts)).phase).toBe("good");
+    for (const stage of ["pre", "final", "tail"]) expect(t.w.log).toContain(`kernel import --stage ${stage} --owner owner@example.com --ci-runners aidenhq-alpha:2 Aiden-HQ:1`);
+  });
+
+  test("the drain stops idle runners at once and waits for a busy one, which a rollback starts again", async () => {
+    const t = withRunners(setup());
+    t.w.legacy.busyRunners = ["aidenhq-ci-runner@2.service"];
+    const started = t.w.clock;
+    const d = t.deps();
+    const drain = d.legacy.drainRunners;
+    // The busy runner's job ends after two minutes.
+    d.legacy = { ...d.legacy, drainRunners: async (force) => ((t.w.clock - started > 120_000 ? (t.w.legacy.busyRunners = []) : null), drain(force)) };
+    t.w.fail["core.prepared"] = "gate closed";
+    const s = await cutover(d, ROOT, runOpts);
+    const log = t.w.log;
+    const first = log.indexOf("legacy.drainRunners");
+    expect(first).toBeLessThan(callIndex(log, "legacy.stopWriters"));
+    expect(t.w.clock - started).toBeGreaterThan(120_000);
+    expect(t.w.clock - started).toBeLessThan(DRAIN_MS);
+    expect(log.indexOf("legacy.drainRunners force")).toBeLessThan(callIndex(log, "legacy.stopWriters"));
+    // The rollback: legacy as `checked` found it, runner units included (the one waiting out a token runs again too).
+    expect(s.phase).toBe("rolled_back");
+    const runners = t.w.legacy.units.filter((u) => u.name.startsWith("aidenhq-ci-runner@"));
+    expect(runners.map((u) => [u.name, u.enabled, u.active])).toEqual([
+      ["aidenhq-ci-runner@1.service", true, true],
+      ["aidenhq-ci-runner@2.service", true, true],
+      ["aidenhq-ci-runner@Aiden-HQ-1.service", true, true],
+      ["aidenhq-ci-runner@9.service", false, false],
+    ]);
+  });
+
+  test("a runner still busy at the drain's bound is stopped and named", async () => {
+    const t = withRunners(setup());
+    t.w.legacy.busyRunners = ["aidenhq-ci-runner@Aiden-HQ-1.service"];
+    const said: string[] = [];
+    const started = t.w.clock;
+    const s = await cutover({ ...t.deps(), say: (l) => void said.push(l) }, ROOT, runOpts);
+    expect(s.phase).toBe("good");
+    expect(t.w.clock - started).toBeGreaterThanOrEqual(DRAIN_MS);
+    expect(said.join("\n")).toContain("CI runners still running a job at the drain's end were stopped (aidenhq-ci-runner@Aiden-HQ-1.service)");
+  });
+});
+
 describe("cutoverResume", () => {
   const base = (phase: CutoverState["phase"], o: Partial<CutoverState> = {}): CutoverState => ({
     phase, legacyRoot: ROOT, owner: null, connections: {}, to: TARGET, manifestSha256: h("9"), attempt: "a", legacy: { units: [], containers: [] }, interrupted: [], coreLeft: "a", settled: false, last: null, why: null, at: "", ...o,
@@ -751,6 +854,102 @@ describe("legacy host commands", () => {
     };
     const host = legacyHost({ root, exec, sleep: async () => undefined });
     expect((await host.appHost()).volumes).toEqual([{ app: "notes", name: "app-notes_data", kind: "volume", target: null }]);
+  });
+
+  test("the runners' drain stops idle units, never disables them, and leaves a runner with a job until forced", async () => {
+    const calls: string[][] = [];
+    const exec: Exec = async (argv) => {
+      calls.push(argv);
+      if (argv[0] === "id") return { code: 0, out: "owner\n", err: "" };
+      if (argv.includes("list-units")) return { code: 0, out: "aidenhq-ci-runner@1.service loaded active running x\naidenhq-ci-runner@Aiden-HQ-2.service loaded activating start-pre x\naidenhq-ci-runner@3.service loaded inactive dead x\n", err: "" };
+      if (argv[0] === "docker" && argv[1] === "top") return { code: 0, out: argv[2] === "aidenhq-ci-runner-1" ? "UID PID CMD\nrunner 1 Runner.Listener\nrunner 2 Runner.Worker spawnclient\n" : "UID PID CMD\nrunner 1 Runner.Listener\n", err: "" };
+      return { code: 0, out: "", err: "" };
+    };
+    const root = mkdtempSync(join(tmpdir(), "ahq-drain-"));
+    const host = legacyHost({ root, exec, sleep: async () => undefined });
+    expect(await host.drainRunners(false)).toEqual({ stopped: ["aidenhq-ci-runner@Aiden-HQ-2.service"], busy: ["aidenhq-ci-runner@1.service"] });
+    // The busy unit's next start waits on its own backoff marker, so it takes no new job after this one; written as the legacy user.
+    expect(calls.find((c) => c[0] === "runuser")).toEqual(["runuser", "-u", "owner", "--", "sh", "-c", expect.stringContaining("mv -f"), "sh", join(root, "data", "ci-runner"), "1.backoff"]);
+    expect(calls.filter((c) => c[0] === "docker" && c[1] === "top").map((c) => c[2])).toEqual(["aidenhq-ci-runner-1", "aidenhq-ci-runner-Aiden-HQ-2"]);
+    expect(calls.some((c) => c.includes("disable"))).toBe(false);
+    calls.length = 0;
+    expect((await host.drainRunners(true)).stopped).toEqual(["aidenhq-ci-runner@1.service", "aidenhq-ci-runner@Aiden-HQ-2.service"]);
+    expect(calls.find((c) => c.includes("stop"))).toEqual(expect.arrayContaining(["stop", "aidenhq-ci-runner@1.service", "aidenhq-ci-runner@Aiden-HQ-2.service"]));
+  });
+
+  test("an early rollback applies legacy's CI firewall again (the new layout rewrote its table)", async () => {
+    const calls: string[][] = [];
+    const exec: Exec = async (argv) => {
+      calls.push(argv);
+      if (argv[0] === "id") return { code: 0, out: "owner\n", err: "" };
+      return { code: 0, out: "", err: "" };
+    };
+    const host = legacyHost({ root: mkdtempSync(join(tmpdir(), "ahq-restore-")), exec, sleep: async () => undefined });
+    await host.restore({ units: [{ name: "aidenhq-ci-net.service", scope: "system", enabled: true, active: true }, { name: "aidenhq-ci-runner@1.service", scope: "user", enabled: true, active: true }], containers: [] });
+    expect(calls).toContainEqual(["systemctl", "restart", "aidenhq-ci-net.service"]);
+  });
+
+  test("a runner Docker can't read counts as busy; a vanished one as idle", async () => {
+    const exec: Exec = async (argv) => {
+      if (argv[0] === "id") return { code: 0, out: "owner\n", err: "" };
+      if (argv.includes("list-units")) return { code: 0, out: "aidenhq-ci-runner@1.service loaded active running x\naidenhq-ci-runner@2.service loaded active running x\n", err: "" };
+      if (argv[0] === "docker" && argv[1] === "top") return argv[2] === "aidenhq-ci-runner-1" ? { code: 1, out: "", err: "Error response from daemon: context deadline exceeded" } : { code: 1, out: "", err: "Error: No such container: aidenhq-ci-runner-2" };
+      return { code: 0, out: "", err: "" };
+    };
+    const host = legacyHost({ root: mkdtempSync(join(tmpdir(), "ahq-drain-")), exec, sleep: async () => undefined });
+    expect(await host.drainRunners(false)).toEqual({ stopped: ["aidenhq-ci-runner@2.service"], busy: ["aidenhq-ci-runner@1.service"] });
+  });
+
+  test("an ephemeral runner container gone mid-stop is expected, and one with no restart policy is never updated", async () => {
+    // c-run is a --rm runner (restart no) that removes itself as its job ends; c-board stays. `vanish` says when it goes.
+    const files = `${tmpdir()}/docker-compose.yml`;
+    const fake = (vanish: "inspect" | "stop") => {
+      let gone = false;
+      const calls: string[][] = [];
+      const exec: Exec = async (argv) => {
+        calls.push(argv);
+        if (argv[0] === "id") return { code: 0, out: "owner\n", err: "" };
+        if (argv[0] === "pgrep") return { code: 1, out: "", err: "" };
+        if (argv[0] === "docker" && argv[1] === "ps") return { code: 0, out: [`c-board\taidenhq-board-1\trunning\taidenhq\tboard\t${files}`, ...(gone ? [] : [`c-run\taidenhq-ci-runner-1\trunning\taidenhq\tci-runner\t${files}`])].join("\n") + "\n", err: "" };
+        if (argv[0] === "docker" && argv[1] === "inspect") {
+          if (vanish === "inspect") gone = true;
+          const missing = gone && argv.includes("c-run");
+          const lines = argv.slice(4).flatMap((id) => (id === "c-board" ? ["c-board\tunless-stopped\t0"] : id === "c-run" && !gone ? ["c-run\tno\t0"] : []));
+          return { code: missing ? 1 : 0, out: `${lines.join("\n")}\n`, err: missing ? "Error: No such object: c-run" : "" };
+        }
+        if (argv[0] === "docker" && argv[1] === "stop" && argv.includes("c-run")) {
+          if (vanish === "stop") gone = true;
+          return { code: 1, out: "", err: "Error response from daemon: No such container: c-run" };
+        }
+        return { code: 0, out: "", err: "" };
+      };
+      return { calls, host: legacyHost({ root: tmpdir(), exec, sleep: async () => undefined }) };
+    };
+    for (const vanish of ["inspect", "stop"] as const) {
+      const f = fake(vanish);
+      await f.host.stopAllButWarehouse({ units: [], containers: [] });
+      expect(f.calls.filter((c) => c[1] === "update").flat()).not.toContain("c-run");
+      expect(f.calls.some((c) => c[1] === "update" && c.includes("c-board"))).toBe(true);
+      // The last stop is of what is still there.
+      expect(f.calls.filter((c) => c[1] === "stop").at(-1)).toEqual(["docker", "stop", "c-board"]);
+    }
+  });
+
+  test("ciFacts reads legacy's ci module and its instance settings, and says off when they are missing", async () => {
+    const root = mkdtempSync(join(tmpdir(), "legacy-root-"));
+    const inst = mkdtempSync(join(tmpdir(), "legacy-inst-"));
+    const exec: Exec = async () => ({ code: 0, out: "", err: "" });
+    try {
+      expect(await legacyHost({ root, exec }).ciFacts()).toEqual({ enabled: false, fleetOrg: null, group: "" });
+      mkdirSync(join(root, "config"));
+      writeFileSync(join(root, "config/modules.json"), JSON.stringify([{ name: "ci", enabled: true }, { name: "github", enabled: true }]));
+      writeFileSync(join(root, ".env"), `AIDENHQ_INSTANCE_DIR=${inst}\n`);
+      writeFileSync(join(inst, "instance.yaml"), "settings:\n  github_fleet_org: aidenhq-alpha\n  ci_org_runner_group: ex44 # restricted\n");
+      expect(await legacyHost({ root, exec }).ciFacts()).toEqual({ enabled: true, fleetOrg: "aidenhq-alpha", group: "ex44" });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(inst, { recursive: true, force: true });
+    }
   });
 
   test("a dry run's read of the warehouse never starts it", async () => {

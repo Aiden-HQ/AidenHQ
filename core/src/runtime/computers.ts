@@ -37,6 +37,8 @@ export type SandboxOpts = {
   upstream?: string;
   backstopMs?: number;
   prebuildEveryMs?: number;
+  // GitHub's API address for the CI runners' registration tokens (tests: a stub); unset, api.github.com.
+  githubApi?: string;
 };
 
 // The install's GitHub App as connections' account `app`: wired whether or not computers run, so writes go as it too.

@@ -36,7 +36,7 @@ async function open(o: { modules?: { name: string; enabled: boolean }[]; instanc
   if (o.grants) write(join(root, "config/grants/grants.json"), JSON.stringify(o.grants));
   await w.db.owner.tx((tx) => paperclipSnapshot(tx, "cutover_pc"));
   const world = w;
-  const run = (): Promise<ImportReport> => importLegacy(world.core.store, world.db.owner, { root, pcSchema: "cutover_pc", warehouseUrl: world.db.url }, "final", { now: () => new Date(), settings: world.s, only: ["settings", "grants", "pauses", "schedules", "spend"] });
+  const run = (extra: { ciRunners?: string } = {}): Promise<ImportReport> => importLegacy(world.core.store, world.db.owner, { root, pcSchema: "cutover_pc", warehouseUrl: world.db.url }, "final", { now: () => new Date(), settings: world.s, only: ["settings", "grants", "pauses", "schedules", "spend"], ...extra });
   return { w: world, mini, root, run };
 }
 
@@ -310,4 +310,29 @@ test("a My apps host with a null audience (legacy's password mode) is carried wi
   const x = await open({ instance: "settings:\n  edge:\n    my_apps: { host: apps.example.test, aud: null }\n" });
   await x.run();
   expect(await x.w.value("my_apps")).toEqual({ host: "apps.example.test" });
+});
+
+test("legacy's CI runners carry: the per-org count the cutover verb passes, the runner group and the fleet org as instance settings", async () => {
+  const x = await open({
+    modulesFacts: [
+      moduleFacts("ci", { settings: { ci_runners: { title: "Runners", default: "" }, ci_org_runner_group: { title: "Group", default: "" }, ci_runner_repos: { title: "Repos", default: "Aiden-HQ/AidenHQ" } } }),
+      moduleFacts("github", { settings: { github_fleet_org: { title: "Fleet org", default: "" } } }),
+    ],
+    modules: [{ name: "ci", enabled: true }, { name: "github", enabled: true }],
+    instance: "settings:\n  ci_org_runner_group: ex44\n  github_fleet_org: aidenhq-alpha\n",
+  });
+  await x.run({ ciRunners: "aidenhq-alpha:4 Aiden-HQ:1" });
+  expect(await x.w.value("ci_runners")).toBe("aidenhq-alpha:4 Aiden-HQ:1");
+  expect(await x.w.value("ci_org_runner_group")).toBe("ex44");
+  expect(await x.w.value("github_fleet_org")).toBe("aidenhq-alpha");
+  // The same count again is no change.
+  const revs = (await x.w.q("select 1 from core.revisions")).length;
+  await x.run({ ciRunners: "aidenhq-alpha:4 Aiden-HQ:1" });
+  expect((await x.w.q("select 1 from core.revisions")).length).toBe(revs);
+});
+
+test("runner counts with no ci_runners setting in the new core are listed, never dropped quietly", async () => {
+  const x = await open({ modules: [] });
+  const report = await x.run({ ciRunners: "aidenhq-alpha:2" });
+  expect(report.listed).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "setting", ref: "ci_runners", why: expect.stringContaining("aidenhq-alpha:2") })]));
 });

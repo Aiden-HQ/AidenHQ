@@ -5,7 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 
 import { dirname, join } from "node:path";
 import { type CoreManifest } from "./decide.ts";
 import { Paths } from "./compose.ts";
-import { APP_HOST_ENV, Connections, type CutoverResult, type CutoverState, checkedProblems, cutoverResume, cutoverSettled, cutoverStep } from "./decide-cutover.ts";
+import { APP_HOST_ENV, Connections, type CutoverResult, type CutoverState, checkedProblems, ciRunnerCounts, ciRunnerLines, ciRunnersValue, cutoverResume, cutoverSettled, cutoverStep } from "./decide-cutover.ts";
 import { type CoreSide, type CutoverPaths, cutoverCore } from "./cutover-core.ts";
 import { adapterLine, adapterPlans } from "./adapters-plan.ts";
 import { serviceLine, servicePlans } from "./services-carry.ts";
@@ -35,10 +35,16 @@ const DRAIN_POLL_MS = 15_000;
 const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 const ownerArgs = (s: CutoverState) => (s.owner ? ["--owner", s.owner] : []);
-function importArgs(s: CutoverState, P: CutoverPaths, stage: "pre" | "final" | "tail"): string[] {
-  return ["import", "--stage", stage, "--from", P.staged, "--pc-schema", "cutover_pc", "--ddl", P.ddl, "--runner-logs", P.logs, "--connections", P.connections, ...ownerArgs(s)];
-}
 const recOf = (s: CutoverState): LegacyRecord => s.legacy ?? { units: [], containers: [] };
+/** `--ci-runners`: legacy's runners per org, from the units `checked` recorded, while legacy's ci module is on (none: the default). */
+async function ciArgs(legacy: LegacyHost, s: CutoverState): Promise<string[]> {
+  const ci = await legacy.ciFacts();
+  const value = ci.enabled ? ciRunnersValue(ciRunnerCounts(recOf(s).units, ci.fleetOrg).counts) : "";
+  return value ? ["--ci-runners", value] : [];
+}
+async function importArgs(legacy: LegacyHost, s: CutoverState, P: CutoverPaths, stage: "pre" | "final" | "tail"): Promise<string[]> {
+  return ["import", "--stage", stage, "--from", P.staged, "--pc-schema", "cutover_pc", "--ddl", P.ddl, "--runner-logs", P.logs, "--connections", P.connections, ...ownerArgs(s), ...(await ciArgs(legacy, s))];
+}
 // The release's own Postgres image runs psql and pg_dump against legacy's databases.
 const pgImage = (s: CutoverState) => s.to.images.postgres ?? "";
 
@@ -48,9 +54,16 @@ const ours = async (core: Pick<CoreSide, "layoutMark">, ids: (string | null)[]) 
   const mark = await core.layoutMark();
   return mark !== null && ids.includes(mark);
 };
-async function facts(d: FactsDeps, coreLeft: string | null) {
+async function facts(d: FactsDeps, coreLeft: string | null, release: CoreManifest) {
   const containers = await d.legacy.containers();
+  const units = await d.legacy.units();
+  const ci = await d.legacy.ciFacts();
+  const runners = ci.enabled ? ciRunnerCounts(units, ci.fleetOrg).counts.reduce((n, c) => n + c.count, 0) : 0;
   return {
+    legacyUnits: units,
+    ci,
+    ciRunners: runners,
+    runnerImage: Boolean(release.images["ci-runner"]),
     units: await d.legacy.unitNames(),
     disk: await d.core.disk(),
     dockerDisk: await d.core.dockerDisk(),
@@ -74,13 +87,13 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
     switch (s.phase) {
       case "checked": {
         await legacy.lockApply();
-        const f = await facts(d, s.coreLeft);
+        const f = await facts(d, s.coreLeft, s.to);
         const problems = checkedProblems(f);
         if (problems.length) return { ok: false, why: problems.join("; ") };
         // The importer's own verdict, read-only: the legacy release it supports, its census, the connections map and exactly one owner.
         await core.connections(s.connections);
         await core.kernel(["import", "--check", "--from", s.legacyRoot, ...ownerArgs(s), "--connections", P.connections], s.to);
-        return { ok: true, legacy: { units: await legacy.units(), containers: f.containers } };
+        return { ok: true, legacy: { units: f.legacyUnits, containers: f.containers } };
       }
       case "installed": {
         // Only a core this verb laid out (its vault names the attempt) is dropped: an earlier attempt's, or this one's, resumed.
@@ -88,7 +101,7 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
           if (!(await ours(core, [s.coreLeft, s.attempt]))) return { ok: false, why: "the new-core data on this host was not laid out by this cutover: it is left as it is" };
           await core.discard();
         }
-        await core.layout(s.to, s.attempt);
+        await core.layout(s.to, s.attempt, (await ciArgs(legacy, s)).length > 0);
         // Board auth's key, before the kernel's first start (it signs cookies and decrypts the imported TOTP secrets).
         const secret = await legacy.authSecret();
         const have = await core.vaultRead("auth_secret");
@@ -101,19 +114,24 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
         await core.connections(s.connections);
         await legacy.dumpAppSchemas(recOf(s), P.ddl);
         await core.stage(s.to);
-        await core.kernel(importArgs(s, P, "pre"), s.to);
+        await core.kernel(await importArgs(legacy, s, P, "pre"), s.to);
         break;
       case "frozen": {
         await legacy.freeze(true);
         // Running jobs may finish and claimed writes settle while their executors still run; jobs still running at the bound are
         // ended once the legacy kernel is stopped (ingress_stopped), so their rows stay `running` and the tail imports each as
         // interrupted. A write still claimed imports as unknown and is never sent again.
+        // Legacy's CI runners drain in the same bound (legacy fleet-pause): an idle runner's unit stops at once, one running a job
+        // finishes it; any still running a job at the bound is stopped, and the owner told which.
         const until = now().getTime() + DRAIN_MS;
         for (;;) {
           const st = await legacy.status();
-          if ((st.running_jobs === 0 && st.claimed_records === 0) || now().getTime() >= until) break;
+          const { busy } = await legacy.drainRunners(false);
+          if ((st.running_jobs === 0 && st.claimed_records === 0 && busy.length === 0) || now().getTime() >= until) break;
           await sleep(DRAIN_POLL_MS);
         }
+        const cut = await legacy.drainRunners(true);
+        if (cut.busy.length) d.say?.(`cutover: CI runners still running a job at the drain's end were stopped (${cut.busy.join(", ")}): re-run those jobs once the new core's runners are up`);
         await legacy.stopWriters();
         const interrupted = await legacy.runningJobs();
         const file = join(core.dumps, "cutover-paperclip.dump");
@@ -126,7 +144,7 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
       case "imported":
         await core.connections(s.connections);
         await core.stage(s.to);
-        await core.kernel(importArgs(s, P, "final"), s.to);
+        await core.kernel(await importArgs(legacy, s, P, "final"), s.to);
         break;
       case "ingress_stopped": {
         await legacy.stopAllButWarehouse(recOf(s));
@@ -146,7 +164,7 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
         for (const line of await core.carryAdapters(s.to, mounts.data ?? join(mounts.root, "data"))) d.say?.(`cutover: ${line}`);
         // Legacy's own services are stopped too: their data and keys go to the release's before anything provisions new ones.
         for (const line of await core.carryServices(s.to, mounts.data ?? join(mounts.root, "data"))) d.say?.(`cutover: ${line}`);
-        await core.kernel([...importArgs(s, P, "tail"), "--legacy-vault", P.vault], s.to, { [APP_HOST_ENV]: JSON.stringify(facts) });
+        await core.kernel([...(await importArgs(legacy, s, P, "tail")), "--legacy-vault", P.vault], s.to, { [APP_HOST_ENV]: JSON.stringify(facts) });
         return { ok: true, interrupted: [...new Set([...s.interrupted, ...killed])].sort() };
       }
       case "verified":
@@ -266,7 +284,8 @@ export async function cutover(d: CutoverDeps, root: string, o: CutoverOpts): Pro
  */
 export async function cutoverDryRun(d: FactsDeps & { core: Pick<CoreSide, "appsPlan" | "connectionsPlan">; legacy: Pick<LegacyHost, "connectionFacts" | "mounts">; store: CutoverStore; say(line: string): void }, root: string, release: CoreManifest): Promise<string[]> {
   const cur = await d.store.read();
-  const problems = checkedProblems(await facts(d, cur?.coreLeft ?? null));
+  const f = await facts(d, cur?.coreLeft ?? null, release);
+  const problems = checkedProblems(f);
   d.say(cur ? `dry run: a cutover of ${cur.legacyRoot} is recorded at ${cur.phase}` : `dry run: would cut ${root} over to ${release.release}`);
   d.say(problems.length ? `dry run: checked would stop: ${problems.join("; ")}` : "dry run: the host checks pass; the importer checks the legacy release and the owner at checked");
   try {
@@ -281,6 +300,8 @@ export async function cutoverDryRun(d: FactsDeps & { core: Pick<CoreSide, "appsP
     // Official modules' own services legacy ran (self-hosted Primer's database and documents), as the carry will copy them.
     for (const p of servicePlans(release, { dataHas: (rel) => existsSync(join(data, rel)), vaultNames: facts.files.filter((f) => !f.includes("/")) })) d.say(`dry run: ${serviceLine(p)}`);
     for (const c of await d.core.connectionsPlan(release, facts)) d.say(`dry run: connection ${c.line}`);
+    // Legacy's CI runners as the import sets `ci_runners`: each org, its count and the runner group it registers in.
+    for (const line of ciRunnerLines(f.legacyUnits, f.ci)) d.say(`dry run: ${line}`);
     if (facts.files.includes("grafana_admin_password")) d.say("dry run: grafana: legacy's database is not carried; once the release has placed monitoring's Grafana, a Viewer service-account token is minted through its API with the admin password (carried) and stored in the vault (grafana_service_account_token)");
   } catch (e) {
     // The cutover reads the same plan, so a dry run that cannot is a failed one.

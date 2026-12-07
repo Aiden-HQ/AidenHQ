@@ -8,6 +8,7 @@ import { loadConfig, type Config } from "./config.ts";
 import { boxes, docker } from "./docker.ts";
 import { boxServer } from "./forward.ts";
 import { joinMembers } from "./appnet.ts";
+import { retireOldRunners, scrubStartFiles } from "./runner.ts";
 import { Hint, LABEL, LAUNCHER_HEADER } from "./protocol.ts";
 
 const SWEEP_MS = 5000;
@@ -69,6 +70,7 @@ const sweep = async (cfg: Config) => {
   const list = await boxes();
   for (const b of list) if (b.state === "running" && b.deadline !== null && b.deadline < Date.now()) await docker(["kill", b.name]);
   await sweepJobs(cfg.state, list, Date.now());
+  await retireOldRunners(list, cfg.ciRunnerImage);
   await joinMembers(cfg.apps.members);
 };
 
@@ -79,6 +81,7 @@ async function main() {
   // Docker's embedded DNS fails under gVisor, so boxes resolve through public resolvers.
   mkdirSync(cfg.state, { recursive: true });
   writeFileSync(join(cfg.state, "resolv.conf"), "nameserver 1.1.1.1\nnameserver 8.8.8.8\n");
+  scrubStartFiles(cfg.state);
   // A canary's browser looks nothing up: its one name (the gate) is a host entry, and this resolver answers nothing.
   writeFileSync(join(cfg.state, "resolv-none.conf"), "nameserver 127.0.0.1\n");
   // There is no state to load: the scan only proves Docker answers before anything listens.

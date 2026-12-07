@@ -13,6 +13,8 @@ export type LauncherClient = {
   context(id: string, tar: Uint8Array<ArrayBuffer> | Blob): Promise<void>;
   // `stop` keeps the containers and the folder, `remove` keeps the folder, `purge` takes both.
   stop(id: string, gen: number, mode: "stop" | "remove" | "purge"): Promise<void>;
+  // A runner removed only while it runs no job: false when it is running one (it keeps it).
+  removeIdle(id: string, gen: number): Promise<boolean>;
   // `gen`: a session generation whose result is read from its folder if its container is gone.
   result(id: string, gen?: number): Promise<RunResult | undefined>;
   // At most `max` bytes: a larger file reads as absent, and is never buffered whole.
@@ -66,6 +68,12 @@ export function launcherClient(o: { url: string; key(): string; fetchImpl?: type
       const q = mode === "stop" ? "" : `&${mode}=1`;
       const res = await call("DELETE", `${path(id)}?gen=${gen}${q}`);
       if (!res.ok && res.status !== 404) await fail(`DELETE /runs/${id}`, res);
+    },
+    async removeIdle(id, gen) {
+      const res = await call("DELETE", `${path(id)}?gen=${gen}&purge=1&idle=1`);
+      if (res.status === 409) return false;
+      if (!res.ok && res.status !== 404) await fail(`DELETE /runs/${id}`, res);
+      return true;
     },
     async result(id, gen) {
       const res = await call("GET", `${path(id)}/result${gen === undefined ? "" : `?gen=${gen}`}`);
