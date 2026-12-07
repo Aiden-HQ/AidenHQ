@@ -223,10 +223,11 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   // A recorded call serves once, in tape order: a repeated read gets the next recording, then is a miss.
   // `turnsBefore`: for each unanswered read, the model turns that existed when it was answered (the turn that asked for it
   // among them), so a later turn is told from one decided in the same step.
-  const current: { tape: TapeCall[]; uses: Map<string, number>; writes: Recorded[]; misses: string[]; unanswered: Unanswered[]; turnsBefore: Set<string>[]; batch: Batch } = { tape: [], uses: new Map(), writes: [], misses: [], unanswered: [], turnsBefore: [], batch: [] };
+  const current: { tape: TapeCall[]; uses: Map<string, number>; writes: Recorded[]; misses: string[]; unanswered: Unanswered[]; turnsBefore: Set<string>[]; started: Date; batch: Batch } = { tape: [], uses: new Map(), writes: [], misses: [], unanswered: [], turnsBefore: [], started: new Date(), batch: [] };
   const unanswered = async (tool: string, why: string) => {
     current.unanswered.push({ at: Date.now(), tool, why });
-    current.turnsBefore.push(new Set((await q("select work_item || '/' || step as k from core.model_outputs")).map((r) => String(r.k))));
+    // Only this case's turns: those since it started.
+    current.turnsBefore.push(new Set((await q("select work_item || '/' || step as k from core.model_outputs where at >= $1", [current.started])).map((r) => String(r.k))));
   };
   const served = (connection: string, tool: string, args: unknown, sizes: boolean) => {
     const want = canonicalJson(sized(args));
@@ -430,6 +431,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     current.misses = [];
     current.unanswered = [];
     current.turnsBefore = [];
+    current.started = new Date();
     current.batch = c.inputs[0]?.items ?? [];
     o.clock.at = c.at;
     const stubs = await seed(c);

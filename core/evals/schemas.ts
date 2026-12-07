@@ -54,7 +54,7 @@ const ModuleManifest = z.looseObject({
   name: z.string().optional(),
   agents: z.record(z.string(), AgentDecl).optional(),
   agent_skills: z.record(z.string(), z.array(z.string())).optional(),
-  default_grants: z.array(z.looseObject({ tools: z.array(z.string()), when: z.looseObject({ fields: z.record(z.string(), z.unknown()).optional() }).optional() })).optional(),
+  default_grants: z.array(z.looseObject({ tools: z.array(z.string()), when: z.record(z.string(), z.unknown()).optional() })).optional(),
   prompts: z.array(z.looseObject({ id: z.string(), file: z.string().optional(), text: z.string().optional(), order: z.string().optional(), when: z.unknown().optional(), unless: z.unknown().optional() })).optional(),
 });
 const manifests = (modulesDir: string) =>
@@ -97,9 +97,12 @@ export function shippedPrompts(modulesDir: string): { module: string; id: string
 export function defaultGrants(modulesDir: string, fields: Record<string, unknown>): string[] {
   return manifests(modulesDir).flatMap((m) =>
     (m.manifest.default_grants ?? []).flatMap((g) => {
+      // Only a grant selected by the agent's fields alone: one that also names a setting's list (`listed`), an `unless`, or
+      // any other selector depends on what the replay can't establish, so it is left out.
       const when = g.when ?? {};
-      const other = Object.keys(when).some((k) => k !== "fields");
-      return !other && Object.entries(when.fields ?? {}).every(([k, v]) => fields[k] === v) ? g.tools : [];
+      const other = Object.keys(g).some((k) => !["id", "tools", "when"].includes(k)) || Object.keys(when).some((k) => k !== "fields");
+      const want = z.record(z.string(), z.unknown()).catch({}).parse(when["fields"] ?? {});
+      return !other && Object.entries(want).every(([k, v]) => fields[k] === v) ? g.tools : [];
     }),
   );
 }
