@@ -3,7 +3,7 @@
 // apt-get in a temp tree, so no root and no package change is needed; setup and the reprovision hash are read as text.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -12,7 +12,6 @@ import { fileURLToPath } from "node:url";
 const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const script = readFileSync(join(repo, "ops/vm/kernel-updates.sh"), "utf8");
 const setup = readFileSync(join(repo, "ops/vm/setup.sh"), "utf8");
-const hash = readFileSync(join(repo, "ops/vm/host-setup-hash.sh"), "utf8");
 const service = readFileSync(join(repo, "ops/units/aidenhq-kernel-updates.service"), "utf8");
 const timer = readFileSync(join(repo, "ops/units/aidenhq-kernel-updates.timer"), "utf8");
 
@@ -48,7 +47,7 @@ test("one run refreshes the lists, upgrades the installed linux* packages only, 
   const r = run();
   assert.equal(r.status, 0, r.out);
   assert.deepEqual(r.calls, [
-    "-o DPkg::Lock::Timeout=600 update",
+    "-o DPkg::Lock::Timeout=600 update --error-on=any",
     "-o DPkg::Lock::Timeout=600 -y --no-remove -o Dpkg::Options::=--force-confold install --only-upgrade ^linux",
     "-o DPkg::Lock::Timeout=600 -y autoremove --purge",
   ]);
@@ -63,13 +62,13 @@ test("a failed list refresh skips the install but still prunes, and a failing st
   // Stale lists are no basis for an install, but retired kernels are still pruned: the prune is the second half of the job.
   let r = run(["update"]);
   assert.equal(r.status, 1, r.out);
-  assert.deepEqual(r.calls, ["-o DPkg::Lock::Timeout=600 update", "-o DPkg::Lock::Timeout=600 -y autoremove --purge"]);
+  assert.deepEqual(r.calls, ["-o DPkg::Lock::Timeout=600 update --error-on=any", "-o DPkg::Lock::Timeout=600 -y autoremove --purge"]);
 
   // A failed install still prunes, and the unit fails so the failure is visible.
   r = run(["install"]);
   assert.equal(r.status, 1, r.out);
   assert.deepEqual(r.calls, [
-    "-o DPkg::Lock::Timeout=600 update",
+    "-o DPkg::Lock::Timeout=600 update --error-on=any",
     "-o DPkg::Lock::Timeout=600 -y --no-remove -o Dpkg::Options::=--force-confold install --only-upgrade ^linux",
     "-o DPkg::Lock::Timeout=600 -y autoremove --purge",
   ]);
@@ -92,19 +91,52 @@ test("setup installs the script and both units, enables the timer, and keeps the
   assert.match(service, /^ExecStart=\/usr\/local\/sbin\/aidenhq-kernel-updates$/m);
   assert.match(service, /^Type=oneshot$/m);
   assert.ok(Number(/^TimeoutStartSec=(\d+)min$/m.exec(service)?.[1]) >= 30, "above an apt install and an initramfs rebuild");
+  // Every linux* candidate stays on the distro: the pin lifts its pockets above a third-party repo's (500) at 990, below 1000
+  // so a newer installed kernel is never downgraded. It names the Origin, not `-updates` alone: a kernel published only to
+  // -security must still win, so a `-updates`-only pin is a security regression and the test refuses it.
+  assert.match(setup, /^cat >\/etc\/apt\/preferences\.d\/52aidenhq-kernel-updates <<CONF$/m);
+  assert.match(setup, /^Package: linux\*$/m);
+  assert.match(setup, /^Pin: release o=\$\{distro\}$/m);
+  assert.doesNotMatch(setup, /^Pin: release .*\ba=\$\{codename\}-updates$/m, "a -updates-only pin would hold back a newer -security kernel");
+  assert.match(setup, /^Pin-Priority: 990$/m);
+  assert.doesNotMatch(setup, /^Pin-Priority: 10\d\d$/m, "at 1000+ apt would downgrade a newer installed kernel");
   assert.match(timer, /^OnCalendar=\*-\*-\* 04:30$/m);
   assert.match(timer, /^Persistent=true$/m);
   assert.match(timer, /^WantedBy=timers\.target$/m);
 });
 
-test("the reprovision hash lists the new script and both units, so a host picks the change up", () => {
-  for (const f of ["ops/vm/kernel-updates.sh", "ops/units/aidenhq-kernel-updates.service", "ops/units/aidenhq-kernel-updates.timer"]) {
-    assert.ok(hash.includes(f), `${f} is in ops/vm/host-setup-hash.sh`);
+test("the reprovision hash covers the new script and both units, so a host picks the change up", () => {
+  // A checkout of the hash script's inputs: the hash runs there, and appending to any of the new files alone must move it.
+  // Naming the files in the script is not enough — a file outside the hashed block would leave every host on its old setup.
+  const dir = mkdtempSync(join(tmpdir(), "kernel-updates-hash-"));
+  const files = [
+    "ops/vm/host-setup-hash.sh", "ops/vm/setup.sh", "ops/vm/host-setup-run.sh", "ops/lib/kernel-exports.sh",
+    "ops/vm/pins.json", "ops/vm/computer-net.sh", "ops/vm/canary-net.sh", "ops/vm/public-fw.sh", "ops/vm/ufw-rules.sh",
+    "ops/vm/kernel-updates.sh", "services/computer/image/gitleaks/go.mod", "services/computer/image/gitleaks/go.sum",
+    "ops/units/aidenhq-thp.service", "ops/units/aidenhq-computer-net.service", "ops/units/aidenhq-ci-net.service",
+    "ops/units/aidenhq-canary-net.service", "ops/units/aidenhq-apps-tools-net.service", "ops/units/aidenhq-public-fw.service",
+    "ops/units/aidenhq-public-fw-reload.service", "ops/units/aidenhq-kernel-updates.service",
+    "ops/units/aidenhq-kernel-updates.timer", "ops/units/aidenhq-public-fw.path", "ops/units/aidenhq-host-setup.service",
+    "ops/units/aidenhq-host-setup.path",
+  ];
+  for (const f of files) {
+    mkdirSync(dirname(join(dir, f)), { recursive: true });
+    writeFileSync(join(dir, f), readFileSync(join(repo, f)));
   }
-  // The script is in the hash's script group and the units in its unit group: the hash covers setup's own inputs, not a
-  // file setup never installs.
-  const body = hash.slice(hash.indexOf("{"), hash.indexOf("} | sha256sum"));
+  // The fixture names every input the hash reads: a file it leaves out makes the script exit non-zero, never just hash less.
+  const h = () => spawnSync("bash", [join(dir, "ops/vm/host-setup-hash.sh"), "mudit", "tailscale", "0", "0"], { cwd: dir, encoding: "utf8" });
+  const beforeRun = h();
+  assert.equal(beforeRun.status, 0, beforeRun.stderr);
+  const before = beforeRun.stdout.trim();
+  assert.match(before, /^[0-9a-f]{64}$/);
   for (const f of ["ops/vm/kernel-updates.sh", "ops/units/aidenhq-kernel-updates.service", "ops/units/aidenhq-kernel-updates.timer"]) {
-    assert.ok(body.includes(f), `${f} is inside the hashed list`);
+    writeFileSync(join(dir, f), readFileSync(join(dir, f), "utf8") + "\n# changed\n");
+    const changed = h();
+    assert.equal(changed.status, 0, changed.stderr);
+    assert.notEqual(changed.stdout.trim(), before, `changing ${f} changes the hash`);
+    writeFileSync(join(dir, f), readFileSync(join(repo, f)));
   }
+  const restored = h();
+  assert.equal(restored.status, 0, restored.stderr);
+  assert.equal(restored.stdout.trim(), before, "restored inputs hash alike");
 });

@@ -306,8 +306,16 @@ Unattended-Upgrade::Automatic-Reboot "false";
 CONF
 # Kernel packages published to the distro's -updates pocket install without a manual apt run, and the kernels a new one
 # supersedes are pruned: unattended-upgrades cannot scope a -updates admission to linux* only (its origin lists merge with the
-# distro's and its package whitelist is global), so a root timer runs that one transaction (ops/vm/kernel-updates.sh). The
-# unit is root's. Reboots stay manual: 52aidenhq-unattended keeps Automatic-Reboot "false".
+# distro's and its package whitelist is global), so a root timer runs that one transaction (ops/vm/kernel-updates.sh). This pin
+# is what keeps each linux* candidate on the distro: its pockets (500 each) outrank a third-party repo's linux-* (500) at 990,
+# yet stay below 1000, so a newer installed kernel is never downgraded. It names the Origin, not the -updates Archive alone, so
+# a kernel published to -security still wins; every other package stays on the default policy. The unit is root's. Reboots stay
+# manual: 52aidenhq-unattended keeps Automatic-Reboot "false".
+cat >/etc/apt/preferences.d/52aidenhq-kernel-updates <<CONF
+Package: linux*
+Pin: release o=${distro}
+Pin-Priority: 990
+CONF
 install -m 0755 "$src/kernel-updates.sh" /usr/local/sbin/aidenhq-kernel-updates
 install -m 0644 "$src/../units/aidenhq-kernel-updates.service" /etc/systemd/system/aidenhq-kernel-updates.service
 install -m 0644 "$src/../units/aidenhq-kernel-updates.timer" /etc/systemd/system/aidenhq-kernel-updates.timer
