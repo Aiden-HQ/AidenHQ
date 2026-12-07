@@ -173,7 +173,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       // The choices ride on the question as the Board's form marker, kept to one line and unable to close the comment early.
       const form = p.questions ? `\n<!-- aidenhq-questions:${JSON.stringify(p.questions).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->` : "";
       const r = await a.ask(name, `${p.question}${form}`);
-      return ok(r === "expired" ? "No answer came before the question expired." : `The answer:\n${fence(r.reply, "answer")}`);
+      return ok(r === "expired" ? "No answer came before the question expired." : `The answer${r.operator ? ", posted for the owner by their operator" : ""}:\n${fence(r.reply, "answer")}`);
     },
   }),
   task_list: coreTool({

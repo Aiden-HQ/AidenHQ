@@ -148,6 +148,11 @@ test("malformed output is corrected or fails visibly with a settled receipt", as
   await w.settled(b);
   expect(await w.steps(await runOf(w, b))).toContain("fix1");
   expect((await w.comments(b)).map((c) => c.body)).toEqual(["The clean answer."]);
+  // The DSML spelling with a space after its prefix, and its `calls` wrapper, are markup too.
+  w.or.reply({ events: answer('<｜DSML｜ calls>\n<｜DSML｜ invoke name="slack__read">x</｜DSML｜ invoke>\n</｜DSML｜ calls>') }, { events: answer("The plain answer.") });
+  const b2 = await w.task(agent, { title: "b2" });
+  await w.settled(b2);
+  expect((await w.comments(b2)).map((c) => c.body)).toEqual(["The plain answer."]);
 
   // (c) three malformed turns in a row.
   const before = (await spend(w)).length;

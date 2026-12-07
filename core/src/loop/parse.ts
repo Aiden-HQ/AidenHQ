@@ -18,7 +18,8 @@ export type Parsed = Decided<Planned>;
 export const NO_REPLY = "NO_REPLY";
 
 // The element names a model writes as a tool call when it leaks call markup into its text, the DSML spelling included.
-const CALL_MARKUP = /<\/?(?:[｜|]*DSML[｜|]*)?(?:tool_call|tool_calls|function_calls|invoke)\b[^<>]*>/i;
+// The DSML prefix may carry spaces (`<｜DSML｜ invoke`), and its own wrapper is `calls`.
+const CALL_MARKUP = /<\/?\s*(?:[｜|]*\s*DSML\s*[｜|]*\s*(?:calls|tool_call|tool_calls|function_calls|invoke)|(?:tool_call|tool_calls|function_calls|invoke))\b[^<>]*>/i;
 
 /** Spans of fenced code (``` or ~~~): a fenced example is the reply's own words about a call. Ported from the lane. */
 function fenceSpans(text: string): [number, number][] {

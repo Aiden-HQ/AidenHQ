@@ -80,19 +80,29 @@ const prose = (text: string) =>
     .split("\n")
     .map((l) => (/^\s*>/.test(l) ? BREAK : l))
     .join("\n");
-// A list item is a statement of its own: it starts and ends where a sentence does. Each item is matched alone, and the lines
-// between items as one run of prose, so a quote never spans two items or an item and the text around it.
+// A list item is a statement of its own: it starts and ends where a sentence does. Each item (its indented continuation lines
+// included) is matched alone, and the lines between items as one run of prose, so a quote never spans two items, an item and
+// the text around it, or drops the rest of an item.
 const ITEM = /^\s*(?:[-*+•]|\d{1,3}[.)])\s+/;
 function items(text: string): string[] {
   const parts: string[] = [];
   let run: string[] = [];
+  let inItem = false;
   for (const line of text.split("\n")) {
-    if (!ITEM.test(line)) {
+    if (ITEM.test(line)) {
+      parts.push(run.join("\n"));
+      run = [line.replace(ITEM, "")];
+      inItem = true;
+    } else if (inItem && /^\s+\S/.test(line)) {
       run.push(line);
-      continue;
+    } else {
+      if (inItem) {
+        parts.push(run.join("\n"));
+        run = [];
+        inItem = false;
+      }
+      run.push(line);
     }
-    parts.push(run.join("\n"), line.replace(ITEM, ""));
-    run = [];
   }
   parts.push(run.join("\n"));
   return parts.filter((p) => p.trim() !== "");

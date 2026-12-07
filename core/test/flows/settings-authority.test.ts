@@ -431,6 +431,8 @@ test("record_decision takes an owner decision their operator relayed, labelled i
   // A list item is a statement of its own, so part of one ("wire Microsoft yet") or two items together are not.
   expect(await relayed("wire Microsoft yet (owner decision, 2026-12-06).", relay("Do not wire Microsoft yet"))).toMatchObject({ kind: "refused", code: "not_owner_words" });
   expect(await relayed("Prune the build cache. Backups stay off (owner decision, 2026-12-06).", relay("Backups stay off"))).toMatchObject({ kind: "refused", code: "not_owner_words" });
+  // An item's indented continuation is part of it: its first line alone drops the qualifier.
+  expect(await relayed("Leave backups off", "Hold these:\n- Leave backups off\n  until the migration is complete.")).toMatchObject({ kind: "refused", code: "not_owner_words" });
   // Forwarded, quoted and fenced text in a relay is not the owner's prose either.
   expect(await relayed("Backups stay off.", "> Backups stay off.\nWhat now?")).toMatchObject({ kind: "refused", code: "not_owner_words" });
   expect(await relayed("Backups stay off.", "[slack] Forwarded from Sam\nBackups stay off.")).toMatchObject({ kind: "refused", code: "not_owner_words" });

@@ -68,7 +68,8 @@ export type AttemptCtx = {
   // `by` is who acts and with what authority, and `effect` the step's own effect key, for an op that claims one.
   // The answer comes back as the journal holds it (unknown): the caller parses it.
   act(name: string, fn: (w: W, by: { actor: Actor; authority: Authority; effect: { key: string; item: string } }) => Promise<unknown>): Promise<unknown>;
-  ask(name: string, question: string): Promise<{ reply: string } | "expired">;
+  /** `operator`: the owner's operator posted the answer for them. */
+  ask(name: string, question: string): Promise<{ reply: string; operator?: true } | "expired">;
   sleepUntil(name: string, at: Date): Promise<void>;
   // The work item's wait-name prefix: a wait `<origKey>:<kind>:<key>` is found by every retry and successor of the item.
   origKey: string;
@@ -91,7 +92,7 @@ export type Outcome = { kind: "done" } | { kind: "refused"; code: string; why: s
 // Authority lost mid-run (fence moved, reassigned, closed, disabled): the run stops and is refused, never retried.
 class Stale extends Error {}
 const Snapshot = z.object({ inputs: z.array(Input), authority: Authority, item: z.string() });
-const Result = z.union([z.object({ body: z.string(), authority: Authority }), z.object({ expired: z.literal(true) })]);
+const Result = z.union([z.object({ body: z.string(), authority: Authority, operator: z.literal(true).optional() }), z.object({ expired: z.literal(true) })]);
 const Asked = z.object({ expiresAt: z.string().nullable() });
 const AskRecord = z.object({ requester: z.unknown(), expiresAt: z.string() });
 const EXPIRED = { expired: true };
@@ -359,7 +360,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
         };
 
         // A2 then the reply wait; the answer lives in core.wait_results, so a retry or successor of the item finds it.
-        const ask = async (name: string, question: string): Promise<{ reply: string } | "expired"> => {
+        const ask = async (name: string, question: string): Promise<{ reply: string; operator?: true } | "expired"> => {
           const wait = waitName(ctx.origKey, "reply", name);
           const stored = (w: W) => w.tx.query("select payload from core.wait_results where workspace_id = $1 and wait = $2", [w.ws, wait]).then((r) => (r.rows[0] ? Result.parse(r.rows[0].payload) : undefined));
           const asked = Asked.parse(
@@ -401,7 +402,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
           if ("expired" in got) return "expired";
           ref.authority = lowest([ref.authority, got.authority]);
           a.authority = ref.authority;
-          return { reply: got.body };
+          return { reply: got.body, ...(got.operator ? { operator: got.operator } : {}) };
         };
 
         const out = await body(a);
