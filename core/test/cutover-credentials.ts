@@ -44,6 +44,7 @@ export async function credentialsPort(d: { store: Store; ws: WorkspaceId; vault:
     official: () => new Map(d.manifests.map((m) => [m.name, m])),
     decl: (c) => ownerOf(c)?.manifest.connections?.[c],
     binding: (c) => creds.binding(c),
+    destination: (c) => creds.destination(c),
     put: (c, a, t) => creds.put(c, a, t),
     // The module host's writer: the file, and the sign-in of a connection that signs with it.
     async saveSecret(module, name, value) {

@@ -185,12 +185,13 @@ function signins(dir: string, port: CredentialsPort, added: string[]): { found: 
  * audience and the tenant headers it was signed in under must all be the ones legacy used. An API base (`http`) is the
  * vendor's own, so a token for it is the same token wherever legacy routed it.
  */
-function mismatch(t: LegacyToken, decl: Connection, b: Binding): string | undefined {
+function mismatch(t: LegacyToken, decl: Connection, b: Binding, own: Binding): string | undefined {
   if (decl.transport.kind !== "mcp") return undefined;
   if (t.endpoint && t.endpoint !== b.endpoint) return `its sign-in is for ${t.endpoint}; the new connection reads ${b.endpoint ?? "no address"}`;
   const was = t.resource ?? (t.endpoint && URL.canParse(t.endpoint) ? new URL(t.endpoint).origin + new URL(t.endpoint).pathname : undefined);
   if (oauthOf(decl)?.resource !== false && was && b.resource && was !== b.resource) return `its sign-in is for ${was}; the new connection reads ${b.resource}`;
-  if ((t.tenant ?? "") !== (b.tenant ?? "")) return "its sign-in was made under other tenant headers than the new connection sends";
+  // Legacy hashed only the connection's own headers; the binding's tenant also names the connections that borrow it.
+  if ((t.tenant ?? "") !== (own.tenant ?? "")) return "its sign-in was made under other tenant headers than the new connection sends";
   return undefined;
 }
 
@@ -326,7 +327,7 @@ export async function importCredentials(ctx: StepCtx): Promise<Counts> {
       await list("connection", ref, `legacy kept no value for the setting ${unset.join(", ") || "of its address"}, which the new connection reads: set it and connect again`);
       continue;
     }
-    const wrong = mismatch(f.token, decl, b);
+    const wrong = mismatch(f.token, decl, b, port.destination(f.connection));
     if (wrong) {
       drop("other address");
       await list("connection", ref, `${wrong}: connect it again`);
@@ -425,7 +426,7 @@ export async function carriedStates(d: { store: StepCtx["store"]; ws: StepCtx["w
 /** The module host as the credentials step uses it. */
 export function hostCredentials(host: {
   registry: { modules: Map<string, { manifest: Manifest; tier: string }>; ownerOf(connection: string): { manifest: Manifest; tier: string } | undefined };
-  credentials: { put(connection: string, account: string, token: StoredToken): Promise<boolean>; binding(connection: string): Binding };
+  credentials: { put(connection: string, account: string, token: StoredToken): Promise<boolean>; binding(connection: string): Binding; destination(connection: string): Binding };
   saveSecret(module: string, name: string, value: string): Promise<{ ok: true } | { kind: "refused"; why: string }>;
   readOwner(c: { connection: string; tool: string; args: unknown }): Promise<{ kind: string; error?: string; why?: string; code?: string }>;
 }): CredentialsPort {
@@ -437,6 +438,7 @@ export function hostCredentials(host: {
     official: () => new Map([...host.registry.modules].filter(([, m]) => official(m)).map(([name, m]) => [name, m.manifest])),
     decl: (connection) => host.registry.ownerOf(connection)?.manifest.connections?.[connection],
     binding: (connection) => host.credentials.binding(connection),
+    destination: (connection) => host.credentials.destination(connection),
     put: (connection, account, token) => host.credentials.put(connection, account, token),
     saveSecret: (module, name, value) => host.saveSecret(module, name, value),
     // Only a call that reached the vendor answers for the token: a refusal before it (a tool not listed while held, a transport

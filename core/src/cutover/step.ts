@@ -50,6 +50,8 @@ export type CredentialsPort = {
   decl(connection: string): Connection | undefined;
   /** The destination a token for this connection is bound to (`credentials.put` stamps it). */
   binding(connection: string): Binding;
+  /** The connection's own destination, without what its borrowers add (the tenant headers a legacy sign-in was made under). */
+  destination(connection: string): Binding;
   put(connection: string, account: string, token: StoredToken): Promise<boolean>;
   saveSecret(module: string, name: string, value: string): Promise<{ ok: true } | { kind: "refused"; why: string }>;
   /**

@@ -35,6 +35,8 @@ export type CredentialStore = Credentials & {
   signsIn(connection: string): boolean;
   // The destination a token for this connection is bound to; `put` stamps it on every token.
   binding(connection: string): Binding;
+  /** The connection's own destination, without what the connections borrowing its sign-in add to the binding. */
+  destination(connection: string): Binding;
   setStatus(connection: string, status: "connected" | "needs_connect", tx?: Tx): Promise<void>;
 };
 
@@ -214,6 +216,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
   return {
     get,
     binding,
+    destination,
     setStatus,
     async headers(b) {
       const c = connOf(lender(b.connection));

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { connectionsFor, credentialsCheck, importLegacy, verifyImport } from "../../src/cutover/index.ts";
@@ -306,6 +306,33 @@ describe("what the review asked of carried sign-ins", () => {
       { id: "e102", account: "default" },
       { id: "e103", account: "b-x.test" },
     ]);
+  });
+});
+
+describe("Slack against the release's own manifest", () => {
+  test("legacy's sign-ins, bot token and app-level token carry, bound as the live Slack module (Socket Mode, a borrowing slack_user) reads them", async () => {
+    open = await importedWorld();
+    const i = open;
+    const real = manifestOf(readFileSync(new URL("../../modules/slack/manifest.yaml", import.meta.url), "utf8"));
+    const dir = mkdtempSync(join(tmpdir(), "legacy-vault-"));
+    mkdirSync(join(dir, "modules/slack"), { recursive: true });
+    writeFileSync(join(dir, "modules/slack/workspaces.json"), JSON.stringify({ bot: "T1", primary: "T1", workspaces: { T1: JSON.parse(token({ endpoint: "https://mcp.slack.com/mcp" })) } }));
+    writeFileSync(join(dir, "slack_live_bot_token"), `xoxb-${"1".repeat(24)}-${SECRET}\n`);
+    writeFileSync(join(dir, "slack_live_app_token"), `xapp-${"1".repeat(24)}-${SECRET}\n`);
+    writeFileSync(join(dir, "slack_client_id"), "123.456\n");
+    const port = await credentialsPort({ store: i.w.core.store, ws: i.w.ws, vault: i.vault, manifests: [real] });
+    await importLegacy(i.w.core.store, i.owner, i.src, "tail", { now: () => new Date(), settings: createSettings(i.w.core.store, NO_MODULES), only: ["credentials"], legacyVault: dir, vault: i.vault, credentials: port });
+    expect(await i.q("select connection, account from core.connection_accounts where connection like 'slack%' order by 1, 2")).toEqual([
+      { connection: "slack", account: "default" },
+      { connection: "slack_bot", account: "default" },
+    ]);
+    // Socket Mode's key is carried under the new secret's name, so the listen opens with no paste.
+    expect(i.vault.get("secrets/slack/slack_live_app_token")).toBe(`xapp-${"1".repeat(24)}-${SECRET}`);
+    expect(await i.q("select ref from cutover.report where kind = 'connection'")).toEqual([]);
+    // Bound to the destination of slack and of slack_user, which borrows it: nothing to connect again.
+    const states = await credentialsCheck({ ws: i.w.ws, store: i.w.core.store, vault: i.vault, credentials: port, now: () => new Date() });
+    expect(states.filter((x) => x.problem)).toEqual([]);
+    expect(states.map((x) => `${x.connection}/${x.account}`).sort()).toEqual(["slack/default", "slack_bot/default"]);
   });
 });
 
