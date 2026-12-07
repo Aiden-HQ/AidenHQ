@@ -25,7 +25,7 @@ async function vote(models: Models, text: string, key: string): Promise<z.infer<
   for (const again of [false, true]) {
     const input = [{ role: "user", content: text }, ...(again ? [{ role: "user", content: "Answer with the JSON object only." }] : [])];
     const r = await models.turn(
-      { model: pick.model, effort: pick.effort, instructions: GRADER, input, tools: [], affinity: "coding-grader", maxOutput: 1_000 },
+      { model: pick.model, effort: pick.effort, instructions: GRADER, input, tools: [], affinity: "coding-grader", maxOutput: 4_000 },
       { signal: AbortSignal.timeout(300_000), effectKey: key + (again ? ":again" : ""), stamp: async () => undefined, release: async () => undefined },
     );
     try {
@@ -34,6 +34,7 @@ async function vote(models: Models, text: string, key: string): Promise<z.infer<
     } catch {
       // asked again
     }
+    console.error(`grader answer was not a verdict (${r.value.kind}, ${r.value.text.length} chars): ${r.value.text.slice(0, 160).replace(/\s+/g, " ")}`);
   }
   return undefined;
 }
