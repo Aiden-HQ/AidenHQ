@@ -81,7 +81,13 @@ async function mergeStateOf(gh: GitHub, owner: string, name: string, number: num
 const BranchRef = z.looseObject({
   repository: z.looseObject({
     id: z.string().optional(),
-    ref: z.looseObject({ target: z.looseObject({ oid: z.string() }), associatedPullRequests: z.looseObject({ nodes: z.array(z.looseObject({ number: z.number(), url: z.string(), body: z.string(), baseRepository: z.looseObject({ nameWithOwner: z.string() }) })) }) }).nullable(),
+    ref: z
+      .looseObject({
+        target: z.looseObject({ oid: z.string() }),
+        associatedPullRequests: z.looseObject({ nodes: z.array(z.looseObject({ number: z.number(), url: z.string(), body: z.string(), baseRepository: z.looseObject({ nameWithOwner: z.string() }) })) }),
+        closed: z.looseObject({ nodes: z.array(z.looseObject({ headRefOid: z.string(), baseRepository: z.looseObject({ nameWithOwner: z.string() }).nullable() })) }).optional(),
+      })
+      .nullable(),
   }).nullable(),
 });
 /** A branch's tip and its first open PR into any repository of the fork network; undefined when the branch doesn't exist. */
@@ -382,7 +388,7 @@ export const codehostWrites: Record<string, Write> = {
     },
   ),
   branch_delete: write(
-    "Delete a branch of a repository, never its default branch, at the tip you name (branch_sweep's `tip`; the branch's current tip when left out): GitHub deletes it only while it is still there, so a later push keeps it. Do it once its PR merged or closed.",
+    "Delete a branch of a repository whose pull request merged or closed at its tip, never its default branch, at the tip you name (branch_sweep's `tip`; the branch's current tip when left out): GitHub deletes it only while it is still there, so a later push keeps it. Do it once its PR merged or closed.",
     branchInput,
     async (a) => {
       if (!a.tip || !a.ref || !a.repo_id) throw new Refused("the deletion was not checked: ask for it again");
@@ -397,6 +403,9 @@ export const codehostWrites: Record<string, Write> = {
       // Bound to the tip it was decided on: a branch that moved (new work on it) is not deleted.
       const tip = a.tip ?? ref.target.oid;
       if (ref.target.oid !== tip) throw new Refused(`\`${a.branch}\` is at \`${ref.target.oid.slice(0, 12)}\`, not \`${tip.slice(0, 12)}\`: it moved, so it is not deleted`);
+      // Only a closed or merged PR's head of this repository: its commits stay at refs/pull/<n>/head, so nothing is lost.
+      const repoName = `${owner}/${name}`.toLowerCase();
+      if (!(ref.closed?.nodes ?? []).some((p) => p.headRefOid === tip && p.baseRepository?.nameWithOwner.toLowerCase() === repoName)) throw new Refused(`\`${a.branch}\` at \`${tip.slice(0, 12)}\` is no closed or merged pull request's head here: its commits would be lost, so it is not deleted`);
       const from = ref.associatedPullRequests.nodes[0];
       if (from) throw new Refused(`#${from.number} (${from.baseRepository.nameWithOwner}) is open from \`${a.branch}\`: it is not deleted`);
       if (await baseInUse(gh, owner, name, a.branch)) throw new Refused(`an open pull request is based on \`${a.branch}\`: it is not deleted`);

@@ -40,10 +40,10 @@ async function callIn(w: GithubWorld, tool: string, args: (n: number) => unknown
 }
 
 // GitHub's answer for a branch's tip and open PRs (graphql/branch_prs.graphql); `null` for no such branch.
-function branchPrs(r: Seen, prs: (branch: string) => { number: number; repo: string; body?: string }[] | null, tip = "e".repeat(40)) {
+function branchPrs(r: Seen, prs: (branch: string) => { number: number; repo: string; body?: string }[] | null, tip = "e".repeat(40), closedAt = "e".repeat(40)) {
   const ref = z.object({ variables: z.object({ ref: z.string().startsWith("refs/heads/") }) }).parse(json(r)).variables.ref.slice("refs/heads/".length);
   const open = prs(ref);
-  return { status: 200, body: { data: { repository: { id: "R_1", ref: open === null ? null : { target: { oid: tip }, associatedPullRequests: { nodes: open.map((p) => ({ number: p.number, url: `https://github.com/${p.repo}/pull/${p.number}`, body: p.body ?? "", baseRepository: { nameWithOwner: p.repo } })) } } } } } };
+  return { status: 200, body: { data: { repository: { id: "R_1", ref: open === null ? null : { target: { oid: tip }, closed: { nodes: [{ headRefOid: closedAt, baseRepository: { nameWithOwner: "acme/api" } }] }, associatedPullRequests: { nodes: open.map((p) => ({ number: p.number, url: `https://github.com/${p.repo}/pull/${p.number}`, body: p.body ?? "", baseRepository: { nameWithOwner: p.repo } })) } } } } } };
 }
 const isBranchQuery = (r: Seen) => path(r) === "/graphql" && String(json(r).query).includes("associatedPullRequests");
 
@@ -291,12 +291,13 @@ test("a branch is deleted only at the tip it was decided on, never the default b
   g = await githubWorld({ publish: {} });
   const w = g;
   const TIP = "e".repeat(40);
+  const b = (r: Seen) => z.object({ variables: z.object({ ref: z.string() }) }).parse(json(r)).variables.ref.slice("refs/heads/".length);
   let stale = false;
   w.vendor.state.answer = (r) => {
     const p = path(r);
     if (p === "/repos/acme/api") return { status: 200, body: { default_branch: "main" } };
     if (p === "/repos/acme/api/pulls") return { status: 200, body: new URL(`http://x${r.path}`).searchParams.get("base") === "agent/3/base" ? [{ number: 9 }] : [] };
-    if (isBranchQuery(r)) return branchPrs(r, (b) => (b === "agent/3/upstream" ? [{ number: 4, repo: "upstream/api" }] : []));
+    if (isBranchQuery(r)) return branchPrs(r, (b) => (b === "agent/3/upstream" ? [{ number: 4, repo: "upstream/api" }] : []), TIP, b(r) === "agent/3/unmerged" ? "1".repeat(40) : TIP);
     // GitHub's answer to a compare-and-delete whose branch moved: 200, with errors, and nothing deleted.
     if (p === "/graphql" && stale) return { status: 200, body: '{"data":{"updateRefs":null},"errors":[{"message":"Expected branch to point to beforeOid"}]}' };
     return { status: 200, body: { data: { updateRefs: { clientMutationId: null } } } };
@@ -306,6 +307,7 @@ test("a branch is deleted only at the tip it was decided on, never the default b
   expect(await del("agent/3/fix", "f".repeat(40))).toMatchObject({ kind: "refused", why: expect.stringContaining("it moved") });
   expect(await del("agent/3/upstream")).toMatchObject({ kind: "refused", why: expect.stringContaining("#4 (upstream/api) is open from") });
   expect(await del("agent/3/base")).toMatchObject({ kind: "refused", why: expect.stringContaining("based on") });
+  expect(await del("agent/3/unmerged")).toMatchObject({ kind: "refused", why: expect.stringContaining("no closed or merged pull request's head") });
   expect(await del("agent/3/fix", TIP)).toMatchObject({ kind: "ok" });
   expect(await del("agent/3/fix#2")).toMatchObject({ kind: "ok" });
   expect(sent(w).map((r) => json(r).variables)).toEqual([
@@ -545,6 +547,7 @@ test("a PR's state carries code review's open findings and tier, and members' co
         { fullDatabaseId: "51", createdAt: "2026-12-07T01:00:00Z", body: "please add a test", ...who("ana") },
         { fullDatabaseId: "52", createdAt: "2026-12-07T01:00:00Z", body: "an ignored reviewer", ...who("lint-person") },
         { fullDatabaseId: "53", createdAt: "2026-12-07T01:00:00Z", body: "/ship", ...who("ana") },
+        { fullDatabaseId: "56", createdAt: "2026-12-07T01:00:00Z", body: "aiden review", ...who("ana") },
         { fullDatabaseId: "54", createdAt: "2026-12-07T02:00:00Z", body: "answered below", ...who("bo") },
         { fullDatabaseId: "55", createdAt: "2026-12-07T03:00:00Z", body: `54: done${SIGNED}`, ...who("bo") },
       ],
