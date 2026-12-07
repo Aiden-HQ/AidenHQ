@@ -202,7 +202,7 @@ export function decide(s: MergeState, head: string, now: number, review: Review)
   }
 }
 
-/** A PR head's checks by name, each name's newest run (code review's legacy mirror left out), as pr_state shows them. */
+/** A PR head's checks by name as the merge rule judges them (each name's newest run that judged the head), as pr_state shows them. */
 export function checksOf(pr: Pr): { name: string; status: string | null }[] {
-  return latestChecks(contextChecks(rollupOf(pr)).filter((c) => !(c.name === REVIEW_STATUS && c.kind === "status"))).map((c) => ({ name: c.name, status: c.status }));
+  return latestChecks(judgedRuns(contextChecks(rollupOf(pr)).filter((c) => !(c.name === REVIEW_STATUS && c.kind === "status")))).map((c) => ({ name: c.name, status: c.status }));
 }

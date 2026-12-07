@@ -163,7 +163,9 @@ export const codehostWrites: Record<string, Write> = {
     async (a, { gh, ctx }) => {
       const { owner, name } = splitRepo(a.repo);
       const state = MergeState.parse(await gh.graphql("merge_state", { owner, name, number: a.number }));
-      const d = decide(state, a.head, Date.now(), await reviewOf(ctx, `${owner}/${name}`, a.number, a.head));
+      // GitHub's side first: a PR that can't merge anyway says why without asking code review.
+      const pre = decide(state, a.head, Date.now(), "none");
+      const d = pre.do === "merge" ? decide(state, a.head, Date.now(), await reviewOf(ctx, `${owner}/${name}`, a.number, a.head)) : pre;
       if (d.do !== "merge") throw new Refused(`${d.do === "done" ? "done" : d.do}: ${owner}/${name}#${a.number} ${d.why}`);
       // Fresh for every merge asked: the mark is how a lost answer is proved this write's, never another merge's.
       return { ...a, repo: `${owner}/${name}`, method: d.method, mark: `AidenHQ-Merge: ${randomUUID()}` };
