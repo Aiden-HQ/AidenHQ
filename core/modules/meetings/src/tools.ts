@@ -9,6 +9,7 @@ import { renderNote } from "./note.ts";
 import { parseMeetDocTitle } from "./parse.ts";
 import { dateRulesOut, decide, fitsWindow, MATCHING, type MatchConfig, scoreCandidates } from "./score.ts";
 import { decision, isMap, link, lockFile, lockRevs, meeting, meetingOfSource, orphan, type Meeting, type Query, saveDecision, setStatus, source, sourceOf, type Source, type StoredCandidate, unlink, upsertMeeting } from "./store.ts";
+import { normalizeTokens, titleSimilarity } from "./text.ts";
 import { localParts, MINUTE, toIso } from "./time.ts";
 import type { CalendarEvent, MatchHints, ScoredCandidate, SourceEvidence } from "./types.ts";
 
@@ -348,7 +349,11 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
   if (sole) {
     const e = events.get(sole.event_id);
     const start = e ? Date.parse(e.start) : 0;
-    const later = candidates.some((c) => c.event_id !== sole.event_id && Date.parse(c.start) > start && c.components.title > 0 && c.components.title + c.components.attendees >= 10);
+    // The scored title drops stopwords, so a title made of them ("Weekly Sync") scores zero while still
+    // naming the later meeting; matching the raw title catches that without letting a stray word count.
+    const ownTitle = normalizeTokens(s.title, new Set());
+    const named = (c: ScoredCandidate) => c.components.title > 0 || titleSimilarity(ownTitle, normalizeTokens(c.title, new Set())) >= 0.5;
+    const later = candidates.some((c) => c.event_id !== sole.event_id && Date.parse(c.start) > start && named(c) && c.components.title + c.components.attendees >= 10);
     if (e && e.series_id === undefined && lagFits(e) && !later && !(await otherSource(sole.event_id))) attached.add(sole.event_id);
   }
   const keep = (c: ScoredCandidate) => edited.has(c.event_id) || attached.has(c.event_id);

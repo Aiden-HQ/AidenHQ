@@ -1111,6 +1111,47 @@ describe("a recurring series document's revision resolves to its own occurrence"
     expect(["needs_review", "unmatched"]).toContain(m.status);
   });
 
+  it("does not let a stopwords-only title hide a later reused meeting from the attachment guard", async () => {
+    const env = makeEnv();
+    env.now.ms = Date.parse("2026-12-02T16:00:00+01:00");
+    const original = event({
+      id: "evt_sync_original",
+      title: "Weekly Sync",
+      start: "2026-12-01T14:00:00+01:00",
+      end: "2026-12-01T15:00:00+01:00",
+      attendees: people("Alice", "Bob", "Alex"),
+      attachments: [
+        { title: "Weekly Sync - Notes by Gemini", file_id: "drive_sync", url: "https://docs.google.com/document/d/drive_sync" },
+      ],
+    });
+    const reused = event({
+      id: "evt_sync_later",
+      title: "Weekly Sync",
+      start: "2026-12-02T13:30:00+01:00",
+      end: "2026-12-02T14:30:00+01:00",
+      attendees: people("Alice", "Bob", "Dana Example"),
+    });
+    const doc = env.app.meetings.storeDriveDocument({
+      file_id: "drive_sync",
+      title: "Weekly Sync - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini",
+      modified_time: "2026-12-02T14:00:00+01:00",
+      version: "V2",
+      content: `${CONTENT}\nDana Example and Bob Example joined. Next day notes.`,
+    }) as { source_id: string };
+
+    // "Weekly Sync" is all stopwords, so its title score is zero; a same-named later meeting is still
+    // the document's plausible revision target and last week's note must not be overwritten.
+    const m = (await env.app.meetings.match({
+      source_id: doc.source_id,
+      calendar_status: "ok",
+      events: [original, reused],
+      hints: { title_guesses: ["Weekly Sync"], people: ["Dana Example", "Bob Example"] },
+    })) as { status: string; event_id?: string };
+
+    expect(m.event_id).not.toBe("evt_sync_original");
+    expect(["needs_review", "unmatched"]).toContain(m.status);
+  });
+
   it("keeps an attached day-late export when only an earlier same-titled meeting is offered", async () => {
     const env = makeEnv();
     env.now.ms = Date.parse("2026-12-08T18:00:00+01:00");

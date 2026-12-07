@@ -5,7 +5,7 @@ import type { Db } from "../db/db.js";
 import { type DriveDocument, type DriveRead, IMPORT_DEADLINE_MS, readDocument } from "../drive.js";
 import { tx } from "../db/db.js";
 import { dateRulesOut, decide, fitsWindow, scoreCandidates } from "../matching/score.js";
-import { escapeRegExp } from "../matching/text.js";
+import { escapeRegExp, normalizeTokens, titleSimilarity } from "../matching/text.js";
 import type { CalendarEvent, MatchDecision, MatchHints, ScoredCandidate, SourceEvidence } from "../matching/types.js";
 import { renderTaskBody, type TaskOutcome, type TaskService } from "../paperclip/tasks.js";
 import type { Extraction } from "../render/extraction.js";
@@ -699,6 +699,17 @@ export class MeetingService {
   }
 
   /**
+   * Whether a later candidate's title names the document. The scored title drops stopwords, so a title
+   * made of them ("Weekly Sync") scores zero while still naming the later meeting the edit belongs to;
+   * matching the raw words catches that case without letting a stray shared word count.
+   */
+  private hasTitleEvidence(c: ScoredCandidate, ev: SourceEvidence): boolean {
+    if (c.components.title > 0) return true;
+    const own = normalizeTokens(ev.filenameTitle ?? "", new Set());
+    return titleSimilarity(own, normalizeTokens(c.title, new Set())) >= 0.5;
+  }
+
+  /**
    * A Drive document whose title names one occurrence but whose modified time lands in another's window
    * is a revision of the later one: keep only the candidates the edit time itself fits. With no such
    * contradiction (or no candidate the edit time fits) the score stands as computed.
@@ -730,7 +741,7 @@ export class MeetingService {
       // Only a later meeting can be the revision target, and it needs title evidence: an unrelated event
       // that merely shares an attendee and falls in the mtime window never overrides a real attachment.
       const start = Date.parse(eventsById.get(id)!.start);
-      return !candidates.some((c) => c.event_id !== id && Date.parse(c.start) > start && c.components.title > 0 && c.components.title + c.components.attendees >= 10);
+      return !candidates.some((c) => c.event_id !== id && Date.parse(c.start) > start && this.hasTitleEvidence(c, ev) && c.components.title + c.components.attendees >= 10);
     };
     const keep = (c: ScoredCandidate): boolean => edited.has(c.event_id) || attached(c.event_id);
     // The title names another day than the edit: keep only the occurrences the edit time itself fits,
