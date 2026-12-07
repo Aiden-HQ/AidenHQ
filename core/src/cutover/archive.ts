@@ -111,7 +111,7 @@ export async function archiveTail(ctx: StepCtx): Promise<Counts> {
   const sha = legacyRelease(ctx.src.root).sha;
   // A whole module folder no official module owns (local, third-party or left behind) is the owner's own and never a product bug:
   // the product issue counts those, never their names or paths (the import report keeps them). Official locations are named.
-  const folder = (a: Item) => /^data\/modules\/[^/]+\/?$/.test(a.from);
+  const folder = (a: Item) => /^data\/modules\/[^/]+\/$/.test(a.from);
   const counted = items.filter(folder);
   const shown = items.filter((a) => !folder(a));
   const countedLine = counted.length ? [`- ${counted.length} module folder(s) no official module owns, ${human(counted.reduce((n, a) => n + a.size, 0))} in all (names in the import report)`] : [];
