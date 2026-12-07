@@ -66,6 +66,22 @@ test("chats are listed a page at a time, and a chat stays with its agent", async
   await expect(x.q("update core.tasks set assignee_agent_id = $2 where id = $1", [made[0], other])).rejects.toThrow();
 });
 
+test("starting a chat is once per request, and an open chat is no idle work", async () => {
+  const x = (w = await boardWorld());
+  await x.agent("helper");
+  const request = crypto.randomUUID();
+  const start = () => x.call("POST", "/api/chats", { input: { agent: "helper", text: "Plan the offsite", request } });
+  const [first, again] = [await start(), await start()];
+  expect(again.body).toEqual(first.body);
+  expect((await x.q("select count(*)::int as n from core.tasks where chat_agent is not null"))[0]?.n).toBe(1);
+  expect((await x.q("select count(*)::int as n from core.comments where body = 'Plan the offsite'"))[0]?.n).toBe(1);
+  // Left open for hours, a chat is not idle work: Attention lists none.
+  await x.settled(TaskId.parse(Made.parse(first.body).task));
+  await x.q("update core.tasks set updated_at = now() - interval '5 hours' where chat_agent is not null");
+  const agents = z.object({ attention: z.object({ idle: z.array(z.unknown()) }) }).parse((await x.call("GET", "/api/agents")).body);
+  expect(agents.attention.idle).toEqual([]);
+});
+
 test("a settled chat leaves the active list and comes back when reopened", async () => {
   const x = (w = await boardWorld());
   await x.agent("helper");

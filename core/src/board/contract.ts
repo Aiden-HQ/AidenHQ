@@ -231,7 +231,8 @@ export const ChatMessage = z.object({ body: z.string().trim().min(1).max(20_000)
 // What was not right, tied to the agent reply it corrects (a comment on the task) when the owner names one.
 export const NotRight = z.object({ text: z.string().trim().min(1).max(500), reply: z.uuid().optional() });
 export const Stopped = z.object({ stopped: z.boolean() });
-export const NewChat = z.object({ text: z.string().trim().min(1).max(20_000), agent: z.string().max(80).optional() });
+// `request`: made once per send and resent on a retry, so a chat is started once.
+export const NewChat = z.object({ text: z.string().trim().min(1).max(20_000), agent: z.string().max(80).optional(), request: z.uuid().optional() });
 export const NewChatOut = z.object({ identifier: z.string(), task: Id, comment: Id });
 export const ChatSettle = z.object({ settled: z.boolean() });
 export const ChatSettled = z.object({ settled: z.boolean() });

@@ -402,7 +402,7 @@ describe("several chats", () => {
     await type(box, "Where is the offsite?");
     await enter(box);
     await settle();
-    expect(sent.find((s) => s.path === "/api/chats")?.body).toEqual({ agent: "chief-of-staff", text: "Where is the offsite?" });
+    expect(sent.find((s) => s.path === "/api/chats")?.body).toEqual({ agent: "chief-of-staff", text: "Where is the offsite?", request: expect.stringMatching(UUID) });
     // The new chat is open in the panel; the channel chat's thread is not touched.
     expect(panel(el).textContent).toContain("Where is the offsite?");
     expect(sent.some((s) => s.path === "/api/agents/chief-of-staff/chat")).toBe(false);

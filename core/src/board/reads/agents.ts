@@ -123,7 +123,7 @@ export async function attention(tx: Tx, ws: WorkspaceId, now: Date): Promise<Att
   );
   const idle = await tx.query(
     `select t.id, t.number, t.title, g.key, g.name, t.updated_at as since from core.tasks t join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id
-     where t.workspace_id = $1 and t.status = 'open' and t.merged_into is null and g.enabled and t.updated_at < $2
+     where t.workspace_id = $1 and t.status = 'open' and t.merged_into is null and t.chat_agent is null and g.enabled and t.updated_at < $2
        and not exists (select 1 from core.pending p where p.workspace_id = t.workspace_id and p.task_id = t.id and p.agent_id = t.assignee_agent_id and (p.live_run is not null or p.revision > p.acked))
        and not exists (select 1 from core.tasks c where c.workspace_id = t.workspace_id and c.parent_id = t.id and c.status in ('open', 'waiting_owner'))
      order by t.updated_at limit 50`,

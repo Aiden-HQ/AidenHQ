@@ -352,6 +352,7 @@ function FirstMessage({ agent, mobile, mates, onSignIn, intercept, seed, onSeede
 export function NewChat({ agent, mobile, mates, onSignIn, started }: Pick<Chat, "agent" | "mobile" | "mates" | "onSignIn"> & { started: (task: string) => void }) {
   // The chat is opened only if this view is still the one showing: the owner may have moved on while the first message was in flight.
   const here = useRef(true);
+  const requests = useRef(sendRequests());
   // Set in the effect itself: StrictMode runs it, its cleanup and it again, and the second run must find the view live.
   useEffect(() => {
     here.current = true;
@@ -362,7 +363,8 @@ export function NewChat({ agent, mobile, mates, onSignIn, started }: Pick<Chat, 
     try {
       // Files attach to the chat task, which the first message makes: the box takes words only until a chat exists.
       if (files.length) throw new Error("Send a message first; files can go with the next one.");
-      const made = await chatApi.start(agent.key, text);
+      const made = await chatApi.start(agent.key, text, requests.current.idFor(text));
+      requests.current.landed();
       if (here.current) started(made.task);
     } catch (e) {
       if (e instanceof SignInRequired) onSignIn();

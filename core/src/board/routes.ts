@@ -508,7 +508,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
           const { rows: found } = await tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled", [ctx.ws, ctx.input.agent ?? "chief-of-staff"]);
           const agent = AgentId.safeParse(found[0]?.id);
           if (!agent.success) return refuse("unknown_agent", "no such teammate");
-          const said = await startChat(w(tx, ctx.ws), agent.data, o.by, ctx.input.text);
+          const said = await startChat(w(tx, ctx.ws), agent.data, o.by, ctx.input.text, ctx.input.request);
           if ("code" in said) return said;
           const { rows } = await tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ctx.ws, said.task]);
           return { identifier: identifier(Num.parse(rows[0]?.number)), ...said };

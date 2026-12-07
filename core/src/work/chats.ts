@@ -10,14 +10,16 @@ export type Said = { task: TaskId; comment: string };
 
 /**
  * A new chat with an enabled agent, opened by the owner's first message (its first line titles it). The chat's creation
- * input is held and that message's input starts the one run, so the two are one transaction here.
+ * input is held and that message's input starts the one run, so the two are one transaction here. A resent `request` returns the
+ * chat and message it already made.
  */
-export async function startChat(w: W, agent: AgentId, by: Actor, first: string): Promise<Said | Refusal> {
+export async function startChat(w: W, agent: AgentId, by: Actor, first: string, request?: string): Promise<Said | Refusal> {
   const { rows } = await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2 and enabled", [w.ws, agent]);
   if (!rows[0]) return refuse("agent_off", "this teammate is turned off");
   const line = first.split("\n")[0]?.trim() || `Chat with ${z.string().parse(rows[0].name)}`;
-  const task = await createTask(w, { title: line.length > 120 ? `${line.slice(0, 117)}...` : line, assignee: { agent }, by, authority: await authorityFor(w, by), hold: true, chat: agent });
-  return { task, comment: await comment(w, task, { body: first, by }) };
+  const key = request ? `chat.start:${request}` : undefined;
+  const task = await createTask(w, { title: line.length > 120 ? `${line.slice(0, 117)}...` : line, assignee: { agent }, by, authority: await authorityFor(w, by), hold: true, chat: agent, ...(key ? { effect: { key, item: key } } : {}) });
+  return { task, comment: await comment(w, task, { body: first, by, ...(key ? { effect: { key: `${key}:first`, item: key } } : {}) }) };
 }
 
 const Row = z.object({ chat_agent: z.string().nullable(), status: z.enum(["open", "waiting_owner", "done", "cancelled"]), settled_at: z.date().nullable() });

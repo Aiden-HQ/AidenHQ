@@ -47,8 +47,8 @@ export const chatApi = {
   thread: (task: string) => kernel.get<Thread>(path`/api/tasks/${task}`),
   /** A message from the owner to one chat. `request` is made once per send and resent on a retry: a repeat returns the message already posted. */
   say: (task: string, body: string, request: string) => kernel.post<Of<typeof C.Posted>>(path`/api/tasks/${task}/comments`, { body, request }),
-  /** The first message of a new chat with the agent (made beside its others). */
-  start: (agent: string, text: string) => kernel.post<Of<typeof C.NewChatOut>>("/api/chats", { agent, text }),
+  /** The first message of a new chat with the agent (made beside its others). `request` is made once per send and resent on a retry: a repeat returns the chat already made. */
+  start: (agent: string, text: string, request: string) => kernel.post<Of<typeof C.NewChatOut>>("/api/chats", { agent, text, request }),
   /** Out of the active list once the chat is at rest (refused while it works), or back. Anything said on it brings it back by itself. */
   settle: (task: string, settled: boolean) => kernel.post<Of<typeof C.ChatSettled>>(path`/api/chats/${task}/settle`, { settled }),
   /** A question about a task, in its side chat with `agent` (made by the first one): nothing is posted on the task and its agent is not woken. */
