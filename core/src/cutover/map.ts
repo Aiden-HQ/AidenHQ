@@ -189,8 +189,6 @@ export const TOOL_RENAMES: Record<string, string> = {};
  * such store as a named stop and the import lists it instead of failing. The cutover does not run until every one is ported.
  */
 export const OWED_BY_PORT: Record<string, string> = {
-  maintainer: "the Maintainer port",
-  ship: "the Ship port",
   slack: "the Slack port, #3089",
 };
 

@@ -1,0 +1,70 @@
+// The Maintainer's cutover import: the legacy service's state.json holds, per repo, the issues whose fix and build tasks were
+// filed (`fired`, `built`: what keeps a relabel or a reopen from filing a second task), the triaged issues and the last day's
+// triage runs (the per-author cap), and the trusted needs-decision issues. The rest is bookkeeping of the legacy watcher (feed
+// cursors, held issues, a log-only `noted` set) or belongs to another module (the quiet-PR nudges are Ship's).
+import { legacyImport, z, type LegacyResult } from "@aidenhq/core-sdk";
+
+export const MAINTAINER_STATE = "data/modules/maintainer/maintainer/state.json";
+const Numbers = z.array(z.number().int().positive()).catch([]);
+const Recent = z.object({ at: z.number(), author: z.string(), issue: z.number().int().positive().optional(), reject_labels: z.array(z.string()).optional(), closed_reject: z.boolean().optional(), answered: z.boolean().optional() });
+const Repo = z.object({ fired: Numbers, built: Numbers, decisions: Numbers, triaged: Numbers, recent: z.array(Recent).catch([]), held: z.array(z.unknown()).catch([]), unsure: Numbers });
+// The state's two values are JSON strings (a key-value store's values).
+const Json = z.string().transform((t, ctx) => {
+  try {
+    return JSON.parse(t) as unknown;
+  } catch {
+    ctx.addIssue({ code: "custom", message: "not JSON" });
+    return z.NEVER;
+  }
+});
+const State = z.object({ maintainer_issues: Json.pipe(z.object({ repos: z.record(z.string(), z.unknown()).default({}) })).optional(), maintainer_prs: z.string().optional() });
+
+export default legacyImport("maintainer", async (run) => {
+  const text = run.file(MAINTAINER_STATE);
+  const counts: Record<string, number> = {};
+  if (!text) return { counts };
+  const n = (table: string, k: number) => void (counts[table] = (counts[table] ?? 0) + k);
+  const state = State.parse(JSON.parse(text));
+  let heldIssues = 0;
+  let unsure = 0;
+  let orphanRuns = 0;
+  let malformed = 0;
+  await run.db.tx(async (q) => {
+    for (const [name, raw] of Object.entries(state.maintainer_issues?.repos ?? {})) {
+      const parsed = Repo.safeParse(raw ?? {});
+      if (!parsed.success) {
+        malformed++;
+        continue;
+      }
+      const repo = name.toLowerCase();
+      const r = parsed.data;
+      heldIssues += r.held.length;
+      unsure += r.unsure.length;
+      const file = async (kind: string, numbers: number[]) => {
+        for (const num of numbers) n("filed", (await q.query("insert into filed (marker) values ($1) on conflict do nothing", [`${kind}:${repo}#${num}`])).rowCount);
+      };
+      await file("maintainer-issue", r.fired);
+      await file("maintainer-build", r.built);
+      for (const num of r.decisions) n("decisions", (await q.query("insert into decisions (repo, number) values ($1, $2) on conflict do nothing", [repo, num])).rowCount);
+      // The last day's runs carry their author and verdict (the cap counts them); a triaged issue with no run is settled long ago: it
+      // gets a run with no author, outside the day, so it is never triaged again and counts against nobody.
+      const runs = new Map<number, z.infer<typeof Recent>>();
+      for (const x of r.recent) if (x.issue) runs.set(x.issue, x);
+      else orphanRuns++;
+      for (const [num, x] of runs)
+        n("triage_runs", (await q.query("insert into triage_runs (repo, number, author, at, reject_labels, closed_reject, answered) values ($1, $2, $3, $4, $5, $6, $7) on conflict do nothing", [repo, num, x.author.toLowerCase(), new Date(x.at).toISOString(), (x.reject_labels ?? []).map((l) => l.toLowerCase()), x.closed_reject === true, x.answered === true])).rowCount);
+      for (const num of r.triaged.filter((t) => !runs.has(t)))
+        n("triage_runs", (await q.query("insert into triage_runs (repo, number, author, at, answered) values ($1, $2, '', to_timestamp(0), true) on conflict do nothing", [repo, num])).rowCount);
+    }
+  });
+  const dropped: NonNullable<LegacyResult["dropped"]> = [
+    { table: "feed", why: "the legacy event cursors: the new core keeps its own reader position, and the daily run covers what the cut-over missed" },
+    { table: "repos.cursor, repos.triage_cursor, repos.noted, repos.featured", why: "feed bookkeeping and a log-only set of untrusted-label notes: nothing reads them" },
+    { table: "maintainer_prs", why: "quiet-PR nudges belong to Ship's watch (another module's schema, which an import cannot write); Ship tracks a PR from its next event" },
+  ];
+  if (heldIssues) dropped.push({ table: "repos.held", why: `${heldIssues} issue(s) waiting on a freed triage slot: the new Maintainer holds none, and the daily run triages them` });
+  if (unsure) dropped.push({ table: "repos.unsure", why: `${unsure} issue(s) whose needs-decision label was never read: the label is read again when its next event arrives` });
+  if (orphanRuns) dropped.push({ table: "repos.recent", why: `${orphanRuns} triage run(s) with no issue number cannot be keyed; they only counted toward today's per-author cap` });
+  if (malformed) dropped.push({ table: "repos", why: `${malformed} repo entr${malformed === 1 ? "y" : "ies"} not in the legacy shape` });
+  return { counts, dropped };
+});

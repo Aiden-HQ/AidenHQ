@@ -51,6 +51,8 @@ settings:
 # The push gate asks every module providing this for who owns a PR's branch (op codehost:facts).
 provides: [publish_facts]
 migrations: true
+legacy_import:
+  files: [data/modules/ship/ship/state.json]
 worker: { entry: src/worker.ts }
 # Ship's own calls outside an attempt. The merge is the code host's gated write (`tools.gated`): its merge rule at the head
 # Ship names is checked at intent and again right before sending, so it goes with no agent and no review.

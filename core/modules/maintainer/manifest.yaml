@@ -20,6 +20,8 @@ connections:
     sends:
       maintainer_configure: { none: "proposes a settings change for the owner's Save; nothing leaves the workspace" }
 migrations: true
+legacy_import:
+  files: [data/modules/maintainer/maintainer/state.json]
 worker: { entry: src/worker.ts }
 # The subscriber reads each event's trust through the github tools, as the Maintainer, and files tasks only as keyed effects.
 calls:
