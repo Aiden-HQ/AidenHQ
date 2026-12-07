@@ -192,7 +192,13 @@ export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {
   if (!conn) throw new Error(`GitHub answered no search connection for ${repo}`);
   // A node GitHub could not answer (null, with an error naming it) is skipped and the window marked incomplete, so the walk goes
   // on and never reports its pull requests done.
-  if (mode === "history" && (r.errors.length || list(dig(conn, "nodes")).some((x) => !isRec(x)))) missing = true;
+  // A live walk keeps its watermark at this window instead, so its next read lists the window again.
+  const unread = r.errors.length > 0 || list(dig(conn, "nodes")).some((x) => !isRec(x));
+  if (unread && mode === "history") {
+    missing = true;
+    // The skipped pull request's comments, threads and files were not read either.
+    gap = true;
+  }
   const items: Item[] = [];
   let newest = start;
   for (const first of list(dig(conn, "nodes")).filter((x) => dig(x, "__typename") === "PullRequest")) {
@@ -227,8 +233,9 @@ export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {
     if (!(newest > start)) throw new Error(`GitHub search lists ${(n - 1) * size + nodes.length} pull requests of ${repo} all updated at ${start}: the window cannot move`);
     return out(items, cursor(`p|${newest}|1|`), false, { phase: "p", hist: newest });
   }
-  // The live walk's next read starts from here (two hours behind it), whether or not any pull request changed.
-  top = iso(now);
+  // The live walk's next read starts from here (two hours behind it), whether or not any pull request changed; from this
+  // window's start again when a node in it went unread.
+  top = unread ? start : iso(now);
   return out(items, cursor("c|"), false, { phase: "c", hist: start }, { ended: "p" });
 }
 

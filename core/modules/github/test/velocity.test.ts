@@ -258,8 +258,21 @@ test("a null node in a search page is skipped, the others are written, the walk 
   expect(numbers(pages)).toEqual([7]);
   const merged = Object.assign({}, ...pages.flatMap((p) => p.items.filter((x) => x.table === "coverage_repo").map((x) => x.row ?? {})));
   expect(merged["prs_done"]).toBeUndefined();
+  expect(merged["details_done"]).toBeUndefined();
   expect(merged["baselined"]).toBeUndefined();
   expect(s.state()["prs_gap"]).toBeUndefined();
+});
+
+test("a live walk with an unread node keeps its watermark at the window, so the next walk lists it again", async () => {
+  const s = setup();
+  const good = { __typename: "PullRequest", number: 7, updatedAt: iso(T - 3_600_000), createdAt: "2026-01-01T00:00:00Z", files: WHOLE, comments: WHOLE, reviewThreads: WHOLE };
+  s.gh.gql("pr_window", () => ({ data: { search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [null, good] } }, errors: [{ type: "INTERNAL", message: "timeout", path: ["search", "nodes", 0] }] }));
+  const since = iso(T - 5 * 3_600_000);
+  const pages = await drain(s, { since }, "live");
+  expect(numbers(pages)).toEqual([7]);
+  const next = pages.at(-1)?.next;
+  // The cursor stays where it was (the read starts two hours behind its high), not moved up to now.
+  expect(next && "high" in next ? next.high : undefined).toBe(iso(T - 3 * 3_600_000));
 });
 
 test("a file list shorter than the PR's file count was cut and replaces nothing", async () => {
