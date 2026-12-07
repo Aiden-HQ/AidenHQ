@@ -1,9 +1,9 @@
-import { noInstanceDetails, withoutInstanceDetails, z } from "@aidenhq/core-sdk";
+import { z } from "@aidenhq/core-sdk";
 import { errorDetail, HttpError, NAME, parse as parseBody, parseRef, ref, Refused, request, splitRepo, type GitHub, type Ref } from "./client.ts";
 import { assertTrusted, maintained } from "./maintainer.ts";
 import { publicTerms, signedClean } from "./product.ts";
 import { labelNames, threads } from "./reads.ts";
-import { publicText } from "./scrub.ts";
+import { cleaned, outside, publicText } from "./scrub.ts";
 import { write, type Write } from "./tool.ts";
 
 // The github connection's writes as plans, ported from the legacy github.ts: each decides at intent time the requests the
@@ -121,12 +121,9 @@ const updateInput = z.object({
 });
 
 // A GitHub thread is outside the instance: the comment text of every post that lands in one has the instance's hosts, home
-// paths and addresses taken out before it is signed (`args`), and a plan refuses any that is left (the backstop the legacy
-// kernel's instance-details check was). The repo and a line comment's path anchor the post and are not read.
-const deny = (why: string): never => {
-  throw new Refused(why);
-};
-const outside = (text: string, what: string) => noInstanceDetails(text, what, deny);
+// paths, addresses and any credential taken out before it is signed (`args`, `cleaned`), and a plan refuses any that is
+// left (`outside`, the backstop the legacy kernel's instance-details check was). The repo and a line comment's path anchor
+// the post and are not read.
 
 export const writes: Record<string, Write> = {
   github_issue_comment: write(
@@ -155,7 +152,7 @@ export const writes: Record<string, Write> = {
         return a;
       }
       const p = await publicTerms(ctx);
-      const body = withoutInstanceDetails(a.body);
+      const body = cleaned(a.body);
       if (listed) return { ...a, body: publicText(body, p.terms.filter((t) => t.toLowerCase() !== listed.owner.toLowerCase()), "comment") };
       return p.repo === slug ? { ...a, body: publicText(body, p.terms, "comment") } : { ...a, body };
     },
@@ -164,6 +161,8 @@ export const writes: Record<string, Write> = {
     "Open a new GitHub issue, signed by you, optionally adding it to an organization project with a status (e.g. Triage). Labels must already exist in the repository. Without `repo`, it goes to the repository the project's issues live in. Call it once: if adding it to the project fails, the issue still exists.",
     issueInput,
     async (a, { gh }) => {
+      outside(a.title, "issue title");
+      outside(a.body, "issue");
       if (a.status && !a.project) throw new Refused("a status needs a project");
       const project = a.project ? await projectFor(gh, a.project, a.status) : undefined;
       const repo = a.repo?.trim() || project?.repos[0];
@@ -176,8 +175,9 @@ export const writes: Record<string, Write> = {
       }
       return { requests };
     },
-    // The labels as the repository spells them, so the reviewer sees exactly what goes on the issue.
-    async (a, { gh }) => {
+    // The text cleaned, and the labels as the repository spells them, so what is recorded is exactly what goes on the issue.
+    async (raw, { gh }) => {
+      const a = { ...raw, title: cleaned(raw.title), body: cleaned(raw.body) };
       if (!a.labels?.length) return a;
       const repo = a.repo?.trim() || (a.project ? (await projectFor(gh, a.project, a.status)).repos[0] : undefined);
       if (!repo) return a;
@@ -189,6 +189,7 @@ export const writes: Record<string, Write> = {
     "Change a GitHub issue: replace its body (signed by you; only on an issue AidenHQ wrote whose first line is the new body's marker, an HTML comment), close it (as completed or not planned) or reopen it, add or remove labels, assign or unassign people. Labels and assignees also work on pull requests; closing one or replacing its text doesn't. Labels must already exist.",
     updateInput,
     async (a, { gh }) => {
+      if (a.body !== undefined) outside(a.body, "issue");
       const r = parseRef(a);
       const base = `/repos/${r.owner}/${r.repo}/issues/${r.number}`;
       const read = await gh.raw(base);
@@ -217,7 +218,8 @@ export const writes: Record<string, Write> = {
       if (requests.length > 10) throw new Refused(`that is ${requests.length} changes in one call, over the 10 a write may make: split it`);
       return { requests };
     },
-    async (a, { gh }) => {
+    async (raw, { gh }) => {
+      const a = raw.body === undefined ? raw : { ...raw, body: cleaned(raw.body) };
       if (!a.add_labels?.length) return a;
       const r = parseRef(a);
       return { ...a, add_labels: await matchLabels(gh, r.owner, r.repo, a.add_labels) };
@@ -245,7 +247,7 @@ export const writes: Record<string, Write> = {
       const pr = await gh.get<{ state: string; head: { sha: string } }>(`/repos/${r.owner}/${r.repo}/pulls/${r.number}`);
       if (pr.state !== "open") throw new Refused(`${r.owner}/${r.repo}#${r.number} isn't open`);
       if (a.commit_id && a.commit_id !== pr.head.sha) throw new Refused(`${r.owner}/${r.repo}#${r.number} moved to ${pr.head.sha.slice(0, 7)} since ${a.commit_id.slice(0, 7)}: read its new changes and review again`);
-      return { ...a, commit_id: pr.head.sha, body: withoutInstanceDetails(a.body), ...(a.comments ? { comments: a.comments.map((c) => ({ ...c, body: withoutInstanceDetails(c.body) })) } : {}) };
+      return { ...a, commit_id: pr.head.sha, body: cleaned(a.body), ...(a.comments ? { comments: a.comments.map((c) => ({ ...c, body: cleaned(c.body) })) } : {}) };
     },
   ),
   github_pr_thread_reply: write(
@@ -258,7 +260,7 @@ export const writes: Record<string, Write> = {
       const { root, owner, repo } = await threadRoot(gh, r, a.comment);
       return { requests: [request("POST", `/repos/${owner}/${repo}/pulls/${r.number}/comments/${root}/replies`, { body: a.body })] };
     },
-    async (a, { ctx }) => ({ ...a, body: publicText(withoutInstanceDetails(a.body), (await publicTerms(ctx)).terms, "reply") }),
+    async (a, { ctx }) => ({ ...a, body: publicText(cleaned(a.body), (await publicTerms(ctx)).terms, "reply") }),
   ),
   github_pr_thread_resolve: write(
     "Resolve a pull request's review thread (`comment`: the thread's first comment id, from github_pr_threads): a repo may require resolved threads to merge. Only for a thread whose change was made and pushed; a declined one stays open for its reviewer.",
