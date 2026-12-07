@@ -3,6 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { append } from "../events/index.ts";
+import { AUTH_FAILS } from "../sources/index.ts";
 import { refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { reportStatus, STATUS_COLS, StatusRow as Row, type Added, type Pairing, type Signin, type Status } from "../modhost/index.ts";
 import type { ProviderId } from "../models/index.ts";
@@ -405,11 +406,11 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
          from core.source_scopes s where s.workspace_id = $1 and s.state <> 'retired' order by s.source, s.account, s.scope`,
         [ctx.ws],
       );
-      const Auth = z.object({ cause: z.string(), message: z.string(), url: z.string().optional() });
+      const Auth = z.object({ cause: z.string(), message: z.string(), url: z.string().optional(), fails: z.number() });
       return {
         sources: rows.map((r) => {
           const row = z.object({ source: z.string(), account: z.string(), scope: z.string(), state: SourceRow.shape.state, polled_at: z.date().nullable(), fails: z.number(), last_error: z.string().nullable(), auth: Auth.nullable(), behind: z.boolean(), gap: z.boolean() }).parse(r);
-          return { source: row.source, account: row.account, scope: row.scope, state: row.state, polledAt: row.polled_at?.toISOString() ?? null, fails: row.fails, error: row.last_error ? { text: row.last_error.slice(0, 500), untrusted: true } : null, auth: row.auth ? { cause: row.auth.cause, message: { text: row.auth.message.slice(0, 500), untrusted: true }, ...(row.auth.url ? { url: row.auth.url } : {}) } : null, behind: row.behind, gap: row.gap, resync: row.state === "needs_resync" || row.auth !== null || row.gap };
+          return { source: row.source, account: row.account, scope: row.scope, state: row.state, polledAt: row.polled_at?.toISOString() ?? null, fails: row.fails, error: row.last_error ? { text: row.last_error.slice(0, 500), untrusted: true } : null, auth: row.auth && row.auth.fails >= AUTH_FAILS ? { cause: row.auth.cause, message: { text: row.auth.message.slice(0, 500), untrusted: true }, ...(row.auth.url ? { url: row.auth.url } : {}) } : null, behind: row.behind, gap: row.gap, resync: row.state === "needs_resync" || row.auth !== null || row.gap };
         }),
       };
     },

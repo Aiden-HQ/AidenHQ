@@ -654,6 +654,12 @@ test("the owner gives a member who lost their password a one-time link: it sets 
   expect((await reset(second, "another password again")).status).toBe(422);
   expect(await b.w.core.identity.checkPassword({ email: m.who.email, password: "a brand new password" })).toMatchObject({ enrolled: true });
   expect(await b.w.core.identity.checkPassword({ email: m.who.email, password: m.who.password })).toMatchObject({ code: "invalid_credentials" });
+  // An invitation is not a reset link, and a reset link is not an invitation.
+  const invited = ((await (await b.post("/api/invites", m.owned, { email: m.who.email })).json()) as { link: string }).link.split("/#/invite/")[1] ?? "";
+  expect((await reset(invited, "an invited password")).status).toBe(422);
+  const again = ((await (await b.post(`/api/people/${m.id}/link`, m.owned)).json()) as { link: string }).link.split("/#/reset/")[1] ?? "";
+  const accept = await b.at("/api/invites/accept", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code: again, name: "X", password: "some long password" }) });
+  expect(await accept.json()).toMatchObject({ code: "invalid_invite" });
   // The owner has no such link, and nobody else does either.
   const ownerId = (await b.w.core.store.pool.query("select id from core.users where role = 'owner'")).rows[0].id;
   expect((await b.post(`/api/people/${ownerId}/link`, m.owned)).status).toBe(403);

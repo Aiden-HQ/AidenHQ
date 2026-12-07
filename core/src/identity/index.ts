@@ -238,7 +238,7 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
 
     // A link for one address to become a member: its holder picks their own name and password, once, within three days.
     // A newer link for the same address replaces the older one.
-    async invite(ws: WorkspaceId, email: string, now = Date.now()): Promise<{ code: string; expires: string } | Refusal> {
+    async invite(ws: WorkspaceId, email: string, now = Date.now(), reset = false): Promise<{ code: string; expires: string } | Refusal> {
       if (!z.email().safeParse(email).success) return refuse("invalid_email", "that is not an email address");
       const until = now + INVITE_MS;
       const key = email.toLowerCase();
@@ -248,21 +248,21 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
         [ws, key, now],
       );
       const issued = z.coerce.number().parse(rows[0]?.issued);
-      return { code: invites.mint({ workspace: ws, email: key, until, issued }), expires: new Date(until).toISOString() };
+      return { code: invites.mint({ workspace: ws, email: key, until, issued, ...(reset ? { reset: true as const } : {}) }), expires: new Date(until).toISOString() };
     },
 
     // A one-time link for a member who lost their password: the same signed code as an invitation, for an address that already has
     // an account. A newer link for the address replaces the older one.
     async resetLink(ws: WorkspaceId, email: string, now = Date.now()): Promise<{ code: string; expires: string } | Refusal> {
       if (!(await exists(email.toLowerCase()))) return refuse("not_found", "no account has that address");
-      return this.invite(ws, email, now);
+      return this.invite(ws, email, now, true);
     },
 
     // The holder sets a new password: their sessions end, a sign-in lockout lifts, the authenticator stays, and the link is spent.
     async acceptReset(ws: WorkspaceId, code: string, password: string, now = Date.now()): Promise<{ ok: true } | Refusal> {
       const claim = invites.read(code);
       const bad = refuse("invalid_invite", "this link is wrong, used or has expired: ask for a new one");
-      if (!claim || claim.workspace !== ws || claim.until < now) return bad;
+      if (!claim || claim.reset !== true || claim.workspace !== ws || claim.until < now) return bad;
       const { minPasswordLength: min, maxPasswordLength: max } = (await auth.$context).password.config;
       if (password.length < min || password.length > max) return refuse("weak_password", `the password must be ${min} to ${max} characters`);
       return bounded(async () => {
@@ -283,7 +283,7 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
 
     async acceptInvite(ws: WorkspaceId, code: string, b: { name: string; password: string }, now = Date.now()): Promise<UserId | Refusal> {
       const claim = invites.read(code);
-      if (!claim || claim.workspace !== ws || claim.until < now) return refuse("invalid_invite", "this invitation is wrong or has expired");
+      if (!claim || claim.reset === true || claim.workspace !== ws || claim.until < now) return refuse("invalid_invite", "this invitation is wrong or has expired");
       // The cheap check first; the account's own transaction takes the invitation's row (a replacement updates it) and checks again.
       const replaced = refuse("invalid_invite", "a newer invitation replaced this one: use the latest link");
       const latest = (q: Pick<Tx, "query">, lock = "") => q.query(`select 1 from core.invites where workspace_id = $1 and email = $2 and issued = $3${lock}`, [ws, claim.email, claim.issued]);

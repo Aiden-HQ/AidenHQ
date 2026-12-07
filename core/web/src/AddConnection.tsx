@@ -29,7 +29,7 @@ export const guideOf = (purpose: string, docs: string) => [purpose.trim(), docs.
 /** The tools an HTTP connection serves, as the kernel classes them: `get` reads, `request` (any other method) is reviewed. */
 const HTTP_TOOLS = [{ name: "get", class: "read" as ToolClass, on: true }, { name: "request", class: "destructive" as ToolClass, on: true }];
 /** The kernel's guide limit (listed-connections.ts parseDef): longer docs are refused, never dropped. */
-export const GUIDE_MAX = 20_000;
+const GUIDE_MAX = 20_000;
 
 /** What the sign-in section of a draft names: the mode, the header, and whether the owner brings an OAuth client. Never a secret. */
 export function authOf(mode: Mode, f: { header: string; clientId: string }): DraftAuth {

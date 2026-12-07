@@ -1,6 +1,6 @@
 // Connections › Warehouse sources: each scope a source brings into the shared warehouse, with how it stands (up to date, catching up,
 // behind, last pass failed, needs you) and, where a restart can help, Resync. What a vendor said is shown as data.
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { HttpStatusError } from "./kernel";
 import { connectionsApi, type SourceRow } from "./kernel-connections";
 import { useEvents } from "./events";
@@ -27,6 +27,11 @@ function standingOf(s: SourceRow): Standing {
 export function SourcesSection({ onSignIn }: { onSignIn: () => void }) {
   const q = useQuery(QUERIES.sources, onSignIn);
   useEvents(["connections"], q.reload);
+  // A pass that succeeds or fails leaves no event of its own: the panel reads again each minute while it is open.
+  useEffect(() => {
+    const t = setInterval(() => void q.reload(), 60_000);
+    return () => clearInterval(t);
+  }, [q.reload]);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState("");
   const rows = q.data?.sources ?? [];

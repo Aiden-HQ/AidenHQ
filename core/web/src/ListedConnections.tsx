@@ -7,8 +7,8 @@ import { useEffect, useState } from "react";
 import { HttpStatusError, SignInRequired } from "./kernel";
 import { accessOf, addedApi, grantsOf, saveAdded, type Access, type AddedTile, type Grants } from "./kernel-added";
 import { ToolsEditor, WhoUses, type ToolRow } from "./ListedParts";
-import { canWriteGrants, cleanGrants, GUIDE_MAX } from "./AddConnection";
-import { Banner, Button, Field, Switch } from "./ui";
+import { canWriteGrants, cleanGrants } from "./AddConnection";
+import { Banner, Button, Switch } from "./ui";
 import "./listed-connections.css";
 
 const message = (e: unknown) => (e instanceof HttpStatusError ? e.body.why : e instanceof Error ? e.message : String(e));
@@ -23,26 +23,22 @@ export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { ti
   const shown = (d: AddedTile["def"]): ToolRow[] => d.tools.map((t) => (d.kind === "http" ? { ...t, class: t.name === "get" ? "read" : "destructive" } : t));
   // The draft and the definition it was made from stay together: a refreshed definition replaces a clean draft, and a draft
   // the owner has edited keeps its own revision, so saving it is refused if the connection moved on, never applied over it.
-  const [origin, setOrigin] = useState({ tools: shown(def), reviewAll: def.reviewAll, guide: def.guide ?? "", revision: def.revision });
+  const [origin, setOrigin] = useState({ tools: shown(def), reviewAll: def.reviewAll, revision: def.revision });
   const [tools, setTools] = useState<ToolRow[]>(origin.tools);
   const [reviewAll, setReviewAll] = useState(origin.reviewAll);
-  // What agents are told about it: the owner's own words, kept with the connection.
-  const [guide, setGuide] = useState(origin.guide);
-  const guideOk = guide.length <= GUIDE_MAX;
-  const edited = (o: typeof origin) => !same(tools.map(({ name: n, class: c, on }) => [n, c, on]), o.tools.map((t) => [t.name, t.class, t.on])) || reviewAll !== o.reviewAll || guide !== o.guide;
+  const edited = (o: typeof origin) => !same(tools.map(({ name: n, class: c, on }) => [n, c, on]), o.tools.map((t) => [t.name, t.class, t.on])) || reviewAll !== o.reviewAll;
   // Who held what when the dialog read it, and the owner's choices on top: only an agent the owner changed is saved.
   const [seen, setSeen] = useState<Access[] | null>(null);
   const [grants, setGrants] = useState<Grants>({});
   const pending = seen !== null && !same(grants, grantsOf(seen));
   useEffect(() => {
     if (def.revision === origin.revision) return;
-    const next = { tools: shown(def), reviewAll: def.reviewAll, guide: def.guide ?? "", revision: def.revision };
+    const next = { tools: shown(def), reviewAll: def.reviewAll, revision: def.revision };
     if (!edited(next)) setOrigin(next);
     else if (!edited(origin) && !pending) {
       setOrigin(next);
       setTools(next.tools);
       setReviewAll(next.reviewAll);
-      setGuide(next.guide);
       void loadAccess().catch(fail);
     }
   }, [def.revision]);
@@ -114,7 +110,7 @@ export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { ti
             auth: def.auth,
             tools: list,
             revision: origin.revision,
-            ...(guide.trim() ? { guide } : {}),
+            ...(def.guide ? { guide: def.guide } : {}),
             ...(def.kind === "http" ? { reviewAll } : {}),
             ...(def.testPath ? { testPath: def.testPath } : {}),
           }),
@@ -161,15 +157,8 @@ export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { ti
           <span><b>Review every call</b><span className="lc-muted"> Reads are free and everything else is reviewed. Turn this on if even this API's GET calls change things.</span></span>
         </label>
       )}
-      <section className="lc-step">
-        <h3>What agents know about it</h3>
-        <Field label="Its guide" help={`What it is for, then the parts of its documentation agents need: paths, fields, rules. Text or markdown, up to ${GUIDE_MAX.toLocaleString("en-US")} characters.`}>
-          {(id, d) => <textarea id={id} aria-describedby={d} className="ui-input lc-docs" rows={6} value={guide} disabled={busy !== ""} onChange={(e) => setGuide(e.target.value)} />}
-        </Field>
-        {!guideOk && <p className="lc-muted" role="alert">The guide is over {GUIDE_MAX.toLocaleString("en-US")} characters: shorten it.</p>}
-      </section>
       <div className="lc-row">
-        <Button variant={primary && dirty ? "primary" : undefined} disabled={!dirty || !guideOk || busy !== "" || seen === null} onClick={() => void save()}>{busy === "save" ? "Saving…" : "Save changes"}</Button>
+        <Button variant={primary && dirty ? "primary" : undefined} disabled={!dirty || busy !== "" || seen === null} onClick={() => void save()}>{busy === "save" ? "Saving…" : "Save changes"}</Button>
         {confirm ? (
           <>
             <Button variant="danger" disabled={busy !== ""} onClick={() => void remove()}>Remove {tile.title}</Button>
