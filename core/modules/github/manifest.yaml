@@ -20,7 +20,7 @@ http:
   read_posts:
     - host: api.github.com
       path: /graphql
-      graphql: [project_read, project_meta, issue_closer, review_threads, merge_state]
+      graphql: [project_read, project_meta, issue_closer, review_threads, merge_state, branch_prs]
 connections:
   github:
     transport:
@@ -102,8 +102,13 @@ connections:
       - status: [409]
         error: Head branch was modified
         doc: https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request
+      # A PR GitHub won't create (no commits between the branches, or one already open) creates nothing.
+      - status: [422]
+        error: No commits between|A pull request already exists
+        doc: https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request
     sends:
       pr_open:
+        recheck: true
         signs: body
         verify:
           format: json
@@ -116,6 +121,7 @@ connections:
             - { arg: title, at: /title }
           only: { body: [title, head, base, body, draft] }
       pr_update:
+        recheck: true
         signs: body
         verify:
           format: json

@@ -47,6 +47,18 @@ function markOf(task: string, repo: string, number: number, head: string): strin
   return `AidenHQ-Merge: ${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
 }
 
+const BranchRef = z.looseObject({
+  repository: z.looseObject({
+    ref: z.looseObject({ target: z.looseObject({ oid: z.string() }), associatedPullRequests: z.looseObject({ nodes: z.array(z.looseObject({ number: z.number(), baseRepository: z.looseObject({ nameWithOwner: z.string() }) })) }) }).nullable(),
+  }).nullable(),
+});
+/** A branch's tip and its first open PR into any repository of the fork network; undefined when the branch doesn't exist. */
+async function branchRef(gh: GitHub, owner: string, name: string, branch: string) {
+  const d = BranchRef.parse(await gh.graphql("branch_prs", { owner, name, ref: `refs/heads/${branch}` }));
+  if (!d.repository) throw new Refused(`${owner}/${name} not found`);
+  return d.repository.ref ?? undefined;
+}
+
 async function defaultBranch(gh: GitHub, owner: string, name: string): Promise<string> {
   return (await gh.get<{ default_branch: string }>(`/repos/${owner}/${name}`)).default_branch;
 }
@@ -87,7 +99,7 @@ const mergeInput = z.object({
   mark: z.string().regex(MARK).optional().describe("Set by the code host"),
 });
 const closeInput = z.object({ repo: repoArg, number });
-const branchInput = z.object({ repo: repoArg, branch: branchArg });
+const branchInput = z.object({ repo: repoArg, branch: branchArg, tip: z.string().regex(SHA).optional().describe("Set by the code host") });
 
 export const codehostReads: Record<string, Read> = {
   pr_state: read(
@@ -125,16 +137,19 @@ export const codehostWrites: Record<string, Write> = {
       await checkText(ctx, `${owner}/${name}`, a);
       return { requests: [request("POST", `/repos/${owner}/${name}/pulls`, { title: a.title, head: a.head, base: a.base, body: a.body, ...(a.draft === undefined ? {} : { draft: a.draft }) })] };
     },
-    async (a, { gh, ctx }) => {
+    async (a, { gh, ctx }, recheck) => {
       const { owner, name } = splitRepo(a.repo);
       const repo = `${owner}/${name}`;
-      await publishable(ctx, repo, a.head);
+      // Right before sending, only what can change while it waited: the repo's scope (the branch, base and signed text
+      // were settled at intent, and the sender may be a chat's self-task, not the task whose namespace it is).
+      await publishable(ctx, repo, recheck ? undefined : a.head);
       const base = a.base ?? (await defaultBranch(gh, owner, name));
       if (base === a.head) throw new Refused(`\`${a.head}\` is the PR's own base: publish a branch and open the PR from it`);
-      // The task owns the branch's PR only if it opens the first: an open one is someone's to verify, never this task's.
-      const open = await gh.get<{ number: number }[]>(`/repos/${owner}/${name}/pulls`, { head: `${owner}:${a.head}`, state: "open", per_page: 1 });
-      if (open[0]) throw new Refused(`#${open[0].number} is already open from \`${a.head}\`: push to it, or open from a new branch`);
-      return { ...(await cleanText(ctx, repo, a)), repo, base };
+      // The task owns the branch's PR only if it opens the first: an open one, into any repository of the fork network,
+      // is someone's to verify, never this task's.
+      const open = (await branchRef(gh, owner, name, a.head))?.associatedPullRequests.nodes[0];
+      if (open) throw new Refused(`#${open.number} (${open.baseRepository.nameWithOwner}) is already open from \`${a.head}\`: push to it, or open from a new branch`);
+      return recheck ? a : { ...(await cleanText(ctx, repo, a)), repo, base };
     },
   ),
   pr_update: write(
@@ -146,10 +161,12 @@ export const codehostWrites: Record<string, Write> = {
       await checkText(ctx, `${owner}/${name}`, a);
       return { requests: [request("PATCH", `/repos/${owner}/${name}/pulls/${a.number}`, { ...(a.title === undefined ? {} : { title: a.title }), ...(a.body === undefined ? {} : { body: a.body }), ...(a.base === undefined ? {} : { base: a.base }) })] };
     },
-    async (a, { ctx }) => {
+    async (a, { ctx }, recheck) => {
       const { owner, name } = splitRepo(a.repo);
       const repo = `${owner}/${name}`;
       await publishable(ctx, repo);
+      // Right before sending only the scope is asked again: ownership and text were settled at intent.
+      if (recheck) return a;
       // A task changes only a PR it opened (recorded when GitHub confirmed it), never someone else's.
       const task = ctx.call.ref?.task;
       if (task) {
@@ -202,11 +219,15 @@ export const codehostWrites: Record<string, Write> = {
       // Each part of the name as path data: a `#` or `?` in a branch name is never a fragment or a query.
       return { requests: [{ method: "DELETE", path: `/repos/${owner}/${name}/git/refs/heads/${a.branch.split("/").map(encodeURIComponent).join("/")}` }] };
     },
-    async (a, { gh, ctx }) => {
+    async (a, { gh, ctx }, recheck) => {
       const { owner, name } = splitRepo(a.repo);
       await publishable(ctx, `${owner}/${name}`);
       if ((await defaultBranch(gh, owner, name)) === a.branch) throw new Refused(`\`${a.branch}\` is ${owner}/${name}'s default branch: it is never deleted`);
-      return { ...a, repo: `${owner}/${name}` };
+      // Bound to the tip it was decided on: a branch that moved while it waited (new work on it) is not deleted.
+      const tip = (await branchRef(gh, owner, name, a.branch))?.target.oid;
+      if (!tip) throw new Refused(`${owner}/${name} has no branch \`${a.branch}\``);
+      if (recheck && tip !== a.tip) throw new Refused(`\`${a.branch}\` moved to \`${tip.slice(0, 12)}\` since its deletion was decided: ask again`);
+      return { ...a, repo: `${owner}/${name}`, tip };
     },
   ),
 };

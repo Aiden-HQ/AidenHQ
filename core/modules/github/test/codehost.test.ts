@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { z } from "zod";
 import { TaskId, type AgentId } from "../../../src/kinds/index.ts";
 import type { CodeHost } from "../../../src/sandbox/index.ts";
 import { moduleFacts } from "../../../src/runtime/index.ts";
@@ -37,6 +38,14 @@ async function callIn(w: GithubWorld, tool: string, args: (n: number) => unknown
   return { result: await until(`${tool} to answer`, async () => result, 20_000), task };
 }
 
+// GitHub's answer for a branch's tip and open PRs (graphql/branch_prs.graphql); `null` for no such branch.
+function branchPrs(r: Seen, prs: (branch: string) => { number: number; repo: string }[] | null, tip = "e".repeat(40)) {
+  const ref = z.object({ variables: z.object({ ref: z.string().startsWith("refs/heads/") }) }).parse(json(r)).variables.ref.slice("refs/heads/".length);
+  const open = prs(ref);
+  return { status: 200, body: { data: { repository: { ref: open === null ? null : { target: { oid: tip }, associatedPullRequests: { nodes: open.map((p) => ({ number: p.number, baseRepository: { nameWithOwner: p.repo } })) } } } } } };
+}
+const isBranchQuery = (r: Seen) => path(r) === "/graphql" && String(json(r).query).includes("associatedPullRequests");
+
 // GitHub's merge state for a PR at HEAD: open on main, `ci` and the review status as given, mergeable as given.
 function mergeState(o: { checks?: { name: string; conclusion: string | null }[]; head?: string; merge?: string; fork?: boolean; labels?: string[] } = {}) {
   const nodes = (o.checks ?? [{ name: "ci", conclusion: "SUCCESS" }]).map((c, i) => ({ __typename: "CheckRun", databaseId: 10 + i, name: c.name, status: c.conclusion ? "COMPLETED" : "IN_PROGRESS", conclusion: c.conclusion, startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:05:00Z" }));
@@ -74,7 +83,7 @@ test("a PR opens from the task's own branch, signed, and records its task once; 
     const p = path(r);
     if (p === "/repos/acme/api") return { status: 200, body: { default_branch: "main" } };
     if (p === "/repos/acme/api/pulls" && r.method === "POST") return { status: 201, body: { number: 7, html_url: "https://github.com/acme/api/pull/7" } };
-    if (p === "/repos/acme/api/pulls") return { status: 200, body: r.path.includes("already") ? [{ number: 5 }] : [] };
+    if (isBranchQuery(r)) return branchPrs(r, (b) => (b.endsWith("already") ? [{ number: 5, repo: "upstream/api" }] : []));
     return { status: 404 };
   };
   const first = await callIn(g, "pr_open", (n) => ({ repo: "acme/api", head: `agent/${n}/fix`, title: "Fix", body: "Fixes the thing." }));
@@ -99,7 +108,7 @@ test("a PR opens from the task's own branch, signed, and records its task once; 
   expect(foreign.result).toMatchObject({ kind: "refused", why: expect.stringContaining("isn't this task's branch") });
   // A branch someone already opened a PR from, and the instance repo, are refused too, and none of them is recorded.
   const taken = await callIn(g, "pr_open", (n) => ({ repo: "acme/api", head: `agent/${n}/already`, title: "Fix", body: "x" }));
-  expect(taken.result).toMatchObject({ kind: "refused", why: expect.stringContaining("#5 is already open") });
+  expect(taken.result).toMatchObject({ kind: "refused", why: expect.stringContaining("#5 (upstream/api) is already open") });
   const instance = await callIn(g, "pr_open", (n) => ({ repo: "acme/instance", head: `agent/${n}/fix`, title: "Fix", body: "x" }));
   expect(instance.result).toMatchObject({ kind: "refused", why: expect.stringContaining("changes only through apply") });
   expect(sent(g)).toHaveLength(1);
@@ -132,7 +141,7 @@ worker: { entry: src/main.ts }`,
     },
   });
   const w = g;
-  w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api" ? { status: 200, body: { default_branch: "main" } } : r.method === "GET" ? { status: 200, body: [] } : { status: 201, body: { number: 8 } });
+  w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api" ? { status: 200, body: { default_branch: "main" } } : isBranchQuery(r) ? branchPrs(r, () => []) : { status: 201, body: { number: 8 } });
   const sec = await w.h.agent("security-watch");
   await w.h.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'security', 'finding_verdict')", [w.h.ws, sec]);
   w.h.bodies.set(sec, async () => ({}));
@@ -229,6 +238,7 @@ test("the default branch is never deleted, and a branch name is sent as path dat
   w.vendor.state.answer = (r) => {
     const p = path(r);
     if (p === "/repos/acme/api") return { status: 200, body: { default_branch: "main" } };
+    if (isBranchQuery(r)) return branchPrs(r, () => []);
     return { status: 204, body: "" };
   };
   expect(await w.call("branch_delete", { repo: "acme/api", branch: "main" })).toMatchObject({ kind: "refused", why: expect.stringContaining("never deleted") });
@@ -323,7 +333,7 @@ test("a task updates only a PR it opened", async () => {
     const p = path(r);
     if (p === "/repos/acme/api") return { status: 200, body: { default_branch: "main" } };
     if (p === "/repos/acme/api/pulls" && r.method === "POST") return { status: 201, body: { number: 7 } };
-    if (p === "/repos/acme/api/pulls") return { status: 200, body: [] };
+    if (isBranchQuery(r)) return branchPrs(r, () => []);
     if (p === "/repos/acme/api/pulls/7" && r.method === "PATCH") return { status: 200, body: { number: 7 } };
     return { status: 404 };
   };
@@ -346,7 +356,16 @@ test("a branch deletion whose repo left the install's scope while it waited send
   let listed = true;
   g = await githubWorld({ publish: { listed: () => listed }, review: async () => void (listed = false) });
   const w = g;
-  w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api" ? { status: 200, body: { default_branch: "main" } } : { status: 204, body: "" });
+  w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api" ? { status: 200, body: { default_branch: "main" } } : isBranchQuery(r) ? branchPrs(r, () => []) : { status: 204, body: "" });
   expect(await w.call("branch_delete", { repo: "acme/api", branch: "agent/3/fix" })).toMatchObject({ kind: "failed", error: expect.stringContaining("not one of this install's repositories") });
+  expect(sent(w)).toHaveLength(0);
+}, 60_000);
+
+test("a branch that moved while its deletion waited is not deleted", async () => {
+  let tip = "e".repeat(40);
+  g = await githubWorld({ publish: {}, review: async () => void (tip = "f".repeat(40)) });
+  const w = g;
+  w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api" ? { status: 200, body: { default_branch: "main" } } : isBranchQuery(r) ? branchPrs(r, () => [], tip) : { status: 204, body: "" });
+  expect(await w.call("branch_delete", { repo: "acme/api", branch: "agent/3/fix" })).toMatchObject({ kind: "failed", error: expect.stringContaining("moved to") });
   expect(sent(w)).toHaveLength(0);
 }, 60_000);
