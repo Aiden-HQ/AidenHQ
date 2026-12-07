@@ -3,6 +3,8 @@ import { createInterface } from "node:readline";
 import { createGunzip } from "node:zlib";
 import { z } from "zod";
 import { canonicalJson } from "@aidenhq/core-sdk";
+import type { CheckIn } from "./schemas.ts";
+import { recordedRead, type StoredGithub } from "./github.ts";
 import { action, coverage, effectful, readsOnly, toolMap, writes } from "./tool-map.ts";
 
 // The private fixture store's day files → eval cases. Every case is built from one `intake` record, or one `job` record
@@ -121,6 +123,8 @@ export type Store = {
   seen: Map<string, unknown[]>;
   // Every connection read any recorded run made, by `<connection>.<tool>`: what a read a case's own tape lacks is served from.
   reads: Map<string, StoreRead[]>;
+  // The same reads keyed by the object they are about (a pull request, a commit, a job, a file, a search), for GitHub's tools: any of them answers a read of that object.
+  github: StoredGithub[];
   // The owner's profile by day, from any handbook record of that day.
   profiles: Map<string, string>;
   // Every connection tool legacy recorded as a write (`<connection>.<tool>`): what today's side did, whatever its verb.
@@ -135,10 +139,12 @@ const FlowOf = z.looseObject({ flow: z.string(), input: z.looseObject({ agent: z
 
 /** Reads day files (`<YYYY-MM-DD>.ndjson.gz`) line by line, keeping only the flows the evals use. */
 export async function readStore(files: readonly { day: string; path: string }[]): Promise<Store> {
-  const s: Store = { days: [], jobs: [], memory: new Map(), handbooks: new Map(), outcomes: [], team: new Set(), tasks: new Map(), seen: new Map(), reads: new Map(), profiles: new Map(), wrote: new Set() };
+  const s: Store = { days: [], jobs: [], memory: new Map(), handbooks: new Map(), outcomes: [], team: new Set(), tasks: new Map(), seen: new Map(), reads: new Map(), github: [], profiles: new Map(), wrote: new Set() };
   const saw = (at: number, tape: readonly TapeCall[]) => {
     for (const c of tape) {
       const m = toolMap(c.tool, c.args);
+      const object = c.error || c.result === undefined ? undefined : recordedRead(c);
+      if (object && c.result !== undefined) s.github.push({ at, read: object, result: c.result });
       const named = m.kind === "connection" ? [{ name: `${m.connection}.${m.tool}`, args: [c.args] }] : m.kind === "shell_read" ? m.reads.map((r) => ({ name: `${r.connection}.${r.tool}`, args: [] })) : [];
       for (const n of named) {
         const list = s.seen.get(n.name) ?? [];
@@ -412,6 +418,10 @@ const profileAt = (s: Pick<Store, "profiles">, day: string) => {
   return p ? { profile: p } : {};
 };
 
+// A routine's text as the scheduler renders it: `{{date}}` and `{{timestamp}}` at the run's time (the eval's zone).
+const renderRoutine = (text: string, at: number) =>
+  text.replace(/\{\{(date|timestamp)\}\}/g, (_all, word: string) => (word === "date" ? new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Dubai", year: "numeric", month: "2-digit", day: "2-digit" }).format(at) : new Date(at).toISOString()));
+
 /** Who handed the task over, from the job's wake: a schedule's run, a module's task, else the owner. */
 function triggerOf(wake: readonly Wake[], routine: string | undefined): Trigger {
   if (wake.some((w) => w.kind === "schedule") || routine) return { kind: "schedule", name: routine ?? "routine" };
@@ -455,7 +465,7 @@ function firstPerItem(ds: readonly Decision[]): Decision[] {
 }
 
 /** One case per eligible job in [from, to] for the workload; every other eligible job is listed with why it is uncovered. */
-export function buildCases(s: Store, workload: Workload, from: string, to: string): { cases: EvalCase[]; uncovered: { id: string; day: string; at: number; why: Uncovered; unmapped?: string[] }[] } {
+export function buildCases(s: Store, workload: Workload, from: string, to: string, checkIns?: ReadonlyMap<string, CheckIn>): { cases: EvalCase[]; uncovered: { id: string; day: string; at: number; why: Uncovered; unmapped?: string[] }[] } {
   const agent = agentOf(workload);
   const cases: EvalCase[] = [];
   const uncovered: { id: string; day: string; at: number; why: Uncovered; unmapped?: string[] }[] = [];
@@ -488,6 +498,10 @@ export function buildCases(s: Store, workload: Workload, from: string, to: strin
       uncovered.push({ id, day, at: rec.at, why: "no_task_context" });
       continue;
     }
+    // A legacy `heartbeat-<key>` run is what the core runs as the agent's `<key>-check-in` routine, when its module declares one:
+    // a fresh task with the routine's title and description, handed over by the schedule, with no legacy thread or wake.
+    const routine = rec.input.routine ?? (rec.input.wake?.cause?.startsWith("routine:") ? rec.input.wake.cause.slice("routine:".length) : undefined);
+    const checkIn = checkIns?.get(/^heartbeat-(.+)$/.exec(routine ?? "")?.[1] ?? "");
     const reference: Reference =
       workload === "intake"
         ? { kind: "intake", decisions: firstPerItem(e.decisions ?? []) }
@@ -513,11 +527,13 @@ export function buildCases(s: Store, workload: Workload, from: string, to: strin
       agent,
       ownerName: p.ownerName,
       ...(workload !== "intake" && p.number !== undefined ? { number: p.number } : {}),
-      task: { title: p.title, body: p.parent ? `${p.body}\n\nThis task is part of:\n${p.parent}` : p.body, comments: p.thread },
+      task: checkIn ? { title: checkIn.title, body: renderRoutine(checkIn.description, rec.at), comments: [] } : { title: p.title, body: p.parent ? `${p.body}\n\nThis task is part of:\n${p.parent}` : p.body, comments: p.thread },
       inputs:
         workload === "intake"
           ? [{ kind: "batch", items: rec.input.batch ?? [] }]
-          : [
+          : checkIn
+            ? []
+            : [
               ...p.wake.flatMap((w): CaseInput[] => (w.kind === "reminder" || w.kind === "notice" ? [{ kind: w.kind, text: w.text }] : [])),
               // A blocker closing, from the recorded cause (the prompt carries no section for it when the task had new comments);
               // another resume (a reopen, a retry) is the hand-over itself.
@@ -525,7 +541,7 @@ export function buildCases(s: Store, workload: Workload, from: string, to: strin
               ...p.owner.map((text) => ({ kind: "owner" as const, text })),
               ...p.agent.map((text) => ({ kind: "agent" as const, text })),
             ],
-      trigger: triggerOf(p.wake, rec.input.routine ?? (rec.input.wake?.cause?.startsWith("routine:") ? rec.input.wake.cause.slice("routine:".length) : undefined)),
+      trigger: checkIn ? { kind: "schedule", name: checkIn.routine } : triggerOf(p.wake, routine),
       dropped: p.wake.filter((w) => w.kind === "dropped").map((w) => w.head),
       // The task the job ran on is the case's own (Aiden's numbered task, Intake's feed), never one to seed.
       refs: taskRefs(/ on task ([A-Z]+)-\d+/.exec(rec.input.prompt)?.[1], [rec.input.prompt, ...e.tape.flatMap((c) => [JSON.stringify(c.args ?? null), c.result ?? ""])]).filter((n) => n !== p.number && !created.has(n)),

@@ -12,7 +12,7 @@ import { ACCOUNT, connectionDir, type CredentialStore } from "./credentials.ts";
 import type { AdapterPairing } from "./adapter-client.ts";
 import type { Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
-import { authorize, deviceStart, devicePoll, discover, exchange, register, revoke, SignInError, type Client, type Pair, type StoredToken } from "./oauth.ts";
+import { authorize, deviceStart, devicePoll, discover, exchange, register, revoke, SignInError, SignInUnavailable, type Client, type Pair, type StoredToken } from "./oauth.ts";
 import { hasSettingRef, type LoadedModule, type Registry } from "./registry.ts";
 import { hostMatches } from "./host-api.ts";
 import { resolveRoute, type Redirect, type Route } from "./route.ts";
@@ -40,7 +40,8 @@ export type Signin = {
   cancel(connection: string): Promise<{ ok: true } | Refusal>;
   // `connection`, when given (the paste way), must be the sign-in's own: a state for another is left unspent.
   callback(path: string, query: URLSearchParams, connection?: string): Promise<{ ok: true; connection: string; account: string; returnTo?: string } | Refusal>;
-  check(connection: string): Promise<{ ok: true } | { ok: false; problem: string; fix: string }>;
+  // `outage`: the vendor's token endpoint is down; the grant is fine, so no reconnect is asked for.
+  check(connection: string): Promise<{ ok: true } | { ok: false; problem: string; fix: string; outage?: true }>;
   status(connection: string, host: string): Promise<Record<string, unknown> | Refusal>;
   // The device sign-in attempt on one account of a connection ("default" is its default account): an ended one stays readable for ENDED_KEPT_MS, so every dialog on that account sees it, then a later Test reads the connection itself.
   device(connection: string, account: string): Promise<{ state: DeviceState["state"]; why?: string } | undefined>;
@@ -405,9 +406,19 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       // A pairing is the adapter's to prove: without its health read nothing here can say it is paired.
       const pairs = c.transport.kind === "adapter";
       if (pairs && !c.health) return { ok: false, problem: `${connection}'s pairing can't be verified until its adapter attests it`, fix: "pair it from its setup page" };
-      if (auth !== "none" && !(await d.creds.get(connection))) {
-        await d.creds.setStatus(connection, "needs_connect");
-        return { ok: false, problem: `${connection} is not connected`, fix: "connect it in Settings → Connections" };
+      if (auth !== "none") {
+        let cred;
+        try {
+          cred = await d.creds.get(connection);
+        } catch (err) {
+          // An outage is not a sign-out: say so, and never mark it `needs_connect` (the grant is fine).
+          if (err instanceof SignInUnavailable) return { ok: false, problem: err.message, fix: "try again when the vendor is back; no need to reconnect", outage: true };
+          throw err;
+        }
+        if (!cred) {
+          await d.creds.setStatus(connection, "needs_connect");
+          return { ok: false, problem: `${connection} is not connected`, fix: "connect it in Settings → Connections" };
+        }
       }
       if (c.health) {
         const r = await d.probe(connection, c.health.tool, c.health.args ?? {});

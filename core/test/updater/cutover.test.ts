@@ -763,7 +763,7 @@ describe("cutoverResume", () => {
 describe("legacy units", () => {
   test("the vault, the updater and the graduation VM are never retired", () => {
     for (const k of KEPT_UNITS) expect(LEGACY_UNITS).not.toContain(k);
-    expect(unknownUnits([...KEPT_UNITS, "aidenhq-ci-runner@4.service", "aidenhq-apply-1733.service", "aidenhq-apply-recover.service"])).toEqual([]);
+    expect(unknownUnits([...KEPT_UNITS, "aidenhq-ci-runner@4.service", "aidenhq-apply-1733.service", "aidenhq-apply-recover.service", "aidenhq-docker-proxy.service", "aidenhq-docker-proxy.socket"])).toEqual([]);
     expect(unknownUnits(["aidenhq-graduation-core.service"])).toEqual(["aidenhq-graduation-core.service"]);
   });
 

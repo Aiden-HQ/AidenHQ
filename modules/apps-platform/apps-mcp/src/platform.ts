@@ -24,7 +24,7 @@ import { EDGE_CONTAINER, edgeTarget, exposes, tailnetNode, writeServeConfig, typ
 import { agentSigner, forgedIdentity, IDENTITY_HEADER, memberScope } from "./identity.js";
 import { readonlyPool, type WarehouseDeps } from "./sources.js";
 import { parseChecks, probeFailure, PROBE, withoutSamples, type Quality } from "./quality.js";
-import { oneShotInput } from "./one-shot.js";
+import { oneShotAnswer, oneShotInput, oneShotName, oneShotRun } from "./one-shot.js";
 import { previewApp } from "./previews.js";
 import { certificates, doorHost, doorIp, doorUrl, NO_DOOR, RESERVED_NAME, WAITING_FOR_NODE, WAITING_FOR_TUNNEL, NOT_SERVED, readDoor, tlsCheck, WAITING_FOR_CERTIFICATE, type TlsCheck } from "./doors.js";
 
@@ -147,6 +147,12 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     log,
   });
 
+  /** The health probe as a one-shot with its answer in a file: the same path as every other helper (one-shot.ts). */
+  const oneShotProbe = (app: App): Promise<string> => {
+    const answer = oneShotAnswer(cfg.appsData, "probe");
+    const args = ["run", "--rm", ...answer.mount, "--pull", "never", "--network", `app-${app.name}`, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "64m", cfg.healthImage, "node", "-e", PROBE, app.health.url!];
+    return oneShotRun(exec, args, oneShotName("probe"), answer.answer, { timeout: 45_000 }).finally(answer.cleanup);
+  };
   /** Could the platform's Docker client reach the daemon just now? Asked only when a failed probe printed no class of its own. */
   const daemonAnswers = (): Promise<boolean> => exec(["version", "--format", "{{.Server.Version}}"], { timeout: 5000 }).then(() => true, () => false);
   /** The platform-fault reason for a failure that isn't the app's (`probe could not run: <error>`). */
@@ -158,6 +164,9 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
    */
   const couldNotRun = async (err: unknown): Promise<boolean> => {
     if (err instanceof NoPod) return false; // the app's pod is gone: its outage, not a failure to query the platform
+    // The runner already decided this: a `wait` failed with the helper still present. The daemon may answer `version` by the
+    // time it is asked, so the check below would call it the app's; the runner's own verdict is the one to trust.
+    if (err instanceof PlatformFault) return true;
     if (/^PROBE (\S+)$/m.test(probeSignal(err).stdout)) return false;
     return cfg.kube ? true : !(await daemonAnswers());
   };
@@ -173,7 +182,7 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
       faults.delete(app.name); // this probe ran (or its docker call did): no platform fault stands
       if (app.health.url) {
         // Hosted: every compose service name of the app is its pod's address (kube-runtime.ts).
-        const run = cfg.kube ? (async () => { const u = new URL(app.health.url!); u.hostname = await cfg.kube!.address(app); return local(PROBE, [u.href, "manual"]); })() : exec(["run", "--rm", "--pull", "never", "--network", `app-${app.name}`, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "64m", cfg.healthImage, "node", "-e", PROBE, app.health.url]);
+        const run = cfg.kube ? (async () => { const u = new URL(app.health.url!); u.hostname = await cfg.kube!.address(app); return local(PROBE, [u.href, "manual"]); })() : oneShotProbe(app);
         const out = await run.then(
           (o) => (failures.delete(app.name), o),
           async (err: unknown) => {
@@ -469,7 +478,9 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     const svc = pickService(engine.services(app), service);
     return { sha: row.sha, service: svc, command };
   }
-  /** app_api's transport: a one-shot container on the app's network (like the probe); the request, bearer included, goes in a read-only file the container reads, never argv or stdin (the socket proxy doesn't carry the hijacked attach). */
+  /** app_api's transport: a one-shot container on the app's network (like the probe). The request, bearer included, goes in a
+   * read-only file the container reads, never argv or stdin; the answer comes back in a file it writes, not on the hijacked
+   * attach (one-shot.ts oneShotRun says why). */
   /** status 0: the request got no answer (body: why). Throws only when the container couldn't run. */
   const sendRaw = async (req: ApiRequest, container: string): Promise<{ status: number; headers: Record<string, string>; body: string }> => {
     // Hosted, `container` is the app pod's address: the request goes there from here instead of from inside its namespace.
@@ -482,7 +493,7 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     if (!/^[0-9a-f]{64}$/.test(container)) throw new Error("bad container id");
     const input = oneShotInput(cfg.appsData, JSON.stringify(req), "send");
     try {
-      const out = await exec(["run", "--rm", ...input.mount, "--pull", "never", "--network", `container:${container}`, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "128m", cfg.healthImage, "node", "-e", SEND_SCRIPT, input.path], { timeout: (req.timeout ?? TIMEOUT_MS) + 15_000 });
+      const out = await oneShotRun(exec, ["run", "--rm", ...input.mount, ...input.answerMount, "--pull", "never", "--network", `container:${container}`, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "128m", cfg.healthImage, "node", "-e", SEND_SCRIPT, input.path], oneShotName("send"), input.answer, { timeout: (req.timeout ?? TIMEOUT_MS) + 15_000 });
       // as: the send helper's stdout, generated by SEND_SCRIPT from the app's answer; parsed at this boundary.
       return JSON.parse(out) as { status: number; headers: Record<string, string>; body: string };
     } finally {
@@ -536,9 +547,7 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
       }
       const input = oneShotInput(cfg.appsData, JSON.stringify(await full()), "render");
       try {
-        const args = renderArgs(network, BROWSER_IMAGE, script, input.path);
-        args.splice(1, 0, "--name", name);
-        return await exec(args, { timeout });
+        return await oneShotRun(exec, renderArgs(network, BROWSER_IMAGE, script, input.path, input.answerMount), name, input.answer, { timeout });
       } finally {
         input.cleanup();
       }
@@ -684,7 +693,7 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
           throw new PlatformFault(`the identity probe couldn't run: staging its request failed: ${(err instanceof Error ? err.message : String(err)).trim().slice(0, 160)}`);
         }
         try {
-          scans.push(JSON.parse(await exec(identityProbeArgs(cfg.healthImage, c.Id, uid, file.path), { timeout: 300_000 })));
+          scans.push(JSON.parse(await oneShotRun(exec, identityProbeArgs(cfg.healthImage, c.Id, uid, file.path, file.answerMount), oneShotName("identity"), file.answer, { timeout: 300_000 })));
         } finally {
           file.cleanup();
         }

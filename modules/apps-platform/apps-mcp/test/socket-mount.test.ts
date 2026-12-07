@@ -140,26 +140,33 @@ describe("the apps service's Docker access", () => {
       const input = oneShotInput(dir, JSON.stringify({ url: `http://127.0.0.1:${port}/health`, method: "GET", headers: {} }), "send");
       const stat = statSync(input.path);
       expect(stat.mode & 0o777).toBe(0o444);
+      expect(statSync(input.answer).mode & 0o777).toBe(0o666);
       expect(statSync(join(dir, ".platform", ".one-shot")).mode & 0o777).toBe(0o700);
-      // Async: the fake app answers on this process's event loop, which a blocking spawn would hold.
-      const out = await new Promise<string>((ok, no) => execFile("node", ["-e", SEND_SCRIPT, input.path], { encoding: "utf8", timeout: 10_000 }, (err, stdout) => (err ? no(err) : ok(stdout))));
-      expect(JSON.parse(out)).toMatchObject({ status: 200, body: JSON.stringify({ path: "/health" }) });
+      // Async: the fake app answers on this process's event loop, which a blocking spawn would hold. The helper writes its
+      // answer to the mounted file (one-shot.cjs), never stdout.
+      const out = await new Promise<string>((ok, no) => execFile("node", ["-e", SEND_SCRIPT, input.path], { encoding: "utf8", timeout: 10_000, env: { ...process.env, AIDENHQ_ONE_SHOT_ANSWER: input.answer } }, (err, stdout) => (err ? no(err) : ok(stdout))));
+      expect(out).toBe("");
+      expect(JSON.parse(readFileSync(input.answer, "utf8"))).toMatchObject({ status: 200, body: JSON.stringify({ path: "/health" }) });
       input.cleanup();
       expect(existsSync(input.path)).toBe(false);
+      expect(existsSync(input.answer)).toBe(false);
     } finally {
       await new Promise<void>((ok) => app.close(() => ok()));
       await close(forward);
       await close(daemon);
     }
 
-    // Every one-shot argv the platform builds passes the file the same way: no `-i` (the hijacked attach) and the one
-    // read-only bind at the same path inside as the host path written.
+    // Every one-shot argv the platform builds passes the request file the same way (read-only, same path inside as out, its
+    // path appended to argv), and never the answer on stdout or stdin: the answer file is its own writable bind.
     const id = "a".repeat(64);
-    for (const args of [renderArgs(`container:${id}`, "img", VIEW_SCRIPT, "/repo/data/apps/.platform/.one-shot/render-x.json"), identityProbeArgs("img", id, 65534, "/repo/data/apps/.platform/.one-shot/identity-x.json")]) {
+    const answer: string[] = ["--mount", "type=bind,source=/repo/data/apps/.platform/.one-shot/x.answer,target=/repo/data/apps/.platform/.one-shot/x.answer"];
+    const [answerMount] = answer.slice(1);
+    for (const args of [renderArgs(`container:${id}`, "img", VIEW_SCRIPT, "/repo/data/apps/.platform/.one-shot/render-x.json", answer), identityProbeArgs("img", id, 65534, "/repo/data/apps/.platform/.one-shot/identity-x.json", answer)]) {
       expect(args).not.toContain("-i");
       const m = args[args.indexOf("--mount") + 1]!;
       expect(m).toMatch(/^type=bind,source=(\/\S+),target=\1,readonly$/);
       expect(args.at(-1)).toBe(m.slice(m.indexOf("source=") + 7, m.indexOf(",target")));
+      expect(args).toContain(answerMount!);
     }
   });
 });

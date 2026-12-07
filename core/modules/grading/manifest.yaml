@@ -21,6 +21,9 @@ contributes:
   board.task_lines?:
     - { id: grade, label: Check, connection: grading, tool: grading_line }
 migrations: true
+# The cutover carries each task legacy's grader checked as its grade (src/legacy-import.ts).
+legacy_import:
+  files: [data/modules/grading/grades/grades.sqlite]
 worker: { entry: src/worker.ts }
 agents:
   grader:

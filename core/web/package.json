@@ -12,7 +12,9 @@
     "test": "bun test --parallel=2 --timeout=30000 --preload ./test/dom.ts test/"
   },
   "dependencies": {
-    "@aidenhq/sdk": "0.5.36"
+    "@aidenhq/sdk": "0.5.36",
+    "react-is": "19.3.1",
+    "recharts": "3.11.3"
   },
   "devDependencies": {
     "@happy-dom/global-registrator": "21.0.4",

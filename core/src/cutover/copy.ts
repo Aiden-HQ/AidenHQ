@@ -3,10 +3,10 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { z } from "zod";
 import { APPS_REGISTRY, GATE_ACCOUNTS } from "./apps.ts";
-import { readOnlySqlite, sqliteFiles, stateFiles, withSqlite } from "./legacy.ts";
-import { STORE_PREFIXES } from "./map.ts";
+import { jsonFiles, readOnlySqlite, sqliteFiles, withSqlite } from "./legacy.ts";
+import { DRAINED, JSON_STATE, STORE_PREFIXES } from "./map.ts";
 import { RUN_DAYS } from "./runs.ts";
-import { instanceDir } from "./settings.ts";
+import { ENV_REPO_SETTINGS, instanceDir, legacyEnv } from "./settings.ts";
 import { STORAGE } from "./tasks.ts";
 import { LEGACY_VAPID } from "./vault.ts";
 
@@ -77,13 +77,24 @@ function copyEditedNotes(stagedStore: string, vault: string, to: string): number
   return Object.keys(kept).length;
 }
 
-export async function stageCopy(o: CopyOpts): Promise<{ stores: number; files: number; logs: number; notes: number }> {
+type Staged = { stores: number; files: number; logs: number; notes: number };
+
+// The copy holds legacy's private stores: nothing in it is readable by anyone but its owner (the verb hands it to the kernel).
+// The mask is the copy's alone: left on, it would make every directory the process makes afterwards (a test worker's fixtures) 0700.
+export async function stageCopy(o: CopyOpts): Promise<Staged> {
+  const prior = process.umask(0o077);
+  try {
+    return await copyStaged(o);
+  } finally {
+    process.umask(prior);
+  }
+}
+
+async function copyStaged(o: CopyOpts): Promise<Staged> {
   // A copy that lands in (or holds) the checkout would replace legacy's own stores: refuse before touching anything.
   const inside = (a: string, b: string) => a === b || a.startsWith(b + sep);
   for (const [a, b] of [[o.to, o.from], [o.from, o.to], ...(o.logsTo && o.logsFrom ? [[o.logsTo, o.logsFrom], [o.logsTo, o.from]] : [])] as const)
     if (inside(resolve(a), resolve(b))) throw new Error(`the copy's destination ${a} overlaps ${b}`);
-  // The copy holds legacy's private stores: nothing in it is readable by anyone but its owner (the verb hands it to the kernel).
-  process.umask(0o077);
   const out = { stores: 0, files: 0, logs: 0, notes: 0 };
   for (const rel of sqliteFiles(o.from).filter(read)) {
     const to = join(o.to, rel);
@@ -101,7 +112,9 @@ export async function stageCopy(o: CopyOpts): Promise<{ stores: number; files: n
   // The notes vault's hand edits, read from the staged copy of the meetings store (the legacy store is never opened twice).
   rmSync(join(o.to, EDITED_NOTES), { force: true });
   if (o.notesFrom && existsSync(join(o.to, MEETINGS_STORE))) out.notes = copyEditedNotes(join(o.to, MEETINGS_STORE), o.notesFrom, o.to);
-  for (const rel of [...stateFiles(o.from), ...FILES]) {
+  // The JSON state the map names (a module's own, or what an import step reads), and the event queues verification checks are
+  // empty; the rest is dropped or copied by its own step.
+  for (const rel of [...jsonFiles(o.from).filter((f) => f in JSON_STATE || f in DRAINED), ...FILES]) {
     if (!existsSync(join(o.from, rel))) continue;
     copy(join(o.from, rel), join(o.to, rel));
     out.files++;
@@ -115,8 +128,11 @@ export async function stageCopy(o: CopyOpts): Promise<{ stores: number; files: n
   const instance = instanceDir(o.from);
   if (instance) {
     for (const f of ["instance.yaml", "apps.yaml"]) if (existsSync(join(instance, f))) copy(join(instance, f), join(o.to, "instance", f));
-    writeFileSync(join(o.to, ".env"), "AIDENHQ_INSTANCE_DIR=instance\n");
   }
+  // The staged `.env` holds only what the import reads: the instance folder and the repositories legacy's kernel named (not secrets).
+  const env = [...(instance ? ["AIDENHQ_INSTANCE_DIR=instance"] : []), ...ENV_REPO_SETTINGS.flatMap(([, name]) => { const v = legacyEnv(o.from, name); return v ? [`${name}=${v}`] : []; })];
+  rmSync(join(o.to, ".env"), { force: true });
+  if (env.length) writeFileSync(join(o.to, ".env"), `${env.join("\n")}\n`);
   // The runner log of every job in the run-history window (a day more, so a job at the edge still finds its log). A log
   // already copied at the same size is kept: an earlier stage's copy is reused.
   if (o.logsFrom && o.logsTo) {

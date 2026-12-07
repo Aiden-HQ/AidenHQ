@@ -209,6 +209,29 @@ test("settings: a page reads the keys it may propose, with their revisions", asy
   await expect(x.call("GET", "/api/settings", { input: { scope: "core", page: "nope" } })).resolves.toMatchObject({ status: 422, body: { code: "unknown_page" } });
 });
 
+test("the Updates page reads the refused update and its Retry names that refusal, so a newer one is never retried in its place", async () => {
+  const calls: string[] = [];
+  const refused = { release: "core-2026.12.20", manifestSha256: "a".repeat(64), reason: "posts the vault", at: "2026-12-06T03:00:00.000Z" };
+  const x = await open({ ports: { updates: { refused: async () => refused, retry: async (sha) => (calls.push(sha), `updating to ${refused.release}`) } } });
+  expect((await x.call("GET", "/api/settings/updates/refused", { input: {} })).body).toEqual({ release: refused.release, manifestSha256: refused.manifestSha256, reason: refused.reason, at: refused.at });
+  // Retry must name the refusal it was shown: a body without one (or with an empty one) fails the input schema, never guessed.
+  // The field is the schema's answer (InputError.errors[].field), not the message (which is the generic `invalid_input`).
+  const fields = async (input: Record<string, unknown>) => {
+    const e = await x.call("POST", "/api/settings/updates/retry", { input }).catch((err: unknown) => err);
+    expect(e).toBeInstanceOf(InputError);
+    return e instanceof InputError ? e.errors.map((i) => i.field) : [];
+  };
+  expect(await fields({})).toEqual(["manifestSha256"]);
+  expect(await fields({ manifestSha256: "" })).toEqual(["manifestSha256"]);
+  expect((await x.call("POST", "/api/settings/updates/retry", { input: { manifestSha256: refused.manifestSha256 } })).body).toEqual({ said: `updating to ${refused.release}` });
+  expect(calls).toEqual([refused.manifestSha256]);
+  // Nothing refused: the page offers no Retry; no updater: Retry refuses `not_wired`.
+  const none = await open({ ports: { updates: { refused: async () => undefined, retry: async () => "nothing was refused" } } });
+  expect((await none.call("GET", "/api/settings/updates/refused", { input: {} })).body).toBeNull();
+  const wired = await open();
+  expect(await wired.call("POST", "/api/settings/updates/retry", { input: { manifestSha256: refused.manifestSha256 } })).toMatchObject({ status: 422, body: { code: "not_wired" } });
+});
+
 test("a task's detail carries the lines modules add to it, asked for by the task's number", async () => {
   const asked: number[] = [];
   const x = await open({ ports: { taskLines: { lines: async (_ws, n) => (asked.push(n), [{ id: "grading.grade", label: "Check", text: "Met: done.", tone: "ok" as const }]) } } });
@@ -556,6 +579,7 @@ test("every route's output parses with its contract", async () => {
     ["/api/why", { input: { q: "x" } }],
     ["/api/settings", { input: { scope: "core" } }],
     ["/api/settings/revisions", {}],
+    ["/api/settings/updates/refused", {}],
     ["/api/search", { input: { q: "note" } }],
     ["/api/home/needs", { input: {} }],
     ["/api/models", {}],

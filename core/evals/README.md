@@ -65,14 +65,20 @@ replay in parallel (`--concurrency`, default 4); Intake replays its window in or
   write or destructive on that connection, when legacy recorded it as a write, or when its name has a write verb.
 - What started the legacy job reaches the agent as the core delivers it: a due wait is the agent's own reminder (its
   note), a module's notice a comment from outside, a closed blocker `unblocked`, a scheduled run or a module's task the
-  one handing the task over. Notes only the legacy kernel wrote (an armed wait ending at every job start, a parked task)
+  one handing the task over. A legacy `heartbeat-<key>` job replays as the agent's own `<key>-check-in` routine run when its
+  module declares one: a fresh task with the routine's title and description, handed over by that schedule. Notes only the legacy kernel wrote (an armed wait ending at every job start, a parked task)
   are dropped and listed per case.
 - The legacy-to-core mapping is one table, `tool-map.ts`. `paperclip_tasks` calls map to the core task tools (`task_cancel`
   to `task_close`; `fleet_status`, `fleet_catalog`, `task_approvals`, `task_schedule`, `task_update`, `task_stale`,
   `self_change` and `change_settings` to the core tools of the same name; `memory_read` needs no call, the memory is in
   the context). `owner_channel.notify_recent` is the core's. A `gh` read in a shell call (`gh pr view`, `gh run view
   --log-failed`, `gh api repos/…`) maps to the github module's read tool for the same question: the new agent's call to
-  that tool gets the recorded output, whatever its arguments. A shell read of the agent's own skill files (by path, through
+  that tool gets the recorded output, whatever its arguments. Every GitHub read (a `gh` shell read, a `github` or
+  `github_official` tool call) is also keyed by the object it is about (repo and PR/issue number, sha, run or job id, file
+  path, or a search's repo and words; repo case, `owner`+`repo`, URLs and a loop's listed values are normalised), and any
+  GitHub read tool on either connection is answered from a recording of the same object: the same call first, then the
+  same object (the same tool, a shell read, any other tool), from the case's tape, then from the store within the hour. A
+  search answers from a recorded search of the same repo whose words contain, or are contained in, its own. A shell read of the agent's own skill files (by path, through
   a redirect, or from inside the skill's folder) is `skill_read`, and the legacy CLI's task commands are the core task tools.
   Shell plumbing around them (`cd`, `which`, `date`, env assignments, `for` loops, pipes, redirects) is ignored.
 - A case whose tape needs a tool the new core lacks (`gh` writes, repository greps, `git` and `curl` in a checkout) is

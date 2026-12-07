@@ -9,7 +9,7 @@ from. Only MIT or Apache-2.0 sources; no paid or "pro" templates.
 | `src/components/blocks/combobox.tsx`, `date-picker.tsx`, `command-palette.tsx`, `table-toolbar.tsx`, `settings.tsx` (patterns from shadcn's combobox, date picker, command, data-table example and settings blocks; code written here) | shadcn/ui, https://ui.shadcn.com | MIT, Copyright (c) 2023 shadcn |
 | `src/components/blocks/tracker.tsx`, `kpi.tsx` (after Tremor's Tracker and KPI cards; code written here, no Tremor code) | Tremor, https://github.com/tremorlabs/tremor | Apache-2.0 |
 | `src/components/blocks/stepper.tsx`, `timeline.tsx` (after Origin UI's stepper and timeline; code written here) | Origin UI (legacy, MIT), https://originui.com | MIT |
-| `src/styles/presets/slate.css`, `minimal.css`, `graphite.css` (colours adapted from tweakcn's Clean Slate, Modern Minimal and Graphite presets, changed to pass AA) | tweakcn, https://github.com/jnsahaj/tweakcn | Apache-2.0 |
+| `src/styles/presets.json` entries `slate`, `minimal`, `graphite` (colours adapted from tweakcn's Clean Slate, Modern Minimal and Graphite presets, changed to pass AA) | tweakcn, https://github.com/jnsahaj/tweakcn | Apache-2.0 |
 | `src/styles/tokens.css` colour steps | Radix Colors, https://github.com/radix-ui/colors | MIT, Copyright (c) 2021 Radix |
 
 npm dependencies the components use: `radix-ui` (MIT), `cmdk` 1.1.1 (MIT; Command), `react-day-picker` 10.0.2 (MIT;

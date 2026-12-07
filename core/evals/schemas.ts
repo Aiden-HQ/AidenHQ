@@ -57,6 +57,7 @@ const ModuleManifest = z.looseObject({
   agent_skills: z.record(z.string(), z.array(z.string())).optional(),
   connections: z.record(z.string(), z.looseObject({ tools: ToolLists.optional() })).optional(),
   default_grants: z.array(z.looseObject({ tools: z.array(z.string()), when: z.record(z.string(), z.unknown()).optional() })).optional(),
+  routines: z.record(z.string(), z.looseObject({ title: z.string(), agent: z.string().optional(), description: z.string().default("") })).optional(),
   prompts: z.array(z.looseObject({ id: z.string(), file: z.string().optional(), text: z.string().optional(), order: z.string().optional(), when: z.unknown().optional(), unless: z.unknown().optional() })).optional(),
 });
 const manifests = (modulesDir: string) =>
@@ -80,6 +81,19 @@ export function shippedAgent(modulesDir: string, key: string, instanceDir?: stri
   const handbook = [existsSync(file) ? readFileSync(file, "utf8").trim() : "", rules].filter(Boolean).join("\n\n");
   const skills = [...new Set([...(decl.skills ?? []), ...all.flatMap((m) => m.manifest.agent_skills?.[key] ?? [])])];
   return { module: own.name, handbook, skills };
+}
+
+/** An agent's check-in routine as its module declares it (`<key>-check-in` under `routines:`): what the core files at each run. */
+export type CheckIn = { routine: string; title: string; description: string };
+export function checkIns(modulesDir: string): Map<string, CheckIn> {
+  const out = new Map<string, CheckIn>();
+  for (const m of manifests(modulesDir)) {
+    for (const [routine, r] of Object.entries(m.manifest.routines ?? {})) {
+      const key = /^(.+)-check-in$/.exec(routine)?.[1];
+      if (key && r.agent === key && m.manifest.agents?.[key]) out.set(key, { routine, title: r.title, description: r.description });
+    }
+  }
+  return out;
 }
 
 /** Every module's prompts, as the module host loads them into `core.module_prompts`. */

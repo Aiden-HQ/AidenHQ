@@ -86,7 +86,6 @@ export const VIEW_CHUNKS = {
   moduleView: () => import("./ModuleView"),
   appsPage: () => import("./modules/apps-platform/page"),
   run: () => import("./Run"),
-  design: () => import("./Design"),
   teammates: () => import("./Team"),
   teammate: () => import("./Teammate"),
   hire: () => import("./Hire"),

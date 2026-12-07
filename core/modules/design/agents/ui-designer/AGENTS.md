@@ -42,7 +42,7 @@ Apps are **shadcn/ui + Tailwind** (Vite + React) from the app starter, themed by
   `bun run build && PORT=8765 bun run start &` (the copy already has its `node_modules`).
 - `/opt/aidenhq/design-system/`: `guidelines.md` (the floors every app meets, Clarity included, and the stack),
   `review-checklist.md` (what a UI pull request is reviewed for) and `README.md` (setup and migration guide). The theme apps vendor
-  as it is (`tokens.css`, `shadcn.css`, `presets/`) is `/opt/aidenhq/app-starter/src/styles/`. Colour comes from the theme's names (`bg-primary`,
+  as it is (`tokens.css`, `shadcn.css`, `presets.json`) is `/opt/aidenhq/app-starter/src/styles/`. Colour comes from the theme's names (`bg-primary`,
   `text-muted-foreground`, `bg-chart-1`...) so light and dark both work; re-theme freely in the app's `theme.css`.
 
 ## Tools

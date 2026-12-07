@@ -1,10 +1,12 @@
 import { defineModule } from "@aidenhq/core-sdk";
+import legacyImport from "./legacy-import.ts";
 import { gradingLine, gradingRecord } from "./tools.ts";
 
 const obj = (properties: Record<string, unknown>, required: string[]) => ({ type: "object", properties, required, additionalProperties: false });
 
 export default defineModule({
   tools: { grading: { grading_line: gradingLine, grading_record: gradingRecord } },
+  ops: { legacy_import: legacyImport },
   hooks: {
     tools: () => ({
       grading: {

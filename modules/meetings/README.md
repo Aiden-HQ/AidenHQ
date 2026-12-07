@@ -16,7 +16,7 @@ Needs `google`. Set `VAULT_DIR` (and `KNOWLEDGE_BASES` for reference docs) in th
 The `ops_mcp` connection. Nora holds the scan's tools and the `kernel.ops-key` role (ops-mcp acts as her in Paperclip); the
 Researcher keeps the reads, `meeting_note_correct` and the voice-note tools.
 
-- Read: `obsidian_search`, `obsidian_read`, `obsidian_read_document_map`, `voice_note_read`, `knowledge_list`,
+- Read: `obsidian_search`, `obsidian_list`, `obsidian_read`, `obsidian_read_document_map`, `voice_note_read`, `knowledge_list`,
   `knowledge_index`, `knowledge_search`, `knowledge_read`, `source_read`.
 - Write: `transcripts_scan`, `meeting_match`, `meeting_resolve`, `meeting_publish`, `meeting_note_correct`,
   `source_register_drive_document`, `source_mark_failed`, `voice_note_add`.
