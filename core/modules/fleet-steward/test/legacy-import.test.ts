@@ -8,7 +8,7 @@ import { STATE_FILE } from "../src/legacy-import.ts";
 
 const real = new URL("../../", import.meta.url).pathname;
 
-// Each test imports from its own folder into the one booted host, so they share it.
+// Each test imports from its own folder into the one booted host and stages the same worker slot, so they run one at a time.
 let h: HostWorld | undefined;
 beforeAll(async () => {
   h = await hostWorld({ dirs: { official: real } });
@@ -17,7 +17,7 @@ afterAll(async () => {
   await h?.close();
 });
 
-test("the legacy Steward's state reports each record dropped with why, the same on a re-import", async () => {
+test.serial("the legacy Steward's state reports each record dropped with why, the same on a re-import", async () => {
   if (!h) throw new Error("no world");
   const root = mkdtempSync(join(tmpdir(), "legacy-steward-"));
   mkdirSync(dirname(join(root, STATE_FILE)), { recursive: true });
@@ -31,7 +31,7 @@ test("the legacy Steward's state reports each record dropped with why, the same 
   }
 });
 
-test("a Steward state that is not a record stops the import instead of reading as empty", async () => {
+test.serial("a Steward state that is not a record stops the import instead of reading as empty", async () => {
   if (!h) throw new Error("no world");
   const root = mkdtempSync(join(tmpdir(), "legacy-steward-"));
   mkdirSync(dirname(join(root, STATE_FILE)), { recursive: true });
