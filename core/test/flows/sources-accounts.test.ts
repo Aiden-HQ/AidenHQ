@@ -4,7 +4,7 @@ import { syncAccounts, type LoadedSource, type SourcesDeps } from "../../src/sou
 import { world } from "../fixture.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
 import type { ModuleHost } from "../../src/modhost/index.ts";
-import { hostSources } from "../../src/runtime/sources.ts";
+import { hostSources } from "../../src/runtime/index.ts";
 import { memVault, sourcesDb, testDecl } from "../sources-fixture.ts";
 
 // More account syncs at once than the store's pool holds connections (pg's default, 10): each must finish, and the

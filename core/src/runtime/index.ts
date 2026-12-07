@@ -44,7 +44,7 @@ export { CANARY_DISCOVERY, CANARY_SCRIPT } from "./canary.ts";
 export { authorize, checkRead, parseRoute, plainPath, type ApiDecl } from "./app-api.ts";
 // The launcher's deploy port, for the kernel entry to bind (only loop and runtime import the sandbox module).
 export { launcherApps, launcherClient, launcherJobs } from "../sandbox/index.ts";
-export { workerSourceCalls } from "./sources.ts";
+export { hostSources, workerSourceCalls } from "./sources.ts";
 export { boxAppSessions } from "./app-sessions.ts";
 export { moduleFacts, securityPrsFrom } from "./codehost.ts";
 export { bindCheckFns, bindLocalRepoFns, recipeOf, type Checks } from "./checks.ts";
