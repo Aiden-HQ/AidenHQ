@@ -2,14 +2,15 @@
 // password: the dump, the restore and the schema read all run inside the postgres container, over its own socket. Every method
 // throws on failure; the state machine (run.ts) decides what a failure means.
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { buildCacheCeilingGb, dataRootOf, diskBytesAt, mergeDaemon, replaceOldCap } from "./daemon.ts";
 import { CoreManifest } from "./decide.ts";
+import { serviceName, type ModuleServiceSpec } from "../kinds/index.ts";
 import { HEADER, PROJECT, Paths, UID, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
 import { renderCaddy, renderFrontCaddy } from "./caddy.ts";
-import { volumeOwners } from "./module-services.ts";
+import { PLACED_RESOLV, placedResolv, placeModuleServices, volumeOwners } from "./module-services.ts";
 import { seedSecrets } from "./seed.ts";
 import apparmor from "./profiles/aidenhq-kernel.apparmor" with { type: "text" };
 import seccomp from "./profiles/kernel.seccomp" with { type: "text" };
@@ -93,7 +94,9 @@ export type DockerHostOpts = {
   /** The Postgres container's service and the database to dump (default: the container's own POSTGRES_DB). */
   pg?: { service?: string; db?: string };
   /** What `up` renders: the current exposure, whether the launcher runs, and the foreign-runtime modules the kernel enabled. */
-  state(): Promise<{ exposure: Exposure; launcher: boolean; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; front?: Front }>;
+  state(): Promise<{ exposure: Exposure; launcher: boolean; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; moduleServices?: ModuleServiceSpec[]; front?: Front }>;
+  /** A module service that was not placed, with the fix (a third-party one on a host without runsc): told to the owner. */
+  disabled?(module: string, service: string, reason: string): Promise<void>;
   /** Where the AppArmor profile lives (default /etc/apparmor.d, so Docker finds it after a reboot); `null` skips AppArmor. */
   apparmorDir?: string | null;
   /** The computers network script (phase 6), run before every `up` when the launcher runs; absent, none. */
@@ -146,7 +149,7 @@ const Services = z.object({ services: z.object({ kernel: z.object({ image: z.str
 const ImageRow = z.object({ ID: z.string(), Digest: z.string() });
 
 /** The Host, plus `installProfiles` (what `up` does first), which the worker-boundary test calls on its own. */
-export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promise<void>; render(release: CoreManifest): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean> } {
+export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promise<void>; render(release: CoreManifest): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; reconcilePlacement(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean> } {
   const paths = o.paths ?? Paths;
   const run = o.exec ?? exec;
   // The host daemon's build cache (app images build there, core/launcher/appbuild.ts), as legacy ops/prune-docker.sh: what no
@@ -270,7 +273,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
   }
 
   // Seed the kernel's own secrets, provision the container-mounted vault files, learn the workspace an adapter needs, write the compose file and the manifest it is for.
-  async function render(release: CoreManifest, exposure: Exposure, enabled: string[], launcher: boolean, front: Front | undefined, env: Record<string, Record<string, string>> = {}) {
+  async function render(release: CoreManifest, exposure: Exposure, enabled: string[], launcher: boolean, front: Front | undefined, env: Record<string, Record<string, string>> = {}, modules: ModuleServiceSpec[] = [], seen?: boolean) {
     seedSecrets(paths, ["auth_secret"]);
     const plan = provisionPlan(release, enabled);
     if (plan.gate || plan.adapters.length || plan.generated.length || plan.empty.length || plan.shared.length) {
@@ -283,7 +286,22 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     const workspace = plan.adapters.length ? await workspaceId() : undefined;
     // The release before this one stays beside it (its images are kept by a prune); Caddy's file exists before Docker could make a directory of it.
     // Everything is rendered first (renderCompose can refuse), then written: a refused render leaves the files of the running release alone.
-    const compose_ = renderCompose(release, exposure, { launcher, foreignEnabled: enabled, foreignEnv: env, ...(workspace ? { workspace } : {}), ...(front ? { front } : {}) }, paths);
+    // A module's own containers: runsc where the host has it. Their data folders exist (world-writable: the image's user is the module's
+    // own, whoever that is, and the folder is bind-mounted into that one container) before compose could make them root's.
+    const runsc = modules.length ? (seen ?? (await hasRunsc())) : false;
+    const placed = placeModuleServices(modules, { paths, runsc, log: null });
+    if (placed.resolv) {
+      mkdirSync(dirname(placedResolv(paths)), { recursive: true });
+      chmodSync(dirname(placedResolv(paths)), 0o700);
+      writeWhole(placedResolv(paths), PLACED_RESOLV);
+    }
+    for (const dir of placed.dirs) {
+      mkdirSync(dir, { recursive: true });
+      // Only root reaches it through the host: the folders above it are root's alone, and the folder is the image user's.
+      for (let d = dirname(dir), i = 0; i < 2; d = dirname(d), i++) chmodSync(d, 0o700);
+      chmodSync(dir, 0o777);
+    }
+    const compose_ = renderCompose(release, exposure, { launcher, foreignEnabled: enabled, foreignEnv: env, moduleServices: modules, runsc, ...(workspace ? { workspace } : {}), ...(front ? { front } : {}) }, paths);
     const caddy = renderCaddy(exposure);
     const frontCaddy = front ? renderFrontCaddy(front) : undefined;
     const current = join(paths.opt, "manifest.json");
@@ -292,6 +310,73 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     if (frontCaddy) writeWhole(join(paths.opt, "Caddyfile.front"), frontCaddy);
     writeWhole(composeFile, compose_);
     writeWhole(current, `${JSON.stringify(release)}\n`);
+    for (const d of placed.disabled) await o.disabled?.(d.module, d.service, d.reason);
+  }
+
+  // Whether docker has the gVisor runtime registered (the installer's daemon.json does it when runsc is installed).
+  // A daemon that does not answer is not a host without runsc: that would drop every third-party service from the next render.
+  const hasRunsc = async () => {
+    const r = await ok(["docker", "info", "-f", "{{json .Runtimes}}"], "reading docker's runtimes", { timeoutMs: 15_000 });
+    return /"runsc"\s*:/.test(r.out);
+  };
+  // Whether the last render of these services saw runsc (undefined: none yet, or no services).
+  let renderedRunsc: boolean | undefined;
+
+  /**
+   * The kernel joins each placed module network after `up`, never through compose: a network added to the kernel's own entry would
+   * recreate the kernel container in the middle of the push that carries it, as an official module avoids by declaring its network
+   * from the release. Idempotent (already joined is fine) and run after every `up` and by the health loop, since a recreated kernel
+   * starts without them.
+   */
+  async function joinModuleNetworks() {
+    const s = await o.state();
+    const modules = s.moduleServices ?? [];
+    const placed = modules.length ? placeModuleServices(modules, { paths, runsc: await hasRunsc(), log: null }) : undefined;
+    const want = placed?.networks ?? [];
+    const id = (await run([...compose, "ps", "-q", "kernel"])).out.trim().split("\n")[0];
+    for (const net of want) {
+      if (!id) break;
+      // A low gateway priority: without it docker takes the kernel's default route from the lexically first network, which is this one
+      // (`aidenhq-mod-…` sorts before `aidenhq_internal`), moving all the kernel's outbound traffic onto a module's bridge.
+      const r = await run(["docker", "network", "connect", "--gw-priority", "-1", net, id]);
+      if (r.code !== 0 && !/already exists|already connected/i.test(r.err)) throw failure(`joining the kernel to ${net}`, r);
+    }
+    // A retired module's network (compose removes its containers as orphans, never the network): the kernel leaves it and it goes, but
+    // only an updater-owned one of this project, and one still in use stays (the removal then fails, which is no matter).
+    const owned = await run(["docker", "network", "ls", "--filter", `label=com.docker.compose.project=${project}`, "--filter", "name=aidenhq-mod-", "--format", "{{.Name}}"]);
+    if (owned.code !== 0) return;
+    for (const net of owned.out.split("\n").map((l) => l.trim()).filter((n) => n.startsWith("aidenhq-mod-") && !want.includes(n))) {
+      if (id) await run(["docker", "network", "disconnect", net, id]);
+      await run(["docker", "network", "rm", net]);
+    }
+  }
+
+  /**
+   * Services placed without runsc are placed again once the host has it (or when nothing is known of the last placement, as after
+   * the updater started): the file rendered again and only the module services started, never the rest of the project. The
+   * placement counts as made only once `up` succeeded, so a failed one is tried again at the next call.
+   */
+  async function reconcilePlacement(): Promise<void> {
+    const s = await o.state();
+    const modules = s.moduleServices ?? [];
+    if (!modules.length) return;
+    const runsc = await hasRunsc();
+    if (renderedRunsc !== undefined && renderedRunsc === runsc) return;
+    const running = CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, "manifest.json"), "utf8")));
+    renderedRunsc = undefined;
+    // One reading of the runtimes renders the file and picks what starts and what goes; it counts as made only once all of it is done.
+    await render(running, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {}, modules, runsc);
+    const placed = placeModuleServices(modules, { paths, runsc, log: null });
+    // A third-party service the host can no longer sandbox is removed first, whatever else fails: by the project's and service's labels,
+    // since compose no longer knows a service the file omits (never the rest of the project).
+    for (const d of placed.disabled) {
+      const name = serviceName(d.module, d.service);
+      const ids = (await ok(["docker", "ps", "-aq", "--filter", `label=com.docker.compose.project=${project}`, "--filter", `label=com.docker.compose.service=${name}`], `finding ${d.module}/${d.service}`)).out.split("\n").map((l) => l.trim()).filter(Boolean);
+      if (ids.length) await ok(["docker", "rm", "-f", ...ids], `removing ${d.module}/${d.service}, which this host cannot sandbox`);
+    }
+    const names = Object.keys(placed.services);
+    if (names.length) await ok([...compose, "up", "-d", ...names], "placing the module services");
+    renderedRunsc = runsc;
   }
 
   // The install's one workspace row, read inside the postgres container.
@@ -330,7 +415,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     // The compose file and Caddyfile for `release`, written without starting anything (a cutover names each service it starts).
     async render(release: CoreManifest) {
       const s = await o.state();
-      await render(release, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {});
+      await render(release, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {}, s.moduleServices ?? []);
     },
 
     // runsc's `--overlay2=none` (and its path) merged into daemon.json; a changed file is reloaded without stopping a container
@@ -439,10 +524,12 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
 
     async up(release: CoreManifest) {
       const s = await o.state();
-      await render(release, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {});
+      await render(release, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {}, s.moduleServices ?? []);
       await loadProfiles();
       if (s.launcher) await networkUp();
       await ok([...compose, "up", "-d", ...(o.mirror ? ["--pull", "never"] : []), "--remove-orphans"], `starting ${release.release}`);
+      // The health tick joins again within a minute, so an upgrade is not held on it.
+      await joinModuleNetworks().catch((e: unknown) => console.error("updater: joining the kernel to the module networks failed", e));
     },
 
     /** A clean host (or one whose containers are gone): the compose file written and Postgres running, so the upgrade's preflight can
@@ -459,11 +546,13 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
 
     /** The compose file again for the running release (written by the last `up`) and another exposure: a mode switch or a changed
      * foreign module set. The caller starts what changed. */
-    async rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>) {
+    async rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]) {
       const running = CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, "manifest.json"), "utf8")));
       const s = await o.state();
-      await render(running, e, foreignEnabled ?? s.foreignEnabled ?? [], s.launcher, s.front, foreignEnv ?? s.foreignEnv ?? {});
+      await render(running, e, foreignEnabled ?? s.foreignEnabled ?? [], s.launcher, s.front, foreignEnv ?? s.foreignEnv ?? {}, moduleServices ?? s.moduleServices ?? []);
     },
+    joinModuleNetworks,
+    reconcilePlacement,
 
     async prepared(timeoutMs) {
       await poll("the held kernel to report prepared", timeoutMs, async () => (await run([...compose, "exec", "-T", "kernel", "aidenhq", "prepared"])).code === 0);

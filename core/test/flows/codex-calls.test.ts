@@ -53,8 +53,8 @@ test("a box's calls run the loop's tools as the attempt, detach writes, and keep
   expect(names).toContain("gh__pr_read");
   expect(names).toContain("gh__pr_comment");
   expect(names).toContain("core__task_handoff");
-  // A call never holds the attempt on a wait: no `ask`, and no coding tool.
-  expect(names).not.toContain("core__ask");
+  // `ask` never holds the call: it posts the question with its choices and the answer wakes the task. No coding tool.
+  expect(names).toContain("core__ask");
 
   // A read, fenced as the loop fences it.
   const read = await ac.call(caller(), "gh__pr_read", { q: "x" });
@@ -65,7 +65,10 @@ test("a box's calls run the loop's tools as the attempt, detach writes, and keep
   const bad = await ac.call(caller(), "gh__pr_read", { q: 5 });
   expect(bad.isError).toBe(true);
   expect(bad.text).toStartWith("error: schema:");
-  expect((await ac.call(caller(), "core__ask", { question: "x" })).text).toContain("unknown_tool");
+  const asked = await ac.call(caller(), "core__ask", { question: "Which venue?", questions: [{ question: "Which venue?", options: ["Hilltop", "Lakeside"] }] });
+  expect(asked.isError).toBe(false);
+  expect(asked.text).toContain("end your turn");
+  expect((await l.comments(task as TaskId)).map((c) => c.body).join("\n")).toContain("aidenhq-questions");
 
   // A write goes through the write record and is sent, signed by the core's path.
   const wrote = await ac.call(caller(), "gh__pr_comment", { q: "hi" });

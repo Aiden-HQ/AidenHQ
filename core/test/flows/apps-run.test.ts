@@ -256,19 +256,30 @@ test("an agent that may not act on an app never touches its waiting deploy", asy
   expect((await a.db.owner.pool.query('select req from "mod_apps-platform".pending_deploys')).rows).toEqual(asked);
 }, 60_000);
 
-test("a deploy that never answers healthy rolls back to the last healthy image, and rollback runs the one before", async () => {
-  const a = await runWorld();
+test("a deploy that never answers healthy rolls back to the last healthy image, and rollback runs the one before, each with the compose settings it was built with", async () => {
+  // Each build's compose file says what its container runs (its environment beside the platform's own values, its command).
+  let built = 0;
+  const images: AppImages = {
+    state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? branch.head,
+    async image(_app, sha) {
+      built++;
+      return { image: digest(built), sha: sha ?? branch.head, run: { env: { BUILD: String(built) }, command: ["serve", String(built)] } };
+    },
+  };
+  const a = await runWorld({ images });
   h = a;
   await a.write("app_deploy", { name: "dash" });
   await a.write("app_deploy", { name: "dash" });
   a.fake.bad.add(digest(3));
   const r = await a.write("app_deploy", { name: "dash", grace_sec: 1 });
   expect(r).toMatchObject({ ok: false, gen: 3, rolled_back: { gen: 4, to: 2, healthy: true } });
-  expect(a.fake.starts.map((s) => [s.gen, s.spec.image])).toEqual([[1, digest(1)], [2, digest(2)], [3, digest(3)], [4, digest(2)]]);
+  expect(a.fake.starts.map((s) => [s.gen, s.spec.image, s.spec.command?.[1], s.spec.env.BUILD, s.spec.env.AIDENHQ_APP])).toEqual([[1, digest(1), "1", "1", "dash"], [2, digest(2), "2", "2", "dash"], [3, digest(3), "3", "3", "dash"], [4, digest(2), "2", "2", "dash"]]);
   expect(await a.q("select address, gen from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ address: "10.232.0.2:8080", gen: 4 }]);
   // The healthy rollback raised no incident.
   expect(await a.events("app.incident")).toHaveLength(0);
   expect(await a.write("app_rollback", { name: "dash" })).toEqual({ ok: true, app: "dash", gen: 5, image: digest(1) });
+  expect(await a.write("app_restart", { name: "dash" })).toEqual({ ok: true, app: "dash", gen: 6 });
+  expect(a.fake.starts.slice(4).map((s) => [s.gen, s.spec.image, s.spec.command])).toEqual([[5, digest(1), ["serve", "1"]], [6, digest(1), ["serve", "1"]]]);
   // A pinned image deploys as given; one that fails with nothing healthy before it raises an incident.
   a.fake.bad.add(digest(1));
   a.fake.bad.add(digest(2));

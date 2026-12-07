@@ -15,7 +15,7 @@ import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
 import { validZone } from "../schedule/index.ts";
 import { importBody } from "../cutover/index.ts";
 import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, mountWebhooks, push, reconcileAll, reactions, reactTarget, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
-import { appCode, checkResult, CODE, codePush, githubPulls, ownerTickets, PublishArgs, publishRefusal, repoRefusal, codeSession, gitCache, localChanges, openPrFacts, type PublishFacts, type PushScope, installCodeTools, launcherClient, readTools, runCheck, sandboxRoutes, securityPrsOpen, startPrebuilder, startReconciler, stopSandbox, verifyReceipt, type AgentCalls, type Binding, type CheckRequest, type CheckView, type CodeHost, type CodeSession, type GatewayDeps, type GitCache, type SessionHarness } from "../sandbox/index.ts";
+import { agentRuns, appCode, checkResult, CODE, codePush, githubPulls, ownerTickets, PublishArgs, publishRefusal, repoRefusal, codeSession, gitCache, localChanges, openPrFacts, type PublishFacts, type PushScope, installCodeTools, launcherClient, readTools, runCheck, sandboxRoutes, securityPrsOpen, startPrebuilder, startReconciler, stopSandbox, verifyReceipt, type AgentCalls, type AgentRuns, type Binding, type CheckRequest, type CheckView, type CodeHost, type CodeSession, type GatewayDeps, type GitCache, type SessionHarness } from "../sandbox/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, moduleEffectKey, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
 import { attemptHandler, boxAttempt, startConsumer, startScheduler, taskWaits, type AttemptBody, type AttemptCtx, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
@@ -38,7 +38,7 @@ import { registerRunnerOps, startCiRunners } from "./ci-runners.ts";
 
 export { declsOf, seedProviders, type BoardOpts } from "./board.ts";
 export { todayPort } from "./today.ts";
-export { confinement, Decl as AppDecl, retireApps, type AppImages } from "./apps.ts";
+export { confinement, Decl as AppDecl, retireApps, runOf, type AppImages } from "./apps.ts";
 export { appImages, BuildFailed, launcherBuilds, type AppImage, type AppSource } from "./app-images.ts";
 export { CANARY_DISCOVERY, CANARY_SCRIPT } from "./canary.ts";
 export { authorize, checkRead, parseRoute, plainPath, type ApiDecl } from "./app-api.ts";
@@ -54,7 +54,7 @@ type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, 
 type CoreDeps = {
   // A scripted body (tests), or `loop`, which builds the body and its siblings once the store exists.
   body?: AttemptBody;
-  loop?(x: { store: Store; billing: Billing; host?: HostPorts; code?: CodeSession }): LoopParts;
+  loop?(x: { store: Store; billing: Billing; host?: HostPorts; code?: CodeSession; runs?: AgentRuns }): LoopParts;
   secret(name: string): string;
   now?(): Date;
   attests?(connection: string): boolean;
@@ -310,7 +310,9 @@ export async function startCore(
     sb && git && launcher
       ? codeSession({ store, codeHost: sb.codeHost, git, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, limits, launcher, boxUrl: sb.launcher.boxUrl, baseImage: sb.image, now, ...(sb.harness ? { harness: sb.harness } : {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) })
       : undefined;
-  const loop = deps.loop?.({ store, billing, ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, setupGuide: (module) => setupGuide({ flows: (m) => setupFlows(host, m), connection: (m) => declsOf(host.registry.modules.values(), boardHttps ? new URL(boardHttps) : undefined).find((c) => c.module === m && c.signin)?.name, status: host.signin.status }, module, new URL(deps.board?.origin ?? "http://localhost").host) } } : {}), ...(code ? { code } : {}) });
+  // An agent's run as a Codex turn in its computer (ADR 0024), wherever the core runs a launcher.
+  const runs = sb && launcher ? agentRuns({ store, limits, boxUrl: sb.launcher.boxUrl, now, ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) }) : undefined;
+  const loop = deps.loop?.({ store, billing, ...(runs ? { runs } : {}), ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, setupGuide: (module) => setupGuide({ flows: (m) => setupFlows(host, m), connection: (m) => declsOf(host.registry.modules.values(), boardHttps ? new URL(boardHttps) : undefined).find((c) => c.module === m && c.signin)?.name, status: host.signin.status }, module, new URL(deps.board?.origin ?? "http://localhost").host) } } : {}), ...(code ? { code } : {}) });
   const loopBody = loop?.body ?? deps.body;
   if (!loopBody) throw new Error("runtime: startCore needs a body or a loop");
   // An imported write's self-task runs its obligation, every other task the loop.
@@ -360,8 +362,14 @@ export async function startCore(
   if (host && deps.apps && gateDeps) {
     const db = String((await store.pool.query("select current_database() as db")).rows[0]?.db);
     const g = gateDeps;
-    // App images build from source on the computers launcher, from the kernel's git cache, for the repos sessions may reach.
-    const images = deps.apps.images ?? (sb && git ? appImages({ ws: host.registry.ws, git, builds: launcherBuilds({ url: sb.launcher.url, key: sb.launcher.key }), listed: sb.scope.listed }) : undefined);
+    // App images build from source on the computers launcher, from the kernel's git cache: a trusted app from the agents orgs,
+    // the synced orgs (github_orgs) or local/*, an untrusted one from any repository (legacy checkOrg).
+    const ownerOf = (repo: string) => repo.split("/")[0]?.toLowerCase() ?? "";
+    const buildable = (repo: string) => {
+      const orgs = [...(sb?.scope.agentsOrgs() ?? []), ...[view.get(host.registry.ws, "github_orgs")].flat().filter((o): o is string => typeof o === "string")].map((o) => o.toLowerCase());
+      return ownerOf(repo) === "local" || orgs.includes(ownerOf(repo));
+    };
+    const images = deps.apps.images ?? (sb && git ? appImages({ ws: host.registry.ws, git, builds: launcherBuilds({ url: sb.launcher.url, key: sb.launcher.key }), buildable, never: (repo) => repo.toLowerCase() === sb.publish?.instanceRepo()?.toLowerCase() }) : undefined);
     const ws = host.registry.ws;
     // `writes` is set once the engine starts; a deploy filed before then is refused and filed again on the next tick.
     const moduleWrite: AppsHost["moduleWrite"] = async (w) => (writes ? writes.moduleWrite(ws, { ...w, authority: "external" }) : Promise.reject(new Error("the kernel's writes are not up yet")));

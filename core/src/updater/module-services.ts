@@ -5,7 +5,7 @@
 // Each module gets its own network, which the kernel joins: there a service answers to its short name (Prometheus scrapes
 // `alertmanager:9093`) and to `serviceName(module, service)`, the address the kernel's `services.call` derives.
 import { z } from "zod";
-import { serviceName } from "../kinds/index.ts";
+import { ModuleServiceSpec, placement, serviceName } from "../kinds/index.ts";
 import type { CoreManifest } from "./decide.ts";
 
 type Paths = { secrets: string };
@@ -200,4 +200,70 @@ export function settingsRead(m: CoreManifest, module: string): string[] {
     for (const k of Object.keys(s.when ?? {})) keys.add(k);
   }
   return [...keys].sort();
+}
+
+// A local or third-party module's own container, as the kernel sends it (`ModuleServiceSpec`, `module_services` of the host-apply
+// body). The kernel names no mount, socket, secret or network: this derives them all, so one rule places every such service.
+const PLACED_DATA = "/data";
+/** The network of a placed module's services, which the kernel joins after `up` (it is not a release network, so compose never attaches the kernel). */
+const placedNetwork = (module: string) => `aidenhq-mod-${module}`;
+/** The host folder a placed service's data lives in (its own, mounted at /data when the spec asks for a volume). */
+const placedDir = (paths: { data: string }, module: string, service: string) => `${paths.data}/modules/${module}/${service}`;
+/** The resolver file a runsc service mounts: docker's embedded resolver fails under gVisor, so it resolves through public ones (as the launcher's boxes do). */
+export const placedResolv = (paths: { data: string }) => `${paths.data}/modules/resolv.conf`;
+export const PLACED_RESOLV = "nameserver 1.1.1.1\nnameserver 8.8.8.8\n";
+const dollars = (v: string) => v.replaceAll("$", "$$$$");
+
+export type Placed = { services: Record<string, Service>; networks: string[]; dirs: string[]; /** Some service mounts the public resolver file. */ resolv: boolean; disabled: { module: string; service: string; reason: string }[] };
+
+/**
+ * The compose services for the placed specs, strictly checked again here (never trusted from the socket): the container is
+ * `serviceName` (the kernel's address for it) on the module's own network, with the runtime `placement` gives it, the owner's limits,
+ * no socket, vault or secret, and its one data folder when asked. A third-party service on a host without runsc is `disabled`
+ * with the fix, not placed. Throws on a repeated service.
+ */
+export function placeModuleServices(raw: unknown[], o: { paths: { data: string }; runsc: boolean; log: unknown }): Placed {
+  const specs = raw.map((r) => ModuleServiceSpec.parse(r));
+  const out: Placed = { services: {}, networks: [], dirs: [], resolv: false, disabled: [] };
+  const nets = new Set<string>();
+  const seen = new Set<string>();
+  for (const spec of [...specs].sort((a, b) => `${a.module}/${a.service}`.localeCompare(`${b.module}/${b.service}`))) {
+    const at = `${spec.module}/${spec.service}`;
+    if (seen.has(at)) throw new Error(`module service ${at} is listed twice`);
+    seen.add(at);
+    const where = placement(spec, { runsc: o.runsc });
+    if ("disabled" in where) {
+      out.disabled.push({ module: spec.module, service: spec.service, reason: where.disabled });
+      continue;
+    }
+    const network = placedNetwork(spec.module);
+    nets.add(network);
+    const dir = placedDir(o.paths, spec.module, spec.service);
+    if (spec.volume) out.dirs.push(dir);
+    if (where.runtime === "runsc") out.resolv = true;
+    const name = serviceName(spec.module, spec.service);
+    if (name in out.services) throw new Error(`module service ${at} would replace another module's container ${name}`);
+    out.services[name] = {
+      image: spec.image,
+      runtime: where.runtime,
+      ...(spec.command ? { command: spec.command.map(dollars) } : {}),
+      ...(Object.keys(spec.env).length ? { environment: Object.fromEntries(Object.entries(spec.env).map(([k, v]) => [k, dollars(v)])) } : {}),
+      read_only: true,
+      tmpfs: ["/tmp:size=16m"],
+      ...(spec.volume || where.runtime === "runsc" ? { volumes: [...(spec.volume ? [`${dir}:${PLACED_DATA}`] : []), ...(where.runtime === "runsc" ? [`${placedResolv(o.paths)}:/etc/resolv.conf:ro`] : [])] } : {}),
+      init: true,
+      cap_drop: ["ALL"],
+      security_opt: ["no-new-privileges:true"],
+      mem_limit: `${spec.limits.memoryMb}m`,
+      cpus: spec.limits.cpus,
+      pids_limit: spec.limits.pids,
+      restart: "unless-stopped",
+      // The kernel reaches it at its derived name (the compose service's own); no alias a module chose, which could shadow a core name
+      // such as postgres in the kernel's view once it joins the network. Outbound internet is the network's default.
+      networks: [network],
+      logging: o.log,
+    };
+  }
+  out.networks = [...nets].sort();
+  return out;
 }

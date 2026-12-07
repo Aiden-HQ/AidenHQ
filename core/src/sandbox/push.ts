@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { SessionSpec } from "../../launcher/protocol.ts";
+import { CodeSessionSpec } from "../../launcher/protocol.ts";
 import { append } from "../events/index.ts";
 import { refuse, SandboxId, TaskId, WorkspaceId, type AttemptRef, type Refusal } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -124,7 +124,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
   const { store, git } = d;
 
   // The session as the attempt may push it: its own, collected, trusted, with commits.
-  async function session(tx: Tx, ws: WorkspaceId, id: string, ref: { task: string; agent: string }): Promise<{ spec: SessionSpec; code: CodeResult; checkpoint: number; number: number; task: TaskId } | Refusal> {
+  async function session(tx: Tx, ws: WorkspaceId, id: string, ref: { task: string; agent: string }): Promise<{ spec: CodeSessionSpec; code: CodeResult; checkpoint: number; number: number; task: TaskId } | Refusal> {
     const { rows } = await tx.query(
       `select s.state, s.task_id, s.agent_id, s.spec, s.code_result, s.result, t.number,
               (s.untrusted or exists (select 1 from core.code_untrusted u where u.workspace_id = s.workspace_id and u.task_id = s.task_id)) as untrusted
@@ -138,7 +138,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     const code = CodeResult.parse(row.code_result);
     const cp = Checkpoint.safeParse(row.result);
     if (code.commits === 0 || !code.head || !cp.success) return refuse("nothing_to_push", "the session made no commits");
-    return { spec: SessionSpec.parse(row.spec), code, checkpoint: cp.data.checkpoint, number: row.number, task: TaskId.parse(row.task_id) };
+    return { spec: CodeSessionSpec.parse(row.spec), code, checkpoint: cp.data.checkpoint, number: row.number, task: TaskId.parse(row.task_id) };
   }
 
   // The session's final state, from its run folder into the kernel's cache (`refs/aidenhq/push/<id>`, which the caller
@@ -160,7 +160,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
   // publish rules over what the push changes, against the default branch (legacy's publish base) and the branch's tip.
   // `rules`: the same rules over fresh ownership facts, for the last look inside the push queue.
   type Plan = { remoteBefore: string | null; bases: (string | null)[]; files: string[]; diff: string; cut: boolean; parts: Part[]; rules(facts: Awaited<ReturnType<PublishFacts["facts"]>>): Part[] };
-  async function plan(id: string, s: { spec: SessionSpec; checkpoint: number; number: number; task: TaskId }, head: string, agent: string): Promise<Plan | Refusal> {
+  async function plan(id: string, s: { spec: CodeSessionSpec; checkpoint: number; number: number; task: TaskId }, head: string, agent: string): Promise<Plan | Refusal> {
     const { repo, branch, base } = s.spec;
     if (!(await repoScope(repo, { codeHost: d.codeHost, listed: d.scope.listed }))) return refuse("repo_out_of_scope", `${repo} is no longer in this install's repositories`);
     const bad = await fetchHead(id, repo, base, s.checkpoint, head);

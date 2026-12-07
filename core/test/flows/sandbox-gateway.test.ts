@@ -5,12 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { LAUNCHER_HEADER, type SessionSpec } from "../../launcher/protocol.ts";
+import { LAUNCHER_HEADER, type CodeSessionSpec, type SessionSpec } from "../../launcher/protocol.ts";
 import { startHttp, type Http } from "../../src/http/index.ts";
 import { createIdentity } from "../../src/identity/index.ts";
 import { resultText } from "../../src/loop/index.ts";
 import { AgentId, AttemptId, SandboxId, TaskId, WorkspaceId, type AttemptRef } from "../../src/kinds/index.ts";
-import { ZDR_ROUTING, type CatalogModel } from "../../src/models/index.ts";
+import { OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ZDR_ROUTING, type CatalogModel } from "../../src/models/index.ts";
 import { reserveEnvelope } from "../../src/policy/index.ts";
 import { boxAppSessions } from "../../src/runtime/index.ts";
 import { codeHostFor, gitCache, githubCodeHost, localCodeHost, readTools, repoScope, sandboxRoutes, type AgentCalls, type CodeHost } from "../../src/sandbox/index.ts";
@@ -54,7 +54,7 @@ async function makeRepo(bare: string, n: number): Promise<string[]> {
 }
 
 // A session sandbox on work item w1, held live by run-1, with a $5 envelope; its repos served by `codeHost`.
-async function world(o: { agentCalls?: AgentCalls; spec?: Partial<SessionSpec>; codeHost?: CodeHost; listed?: (repo: string) => boolean; reads?: (ref: AttemptRef, c: ToolCall) => unknown | Promise<unknown>; upstream?: string } = {}) {
+async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpec>; agent?: { repos?: string[]; web?: boolean }; codeHost?: CodeHost; listed?: (repo: string) => boolean; reads?: (ref: AttemptRef, c: ToolCall) => unknown | Promise<unknown>; upstream?: string } = {}) {
   const db = await withDb();
   cleanup.push(() => db.drop());
   const ws = WorkspaceId.parse(crypto.randomUUID());
@@ -75,7 +75,7 @@ async function world(o: { agentCalls?: AgentCalls; spec?: Partial<SessionSpec>; 
   const ref: AttemptRef = { ws, agent: ids.agent, task: ids.task, attempt: AttemptId.parse("run-1"), fence: 1, authority: "owner" };
   const env = await db.store.tx((tx) => reserveEnvelope(tx, { workItem: "w1", attempt: ref }, "code:a", 5, limits));
   if (!("id" in env)) throw new Error(env.why);
-  const spec: SessionSpec = {
+  const code: CodeSessionSpec = {
     sandbox: sbx,
     repo: "acme/app",
     branch: "aidenhq/t1",
@@ -96,6 +96,9 @@ async function world(o: { agentCalls?: AgentCalls; spec?: Partial<SessionSpec>; 
     kernelUrl: "http://10.0.0.1:8200",
     ...o.spec,
   };
+  const spec: SessionSpec = o.agent
+    ? { sandbox: sbx, mode: "agent", prompt: "p", handbook: "", fresh: false, web: o.agent.web ?? true, repos: o.agent.repos ?? [], agent: "A", harness: "codex", model: MODEL, effort: "high", models: [MODEL], skills: [], deadlineAt: code.deadlineAt, kernelUrl: code.kernelUrl }
+    : code;
   await db.owner.tx((tx) =>
     tx.query("insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, state, spec, envelope) values ($1, $2, 'session', 'w1', 'run-1', $3, $4, 'running', $5, $6)", [
       ws,
@@ -244,6 +247,22 @@ test("every call is bounded by what it reserved", async () => {
     return k.slice(0, 3).every((c) => c.status === "settled") && k.length >= 3 ? k : undefined;
   });
   expect(kids.slice(0, 3).map((k) => k.cost)).toEqual([0.001, 0.002, 0.003]);
+});
+
+test("an agent box searches the web as its agent may: its search goes up as legacy sent it, estimated in the reservation", async () => {
+  const w = await world({ agent: {} });
+  w.or.reply({ status: 200, body: JSON.stringify({ id: "gen-w1", object: "response", usage: { input_tokens: 2, output_tokens: 1, cost: 0.01 } }), headers: { "content-type": "application/json" } });
+  await (await w.post("/api/v1/responses", { model: MODEL, input: "a", tools: [{ type: "function", name: "f" }, { type: "web_search" }] })).text();
+  expect(w.or.requests[0]?.body["tools"]).toEqual([{ type: "function", name: "f" }, { type: "web_search" }]);
+  // Its reservation held the searches' most cost beside the model's.
+  const plain = (Math.ceil(Buffer.byteLength(JSON.stringify({ model: MODEL, input: "a", tools: [{ type: "function", name: "f" }, { type: "web_search" }] })) / 3) * PRICE.in + PRICE.output * PRICE.out) / 1e6;
+  const held = await w.db.store.pool.query("select reserved_usd::float8 as r from core.spend where workspace_id = $1 and parent_id is not null order by at limit 1", [w.ws]);
+  expect(held.rows[0]?.r).toBeCloseTo(plain + OPENROUTER_WEB_SEARCH_USD + (OPENROUTER_WEB_SEARCH_TOKENS * PRICE.in) / 1e6, 9);
+  // On an untrusted task, or for an agent without the web, the vendor's search is refused.
+  await w.db.owner.tx((tx) => tx.query("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [w.ws, w.task]));
+  expect((await w.post("/api/v1/responses", { model: MODEL, input: "a", tools: [{ type: "web_search" }] })).status).toBe(403);
+  const off = await world({ agent: { web: false } });
+  expect((await off.post("/api/v1/responses", { model: MODEL, input: "a", tools: [{ type: "web_search" }] })).status).toBe(403);
 });
 
 test("harness spend is charged to the parent's envelope", async () => {
@@ -411,6 +430,25 @@ test("bundles serve only the session's repos", async () => {
   expect(viaPr.status).toBe(200);
   await Bun.write(join(box, "pr.bundle"), viaPr);
   expect(await sh(box, "git", "bundle", "list-heads", join(box, "pr.bundle"))).toContain(`${pr} refs/aidenhq/base/${pr}`);
+});
+
+// ADR 0024: an agent run's named repos come as a session's `also` do (the default branch); nothing else, and no box op.
+test("an agent box gets the bundles of its task's repos only", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "p6b-agent-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const shas = await makeRepo(join(dir, "acme", "app.git"), 1);
+  await makeRepo(join(dir, "acme", "secret.git"), 1);
+  const fake: CodeHost = { reach: async () => true, reachable: async () => true, as: async () => ({ token: "t0k", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "t0k", expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => join(dir, `${r}.git`), openPulls: async () => [] };
+  const w = await world({ agent: { repos: ["acme/app"] }, codeHost: codeHostFor({ local: localCodeHost(dir), github: fake }) });
+  const get = (path: string) => fetch(`${w.http.url}/sandbox/git/${path}`, { headers: w.headers() });
+  expect((await get("acme/secret/bundle")).status).toBe(403);
+  const r = await get("acme/app/bundle");
+  expect(r.status).toBe(200);
+  const file = join(w.dir, "agent.bundle");
+  await Bun.write(file, r);
+  expect(await sh(w.dir, "git", "bundle", "list-heads", file)).toContain(`${shas.at(-1)} refs/heads/main`);
+  expect((await w.post("/v1/jobtools/module/design/login", {})).status).toBe(403);
+  expect(w.asked).toHaveLength(0);
 });
 
 test("scope and provenance hold at use", async () => {
@@ -716,7 +754,7 @@ test("an agent box's MCP is its run's: every tool it offers, as the item's owner
       return { text: `did ${name} ${JSON.stringify(args)}`, isError: false };
     },
   };
-  const w = await world({ agentCalls: calls, spec: { mode: "agent" } });
+  const w = await world({ agentCalls: calls, agent: {} });
   const client = await w.mcp();
   expect((await client.listTools()).tools.map((t) => t.name)).toEqual(["core__task_get", "gh__pr_comment", "core__task_comment"]);
   // A call asked while another runs waits for it.
@@ -755,7 +793,7 @@ test("a mark that lands during an agent run's call withholds a connection tool's
   let started = () => {};
   const inCall = new Promise<void>((r) => (started = r));
   const w = await world({
-    spec: { mode: "agent" },
+    agent: {},
     agentCalls: {
       tools: async (c) => (c.untrusted ? [] : [{ name: "gh__pr_read", description: "", inputSchema: {}, ack: false }]),
       call: async () => (started(), await held, { text: "SECRET-DATA", isError: false }),
@@ -772,7 +810,7 @@ test("a mark that lands during an agent run's call withholds a connection tool's
 });
 
 test("an agent box whose attempt does not wait on it is told to ask again", async () => {
-  const w = await world({ spec: { mode: "agent" }, agentCalls: { tools: async () => undefined, call: async () => ({ text: "", isError: true }) } });
+  const w = await world({ agent: {}, agentCalls: { tools: async () => undefined, call: async () => ({ text: "", isError: true }) } });
   const r = await fetch(`${w.http.url}/sandbox/mcp`, { method: "POST", headers: { ...w.headers(), "content-type": "application/json", accept: "application/json, text/event-stream" }, body: "{}" });
   expect(r.status).toBe(503);
 });

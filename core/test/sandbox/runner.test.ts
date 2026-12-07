@@ -49,6 +49,8 @@ beforeAll(() => {
     fetch(req) {
       const url = new URL(req.url);
       if (req.headers.get("authorization") !== `Bearer ${TOKEN}`) return new Response("no", { status: 401 });
+      // The run's tools: served at once (the agent run waits until they are).
+      if (url.pathname === "/mcp") return Response.json({ jsonrpc: "2.0", id: 1, result: {} });
       if (!/^\/git\/acme\/demo\/bundle$/.test(url.pathname)) return new Response("no", { status: 404 });
       const file = join(tmp, "served.bundle");
       git(bare, "bundle", "create", file, "--all");
@@ -67,7 +69,7 @@ afterAll(() => {
 });
 
 type Box = { name: string; out: string; ws: string; in: string };
-type Opts = { also?: string[]; baseSha?: string; branch?: string; script?: object[]; computer?: object; declared?: string[]; deadlineMs?: number; resumeFrom?: { sandbox: string; checkpoint: number }; box?: Box; env?: Record<string, string> };
+type Opts = { agent?: object; also?: string[]; baseSha?: string; branch?: string; script?: object[]; computer?: object; declared?: string[]; deadlineMs?: number; resumeFrom?: { sandbox: string; checkpoint: number }; box?: Box; env?: Record<string, string> };
 
 let counter = 0;
 function newBox(): Box {
@@ -80,11 +82,17 @@ function newBox(): Box {
 // Starts a runner container and returns it before it ends.
 function start(o: Opts): Box {
   const box = o.box ?? newBox();
-  const spec = SessionSpec.parse({
+  const deadlineAt = new Date(Date.now() + (o.deadlineMs ?? 120_000)).toISOString();
+  const kernelUrl = `http://host.docker.internal:${kernel.port}`;
+  const agentSpec = o.agent && {
+    sandbox: box.name, mode: "agent", prompt: "short", fullPrompt: "FULL", handbook: "# Handbook\n", fresh: false, web: true, repos: [], agent: "Aiden", harness: "codex",
+    model: "fake-model", effort: "high", models: ["fake-model"], skills: [], deadlineAt, kernelUrl, ...o.agent,
+  };
+  const spec = agentSpec ? SessionSpec.parse(agentSpec) : SessionSpec.parse({
     sandbox: box.name, repo: "acme/demo", branch: o.branch ?? "agent/t1", base: o.baseSha ?? base, also: o.also ?? [],
     prompt: `SCRIPT:${JSON.stringify(o.script ?? [])}`, preamble: "", agent: "Engineer", harness: "codex", model: "fake-model", effort: "high", models: ["fake-model"], skills: [],
-    computer: o.computer ?? {}, computerFrom: base, declared: o.declared ?? [], deadlineAt: new Date(Date.now() + (o.deadlineMs ?? 120_000)).toISOString(),
-    ...(o.resumeFrom ? { resumeFrom: o.resumeFrom } : {}), kernelUrl: `http://host.docker.internal:${kernel.port}`,
+    computer: o.computer ?? {}, computerFrom: base, declared: o.declared ?? [], deadlineAt,
+    ...(o.resumeFrom ? { resumeFrom: o.resumeFrom } : {}), kernelUrl,
   });
   writeFileSync(join(box.out, "session.json"), JSON.stringify(spec));
   const envArgs = Object.entries({ AIDENHQ_SANDBOX_TOKEN: TOKEN, AIDENHQ_CHECKPOINT_MIN_MS: "300", AIDENHQ_CHECKPOINT_MAX_MS: "2000", HOME: "/tmp", ...o.env }).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
@@ -305,3 +313,22 @@ test("a tracked file that is ignored survives a checkpoint restore", async () =>
   expect(resumed.status.split("\n").filter(Boolean)).toEqual([" M ign.txt"]);
   expect(readFileSync(join(repoOf(second), "ign.txt"), "utf8")).toBe("b\n");
 }, 240_000);
+
+// ADR 0024: the real runner's agent path in the image, on the workspace volume a task keeps across its runs.
+test("an agent run takes its handbook, its task's repos and its Codex thread from the workspace volume", async () => {
+  const first = newBox();
+  mkdirSync(join(first.in, "skills", "s1"), { recursive: true });
+  writeFileSync(join(first.in, "skills", "s1", "SKILL.md"), "skill\n");
+  const one = await run({ box: first, agent: { repos: ["acme/demo"], skills: ["s1"] } });
+  expect(one.result).toMatchObject({ exit: "done", final: "agent said", base: "", head: null, commits: 0, evidence: [] });
+  const said = JSON.parse(readFileSync(join(first.out, "agent.json"), "utf8"));
+  expect(said).toMatchObject({ resume: null, prompt: "FULL", home: "/workspace/.aidenhq/codex", workdir: "/workspace", handbook: "# Handbook\n", skills: ["s1"] });
+  expect(readFileSync(join(first.ws, "demo", "VERSION"), "utf8")).toBe("v0\n");
+  expect(git(join(first.ws, "demo"), "remote", "get-url", "origin")).toBe("aidenhq://acme/demo");
+  expect(existsSync(join(first.ws, "repo"))).toBe(false);
+
+  const second = { ...newBox(), ws: first.ws };
+  const two = await run({ box: second, agent: { repos: ["acme/demo"] } });
+  expect(two.result).toMatchObject({ exit: "done", harnessSession: one.result.harnessSession });
+  expect(JSON.parse(readFileSync(join(second.out, "agent.json"), "utf8"))).toMatchObject({ resume: one.result.harnessSession, prompt: "short", skills: [] });
+}, 180_000);

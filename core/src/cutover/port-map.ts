@@ -698,7 +698,6 @@ function mapSubscribes(L: Obj, f: Findings, out: Obj): void {
 // Registry keys the platform now derives (an app's networks) or that were owner settings, not a module's.
 const APP_DROPPED: Record<string, string> = {
   connects: "the platform puts an app on its own network: a database or source reaches it through its declared database and sources",
-  compose: "an app runs from its image on the launcher's app kind, not a compose file",
   host: "apps run on this server",
   internet: "an app's outbound network is the launcher's",
   access: "people's roles are the gate's",

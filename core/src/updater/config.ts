@@ -12,7 +12,7 @@ import { checked, parseFront, publicIPv4Problem, tunnelHosts } from "./caddy.ts"
 import type { Exposure, Front } from "./compose.ts";
 import { switchExposure, type exposureStore, type ExposureOps } from "./exposure.ts";
 import { writeWhole } from "./host.ts";
-import { errText } from "../kinds/index.ts";
+import { ModuleServiceSpec, errText } from "../kinds/index.ts";
 
 const Stored = z.object({
   auto_update: z.boolean(),
@@ -21,8 +21,9 @@ const Stored = z.object({
   foreign_enabled: z.array(z.string()),
   // The environment the enabled adapters run with (their modules' settings), by module then variable.
   foreign_env: z.record(z.string(), z.record(z.string(), z.string())).default({}),
-  // The module services the owner's settings last placed (identifiers): an unchanged list in a push is not a change.
-  module_services: z.array(z.object({ module: z.string(), service: z.string() })).default([]),
+  // The module services the owner's settings last placed, whole: every render (this push's and any later one's) carries them, or compose
+  // would remove their containers as orphans.
+  module_services: z.array(ModuleServiceSpec).default([]),
   // Where a front door reaches the gate (app_front), null when none does.
   front: z.object({ address: z.string(), port: z.number() }).nullable().default(null),
   revision: z.string(),
@@ -57,8 +58,8 @@ type ApplyDeps = {
   verify(e: Exposure): Promise<{ ok: true; url: string; notes: string[] } | { ok: false; hop: string }>;
   /** The Exposure for a mode the owner picked (public: this host's public address; tailscale: its tailnet name); throws with the reason. */
   resolve(mode: string, domain: string | undefined): Promise<Exposure>;
-  /** Re-renders compose for these foreign-runtime modules and starts or stops only their services. */
-  foreign(enabled: string[], env: Record<string, Record<string, string>>): Promise<void>;
+  /** Re-renders compose for these foreign-runtime modules and the local and third-party modules' own services, starting or stopping only theirs. */
+  foreign(enabled: string[], env: Record<string, Record<string, string>>, services: ModuleServiceSpec[]): Promise<void>;
   /** Re-renders compose for this front door (null: none) and recreates Caddy; throws when it doesn't come up. */
   front(f: Front | null): Promise<void>;
   /** The tunnel's routes only (the same exposure, other app hostnames): its config again and cloudflared recreated, nothing else. */
@@ -96,10 +97,16 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
     if (parsed && "problem" in parsed) return failed(parsed.problem);
     const front: Front | null = parsed;
     const cur = d.config.read();
-    // Placing a module's own containers is not built here: a push that changes that list is refused; the same list again (every push
-    // carries it) is not a change, so unrelated settings still apply.
-    const services = (c.module_services ?? []).map((s) => `${s.module}/${s.service}`).sort();
-    if (JSON.stringify(services) !== JSON.stringify(cur.module_services.map((s) => `${s.module}/${s.service}`).sort())) return failed("module services are placed by the module host's own apply, which this updater does not run yet");
+    // A push without the list keeps the stored one. Each spec is the kernel's own strict shape (the socket checked it); the same
+    // container twice would be one compose service silently replacing the other.
+    const services = c.module_services ?? cur.module_services;
+    const seen = new Set<string>();
+    for (const s of services) {
+      const at = `${s.module}/${s.service}`;
+      if (seen.has(at)) return failed(`module service ${at} is listed twice`);
+      seen.add(at);
+    }
+    const sortedServices = (l: ModuleServiceSpec[]) => JSON.stringify([...l].sort((a, b) => `${a.module}/${a.service}`.localeCompare(`${b.module}/${b.service}`)));
     try {
       let next: Exposure;
       try {
@@ -121,9 +128,9 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
       const previous = d.exposure.read();
       const enabled = [...c.foreign_enabled].sort();
       const env = c.foreign_env ?? cur.foreign_env;
-      const changedForeign = JSON.stringify(enabled) !== JSON.stringify([...cur.foreign_enabled].sort()) || JSON.stringify(env) !== JSON.stringify(cur.foreign_env);
+      const changedForeign = JSON.stringify(enabled) !== JSON.stringify([...cur.foreign_enabled].sort()) || JSON.stringify(env) !== JSON.stringify(cur.foreign_env) || sortedServices(services) !== sortedServices(cur.module_services);
       const changedFront = !isDeepStrictEqual(front, cur.front);
-      const stored: StoredConfig = { auto_update: bool(c.auto_update, cur.auto_update), timezone: typeof c.timezone === "string" && c.timezone ? c.timezone : cur.timezone, deadman_url: typeof c.deadman_url === "string" && c.deadman_url ? c.deadman_url : null, foreign_enabled: enabled, foreign_env: env, module_services: cur.module_services, front, revision: c.revision };
+      const stored: StoredConfig = { auto_update: bool(c.auto_update, cur.auto_update), timezone: typeof c.timezone === "string" && c.timezone ? c.timezone : cur.timezone, deadman_url: typeof c.deadman_url === "string" && c.deadman_url ? c.deadman_url : null, foreign_enabled: enabled, foreign_env: env, module_services: services, front, revision: c.revision };
       // The foreign set first, the front door next, the exposure switch last (it verifies a real route), and the settings after
       // them: a revision that reports failed leaves neither a new route nor new settings, and a switch cut short is undone at the
       // next start.
@@ -131,10 +138,18 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
       const undo = async (): Promise<string> => {
         const failures: string[] = [];
         if (changedFront) await d.front(cur.front).catch((e: unknown) => void failures.push(`the old front door did not come back either (${errText(e)})`));
-        if (changedForeign) await d.foreign([...cur.foreign_enabled].sort(), cur.foreign_env).catch(() => undefined);
+        if (changedForeign) await d.foreign([...cur.foreign_enabled].sort(), cur.foreign_env, cur.module_services).catch(() => undefined);
         return failures.length ? `; ${failures.join("; ")}` : "";
       };
-      if (changedForeign) await d.foreign(enabled, env);
+      if (changedForeign) {
+        try {
+          await d.foreign(enabled, env, services);
+        } catch (e) {
+          // A half-applied set (compose written, `up` cut short) goes back to the old one before the revision is reported failed.
+          await d.foreign([...cur.foreign_enabled].sort(), cur.foreign_env, cur.module_services).catch(() => undefined);
+          return failed(errText(e));
+        }
+      }
       if (changedFront) {
         try {
           await d.front(front);

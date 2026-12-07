@@ -8,7 +8,7 @@ import type { Store, Tx } from "../store/index.ts";
 import type { AttemptCtx } from "../work/index.ts";
 import type { Prompts } from "./prompts.ts";
 import type { CoreToolView } from "./core-kit.ts";
-import { PromptApplies, render, suspends, ToolView, type Context, type Down, type Facts, type Item, type Line, type ModulePrompt } from "./render.ts";
+import { PromptApplies, render, suspends, ToolView, type Context, type Down, type Envelope, type Facts, type Item, type Line, type ModulePrompt } from "./render.ts";
 import type { SkillIndex } from "./skills.ts";
 
 // The context shell: one read transaction loads what a work item's first attempt renders, and the rendered text is
@@ -93,7 +93,7 @@ async function asideText(tx: Tx, ws: string, task: string): Promise<{ title: str
 }
 
 /** Everything a work item's context renders, read in the caller's transaction. */
-async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): Promise<{ context: Context; chat: boolean }> {
+export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): Promise<{ context: Context; chat: boolean }> {
   const item = await itemOf(tx, ref);
   const agent = AgentRow.parse(
     (
@@ -222,8 +222,11 @@ async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): Promise<
     // Only the owner's own posted comment is a user turn; any other envelope (an event, an assignment, a decision) is data,
     // whoever it is attributed to.
     const said = Said.safeParse(n.body);
-    const kind = !said.success && isMap(n.body) && typeof n.body.kind === "string" ? n.body.kind : undefined;
-    return { from: said.success && owned(n.sender) ? "owner" : "other", ...sender(n.sender), text: said.success ? said.data.body : JSON.stringify(n.body), ...(said.data?.operator ? { operator: true } : {}), ...(kind ? { kind } : {}) };
+    if (said.success) return { from: owned(n.sender) ? "owner" : "other", ...sender(n.sender), text: said.data.body, ...(said.data.operator ? { operator: true } : {}) };
+    const body = isMap(n.body) ? n.body : { value: n.body };
+    const kind = typeof body.kind === "string" ? body.kind : undefined;
+    const by: Envelope["by"] = owned(n.sender) ? "owner" : n.sender.kind === "agent" || n.sender.kind === "schedule" ? n.sender.kind : "other";
+    return { from: "other", ...sender(n.sender), text: JSON.stringify(n.body), ...(kind ? { kind } : {}), envelope: { kind: kind ?? "", by, body } };
   });
 
   const about = t.aside_of ? await asideText(tx, ref.ws, t.aside_of) : undefined;
