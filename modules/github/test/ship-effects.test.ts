@@ -17,6 +17,7 @@ import { createMerges as mergesWith } from "../service/src/merges.ts";
 const createMerges = (d: any) => mergesWith({ actorFor: async () => ({ key: "owner", rest: d.gh }), actorByKey: async () => ({ rest: d.gh }), ...d });
 import { githubWrites } from "./fake-github-writes.ts";
 import { withFooter } from "@aidenhq/sdk/attribution";
+import { withFooter } from "@aidenhq/sdk/attribution";
 
 const sh = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "a", GIT_AUTHOR_EMAIL: "a@example.com", GIT_COMMITTER_NAME: "a", GIT_COMMITTER_EMAIL: "a@example.com" } }).trim();
 const listen = (handler) => new Promise((ok) => { const s = createServer(handler); s.listen(0, "127.0.0.1", () => ok({ s, url: `http://127.0.0.1:${s.address().port}` })); });
@@ -1473,6 +1474,20 @@ test("a retitle outside the fleet's own repos may name that same repo and carry 
   const plan = (repo, title) => call("/aidenhq/v1/executor/plan", { kind: "github.retitle", args: { repo, number: 7, head, generation: 2, title }, requester: SHIP, task: "t1" });
   const own = await plan(distro, "Refs acme/aidenhq-distro#204");
   assert.equal(own.status, 200, JSON.stringify(own.json));
+  assert.equal((await plan(distro, withFooter("", "Engineer").trim())).status, 200, "the footer is not a leak");
+  assert.match(String((await plan("partner/lib", "Found by the AidenHQ fleet.")).json?.error ?? ""), /mentions "AidenHQ"|mentions "aidenhq"/, "a bare name still refuses");
+});
+
+test("a retitle outside the fleet's own repos may name that same repo and carry the footer, while a bare name still refuses", async (t) => {
+  const distro = "acme/aidenhq-distro", head = "d".repeat(40);
+  const { call } = await setup(t, {
+    listed: [distro],
+    routes: (m, p) => (m === "GET" && p === `/repos/${distro}/pulls/7` ? { status: 200, body: { number: 7, state: "open", title: "wip", head: { sha: head, ref: "fix" }, base: { ref: "main" } } } : undefined),
+  });
+  const plan = (repo, title) => call("/aidenhq/v1/executor/plan", { kind: "github.retitle", args: { repo, number: 7, head, generation: 2, title }, requester: SHIP, task: "t1" });
+  const own = await plan(distro, "Refs acme/aidenhq-distro#204");
+  assert.equal(own.status, 200, JSON.stringify(own.json));
+  assert.equal(own.json.args.from, "wip");
   assert.equal((await plan(distro, withFooter("", "Engineer").trim())).status, 200, "the footer is not a leak");
   assert.match(String((await plan("partner/lib", "Found by the AidenHQ fleet.")).json?.error ?? ""), /mentions "AidenHQ"|mentions "aidenhq"/, "a bare name still refuses");
 });
