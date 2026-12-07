@@ -8,7 +8,7 @@ import { accountApi, type McpClient, type Person, type SessionRow } from "./kern
 import { Page, Group } from "./settings-ui";
 import { SkeletonLines } from "./Skeleton";
 import { agoLabel } from "./util";
-import { Banner, Button, Input, Tag } from "./ui";
+import { Banner, Button, Dialog, Input, StatusDot, Tag } from "./ui";
 
 type Session = Of<typeof C.SessionView>;
 
@@ -29,6 +29,11 @@ export function AccountsView({ session, onSignIn }: { session: Session; onSignIn
   const [inviting, setInviting] = useState<{ email: string; made: { link: string; expires: string } | null } | null>(null);
   const [copied, setCopied] = useState(false);
   const [notice, setNotice] = useState("");
+  // The member whose authenticator the owner is about to reset.
+  const [resetting, setResetting] = useState<Person | null>(null);
+  // A one-time link just made for a member who lost their password.
+  const [linked, setLinked] = useState<{ who: Person; link: string; expires: string } | null>(null);
+  const makeLink = (p: Person) => void accountApi.resetLink(p.id).then((r) => (setLinked({ who: p, link: r.link, expires: r.expires }), setCopied(false)), fail);
   const fail = useCallback((e: unknown) => (e instanceof SignInRequired ? onSignIn() : setError(e instanceof Error ? e.message : String(e))), [onSignIn]);
 
   const load = useCallback(async () => {
@@ -145,9 +150,15 @@ export function AccountsView({ session, onSignIn }: { session: Session; onSignIn
             <div key={p.id} className="st-device">
               <span className="st-device-name">{p.name || p.email}</span>
               <Tag>{p.role === "owner" ? "Owner" : "Member"}</Tag>
-              {p.disabled && <Tag>Off</Tag>}
+              {p.disabled ? <StatusDot tone="idle">Off</StatusDot> : p.role === "member" && !p.enrolled ? <StatusDot tone="needs" title="They enrol an authenticator the first time they sign in">Authenticator not set up</StatusDot> : <StatusDot tone="ok">Active</StatusDot>}
               <span className="muted">{p.email}</span>
-              {p.role !== "owner" && <Button variant="quiet" size="sm" onClick={act(() => accountApi.setDisabled(p.id, !p.disabled))}>{p.disabled ? "Turn on" : "Turn off"}</Button>}
+              {p.role !== "owner" && (
+                <span className="st-device-acts">
+                  {!company && !p.disabled && <Button variant="quiet" size="sm" title="They lost their password: a one-time link lets them choose a new one; older links stop working" onClick={() => makeLink(p)}>New link</Button>}
+                  {!company && p.enrolled && !p.disabled && <Button variant="quiet" size="sm" title="They lost their authenticator: it is removed and they set up a new one at sign-in" onClick={() => setResetting(p)}>Reset authenticator</Button>}
+                  <Button variant="quiet" size="sm" onClick={act(() => accountApi.setDisabled(p.id, !p.disabled))}>{p.disabled ? "Turn on" : "Turn off"}</Button>
+                </span>
+              )}
             </div>
           ))}
         {!company && (
@@ -184,6 +195,32 @@ export function AccountsView({ session, onSignIn }: { session: Session; onSignIn
         )}
         </div>
       </Group>
+
+      <Dialog open={linked !== null} onClose={() => setLinked(null)} title="Password link" actions={<Button onClick={() => setLinked(null)}>Done</Button>}>
+        {linked && (
+          <>
+            <p>Send this to {linked.who.name || linked.who.email}. It works once, until {new Date(linked.expires).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}; they choose a new password and keep their authenticator. A newer link stops this one.</p>
+            <div className="st-inline">
+              <Input readOnly aria-label="Password link" value={linked.link} onFocus={(e) => e.currentTarget.select()} />
+              <Button variant="primary" onClick={() => void navigator.clipboard?.writeText(linked.link).then(() => setCopied(true), () => undefined)}>{copied ? "Copied" : "Copy link"}</Button>
+            </div>
+          </>
+        )}
+      </Dialog>
+
+      <Dialog
+        open={resetting !== null}
+        onClose={() => setResetting(null)}
+        title="Reset their authenticator?"
+        actions={
+          <>
+            <Button variant="quiet" onClick={() => setResetting(null)}>Cancel</Button>
+            <Button variant="primary" disabled={busy} onClick={() => resetting && (setBusy(true), void accountApi.resetAuthenticator(resetting.id).then(() => (setNotice(`${resetting.name || resetting.email} is signed out. They set up a new authenticator the next time they sign in.`), setResetting(null), load()), fail).finally(() => setBusy(false)))}>{busy ? "Resetting…" : "Reset authenticator"}</Button>
+          </>
+        }
+      >
+        <p>{resetting?.name || resetting?.email} is signed out everywhere and their authenticator and backup codes are removed. Their password stays; they set up a new authenticator at the sign-in page.</p>
+      </Dialog>
 
       {!company && (
         <Group title="Backup codes">
