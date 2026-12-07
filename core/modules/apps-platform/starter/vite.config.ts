@@ -12,7 +12,14 @@ export default defineConfig({
       configureServer(server) {
         const json = fileURLToPath(new URL("./src/styles/presets.json", import.meta.url));
         server.watcher.add(json);
-        server.watcher.on("change", (f) => f === json && writePresets());
+        server.watcher.on("change", (f) => {
+          if (f !== json) return;
+          try {
+            writePresets();
+          } catch (e) {
+            server.config.logger.error(`presets.json: ${(e as Error).message}`);
+          }
+        });
       },
     }, react(), tailwindcss()],
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
