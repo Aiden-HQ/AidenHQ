@@ -27,7 +27,7 @@ const WHO = { name: "AidenHQ", email: "aidenhq@users.noreply.github.com" };
 export const ProposeArgs = z.object({ name: z.string(), base: z.string(), files: z.record(z.string(), z.string()), plan: z.string() }).strict();
 export const ProposePrepared = z.object({ name: z.string(), base: z.string(), files: z.record(z.string(), z.string()), plan: z.string(), repo: z.string(), branch: z.string(), expected: z.string() }).strict();
 export type ProposePrepared = z.infer<typeof ProposePrepared>;
-export type ProposeDeps = { store: Store; git: GitCache; codeHost: CodeHost; instanceRepo(): string | undefined };
+type ProposeDeps = { store: Store; git: GitCache; codeHost: CodeHost; instanceRepo(): string | undefined };
 
 /** Legacy's checks on a module proposal, in its words; undefined when it may be filed. */
 export function proposalRefusal(p: z.infer<typeof ProposeArgs>): Refusal | undefined {
@@ -40,6 +40,8 @@ export function proposalRefusal(p: z.infer<typeof ProposeArgs>): Refusal | undef
   // A module the core loads: its protocol 2 manifest, named as its folder.
   const yaml = p.files["manifest.yaml"];
   if (typeof yaml !== "string") return refuse("bad_proposal", "files: a module has a manifest.yaml");
+  // Before parsing: a parser's message can quote the manifest.
+  if (secretIn(yaml)) return refuse("bad_proposal", "manifest.yaml: holds what looks like a credential");
   let raw: unknown;
   try {
     raw = Bun.YAML.parse(yaml);

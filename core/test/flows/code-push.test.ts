@@ -395,12 +395,16 @@ test("a module proposal writes only its module path at its base", async () => {
   await p.push(
     { name: "outside", tool: "propose_module", args: proposal({ files: { ...kit, "../../instance.yaml": "x" } }) },
     { name: "secret", tool: "propose_module", args: proposal({ files: { ...kit, "x.ts": `const k = "${"sk-or-" + "a".repeat(40)}";` } }) },
+    { name: "bearer", tool: "propose_module", args: proposal({ files: { ...kit, "x.ts": `headers["Authorization"] = "Bearer ${"q".repeat(32)}";` } }) },
+    { name: "hosted", tool: "propose_module", args: proposal({ files: { ...kit, "manifest.yaml": `protocol: 2\nname: kit\ntitle: K\ndescription: K.\nhosts: ["https://${"sk-or-" + "b".repeat(40)}@x.io"]\n` } }) },
     { name: "stale", tool: "propose_module", args: proposal({ base: "1".repeat(40) }) },
     { name: "misnamed", tool: "propose_module", args: proposal({ files: { ...kit, "manifest.yaml": "protocol: 2\nname: other\ntitle: O\ndescription: O.\n" } }) },
   );
   expect(code(p.got.get("misnamed"))).toBe("bad_proposal");
   expect(code(p.got.get("outside"))).toBe("bad_proposal");
   expect(code(p.got.get("secret"))).toBe("bad_proposal");
+  expect(code(p.got.get("bearer"))).toBe("bad_proposal");
+  expect(JSON.stringify(p.got.get("hosted"))).not.toContain("sk-or-");
   expect(code(p.got.get("stale"))).toBe("base_moved");
   expect(await main()).toBe(base);
   await p.push({ name: "ok", tool: "propose_module", args: proposal() });
