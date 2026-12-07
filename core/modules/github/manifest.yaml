@@ -113,6 +113,10 @@ connections:
       - status: [422]
         error: No commits between|A pull request already exists
         doc: https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request
+      # A compare-and-delete GitHub refused (the branch moved, or is gone) answers 200 with errors and deletes nothing.
+      - status: [200]
+        error: '^\{"data":\{"updateRefs":null\},"errors":\['
+        doc: https://docs.github.com/en/graphql/reference/mutations#updaterefs
     sends:
       pr_open:
         recheck: true
@@ -149,8 +153,9 @@ connections:
             - PUT /repos/[^/]+/[^/]+/pulls/\d+/merge-async
           member:
             - { arg: head, at: /sha, required: true }
-            - { arg: method, at: /merge_method }
-            - { arg: mark, at: /commit_message }
+            - { arg: method, at: /merge_method, required: true, route: "PUT /repos/[^/]+/[^/]+/pulls/\\d+/merge" }
+            - { arg: mark, at: /commit_message, required: true, route: "PUT /repos/[^/]+/[^/]+/pulls/\\d+/merge" }
+            - { arg: merge_action, at: /merge_action, required: true, route: "PUT /repos/[^/]+/[^/]+/pulls/\\d+/merge-async" }
           only: { body: [sha, merge_method, commit_message, merge_action] }
           allowed:
             /sha: ["[0-9a-f]{40}"]
@@ -179,11 +184,22 @@ connections:
             /state: closed
       branch_delete:
         recheck: true
-        none: deletes a branch; it carries no text
+        none: deletes a branch, only while it is still at the commit the deletion was decided on; it carries no text
         verify:
           format: json
           routes:
-            - DELETE /repos/[^/]+/[^/]+/git/refs/heads/.+
+            - POST /graphql
+          member:
+            - { arg: repo_id, at: /variables/input/repositoryId, required: true }
+            - { arg: ref, at: /variables/input/refUpdates/0/name, required: true }
+            - { arg: tip, at: /variables/input/refUpdates/0/beforeOid, required: true }
+          only: { body: [query, variables] }
+          fixed:
+            /query: "mutation($input: UpdateRefsInput!) { updateRefs(input: $input) { clientMutationId } }"
+            /variables/input/refUpdates/0/afterOid: "0000000000000000000000000000000000000000"
+          allowed:
+            /variables/input/refUpdates/0/name: ["refs/heads/.+"]
+            /variables/input/refUpdates/0/beforeOid: ["[0-9a-f]{40}"]
       github_issue_comment:
         signs: body
         verify:
@@ -334,11 +350,10 @@ connections:
         - search_users
       write: []
       destructive: []
-# The fleet's own PR changes, said at once in the change feed's shape (codehost.ts `announce`).
+# The fleet's own PR changes (merged, closed, retargeted), said at once (codehost.ts `announce`).
 events:
   kinds:
-    - pull_request.closed
-    - pull_request.edited
+    - codehost.pr_changed
 # A pull request is one journey, correlated by its subject (pr:<repo>#<n>) and head: opened, then closed or merged.
 journeys:
   pull_request:
