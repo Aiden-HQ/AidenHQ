@@ -128,7 +128,7 @@ function script(body: Record<string, unknown>): Reply | undefined {
   if (s.includes("AIDEN HANDBOOK")) {
     if (s.includes("hand it to the researcher"))
       return [
-        { events: calls(call("a", "slack__slack_read_thread", { thread: "T1" }), call("b", "core__task_create", { title: "Find a venue", assignee: { agent: "researcher" } })) },
+        { events: calls(call("a", "slack__slack_read_thread", { thread: "T1" }), call("b", "core__task_create", { title: "Find a venue", body: "Find one.", assignee: { agent: "researcher" } })) },
         { events: calls(call("c", "slack__slack_send_message", { channel: "C9", text: "Venue search started." })) },
         { events: answer("Handed the venue search to the researcher.") },
       ][n === 0 ? 0 : n === 2 ? 1 : 2];

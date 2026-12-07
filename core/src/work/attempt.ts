@@ -26,6 +26,7 @@ import {
   notice,
   recordEffect,
   RequesterRow,
+  startsWork,
   tellRequester,
   waitOn,
   type NewTask,
@@ -50,7 +51,8 @@ export type AttemptCtx = {
   heartbeat: StepCtx["heartbeat"];
   model: ModelStep;
   tool: ToolStep;
-  comment(name: string, body: string, on?: TaskId): Promise<void>;
+  /** Answers whether the comment starts work there: an agent that is neither the task's asker nor an overseer starts nothing (it is told whom to ask). */
+  comment(name: string, body: string, on?: TaskId): Promise<boolean>;
   // A keyed agent line that wakes no one, outside the journal: it may run while a step is in flight.
   notice(name: string, body: string, on?: TaskId): Promise<void>;
   // Closes another task (its own closes through the body's `close`, at finish).
@@ -260,8 +262,12 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
           model: deps.model({ ref, item: i.item, step: ctx.step, effectKey: (name) => effectKey(i.item, name) }),
           tool: (name, call) =>
             deps.tool({ ...ref, item: i.item, runId: ctx.runId, origKey: ctx.origKey, agentName: entry.agentName, inputs: snap.inputs, step: ctx.step, waitFor: ctx.waitFor })(name, call),
-          comment: async (name, text, on) =>
-            void (await local(`comment:${name}`, (w) => comment(w, on ?? i.task, { body: text, by: actor, effect: key(`comment:${name}`) }))),
+          comment: (name, text, on) =>
+            local(`comment:${name}`, async (w) => {
+              const target = on ?? i.task;
+              await comment(w, target, { body: text, by: actor, effect: key(`comment:${name}`) });
+              return startsWork(w, target, i.agent);
+            }),
           createTask: (name, { priority, ...b }) =>
             local(`createTask:${name}`, async (w) => {
               const id = await createTask(w, { ...b, parent: i.task, by: actor, authority: ref.authority, effect: key(`createTask:${name}`), route: true });
@@ -288,7 +294,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
               );
               if (!mine.rowCount) throw new Error("an attempt reassigns only its own task or a task under it, unless it is the settler's");
               if ((await claimEffect(w, k.key, k.item, "assign")).fresh) {
-                await assign(w, task, { to: { agent: to }, by: actor, authority: ref.authority });
+                await assign(w, task, { to: { agent: to }, by: actor, authority: ref.authority, needsRequest: true });
                 await recordEffect(w, k.key, task);
               }
             })),

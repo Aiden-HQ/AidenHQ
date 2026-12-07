@@ -9,7 +9,7 @@ import { type Exposure, PROJECT, Paths } from "./compose.ts";
 import { CoreManifest, chooseRelease, compareCore, runningOf } from "./decide.ts";
 import { applyConfig, configStore } from "./config.ts";
 import { applyExposure, chooseDefault, exposureStore, publicIPv4Problem, switchExposure, type ExposureOps, type HostFacts } from "./exposure.ts";
-import { createHealth, publicPing } from "./health.ts";
+import { composeServices, createHealth, publicPing } from "./health.ts";
 import { dockerHost, exec } from "./host.ts";
 import type { InstallDeps } from "./install.ts";
 import { Refused, fetchPublished, github, verifyManifest, type ReleaseSource } from "./manifest.ts";
@@ -232,6 +232,13 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     live: async () => good(await probe().get("http://127.0.0.1:3121/live")),
     ready: async () => good(await probe().get("http://127.0.0.1:3121/ready")),
     deadman: async () => cfg.read().deadman_url,
+    services: async () => {
+      const r = await exec([...compose, "ps", "--all", "--format", "json"]);
+      if (r.code !== 0) throw new Error((r.err || r.out).trim().slice(0, 300));
+      const configured = await exec([...compose, "config", "--services"]);
+      if (configured.code !== 0) throw new Error((configured.err || configured.out).trim().slice(0, 300));
+      return composeServices(r.out, configured.out.split("\n").map((l) => l.trim()).filter(Boolean));
+    },
     ping: publicPing({ lookup: async (h) => (await lookup(h, { family: 4, all: true })).map((a) => a.address), get: (url, init) => fetch(url, init) }),
   });
 

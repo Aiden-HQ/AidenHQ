@@ -1,0 +1,146 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { AgentId, AttemptId, TaskId } from "../../src/kinds/index.ts";
+import { assign, comment, createTask, taskStep, type TaskState } from "../../src/work/index.ts";
+import { world, type World } from "../fixture.ts";
+
+// The legacy dispatcher's two rules the core had lost: a task handed to its agent with no request is greeted instead of run, and
+// only the owner's, the asker's or a fleet overseer's comments start work.
+const A = AgentId.parse(randomUUID());
+const B = AgentId.parse(randomUUID());
+const open: TaskState = { status: "open", assignee: { agent: A }, waiting: null, run: null };
+const from = (agent: AgentId) => ({ kind: "agent" as const, agent, attempt: AttemptId.parse("run") });
+const say = (agent: AgentId, starts?: boolean) => ({ kind: "comment" as const, from: from(agent), authority: "owner" as const, ownerPrincipal: false, body: "hi", ...(starts === undefined ? {} : { starts }) });
+
+describe("who starts work (reducer)", () => {
+  test("a comment from an agent that may not start work enqueues nothing and redirects its writer", () => {
+    expect(taskStep(open, say(B, false)).effects).toEqual([{ kind: "redirect", agent: B }]);
+    expect(taskStep(open, say(B, true)).effects.map((e) => e.kind)).toEqual(["enqueue"]);
+    expect(taskStep(open, say(B)).effects.map((e) => e.kind)).toEqual(["enqueue"]);
+  });
+  test("the assignee's own words stay its output, and a closed task is not reopened by an agent that starts nothing", () => {
+    expect(taskStep(open, say(A, false)).effects).toEqual([]);
+    expect(taskStep({ ...open, status: "done" }, say(B, false)).effects).toEqual([]);
+    expect(taskStep({ ...open, status: "done" }, say(B, true)).effects.map((e) => e.kind)).toContain("enqueue");
+  });
+});
+
+describe("dispatch rules (shells)", () => {
+  let w: World;
+  afterEach(async () => w?.close());
+  const comments = (task: TaskId) => w.q("select body, kind from core.comments where task_id = $1 order by at, id", [task]);
+  const runs = (task: TaskId) => w.q("select 1 from core.attempts where task_id = $1", [task]);
+
+  test("an owner's task with no request is greeted once and starts nothing; the owner's first comment starts it", async () => {
+    w = await world();
+    const a = await w.agent("a");
+    const task = await w.tx((x) => createTask(x, { title: "Check the invoice", assignee: { agent: a }, by: w.owner, authority: "owner", needsRequest: true }));
+    expect((await comments(task)).map((c) => c.kind)).toEqual(["notice"]);
+    expect(String((await comments(task))[0]?.body)).toContain("What would you like me to do?");
+    expect(await runs(task)).toEqual([]);
+    // Assigning it again greets nothing twice.
+    await w.tx((x) => assign(x, task, { to: { agent: a }, by: w.owner, authority: "owner", needsRequest: true }));
+    expect(await comments(task)).toHaveLength(1);
+    await w.tx((x) => comment(x, task, { body: "Check invoice 4", by: w.owner }));
+    await w.settled(task);
+  });
+
+  test("a reassignment that carries a note is not greeted: the note is the request", async () => {
+    w = await world();
+    const a = await w.agent("a");
+    const task = await w.tx((x) => createTask(x, { title: "Later", assignee: { user: w.ownerId }, by: w.owner, authority: "owner" }));
+    await w.tx(async (x) => {
+      await assign(x, task, { to: { agent: a }, by: w.owner, authority: "owner", needsRequest: true, withNote: true });
+      await comment(x, task, { body: "Look at invoice 4", by: w.owner });
+    });
+    await w.settled(task);
+    expect((await comments(task)).map((c) => c.kind)).toEqual(["comment"]);
+  });
+
+  test("a task with a description, a held input or a chat is not greeted", async () => {
+    w = await world();
+    const a = await w.agent("a");
+    const task = await w.task(a);
+    await w.settled(task);
+    expect(await comments(task)).toEqual([]);
+    const held = await w.tx((x) => createTask(x, { title: "standing", assignee: { agent: a }, by: { kind: "system" }, authority: "owner", hold: true, needsRequest: true }));
+    expect(await comments(held)).toEqual([]);
+    // Only an entry point that asks for the rule gets it: a task a module or the core makes of its own is never greeted.
+    const internal = await w.tx((x) => createTask(x, { title: "internal", assignee: { agent: a }, by: w.owner, authority: "owner" }));
+    await w.settled(internal);
+    expect(await comments(internal)).toEqual([]);
+  });
+
+  test("an empty task assigned later is greeted instead of run", async () => {
+    w = await world();
+    const [a, b] = [await w.agent("a"), await w.agent("b")];
+    const task = await w.tx((x) => createTask(x, { title: "Later", assignee: { user: w.ownerId }, by: w.owner, authority: "owner" }));
+    await w.tx((x) => assign(x, task, { to: { agent: b }, by: w.owner, authority: "owner", needsRequest: true }));
+    expect((await comments(task)).map((c) => c.kind)).toEqual(["notice"]);
+    expect(await runs(task)).toEqual([]);
+    expect(a).toBeDefined();
+  });
+
+  test("an agent's task with no request tells its asker (the settler when nobody nearer asked), once", async () => {
+    w = await world();
+    const [settler, maker, worker] = [await w.agent("steward", true), await w.agent("maker"), await w.agent("worker")];
+    const parent = await w.task(maker);
+    await w.settled(parent);
+    const by = { kind: "agent" as const, agent: maker, attempt: AttemptId.parse("run") };
+    const task = await w.tx((x) => createTask(x, { title: "Empty", assignee: { agent: worker }, parent, by, authority: "owner", needsRequest: true, effect: { key: "k1", item: "i1" } }));
+    expect(await runs(task)).toEqual([]);
+    // Its asker (the maker, whose open task it sits under) is told; the worker starts nothing.
+    expect((await w.q("select 1 from core.inputs where task_id = $1 and agent_id = $2", [parent, maker])).length).toBeGreaterThan(1);
+    expect(settler).toBeDefined();
+  });
+
+  test("an agent's empty task the owner assigns later tells its asker, and the first comment runs it with the assignment", async () => {
+    w = await world();
+    const [maker, worker] = [await w.agent("maker"), await w.agent("worker")];
+    const parent = await w.task(maker);
+    await w.settled(parent);
+    const by = { kind: "agent" as const, agent: maker, attempt: AttemptId.parse("run") };
+    const task = await w.tx((x) => createTask(x, { title: "Later", assignee: { user: w.ownerId }, parent, by, authority: "owner" }));
+    const before = Number((await w.q("select count(*)::int as n from core.inputs where task_id = $1", [parent]))[0]?.n);
+    await w.tx((x) => assign(x, task, { to: { agent: worker }, by: w.owner, authority: "owner", needsRequest: true }));
+    expect(Number((await w.q("select count(*)::int as n from core.inputs where task_id = $1", [parent]))[0]?.n)).toBe(before + 1);
+    expect(await runs(task)).toEqual([]);
+    await w.tx((x) => comment(x, task, { body: "Do it", by: w.owner }));
+    await w.settled(task);
+  });
+
+  test("the greeting is sent as the agent that made the task, so it keeps that run's recipe scope", async () => {
+    w = await world();
+    const [maker, worker] = [await w.agent("maker"), await w.agent("worker")];
+    const parent = await w.task(maker);
+    await w.settled(parent);
+    const by = { kind: "agent" as const, agent: maker, attempt: AttemptId.parse(String((await w.attempts(parent))[0]?.id)) };
+    await w.tx((x) => createTask(x, { title: "Empty", assignee: { agent: worker }, parent, by, authority: "owner", needsRequest: true }));
+    expect((await w.q("select sender->>'agent' as agent from core.inputs where task_id = $1 and body->>'kind' = 'no_request'", [parent]))).toEqual([{ agent: maker }]);
+  });
+
+  test("only the asker, an overseer or the owner start work: another agent's comment is redirected once", async () => {
+    w = await world();
+    const [lead, asker, worker, stranger] = [await w.agent("lead"), await w.agent("asker"), await w.agent("worker"), await w.agent("stranger")];
+    await w.q("update core.agents set reports_to = $1 where id = $2", [lead, worker]);
+    const made = { kind: "agent" as const, agent: asker, attempt: AttemptId.parse("run") };
+    const task = await w.tx((x) => createTask(x, { title: "Work", body: "Do it", assignee: { agent: worker }, by: made, authority: "owner" }));
+    await w.settled(task);
+    const inputs = async () => Number((await w.q("select count(*)::int as n from core.inputs where task_id = $1", [task]))[0]?.n);
+    const base = await inputs();
+    const as = (agent: AgentId) => ({ kind: "agent" as const, agent, attempt: AttemptId.parse(`run-${agent}`) });
+    await w.tx((x) => comment(x, task, { body: "psst", by: as(stranger) }));
+    await w.tx((x) => comment(x, task, { body: "psst again", by: as(stranger) }));
+    expect(await inputs()).toBe(base);
+    const notes = (await comments(task)).filter((c) => c.kind === "notice");
+    expect(notes).toHaveLength(1);
+    expect(String(notes[0]?.body)).toContain("only asker (who asked for it) or a fleet overseer start work");
+    await w.tx((x) => comment(x, task, { body: "from the asker", by: as(asker) }));
+    expect(await inputs()).toBe(base + 1);
+    await w.tx((x) => comment(x, task, { body: "from the owner", by: w.owner }));
+    expect(await inputs()).toBe(base + 2);
+    // The lead nobody manages, that others report to, is an overseer.
+    await w.tx((x) => comment(x, task, { body: "from the lead", by: as(lead) }));
+    expect(await inputs()).toBe(base + 3);
+  });
+});
