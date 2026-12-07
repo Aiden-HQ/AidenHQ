@@ -14,4 +14,4 @@ routines:
     agent: assistant
     description: Today is {{date}}. Send the owner one line naming the overdue tasks, with notify.
     schedules:
-      - { schedule: "every weekday at 8:00" }
+      - { schedule: "0 8 * * 1-5" }

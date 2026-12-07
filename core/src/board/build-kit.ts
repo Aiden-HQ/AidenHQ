@@ -108,7 +108,7 @@ function downloadable(files: { path: string; data?: Buffer }[]): Entry[] | Refus
   return out;
 }
 
-export type BuildKitDeps = {
+type BuildKitDeps = {
   /** The archetypes' kits (the library hub's `kits/<kind>/`), the starting files of a new module named `name`, or why there is none. */
   kit(kind: string, name: string): { files: { path: string; text: string }[] } | { refused: string };
   kinds: readonly [string, ...string[]];

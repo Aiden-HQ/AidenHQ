@@ -13,4 +13,4 @@ routines:
     agent: kit-bot
     description: Today is {{date}}. Read the owner's open tasks and send one short summary with notify.
     schedules:
-      - { schedule: "every weekday at 9:00", timezone: "UTC" }
+      - { schedule: "0 9 * * 1-5", timezone: "UTC" }
