@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { tasksApi } from "../../kernel-tasks";
 import { Composer, Conversation, type Mate } from "../../ChatPane";
 import { useQuery } from "../../queries";
 import { appsApi } from "./apps-api";
@@ -364,6 +365,21 @@ function LivePane({ app, url, who, access, toast, details, setDetails }: { app?:
   );
 }
 
+/** A request's task id from the identifier the build record and `/api/chats` give (T-12); nothing for no request. */
+function useRequestTask(ref?: string): { id?: string; error?: string } {
+  const [found, setFound] = useState<{ ref: string; id?: string; error?: string } | undefined>();
+  useEffect(() => {
+    if (!ref) return;
+    let live = true;
+    tasksApi.find(ref).then((t) => live && setFound({ ref, id: t.id }), (e: Error) => live && setFound({ ref, error: e.message }));
+    return () => {
+      live = false;
+    };
+  }, [ref]);
+  if (!found || found.ref !== ref) return {};
+  return { ...(found.id ? { id: found.id } : {}), ...(found.error ? { error: found.error } : {}) };
+}
+
 /** The left pane: the build's request task; for an app with no build, a message to the App builder about it starts one. */
 function Thread({ kind, name, title, task, onSignIn, mobile, mates, go, toast }: { kind: StudioKind; name: string; title: string; task?: string; onSignIn: () => void } & ThreadProps) {
   const { data: builders } = useQuery(APP_QUERIES.builders, onSignIn);
@@ -372,7 +388,14 @@ function Thread({ kind, name, title, task, onSignIn, mobile, mates, go, toast }:
   const [started, setStarted] = useState<string | undefined>(() => localStorage.getItem(kept) ?? undefined);
   const ref = task ?? started;
   const builder = builders?.[kind];
-  if (ref) return <Conversation key={ref} agent={builder ?? { key: BUILDER_KEYS[kind], name: KIND[kind].builder }} task={ref} live mobile={mobile} mates={mates} go={go} onSignIn={onSignIn} toast={toast} compact />;
+  const request = useRequestTask(ref);
+  if (ref) {
+    if (request.error) return <p className="studio-thread-hint">Couldn't open the request {ref}: {request.error}</p>;
+    if (!request.id) return <div className="apps-skeleton" aria-busy="true" />;
+    const id = request.id;
+    // The thread is the request's own task: a follow-up is a comment on it, never a message to the builder's standing chat.
+    return <Conversation key={id} agent={builder ?? { key: BUILDER_KEYS[kind], name: KIND[kind].builder }} task={id} live mobile={mobile} mates={mates} go={go} onSignIn={onSignIn} toast={toast} compact intercept={async (text) => (await tasksApi.comment(id, text), true)} />;
+  }
   if (!builder) return <p className="studio-thread-hint">No agent builds {KIND[kind].noun} here yet: hire the {KIND[kind].builder} under Agents to change this {KIND[kind].what}.</p>;
   const send = async (text: string) => {
     const { identifier } = await appsApi.newChat(`About the ${KIND[kind].what} “${title}” (${name}): ${text}`, builder.key);

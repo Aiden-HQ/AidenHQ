@@ -97,6 +97,10 @@ const AGENT_PAGES = "all|hire|modules|library|costs|flow|decisions|m|t";
  * the row drops it. `#/t/`, `#/approvals/` and `#/r/` never move: agents' messages link them.
  */
 export const MOVED: { from: RegExp; to: (m: RegExpExecArray) => string; dropQuery?: true }[] = [
+  // The Apps page is a module page now (modules/apps-platform), with the Studio of an app and of a teammate being hired under it.
+  { from: /^team\/hire\/([a-z0-9-]{1,64})$/, to: (m) => `agents/m/apps/hire/${m[1]}`, dropQuery: true },
+  { from: /^apps$/, to: () => "agents/m/apps", dropQuery: true },
+  { from: /^apps\/([a-z0-9-]{1,40})$/, to: (m) => `agents/m/apps/${m[1]}`, dropQuery: true },
   { from: /^team\/agents\/([a-z0-9-]+)(\/[a-z]+)?$/, to: (m) => `agents/all/${m[1]}${m[2] ?? ""}` },
   { from: /^team\/agents$/, to: () => "agents/all" },
   { from: new RegExp(`^team/(?!(?:agents|${AGENT_PAGES})(?:/|$))([a-z0-9-]+)(/c/[A-Za-z0-9-]{1,40})?$`), to: (m) => `agents/t/${m[1]}${m[2] ?? ""}` },
