@@ -155,7 +155,9 @@ export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {
       const gate = await identityGate(row.name, gen);
       if (!gate.ok) throw gate.fault ? new GateFault(gate.why) : new HostRefused(gate.why ?? "its identity couldn't be confirmed");
       // Routed only as checked: the same generation, still up (and healthy, by its health path) at the address probed.
-      const now = await d.port.status(row.name).catch(() => null);
+      const now = await d.port.status(row.name).catch((e: unknown) => {
+        throw new GateFault(`not checked: the launcher's status couldn't be read (${message(e)})`);
+      });
       if (now?.gen !== gen || now.state !== "running" || now.address !== s.address || !(liveness || now.healthy)) throw new HostRefused("it stopped running healthy before it was routed");
       await settle(row, { state: "healthy", address: s.address });
       // The preview's earlier heads' images go; this one stays while it serves.
