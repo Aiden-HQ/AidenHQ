@@ -620,6 +620,23 @@ async function member(b: Board, who = { email: "sam@example.com", name: "Sam", p
   return { owned, theirs: cookieOf(signed), id: people.people.find((p) => p.email === who.email)?.id ?? "", who };
 }
 
+test("the owner resets a member's authenticator: their session ends, they enrol again with their password, and the owner's own cannot be reset", async () => {
+  const b = await setup();
+  const m = await member(b);
+  const listed = async () => ((await (await b.at("/api/people", { headers: { cookie: m.owned } })).json()) as { people: { id: string; enrolled: boolean }[] }).people.find((p) => p.id === m.id)?.enrolled;
+  expect(await listed()).toBe(true);
+  expect((await b.post(`/api/people/${m.id}/reset`, m.owned)).status).toBe(200);
+  expect(await b.w.core.identity.session(m.theirs)).toBeUndefined();
+  expect(await listed()).toBe(false);
+  // The password still stands: the member sets up a new authenticator at the sign-in page.
+  const json = { "content-type": "application/json" };
+  const e = await b.at("/api/sign-in/enroll", { method: "POST", headers: json, body: JSON.stringify({ email: m.who.email, password: m.who.password }) });
+  expect(e.status).toBe(200);
+  const ownerId = (await b.w.core.store.pool.query("select id from core.users where role = 'owner'")).rows[0].id;
+  expect((await b.post(`/api/people/${ownerId}/reset`, m.owned)).status).toBe(403);
+  expect((await b.post(`/api/people/${crypto.randomUUID()}/reset`, m.owned)).status).toBe(404);
+});
+
 test("the owner disables and re-enables a member, and can't disable themselves", async () => {
   const b = await setup();
   const m = await member(b);

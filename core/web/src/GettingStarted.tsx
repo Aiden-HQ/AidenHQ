@@ -1,12 +1,13 @@
 // Home's setup: the Get started card with one expanding item per thing left, and the Ask Aiden box under it. What is left comes
 // from the kernel's `Home.getStarted`; each item opens the page that does it (Settings, Connections, Agents), so a thing is set
 // up in one place only. "Finish setup" skips what is left (`POST /api/get-started`). Nothing here waits on a model.
-import { useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { openAsk } from "./AskAiden";
 import { SignInRequired } from "./kernel";
 import { chatApi, sendRequests } from "./kernel-chat";
 import { homeApi, type GetStarted } from "./kernel-home";
-import { Button, LinkButton, Tag } from "./ui";
+import { Button, Kbd, LinkButton, Tag } from "./ui";
+import { askKey, paletteKey } from "./Shell";
 import "./get-started.css";
 
 type Step = GetStarted["steps"][number];
@@ -210,6 +211,55 @@ export function HomeAsk({ secondary }: { secondary: boolean }) {
         <Button variant={secondary ? "default" : "primary"} className="press" disabled={!text.trim()} onClick={ask}>Ask Aiden</Button>
         {text === STARTER && <span className="gs-hint">A suggested first question. Replace it with your own.</span>}
       </div>
+    </section>
+  );
+}
+
+// ------------------------------------------------------------------------------------------------------ tips
+
+interface Tip { id: string; title: string; text: ReactNode; action?: ReactNode }
+
+/** The six things worth knowing first. Only a channel the owner chose is named; the default list isn't their choice yet. */
+function tipsFor(gs: GetStarted): Tip[] {
+  const chosen = gs.reach.set ? gs.reach.transports[0] : undefined;
+  const where = chosen ? channelName(chosen) : "";
+  return [
+    { id: "talk", title: "Talk to Aiden", text: <>Press <Kbd>{askKey}</Kbd> on any page{where ? `, or message them on ${where}` : ""}.</>, action: <Button size="sm" onClick={() => openAsk()}>Try it</Button> },
+    { id: "cc", title: "cc an agent", text: <>Write “cc {gs.teammate?.name ?? "a teammate's name"}” in any Slack, Telegram or email thread of yours and they pick it up.</> },
+    { id: "others", title: "Others can reach your agents too", text: "Teammates can DM or @mention your Slack bot, or email an agent's address." },
+    { id: "hire", title: "Hire a teammate", text: "Describe the job in one sentence.", action: <LinkButton size="sm" href="#/agents/hire">Open Hire</LinkButton> },
+    { id: "phone", title: "Decide from your phone", text: `Cards that need you arrive ${where ? `in ${where}` : "in your chosen channel"}. One tap approves.` },
+    { id: "search", title: "Search everything", text: <>Press <Kbd>{paletteKey}</Kbd> from anywhere.</> },
+  ];
+}
+
+/** Home's Tips: each dismissed on its own, or all hidden at once. Both are the owner's, kept on their account. */
+export function Tips({ gs, reload }: { gs: GetStarted; reload: () => void }) {
+  const tips = tipsFor(gs).filter((t) => !gs.tips.dismissed.includes(t.id));
+  const [error, setError] = useState("");
+  if (gs.tips.hidden || !tips.length) return null;
+  const say = (body: { hidden: boolean } | { dismiss: string }) => {
+    setError("");
+    homeApi.tips(body).then(reload, (e: unknown) => setError(String((e as Error)?.message ?? e).slice(0, 300)));
+  };
+  return (
+    <section className="gs-tips ui-card enter" aria-label="Tips" style={{ "--i": 7 } as CSSProperties}>
+      <header className="gs-tips-head">
+        <h2>Tips</h2>
+        <button type="button" className="link-btn" onClick={() => say({ hidden: true })}>Hide tips</button>
+      </header>
+      <ul>
+        {tips.map((t) => (
+          <li key={t.id} className="gs-tip">
+            <div className="gs-tip-text"><b>{t.title}</b><span>{t.text}</span></div>
+            {t.action}
+            <button type="button" className="gs-x" aria-label={`Dismiss: ${t.title}`} onClick={() => say({ dismiss: t.id })}>
+              <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
+            </button>
+          </li>
+        ))}
+      </ul>
+      {error && <p className="gs-error" role="alert">{error}</p>}
     </section>
   );
 }

@@ -180,7 +180,7 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       output: People,
       handle: async ({ ws, user }) => {
         if (!user) return refuse("not_owner", "sign in");
-        const { rows } = await d.store.pool.query("select id, email, name, role, disabled_at is not null as disabled from core.users where workspace_id = $1 order by role desc, created_at", [ws]);
+        const { rows } = await d.store.pool.query("select id, email, name, role, disabled_at is not null as disabled, two_factor_enabled as enrolled from core.users where workspace_id = $1 order by role desc, created_at", [ws]);
         return { people: rows };
       },
     }),
@@ -197,6 +197,26 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
         if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
         const id = await d.identity.signUp(ws, input, "member");
         return typeof id === "string" ? { id } : id;
+      },
+    }),
+    route({
+      // A member who lost their authenticator: their sessions end, the authenticator and backup codes go, and a sign-in lockout lifts.
+      // They enrol again at the sign-in page with their password. (The owner's own recovery is a setup link from the host.)
+      method: "POST",
+      path: "/api/people/:id/reset",
+      auth: "session",
+      input: NoInput,
+      output: Ok,
+      handle: async ({ ws, user, params }) => {
+        if (!user) return refuse("not_owner", "sign in");
+        const id = z.uuid().safeParse(params.id);
+        if (!id.success) return refuse("not_found", "no such person");
+        const { rows } = await d.store.pool.query("select email, role from core.users where workspace_id = $1 and id = $2", [ws, id.data]);
+        if (!rows[0]) return refuse("not_found", "no such person");
+        if (rows[0].role === "owner") return refuse("forbidden", "the owner's authenticator is recovered with a setup link from the host");
+        await d.identity.resetAuthenticator(z.string().parse(rows[0].email));
+        d.identity.liftLockout(z.string().parse(rows[0].email));
+        return { ok: true as const };
       },
     }),
     route({

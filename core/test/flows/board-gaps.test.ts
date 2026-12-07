@@ -129,6 +129,23 @@ test("since offers reopen on an owner task an agent closed, and Home names today
   expect("brief" in z.object({}).loose().parse((await x.call("GET", "/api/home")).body)).toBe(false);
 });
 
+test("Tips: one dismissed, all hidden and brought back, kept per user", async () => {
+  const x = await open({ ports: { status: { facts: async () => ({ model: { ready: true, state: "ready" }, reach: { set: false, transports: [] }, connected: [] }) } } });
+  const tips = async () => z.object({ getStarted: z.object({ tips: z.object({ hidden: z.boolean(), dismissed: z.array(z.string()) }) }) }).parse((await x.call("GET", "/api/home")).body).getStarted.tips;
+  expect(await tips()).toEqual({ hidden: false, dismissed: [] });
+  expect((await x.call("POST", "/api/get-started/tips", { input: { dismiss: "cc" } })).status).toBe(200);
+  expect((await x.call("POST", "/api/get-started/tips", { input: { dismiss: "cc" } })).status).toBe(200);
+  expect((await x.call("POST", "/api/get-started/tips", { input: { dismiss: "hire" } })).status).toBe(200);
+  expect(await tips()).toEqual({ hidden: false, dismissed: ["cc", "hire"] });
+  expect((await x.call("POST", "/api/get-started/tips", { input: { hidden: true } })).status).toBe(200);
+  expect(await tips()).toEqual({ hidden: true, dismissed: ["cc", "hire"] });
+  expect((await x.call("POST", "/api/get-started/tips", { input: { hidden: false } })).status).toBe(200);
+  expect((await tips()).hidden).toBe(false);
+  // One thing at a time, and an id is a plain word.
+  expect(await x.call("POST", "/api/get-started/tips", { input: { hidden: true, dismiss: "cc" } }).catch((e: unknown) => e)).toBeInstanceOf(InputError);
+  expect(await x.call("POST", "/api/get-started/tips", { input: { dismiss: "No Way!" } }).catch((e: unknown) => e)).toBeInstanceOf(InputError);
+});
+
 test("Get started: a step skipped and brought back, per user, and the teammate's first look", async () => {
   const x = await open({ ports: { status: { facts: async () => ({ model: { ready: true, state: "ready" }, reach: { set: false, transports: [] }, connected: ["gmail"] }) } } });
   const mailer = await x.agent("mailer");

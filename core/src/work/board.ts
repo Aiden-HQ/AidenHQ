@@ -164,6 +164,19 @@ export async function seen(w: W, user: UserId, position: bigint): Promise<{ ok: 
 }
 
 // A Get started step the user set aside (or brought back); the model step can't be skipped.
+/** Home's Tips: `hidden` hides (or brings back) the whole card, `dismiss` retires one tip by its id. */
+export async function tips(w: W, user: UserId, b: { hidden?: boolean | undefined; dismiss?: string | undefined }): Promise<{ ok: true } | Refusal> {
+  if (!(await ownUser(w, user))) return refuse("not_found", "no such user");
+  if (b.dismiss !== undefined && !/^[a-z][a-z0-9-]{0,30}$/.test(b.dismiss)) return refuse("bad_tip", "a tip id is lowercase letters, digits and dashes");
+  await w.tx.query(
+    `insert into core.get_started (workspace_id, user_id, tips_hidden, tips_dismissed) values ($1, $2, coalesce($3, false), case when $4::text is null then '{}' else array[$4::text] end)
+     on conflict (workspace_id, user_id) do update set tips_hidden = coalesce($3, core.get_started.tips_hidden),
+       tips_dismissed = case when $4::text is null then core.get_started.tips_dismissed else array(select distinct t from unnest(core.get_started.tips_dismissed || $4::text) t order by t) end`,
+    [w.ws, user, b.hidden ?? null, b.dismiss ?? null],
+  );
+  return { ok: true };
+}
+
 export async function skipStep(w: W, user: UserId, step: "teammate" | "reach", skipped: boolean): Promise<{ ok: true } | Refusal> {
   if (!(await ownUser(w, user))) return refuse("not_found", "no such user");
   await w.tx.query(

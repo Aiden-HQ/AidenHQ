@@ -325,6 +325,8 @@ export const SettingDecl = z.strictObject({
   // An agent's change to it is an authority change: it goes through core.change_authority and the AI reviewer reads it.
   authority: z.boolean().optional(),
   required: z.boolean().optional(),
+  // A per-company address with one `{company}` (https://{company}.vendor.example): the Board offers it, filled from the owner's email domain, when that fits `pattern`.
+  suggest: z.string().regex(/^https:\/\/[^\s{}]*\{company\}[^\s{}]*$/, "an https address with one {company}").optional(),
   install: z.boolean().optional(),
   apply: z.enum(["live", "host"]).optional(),
   // Modules that may also read it through settings.read: the change feed reads the repos a feature turns on.

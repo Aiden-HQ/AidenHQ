@@ -19,8 +19,10 @@ afterEach(() => {
 type Sent = { path: string; method: string; body: any };
 const session = (login: "password" | "oidc" = "password") => ({ user: "u1", name: "Alex", role: "owner" as const, ready: true, login, build: "" });
 const people = [
-  { id: "u1", email: "alex@example.com", name: "Alex", role: "owner", disabled: false },
-  { id: "u2", email: "sam@example.com", name: "Sam", role: "member", disabled: true },
+  { id: "u1", email: "alex@example.com", name: "Alex", role: "owner", disabled: false, enrolled: true },
+  { id: "u2", email: "sam@example.com", name: "Sam", role: "member", disabled: true, enrolled: true },
+  { id: "u3", email: "kit@example.com", name: "Kit", role: "member", disabled: false, enrolled: false },
+  { id: "u4", email: "lee@example.com", name: "Lee", role: "member", disabled: false, enrolled: true },
 ];
 const sessions = [
   { id: "s1", created: "2026-12-06T08:00:00Z", seen: "2026-12-07T08:00:00Z", expires: "2026-12-30T00:00:00Z", agent: null, current: true },
@@ -129,6 +131,24 @@ describe("Accounts and devices", () => {
     expect(rows[0]!.textContent).not.toContain("Turn");
     await press(button(rows[1]!, "Turn on"));
     expect(sent.find((s) => s.path === "/api/people/u2")!.body).toEqual({ disabled: false });
+  });
+
+  it("says who has not set up an authenticator, and resets a member's after the owner confirms", async () => {
+    const sent = kernel({ "POST /api/people/u4/reset": [200, { ok: true }] });
+    const el = await mount();
+    const row = (name: string) => [...el.querySelectorAll(".st-device")].find((r) => r.textContent?.includes(name))!;
+    expect(row("Kit").textContent).toContain("Authenticator not set up");
+    expect(row("Lee").textContent).toContain("Active");
+    expect(row("Sam").textContent).toContain("Off");
+    // A member with none has nothing to reset, a turned-off one is left alone, and the owner never shows the button.
+    expect(row("Kit").textContent).not.toContain("Reset authenticator");
+    expect(row("Sam").textContent).not.toContain("Reset authenticator");
+    expect(row("Alex").textContent).not.toContain("Reset authenticator");
+    await press(button(row("Lee"), "Reset authenticator"));
+    expect(sent.some((s) => s.path === "/api/people/u4/reset")).toBe(false);
+    await press(button(document.body, "Reset authenticator", 1));
+    expect(sent.find((s) => s.path === "/api/people/u4/reset")?.method).toBe("POST");
+    expect(el.textContent).toContain("Lee is signed out.");
   });
 
   it("makes an invitation link, shows it with when it expires, and says a refusal plainly", async () => {

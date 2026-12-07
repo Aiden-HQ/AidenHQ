@@ -15,7 +15,7 @@ const PREFIX = "aidenhq.cache.";
 const ACCOUNT_KEY = `${PREFIX}account`;
 const DATA_KEY = `${PREFIX}data`;
 /** The shape of what is kept: an entry written by a board whose responses had another shape is never painted (the persister's buster). Bump it when a cached response changes shape. */
-const SCHEMA = 5;
+const SCHEMA = 6;
 /** Per entry: a larger response just isn't persisted (memory still holds it). */
 const MAX_BYTES = 1_500_000;
 /** A response the server marked stale is asked for again after this, backing off while the answers stay stale. */

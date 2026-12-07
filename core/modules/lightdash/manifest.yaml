@@ -49,3 +49,4 @@ settings:
     title: Lightdash MCP address
     required: true
     pattern: ^https://[a-z0-9-]+(\.[a-z0-9-]+)*\.lightdash\.cloud/api/v1/mcp/?$
+    suggest: https://{company}.lightdash.cloud/api/v1/mcp

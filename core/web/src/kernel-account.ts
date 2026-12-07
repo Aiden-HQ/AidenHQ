@@ -24,6 +24,8 @@ export const accountApi = {
   /** Adds a member who signs in with this password and an authenticator they enrol; refused under a company sign-in. */
   addPerson: (body: NewPerson) => kernel.post<Of<typeof C.PersonAdded>>("/api/people", body),
   /** Turns a member off (their sessions end) or back on; refused for the owner. */
+  /** A member's lost authenticator: their sessions end and the authenticator goes; they enrol again at the sign-in page. */
+  resetAuthenticator: (id: string) => kernel.post<Of<typeof C.Ok>>(path`/api/people/${id}/reset`),
   setDisabled: (id: string, disabled: boolean) => kernel.post<Of<typeof C.Ok>>(path`/api/people/${id}`, { disabled } satisfies In<typeof C.PersonChange>),
   /** A link for one address: they open it, choose their name and password, and enrol an authenticator. */
   invite: (email: string) => kernel.post<Of<typeof C.Invite>>("/api/invites", { email } satisfies In<typeof C.InviteCreate>),

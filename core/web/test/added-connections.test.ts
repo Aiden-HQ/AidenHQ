@@ -225,6 +225,21 @@ describe("An added connection's detail", () => {
     expect(state.held.a1).toEqual(["search"]);
   });
 
+  it("edits what agents know about it after adding, saves it with the connection, and holds back a guide over the limit", async () => {
+    const state = { held: {} as Record<string, string[]>, revs: {} as Record<string, number> };
+    const { sent } = await open(state);
+    const guide = document.querySelector<HTMLTextAreaElement>("textarea.lc-docs")!;
+    expect(button(document.body, "Save changes").disabled).toBe(true);
+    const type = async (v: string) => act(async () => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(guide, v); guide.dispatchEvent(new Event("input", { bubbles: true })); });
+    await type("x".repeat(20_001));
+    expect(document.body.textContent).toContain("over 20,000 characters");
+    expect(button(document.body, "Save changes").disabled).toBe(true);
+    await type("Our notes service: search it for meeting notes.");
+    await act(async () => button(document.body, "Save changes").click());
+    await settle();
+    expect(sent.find((s) => s.path === "/api/connections/added")?.body).toMatchObject({ name: "notes", guide: "Our notes service: search it for meeting notes." });
+  });
+
   it("leaves a reclassified tool's grants to the kernel's replace, and refuses a change another tab made", async () => {
     const state = { held: { a1: ["post", "search"] } as Record<string, string[]>, revs: { a1: 2 } as Record<string, number> };
     const { sent } = await open(state);
