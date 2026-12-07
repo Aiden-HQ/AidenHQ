@@ -54,7 +54,7 @@ async function assertMigrated(cfg: Config, dir: URL) {
 }
 
 /** OpenRouter's own answer to a key: only a rejection (401 or 403) refuses it; an unreachable service passes, so an offline install can finish. */
-export async function openRouterAccepts(key: string): Promise<boolean> {
+async function openRouterAccepts(key: string): Promise<boolean> {
   try {
     const r = await fetch("https://openrouter.ai/api/v1/key", { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(10_000) });
     return r.status !== 401 && r.status !== 403;
