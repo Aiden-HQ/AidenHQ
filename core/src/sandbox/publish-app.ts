@@ -288,8 +288,8 @@ export function githubPulls(d: { codeHost: Pick<CodeHost, "as">; fetchImpl?: typ
     });
     return { status: res.status, json: await res.json().catch(() => undefined) };
   };
-  const call = async (repo: string, method: string, path: string, body?: unknown): Promise<unknown> => {
-    const { status, json } = await send(repo, method, path, { access: "pulls_write", ...(body ? { body } : {}) });
+  const call = async (repo: string, method: string, path: string, body?: unknown, access: Access = "pulls_write"): Promise<unknown> => {
+    const { status, json } = await send(repo, method, path, { access, ...(body ? { body } : {}) });
     if (status >= 300) {
       const why = Problem.safeParse(json).data?.message;
       throw new Error(`GitHub ${method} ${path} said ${status}${why ? `: ${why.slice(0, 200)}` : ""}`);
@@ -297,10 +297,10 @@ export function githubPulls(d: { codeHost: Pick<CodeHost, "as">; fetchImpl?: typ
     return json;
   };
   /** The repository's own open pull requests (a fork's from a same-named branch is someone else's), every page. */
-  const ours = async (repo: string, query = ""): Promise<z.infer<typeof Pull>[]> => {
+  const ours = async (repo: string, query = "", access: Access = "pulls_write"): Promise<z.infer<typeof Pull>[]> => {
     const out: z.infer<typeof Pull>[] = [];
     for (let page = 1; page <= 10; page++) {
-      const got = z.array(Pull).parse(await call(repo, "GET", `/pulls?state=open&per_page=100&page=${page}${query}`));
+      const got = z.array(Pull).parse(await call(repo, "GET", `/pulls?state=open&per_page=100&page=${page}${query}`, undefined, access));
       out.push(...got.filter((p) => p.head.repo?.full_name.toLowerCase() === repo.toLowerCase()));
       if (got.length < 100) break;
     }
@@ -309,7 +309,8 @@ export function githubPulls(d: { codeHost: Pick<CodeHost, "as">; fetchImpl?: typ
   return {
     async find(repo, branch) {
       const [owner] = repoParts(repo);
-      return (await ours(repo, `&head=${encodeURIComponent(`${owner}:${branch}`)}`)).find((p) => p.head.ref === branch)?.number;
+      // A read: the App with pull request read permission alone proves it too.
+      return (await ours(repo, `&head=${encodeURIComponent(`${owner}:${branch}`)}`, "pulls")).find((p) => p.head.ref === branch)?.number;
     },
     async open(repo, o) {
       const [owner, name] = repoParts(repo);
