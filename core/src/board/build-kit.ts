@@ -1,5 +1,6 @@
 // The owner MCP's build tools that move files: `build_kit` (the module's starting files, and where to send the built folder)
-// and `propose_module` (the folder sent, filed as the owner's own proposal onto the instance repository). The folders move as
+// and `propose_module` (the folder sent, filed as the owner's own proposal onto the instance repository; an app's `app/` folder,
+// its code, goes to the app's own repository as a pull request). The folders move as
 // .tar.gz over one-time addresses on the board's own origin (`/mcp/files/<token>`, beside `/mcp`, so every exposure mode
 // reaches them as it reaches the MCP), never through the model's context. Each address is a 32-byte token bound to the owner
 // who asked, redeemed only while they still are the owner; an upload is held, under an id only that owner can name, for
@@ -9,6 +10,7 @@ import { z } from "zod";
 import { refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { ownerTool, type OwnerTool, type ToolCtx } from "./mcp.ts";
 import type { RawRoute } from "./route.ts";
+import { APP_BOUNDS, ownRepo } from "../sandbox/app-code.ts";
 import { pack, TarRefused, unpack, type Entry } from "./tarball.ts";
 
 const DOWNLOAD_MS = 15 * 60_000;
@@ -74,8 +76,8 @@ function createTransfers(now: () => number = Date.now) {
       if (x?.kind !== "put") return undefined;
       tickets.delete(t);
       const files = unpack(gz, UPLOAD_LIMITS);
-      const stray = files.find((f) => !f.path.startsWith("module/"));
-      if (stray) throw new TarRefused(`${stray.path.slice(0, 120)}: the folder holds module/ only`);
+      const stray = files.find((f) => !f.path.startsWith("module/") && !f.path.startsWith("app/"));
+      if (stray) throw new TarRefused(`${stray.path.slice(0, 120)}: the folder holds module/ and app/ only`);
       const mine = [...held].filter(([, h]) => h.user === x.user).sort(([, a], [, b]) => a.expires - b.expires);
       for (const [k] of mine.slice(0, Math.max(0, mine.length - HELD_PER_OWNER + 1))) held.delete(k);
       const upload = token();
@@ -119,11 +121,13 @@ type BuildKitDeps = {
   bounds: ModuleBounds;
   /** The archetypes' kits (the library hub's `kits/<kind>/`), the starting files of a new module named `name`, or why there is none. */
   kit(kind: string, name: string): { files: { path: string; text: string }[] } | { refused: string };
+  /** An app's code (`app/`) and the commit it comes from (`app_base`): the repository at its head, or for a new app the app starter. Absent where the apps platform is. */
+  appStart?(repo?: string): Promise<{ base: string; files: { path: string; text: string }[] } | Refusal>;
   kinds: readonly [string, ...string[]];
   /** A local module's files as the instance repository's main holds them, and that commit (the `base` its proposal names), or why not. */
   existing(name: string): Promise<{ base: string; files: { path: string; mode?: string; data?: Buffer }[] } | Refusal>;
   /** The owner's own proposal of a module onto the instance repository (`code.propose_module`), then the module put at that commit; `notActivated` says why it was not. */
-  propose(ws: WorkspaceId, user: UserId, p: { name: string; base: string; files: Record<string, string>; plan: string }): Promise<{ commit: string; notActivated?: string } | Refusal>;
+  propose(ws: WorkspaceId, user: UserId, p: { name: string; base: string; files: Record<string, string>; plan: string; app?: { base: string; files: Record<string, string> } }): Promise<{ commit: string; notActivated?: string; app?: { repo: string; branch?: string | undefined; number?: number | undefined; url?: string | undefined; note?: string | undefined } } | Refusal>;
   /** Whether `user` is the owner, asked again when an address is redeemed. */
   stillOwner(ws: WorkspaceId, user: UserId): Promise<boolean>;
   now?: () => number;
@@ -145,8 +149,19 @@ export function buildKit(d: BuildKitDeps): { tools: OwnerTool[]; routes: RawRout
       input: z.object({ kind: z.enum(d.kinds).optional(), name: z.string().regex(NAME).optional().describe("A new module's name (lowercase letters, digits, hyphens)"), module: z.string().max(63).optional().describe("To improve an existing local module: its current files") }),
       access: "read",
       async run(c, a) {
-        let files: Entry[];
+        let files: Entry[] = [];
         let base: string | undefined;
+        let appBase: string | undefined;
+        // A module's app: its own repository named by its manifest, or for a new app the starter.
+        const withApp = async (repo: string | undefined) => {
+          if (!d.appStart) return refuse("no_app_code", "this instance cannot hand down an app's code (the apps platform is off)");
+          const app = await d.appStart(repo);
+          if ("kind" in app) return app;
+          if (app.files.length > APP_BOUNDS.files || app.files.reduce((n, f) => n + f.text.length, 0) > APP_BOUNDS.total) return refuse("too_large", `the app's code is larger than a proposal carries (${APP_BOUNDS.files} files, ${APP_BOUNDS.total} characters): change it in its repository`);
+          files.push(...app.files.map((f) => ({ path: `app/${f.path}`, data: Buffer.from(f.text) })));
+          appBase = app.base;
+          return undefined;
+        };
         if (a.module) {
           const had = await d.existing(a.module);
           if ("kind" in had) return had;
@@ -154,45 +169,62 @@ export function buildKit(d: BuildKitDeps): { tools: OwnerTool[]; routes: RawRout
           if ("kind" in got) return got;
           files = got;
           base = had.base;
+          const manifest = had.files.find((f) => f.path === "manifest.yaml")?.data?.toString("utf8");
+          const repo = ownRepo(manifest);
+          if (repo) {
+            const bad = await withApp(repo);
+            if (bad) return bad;
+          }
         } else {
           if (!a.kind || !a.name) return refuse("invalid_input", "pass `kind` and `name` for a new module, or `module` for an existing one");
           const k = d.kit(a.kind, a.name);
           if ("refused" in k) return refuse("no_kit", k.refused);
           files = k.files.map((f) => ({ path: `module/${f.path}`, data: Buffer.from(f.text) }));
+          if (a.kind === "app") {
+            const bad = await withApp(undefined);
+            if (bad) return bad;
+          }
         }
         // The upload is redeemed only while the owner who asked still is the owner.
         const r = transfers.mint(c.user, files, () => d.stillOwner(c.ws, c.user));
         const text = [
           `${files.length} files. Download them once, within 15 minutes: mkdir -p <folder> && curl -fsS ${at(c, r.download)} | tar -xzf - -C <folder>`,
           // The archive is built whole first: a tar that cannot read a file must stop the send, or the folder proposed would lose that file.
-          `Send the built folder once, within 2 hours: f=$(mktemp) && COPYFILE_DISABLE=1 tar -czf "$f" -C <folder> --exclude node_modules --exclude dist --exclude .git --exclude .aidenhq --exclude test-results module && curl -fsS -T "$f" ${at(c, r.upload)} && rm -f "$f"`,
+          `Send the built folder once, within 2 hours: f=$(mktemp) && COPYFILE_DISABLE=1 tar -czf "$f" -C <folder> --exclude node_modules --exclude dist --exclude .git --exclude .aidenhq --exclude test-results ${appBase ? "module app" : "module"} && curl -fsS -T "$f" ${at(c, r.upload)} && rm -f "$f"`,
           "It answers the `upload` id propose_module takes.",
           base ? `Propose with base ${base}: the instance's commit these files are from.` : "",
+          appBase ? `Send app_base ${appBase} with it: the commit app/ came from.` : "",
         ].filter(Boolean).join(" ");
-        return { text, data: { download: at(c, r.download), upload: at(c, r.upload), files: files.length, ...(base ? { base } : {}) } };
+        return { text, data: { download: at(c, r.download), upload: at(c, r.upload), files: files.length, ...(base ? { base } : {}), ...(appBase ? { app_base: appBase } : {}) } };
       },
     }),
     ownerTool({
       name: "propose_module",
       description:
-        "Propose the module you built as a local module of this instance: `upload` is the id the folder's upload answered (its `module/` is every file of the module: a file left out is removed), `base` the commit build_guide returned (for an existing module, the `base` build_kit returned), `plan` the one-page plan. It checks the proposal, writes the module's folder as one commit onto the instance repository at `base` and puts the module at it, and answers at once. The same content is the same proposal; a refusal names why: fix it, send the folder again and propose again.",
-      input: z.object({ name: z.string().regex(NAME), base: z.string().regex(SHA), upload: z.string().min(1).max(100), plan: z.string().min(1).max(8000) }),
+        "Propose the module you built as a local module of this instance: `upload` is the id the folder's upload answered (its `module/` is every file of the module: a file left out is removed; an app's `app/` is its repository's whole tree), `base` the commit build_guide returned (for an existing module, the `base` build_kit returned), `app_base` the commit build_kit named for app/, `plan` the one-page plan. It checks the proposal, sends an app's code to the app's own repository as a pull request, writes the module's folder as one commit onto the instance repository at `base` and puts the module at it, and answers at once. The same content is the same proposal; a refusal names why: fix it, send the folder again and propose again.",
+      input: z.object({ name: z.string().regex(NAME), base: z.string().regex(SHA), upload: z.string().min(1).max(100), app_base: z.string().regex(SHA).optional().describe("With an app/ folder: the commit build_kit named for it"), plan: z.string().min(1).max(8000) }),
       access: "write",
       async run(c, a) {
         const held = transfers.upload(a.upload, c.user);
         if (!held) return refuse("no_upload", "no folder by that id from you (it lasts 24 hours, and a restart drops it): send the folder again to a fresh build_kit address");
         const files: Record<string, string> = {};
+        const appFiles: Record<string, string> = {};
         for (const e of held) {
+          const [into, root] = e.path.startsWith("app/") ? [appFiles, "app/"] : [files, "module/"];
           try {
-            files[e.path.slice("module/".length)] = new TextDecoder("utf-8", { fatal: true }).decode(e.data);
+            into[e.path.slice(root.length)] = new TextDecoder("utf-8", { fatal: true }).decode(e.data);
           } catch {
             return refuse("bad_proposal", `${e.path.slice(0, 120)}: text only (a binary file can't be proposed)`);
           }
         }
-        const r = await d.propose(c.ws, c.user, { name: a.name, base: a.base, files, plan: a.plan });
+        const hasApp = held.some((e) => e.path.startsWith("app/"));
+        if (hasApp && !a.app_base) return refuse("bad_proposal", "app_base: the commit build_kit named for the app/ folder it downloaded");
+        if (!hasApp && a.app_base) return refuse("bad_proposal", "app_base: the upload holds no app/ folder");
+        const r = await d.propose(c.ws, c.user, { name: a.name, base: a.base, files, plan: a.plan, ...(hasApp ? { app: { base: String(a.app_base), files: appFiles } } : {}) });
         if ("kind" in r) return r;
-        const text = r.notActivated ? `Landed ${a.name} on the instance repository, but it is not running yet (the reason is in not_activated).` : `Proposed ${a.name}: it is on the instance repository and pinned there; it loads on the instance's next pass.`;
-        return { text, data: { name: a.name, files: held.length, commit: r.commit, ...(r.notActivated ? { not_activated: r.notActivated } : {}) } };
+        const app = r.app ? ` The app's code went to ${r.app.repo}${r.app.url ? `: ${r.app.url}` : r.app.note ? ` (${r.app.note})` : ""}.` : "";
+        const text = (r.notActivated ? `Landed ${a.name} on the instance repository, but it is not running yet (the reason is in not_activated).` : `Proposed ${a.name}: it is on the instance repository and pinned there; it loads on the instance's next pass.`) + app;
+        return { text, data: { name: a.name, files: held.length, commit: r.commit, ...(r.notActivated ? { not_activated: r.notActivated } : {}), ...(r.app ? { app: r.app } : {}) } };
       },
     }),
   ];

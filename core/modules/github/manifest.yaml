@@ -100,6 +100,9 @@ connections:
       write:
         - pr_open
         - pr_update
+        # A new app's repository from the owner's Claude (propose_module), and its opt-in to deleting merged branches: the owner's own.
+        - repo_create
+        - repo_settings
         # Onto the default branch, once the PR it was stacked on merged there: reversible.
         - pr_retarget
         # A commit status (code review's aidenhq/review): reversible, set again by the next verdict.
@@ -373,6 +376,25 @@ connections:
           member:
             - { arg: login, at: /assignees/0, required: true }
           only: { body: [assignees] }
+      repo_create:
+        none: creates a private repository with a README; it carries no text
+        verify:
+          format: json
+          routes:
+            - POST /orgs/[^/]+/repos
+          only: { body: [name, private, auto_init] }
+          fixed:
+            /private: true
+            /auto_init: true
+      repo_settings:
+        none: turns on deleting merged pull requests' branches; it carries no text
+        verify:
+          format: json
+          routes:
+            - PATCH /repos/[^/]+/[^/]+
+          only: { body: [delete_branch_on_merge] }
+          fixed:
+            /delete_branch_on_merge: true
       pr_close:
         recheck: true
         none: closes a pull request; it carries no text
