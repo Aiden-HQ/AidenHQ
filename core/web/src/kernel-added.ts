@@ -1,6 +1,7 @@
 // Connections the owner adds (an MCP server or a web API), on the kernel's `/api/connections/added*` routes, and who may use
 // one: its grants are settings saves (`POST /api/settings`), each agent's tool list on its own revision. A key or client
 // secret goes to the kernel in one request body and never comes back; no read returns one.
+import { same } from "./format";
 import { settingsApi, type Change } from "./kernel-settings";
 import { kernel, path, type C, type In, type Of } from "./kernel";
 
@@ -51,7 +52,6 @@ export function grantsOf(access: Access[]): Grants {
 const toolsFor = (tools: Access["tools"], g: Grants[string] | undefined): string[] =>
   !g ? [] : tools.filter((t) => t.class === "read" || (t.class === "write" && g.access === "write") || (t.class === "destructive" && (g.destructive ?? []).includes(t.name))).map((t) => t.name).sort();
 
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 /**
  * The settings changes for the agents the owner changed (`grants` differs from `was`, the choices as loaded), each on the

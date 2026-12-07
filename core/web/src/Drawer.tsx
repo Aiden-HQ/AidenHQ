@@ -15,7 +15,7 @@ import { LaterButton, MergeButton, TaskBody } from "./Tasks";
 import type { TasksState, Toast } from "./tasks-state";
 import { Button } from "./ui";
 import { Icon } from "./ui/icons";
-import { ago, fileSize, when } from "./util";
+import { ago, dayDate, fileSize, when } from "./util";
 
 const MAX_FILE = 25 * 1024 * 1024;
 const DEFAULT_TIME = 9 * 60;
@@ -101,7 +101,7 @@ export function TaskPage({ refId, t, onClose, onSignIn, toast, mobile }: { refId
               {issue.waiting?.toOwner && <p className="tk-dwait">{issue.waiting.kind === "decision" ? "A card waits on you" : issue.waiting.kind === "delivery" ? "Did it arrive? Say on Home" : "Waiting on your reply"} · {ago(issue.waiting.since)}</p>}
               <dl className="tk-fields">
                 <div><dt>Assignee</dt><dd>{owner && open ? <AssignTrigger who={owner} open={!!assign} label={`Reassign, now ${shortName(owner)}`} onOpen={setAssign} /> : owner ? shortName(owner) : "Nobody"}</dd></div>
-                {issue.scheduled && <div><dt>Planned</dt><dd>{new Date(`${issue.scheduled.date}T12:00:00`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}</dd></div>}
+                {issue.scheduled && <div><dt>Planned</dt><dd>{dayDate(issue.scheduled.date)}</dd></div>}
                 <div><dt>Created</dt><dd>{when(issue.createdAt)}</dd></div>
                 {issue.lines.map((l) => <div key={l.id} className="tk-line-row"><dt>{l.label}</dt><dd className={l.tone ? `tk-line ${l.tone}` : undefined}>{l.text}</dd></div>)}
               </dl>

@@ -172,7 +172,8 @@ export const onPreviews = (input: unknown, ctx: HostApi) =>
       if (key?.startsWith(GONE)) await q(sent ? "delete from previews where name = $1 and said = $2" : "update previews set said = $3 where name = $1 and said = $2", [name, key, ...(sent ? [] : [`${key.slice(GONE.length)}:retry`])]);
       else if (!sent) await q("update previews set said = null where name = $1 and said = $2", [name, key]);
     }
-    const tick = events.findLast((e) => e.kind.endsWith(".tick"));
+    // The module's other tick (health) is not a preview pass.
+    const tick = events.findLast((e) => e.kind.endsWith(".tick") && z.object({ name: z.string() }).safeParse(e.body).data?.name === "previews");
     if (tick) await pendingDeploys(q, ctx);
     return tick ? pass(q, ctx, tick.position) : [];
   });

@@ -2,7 +2,7 @@ import { totalmem } from "node:os";
 import { dirname } from "node:path";
 import type { Config } from "../config/index.ts";
 import { effectKey, startEngine, type Engine } from "../engine/index.ts";
-import { boardListen, markSignedOut, taskIdentifier } from "../board/index.ts";
+import { boardListen, markSignedOut, setupGuide, taskIdentifier } from "../board/index.ts";
 import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity } from "../identity/index.ts";
 import { installLocalTools, resultText, type HostPorts } from "../loop/index.ts";
@@ -28,7 +28,7 @@ import { bindPreviewHostFns } from "./app-previews.ts";
 import { bindAppDataHostFns } from "./apps-data.ts";
 import { mountAppRequests, ownerAppRequest } from "./app-requests.ts";
 import { startModuleConvergence } from "./modules-live.ts";
-import { seedProviders, startBoard, type BoardOpts } from "./board.ts";
+import { declsOf, seedProviders, setupFlows, startBoard, type BoardOpts } from "./board.ts";
 import { boxAppSessions } from "./app-sessions.ts";
 import { bindBoxOps } from "./box-ops.ts";
 import { bindCodeHostFns, bindRepairFn, moduleFacts, securityPrsFrom } from "./codehost.ts";
@@ -84,6 +84,8 @@ type CoreDeps = {
   settings?: SettingsPorts;
   // Phase 7's updater, to which host settings are pushed; absent, host revisions wait.
   updater?: UpdaterClient;
+  // The update loop the owner's Update now and Retry ask (lifecycle `startUpdates`): absent, those tools refuse `not_wired`.
+  updates?: { updateNow(): Promise<string>; retryRefused(manifestSha256?: string): Promise<string>; refused(): Promise<{ release: string; manifestSha256: string; reason: string; at: Date } | undefined> };
   // Off in a test that counts the pushes: the one-time push of the current host state at start.
   hostStartup?: boolean;
   // The reply A6/P4 posts on the task after the engine's last retry (the loop's, for a chat task).
@@ -163,6 +165,7 @@ export async function startCore(
   // A module's box op as a session's box asks it (box-ops.ts), the same function the box route calls.
   boxOp?: ReturnType<typeof bindBoxOps>;
   notices?: Notices;
+  updates?: { updateNow(): Promise<string>; retryRefused(manifestSha256?: string): Promise<string>; refused(): Promise<{ release: string; manifestSha256: string; reason: string; at: Date } | undefined> };
   http?: Http;
   sources?: SourcesApi;
   subscriptions: SubscriptionsApi;
@@ -283,7 +286,7 @@ export async function startCore(
     sb && git && launcher
       ? codeSession({ store, codeHost: sb.codeHost, git, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, limits, launcher, boxUrl: sb.launcher.boxUrl, baseImage: sb.image, now, ...(sb.harness ? { harness: sb.harness } : {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) })
       : undefined;
-  const loop = deps.loop?.({ store, billing, ...(host ? { host: { modules: host.loaded, skills: host.skills, appRequest: ownerAppRequest(host) } } : {}), ...(code ? { code } : {}) });
+  const loop = deps.loop?.({ store, billing, ...(host ? { host: { modules: host.loaded, skills: host.skills, appRequest: ownerAppRequest(host), setupGuide: (module) => setupGuide({ flows: (m) => setupFlows(host, m), connection: (m) => declsOf(host.registry.modules.values(), boardHttps ? new URL(boardHttps) : undefined).find((c) => c.module === m && c.signin)?.name, status: host.signin.status }, module, new URL(deps.board?.origin ?? "http://localhost").host) } } : {}), ...(code ? { code } : {}) });
   const loopBody = loop?.body ?? deps.body;
   if (!loopBody) throw new Error("runtime: startCore needs a body or a loop");
   // An imported write's self-task runs its obligation, every other task the loop.
@@ -693,7 +696,7 @@ export async function startCore(
   // Q6: one poisoned or skipped event delivered again (an agent's input, or a module handler's run). Held until the
   // reopen row exists, so nothing is delivered while the kernel is gated.
   const replaySubscription = (ws: WorkspaceId, sub: string, position: bigint, by: Actor) => (writers ? writers.consumer.replay(ws, sub, position, by) : Promise.resolve(refuse("held", "the kernel is held until it reopens")));
-  const board = http && deps.board ? await startBoard(http, { store, identity, settings, view, writes, billing, work, ports, secret: deps.secret, ...(host ? { modules: host } : {}), ...(deps.modules ? { vault: deps.modules.vault } : {}), ...(notices ? { notices } : {}), ...(sb && git ? { instanceBase: async () => { const repo = sb.publish?.instanceRepo(); return repo ? (await git.fetch(repo)).head : null; } } : {}), ...(gate ? { appSessions: { mint: (ws, user, app, role) => gate.appSession(ws, user, app, role) } } : {}), sources: { ...(sd ? { resync: (ws: WorkspaceId, source: string, account: string, scope: string) => resync(sd, ws, source, account, scope) } : {}), replay: replaySubscription } }, deps.board) : undefined;
+  const board = http && deps.board ? await startBoard(http, { store, identity, settings, view, writes, billing, work, ports, secret: deps.secret, ...(host ? { modules: host } : {}), ...(deps.modules ? { vault: deps.modules.vault } : {}), ...(notices ? { notices } : {}), ...(sb && git ? { instanceBase: async () => { const repo = sb.publish?.instanceRepo(); return repo ? (await git.fetch(repo)).head : null; } } : {}), ...(gate ? { appSessions: { mint: (ws, user, app, role) => gate.appSession(ws, user, app, role) } } : {}), sources: { ...(sd ? { resync: (ws: WorkspaceId, source: string, account: string, scope: string) => resync(sd, ws, source, account, scope) } : {}), replay: replaySubscription } }, deps.updates ? { ...deps.board, updates: deps.updates } : deps.board) : undefined;
   if (http && sb && git && reconciler) {
     const routes = sandboxRoutes(store, {
       launcherKey: sb.launcher.key,
@@ -727,6 +730,7 @@ export async function startCore(
     ...(boxOp ? { boxOp } : {}),
     ...(runners ? { runners } : {}),
     ...(notices ? { notices } : {}),
+    ...(deps.updates ? { updates: deps.updates } : {}),
     ...(sd && listeners ? { sources: sourcesApi(sd, listeners) } : {}),
     ...(http ? { http } : {}),
     ...(code && reconciler

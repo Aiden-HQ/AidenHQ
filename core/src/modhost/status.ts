@@ -42,7 +42,8 @@ export async function reportStatus(tx: Tx, ws: WorkspaceId, connection: string, 
   const at = s.at ?? new Date();
   const next = {
     status: s.status,
-    problem: s.status === "problem" ? (s.problem?.slice(0, 500) || "it failed its last check") : null,
+    // A sign-in that no longer fits says why (`unbound` with a reason); only a failed check carries a default one.
+    problem: s.status === "problem" ? (s.problem?.slice(0, 500) || "it failed its last check") : s.unbound && s.problem ? s.problem.slice(0, 500) : null,
     account: s.account === undefined ? was.account : s.account,
     lines: s.lines === undefined ? was.lines : s.lines,
     accounts: s.accounts === undefined ? was.accounts : s.accounts,
@@ -70,13 +71,13 @@ export async function reportModuleStatus(tx: Tx, ws: WorkspaceId, module: string
  * `problem`, since the rest still works. The owner is told when it appears; `null` clears it. Returns the keys
  * raised now.
  */
-export async function reportNeed(tx: Tx, ws: WorkspaceId, connection: string, key: string, need: { label: string; value: string; hint?: string } | null): Promise<{ keys: string[] } | Refusal> {
+export async function reportNeed(tx: Tx, ws: WorkspaceId, connection: string, key: string, need: { label: string; value: string; hint?: string; time?: string } | null): Promise<{ keys: string[] } | Refusal> {
   const got = await tx.query(`select ${STATUS_COLS} from core.connections where workspace_id = $1 and name = $2 for update`, [ws, connection]);
   if (!got.rows[0]) return refuse("unknown_connection", `no connection ${connection}`);
   const was = StatusRow.parse(got.rows[0]);
   const lines = was.lines ?? [];
   const had = lines.find((l) => l.key === key);
-  const next = need ? [...lines.filter((l) => l.key !== key), { label: need.label, value: need.value, state: "warn" as const, ...(need.hint ? { hint: need.hint } : {}), key }] : lines.filter((l) => l.key !== key);
+  const next = need ? [...lines.filter((l) => l.key !== key), { label: need.label, value: need.value, ...(need.time ? { time: need.time } : {}), state: "warn" as const, ...(need.hint ? { hint: need.hint } : {}), key }] : lines.filter((l) => l.key !== key);
   const keysOf = (ls: Line[]) => ls.flatMap((l) => (l.key ? [l.key] : []));
   if (was.status === "disabled") return { keys: keysOf(lines) };
   const keys = keysOf(next);

@@ -52,14 +52,23 @@ restore_tree() { # name dir
   docker run --rm -v "$dir:/d" -v "$work:/b:ro" -e PART="/b/$(basename "$part")" -e NAME="$name" -e ASIDE="/d/.pre-restore-$stamp" "$IMG" sh -euc '
     for top in $(tar -tf "$PART" | sed -n "s|^\./\([^/][^/]*\).*|\1|p" | sort -u); do
       [ -e "/d/$top" ] || continue
-      mkdir -p "$ASIDE"; mv "/d/$top" "$ASIDE/"
+      # Owned like the tree: the config step below, run as this user, puts replaced files in it too.
+      [ -d "$ASIDE" ] || { mkdir -p "$ASIDE"; chown --reference=/d "$ASIDE"; }
+      mv "/d/$top" "$ASIDE/"
     done
     tar -C /d -xpf "$PART"
     [ -d "/b/$NAME.sqlite" ] || exit 0
     cd "/b/$NAME.sqlite"
     find . -type f | while read -r f; do
+      # A store made after the tar was read (a live runner opened a new home) has no folder in the tree yet: made here, owned
+      # like the tree, so the non-root runner can write it.
+      dir="$(dirname "/d/$f")"
+      if [ ! -d "$dir" ]; then
+        top="$dir"; while [ ! -d "$(dirname "$top")" ]; do top="$(dirname "$top")"; done
+        mkdir -p "$dir"; chown -R --reference=/d "$top"
+      fi
       cp "$f" "/d/$f.restore"
-      [ -e "/d/$f" ] && chown --reference="/d/$f" "/d/$f.restore"
+      if [ -e "/d/$f" ]; then chown --reference="/d/$f" "/d/$f.restore"; else chown --reference=/d "/d/$f.restore"; fi
       mv "/d/$f.restore" "/d/$f"
       rm -f "/d/$f-wal" "/d/$f-shm"
     done'

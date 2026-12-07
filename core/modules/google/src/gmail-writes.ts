@@ -145,7 +145,21 @@ export const gmailWrites: Record<string, Write> = {
     { read: z.boolean() },
   ),
   gmail_archive: onMessages(`Archive a whole Gmail thread: remove it from the Inbox, leaving it in All Mail with its unread state and every other label as they are. ${WHOLE_THREAD} Reviewed before it runs.`, () => ({ removeLabelIds: ["INBOX"] })),
-  gmail_restore_to_inbox: onMessages(`Put an archived Gmail thread back in the Inbox: adds INBOX, leaving TRASH, its unread state and every other label as they are. ${WHOLE_THREAD} Reviewed before it runs.`, () => ({ addLabelIds: ["INBOX"] })),
+  // Gmail may answer an add-INBOX on an archived thread with 200 and leave it archived: the plan reads the thread's messages back (as legacy
+  // did), and the write fails, never delivered, when none of them is in the Inbox.
+  gmail_restore_to_inbox: write(
+    `Put an archived Gmail thread back in the Inbox: adds INBOX, leaving TRASH, its unread state and every other label as they are. It then reads the thread back and fails the restore if Gmail left it archived, never reporting success. ${WHOLE_THREAD} Reviewed before it runs.`,
+    z.object({ thread_id: threadId, message_ids: messageIds, account }),
+    async (a, c) => {
+      await assertSame(c.g, a.thread_id, a.message_ids);
+      return {
+        requests: [
+          batchModify(c.g, a.message_ids, { addLabelIds: ["INBOX"] }),
+          { ...request("GET", `${gmail(c.g)}/threads/${encodeURIComponent(a.thread_id)}`, { query: { format: "minimal" } }), expect: { at: "/messages", each: "/labelIds", omitted: "empty", includes: "INBOX", why: "Gmail did not put the thread back in the Inbox" } },
+        ],
+      };
+    },
+  ),
 
   gmail_untrash: write(
     `Restore a Gmail thread from Gmail's Trash to the Inbox: removes TRASH and adds INBOX, leaving every other label as it is. ${WHOLE_THREAD} Reviewed before it runs.`,

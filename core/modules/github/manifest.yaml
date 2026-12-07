@@ -48,6 +48,8 @@ connections:
             optional:
               ci:
                 - admin:org
+            labels:
+              ci: Manage organisation settings that CI runners need
     # The install's GitHub App writes and reads a repository where it is installed with the permission the route needs; the
     # owner's sign-in does the rest (GraphQL, searches, organizations). docs/design/github-identity.md.
     app:
@@ -605,12 +607,13 @@ connections:
         - search_users
       write: []
       destructive: []
-# `github_wait`'s end: a pull request or issue the feed saw close or merge comments on the task waiting on it.
+# `github_wait`'s end: a pull request or issue the feed saw close or merge, or the default branch's move that brought a
+# commit, comments on the task waiting on it.
 subscribes:
   github:
     handler: on_wait
     filter:
-      kind: [pull_request.closed, issues.closed, codehost.pr_changed]
+      kind: [pull_request.closed, issues.closed, codehost.pr_changed, push]
       resource: "*"
 # The fleet's own PR changes (merged, closed, retargeted), said at once (codehost.ts `announce`).
 events:
@@ -657,6 +660,9 @@ settings:
     title: Fleet's GitHub org
     default: ""
     pattern: ^([A-Za-z0-9][A-Za-z0-9-]{0,38})?$
+    # The App Auditor step audits only this org's repos.
+    read_by:
+      - security
     writers:
       - owner
   github_orgs:

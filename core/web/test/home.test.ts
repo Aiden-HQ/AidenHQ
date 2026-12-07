@@ -278,6 +278,34 @@ describe("Home", () => {
     expect(post(sent, "/api/get-started")).toHaveLength(1);
   });
 
+  it("with nothing connected, the one primary step starts a chat with Aiden and opens it in Ask Aiden; with no model yet it waits", async () => {
+    const steps = [{ id: "model" as const, state: "done" as const }, { id: "teammate" as const, state: "todo" as const }, { id: "reach" as const, state: "todo" as const }];
+    const gs = (ready: boolean) => ({ phase: "open" as const, steps, model: { ready, state: "ready" as const }, teammate: null, reach: { set: false, transports: [] } });
+    const waiting = await mount(undefined, () => ({ ...base, getStarted: gs(false) }));
+    expect(waiting.el.textContent).toContain("Connect a model first");
+    expect([...waiting.el.querySelectorAll<HTMLButtonElement>(".gs-body button")].find((b) => b.textContent === "Connect your email")?.disabled).toBe(true);
+    act(() => root?.unmount());
+    const opened: unknown[] = [];
+    const onAsk = (e: Event) => opened.push((e as CustomEvent).detail);
+    window.addEventListener("aidenhq:ask", onAsk);
+    const { el, sent } = await mount((path, method) => (path === "/api/chats" && method === "POST" ? answer({ identifier: "WOR-77", task: "task-77", comment: "c-1" }) : undefined), () => ({ ...base, getStarted: gs(true) }));
+    expect(el.querySelectorAll(".gs-body button.primary")).toHaveLength(1);
+    await act(async () => [...el.querySelectorAll<HTMLButtonElement>(".gs-body button")].find((b) => b.textContent === "Connect your email")!.click());
+    await settle();
+    window.removeEventListener("aidenhq:ask", onAsk);
+    expect(post(sent, "/api/chats")[0]?.body).toMatchObject({ agent: "chief-of-staff", text: "Help me connect my email." });
+    expect(opened).toEqual([{ chat: "task-77" }]);
+  });
+
+  it("when Aiden's chat can't start, the error shows and Open Connections becomes the one primary action", async () => {
+    const gs = { phase: "open" as const, steps: [{ id: "model" as const, state: "done" as const }, { id: "teammate" as const, state: "todo" as const }, { id: "reach" as const, state: "todo" as const }], model: { ready: true, state: "ready" as const }, teammate: null, reach: { set: false, transports: [] } };
+    const { el } = await mount((path, method) => (path === "/api/chats" && method === "POST" ? answer({ code: "not_found", why: "no such teammate" }, 404) : undefined), () => ({ ...base, getStarted: gs }));
+    await act(async () => [...el.querySelectorAll<HTMLButtonElement>(".gs-body button")].find((b) => b.textContent === "Connect your email")!.click());
+    await settle();
+    expect(el.querySelector(".gs-error")?.textContent).toContain("no such teammate");
+    expect([...el.querySelectorAll(".gs-body:not([hidden]) .primary")].map((b) => b.textContent)).toEqual(["Open Connections"]);
+  });
+
   it("keeps the teammate's first look in view once its trial has started", async () => {
     const gs = { phase: "open" as const, steps: [{ id: "model" as const, state: "done" as const }, { id: "teammate" as const, state: "done" as const }, { id: "reach" as const, state: "todo" as const }], model: { ready: true, state: "ready" as const }, teammate: { key: "mailer", name: "Mailer", look: "failed" as const }, reach: { set: false, transports: [] } };
     const { el } = await mount(undefined, () => ({ ...base, getStarted: gs }));

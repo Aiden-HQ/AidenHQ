@@ -8,12 +8,11 @@ import { HttpStatusError, SignInRequired } from "./kernel";
 import { connectionsApi, type ConnectionTile, type ConnectStarted, type PairStep } from "./kernel-connections";
 import { canSignIn, connectWord } from "./connection-groups";
 import { useEvents } from "./events";
-import { COMING } from "./kernel-listed";
-import { Banner, Button, Dialog, Field, Input, type ButtonVariant } from "./ui";
+import { Banner, Button, Dialog, Field, Input, OptionCard, type ButtonVariant } from "./ui";
 import "./setup-flow.css";
 
 export interface Connectable {
-  /** How the connection signs in (the tile's `signin`): `offer` = a choice of access (its picker comes with Board API PR F), `mode: qr` = an adapter's pairing. */
+  /** How the connection signs in (the tile's `signin`): `groups` = what the owner may pick at Connect (`readOnly`: the organisation's app asks none), `mode: qr` = an adapter's pairing. */
   signin?: ConnectionTile["signin"];
   /** The connection's name. */
   id: string;
@@ -53,10 +52,10 @@ export function useConnectNeeded(): Map<string, { c: Connectable; word: string; 
 export interface Launch {
   result: Promise<ConnectStarted>;
 }
-function launchSignIn(c: Connectable): Launch {
+function launchSignIn(c: Connectable, groups?: string[]): Launch {
   const tab = window.open("about:blank", "_blank");
   if (tab) tab.opener = null;
-  const result = connectionsApi.connect(c.id, c.account ? { account: c.account } : {}).then(
+  const result = connectionsApi.connect(c.id, { ...(c.account ? { account: c.account } : {}), ...(groups ? { groups } : {}) }).then(
     (r) => {
       if ("url" in r && tab) tab.location.href = abs(r.url);
       else tab?.close();
@@ -70,15 +69,41 @@ function launchSignIn(c: Connectable): Launch {
   return { result };
 }
 
+/** Whether Connect asks the owner what the product may do: a browser sign-in with optional scope groups, and no read-only organisation app in place. */
+const picks = (c: Connectable) => (c.signin?.mode === "redirect" || c.signin?.mode === "device") && !c.signin.readOnly && (c.signin.groups?.length ?? 0) > 0;
+
 export function ConnectButton({ c, variant, size, word, onClose }: { c: Connectable; variant?: ButtonVariant; size?: "sm"; word?: string; onClose?: () => void }) {
-  const [open, setOpen] = useState<{ launch?: Launch } | null>(null);
+  const [open, setOpen] = useState<{ launch?: Launch; pick?: true } | null>(null);
+  const close = () => (setOpen(null), onClose?.());
   return (
     <>
-      <Button variant={variant} size={size} onClick={() => setOpen(c.signin?.mode === "qr" ? {} : { launch: launchSignIn(c) })}>
+      <Button variant={variant} size={size} onClick={() => setOpen(c.signin?.mode === "qr" ? {} : picks(c) ? { pick: true } : { launch: launchSignIn(c) })}>
         {word ?? "Connect"}
       </Button>
-      {open && <ConnectDialog c={c} launch={open.launch} onClose={() => (setOpen(null), onClose?.())} />}
+      {/* The press that continues opens the sign-in tab, so a popup blocker allows it. */}
+      {open?.pick && <ScopePicker c={c} onCancel={close} onContinue={(groups) => setOpen({ launch: launchSignIn(c, groups) })} />}
+      {open && !open.pick && <ConnectDialog c={c} launch={open.launch} onClose={close} />}
     </>
+  );
+}
+
+/** What the product may do as the owner: the optional scope groups, the kernel's recommended ones ticked. Whatever is unticked is never asked of the vendor. */
+function ScopePicker({ c, onCancel, onContinue }: { c: Connectable; onCancel: () => void; onContinue: (groups: string[]) => void }) {
+  const groups = c.signin?.groups ?? [];
+  // Reconnecting one account starts from what that account's grant holds; otherwise from the tile's own start.
+  const held = c.account ? c.signin?.granted?.[c.account] : undefined;
+  const [on, setOn] = useState(() => new Set(held ?? groups.filter((g) => g.on).map((g) => g.id)));
+  const toggle = (id: string, checked: boolean) => setOn((cur) => new Set(checked ? [...cur, id] : [...cur].filter((x) => x !== id)));
+  return (
+    <Dialog open onClose={onCancel} title={`Connect ${c.label}`} actions={<><Button onClick={onCancel}>Cancel</Button><Button variant="primary" onClick={() => onContinue(groups.filter((g) => on.has(g.id)).map((g) => g.id))}>Continue</Button></>}>
+      <div className="devsign">
+        <p className="devsign-lead">Tick what agents may do as you in {c.label}. Anything left unticked is never asked of {c.label}. Unticking asks for less this time; access you already gave can stay with {c.label} until you remove it in your {c.label} account settings.</p>
+        {groups.map((g) => (
+          <OptionCard key={g.id} type="checkbox" name="scope-group" value={g.id} checked={on.has(g.id)} onChange={(checked) => toggle(g.id, checked)} title={g.label} sub={g.scopes.join(", ")} />
+        ))}
+        <p className="devsign-wait">{on.size === 0 ? "Nothing extra ticked." : `${on.size} of ${groups.length} ticked.`}</p>
+      </div>
+    </Dialog>
   );
 }
 
@@ -161,8 +186,6 @@ function BrowserConnect({ c, launch, onClose }: { c: Connectable; launch: Launch
     <Dialog open onClose={onClose} title={`Connect ${c.label}`} actions={<Button onClick={onClose}>Close</Button>}>
       <div className="devsign">
         {error && <Banner tone="danger">{error}</Banner>}
-        {/* TODO(board-api F): the scope picker (what each product may do) once a connect can take scopes. */}
-        {c.signin?.offer && <p className="devsign-wait">Choosing what it may do (read, write): {COMING}. It connects with read access for now.</p>}
         {!started && !error && <p className="devsign-wait"><span className="devsign-pulse" aria-hidden /> Starting the sign-in…</p>}
         {started && "url" in started && (
           <>

@@ -108,7 +108,9 @@ function fakeSignin() {
   const calls: string[] = [];
   const none = async () => refuse("not_wired", "no pairing here");
   const device: { attempt?: Awaited<ReturnType<Signin["device"]>>; asked?: string | undefined } = {};
-  const port: Pick<Signin, "start" | "callback" | "check" | "device" | "status" | "disconnect" | "pairStatus" | "submit" | "cancel"> = {
+  const port: Pick<Signin, "start" | "callback" | "check" | "device" | "status" | "disconnect" | "pairStatus" | "submit" | "cancel" | "access"> = {
+    // The organisation's read-only app is Jira's client here, and glean's grant already holds the `write` group.
+    access: async (connection) => (connection === "jira" ? { readOnly: true } : connection === "glean" ? { readOnly: false, granted: { default: ["write"], work: [] }, defaultAccount: "default" } : { readOnly: false }),
     // As 3a's status for a request to `host`: the board's own callback from the board's host, the loopback address from any other.
     async status(connection, host) {
       const board = host === "board.test";
@@ -177,12 +179,22 @@ test("a tile names the agents that use it, and whether any of them writes", asyn
   expect(tiles.find((t) => t.name === "jira")?.usedBy).toEqual([]);
 });
 
+test("a tile says when the organisation's read-only app is the client, so the picker has nothing to ask, and starts the picker from what the grant holds", async () => {
+  const group = { id: "write", label: "Change things as you", scopes: ["post"], on: false };
+  const c = await setup([{ ...glean, signin: { ...glean.signin!, groups: [group], offer: true } }, { ...jira, signin: { ...jira.signin!, groups: [group], offer: true } }]);
+  const tiles = (await listed_(c)).tiles;
+  // Glean's grant holds the group already, so the picker starts ticked; Jira's organisation app is read only: nothing to pick, a plain Reconnect.
+  expect(tiles.find((t) => t.name === "glean")?.signin).toMatchObject({ readOnly: false, groups: [{ ...group, on: true }], granted: { default: ["write"], work: [] } });
+  expect(tiles.find((t) => t.name === "jira")?.signin).toMatchObject({ readOnly: true });
+});
+
 test("Connect passes the chosen scope groups, another account and the paste way; Test finishes a pasted sign-in", async () => {
-  const many: ConnectionDecl = { ...glean, many: true, signin: { ...glean.signin!, groups: ["write", "admin"], offer: true } };
+  const many: ConnectionDecl = { ...glean, many: true, signin: { ...glean.signin!, groups: [{ id: "write", label: "Change things as you", scopes: ["post"], on: false }, { id: "admin", label: "Administer", scopes: ["root"], on: true }], offer: true } };
   const c = await setup([many, jira]);
   const tile = (await listed_(c)).tiles.find((t) => t.name === "glean");
-  expect(tile?.signin).toEqual({ id: "glean", mode: "redirect", offer: true, phone: false, groups: ["write", "admin"], many: true });
-  expect((await listed_(c)).tiles.find((t) => t.name === "jira")?.signin).toMatchObject({ groups: [], many: false });
+  // Glean's grant holds `write` only, so that is what the picker starts from, whatever the manifest recommends.
+  expect(tile?.signin).toEqual({ id: "glean", mode: "redirect", offer: true, phone: false, groups: [{ id: "write", label: "Change things as you", scopes: ["post"], on: true }, { id: "admin", label: "Administer", scopes: ["root"], on: false }], granted: { default: ["write"], work: [] }, readOnly: false, many: true });
+  expect((await listed_(c)).tiles.find((t) => t.name === "jira")?.signin).toMatchObject({ groups: [], readOnly: false, many: false });
 
   const started = await c.call("POST", "/api/connections/:id/connect", { params: { id: "glean" }, input: { account: "work", groups: ["write"], returnTo: "/#/connections" } });
   expect(started.body).toEqual({ url: "https://vendor.test/authorize?c=glean" });
@@ -323,6 +335,13 @@ describe("connectionView", () => {
   const redirect = { id: "g", label: "G", callbackPath: "/g/callback", mode: "redirect" as const, route: { via: "callback" as const, why: "" } };
   const v = (status: "connected" | "needs_connect" | "problem" | "disabled", ok: Date | null, d: Parameters<typeof connectionView>[1] = {}, problem: string | null = null) => connectionView({ status, problem, lastOkAt: ok }, d);
 
+  test("a sign-in that stopped fitting says why when it was given a reason, else the plain line", () => {
+    const base = { status: "needs_connect" as const, lastOkAt: at };
+    expect(connectionView({ ...base, problem: "Your Microsoft 365 app changed since it was connected: Connect again" }, { signin: redirect }).why).toBe("Your Microsoft 365 app changed since it was connected: Connect again");
+    expect(connectionView({ ...base, problem: null }, { signin: redirect }).why).toBe("The sign-in stopped working.");
+    // Replaced before its first check ever passed: it still says why.
+    expect(connectionView({ status: "needs_connect", lastOkAt: null, problem: "Your Microsoft 365 app changed since it was connected: Connect again" }, { signin: redirect })).toMatchObject({ state: "not_connected", why: "Your Microsoft 365 app changed since it was connected: Connect again" });
+  });
   test("never connected is Connect, never Reconnect; stopped is Reconnect", () => {
     expect(v("needs_connect", null, { signin: redirect })).toMatchObject({ state: "not_connected", action: { kind: "connect" } });
     expect(v("needs_connect", at, { signin: redirect })).toMatchObject({ state: "needs_reconnect", action: { kind: "reconnect" } });
@@ -331,11 +350,16 @@ describe("connectionView", () => {
   test("a connected sign-in carries Reconnect, Change access where the service offers scopes", () => {
     expect(v("connected", at, { signin: redirect })).toMatchObject({ state: "connected", action: { kind: "reconnect", label: "Reconnect" } });
     expect(v("connected", at, { signin: { ...redirect, offer: true } }).action?.label).toBe("Change access");
+    // Access to choose (scope groups) is "Change access" while it works and plain "Reconnect" once it stopped.
+    const picks = { ...redirect, groups: [{ id: "write", label: "Change things as you", scopes: ["post"], on: false }] };
+    expect(v("connected", at, { signin: picks }).action?.label).toBe("Change access");
+    expect(v("needs_connect", at, { signin: picks }).action?.label).toBe("Reconnect");
+    expect(v("problem", at, { signin: picks }).action?.label).toBe("Reconnect");
     expect(v("connected", at).action).toBeUndefined();
     expect(v("connected", at, { builtin: true }).label).toBe("Built in");
   });
   test("a lapsed sign-in with optional scope groups still reaches the banner", () => {
-    const g: ConnectionDecl = { name: "gw", module: "gw", title: "Google", kind: "connection", signin: { ...redirect, groups: ["calendar"] } };
+    const g: ConnectionDecl = { name: "gw", module: "gw", title: "Google", kind: "connection", signin: { ...redirect, groups: [{ id: "calendar", label: "Calendar", scopes: ["cal"], on: false }] } };
     expect(bannerRows([{ name: "gw", row: { status: "needs_connect", problem: null, account: null, lines: null, accounts: null, connected_at: null, last_ok_at: at }, decl: g }])).toEqual([{ connection: "gw", name: "Google" }]);
   });
   test("connected from the start but never checked is not checked yet, and never a banner", () => {
@@ -401,6 +425,14 @@ test("Test reports a device sign-in that ended once, then reads the connection i
   c.signin.device.asked = undefined;
   expect((await test({})).body).toMatchObject({ state: "checked", status: "needs_connect" });
   expect(c.signin.device.asked).toBeUndefined();
+});
+
+test("Test shows the vendor's outage sentence without a reconnect, and leaves needs_connect alone", async () => {
+  const c = await setup();
+  await c.report("glean", { status: "connected" });
+  c.signin.port.check = async () => ({ ok: false, problem: "Glean is unavailable: its token endpoint answered 503 after 3 tries", fix: "try again when the vendor is back; no need to reconnect", outage: true });
+  const r = await c.call("POST", "/api/connections/:id/test", { params: { id: "glean" }, input: {} });
+  expect(r.body).toEqual({ state: "checked", status: "connected", problem: "Glean is unavailable: its token endpoint answered 503 after 3 tries" });
 });
 
 test("connect, ingest and setup are the owner's", async () => {

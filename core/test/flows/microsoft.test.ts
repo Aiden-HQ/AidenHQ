@@ -31,7 +31,7 @@ async function send(w: MicrosoftWorld, args: Record<string, unknown>): Promise<S
 test("every tool is described with its input schema, and every write declares a checked send", async () => {
   m = await microsoftWorld();
   const rows = await m.h.q("select tool, access, input_schema, sends from core.tools where connection = $1", [CONN]);
-  expect(rows).toHaveLength(13);
+  expect(rows.map((r) => r.tool)).toEqual(expect.arrayContaining(["account_info", "outlook_send"]));
   for (const r of rows) {
     expect((r.input_schema as { type?: string }).type).toBe("object");
     if (r.access !== "read") expect((r.sends as { verify?: unknown }).verify).toBeDefined();

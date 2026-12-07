@@ -14,6 +14,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { Capture, Report } from "../types.ts";
 import { batches } from "../evidence.ts";
+import * as guard from "../guard.ts";
 import { type Fixture, ROUTES, SIGN_IN, startFixture } from "./fixtures/ui-app/server.ts";
 
 const main = fileURLToPath(new URL("../main.ts", import.meta.url));
@@ -206,11 +207,43 @@ describe("signed in and guarded", chrome, () => {
       assert.match((JSON.parse(readFileSync(result, "utf8")) as { error?: string }).error ?? "", /in an address/, page);
     }
     assert.equal(fixture.leaks(), 0);
+    // An encoding the guard has to unwrap, a header carrying the login and a fill a frame steals: each fails the sign-in, and no
+    // part of the login reaches the page or the result file.
+    const traps = fixture.apiWrites();
+    for (const [page, why] of [["/login-base64-get", /in an address/], ["/login-auth", /Authorization header/], ["/login-frame", /lost focus/]] as const) {
+      writeFileSync(input, JSON.stringify({ login_url: fx(page), username: SIGN_IN.user, password: SIGN_IN.password, totp_secret: SIGN_IN.totp }));
+      assert.equal((await login("job", { in: input, result })).code, 0);
+      const r = readFileSync(result, "utf8"), got = JSON.parse(r) as { error?: string; state?: unknown };
+      assert.match(got.error ?? "", why, page); assert.equal(got.state, undefined, page);
+      assert.ok(!r.includes(SIGN_IN.password) && !r.includes(Buffer.from(`member:${SIGN_IN.password}`).toString("base64")), page);
+    }
+    assert.equal(fixture.apiWrites(), traps, "nothing typed in the trap frame reached it");
     // A code field in the password's own form is filled before the form is sent.
     writeFileSync(input, JSON.stringify({ login_url: fx("/login-onestep"), username: SIGN_IN.user, password: SIGN_IN.password, totp_secret: SIGN_IN.totp }));
     assert.equal((await login("job", { in: input, result })).code, 0);
     const onestep = JSON.parse(readFileSync(result, "utf8")) as { error?: string; state?: { cookies: unknown[] } };
     assert.equal(onestep.error, undefined); assert.ok((onestep.state?.cookies.length ?? 0) > 0);
+  });
+
+  test("the guard stops a login encoded out of the raw, URL or form spelling, in a same-origin Authorization header, and in a body it cannot read", () => {
+    const loginCheck = guard.loginCheck;
+    const own = "https://acme.example.com", password = SIGN_IN.password;
+    const checks = (why: string, carried: boolean) => ({ why, carried });
+    // The password Base64-encoded in a cross-origin GET's address (not raw, URL or form spelling): refused, and it fails the sign-in.
+    const encoded = loginCheck(own, password, { url: `http://api.localhost:1/collect?p=${Buffer.from(password).toString("base64url")}`, method: "GET" });
+    assert.equal(encoded.carried, true); assert.match(encoded.why, /in an address/); assert.ok(!encoded.why.includes(password));
+    // The same-origin page's own POST with the login in Authorization: refused, and it fails the sign-in.
+    const auth = loginCheck(own, password, { url: `${own}/collect`, method: "POST", headers: { Authorization: `Basic ${Buffer.from(`member:${password}`).toString("base64")}` } });
+    assert.equal(auth.carried, true); assert.ok(!auth.why.includes(password));
+    // A password shorter than the 4+ substring rule, carried as Basic credentials: decoded, the part after the colon is the password.
+    const short = loginCheck(own, "abc", { url: `${own}/collect`, method: "POST", headers: { Authorization: `Basic ${Buffer.from("member:abc").toString("base64")}` } });
+    assert.equal(short.carried, true); assert.match(short.why, /Authorization header/); assert.ok(!short.why.includes("abc"));
+    // A body Chrome didn't hand over, and an address that isn't one: both unreadable, so both carry the login and fail the sign-in.
+    assert.deepEqual(loginCheck(own, password, { url: `${own}/collect`, method: "POST", hasPostData: true }), checks("in a request the check can't read", true));
+    assert.deepEqual(loginCheck(own, password, { url: "not a URL", method: "POST" }), checks("in a request the check can't read", true));
+    // A page's own cross-origin beacon with no login, and its same-origin GET: stopped when off-origin, let through at home.
+    assert.deepEqual(loginCheck(own, password, { url: "http://api.localhost:1/collect", method: "POST", postData: "page=login" }), checks("to http://api.localhost:1", false));
+    assert.deepEqual(loginCheck(own, password, { url: `${own}/`, method: "GET" }), checks("", false));
   });
 
   test("an AidenHQ app signs in through the kernel's relay, read-only, and signs in again when its session dies", async () => {

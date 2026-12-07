@@ -10,6 +10,7 @@ import { TOKEN_SLOT, type Credentials } from "./host-api.ts";
 import type { Mcp, McpOutcome } from "./mcp.ts";
 import type { Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
+import { SignInUnavailable } from "./oauth.ts";
 import { redactText, redactValue, secretsOf } from "./redact.ts";
 import { pointerGet, pushRequest, Rendered, targetOf, type PlanRequest } from "./render-check.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
@@ -172,7 +173,11 @@ export function createExecutor(d: Deps): Executor {
   // write whose account was removed (or replaced by another under the name `default`) is not sent as another.
   const accountGone = async (r: Row): Promise<string | undefined> => {
     if (!r.account) return undefined;
-    const cred = await d.creds.get(r.connection, r.account).catch(() => undefined);
+    // An outage here is the answer: throw it so the write stops after this one refresh sequence, not a second one.
+    const cred = await d.creds.get(r.connection, r.account).catch((err: unknown) => {
+      if (err instanceof SignInUnavailable) throw err;
+      return undefined;
+    });
     return cred && cred.account !== r.account ? `${r.connection} no longer holds the account ${r.account} this write was filed under` : undefined;
   };
 
@@ -310,6 +315,17 @@ export function createExecutor(d: Deps): Executor {
     return unsure ? { outcome: "unknown", why: unsure } : failed(why.join("; ") || "no device to push to");
   }
 
+  // The lists a read-back looks in: the one at `at`, or the one at `each` in every item of the array at `at`; undefined when the answer has none.
+  const readBack = (answer: unknown, e: { at: string; each?: string | undefined; omitted?: "empty" | undefined }): unknown[][] | undefined => {
+    const at = pointerGet(answer, e.at);
+    const item = (x: unknown) => {
+      const v = pointerGet(x, e.each ?? "");
+      return v === undefined && e.omitted === "empty" && isMap(x) && Object.keys(x).length > 0 ? [] : v;
+    };
+    const lists = e.each === undefined ? [at] : Array.isArray(at) ? at.map(item) : [undefined];
+    return lists.every(Array.isArray) && lists.length > 0 ? lists : undefined;
+  };
+
   // The `http` arm: the stored requests, in order, with the credential, to the connection's own hosts. No worker runs
   // here, so what is sent is exactly what was reviewed. Nothing sent yet and a documented no-effect rejection of the first
   // request are `failed`; once any request has left, every other trouble is `unknown` and nothing is sent again.
@@ -338,7 +354,16 @@ export function createExecutor(d: Deps): Executor {
       if (minted.app !== filedAs) return failed(`${r.connection}'s App was replaced since this write was filed, so nothing was sent: ask for it again`);
       headers = { authorization: `Bearer ${minted.token}` };
     } else if (auth !== "none") {
-      const have = "path_token" in auth ? (await d.creds.get(r.connection, r.account ?? undefined).catch(() => undefined))?.value : await d.credentials.headers({ connection: r.connection, account: r.account ?? "default" }).catch(() => undefined);
+      // An outage reads as the vendor's sentence; only a missing sign-in sends the owner to reconnect.
+      let outage: SignInUnavailable | undefined;
+      const note = (err: unknown) => {
+        if (err instanceof SignInUnavailable) outage = err;
+        return undefined;
+      };
+      const have = "path_token" in auth
+        ? (await d.creds.get(r.connection, r.account ?? undefined).catch(note))?.value
+        : await d.credentials.headers({ connection: r.connection, account: r.account ?? "default" }).catch(note);
+      if (outage) return failed(outage.message);
       if (!have) return failed(`${r.connection} has no credential for account ${r.account ?? "default"}: connect it in Settings → Connections`);
       if (typeof have === "string") token = have;
       else headers = have;
@@ -433,16 +458,28 @@ export function createExecutor(d: Deps): Executor {
       }
       // A success status is proof only when the body says so, for a vendor that declares how it does.
       if (c.delivered && !new RegExp(c.delivered).test(text)) return { outcome: "unknown", why: `the vendor's answer to request ${i} does not say it acted: ${redact(text).slice(0, 300)}`, sent };
+      let answer: unknown;
       try {
-        answers.push(JSON.parse(text));
+        answer = JSON.parse(text);
       } catch {
-        answers.push(text);
+        answer = text;
+      }
+      answers.push(answer);
+      // A read-back after the write: a list that does not hold what the write should have left proves the vendor answered success and
+      // changed nothing, so the write failed (never delivered) and may be asked again; an answer with no such list proves nothing,
+      // and the write stays unknown, as any trouble after a request left.
+      if (req.expect) {
+        const lists = readBack(answer, req.expect);
+        if (lists === undefined) return { outcome: "unknown", why: redact(`the read-back after request ${i} did not answer as expected: ${req.expect.why}`), sent };
+        if (!lists.some((l) => l.includes(req.expect?.includes))) return failed(redact(req.expect.why));
       }
     }
     // A tool that declares `keep` stores only those fields of the answer (an app's new secrets are never recorded).
     const { rows: kept } = await d.store.pool.query("select sends->'keep' as keep from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [d.ws, r.connection, r.tool]);
     const keep = z.array(z.string()).safeParse(kept[0]?.keep);
-    const last = answers.at(-1) ?? null;
+    // A read-back's answer is proof for the verdict, not the write's result: the result is the last request that wrote.
+    const wrote = requests.findLastIndex((q) => q.expect === undefined);
+    const last = answers[wrote] ?? null;
     const answer = keep.success ? Object.fromEntries(keep.data.flatMap((k) => (isMap(last) && Object.hasOwn(last, k) ? [[k, last[k]]] : []))) : last;
     return { outcome: "delivered", result: redactValue(capped(answer, r), secrets) };
   }
@@ -476,7 +513,13 @@ export function createExecutor(d: Deps): Executor {
       if (!o) return failed(`no loaded module serves ${r.connection}`);
       // A setup action runs only as the owner's own press (an owner write), whoever else filed it.
       if (ownerOnly(o.m, r.connection, r.tool) && r.origin?.kind !== "owner") return failed(`${r.connection}.${r.tool} is the owner's own setup action`);
-      const bad = unsound(r) ?? (await accountGone(r));
+      let bad: string | undefined;
+      try {
+        bad = unsound(r) ?? (await accountGone(r));
+      } catch (err) {
+        if (err instanceof SignInUnavailable) return failed(err.message);
+        throw err;
+      }
       if (bad) return failed(bad);
       const call = { ws: w.ws, writeId: w.writeId, connection: r.connection, tool: r.tool, ...(r.account ? { account: r.account } : {}), args: r.args, ...(r.rendered !== null ? { rendered: r.rendered } : {}), effectKey: r.effect_key };
       switch (o.c.transport.kind) {

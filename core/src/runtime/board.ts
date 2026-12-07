@@ -70,6 +70,8 @@ export type BoardOpts = {
   pingMs?: number;
   // More routes on the Board's gate (first run, today), beside sign-in's and the live streams.
   routes?: (p: Parts & { ws: WorkspaceId }) => AnyRoute[];
+  // The update loop (Update now, Retry): absent, the owner's Update tool refuses `not_wired`.
+  updates?: { updateNow(): Promise<string>; retryRefused(manifestSha256?: string): Promise<string>; refused(): Promise<{ release: string; manifestSha256: string; reason: string; at: Date } | undefined> };
 };
 
 type Parts = {
@@ -112,7 +114,8 @@ const pastedSecret = (c: Connection): string | undefined => {
  * token the kernel holds) is `internal`: no tile while it works, and one when it has a problem.
  */
 export function declsOf(modules: Iterable<{ name: string; manifest: Manifest }>, board: URL | undefined): ConnectionDecl[] {
-  return [...modules].flatMap((m) =>
+  const mods = [...modules];
+  return mods.flatMap((m) =>
     Object.entries(m.manifest.connections ?? {}).map(([name, c]): ConnectionDecl => {
       const added = m.name === ADDED_MODULE;
       const base = { name, module: m.name, title: c.title ?? m.manifest.title, kind: "connection" as const, ...(c.accounts === "many" ? { many: true } : {}), ...(added ? { added: true } : {}) };
@@ -129,7 +132,10 @@ export function declsOf(modules: Iterable<{ name: string; manifest: Manifest }>,
       const redirect = s.route.https_only ? "https" : s.route.loopback_only ? "loopback" : oauth?.register === "dynamic" ? "register" : "preregistered";
       const route = resolveRoute({ redirect, ...(s.route.named_host ? { namedHost: true } : {}), ...(board ? { board } : {}), host: board?.host ?? "", signedBefore: false, ...(s.route.also_loopback ? { alsoLoopback: true } : {}) });
       const mode = adapter ? "qr" : oauth?.device ? "device" : oauth ? "redirect" : "none";
-      const groups = Object.keys(oauth?.scopes.optional ?? {});
+      const optional = oauth?.scopes.optional ?? {};
+      // Ticked to start: the module's recommended groups, and a group named for a loaded module that requires this one (github's `ci` while the ci module runs its runners).
+      const wanted = (id: string) => oauth?.scopes.recommended?.includes(id) === true || mods.some((x) => x.name === id && x.manifest.requires?.includes(m.name) === true);
+      const groups = Object.entries(optional).map(([id, scopes]) => ({ id, label: oauth?.scopes.labels?.[id] ?? id, scopes, on: wanted(id) }));
       return { ...base, why: s.missing, signin: { id: s.id, label: s.label, callbackPath: s.callback_path ?? `/${s.id}/callback`, mode, ...(s.phone ? { phone: true } : {}), ...(groups.length ? { groups } : {}), route } };
     }),
   );
@@ -146,14 +152,16 @@ function scopesOf(manifest: Manifest | undefined): string {
   });
   return [...new Set(asked)].map((x) => `\`${x}\``).join("\n   ");
 }
+/** A module's setup flows with each step's `{scopes}` filled: what the Board's setup page and the chief of staff's chat read. */
+export function setupFlows(m: ModuleHost, module: string): ReturnType<SetupPort["flows"]> {
+  const loaded = m.registry.modules.get(module);
+  return loaded?.manifest.setup_flows?.map((f) => ({ id: f.id, label: f.label, steps: f.steps.map((s) => ({ id: s.id, kind: s.kind, ...(s.title ? { title: s.title } : {}), ...(s.text ? { text: s.text.split("{scopes}").join(scopesOf(loaded.manifest)) } : {}), ...(s.secret ? { secret: s.secret } : {}), ...(s.values ? { values: s.values } : {}) })) }));
+}
 function setupPort(m: ModuleHost, settings: Settings, writes: Pick<Writes, "ownerWrite">): SetupPort {
   const module_ = (module: string) => m.registry.modules.get(module);
   const flowsOf = (module: string) => module_(module)?.manifest.setup_flows;
   return {
-    flows(_ws, module) {
-      const m = module_(module);
-      return flowsOf(module)?.map((f) => ({ id: f.id, label: f.label, steps: f.steps.map((s) => ({ id: s.id, kind: s.kind, ...(s.title ? { title: s.title } : {}), ...(s.text ? { text: s.text.split("{scopes}").join(scopesOf(m?.manifest)) } : {}), ...(s.secret ? { secret: s.secret } : {}), ...(s.values ? { values: s.values } : {}) })) }));
-    },
+    flows: (_ws, module) => setupFlows(m, module),
     async run(ws, module, flow, step, input, press) {
       const s = flowsOf(module)?.find((f) => f.id === flow)?.steps.find((x) => x.id === step);
       if (!s) return refuse("not_found", `${module} has no setup step ${flow}.${step}`);
@@ -199,9 +207,10 @@ const ConnRow = z.object({ name: z.string(), module: z.string(), status: z.enum(
 
 // The owner MCP's modules and connections: the rows the loader and `reportStatus` keep, titled from the manifests, and the
 // saved marketplaces' modules to browse (the Library's listing).
-function mcpPorts(store: Store, m: ModuleHost | undefined, library: BoardOpts["library"], appSessions?: AppSessionsPort): McpPorts {
+function mcpPorts(store: Store, m: ModuleHost | undefined, library: BoardOpts["library"], appSessions?: AppSessionsPort, updates?: BoardOpts["updates"]): McpPorts {
   return {
     ...(appSessions ? { appSessions } : {}),
+    ...(updates ? { updater: { update: async (_ws, to, _by, manifestSha256) => (to === "main" ? { said: await updates.updateNow() } : { said: await updates.retryRefused(manifestSha256) }) } } : {}),
     modules: {
       async list(ws) {
         const { rows } = await store.pool.query("select name, tier, enabled, state, why from core.modules where workspace_id = $1 and digest <> $2 order by name", [ws, KERNEL_DIGEST]);
@@ -317,6 +326,18 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
         },
         ...(m ? { modules: { registry: (ws: WorkspaceId) => (ws === m.registry.ws ? m.registry : undefined) } } : {}),
         ...(o.models ? { models: o.models } : {}),
+        // The Settings page's Retry: the refused update itself, and the loop's re-run of it as the owner's request.
+        ...(o.updates
+          ? {
+              updates: {
+                refused: async () => {
+                  const r = await o.updates!.refused();
+                  return r ? { release: r.release, manifestSha256: r.manifestSha256, reason: r.reason, at: r.at.toISOString() } : undefined;
+                },
+                retry: (manifestSha256: string) => o.updates!.retryRefused(manifestSha256),
+              },
+            }
+          : {}),
       },
     }),
     ...sseRoutes(store, hub, o.stream ?? createStream(), p.identity),
@@ -350,7 +371,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
     ...(o.routes ? o.routes({ ...p, ws: o.ws }) : []),
     ...(m && o.library ? moduleRoutes({ store, settings, modules: { registry: () => m.registry, marketplaces: (ws) => savedMarketplaces(store, ws) }, fetch: o.library.fetch, root: o.library.root }) : []),
   ];
-  const mcp = ownerMcp({ store, routes, origin: () => origin, settings, ports: mcpPorts(store, m, o.library, p.appSessions) });
+  const mcp = ownerMcp({ store, routes, origin: () => origin, settings, ports: mcpPorts(store, m, o.library, p.appSessions, o.updates) });
   // The apps tools: their text is the apps platform's own files (its folder, wherever the loader found it), the base the instance's main.
   for (const t of appsOwnerTools({ dir: () => m?.registry.modules.get("apps-platform")?.dir, ...(p.instanceBase ? { base: p.instanceBase } : {}) })) mcp.registerOwnerTool(t);
   mountBoard(http, { store, identity: p.identity, writes: p.writes, ws: o.ws, settingOf: (ws, k) => p.view.get(ws, k), catalog: (ws) => settings.catalog(ws), login: (tx, ws) => settings.login(tx, ws), secret: p.secret, origin, routes: [...routes, ...mcp.routes], build: buildIdOf(o.listen.webDir) });

@@ -136,9 +136,9 @@ export async function appCheck(input: unknown, ctx: HostApi): Promise<unknown> {
 const NO_SCREENSHOT: string | undefined = undefined;
 
 /** The checks themselves, shared with a deploy's post-deploy gate (`timeoutS`: what that call has left; `identityOnly`: only the sign-in gate,
- * for a rollback target whose pages and agent API may predate a newer declaration; `until`: a deadline, in ms since epoch, for the queue, the job and the agent probe). Throws NoRenderer on an install with no renderer. */
-export async function checkApp(ctx: HostApi, name: string, timeoutS = CHECK_TIMEOUT_S, identityOnly = false, until?: number) {
-  const f = factsOf(await ctx.host("apps.facts", { name }));
+ * for a rollback target whose pages and agent API may predate a newer declaration; `until`: a deadline, in ms since epoch, for the queue, the job and the agent probe; `gen`: a generation not routed yet, reached directly). Throws NoRenderer on an install with no renderer. */
+export async function checkApp(ctx: HostApi, name: string, timeoutS = CHECK_TIMEOUT_S, identityOnly = false, until?: number, gen?: number) {
+  const f = factsOf(await ctx.host("apps.facts", { name, ...(gen === undefined ? {} : { gen }) }));
   // Never the health url's path: it can carry a token in its path or query, and this text lands in deploy records.
   const health = probeResult("health", f.health_path ? "*" : "containers", f.healthy || (!f.health_path && f.state === "running") ? [] : [{ hard: true, what: f.running ? "the app isn't answering healthy" : "the app isn't running: deploy or restart it" }]);
   if (!f.running) return { app: name, ok: false, summary: summary([health]), checks: [health], quality: { state: "unknown" as const, why: "the app isn't running" }, screenshot: NO_SCREENSHOT };
@@ -148,9 +148,9 @@ export async function checkApp(ctx: HostApi, name: string, timeoutS = CHECK_TIME
   const pages = identityOnly ? [] : f.render_paths ? f.render_paths.map((path) => ({ path, declared: true })) : f.expose && f.health_path ? [{ path: "/", declared: false }] : [];
   // The agent probe goes from the kernel as the platform's deploy-check identity, beside the render.
   const [r, agent] = await Promise.all([
-    render(ctx, { target: { app: name, path: "/" }, script: checkScript(timeoutS), input: { app: name, probes: probes.map((p) => ({ method: p.method, path: p.path, forged: p.forged })), health_path: f.health_path, pages: pages.map((p) => ({ path: p.path })) }, timeout_s: timeoutS, ...(until === undefined ? {} : { wait_until: until }) }),
+    render(ctx, { target: { app: name, path: "/", ...(gen === undefined ? {} : { gen }) }, script: checkScript(timeoutS), input: { app: name, probes: probes.map((p) => ({ method: p.method, path: p.path, forged: p.forged })), health_path: f.health_path, pages: pages.map((p) => ({ path: p.path })) }, timeout_s: timeoutS, ...(until === undefined ? {} : { wait_until: until }) }),
     // A slower agent probe never holds back what the identity gate found: past the deadline it is no answer (hard for a declared path).
-    f.api_paths.length && !identityOnly ? Promise.race([ctx.host("apps.agent_probe", { name }).then(agentProbesOf), new Promise<AgentProbe[]>((done) => setTimeout(() => done([{ path: "*", declared: f.agent_declared, status: 0, json: false, error: "no answer before the deploy's deadline" }]), until === undefined ? 1e9 : Math.max(0, until - Date.now())).unref?.())]) : Promise.resolve([]),
+    f.api_paths.length && !identityOnly ? Promise.race([ctx.host("apps.agent_probe", { name, ...(gen === undefined ? {} : { gen }) }).then(agentProbesOf), new Promise<AgentProbe[]>((done) => setTimeout(() => done([{ path: "*", declared: f.agent_declared, status: 0, json: false, error: "no answer before the deploy's deadline" }]), until === undefined ? 1e9 : Math.max(0, until - Date.now())).unref?.())]) : Promise.resolve([]),
   ]);
   const answer = checkAnswer(r.result);
   const checks: ProbeResult[] = [health];

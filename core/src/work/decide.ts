@@ -19,7 +19,8 @@ export type TaskState = { status: Status; assignee: Assignee; waiting: WaitOn | 
 
 export type TaskEvent =
   // `starts: false`: an agent that is neither the task's asker nor a fleet overseer wrote it, so it starts no work (the sender is told once).
-  | { kind: "comment"; id?: string; from: Actor; fromTask?: TaskId; authority: Authority; ownerPrincipal: boolean; body: string; starts?: boolean }
+  // `fromRoutine`: written from a routine's run of another task (a check-in): new input even from the assignee.
+  | { kind: "comment"; id?: string; from: Actor; fromTask?: TaskId; fromRoutine?: boolean; authority: Authority; ownerPrincipal: boolean; body: string; starts?: boolean }
   // `quiet`: a task parked on a team address no member can take wakes nobody.
   | { kind: "assign"; to: Assignee; by: Actor; authority: Authority; quiet?: boolean }
   | { kind: "wait"; on: WaitOn }
@@ -49,8 +50,8 @@ export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effect
   switch (e.kind) {
     case "comment": {
       const input: Input = { sender: e.from, authority: e.authority, body: { kind: "comment", body: e.body } };
-      // The assignee's own words on its own task are its output, never new input for it.
-      const own = e.from.kind === "agent" && e.from.agent === agent;
+      // The assignee's own words are its output, never new input for it, except a check-in's (a routine's run) on another task.
+      const own = e.from.kind === "agent" && e.from.agent === agent && e.fromRoutine !== true;
       if (t.waiting?.kind === "reply" && repliesTo(t.waiting.requester, e)) {
         if (t.waiting.run === undefined) return { state: { ...t, status: "open", waiting: null }, effects: [...enqueue(input, e.id), { kind: "event", event: "task.replied" }] };
         // Who answered, so the run's final reply goes back where the owner answered.

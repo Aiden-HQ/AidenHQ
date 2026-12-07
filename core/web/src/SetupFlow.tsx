@@ -16,6 +16,8 @@ type Flow = SetupFlows["flows"][number];
 type StepDecl = Flow["steps"][number];
 
 const requestedStep = () => new URLSearchParams(location.hash.split("?")[1] ?? "").get("step");
+/** A link that names the way (`?flow=slack-app-update`, from Aiden's chat walk-through) opens that way. */
+const requestedFlow = () => new URLSearchParams(location.hash.split("?")[1] ?? "").get("flow");
 /** Whether a step's instructions hold the list item a link or an error named (`{#id}`): it stays readable once the step is done. */
 const names = (step: StepDecl, id: string | null) => id !== null && step.text?.includes(`{#${id}}`) === true;
 const words = (id: string) => id.replace(/[_-]+/g, " ").replace(/^./, (c) => c.toUpperCase());
@@ -57,14 +59,15 @@ export function SetupFlow({ module, inline, onDone, onSignIn }: { module: string
 
 function Ways({ module, flows, done, inline, onDone, onSignIn }: { module: string; flows: Flow[]; done: boolean; inline?: boolean; onDone: () => void; onSignIn: () => void }) {
   // A link or an error that names a step (`?step=audience`) opens the way whose instructions hold it.
-  const [way, setWay] = useState((flows.find((f) => f.steps.some((s) => names(s, requestedStep()))) ?? flows[0])?.id ?? "");
+  const [way, setWay] = useState((flows.find((f) => f.id === requestedFlow()) ?? flows.find((f) => f.steps.some((s) => names(s, requestedStep()))) ?? flows[0])?.id ?? "");
   const flow = flows.find((f) => f.id === way) ?? flows[0];
   // A recovery link inside the page (`?step=audience`) keeps this page mounted: it switches to the way holding the step and shows it.
   const [, jumped] = useState(0);
   useEffect(() => {
     const go = () => {
       const id = requestedStep();
-      const to = flows.find((f) => f.id === way && f.steps.some((s) => names(s, id))) ?? flows.find((f) => f.steps.some((s) => names(s, id)));
+      // A link that names the way opens it; one that names a step opens the way holding it.
+      const to = flows.find((f) => f.id === requestedFlow()) ?? flows.find((f) => f.id === way && f.steps.some((s) => names(s, id))) ?? flows.find((f) => f.steps.some((s) => names(s, id)));
       if (to) setWay(to.id);
       jumped((n) => n + 1);
     };

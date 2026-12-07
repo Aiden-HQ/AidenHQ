@@ -14,10 +14,9 @@ import { OrganisationPicker } from "./Organisation";
 import { QUERIES, useQuery } from "./queries";
 import { SkeletonLines } from "./Skeleton";
 import { Banner, Button, Dialog, Disclosure, EmptyState, Facts, FieldRow, PageHeader, Section, StatusDot, Switch, Tag, Tile, TileGrid } from "./ui";
-import { clockOpts } from "./util";
+import { when } from "./util";
 import "./connections.css";
 
-const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", ...clockOpts() }) : "never");
 const message = (e: unknown) => (e instanceof HttpStatusError ? e.body.why : e instanceof Error ? e.message : String(e));
 
 /** The tile's one action: the kernel's own (Connect, Reconnect, Change access, Set up); none leaves the tile without a footer. */
@@ -182,6 +181,7 @@ function Detail({ t, addedTile, onClose, reload, onSignIn }: { t: ConnectionTile
                   <StatusDot tone={a.state === "ok" ? "ok" : a.state === "expired" ? "needs" : "idle"}>{a.label}</StatusDot>
                   <span>{a.detail ?? ""}{a.primary ? " · main account" : ""}</span>
                   {a.state !== "ok" && canSignIn(t) && <ConnectButton c={{ id: t.name, label: t.title, signin: t.signin, account: a.id }} word="Reconnect" size="sm" />}
+                  {a.state === "ok" && canSignIn(t) && !t.signin?.readOnly && (t.signin?.groups.length ?? 0) > 0 && t.accounts!.length > 1 && <ConnectButton c={{ id: t.name, label: t.title, signin: t.signin, account: a.id }} word="Change access" size="sm" />}
                   {canSignIn(t) && t.accounts!.length > 1 && (confirmAccount === a.id ? (
                     <>
                       <Button size="sm" variant="danger" disabled={busy} onClick={() => void act(() => connectionsApi.disconnect(t.name, a.id), () => `Disconnected ${a.label}.`).then(() => setConfirmAccount(null))}>Disconnect {a.label}</Button>

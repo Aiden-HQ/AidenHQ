@@ -58,9 +58,24 @@ const Auth = z.union([
         .strictObject({ id_secret: secretName.optional(), id: text.optional(), secret_secret: secretName.optional() })
         .refine((c) => c.id_secret !== undefined || c.id !== undefined, "give the client's id_secret, its public id, or both")
         .optional(),
-      scopes: z.strictObject({ always: z.array(z.string()), optional: z.record(z.string(), z.array(z.string())).optional() }),
+      // `optional` groups are what the owner picks at Connect (never asked unless picked): `labels` says each in plain words (the id when none), `recommended`
+      // names the ones the picker starts ticked.
+      scopes: z
+        .strictObject({
+          always: z.array(z.string()),
+          optional: z.record(z.string(), z.array(z.string())).optional(),
+          labels: z.record(z.string(), z.string().min(1).max(120)).optional(),
+          recommended: z.array(z.string()).optional(),
+        })
+        .superRefine((s, ctx) => {
+          const groups = Object.keys(s.optional ?? {});
+          for (const k of [...Object.keys(s.labels ?? {}), ...(s.recommended ?? [])]) if (!groups.includes(k)) ctx.addIssue({ code: "custom", message: `${k} is not one of the optional scope groups` });
+        }),
       resource: z.boolean().optional(),
       device: z.boolean().optional(),
+      // The grant belongs to the app it was made with: when the owner pastes another client id, the saved accounts read as
+      // signed out and Connect again signs in with the new app (Microsoft: an Entra app of the owner's own).
+      client_bound: z.literal(true).optional(),
       // A vendor's own sign-in dialect: how its scopes are joined (default a space), extra authorization parameters
       // (Google's `access_type: offline` asks for a refresh token) and where its token answer nests the user's token
       // (Slack's `authed_user`).

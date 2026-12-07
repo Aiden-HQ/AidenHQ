@@ -12,7 +12,7 @@ import { ACCOUNT, connectionDir, type CredentialStore } from "./credentials.ts";
 import type { AdapterPairing } from "./adapter-client.ts";
 import type { Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
-import { authorize, deviceStart, devicePoll, discover, exchange, register, revoke, SignInError, type Client, type Pair, type StoredToken } from "./oauth.ts";
+import { authorize, deviceStart, devicePoll, discover, exchange, register, revoke, SignInError, SignInUnavailable, type Client, type Pair, type StoredToken } from "./oauth.ts";
 import { hasSettingRef, type LoadedModule, type Registry } from "./registry.ts";
 import { hostMatches } from "./host-api.ts";
 import { resolveRoute, type Redirect, type Route } from "./route.ts";
@@ -40,7 +40,8 @@ export type Signin = {
   cancel(connection: string): Promise<{ ok: true } | Refusal>;
   // `connection`, when given (the paste way), must be the sign-in's own: a state for another is left unspent.
   callback(path: string, query: URLSearchParams, connection?: string): Promise<{ ok: true; connection: string; account: string; returnTo?: string } | Refusal>;
-  check(connection: string): Promise<{ ok: true } | { ok: false; problem: string; fix: string }>;
+  // `outage`: the vendor's token endpoint is down; the grant is fine, so no reconnect is asked for.
+  check(connection: string): Promise<{ ok: true } | { ok: false; problem: string; fix: string; outage?: true }>;
   status(connection: string, host: string): Promise<Record<string, unknown> | Refusal>;
   // The device sign-in attempt on one account of a connection ("default" is its default account): an ended one stays readable for ENDED_KEPT_MS, so every dialog on that account sees it, then a later Test reads the connection itself.
   device(connection: string, account: string): Promise<{ state: DeviceState["state"]; why?: string } | undefined>;
@@ -48,6 +49,9 @@ export type Signin = {
   disconnect(connection: string, account: string): Promise<{ ok: true; revoked?: boolean } | Refusal>;
   // Every path a vendor may return to: each sign-in's `callback_path`, default `/<id>/callback`.
   callbackPaths(): string[];
+  // What Connect may ask for this connection: `readOnly`, the organisation's read-only shared app is its client in place (no optional scope group is asked), and
+  // `granted`, per account, the optional groups its grant already holds (the picker starts from the account being connected), for the grants that record their scopes.
+  access(connection: string): Promise<{ readOnly: boolean; granted?: Record<string, string[]>; defaultAccount?: string }>;
   stop(): void;
 };
 
@@ -347,6 +351,16 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         return refuse("changed", `${row.connection}'s address changed since this sign-in started; start again from the board`);
       }
       const pre = t.oauth.register === "preregistered" ? preregistered(t) : undefined;
+      // A client-bound grant is for the app configured now: a tab opened for the app the owner has since replaced never saves over the new one.
+      // Checked again as the grant is saved: the owner may have replaced the app while the token exchange was in flight.
+      const replaced = () => {
+        const now = t.oauth.client_bound === true && t.oauth.register === "preregistered" ? preregistered(t) : undefined;
+        return now !== undefined && now.id !== row.client_id;
+      };
+      if (replaced()) {
+        await spend();
+        return refuse("changed", `${row.connection}'s sign-in app changed since this sign-in started; start again from the board`);
+      }
       const dyn = savedClient(row.connection, row.redirect_uri, row.issuer);
       const secret = pre?.id === row.client_id ? pre.secret : dyn?.client_id === row.client_id ? dyn.client_secret : undefined;
       const client: Client = { id: row.client_id, ...(secret ? { secret } : {}) };
@@ -362,7 +376,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         await spend();
         return refuse("vendor", `the vendor refused the sign-in: ${words(err)}`);
       }
-      const saved = await d.creds.put(row.connection, row.account, tokenFor(pair, client, { token: row.token_endpoint, issuer: row.issuer }), async (tx) => row.binding === JSON.stringify(d.creds.binding(row.connection)) && (await spend(tx)).rowCount === 1);
+      const saved = await d.creds.put(row.connection, row.account, tokenFor(pair, client, { token: row.token_endpoint, issuer: row.issuer }), async (tx) => row.binding === JSON.stringify(d.creds.binding(row.connection)) && !replaced() && (await spend(tx)).rowCount === 1);
       if (!saved) return refuse("disconnected", `${row.connection} was disconnected or its address changed while this sign-in finished; connect again from the board`);
       await d.store.pool.query(
         `insert into core.signin_redirects (workspace_id, connection, client_id, origin) values ($1, $2, $3, $4)
@@ -392,9 +406,19 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       // A pairing is the adapter's to prove: without its health read nothing here can say it is paired.
       const pairs = c.transport.kind === "adapter";
       if (pairs && !c.health) return { ok: false, problem: `${connection}'s pairing can't be verified until its adapter attests it`, fix: "pair it from its setup page" };
-      if (auth !== "none" && !(await d.creds.get(connection))) {
-        await d.creds.setStatus(connection, "needs_connect");
-        return { ok: false, problem: `${connection} is not connected`, fix: "connect it in Settings → Connections" };
+      if (auth !== "none") {
+        let cred;
+        try {
+          cred = await d.creds.get(connection);
+        } catch (err) {
+          // An outage is not a sign-out: say so, and never mark it `needs_connect` (the grant is fine).
+          if (err instanceof SignInUnavailable) return { ok: false, problem: err.message, fix: "try again when the vendor is back; no need to reconnect", outage: true };
+          throw err;
+        }
+        if (!cred) {
+          await d.creds.setStatus(connection, "needs_connect");
+          return { ok: false, problem: `${connection} is not connected`, fix: "connect it in Settings → Connections" };
+        }
       }
       if (c.health) {
         const r = await d.probe(connection, c.health.tool, c.health.args ?? {});
@@ -475,6 +499,21 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     // The owner-added connections' one path is served from the start, so one added later finishes without a restart; an
     // adapter's pairing returns to no address, so it has no callback to route.
     callbackPaths: () => [...new Set([ADDED_CALLBACK, ...[...d.registry.modules.values()].flatMap((m) => (m.manifest.signins ?? []).filter((s) => m.manifest.connections?.[s.connection]?.transport.kind !== "adapter").map(pathOf))])].sort(),
+    async access(connection) {
+      const t = target(connection);
+      if (!("m" in t)) return { readOnly: false };
+      const readOnly = (await sharedOf(t))?.read_only === true;
+      const optional = t.oauth.scopes.optional ?? {};
+      // A group is held when every scope in it is among that account's grant.
+      const accounts = await d.creds.accounts(connection);
+      const granted: Record<string, string[]> = {};
+      for (const a of accounts) {
+        const scopes = await d.creds.grantedScopes(connection, a.account);
+        if (scopes) granted[a.account] = Object.entries(optional).filter(([, list]) => list.every((x) => scopes.includes(x))).map(([g]) => g);
+      }
+      const defaultAccount = accounts.find((a) => a.isDefault)?.account;
+      return { readOnly, ...(Object.keys(granted).length ? { granted } : {}), ...(defaultAccount ? { defaultAccount } : {}) };
+    },
     stop() {
       for (const r of devices.values()) r.cancel();
       devices.clear();

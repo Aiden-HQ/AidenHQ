@@ -83,6 +83,9 @@ function sharedCopies(root = repo) {
   // The engineering rules every agent reads, in the standards skill (agents in other repositories have no product checkout). The only copies of rule text outside docs/conventions-*.md (the design rules write-code cites apply in every repository); the rule-ids check skips them.
   // write-code carries them too: an agent granted write-code only through an instance override still gets the rules it cites.
   ...Object.fromEntries(["code", "design"].map((p) => [`docs/conventions-${p}.md`, ["engineering-standards", "write-code"].map((s) => `modules/engineering/skills/${s}/references/conventions-${p}.md`)])),
+  // A stored login's bounded vocabulary (spellings, unwrapping): the kernel's session check reads it by path, and the sign-in
+  // job's request guard ships in the computer image (its own build context, so it holds a copy).
+  "core/src/text/hidden.ts": ["core/image/ui-review/hidden.ts"],
   // The core's own rules, for agents working on core/ (the standards skill's references).
   "docs/conventions-core.md": ["modules/engineering/skills/engineering-standards/references/conventions-core.md", "core/modules/engineering/skills/engineering-standards/references/conventions-core.md"],
   // The host's daily kernel updates: legacy setup installs ops/vm's, the new core's updater carries this copy (embedded in its binary).

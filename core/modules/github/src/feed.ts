@@ -376,7 +376,21 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     const r = await get(`/repos/${repo}/branches/${encodeURIComponent(rs.branch)}`, rs.pages[key]?.etag);
     const sha = r ? str(dig(r.body, "commit", "sha")) : (rs.tip ?? "");
     if (r) rs.pages[key] = { etag: r.etag, items: [], full: false };
-    if (sha && rs.tip && sha !== rs.tip) emit({ id: nextId(`${repo}:push`), kind: "push", data: { ref: `refs/heads/${rs.branch}`.slice(0, 200), before: rs.tip, after: sha } });
+    if (sha && rs.tip && sha !== rs.tip) {
+      // The commits the move brought (GitHub's compare, oldest first, page by page): a commit wait ends on any of them, not
+      // only the tip this pass saw. An old tip GitHub no longer has (a force-push) leaves the list empty; any other failure
+      // fails the pass, which reads the move again from the same tip.
+      const commits: string[] = [];
+      for (let page = 1; ; page++) {
+        const moved = await gh.read(`/repos/${repo}/compare/${rs.tip}...${sha}?per_page=100&page=${page}`);
+        if (moved.status === 404 || moved.status === 422) break;
+        if (moved.status >= 300) throw new Error(`GitHub answered ${moved.status} comparing ${repo}'s default branch`);
+        const got = list(dig(moved.body, "commits")).map((c) => str(dig(c, "sha"))).filter(Boolean);
+        commits.push(...got);
+        if (got.length < 100 || commits.length >= Number(dig(moved.body, "total_commits") ?? 0)) break;
+      }
+      emit({ id: nextId(`${repo}:push`), kind: "push", data: { ref: `refs/heads/${rs.branch}`.slice(0, 200), before: rs.tip, after: sha, commits } });
+    }
     if (sha) rs.tip = sha;
   }
 

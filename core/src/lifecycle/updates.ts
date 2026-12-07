@@ -3,11 +3,12 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
-import { append, recordNotice } from "../events/index.ts";
+import { append, fileHostAlert, recordNotice } from "../events/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
 import { modelCall, type Models } from "../models/index.ts";
 import { releaseUnstarted, stampGeneration, TASK_USD } from "../policy/index.ts";
+import { compareCore } from "../updater/index.ts";
 import type { Billing } from "../runtime/index.ts";
 import type { SettingsView } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
@@ -39,8 +40,8 @@ function hostAlert(store: Store, ws: WorkspaceId, now: () => Date) {
   return {
     /** Answers whether a module subscribes to it (monitoring on): with none, nobody files the task and the owner is told instead. */
     async alert(id: string, text: string, core: boolean): Promise<boolean> {
+      await fileHostAlert(store, ws, { id, text, severity: core ? "critical" : "warning", at: now() });
       return store.tx(async (tx) => {
-        await append(tx, ws, { source: "core", sourceId: `host.alert:${id}`, kind: "host.alert", actor: { kind: "system" }, body: { id, text, severity: core ? "critical" : "warning", at: now().toISOString() } });
         return (await tx.query(`select 1 from core.subscriptions where workspace_id = $1 and owner_kind = 'module' and state = 'active' and filter->>'connection' = 'core' and filter->'kind' @> '"host.alert"'::jsonb limit 1`, [ws])).rowCount === 1;
       });
     },
@@ -54,15 +55,28 @@ export function updateRefusals(store: Store, ws: WorkspaceId): Refusals {
       return (await store.pool.query("select 1 from core.update_refusals where workspace_id = $1 and manifest_sha256 = $2", [ws, sha])).rowCount === 1;
     },
     async add(t, reason) {
-      await store.pool.query("insert into core.update_refusals (workspace_id, manifest_sha256, release, reason) values ($1, $2, $3, $4) on conflict do nothing", [ws, t.manifestSha256, t.release, reason.slice(0, 2_000)]);
+      // The refused update's own target is kept, so the owner's Retry re-runs exactly it: a newer release never stands in for it.
+      await store.pool.query(
+        "insert into core.update_refusals (workspace_id, manifest_sha256, release, kernel, manifest, reason) values ($1, $2, $3, $4, $5, $6) on conflict do nothing",
+        [ws, t.manifestSha256, t.release, t.kernel, t.manifest === undefined ? null : JSON.stringify(t.manifest), reason.slice(0, 2_000)],
+      );
+    },
+    async clear(sha) {
+      await store.pool.query("delete from core.update_refusals where workspace_id = $1 and manifest_sha256 = $2", [ws, sha]);
+    },
+    async latest() {
+      const { rows } = await store.pool.query("select release, manifest_sha256, kernel, manifest, reason, at from core.update_refusals where workspace_id = $1 and kernel is not null order by at desc limit 1", [ws]);
+      const r = rows[0];
+      if (!r) return undefined;
+      return { release: String(r.release), manifestSha256: String(r.manifest_sha256), kernel: String(r.kernel), ...(r.manifest ? { manifest: r.manifest as Record<string, unknown> } : {}), reason: String(r.reason), at: new Date(r.at) }; // as: jsonb is the manifest the updater verified, kept whole
     },
   };
 }
 
 type Deps = { store: Store; ws: WorkspaceId; models: Models; billing: Pick<Billing, "reserveKeyed" | "settleKeyed">; view: SettingsView; client: FullClient; now?(): Date };
 
-/** Starts the poll that delivers the updater's alerts and checks for updates; returns the loop (`updateNow`) and its stop. */
-export function startUpdates(d: Deps) {
+/** The loop's deps: the reviewer (a billed checker call), the owner notices and the durable refusals. */
+function loopDeps(d: Deps) {
   const prompts = loadPrompts(PROMPTS_DIR);
   // One id per process: a restart buys its own call rather than finding a reservation whose answer was lost. A refusal itself is
   // remembered by its owner notice.
@@ -84,7 +98,7 @@ export function startUpdates(d: Deps) {
     return turn.text;
   };
   const review = createUpdateReviewer({ instructions: prompts.reviewer.text, ask, diff: (t: UpdateTarget) => githubDiff(t) });
-  const loop = createUpdateLoop({
+  return {
     client: d.client,
     review,
     owner: ownerNotice(d.store, d.ws),
@@ -93,6 +107,38 @@ export function startUpdates(d: Deps) {
     autoUpdate: () => d.view.get(d.ws, "auto_update") !== false && d.view.get(d.ws, "auto_update") !== "off",
     timezone: () => String(d.view.get(d.ws, "timezone") ?? "UTC"),
     now: d.now ?? (() => new Date()),
-  });
+  };
+}
+
+/** Starts the poll that delivers the updater's alerts and checks for updates; returns the loop (`updateNow`, `retryRefused`) and its stop. */
+export function startUpdates(d: Deps) {
+  const loop = createUpdateLoop(loopDeps(d));
   return { loop, ...startUpdateLoop(loop) };
+}
+
+/**
+ * The owner's Retry on a refused update (Settings › Updates and the refusal's notice): re-runs the exact release and manifest
+ * the reviewer refused through the review again, as the owner's own request, whatever the hour and with auto-updates off.
+ */
+export function retryRefusedUpdate(d: Deps): (manifestSha256?: string) => Promise<string> {
+  return (manifestSha256?: string) => createUpdateLoop(loopDeps(d)).retryRefused(manifestSha256);
+}
+
+type Refused = { release: string; manifestSha256: string; reason: string; at: Date };
+/** The update loop's owner entry points for the Board: Update now, Retry, and the refusal Retry offers. */
+export function ownerUpdates(d: Deps): { updateNow(): Promise<string>; retryRefused(manifestSha256?: string): Promise<string>; refused(): Promise<Refused | undefined> } {
+  return {
+    updateNow: () => createUpdateLoop(loopDeps(d)).updateNow(),
+    retryRefused: (manifestSha256?: string) => createUpdateLoop(loopDeps(d)).retryRefused(manifestSha256),
+    refused: () => refusedUpdate(d),
+  };
+}
+
+/** The newest refused update, for the Settings page's Retry control: its release, why it was refused, and its manifest digest (the Retry names it), or nothing. A refusal the running release already superseded is not offered. */
+export async function refusedUpdate(d: Pick<Deps, "store" | "ws" | "client">): Promise<Refused | undefined> {
+  const r = await updateRefusals(d.store, d.ws).latest();
+  if (!r) return undefined;
+  const s = await d.client.state();
+  if (s.running && compareCore(r.release, s.running) <= 0) return undefined;
+  return { release: r.release, manifestSha256: r.manifestSha256, reason: r.reason, at: r.at };
 }

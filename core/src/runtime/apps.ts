@@ -71,6 +71,8 @@ export const Decl = z.object({
 export type Decl = z.infer<typeof Decl>;
 const DEFAULT_LIMITS = { memoryMb: 512, cpus: 1, pids: 256 };
 export const DEFAULT_GRACE_S = 60;
+// How long the health tick waits for one app's launcher status before it reads that app as unknown.
+const HEALTH_LOOK_MS = 8_000;
 // How long a start may take (an image pull included) and still replace the running generation: the launcher refuses a
 // later cutover (`startBy`), and the caller's own deadline (`cutover_by`) shortens it, so the deploy call always
 // outlives its start and can still judge, route and roll back. The wait covers the launcher's stop and run after it.
@@ -161,6 +163,27 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     });
   });
   add("apps.status", App, async (call, a) => (await live(call, a.name), d.port.status(a.name)));
+  // The periodic health tick's read: every enabled app's launcher status, for no agent (the module's own tick). A launcher that
+  // cannot answer (Docker down, the socket gone) is the platform's fault, not the app's: it comes back as `fault`, never as an unhealthy app.
+  add("apps.health", z.strictObject({}), async () => {
+    const { rows } = await d.store.pool.query(
+      `select a.name, a.decl from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
+       where a.workspace_id = $1 and a.enabled order by a.name`,
+      [d.ws],
+    );
+    return Promise.all(
+      rows.map(async (r) => {
+        const decl = Decl.safeParse(r.decl);
+        const probe = { name: String(r.name), grace_sec: (decl.success ? decl.data.health?.grace_sec : undefined) ?? DEFAULT_GRACE_S, liveness: !(decl.success && decl.data.health?.url) };
+        try {
+          // One app's stalled launcher request never holds the others' looks (nor the tick's other work) past its own bound.
+          return { ...probe, status: await Promise.race([d.port.status(probe.name), new Promise<never>((_, reject) => void setTimeout(() => reject(new Error(`the launcher did not answer in ${HEALTH_LOOK_MS / 1000} s`)), HEALTH_LOOK_MS).unref())]) };
+        } catch (err) {
+          return { ...probe, fault: (err instanceof Error ? err.message : String(err)).slice(0, 300) };
+        }
+      }),
+    );
+  });
   add("apps.logs", App, async (call, a) => (await live(call, a.name), { log: await d.port.logs(a.name) }));
   // The app's image built from its repository at `sha` (default: its branch's head). A build still running after `wait_s`
   // answers `building` with the commit; it carries on, and asking again joins it.
@@ -309,7 +332,9 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
   });
   // Any agent may look at an app it was granted a viewing tool for (the kernel checked that grant); an app's own call only
   // at itself. The app must be enabled and routed. Answers the caller's key.
-  const viewer = async (call: LiveCall, name: string) => {
+  // `gen`: a candidate generation the launcher runs but the gate does not route yet (a deploy's checks run before the route): it is
+  // reached directly at the address the launcher reports, and only while it is the generation running now.
+  const viewer = async (call: LiveCall, name: string, gen?: number) => {
     const who = await callerOf(call);
     if (who.app !== undefined && who.app !== name) throw new HostRefused(`app ${who.app} looks only at itself, not at app ${name}`);
     const { rows } = await d.store.pool.query(
@@ -318,13 +343,19 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
       [d.ws, name],
     );
     if (!rows[0]) throw new HostRefused(`no enabled app ${name}: app_list names them`);
-    return { key: who.key, decl: Decl.extend({ expose: z.boolean().optional(), api: z.object({ paths: z.array(z.string()) }).optional(), checks: z.object({ render: z.array(z.string()).optional(), agent: z.array(z.string()).optional() }).optional() }).parse(rows[0].decl), address: z.string().nullable().parse(rows[0].address) };
+    const candidate = gen === undefined ? undefined : await d.port.status(name);
+    const mine = candidate && candidate.gen === gen && candidate.state === "running" ? candidate : undefined;
+    const address = gen === undefined ? z.string().nullable().parse(rows[0].address) : (mine?.address ?? null);
+    return { status: gen === undefined ? undefined : (mine ?? null), key: who.key, decl: Decl.extend({ expose: z.boolean().optional(), api: z.object({ paths: z.array(z.string()) }).optional(), checks: z.object({ render: z.array(z.string()).optional(), agent: z.array(z.string()).optional() }).optional() }).parse(rows[0].decl), address };
   };
   // What a page check plans from: whether the app runs healthy, where its health answers, whether people open it, its agent API's paths.
-  add("apps.facts", App, async (call, a) => {
-    const v = await viewer(call, a.name);
-    const s = await d.port.status(a.name);
-    return { name: a.name, agent_declared: v.decl.checks?.agent !== undefined, renders: d.jobs !== undefined && d.renderImage !== undefined, running: v.address !== null, healthy: s?.healthy === true, state: s?.state ?? null, health_path: v.decl.health?.url ? healthOf(v.decl).health : null, expose: v.decl.expose === true, api_paths: v.decl.api?.paths ?? [], render_paths: v.decl.checks?.render ?? null };
+  add("apps.facts", z.strictObject({ name: NAME, gen: z.number().int().positive().optional() }), async (call, a) => {
+    const v = await viewer(call, a.name, a.gen);
+    // One read of the generation: for a candidate, the same status says whether it runs and whether it is healthy.
+    const s = v.status !== undefined ? v.status : await d.port.status(a.name);
+    // An app the owner gave a shared hostname is opened by people as an exposed one is: the gate serves it from core.app_access.
+    const shared = (await d.store.pool.query("select 1 from core.app_access where workspace_id = $1 and app = $2 and host is not null", [d.ws, a.name])).rows.length > 0;
+    return { name: a.name, agent_declared: v.decl.checks?.agent !== undefined, renders: d.jobs !== undefined && d.renderImage !== undefined, running: v.address !== null, healthy: s?.healthy === true, state: s?.state ?? null, health_path: v.decl.health?.url ? healthOf(v.decl).health : null, expose: v.decl.expose === true || shared, api_paths: v.decl.api?.paths ?? [], render_paths: v.decl.checks?.render ?? null };
   });
   // One page render (or page probe) in the computer image: the module's script on the app's own network, signed in as a
   // member that may only read, or on the boxes network for a public web page. The kernel decides the network and the
@@ -374,7 +405,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     input: z.record(z.string(), z.unknown()),
     timeout_s: z.number().int().min(5).max(120),
     wait_until: z.number().int().positive().optional(),
-    target: z.union([z.strictObject({ app: NAME, path: z.string().max(2000) }), z.strictObject({ url: z.string() })]),
+    target: z.union([z.strictObject({ app: NAME, path: z.string().max(2000), gen: z.number().int().positive().optional() }), z.strictObject({ url: z.string() })]),
   });
   add("apps.render", Render, async (call, a) => {
     if (!d.jobs || !d.renderImage) throw new HostRefused("this install renders no pages: it has no computer image");
@@ -387,7 +418,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
           throw new HostRefused(e instanceof Error ? e.message : String(e));
         }
       })();
-      const v = await viewer(call, a.target.app);
+      const v = await viewer(call, a.target.app, a.target.gen);
       if (!v.address) throw new HostRefused(`app ${a.target.app} isn't running: deploy or restart it first`);
       const origin = `http://${v.address}`;
       at = { url: `${origin}${path}`, origin, network: { app: a.target.app }, as: { app: a.target.app, key: v.key } };

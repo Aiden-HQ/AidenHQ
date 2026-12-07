@@ -1,6 +1,7 @@
 import { defineModule } from "@aidenhq/core-sdk";
 import { deploy, list, logs, restart, rollback, show } from "./deploy.ts";
 import { dataDeclared, dataTools } from "./data.ts";
+import { appIncident } from "./incidents.ts";
 import { appCheck, appView, pageCanary, webView } from "./render.ts";
 
 export default defineModule({
@@ -16,6 +17,7 @@ export default defineModule({
       app_deploy: (input, ctx) => deploy(input, ctx),
       app_restart: (input, ctx) => restart(input, ctx),
       app_rollback: (input, ctx) => rollback(input, ctx),
+      app_incident: (input, ctx) => appIncident(input, ctx),
       ...dataTools,
     },
   },

@@ -44,9 +44,11 @@ export { log as logRole, lockRole, setDefault, setRole } from "./app-roles.ts";
 export { accountEmail, canaryApp, checkTestSession, endTestSession, mintTestSession, TestUser, testUserOf, type TestMode } from "./test-sessions.ts";
 export { AppIdentity, MyApps, appUrl, appUrls, createGate, gateSecret, gateTable, identityKeys, whoIs, myAppsFor, GATE_HEADER, type Gate, type GateDeps, type GateTable } from "./gate.ts";
 export { connectionDir, credentialStore, type Credential, type CredentialStore } from "./credentials.ts";
+export { createExecutor } from "./executor.ts";
 export type { AppMint, AppMints, GithubAppId } from "./app-account.ts";
 export { planNeed } from "./app-account.ts";
-export { canRefresh, StoredToken } from "./oauth.ts";
+export { checkPlan } from "./render-check.ts";
+export { canRefresh, refresh, SignInError, SignInUnavailable, StoredToken } from "./oauth.ts";
 export { hostMatches, type Credentials } from "./host-api.ts";
 export { createMcp, type Mcp, type McpOutcome } from "./mcp.ts";
 export type { Vault } from "./moddb.ts";
@@ -61,7 +63,7 @@ export { browse, fetchListed, fetchLocal, fetchThirdParty, libraryListings, list
 export { bwrapSandbox, detectSandbox, devSandbox, isolatedRunner, type IsolatedRun, type Sandbox } from "./sandbox.ts";
 export { coincide, describeCron, isRefusal as isScheduleRefusal, parseSchedule } from "./schedule.ts";
 export { asEnv, moduleServices, ownServiceUrl, SERVICE_CORE_SETTINGS, serviceSettings } from "./services.ts";
-export { mountSignin, type Signin } from "./signin.ts";
+export { mountSignin, signins, type Signin } from "./signin.ts";
 export { PAIR_CODE_MS, type Pairing } from "./pairing.ts";
 export { exportTree, shareFns, type Exported, type Finding, type MarketplaceHeads, type RepoTrees, type Sensitive } from "./share.ts";
 export { reportModuleStatus, reportNeed, reportStatus, STATUS_COLS, StatusRow, type Status, type StatusReport } from "./status.ts";
@@ -569,11 +571,12 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       const name = String(r.name);
       if (!(await creds.accounts(name)).length) continue;
       const fits = !(await creds.unbound(name));
+      const changed = !fits && (await creds.appChanged(name));
       // Checked again under the row's lock: a sign-in or sign-out that finished meanwhile stands.
       await store.tx(async (tx) => {
         const now = await tx.query("select status, unbound from core.connections where workspace_id = $1 and name = $2 for update", [o.ws, name]);
         const row = now.rows[0];
-        if (row?.status === "connected" && !fits) await reportStatus(tx, o.ws, name, { status: "needs_connect", unbound: true });
+        if (row?.status === "connected" && !fits) await reportStatus(tx, o.ws, name, { status: "needs_connect", unbound: true, ...(changed ? { problem: `Your ${registry.ownerOf(name)?.manifest.connections?.[name]?.title ?? registry.ownerOf(name)?.manifest.title ?? name} app changed since it was connected: Connect again` } : {}) });
         else if (row?.status === "needs_connect" && row.unbound === true && fits) await reportStatus(tx, o.ws, name, { status: "connected" });
       });
     }
@@ -723,6 +726,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       if (value) await creds.put(connection, "default", { access_token: value });
       else for (const a of await creds.accounts(connection)) await creds.remove(connection, a.account);
     }
+    // A sign-in client's id may be what the saved accounts were granted to.
+    await reconcileBindings();
     return { ok: true };
   };
   const asideOf = (module: string, name: string) => `secrets-aside/${module}/${name}`;

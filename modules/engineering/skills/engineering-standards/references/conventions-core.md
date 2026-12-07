@@ -91,7 +91,7 @@ cite them) for any change under `core/`.
   re-reads the write row, recomputes its digest, checks a signing tool's field against the signature recorded at
   intent (`core.writes.signed`), then sends exactly the stored request with the row's own connection and account. Once a
   request may have left, only a documented no-effect rejection (a 401 or 403, a JSON-RPC parameter error, the
-  connection's `no_effect`) is `failed`; anything else is `unknown`, and a re-created MCP session never replays a write.
+  connection's `no_effect`, or a plan request's `expect` read-back that proves the write left nothing) is `failed`; anything else is `unknown`, and a re-created MCP session never replays a write.
   A module's own write tool is recorded with a kernel receipt (`core.module_receipts`), which proves it after a restart.
   Enforced by: `core/test/flows/executor.test.ts`, `core/test/flows/executor-http.test.ts`, `core/test/restart/hung-worker.test.ts`.
 - **[R:core.sends-declared]** Every write and destructive tool declares exactly one send: `signs` (the field the kernel

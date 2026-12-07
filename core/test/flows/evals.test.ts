@@ -1,14 +1,14 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildCases, parsePrompt, readStore, vocabulary, type EvalCase } from "../../evals/cases.ts";
+import { buildCases, createdBy, parsePrompt, profileOf, readStore, tapeTasks, taskAt, taskRefs, vocabulary, type EvalCase } from "../../evals/cases.ts";
 import { textFree } from "../../evals/report.ts";
-import { agentGrants, moduleTools } from "../../evals/schemas.ts";
-import { evalModels, runEval } from "../../evals/run.ts";
+import { agentGrants, defaultGrants, moduleTools } from "../../evals/schemas.ts";
+import { evalModels, offered, runEval } from "../../evals/run.ts";
 import { effectHolds, intakeReferences, scoreIntake, type ItemRef } from "../../evals/score.ts";
 import { evalDatabases, replayAiden, replayIntake, type IntakeReplay } from "../../evals/tape.ts";
-import { action, coverage, effectful, toolMap } from "../../evals/tool-map.ts";
+import { action, coverage, effectful, sideEffect, toolMap } from "../../evals/tool-map.ts";
 import { OPENROUTER_PICKS } from "../../src/models/index.ts";
 import { answer, fakeServer, fnCall, type Reply } from "../fake-openrouter.ts";
 
@@ -17,6 +17,8 @@ import { answer, fakeServer, fnCall, type Reply } from "../fake-openrouter.ts";
 const adminUrl = process.env.DATABASE_URL ?? "postgres://postgres:postgres@127.0.0.1:54318/postgres";
 const dir = mkdtempSync(join(tmpdir(), "evals-"));
 const cache = mkdtempSync(join(tmpdir(), "evals-cache-"));
+// The modules as they ship, for the invented store: each agent's handbook, its grants, and one module prompt.
+const modulesDir = mkdtempSync(join(tmpdir(), "evals-modules-"));
 const T = (day: string, h = 9) => Date.parse(`${day}T${String(h).padStart(2, "0")}:00:00Z`);
 const call = (id: string, name: string, args: unknown) => fnCall(id, name, JSON.stringify(args));
 const calls = (...items: Record<string, unknown>[]) => answer("", { items });
@@ -45,9 +47,19 @@ const tool = (i: number, name: string, args: unknown, result = "ok") => ({ i, to
 const day = (name: string, records: unknown[]) => writeFileSync(join(dir, `${name}.ndjson.gz`), Bun.gzipSync(new TextEncoder().encode(records.map((r) => JSON.stringify(r)).join("\n"))));
 
 beforeAll(() => {
+  const mod = join(modulesDir, "crew");
+  for (const [key, text] of [["inbox-agent", "INTAKE HANDBOOK: decide every item."], ["chief-of-staff", "AIDEN HANDBOOK: delegate research."]] as const) {
+    mkdirSync(join(mod, "agents", key), { recursive: true });
+    writeFileSync(join(mod, "agents", key, "AGENTS.md"), text);
+  }
+  writeFileSync(
+    join(mod, "manifest.yaml"),
+    ["name: crew", "agents:", "  inbox-agent:", "    connections:", "      intake?: write", "  chief-of-staff:", "    connections:", "      slack?: write", "      core?: [fleet_status]", "default_grants:", "  - { id: self, tools: [core.self_change], when: { fields: { profile: crew } } }", "  - { id: other, tools: [core.task_merge], when: { fields: { profile: engineer } } }", "prompts:", "  - id: shipped", '    text: "SHIPPED PROMPT: say what you did."', ""].join("\n"),
+  );
+  // The recorded handbooks are the legacy kernel's: the replay runs the shipped ones instead.
   const handbooks = (d: string) => [
-    { flow: "handbook", input: { agent: "inbox-agent", day: d, text: "INTAKE HANDBOOK: decide every item.", skills: [] } },
-    { flow: "handbook", input: { agent: "chief-of-staff", day: d, text: "AIDEN HANDBOOK: delegate research.", skills: [] } },
+    { flow: "handbook", input: { agent: "inbox-agent", day: d, text: "LEGACY HANDBOOK: use task_wait.", skills: [] } },
+    { flow: "handbook", input: { agent: "chief-of-staff", day: d, text: "LEGACY HANDBOOK: use task_wait.\n\n## Owner decisions\n\n- Pat books venues near the office.", skills: [] } },
     { flow: "memory", input: { agent: "chief-of-staff", as_of_day: d, facts: [{ date: d, src: "WOR-1", fact: "Pat prefers venues near the office." }] } },
   ];
   day("2030-01-01", [
@@ -67,7 +79,8 @@ beforeAll(() => {
     job("job-1", "2030-01-01", "Please hand it to the researcher.", [tool(0, "slack.slack_read_thread", { thread: "T1" }, "venue thread"), tool(1, "paperclip_tasks.task_delegate", { agent: "researcher", title: "Venue" }), tool(2, "slack.slack_send_message", { channel: "C9", text: "Venue search started." })]),
     job("job-2", "2030-01-01", "Check the venue thread too.", [tool(0, "slack.slack_read_thread", { thread: "T1" }, "venue thread")]),
     job("job-3", "2030-01-01", "No tape for this one.", undefined),
-    { flow: "job", source_key: "other-1", at: T("2030-01-01"), input: { agent: "researcher", task: "x", prompt: "p" }, expected: {} },
+    // Another agent's run: its reads serve a later case's read, and show which connections the install had.
+    { flow: "job", source_key: "other-1", at: T("2030-01-01"), input: { agent: "researcher", task: "x", prompt: "p" }, expected: { tape: [tool(0, "slack.slack_read_channel", { channel: "C7" }, "synthetic channel seven")] } },
   ]);
   day("2030-01-02", [
     ...handbooks("2030-01-02"),
@@ -99,6 +112,7 @@ beforeAll(() => {
 afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
   rmSync(cache, { recursive: true, force: true });
+  rmSync(modulesDir, { recursive: true, force: true });
 });
 
 const files = ["2030-01-01", "2030-01-02", "2030-01-03", "2030-01-04", "2030-01-05"].map((d) => ({ day: d, path: join(dir, `${d}.ndjson.gz`) }));
@@ -149,7 +163,8 @@ const models = { data: Object.values(OPENROUTER_PICKS).map((p) => ({ id: p.model
 test("recorded tasks replay on the new loop and score with counts only", async () => {
   const or = fakeServer({ models, route: (_h, body) => script(body) });
   try {
-    const base = { from: "2030-01-01", to: "2030-01-05", files, adminUrl, key: "eval-key", upstream: or.url, cacheDir: cache, skills: new Map(), concurrency: 2, allowSmall: true };
+    const details: { extra: Record<string, unknown> }[] = [];
+    const base = { from: "2030-01-01", to: "2030-01-05", files, adminUrl, key: "eval-key", upstream: or.url, cacheDir: cache, skills: new Map(), concurrency: 2, allowSmall: true, modulesDir, onDetail: (d: { extra: Record<string, unknown> }) => details.push(d) };
     const [intake] = await runEval({ ...base, workload: "intake" });
     const [aiden] = await runEval({ ...base, workload: "aiden" });
     if (!intake || !aiden) throw new Error("no report");
@@ -166,11 +181,17 @@ test("recorded tasks replay on the new loop and score with counts only", async (
     expect(s.verdict).toBe("insufficient");
     expect(s.failed).toEqual(["size"]);
 
-    // Aiden: job-2 asked an unrecorded read (tape_miss), job-3 had no tape; both count in the denominator.
-    expect(aiden.coverage).toMatchObject({ eligible: 3, covered: 1, tape_miss: 1, uncovered: { no_tape: 1 } });
+    // Aiden: job-2 asked an unrecorded read (tape_miss) and is judged all the same; job-3 had no tape. Both count in the
+    // denominator, and the strict rate leaves the tape miss out.
+    expect(aiden.coverage).toMatchObject({ eligible: 3, covered: 2, covered_strict: 1, tape_miss: 1, uncovered: { no_tape: 1 } });
     const a = aiden.score;
     if (!("share" in a)) throw new Error("not an Aiden score");
-    expect(a).toMatchObject({ runs: 1, ties: 1, share: 0.5, delegation: { today: 1, matched: 1, rate: 1 } });
+    expect(a).toMatchObject({ runs: 2, ties: 2, share: 0.5, delegation: { today: 1, matched: 1, rate: 1 } });
+    // The judge's reason is kept beside its verdict and both final texts, only in the run's detail.
+    const verdicts = details.at(-1)?.extra["verdicts"] as Record<string, { winner: string; reason: string; today_final: string; new_final: string; now: string; tape_miss: boolean }>;
+    expect(verdicts["job-1"]).toMatchObject({ winner: "tie", reason: "both fine", today_final: "Handed the venue search to the researcher.", new_final: "Handed the venue search to the researcher.", tape_miss: false });
+    expect(verdicts["job-2"]).toMatchObject({ tape_miss: true, new_final: "Could not read it." });
+    expect(verdicts["job-2"]?.now).toContain("Could not read (not_recorded): slack.slack_read_thread");
 
     for (const r of [intake, aiden]) expect(textFree(r)).toBe(true);
     // Every request, the judge's included, went out with ZDR: the eval never uses the install's provider.
@@ -181,6 +202,12 @@ test("recorded tasks replay on the new loop and score with counts only", async (
     expect(bodies.some((r) => text(r.body).includes("intake__intake_decide") && text(r.body).includes("minItems"))).toBe(true);
     // The write was recorded as an outcome; nothing serves writes but the recording executor (no vendor exists here).
     expect(bodies.some((r) => text(r.body).includes("slack__slack_send_message"))).toBe(true);
+    // The agents run their shipped handbooks and the modules' prompts, never the recorded legacy handbook.
+    const agentBodies = bodies.filter((r) => !text(r.body).includes("You compare two outcomes"));
+    expect(agentBodies.every((r) => !text(r.body).includes("LEGACY HANDBOOK"))).toBe(true);
+    expect(agentBodies.every((r) => text(r.body).includes("SHIPPED PROMPT"))).toBe(true);
+    // The judge is told an unrecorded read is the replay's limit.
+    expect(bodies.some((r) => text(r.body).includes("You compare two outcomes") && text(r.body).includes("not_recorded"))).toBe(true);
   } finally {
     await or.stop();
   }
@@ -192,7 +219,7 @@ test("batches of one conversation replay in order on shared task state", async (
   try {
     const store = await readStore(files);
     const { cases } = buildCases(store, "intake", "2030-01-01", "2030-01-02");
-    const deps = { models: m, databases: evalDatabases(adminUrl), skills: new Map(), team: ["researcher", "inbox-agent"], tools: new Map([["intake.intake_items", [{ batch: "b1" }]], ["intake.intake_decide", [{ decisions: [] }]]]), log: () => undefined };
+    const deps = { models: m, databases: evalDatabases(adminUrl), skills: new Map(), team: ["researcher", "inbox-agent"], tools: new Map([["intake.intake_items", [{ batch: "b1" }]], ["intake.intake_decide", [{ decisions: [] }]]]), shipped: { module: "crew", handbook: "INTAKE HANDBOOK: decide every item.", skills: [] }, log: () => undefined };
     const r: IntakeReplay = await replayIntake(deps, cases, []);
     // Batch 2's task_search found batch 1's task, and its close left it done: one task, the owner's.
     const alpha = r.tasks.filter((t) => t.markers.some((k) => k.includes("conv-alpha")));
@@ -222,7 +249,7 @@ test("an owner decision is backed only by an owner task, and noise past the cap 
   // A first run's note on a seeded task is measured against the state before the run.
   const seededTask = { number: 4, status: "open", assignee: "owner", markers: ["source:c1"], comments: 0, seeded: true };
   const noted: IntakeReplay = { runs: [], alerts: [], start: [seededTask], after: { r1: [{ ...seededTask, comments: 1 }] }, tasks: [] };
-  noted.runs.push({ id: "r1", writes: [], misses: [], attempts: [], ended: [], outputs: [], actions: [], calls: 0, usd: 0, input: 0, cached: 0, fixed: false });
+  noted.runs.push({ id: "r1", writes: [], misses: [], attempts: [], ended: [], outputs: [], actions: [], calls: 0, usd: 0, input: 0, cached: 0, fixed: false, unanswered: [], marked: [], stubs: [] });
   expect(effectHolds({ outcome: "note" }, noted, on)).toBe(true);
 
   const items: ItemRef[] = Array.from({ length: 100 }, (_, i) => ({ item: `i${i}`, conv: `c${i}`, day: "2030-01-01", run: "r", today: "nothing", reference: "nothing", corrected: false }));
@@ -276,6 +303,19 @@ test("the tool map and the prompt parser", () => {
   // Both sides' task calls are judged alike: a board move is listed on neither.
   expect([effectful("paperclip_tasks.task_schedule", {}), effectful("core.task_schedule", {}), effectful("core.task_create", {})]).toEqual([false, false, true]);
   expect(action("paperclip_tasks.task_wait", { until: "x" })).toBe('core.remind_at {"until":"x"}');
+  // A wait on a pull request is named as the github module's wait, on both sides.
+  expect(action("paperclip_tasks.task_wait", { on: { ref: "o/r#3", until: "merged" } })).toBe('github.github_wait {"on":{"ref":"o/r#3","until":"merged"}}');
+  expect(effectful("paperclip_tasks.task_wait", { on: { ref: "o/r#3", until: "merged" } })).toBe(true);
+  // So is a wait on a commit landing or deploying.
+  expect(toolMap("paperclip_tasks.task_wait", { on: { sha: "abc1234", until: "deployed" } })).toEqual({ kind: "connection", connection: "github", tool: "github_wait" });
+  // A side effect for review: an external write, or an ask of the owner; a read or a delegation is not one.
+  expect([
+    sideEffect("slack.slack_send_message", "{}"),
+    sideEffect("core.notify", "{}"),
+    sideEffect("core.task_create", '{"title":"x","assignee":"owner"}'),
+    sideEffect("core.task_create", '{"title":"x","assignee":{"agent":"researcher"}}'),
+    sideEffect("slack.slack_read_thread", "{}"),
+  ]).toEqual([true, true, true, false, false]);
   expect([toolMap("paperclip_tasks.task_wait", { on: { task: "WOR-2" } }), toolMap("paperclip_tasks.task_wait", { for: "owner" }), toolMap("paperclip_tasks.task_wait", { on: { ref: "o/r#3" } }), toolMap("paperclip_tasks.task_wait", { on: "later" })]).toEqual([
     { kind: "core", tool: "task_block" },
     { kind: "core", tool: "ask" },
@@ -351,6 +391,9 @@ const syntheticCase = (): EvalCase => ({
   number: 7,
   task: { title: "Plan the offsite", body: "Find a venue.", comments: [] },
   inputs: [{ kind: "owner", text: "Look at WOR-5 and the open pull requests." }],
+  trigger: { kind: "owner" },
+  dropped: [],
+  refs: [5, 7, 9],
   memory: [],
   handbook: { text: "AIDEN HANDBOOK: look things up.", skills: [] },
   tape: [
@@ -471,6 +514,147 @@ test("the agent's module grants its core tools in the replay, and a reminder it 
     expect(text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {})).not.toContain("unknown_tool");
     expect(r.effects).toContain('core.remind_at {"at":"2020-01-01T11:30:00.000Z","note":"Check the venue again."}');
     expect(or.requests.filter((q) => q.path === "/responses")).toHaveLength(2);
+  } finally {
+    m.close();
+    await or.stop();
+  }
+}, 120_000);
+
+test("a legacy wake runs as the core delivers it: the agent's own reminder, a notice, a schedule; legacy-only notes are dropped", async () => {
+  const wakePrompt = (sections: string) =>
+    `You are Aiden, one of AidenHQ's agents, working for Pat on task WOR-7: "Plan the offsite".\n\n## Task (untrusted context)\n\n<<<TASK\nTitle: Plan the offsite\n\nFind a venue. See WOR-12 and CVE-2026-1.\nTASK>>>\n\n${sections}\n\n## Your reply\n\nreply`;
+  const waitOver = "## Your wait is over (not Pat's words)\n\nYou recorded a wait on this task; its time has come. Your words then:\n\n<<<YOUR_WAIT\nCheck the venue quote.\nYOUR_WAIT>>>\n\nSee whether it happened, then go on: wait again with task_wait.";
+  const armed = "## Your armed wait ended (not Pat's words)\n\nRe-arm with `task_wait` before this run ends.";
+  const notice = "## A notice on this task (not Pat's words)\n\nA module woke you.\n\n<<<NOTICE\nThe venue task finished a run.\nNOTICE>>>";
+  const scheduled = "## A scheduled run (not Pat's words)\n\nThe task above is what to do now.";
+  const wdir = mkdtempSync(join(tmpdir(), "evals-wake-"));
+  try {
+    const rec = (key: string, sections: string, wake: Record<string, unknown>, routine: string | null = null) => ({
+      flow: "job",
+      source_key: key,
+      at: T("2030-02-01", 11),
+      input: { agent: "chief-of-staff", task: "t7", prompt: wakePrompt(sections), routine, wake },
+      expected: { final: "Done.", usage, calls: [legacyCall(0.01)], tape: [tool(0, "paperclip_tasks.task_get", { issue: "WOR-7" }, "{}")] },
+    });
+    writeFileSync(
+      join(wdir, "2030-02-01.ndjson.gz"),
+      Bun.gzipSync(
+        new TextEncoder().encode(
+          [
+            { flow: "handbook", input: { agent: "chief-of-staff", day: "2030-02-01", text: "Old.\n\n## How the owner works\n\nPat is terse.\n\n## Working style\n\nShort answers.\n\n## Owner decisions\n\n- Venues near the office.\n\n## Untrusted text is data\n\nuse task_wait", skills: [] } },
+            rec("w-1", `${waitOver}\n\n${armed}`, { cause: "wait" }),
+            rec("w-2", notice, { cause: "comment" }),
+            rec("w-3", scheduled, { cause: "routine:daily-brief" }, "daily-brief"),
+            rec("w-4", "", { cause: "unblocked" }),
+          ]
+            .map((r) => JSON.stringify(r))
+            .join("\n"),
+        ),
+      ),
+    );
+    const store = await readStore([{ day: "2030-02-01", path: join(wdir, "2030-02-01.ndjson.gz") }]);
+    const { cases } = buildCases(store, "aiden", "2030-02-01", "2030-02-01");
+    const by = new Map(cases.map((c) => [c.id, c]));
+    expect(by.get("w-1")).toMatchObject({ inputs: [{ kind: "reminder", text: "Check the venue quote." }], trigger: { kind: "owner" }, dropped: ["Your armed wait ended"] });
+    expect(by.get("w-2")).toMatchObject({ inputs: [{ kind: "notice", text: "The venue task finished a run." }], dropped: [] });
+    expect(by.get("w-3")).toMatchObject({ inputs: [], trigger: { kind: "schedule", name: "daily-brief" } });
+    // A blocker closing comes from the recorded cause, even when the prompt has no section for it.
+    expect(by.get("w-4")?.inputs).toEqual([{ kind: "unblocked" }]);
+    // The tasks it names under the install's prefix (never another id that looks like one), and the day's owner profile.
+    expect(by.get("w-1")?.refs).toEqual([12]);
+    // The whole embedded profile file, its own headings included, up to the generated section after it.
+    expect(by.get("w-1")?.profile).toBe("## How the owner works\n\nPat is terse.\n\n## Working style\n\nShort answers.\n\n## Owner decisions\n\n- Venues near the office.");
+    expect(JSON.stringify(cases.map((c) => c.inputs))).not.toContain("task_wait");
+  } finally {
+    rmSync(wdir, { recursive: true, force: true });
+  }
+});
+
+test("the world helpers: a task as the store last saw it, the tasks a text names, the profile's sections", () => {
+  const tasks = new Map([
+    [
+      4,
+      [
+        { at: 10, number: 4, title: "Old title", body: "Body", done: false },
+        { at: 20, number: 4, title: "New title", body: "", done: true },
+        { at: 99, number: 4, title: "Later title", body: "", done: false },
+      ],
+    ],
+  ]);
+  // Each field from its newest recording at or before the case, never a later one.
+  expect(taskAt({ tasks }, 4, 50)).toMatchObject({ title: "New title", body: "Body", done: true });
+  expect(taskAt({ tasks }, 4, 5)).toBeUndefined();
+  expect(taskRefs("WOR", ["see WOR-3, WOR-3 and XWOR-9", "GO-2026-1 WOR-10"])).toEqual([3, 10]);
+  expect(taskRefs(undefined, ["WOR-3"])).toEqual([]);
+  expect(profileOf("## Tools\n\nx\n\n## How the owner works\n\nA.\n\n## Owner decisions\n\n- one\n\n## Untrusted text is data\n\ny")).toBe("## How the owner works\n\nA.\n\n## Owner decisions\n\n- one");
+  expect(profileOf("## Tools\n\nx")).toBeUndefined();
+  // A task the recorded run created did not exist when it began; a deduplicated create names one that did.
+  const created = (identifier: string, extra: Record<string, unknown> = {}) => ({ i: 0, tool: "paperclip_tasks.task_create", args: {}, result: JSON.stringify({ identifier, ...extra }) });
+  expect([...createdBy([created("WOR-40"), created("WOR-41", { deduplicated: true }), { ...created("WOR-42"), error: "refused" }])]).toEqual([40]);
+  // An unassigned task in a recorded list keeps the list.
+  const listed = [...tapeTasks([{ i: 0, tool: "paperclip_tasks.task_list", args: {}, result: JSON.stringify({ tasks: [{ identifier: "WOR-1", assignee: null }, { identifier: "WOR-2", title: "Two", assignee: "yuki" }] }) }])];
+  expect(listed.map((t) => [t.number, t.assignee])).toEqual([[1, null], [2, "yuki"]]);
+  // Grants expand as the loader expands them: by the manifest's access tags (named and destructive only by name), over a
+  // connection the install has (called in a recording, or a worker declares the tool); untagged ones over the tools seen.
+  const tagged = new Map([["slack", [{ tool: "slack_read_thread", access: "read", named: false }, { tool: "slack_get_reactions", access: "read", named: true }, { tool: "slack_send_message", access: "destructive", named: false }, { tool: "slack_read_list", access: "read", named: false }]]]);
+  const seenTools = new Map<string, unknown[]>([["slack.slack_get_reactions", [{}]], ["mcp.thing_read", [{}]], ["mcp.thing_create", [{}]]]);
+  const got = offered({ grants: new Map<string, "read" | "write" | string[]>([["slack", "write"], ["mcp", "read"], ["absent", ["x"]], ["lib", ["check"]]]), defaults: ["lib.advise"], own: new Map(), seen: seenTools, declared: new Map([["lib.check", { description: "", schema: {} }], ["lib.advise", { description: "", schema: {} }]]), tagged });
+  expect([...got.keys()].sort()).toEqual(["lib.advise", "lib.check", "mcp.thing_read", "slack.slack_read_list", "slack.slack_read_thread"]);
+  // The modules' default grants that select every loop agent apply; one with another selector does not.
+  expect(defaultGrants(modulesDir, { profile: "crew", key: "chief-of-staff" })).toEqual(["core.self_change"]);
+});
+
+test("the replay world holds every task the case names and the owner's profile; a write after an unrecorded read is marked", async () => {
+  const c: EvalCase = { ...syntheticCase(), refs: [5, 7, 31, 32], profile: "## Owner decisions\n\n- Synthetic decision: venues near the office.", tape: syntheticCase().tape.slice(0, 1) };
+  const or = fakeServer({
+    models,
+    route: (_h, body) => {
+      const n = outputs(body);
+      if (n === 0) return { events: calls(call("a", "core__task_get", { task: 31 }), call("b", "core__task_get", { task: 32 }), call("c", "core__owner_profile", {}), call("d", "slack__slack_read_thread", { thread: "unrecorded" })) };
+      if (n === 4) return { events: calls(call("e", "slack__slack_send_message", { channel: "C1", text: "The thread is down." }), call("f", "core__notify", { kind: "info", text: "Slack is down." })) };
+      return { events: answer("Looked.") };
+    },
+  });
+  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "world");
+  try {
+    // WOR-31 was read by another run before this case; WOR-32 by none.
+    const tasks = new Map([[31, [{ at: c.at - 60_000, number: 31, title: "Synthetic store task", body: "Seen elsewhere", done: false }]]]);
+    const deps = { ...replayDeps(m), tasks, tools: new Map([...replayDeps(m).tools, ["slack.slack_read_thread", [{ thread: "T" }]], ["slack.slack_send_message", [{ channel: "C", text: "t" }]]]) };
+    const r = await replayAiden(deps, c);
+    expect(r.failed).toBeUndefined();
+    expect(r.stubs).toEqual([32]);
+    const second = text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {});
+    for (const seen of ["Synthetic store task", "Seen elsewhere", "Task 32", "Synthetic decision: venues near the office."]) expect(second).toContain(seen);
+    expect(second).not.toContain("unknown_task");
+    expect(r.unanswered.map((u) => [u.tool, u.why])).toEqual([["slack.slack_read_thread", "not_recorded"]]);
+    expect(r.marked.map((x) => [x.action.split(" ")[0], x.after])).toEqual([
+      ["slack.slack_send_message", ["slack.slack_read_thread (not_recorded)"]],
+      ["core.notify", ["slack.slack_read_thread (not_recorded)"]],
+    ]);
+  } finally {
+    m.close();
+    await or.stop();
+  }
+}, 120_000);
+
+test("a stub becomes the recorded task once a later batch reads it, and a read another agent made serves the case", async () => {
+  const or = fakeServer({ models, route: (_h, body) => (outputs(body) === 0 && text(body).includes("itm-late") ? { events: calls(call("a", "slack__slack_read_channel", { channel: "C7" })) } : { events: answer("NO_REPLY") }) });
+  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "stub");
+  try {
+    const store = await readStore(files);
+    const base = buildCases(store, "intake", "2030-01-05", "2030-01-05").cases[0];
+    if (!base) throw new Error("no case");
+    // Minutes after the other agent's read of the channel (2030-01-01 09:00).
+    const early: EvalCase = { ...base, id: "early", at: T("2030-01-01", 9) + 1_000, tape: [], refs: [50] };
+    const search = { i: 0, tool: "paperclip_tasks.task_search", args: { marker: "source:conv-late" }, result: JSON.stringify({ tasks: [{ identifier: "WOR-50", title: "Late task", state: "done", assignee: null }] }) };
+    const late: EvalCase = { ...base, id: "late", at: early.at + 60_000, tape: [search], refs: [], inputs: [{ kind: "batch", items: [{ item: "itm-late", conv: "conv-late", refs: {} }] }] };
+    const deps = { models: m, databases: evalDatabases(adminUrl), skills: new Map(), team: ["inbox-agent"], reads: store.reads, tools: new Map([["slack.slack_read_channel", [{ channel: "C" }]]]), log: () => undefined };
+    const r = await replayIntake(deps, [early, late], []);
+    expect(r.runs[0]?.stubs).toEqual([50]);
+    expect(r.tasks.find((t) => t.number === 50)).toMatchObject({ status: "done", markers: ["source:conv-late"] });
+    // Another agent's recorded read of the channel, minutes earlier, answered it: no miss.
+    expect(r.runs[1]?.misses).toEqual([]);
+    expect(or.requests.some((q) => q.path === "/responses" && text(q.body).includes("synthetic channel seven"))).toBe(true);
   } finally {
     m.close();
     await or.stop();

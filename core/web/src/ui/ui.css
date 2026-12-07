@@ -1,5 +1,5 @@
 /* The board's components (ui/*.tsx), on the tokens in ui/tokens.css. Loaded once for the whole board (main.tsx).
-   A page adds only its own layout, in its own small file; the parts come from here. Catalogue: #/design. */
+   A page adds only its own layout, in its own small file; the parts come from here. */
 
 /* ------------------------------------------------------------ page */
 /* A page: fluid gutters, scrolls on its own, sections stacked. Never a fixed narrow column on a large screen. */

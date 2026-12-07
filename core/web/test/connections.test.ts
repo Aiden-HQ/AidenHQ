@@ -226,6 +226,37 @@ describe("Setup flow", () => {
     expect(el.querySelector(".setup-step h2")?.textContent).toContain("Make a Google app");
   });
 
+  it("a link that names the way (Aiden's chat walk-through) opens that way, not the first", async () => {
+    location.hash = "#/connections/setup/slack?flow=update";
+    const guide = {
+      module: "slack",
+      flows: [
+        { id: "create", label: "Create the app", steps: [{ id: "slack_config_token", kind: "paste", secret: "slack_config_token", title: "Make the app" }] },
+        { id: "update", label: "Update the app", steps: [{ id: "slack_config_token", kind: "paste", secret: "slack_config_token", title: "Update the app" }] },
+      ],
+    };
+    const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), { "GET /api/connections": () => list, "GET /api/connections/setup/slack": () => guide });
+    location.hash = "";
+    expect(el.querySelector(".setup-step h2")?.textContent).toContain("Update the app");
+  });
+
+  it("a flow link followed while the page is already open switches to that way", async () => {
+    const guide = {
+      module: "slack",
+      flows: [
+        { id: "create", label: "Create the app", steps: [{ id: "slack_config_token", kind: "paste", secret: "slack_config_token", title: "Make the app" }] },
+        { id: "update", label: "Update the app", steps: [{ id: "slack_config_token", kind: "paste", secret: "slack_config_token", title: "Update the app" }] },
+      ],
+    };
+    const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), { "GET /api/connections": () => list, "GET /api/connections/setup/slack": () => guide });
+    expect(el.querySelector(".setup-step h2")?.textContent).toContain("Make the app");
+    location.hash = "#/connections/setup/slack?flow=update";
+    await act(async () => void window.dispatchEvent(new Event("hashchange")));
+    await settle();
+    location.hash = "";
+    expect(el.querySelector(".setup-step h2")?.textContent).toContain("Update the app");
+  });
+
   it("titles a step by its id when the module wrote no title", async () => {
     const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), { "GET /api/connections": () => list, "GET /api/connections/setup/slack": () => ({ module: "slack", flows: [{ id: "bot", label: "Bot", steps: [{ id: "slack_config_token", kind: "paste", secret: "slack_config_token" }] }] }) });
     expect(el.querySelector(".setup-step h2")?.textContent).toContain("Slack config token");
@@ -329,5 +360,85 @@ describe("Connect dialog", () => {
     await settle();
     expect(tab.closed).toBe(true);
     expect(document.body.textContent).toContain("linear");
+  });
+});
+
+describe("Change access per account", () => {
+  it("each healthy account of a connection with access to choose offers Change access of its own", async () => {
+    const groups = [{ id: "post", label: "Post as you", scopes: ["chat:write"], on: false }];
+    const two = tile("slack", { state: "connected", label: "Connected", action: { kind: "reconnect", label: "Change access" } }, { title: "Slack", account: "a", accounts: [{ id: "a", label: "Acme", state: "ok", primary: true }, { id: "b", label: "Beta", state: "ok" }], signin: { id: "slack", mode: "redirect", offer: false, phone: false, groups, granted: {}, readOnly: false, many: true } });
+    const { el } = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), { "GET /api/connections": () => ({ ...list, tiles: [two] }) });
+    await act(async () => button(el, "Slack").click());
+    await settle();
+    const dlg = document.querySelector("dialog[aria-label=Slack]")!;
+    // The connection's own action, then one in each account's row.
+    const rows = [...dlg.querySelectorAll(".conn-lines li")].filter((li) => li.textContent?.includes("Change access"));
+    expect(rows).toHaveLength(2);
+  });
+});
+
+describe("Connect asks what the product may do", () => {
+  const groups = [
+    { id: "mail", label: "Read, draft and send your Outlook mail", scopes: ["Mail.ReadWrite", "Mail.Send"], on: true },
+    { id: "calendar_read", label: "Read your Outlook calendar", scopes: ["Calendars.Read"], on: false },
+  ];
+  const outlook = (extra: object = {}) => ({ id: "outlook", label: "Outlook", signin: { id: "outlook", mode: "redirect" as const, offer: true, phone: false, groups, granted: {}, readOnly: false, many: false, ...extra } });
+  const routes = { "POST /api/connections/outlook/connect": () => ({ url: "https://login.example/authorize" }) };
+
+  it("shows the groups (the recommended ones ticked), opens no tab until Continue, and sends exactly the ticked groups", async () => {
+    const opened: string[] = [];
+    stubGlobal("open", (url: string) => (opened.push(url), { opener: null, location: { href: "" }, close() {} }));
+    const { el, calls } = await mount(createElement(ConnectButton, { c: outlook() }), routes);
+    await act(async () => button(el, "Connect").click());
+    await settle();
+    const boxes = [...document.querySelectorAll<HTMLInputElement>("input[name=scope-group]")];
+    expect(boxes.map((b) => [b.value, b.checked])).toEqual([["mail", true], ["calendar_read", false]]);
+    expect(document.body.textContent).toContain("Read your Outlook calendar");
+    expect(opened).toEqual([]);
+    expect(calls.some((c) => c.path.endsWith("/connect"))).toBe(false);
+    await act(async () => boxes[1]!.click());
+    await act(async () => button(document.body, "Continue").click());
+    await settle();
+    expect(opened).toEqual(["about:blank"]);
+    expect(calls.find((c) => c.path === "/api/connections/outlook/connect")?.body).toMatchObject({ groups: ["mail", "calendar_read"] });
+  });
+
+  it("unticking everything sends an empty pick, never the recommended set", async () => {
+    stubGlobal("open", () => ({ opener: null, location: { href: "" }, close() {} }));
+    const { el, calls } = await mount(createElement(ConnectButton, { c: outlook() }), routes);
+    await act(async () => button(el, "Connect").click());
+    await settle();
+    await act(async () => document.querySelector<HTMLInputElement>("input[name=scope-group][value=mail]")!.click());
+    expect(document.body.textContent).toContain("Nothing extra ticked.");
+    await act(async () => button(document.body, "Continue").click());
+    await settle();
+    expect(calls.find((c) => c.path === "/api/connections/outlook/connect")?.body).toMatchObject({ groups: [] });
+  });
+
+  it("reconnecting one account starts from that account's own grant, not the tile's start", async () => {
+    stubGlobal("open", () => ({ opener: null, location: { href: "" }, close() {} }));
+    const { el } = await mount(createElement(ConnectButton, { c: { ...outlook({ granted: { work: ["calendar_read"] } }), account: "work" } }), routes);
+    await act(async () => button(el, "Connect").click());
+    await settle();
+    expect([...document.querySelectorAll<HTMLInputElement>("input[name=scope-group]")].map((b) => [b.value, b.checked])).toEqual([["mail", false], ["calendar_read", true]]);
+  });
+
+  it("Cancel starts nothing", async () => {
+    stubGlobal("open", () => ({ opener: null, location: { href: "" }, close() {} }));
+    const { el, calls } = await mount(createElement(ConnectButton, { c: outlook() }), routes);
+    await act(async () => button(el, "Connect").click());
+    await act(async () => button(document.body, "Cancel").click());
+    await settle();
+    expect(document.querySelector("input[name=scope-group]")).toBeNull();
+    expect(calls).toEqual([]);
+  });
+
+  it("an organisation's read-only app asks nothing: Connect starts at once with no groups", async () => {
+    stubGlobal("open", () => ({ opener: null, location: { href: "" }, close() {} }));
+    const { el, calls } = await mount(createElement(ConnectButton, { c: outlook({ readOnly: true }) }), routes);
+    await act(async () => button(el, "Connect").click());
+    await settle();
+    expect(document.querySelector("input[name=scope-group]")).toBeNull();
+    expect(calls.find((c) => c.path === "/api/connections/outlook/connect")?.body).not.toHaveProperty("groups");
   });
 });
