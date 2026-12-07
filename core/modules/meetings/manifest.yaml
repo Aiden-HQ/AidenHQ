@@ -42,7 +42,7 @@ agents:
       sample: "Leadership sync: 4 actions, 2 are yours, due Friday."
       face: { hair: long, accessory: pencil, body: notepad, skin: 2, hair_color: 2, palette: 2 }
       department: intake
-    skills: [meetings.meeting-notes, meetings.meeting-actions]
+    skills: [meetings.meeting-notes, meetings.meeting-actions, tasks.owner-triage]
     effort: high
     max_parallel: 2
     connections:
