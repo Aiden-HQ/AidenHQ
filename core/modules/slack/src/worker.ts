@@ -1,7 +1,7 @@
 import { defineModule, Envelope, z, type HostApi } from "@aidenhq/core-sdk";
 import { isObj, str, type Obj } from "./map.ts";
 import { handle } from "./owner.ts";
-import { decl, fetchScope, RateLimited, scopes, SlackError, start, summonCheck, webhook, type Env, type Push } from "./source.ts";
+import { decl, fetchScope, RateLimited, scopes, SlackError, start, summonCheck, webhook, type Env, type Paired, type Push } from "./source.ts";
 
 // What the Slack calls use of the host.
 export type Host = { http: Pick<HostApi["http"], "fetch">; db: Pick<HostApi["db"], "query">; host: HostApi["host"] };
@@ -33,61 +33,73 @@ async function call(ctx: Host, method: string, params: Record<string, string>, a
 export const forgetBot = (): void => {
   homeCache = undefined;
 };
-let homeCache: { team: string | undefined; expires: number } | undefined;
-export const bot = async (ctx: Host): Promise<string | undefined> => {
-  if (homeCache && homeCache.expires > Date.now()) return homeCache.team;
-  let team: string | undefined;
+let homeCache: { bot: { team: string; user: string } | undefined; expires: number } | undefined;
+const botOf = async (ctx: Host): Promise<{ team: string; user: string } | undefined> => {
+  if (homeCache && homeCache.expires > Date.now()) return homeCache.bot;
+  let found: { team: string; user: string } | undefined;
   try {
-    team = str((await call(ctx, "auth.test", {}, { secret: BOT_SECRET })).team_id);
+    const me = await call(ctx, "auth.test", {}, { secret: BOT_SECRET });
+    const team = str(me.team_id);
+    if (team) found = { team, user: str(me.user_id) ?? "" };
   } catch (err) {
     // No bot installed (the host refuses the unset secret) or its token is refused: there is no live workspace, and every
     // payload is a foreign one. Any other failure is a real one.
     const unset = err instanceof Error && err.message === `secret ${BOT_SECRET} is not set`;
     if (!unset && !(err instanceof SlackError)) throw err;
   }
-  homeCache = { team, expires: Date.now() + HOME_TTL_MS };
-  return team;
+  homeCache = { bot: found, expires: Date.now() + HOME_TTL_MS };
+  return found;
 };
+export const bot = async (ctx: Host): Promise<string | undefined> => (await botOf(ctx))?.team;
 
 const identities = new Map<string, { team: string; domain: string; user: string }>();
 
-function envFor(ctx: Host, account: string): Env {
+async function readOf(ctx: Host, name: string, params: unknown[]): Promise<Obj[]> {
+  const r = await ctx.host("sources.read", { name, params });
+  return isObj(r) && Array.isArray(r.rows) ? r.rows.filter(isObj) : [];
+}
+
+export function envFor(ctx: Host, account: string): Env {
   return {
     api: (method, params = {}) => call(ctx, method, params, { credential: true }),
-    async read(name, params) {
-      const r = await ctx.host("sources.read", { name, params });
-      return isObj(r) && Array.isArray(r.rows) ? r.rows.filter(isObj) : [];
-    },
-    async identity() {
+    read: (name, params) => readOf(ctx, name, params),
+    async identity(refresh = false) {
       const known = identities.get(account);
-      if (known) return known;
+      if (known && !refresh) return known;
       const me = await call(ctx, "auth.test", {}, { credential: true });
       const domain = /^https:\/\/([a-z0-9.-]+)\.slack\.com\/?$/i.exec(str(me.url) ?? "")?.[1];
       if (!domain) throw new Error(`slack: workspace ${account} has no known address yet`);
       const team = str(me.team_id) ?? fail(`slack: workspace ${account} has no team id`);
       const id = { team, domain, user: str(me.user_id) ?? "" };
-      // The webhook maps a verified team back to the account that signed in to it.
-      await ctx.db.query("insert into mod_slack.teams (account, team) values ($1, $2) on conflict (account) do update set team = excluded.team", [account, team]);
+      // The webhook maps a verified team back to the account that signed in to it. Every reconcile of a connected account
+      // learns it again, so the newest mapping of a team belongs to an account that is still connected.
+      await ctx.db.query("insert into mod_slack.teams (account, team) values ($1, $2) on conflict (account) do update set team = excluded.team, learned_at = now()", [account, team]);
       identities.set(account, id);
       return id;
     },
     home: () => bot(ctx),
+    owner: () => pairedOwner(ctx),
     now: () => Date.now(),
   };
 }
 
 // The paired owner is the kernel's (pairing.owner on `slack`); their command DM is the one they paired in.
+async function pairedOwner(ctx: Host): Promise<Paired> {
+  const bot = (await botOf(ctx))?.user;
+  const user = str(field(await ctx.host("pairing.owner", { connection: "slack" }), "identity"));
+  if (!user) return bot ? { bot } : {};
+  const channel = str((await ctx.db.query("select channel from mod_slack.owner_dm where owner = $1", [user])).rows[0]?.channel);
+  return { user, ...(channel ? { channel } : {}), ...(bot ? { bot } : {}) };
+}
+
 export const pushFor = (ctx: Host): Push => ({
   home: () => bot(ctx),
   async account(team) {
-    return str((await ctx.db.query("select account from mod_slack.teams where team = $1 order by account limit 1", [team])).rows[0]?.account);
+    return str((await ctx.db.query("select account from mod_slack.teams where team = $1 order by learned_at desc limit 1", [team])).rows[0]?.account);
   },
-  async owner() {
-    const r = await ctx.host("pairing.owner", { connection: "slack" });
-    const user = str(field(r, "identity"));
-    if (!user) return {};
-    const channel = str((await ctx.db.query("select channel from mod_slack.owner_dm where owner = $1", [user])).rows[0]?.channel);
-    return { user, ...(channel ? { channel } : {}) };
+  owner: () => pairedOwner(ctx),
+  async read(name, params) {
+    return readOf(ctx, name, params);
   },
   async redeem(code, user, channel) {
     const r = await ctx.host("pairing.redeem", { connection: "slack", code, identity: user });

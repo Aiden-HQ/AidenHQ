@@ -6,7 +6,7 @@ import type { SourceKey } from "../../../src/kinds/index.ts";
 import { applyEffects, commitPage, loadScope } from "../../../src/sources/index.ts";
 import { sourcesDb } from "../../../test/sources-fixture.ts";
 import { isObj, tsAt, type Obj } from "../src/map.ts";
-import { decl, fetchScope, scopes, SlackError, summonCheck, webhook, type Env, type From, type Push } from "../src/source.ts";
+import { decl, fetchScope, scopes, SlackError, summonCheck, webhook, type Env, type From, type Paired, type Push } from "../src/source.ts";
 
 const tapes = (name: string): unknown => JSON.parse(readFileSync(join(import.meta.dir, "tapes", name), "utf8"));
 const GAP = z0(tapes("gap.json"));
@@ -54,6 +54,10 @@ function tapeEnv(o: { stored?: (name: string, params: unknown[]) => Obj[]; fail?
     async identity() {
       return { team: "T1", domain: "acme", user: "UOWNER" };
     },
+    // The paired owner is the tape's signed-in user, with no command DM.
+    async owner() {
+      return { user: "UOWNER" };
+    },
     // The tape's workspace has no bot: its messages come from the gap sync, as an extra workspace's do.
     async home() {
       return "T0";
@@ -96,7 +100,7 @@ const keyOf = (r: Obj, cols: string[]) => cols.map((c) => String(r[c])).join("/"
 test("same input, same rows and events as legacy", async () => {
   const env = homeEnv(tapeEnv());
   const all: Item[] = [];
-  for (const s of ["users", "D1", "C1"]) all.push(...(await walk(env, s)).items);
+  for (const s of ["T1", "D1", "C1"]) all.push(...(await walk(env, s)).items);
 
   // The legacy gap pass at df9722227 on the same tape, its writes and the events it forwarded.
   const writes = arr(LEGACY.writes);
@@ -149,11 +153,12 @@ function socketEnvelope(name: string): { type: string; payload: unknown } {
   return { type: e.socket.type, payload: e.socket.payload as Json };
 }
 
-function pushOf(o: { owner?: { user?: string; channel?: string }; saved?: [string, string][]; redeemed?: [string, string, string][]; home?: string | undefined; account?: string | undefined } = {}): Push {
+function pushOf(o: { owner?: Paired; read?: Push["read"]; saved?: [string, string][]; redeemed?: [string, string, string][]; home?: string | undefined; account?: string | undefined } = {}): Push {
   return {
     account: async () => ("account" in o ? o.account : "default"),
     home: async () => ("home" in o ? o.home : "T1"),
     owner: async () => o.owner ?? { user: "UOWNER", channel: "D0" },
+    read: o.read ?? (async () => []),
     redeem: async (code, user, channel) => void o.redeemed?.push([code, user, channel]),
     saveResponse: async (t, u) => void o.saved?.push([t, u]),
     now: () => NOW,
@@ -251,8 +256,8 @@ test("the weekly scope tombstones what Slack no longer returns, and only after r
 
 test("scopes: a DM stays on with bulk off, a channel needs bulk, and every scope is purged with its account", async () => {
   const list = await scopes(tapeEnv());
-  expect(list.map((s) => s.scope)).toEqual(["users", "D1", "week:D1", "C1", "week:C1"]);
-  expect(list.filter((s) => s.requiredBy).map((s) => s.scope)).toEqual(["users", "D1", "week:D1"]);
+  expect(list.map((s) => s.scope)).toEqual(["T1", "D1", "week:D1", "C1", "week:C1"]);
+  expect(list.filter((s) => s.requiredBy).map((s) => s.scope)).toEqual(["T1", "D1", "week:D1"]);
   expect(list.every((s) => s.retire === "purge")).toBe(true);
 });
 
@@ -413,4 +418,59 @@ test("retiring a conversation's scope purges its rows (and its names), never ano
     await s.w.db.store.tx((tx) => applyEffects(tx, s.w.ws, { ...key("D1"), connection: "slack" }, [{ kind: "purge" }], { decl: s.parsed, now: new Date(NOW) }));
     expect(await s.q("select team_id, channel_id from src_slack.message order by team_id desc")).toEqual([{ team_id: "T2", channel_id: "C9" }, { team_id: "T1", channel_id: "C1" }]);
     expect(await s.q("select 1 from src_slack.channel where team_id = 'T1'")).toEqual([]);
+  }));
+
+test("a poll of the bot's workspace attests the paired owner, never the signed-in user, as the webhook does", async () => {
+  const mine = async (paired: Paired) => (await walk({ ...homeEnv(tapeEnv()), owner: async () => paired }, "D1")).items.flatMap((i) => i.events ?? []).filter((e) => e.author === "UOWNER");
+  expect((await mine({ user: "UOWNER" })).length).toBeGreaterThan(0);
+  expect((await mine({ user: "UOWNER" })).every((e) => e.from_owner === true)).toBe(true);
+  // Nobody paired, or someone else: the signed-in user's own messages carry no owner attestation.
+  for (const paired of [{}, { user: "UPAIRED" }]) expect((await mine(paired)).every((e) => e.from_owner === false)).toBe(true);
+});
+
+test("a page never restores what the warehouse already holds deleted, nor overwrites a newer edit", async () => {
+  const held = (name: string) =>
+    name === "current" ? [{ ts: "1701000100.000100", deleted: true, edited_at: null }, { ts: "1701000200.000100", deleted: false, edited_at: new Date("2999-01-01").toISOString() }] : [];
+  const r = await walk(homeEnv(tapeEnv({ stored: held })), "D1");
+  const ts = rowsOf(r.items, "message").map((m) => m.ts);
+  expect(ts).not.toContain("1701000100.000100");
+  expect(ts).not.toContain("1701000200.000100");
+  expect(ts).toContain("1701000300.000100");
+});
+
+test("the weekly pass reads the threads of stored roots history no longer lists", async () => {
+  const env = homeEnv(tapeEnv({ stored: (name) => (name === "roots" ? [{ ts: "1690000000.000100" }] : []) }));
+  const api = env.api;
+  const asked: string[] = [];
+  const first = await fetchScope({ ...env, async api(method, params = {}) {
+    if (method === "conversations.replies" && params.ts === "1690000000.000100") {
+      asked.push(params.ts);
+      return { ok: true, messages: [{ ts: "1690000000.000100" }, { ts: "1701000250.000100", thread_ts: "1690000000.000100", user: "UX", text: "late reply" }], response_metadata: { next_cursor: "" } };
+    }
+    return api(method, params);
+  } }, "week:D1", from("week:D1"), {});
+  if (!("page" in first)) throw new Error("no page");
+  expect(asked).toEqual(["1690000000.000100"]);
+  expect(rowsOf(first.page.items, "message").map((m) => m.ts)).toContain("1701000250.000100");
+});
+
+const MENTIONS = { type: "events_api", payload: { team_id: "T1", authorizations: [{ is_bot: false }], event: { type: "message", channel: "C1", channel_type: "channel", user: "UOTHER", text: "<@UBOT2> please file this", ts: "1701000900.000100" } } };
+
+test("a message to the instance's bot, or naming another bot, is classified as legacy did", async () => {
+  // A person's DM to our bot is addressed to its receiver.
+  const dm = { type: "events_api", payload: { team_id: "T1", authorizations: [{ is_bot: true, user_id: "UBOT" }], event: { type: "message", channel: "D5", channel_type: "im", user: "UOTHER", text: "hello bot", ts: "1701000800.000100" } } };
+  const to = await webhook(pushOf({ owner: { user: "UOWNER", channel: "D0", bot: "UBOT" } }), dm);
+  expect("items" in to && to.items[0]?.events?.[0]).toMatchObject({ kind: "message", to_agent: "*", entry: "slack:bot" });
+  // A mention of another bot of the workspace (from its ingested directory) is flagged for Intake.
+  const other = await webhook(pushOf({ read: async (name) => (name === "bots" ? [{ user_id: "UBOT2" }] : []) }), MENTIONS);
+  expect("items" in other && other.items[0]?.events?.[0]?.data).toMatchObject({ other_bot: true });
+  const plain = await webhook(pushOf(), MENTIONS);
+  expect("items" in plain && plain.items[0]?.events?.[0]?.data?.other_bot).toBeUndefined();
+});
+
+test("retiring a workspace's directory scope purges its people and their change log, and no other team's", () =>
+  committed(async (s) => {
+    for (const team of ["T1", "T2"]) await s.q("insert into src_slack.users (workspace_id, team_id, user_id, handle) values ($1, $2, 'U1', 'x')", [s.w.ws, team]);
+    await s.w.db.store.tx((tx) => applyEffects(tx, s.w.ws, { ...key("T1"), connection: "slack" }, [{ kind: "purge" }], { decl: s.parsed, now: new Date(NOW) }));
+    expect(await s.q("select team_id from src_slack.users")).toEqual([{ team_id: "T2" }]);
   }));

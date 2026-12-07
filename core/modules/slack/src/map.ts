@@ -99,6 +99,9 @@ export function eventWrite(body: unknown, team: Team): Write | null {
   return messageWrite(team, channel, m, type, mayBeDirect);
 }
 
+// The entry point of messages sent to the instance's own bot: a conversation with it is its own conversation.
+export const BOT_ENTRY = "slack:bot";
+
 export type Target = { to: string; entry: string };
 // What classification reads of the instance: the owner's command DM, and the bots of ours a message may be addressed to.
 export type Route = { ownerChannel?: string; receiver?: Target; bots?: Record<string, Target>; bound?: (channel: string) => string | undefined; peers?: Map<string, string>; isBot?: (user: string) => boolean | undefined };

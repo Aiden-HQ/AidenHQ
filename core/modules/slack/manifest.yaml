@@ -79,10 +79,11 @@ connections:
         - slack_get_reactions
       write:
         - slack_send_message_draft
+        # The summons acknowledgement (`sources.slack.summon.react`) must be a write tool; a reaction carries no text.
+        - slack_add_reaction
       destructive:
         - slack_send_message
         - slack_schedule_message
-        - slack_add_reaction
         - slack_create_conversation
         - slack_create_list
         - slack_update_list
@@ -186,6 +187,9 @@ sources:
     reads:
       - slack_read_channel
       - slack_read_thread
+    # A message to the bot or a mention of an agent is a summons; the source acknowledges it with Slack's reaction.
+    summon:
+      react: slack_add_reaction
     webhook:
       path: /slack/events
       verify:
@@ -264,3 +268,11 @@ secrets:
       - slack.com
     shape:
       pattern: ^xoxb-[A-Za-z0-9-]{20,300}$
+  # Only the webhook route's check reads it (src/push.ts); the declaration is what lets the Board save it. It is bound to
+  # Slack's own host like the bot token.
+  slack_signing_secret:
+    header: x-slack-signing-secret
+    hosts:
+      - slack.com
+    shape:
+      pattern: ^[a-f0-9]{32}$

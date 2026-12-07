@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { z } from "@aidenhq/core-sdk";
-import { bot, forgetBot, pushFor, type Host } from "../src/worker.ts";
+import { bot, envFor, forgetBot, pushFor, type Host } from "../src/worker.ts";
 
 // The worker's own host calls, against a scripted host: the bot is optional, and the owner's command DM is learned when
 // they pair, never opened from a read.
@@ -46,7 +46,8 @@ test("the owner's command DM is the one they paired in, read from storage withou
   await pushFor(h.ctx).redeem("code", "UOWNER", "D7");
   expect(h.sql[0]?.params).toEqual(["UOWNER", "D7"]);
   expect(await pushFor(h.ctx).owner()).toEqual({ user: "UOWNER", channel: "D7" });
-  expect(h.calls).toEqual([]);
+  // Only the bot's own identity is asked; no conversation is opened.
+  expect(h.calls.every((u) => u.includes("auth.test"))).toBe(true);
   // A refused code pairs no one and records no DM.
   const refused = host({ paired: false });
   await pushFor(refused.ctx).redeem("code", "UNEW", "D8");
@@ -67,4 +68,16 @@ test("the events setting says what live events need and offers only what works",
   expect(setting?.doc).toContain("public address");
   expect(setting?.doc).toContain("Socket Mode");
   expect(manifest.setup_flows.find((f) => f.id === "slack-bot")?.steps.map((x) => x.id)).toEqual(["slack_live_bot_token", "slack_signing_secret", "pair"]);
+});
+
+test("a reconcile asks Slack again, so a sign-in moved to another workspace changes the account's team", async () => {
+  let team = "T1";
+  const h = host({ fetch: async () => reply({ ok: true, team_id: team, url: "https://acme.slack.com/", user_id: "UME" }) });
+  const env = envFor(h.ctx, "default");
+  expect((await env.identity()).team).toBe("T1");
+  team = "T2";
+  // Between reconciles the identity is remembered; a reconcile (scopes) refreshes it and records the mapping.
+  expect((await env.identity()).team).toBe("T1");
+  expect((await env.identity(true)).team).toBe("T2");
+  expect(h.sql.map((q) => q.params)).toEqual([["default", "T1"], ["default", "T2"]]);
 });
