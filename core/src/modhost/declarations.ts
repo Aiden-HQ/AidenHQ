@@ -43,8 +43,9 @@ const refuse = (why: string): never => {
   throw new Refused(why);
 };
 
-// The web connection's search tool, which a recipe's `web_search: true` adds to its run's tools.
+// The web connection's tools (loop/web.ts), which a recipe's `web_search: true` adds to its run's tools.
 export const WEB_SEARCH = "web.search";
+const WEB_FETCH = "web.fetch";
 // The coding tools (the core's `code` connection, sandbox/session.ts) an untrusted (third-party) module's agent never holds.
 const NEVER_UNTRUSTED = new Set(["code.code_session", "code.push", "code.push_reviewed", "code.propose_module", "code.library_change"]);
 
@@ -230,7 +231,7 @@ function zoneOf(tz: string | undefined, o: DeclOpts, at: string): string {
 
 // A recipe's run is held to its `uses`, resolved against what its agent holds: a listed tool the agent lacks refuses
 // the recipe, `read` is the agent's read tools there, and a `connection?` the agent holds nothing on drops. Core tools
-// come as `core.<tool>`, and the web search when `web_search: true`.
+// come as `core.<tool>`, and the web search and page reads when `web_search: true`.
 async function recipeTools(l: Load, man: Manifest, agent: string): Promise<string[] | undefined> {
   if (man.kind !== "recipe") return undefined;
   const heldRows = await l.tx.query("select connection, tool from core.grants where workspace_id = $1 and agent_id = $2", [l.ws, agent]);
@@ -254,7 +255,7 @@ async function recipeTools(l: Load, man: Manifest, agent: string): Promise<strin
     for (const t of list) if (!mine.has(t)) refuse(`uses ${conn}.${t}, which the recipe's agent doesn't hold`);
     for (const t of list) out.add(`${conn}.${t}`);
   }
-  if (man.web_search) out.add(WEB_SEARCH);
+  if (man.web_search) for (const t of [WEB_SEARCH, WEB_FETCH]) out.add(t);
   return [...out].sort();
 }
 
@@ -604,7 +605,8 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
       }
       held.set(c, new Set([...(held.get(c) ?? []), ...list]));
     }
-    const view = { tools: new Set([...held].flatMap(([c, ts]) => [...ts].map((t) => `${c}.${t}`))), modules, fields: { profile: "crew", ...a } };
+    // `web_search` is the declaration's own (model-tools' web grant is `unless: { fields: { web_search: disabled } }`).
+    const view = { tools: new Set([...held].flatMap(([c, ts]) => [...ts].map((t) => `${c}.${t}`))), modules, fields: { profile: "crew", ...a, ...(decl.web_search ? { web_search: decl.web_search } : {}) } };
     for (const owner of admitted.values()) {
       for (const g of owner.manifest.default_grants ?? []) {
         if (g.listed && !(await listedAgents(tx, ws, owner, g.listed)).has(a.key)) continue;

@@ -1,0 +1,303 @@
+{
+  "crisp": {
+    "about": "Crisp: a cool neutral with a muted indigo, tight corners and compact spacing (Linear-like).",
+    "coarse": "0.25rem",
+    "light": {
+      "font": "\"Inter Variable\", ui-sans-serif, system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif",
+      "font-mono": "ui-monospace, SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace", "radius-sm": "4px",
+      "radius": "6px", "radius-lg": "8px", "radius-xl": "8px", "spacing": "0.24rem", "bg": "#fbfbfc",
+      "surface": "#ffffff", "surface-2": "#f3f3f5", "surface-hover": "#ececef", "surface-active": "#e4e4e8",
+      "line": "#e3e3e8", "line-strong": "#8a8c96", "text": "#17181c", "text-muted": "#5f616b", "accent": "#5e6ad2",
+      "accent-hover": "#4f5ac4", "accent-text": "#ffffff", "accent-soft": "#eef0fc", "accent-line": "#c6cbf2",
+      "accent-ink": "#4651b8", "focus": "#5e6ad2", "chart-1": "#5e6ad2", "ok": "#0a4d33", "ok-soft": "#dff7ec",
+      "ok-line": "#7bd3ac", "ok-solid": "#0c7d51", "ok-solid-text": "#ffffff", "warn": "#6a3d00", "warn-soft": "#fff1c9",
+      "warn-line": "#f0c050", "warn-solid": "#a86200", "warn-solid-text": "#ffffff", "danger": "#b4232f",
+      "danger-soft": "#feeaec", "danger-line": "#f4a3aa", "danger-solid": "#d02f3c", "danger-solid-text": "#ffffff",
+      "info": "#0d3f7a", "info-soft": "#e3f0ff", "info-line": "#92c3f5", "info-solid": "#1a6fd0",
+      "info-solid-text": "#ffffff"
+    },
+    "dark": {
+      "bg": "#0f1012", "surface": "#151619", "surface-2": "#1c1d21", "surface-hover": "#23242a",
+      "surface-active": "#2a2c32", "line": "#2b2d33", "line-strong": "#6b6e78", "text": "#ececef",
+      "text-muted": "#a1a3ad", "accent-hover": "#535db9", "accent-soft": "#1d2040", "accent-line": "#363c7a",
+      "accent-ink": "#a7aeff", "focus": "#7b86ec", "chart-1": "#7b86ec", "ok": "#58e0a6", "ok-soft": "#06291c",
+      "ok-line": "#1b6b4a", "ok-solid": "#2fc58a", "ok-solid-text": "#04150e", "warn": "#ffd04a", "warn-soft": "#2e2000",
+      "warn-line": "#7a5600", "warn-solid": "#f6b81a", "warn-solid-text": "#1a1200", "danger": "#ff949d",
+      "danger-soft": "#3d0f15", "danger-line": "#8e2a34", "danger-solid": "#f0535f", "danger-solid-text": "#1c0508",
+      "info": "#85beff", "info-soft": "#0a2547", "info-line": "#1d5596", "info-solid": "#4a9bf5",
+      "info-solid-text": "#051326"
+    }
+  },
+  "dense": {
+    "about": "Dense: high contrast, black on white, a strong blue, small type and tight rows for data-heavy screens.",
+    "coarse": "0.25rem",
+    "light": {
+      "font": "\"Inter Variable\", ui-sans-serif, system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif",
+      "font-mono": "ui-monospace, SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace", "radius-sm": "2px",
+      "radius": "4px", "radius-lg": "4px", "radius-xl": "6px", "spacing": "0.22rem", "text-xs": "11px",
+      "text-sm": "13px", "text-md": "14px", "text-lg": "16px", "text-xl": "20px", "text-2xl": "24px", "text-3xl": "28px",
+      "leading": "1.45", "bg": "#f5f5f5", "surface": "#ffffff", "surface-2": "#f0f0f0", "surface-hover": "#e6e6e6",
+      "surface-active": "#dcdcdc", "line": "#c8c8c8", "line-strong": "#5c5c5c", "text": "#000000",
+      "text-muted": "#3d3d3d", "accent": "#0050c8", "accent-hover": "#003f9e", "accent-text": "#ffffff",
+      "accent-soft": "#e3edfc", "accent-line": "#8fb3ea", "accent-ink": "#003f9e", "focus": "#0050c8",
+      "chart-1": "#0050c8", "ok": "#0b4a1e", "ok-soft": "#dcfce7", "ok-line": "#6fdc8c", "ok-solid": "#16803c",
+      "ok-solid-text": "#ffffff", "warn": "#5c3500", "warn-soft": "#fff0b3", "warn-line": "#f5c518",
+      "warn-solid": "#b45309", "warn-solid-text": "#ffffff", "danger": "#a31515", "danger-soft": "#fee2e2",
+      "danger-line": "#fca5a5", "danger-solid": "#dc2626", "danger-solid-text": "#ffffff", "info": "#0a3d91",
+      "info-soft": "#dbeafe", "info-line": "#7fb2ff", "info-solid": "#1d5fd6", "info-solid-text": "#ffffff"
+    },
+    "dark": {
+      "bg": "#000000", "surface": "#0d0d0d", "surface-2": "#1a1a1a", "surface-hover": "#242424",
+      "surface-active": "#2e2e2e", "line": "#4a4a4a", "line-strong": "#a8a8a8", "text": "#ffffff",
+      "text-muted": "#d6d6d6", "accent": "#4d94ff", "accent-hover": "#75acff", "accent-text": "#000000",
+      "accent-soft": "#0b2348", "accent-line": "#23508f", "accent-ink": "#9cc3ff", "focus": "#4d94ff",
+      "chart-1": "#4d94ff", "ok": "#4ade80", "ok-soft": "#06280f", "ok-line": "#166534", "ok-solid": "#22c55e",
+      "ok-solid-text": "#03140a", "warn": "#fcd34d", "warn-soft": "#2e2100", "warn-line": "#8a6500",
+      "warn-solid": "#fbbf24", "warn-solid-text": "#1a1200", "danger": "#ff8a8a", "danger-soft": "#3f0a0a",
+      "danger-line": "#991b1b", "danger-solid": "#f05252", "danger-solid-text": "#1c0404", "info": "#7db4ff",
+      "info-soft": "#0a1f4d", "info-line": "#1e4fa8", "info-solid": "#4a8dff", "info-solid-text": "#04102a"
+    }
+  },
+  "editorial": {
+    "about": "Editorial: warm paper, ink-dark text, a terracotta accent and serif headings, square-ish corners.",
+    "light": {
+      "font": "ui-sans-serif, system-ui, -apple-system, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif",
+      "font-mono": "ui-monospace, SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace",
+      "font-heading": "ui-serif, \"Iowan Old Style\", Charter, \"Bitstream Charter\", Georgia, Cambria, serif",
+      "radius-sm": "2px", "radius": "4px", "radius-lg": "6px", "radius-xl": "6px", "bg": "#f8f5ef", "surface": "#fffdf9",
+      "surface-2": "#f6f2eb", "surface-hover": "#ebe5da", "surface-active": "#e3dccf", "line": "#e2dacd",
+      "line-strong": "#8c8170", "text": "#28231c", "text-muted": "#655b4e", "accent": "#a8471f",
+      "accent-hover": "#923c19", "accent-text": "#ffffff", "accent-soft": "#f8e9e0", "accent-line": "#e7b9a3",
+      "accent-ink": "#953e1a", "focus": "#b4532a", "chart-1": "#a8471f", "chart-2": "#3f7f74", "chart-3": "#b7791f",
+      "chart-4": "#8c4a7a", "chart-5": "#5b7f2e", "chart-6": "#4a5f8c", "ok": "#2f4a1f", "ok-soft": "#eef3df",
+      "ok-line": "#b4c98a", "ok-solid": "#4f7a22", "ok-solid-text": "#ffffff", "warn": "#6b3f08", "warn-soft": "#fdf0d0",
+      "warn-line": "#e5be76", "warn-solid": "#a35f06", "warn-solid-text": "#ffffff", "danger": "#9b2c1c",
+      "danger-soft": "#fbe7df", "danger-line": "#e9a995", "danger-solid": "#b3361f", "danger-solid-text": "#ffffff",
+      "info": "#2e4467", "info-soft": "#e6ecf4", "info-line": "#a9bad6", "info-solid": "#3f5f95",
+      "info-solid-text": "#ffffff"
+    },
+    "dark": {
+      "bg": "#171411", "surface": "#1e1a16", "surface-2": "#26211c", "surface-hover": "#2e2822",
+      "surface-active": "#362f28", "line": "#3a332b", "line-strong": "#7d7264", "text": "#efe8dd",
+      "text-muted": "#b8ad9e", "accent": "#d9774a", "accent-hover": "#e38a60", "accent-text": "#1a1410",
+      "accent-soft": "#3a2418", "accent-line": "#7a4128", "accent-ink": "#f0a07a", "focus": "#e08458",
+      "chart-1": "#e08458", "chart-2": "#6fb3a6", "chart-3": "#e0a84a", "chart-4": "#c47fb0", "chart-5": "#93b85e",
+      "chart-6": "#8ea2d0", "ok": "#b5d58a", "ok-soft": "#1f2a14", "ok-line": "#4a6a2a", "ok-solid": "#8fc05a",
+      "ok-solid-text": "#11170a", "warn": "#f0c36a", "warn-soft": "#33230a", "warn-line": "#7a5518",
+      "warn-solid": "#e5a43a", "warn-solid-text": "#1c1204", "danger": "#f2a08c", "danger-soft": "#3a1812",
+      "danger-line": "#8a3a28", "danger-solid": "#e8715a", "danger-solid-text": "#1c0a06", "info": "#a5bde8",
+      "info-soft": "#18233a", "info-line": "#3d5a8c", "info-solid": "#7b9bd8", "info-solid-text": "#0a1220"
+    }
+  },
+  "graphite": {
+    "about": "Graphite (colours adapted from tweakcn's Graphite preset, Apache-2.0, github.com/jnsahaj/tweakcn): monochrome greys with a graphite accent, colour kept for status.",
+    "light": {
+      "font": "\"Inter Variable\", ui-sans-serif, system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif",
+      "font-mono": "ui-monospace, SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace", "radius-sm": "3px",
+      "radius": "5px", "radius-lg": "6px", "radius-xl": "8px", "bg": "#f5f5f5", "surface": "#fcfcfc",
+      "surface-2": "#f0f0f0", "surface-hover": "#e0e0e0", "surface-active": "#d6d6d6", "line": "#d0d0d0",
+      "line-strong": "#767676", "text": "#262626", "text-muted": "#555555", "accent": "#4a4a4a",
+      "accent-hover": "#333333", "accent-text": "#ffffff", "accent-soft": "#e2e2e2", "accent-line": "#b0b0b0",
+      "accent-ink": "#333333", "focus": "#606060", "chart-1": "#4a4a4a", "chart-2": "#0f8a7e", "chart-5": "#2f8a3e",
+      "ok": "#2d4a34", "ok-soft": "#ecf1ed", "ok-line": "#a3bba8", "ok-solid": "#4a7a56", "ok-solid-text": "#ffffff",
+      "warn": "#54401e", "warn-soft": "#f5f0e2", "warn-line": "#cdb98a", "warn-solid": "#8a6420",
+      "warn-solid-text": "#ffffff", "danger": "#8a3236", "danger-soft": "#f6eaea", "danger-line": "#d1a3a5",
+      "danger-solid": "#a8444a", "danger-solid-text": "#ffffff", "info": "#2f4560", "info-soft": "#e9eef3",
+      "info-line": "#a6b9cb", "info-solid": "#4a6b8f", "info-solid-text": "#ffffff"
+    },
+    "dark": {
+      "bg": "#1a1a1a", "surface": "#202020", "surface-2": "#2a2a2a", "surface-hover": "#313131",
+      "surface-active": "#393939", "line": "#353535", "line-strong": "#7d7d7d", "text": "#d9d9d9",
+      "text-muted": "#a8a8a8", "accent": "#bdbdbd", "accent-hover": "#d4d4d4", "accent-text": "#1a1a1a",
+      "accent-soft": "#333333", "accent-line": "#555555", "accent-ink": "#e0e0e0", "focus": "#a0a0a0",
+      "chart-1": "#bdbdbd", "ok": "#9cc4a5", "ok-soft": "#141c16", "ok-line": "#3d5a44", "ok-solid": "#78a885",
+      "ok-solid-text": "#0c140e", "warn": "#d8bf86", "warn-soft": "#1f1a0e", "warn-line": "#5e4c24",
+      "warn-solid": "#c9a455", "warn-solid-text": "#17120a", "danger": "#dca0a2", "danger-soft": "#241415",
+      "danger-line": "#6b3a3d", "danger-solid": "#cc7478", "danger-solid-text": "#1c0e0f", "info": "#9bb8d6",
+      "info-soft": "#121a22", "info-line": "#34506c", "info-solid": "#7a9fc7", "info-solid-text": "#0c1219"
+    }
+  },
+  "indigo": {
+    "about": "Indigo: a bold, saturated indigo on cool white, a deep indigo sidebar and gradient, rounder cards.",
+    "light": {
+      "font": "\"Inter Variable\", ui-sans-serif, system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif",
+      "font-mono": "ui-monospace, SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace", "radius-sm": "4px",
+      "radius": "8px", "radius-lg": "10px", "radius-xl": "12px", "bg": "#f7f7fd", "surface": "#ffffff",
+      "surface-2": "#efeffa", "surface-hover": "#e7e7f6", "surface-active": "#dedef2", "line": "#dcdcef",
+      "line-strong": "#7f80a0", "text": "#14142b", "text-muted": "#55567a", "accent": "#4338ca",
+      "accent-hover": "#3730a3", "accent-text": "#ffffff", "accent-soft": "#eceafd", "accent-line": "#c3bff5",
+      "accent-ink": "#3b31b8", "focus": "#4f46e5", "chart-1": "#4f46e5", "chart-2": "#0891b2", "chart-3": "#ea580c",
+      "chart-4": "#db2777", "chart-5": "#16a34a", "chart-6": "#9333ea", "accent-2": "#7c3aed", "sidebar-bg": "#1e1b4b",
+      "sidebar-text": "#c7c6ec", "sidebar-text-strong": "#ffffff", "sidebar-muted": "#9897c8",
+      "sidebar-hover": "#2e2a6b", "sidebar-line": "#2e2a6b", "ok": "#1b4d3e", "ok-soft": "#e3f5ee", "ok-line": "#8fd0b8",
+      "ok-solid": "#237a5f", "ok-solid-text": "#ffffff", "warn": "#5b3a0c", "warn-soft": "#fff3d4",
+      "warn-line": "#ebc572", "warn-solid": "#a3600a", "warn-solid-text": "#ffffff", "danger": "#a3224f",
+      "danger-soft": "#fdeaf0", "danger-line": "#f0a3be", "danger-solid": "#c02a5c", "danger-solid-text": "#ffffff",
+      "info": "#2a3d8f", "info-soft": "#e8ecff", "info-line": "#a5b4f5", "info-solid": "#4455c8",
+      "info-solid-text": "#ffffff"
+    },
+    "dark": {
+      "bg": "#0d0d1f", "surface": "#13132a", "surface-2": "#1a1a36", "surface-hover": "#212142",
+      "surface-active": "#29294f", "line": "#2b2b52", "line-strong": "#7072a3", "text": "#ecebff",
+      "text-muted": "#a9a9d0", "accent": "#5a5de8", "accent-hover": "#4f52cc", "accent-soft": "#22205a",
+      "accent-line": "#3f3c9e", "accent-ink": "#b4b5ff", "focus": "#818cf8", "chart-1": "#818cf8", "chart-2": "#22b8d6",
+      "chart-3": "#fb923c", "chart-4": "#f472b6", "chart-5": "#4ade80", "chart-6": "#c084fc", "sidebar-bg": "#0b0a24",
+      "sidebar-hover": "#1d1b45", "sidebar-line": "#23214f", "ok": "#7fe0c0", "ok-soft": "#0b2a22", "ok-line": "#276b55",
+      "ok-solid": "#3dc09a", "ok-solid-text": "#05150f", "warn": "#f5cd7a", "warn-soft": "#2e2008",
+      "warn-line": "#745418", "warn-solid": "#e8ac3a", "warn-solid-text": "#1a1204", "danger": "#ff9ab8",
+      "danger-soft": "#3d1020", "danger-line": "#8c2e50", "danger-solid": "#ee5a88", "danger-solid-text": "#1c0510",
+      "info": "#aab8ff", "info-soft": "#151c45", "info-line": "#3a4aa0", "info-solid": "#7f8dff",
+      "info-solid-text": "#0a0e2a"
+    }
+  },
+  "minimal": {
+    "about": "Minimal (colours adapted from tweakcn's Modern Minimal preset, Apache-2.0, github.com/jnsahaj/tweakcn): plain white and near-black, a clear blue, 6px corners.",
+    "light": {
+      "font": "\"Inter Variable\", ui-sans-serif, system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif",
+      "font-mono": "ui-monospace, SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace", "radius-sm": "3px",
+      "radius": "6px", "radius-lg": "6px", "radius-xl": "8px", "bg": "#ffffff", "surface": "#ffffff",
+      "surface-2": "#f9fafb", "surface-hover": "#f3f4f6", "surface-active": "#e5e7eb", "line": "#e5e7eb",
+      "line-strong": "#858b96", "text": "#333333", "text-muted": "#5f646d", "accent": "#2563eb",
+      "accent-hover": "#1d4ed8", "accent-text": "#ffffff", "accent-soft": "#e0f2fe", "accent-line": "#93c5fd",
+      "accent-ink": "#1d4ed8", "focus": "#3b82f6", "chart-1": "#2563eb", "ok": "#33563b", "ok-soft": "#eff4f0",
+      "ok-line": "#aac2ae", "ok-solid": "#4f7f5a", "ok-solid-text": "#ffffff", "warn": "#5c4720", "warn-soft": "#f7f2e6",
+      "warn-line": "#d3c090", "warn-solid": "#8a6a22", "warn-solid-text": "#ffffff", "danger": "#8f3b3b",
+      "danger-soft": "#f8ecec", "danger-line": "#d6a9a9", "danger-solid": "#a84848", "danger-solid-text": "#ffffff",
+      "info": "#34506b", "info-soft": "#ecf1f5", "info-line": "#aec0d0", "info-solid": "#4e7092",
+      "info-solid-text": "#ffffff"
+    },
+    "dark": {
+      "bg": "#171717", "surface": "#1c1c1c", "surface-2": "#242424", "surface-hover": "#2b2b2b",
+      "surface-active": "#333333", "line": "#404040", "line-strong": "#7a7a7a", "text": "#e5e5e5",
+      "text-muted": "#a8a8a8", "accent-hover": "#2157cf", "accent-soft": "#172554", "accent-line": "#1e3a8a",
+      "accent-ink": "#93c5fd", "chart-1": "#3b82f6", "ok": "#a3c9ab", "ok-soft": "#161d18", "ok-line": "#41604a",
+      "ok-solid": "#82ae8e", "ok-solid-text": "#0d150f", "warn": "#dcc48e", "warn-soft": "#201b10",
+      "warn-line": "#625028", "warn-solid": "#cfaa5c", "warn-solid-text": "#17120a", "danger": "#e0a6a6",
+      "danger-soft": "#271616", "danger-line": "#6e3f3f", "danger-solid": "#d07c7c", "danger-solid-text": "#1c0f0f",
+      "info": "#a2bdd8", "info-soft": "#131b23", "info-line": "#375470", "info-solid": "#82a6cb",
+      "info-solid-text": "#0c1219"
+    }
+  },
+  "ops": {
+    "about": "Ops: calm slate and teal, moderate corners, for monitoring, queues and run-books.",
+    "light": {
+      "font": "\"Inter Variable\", ui-sans-serif, system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif",
+      "font-mono": "ui-monospace, SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace", "radius-sm": "4px",
+      "radius": "6px", "radius-lg": "8px", "radius-xl": "10px", "bg": "#f6f8f8", "surface": "#ffffff",
+      "surface-2": "#edf2f2", "surface-hover": "#e4ebeb", "surface-active": "#dae3e3", "line": "#d5dfdf",
+      "line-strong": "#768787", "text": "#142424", "text-muted": "#4e6262", "accent": "#0f766e",
+      "accent-hover": "#0b5f58", "accent-text": "#ffffff", "accent-soft": "#e1f3f0", "accent-line": "#97d3cb",
+      "accent-ink": "#0b5f58", "focus": "#0d8a80", "chart-1": "#0f766e", "chart-2": "#3b6fd4", "chart-3": "#d97706",
+      "chart-4": "#c2417a", "chart-5": "#4d7c0f", "chart-6": "#7c5cc4", "ok": "#0f4a40", "ok-soft": "#e0f4ef",
+      "ok-line": "#7fcfbf", "ok-solid": "#0f7d6c", "ok-solid-text": "#ffffff", "warn": "#5a3a05", "warn-soft": "#fff4cc",
+      "warn-line": "#e6c25a", "warn-solid": "#a35f00", "warn-solid-text": "#ffffff", "danger": "#b3262b",
+      "danger-soft": "#fdebec", "danger-line": "#f2a3a5", "danger-solid": "#c42b31", "danger-solid-text": "#ffffff",
+      "info": "#0f3d66", "info-soft": "#e4f1fb", "info-line": "#8cc3ee", "info-solid": "#0b6bb8",
+      "info-solid-text": "#ffffff"
+    },
+    "dark": {
+      "bg": "#0c1414", "surface": "#111b1b", "surface-2": "#172323", "surface-hover": "#1d2b2b",
+      "surface-active": "#243434", "line": "#263535", "line-strong": "#678080", "text": "#e5efee",
+      "text-muted": "#a3b6b4", "accent": "#2bb3a6", "accent-hover": "#3ec6b8", "accent-text": "#061413",
+      "accent-soft": "#0f2e2b", "accent-line": "#1c615a", "accent-ink": "#5fd6c9", "focus": "#2bb3a6",
+      "chart-1": "#2bb3a6", "chart-2": "#6b9cf0", "chart-3": "#f0a43a", "chart-4": "#e472a4", "chart-5": "#8cc24a",
+      "chart-6": "#a48cec", "ok": "#5ee0c4", "ok-soft": "#0a2a25", "ok-line": "#1f6b5c", "ok-solid": "#2bc4a4",
+      "ok-solid-text": "#05161a", "warn": "#ffcc3d", "warn-soft": "#2e2005", "warn-line": "#6e5012",
+      "warn-solid": "#f5b800", "warn-solid-text": "#161000", "danger": "#ff8f8c", "danger-soft": "#3a1115",
+      "danger-line": "#8a2f35", "danger-solid": "#ef5a5f", "danger-solid-text": "#1a0507", "info": "#7cc0ff",
+      "info-soft": "#0c2640", "info-line": "#1f5a94", "info-solid": "#4aa3f0", "info-solid-text": "#06121f"
+    }
+  },
+  "polished": {
+    "about": "Polished: white surfaces on a faint blue-grey page, a vivid blurple with a gradient and a deep navy sidebar (Stripe-like).",
+    "light": {
+      "font": "\"Inter Variable\", ui-sans-serif, system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif",
+      "font-mono": "ui-monospace, SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace", "radius-sm": "4px",
+      "radius": "6px", "radius-lg": "8px", "radius-xl": "10px", "bg": "#f6f8fb", "surface": "#ffffff",
+      "surface-2": "#eef2f7", "surface-hover": "#e6ebf2", "surface-active": "#dde4ee", "line": "#dbe2eb",
+      "line-strong": "#7c8798", "text": "#0d1b2e", "text-muted": "#536175", "accent": "#5851ea",
+      "accent-hover": "#4840d6", "accent-text": "#ffffff", "accent-soft": "#efeefe", "accent-line": "#c7c4f8",
+      "accent-ink": "#4a42d4", "focus": "#5851ea", "chart-1": "#5851ea", "chart-2": "#0e9fb5", "chart-3": "#e8590c",
+      "chart-4": "#d6336c", "chart-5": "#2f9e44", "chart-6": "#7048e8", "accent-2": "#7c3aed", "sidebar-bg": "#0a2540",
+      "sidebar-text": "#c1cde0", "sidebar-text-strong": "#ffffff", "sidebar-muted": "#8fa1bd",
+      "sidebar-hover": "#163557", "sidebar-line": "#163557", "ok": "#1f5130", "ok-soft": "#e6f6ea", "ok-line": "#9bd3aa",
+      "ok-solid": "#2a7d45", "ok-solid-text": "#ffffff", "warn": "#6a4208", "warn-soft": "#fff2cf",
+      "warn-line": "#e8c46a", "warn-solid": "#a06303", "warn-solid-text": "#ffffff", "danger": "#b32a3a",
+      "danger-soft": "#fdecee", "danger-line": "#f1a8b0", "danger-solid": "#c8293c", "danger-solid-text": "#ffffff",
+      "info": "#1d4a8a", "info-soft": "#e6eefb", "info-line": "#9dbbea", "info-solid": "#2a62b8",
+      "info-solid-text": "#ffffff"
+    },
+    "dark": {
+      "bg": "#0a1222", "surface": "#0f192c", "surface-2": "#162238", "surface-hover": "#1c2a43",
+      "surface-active": "#23324e", "line": "#24324b", "line-strong": "#6c7a93", "text": "#e8edf5",
+      "text-muted": "#a3afc2", "accent": "#5e57e8", "accent-hover": "#534dcc", "accent-soft": "#1f2050",
+      "accent-line": "#3b3a8f", "accent-ink": "#aeabff", "focus": "#8a85ff", "chart-1": "#8a85ff", "chart-2": "#22b8cf",
+      "chart-3": "#ff8a3d", "chart-4": "#f06595", "chart-5": "#51cf66", "chart-6": "#9775fa", "sidebar-bg": "#07101f",
+      "sidebar-hover": "#152139", "sidebar-line": "#1b2944", "ok": "#7fdc9c", "ok-soft": "#0b2916", "ok-line": "#276a3d",
+      "ok-solid": "#3ec468", "ok-solid-text": "#05150b", "warn": "#f7cf6a", "warn-soft": "#2e2108",
+      "warn-line": "#7a5a14", "warn-solid": "#eab030", "warn-solid-text": "#1a1204", "danger": "#ff98a4",
+      "danger-soft": "#3d0f17", "danger-line": "#8e2a3a", "danger-solid": "#ee5468", "danger-solid-text": "#1c0509",
+      "info": "#8fb8f5", "info-soft": "#0f2349", "info-line": "#2a559c", "info-solid": "#5a92e8",
+      "info-solid-text": "#07122a"
+    }
+  },
+  "slate": {
+    "about": "Slate (colours adapted from tweakcn's Clean Slate preset, Apache-2.0, github.com/jnsahaj/tweakcn): slate greys and indigo, 8px corners.",
+    "light": {
+      "font": "\"Inter Variable\", ui-sans-serif, system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif",
+      "font-mono": "ui-monospace, SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace", "radius-sm": "4px",
+      "radius": "6px", "radius-lg": "8px", "radius-xl": "10px", "bg": "#f8fafc", "surface": "#ffffff",
+      "surface-2": "#f1f5f9", "surface-hover": "#e9eef5", "surface-active": "#e2e8f0", "line": "#d1d5db",
+      "line-strong": "#7b8494", "text": "#1e293b", "text-muted": "#526077", "accent": "#5b5be6",
+      "accent-hover": "#4f46e5", "accent-text": "#ffffff", "accent-soft": "#e0e7ff", "accent-line": "#a5b4fc",
+      "accent-ink": "#4338ca", "focus": "#6366f1", "chart-1": "#6366f1", "ok": "#1f4d3f", "ok-soft": "#e5f3ee",
+      "ok-line": "#98cbb8", "ok-solid": "#2a7a60", "ok-solid-text": "#ffffff", "warn": "#6b4a0a", "warn-soft": "#fbf1d5",
+      "warn-line": "#dcc070", "warn-solid": "#9a6508", "warn-solid-text": "#ffffff", "danger": "#a8303a",
+      "danger-soft": "#fbecee", "danger-line": "#e5a9ae", "danger-solid": "#bf3a45", "danger-solid-text": "#ffffff",
+      "info": "#26527d", "info-soft": "#e6eff7", "info-line": "#9fc0de", "info-solid": "#2f6ea6",
+      "info-solid-text": "#ffffff"
+    },
+    "dark": {
+      "bg": "#0f172a", "surface": "#152032", "surface-2": "#1c2940", "surface-hover": "#23314b",
+      "surface-active": "#2b3a56", "line": "#334155", "line-strong": "#75849b", "text": "#e2e8f0",
+      "text-muted": "#a4b0c2", "accent": "#818cf8", "accent-hover": "#a5b4fc", "accent-text": "#0f172a",
+      "accent-soft": "#25275a", "accent-line": "#4549a0", "accent-ink": "#c7d2fe", "focus": "#818cf8",
+      "chart-1": "#818cf8", "ok": "#86d6bc", "ok-soft": "#0e231d", "ok-line": "#2b6050", "ok-solid": "#4cb394",
+      "ok-solid-text": "#06130f", "warn": "#e8c675", "warn-soft": "#241b0a", "warn-line": "#6a5018",
+      "warn-solid": "#d6a63a", "warn-solid-text": "#161004", "danger": "#f2a0a6", "danger-soft": "#2e1417",
+      "danger-line": "#7c3239", "danger-solid": "#e0646e", "danger-solid-text": "#1a0a0c", "info": "#98c4ea",
+      "info-soft": "#10202f", "info-line": "#2c5578", "info-solid": "#5a9bd4", "info-solid-text": "#07121c"
+    }
+  },
+  "soft": {
+    "about": "Soft: friendly but professional, a gentle violet on a lavender-tinted page, rounder corners and roomier spacing.",
+    "coarse": "0.25rem",
+    "light": {
+      "font": "ui-sans-serif, system-ui, -apple-system, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif",
+      "font-mono": "ui-monospace, SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace", "radius-sm": "6px",
+      "radius": "8px", "radius-lg": "12px", "radius-xl": "14px", "spacing": "0.26rem", "bg": "#faf8fe",
+      "surface": "#ffffff", "surface-2": "#f3f0fb", "surface-hover": "#ece8f8", "surface-active": "#e3def4",
+      "line": "#e4dff2", "line-strong": "#86809c", "text": "#221d33", "text-muted": "#5e5875", "accent": "#6d4fd8",
+      "accent-hover": "#5c3fc4", "accent-text": "#ffffff", "accent-soft": "#f0ebfd", "accent-line": "#cfc2f6",
+      "accent-ink": "#5a3cc4", "focus": "#7c5ce6", "chart-1": "#7c5ce6", "chart-2": "#2a9d8f", "chart-3": "#e76f51",
+      "chart-4": "#d6457f", "chart-5": "#5a9e3a", "chart-6": "#3d7ad6", "ok": "#2a5a3a", "ok-soft": "#e8f7ec",
+      "ok-line": "#a8dbb4", "ok-solid": "#3b8553", "ok-solid-text": "#ffffff", "warn": "#7a4a0a", "warn-soft": "#fff0d6",
+      "warn-line": "#f2cc88", "warn-solid": "#a85f08", "warn-solid-text": "#ffffff", "danger": "#b23a3a",
+      "danger-soft": "#ffebe6", "danger-line": "#f6b3a6", "danger-solid": "#c0443d", "danger-solid-text": "#ffffff",
+      "info": "#3a5f9a", "info-soft": "#e9f0fd", "info-line": "#b3c9f0", "info-solid": "#4a6fb5",
+      "info-solid-text": "#ffffff"
+    },
+    "dark": {
+      "bg": "#131020", "surface": "#1a1629", "surface-2": "#221d34", "surface-hover": "#29243e",
+      "surface-active": "#312b48", "line": "#342e4b", "line-strong": "#77708f", "text": "#efebfa",
+      "text-muted": "#b4adc9", "accent": "#7457e0", "accent-hover": "#664dc5", "accent-soft": "#2a2150",
+      "accent-line": "#4b3c8f", "accent-ink": "#c4b3ff", "focus": "#9d85f4", "chart-1": "#9d85f4", "chart-2": "#4fc1b2",
+      "chart-3": "#f08c6e", "chart-4": "#ec7aa8", "chart-5": "#86c262", "chart-6": "#74a3f0", "ok": "#a6dbb4",
+      "ok-soft": "#14241a", "ok-line": "#3b6a4a", "ok-solid": "#74b98a", "ok-solid-text": "#0a150e", "warn": "#f6d092",
+      "warn-soft": "#2c200c", "warn-line": "#7a5a22", "warn-solid": "#e8b050", "warn-solid-text": "#1a1206",
+      "danger": "#f8b0a4", "danger-soft": "#33191a", "danger-line": "#8a4440", "danger-solid": "#ec7c70",
+      "danger-solid-text": "#1c0c0a", "info": "#b0c8f2", "info-soft": "#161f35", "info-line": "#3f5a94",
+      "info-solid": "#86a6e6", "info-solid-text": "#0b1226"
+    }
+  }
+}

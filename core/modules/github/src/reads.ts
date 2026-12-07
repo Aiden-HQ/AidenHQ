@@ -1,5 +1,7 @@
 import { z } from "@aidenhq/core-sdk";
-import { optional, parseRef, ref, Refused, splitRepo, UNTRUSTED, type Ref } from "./client.ts";
+import { HttpError, optional, parseRef, ref, Refused, splitRepo, UNTRUSTED, type Ref } from "./client.ts";
+import { SAML_SEARCH } from "./needs.ts";
+import { configOf } from "./source-op.ts";
 import { read, type Ctx, type Read } from "./tool.ts";
 
 // The github connection's reads, ported from the legacy service's github.ts and projects.ts: replies held to a budget so
@@ -467,6 +469,16 @@ async function projectRead(a: { org: string; number: number; query?: string | un
   return { ...head, items, next_cursor: more ? cursor : null };
 }
 
+// A search that names where to look; any other covers the install's watched owners.
+const SCOPED = /(?:^|\s)(?:repo|org|user):/i;
+
+/** The organizations and accounts this install watches: its synced organizations and the owners of its watched and covered repositories. */
+async function watchedOwners(ctx: Ctx["ctx"]): Promise<string[]> {
+  const c = configOf(ctx);
+  const names = [...(await c.orgs()), ...[...(await c.repos()), ...(await c.coverage())].map((r) => r.split("/")[0] ?? "")];
+  return [...new Set(names.map((n) => n.toLowerCase()).filter((n) => /^[a-z0-9_.-]{1,100}$/.test(n)))].sort();
+}
+
 export const reads: Record<string, Read> = {
   github_whoami: read("The GitHub account AidenHQ reads and writes as. Checks the connection.", z.object({}), async (_a, { gh }) => ({ login: (await gh.get<User>("/user")).login })),
   github_issue_read: read(
@@ -480,12 +492,34 @@ export const reads: Record<string, Read> = {
     (a, c) => issueRead(parseRef(a), a, c),
   ),
   github_search_issues: read(
-    "Search GitHub issues and pull requests with GitHub's search syntax, e.g. 'repo:acme/api is:open label:bug', 'org:acme is:pr author:@me signing', or 'org:acme is:pr is:open status:failure' for open pull requests whose checks fail. Returns titles and links; read one with github_issue_read.",
+    "Search GitHub issues and pull requests with GitHub's search syntax, e.g. 'is:pr is:open label:ship', 'repo:acme/api is:open label:bug', or 'org:acme is:pr is:open status:failure' for open pull requests whose checks fail. A query that names no repo:, org: or user: searches every organization and account this install watches (its synced organizations and the owners of its watched repositories), listed in the reply's `scope`; name one to search only there or elsewhere. Returns titles and links; read one with github_issue_read.",
     z.object({ query: z.string().min(1).max(256), limit: z.number().int().min(1).max(50).default(20) }),
-    async (a, { gh }) => {
-      const res = await gh.get<{ total_count: number; items: Issue[] }>("/search/issues", { q: a.query, per_page: a.limit });
+    async (a, { gh, ctx }) => {
+      // A qualifier inside a quoted phrase is text, not a scope.
+      const scoped = SCOPED.test(a.query.replace(/"[^"]*"/g, " "));
+      const owners = scoped ? [] : await watchedOwners(ctx);
+      // An organization whose single sign-on the sign-in hasn't authorized fails the whole search: it is left out and said.
+      const skipped: string[] = [];
+      const said = () => ({ scope: owners.filter((o) => !skipped.includes(o)), ...(skipped.length ? { not_searched: skipped.map((o) => `${o}: its single sign-on isn't authorized for this sign-in`) } : {}) });
+      // An unscoped search never goes to all of GitHub: with no watched owner left there is nothing to search.
+      const none = (why: string) => ({ notice: UNTRUSTED, ...said(), total: 0, items: [], note: why });
+      if (!scoped && !owners.length) return none("this install watches no GitHub organization yet: name repo:, org: or user: in the query");
+      let res: { total_count: number; items: Issue[] };
+      for (;;) {
+        const scope = owners.filter((o) => !skipped.includes(o));
+        if (!scoped && !scope.length) return none("no watched organization can be searched: authorize single sign-on for the ones in not_searched");
+        try {
+          res = await gh.get<{ total_count: number; items: Issue[] }>("/search/issues", { q: [a.query, ...scope.map((o) => `user:${o}`)].join(" "), per_page: a.limit });
+          break;
+        } catch (e) {
+          const org = e instanceof HttpError && e.status === 422 ? SAML_SEARCH.exec(e.message)?.[1]?.toLowerCase() : undefined;
+          if (!org || !scope.includes(org)) throw e;
+          skipped.push(org);
+        }
+      }
       return {
         notice: UNTRUSTED,
+        ...(scoped ? {} : said()),
         total: res.total_count,
         items: res.items.map((i) => ({ repo: i.repository_url.replace(/^.*\/repos\//, ""), number: i.number, kind: i.pull_request ? "pull_request" : "issue", title: i.title, state: i.state, author: i.user?.login, updated_at: i.updated_at, url: i.html_url })),
       };

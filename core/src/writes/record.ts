@@ -102,6 +102,9 @@ const DecisionRow = z.object({
   state: z.enum(["pending", "approved", "rejected", "expired", "cancelled"]),
   expires_at: z.date(),
 });
+type DecisionRow = z.infer<typeof DecisionRow>;
+// A write's approval: its one decision row (unique per write). `lapsed`: past its deadline by the database's clock.
+const Approval = DecisionRow.extend({ lapsed: z.boolean() });
 const Decided = z.object({ decision: z.enum(["approve", "reject", "expired"]) });
 const Resolved = z.object({ outcome: z.enum(["delivered", "failed"]) });
 const ToolResultRow = z.discriminatedUnion("kind", [
@@ -170,6 +173,18 @@ async function announce(tx: Tx, ws: WorkspaceId, o: { decision: string; actor: A
 // Every transaction here that touches a task's attempt, decision or write locks the task first, the order assign and close
 // take, so an owner's decision racing a reassignment waits instead of deadlocking.
 const lockTask = (tx: Tx, ws: WorkspaceId, task: TaskId) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [ws, task]);
+
+// An approval is a task state plus a decision row. The row is the truth: the write's `awaiting_decision` follows it
+// (here through `ask` and `answered`; `cancelRun` and `importWrite` set both together), and every check of whether a
+// write is asked about or approved reads the row.
+async function approvalOf(tx: Tx, ws: WorkspaceId, w: { id: string; digest: string }): Promise<z.infer<typeof Approval> | undefined> {
+  const { rows } = await tx.query("select *, expires_at <= now() as lapsed from core.decisions where workspace_id = $1 and write_id = $2", [ws, w.id]);
+  if (!rows[0]) return undefined;
+  const approval = Approval.parse(rows[0]);
+  // A write's digest never changes, so a decision on another digest is corruption: nothing about it may count or send.
+  if (approval.digest !== w.digest) throw new Error(`decision ${approval.id} is bound to another request than write ${w.id}`);
+  return approval;
+}
 
 async function loadWrite(tx: Tx, ws: WorkspaceId, id: string): Promise<WriteRow> {
   const { rows } = await tx.query(
@@ -257,6 +272,42 @@ function actorOf(o: Owner): Actor {
 export function createWrites(d: WriteDeps) {
   const { store } = d;
   const ports = d.ports ?? defaultPorts;
+
+  // The one way the owner is asked about a write: a new decision row (`reason`), or a carried approval that lapsed and
+  // was reopened; the write follows the row to `awaiting_decision`; the task holds the wait (the run's own, a hold with
+  // no run waiting, or a self-task `detach` already created holding it); the owner is told once per opening.
+  async function ask(
+    tx: Tx,
+    ws: WorkspaceId,
+    w: WriteRow,
+    o: { decision: string; task: TaskId; origKey: string; actor: Actor; waits: { kind: "run"; run: string } | { kind: "hold" } | { kind: "detached" }; row: { kind: "new"; reason: string } | { kind: "reopened" } },
+  ): Promise<void> {
+    const wait = waitName(o.origKey, "decision", o.decision);
+    if (o.row.kind === "new") {
+      await tx.query(
+        `insert into core.decisions (workspace_id, id, task_id, write_id, origin_key, digest, reason, expires_at)
+         values ($1, $2, $3, $4, $5, $6, $7, now() + make_interval(secs => $8))`,
+        [ws, o.decision, o.task, w.id, o.origKey, w.digest, o.row.reason, d.decisionExpiry],
+      );
+    }
+    await move(tx, ws, w, { kind: "escalate" }, o.actor);
+    if (o.waits.kind === "run") await d.taskWaits.wait(tx, ws, o.task, { kind: "decision", run: o.waits.run, wait, decision: o.decision });
+    if (o.waits.kind === "hold") await d.taskWaits.hold(tx, ws, o.task, { kind: "decision", wait, decision: o.decision, write: w.id });
+    if (o.row.kind === "new") await event(tx, ws, "decision.opened", o.decision, o.actor, o.task, { write: w.id, reason: o.row.reason });
+    await announce(tx, ws, { decision: o.decision, actor: o.actor, task: o.task });
+  }
+
+  // The one way a decision closes, after the caller's guarded update (its guard is the caller's: the owner's digest and
+  // deadline, or the deadline passed) returned the row: the write follows it, and the task's wait and the run's wait both
+  // end with the same word.
+  async function answered(tx: Tx, ws: WorkspaceId, row: unknown, said: { decision: "approve" | "reject" | "expired"; stale?: true }, actor: Actor): Promise<DecisionRow> {
+    const dec = DecisionRow.parse(row);
+    await move(tx, ws, await loadWrite(tx, ws, dec.write_id), { kind: "decided", decision: said.decision }, actor);
+    const wait = waitName(dec.origin_key, "decision", dec.id);
+    await d.taskWaits.resumed(tx, ws, dec.task_id, wait, said, actor);
+    await d.engine.signal(tx, wait, said);
+    return dec;
+  }
 
   // prepare, then sign, then render, outside any transaction (the ports may call the module host); the digest covers the
   // logical args and the exact request, so the reviewer and a decision see what the vendor will get.
@@ -355,8 +406,8 @@ export function createWrites(d: WriteDeps) {
     }
     if (w.state === "awaiting_decision") {
       // The gate's escalation committed but its step did not checkpoint: the rerun finds the same decision.
-      const { rows } = await store.tx((tx) => tx.query("select id from core.decisions where workspace_id = $1 and write_id = $2 and digest = $3", [ws, w.id, w.digest]));
-      return { kind: "decision", id: z.string().parse(rows[0]?.id) };
+      const asked = await store.tx((tx) => approvalOf(tx, ws, w));
+      return { kind: "decision", id: z.string().parse(asked?.id) };
     }
     const ownClaim = claimant !== null && w.claimed_by === claimant;
     if (w.state === "sending" && !ownClaim && Date.now() - w.updated_at.getTime() < ABANDONED_MS) return refuse("in_flight", "this write is being sent right now");
@@ -415,8 +466,7 @@ export function createWrites(d: WriteDeps) {
       a.step(`${name}:review`, async (): Promise<Gate> => {
         const before = await store.tx(async (tx) => {
           const w = await loadWrite(tx, a.ws, id);
-          const dec = await tx.query("select id from core.decisions where workspace_id = $1 and write_id = $2 and digest = $3", [a.ws, id, w.digest]);
-          return { w, decision: z.string().optional().parse(dec.rows[0]?.id) };
+          return { w, decision: (await approvalOf(tx, a.ws, w))?.id };
         });
         if (before.decision) return { kind: "decision", id: before.decision };
         if (before.w.state !== "intent") return { kind: "go" };
@@ -441,31 +491,23 @@ export function createWrites(d: WriteDeps) {
     // self-task under that task holds it and no run waits.
     async function openDecision(tx: Tx, w: WriteRow, reason: string, detach: boolean): Promise<string> {
       const decision = randomUUID();
-      const wait = waitName(a.origKey, "decision", decision);
-      let task = a.task;
-      if (detach) {
-        const held = await d.taskWaits.detach(tx, a.ws, {
-          parent: a.task,
-          agent: a.agent,
-          by: agent,
-          authority: w.authority,
-          title: `Decide on ${w.connection}.${w.tool}`,
-          wait: { kind: "decision", wait, decision, write: w.id },
-          effectKey: `delivery:${w.id}`,
-          item: a.item,
-        });
-        task = held.task;
-        await tx.query("update core.writes set wait_task = $3 where workspace_id = $1 and id = $2", [a.ws, w.id, task]);
+      const asking = { decision, origKey: a.origKey, actor: agent, row: { kind: "new" as const, reason } };
+      if (!detach) {
+        await ask(tx, a.ws, w, { ...asking, task: a.task, waits: { kind: "run", run: a.runId } });
+        return decision;
       }
-      await tx.query(
-        `insert into core.decisions (workspace_id, id, task_id, write_id, origin_key, digest, reason, expires_at)
-         values ($1, $2, $3, $4, $5, $6, $7, now() + make_interval(secs => $8))`,
-        [a.ws, decision, task, w.id, a.origKey, w.digest, reason, d.decisionExpiry],
-      );
-      await move(tx, a.ws, w, { kind: "escalate" }, agent);
-      if (!detach) await d.taskWaits.wait(tx, a.ws, a.task, { kind: "decision", run: a.runId, wait, decision });
-      await event(tx, a.ws, "decision.opened", decision, agent, task, { write: w.id, reason });
-      await announce(tx, a.ws, { decision, actor: agent, task });
+      const held = await d.taskWaits.detach(tx, a.ws, {
+        parent: a.task,
+        agent: a.agent,
+        by: agent,
+        authority: w.authority,
+        title: `Decide on ${w.connection}.${w.tool}`,
+        wait: { kind: "decision", wait: waitName(a.origKey, "decision", decision), decision, write: w.id },
+        effectKey: `delivery:${w.id}`,
+        item: a.item,
+      });
+      await tx.query("update core.writes set wait_task = $3 where workspace_id = $1 and id = $2", [a.ws, w.id, held.task]);
+      await ask(tx, a.ws, w, { ...asking, task: held.task, waits: { kind: "detached" } });
       return decision;
     }
 
@@ -517,21 +559,21 @@ export function createWrites(d: WriteDeps) {
     const recheck = (f: Rules, detach: boolean) => async (tx: Tx, w: WriteRow): Promise<Refusal | { kind: "decision"; id: string } | undefined> => {
       // A write a self-task holds is claimed only by that task's attempt; any other caller leaves it untouched.
       if (w.wait_task && w.wait_task !== ref.task) return refuse("stale_authority", "a self-task holds this write");
+      const approval = await approvalOf(tx, a.ws, w);
+      const approved = approval?.state === "approved";
       // An imported write is sent only while its legacy task still holds it and any carried approval is still in date,
       // checked under the claim, not only when the resume began.
       if (w.origin?.kind === "import") {
         if (w.agent_id !== ref.agent) return refuse("stale_authority", "the self-task no longer belongs to the agent this write was approved for");
         const own = await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 and status in ('open', 'waiting_owner') for share", [a.ws, w.task_id, w.agent_id]);
         if (!own.rowCount) return refuse("stale_authority", "the task this write was approved on has been reassigned or closed");
-        const lapsed = await tx.query("select 1 from core.decisions where workspace_id = $1 and write_id = $2 and digest = $3 and state = 'approved' and expires_at <= now()", [a.ws, w.id, w.digest]);
-        if (lapsed.rowCount) return refuse("stale_authority", "the approval carried from before the cutover has expired");
+        if (approved && approval.lapsed) return refuse("stale_authority", "the approval carried from before the cutover has expired");
       }
       const v = await d.authorize(tx, ref, { connection: w.connection, tool: w.tool });
       if (v.kind === "refused") return v;
       if (!sameRules(v, f)) return changed();
       if (!d.gate) return undefined;
-      const approved = await tx.query("select 1 from core.decisions where workspace_id = $1 and write_id = $2 and digest = $3 and state = 'approved'", [a.ws, w.id, w.digest]);
-      if (approved.rowCount || (await d.gate(tx, a.ws, recordOf(w))) === "proceed") return undefined;
+      if (approved || (await d.gate(tx, a.ws, recordOf(w))) === "proceed") return undefined;
       return { kind: "decision", id: await openDecision(tx, w, "the install's autonomy setting holds this write for the owner", detach) };
     };
 
@@ -584,29 +626,24 @@ export function createWrites(d: WriteDeps) {
               const own = await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 and status in ('open', 'waiting_owner')", [a.ws, w.task_id, w.agent_id]);
               if (!own.rowCount) return refuse("stale_authority", "the task this write was approved on has been reassigned or closed");
             }
-            if (w.state === "awaiting_decision") return refuse("awaiting_owner", "the owner has not decided on this write yet");
+            const approval = await approvalOf(tx, a.ws, w);
+            if (approval?.state === "pending") return refuse("awaiting_owner", "the owner has not decided on this write yet");
             if (w.state === "sending") return refuse("in_flight", "this write is being sent right now");
             if (w.state !== "intent") return { kind: "done", result: result(w) };
-            const ok = await tx.query("select 1 from core.decisions where workspace_id = $1 and write_id = $2 and digest = $3 and state = 'approved'", [a.ws, id, w.digest]);
-            if (!ok.rowCount) {
-              const asked = await tx.query("select 1 from core.decisions where workspace_id = $1 and write_id = $2", [a.ws, id]);
-              const unreviewed = imported && w.origin?.request?.plan === "review" && !asked.rowCount;
+            if (approval?.state !== "approved") {
+              const unreviewed = imported && w.origin?.request?.plan === "review" && !approval;
               if (!unreviewed) return refuse("not_approved", "the owner has not approved this write");
               return { kind: "review", ...(w.rules ?? { access: v.access, review: v.review, ...(v.rule ? { rule: v.rule } : {}), signs: v.signs }) };
             }
             // A carried approval keeps its original deadline: past it, the owner is asked again on the same request.
-            if (imported) {
-              const asked = await tx.query(
-                "update core.decisions set state = 'pending', decided_by = null, via = null, expires_at = now() + make_interval(secs => $4) where workspace_id = $1 and write_id = $2 and digest = $3 and state = 'approved' and expires_at <= now() returning id, origin_key",
-                [a.ws, id, w.digest, d.decisionExpiry],
+            if (imported && approval.lapsed) {
+              const reopened = await tx.query(
+                "update core.decisions set state = 'pending', decided_by = null, via = null, expires_at = now() + make_interval(secs => $3) where workspace_id = $1 and id = $2 and state = 'approved' and expires_at <= now()",
+                [a.ws, approval.id, d.decisionExpiry],
               );
-              if (asked.rows[0]) {
-                await move(tx, a.ws, w, { kind: "escalate" }, agent);
-                const dec = z.object({ id: z.string(), origin_key: z.string() }).parse(asked.rows[0]);
-                await d.taskWaits.hold(tx, a.ws, a.task, { kind: "decision", wait: waitName(dec.origin_key, "decision", dec.id), decision: dec.id, write: id });
-                await announce(tx, a.ws, { decision: dec.id, actor: agent, task: a.task });
-                return refuse("expired", "the approval carried from before the cutover expired: the owner is asked again");
-              }
+              if (!reopened.rowCount) return refuse("conflict", "the carried approval moved while it was being reopened");
+              await ask(tx, a.ws, w, { decision: approval.id, task: a.task, origKey: approval.origin_key, actor: agent, waits: { kind: "hold" }, row: { kind: "reopened" } });
+              return refuse("expired", "the approval carried from before the cutover expired: the owner is asked again");
             }
             return { kind: "go", ...(w.rules ?? { access: v.access, review: v.review, ...(v.rule ? { rule: v.rule } : {}), signs: v.signs }) };
           }),
@@ -641,15 +678,7 @@ export function createWrites(d: WriteDeps) {
                 await move(tx, a.ws, w, { kind: "refuse" }, agent, said.reason);
                 return { kind: "refused", code: "rejected", why: said.reason };
               }
-              const decision = randomUUID();
-              await tx.query(
-                `insert into core.decisions (workspace_id, id, task_id, write_id, origin_key, digest, reason, expires_at) values ($1, $2, $3, $4, $5, $6, $7, now() + make_interval(secs => $8))`,
-                [a.ws, decision, a.task, id, a.origKey, w.digest, said.reason, d.decisionExpiry],
-              );
-              await move(tx, a.ws, w, { kind: "escalate" }, agent);
-              await d.taskWaits.hold(tx, a.ws, a.task, { kind: "decision", wait: waitName(a.origKey, "decision", decision), decision, write: WriteId.parse(id) });
-              await event(tx, a.ws, "decision.opened", decision, agent, a.task, { write: id, reason: said.reason });
-              await announce(tx, a.ws, { decision, actor: agent, task: a.task });
+              await ask(tx, a.ws, w, { decision: randomUUID(), task: a.task, origKey: a.origKey, actor: agent, waits: { kind: "hold" }, row: { kind: "new", reason: said.reason } });
               return refuse("awaiting_owner", said.reason);
             }),
           );
@@ -888,12 +917,8 @@ export function createWrites(d: WriteDeps) {
       [ws, id],
     );
     if (!rows[0]) return false;
-    const dec = DecisionRow.parse(rows[0]);
     const system: Actor = { kind: "system" };
-    await move(tx, ws, await loadWrite(tx, ws, dec.write_id), { kind: "decided", decision: "expired" }, system);
-    const wait = waitName(dec.origin_key, "decision", dec.id);
-    await d.taskWaits.resumed(tx, ws, dec.task_id, wait, { decision: "expired" }, system);
-    await d.engine.signal(tx, wait, { decision: "expired" });
+    const dec = await answered(tx, ws, rows[0], { decision: "expired" }, system);
     await recordNotice(tx, ws, { source: "core", key: `decision.expired:${dec.id}`, actor: system, task: dec.task_id, notice: { kind: "alert", text: "A decision you were asked for expired before you answered, so its write was cancelled." } });
     return true;
   }
@@ -936,14 +961,10 @@ export function createWrites(d: WriteDeps) {
       if (cur.rows[0].state !== "pending") return refuse("not_pending", `the decision is already ${String(cur.rows[0].state)}`);
       return refuse("digest_mismatch", "the request changed since it was shown: decide on the current one");
     }
-    const dec = DecisionRow.parse(rows[0]);
     const actor: Actor = { kind: "user", user };
-    await move(tx, ws, await loadWrite(tx, ws, dec.write_id), { kind: "decided", decision: b.decision }, actor);
     // The write never sends either way; a stale reject tells the run it was cleared, not refused by the owner.
-    const said = { decision: b.decision, ...(b.stale ? { stale: true } : {}) };
-    const wait = waitName(dec.origin_key, "decision", dec.id);
-    await d.taskWaits.resumed(tx, ws, dec.task_id, wait, said, actor);
-    await d.engine.signal(tx, wait, said);
+    const said = { decision: b.decision, ...(b.stale ? { stale: true as const } : {}) };
+    const dec = await answered(tx, ws, rows[0], said, actor);
     await event(tx, ws, "decision.made", dec.id, actor, dec.task_id, { decision: b.decision, via: b.via, ...(b.stale ? { stale: true } : {}) });
     return { id: dec.id, state };
   }

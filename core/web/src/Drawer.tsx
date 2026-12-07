@@ -8,17 +8,16 @@ import { CloseIcon } from "./components";
 import { useEvents } from "./events";
 import { BUCKETS, numberOf, prefixOf, tasksApi, type Board, type IssueView, type TaskPlan } from "./kernel-tasks";
 import { assignable, personOf, shortName } from "./own-tasks";
-import { ScheduleField, specFromWords } from "./ScheduleField";
+import { ScheduleField } from "./ScheduleField";
 import { SideChat } from "./SideChat";
 import { cronText } from "./settings-format";
 import { LaterButton, MergeButton, TaskBody } from "./Tasks";
 import type { TasksState, Toast } from "./tasks-state";
 import { Button } from "./ui";
 import { Icon } from "./ui/icons";
-import { ago, fileSize, when } from "./util";
+import { ago, dayDate, fileSize, when } from "./util";
 
 const MAX_FILE = 25 * 1024 * 1024;
-const DEFAULT_TIME = 9 * 60;
 
 export function TaskPage({ refId, t, onClose, onSignIn, toast, mobile }: { refId: string; t: TasksState; onClose: () => void; onSignIn: () => void; toast: Toast; mobile: boolean }) {
   const [issue, setIssue] = useState<IssueView | null>(null);
@@ -101,7 +100,7 @@ export function TaskPage({ refId, t, onClose, onSignIn, toast, mobile }: { refId
               {issue.waiting?.toOwner && <p className="tk-dwait">{issue.waiting.kind === "decision" ? "A card waits on you" : issue.waiting.kind === "delivery" ? "Did it arrive? Say on Home" : "Waiting on your reply"} · {ago(issue.waiting.since)}</p>}
               <dl className="tk-fields">
                 <div><dt>Assignee</dt><dd>{owner && open ? <AssignTrigger who={owner} open={!!assign} label={`Reassign, now ${shortName(owner)}`} onOpen={setAssign} /> : owner ? shortName(owner) : "Nobody"}</dd></div>
-                {issue.scheduled && <div><dt>Planned</dt><dd>{new Date(`${issue.scheduled.date}T12:00:00`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}</dd></div>}
+                {issue.scheduled && <div><dt>Planned</dt><dd>{dayDate(issue.scheduled.date)}</dd></div>}
                 <div><dt>Created</dt><dd>{when(issue.createdAt)}</dd></div>
                 {issue.lines.map((l) => <div key={l.id} className="tk-line-row"><dt>{l.label}</dt><dd className={l.tone ? `tk-line ${l.tone}` : undefined}>{l.text}</dd></div>)}
               </dl>
@@ -193,7 +192,6 @@ function SubTask({ issue, board, busy, add }: { issue: IssueView; board: Board; 
 function Repeats({ issue, zone, busy, save }: { issue: IssueView; zone: string; busy: boolean; save: (cron: string, tz: string) => Promise<boolean> }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState("");
-  const [problem, setProblem] = useState("");
   const r = issue.recurring;
   if (r)
     return (
@@ -204,17 +202,11 @@ function Repeats({ issue, zone, busy, save }: { issue: IssueView; zone: string; 
       </section>
     );
   if (!editing) return <Button disabled={busy || !assignable(issue)} onClick={() => setEditing(true)}>Make it repeat…</Button>;
-  const submit = () => {
-    const typed = specFromWords(text, zone, DEFAULT_TIME);
-    const crons = typed?.crons ?? [];
-    if (crons.length !== 1) return setProblem("Try one rule, like \"every weekday at 9am\".");
-    void save(crons[0]!, zone).then((ok) => ok && setEditing(false));
-  };
+  const submit = () => void save(text.trim(), zone).then((ok) => ok && setEditing(false));
   return (
     <section className="tk-area">
       <h3>Repeats</h3>
-      <ScheduleField value={text} onChange={(v) => (setText(v), setProblem(""))} zone={zone} defaultTime={DEFAULT_TIME} />
-      {problem && <p className="alert">{problem}</p>}
+      <ScheduleField value={text} onChange={setText} zone={zone} />
       <div className="tk-acts">
         <Button variant="primary" disabled={busy || !text.trim()} onClick={submit}>Save</Button>
         <Button onClick={() => setEditing(false)}>Cancel</Button>

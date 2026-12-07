@@ -45,7 +45,7 @@ export async function checkLegacy(src: LegacySources, o: { owner?: string; conne
   const release = checkRelease(legacyRelease(src.root), o.release ?? LEGACY_RELEASE);
   if (release) problems.push(`release: ${release.why}`);
   const found = await census(src, { declares: (m) => o.manifests.get(m)?.legacy_import?.files });
-  problems.push(...found.unclassified.map((u) => (u.table.startsWith("legacy_import:") ? `census: ${u.store} is not declared by ${u.table}` : `census: ${u.store} ${u.table} is not in the import's map`)));
+  problems.push(...found.unclassified.map((u) => (u.why ? `census: ${u.store} ${u.why}` : u.table.startsWith("legacy_import:") ? `census: ${u.store} is not declared by ${u.table}` : `census: ${u.store} ${u.table} is not in the import's map`)));
   const { missing } = await connectionsFor(src.root, o.manifests, o.connections);
   problems.push(...missing.map((m) => `connections: legacy connection ${m.connection}: ${m.why}`));
   const owner = await legacyOwner(src.root, o.owner, o.now);

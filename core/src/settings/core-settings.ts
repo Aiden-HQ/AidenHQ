@@ -34,6 +34,13 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     doc: "Short name of this AidenHQ.",
     install: true,
   },
+  instance_repo: {
+    title: "Instance repository",
+    doc: "The owner's private instance repository (owner/name): where local modules live and where the library and module proposals commit. It changes only through apply, never through an agent's push, and no session reaches it. A fresh install starts at `local/aidenhq-instance` (legacy setup's default); the cutover carries a legacy install's own. Empty: this install has no instance repository, and what needs one refuses.",
+    pattern: "^([A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100})?$",
+    default: "local/aidenhq-instance",
+    writers: ["owner"],
+  },
   autonomy: {
     title: "Autonomy",
     doc: "Tiered approvals: \"off\" = every write is the owner's card, the AI reviewer reading Tier 1 first (its reject is final; also the pause switch); \"tier0\" = Tier 0 runs at once and the AI reviewer only comments on Tier 1; \"full\" = the reviewer decides Tier 1. A new install starts at full (ops/setup.sh writes it).",
