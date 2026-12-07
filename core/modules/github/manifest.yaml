@@ -539,6 +539,9 @@ settings:
     type: array
     default: []
     pattern: ^[A-Za-z0-9_.-]{1,100}$
+    # Also the orgs the CI runners may register in as the owner (legacy: owner-only).
+    writers:
+      - owner
   github_warehouse_coverage:
     title: Warehouse coverage
     doc: "An organization or user (all its repositories but forks and archived ones) or owner/repo whose pull requests, reviews, checks and commits get delivery data. Empty: every repository of the synced organizations."

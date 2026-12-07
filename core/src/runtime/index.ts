@@ -495,7 +495,7 @@ export async function startCore(
         )
       : undefined;
   // The self-hosted CI runners, behind the same reopen gate: a held core never registers runners beside legacy's.
-  const runners = host && launcher && sb ? startCiRunners({ store, host, ws: host.registry.ws, view, launcher, whenOpen: () => opened, ...(sb.githubApi ? { api: sb.githubApi } : {}) }) : undefined;
+  const runners = host && launcher && sb ? startCiRunners({ store, host, ws: host.registry.ws, view, launcher, whenOpen: () => opened, productRepo: () => sb.publish?.productRepo?.() ?? undefined, ...(sb.githubApi ? { api: sb.githubApi } : {}) }) : undefined;
   // Repo images on their schedule, behind the same reopen gate; the computer image is every repo image's base.
   const prebuilder =
     sb && launcher && git

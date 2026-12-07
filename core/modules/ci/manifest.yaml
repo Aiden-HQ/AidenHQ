@@ -18,6 +18,8 @@ settings:
     doc: "Space-separated org:count, e.g. my-org:2. Each runner takes one job in a fresh container. Empty runs none."
     default: ""
     pattern: '^([A-Za-z0-9][A-Za-z0-9-]{0,38}:[0-9]{1,3})?( [A-Za-z0-9][A-Za-z0-9-]{0,38}:[0-9]{1,3})*$'
+    # Legacy's runners were host units only the owner enabled: an agent's change is the owner's card.
+    writers: [ owner ]
   # Repositories outside the fleet org whose jobs the runners take (space-separated owner/name), from a push to the
   # default branch or a same-repo PR only (the runner's job-started hook).
   ci_runner_repos:

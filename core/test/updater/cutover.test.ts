@@ -865,13 +865,27 @@ describe("legacy host commands", () => {
       if (argv[0] === "docker" && argv[1] === "top") return { code: 0, out: argv[2] === "aidenhq-ci-runner-1" ? "UID PID CMD\nrunner 1 Runner.Listener\nrunner 2 Runner.Worker spawnclient\n" : "UID PID CMD\nrunner 1 Runner.Listener\n", err: "" };
       return { code: 0, out: "", err: "" };
     };
-    const host = legacyHost({ root: tmpdir(), exec, sleep: async () => undefined });
+    const root = mkdtempSync(join(tmpdir(), "ahq-drain-"));
+    const host = legacyHost({ root, exec, sleep: async () => undefined });
     expect(await host.drainRunners(false)).toEqual({ stopped: ["aidenhq-ci-runner@Aiden-HQ-2.service"], busy: ["aidenhq-ci-runner@1.service"] });
+    // The busy unit's next start waits on its own backoff marker, so it takes no new job after this one.
+    expect(readFileSync(join(root, "data", "ci-runner", "1.backoff"), "utf8")).toBe("60\n");
     expect(calls.filter((c) => c[0] === "docker" && c[1] === "top").map((c) => c[2])).toEqual(["aidenhq-ci-runner-1", "aidenhq-ci-runner-Aiden-HQ-2"]);
     expect(calls.some((c) => c.includes("disable"))).toBe(false);
     calls.length = 0;
     expect((await host.drainRunners(true)).stopped).toEqual(["aidenhq-ci-runner@1.service", "aidenhq-ci-runner@Aiden-HQ-2.service"]);
     expect(calls.find((c) => c.includes("stop"))).toEqual(expect.arrayContaining(["stop", "aidenhq-ci-runner@1.service", "aidenhq-ci-runner@Aiden-HQ-2.service"]));
+  });
+
+  test("a runner Docker can't read counts as busy; a vanished one as idle", async () => {
+    const exec: Exec = async (argv) => {
+      if (argv[0] === "id") return { code: 0, out: "owner\n", err: "" };
+      if (argv.includes("list-units")) return { code: 0, out: "aidenhq-ci-runner@1.service loaded active running x\naidenhq-ci-runner@2.service loaded active running x\n", err: "" };
+      if (argv[0] === "docker" && argv[1] === "top") return argv[2] === "aidenhq-ci-runner-1" ? { code: 1, out: "", err: "Error response from daemon: context deadline exceeded" } : { code: 1, out: "", err: "Error: No such container: aidenhq-ci-runner-2" };
+      return { code: 0, out: "", err: "" };
+    };
+    const host = legacyHost({ root: mkdtempSync(join(tmpdir(), "ahq-drain-")), exec, sleep: async () => undefined });
+    expect(await host.drainRunners(false)).toEqual({ stopped: ["aidenhq-ci-runner@2.service"], busy: ["aidenhq-ci-runner@1.service"] });
   });
 
   test("an ephemeral runner container gone mid-stop is expected, and one with no restart policy is never updated", async () => {

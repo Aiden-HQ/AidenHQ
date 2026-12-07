@@ -26,7 +26,7 @@ beforeAll(() => {
   const ctx = mkdtempSync(join(tmpdir(), "ahq-runner-img-"));
   execFileSync("cp", [join(import.meta.dir, "../../modules/ci/runner/start.sh"), join(ctx, "start.sh")]);
   // config.sh records its arguments; run.sh its environment, then idles like a runner waiting for a job.
-  writeFileSync(join(ctx, "config.sh"), '#!/usr/bin/env bash\nprintf "%s\\n" "$@" > /home/runner/args\n');
+  writeFileSync(join(ctx, "config.sh"), '#!/usr/bin/env bash\nprintf "%s\\n" "$@" > /home/runner/args\nprintf "%s" "$ACTIONS_RUNNER_INPUT_TOKEN" > /home/runner/token\n');
   writeFileSync(join(ctx, "run.sh"), "#!/usr/bin/env bash\nenv > /home/runner/env\nexec sleep infinity\n");
   writeFileSync(
     join(ctx, "Dockerfile"),
@@ -65,7 +65,9 @@ test("a runner registers with the right labels and group, and its token reaches 
   await startRunner({ state, id, gen: 1, spec, image: IMAGE, timeoutMs: 120_000 });
   await until("the runner's run.sh", async () => spawnSync("docker", ["exec", name(), "test", "-f", "/home/runner/env"]).status === 0, 30_000);
   const args = sh(["exec", name(), "cat", "/home/runner/args"]).trim().split("\n");
-  expect(args).toEqual(["--unattended", "--ephemeral", "--disableupdate", "--url", "https://github.com/acme", "--token", TOKEN, "--name", expect.stringMatching(/^aidenhq-/), "--labels", "aidenhq", "--work", "_work", "--runnergroup", "ex44"]);
+  expect(args).toEqual(["--unattended", "--ephemeral", "--disableupdate", "--url", "https://github.com/acme", "--name", expect.stringMatching(/^aidenhq-/), "--labels", "aidenhq", "--work", "_work", "--runnergroup", "ex44"]);
+  // The token reached config.sh in its environment, never an argv.
+  expect(sh(["exec", name(), "cat", "/home/runner/token"])).toBe(TOKEN);
   expect(sh(["exec", name(), "cat", "/opt/aidenhq/allowed"])).toBe("fleet/*\nacme/app\n");
   // The start file is gone, run.sh's environment and the container's own record carry no token, nor does any file on the host.
   expect(spawnSync("docker", ["exec", name(), "test", "-e", "/opt/aidenhq/start/runner"]).status).not.toBe(0);

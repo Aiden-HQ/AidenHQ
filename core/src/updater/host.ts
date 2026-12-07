@@ -22,6 +22,8 @@ export type Result = { code: number; out: string; err: string };
 /** computer-net.sh's environment for the CI runners' network: legacy aidenhq-ci's values, the ones the launcher checks
  * (launcher/runner.ts CI_NET, a test keeps them equal); no host port, no app bridges. */
 export const CI_NET_ENV: Record<string, string> = { NET: "aidenhq-ci", BRIDGE: "ahq-ci", SUBNET: "10.231.4.0/24", GATEWAY: "10.231.4.1", GATEWAY_PORT: "", APP_BRIDGES: "", TABLE: "aidenhq_ci" };
+/** The file that says the CI runners' firewall rule was loaded this boot: the launcher starts a runner only while it exists. */
+export const ciFirewallMarker = (paths: Pick<Paths, "run">) => join(paths.run, "firewall", "ci");
 export type Exec = (argv: string[], o?: { stdinFile?: string; stdoutFile?: string; timeoutMs?: number; env?: Record<string, string> }) => Promise<Result>;
 
 export const exec: Exec = async (argv, o = {}) => {
@@ -153,8 +155,20 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     const script = o.computerNet ?? join(paths.opt, "computer-net.sh");
     if (!o.computerNet) writeWhole(script, computerNetScript, 0o755);
     await ok(["bash", script], "the computers network");
-    // The CI runners' network (legacy aidenhq-ci's values, so a migrated host's is adopted): nothing on the host open to it, no app rules.
-    await ok(["bash", script], "the CI runners' network", { env: CI_NET_ENV });
+    // The CI runners' network (legacy aidenhq-ci's values, so a migrated host's is adopted): nothing on the host open to it, no app
+    // rules. Its own failure stops only the runners: the marker the launcher starts a runner by is written only once the rule is in
+    // place this boot (/run is a tmpfs), and any runner left running is removed.
+    const marker = ciFirewallMarker(paths);
+    rmSync(marker, { force: true });
+    try {
+      await ok(["bash", script], "the CI runners' network", { env: CI_NET_ENV });
+      mkdirSync(dirname(marker), { recursive: true });
+      writeWhole(marker, "ok\n");
+    } catch (e) {
+      console.error("updater: the CI runners' network did not come up; no runner starts until it does", e);
+      const ids = (await run(["docker", "ps", "-q", "--filter", "label=aidenhq.kind=runner"])).out.split("\n").filter(Boolean);
+      if (ids.length) await ok(["docker", "rm", "-f", ...ids], "removing the CI runners");
+    }
   }
 
   // Seed the kernel's own secrets, provision the container-mounted vault files, learn the workspace an adapter needs, write the compose file and the manifest it is for.

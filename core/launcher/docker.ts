@@ -28,6 +28,7 @@ export const EXTRA = { deadline: "aidenhq.deadline", tag: "aidenhq.tag", app: "a
 
 const Inspect = z.array(
   z.object({
+    Id: z.string(),
     Name: z.string(),
     RestartCount: z.number(),
     Config: z.object({ Labels: z.record(z.string(), z.string()).nullable() }),
@@ -37,6 +38,8 @@ const Inspect = z.array(
 
 export type Box = {
   name: string;
+  // Docker's own id: a name a later container may take again, this never.
+  cid: string;
   id: string;
   gen: number;
   kind: string;
@@ -76,6 +79,7 @@ export async function boxes(sandbox?: string): Promise<Box[]> {
     return [
       {
         name: x.Name.replace(/^\//, ""),
+        cid: x.Id,
         id,
         gen,
         kind: l[LABEL.kind] ?? "",

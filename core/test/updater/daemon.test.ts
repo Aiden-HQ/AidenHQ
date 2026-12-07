@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { dockerHost, mergeDaemon, Paths, type Exec } from "../../src/updater/index.ts";
@@ -57,12 +57,20 @@ test("networkUp lays the CI runners' network beside the computers': legacy's val
   const dir = mkdtempSync(join(tmpdir(), "ahq-net-"));
   const calls: { argv: string[]; env?: Record<string, string> }[] = [];
   const exec: Exec = async (argv, o = {}) => (calls.push({ argv, ...(o.env ? { env: o.env } : {}) }), { code: 0, out: "", err: "" });
-  const host = dockerHost({ paths: { ...Paths, opt: dir }, exec, daemonFile: join(dir, "daemon.json"), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: true }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  const host = dockerHost({ paths: { ...Paths, opt: dir, run: join(dir, "run") }, exec, daemonFile: join(dir, "daemon.json"), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: true }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
   await host.networkUp();
   expect(calls.map((c) => [c.argv.join(" "), c.env ?? null])).toEqual([
     [`bash ${join(dir, "computer-net.sh")}`, null],
     [`bash ${join(dir, "computer-net.sh")}`, { NET: "aidenhq-ci", BRIDGE: "ahq-ci", SUBNET: "10.231.4.0/24", GATEWAY: "10.231.4.1", GATEWAY_PORT: "", APP_BRIDGES: "", TABLE: "aidenhq_ci" }],
   ]);
+  // The rule is in place this boot: the launcher may start runners.
+  expect(readFileSync(join(dir, "run", "firewall", "ci"), "utf8")).toBe("ok\n");
+  // A CI rule that fails leaves no marker and removes any runner still running, without failing the computers' network.
+  calls.length = 0;
+  const failing = dockerHost({ paths: { ...Paths, opt: dir, run: join(dir, "run") }, exec: async (argv, o = {}) => (calls.push({ argv }), o.env ? { code: 1, out: "", err: "subnet in use" } : argv[1] === "ps" ? { code: 0, out: "abc\n", err: "" } : { code: 0, out: "", err: "" }), daemonFile: join(dir, "daemon.json"), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: true }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  await failing.networkUp();
+  expect(existsSync(join(dir, "run", "firewall", "ci"))).toBe(false);
+  expect(calls.at(-1)?.argv).toEqual(["docker", "rm", "-f", "abc"]);
 });
 
 test("computer-net.sh with the CI values opens no host port and writes no app rule", () => {

@@ -17,19 +17,25 @@ const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => ty
 /** The op the kernel asks the `ci_runners` provider: registered with the module host whether or not this install runs runners. */
 export const registerRunnerOps = (host: ModuleHost) => host.registerOpNamespace("runners", z.literal("plan"));
 
-export function startCiRunners(d: { store: Store; host: ModuleHost; ws: WorkspaceId; view: SettingsView; launcher: LauncherClient; whenOpen(): Promise<void>; api?: string }) {
+export function startCiRunners(d: { store: Store; host: ModuleHost; ws: WorkspaceId; view: SettingsView; launcher: LauncherClient; whenOpen(): Promise<void>; productRepo(): string | undefined; api?: string }) {
   return startRunners({
     store: d.store,
     launcher: d.launcher,
     async plan() {
       const m = [...d.host.registry.modules.values()].find((x) => x.manifest.provides?.includes("ci_runners"));
-      if (!m) return undefined;
+      if (!m) {
+        // A module that is on but did not load (a failed build or migration) may be the provider: no plan is read, and nothing stops.
+        const { rows } = await d.store.pool.query("select name from core.modules where workspace_id = $1 and enabled and state <> 'loaded'", [d.ws]);
+        if (rows.length) throw new Error(`module ${rows.map((r) => String(r.name)).join(", ")} is on but not loaded`);
+        return undefined;
+      }
       const r = await d.host.workers.invoke(m.name, "runners:plan", {}, PLAN_MS);
       if (!("ok" in r)) throw new Error(`${m.name} could not give its runner plan: ${r.why}`);
       return RunnerPlan.parse(r.value);
     },
     async orgs() {
-      const product = text(d.view.get(d.ws, "github_product_repo")).split("/")[0] ?? "";
+      // The product repo the install runs (legacy's `@product`), not where bug reports go.
+      const product = (d.productRepo() ?? "").split("/")[0] ?? "";
       return { fleet: text(d.view.get(d.ws, "github_fleet_org")), trusted: [...list(d.view.get(d.ws, "github_orgs")), ...(product ? [product] : [])] };
     },
     mint: (org) =>

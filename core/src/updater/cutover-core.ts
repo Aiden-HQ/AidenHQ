@@ -293,7 +293,8 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
       // `auth_secret` is legacy's, written by the cutover after this step and before the kernel's first start.
       d.seed(["auth_secret"]);
       await d.host.installProfiles();
-      await d.host.pull([release.images.postgres, release.images.aidenhq].filter((i): i is string => Boolean(i)));
+      // The CI runners' image too, before anything of legacy is retired: a release whose runners can't be pulled here stops now.
+      await d.host.pull([release.images.postgres, release.images.aidenhq, release.images["ci-runner"]].filter((i): i is string => Boolean(i)));
       await d.host.render(release);
       await ok([...compose, "up", "-d", "postgres"], "starting the new core's postgres");
       for (let i = 0; (await run([...compose, "exec", "-T", "postgres", "pg_isready", "-h", "127.0.0.1"])).code !== 0; i++) {

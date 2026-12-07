@@ -77,6 +77,8 @@ test("each org's runners start with their own token, group and allow list; the f
   await w.r.pass();
   expect(w.l.puts.length).toBe(3);
   // A runner's job ended (its container is gone): the next one starts.
+  w.advance(30_000);
+  await w.r.pass();
   w.l.runs.delete("ci-aidenhq-alpha-2");
   await w.r.pass();
   expect(w.l.puts.at(-1)?.id).toBe("ci-aidenhq-alpha-2");
@@ -88,6 +90,8 @@ test("an org the install doesn't trust, or another org without a group, gets no 
   const d = desiredRunners(plan, ORGS);
   expect(d.want.map((x) => x.id)).toEqual(["ci-aidenhq-alpha-1"]);
   expect(d.refused.map((x) => x.org)).toEqual(["stranger", "Aiden-HQ"]);
+  // Naming another org's Default group is no group of its own.
+  expect(desiredRunners({ ...plan, group: "Default" }, ORGS).refused.map((x) => x.org)).toEqual(["stranger", "Aiden-HQ"]);
   // No plan (the ci module off): nothing runs.
   expect(desiredRunners(undefined, ORGS)).toEqual({ want: [], refused: [] });
 });
@@ -100,6 +104,7 @@ test("a plan change replaces idle runners and leaves a busy one its job; a remov
   const busy = w.l.runs.get("ci-aidenhq-alpha-1");
   if (busy) busy.busy = true;
   repos = [];
+  w.advance(10_000);
   await w.r.pass();
   // The idle one was replaced under the new allow list; the busy one keeps its job.
   expect(w.l.removed).toEqual(["ci-aidenhq-alpha-2"]);
@@ -149,7 +154,29 @@ test("a refused mint backs off 1 s doubling to a minute, tells the owner of a mi
   w.advance(60_000);
   await w.r.pass();
   expect(w.l.puts.length).toBe(1);
+  // Cleared once the runner has stayed up: it registered.
+  w.advance(10_000);
+  await w.r.pass();
   expect(w.needs.at(-1)).toEqual({ org: "aidenhq-alpha", need: null });
+  await w.r.close();
+});
+
+test("a runner that ends within seconds of starting (its registration refused) backs off instead of minting in a loop", async () => {
+  const w = world({ plan: async () => ({ runners: [{ org: "Aiden-HQ", slots: 1 }], group: "missing-group", repos: ["Aiden-HQ/x"] }) });
+  await w.r.pass();
+  expect(w.l.puts.length).toBe(1);
+  // Gone at once, and woken by its die hint: no new token until the wait is served.
+  w.l.runs.clear();
+  w.advance(2_000);
+  await w.r.pass();
+  expect(w.l.puts.length).toBe(1);
+  w.advance(1_000);
+  await w.r.pass();
+  expect(w.l.puts.length).toBe(2);
+  w.l.runs.clear();
+  w.advance(1_000);
+  await w.r.pass();
+  expect(w.l.puts.length).toBe(2);
   await w.r.close();
 });
 

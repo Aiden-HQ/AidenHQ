@@ -364,7 +364,7 @@ export function controlServer(cfg: Config, runtime: string) {
   async function launchRunner(id: string, gen: number, spec: RunnerSpec, have: Box[]) {
     const image = cfg.ciRunnerImage;
     if (!image) throw new Problem(409, "no_runner_image", "this release has no CI runner image");
-    if (!(await ciNetworkReady())) throw new Problem(503, "busy", "the CI network is not in place (the updater makes it with its firewall rule)");
+    if (!cfg.ciFirewall || !existsSync(cfg.ciFirewall) || !(await ciNetworkReady())) throw new Problem(503, "busy", "the CI network or its firewall rule is not in place (the updater makes both)");
     if ((await docker(["image", "inspect", image])).exitCode !== 0) {
       const p = await docker(["pull", image], { timeoutMs: RUN_MS });
       if (p.exitCode !== 0) throw new Problem(503, "busy", `pulling ${image}: ${p.stderr.trim().slice(0, 300)}`);

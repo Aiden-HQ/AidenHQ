@@ -8,7 +8,7 @@ import { loadConfig, type Config } from "./config.ts";
 import { boxes, docker } from "./docker.ts";
 import { boxServer } from "./forward.ts";
 import { joinMembers } from "./appnet.ts";
-import { retireOldRunners } from "./runner.ts";
+import { retireOldRunners, scrubStartFiles } from "./runner.ts";
 import { Hint, LABEL, LAUNCHER_HEADER } from "./protocol.ts";
 
 const SWEEP_MS = 5000;
@@ -81,6 +81,7 @@ async function main() {
   // Docker's embedded DNS fails under gVisor, so boxes resolve through public resolvers.
   mkdirSync(cfg.state, { recursive: true });
   writeFileSync(join(cfg.state, "resolv.conf"), "nameserver 1.1.1.1\nnameserver 8.8.8.8\n");
+  scrubStartFiles(cfg.state);
   // There is no state to load: the scan only proves Docker answers before anything listens.
   const found = await boxes();
 

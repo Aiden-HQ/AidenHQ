@@ -16,7 +16,7 @@ afterEach(() => {
 const world = () => {
   const state = mkdtempSync(join(tmpdir(), "ahq-build-"));
   dirs.push(state);
-  const b: Box = { name: "aidenhq-sbx-b1-g1", id: "b1", gen: 1, kind: "build", deadline: null, tag: "aidenhq-repo/x:1", state: "exited", exitCode: 0, oom: false, restarts: 0, startedAt: null, finishedAt: null, config: null, image: null };
+  const b: Box = { name: "aidenhq-sbx-b1-g1", cid: "c1", id: "b1", gen: 1, kind: "build", deadline: null, tag: "aidenhq-repo/x:1", state: "exited", exitCode: 0, oom: false, restarts: 0, startedAt: null, finishedAt: null, config: null, image: null };
   const out = outDir(state, b.id, b.gen);
   mkdirSync(out, { recursive: true });
   return { state, b, out };

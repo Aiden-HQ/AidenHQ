@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { type Box, docker, EXTRA } from "./docker.ts";
@@ -84,11 +84,19 @@ export async function startRunner(o: { state: string; id: string; gen: number; s
   }
 }
 
+/** Start files a launcher that died mid-start left in its state folder: removed when it starts again. */
+export function scrubStartFiles(state: string): void {
+  const dir = join(state, "env");
+  if (!existsSync(dir)) return;
+  for (const f of readdirSync(dir)) if (f.endsWith(".runner")) rmSync(join(dir, f), { force: true });
+}
+
 /** Runners on another image than the launcher's own (an older release's), idle: removed so the next start uses the new image.
  * A busy one keeps its job and is replaced when that ends. */
 export async function retireOldRunners(list: Box[], image: string | undefined): Promise<void> {
   for (const b of list) {
     if (b.kind !== "runner") continue;
-    if (b.state === "running" && b.image !== (image ?? null) && !(await runnerBusy(b.name))) await docker(["rm", "-f", b.name], { timeoutMs: 30_000 });
+    // By Docker's id: the slot's next runner takes the same name.
+    if (b.state === "running" && b.image !== (image ?? null) && !(await runnerBusy(b.cid))) await docker(["rm", "-f", b.cid], { timeoutMs: 30_000 });
   }
 }

@@ -1,7 +1,7 @@
 // The legacy install as the cutover sees it (plan p8 Task 9): its units, its containers, the freeze, the drain, Paperclip's dump,
 // the warehouse's quiesce, and the rollback that starts it again. Nothing here deletes legacy state before `good`, and every
 // method is idempotent, so a resumed or repeated step converges. Every method throws on failure; the state machine decides.
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chownSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { type AppHostFacts, type CiFacts, type ConnectionHostFacts, type LegacyContainer, type LegacyUnit, RUNNER_UNIT, isLegacyUnit } from "./decide-cutover.ts";
@@ -455,8 +455,24 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       const up = listed.out.split("\n").map((l) => l.trim().split(/\s+/)).filter(([u, , active]) => u && RUNNER_UNIT.test(u) && ["active", "activating", "reloading"].includes(active ?? "")).map(([u]) => u ?? "");
       const busy: string[] = [];
       // Only a job starts Runner.Worker; an idle runner has just Runner.Listener. The container is named by ops/ci-runner.sh.
-      for (const u of up) if (/Runner\.Worker/.test((await run(["docker", "top", u.replace(RUNNER_UNIT, "aidenhq-ci-runner-$1")])).out)) busy.push(u);
+      // A live container Docker can't read counts as busy: its job is never cut on a guess. A vanished one is idle.
+      for (const u of up) {
+        const top = await run(["docker", "top", u.replace(RUNNER_UNIT, "aidenhq-ci-runner-$1")]);
+        if (/Runner\.Worker/.test(top.out) || (top.code !== 0 && !/No such container/i.test(top.err))) busy.push(u);
+      }
       const stopped = force ? up : up.filter((u) => !busy.includes(u));
+      // A busy unit restarts after its job (Restart=always) and would take another: its own backoff marker (ops/lib/ci-runner-backoff.sh,
+      // the minute cap, fresh each round) holds the next start in ExecStartPre, where the next round finds it idle and stops it.
+      if (!force) {
+        const dir = join(data, "ci-runner");
+        mkdirSync(dir, { recursive: true });
+        const owner = statSync(root);
+        chownSync(dir, owner.uid, owner.gid);
+        for (const u of busy) {
+          const id = (RUNNER_UNIT.exec(u)?.[1] ?? "").replace(/[^A-Za-z0-9_.@-]/g, "_").slice(0, 100);
+          if (id) writeFileSync(join(dir, `${id}.backoff`), "60\n", { mode: 0o644 });
+        }
+      }
       if (stopped.length) await ok([...c, "stop", ...stopped], "stopping legacy CI runner units");
       return { stopped, busy };
     },

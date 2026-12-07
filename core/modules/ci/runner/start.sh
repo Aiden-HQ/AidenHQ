@@ -45,8 +45,10 @@ printf '%s\n' "${entries[@]}" > "$aidenhq/allowed"
 chmod 0444 "$aidenhq/allowed"
 
 cd "$root/home/runner"
-args=(--unattended --ephemeral --disableupdate --url "$url" --token "$token" --name "aidenhq-$(hostname)" --labels aidenhq --work _work)
+args=(--unattended --ephemeral --disableupdate --url "$url" --name "aidenhq-$(hostname)" --labels aidenhq --work _work)
 [ -z "$group" ] || args+=(--runnergroup "$group")
-./config.sh "${args[@]}"
+# The token goes to config.sh alone, in its environment (the runner reads ACTIONS_RUNNER_INPUT_<ARG>), never in an argv that
+# any process on the host can list; run.sh never gets it.
+ACTIONS_RUNNER_INPUT_TOKEN="$token" ./config.sh "${args[@]}"
 unset token args
 exec ./run.sh

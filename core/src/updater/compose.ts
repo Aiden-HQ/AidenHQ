@@ -283,9 +283,10 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
         LAUNCHER_APP_POOL: APP_POOL,
         ...(m.images.computer ? { LAUNCHER_CLAUDE_IMAGE: m.images.computer } : {}),
         // The CI runners' image (core/modules/ci/runner): the launcher runs it on the CI network computer-net.sh makes.
-        ...(m.images[CI_RUNNER_IMAGE] ? { LAUNCHER_CI_RUNNER_IMAGE: m.images[CI_RUNNER_IMAGE] } : {}),
+        ...(m.images[CI_RUNNER_IMAGE] ? { LAUNCHER_CI_RUNNER_IMAGE: m.images[CI_RUNNER_IMAGE], LAUNCHER_CI_FIREWALL: `${paths.run}/firewall/ci` } : {}),
       },
-      volumes: ["/var/run/docker.sock:/var/run/docker.sock", `${paths.data}/launcher:${paths.data}/launcher`],
+      // The CI firewall's marker (host.ts networkUp), read-only: a runner starts only while the rule is in place this boot.
+      volumes: ["/var/run/docker.sock:/var/run/docker.sock", `${paths.data}/launcher:${paths.data}/launcher`, ...(m.images[CI_RUNNER_IMAGE] ? [`${paths.run}/firewall:${paths.run}/firewall:ro`] : [])],
       logging: log,
     };
   }
