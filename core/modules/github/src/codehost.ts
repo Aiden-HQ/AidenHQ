@@ -138,10 +138,12 @@ async function queueRequest(gh: GitHub, ctx: HostApi, owner: string, name: strin
   const settled = async () => void (await ctx.db.query("delete from queue_requests where repo = $1 and number = $2 and head = $3 and uuid = $4", [repo, number, head, uuid]));
   if (r.status === 404) return void (await settled());
   if (r.status >= 300) throw new Error(`GitHub ${r.status} reading the merge-queue request for ${repo}#${number}`);
-  if (AsyncMerge.parse(JSON.parse(r.body)).status === "pending") return `GitHub is still putting it in the merge queue (request ${uuid})`;
-  // Settled (queued, merged or refused): the PR's own state says the rest, and a PR taken out of the queue may enter again.
+  const status = AsyncMerge.parse(JSON.parse(r.body)).status;
+  if (status === "pending") return `GitHub is still putting it in the merge queue (request ${uuid})`;
+  // Settled: the PR's own state says the rest from the next read on, so a PR taken out of the queue may enter again. A
+  // request that got in is still a wait now: the PR read before it may not show it yet.
   await settled();
-  return undefined;
+  return status === "failed" ? undefined : `GitHub ${status === "merged" ? "merged it" : "put it in the merge queue"} (request ${uuid}); read it again for its state`;
 }
 
 async function defaultBranch(gh: GitHub, owner: string, name: string): Promise<string> {
@@ -203,19 +205,26 @@ const branchInput = z.object({
 // One ref, from scalar variables: the request can name no other ref than the one checked.
 const UPDATE_REFS = 'mutation($repo: ID!, $ref: GitRefname!, $before: GitObjectID!) { updateRefs(input: { repositoryId: $repo, refUpdates: [{ name: $ref, beforeOid: $before, afterOid: "0000000000000000000000000000000000000000" }] }) { clientMutationId } }';
 
-const SWEEP_PAGE = 100;
+const SWEEP_BYTES = 8_000;
 
 export const codehostReads: Record<string, Read> = {
   branch_sweep: read(
-    "The branches of a repository the sweep may delete, a hundred at a time by name (ask again with `after: next` for the rest): each a closed or merged pull request's head branch still at that PR's head, in this repository, not the default branch, used by no open pull request, in a repository that deletes head branches on merge. Delete each with branch_delete at its `tip`.",
+    "The branches of a repository the sweep may delete, a page at a time by name (ask again with `after: next` for the rest): each a closed or merged pull request's head branch still at that PR's head, in this repository, not the default branch, used by no open pull request, in a repository that deletes head branches on merge. Delete each with branch_delete at its `tip`.",
     z.object({ repo: repoArg, after: z.string().max(255).optional().describe("The `next` of the previous page") }),
     async (a, { gh }) => {
       const { owner, name } = splitRepo(a.repo);
       const all = sweepable(await sweepView(gh, owner, name))
         .filter((b) => a.after === undefined || b.branch > a.after)
         .sort((x, y) => (x.branch < y.branch ? -1 : x.branch > y.branch ? 1 : 0));
-      const page = all.slice(0, SWEEP_PAGE);
-      return { branches: page, ...(all.length > SWEEP_PAGE ? { next: page.at(-1)?.branch } : {}) };
+      // As many as fit the reply budget, so the cursor is never cut off.
+      const page: typeof all = [];
+      let size = 0;
+      for (const b of all) {
+        size += JSON.stringify(b).length + 1;
+        if (size > SWEEP_BYTES) break;
+        page.push(b);
+      }
+      return { branches: page, ...(page.length < all.length ? { next: page.at(-1)?.branch } : {}) };
     },
   ),
   pr_state: read(
@@ -429,7 +438,12 @@ export async function proveWrite(tool: string, args: unknown, c: Ctx): Promise<P
     throw e;
   }
   const ours = commit.commit.message.split("\n").some((line) => line.trim() === a.data.mark);
-  return ours ? { state: "delivered", result: { merged: true, sha: commit.sha } } : { state: "unknown" };
+  if (!ours) return { state: "unknown" };
+  // Proved here, so the delivered hook never runs for it: the merge is said now, under the same id.
+  const result = { merged: true, sha: commit.sha };
+  // Saying it can't unprove it: a failed announcement leaves the merge to the feed's next poll.
+  await announce(tool, args, result, c.ctx).catch((e: unknown) => console.error(`github: the proved merge of ${a.data.repo}#${a.data.number} was not announced: ${String(e)}`));
+  return { state: "delivered", result };
 }
 
 const Opened = z.object({ repo: z.string(), head: z.string(), body: z.string() });

@@ -261,6 +261,8 @@ test("a merge whose answer was lost is proved only by its own mark: an open PR o
   expect(await status()).toBe("unknown");
   merged = { message: `Fix (#7)\n\n${mark}` };
   expect(await status()).toMatchObject({ state: "delivered", result: { merged: true, sha: "d".repeat(40) } });
+  // Proved, so said at once, as a confirmed merge is.
+  expect(await until("the proved merge to be said", async () => (await fleetEvents(w)).length > 0 && fleetEvents(w))).toMatchObject([{ body: { data: { change: "merged", merge_sha: "d".repeat(40) } } }]);
   // The merge itself went out once.
   expect(sent(w).filter((r) => path(r).endsWith("/merge"))).toHaveLength(1);
 
@@ -491,7 +493,10 @@ test("on a merge-queue branch a ready PR enters the queue at its head, then wait
   await until("the request to be kept", async () => (await w.h.db.owner.pool.query("select uuid from mod_github.queue_requests")).rows.length === 1);
   expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "wait", why: expect.stringContaining("still putting it in the merge queue") } } });
   expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "refused", why: expect.stringContaining("still putting it in the merge queue") });
-  request = "failed";
+  // Once GitHub says it got in, that read still waits (the PR read before it may not show it yet); the next one goes by the
+  // PR's own state, so a PR taken out of the queue may enter again.
+  request = "enqueued";
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "wait", why: expect.stringContaining("put it in the merge queue") } } });
   expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "merge", via: "queue" } } });
   expect(sent(w)).toHaveLength(1);
   state = mergeState({ queue: true, queued: true, merge: "BLOCKED" });
