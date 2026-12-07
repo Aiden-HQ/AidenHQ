@@ -85,6 +85,8 @@ connections:
         - workflow_run
         # What Ship's conflict repair check needs: the PR, its base's live tip and the generated paths found on that base.
         - pr_repair_plan
+        # A module's open setup PR and the allowed setup files it holds (code review's deepsec scans with them until it merges).
+        - setup_pending
         - branch_sweep
         - github_pr_threads
         - github_product_issue_status
@@ -113,6 +115,8 @@ connections:
         - pr_merge
         # Ship's conflict repair: one merge commit of the head and the base's tip with the repair check's generated files.
         - pr_apply_repair
+        # A module's setup PR (code review's deepsec): the missing setup files in one commit on a new branch and a PR; an earlier setup PR is closed.
+        - pr_setup
         - pr_close
         - branch_delete
         - pr_update_branch
@@ -150,6 +154,9 @@ connections:
         # Its own check (the kernel's merge with the check's files on generated paths and conflicted lockfiles only, the PR
         # still at the head it names and on its own repository) is its gate: Ship repairs with no agent and no review.
         - pr_apply_repair
+        # Its own check (the allowlisted setup paths the default branch lacks, the default branch still at the head it was checked at)
+        # is its gate: code review files it with no agent and no review.
+        - pr_setup
       # No AI review (owner, 2026-12-07: "reduce the red tape"): a close reopens, a thread resolve carries no text, and a
       # post (comment, issue, review, reply) is signed, with the instance's details and any credential taken out in code
       # before it goes. They stay destructive so only a grant that names one reaches it. A module's close is still bound by
@@ -276,6 +283,31 @@ connections:
             /parents: ["[0-9a-f]{40}"]
             /encoding: [base64]
             /force: ["false"]
+      pr_setup:
+        recheck: true
+        signs: body
+        verify:
+          format: json
+          routes:
+            - POST /repos/[^/]+/[^/]+/git/trees
+            - POST /repos/[^/]+/[^/]+/git/commits
+            - POST /repos/[^/]+/[^/]+/git/refs
+            - POST /repos/[^/]+/[^/]+/pulls
+            - PATCH /repos/[^/]+/[^/]+/pulls/\d+
+            - DELETE /repos/[^/]+/[^/]+/git/refs/heads/aidenhq/setup-[0-9a-f]{12}
+          content: { arg: body, at: /body, route: "POST /repos/[^/]+/[^/]+/pulls" }
+          member:
+            - { arg: base_tree, at: /base_tree, required: true, route: "POST /repos/[^/]+/[^/]+/git/trees" }
+            - { arg: message, at: /message, required: true, route: "POST /repos/[^/]+/[^/]+/git/commits" }
+            - { arg: ref, at: /ref, required: true, route: "POST /repos/[^/]+/[^/]+/git/refs" }
+            - { arg: branch, at: /head, required: true, route: "POST /repos/[^/]+/[^/]+/pulls" }
+            - { arg: base, at: /base, required: true, route: "POST /repos/[^/]+/[^/]+/pulls" }
+            - { arg: title, at: /title, required: true, route: "POST /repos/[^/]+/[^/]+/pulls" }
+          only: { body: [base_tree, tree, message, parents, ref, sha, title, body, head, base, state] }
+          allowed:
+            /state: [closed]
+            /parents: ["[0-9a-f]{40}"]
+            /ref: ["refs/heads/aidenhq/setup-[0-9a-f]{12}"]
       pr_retarget:
         recheck: true
         none: moves a pull request onto the repository's default branch; it carries no text
