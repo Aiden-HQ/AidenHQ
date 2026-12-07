@@ -103,6 +103,7 @@ routines:
       triage the new src_security rows since your cursor, verify each new high or critical finding, file fix tasks
       (deduplicated by finding), tell the owner only what is theirs — a clean triage sends nothing and logs its posture for the Fleet Ops digest — then close this task with counts.
     concurrency: skip_if_active
+    needs: [apps] # src_security rows are read with the apps connection's source_new, source_ack and warehouse_query
     wake: live # security-scanner's scan_done event, after a pass that wrote anything
     event: { connection: security, resource: "*", kind: security.scan_done }
     schedules:
@@ -114,6 +115,7 @@ routines:
       Today is {{date}}. Follow "Weekly summary" in your handbook: news and advisories for our stack, the week's
       medium and low findings, open fix tasks; one summary task for the owner, then close this task.
     concurrency: skip_if_active
+    needs: [apps]
     schedules:
       - { schedule: "0 9 * * 1", timezone: "${settings.timezone}", label: "Monday morning" }
   red-team-new:

@@ -10,7 +10,7 @@ import { hostMatches } from "./host-api.ts";
 // `verify.format`. Hashing the worker's output alone would also preserve a wrongly rendered request. The `webpush`
 // renderer lives here too: its endpoint and keys come from the kernel's subscription rows, never from the worker.
 
-const Pointer = z.object({ arg: z.string(), at: z.string(), each: z.string().optional(), route: z.string().optional() });
+const Pointer = z.object({ arg: z.string(), at: z.string(), each: z.string().optional(), route: z.string().optional(), required: z.literal(true).optional() });
 /** The value a pointer reads: with `each`, the list at `at` mapped to each item's value there. */
 const pointed = (doc: unknown, pt: { at: string; each?: string | undefined }): unknown => {
   const got = pointerGet(doc, pt.at);
@@ -314,6 +314,7 @@ async function checkRequest(v: Verify, req: PlanRequest, args: Record<string, un
   if (v.only?.body && isMap(d.doc)) for (const k of Object.keys(d.doc)) if (!v.only.body.includes(k)) return `body field ${k} is not one the tool may send`;
   for (const pt of v.member ?? []) {
     const got = pointerGet(d.doc, pt.at);
+    if (got === undefined && pt.required) return `the request leaves out ${pt.at}, which must be the argument ${pt.arg}`;
     if (got === undefined) continue;
     const arg = args[pt.arg];
     const form = v.format === "form";

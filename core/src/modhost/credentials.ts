@@ -8,6 +8,7 @@ import type { Credentials } from "./host-api.ts";
 import type { Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { refresh, StoredToken } from "./oauth.ts";
+import { tooShort } from "./redact.ts";
 import { hasSettingRef, type Registry } from "./registry.ts";
 import { reportStatus } from "./status.ts";
 
@@ -109,9 +110,12 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     return { endpoint: c.transport.url, ...(resource ? { resource } : {}), ...(tenant ? { tenant } : {}), ...(kind ? { auth: kind } : {}) };
   };
   // A token saved for another destination or auth kind reads as signed out: it never reaches an endpoint it wasn't
-  // issued for.
+  // issued for. So does a pasted key saved before keys had a floor: it could not be redacted from vendors' answers.
   const bound = (connection: string, t: StoredToken) => {
     const b = binding(connection);
+    const c = connOf(connection);
+    const auth = c ? authOf(c) : "none";
+    if (typeof auth === "object" && !("oauth" in auth) && tooShort(t.access_token)) return false;
     return t.endpoint === b.endpoint && t.resource === b.resource && t.tenant === b.tenant && t.auth === b.auth;
   };
 

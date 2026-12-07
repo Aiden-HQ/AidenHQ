@@ -2,7 +2,7 @@
 // found inside a chat message.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MIN_GAP_MINUTES, describeCron, isScheduleRefusal as isRefusal, minGapOf, parseSchedule } from "../src/modhost/index.ts";
+import { coincide, describeCron, isScheduleRefusal as isRefusal, parseSchedule } from "../src/modhost/index.ts";
 
 const okParse = (text: string, fmt: "12h" | "24h" = "12h") => {
   const p = parseSchedule(text, fmt);
@@ -47,7 +47,6 @@ test("the acceptance cases", () => {
   assert.deepEqual(crons("daily at noon"), ["0 12 * * *"]);
   const p = parseSchedule("every 30 minutes on weekdays between 5:30 and 18:00");
   assert.ok(!isRefusal(p));
-  assert.equal(p.minGapMinutes, 30);
 });
 
 test("the crons fire when the words say (a day of the month and a weekday both match)", () => {
@@ -69,15 +68,13 @@ test("one monthly rule per schedule: a weekday and a date are two schedules", ()
 });
 
 test("what it refuses names the reason and gives two working examples", () => {
-  for (const bad of ["every Monday at 8 and every Friday at 9", "every 10 minutes", "every 90 minutes", "every other day", "the last day of the month", "at 8:00 and 8:05", "23:55 and 00:05", "every 3 days", "sometime soon", "* * * * *"]) {
+  for (const bad of ["every Monday at 8 and every Friday at 9", "every 90 minutes", "every other day", "the last day of the month", "every 3 days", "sometime soon"]) {
     const p = parseSchedule(bad);
     assert.ok(isRefusal(p), `${bad} should be refused`);
     assert.ok(p.error.length > 10);
     assert.equal(p.examples.length, 2);
     for (const e of p.examples) assert.ok(!isRefusal(parseSchedule(e)), `example "${e}" must parse`);
   }
-  const floor = parseSchedule("every 10 minutes");
-  assert.ok(isRefusal(floor) && floor.error.includes(String(MIN_GAP_MINUTES)));
 });
 
 test("cron lines in words, including the ones the board's old cadences made", () => {
@@ -109,13 +106,14 @@ test("'8am or 9am' is ambiguous and refused; a weekday list with a repeat is not
 });
 
 
-test("the smallest gap between upcoming runs, across midnight and between lines (croner, a day of the month and a weekday both match)", () => {
-  assert.equal(minGapOf(["0 9 * * *"]), 1440);
-  assert.equal(minGapOf(["0 9 * * 1"]), 1440, "a gap is read up to a day: the floor is minutes");
-  assert.equal(minGapOf(["*/20 9-10 * * *"]), 20);
-  assert.equal(minGapOf(["50 23 * * *", "0 0 * * *"]), 10, "past midnight");
-  assert.equal(minGapOf(["0 9 1 * *", "0 9 * * 1"]), 0, "a 1st that falls on a Monday fires both lines at once");
-  assert.equal(minGapOf(["*/15 * * * *", "1 0 1 7 *"]), 1, "a frequent line meets a yearly one on July 1");
-  assert.equal(minGapOf(["0 9 * *"]), null, "an invalid line is null");
+test("lines that fire at the same moment are found, lines that only come close are not", () => {
+  assert.equal(coincide(["0 9 1 * *", "0 9 * * 1"]), true, "a 1st that falls on a Monday fires both lines at once");
+  assert.equal(coincide(["0 9 * * *", "0 9 * * 1"]), true);
+  assert.equal(coincide(["50 23 * * *", "0 0 * * *"]), false);
+  assert.equal(coincide(["*/15 * * * *", "1 0 1 7 *"]), false);
+  assert.equal(coincide(["0 9 * * 1"]), false);
+});
+
+test("a date no month has never fires", () => {
   assert.ok(isRefusal(parseSchedule("0 9 31 2 *")), "a date no month has never fires");
 });

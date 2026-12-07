@@ -48,7 +48,8 @@ export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effect
       const own = e.from.kind === "agent" && e.from.agent === agent;
       if (t.waiting?.kind === "reply" && repliesTo(t.waiting.requester, e)) {
         if (t.waiting.run === undefined) return { state: { ...t, status: "open", waiting: null }, effects: [...enqueue(input, e.id), { kind: "event", event: "task.replied" }] };
-        const payload = { body: e.body, authority: e.authority };
+        // Who answered, so the run's final reply goes back where the owner answered.
+        const payload = { body: e.body, authority: e.authority, sender: e.from };
         return { state: { ...t, status: "open", waiting: null }, effects: [{ kind: "signal", wait: t.waiting.wait, payload }, { kind: "event", event: "task.replied" }] };
       }
       if (closed(t.status)) {

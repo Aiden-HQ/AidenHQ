@@ -44,6 +44,7 @@ export function source(w: GitHubWorld, binaries: Record<string, Uint8Array> = {}
     release: async () => ({ draft: false, prerelease: w.prerelease }),
     run: async () => w.run,
     ciGreen: async () => w.ciGreen,
+    graduated: async () => (w.prerelease ? [] : [String(w.file.release)]),
     asset: async (release, file) => binaries[file] ?? new TextEncoder().encode(release === w.file.release && file === `${release}.json` ? JSON.stringify(w.asset) : "{}"),
   };
 }

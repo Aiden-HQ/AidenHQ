@@ -2,7 +2,7 @@ import { totalmem } from "node:os";
 import { dirname } from "node:path";
 import type { Config } from "../config/index.ts";
 import { effectKey, startEngine, type Engine } from "../engine/index.ts";
-import { boardListen } from "../board/index.ts";
+import { boardListen, taskIdentifier } from "../board/index.ts";
 import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity } from "../identity/index.ts";
 import { resultText, type HostPorts } from "../loop/index.ts";
@@ -10,7 +10,7 @@ import { refuse, WorkspaceId, type Actor, type AttemptRef, type Refusal, type Sa
 import { appSources, mountAppCalls, mountSetup, mountSignin, startModuleHost, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { createNotices, type Channel, type Notices } from "../notify/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
-import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, reviewWrapper, signatureOf, startHostApply, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
+import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, reviewWrapper, signatureOf, startHostApply, summonsOn, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
 import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
 import { importBody } from "../cutover/index.ts";
 import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, mountWebhooks, push, reconcileAll, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
@@ -19,41 +19,22 @@ import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
 import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptBody, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
 import { consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
+import type { SandboxOpts } from "./computers.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
+import { bindAppHostFns, retireApps, type AppsHost } from "./apps.ts";
 import { startModuleConvergence } from "./modules-live.ts";
 import { seedProviders, startBoard, type BoardOpts } from "./board.ts";
+import { bindCodeHostFns, moduleFacts } from "./codehost.ts";
 
 export { declsOf, type BoardOpts } from "./board.ts";
+export { retireApps, type AppImages } from "./apps.ts";
+// The launcher's deploy port, for the kernel entry to bind (only loop and runtime import the sandbox module).
+export { launcherApps } from "../sandbox/index.ts";
 export { workerSourceCalls } from "./sources.ts";
+export { moduleFacts } from "./codehost.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
 type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined> };
-// The coding computers: the launcher, the code host the install has, and legacy's repo scope. The box routes mount on the
-// kernel listener (`http`), and the reconciler starts with the engine.
-type SandboxOpts = {
-  launcher: { url: string; key(): string; boxUrl: string };
-  codeHost: CodeHost;
-  // The kernel's git cache lives here.
-  dataDir: string;
-  // The repos sessions may reach (the agents orgs, the product repo, the Maintainer's and Ship's listed repos, `local/*`;
-  // never the instance repo) and the agents orgs. Default deny.
-  scope: Pick<PushScope, "listed" | "agentsOrgs">;
-  // The publish rules' facts: the product and instance repos, the platform role and where security fixes open PRs.
-  // Absent, sessions run and nothing is pushed: pushes need the install's protected repos named.
-  publish?: Omit<PushScope, "listed" | "agentsOrgs">;
-  // Who owns a branch's open PRs (3b's code host and Ship); absent, any open PR refuses the push.
-  facts?: PublishFacts;
-  price: GatewayDeps["price"];
-  openrouterKey(): string | undefined;
-  image(): string;
-  skillDir?(ws: WorkspaceId, id: string): string | undefined;
-  harness?(agent: { models: unknown }): SessionHarness;
-  // Phase 5's live `computers_max`; absent, the settings view's value, else the host's memory in GB / 1.5 within 4..64.
-  computersMax?(ws: WorkspaceId): number;
-  upstream?: string;
-  backstopMs?: number;
-  prebuildEveryMs?: number;
-};
 // Check runs, for module workers through the host API (phase 3b): run a recipe, read its record, verify a receipt.
 type Checks = {
   run(b: CheckRequest): Promise<SandboxId>;
@@ -108,6 +89,9 @@ type CoreDeps = {
   // The source runner without the module host (tests): the loaded sources (their declarations are applied as schemas at
   // start) and the port that runs their ops. With the module host and no `sources`, every source a loaded module declares
   // runs on its worker. Absent both, no source runs.
+  // The apps platform's deploy port (the launcher's `app` kind), its image builder and the app-facing caller address;
+  // absent, the `apps.*` host functions are not registered and no app runs.
+  apps?: Pick<AppsHost, "port" | "images" | "toolsUrl" | "identityKeys" | "appUrl">;
   sources?: {
     ws: WorkspaceId;
     loaded: { module: string; connection: string; decl: unknown; listen?: boolean; webhook?: SourceWebhook; reads?: string[]; summon?: { react?: string | undefined } }[];
@@ -213,6 +197,10 @@ export async function startCore(
   loadedHost = host;
   if (host) bindSettingsHostFns(host, settings, host.registry.ws);
   const sb = deps.sandbox;
+  // The holder tools every loaded module's `publish_scope` names, read live so an enabled or removed module counts at once.
+  const holderTools = sb?.publish?.holderTools ?? (() => [...(host?.registry.modules.values() ?? [])].flatMap((m) => (m.manifest.publish_scope ? [m.manifest.publish_scope.holder_tool] : [])));
+  // Without the install's publish settings (the protected repos) no PR opens, as no push lands.
+  if (host) bindCodeHostFns(host, store, host.registry.ws, sb?.publish ? { ...sb.publish, holderTools, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs } : undefined);
   const git = sb ? gitCache(sb.dataDir, sb.codeHost) : undefined;
   const launcher = sb ? launcherClient({ url: sb.launcher.url, key: sb.launcher.key }) : undefined;
   const now = deps.now ?? (() => new Date());
@@ -236,7 +224,7 @@ export async function startCore(
   const hostTools = host?.tools ?? deps.tools;
   const push =
     sb?.publish && git && launcher
-      ? codePush({ store, git, codeHost: sb.codeHost, launcher, facts: sb.facts ?? openPrFacts(sb.codeHost), scope: { listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, ...sb.publish } })
+      ? codePush({ store, git, codeHost: sb.codeHost, launcher, facts: sb.facts ?? (host ? moduleFacts(host, sb.codeHost) : openPrFacts(sb.codeHost)), scope: { listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, ...sb.publish, holderTools } })
       : undefined;
   const noCode = { kind: "refused" as const, code: "not_wired", why: "pushes need the computers launcher and the install's publish settings" };
   const tools: ToolPorts = {
@@ -262,9 +250,14 @@ export async function startCore(
       : (vendor.status?.(w) ?? Promise.resolve("unknown")),
   };
   const attests = host ? host.registry.attests : (deps.attests ?? (() => false));
-  const base = { now: deps.now ?? (() => new Date()), attests, ...(failedReply ? { failedReply } : {}) };
+  const origin = deps.board?.origin;
+  const base = { now: deps.now ?? (() => new Date()), attests, ...(failedReply ? { failedReply } : {}), ...(origin ? { taskLink: (n: number) => `${origin}/#/t/${taskIdentifier(n)}` } : {}) };
   const sourceList = new Map<string, LoadedSource>();
   if (host) registerSourceOps(host);
+  if (host && deps.apps && deps.modules) {
+    const db = String((await store.pool.query("select current_database() as db")).rows[0]?.db);
+    bindAppHostFns(host, { ...deps.apps, ws: host.registry.ws, store, vault: deps.modules.vault, database: db });
+  }
   const srcCfg = deps.sources ?? (host && deps.modules ? { ws: host.registry.ws, vault: deps.modules.vault, calls: workerSourceCalls(host), loaded: [] } : undefined);
   const schemaDeps = srcCfg ? { databaseUrl: cfg.databaseUrl, admin: () => openStore(cfg, { role: "owner" }), store, vault: srcCfg.vault } : undefined;
   if (srcCfg && schemaDeps) {
@@ -340,7 +333,7 @@ export async function startCore(
         },
         body,
       );
-      const summon = settleSummon({ ...work, store, summonOf, signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE), calls: { summonCheck }, systemWrite: (ws, x) => w.systemWrite(ws, x) });
+      const summon = settleSummon({ ...work, store, summonOf, summonsOn, signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE), calls: { summonCheck }, systemWrite: (ws, x) => w.systemWrite(ws, x) });
       if (!runSources) return { attempt, summon };
       const s: SourcesDeps = { store, engine, calls: runSources.calls, needs: deps.sourceNeeds ?? loadedModules, now: base.now, attests, source: (n) => sourceList.get(n), loaded: () => [...sourceList.values()] };
       sourcesDeps = s;
@@ -465,6 +458,7 @@ export async function startCore(
     ...work,
     store,
     summonOf,
+    summonsOn,
     signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE),
     ...(sd ? { accountsChanged: async (tx: Tx, ws: WorkspaceId, connection: string, position: bigint) => void (sd.loaded().some((l) => l.connection === connection) && (await spawnAccountsSync(started.engine, tx, ws, connection, position.toString()))) } : {}),
   });
@@ -486,12 +480,17 @@ export async function startCore(
         // A module the owner switched off or on: its apps' source grants and credentials follow on this pass (its app
         // calls stopped at once); hourly as well, as a backstop.
         if (host) {
-          const { rows } = await store.pool.query("select coalesce(string_agg(name || ':' || enabled, ',' order by name), '') as f from core.modules where workspace_id = $1", [host.registry.ws]);
+          const { rows } = await store.pool.query(
+            `select coalesce((select string_agg(name || ':' || enabled, ',' order by name) from core.modules where workspace_id = $1), '')
+               || '|' || coalesce((select string_agg(name || ':' || enabled, ',' order by name) from core.apps where workspace_id = $1), '') as f`,
+            [host.registry.ws],
+          );
           const seen = String(rows[0]?.f);
           if (modulesSeen === undefined) modulesSeen = seen;
           else if (seen !== modulesSeen || Date.now() - lastAppsReconcile >= SOURCES_RECONCILE_MS) {
             // Recorded only once it succeeds, so a failed pass is retried on the next one.
-            const ok = await host.apps.reconcile().then(
+            // An app whose module was switched off, or that its module dropped, stops running too (its data is kept).
+            const ok = await host.apps.reconcile().then(() => (deps.apps ? retireApps({ ws: host.registry.ws, store, port: deps.apps.port }) : undefined)).then(
               () => true,
               (err: unknown) => (console.error("apps: reconcile failed", err), false),
             );
@@ -691,3 +690,4 @@ function computersMaxOf(v: unknown): number {
   if (typeof v === "number" && Number.isInteger(v) && v >= 1) return Math.min(64, v);
   return Math.max(4, Math.min(64, Math.floor(totalmem() / 1024 ** 3 / 1.5)));
 }
+export { computersOpts, type SandboxOpts } from "./computers.ts";

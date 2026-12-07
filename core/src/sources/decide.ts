@@ -247,6 +247,8 @@ export type RouteInput = {
   attests: boolean;
   // The event's source declares a summon reaction and the event is a person's message.
   summonable: boolean;
+  // The owner's `summon` setting, read in the router's transaction: off opens no new claim (existing ones still hold their lines).
+  on: boolean;
   // The agent's own reply coming back (a sent message's id, or the owner's text ending with the signature).
   echo: boolean;
   // `owner`: the logged sender is the owner as the attesting connection verified it (the actor, never the body).
@@ -257,10 +259,11 @@ export type RouteInput = {
 };
 export type Route =
   | { route: "released" }
-  | { route: "deliver"; strip: boolean; close: string[] }
+  // `declined`: summons are off and this message would have opened a claim.
+  | { route: "deliver"; strip: boolean; close: string[]; declined?: true }
   | { route: "echo"; strip: boolean }
-  | { route: "pending"; strip: boolean; attach: string[]; open: Teammate[]; filed: string[]; close: string[] }
-  | { route: "held"; strip: boolean; filed: string[]; close: string[] };
+  | { route: "pending"; strip: boolean; attach: string[]; open: Teammate[]; filed: string[]; close: string[]; declined?: true }
+  | { route: "held"; strip: boolean; filed: string[]; close: string[]; declined?: true };
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -294,11 +297,13 @@ export function route(i: RouteInput): Route {
   const busy = new Set(open.map((c) => c.agent));
   const named = owner && !reach ? matchSummons(f.text ?? "", i.roster) : reach === "*" ? matchSummons(f.text ?? "", i.roster) : [];
   const keys = reach && reach !== "*" ? [reach] : named;
-  const opens = i.roster.filter((t) => keys.includes(t.key) && !busy.has(t.id));
+  const wanted = i.roster.filter((t) => keys.includes(t.key) && !busy.has(t.id));
+  const opens = i.on ? wanted : [];
   // A line reaches every teammate holding the conversation: attached to each pending claim, a comment on each filed task.
   const pending = open.filter((c) => c.state === "pending").map((c) => c.id);
   const filed = open.filter((c) => c.state === "filed").map((c) => c.id);
-  if (opens.length || pending.length) return { route: "pending", strip, attach: pending, open: opens, filed, close };
-  if (filed.length) return { route: "held", strip, filed, close };
-  return { route: "deliver", strip, close };
+  const declined = wanted.length && !i.on ? { declined: true as const } : {};
+  if (opens.length || pending.length) return { route: "pending", strip, attach: pending, open: opens, filed, close, ...declined };
+  if (filed.length) return { route: "held", strip, filed, close, ...declined };
+  return { route: "deliver", strip, close, ...declined };
 }
