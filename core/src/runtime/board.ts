@@ -87,12 +87,13 @@ function declsOf(registry: Registry, board: URL | undefined): ConnectionDecl[] {
       const many = { ...(c.accounts === "many" ? { many: true } : {}), ...(m.name === ADDED_MODULE ? { added: true } : {}) };
       if (!s) return { name, module: m.name, title: m.manifest.title, kind: "connection", ...many };
       const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
+      const adapter = c.transport.kind === "adapter";
       const oauth = typeof auth === "object" && "oauth" in auth ? auth.oauth : undefined;
       const redirect = s.route.https_only ? "https" : s.route.loopback_only ? "loopback" : oauth?.register === "dynamic" ? "register" : "preregistered";
       const route = resolveRoute({ redirect, ...(s.route.named_host ? { namedHost: true } : {}), ...(board ? { board } : {}), host: board?.host ?? "", signedBefore: false, ...(s.route.also_loopback ? { alsoLoopback: true } : {}) });
-      const mode = typeof auth === "object" && "pairing" in auth ? "qr" : oauth?.device ? "device" : oauth ? "redirect" : "none";
+      const mode = adapter ? "qr" : oauth?.device ? "device" : oauth ? "redirect" : "none";
       const groups = Object.keys(oauth?.scopes.optional ?? {});
-      return { name, module: m.name, title: m.manifest.title, kind: "connection", ...many, why: s.missing, signin: { id: s.id, label: s.label, callbackPath: s.callback_path ?? `/${s.id}/callback`, mode, ...(groups.length ? { groups } : {}), route } };
+      return { name, module: m.name, title: m.manifest.title, kind: "connection", ...many, why: s.missing, signin: { id: s.id, label: s.label, callbackPath: s.callback_path ?? `/${s.id}/callback`, mode, ...(s.phone ? { phone: true } : {}), ...(groups.length ? { groups } : {}), route } };
     }),
   );
 }

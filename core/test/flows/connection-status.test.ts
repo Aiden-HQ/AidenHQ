@@ -19,7 +19,7 @@ import {
   type Route,
   type StatusPort,
 } from "../../src/board/index.ts";
-import type { UserId } from "../../src/kinds/index.ts";
+import { refuse, type UserId } from "../../src/kinds/index.ts";
 import { reportStatus, type Signin } from "../../src/modhost/index.ts";
 import { createChatGPT, createClaude, createModels, createOpenRouter, type Provider } from "../../src/models/index.ts";
 import { Subject } from "../../src/settings/index.ts";
@@ -95,7 +95,11 @@ async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w
 // 3a's sign-in, faked: it records each call and answers as a redirect sign-in would.
 function fakeSignin() {
   const calls: string[] = [];
-  const port: Pick<Signin, "start" | "callback" | "check" | "disconnect"> = {
+  const none = async () => refuse("not_wired", "no pairing here");
+  const port: Pick<Signin, "start" | "callback" | "check" | "disconnect" | "pairStatus" | "submit" | "cancel"> = {
+    pairStatus: none,
+    submit: none,
+    cancel: none,
     async start(connection, o) {
       calls.push(`start:${connection}:${o.host}:${o.returnTo ?? ""}${o.account ? `:account=${o.account}` : ""}${o.groups ? `:groups=${o.groups.join(",")}` : ""}${o.paste ? ":paste" : ""}`);
       if (o.paste) return { url: `https://vendor.test/authorize?c=${connection}`, route: { via: "loopback", origin: "http://127.0.0.1:1455", why: "pasted back" } };
@@ -159,7 +163,7 @@ test("Connect passes the chosen scope groups, another account and the paste way;
   const many: ConnectionDecl = { ...glean, many: true, signin: { ...glean.signin!, groups: ["write", "admin"], offer: true } };
   const c = await setup([many, jira]);
   const tile = (await listed_(c)).tiles.find((t) => t.name === "glean");
-  expect(tile?.signin).toEqual({ id: "glean", mode: "redirect", offer: true, groups: ["write", "admin"], many: true });
+  expect(tile?.signin).toEqual({ id: "glean", mode: "redirect", offer: true, phone: false, groups: ["write", "admin"], many: true });
   expect((await listed_(c)).tiles.find((t) => t.name === "jira")?.signin).toMatchObject({ groups: [], many: false });
 
   const started = await c.call("POST", "/api/connections/:id/connect", { params: { id: "glean" }, input: { account: "work", groups: ["write"], returnTo: "/#/connections" } });

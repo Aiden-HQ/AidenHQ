@@ -18,6 +18,9 @@ export type RouterDeps = WorkDeps & {
   summonOf(connection: string): { src: LoadedSource; react: string } | undefined;
   // The workspace's agent signature template (an echo ends with it).
   signature(ws: WorkspaceId): string;
+  // A sign-in saved or removed on a connection (`connection.account`): its sources' accounts follow. Absent when no
+  // source runs.
+  accountsChanged?(tx: Tx, ws: WorkspaceId, connection: string, position: bigint): Promise<void>;
 };
 export type SettleDeps = RouterDeps & {
   calls: Pick<SourceCalls, "summonCheck">;
@@ -79,6 +82,11 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
     // Rule 0 matches the host's release row, never anything a worker wrote.
     const rel = await tx.query("select 1 from core.summon_releases where workspace_id = $1 and copy_position = $2", [ws, e.position.toString()]);
     if (rel.rowCount) await setRoute(tx, ws, e.position, "released");
+    return;
+  }
+  if (e.kind === "connection.account" && e.source === "connections" && e.actor.kind === "system") {
+    const c = z.object({ connection: z.string() }).safeParse(e.body);
+    if (c.success) await d.accountsChanged?.(tx, ws, c.data.connection, e.position);
     return;
   }
   if (e.actor.kind !== "connector" || e.source === "core") return;

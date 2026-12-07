@@ -37,6 +37,10 @@ export type GitCache = {
   // Pushes `sha` onto the branch only while the remote still holds `expected` there (null: the branch must not exist).
   // The caller has checked `sha` descends from `expected`, so the update is a fast-forward of exactly the tip it checked.
   // `rejected`: the remote refused it and took nothing; `lost`: no definite answer.
+  // One commit on `base` whose tree is base's with the folder `dir` replaced by exactly `files` (path inside `dir` to
+  // text, mode 100644): the same inputs always give the same commit (author and committer `who`, dated one second after
+  // `base`).
+  commitFolder(repo: string, base: string, dir: string, files: Record<string, string>, message: string, who: { name: string; email: string }): Promise<string>;
   // `notAfter`: a push still queued then is not started (rejected, nothing sent). `gate`: run inside the repo's queue just
   // before git; a reason refuses the push with nothing sent.
   push(repo: string, sha: string, branch: string, token: string, expected: string | null, notAfter: number, gate?: () => Promise<string | undefined>): Promise<"pushed" | { refused: string } | { rejected: string } | { lost: string }>;
@@ -75,13 +79,13 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
     GIT_ASKPASS: askpass,
     AIDENHQ_GIT_TOKEN: token,
   });
-  const git = async (repo: string, args: string[], token?: string): Promise<{ code: number; out: Buffer; err: string }> => {
+  const git = async (repo: string, args: string[], token?: string, extra: Record<string, string> = {}): Promise<{ code: number; out: Buffer; err: string }> => {
     // A transfer with no progress for two minutes aborts itself, and git is killed at the deadline; a helper still holding a pipe
     // after that is not waited for, so one stall never holds the repo's queue.
     const p = Bun.spawn(["git", "--git-dir", pathOf(repo), "-c", "credential.helper=", "-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=120", ...args], {
       stdout: "pipe",
       stderr: "pipe",
-      env: env(token),
+      env: { ...env(token), ...extra },
       timeout: GIT_MS,
       killSignal: "SIGKILL",
     });
@@ -103,8 +107,8 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
     }
     return { code, out: drained[0] ?? Buffer.alloc(0), err: (drained[1] ?? Buffer.alloc(0)).toString("utf8") };
   };
-  const ok = async (repo: string, args: string[], token?: string): Promise<string> => {
-    const r = await git(repo, args, token);
+  const ok = async (repo: string, args: string[], token?: string, extra?: Record<string, string>): Promise<string> => {
+    const r = await git(repo, args, token, extra);
     // git's own words, with any token it might echo removed.
     if (r.code !== 0) throw new Error(`git ${args[0]} on ${repo} failed: ${(token ? r.err.replaceAll(token, "***") : r.err).trim().slice(0, 300)}`);
     return r.out.toString("utf8").trim();
@@ -265,6 +269,30 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
       }
       return null;
     },
+    commitFolder: (repo, base, dir, files, message, who) =>
+      serial(repo, async () => {
+        if (!SHA.test(base) || !/^[\w.-]+(\/[\w.-]+)*$/.test(dir)) throw new Error("not a commit or folder");
+        const d = mkdtempSync(join(tmp, "c-"));
+        try {
+          const index = { GIT_INDEX_FILE: join(d, "index") };
+          await ok(repo, ["read-tree", base], undefined, index);
+          await ok(repo, ["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", dir], undefined, index);
+          for (const [rel, text] of Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1))) {
+            const f = join(d, "blob");
+            writeFileSync(f, text);
+            const oid = await ok(repo, ["hash-object", "-w", "--no-filters", f]);
+            await ok(repo, ["update-index", "--add", "--cacheinfo", `100644,${oid},${dir}/${rel}`], undefined, index);
+          }
+          const tree = await ok(repo, ["write-tree"], undefined, index);
+          const at = `${Number(await ok(repo, ["log", "-1", "--format=%ct", base])) + 1} +0000`;
+          const id = { GIT_AUTHOR_NAME: who.name, GIT_AUTHOR_EMAIL: who.email, GIT_AUTHOR_DATE: at, GIT_COMMITTER_NAME: who.name, GIT_COMMITTER_EMAIL: who.email, GIT_COMMITTER_DATE: at };
+          const msg = join(d, "msg");
+          writeFileSync(msg, message);
+          return await ok(repo, ["commit-tree", tree, "-p", base, "-F", msg], undefined, id);
+        } finally {
+          rmSync(d, { recursive: true, force: true });
+        }
+      }),
     push: (repo, sha, branch, token, expected, notAfter, gate) =>
       serial(repo, async () => {
         if (!SHA.test(sha) || (expected !== null && !SHA.test(expected))) return { rejected: "not a commit" };

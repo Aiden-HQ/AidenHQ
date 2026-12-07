@@ -387,6 +387,72 @@ export async function reconcileAll(deps: SourcesDeps): Promise<void> {
   }
 }
 
+// The accounts a source reads follow its connection's sign-ins: a signed-in account the source has not connected is
+// connected (its live cursor starts from now), a connected one whose sign-in was removed is disconnected. Run for one
+// connection on its `connection.account` event (`accountsHandler`) and for every source once at kernel start.
+// `signedIn` is undefined for a connection that signs nobody in (no credentials), whose accounts come from `connect`.
+// A connect that fails is undone and the sync throws, so the run that asked for it is retried.
+export type SignedIn = (connection: string) => Promise<string[] | undefined>;
+export async function syncAccounts(deps: SourcesDeps, ws: WorkspaceId, signedIn: SignedIn, only?: string): Promise<void> {
+  const failed: string[] = [];
+  for (const src of deps.loaded().filter((l) => only === undefined || l.connection === only)) {
+    // One sync per source at a time, so an older one never disconnects an account a newer sign-in brought back.
+    await deps.store.tx(async (tx) => {
+      await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`core.source-accounts:${ws}:${src.decl.name}`]);
+      failed.push(...(await syncSource(deps, ws, src, signedIn)));
+    });
+  }
+  if (failed.length) throw new Error(`sources: account sync failed for ${failed.join("; ")}`);
+}
+
+async function syncSource(deps: SourcesDeps, ws: WorkspaceId, src: LoadedSource, signedIn: SignedIn): Promise<string[]> {
+  const failed: string[] = [];
+  {
+    const source = src.decl.name;
+    const want = await signedIn(src.connection);
+    if (!want) return failed;
+    const { rows } = await deps.store.pool.query("select account from core.source_accounts where workspace_id = $1 and source = $2 and disconnected_at is null", [ws, source]);
+    const have = new Set(rows.map((r) => String(r.account)));
+    for (const account of want.filter((a) => !have.has(a))) {
+      const r = await connectAccount(deps, ws, source, account).catch((err: unknown) => refuse("failed", errText(err)));
+      if (!r) continue;
+      failed.push(`${source}/${account}: ${r.why}`);
+      await deps.store.pool.query("update core.source_accounts set disconnected_at = $4 where workspace_id = $1 and source = $2 and account = $3", [ws, source, account, deps.now()]);
+    }
+    // A replacement that failed to connect holds the disconnects back: a scope both accounts read is never purged while
+    // the account that keeps it is not live yet. The run is retried.
+    if (failed.length) return failed;
+    const gone = [...have].filter((a) => !want.includes(a));
+    // Read again just before: an account signed back in while the connects above ran keeps its scopes.
+    const current = gone.length ? await signedIn(src.connection) : undefined;
+    for (const account of gone.filter((a) => !current?.includes(a))) {
+      const r = await disconnectAccount(deps, ws, source, account).catch((err: unknown) => refuse("failed", errText(err)));
+      if (r) failed.push(`${source}/${account}: ${r.why}`);
+    }
+  }
+  return failed;
+}
+
+const AccountsInput = z.object({ ws: WorkspaceId, connection: z.string() });
+// `key` names what asked: a `connection.account` event's position, or a kernel start.
+export const spawnAccountsSync = (engine: Engine, tx: Tx, ws: WorkspaceId, connection: string, key: string) =>
+  engine.spawn(tx, { kind: "accounts", key: `accounts:${ws}:${key}`, input: { ws, connection }, contract: 1 });
+
+// One connection's account sync, retried by the engine when a connect fails.
+export function accountsHandler(deps: SourcesDeps, signedIn: SignedIn) {
+  return handler({
+    contract: 1,
+    input: AccountsInput,
+    async run(input, ctx) {
+      await ctx.step("sync", async () => {
+        await syncAccounts(deps, input.ws, signedIn, input.connection);
+        return true;
+      });
+      return { synced: input.connection };
+    },
+  });
+}
+
 // Connecting an account turns it live (fresh installs work at once); a reconnect restarts its `live_since`, so the
 // disconnected stretch is history. Either way the scopes are reconciled.
 export async function connectAccount(deps: SourcesDeps, ws: WorkspaceId, source: string, account: string): Promise<void | Refusal> {
