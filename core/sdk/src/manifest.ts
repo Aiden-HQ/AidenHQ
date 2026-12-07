@@ -72,8 +72,9 @@ const Auth = z.union([
   // The prefix ends with a space, so the key is the header's last word and is redacted on its own when a vendor echoes it.
   z.strictObject({ header: text, secret: text, prefix: z.string().regex(/ $/, "a prefix ends with a space, like \"Bearer \"").optional() }),
   // `reads`: the methods module code may read with the token (`<base>/bot<token>/<method>`, e.g. getUpdates); every other
-  // call is a planned write, since a token API may act on a plain GET.
-  z.strictObject({ path_token: text, reads: z.array(z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/)).optional() }),
+  // call is a planned write, since a token API may act on a plain GET. `files`: module code may also download a file the
+  // vendor names (`<base>/file/bot<token>/<file path>`, a GET answered in bytes).
+  z.strictObject({ path_token: text, reads: z.array(z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/)).optional(), files: z.literal(true).optional() }),
   // Signs in through another connection of the same module and sends its token (GitHub's REST and MCP connections).
   z.strictObject({ credential: name }),
 ]);
@@ -169,6 +170,10 @@ const Connection = z
     // One line on what the connection is for while it is not set up.
     why: z.string().min(1).max(200).optional(),
     transport: Transport,
+    // `compute`: a worker connection whose read tools only compute on what they are given, on this server, and keep
+    // nothing (Voice notes' transcribe). Another official or local module's source may then call them, as itself, from
+    // its `calls`, with no agent grant.
+    compute: z.literal(true).optional(),
     accounts: z.enum(["one", "many"]).default("one"),
     hosts: z.array(Host).optional(),
     instructions: z.string().optional(),
@@ -232,6 +237,7 @@ const Connection = z
     for (const t of [...read, ...write]) if (DESTRUCTIVE_NAME.test(t)) fail(["tools"], `tool ${t} looks destructive: tag it under tools.destructive`);
     for (const t of [...write, ...destructive]) if (!Object.hasOwn(c.sends, t)) fail(["sends", t], `add sends.${t}: { signs: <field> } or { none: <why> }`);
     for (const t of Object.keys(c.sends)) if (!write.includes(t) && !destructive.includes(t)) fail(["sends", t], `sends.${t} names a tool that is not a write or destructive tool: remove it`);
+    if (c.compute && c.transport.kind !== "worker") fail(["compute"], "compute is for a worker connection: its tools run in the module's own worker");
     // The kernel sends these on its own, unreviewed: only a plain write tool qualifies.
     for (const k of ["typing", "unpaired"] as const) {
       const t = c.channel?.[k];
