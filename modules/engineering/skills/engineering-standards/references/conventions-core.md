@@ -183,7 +183,8 @@ cite them) for any change under `core/`.
   the gateway with its sandbox token. The second exception (owner, 2026-12-07; legacy engine-claude parity): a session on the
   owner's Claude plan, opt-in by choosing Claude as the model provider, gets that login folder mounted read-write at
   `/claude-login`, so the unmodified CLI calls Anthropic and refreshes the login itself. Its shell can read the login. AidenHQ
-  code never reads, relays or refreshes it, and no other box mounts it.
+  code never reads, relays or refreshes it; no other box mounts it, nor a session whose task holds code from outside
+  the repository.
   Enforced by: `core/test/flows/sandbox-gateway.test.ts`, `core/test/flows/code-push.test.ts`, `core/test/sandbox/tools.test.ts`,
   `core/test/flows/claude-argv.test.ts`, `core/test/flows/plan-session.test.ts`, `core/test/sandbox/launcher.test.ts`,
   `core/image/claude-check.ts`. See ADR 0022.
