@@ -47,7 +47,8 @@ const botOf = async (ctx: Host): Promise<{ team: string; user: string } | undefi
     const unset = err instanceof Error && err.message === `secret ${BOT_SECRET} is not set`;
     if (!unset && !(err instanceof SlackError)) throw err;
   }
-  homeCache = { bot: found, expires: Date.now() + HOME_TTL_MS };
+  // Only a present bot is remembered: the owner may install it at any moment, and the next delivery must see it.
+  if (found) homeCache = { bot: found, expires: Date.now() + HOME_TTL_MS };
   return found;
 };
 export const bot = async (ctx: Host): Promise<string | undefined> => (await botOf(ctx))?.team;
@@ -62,6 +63,7 @@ async function readOf(ctx: Host, name: string, params: unknown[]): Promise<Obj[]
 export function envFor(ctx: Host, account: string): Env {
   return {
     api: (method, params = {}) => call(ctx, method, params, { credential: true }),
+    botApi: (method, params = {}) => call(ctx, method, params, { secret: BOT_SECRET }),
     read: (name, params) => readOf(ctx, name, params),
     async identity(refresh = false) {
       const known = identities.get(account);
@@ -101,13 +103,9 @@ export const pushFor = (ctx: Host): Push => ({
   async read(name, params) {
     return readOf(ctx, name, params);
   },
-  async redeem(code, user, channel) {
-    const r = await ctx.host("pairing.redeem", { connection: "slack", code, identity: user });
-    if (field(r, "paired") !== true) {
-      console.error(`slack: a pairing code from ${user} was refused (${String(field(r, "why"))})`);
-      return;
-    }
-    await ctx.db.query("insert into mod_slack.owner_dm (owner, channel) values ($1, $2) on conflict (owner) do update set channel = excluded.channel", [user, channel]);
+  async hold(p) {
+    await ctx.db.query("delete from mod_slack.pending_pairs where at < now() - interval '1 hour'");
+    await ctx.db.query("insert into mod_slack.pending_pairs (key, code, owner, channel) values ($1, $2, $3, $4) on conflict do nothing", [p.key, p.code, p.user, p.channel]);
   },
   async saveResponse(trigger, url) {
     await ctx.db.query("insert into mod_slack.responses (trigger, url) values ($1, $2) on conflict do nothing", [trigger, url]);

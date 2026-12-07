@@ -41,17 +41,23 @@ test("no bot installed is no bot; a real API failure is still a failure", async 
   expect(await bot(host().ctx)).toBe("T1");
 });
 
-test("the owner's command DM is the one they paired in, read from storage without calling Slack", async () => {
+test("a missing bot is not remembered: the owner may install it at any moment", async () => {
+  let installed = false;
+  const ctx = host({ fetch: async () => (installed ? reply({ ok: true, team_id: "T1" }) : Promise.reject(new Error("secret slack_live_bot_token is not set"))) }).ctx;
+  expect(await bot(ctx)).toBeUndefined();
+  installed = true;
+  expect(await bot(ctx)).toBe("T1");
+});
+
+test("the owner's command DM is read from storage without calling Slack, and a pairing code is held, not redeemed", async () => {
   const h = host();
-  await pushFor(h.ctx).redeem("code", "UOWNER", "D7");
-  expect(h.sql[0]?.params).toEqual(["UOWNER", "D7"]);
   expect(await pushFor(h.ctx).owner()).toEqual({ user: "UOWNER", channel: "D7" });
   // Only the bot's own identity is asked; no conversation is opened.
   expect(h.calls.every((u) => u.includes("auth.test"))).toBe(true);
-  // A refused code pairs no one and records no DM.
-  const refused = host({ paired: false });
-  await pushFor(refused.ctx).redeem("code", "UNEW", "D8");
-  expect(refused.sql).toEqual([]);
+  // The code is kept for the subscriber that redeems it after the kernel took the delivery.
+  const held = host({ paired: true });
+  await pushFor(held.ctx).hold({ key: "D7:1.1", code: "the-code", user: "UNEW", channel: "D7" });
+  expect(held.sql.map((q) => q.params)).toEqual([[], ["D7:1.1", "the-code", "UNEW", "D7"]]);
 });
 
 test("a team maps to the account that signed in to it", async () => {

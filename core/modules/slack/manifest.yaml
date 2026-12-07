@@ -79,11 +79,10 @@ connections:
         - slack_get_reactions
       write:
         - slack_send_message_draft
-        # The summons acknowledgement (`sources.slack.summon.react`) must be a write tool; a reaction carries no text.
-        - slack_add_reaction
       destructive:
         - slack_send_message
         - slack_schedule_message
+        - slack_add_reaction
         - slack_create_conversation
         - slack_create_list
         - slack_update_list
@@ -177,7 +176,7 @@ migrations: true
 subscribes:
   slack:
     handler: owner_input
-    filter: { kind: [slack.action, reply.outcome] }
+    filter: { kind: [slack.action, reply.outcome, slack.pair] }
 # The Web API, and a press's own response_url (the edit of the pressed message).
 http:
   hosts: [slack.com, hooks.slack.com]
@@ -187,9 +186,9 @@ sources:
     reads:
       - slack_read_channel
       - slack_read_thread
-    # A message to the bot or a mention of an agent is a summons; the source acknowledges it with Slack's reaction.
-    summon:
-      react: slack_add_reaction
+    # A message to the bot or a mention of an agent is a summons, filed without a reaction: the router's reaction call passes
+    # its own arguments, which Slack's tools do not take.
+    summon: {}
     webhook:
       path: /slack/events
       verify:

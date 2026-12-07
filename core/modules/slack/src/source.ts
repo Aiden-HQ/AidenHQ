@@ -9,6 +9,9 @@ const DAY = 86_400_000;
 const OVERLAP_MS = 2 * 3_600_000;
 const WEEK_DAYS = 7;
 
+// The page cursor that continues a page whose thread reads a rate limit cut short.
+const THREADS = "threads";
+
 const MESSAGE = {
   name: "message",
   key: ["team_id", "channel_id", "ts"],
@@ -64,7 +67,7 @@ const READS = {
   active_threads: "SELECT DISTINCT thread_ts FROM src_slack.message WHERE workspace_id = $1 AND team_id = $2 AND channel_id = $3 AND thread_ts IS NOT NULL AND source_ts > now() - $4::interval",
   week_messages: "SELECT ts, thread_ts FROM src_slack.message WHERE workspace_id = $1 AND team_id = $2 AND channel_id = $3 AND NOT deleted AND ts > $4 AND ts < $5",
   roots: "SELECT ts FROM src_slack.message WHERE workspace_id = $1 AND team_id = $2 AND channel_id = $3 AND NOT deleted AND (thread_ts IS NULL OR thread_ts = ts) AND source_ts > now() - $4::interval ORDER BY ts DESC LIMIT 100",
-  current: "SELECT ts, deleted, edited_at FROM src_slack.message WHERE workspace_id = $1 AND team_id = $2 AND channel_id = $3 AND ts = ANY($4)",
+  stored: "SELECT channel_id, max(channel_type) AS channel_type FROM src_slack.message WHERE workspace_id = $1 AND team_id = $2 GROUP BY channel_id",
   bots: "SELECT user_id FROM src_slack.users WHERE workspace_id = $1 AND team_id = $2 AND is_bot",
   orphans: "SELECT DISTINCT channel_id FROM src_slack.message m WHERE workspace_id = $1 AND team_id = $2 AND NOT EXISTS (SELECT 1 FROM src_slack.channel c WHERE c.workspace_id = m.workspace_id AND c.team_id = m.team_id AND c.channel_id = m.channel_id)",
 };
@@ -91,6 +94,8 @@ export class RateLimited extends Error {
 // value of `message.channel_id`, which the runner compares with the scope name when it purges a retired scope.
 export type Env = {
   api(method: string, params?: Record<string, string>): Promise<Obj>;
+  // The same with the bot's token.
+  botApi(method: string, params?: Record<string, string>): Promise<Obj>;
   read(name: string, params: unknown[]): Promise<Obj[]>;
   // The account's Slack team (vendor identity, the rows' `team_id`), its address and the signed-in user there. `refresh`
   // asks Slack again (a sign-in may have moved to another workspace) and records which account this team belongs to.
@@ -140,6 +145,15 @@ export async function scopes(env: Env) {
     const requiredBy = needs(conversationType(c));
     out.push({ scope: id, retire: "purge", ...(requiredBy ? { requiredBy } : {}) }, { scope: `week:${id}`, retire: "purge", historyDays: 0, everyMs: WEEK_DAYS * DAY, ...(requiredBy ? { requiredBy } : {}) });
   }
+  // Conversations the live feed stored that the owner is not in (a coworker's DM to the bot) are scopes too, so a disconnect
+  // purges them with the rest. Nobody reads their history; they are listed for the purge and refreshed rarely.
+  const listed = new Set(out.map((o) => o.scope));
+  for (const row of await env.read("stored", [team])) {
+    const id = String(row.channel_id);
+    if (listed.has(id)) continue;
+    const requiredBy = needs(String(row.channel_type));
+    out.push({ scope: id, retire: "purge", historyDays: 0, everyMs: DAY, ...(requiredBy ? { requiredBy } : {}) });
+  }
   return out;
 }
 
@@ -174,9 +188,12 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
   const since = Date.parse(from.since);
   const oldest = tsAt(week ? now - WEEK_DAYS * DAY : since);
   const latest = from.until === undefined ? undefined : tsAt(Date.parse(from.until));
-  const r = await env.api("conversations.history", { channel, oldest, limit: "200", ...(latest ? { latest } : {}), ...(from.page ? { cursor: from.page } : {}) });
+  // After a rate limit mid-page the next fetch (`threads`) skips the history read: the threads not yet read, and where the
+  // history continues, are in the scope's state.
+  const resume = from.page === THREADS;
+  const r: Obj = resume ? { response_metadata: { next_cursor: strings(state.after)[0] ?? "" } } : await env.api("conversations.history", { channel, oldest, limit: "200", ...(latest ? { latest } : {}), ...(from.page ? { cursor: from.page } : {}) });
 
-  let items: Item[] = [];
+  const items: Item[] = [];
   const seen = new Set(first ? [] : strings(state.seen));
   const threads = new Set(first ? [] : strings(state.threads));
   let newest = first ? 0 : Number(strings(state.newest)[0] ?? 0);
@@ -203,7 +220,7 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
     }
   };
 
-  const named = new Set<string>();
+  const named = new Set<string>(resume ? strings(state.pending) : []);
   for (const m of objs(r.messages)) {
     add(m);
     if (Number(m.reply_count) > 0 && Number(m.latest_reply) > Number(oldest)) named.add(String(m.ts));
@@ -214,12 +231,22 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
   // The weekly pass also reads the stored roots Slack's history no longer lists: a reply to an old message names no thread
   // anywhere else (bounded: the newest stored roots of the last month).
   if (first && week) for (const row of await env.read("roots", [team.team, channel, "30 days"])) if (typeof row.ts === "string") named.add(row.ts);
-  for (const ts of named) await readThread(ts);
-  items = await unstale(env, team.team, channel, items);
-
   const more = str(isObj(r.response_metadata) ? r.response_metadata.next_cursor : undefined);
-  const out: Record<string, Json> = { type: [type], newest: [String(newest)], readFrom: [readFrom], ...(week ? { seen: [...seen], threads: [...threads] } : {}) };
-  if (more) return { items, done: false as const, cursor: more, state: { set: out }, newest };
+  const out: Record<string, Json> = { type: [type], newest: [String(newest)], readFrom: [readFrom], pending: [], after: [] };
+  // What the page has seen so far, read after its threads (they add to it): the weekly pass tombstones the rest.
+  const progress = (): Record<string, Json> => (week ? { seen: [...seen], threads: [...threads] } : {});
+  const todo = [...named];
+  for (let i = 0; i < todo.length; i++) {
+    try {
+      await readThread(todo[i] ?? "");
+    } catch (err) {
+      if (!(err instanceof RateLimited)) throw err;
+      // What was read is committed; the rest of the threads wait for the retry.
+      return { items, done: false as const, cursor: THREADS, retryAfterMs: err.retryAfterMs, state: { set: { ...out, ...progress(), pending: todo.slice(i), after: [more ?? ""] } }, newest };
+    }
+  }
+
+  if (more) return { items, done: false as const, cursor: more, state: { set: { ...out, ...progress() } }, newest, retryAfterMs: undefined };
   if (week) {
     const stored = await env.read("week_messages", [team.team, channel, tsAt(now - WEEK_DAYS * DAY), readFrom]);
     for (const row of stored) {
@@ -229,22 +256,7 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
       items.push({ at: tsDate(ts) ?? iso(now), table: "message", row: tombstone(team, channel, ts, type), tombstone: true });
     }
   }
-  return { items, done: true as const, cursor: undefined, state: { del: ["newest", "readFrom", "seen", "threads"] }, newest };
-}
-
-// A page read from Slack is a snapshot: the live feed may have deleted or edited a message since, and the runner only guards
-// stale rows on history walks. Rows the warehouse already holds deleted, or edited later, are left out of the page.
-async function unstale(env: Env, team: string, channel: string, items: Item[]): Promise<Item[]> {
-  const ts = items.flatMap((i) => (i.row && !i.tombstone ? [String(i.row.ts)] : []));
-  if (!ts.length) return items;
-  const held = new Map((await env.read("current", [team, channel, ts])).map((r) => [String(r.ts), r]));
-  return items.filter((i) => {
-    const h = i.row && !i.tombstone ? held.get(String(i.row.ts)) : undefined;
-    if (!h) return true;
-    const had = h.edited_at === null || h.edited_at === undefined ? 0 : Date.parse(String(h.edited_at));
-    const got = typeof i.row?.edited_at === "string" ? Date.parse(i.row.edited_at) : 0;
-    return h.deleted !== true && got >= had;
-  });
+  return { items, done: true as const, cursor: undefined, state: { del: ["newest", "readFrom", "seen", "threads", "pending", "after"] }, newest, retryAfterMs: undefined };
 }
 
 // The workspace's people, then its conversations (names and types), then the names of channels we hold messages of but
@@ -296,7 +308,7 @@ export async function fetchScope(env: Env, scope: string, from: From, state: Sta
     const channel = week ? scope.slice("week:".length) : scope;
     if (!channel) throw new Error(`slack has no scope ${scope}`);
     const p = await channelPage(env, channel, from, state, week);
-    if (!p.done) return { page: { items: p.items, done: false, next: { ...held, page: p.cursor }, state: p.state } };
+    if (!p.done) return { page: { items: p.items, done: false, next: { ...held, page: p.cursor }, state: p.state, ...(p.retryAfterMs === undefined ? {} : { retryAfterMs: p.retryAfterMs }) } };
     const high = week ? nowIso : iso(Math.max(Date.parse(held.high), p.newest * 1000));
     return { page: { items: p.items, done: true, ...(from.until !== undefined ? {} : { next: liveCursor(high) }), state: p.state } };
   } catch (err) {
@@ -319,8 +331,9 @@ export type Push = {
   owner(): Promise<Paired>;
   // The source's own read SQL (the workspace's known bots).
   read: Env["read"];
-  // A pairing code the user sent the bot in a DM (`channel`), given to the kernel to redeem; the DM becomes their command DM.
-  redeem(code: string, user: string, channel: string): Promise<void>;
+  // A pairing code the user sent the bot in a DM, kept until the delivery's event is committed (the kernel has accepted the
+  // account): its subscriber redeems it then. Never in the event log.
+  hold(p: { key: string; code: string; user: string; channel: string }): Promise<void>;
   // A command's or button's response_url, kept out of the event log.
   saveResponse(trigger: string, url: string): Promise<void>;
   now(): number;
@@ -349,7 +362,12 @@ export async function webhook(push: Push, envelope: { type: string; payload: unk
     // carrying one pairs them as the owner.
     if (ev.channel_type !== "channel" && ev.channel_type !== "group" && carriesCode(ev)) {
       const user = str(ev.user);
-      if (ev.type === "message" && ev.channel_type === "im" && !str(ev.subtype) && !str(ev.bot_id) && user) await push.redeem(String(ev.text).trim(), user, channel);
+      if (ev.type === "message" && ev.channel_type === "im" && !str(ev.subtype) && !str(ev.bot_id) && user && str(ev.ts)) {
+        const key = `${channel}:${String(ev.ts)}`;
+        await push.hold({ key, code: String(ev.text).trim(), user, channel });
+        // Only the event's commit (after the kernel's live-account check) lets the subscriber redeem the held code.
+        return { account, scope: channel, items: [{ at, events: [{ connection: "slack", resource: channel, id: `pair:${key}`, kind: "slack.pair", author: user, data: { key } }] }] };
+      }
       return { ...nothing, scope: channel };
     }
     const route = await routeFor(push.read, team, owner);
@@ -394,16 +412,17 @@ export async function webhook(push: Push, envelope: { type: string; payload: unk
 
 const reactionAt = (ev: Obj): string | undefined => (str(ev.type)?.startsWith("reaction_") ? (tsDate(ev.event_ts) ?? undefined) : undefined);
 
-// Routing's settle run asks whether the summoned conversation is one the owner keeps out of reach: the conversation is
-// excluded when Slack won't describe it to the owner's sign-in.
+// Routing's settle run asks whether the summoned conversation is one that can be read: the conversation key is
+// `slack|<account>|<resource>|<thread>[|<entry>]`. A conversation that came to the instance's bot is checked with the bot's
+// token, the identity that received it; any other with the owner's sign-in. It is excluded when Slack won't describe it.
 export async function summonCheck(env: Env, conversation: string): Promise<"ok" | "excluded"> {
-  const channel = conversation.split(":")[0] ?? conversation;
+  const [, , resource = conversation, , entry] = conversation.split("|");
+  const channel = resource.slice(resource.lastIndexOf(":") + 1);
   try {
-    await env.api("conversations.info", { channel });
+    await (entry === BOT_ENTRY ? env.botApi : env.api)("conversations.info", { channel });
     return "ok";
   } catch (err) {
     if (err instanceof SlackError && /channel_not_found|not_in_channel|access_denied/.test(err.code)) return "excluded";
     throw err;
   }
 }
-

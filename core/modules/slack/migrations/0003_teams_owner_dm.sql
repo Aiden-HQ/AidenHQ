@@ -13,3 +13,12 @@ create table owner_dm (
   owner text primary key,
   channel text not null
 );
+
+-- A pairing code the webhook received, held until its event commits (the kernel accepted the account); then redeemed once.
+create table pending_pairs (
+  key text primary key,
+  code text not null,
+  owner text not null,
+  channel text not null,
+  at timestamptz not null default now()
+);

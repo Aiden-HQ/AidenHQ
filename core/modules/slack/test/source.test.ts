@@ -6,7 +6,7 @@ import type { SourceKey } from "../../../src/kinds/index.ts";
 import { applyEffects, commitPage, loadScope } from "../../../src/sources/index.ts";
 import { sourcesDb } from "../../../test/sources-fixture.ts";
 import { isObj, tsAt, type Obj } from "../src/map.ts";
-import { decl, fetchScope, scopes, SlackError, summonCheck, webhook, type Env, type From, type Paired, type Push } from "../src/source.ts";
+import { decl, fetchScope, RateLimited, scopes, SlackError, summonCheck, webhook, type Env, type From, type Paired, type Push } from "../src/source.ts";
 
 const tapes = (name: string): unknown => JSON.parse(readFileSync(join(import.meta.dir, "tapes", name), "utf8"));
 const GAP = z0(tapes("gap.json"));
@@ -47,6 +47,10 @@ function tapeEnv(o: { stored?: (name: string, params: unknown[]) => Obj[]; fail?
       });
       if (!hit || !isObj(hit.response)) throw new Error(`the tape lacks ${method} ${JSON.stringify(params)}`);
       return hit.response;
+    },
+    async botApi(method, params = {}) {
+      calls.push(`bot ${method}`);
+      return { ok: true, channel: { id: params.channel } };
     },
     async read(name, params) {
       return o.stored?.(name, params) ?? [];
@@ -153,29 +157,32 @@ function socketEnvelope(name: string): { type: string; payload: unknown } {
   return { type: e.socket.type, payload: e.socket.payload as Json };
 }
 
-function pushOf(o: { owner?: Paired; read?: Push["read"]; saved?: [string, string][]; redeemed?: [string, string, string][]; home?: string | undefined; account?: string | undefined } = {}): Push {
+function pushOf(o: { owner?: Paired; read?: Push["read"]; saved?: [string, string][]; held?: { key: string; code: string; user: string; channel: string }[]; home?: string | undefined; account?: string | undefined } = {}): Push {
   return {
     account: async () => ("account" in o ? o.account : "default"),
     home: async () => ("home" in o ? o.home : "T1"),
     owner: async () => o.owner ?? { user: "UOWNER", channel: "D0" },
     read: o.read ?? (async () => []),
-    redeem: async (code, user, channel) => void o.redeemed?.push([code, user, channel]),
+    hold: async (p) => void o.held?.push(p),
     saveResponse: async (t, u) => void o.saved?.push([t, u]),
     now: () => NOW,
   };
 }
 
-test("a pairing code DM'd to the bot is redeemed for its sender and never logged", async () => {
-  const redeemed: [string, string, string][] = [];
+test("a pairing code DM'd to the bot is held for its sender and never logged or forwarded", async () => {
+  const held: { key: string; code: string; user: string; channel: string }[] = [];
   const code = "A".repeat(11) + "b-_" + "9".repeat(8);
   const dm = { type: "events_api", payload: { team_id: "T1", event: { type: "message", channel: "D7", channel_type: "im", user: "UNEW", text: ` ${code} `, ts: "1701000400.000100" } } };
-  expect(await webhook(pushOf({ redeemed }), dm)).toEqual({ account: "default", scope: "D7", items: [] });
-  expect(redeemed).toEqual([[code, "UNEW", "D7"]]);
+  const paired = await webhook(pushOf({ held }), dm);
+  // The held code redeems when this event commits (the kernel has taken the account); the event itself carries no code.
+  expect(paired).toMatchObject({ account: "default", scope: "D7", items: [{ events: [{ kind: "slack.pair", id: "pair:D7:1701000400.000100", author: "UNEW", data: { key: "D7:1701000400.000100" } }] }] });
+  expect(JSON.stringify(paired)).not.toContain(code);
+  expect(held).toEqual([{ key: "D7:1701000400.000100", code, user: "UNEW", channel: "D7" }]);
   // In a channel the same text is an ordinary message, and nothing pairs.
   const inChannel = { type: "events_api", payload: { team_id: "T1", event: { type: "message", channel: "C7", channel_type: "channel", user: "UNEW", text: code, ts: "1701000400.000200" } } };
-  const r = await webhook(pushOf({ redeemed }), inChannel);
+  const r = await webhook(pushOf({ held }), inChannel);
   expect("items" in r && r.items.length).toBe(1);
-  expect(redeemed).toHaveLength(1);
+  expect(held).toHaveLength(1);
 });
 
 test("http and socket envelopes map identically", async () => {
@@ -226,7 +233,10 @@ test("pushed messages: edits update the row, deletes are tombstones, a pairing c
   expect(edit.items[0]?.events).toBeUndefined();
   expect(del.items[0]).toMatchObject({ table: "message", tombstone: true, row: { deleted: true, text: null } });
   const code = { ...envelope("events_api_dm"), event: { type: "message", channel: "D1", channel_type: "im", user: "UOWNER", ts: "1701000800.000100", text: "A".repeat(22) } };
-  expect(await webhook(pushOf(), { type: "events_api", payload: code })).toMatchObject({ account: "default", items: [] });
+  // The code is held for the pairing, never stored as a message or forwarded as text.
+  const held = await webhook(pushOf(), { type: "events_api", payload: code });
+  expect(held).toMatchObject({ account: "default", items: [{ events: [{ kind: "slack.pair" }] }] });
+  expect(JSON.stringify(held)).not.toContain("A".repeat(22));
   const pin = await webhook(pushOf(), socketEnvelope("events_api_pin"));
   expect("items" in pin && pin.items[0]?.events?.[0]).toMatchObject({ id: "C1:1701000400.000100:reaction_added:1701000600.000200", kind: "reaction_added", author: "UOWNER" });
 });
@@ -263,9 +273,9 @@ test("scopes: a DM stays on with bulk off, a channel needs bulk, and every scope
 
 test("summon_check: a conversation Slack won't describe is excluded; an unreachable Slack is no answer", async () => {
   const env = (error: string | undefined): Env => ({ ...tapeEnv(), api: async (m) => (error ? Promise.reject(error === "boom" ? new Error("network") : new SlackError(m, error)) : { ok: true }) });
-  expect(await summonCheck(env(undefined), "C1:1.1")).toBe("ok");
-  expect(await summonCheck(env("channel_not_found"), "C1")).toBe("excluded");
-  await expect(summonCheck(env("boom"), "C1")).rejects.toThrow("network");
+  expect(await summonCheck(env(undefined), "slack|default|C1|1.1")).toBe("ok");
+  expect(await summonCheck(env("channel_not_found"), "slack|default|C1|")).toBe("excluded");
+  await expect(summonCheck(env("boom"), "slack|default|C1|")).rejects.toThrow("network");
 });
 
 // --- Against the real runner's page transaction ---
@@ -428,16 +438,6 @@ test("a poll of the bot's workspace attests the paired owner, never the signed-i
   for (const paired of [{}, { user: "UPAIRED" }]) expect((await mine(paired)).every((e) => e.from_owner === false)).toBe(true);
 });
 
-test("a page never restores what the warehouse already holds deleted, nor overwrites a newer edit", async () => {
-  const held = (name: string) =>
-    name === "current" ? [{ ts: "1701000100.000100", deleted: true, edited_at: null }, { ts: "1701000200.000100", deleted: false, edited_at: new Date("2999-01-01").toISOString() }] : [];
-  const r = await walk(homeEnv(tapeEnv({ stored: held })), "D1");
-  const ts = rowsOf(r.items, "message").map((m) => m.ts);
-  expect(ts).not.toContain("1701000100.000100");
-  expect(ts).not.toContain("1701000200.000100");
-  expect(ts).toContain("1701000300.000100");
-});
-
 test("the weekly pass reads the threads of stored roots history no longer lists", async () => {
   const env = homeEnv(tapeEnv({ stored: (name) => (name === "roots" ? [{ ts: "1690000000.000100" }] : []) }));
   const api = env.api;
@@ -474,3 +474,45 @@ test("retiring a workspace's directory scope purges its people and their change 
     await s.w.db.store.tx((tx) => applyEffects(tx, s.w.ws, { ...key("T1"), connection: "slack" }, [{ kind: "purge" }], { decl: s.parsed, now: new Date(NOW) }));
     expect(await s.q("select team_id from src_slack.users")).toEqual([{ team_id: "T2" }]);
   }));
+
+test("a conversation that came to the bot is checked with the bot's token, the owner's with the sign-in", async () => {
+  const env = tapeEnv();
+  const api = env.api;
+  env.api = async (method, params = {}) => (method === "conversations.info" ? (env.calls.push(`${method} ${JSON.stringify(params)}`), { ok: true }) : api(method, params));
+  expect(await summonCheck(env, "slack|default|D5||slack:bot")).toBe("ok");
+  expect(await summonCheck(env, "slack|default|T2:D5|")).toBe("ok");
+  expect(env.calls.filter((c) => c.startsWith("bot "))).toEqual(["bot conversations.info"]);
+  expect(env.calls.filter((c) => c.startsWith("conversations.info")).map((c) => JSON.parse(c.slice(c.indexOf(" ") + 1)).channel)).toEqual(["D5"]);
+});
+
+test("a rate limit mid-page commits the messages read so far and resumes with the threads left", async () => {
+  const env = homeEnv(tapeEnv());
+  const api = env.api;
+  let limited = true;
+  const limit = { ...env, async api(method: string, params: Record<string, string> = {}) {
+    if (method === "conversations.replies" && limited) {
+      limited = false;
+      throw new RateLimited(7000);
+    }
+    return api(method, params);
+  } };
+  const first = await fetchScope(limit, "D1", from("D1"), {});
+  if (!("page" in first)) throw new Error("the page was dropped");
+  expect(first.page.done).toBe(false);
+  expect(first.page.retryAfterMs).toBe(7000);
+  expect(first.page.next?.page).toBe("threads");
+  expect(rowsOf(first.page.items, "message").length).toBeGreaterThan(0);
+  // The retry reads the threads left, then goes on with the history Slack paged.
+  const state = first.page.state?.set ?? {};
+  const again = await fetchScope(limit, "D1", from("D1", "threads"), state);
+  if (!("page" in again)) throw new Error("no page");
+  expect(env.calls.filter((c) => c.startsWith("conversations.history"))).toHaveLength(1);
+  expect(again.page.next?.page).toBe("D1p2");
+  expect(again.page.state?.set).toMatchObject({ pending: [], after: [] });
+});
+
+test("conversations the live feed stored but the owner is not in are scopes too, so a disconnect purges them", async () => {
+  const list = await scopes(tapeEnv({ stored: (name) => (name === "stored" ? [{ channel_id: "D1", channel_type: "im" }, { channel_id: "D9", channel_type: "im" }] : []) }));
+  expect(list.filter((s) => s.scope === "D1")).toHaveLength(1);
+  expect(list.find((s) => s.scope === "D9")).toEqual({ scope: "D9", retire: "purge", historyDays: 0, everyMs: 86_400_000, requiredBy: ["intake"] });
+});

@@ -92,13 +92,25 @@ async function onOutcome(q: Query, ctx: HostApi, e: Delivered): Promise<void> {
   if (t) await redraw(q, ctx, str(t.trigger), t);
 }
 
+// A pairing code held by the webhook, redeemed once its event committed: the kernel has then accepted the account, so a
+// code is never spent for a sign-in that is gone. The DM it came in becomes the owner's command DM.
+async function onPair(q: Query, ctx: HostApi, e: Delivered): Promise<void> {
+  const { rows } = await q("delete from pending_pairs where key = $1 returning code, owner, channel", [str(dataOf(e).key)]);
+  const held = rows[0];
+  if (!held) return;
+  const r = await ctx.host("pairing.redeem", { connection: "slack", code: str(held.code), identity: str(held.owner) });
+  if (isMap(r) && r.paired === true) await q("insert into owner_dm (owner, channel) values ($1, $2) on conflict (owner) do update set channel = excluded.channel", [str(held.owner), str(held.channel)]);
+  else console.error(`slack: a pairing code from ${str(held.owner)} was refused (${isMap(r) ? str(r.why) : ""})`);
+}
+
 export async function handle(handler: string, input: unknown, ctx: HostApi): Promise<Effect[]> {
-  if (handler !== "owner_input") throw new Error(`no handler ${handler}`);
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
+  if (handler !== "owner_input") throw new Error(`no handler ${handler}`);
   const out: Effect[] = [];
   for (const e of events) {
     if (e.kind === "slack.action") out.push(...(await onTap(ctx.db.query, ctx, e)));
     else if (e.kind === "reply.outcome") await onOutcome(ctx.db.query, ctx, e);
+    else if (e.kind === "slack.pair") await onPair(ctx.db.query, ctx, e);
   }
   return out;
 }
