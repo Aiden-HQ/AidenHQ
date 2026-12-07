@@ -249,6 +249,30 @@ test("workflow runs and jobs: the same rows as legacy, jobs only for completed d
     expect((await s.w.db.owner.pool.query("select job_id from src_github.workflow_jobs order by job_id")).rows.map((r) => r.job_id)).toEqual(["9001", "9002"]);
   }));
 
+test("a renamed org's failed lookup does not block the watched repo's feed scope", () =>
+  run({ bulk: true, features: ["ship"], repos: ["o/r"], orgs: ["gone"] }, async (s) => {
+    s.gh.quietRepo("o/r");
+    s.gh.head("o/r", "a".repeat(40), 0);
+    s.gh.failures.push((req) => (req.url.endsWith("/users/gone") ? { status: 404, headers: {}, body: JSON.stringify({ message: "Not Found" }) } : undefined));
+    expect((await s.source.scopes("acct")).map((x) => x.scope)).toEqual(["feed:o/r", "org:gone"]);
+  }));
+
+test("org: a board whose items can't be read marks nothing removed", () =>
+  run({ orgs: ["o"] }, async (s) => {
+    const input = tape("org.input.json");
+    serveOrg(s, input);
+    await s.connect();
+    await s.idle("org:o");
+    const before = await s.w.q("select item_id, removed from src_github.project_item order by item_id");
+    expect(before.length).toBeGreaterThan(0);
+    // The account loses access to the board: 200 with a null project and an error.
+    s.gh.gql("board_items", () => ({ data: { organization: { projectV2: null } }, errors: [{ type: "NOT_FOUND", message: "Could not resolve to a ProjectV2" }] }));
+    s.ref.offsetMs += 2 * 3_600_000;
+    s.w.clock.offsetMs = s.ref.offsetMs;
+    await s.nextPass("org:o").catch(() => undefined);
+    expect(await s.w.q("select item_id, removed from src_github.project_item order by item_id")).toEqual(before);
+  }));
+
 test("velocity_coverage says how far the repo is read, and baselined once the whole walk has run", () =>
   run({ coverage: ["o/r"] }, async (s) => {
     s.gh.set("/repos/o/r", { full_name: "o/r", default_branch: "main" });
@@ -299,7 +323,7 @@ test("a file that disappears after a push is removed; a refresh that read a list
   run({ coverage: ["o/r"] }, async (s) => {
     const base = tape("velocity.input.json").nodes[0];
     const pushed = (updated: string, files: string[], comments: string[], threads: string[], more = false) => ({
-      ...base, updatedAt: updated, files: { pageInfo: { hasNextPage: more, endCursor: more ? "x" : null }, nodes: files.map((path) => ({ path, additions: 1, deletions: 0, changeType: "MODIFIED" })) },
+      ...base, updatedAt: updated, changedFiles: files.length, files: { pageInfo: { hasNextPage: more, endCursor: more ? "x" : null }, nodes: files.map((path) => ({ path, additions: 1, deletions: 0, changeType: "MODIFIED" })) },
       comments: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: comments.map((id) => ({ id, createdAt: "2026-12-01T12:00:30Z", author: { login: "dev", __typename: "User" } })) },
       reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: threads.map((id) => ({ id, isResolved: false, isOutdated: false, path: "a", resolvedBy: null, comments: { totalCount: 0, nodes: [] } })) },
     });
@@ -333,7 +357,7 @@ test("a pull request's files and comments past their first page are all written,
     const base = tape("velocity.input.json").nodes[0];
     const files = Array.from({ length: 230 }, (_, i) => ({ path: `f-${String(i).padStart(3, "0")}`, additions: 1, deletions: 0, changeType: i === 0 ? "RENAMED" : "MODIFIED" }));
     const comments = Array.from({ length: 230 }, (_, i) => ({ id: `IC_${i}`, createdAt: "2026-12-01T12:00:30Z", author: { login: "dev", __typename: "User" } }));
-    const pushed = (updated: string, fs: typeof files) => ({ ...base, updatedAt: updated, files: connection(fs, { first: 100 }), comments: connection(comments, { first: 100 }) });
+    const pushed = (updated: string, fs: typeof files) => ({ ...base, updatedAt: updated, changedFiles: fs.length, files: connection(fs, { first: 100 }), comments: connection(comments, { first: 100 }) });
     let list = files;
     let current = pushed("2026-12-01T12:01:00Z", list);
     s.gh.set("/repos/o/r", { full_name: "o/r", default_branch: "main" });

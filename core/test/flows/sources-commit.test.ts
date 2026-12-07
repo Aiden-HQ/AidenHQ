@@ -240,6 +240,14 @@ test("replace removes only vanished rows in scope", () =>
     expect((await s.q("select path from src_test.file order by path")).map((r) => r.path)).toEqual(["c"]);
   }));
 
+test("replace scopes by a null column null-safely", () =>
+  run({}, async (s) => {
+    const f = (path: string, size?: number) => ({ at: at(1000), table: "file", row: { repo: "r", pr: 1, path, ...(size === undefined ? {} : { size }) } });
+    await s.commit([f("a"), f("b"), f("c", 1)]);
+    await s.commit([{ at: at(2000), replace: { table: "file", where: { repo: "r", size: null }, keys: [{ repo: "r", pr: 1, path: "a" }] } }]);
+    expect((await s.q("select path from src_test.file order by path")).map((r) => r.path)).toEqual(["a", "c"]);
+  }));
+
 test("scoped reads stay in their schema and read only", () =>
   run({}, async (s) => {
     await s.commit([msg("1", at(1000))]);

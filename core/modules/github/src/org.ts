@@ -1,6 +1,6 @@
 import { z, type Cursor, type Item, type Json, type Page } from "@aidenhq/core-sdk";
 import { sec, type Read, type Tuning } from "./api.ts";
-import { dig, iso, list, str, type Row } from "./json.ts";
+import { dig, isRec, iso, list, str, type Row } from "./json.ts";
 import { isContentRefusal, issuePeople, issueRow, itemRow } from "./rows.ts";
 
 // `org:<org>`: the org's issues and pull requests changed since the cursor (org-scoped search, so cost doesn't grow with
@@ -120,6 +120,9 @@ export async function orgFetch(org: string, read: Read, tuning: Tuning = {}): Pr
     const project = `${org}/${number}`;
     const r = await gh.graphql("board_items", { org, number, after: b || null }, { partial: true });
     const conn = dig(r.data, "organization", "projectV2", "items");
+    // A board the account can no longer read answers 200 with a null project: that is no empty board, so nothing is removed.
+    // Only the per-item content refusals are tolerated.
+    if (!isRec(conn) || r.errors.some((e) => !isContentRefusal(e))) throw new Error(`GitHub answered no items for board ${project}: ${JSON.stringify(r.errors).slice(0, 200)}`);
     const refused = new Set(r.errors.filter(isContentRefusal).map((e) => Number(dig(e, "path", list(dig(e, "path")).length - 2))));
     const items: Item[] = [];
     // A board's first page starts its list of items: ids an interrupted read of another board left are dropped.

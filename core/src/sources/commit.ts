@@ -379,7 +379,8 @@ async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given
 async function replaceIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, r: NonNullable<Item["replace"]>) {
   const where = Object.keys(r.where);
   const vals = where.map((c) => toParam(t, c, r.where[c]));
-  const eq = where.map((c, i) => `${ident(c)} = $${i + 2}::${t.cols[c]}`);
+  // Null-safe: a `where` of null scopes to the rows whose column is null.
+  const eq = where.map((c, i) => `${ident(c)} IS NOT DISTINCT FROM $${i + 2}::${t.cols[c]}`);
   const rec = t.key.map((c) => `${ident(c)} ${t.cols[c]}`).join(", ");
   const match = t.key.map((c) => `x.${ident(c)} = d.${ident(c)}`).join(" AND ");
   await tx.query(

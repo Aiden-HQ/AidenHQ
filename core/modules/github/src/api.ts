@@ -4,7 +4,7 @@ import { dig, isRec, str } from "./json.ts";
 // What the module reaches GitHub through: the host's `http.fetch` (credential injected by the kernel for the bound account),
 // injected so a test serves recorded or synthetic answers.
 export type Http = (req: HttpRequest) => Promise<HttpResponse>;
-export type Deps = { http: Http; now(): number; config: Config };
+export type Deps = { http: Http; now(): number; config: Config; warn?: (message: string) => void };
 // What to cover. Read from the module's settings by the worker (settings.read); a test passes lists.
 export type Config = { orgs(): Promise<string[]>; coverage(): Promise<string[]>; repos(): Promise<string[]> };
 

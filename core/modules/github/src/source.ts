@@ -34,7 +34,15 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
       const orgs = (await deps.config.orgs()).filter((o) => NAME.test(o));
       for (const org of orgs) out.push({ scope: `org:${org.toLowerCase()}`, retire: "keep" });
       const owners = [...new Set([...orgs, ...(await deps.config.coverage()).map((e) => e.split("/")[0] ?? "")].filter((o) => NAME.test(o)))];
-      for (const owner of owners) for (const repo of await coveredRepos(gh, owner, await deps.config.coverage())) out.push({ scope: `velocity:${repo.toLowerCase()}`, retire: "keep", historyDays: VELOCITY_DAYS });
+      for (const owner of owners) {
+        // An owner whose repos can't be listed (renamed, access lost) loses only its own warehouse scopes this time: the scopes
+        // already found, the feeds above all, still reach the host. `keep` leaves its stored scopes in place.
+        try {
+          for (const repo of await coveredRepos(gh, owner, await deps.config.coverage())) out.push({ scope: `velocity:${repo.toLowerCase()}`, retire: "keep", historyDays: VELOCITY_DAYS });
+        } catch (err) {
+          deps.warn?.(`github: no warehouse scopes for ${owner} this time: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
       return out;
     },
 

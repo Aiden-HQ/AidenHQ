@@ -119,7 +119,7 @@ test("the coverage row: history writes what it finished and baselined at its end
   const pages = await drain(s, { since: YEAR, until: iso(T) }, "history");
   const cover = pages.flatMap((p, i) => p.items.filter((x) => x.table === "coverage_repo").map((x) => ({ i, row: x.row ?? {} })));
   const merged = Object.assign({}, ...cover.map((c) => c.row));
-  expect(merged).toEqual({ repo: "o/r", prs_from: YEAR, prs_done: true, details_done: true, baselined: true });
+  expect(merged).toEqual({ repo: "o/r", prs_from: YEAR, prs_done: true, prs_read: "rows", commits_read: "empty", details_done: true, baselined: true });
   // Baselined is in the last page only: every part before it is read first.
   expect(cover.filter((c) => c.row["baselined"] === true).map((c) => c.i)).toEqual([pages.length - 1]);
   const live = await drain(s, { since: iso(T - 2 * 3_600_000) }, "live");
@@ -248,4 +248,43 @@ test("a page refreshes at most twenty unfinished runs and queues the rest behind
   const p = await s.fetch({ since: iso(T - 3_600_000), page: "w|" }, "live");
   expect(asked).toEqual(ids.slice(0, 20));
   expect(p.state?.set?.["runs_open"]).toEqual([...ids.slice(20), ...ids.slice(0, 20)]);
+});
+
+test("a null node in a search page fails the pass instead of advancing past it", async () => {
+  const s = setup();
+  s.gh.gql("pr_window", () => ({ data: { search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [null] } }, errors: [{ type: "INTERNAL", message: "timeout", path: ["search", "nodes", 0] }] }));
+  await expect(drain(s, { since: YEAR, until: iso(T) }, "history")).rejects.toThrow(/GitHub answered/);
+});
+
+test("a file list shorter than the PR's file count was cut and replaces nothing", async () => {
+  const s = setup();
+  const cut = (changed: number) => ({ __typename: "PullRequest", number: 1, updatedAt: "2026-03-01T00:00:00Z", createdAt: "2026-01-01T00:00:00Z", changedFiles: changed, files: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ path: "a", additions: 1, deletions: 0, changeType: "MODIFIED" }] }, comments: WHOLE, reviewThreads: WHOLE });
+  let changed = 3;
+  s.gh.gql("pr_window", () => ({ data: { search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [cut(changed)] } } }));
+  const replaces = (pages: Page[]) => pages.flatMap((p) => p.items).filter((i) => i.replace?.table === "pr_file");
+  expect(replaces(await drain(s, { since: YEAR, until: iso(T) }, "history")).length).toBe(0);
+  changed = 1;
+  const live = await drain(s, { since: YEAR, until: iso(T) }, "live");
+  expect(replaces(live).length).toBe(1);
+});
+
+test("the live cursor moves up to when the pull requests were read, with no pull request activity", async () => {
+  const s = setup({ dates: [] });
+  const since = iso(T - 5 * 3_600_000);
+  const pages = await drain(s, { since }, "live");
+  const next = pages.at(-1)?.next;
+  expect(next && "high" in next ? next.high : undefined).toBe(iso(T));
+});
+
+test("a run that finishes outside the creation window has its jobs read when the refresh finds it", async () => {
+  const s = setup();
+  let current = run(1, { created: "2026-11-30T00:00:00Z", status: "in_progress", branch: "main" });
+  serveRuns(s, () => [current]);
+  s.gh.serve("/repos/o/r/actions/runs/1", () => current);
+  s.gh.serve("/repos/o/r/actions/runs/1/attempts/1/jobs", () => ({ jobs: [{ id: 9, name: "build", status: "completed", conclusion: "success" }] }));
+  await drain(s, { since: YEAR, until: iso(T) }, "history");
+  current = run(1, { created: "2026-11-30T00:00:00Z", branch: "main" });
+  const live = await drain(s, { since: iso(T - 2 * 3_600_000) }, "live");
+  expect(rowsOf(live, "wf_job").map((r) => r["job_id"])).toEqual(["9"]);
+  expect(rowsOf(live, "wf_run").some((r) => r["jobs_attempt"] === 1)).toBe(true);
 });

@@ -28,7 +28,7 @@ export async function sourceOp(rest: string, input: unknown, ctx: HostApi): Prom
   const op = rest.slice(rest.indexOf(".") + 1);
   // "now" is the kernel's (the scope's live_since), so a replay at another time asks what its tape holds.
   const kernelNow = op === "start" ? Start.parse(input).now : undefined;
-  const source = githubSource({ http: (req) => ctx.http.fetch(req), now: () => (kernelNow ? Date.parse(kernelNow) : Date.now()), config: configOf(ctx) });
+  const source = githubSource({ http: (req) => ctx.http.fetch(req), now: () => (kernelNow ? Date.parse(kernelNow) : Date.now()), config: configOf(ctx), warn: (m) => process.stderr.write(`${m}\n`) });
   if (op === "decl") return { decl: source.decl, listen: false };
   if (op === "scopes") return source.scopes(z.object({ account: z.string() }).parse(input).account);
   if (op === "start") {

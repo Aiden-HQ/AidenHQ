@@ -152,7 +152,10 @@ export function prRows(repo: string, n: unknown): Out[] {
 // The sub-lists of a PR node that were read whole (no further page): only those may remove rows GitHub no longer lists.
 export function wholeLists(n: unknown): { comments: boolean; files: boolean } {
   const whole = (path: string) => isRec(dig(n, path)) && dig(n, path, "pageInfo", "hasNextPage") === false;
-  return { comments: whole("comments") && whole("reviewThreads"), files: whole("files") };
+  // GitHub lists at most 3,000 files and then says there are no more: a list shorter than the PR's file count was cut.
+  const size = dig(n, "changedFiles");
+  const all = typeof size !== "number" || list(dig(n, "files", "nodes")).length >= size;
+  return { comments: whole("comments") && whole("reviewThreads"), files: whole("files") && all };
 }
 
 // ---- Velocity: default-branch commits, releases and deployments.

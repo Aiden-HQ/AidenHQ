@@ -1,6 +1,6 @@
 import type { Cursor, Item, Json, Page } from "@aidenhq/core-sdk";
-import { sec, type Read, type Tuning } from "./api.ts";
-import { dig, iso, list, str } from "./json.ts";
+import { sec, type Gh, type Read, type Tuning } from "./api.ts";
+import { dig, isRec, iso, list, str, type Row } from "./json.ts";
 import { completed, previousPaths } from "./complete.ts";
 import { commitRow, deploymentRow, jobRow, prRows, releaseRow, runRow, wholeLists } from "./rows.ts";
 
@@ -54,10 +54,12 @@ export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {
   // Whether a pull request of this history walk was read partly (a list cut, or GitHub answered some nodes with errors): the
   // walk's details are then not done. Kept in state until the walk ends.
   let gap = mode === "history" && dig(state, "details_gap") === true;
+  // Whether the baseline's pull request and commit phases landed any rows: what prs_read and commits_read say ("rows" or "empty").
+  const rows = { p: mode === "history" && dig(state, "rows_p") === true, c: mode === "history" && dig(state, "rows_c") === true };
   // A history walk writes what it finished; only the live walk says how far it has read, so a history window at an older end
   // never moves the watermark back. `upper` is the run cursor's frozen upper bound.
   const covered = (phase: string, upper: string): Record<string, Json> => {
-    if (mode === "history") return phase === "p" ? { prs_from: since, prs_done: true, ...(gap ? {} : { details_done: true }) } : phase === "j" ? { baselined: true } : {};
+    if (mode === "history") return phase === "p" ? { prs_from: since, prs_done: true, prs_read: rows.p ? "rows" : "empty", ...(gap ? {} : { details_done: true }) } : phase === "c" ? { commits_read: rows.c ? "rows" : "empty" } : phase === "j" ? { baselined: true } : {};
     return phase === "c" ? { commits_through: through } : phase === "r" ? { releases_through: through } : phase === "d" ? { deployments_through: through } : phase === "w" ? { runs_through: upper } : {};
   };
   const out = (items: Item[], next: Cursor | undefined, done: boolean, at: Where = { phase: "p" }, o: { ended?: string; upper?: string; set?: Record<string, Json> } = {}): { page: Page } => {
@@ -65,10 +67,10 @@ export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {
     const pause = gh.pause();
     const cover = o.ended ? covered(o.ended, o.upper ?? through) : undefined;
     if (cover && Object.keys(cover).length) items.push({ at: iso(now), table: "coverage_repo", row: { repo, ...cover } });
-    const patch: Record<string, Json> = { ...(mode === "history" ? { phase: at.phase, ...(at.hist ? { hist: { from: at.hist } } : {}), ...(gap ? { details_gap: true } : {}) } : top ? { top } : {}), ...o.set };
+    const patch: Record<string, Json> = { ...(mode === "history" ? { phase: at.phase, ...(at.hist ? { hist: { from: at.hist } } : {}), ...(gap ? { details_gap: true } : {}), ...(rows.p ? { rows_p: true } : {}), ...(rows.c ? { rows_c: true } : {}) } : top ? { top } : {}), ...o.set };
     // Each walk clears only its own: a live walk ending must not wipe the place a history walk saved for its next page.
     const set = done ? { ...o.set } : patch;
-    const del = done ? (mode === "history" ? ["hist", "phase", "details_gap"] : ["top"]) : [];
+    const del = done ? (mode === "history" ? ["hist", "phase", "details_gap", "rows_p", "rows_c"] : ["top"]) : [];
     const keep = Object.keys(set).length || del.length ? { ...(Object.keys(set).length ? { set } : {}), ...(del.length ? { del } : {}) } : undefined;
     return { page: { items, ...(next ? { next } : {}), done, ...(keep ? { state: keep } : {}), ...(pause === undefined ? {} : { retryAfterMs: pause }) } };
   };
@@ -90,6 +92,7 @@ export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {
     // Runs seen unfinished, read again until they complete: one that outlives the creation window never comes back through it.
     // A page reads the first REFRESH_RUNS of the list and puts those still unfinished at its end, so the rest wait their turn.
     const prior = phase === "w" ? list(dig(state, "runs_open")).map(str) : [];
+    let defaultBranch: string | undefined;
     const open = new Set<string>(prior.slice(REFRESH_RUNS));
     if (phase === "w") {
       const oldest = iso(now - RUN_DAYS * DAY);
@@ -100,6 +103,11 @@ export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {
         const row = got.status >= 300 ? undefined : runRow(repo, got.body);
         if (!row || row["status"] === "completed" || str(row["created_at_src"]) < oldest) open.delete(id);
         if (row) items.push({ at: str(row["created_at_src"]), table: "wf_run", row });
+        // A run that finished outside the creation window is out of the jobs phase's reach: its jobs are read here.
+        if (row && row["status"] === "completed" && str(row["created_at_src"]) >= iso(now - JOBS_DAYS * DAY)) {
+          defaultBranch ??= str(dig((await gh.get(`/repos/${repo}`)).body, "default_branch"));
+          if (row["head_branch"] === defaultBranch) items.push(...(await runJobs(gh, repo, row)));
+        }
       }
     }
     const kept = () => {
@@ -131,19 +139,7 @@ export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {
           else open.add(str(row["run_id"]));
           continue;
         }
-        const attempt = Number(row["run_attempt"]);
-        const id = str(row["run_id"]);
-        // A run deleted since it was listed has no jobs to read.
-        for (let page = 1; page <= 5; page++) {
-          const got = await gh.read(`/repos/${repo}/actions/runs/${id}/attempts/${attempt}/jobs?per_page=${JOB_PAGE}&page=${page}`);
-          if (got.status === 404) break;
-          if (got.status >= 300) throw new Error(`GitHub GET /repos/${repo}/actions/runs/${id}/attempts/${attempt}/jobs: ${got.status}`);
-          const jobs = list(dig(got.body, "jobs"));
-          for (const job of jobs) if (dig(job, "id")) items.push({ at, table: "wf_job", row: jobRow(repo, { run_id: id, run_attempt: attempt }, job) });
-          if (jobs.length < JOB_PAGE) break;
-        }
-        // Bookkeeping, not a change of the run: the attempt whose jobs are in wf_job (the workflow_jobs view joins on it).
-        items.push({ at, table: "wf_run", row: { repo, run_id: id, jobs_attempt: attempt } });
+        items.push(...(await runJobs(gh, repo, row)));
       }
       more = runs.length === size;
     }
@@ -176,6 +172,7 @@ export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {
       if (phase !== "c" && at < lower) continue;
       items.push({ at, table: phase === "c" ? "repo_commit" : phase === "r" ? "gh_release" : "deployment", row: phase === "c" ? commitRow(repo, node) : phase === "r" ? releaseRow(repo, node) : deploymentRow(repo, node) });
     }
+    if (phase === "c" && items.length) rows.c = true;
     const more = dig(conn, "pageInfo", "hasNextPage") === true && (phase === "c" || oldest >= lower);
     if (more) return out(items, cursor(`${phase}|${str(dig(conn, "pageInfo", "endCursor"))}`), false, { phase, hist: committed });
     const next = NEXT[phase];
@@ -188,9 +185,11 @@ export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {
   const start = (from.page ? a : "") || committed || since;
   const n = Number(b) || 1;
   const q = `repo:${repo} is:pr updated:${windowEnd ? `${start}..${windowEnd}` : `>=${start}`} sort:updated-asc`;
-  const r = await gh.graphql("pr_window", { q, first: size, after: c || null }, { partial: true });
+  const r = await gh.graphql("pr_window", { q, first: size, after: c || null });
   const conn = dig(r.data, "search");
   if (!conn) throw new Error(`GitHub answered no search connection for ${repo}`);
+  // A node GitHub could not answer (null, with an error naming it) is no page read: the pass fails and reads this page again.
+  if (list(dig(conn, "nodes")).some((x) => !isRec(x))) throw new Error(`GitHub answered the pull request search of ${repo} with a missing node`);
   const items: Item[] = [];
   let newest = start;
   for (const first of list(dig(conn, "nodes")).filter((x) => dig(x, "__typename") === "PullRequest")) {
@@ -198,27 +197,26 @@ export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {
     const node = await completed(gh, repo, first);
     const updated = when(dig(node, "updatedAt"), iso(now));
     if (updated > newest) newest = updated;
-    const rows = prRows(repo, node);
-    await previousPaths(gh, repo, Number(dig(node, "number")), rows);
-    for (const x of rows) items.push({ at: updated, table: x.table, row: x.row });
+    const prs = prRows(repo, node);
+    if (prs.some((x) => x.table === "pr_stat")) rows.p = true;
+    await previousPaths(gh, repo, Number(dig(node, "number")), prs);
+    for (const x of prs) items.push({ at: updated, table: x.table, row: x.row });
     // Removed from the PR since it was last read: a file, comment or thread GitHub no longer lists, but only where that list was read whole.
     const whole = wholeLists(node);
     if (mode === "history" && !(whole.files && whole.comments)) gap = true;
     const number = Number(dig(node, "number"));
-    const keys = (table: string, cols: string[]) => rows.filter((x) => x.table === table).map((x) => Object.fromEntries(cols.map((col) => [col, x.row[col] ?? null])));
+    const keys = (table: string, cols: string[]) => prs.filter((x) => x.table === table).map((x) => Object.fromEntries(cols.map((col) => [col, x.row[col] ?? null])));
     if (whole.files) items.push({ at: updated, replace: { table: "pr_file", where: { repo, pr_number: number }, keys: keys("pr_file", ["repo", "pr_number", "path"]) } });
     if (whole.comments) {
       items.push({ at: updated, replace: { table: "pr_comment", where: { repo, pr_number: number }, keys: keys("pr_comment", ["repo", "comment_id"]) } });
       items.push({ at: updated, replace: { table: "pr_thread", where: { repo, pr_number: number }, keys: keys("pr_thread", ["repo", "thread_id"]) } });
     }
   }
-  if (mode === "history" && r.errors.length) gap = true;
   const nodes = list(dig(conn, "nodes"));
   const more = dig(conn, "pageInfo", "hasNextPage") === true;
   // Search lists 1000 results at most and then says there are no more: its count tells a window that ended from one that was cut.
   const total = dig(conn, "issueCount");
   const cut = more ? n >= chain : typeof total === "number" && total > (n - 1) * size + nodes.length;
-  top = [top ?? "", newest].sort().at(-1) ?? newest;
   if (more && !cut) return out(items, cursor(`p|${start}|${n + 1}|${str(dig(conn, "pageInfo", "endCursor"))}`), false, { phase: "p", hist: start });
   if (cut) {
     // The next window starts where this one ended, so what is updated meanwhile, which moves up the order, is read again. One
@@ -226,5 +224,26 @@ export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {
     if (!(newest > start)) throw new Error(`GitHub search lists ${(n - 1) * size + nodes.length} pull requests of ${repo} all updated at ${start}: the window cannot move`);
     return out(items, cursor(`p|${newest}|1|`), false, { phase: "p", hist: newest });
   }
+  // The live walk's next read starts from here (two hours behind it), whether or not any pull request changed.
+  top = iso(now);
   return out(items, cursor("c|"), false, { phase: "c", hist: start }, { ended: "p" });
+}
+
+// The jobs of a run's latest attempt, and the bookkeeping row that says which attempt wf_job holds (the workflow_jobs view joins on it).
+async function runJobs(gh: Gh, repo: string, run: Row): Promise<Item[]> {
+  const at = str(run["created_at_src"]);
+  const attempt = Number(run["run_attempt"]);
+  const id = str(run["run_id"]);
+  const items: Item[] = [];
+  // A run deleted since it was listed has no jobs to read.
+  for (let page = 1; page <= 5; page++) {
+    const got = await gh.read(`/repos/${repo}/actions/runs/${id}/attempts/${attempt}/jobs?per_page=${JOB_PAGE}&page=${page}`);
+    if (got.status === 404) break;
+    if (got.status >= 300) throw new Error(`GitHub GET /repos/${repo}/actions/runs/${id}/attempts/${attempt}/jobs: ${got.status}`);
+    const jobs = list(dig(got.body, "jobs"));
+    for (const job of jobs) if (dig(job, "id")) items.push({ at, table: "wf_job", row: jobRow(repo, { run_id: id, run_attempt: attempt }, job) });
+    if (jobs.length < JOB_PAGE) break;
+  }
+  items.push({ at, table: "wf_run", row: { repo, run_id: id, jobs_attempt: attempt } });
+  return items;
 }
