@@ -37,7 +37,9 @@ export async function withWorld<V extends { answer(tool: string, args: Record<st
 
 export function portSuite<V extends { answer(tool: string, args: Record<string, unknown>): unknown }>(s: PortSuite<V>) {
   const decl = s.impl(() => s.at).decl;
-  test("relations match legacy", () => withWorld(s, async (w) => expect(await w.relations()).toEqual(s.relations)), 60_000);
+  // Legacy's per-schema `scope` cursor table is gone: cursors live in core.source_scopes (src_meta.scopes).
+  const { scope: _cursors, ...legacy } = s.relations;
+  test("relations match legacy", () => withWorld(s, async (w) => expect(await w.relations()).toEqual(legacy)), 60_000);
   test("same input, same rows and events as legacy", () =>
     withWorld(s, async (w, v) => {
       await s.play(w, v);
