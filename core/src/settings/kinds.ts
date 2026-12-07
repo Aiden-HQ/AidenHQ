@@ -1,4 +1,4 @@
-import { MIN_GAP_MINUTES, minGapOf, nextSlot, validCron, validZone } from "../schedule/index.ts";
+import { nextSlot, validCron, validZone } from "../schedule/index.ts";
 import { z } from "zod";
 import { refuse, type AgentId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { AgentModels } from "../models/index.ts";
@@ -134,10 +134,8 @@ const grant: SubjectKind = {
   },
 };
 
-// A routine runs at most every 15 minutes, read the way the loader and the scheduler read it (core/src/schedule).
-const oftenEnough = (c: string) => (minGapOf([c]) ?? 0) >= MIN_GAP_MINUTES;
 const SCHEDULE_SCHEMA = {
-  cron: z.string().max(200).refine(validCron, "not a cron expression").refine((c) => !validCron(c) || oftenEnough(c), "runs more often than every 15 minutes"),
+  cron: z.string().max(200).refine(validCron, "not a cron expression"),
   tz: z.string().max(64).refine(validZone, "not a time zone"),
   paused: z.boolean(),
 };

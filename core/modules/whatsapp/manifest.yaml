@@ -78,6 +78,8 @@ setup_flows:
       - id: pair
         kind: wait
 # The warehouse source: its code reads the connection's feed, and an agent holding one of `reads` may read its events.
+legacy_import:
+  files: [data/modules/whatsapp/whatsapp-live/whatsapp-live.sqlite]
 worker: { entry: src/worker.ts }
 sources:
   whatsapp: { connection: whatsapp_account, reads: [whatsapp_read_chat, whatsapp_get_message] }

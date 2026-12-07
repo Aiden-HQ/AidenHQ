@@ -16,6 +16,8 @@ export type WorkDeps = {
   attests(connection: string): boolean;
   // A6/P4's reply after the engine's last retry (the loop answers a chat task); absent or undefined, nothing is posted.
   failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined>;
+  // A task's page on the Board (its number), for a notice that points there; absent, notices say "on the Board".
+  taskLink?(number: number): string;
 };
 export type W = WorkDeps & { tx: Tx; ws: WorkspaceId };
 export const AttemptInput = z.object({ ws: WorkspaceId, agent: AgentId, task: TaskId, item: z.string() });

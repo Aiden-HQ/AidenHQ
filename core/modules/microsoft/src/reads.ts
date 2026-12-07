@@ -1,4 +1,4 @@
-import { z } from "@aidenhq/core-sdk";
+import { z, text } from "@aidenhq/core-sdk";
 import { Refused, type Graph } from "./graph.ts";
 
 // The microsoft_365 reads, ported from the legacy service (modules/microsoft/connections/microsoft-365-mcp/src/tools.ts):
@@ -18,7 +18,6 @@ const Page = z.object({ value: z.array(Item).default([]), "@odata.nextLink": z.s
 type Dict = Record<string, unknown>;
 const isMap = (v: unknown): v is Dict => typeof v === "object" && v !== null && !Array.isArray(v);
 const at = (v: unknown, ...keys: string[]): unknown => keys.reduce<unknown>((o, k) => (isMap(o) ? o[k] : undefined), v);
-const text = (v: unknown): string => (typeof v === "string" ? v : "");
 
 const who = (r: unknown) => {
   const e = at(r, "emailAddress");

@@ -2,7 +2,9 @@ import { afterEach, expect, test } from "bun:test";
 import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { TaskId } from "../../src/kinds/index.ts";
 import { netPolicy } from "../../src/modhost/index.ts";
+import { comment } from "../../src/work/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
 import { fakeHttp } from "../fakes/http-vendor.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
@@ -60,3 +62,71 @@ test("a notice goes to the paired chat, as plain text with its questions numbere
   expect(sent?.path).toBe(`/bot${TOKEN}/sendMessage`);
   expect(JSON.parse(sent?.body.toString("utf8") ?? "null")).toEqual({ chat_id: "4242", text: "🚨 Needs you now\nThe deploy is stuck\n1. Retry it?\n2. Roll back?", disable_web_page_preview: true });
 }, 60_000);
+
+test("the owner's Telegram message reaches the agent's chat, the answer goes back to that chat once, a long one cut with a pointer, and a Board chat stays on the Board", async () => {
+  const v = (vendor = await fakeHttp());
+  const root = mkdtempSync(join(tmpdir(), "ahq-tgbot-"));
+  cpSync(SRC, join(root, "channel-telegram"), { recursive: true });
+  const manifest = join(root, "channel-telegram", "manifest.yaml");
+  writeFileSync(manifest, readFileSync(manifest, "utf8").replace("base: https://api.telegram.org", `base: "${v.url}"`));
+  const w = (h = await hostWorld({ dirs: { official: root }, livenessMs: 10_000, net: netPolicy({ allow: [`127.0.0.1:${v.port}`], allowHttp: true }) }));
+  await w.host.credentials.put("telegram_bot", "default", { access_token: TOKEN });
+  await w.q("update core.connections set status = 'connected' where workspace_id = $1 and name = 'telegram_bot'", [w.ws]);
+  await w.host.refresh();
+  await w.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'channels', $2) on conflict (workspace_id, key) do update set value = excluded.value", [w.ws, JSON.stringify(["channel-telegram"])]);
+  await w.db.owner.pool.query("select pg_notify('core_settings', $1)", [w.ws]);
+  const aiden = await w.agent("chief-of-staff");
+  const answers = ["The build is green.", `${"x".repeat(5_000)}TAIL`, "Seen on the Board."];
+  w.bodies.set(aiden, async () => ({ reply: answers.shift() ?? "" }));
+  v.state.answer = () => ({ status: 200, body: { ok: true, result: { message_id: 9 } } });
+  await w.q("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'telegram_bot', 'default', '2020-01-01') on conflict (workspace_id, source, account) do update set live_since = excluded.live_since", [w.ws]);
+  let id = 0;
+  const say = (text: string) => w.core.sources?.push(w.ws, { source: "telegram_bot", account: "default" }, { type: "update", payload: { account: "default", update: { update_id: ++id, message: { message_id: id, date: 1765000000, chat: { id: 4242, type: "private" }, from: { id: 4242 }, text } } } }, { via: "replay" });
+  const sent = () => v.seen.filter((r) => r.path.endsWith("/sendMessage")).map((r) => JSON.parse(r.body.toString("utf8")) as { chat_id: string; text: string; disable_web_page_preview?: boolean });
+  const answered = (n: number) =>
+    until(`${n} answer(s) on the chat`, async () => {
+      await w.core.pass();
+      return (await w.q("select 1 from core.comments c join core.agents a on a.chat_task = c.task_id where a.id = $1 and c.author->>'kind' = 'agent'", [aiden])).length === n;
+    }, 20_000);
+  const delivered = async () => {
+    for (let i = 0; i < 3; i++) {
+      await w.core.pass();
+      await w.core.notices?.pass();
+    }
+  };
+  const code = await w.host.pairing.mint("telegram_bot");
+  if ("kind" in code) throw new Error(`no code: ${code.why}`);
+  await say(`/start ${code.code}`);
+
+  await say("Is the build green?");
+  await answered(1);
+  await until("the answer reaches Telegram", async () => (await delivered(), sent().some((m) => m.text === "The build is green.")), 20_000);
+  expect(sent().filter((m) => m.text === "The build is green.")).toEqual([{ chat_id: "4242", text: "The build is green.", disable_web_page_preview: true }]);
+
+  // An answer longer than a notice is cut, with a pointer to the rest.
+  await say("Tell me everything.");
+  await answered(2);
+  await until("the long answer reaches Telegram", async () => (await delivered(), sent().length === 2));
+  const long = sent()[1]?.text ?? "";
+  expect([long.length <= 4_000, long.endsWith("… the rest is on the Board"), long.includes("TAIL")]).toEqual([true, true, false]);
+
+  // The owner writes on the Board: that chat's answer stays on the Board.
+  const chat = TaskId.parse((await w.q("select chat_task from core.agents where id = $1", [aiden]))[0]?.chat_task);
+  await w.tx((x) => comment(x, chat, { body: "And now?", by: w.owner }));
+  await answered(3);
+  await delivered();
+  // Each answer went out once, whatever the passes after it.
+  expect(sent().length).toBe(2);
+  expect((await w.q("select count(*)::int as n from core.notices where kind = 'reply'"))[0]?.n).toBe(2);
+
+  // Asked on the Board, the agent asks back, and the owner answers on Telegram: the final answer goes to Telegram.
+  w.bodies.set(aiden, async (a) => {
+    const said = await a.ask("which", "Staging or production?");
+    return { reply: said === "expired" ? "No answer." : `Deploying to ${said.reply}.` };
+  });
+  await w.tx((x) => comment(x, chat, { body: "Deploy it.", by: w.owner }));
+  await until("the agent asks", async () => (await w.core.pass(), (await w.q("select status from core.tasks where id = $1", [chat]))[0]?.status === "waiting_owner"), 20_000);
+  await say("production");
+  await until("the answer after the ask reaches Telegram", async () => (await delivered(), sent().some((m) => m.text === "Deploying to production.")), 20_000);
+  expect(sent().length).toBe(3);
+}, 90_000);

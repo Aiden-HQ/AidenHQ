@@ -2,14 +2,14 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, createReadStream, createWriteStream, existsSync, fstatSync, lstatSync, mkdirSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { z } from "zod";
 import type { Config } from "./config.ts";
 import { type Box, boxes, docker, exec, EXTRA, removeBox } from "./docker.ts";
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
 import { ensureAppNetwork, memberHosts, removeAppNetwork } from "./appnet.ts";
-import { appNetwork, appVolume, baseDir, type Ctx, imagesDir, inDir, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, sessionSecrets } from "./kinds.ts";
+import { appNetwork, appVolume, baseDir, type Ctx, imagesDir, inDir, loadedMarker, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, sessionSecrets } from "./kinds.ts";
 import { type AppSpec, type AppStatus, BuildResult, CheckpointManifest, CheckResult, containerName, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE } from "./protocol.ts";
 import { TERM_ROUTE, termProxy } from "./term.ts";
 
@@ -64,6 +64,44 @@ const AppLabels = z.array(
   }),
 );
 
+// A finished build's image goes into Docker once, tagged: the record names a loaded image, never a tar. The marker that it
+// was imported lives in the launcher's own run folder, since the build's out folder is the builder's to write; the tar is
+// read through one confined descriptor, so a link the builder leaves there never points Docker at another file. An image
+// that cannot be imported is a failed build (its reason first in the log), never a result that retries forever.
+export async function loadBuild(state: string, b: Box): Promise<{ tag: string | null; why?: string }> {
+  const out = outDir(state, b.id, b.gen), marker = loadedMarker(state, b.id, b.gen);
+  if (b.exitCode !== 0 || !b.tag) return { tag: null };
+  const done = () => {
+    rmSync(join(out, "image.tar"), { force: true });
+    rmSync(baseDir(state, b.id), { recursive: true, force: true });
+    return { tag: b.tag };
+  };
+  const imported = () => {
+    mkdirSync(dirname(marker), { recursive: true });
+    writeFileSync(marker, "");
+    return done();
+  };
+  if (existsSync(marker)) return done();
+  let fd: number;
+  try {
+    fd = openConfined(out, "image.tar");
+  } catch (e) {
+    if (e instanceof Missing) return { tag: null, why: "the build left no image" };
+    throw e;
+  }
+  let l;
+  try {
+    l = await docker(["load", "-q"], { timeoutMs: 20 * 60_000, stdin: fd });
+  } finally {
+    closeSync(fd);
+  }
+  const loaded = /Loaded image(?: ID)?: (\S+)/.exec(l.stdout)?.[1];
+  if (l.exitCode !== 0 || !loaded) return { tag: null, why: `the image could not be imported: ${l.stderr.trim() || "docker load named no image"}` };
+  if (loaded !== b.tag && (await docker(["tag", loaded, b.tag])).exitCode !== 0) return { tag: null, why: `the image could not be tagged ${b.tag}` };
+  // The marker first: a restart between the two loads the tar again (idempotent), never reports a loaded image as lost.
+  return imported();
+}
+
 export function controlServer(cfg: Config, runtime: string) {
   const ctx = (): Ctx => ({ state: cfg.state, runtime, network: cfg.network.name, boxUrl: cfg.boxUrl, user: `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`, now: Date.now() });
   const latest = (list: Box[]) => list.sort((a, b) => b.gen - a.gen)[0];
@@ -85,6 +123,7 @@ export function controlServer(cfg: Config, runtime: string) {
   const freshOut = (id: string, gen: number, kind: string) => {
     const out = outDir(cfg.state, id, gen);
     rmSync(out, { recursive: true, force: true });
+    rmSync(loadedMarker(cfg.state, id, gen), { force: true });
     mkdirSync(out, { recursive: true });
     // The builder runs as its own uid, so its out folder must let it write.
     if (kind === "build") chmodSync(out, 0o777);
@@ -121,9 +160,19 @@ export function controlServer(cfg: Config, runtime: string) {
   // pinned syft with no network (one image saved at a time, its tar removed after), so the box sees SBOMs, never layers.
   // `index.tsv` (file, ref, error) is written last, so its presence means staged; until then the launch answers busy and
   // the kernel asks again. `complete` marks an enumeration Docker answered in full.
-  const staging = new Set<string>();
+  // A run's staging job in flight; removing the run cancels it, so it never publishes into a removed run.
+  const staging = new Map<string, { cancelled: boolean }>();
+  const startStaging = (id: string, job: (token: { cancelled: boolean }) => Promise<void>, what: string) => {
+    const token = { cancelled: false };
+    staging.set(id, token);
+    void job(token)
+      .catch((e: unknown) => console.error(`launcher: staging ${what} for ${id}:`, e))
+      .finally(() => {
+        if (staging.get(id) === token) staging.delete(id);
+      });
+  };
   const oneLine = (s: string, or: string) => (s.trim() || or).replace(/\s+/g, " ").slice(-300);
-  async function stageImages(id: string, own: string) {
+  async function stageImages(id: string, own: string, job: { cancelled: boolean }) {
     const dir = imagesDir(cfg.state, id), next = `${dir}.next`, work = join(next, "work");
     const ps = await docker(["ps", "-q", "--no-trunc"]);
     const running = ps.stdout.split("\n").filter(Boolean);
@@ -138,74 +187,71 @@ export function controlServer(cfg: Config, runtime: string) {
     }
     rmSync(next, { recursive: true, force: true });
     mkdirSync(work, { recursive: true });
-    const lines: string[] = [];
-    if (mine.exitCode !== 0) lines.push(`-\t${own}\t${oneLine(mine.stderr, "docker image inspect failed")}`);
-    let n = 0;
-    for (const [ref, img] of seen.values()) {
-      const file = `${String(++n).padStart(3, "0")}.json`, name = `aidenhq-sbom-${id}-${n}`;
-      const save = await docker(["save", "-o", join(work, "image.tar"), img], { timeoutMs: 30 * 60_000 });
-      const scan = save.exitCode === 0
-        ? await docker([
-            "run", "--rm", "--name", name, "--network", "none", `--runtime=${runtime}`, "--user", ctx().user, "--memory", "6144m", "--cpus", "2", "--pids-limit", "1024",
-            "-e", "SYFT_CHECK_FOR_APP_UPDATE=false", "-e", "TMPDIR=/work", "-e", "XDG_CACHE_HOME=/work", "-v", `${work}:/work`, SYFT_IMAGE,
-            "scan", "docker-archive:/work/image.tar", "--source-name", `image:${ref}`, "-q", "-o", "syft-json=/work/sbom.json",
-          ], { timeoutMs: 30 * 60_000 })
-        : save;
-      // A scan cut off at its limit leaves its container behind otherwise.
-      if (scan.timedOut) await docker(["rm", "-f", name]);
-      const sbom = scan.exitCode === 0 ? stripConfig(join(work, "sbom.json"), join(next, file)) : false;
-      lines.push(sbom ? `${file}\t${ref}\t` : `-\t${ref}\t${oneLine(scan.stderr, "the image could not be inventoried")}`);
+    // Whatever stays in the temp folder (a failure, a removal) is deleted; a published one has been renamed away.
+    try {
+      const lines: string[] = [];
+      if (mine.exitCode !== 0) lines.push(`-\t${own}\t${oneLine(mine.stderr, "docker image inspect failed")}`);
+      let n = 0;
+      for (const [ref, img] of seen.values()) {
+        if (job.cancelled) break;
+        const file = `${String(++n).padStart(3, "0")}.json`, name = `aidenhq-sbom-${id}-${n}`;
+        const save = await docker(["save", "-o", join(work, "image.tar"), img], { timeoutMs: 30 * 60_000 });
+        if (job.cancelled) break;
+        const scan = save.exitCode === 0
+          ? await docker([
+              "run", "--rm", "--name", name, "--network", "none", `--runtime=${runtime}`, "--user", ctx().user, "--memory", "6144m", "--cpus", "2", "--pids-limit", "1024",
+              "-e", "SYFT_CHECK_FOR_APP_UPDATE=false", "-e", "TMPDIR=/work", "-e", "XDG_CACHE_HOME=/work", "-v", `${work}:/work`, SYFT_IMAGE,
+              "scan", "docker-archive:/work/image.tar", "--source-name", `image:${ref}`, "-q", "-o", "syft-json=/work/sbom.json",
+            ], { timeoutMs: 30 * 60_000 })
+          : save;
+        // A scan cut off at its limit leaves its container behind otherwise.
+        if (scan.timedOut) await docker(["rm", "-f", name]);
+        const sbom = scan.exitCode === 0 ? stripConfig(join(work, "sbom.json"), join(next, file)) : false;
+        lines.push(sbom ? `${file}\t${ref}\t` : `-\t${ref}\t${oneLine(scan.stderr, "the image could not be inventoried")}`);
+        rmSync(work, { recursive: true, force: true });
+        mkdirSync(work);
+      }
       rmSync(work, { recursive: true, force: true });
-      mkdirSync(work);
+      if (job.cancelled) return;
+      if (ps.exitCode === 0 && pairs.exitCode === 0 && mine.exitCode === 0) writeFileSync(join(next, "complete"), "");
+      writeFileSync(join(next, "index.tsv"), lines.map((l) => `${l}\n`).join(""));
+      rmSync(dir, { recursive: true, force: true });
+      renameSync(next, dir);
+    } finally {
+      rmSync(next, { recursive: true, force: true });
     }
-    rmSync(work, { recursive: true, force: true });
-    if (ps.exitCode === 0 && pairs.exitCode === 0 && mine.exitCode === 0) writeFileSync(join(next, "complete"), "");
-    writeFileSync(join(next, "index.tsv"), lines.map((l) => `${l}\n`).join(""));
-    rmSync(dir, { recursive: true, force: true });
-    renameSync(next, dir);
   }
 
   // A build's base, saved from Docker and unpacked as the OCI layout BuildKit reads (`index.json` last means staged).
-  async function stageBase(id: string, image: string) {
+  async function stageBase(id: string, image: string, job: { cancelled: boolean }) {
     const dir = baseDir(cfg.state, id), next = `${dir}.next`;
     rmSync(next, { recursive: true, force: true });
     mkdirSync(next, { recursive: true });
+    try {
+      await saveBase(image, next, job);
+      // Published only if the run was not removed meanwhile.
+      if (job.cancelled) return;
+      rmSync(dir, { recursive: true, force: true });
+      renameSync(next, dir);
+    } finally {
+      rmSync(next, { recursive: true, force: true });
+    }
+  }
+  async function saveBase(image: string, next: string, job: { cancelled: boolean }) {
     // A base no session has pulled yet (a fresh install, a new computer image) is fetched here, the way a launch would.
     if ((await docker(["image", "inspect", image])).exitCode !== 0) {
       const p = await docker(["pull", image], { timeoutMs: RUN_MS });
       if (p.exitCode !== 0) throw new Error(`docker pull ${image}: ${p.stderr.trim()}`);
     }
+    if (job.cancelled) return;
     const save = await docker(["save", "-o", join(next, "base.tar"), image], { timeoutMs: 30 * 60_000 });
     if (save.exitCode !== 0) throw new Error(`docker save ${image}: ${save.stderr.trim()}`);
+    if (job.cancelled) return;
     const x = await exec("tar", ["-xf", join(next, "base.tar"), "-C", next, "--no-same-owner"], { timeoutMs: 10 * 60_000 });
     rmSync(join(next, "base.tar"), { force: true });
     if (x.exitCode !== 0) throw new Error(`unpacking ${image}: ${x.stderr.trim()}`);
-    rmSync(dir, { recursive: true, force: true });
-    renameSync(next, dir);
   }
   const baseDigest = (id: string) => z.object({ manifests: z.array(z.object({ digest: z.string() })).min(1) }).parse(JSON.parse(readFileSync(join(baseDir(cfg.state, id), "index.json"), "utf8"))).manifests[0]?.digest ?? "";
-
-  // A finished build's image goes into Docker once (its marker), tagged: the record names a loaded image, never a tar.
-  // An image that cannot be imported is a failed build (its reason first in the log), never a result that retries forever.
-  async function loadBuild(b: Box): Promise<{ tag: string | null; why?: string }> {
-    const out = dir(b);
-    if (b.exitCode !== 0 || !b.tag) return { tag: null };
-    if (existsSync(join(out, "loaded"))) {
-      rmSync(join(out, "image.tar"), { force: true });
-      rmSync(baseDir(cfg.state, b.id), { recursive: true, force: true });
-      return { tag: b.tag };
-    }
-    if (!existsSync(join(out, "image.tar"))) return { tag: null, why: "the build left no image" };
-    const l = await docker(["load", "-q", "-i", join(out, "image.tar")], { timeoutMs: 20 * 60_000 });
-    const loaded = /Loaded image(?: ID)?: (\S+)/.exec(l.stdout)?.[1];
-    if (l.exitCode !== 0 || !loaded) return { tag: null, why: `the image could not be imported: ${l.stderr.trim() || "docker load named no image"}` };
-    if (loaded !== b.tag && (await docker(["tag", loaded, b.tag])).exitCode !== 0) return { tag: null, why: `the image could not be tagged ${b.tag}` };
-    // The marker first: a restart between the two loads the tar again (idempotent), never reports a loaded image as lost.
-    writeFileSync(join(out, "loaded"), "");
-    rmSync(join(out, "image.tar"), { force: true });
-    rmSync(baseDir(cfg.state, b.id), { recursive: true, force: true });
-    return { tag: b.tag };
-  }
 
   async function put(id: string, raw: unknown) {
     const { gen, spec } = PutRun.parse(raw);
@@ -225,25 +271,16 @@ export function controlServer(cfg: Config, runtime: string) {
       // A check runs only on the snapshot the kernel sent; without it the run is refused, never started on an empty tree.
       if (spec.kind === "check" && !existsSync(join(inDir(cfg.state, id), "ws"))) throw new Problem(409, "no_context", `run ${id} has no workspace snapshot`);
       if (spec.kind === "build" && spec.base && !existsSync(join(baseDir(cfg.state, id), "index.json"))) {
-        if (!staging.has(id)) {
-          staging.add(id);
-          void stageBase(id, spec.base)
-            .catch((e: unknown) => console.error(`launcher: staging the base for ${id}:`, e))
-            .finally(() => staging.delete(id));
-        }
+        if (!staging.has(id)) startStaging(id, (t) => stageBase(id, spec.base ?? "", t), "the base");
         throw new Problem(503, "busy", "staging the base image");
       }
       if (spec.kind === "check" && spec.images && !existsSync(join(imagesDir(cfg.state, id), "index.tsv"))) {
-        if (!staging.has(id)) {
-          staging.add(id);
-          void stageImages(id, spec.image)
-            .catch((e: unknown) => console.error(`launcher: staging images for ${id}:`, e))
-            .finally(() => staging.delete(id));
-        }
+        if (!staging.has(id)) startStaging(id, (t) => stageImages(id, spec.image, t), "images");
         throw new Problem(503, "busy", "staging the images to scan");
       }
       // A running app keeps serving until its replacement's image, network, volume and secrets are ready.
       const app = spec.kind === "app" ? await prepareApp(id, gen, spec) : undefined;
+      if (spec.kind === "app" && spec.startBy !== undefined && Date.now() > spec.startBy) throw new Problem(409, "too_late", `the image for run ${id} is ready, but its start window passed: start it again`);
       // A generation that will not stop never runs beside the next (an app's would share its volume). A stopped app is kept
       // until its replacement starts, and started again if it does not; anything else goes now.
       const kept = have.filter((b) => b.kind === "app" && b.state !== "created");
@@ -377,7 +414,7 @@ export function controlServer(cfg: Config, runtime: string) {
       const timedOut = b.deadline !== null && b.finishedAt !== null && Date.parse(b.finishedAt) > b.deadline;
       record = CheckResult.parse({ exitCode: timedOut ? null : b.exitCode, timedOut, verdict: ownText(out, "verdict.json", 64 * 1024), result: ownText(out, "result.json", RESULT_MAX), log: await logs(b.name) });
     } else if (b.state === "exited" && b.kind === "build") {
-      const built = await serial(b.id, () => loadBuild(b));
+      const built = await serial(b.id, () => loadBuild(cfg.state, b));
       record = BuildResult.parse({ exitCode: b.exitCode, tag: built.tag, log: `${built.why ? `${built.why}\n` : ""}${await logs(b.name)}` });
     }
     return { result: record, checkpoint: checkpoint(out) };
@@ -497,9 +534,14 @@ export function controlServer(cfg: Config, runtime: string) {
     for (const b of some) await stopBox(b.name);
     if (mode === "stop") return { stopped: some.map((b) => b.name) };
     for (const b of some) await rmBox(b.name);
-    // Staged images and a build's base are large and read only by the run: they go with its containers.
-    rmSync(imagesDir(cfg.state, id), { recursive: true, force: true });
-    rmSync(baseDir(cfg.state, id), { recursive: true, force: true });
+    // Staged images and a build's base are large and read only by the run: they go with its containers. A job still
+    // staging them stops publishing and removes its own temp folder; with none in flight a leftover one is removed here.
+    const job = staging.get(id);
+    if (job) job.cancelled = true;
+    for (const d of [imagesDir(cfg.state, id), baseDir(cfg.state, id)]) {
+      rmSync(d, { recursive: true, force: true });
+      if (!job) rmSync(`${d}.next`, { recursive: true, force: true });
+    }
     // Acknowledged only once they are gone: the kernel records the removal and stops asking.
     const left = (await boxes(id)).filter((b) => b.gen <= gen);
     if (left.length) throw new Problem(500, "remove_failed", `${left.map((b) => b.name).join(", ")} could not be removed`);

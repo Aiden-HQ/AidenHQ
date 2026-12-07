@@ -88,6 +88,11 @@ calls:
   as: security-watch
   security: [security_record_scan]
   app_auditor: [get_job_status, get_findings]
+# Security work (a task Security Watch created or holds, itself or an ancestor) publishes branches and PRs only where
+# security fix PRs may go (a maintained repo that turns them on, or, unlisted, the agents orgs): the kernel enforces it
+# before any push or PR leaves (legacy security-prs.ts).
+publish_scope:
+  holder_tool: security.finding_verdict
 # The mirror of mod_security.findings and zerowire: tables and views are in src/source.ts.
 sources:
   security:
@@ -120,7 +125,7 @@ agents:
       - tasks.delegate-work
       - tasks.owner-triage
     connections:
-      apps:
+      apps?:
         - app_list
         - app_status
         - app_view
@@ -161,7 +166,7 @@ agents:
     skills:
       - tasks.delegate-work
     connections:
-      apps:
+      apps?:
         - app_list
         - app_status
         - app_view
@@ -181,6 +186,8 @@ routines:
       triage the new src_security rows since your cursor, verify each new high or critical finding, file fix tasks
       (deduplicated by finding), tell the owner only what is theirs — a clean triage sends nothing and logs its posture for the Fleet Ops digest — then close this task with counts.
     concurrency: skip_if_active
+    needs:
+      - apps
     wake: live
     event:
       connection: security
@@ -197,6 +204,8 @@ routines:
       Today is {{date}}. Follow "Weekly summary" in your handbook: news and advisories for our stack, the week's
       medium and low findings, open fix tasks; one summary task for the owner, then close this task.
     concurrency: skip_if_active
+    needs:
+      - apps
     schedules:
       - schedule: 0 9 * * 1
         timezone: ${settings.timezone}

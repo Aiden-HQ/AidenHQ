@@ -14,6 +14,7 @@ import { hostFns, ownSourceRead, type Credentials } from "./host-api.ts";
 import { createMcp } from "./mcp.ts";
 import { modDb, type Vault } from "./moddb.ts";
 import { netPolicy, type NetPolicy } from "./netpolicy.ts";
+import { tooShort } from "./redact.ts";
 import { loadSkills, type SkillIndex } from "../loop/index.ts";
 import { pointEntries, rezoneRoutines, type Seed } from "./declarations.ts";
 import { codeRefused, KERNEL_DIGEST, loadModules, lockDeclarations, publishOrder, readNamed, refuseModule, publishModule, retractModule, seedKernelModule, settleDeclarations, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
@@ -26,9 +27,9 @@ import { signins, type Signin } from "./signin.ts";
 import { shareFns, type MarketplaceHeads, type RepoTrees } from "./share.ts";
 import { reportModuleStatus, reportStatus } from "./status.ts";
 import { createToolHost } from "./tools.ts";
-import { HostRefused, opNamespaces, startWorkers, type HostFn, type LiveCall, type Workers } from "./workers.ts";
+import { HostRefused, opNamespaces, startWorkers, type CallBy, type HostFn, type LiveCall, type Workers } from "./workers.ts";
 
-export { adapterClient, mcpCall, type AdapterAt, type AdapterCall, type AdapterClient, type AdapterClientOpts, type AdapterPairing } from "./adapter-client.ts";
+export { adapterClient, adapterKeys, mcpCall, type AdapterAt, type AdapterCall, type AdapterClient, type AdapterClientOpts, type AdapterPairing } from "./adapter-client.ts";
 export { ADDED_CALLBACK, ADDED_MODULE, ADDED_NAME, propose, type Added, type AddedAuth, type AddedDef, type AddedRow, type AddedSecrets, type AddedTool, type DraftTest } from "./added.ts";
 export { appSchema, appSources, appTokenSecret, mountAppCalls, type AppCaller, type AppCalls, type Apps } from "./apps.ts";
 export { connectionDir, type Credential, type CredentialStore } from "./credentials.ts";
@@ -44,11 +45,11 @@ export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route,
 export { KERNEL_DIGEST, loadModules, seedKernelModule, type PinnedDir } from "./registry.ts";
 export { browse, fetchListed, fetchLocal, fetchThirdParty, libraryListings, listedAt, marketplacesOf, pinnedRoots, resolveRef, savedMarketplaces, SHA, sourceOf, THIRD_PARTY_HOSTS, type FetchOpts, type Instance, type Listing, type Marketplace, type Run, type Where } from "./fetch.ts";
 export { bwrapSandbox, detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
-export { describeCron, isRefusal as isScheduleRefusal, minGapOf, MIN_GAP_MINUTES, parseSchedule } from "./schedule.ts";
+export { coincide, describeCron, isRefusal as isScheduleRefusal, parseSchedule } from "./schedule.ts";
 export { moduleServices, serviceSettings } from "./services.ts";
 export { mountSignin, type Signin } from "./signin.ts";
 export { PAIR_CODE_MS, type Pairing } from "./pairing.ts";
-export { exportTree, MODULE_LIMITS, shareFns, type Exported, type Finding, type MarketplaceHeads, type RepoTrees, type Sensitive } from "./share.ts";
+export { exportTree, shareFns, type Exported, type Finding, type MarketplaceHeads, type RepoTrees, type Sensitive } from "./share.ts";
 export { reportModuleStatus, reportStatus, STATUS_COLS, StatusRow, type Status, type StatusReport } from "./status.ts";
 export { oversized } from "./tools.ts";
 export { normaliseToolSchema } from "./tool-schema.ts";
@@ -67,7 +68,7 @@ export type ModuleHostOpts = {
   net?: NetPolicy;
   livenessMs?: number;
   // The foreign-runtime adapters' client (Task 8); absent, adapter writes fail before anything is sent.
-  adapter?: Executor & { account?(connection: string): Promise<string | undefined>; pair?: AdapterPairing };
+  adapter?: Executor & { account?(connection: string): Promise<string | undefined>; read?(connection: string, tool: string, args: unknown, timeoutMs?: number): Promise<{ ok: true; result: unknown } | { ok: false; error: string }>; pair?: AdapterPairing };
   // The instance's own rules per agent key (its `agents/<key>.md`), appended to that agent's handbook.
   instance?: { agentRules: Record<string, string> };
   // Where pinned modules are fetched to (`data/modules`) and how: each enabled module with a saved source loads from its
@@ -129,7 +130,7 @@ export type ModuleHost = {
   // The apps modules declare: their logins, source grants and caller credentials (apps.ts).
   apps: Apps;
   // A read as one module's agent outside any attempt, through its grants (a module's `calls.as`, an app's owner).
-  readAs(by: { module: string; agent: string }, c: { connection: string; tool: string; args: unknown }, authority: Authority): Promise<ToolResult | Refusal>;
+  readAs(by: CallBy, c: { connection: string; tool: string; args: unknown }, authority: Authority): Promise<ToolResult | Refusal>;
   // The owner's own read outside any attempt (a module page's read tool), through the tool host's read path.
   readOwner(c: { connection: string; tool: string; args: unknown }): Promise<ToolResult>;
   stop(): Promise<void>;
@@ -163,7 +164,9 @@ export function fileVault(dir: string): Vault {
   return {
     get(name) {
       const p = path(name);
-      return existsSync(p) ? readFileSync(p, "utf8").trim() : undefined;
+      // An empty file is a placeholder (a container mounts it before the owner pastes the secret): it reads as unset.
+      const text = existsSync(p) ? readFileSync(p, "utf8").trim() : "";
+      return text === "" ? undefined : text;
     },
     put(name, value) {
       const p = path(name);
@@ -439,11 +442,12 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // Module code calling a connection's tool: as the attempt the call carries, through `authorize`; with none, as the
   // module's `calls.as` agent. Reads run at once; a write from module code inside an attempt lands with the write arms
   // effect (phase 4), and outside one it is a returned call effect (phase 4), never an inline send.
-  const readAs = async (by: { module: string; agent: string }, c: { connection: string; tool: string; args: unknown }, authority: Authority, parent?: LiveCall): Promise<ToolResult | Refusal> => {
+  const readAs = async (by: CallBy, c: { connection: string; tool: string; args: unknown }, authority: Authority, parent?: LiveCall): Promise<ToolResult | Refusal> => {
     const v = await store.tx(async (tx) => authorizeAgent(tx, o.ws, by, c, authority, await o.limits(tx, o.ws)));
     if (v.kind === "refused") return v;
     if (v.access !== "read") return { kind: "refused", code: "returned_effect", why: "outside an attempt a module files writes as returned call effects, never inline" };
-    const r = await toolHost.readFor(undefined, c, parent);
+    // A nested read keeps the identity its outer call acts for (an app's, say); the grants checked are `by`'s.
+    const r = await toolHost.readFor(undefined, c, parent, parent?.by ?? by);
     // A grant revoked or an agent disabled while the read ran withholds its data.
     const after = await store.tx(async (tx) => authorizeAgent(tx, o.ws, by, c, authority, await o.limits(tx, o.ws)));
     return after.kind === "refused" ? after : r;
@@ -468,7 +472,12 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     return readAs({ module: call.module.name, agent: as }, c, "external", call);
   };
 
-  const notify = async (ref: AttemptRef, n: { key: string; notice: OwnerNotice; module: string }) => {
+  const notify = async (ref: AttemptRef | undefined, n: { key: string; notice: OwnerNotice; module: string }) => {
+    // From a source run (no attempt): one notice per key from the module, so a notice a source offers on every pass is told once.
+    if (!ref) {
+      await store.tx((tx) => recordNotice(tx, o.ws, { source: n.module, key: `source-notice:${n.key}`, actor: { kind: "system" }, notice: n.notice }));
+      return;
+    }
     // Recorded only while the attempt still holds its task, under the module's key on that task, so a retry records
     // nothing new; the notice intake delivers it from the log.
     const recorded = await store.tx(async (tx) =>
@@ -590,7 +599,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   });
   // A tool is callable only while a loaded module of this workspace serves its connection: a module removed or refused
   // since its rows were written serves nothing.
-  const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, timeoutOf, ...(o.adapter?.account ? { adapterAccount: o.adapter.account } : {}) });
+  const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, timeoutOf, ...(o.adapter?.account ? { adapterAccount: o.adapter.account } : {}), ...(o.adapter?.read ? { adapterRead: o.adapter.read } : {}) });
   const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, vault: o.vault, timeoutOf, ...(o.adapter ? { adapter: o.adapter } : {}) });
   const added = addedConnections({ store, ws: o.ws, vault: o.vault, net, creds, runDir: o.runDir, publish, refreshTools: (connection) => toolHost.refresh({ live: true, connection }), resetSessions: (c) => mcp.reset(c), ...(addedTaken ? { unavailable: addedTaken } : {}) });
   const mine = addedTaken ? undefined : await added.module();
@@ -616,13 +625,20 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     probe: (connection, tool, args) => toolHost.readFor(undefined, { connection, tool, args }),
   });
 
-  // A pasteable secret's one writer; a connection signing with it holds it as its credential too.
-  const writeSecret = async (module: string, name: string, value: string): Promise<{ ok: true }> => {
-    const m = registry.modules.get(module);
-    const signs = Object.entries(m?.manifest.connections ?? {}).filter(([, c]) => {
+  // The connections of a module that sign with one of its secrets (a key header or a path token).
+  const signingWith = (module: string, name: string) =>
+    Object.entries(registry.modules.get(module)?.manifest.connections ?? {}).filter(([, c]) => {
       const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
       return typeof auth === "object" && (("path_token" in auth && auth.path_token === name) || ("header" in auth && auth.secret === name));
     });
+  // A secret a connection signs with is a credential, held to a credential's shortest length; an empty one clears it.
+  const shortCredential = (module: string, name: string, value: string): Refusal | undefined => {
+    const why = value && signingWith(module, name).length ? tooShort(value) : undefined;
+    return why ? { kind: "refused", code: "invalid", why } : undefined;
+  };
+  // A pasteable secret's one writer; a connection signing with it holds it as its credential too.
+  const writeSecret = async (module: string, name: string, value: string): Promise<{ ok: true }> => {
+    const signs = signingWith(module, name);
     // Read only by the kernel (a sign-in client, a host-bound header the worker's calls carry); never returned.
     if (value) o.vault.put(`secrets/${module}/${name}`, value);
     else o.vault.remove(`secrets/${module}/${name}`);
@@ -672,6 +688,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     async saveSecret(module, name, value) {
       const m = registry.modules.get(module);
       if (!m || !pasteableSecrets(m).includes(name)) return { kind: "refused", code: "not_found", why: `${module} declares no secret ${name}` };
+      const short = shortCredential(module, name, value);
+      if (short) return short;
       // The owner's own value now: an organisation's later return to own apps keeps it.
       o.vault.remove(asideOf(module, name));
       return writeSecret(module, name, value);
@@ -680,6 +698,10 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       for (const c of [...set, ...unset]) {
         const m = registry.modules.get(c.module);
         if (!m || !pasteableSecrets(m).includes(c.secret)) return { kind: "refused", code: "not_found", why: `${c.module} declares no secret ${c.secret}` };
+      }
+      for (const c of set) {
+        const short = shortCredential(c.module, c.secret, c.value);
+        if (short) return short;
       }
       const touched = [...set, ...unset].map((c) => ({ ...c, value: o.vault.get(`secrets/${c.module}/${c.secret}`), aside: o.vault.get(asideOf(c.module, c.secret)) }));
       try {

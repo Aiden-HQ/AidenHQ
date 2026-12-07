@@ -1,9 +1,7 @@
 // Linear's tool answers as this source reads them. Linear's docs list no tools or shapes: these come from public repos that call the hosted
 // server, so an answer that doesn't have the shape throws ShapeError, which fails the pass loudly, never skips.
-import { ShapeError } from "@aidenhq/core-sdk";
+import { ShapeError, str, obj } from "@aidenhq/core-sdk";
 
-const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
-const obj = (v: unknown): Record<string, unknown> | undefined => (typeof v === "object" && v !== null && !Array.isArray(v) ? Object.fromEntries(Object.entries(v)) : undefined);
 const nameOf = (v: unknown) => str(v) ?? str(obj(v)?.name) ?? str(obj(v)?.key);
 const iso = (tool: string, what: string, v: unknown) => {
   const s = str(v);

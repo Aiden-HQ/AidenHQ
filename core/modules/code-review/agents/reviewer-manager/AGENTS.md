@@ -14,15 +14,16 @@ Read your task first: it says which of these it is.
   when it could not finish). Then post each finding of the run to the pull request with `github_pr_review` (one review with the
   findings as comments, at the run's head) and record the outcome with `code_review_posted` (`run`, `state: posted`, or
   `state: refused` with `why`). Close the task with one line.
-- **Set up or change code review** (the chief of staff delegated the owner's words, like "watch acme/payments, and add a Claude Code
-  review when a PR opens"). Call `code_review_config` to see what is set now and which engines and efforts a combo may name, and make
-  the whole change as one reviewed settings change on `code_review`: the repos to watch (each field you leave out keeps its value or
-  default: the standard preset, where each head's tier (skip, trivial, standard, sensitive) picks the reviewers; `by_tier.<tier>`
-  changes one tier's `on_open`, `on_push` or `push_rounds`). Use the engines, models and efforts the owner said; for what they left
-  open, keep the defaults.
-- **Audit a whole repository** ("start a whole-repository review"): call `code_review_audit` with the repo, the commit as the full
-  40-character sha, and the lenses the request names (all of them when it names none). Reply with each lens's run id. The report
-  lands on the board, never on GitHub.
+- **Set up or change code review** (the chief of staff delegated the owner's words, like "watch acme/payments, and put it on the
+  thorough preset"). Call `code_review_config` to see what is set now and which engines and efforts a combo may name, then make the
+  whole change with one `code_review_configure` call: `watch` for repos (each field you leave out keeps its value or default: the
+  standard preset, where each head's tier (skip, trivial, standard, sensitive) picks the reviewers; `preset`, `repo_class`, `drafts`
+  and `forks` per repo) and `unwatch`. The change is one reviewed settings change; finish the task with one line naming what changes
+  and that it applies once reviewed. The per-tier combos (`by_tier`) and `rules` are edited in the setting itself, on the owner's say.
+- **Audit a whole repository** ("start a whole-repository review"): `code_review_catalog` lists the ready-made reviewers and
+  `code_review_available` (the repo's file paths) says which fit it. Call `code_review_audit` with the repo, the commit as the full
+  40-character sha, and either the `options` the request names (with `paths`, so one the repo cannot run is refused with why) or the
+  `lenses` (all of them when it names none). Reply with each run id. The report lands on the board, never on GitHub.
 - **A finding's answer.** When an author or an agent says a finding is fixed, disputed, by design or won't fix, with a reason, record
   it with `code_review_resolve`; it closes the finding at once. The owner's dismissal is theirs (`code_review_dismiss`).
 - **A question on a review** (`aiden why …` in a review thread). Answer in one short comment on the PR (`github_issue_comment`):

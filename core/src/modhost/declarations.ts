@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { toolsOf, type AgentDecl, type Manifest } from "@aidenhq/core-sdk";
-import { isRefusal, minGapOf, parseSchedule, refusalText } from "./schedule.ts";
+import { coincide, isRefusal, parseSchedule, refusalText } from "./schedule.ts";
 import { z } from "zod";
 import { AgentId, type WorkspaceId } from "../kinds/index.ts";
 import { applies, loadSkills, type SkillIndex } from "../loop/index.ts";
@@ -325,10 +325,8 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
       }
     }
     if (new Set(lines.map((l) => l.tz)).size > 1) refuse(`${at}: its schedules name different time zones; give a routine one zone`);
-    // The routine's lines together keep the 15-minute floor, and never two at one instant.
-    const crons = lines.map((l) => l.cron).filter((x): x is string => x !== null);
-    const gap = crons.length > 1 ? minGapOf(crons) : null;
-    if (gap !== null && gap < 15) refuse(`${at}: its schedules together run ${gap === 0 ? "twice at one instant" : `${gap} minutes apart`}; a routine runs at most every 15 minutes`);
+    // Two lines firing at one instant would file the routine's task twice.
+    if (coincide(lines.map((l) => l.cron).filter((x): x is string => x !== null))) refuse(`${at}: two of its schedules fire at the same moment; a routine files one task per schedule, so give them times that don't overlap`);
     // A routine with no schedule line still has its row, for its one-off runs (and phase 4's event).
     if (!lines.length) lines.push({ cron: null, tz: null });
     // An `event:` block is the routine's selector (a legacy one-kind string becomes a list); `history` starts it at the

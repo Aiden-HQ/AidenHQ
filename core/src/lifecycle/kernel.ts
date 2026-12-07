@@ -1,16 +1,17 @@
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig, type Config } from "../config/index.ts";
 import { firstRunRoutes } from "../board/index.ts";
 import { WorkspaceId } from "../kinds/index.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
-import { detectSandbox, fileVault } from "../modhost/index.ts";
+import { adapterClient, detectSandbox, fileVault, type Registry } from "../modhost/index.ts";
 import { keyCheck, markSignedOut, providerReadiness, providerSignin } from "../board/index.ts";
 import { activeFromSettings, createChatGPT, createModels, createOpenRouter } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
-import { startCore } from "../runtime/index.ts";
+import { computersOpts, launcherApps, startCore } from "../runtime/index.ts";
 import { migrate, openStore, type Store } from "../store/index.ts";
+import { adapterAt } from "./adapters.ts";
 import { drain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
 import { socketClient, startUpdates, UPDATER_SOCKET } from "./updates.ts";
@@ -130,13 +131,26 @@ export async function runKernel(env: Env): Promise<void> {
   const runDir = env.AIDENHQ_RUN_DIR ?? join(tmpdir(), "aidenhq-run");
   mkdirSync(runDir, { recursive: true, mode: 0o700 });
   // The updater's socket (mounted in the release topology): host settings are pushed through it and updates asked of it.
+  // The foreign-runtime adapters (Telegram, WhatsApp): the client signs each write and binds it to the account the adapter is signed
+  // in as. It finds its adapters in the module host's registry, set once the core is up.
+  let started: { registry: Registry | undefined } | undefined;
+  const adapter = adapterClient({ store: lcStore, ws, vault, locate: (c) => adapterAt(started?.registry, c) });
   // No work starts until the owner's provider is bound and its catalog loaded: a restart never sends a task to a provider the owner didn't choose.
   let bound!: () => void;
   const warm = new Promise<void>((r) => (bound = r));
   const gate = { isOpen: () => lifecycle.isOpen(), whenOpen: () => Promise.all([lifecycle.whenOpen(), warm]).then(() => undefined) };
   const updater = socketClient(env.AIDENHQ_UPDATER_SOCKET ?? UPDATER_SOCKET);
+  // The launcher runs the declared apps when the updater gives the kernel its address and key; the gate's app door is
+  // where an app reaches the caller route.
+  const launcherUrl = env.AIDENHQ_LAUNCHER_URL;
+  const launcherKey = env.AIDENHQ_LAUNCHER_KEY_FILE;
+  const apps = launcherUrl && launcherKey ? { port: launcherApps({ url: launcherUrl, key: readFileSync(launcherKey, "utf8").trim() }), toolsUrl: "http://gate:3131/apps/v1" } : undefined;
+  const dataDir = env.AIDENHQ_DATA_DIR ?? join(tmpdir(), "aidenhq-data");
+  const computers = computersOpts(env, { vault, models, dataDir, agentsOrgs: () => (env.AIDENHQ_AGENTS_ORGS ?? "").split(",").map((o) => o.trim()).filter(Boolean) });
   const core = await startCore(cfg, {
+    ...(computers ? { sandbox: computers } : {}),
     ...(updater ? { updater } : {}),
+    ...(apps ? { apps } : {}),
     loop: (x) => loop.build(x),
     secret,
     migrations: dir,
@@ -144,8 +158,9 @@ export async function runKernel(env: Env): Promise<void> {
     ...(env.AIDENHQ_PROBE_KEY ? { probeKey: env.AIDENHQ_PROBE_KEY } : {}),
     // The Board is the listener: its API, the sign-in callbacks, first run and the built web (core/web/dist in the image).
     board: { ws, stream: loop.stream, models, providers: [{ id: "openrouter", label: "OpenRouter", terms: openrouter.terms, key: Boolean(keyed) }, { id: "chatgpt", label: "ChatGPT", terms: chatgpt.terms }], provider, routes: (p) => firstRunRoutes({ store: p.store, identity: p.identity, ws: p.ws, vault, verifyKey: openRouterAccepts, admit: async (own) => (own !== p.ws ? undefined : (await p.store.tx((tx) => p.settings.login(tx, p.ws))).oidc ? { kind: "refused" as const, code: "oidc_only", why: "this install signs in through its identity provider" } : undefined) }), ...(env.AIDENHQ_BOARD_ORIGIN ? { origin: env.AIDENHQ_BOARD_ORIGIN } : {}), listen: { port: Number(env.AIDENHQ_PORT ?? 3000), hostname: env.AIDENHQ_HOST ?? "0.0.0.0", webDir: env.AIDENHQ_WEB_DIR ?? new URL("../../web/dist", import.meta.url).pathname } },
-    modules: { ws, ...(env.AIDENHQ_BOARD_ORIGIN?.startsWith("https://") ? { board: env.AIDENHQ_BOARD_ORIGIN } : {}), dirs: { official: env.AIDENHQ_MODULES_DIR ?? new URL("../../modules/", import.meta.url).pathname }, runDir, vault, sandbox: sandbox.sandbox },
+    modules: { ws, adapter, ...(env.AIDENHQ_BOARD_ORIGIN?.startsWith("https://") ? { board: env.AIDENHQ_BOARD_ORIGIN } : {}), dirs: { official: env.AIDENHQ_MODULES_DIR ?? new URL("../../modules/", import.meta.url).pathname }, runDir, vault, sandbox: sandbox.sandbox },
   });
+  started = { registry: core.modules?.registry };
   view = core.view;
   await models.refresh().catch((err: unknown) => console.error("kernel: the model catalog is not reachable yet", err));
   bound();
