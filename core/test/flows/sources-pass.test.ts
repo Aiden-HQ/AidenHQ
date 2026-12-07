@@ -10,7 +10,7 @@ const MIN = 60_000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 
-type Opts = { cursor?: "time" | "token"; historyDays?: number; overlapMs?: number; pageSize?: number; scopes?: ScopeDecl[]; bulk?: boolean; decl?: Partial<SourceDecl> };
+type Opts = { cursor?: "time" | "token"; historyDays?: number; overlapMs?: number; pageSize?: number; scopes?: ScopeDecl[]; bulk?: boolean; decl?: Partial<SourceDecl>; origin?: string };
 async function setup(o: Opts = {}) {
   const ref: { w?: World } = {};
   const now = () => new Date(Date.now() + (ref.w?.clock.offsetMs ?? 0));
@@ -26,6 +26,7 @@ async function setup(o: Opts = {}) {
       vault: memVault(),
     },
     sourceNeeds: { bulkIngest: async () => needs.bulk, enabled: async () => ({ features: [...needs.features], appSources: needs.appSources }) },
+    ...(o.origin ? { board: { listen: { port: 0, hostname: "127.0.0.1" }, origin: o.origin } } : {}),
   });
   ref.w = w;
   await w.db.owner.tx(async (tx) => {
@@ -307,6 +308,90 @@ test("rate limit honours Retry-After, errors back off to 1 h", () =>
     expect(backoff(1, 60_000)).toBe(60_000);
     expect(backoff(3, 60_000, 1000)).toBe(240_000);
   }), 30_000);
+
+test("consecutive authorization refusals back off into one needs-authorization state; a good pass or a reconnect resumes", () =>
+  run({ origin: "https://board.example" }, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    // Move the clock to the scope's next due pass and wait for it: the pass cadence while healthy, the backoff while waiting.
+    const duePass = async () => {
+      const s0 = await s.scope();
+      const due = new Date(s0.next_at).getTime();
+      if (due > s.now().getTime()) s.w.clock.offsetMs += due - s.now().getTime() + 1000;
+      const before = Number(s0.runs);
+      await until("the due pass runs", async () => {
+        const cur = await s.scope();
+        return Number(cur.runs) > before && cur.live_run === null;
+      });
+    };
+    // A transient failure and a rate limit never start the authorization backoff: the scope keeps polling at its cadence.
+    v.script.push(() => "throw");
+    await duePass();
+    v.script.push(() => ({ rateLimited: {} }));
+    await duePass();
+    expect((await s.scope()).state).toBe("live");
+    expect((await s.scope()).auth).toBeNull();
+    // Two refusals are under the bound: the scope still polls at its normal cadence and shows no waiting state yet.
+    const sso = { cause: "sso" as const, message: "Access to the requested organization (agglayer) is blocked by SAML SSO.", url: "https://github.com/orgs/agglayer/sso" };
+    v.script.push(() => ({ needsAuthorization: sso }));
+    await duePass();
+    v.script.push(() => ({ needsAuthorization: { cause: "expired" as const, message: "Bad credentials" } }));
+    await duePass();
+    expect((await s.scope()).state).toBe("live");
+    // The second refusal named no page: the kernel fills the board's Connect dialog for the connection.
+    expect((await s.scope()).auth).toMatchObject({ cause: "expired", message: "Bad credentials", url: "https://board.example/#/settings/connections?connect=test", fails: 2 });
+    // The third refusal in a row (no good pass between) stops the normal cadence and exposes one waiting state, carrying
+    // GitHub's own words and the page that fixes it.
+    v.script.push(() => ({ needsAuthorization: sso }));
+    await duePass();
+    const waiting = await s.scope();
+    expect(waiting.state).toBe("needs_authorization");
+    expect(waiting.auth).toMatchObject({ cause: "sso", message: sso.message, url: sso.url, fails: 3 });
+    expect(waiting.last_error).toBe(sso.message);
+    const backoffMs = new Date(waiting.next_at).getTime() - s.now().getTime();
+    expect(backoffMs).toBeGreaterThan(29 * MIN);
+    expect(backoffMs).toBeLessThan(31 * MIN);
+    // Its next try is on the backoff, not the pass cadence: five minutes later the scheduler spawns nothing.
+    const runs = Number(waiting.runs);
+    s.w.clock.offsetMs += 5 * MIN;
+    await s.api.due();
+    expect(Number((await s.scope()).runs)).toBe(runs);
+    // The backed-off retry is refused again: the wait doubles.
+    v.script.push(() => ({ needsAuthorization: sso }));
+    await duePass();
+    expect((await s.scope()).state).toBe("needs_authorization");
+    const doubled = new Date((await s.scope()).next_at).getTime() - s.now().getTime();
+    expect(doubled).toBeGreaterThan(59 * MIN);
+    expect(doubled).toBeLessThan(61 * MIN);
+    // One good pass returns it to its normal cadence and clears the state.
+    await duePass();
+    const healthy = await s.scope();
+    expect(healthy.state).toBe("live");
+    expect(healthy.auth).toBeNull();
+    expect(new Date(healthy.next_at).getTime() - s.now().getTime()).toBeLessThan(2 * MIN);
+    // Back to waiting, then an owner's reconnect clears it at once (no pass needed).
+    for (let i = 0; i < 3; i++) {
+      v.script.push(() => ({ needsAuthorization: sso }));
+      await duePass();
+    }
+    expect((await s.scope()).state).toBe("needs_authorization");
+    await s.connect();
+    expect((await s.scope()).state).toBe("live");
+    expect((await s.scope()).auth).toBeNull();
+    expect(new Date((await s.scope()).next_at).getTime()).toBeLessThanOrEqual(s.now().getTime());
+    // And an explicit reset does the same.
+    for (let i = 0; i < 3; i++) {
+      v.script.push(() => ({ needsAuthorization: sso }));
+      await duePass();
+    }
+    expect((await s.scope()).state).toBe("needs_authorization");
+    expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
+    expect((await s.scope()).state).toBe("live");
+    expect((await s.scope()).auth).toBeNull();
+    // Each refusal wrote its own failed pass carrying GitHub's own words.
+    const refused = await s.w.q("select error from src_meta.ingest_run where source = 'test' and scope = 'acct/c1' and error in ($1, $2)", [sso.message, "Bad credentials"]);
+    expect(refused.length).toBe(10);
+  }), 60_000);
 
 test("removed scope with retire: purge deletes its rows; keep keeps them", () =>
   run({ scopes: [{ scope: "c1", retire: "purge" }, { scope: "c2", retire: "keep" }], bulk: true }, async (s, v) => {

@@ -441,6 +441,26 @@ test("org: a window of items all changed in one second cannot move and fails the
     expect((await s.scope("org:o")).last_error).toMatch(/cannot move/);
   }));
 
+test("an org's SAML SSO refusal is a typed need the scheduler backs off into one needs-authorization state", () =>
+  run({ orgs: ["o"] }, async (s) => {
+    serveOrg(s, tape("org.input.json"));
+    await s.connect();
+    await s.idle("org:o");
+    // GitHub blocks the org's search behind SAML SSO: a 422 whose body names the org. Every read from now refuses that way.
+    const sso = { cause: "sso", message: "Access to the requested organization (o) is blocked by SAML SSO.", url: "https://github.com/orgs/o/sso" };
+    s.gh.failures.push((req) => (req.url.includes("/search/issues") ? { status: 422, headers: {}, body: JSON.stringify({ message: sso.message }) } : undefined));
+    // Three refusals in a row (no good pass between) stop the normal cadence and expose the waiting state.
+    for (let i = 0; i < 3; i++) {
+      s.ref.offsetMs += 20 * MIN;
+      s.w.clock.offsetMs = s.ref.offsetMs;
+      await s.nextPass("org:o").catch(() => undefined);
+    }
+    const waiting = await s.scope("org:o");
+    expect(waiting.state).toBe("needs_authorization");
+    expect(waiting.auth).toMatchObject(sso);
+    expect(waiting.last_error).toBe(sso.message);
+  }));
+
 test("a refused permission read or a repo that is gone does not fail the scopes or the feed", () =>
   run({ bulk: false, features: ["ship"], repos: ["o/r"], coverage: ["o/gone", "o/r"], orgs: [] }, async (s) => {
     s.gh.quietRepo("o/r", { pulls: [{ number: 1, title: "x", body: "", draft: false, user: { login: "ext" }, author_association: "NONE", created_at: iso(T), html_url: "https://github.com/o/r/pull/1", head: { sha: "b".repeat(40), ref: "x", repo: { full_name: "o/r" } }, base: { sha: "c".repeat(40), ref: "main" }, labels: [] }] });

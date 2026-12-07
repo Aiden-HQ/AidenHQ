@@ -1,4 +1,4 @@
-import { FetchResult, ScopeDecl, StartResult, type Cursor, type Envelope, type FetchFrom, type Manifest, type ParsedSourceDecl } from "@aidenhq/core-sdk";
+import { FetchResult, ScopeDecl, StartResult, type AuthNeed, type Cursor, type Envelope, type FetchFrom, type Manifest, type ParsedSourceDecl } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { handler, isEngineControl, type Engine, type StepCtx } from "../engine/index.ts";
 import { refuse, WorkspaceId, type Refusal, type SourceKey } from "../kinds/index.ts";
@@ -44,6 +44,8 @@ export type SourcesDeps = {
   attests(connection: string): boolean;
   source(name: string): LoadedSource | undefined;
   loaded(): LoadedSource[];
+  // The board's page where the owner connects a connection (its Connect dialog); undefined when the kernel has no board origin.
+  connectLink?(connection: string): string | undefined;
 };
 
 const PASS_MS = 10 * 60_000;
@@ -63,6 +65,10 @@ const StepOut = z.object({
 type StepOut = z.infer<typeof StepOut>;
 
 const keyOf = (src: LoadedSource, account: string, scope: string): SourceKey => ({ source: src.decl.name, connection: src.connection, account, scope });
+// Where the owner clears an authorization refusal: the provider's own page when it names one, else the board's Connect dialog
+// for the connection. The link is what the `needs_authorization` state carries.
+const authorizeUrl = (deps: SourcesDeps, src: LoadedSource, need: AuthNeed): string | undefined =>
+  need.url ?? (deps.connectLink ? deps.connectLink(src.connection) : undefined);
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 500);
 const HEARTBEAT_MS = 20_000;
 
@@ -176,6 +182,16 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
     await apply({ kind: "failed", run: ctx.runId, error, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) });
     return stop;
   };
+  // The vendor refused for authorization only: recorded as its own state (the provider's words and the page that fixes it), so
+  // the scope backs off instead of retrying every pass. A need with no page anywhere keeps the old failed-pass behaviour.
+  const needsAuth = async (need: AuthNeed) => {
+    const url = authorizeUrl(deps, src, need);
+    if (!url) return fail(need.message);
+    // A refusal partway through a history walk leaves it pending: the next good page resumes the walk (the state machine keeps
+    // `history` set), and a refused live cursor is left where it was, so the next pass reads it again.
+    await apply({ kind: "auth", run: ctx.runId, need: { ...need, url } });
+    return stop;
+  };
   try {
     if (s.state === "starting") {
       // S2: the live cursor is taken before any history page is read, so nothing between the two is missed.
@@ -202,6 +218,7 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
     if (!res.success) return fail(`fetch answered something that is not a page: ${res.error.issues[0]?.message ?? "invalid"}`);
     const r = res.data;
     if ("rateLimited" in r) return fail("rate limited", r.rateLimited.retryAfterMs);
+    if ("needsAuthorization" in r) return needsAuth(r.needsAuthorization);
     if ("cursorInvalid" in r) return repair(deps, ctx, ws, src, key, s, walk, deadline());
     const page = r.page;
     // A page that is not done must say where the walk goes next, or the same read would repeat for the whole pass.
@@ -292,7 +309,7 @@ export async function dueSources(deps: SourcesDeps): Promise<void> {
      join core.source_accounts a using (workspace_id, source, account)
      join unnest($2::text[], $3::text[]) as l(source, connection) on l.source = s.source
      join core.connections c on c.workspace_id = s.workspace_id and c.name = l.connection and c.status = 'connected'
-     where s.state in ('starting', 'history', 'live') and s.live_run is null and s.next_at <= $1 and a.live and a.disconnected_at is null
+     where s.state in ('starting', 'history', 'live', 'needs_authorization') and s.live_run is null and s.next_at <= $1 and a.live and a.disconnected_at is null
      order by s.next_at limit 500`,
     [now, loaded.map((l) => l.decl.name), loaded.map((l) => l.connection)],
   );
@@ -303,7 +320,7 @@ export async function dueSources(deps: SourcesDeps): Promise<void> {
     await deps.store.tx(async (tx) => {
       const locked = await tx.query(
         `select runs from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and scope = $4
-           and state in ('starting', 'history', 'live') and live_run is null and next_at <= $5 for update skip locked`,
+           and state in ('starting', 'history', 'live', 'needs_authorization') and live_run is null and next_at <= $5 for update skip locked`,
         [r.workspace_id, r.source, r.account, r.scope, now],
       );
       if (!locked.rowCount) return;
@@ -476,7 +493,26 @@ export async function connectAccount(deps: SourcesDeps, ws: WorkspaceId, source:
      on conflict (workspace_id, source, account) do update set live_since = excluded.live_since, disconnected_at = null`,
     [ws, source, account, deps.now()],
   );
+  // A reconnect is the owner clearing an authorization refusal: the account's scopes stop waiting and poll again now.
+  await resumeAuthorized(deps, ws, source, account);
   return reconcileScopes(deps, ws, source, account);
+}
+
+// An owner's connect, reconnect or explicit reset clears a scope's authorization backoff: it runs at its normal cadence again
+// (its cursors and rows are untouched). One account's scopes, or the one scope a resync names. Through the state machine, so a
+// scope partway through a history walk stays constraint-valid.
+async function resumeAuthorized(deps: SourcesDeps, ws: WorkspaceId, source: string, account: string, scope?: string): Promise<void> {
+  const src = deps.source(source);
+  if (!src) return;
+  const { rows } = await deps.store.pool.query(
+    `select scope from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and ($4::text is null or scope = $4)
+       and (state = 'needs_authorization' or auth is not null)`,
+    [ws, source, account, scope ?? null],
+  );
+  for (const r of rows) {
+    const key = keyOf(src, account, String(r.scope));
+    await deps.store.tx(async (tx) => transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), { kind: "resume" }, { decl: src.decl, now: deps.now() }));
+  }
 }
 
 export async function disconnectAccount(deps: SourcesDeps, ws: WorkspaceId, source: string, account: string): Promise<void | Refusal> {
@@ -492,6 +528,11 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
   const key = keyOf(src, account, scope);
   const s = await deps.store.tx((tx) => loadScope(tx, ws, key, { lock: false }));
   if (!s) return refuse("unknown_scope", "no such scope");
+  // An explicit reset of a scope waiting on the owner to authorize it: it polls again at its normal cadence, nothing else.
+  if (s.state === "needs_authorization") {
+    await resumeAuthorized(deps, ws, source, account, scope);
+    return;
+  }
   const open = await deps.store.pool.query(
     "select detail from core.dispositions where workspace_id = $1 and source = $2 and account = $3 and scope = $4 and outcome = 'window_expired' and resolved_at is null order by at desc limit 1",
     [ws, key.source, key.account, key.scope],

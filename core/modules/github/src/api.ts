@@ -1,4 +1,4 @@
-import type { FetchFrom, HttpRequest, HttpResponse, Json } from "@aidenhq/core-sdk";
+import type { AuthNeed, FetchFrom, HttpRequest, HttpResponse, Json } from "@aidenhq/core-sdk";
 import { dig, isRec, str } from "./json.ts";
 
 // What the module reaches GitHub through: the host's `http.fetch` (credential injected by the kernel for the bound account),
@@ -17,6 +17,36 @@ export class RateLimited extends Error {
 }
 // A GraphQL or REST cursor GitHub no longer accepts (the item it pointed at moved, or the page is gone).
 export class CursorRejected extends Error {}
+
+// GitHub refused a read for authorization only: the owner must fix it (a sign-in that expired or was revoked, an org's SAML SSO,
+// an OAuth app an org restricts, a GitHub App not installed). A transient refusal (a timeout, a 5xx, a rate limit) is never this.
+export class NeedsAuthorization extends Error {
+  readonly need: AuthNeed;
+  constructor(need: AuthNeed) {
+    super(need.message);
+    this.need = need;
+  }
+}
+
+// The need a REST refusal means, or undefined when it is an ordinary error. `status` 401/403 is a sign-in the owner reconnects;
+// an org's SAML SSO (the 422 search refusal, or the `x-github-sso: required` header on a 403) and an OAuth app it restricts are
+// their own pages; a GitHub App not installed is a 404 on an App-only read. GitHub's own words travel in `message`.
+function authNeed(status: number, headers: Record<string, string>, body: unknown): AuthNeed | undefined {
+  const message = str(dig(body, "message"));
+  const sso = headers["x-github-sso"] ?? "";
+  const ssoUrl = /\burl=(\S+)/.exec(sso)?.[1];
+  const org = /\/orgs\/([^/]+)\/sso/.exec(ssoUrl ?? "")?.[1];
+  if (status === 403 && /^required/i.test(sso) && ssoUrl) return { cause: "sso", message: message || `the ${org ?? "organization"} organization needs single sign-on authorized`, url: ssoUrl };
+  const saml = /Access to the requested organization \(([A-Za-z0-9][A-Za-z0-9-]*)\) is blocked by SAML/i.exec(message);
+  if (status === 422 && saml) return { cause: "sso", message, url: `https://github.com/orgs/${saml[1]}/sso` };
+  if (status === 403 && /OAuth App access restrictions/i.test(message)) {
+    const who = /the [`'"]?([A-Za-z0-9-]+)[`'"]? organization/i.exec(message)?.[1];
+    return { cause: "restricted", message, ...(who ? { url: `https://github.com/orgs/${who}/settings/oauth_application_policy` } : {}) };
+  }
+  if (status === 401) return { cause: "expired", message: message || "GitHub refused the sign-in (401)" };
+  if (status === 403) return { cause: "forbidden", message: message || "GitHub refused the read (403)" };
+  return undefined;
+}
 
 const API = "https://api.github.com";
 const REST_HEADERS = { accept: "application/vnd.github+json", "user-agent": "aidenhq", "x-github-api-version": "2022-11-28" };
@@ -57,6 +87,7 @@ export function client(deps: Pick<Deps, "http" | "now">) {
   const done = (r: HttpResponse): Answer => {
     const body = parse(r);
     note(r.headers);
+    // A rate limit is transient (the walk pauses its scope), never an authorization refusal the owner must clear.
     const limited = refused(r.status, r.headers, body);
     if (limited) throw limited;
     return { status: r.status, body, headers: r.headers, etag: r.headers["etag"] ?? "" };
@@ -69,25 +100,42 @@ export function client(deps: Pick<Deps, "http" | "now">) {
       if (!EDGE_FAILURE.has(r.status) || attempt >= READ_ATTEMPTS) return r;
     }
   };
+  // A REST or GraphQL read GitHub answered with an authorization refusal only is a typed need, so the kernel backs its scope
+  // off instead of retrying every pass; every other failure stays the ordinary error the walk already raises.
+  const authorized = (r: Answer): Answer => {
+    if (r.status < 300) return r;
+    const need = authNeed(r.status, r.headers, r.body);
+    if (need) throw new NeedsAuthorization(need);
+    return r;
+  };
   const read = async (path: string, etag?: string): Promise<Answer> => done(await send({ url: `${API}${path}`, credential: true, headers: { ...REST_HEADERS, ...(etag ? { "if-none-match": etag } : {}) } }));
   return {
     // A read of the REST API whatever GitHub answers (a rate limit apart): for a caller that decides what a 403 or 404 means.
     read,
     // A conditional read of the REST API: 304 and 410 are answers, any other failure throws.
     async get(path: string, etag?: string): Promise<Answer> {
-      const r = await read(path, etag);
+      const r = authorized(await read(path, etag));
       if (r.status >= 300 && r.status !== 304 && r.status !== 410) throw new Error(`GitHub GET ${path.split("?")[0]}: ${r.status} ${str(dig(r.body, "message")).slice(0, 120)}`.trim());
       return r;
     },
     // A named query document (graphql/<name>.graphql) with its variables. A cursor GitHub rejects is CursorRejected; any
     // other error GitHub answers with fails the read, except errors that name single nodes (`partial`), which the caller reads.
     async graphql(document: string, variables: Record<string, unknown>, o: { partial?: boolean } = {}): Promise<{ data: unknown; errors: unknown[] }> {
-      const r = done(await send({ url: `${API}/graphql`, credential: true, graphql: { document, variables }, headers: { "user-agent": "aidenhq" } }));
+      const r = authorized(done(await send({ url: `${API}/graphql`, credential: true, graphql: { document, variables }, headers: { "user-agent": "aidenhq" } })));
       if (r.status >= 300) throw new Error(`GitHub GraphQL ${document}: ${r.status} ${str(dig(r.body, "message")).slice(0, 120)}`.trim());
       const errors = isRec(r.body) && Array.isArray(r.body["errors"]) ? r.body["errors"] : [];
       const text = JSON.stringify(errors).slice(0, 400);
       if (errors.some((e) => str(dig(e, "type")) === "RATE_LIMITED")) throw new RateLimited(undefined, `GitHub rate limit: ${text.slice(0, 120)}`);
       if (REST_REJECTED.test(text)) throw new CursorRejected(text);
+      // A GraphQL 200 carries its refusal inside `errors`: a FORBIDDEN the org's SSO or OAuth-app policy causes is the same
+      // authorization refusal a REST 403 is, so the scope backs off rather than retrying every pass. An item's own refusal
+      // (`partial`) leaves the rest of the read readable, as before.
+      const forbidden = errors.find((e) => str(dig(e, "type")) === "FORBIDDEN");
+      if (forbidden && !o.partial) {
+        const who = /organization[^A-Za-z0-9]+([A-Za-z0-9][A-Za-z0-9-]*)/i.exec(str(dig(forbidden, "message")))?.[1];
+        const sso = /single sign-on/i.test(str(dig(forbidden, "message")));
+        throw new NeedsAuthorization({ cause: sso ? "sso" : "restricted", message: str(dig(forbidden, "message")) || text, ...(who ? { url: sso ? `https://github.com/orgs/${who}/sso` : `https://github.com/orgs/${who}/settings/oauth_application_policy` } : {}) });
+      }
       if (errors.length && !o.partial) throw new Error(`GitHub answered with errors: ${text.slice(0, 300)}`);
       return { data: isRec(r.body) ? r.body["data"] : null, errors };
     },

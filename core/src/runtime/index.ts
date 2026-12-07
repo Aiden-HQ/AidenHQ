@@ -343,7 +343,18 @@ export async function startCore(
       );
       const summon = settleSummon({ ...work, store, summonOf, summonsOn, signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE), calls: { summonCheck }, systemWrite: (ws, x) => w.systemWrite(ws, x) });
       if (!runSources) return { attempt, summon };
-      const s: SourcesDeps = { store, engine, calls: runSources.calls, needs: deps.sourceNeeds ?? loadedModules, now: base.now, attests, source: (n) => sourceList.get(n), loaded: () => [...sourceList.values()] };
+      const s: SourcesDeps = {
+        store,
+        engine,
+        calls: runSources.calls,
+        needs: deps.sourceNeeds ?? loadedModules,
+        now: base.now,
+        attests,
+        source: (n) => sourceList.get(n),
+        loaded: () => [...sourceList.values()],
+        // The state a scope waits on the owner with opens that connection's Connect dialog.
+        ...(origin ? { connectLink: (connection: string) => `${origin}/#/settings/connections?connect=${encodeURIComponent(connection)}` } : {}),
+      };
       sourcesDeps = s;
       return { attempt, summon, source: sourceHandler(s), accounts: accountsHandler(s, signedIn) };
     },
