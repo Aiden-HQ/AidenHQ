@@ -181,6 +181,12 @@ connections:
           routes:
           - "DELETE /gmail/v1/users/me/drafts/[^/]+"
           format: json
+          # The one draft the call deletes is the one its argument names, and the plan is that single DELETE: a plan that names
+          # another draft, or several, is refused before anything is stored.
+          path:
+          - arg: draft_id
+            at: 6
+          requests: 1
       gmail_send:
         signs: body
         verify:

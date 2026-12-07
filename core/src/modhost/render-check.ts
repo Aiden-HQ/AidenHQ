@@ -24,6 +24,9 @@ const ArgWhen = z.object({ arg: z.string(), in: z.array(z.union([z.string(), z.n
 const Route = z.object({ route: z.string(), when: z.union([ArgWhen, z.object({ present: z.string() }), z.object({ absent: z.string() })]).optional() });
 /** A body pointer only on requests on `route` (a tool that sends two shapes, Gmail's messages/send and its drafts/send). */
 const RoutedRaw = z.object({ at: z.string(), route: z.string() });
+/** A path segment (`at`: its 0-based index in the path as sent) that must be the argument itself: a delete acts on the one draft
+ *  its argument names, so a plan that names another id is refused. `route` limits the pin to that route's requests. */
+const PathArg = z.object({ arg: z.string(), at: z.number().int().min(0), route: z.string().optional() });
 /** A tool's declared `verify`, as stored in `core.tools.sends`. `recipient` may list several pointers (To, Cc, Bcc);
  *  `raw` names the JSON body field that carries a `mime` message as base64url (Gmail's `{ raw, threadId }`). With `{ at, route }`
  *  it names the field on that route only, so one tool may send two shapes (Gmail's messages/send and drafts/send). */
@@ -43,6 +46,10 @@ export const Verify = z.object({
   // A body value, when present, must be the argument or one of its items (a grant names one of the given emails). `when` names an
   // argument the pointer holds only while it is given (a draft's /id names the draft_id, and only a send that passes one).
   member: z.array(Pointer.extend({ when: z.string().optional() })).optional(),
+  // The path segments that must be the argument they name (the draft id a delete acts on).
+  path: z.array(PathArg).min(1).optional(),
+  // The plan holds exactly this many requests: a call that deletes one draft sends one DELETE, never several.
+  requests: z.number().int().min(1).max(20).optional(),
   // The values a body field may hold: a scalar, or each item of a list, must match one of the patterns (whole match);
   // an absent field passes, and `[]` allows only an absent or empty one.
   allowed: z.record(z.string(), z.array(z.string())).optional(),
@@ -472,6 +479,7 @@ export async function checkPlan(c: Connection, o: { tool: Tool; plan: Plan; args
     }
     for (const j of openers) if (!plan.requests.some((r, i) => i > j && viaRef(verify, pointerGet(r.body, pt?.at ?? ""), openers))) return `request ${j}: an opening request must be what a later request's recipient refers to`;
   }
+  if (verify.requests !== undefined && plan.requests.length !== verify.requests) return `the plan holds ${plan.requests.length} request(s), and the tool sends exactly ${verify.requests}`;
   const scoped = new Set([...recipients(verify), ...(verify.content ? [verify.content] : [])].filter((pt) => pt.route !== undefined && fieldAt(args, pt.arg) !== undefined));
   for (const [i, req] of plan.requests.entries()) {
     // A read-back is the last request: it proves what the requests before it wrote, so none of them is left out of its verdict.
@@ -499,6 +507,19 @@ export async function checkPlan(c: Connection, o: { tool: Tool; plan: Plan; args
       return Object.hasOwn(args, when.arg) && when.in.some((x) => same(args[when.arg], x));
     };
     if (verify.routes && !verify.routes.some((r) => open(r) && new RegExp(`^(?:${typeof r === "string" ? r : r.route})$`).test(route))) return `request ${i}: ${route} is not one of the tool's routes for these arguments`;
+    for (const pin of verify.path ?? []) {
+      if (pin.route !== undefined && !onRoute(pin.route, req, target)) continue;
+      const got = target.pathname.split("/")[pin.at];
+      const arg = fieldAt(args, pin.arg);
+      if (arg === undefined) return `request ${i}: the tool has no argument ${pin.arg}`;
+      let decoded = got;
+      try {
+        decoded = got === undefined ? undefined : decodeURIComponent(got);
+      } catch {
+        return `request ${i}: path segment ${pin.at} is not a decoded value`;
+      }
+      if (decoded === undefined || String(arg) !== decoded) return `request ${i}: path segment ${pin.at} is not the argument ${pin.arg} the agent gave`;
+    }
     const bad = await checkRequest(verify, req, args, target, openers);
     if (bad) return `request ${i}: ${bad}`;
     for (const pt of scoped) if (pt.route !== undefined && onRoute(pt.route, req, target)) scoped.delete(pt);

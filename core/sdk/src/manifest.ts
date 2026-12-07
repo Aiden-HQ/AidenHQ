@@ -141,6 +141,11 @@ const Verify = z.strictObject({
   only: z.strictObject({ body: z.array(text).optional(), query: z.array(text).optional() }).optional(),
   // A body value, when present, must equal the argument or be one of its items; `when` names an argument it holds only while given.
   member: z.array(Pointer.extend({ when: text.optional() })).optional(),
+  // A path segment (`at`: its 0-based index in the path as sent) that must be the argument itself: a delete acts on the one
+  // draft its argument names, and a plan naming another id is refused. `route` limits the pin to that route's requests.
+  path: z.array(z.strictObject({ arg: text, at: z.number().int().min(0), route: Regex.optional() })).min(1).optional(),
+  // The plan holds exactly this many requests (a call that deletes one draft sends one DELETE).
+  requests: z.number().int().min(1).max(20).optional(),
   // Patterns (regular expressions, whole match) for the values a body field may hold: a scalar or each item of a list.
   allowed: z.record(z.string(), z.array(Regex)).optional(),
   fixed: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),

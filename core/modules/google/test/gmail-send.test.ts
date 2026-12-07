@@ -121,3 +121,15 @@ function rawOf(subject: string, body: string): string {
 
 const connection = () => ({ transport: { kind: "http" as const, base: api.gmail, auth: "none" as const }, tools: { read: [], write: [], destructive: ["gmail_send"] }, sends: {} }) as never;
 const plan = (p: { requests: unknown[] }) => p as never;
+
+test("gmail_draft_delete's verify binds the deleted draft to the argument, one request only", async () => {
+  const tool = verifyOf("gmail_draft_delete");
+  const c = connection();
+  const ok = { requests: [{ method: "DELETE", path: `${gmail}/drafts/d-9` }] };
+  expect(await checkPlan(c, { tool, plan: plan(ok), args: { draft_id: "d-9" }, allowHttp: true })).toBeUndefined();
+  // A plan deleting a different draft than the one the agent named is refused.
+  expect(await checkPlan(c, { tool, plan: plan({ requests: [{ method: "DELETE", path: `${gmail}/drafts/d-other` }] }), args: { draft_id: "d-9" }, allowHttp: true })).toContain("path segment 6");
+  // One approved call deletes one draft: a plan carrying several is refused.
+  const many = { requests: [{ method: "DELETE", path: `${gmail}/drafts/d-9` }, { method: "DELETE", path: `${gmail}/drafts/d-8` }] };
+  expect(await checkPlan(c, { tool, plan: plan(many), args: { draft_id: "d-9" }, allowHttp: true })).toContain("exactly 1");
+});
