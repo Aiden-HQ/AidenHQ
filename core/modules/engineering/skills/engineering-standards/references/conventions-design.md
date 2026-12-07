@@ -31,7 +31,7 @@ them), `conventions-safety-delivery.md` follows.
   - Paperclip: tasks and schedules only.
 - **[R:design.rules-once]** A rule's text lives in the conventions; skills, handbooks and docs cite its id.
   - `write-code` and `publish` keep procedure only. How work is delegated lives in `delegate-work`. Whom to route work to
-    lives in each agent's one-line `description:` (served by `task_team`).
+    lives in each agent's one-line `description:` (served by `team`).
   - Handbooks state the mission and link skills; how-to lives in skills. Fix a rule at its source.
 - **[R:design.security-review-new-path]** Every new path gets a security review before it switches on, each finding is
   fixed, and one end-to-end test proves it where it is reachable in normal use. The reviewer eval gates `REVIEWER_CODE`.

@@ -16,11 +16,10 @@ them with `github_search_issues` (`is:pr is:open author:app/dependabot`, per rep
    (in a repo without agent-PR merge notices, request the merge with `aidenhq merge` once its checks pass).
    Close a major-jump group PR only after the replacement PR carrying its eligible bumps has merged: closing the group PR ends the task, and a replacement still open at that point is closed without merging, so the bumps never land.
    With nothing eligible there is no replacement to wait for, so that rule does not hold the PR: close now. Then `aidenhq close
-   <PR link>`, confirm it reads closed before `task_finish`, and say "major jump: a planned migration, not a routine bump".
+   <PR link>`, confirm it reads closed before `task_close`, and say "major jump: a planned migration, not a routine bump".
 2. **Version can't be dated** (no publish date: the age check fails with a lookup error or, even with every check green, logs "could not be dated"; a known date under the minimum age is step 3; read the supply-chain check's log with `github_job_log` before any merge): fix the dating source, pin or exception entry on your own branch as in 4, or list it with the reason; never merge it.
 3. **Too young** (fails the age check, even as the only red check). A security fix goes to its exception entry as in 4; any
-   other: `task_wait` until the earlier of eligibility (the release date plus the minimum age) and 7 days ahead, and at
-   least 16 minutes ahead (the tool's limits). On waking, if it is still young wait again; once eligible, publish the same
+   other: `remind_at` the earlier of eligibility (the release date plus the minimum age) and 7 days ahead. On waking, if it is still young wait again; once eligible, publish the same
    versions on your own branch as in 4 (a fresh head runs the age check anew) and Dependabot closes its PR.
 4. **Other red checks** (an age failure is step 2 or 3): read the failed job's `github_job_log`; make the same version changes plus the smallest fix on
    `agent/<your task>/deps-<slug>` and `aidenhq publish <repo> <branch>`; Dependabot closes its PR once `main` has those versions. A red

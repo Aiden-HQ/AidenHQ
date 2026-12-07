@@ -1,5 +1,5 @@
 import type { Json } from "../../sdk/src/module.ts";
-import type { Cursor, FetchFrom, Item, Row, SourceEvent, Table } from "../../sdk/src/source.ts";
+import type { AuthNeed, Cursor, FetchFrom, Item, Row, SourceEvent, Table } from "../../sdk/src/source.ts";
 
 // The source runner's pure rules: news or history, derived events, which cursor a pass reads and from where, backoff,
 // which streams bulk-off keeps, and the scope lifecycle (S1-S11). The shells load rows, call these and apply the result.
@@ -46,8 +46,24 @@ export function backoff(fails: number, everyMs: number, retryAfterMs?: number): 
   return Math.max(retryAfterMs ?? 0, exp);
 }
 
+// A scope whose only outcome is an authorization refusal (a sign-in that expired or was revoked, an org's SAML SSO, an OAuth
+// app an org restricts, a GitHub App not installed) cannot recover by polling: after this many refusals in a row, with no
+// successful pass between, it stops running at its normal cadence and retries on a backoff that doubles to a day. One owner
+// connection action (a reconnect or an explicit reset) clears it at once.
+const AUTH_FAILS = 3;
+const AUTH_BACKOFF_MS = 30 * 60_000;
+const AUTH_MAX_BACKOFF_MS = 24 * HOUR;
+function authBackoff(fails: number): number {
+  return fails < AUTH_FAILS ? 0 : Math.min(AUTH_BACKOFF_MS * 2 ** (fails - AUTH_FAILS), AUTH_MAX_BACKOFF_MS);
+}
+
+// What a scope holds while the vendor refuses it for authorization: the provider's own words and the page that fixes it, with
+// how many refusals in a row led here and which walk was refused. Under `AUTH_FAILS` the scope still polls at its normal
+// cadence; from it on it is backed off and its state is `needs_authorization`.
+type AuthState = AuthNeed & { fails: number; walk: Walk };
+
 export type ScopeState = {
-  state: "starting" | "history" | "live" | "needs_resync" | "retired";
+  state: "starting" | "history" | "live" | "needs_resync" | "needs_authorization" | "retired";
   retire: "keep" | "purge";
   liveSince: Date | null;
   live: Cursor | null;
@@ -62,6 +78,7 @@ export type ScopeState = {
   liveRun: string | null;
   fails: number;
   lastError: string | null;
+  auth: AuthState | null;
   repairs: number;
   retiredAt: Date | null;
 };
@@ -115,6 +132,11 @@ export type ScopeEvent =
   | { kind: "repaired"; run: string; walk: Walk; cursor: Cursor }
   // S5: an error, a rate limit or a deadline.
   | { kind: "failed"; run: string; error: string; retryAfterMs?: number }
+  // S5b: the vendor refused for authorization only; `url` is where the owner fixes it (the provider's page, or the board's
+  // connect page the kernel fills in when the provider names none), and `walk` which read it refused.
+  | { kind: "auth"; run: string; need: AuthNeed & { url: string }; walk: Walk }
+  // The owner reconnected the account or explicitly reset the scope: an authorization backoff clears at once.
+  | { kind: "resume" }
   // S6: the vendor can no longer list from where we need, or a repair failed twice.
   | { kind: "expired"; run: string; from: string; to: string; why: string }
   // S7: an owner's resync, with the cursors the shell took.
@@ -128,7 +150,9 @@ export type ScopeEvent =
 
 export type Step = { state: ScopeState; effects: ScopeEffect[] } | { refused: string };
 
-const running = (s: ScopeState) => s.state === "starting" || s.state === "history" || s.state === "live";
+const running = (s: ScopeState) => s.state === "starting" || s.state === "history" || s.state === "live" || s.state === "needs_authorization";
+// A scope past the bound: it waits on the owner and retries only on the backoff (or when they reconnect or reset it).
+const backedOff = (s: Pick<ScopeState, "auth">) => (s.auth?.fails ?? 0) >= AUTH_FAILS;
 
 export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): Step {
   if (e.kind === "declared") {
@@ -136,7 +160,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
     return {
       state: {
         state: "starting", retire: e.retire, liveSince: null, live: null, history: null, highCommitted: null, polledAt: null, repairedFrom: null,
-        historyDays: e.historyDays, everyMs: e.everyMs, resync: null, nextAt: now, liveRun: null, fails: 0, lastError: null, repairs: 0, retiredAt: null,
+        historyDays: e.historyDays, everyMs: e.everyMs, resync: null, nextAt: now, liveRun: null, fails: 0, lastError: null, auth: null, repairs: 0, retiredAt: null,
       },
       effects: [],
     };
@@ -153,7 +177,10 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
     case "committed": {
       if (!mine || !running(s)) return { refused: "superseded" };
       const effects: ScopeEffect[] = [];
-      let next = { ...s, fails: 0, lastError: null, repairedFrom: null };
+      // A page the vendor answered for the refused walk is the proof that authorization works again: the scope returns to its
+      // normal cadence. A live page that commits first does not clear a refusal of the history walk (it is a different read).
+      const clear = s.auth === null || s.auth.walk === e.walk;
+      let next = { ...s, fails: 0, lastError: null, repairedFrom: null, ...(clear ? { auth: null } : {}), ...(s.state === "needs_authorization" && clear ? { state: "live" as const } : {}) };
       if (e.walk === "live") {
         const cursor = e.next ?? (s.live && e.done ? dropPage(s.live) : s.live);
         // A good poll covers from when its fetch began; a finished repair listing leaves it at the last good poll.
@@ -188,12 +215,50 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
     case "failed": {
       if (!mine || !running(s)) return { refused: "superseded" };
       const fails = s.fails + 1;
-      return { state: { ...s, fails, lastError: e.error.slice(0, 500), liveRun: null, nextAt: new Date(now.getTime() + backoff(fails, s.everyMs, e.retryAfterMs)) }, effects: [{ kind: "ingest_run", status: null, error: e.error.slice(0, 500) }] };
+      const effects: ScopeEffect[] = [{ kind: "ingest_run", status: null, error: e.error.slice(0, 500) }];
+      // A transient failure (a timeout, a 5xx, a rate limit) never starts or deepens an authorization backoff: a scope already
+      // waiting for the owner keeps that state and its next try, and one that is healthy backs off as it always has.
+      const retry = new Date(now.getTime() + backoff(fails, s.everyMs, e.retryAfterMs));
+      // A scope past the bound never shortens its wait on a transient failure: the last authorization delay is a floor, so a
+      // 502 on the retry does not drop it back to the ordinary cadence. A due one keeps that same delay for its next try.
+      if (s.state === "needs_authorization" || backedOff(s)) {
+        const floor = s.nextAt && s.nextAt > now ? s.nextAt : new Date(now.getTime() + authBackoff(s.auth?.fails ?? 0));
+        return { state: { ...s, fails, lastError: e.error.slice(0, 500), liveRun: null, nextAt: floor > retry ? floor : retry }, effects };
+      }
+      return { state: { ...s, fails, lastError: e.error.slice(0, 500), liveRun: null, nextAt: retry }, effects };
+    }
+    case "auth": {
+      if (!mine || !running(s)) return { refused: "superseded" };
+      // Counted from the scope's own run of refusals, never from `fails` (which counts every failure): one successful pass
+      // between two refusals starts the run over, and the state itself is what readers see until it does.
+      const fails = (s.auth?.fails ?? 0) + 1;
+      const wait = authBackoff(fails);
+      const message = e.need.message.slice(0, 500);
+      // Under the bound the scope keeps its normal cadence (the streak is stored so it can reach the bound, but the state
+      // stays `live` and readers do not surface it until it does); from the bound on it waits, on a backoff doubling to a
+      // day. A scope partway through a history walk keeps that walk (the state's constraint), so it still says `history`
+      // but is backed off.
+      const state = wait > 0 ? (s.history !== null ? "history" : "needs_authorization") : s.state;
+      return {
+        state: { ...s, state, liveRun: null, fails: s.fails + 1, lastError: message, auth: { ...e.need, message, fails, walk: e.walk }, nextAt: new Date(now.getTime() + (wait || s.everyMs)) },
+        effects: [{ kind: "ingest_run", status: null, error: message }],
+      };
+    }
+    case "resume": {
+      // An owner's reconnect or explicit reset clears the run of refusals whether or not it reached the bound: a fresh sign-in
+      // after two refusals must not count the next one as the third. Nothing to clear when no run was stored.
+      if (s.auth === null) return { state: s, effects: [] };
+      // The scope polls at its normal cadence now. A history walk it was partway through is dropped (the live cursor is still
+      // good, so no range is lost).
+      const state = s.state === "needs_authorization" ? "live" : s.state;
+      return { state: { ...s, state, auth: null, fails: 0, lastError: null, history: state === "history" ? s.history : null, resync: state === "history" ? s.resync : null, nextAt: now }, effects: [] };
     }
     case "expired": {
       if (!mine || !running(s) || !s.live) return { refused: "superseded" };
+      // A cursor that can no longer be listed is its own wait (the owner's resync): the authorization streak that led here
+      // is spent, so the resync replaces the cursor rather than reading the stale wait as a reconnect.
       return {
-        state: { ...s, state: "needs_resync", liveRun: null, nextAt: null, history: null },
+        state: { ...s, state: "needs_resync", liveRun: null, nextAt: null, history: null, auth: null, fails: 0 },
         effects: [
           { kind: "disposition", d: { outcome: "window_expired", why: e.why, detail: { from: e.from, to: e.to } } },
           { kind: "event", event: "source.resync_needed", body: { from: e.from, to: e.to } },
@@ -215,7 +280,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
         { kind: "ingest_run", status: "retired" },
       ];
       if (e.purge) effects.push({ kind: "purge" });
-      return { state: { ...s, state: "retired", retiredAt: now, liveRun: null, nextAt: null, history: null }, effects };
+      return { state: { ...s, state: "retired", retiredAt: now, liveRun: null, nextAt: null, history: null, auth: null }, effects };
     }
     case "ended": {
       if (!mine) return { refused: "superseded" };
@@ -227,7 +292,11 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
     case "lost": {
       if (!mine) return { refused: "superseded" };
       const fails = s.fails + 1;
-      return { state: { ...s, liveRun: null, fails, lastError: "the pass's run ended without finishing", nextAt: new Date(now.getTime() + backoff(fails, s.everyMs)) }, effects: [] };
+      const retry = new Date(now.getTime() + backoff(fails, s.everyMs));
+      // A run that died is not an authorization answer: a scope waiting for the owner keeps its state and its authorization delay.
+      const floor = s.state === "needs_authorization" || backedOff(s) ? new Date(now.getTime() + authBackoff(s.auth?.fails ?? 0)) : retry;
+      const nextAt = s.nextAt && s.nextAt > floor ? s.nextAt : floor > retry ? floor : retry;
+      return { state: { ...s, liveRun: null, fails, lastError: "the pass's run ended without finishing", nextAt }, effects: [] };
     }
   }
 }
