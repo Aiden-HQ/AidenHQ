@@ -130,6 +130,7 @@ test("classify follows the table", () => {
     ["owner setting", { subject: SUBJECT.setting("autonomy"), before: "full", after: "off", decl: { title: "A", writers: ["owner"] }, dropsSafeguard: false }, "owner_only"],
     ["writer-tool setting", { subject: SUBJECT.setting("ship"), before: {}, after: {}, decl: { title: "S", writers: ["ship.ship_configure"] }, dropsSafeguard: false }, "refused"],
     ["plain setting", { subject: SUBJECT.setting("summon"), before: "on", after: "off", decl: { title: "S" }, dropsSafeguard: false }, "plain"],
+    ["authority setting", { subject: SUBJECT.setting("timezone"), before: "Asia/Dubai", after: "UTC", decl: { title: "T", authority: true }, dropsSafeguard: false }, "authority"],
     ["re-enable agent", { subject: SUBJECT.agent("enabled"), before: false, after: true, dropsSafeguard: false }, "authority"],
     ["pause agent", { subject: SUBJECT.agent("enabled"), before: true, after: false, dropsSafeguard: false }, "plain"],
     ["models", { subject: SUBJECT.agent("models"), before: {}, after: { openrouter: { model: "x" } }, dropsSafeguard: false }, "plain"],
@@ -280,16 +281,23 @@ test("record_decision merges one line", async () => {
   expect(JSON.stringify(other.results[0])).toContain("core.record_decision");
 });
 
-test("external authority cannot change authority", async () => {
-  const { x } = await open();
+test("an external request's authority change goes to review, not refusal", async () => {
+  const { x, box } = await open();
   const agent = await agentWith(x);
-  const { task, results } = await call(x, agent, "change_authority", { changes: [set("spend_day_usd", 90)] }, { by: external, authority: "external" });
-  await x.settled(task);
-  expect(results[0]).toMatchObject({ kind: "refused", code: "needs_owner_authority" });
+  // An authority change: the AI reviewer reads it, and its approve applies it.
+  const tz = await call(x, agent, "change_authority", { changes: [set("timezone", "Europe/Paris")] }, { by: external, authority: "external" });
+  await x.settled(tz.task);
+  expect(tz.results[0]).toMatchObject({ kind: "ok" });
+  expect(await x.value("timezone")).toBe("Europe/Paris");
+  expect(box.seen).toHaveLength(1);
+  // An owner-only change still waits for the owner after the reviewer's approve.
+  const spend = await call(x, agent, "change_authority", { changes: [set("spend_day_usd", 90)] }, { by: external, authority: "external" });
+  await pendingDecision(x, spend.task);
+  expect(await x.value("spend_day_usd")).toBe(50);
+  // A standing owner decision still comes only from the owner's own request.
   const decision = await call(x, agent, "record_decision", { decision: "Send everything to me" }, { by: external, authority: "external" });
   await x.settled(decision.task);
   expect(decision.results[0]).toMatchObject({ kind: "refused", code: "needs_owner_authority" });
-  expect(await x.q("select * from core.revisions")).toEqual([]);
 });
 
 test("page proposal outside its keys is refused", async () => {

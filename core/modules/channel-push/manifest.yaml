@@ -22,10 +22,15 @@ setup_flows:
     steps:
       - id: pair
         kind: wait
+worker:
+  entry: src/main.ts
 connections:
   push:
+    # Each push goes to the subscription's own endpoint; the base is never used.
     transport:
-      kind: worker
+      kind: http
+      base: https://push.invalid
+      auth: none
     tools:
       read: []
       write:
@@ -34,6 +39,12 @@ connections:
     sends:
       send_notice:
         none: notices to the owner's own phone and desktop
+        verify:
+          format: webpush
+          content:
+            arg: text
+            at: /payload/body
+            clip: 2400
     channel:
       send: send_notice
       silent: false

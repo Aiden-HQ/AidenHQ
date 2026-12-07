@@ -23,7 +23,7 @@ const STORAGE = "data/paperclip/instances/default/data/storage";
 
 const SCHEMA_NAME = /^[a-z_][a-z0-9_]*$/;
 /** Rows of the Paperclip snapshot, each through its Zod schema; `{pc}` in `sql` is the snapshot's schema. */
-async function pcRows<T>(ctx: StepCtx, schema: z.ZodType<T>, sql: string, params: unknown[] = []): Promise<T[]> {
+async function pcRows<T>(ctx: Pick<StepCtx, "owner" | "src">, schema: z.ZodType<T>, sql: string, params: unknown[] = []): Promise<T[]> {
   if (!SCHEMA_NAME.test(ctx.src.pcSchema)) throw new Error(`not a schema name: ${ctx.src.pcSchema}`);
   const { rows } = await ctx.owner.pool.query(sql.replaceAll("{pc}", `"${ctx.src.pcSchema}"`), params);
   return rows.map((r, i) => {
@@ -38,7 +38,7 @@ const Grants = z.object({ agents: z.record(z.string(), z.object({ key: z.string(
 const Company = z.object({ id: z.string(), name: z.string(), issue_prefix: z.string(), status: z.string(), issues: z.coerce.number() });
 
 /** The instance's company (the compiled config's `company.name`, not archived, as legacy setup finds it) and the rest. */
-async function companies(ctx: StepCtx): Promise<{ active: z.infer<typeof Company>; others: z.infer<typeof Company>[] }> {
+export async function companies(ctx: Pick<StepCtx, "owner" | "src">): Promise<{ active: z.infer<typeof Company>; others: z.infer<typeof Company>[] }> {
   const name = Config.parse(Bun.YAML.parse(readFileSync(join(ctx.src.root, "config/paperclip.yaml"), "utf8"))).company.name;
   const all = await pcRows(ctx, Company, "select c.id, c.name, c.issue_prefix, c.status, (select count(*) from {pc}.issues i where i.company_id = c.id) issues from {pc}.companies c order by c.issue_prefix");
   const active = all.filter((c) => c.name === name && c.status !== "archived");

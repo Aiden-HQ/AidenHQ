@@ -47,8 +47,9 @@ const CORE_TOOLS = [
   {
     tool: "change_authority",
     access: "destructive",
-    needsOwner: true,
-    description: "Change settings that widen authority (turn a module on, re-enable an agent, unpause a schedule, add tools to a grant, an owner setting). The AI reviewer reads it, and the owner decides what is the owner's.",
+    // Any agent may ask, whoever started its task: the AI reviewer reads every change, and the owner decides what is the owner's.
+    needsOwner: false,
+    description: "Change settings that widen authority (turn a module on, re-enable an agent, unpause a schedule, add tools to a grant, the timezone, an owner setting). The AI reviewer reads it, and the owner decides what is the owner's.",
     inputSchema: changesSchema,
   },
   {
@@ -61,14 +62,15 @@ const CORE_TOOLS = [
   },
 ] as const;
 
-/** Writes the core tools' rows for a workspace (idempotent). */
-export async function installCoreTools(tx: Tx, ws: WorkspaceId): Promise<void> {
+/** Writes the core tools' rows for every workspace (idempotent): the runtime runs it at each start, so a changed row is current. */
+export async function installCoreTools(tx: Tx): Promise<void> {
   for (const t of CORE_TOOLS) {
     await tx.query(
-      `insert into core.tools (workspace_id, connection, tool, access, needs_owner, description, input_schema, fenced, review, sends) values ($1, $2, $3, $4, $5, $6, $7, false, 'ai', $8)
+      `insert into core.tools (workspace_id, connection, tool, access, needs_owner, description, input_schema, fenced, review, sends)
+       select w.id, $1, $2, $3, $4, $5, $6, false, 'ai', $7 from core.workspaces w
        on conflict (workspace_id, connection, tool) do update set access = excluded.access, needs_owner = excluded.needs_owner, description = excluded.description,
          input_schema = excluded.input_schema, fenced = false, review = 'ai', sends = excluded.sends`,
-      [ws, CORE_CONNECTION, t.tool, t.access, t.needsOwner, t.description, JSON.stringify(t.inputSchema), JSON.stringify({ none: "settings revision; recorded with Undo" })],
+      [CORE_CONNECTION, t.tool, t.access, t.needsOwner, t.description, JSON.stringify(t.inputSchema), JSON.stringify({ none: "settings revision; recorded with Undo" })],
     );
   }
 }

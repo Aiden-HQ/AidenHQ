@@ -11,7 +11,6 @@ agents:
     model: openrouter/~deepseek/deepseek-flash-latest
     reports_to: chief-of-staff
     skills:
-      - apps-platform.design-system
       - engineering.aidenhq-product
       - engineering.build-app
       - engineering.dependabot
@@ -21,9 +20,8 @@ agents:
       - engineering.supply-chain
       - engineering.engineering-standards
       - engineering.write-code
-      - ship.ship
     connections:
-      apps:
+      apps?:
         - app_list
         - app_status
         - app_view
