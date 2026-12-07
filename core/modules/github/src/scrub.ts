@@ -11,19 +11,27 @@ export { cutText, ownerTerms, productPublic, REPORT_MAX, scrubModule, scrubProbl
 // unlabelled bearer value and the core's own token shapes.
 const POST_SECRETS: [string, RegExp][] = [
   ...SECRETS,
-  ["an authorization value", /(?<=\bAuthorization["']?\s*[:=]\s*["']?)(?!\[redacted\])(?:(?:Bearer|Basic|Token)\s+)?[^\s"'\]]+/gi],
+  // The whole value of an Authorization header, whatever its scheme, to the end of its line or quote.
+  ["an authorization value", /(?<=\bAuthorization["']?\s*[:=]\s*["']?)(?!\[redacted\])[^\s"'][^\n"']*/gi],
   ["a bearer value", /\bBearer\s+(?!\[redacted\])[A-Za-z0-9._~+/=-]{16,}/g],
   ["an AidenHQ token", /\bahq[a-z]?_[A-Za-z0-9_.-]{16,}/g],
 ];
 
 /** Credentials out of any public post, whatever the repository: each one becomes `[redacted]` before it is signed. */
-const withoutSecrets = (text: string): string => POST_SECRETS.reduce((t, [, re]) => t.replace(new RegExp(re.source, re.flags), "[redacted]"), text);
+export const withoutSecrets = (text: string): string => POST_SECRETS.reduce((t, [, re]) => t.replace(new RegExp(re.source, re.flags), "[redacted]"), text);
 
-// Roughly what GitHub shows: comments, tags, invisible characters and Markdown escapes gone (an escaped `_` shows plainly).
-const shown = (text: string): string => text.replace(/<!--[\s\S]*?(?:-->|$)/g, "").replace(/<\/?[a-z][^>]*>/gi, "").replace(/\p{Cf}/gu, "").normalize("NFKC").replace(/\\(?=[!-\/:-@[-`{-~])/g, "");
+const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+// Roughly what GitHub shows: entities decoded (a few rounds, for nested ones), comments, tags, invisible characters and
+// Markdown escapes gone (an escaped `_` shows plainly).
+const shown = (raw: string): string => {
+  let text = raw;
+  for (let i = 0; i < 3; i++) text = text.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]{2,8}));?/gi, (m, d, h, n) => (d ? String.fromCodePoint(Math.min(+d, 0x10ffff)) : h ? String.fromCodePoint(Math.min(parseInt(h, 16), 0x10ffff)) : (ENTITIES[String(n).toLowerCase()] ?? m)));
+  return shownMarkup(text);
+};
+const shownMarkup = (text: string): string => text.replace(/<!--[\s\S]*?(?:-->|$)/g, "").replace(/<\/?[a-z][^>]*>/gi, "").replace(/\p{Cf}/gu, "").normalize("NFKC").replace(/\\(?=[!-\/:-@[-`{-~])/g, "");
 
 /** The backstop after `withoutSecrets`: a credential still there (as written or as GitHub shows it) refuses the post. */
-function noSecrets(text: string, what: string): void {
+export function noSecrets(text: string, what: string): void {
   const seen = `${text}\n${shown(text)}`;
   for (const [kind, re] of POST_SECRETS) if (new RegExp(re.source, re.flags).test(seen)) throw new Refused(`a public ${what} can't carry ${kind}: take it out and try again`);
 }

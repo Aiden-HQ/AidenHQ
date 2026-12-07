@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { noInstanceDetails, withoutInstanceDetails, z, type HostApi } from "@aidenhq/core-sdk";
 import { NAME, Refused, request, type GitHub } from "./client.ts";
-import { cutText, ownerTerms, productPublic, REPORT_MAX, scrubModule, scrubProblems, scrubText } from "./scrub.ts";
+import { cutText, noSecrets, ownerTerms, productPublic, REPORT_MAX, scrubModule, scrubProblems, scrubText, withoutSecrets } from "./scrub.ts";
 import { read, write, type Read, type Write } from "./tool.ts";
 
 // The product-bug pipeline, ported from the legacy projects.ts: a report goes only to the owner's product repo (the
@@ -173,6 +173,7 @@ export const productWrites: Record<string, Write> = {
         throw new Refused(why);
       };
       noInstanceDetails(`${a.title}\n${a.body}`, "issue", deny, productPublic);
+      noSecrets(`${a.title}\n${a.body}`, "issue");
       if (a.comments_on !== undefined) {
         const number = commentsOnTarget(owner, name, a.comments_on);
         const t = await gh.get<{ state?: string; pull_request?: unknown }>(`/repos/${owner}/${name}/issues/${number}`);
@@ -194,10 +195,12 @@ export const productWrites: Record<string, Write> = {
       // scrubbing the report whole would take the other evidence with it. What is returned is what the reviewer reads. A
       // rewrite can grow a field past the limit its schema sets (`Ada` -> `[redacted]`), so each is cut back within it: a
       // field over its limit is refused when `plan()` re-parses the arguments.
-      const title = cutText(scrubText(a.title, terms), REPORT_MAX.title);
-      const text = cutText(scrubText(a.body, terms), REPORT_MAX.body);
+      // The report goes with no AI review, so the public posts' credential list (header values, the core's tokens) runs too.
+      const clean = (t: string) => withoutSecrets(scrubText(t, terms));
+      const title = cutText(clean(a.title), REPORT_MAX.title);
+      const text = cutText(clean(a.body), REPORT_MAX.body);
       // `module` is a slug, not prose: a rewrite to `[redacted]` would fail its schema, so it gets a schema-valid stand-in.
-      const evidence = { ...a.evidence, module: scrubModule(a.evidence.module, terms), reproduction: cutText(scrubText(a.evidence.reproduction, terms), REPORT_MAX.reproduction), log: cutText(scrubText(a.evidence.log, terms), REPORT_MAX.log) };
+      const evidence = { ...a.evidence, module: scrubModule(a.evidence.module, terms), reproduction: cutText(clean(a.evidence.reproduction), REPORT_MAX.reproduction), log: cutText(clean(a.evidence.log), REPORT_MAX.log) };
       const report = reportBody({ ...a, title, body: text, evidence });
       const body = `${report}\n\nOrigin: ${await originOf(ctx)}\n\n${fingerprint}`;
       // The raw fingerprint too: normalising `product-bug:192.168.1.10-unreachable` would hide the address from the IP check.

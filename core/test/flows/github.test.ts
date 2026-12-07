@@ -137,7 +137,11 @@ test("posts that go with no AI review have the instance's details and any creden
   expect(json(writes(g)[4])).toEqual({ body: `Basic interoperability checks fail\n\n${SIGNATURE}` });
   const sent = writes(g).length;
   expect(await g.call("github_issue_comment", { url: "other/lib#9", body: `ghp\\_${"A".repeat(36)}` })).toMatchObject({ kind: "refused" });
+  expect(await g.call("github_issue_comment", { url: "other/lib#9", body: `ghp&#95;${"A".repeat(36)}` })).toMatchObject({ kind: "refused" });
   expect(writes(g)).toHaveLength(sent);
+  // Any scheme's header value goes whole.
+  expect(await g.call("github_issue_comment", { url: "other/lib#9", body: "Authorization: ApiKey secret-value-1" })).toMatchObject({ kind: "ok" });
+  expect(json(writes(g)[sent])).toEqual({ body: `Authorization: [redacted]\n\n${SIGNATURE}` });
 }, 60_000);
 
 test("an issue's body is replaced only on an AidenHQ issue with its marker; labels and state go in the same write", async () => {
