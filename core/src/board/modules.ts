@@ -23,6 +23,7 @@ export type ModulesDeps = {
   root: string;
 };
 
+const MarketSource = z.object({ marketplace: z.string(), url: z.string(), path: z.string(), sha: z.string() });
 const Row = z.object({ name: z.string(), tier: z.enum(["official", "local", "third-party"]), state: z.string(), why: z.string().nullable(), enabled: z.boolean(), source: z.unknown() });
 
 export function moduleRoutes(d: ModulesDeps): Route[] {
@@ -102,7 +103,34 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
         const bad = urlProblem(ctx.input.url);
         if (bad || !PIN_URL.test(ctx.input.url)) return refuse("invalid", `url: ${bad ?? "an address starting https://"}`);
         const got = await resolveRef(d.fetch, ctx.input.url, ctx.input.ref);
-        return "refused" in got ? refuse("fetch_refused", got.refused) : got;
+        if ("refused" in got) return refuse("fetch_refused", got.refused);
+        const named = ctx.input.name ? (await d.settings.read(ctx.ws, [{ kind: "marketplace" as const, name: ctx.input.name }]))[0] : undefined;
+        // A name in use is moved, never added over: its owner reads a refusal, not the revision that would replace it.
+        if (named && named.value !== null) return refuse("name_taken", `a marketplace named ${ctx.input.name} is already saved`);
+        return { ...got, rev: named?.rev ?? 0 };
+      },
+    }),
+    route({
+      method: "POST",
+      path: "/api/modules/:name/update",
+      auth: "session",
+      input: NoInput,
+      output: SettingsSaved,
+      // Moves an installed module to where its marketplace lists it now, keeping it on or off: one `module` save, so Undo works.
+      // A module already there answers `up_to_date`.
+      async handle(ctx): Promise<unknown> {
+        if (!ctx.user) return noOwner;
+        const name = ctx.params.name ?? "";
+        const cur = await current(ctx.ws, name);
+        if (!cur) return refuse("unknown_module", `there is no module ${name}`);
+        const held = z.object({ on: z.boolean(), source: MarketSource.loose() }).safeParse(cur.value);
+        if (!held.success) return refuse("not_updatable", `${name} is not installed from a marketplace: it has no pin to move`);
+        const mkts = await marketplaces(ctx.ws);
+        if (typeof mkts === "string") return refuse("invalid", `marketplaces: ${mkts}`);
+        const got = await fetchListed(d.store, ctx.ws, { root: d.root, fetch: d.fetch, marketplaces: mkts }, held.data.source.marketplace, name);
+        if ("refused" in got) return refuse("fetch_refused", got.refused);
+        if (got.sha === held.data.source.sha && got.url === held.data.source.url && got.path === held.data.source.path) return refuse("up_to_date", `${name} is already at its marketplace's pin`);
+        return save(ctx.ws, ctx.user, name, { on: held.data.on, source: got }, cur.rev, ctx.via);
       },
     }),
     route({

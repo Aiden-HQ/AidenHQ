@@ -58,7 +58,8 @@ test("agent reads carry each field's and grant's revision, and pausing every age
 
 test("teammates come from manifests: the list, the roster's card, and start resumes their paused routines", async () => {
   let reg: Registry | undefined;
-  const x = await open({ modules: { registry: () => reg } });
+  let modelReady = false;
+  const x = await open({ modules: { registry: () => reg }, status: { facts: async () => ({ model: { ready: modelReady, state: modelReady ? "ready" : "auth" }, reach: { set: false, transports: [] }, connected: ["probe_chat"] }) } });
   await moduleRow(x, "probe");
   const aide = await x.agent("aide", false, "probe");
   await x.agent("scan", false, "probe");
@@ -102,14 +103,30 @@ test("teammates come from manifests: the list, the roster's card, and start resu
   await routine(aide, "probe", "probe.own");
   await routine(scan, "probe", "probe.staff");
   await routine(aide, "other", "other.elsewhere");
+  // The teammate's own routine that declares a trial run: setting it up files that first look once, as a trial run task.
+  // The staff's routine counts; another module's routine of the same agent does not.
+  await x.q("update core.schedules set trial = true where workspace_id = $1 and key in ('probe.own', 'probe.staff', 'other.elsewhere')", [x.ws]);
+  const looks = () => x.q("select m.marker from core.task_markers m where m.workspace_id = $1 and m.marker like 'run:trial:%' order by m.marker", [x.ws]);
+  expect(await looks()).toEqual([]);
   const start = () => x.call("POST", "/api/teammates/:ref/start", { params: { ref: "probe:aide" } });
+  // Without a model nothing resumes and no first look is owed: the owner is told to connect one.
+  expect((await start()).body).toMatchObject({ code: "model_not_ready" });
+  expect(await looks()).toEqual([]);
+  expect(await x.q("select count(*)::int as n from core.schedules where workspace_id = $1 and (not paused or cardinality(owed) > 0)", [x.ws])).toEqual([{ n: 0 }]);
+  modelReady = true;
   expect(await start()).toEqual({ status: 200, body: { resumed: 2 } });
   expect(await x.q("select key, paused from core.schedules where workspace_id = $1 order by key", [x.ws])).toEqual([
     { key: "other.elsewhere", paused: true },
     { key: "probe.own", paused: false },
     { key: "probe.staff", paused: false },
   ]);
+  // Another module's routine of the same agent was never owed a trial.
+  expect(await x.q("select owed from core.schedules where workspace_id = $1 and key = 'other.elsewhere'", [x.ws])).toEqual([{ owed: [] }]);
+  const filed = [{ marker: "run:trial:probe.own" }, { marker: "run:trial:probe.staff" }];
+  expect((await looks()).sort((a, b) => a.marker.localeCompare(b.marker))).toEqual(filed);
   expect(await start()).toEqual({ status: 200, body: { resumed: 0 } });
+  // Once ever: a second start files no second first look.
+  expect(await looks()).toHaveLength(2);
   expect((await x.call("POST", "/api/teammates/:ref/start", { params: { ref: "probe:shy" } })).body).toMatchObject({ code: "not_on_team" });
   expect((await x.call("POST", "/api/teammates/:ref/start", { params: { ref: "probe:nobody" } })).status).toBe(404);
   expect((await x.call("POST", "/api/teammates/:ref/start", { params: { ref: "probe:aide" }, user: null })).status).toBe(403);
@@ -190,4 +207,16 @@ test("a module page's contents: its connections, routines and README", async () 
   // A module not loaded here has no README to read.
   expect((await x.call("GET", "/api/modules/:name/contents", { params: { name: "quiet" } })).body).toEqual({ connections: [], routines: [], readme: null });
   expect((await x.call("GET", "/api/modules/:name/contents", { params: { name: "nothing" } })).status).toBe(404);
+});
+
+test("an agent's page keeps its open tasks when finished ones are more recent", async () => {
+  const x = await open();
+  const a = await x.agent("alpha");
+  // One old open task, then more finished ones than the page holds.
+  const by = `'{"kind":"system"}', 'owner'`;
+  await x.q(`insert into core.tasks (workspace_id, number, title, status, assignee_agent_id, updated_at, created_by, created_authority) values ($1, 900, 'still open', 'open', $2, now() - interval '30 days', ${by})`, [x.ws, a]);
+  await x.q(`insert into core.tasks (workspace_id, number, title, status, assignee_agent_id, updated_at, created_by, created_authority) select $1, 1000 + g, 'finished ' || g, 'done', $2, now() - make_interval(mins => g), ${by} from generate_series(1, 25) g`, [x.ws, a]);
+  const tasks = AgentPage.parse((await x.call("GET", "/api/agents/:key", { params: { key: "alpha" } })).body).tasks;
+  expect(tasks.filter((t) => t.status === "open").map((t) => t.task.title)).toContain("still open");
+  expect(tasks.filter((t) => t.status === "done")).toHaveLength(20);
 });

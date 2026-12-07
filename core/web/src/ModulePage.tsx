@@ -1,7 +1,7 @@
 // A module's page (#/agents/modules/<name>/<tab>): what it is and whether it runs, its pages, its contents (connections, routines,
 // README), its settings and what changed.
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { SignInRequired } from "./kernel";
+import { HttpStatusError, SignInRequired } from "./kernel";
 import { settingsApi, type RevisionRow } from "./kernel-settings";
 import { displayName } from "./connection-groups";
 import { modulesApi, type ModuleContents } from "./kernel-modules";
@@ -32,6 +32,8 @@ export function ModulePage({ name, tab, onSignIn }: { name: string; tab: ModuleT
   const pages = useQuery(QUERIES.pages, onSignIn).data?.pages ?? [];
   useEvents(["settings", "fleet"], q.reload);
   const sw = useModuleSwitch(q.reload, onSignIn);
+  const [updating, setUpdating] = useState(false);
+  const [problem, setProblem] = useState("");
   const m = q.data?.modules.find((x) => x.name === name);
   if (!q.data)
     return (
@@ -48,6 +50,20 @@ export function ModulePage({ name, tab, onSignIn }: { name: string; tab: ModuleT
   const s = moduleState(m);
   const mine = pages.filter((p) => p.module === m.name);
   const pin = pinned(m);
+  // Moves the module to where its marketplace lists it now; one already there is answered plainly.
+  const update = async () => {
+    setUpdating(true);
+    setProblem("");
+    try {
+      sw.live.adopt((await modulesApi.update(m.name)).revision);
+      await q.reload();
+    } catch (e) {
+      if (e instanceof SignInRequired) onSignIn();
+      else setProblem(e instanceof HttpStatusError ? e.body.why : (e as Error).message);
+    } finally {
+      setUpdating(false);
+    }
+  };
   return (
     <main className={`mods ${hueClass(m.name)}`}>
       <PageHeader
@@ -94,6 +110,12 @@ export function ModulePage({ name, tab, onSignIn }: { name: string; tab: ModuleT
                   {m.source && "repo" in m.source && <><dt>Source</dt><dd className="mod-source">{m.source.repo}<br />{m.source.path}</dd></>}
                 </dl>
               </Disclosure>
+              {m.source && "marketplace" in m.source && (
+                <div className="mod-update">
+                  <Button size="sm" disabled={updating} onClick={() => void update()}>{updating ? "Checking…" : "Update to its marketplace's latest"}</Button>
+                  {problem && <p role="status">{problem}</p>}
+                </div>
+              )}
             </Card>
           </div>
         </div>

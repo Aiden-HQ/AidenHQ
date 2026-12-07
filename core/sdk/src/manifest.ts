@@ -179,7 +179,10 @@ const Connection = z
     health: z.strictObject({ tool: text, args: z.record(z.string(), z.unknown()).optional() }).optional(),
     tools: Tools,
     sends: z.record(z.string(), Send).default({}),
-    channel: z.strictObject({ send: text, silent: z.boolean().optional() }).optional(),
+    // `typing`: the tool that shows the owner an answer is being written (no input), sent when a chat run starts on the
+    // owner's word from this connection. `unpaired`: the tool that tells a chat that isn't the owner's this channel is
+    // private (`{ chat_id }`), sent for each `unpaired` event the connection logs (its module limits how often).
+    channel: z.strictObject({ send: text, silent: z.boolean().optional(), typing: text.optional(), unpaired: text.optional() }).optional(),
     // A vendor that answers every call with a success status and says in the body whether it acted (Slack's `"ok":
     // true`): a 2xx answer whose body does not match is not proof of delivery, so it is `unknown` unless a `no_effect`
     // entry names it.
@@ -213,6 +216,11 @@ const Connection = z
     for (const t of [...read, ...write]) if (DESTRUCTIVE_NAME.test(t)) fail(["tools"], `tool ${t} looks destructive: tag it under tools.destructive`);
     for (const t of [...write, ...destructive]) if (!Object.hasOwn(c.sends, t)) fail(["sends", t], `add sends.${t}: { signs: <field> } or { none: <why> }`);
     for (const t of Object.keys(c.sends)) if (!write.includes(t) && !destructive.includes(t)) fail(["sends", t], `sends.${t} names a tool that is not a write or destructive tool: remove it`);
+    // The kernel sends these on its own, unreviewed: only a plain write tool qualifies.
+    for (const k of ["typing", "unpaired"] as const) {
+      const t = c.channel?.[k];
+      if (t !== undefined && !write.includes(t)) fail(["channel", k], `channel.${k} ${t} must be a write tool`);
+    }
     if (c.health && !read.includes(c.health.tool)) fail(["health", "tool"], `health.tool ${c.health.tool} must be a read tool: the owner's Check runs it`);
   });
 export type Connection = z.infer<typeof Connection>;
@@ -505,9 +513,10 @@ const Pages = z.record(z.string().regex(PAGE_ID, "a page id: lowercase letters, 
 const Later = z.union([z.record(z.string(), z.unknown()), z.array(z.unknown()), z.string(), z.number(), z.boolean()]).optional();
 const laterShape = { teammate: Later, subscribes: Later, summon: Later };
 // What a module answers for the kernel (product-only): `publish_facts` is the op `codehost:facts`, who owns a branch's open
-// PRs; `review_gate` is the op `review:gate`, code review's verdict on a PR's head; `fleet_ops` makes the module's one agent
+// PRs, which the push gate reads; `review_gate` is the op `review:gate`, code review's verdict on a PR's head, which the
+// code host's merge rule reads; `security_prs` is the op `maintained:security_prs`; `fleet_ops` makes the module's one agent
 // the fleet's settler (the questions and failures nobody nearer answers, and the monitoring alerts).
-const Provides = z.array(z.enum(["publish_facts", "review_gate", "fleet_ops"])).min(1);
+const Provides = z.array(z.enum(["publish_facts", "review_gate", "security_prs", "fleet_ops"])).min(1);
 // Who may publish where, enforced by the kernel over its own tables: work created or held (itself or an ancestor) by an
 // agent granted `holder_tool` publishes only where the install's security fix PRs may go (product-only).
 const PublishScope = z.strictObject({ holder_tool: z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/, "connection.tool") });

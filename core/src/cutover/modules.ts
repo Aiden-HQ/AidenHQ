@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { Cursor } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { KIND, listed } from "./idmap.ts";
-import { sqliteFiles, stateFiles } from "./legacy.ts";
+import { readOnlySqlite, sqliteFiles, stateFiles } from "./legacy.ts";
 import { importSourceState, type SourceScopeState } from "./cursors.ts";
 import { declares, importStop, moduleOwners, OWED_BY_PORT } from "./map.ts";
 import { enqueueRoutineWork } from "../work/index.ts";
@@ -50,7 +50,7 @@ const Result = z.object({
 function snapshot(from: string, to: string, tables: string[] | "all"): void {
   // A JSON state file is staged as it is.
   if (from.endsWith(".json")) return copyFileSync(from, to);
-  const src = new DatabaseSync(from, { readOnly: true });
+  const src = readOnlySqlite(from);
   // A store the module owns whole is copied with its whole schema (indexes, views, triggers), WAL data included.
   if (tables === "all") {
     try {
@@ -180,4 +180,14 @@ export async function importModuleStores(ctx: StepCtx): Promise<Counts> {
     }
   }
   return counts;
+}
+
+/** The module host as the import uses it: each loaded module's declared legacy files, its worker's read-only slot and its op. */
+export function hostImports(host: { registry: { modules: Map<string, { manifest: { legacy_import?: { files: string[] } | undefined } }> }; workers: { legacyFor(module: string): { dir: string; at: string } | undefined; invoke(module: string, op: string, input: unknown, deadlineMs: number): Promise<{ ok: true; value: unknown } | { error: string; why: string }> } }): ModuleImports {
+  return {
+    files: (module) => host.registry.modules.get(module)?.manifest.legacy_import?.files,
+    stage: (module) => host.workers.legacyFor(module),
+    // A module's whole legacy store can take a while to carry.
+    invoke: (module, input) => host.workers.invoke(module, legacyImportOp(module), input, 15 * 60_000),
+  };
 }

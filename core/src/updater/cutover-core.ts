@@ -1,0 +1,347 @@
+// The new core as the cutover drives it on a real host (plan p8 Task 9's `CoreSide`), beside a legacy install that keeps running
+// until the commit point. Before `reopening` it changes nothing legacy owns: no legacy unit, vault path, container or Docker setting.
+// The two installs share the compose project `aidenhq`, so before reopen only `postgres` and `kernel` are ever named (never a bare
+// `up`, `stop` or `down`, never `--remove-orphans`), Docker's daemon.json is left alone (its runsc runtime is legacy's computers'),
+// and the vault is the new core's own (`aidenhq-core-vault*`) without Docker requiring it yet.
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statfsSync, writeSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { type CoreManifest, type UpdaterState } from "./decide.ts";
+import { type Connections } from "./decide-cutover.ts";
+import { HEADER, PROJECT, type Paths, UID } from "./compose.ts";
+import { type Exec, writeWhole } from "./host.ts";
+import type { LegacyHost, LegacyMounts } from "./legacy-host.ts";
+import type { Host } from "./run.ts";
+import type { StateStore } from "./state.ts";
+
+/** The cutover's working paths (the argv contract with the importer). `dir` is root's (the held kernel mounts it read-only at the
+ * same path, so nothing the kernel runs can redirect root's writes there); the vault view is mounted at its own path too. */
+export type CutoverPaths = {
+  /** Working directory: root's; its staged files are handed to the kernel's uid to read. */
+  dir: string;
+  /** The staged legacy root every held-kernel verb reads (`--from`). */
+  staged: string;
+  next: string;
+  /** Staged runner logs, kept across stagings (a file already copied whole is not copied again). */
+  logs: string;
+  /** `<schema>.sql` per legacy `app_*` schema. */
+  ddl: string;
+  connections: string;
+  /** Legacy's vault files, copied into the new (encrypted) vault view for the tail stage, which removes them. */
+  vault: string;
+  /** Legacy's vault in transit, on tmpfs, as legacy's owner archived it. */
+  archive: string;
+};
+/**
+ * The new core as the cutover drives it. Until `reopening` nothing here may change a legacy unit, legacy's vault view or a
+ * legacy container: the two installs share the compose project name, so before reopen only the `postgres` and `kernel`
+ * services are ever named, never a bare `up`, `stop` or `down`.
+ */
+export interface CoreSide {
+  disk(): Promise<{ free: number; total: number }>;
+  /** New-core data is on this host (an install's state.json, or a database a layout started). */
+  installed(): Promise<boolean>;
+  /** The new vault's file, or null. */
+  vaultRead(name: string): Promise<string | null>;
+  /** Written in place, 0600. */
+  vaultWrite(name: string, text: string): Promise<void>;
+  /** Phase 7's install steps up to the release, without Caddy and without a published port: host packages, directories, the
+   * vault, env files, images, Postgres up and `migrate`. The kernel is not started. `mark` is written durably to the core's
+   * data directory before anything that makes `installed()` true, so an interrupted layout is still recognisably this verb's. */
+  layout(release: CoreManifest, mark: string): Promise<void>;
+  /** The mark the layout that made this host's core data wrote, or null. */
+  layoutMark(): Promise<string | null>;
+  /** The kernel started held (it opens only at `open`). */
+  startHeld(release: CoreManifest): Promise<void>;
+  /** `aidenhq <args>` on `release`'s image (the argv contract with the importer): `import --stage-copy` and `import --check` as a
+   * one-shot with legacy mounted read-only, run as the checkout's owner; every other verb in the held kernel's container. The
+   * legacy warehouse is named by `AIDENHQ_LEGACY_WAREHOUSE_URL` in the environment (never argv: it carries a password). Its output,
+   * or a throw naming the verb. */
+  kernel(args: string[], release: CoreManifest): Promise<string>;
+  /** Where the importer reads and writes (`--from`, `--ddl`, `--runner-logs`, `--connections`, `--legacy-vault`). */
+  readonly cutoverPaths: CutoverPaths;
+  /** The operator's connections map, written where the importer reads it (again before each stage: a discard removes it). */
+  connections(map: Connections): Promise<void>;
+  /** A fresh staged copy of what the import reads (`import --stage-copy` as legacy's owner), handed to the kernel's uid and swapped in. */
+  stage(release: CoreManifest): Promise<void>;
+  /** Legacy's vault, as its owner archived it (`archive`), unpacked into the new vault's view for the tail stage; the archive goes. */
+  legacyVault(archive: string): Promise<void>;
+  /** The staged copies removed (and a vault archive an interrupted attempt left). */
+  unstage(): Promise<void>;
+  /** After open: legacy's tailscale or public exposure carried into the new updater's, switched to and verified. */
+  exposure(): Promise<void>;
+  /** Paperclip's dump restored into the scratch schema `cutover_pc` (replaced whole, so a repeat converges). */
+  restorePaperclip(file: string): Promise<void>;
+  /** The held kernel passed its gate (`aidenhq prepared`). */
+  prepared(timeoutMs: number): Promise<void>;
+  /** Every new-core container stopped; data kept for diagnosis. */
+  stop(): Promise<void>;
+  /** Before a retry: the previous attempt's containers and database removed. */
+  discard(): Promise<void>;
+  /** The whole release up (Caddy and the route rendered), as an upgrade's `up`. */
+  route(release: CoreManifest): Promise<void>;
+  open(release: string): Promise<void>;
+  ready(timeoutMs: number): Promise<void>;
+  verifyRoute(): Promise<{ ok: true } | { ok: false; hop: string }>;
+  /** The updater records `release` as the running one (later upgrades need its `from`) and its service starts. */
+  adopt(release: CoreManifest, manifestSha256: string): Promise<void>;
+  /** Where the cutover writes Paperclip's dump. */
+  readonly dumps: string;
+}
+
+
+export function cutoverPaths(paths: Paths): CutoverPaths {
+  const dir = join(paths.data, "cutover");
+  return { dir, staged: join(dir, "legacy"), next: join(dir, "legacy.next"), logs: join(dir, "runner-logs"), ddl: join(dir, "warehouse-ddl"), connections: join(dir, "connections.json"), vault: join(paths.secrets, "cutover-legacy"), archive: join(paths.run, "cutover-vault.tar") };
+}
+
+/** The file in the core's data directory that names the cutover attempt that laid it out. */
+export const LAYOUT_MARK = "cutover-layout";
+const WAREHOUSE_ENV = "AIDENHQ_LEGACY_WAREHOUSE_URL";
+const POLL_MS = 2_000;
+const LEGACY_NETWORK = "legacy_warehouse";
+// The tools a legacy host already has: the cutover installs no package (the host's own pins stay as legacy set them).
+const NEEDED = ["docker", "gocryptfs", "systemd-creds", "runsc", "mountpoint"];
+
+export type CoreSideDeps = {
+  paths: Paths;
+  exec: Exec;
+  /** The release Host (its compose prefix is this install's base file) and the render it writes before anything starts. */
+  host: Pick<Host, "pull" | "migrate" | "prepared" | "ready" | "open" | "up"> & { render(release: CoreManifest): Promise<void>; installProfiles(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean> };
+  setup: { dirs(): void; vault(v: { docker?: boolean }): Promise<unknown>; dockerCaps(): Promise<void>; dockerNeedsVault(): Promise<void>; dropLegacyVaultRequirement(): Promise<void>; unit(bin: string, start: boolean): Promise<void> };
+  /** postgres.env, kernel.env and the vault's generated secrets, except `skip`. */
+  seed(skip: readonly string[]): void;
+  legacy: Pick<LegacyHost, "mounts" | "warehouseAccess">;
+  /** The updater's own state: `adopt` records the release as running there. */
+  store: Pick<StateStore, "write">;
+  stateDir: string;
+  verifyRoute(): Promise<{ ok: true } | { ok: false; hop: string }>;
+  /** Where the updater service runs from. */
+  bin: string;
+  /** The release's updater at `bin`, verified against the manifest's digest (replaced when it differs). */
+  updater(release: CoreManifest): Promise<void>;
+  /** After reopen: legacy's exposure carried into the new updater's, switched to and verified (a throw names the hop). */
+  exposure(): Promise<void>;
+  now?(): Date;
+  sleep?(ms: number): Promise<void>;
+};
+
+export function cutoverCore(d: CoreSideDeps): CoreSide {
+  const { paths, exec: run } = d;
+  const P = cutoverPaths(paths);
+  const composeFile = join(paths.opt, "compose.yaml");
+  const override = join(paths.opt, "compose.cutover.yaml");
+  const compose = ["docker", "compose", "-p", PROJECT, "-f", composeFile];
+  const mark = join(paths.data, LAYOUT_MARK);
+  const now = d.now ?? (() => new Date());
+  const sleep = d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const ok = async (argv: string[], what: string, x: Parameters<Exec>[1] = {}) => {
+    const r = await run(argv, x);
+    if (r.code !== 0) throw new Error(`${what} failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 400)}`);
+    return r;
+  };
+  // `-h`: a symlink planted in the tree is changed itself, never what it points at.
+  const owner = (path: string, uid: number, gid: number) => ok(["chown", "-R", "-h", `${uid}:${gid}`, path], `handing ${path} to ${uid}`);
+  // Only the release's own services, by name: the project also holds legacy's containers.
+  const named = async (verb: string[], what: string) => {
+    if (existsSync(composeFile)) await ok([...compose, ...verb, "postgres", "kernel"], what);
+  };
+
+  /** A verb on the release image with legacy mounted read-only, run as the checkout's owner: no database, no kernel. */
+  async function oneShot(release: CoreManifest, args: string[], o: { rw?: string[]; ro?: string[]; warehouse: boolean }) {
+    const m: LegacyMounts = await d.legacy.mounts();
+    const wh = o.warehouse ? await d.legacy.warehouseAccess() : null;
+    const ro = [m.root, ...(m.data ? [m.data] : []), ...(m.instance ? [m.instance] : []), ...(m.logs ? [m.logs] : []), ...(o.ro ?? [])];
+    const image = release.images.aidenhq;
+    if (!image) throw new Error(`${release.release} pins no kernel image`);
+    const argv = [
+      "docker", "run", "--rm", "--user", `${m.uid}:${m.gid}`, "--network", wh ? wh.network : "none", "--security-opt", "no-new-privileges",
+      ...ro.flatMap((p) => ["-v", `${p}:${p}:ro`]),
+      ...(o.rw ?? []).flatMap((p) => ["-v", `${p}:${p}`]),
+      ...(wh ? ["-e", WAREHOUSE_ENV] : []),
+      image, ...args,
+    ];
+    return (await ok(argv, `aidenhq ${args.slice(0, 2).join(" ")}`, wh ? { env: { [WAREHOUSE_ENV]: wh.url } } : {})).out;
+  }
+
+  const vaultFile = (name: string) => join(paths.secrets, name);
+
+  async function kernel(args: string[], release: CoreManifest): Promise<string> {
+    if (args[0] === "import" && args.includes("--stage-copy")) {
+      const to = args[args.indexOf("--to") + 1] ?? "";
+      const logs = args[args.indexOf("--logs-to") + 1] ?? "";
+      return oneShot(release, args, { rw: [to, logs], warehouse: false });
+    }
+    if (args[0] === "import" && args.includes("--check")) return oneShot(release, args, { ro: [P.connections], warehouse: true });
+    // Reopen step (2): a one-off container from the kernel's own definition, so a resumed reopening works whether or not the kernel
+    // container is up (a crash in the route step can leave it stopped or gone); postgres is started first if it is down.
+    if (args[0] === "accounts") return (await ok([...compose, "run", "--rm", "-T", "kernel", ...args], "aidenhq accounts --live")).out;
+    // The stages and verify read legacy's warehouse; the URL reaches the kernel only through this child's environment.
+    const warehouse = args[0] === "verify" || (args[0] === "import" && args.includes("--stage"));
+    const wh = warehouse ? await d.legacy.warehouseAccess() : null;
+    const r = await ok([...compose, "exec", "-T", ...(wh ? ["-e", WAREHOUSE_ENV] : []), "kernel", "aidenhq", ...args], `aidenhq ${args.slice(0, 2).join(" ")}`, wh ? { env: { [WAREHOUSE_ENV]: wh.url } } : {});
+    return r.out;
+  }
+  const unstage = () => {
+    rmSync(P.dir, { recursive: true, force: true });
+    rmSync(P.vault, { recursive: true, force: true });
+    rmSync(P.archive, { force: true });
+  };
+
+  return {
+    dumps: paths.dumps,
+    cutoverPaths: P,
+
+    // Read only (a dry run calls it): the filesystem of the nearest directory that exists, never one made for the probe.
+    async disk() {
+      let at = paths.data;
+      while (!existsSync(at)) at = dirname(at);
+      const f = statfsSync(at);
+      return { free: f.bavail * f.bsize, total: f.blocks * f.bsize };
+    },
+    // Any new-core data on the host counts, not only a finished install's state.json.
+    async installed() {
+      return existsSync(join(d.stateDir, "state.json")) || existsSync(join(paths.data, "postgres"));
+    },
+    async layoutMark() {
+      return existsSync(mark) ? readFileSync(mark, "utf8").trim() : null;
+    },
+    async vaultRead(name) {
+      return existsSync(vaultFile(name)) ? readFileSync(vaultFile(name), "utf8") : null;
+    },
+    // In place, never a rename: a container that mounted the file keeps reading the same inode.
+    async vaultWrite(name, text) {
+      const fd = openSync(vaultFile(name), "w", 0o600);
+      try {
+        writeSync(fd, text);
+      } finally {
+        closeSync(fd);
+      }
+    },
+
+    async layout(release, attempt) {
+      for (const tool of NEEDED) await ok(["sh", "-c", `command -v ${tool}`], `finding ${tool} (the cutover installs no package: install it first)`);
+      await ok(["docker", "compose", "version"], "finding docker compose");
+      // The mark first: from here on an interrupted layout is recognisably this attempt's.
+      mkdirSync(paths.data, { recursive: true });
+      writeWhole(mark, `${attempt}\n`, 0o600);
+      d.setup.dirs();
+      await d.setup.vault({ docker: false });
+      // `auth_secret` is legacy's, written by the cutover after this step and before the kernel's first start.
+      d.seed(["auth_secret"]);
+      await d.host.installProfiles();
+      await d.host.pull([release.images.postgres, release.images.aidenhq].filter((i): i is string => Boolean(i)));
+      await d.host.render(release);
+      await ok([...compose, "up", "-d", "postgres"], "starting the new core's postgres");
+      for (let i = 0; (await run([...compose, "exec", "-T", "postgres", "pg_isready", "-h", "127.0.0.1"])).code !== 0; i++) {
+        if (i >= 60) throw new Error("the new core's postgres did not accept connections within 2 minutes");
+        await sleep(POLL_MS);
+      }
+      const image = release.images.aidenhq;
+      if (!image) throw new Error(`${release.release} pins no kernel image`);
+      await d.host.migrate(image);
+    },
+
+    // Held: it opens only at `open`. A cutover-only override joins it to legacy's warehouse network for the import and verify,
+    // mounts the staged copies read-only, and names its own database by container name: legacy's warehouse is `postgres` on that
+    // network too.
+    async startHeld() {
+      const wh = await d.legacy.warehouseAccess();
+      const env = readFileSync(join(paths.opt, "kernel.env"), "utf8");
+      const url = /^DATABASE_URL=(.+)$/m.exec(env)?.[1];
+      if (!url || !url.includes("@postgres:")) throw new Error("kernel.env names no DATABASE_URL on the postgres service");
+      const kernelService = { networks: ["internal", LEGACY_NETWORK], environment: { DATABASE_URL: url.replace("@postgres:", `@${PROJECT}-postgres-1:`) }, volumes: [`${P.dir}:${P.dir}:ro`] };
+      const doc = { services: { kernel: kernelService }, networks: { [LEGACY_NETWORK]: { external: true, name: wh.network } } };
+      // It holds the database password, as kernel.env does.
+      writeWhole(override, `${HEADER}${JSON.stringify(doc, null, 2)}\n`, 0o600);
+      await ok([...compose, "-f", override, "up", "-d", "kernel"], "starting the held kernel");
+    },
+
+    kernel,
+
+    async connections(map: Connections) {
+      mkdirSync(P.dir, { recursive: true, mode: 0o755 });
+      writeWhole(P.connections, `${JSON.stringify(map, null, 2)}\n`, 0o644);
+    },
+
+    // A fresh copy of what the import reads, made by the release image as legacy's owner, then handed to the kernel's uid and swapped in.
+    async stage(release) {
+      const m = await d.legacy.mounts();
+      mkdirSync(P.dir, { recursive: true, mode: 0o755 });
+      rmSync(P.next, { recursive: true, force: true });
+      mkdirSync(P.next, { recursive: true, mode: 0o700 });
+      mkdirSync(P.logs, { recursive: true, mode: 0o700 });
+      await owner(P.next, m.uid, m.gid);
+      await owner(P.logs, m.uid, m.gid);
+      await kernel(["import", "--stage-copy", "--from", m.root, "--to", P.next, "--logs-to", P.logs, ...(m.logs ? ["--runner-logs", m.logs] : [])], release);
+      // The kernel reads them; `dir` itself stays root's.
+      for (const p of [P.next, P.logs, P.ddl]) if (existsSync(p)) await owner(p, UID, UID);
+      rmSync(P.staged, { recursive: true, force: true });
+      renameSync(P.next, P.staged);
+    },
+
+    // Legacy's owner archived its vault (`archive`); unpacked into the new vault's view, the archive removed either way.
+    async legacyVault(archive) {
+      try {
+        rmSync(P.vault, { recursive: true, force: true });
+        mkdirSync(P.vault, { recursive: true, mode: 0o700 });
+        await ok(["tar", "-xf", archive, "-C", P.vault, "--no-same-owner"], "unpacking legacy's vault into the new vault");
+      } finally {
+        rmSync(archive, { force: true });
+      }
+    },
+
+    unstage: async () => unstage(),
+
+    // Into a scratch database, its `public` renamed, then that one schema into the core's database in one transaction.
+    async restorePaperclip(file) {
+      const U = '"${POSTGRES_USER:-postgres}"';
+      const DB = '"${POSTGRES_DB:-${POSTGRES_USER:-postgres}}"';
+      const inPg = (script: string, what: string, x: Parameters<Exec>[1] = {}) => ok([...compose, "exec", "-T", "postgres", "bash", "-o", "pipefail", "-c", script], what, x);
+      await inPg(`dropdb -U ${U} --if-exists --force cutover_scratch && createdb -U ${U} cutover_scratch`, "making Paperclip's scratch database");
+      await inPg(`pg_restore -U ${U} -d cutover_scratch --no-owner --no-privileges --exit-on-error`, "restoring Paperclip's dump", { stdinFile: file });
+      await inPg(`psql -U ${U} -d cutover_scratch -v ON_ERROR_STOP=1 -c 'alter schema public rename to cutover_pc'`, "naming Paperclip's schema");
+      // The whole export first, then the replacement in one transaction: a failed export never touches the core's copy.
+      await inPg(
+        `set -e; f=$(mktemp); trap 'rm -f "$f"' EXIT; echo 'drop schema if exists cutover_pc cascade;' > "$f"; pg_dump -U ${U} --no-owner --no-privileges -n cutover_pc cutover_scratch >> "$f"; psql -U ${U} -d ${DB} -v ON_ERROR_STOP=1 -q --single-transaction -f "$f"`,
+        "copying Paperclip's schema into the core",
+      );
+      await inPg(`dropdb -U ${U} --if-exists --force cutover_scratch`, "dropping Paperclip's scratch database");
+    },
+
+    prepared: (ms) => d.host.prepared(ms),
+    stop: () => named(["stop"], "stopping the new core"),
+    async discard() {
+      await named(["rm", "-s", "-f"], "removing the new core's containers");
+      rmSync(join(paths.data, "postgres"), { recursive: true, force: true });
+      rmSync(override, { force: true });
+      unstage();
+      rmSync(mark, { force: true });
+    },
+
+    // After the commit point: Docker's settings (runsc, caps), Docker requiring the new vault, then the whole release from the base
+    // file (which also recreates the kernel without the cutover override and removes legacy's stopped containers of the project).
+    async route(release) {
+      await d.setup.dockerCaps();
+      const runsc = (await ok(["sh", "-c", "command -v runsc"], "finding runsc")).out.trim();
+      await d.host.applyDaemonConfig(runsc);
+      await d.setup.dockerNeedsVault();
+      await d.setup.dropLegacyVaultRequirement();
+      rmSync(override, { force: true });
+      await d.host.up(release);
+    },
+    // Once open (its route verifies only against a ready kernel): the owner's tailnet or public board carried over.
+    exposure: () => d.exposure(),
+    open: (release) => d.host.open(release),
+    ready: (ms) => d.host.ready(ms),
+    verifyRoute: () => d.verifyRoute(),
+
+    async adopt(release, manifestSha256) {
+      const at = now().toISOString();
+      const state: UpdaterState = { phase: "good", settled: true, to: release, from: null, origin: "cli", manifestSha256, attempt: at, force: false, dumpDue: false, dumped: false, replaced: false, why: null, at };
+      // The service runs the release's own updater, checked against its digest, never whichever binary ran the cutover.
+      await d.updater(release);
+      await d.store.write(state);
+      await d.setup.unit(d.bin, true);
+    },
+  };
+}

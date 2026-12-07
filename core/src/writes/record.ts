@@ -22,7 +22,8 @@ export type WriteDeps = {
   gate?: SendGate;
   ports?: ToolPorts;
   // Kernel-composed receipts that may be written with no attempt (a tool on any connection when `connection` is absent).
-  systemTools?: readonly { connection?: string; tool: string }[];
+  // Read at each write: a module turned on live brings its channel's tools.
+  systemTools?: () => readonly { connection?: string; tool: string }[];
   authorize(tx: Tx, ref: AttemptRef, call: { connection: string; tool: string }): Promise<Authorized | Refused>;
   // A module's own call outside an attempt, as its `calls.as` agent (E8).
   authorizeAgent?(tx: Tx, ws: WorkspaceId, by: { module: string; agent: string }, call: { connection: string; tool: string }, authority: Authority): Promise<Authorized | Refused>;
@@ -813,7 +814,7 @@ export function createWrites(d: WriteDeps) {
   // settles a claim left `sending` at once (the executor's status, else unknown) instead of waiting for it to be abandoned.
   function systemWrite(ws: WorkspaceId, w: ToolCall & { run: string; name: string; claim?: string }): Promise<ToolResult> {
     const call = { connection: w.connection, tool: w.tool, args: w.args };
-    const allowed = (d.systemTools ?? []).some((t) => t.tool === w.tool && (t.connection === undefined || t.connection === w.connection));
+    const allowed = (d.systemTools?.() ?? []).some((t) => t.tool === w.tool && (t.connection === undefined || t.connection === w.connection));
     return unattended(ws, { kind: "system", run: w.run }, sha256(`system:${w.run}:${w.name}`), call, async () =>
       allowed ? undefined : refuse("not_allowed", `${w.connection} ${w.tool} is not a kernel receipt`),
       w.claim ?? null,

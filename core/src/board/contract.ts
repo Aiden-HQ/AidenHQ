@@ -27,6 +27,9 @@ export const DecisionDecide = z.object({ digest: z.string(), decision: z.enum(["
 // kernel's own for that decision.
 export const DeviceDecision = DecisionDecide.extend({ shown: z.string().max(8_000).optional() });
 export const Decided = z.object({ id: z.string(), state: z.enum(["approved", "rejected"]) });
+// The consent page's client: the name the app registered under (the app's own claim), null when it registered none.
+export const ConsentClientQuery = z.object({ client_id: z.string().min(1).max(2048) });
+export const ConsentClient = z.object({ name: z.string().nullable() });
 export const ConsentInput = z.object({ accept: z.boolean(), oauth_query: z.string() });
 // Enrolment: an account's first authenticator, before its first sign-in. Refused once one is confirmed.
 export const EnrollInput = Credentials;
@@ -65,6 +68,8 @@ export const TaskPlan = z.object({
 });
 // The values `plan` replaced: Undo is one more plan with them.
 export const Planned = z.object({ undo: z.object({ bucket: Bucket.nullable(), planOn: z.string().nullable(), rank: z.number().nullable(), labels: z.array(z.string()), priority: Priority, since: z.string().nullable() }) });
+/** A reassignment's Undo: who held the task (an agent's id, or `me`) and, for a task that was the owner's, the placement the hand-over cleared. */
+export const Assigned = z.object({ ok: z.literal(true), undo: z.object({ to: z.string(), plan: Planned.shape.undo.nullable() }) });
 export const TaskMerge = z.object({ into: z.uuid() });
 
 // --- Home (Task 7) ---
@@ -630,8 +635,10 @@ export const ModelCatalog = z.object({
 export const MarketplaceRow = z.object({ name: z.string(), url: z.string(), sha: z.string(), rev: z.number(), usedBy: z.array(z.string()) });
 export const Marketplaces = z.object({ marketplaces: z.array(MarketplaceRow) });
 /** A branch, tag or commit of a marketplace's repository (default: its default branch), resolved to the commit it names now. */
-export const MarketplaceResolve = z.object({ url: z.string().max(300), ref: z.string().regex(/^[\w][\w./-]{0,199}$/).default("HEAD") });
-export const MarketplaceResolved = z.object({ sha: z.string(), date: z.string() });
+/** `name`: the marketplace being added, so the answer carries that name's revision (a name removed earlier keeps its revision, and an add must base on it). */
+export const MarketplaceResolve = z.object({ url: z.string().max(300), ref: z.string().regex(/^[\w][\w./-]{0,199}$/).default("HEAD"), name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/).optional() });
+/** `rev`: the named marketplace's revision now (0 without a name or a history): the `base` of the save that adds it. */
+export const MarketplaceResolved = z.object({ sha: z.string(), date: z.string(), rev: z.number() });
 
 export const Ok = z.object({ ok: z.literal(true) });
 /** A disconnect: `revoked` is whether the vendor took the revoke (absent when it has no revocation endpoint); the disconnect stands either way. */

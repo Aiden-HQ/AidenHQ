@@ -343,7 +343,7 @@ function fakeSources() {
       log.push(`resync:${sub}`);
       return undefined;
     },
-    async replay(_tx, _ws, sub, position) {
+    async replay(_ws, sub, position) {
       log.push(`replay:${sub}:${position}`);
       hits.push({ outcome: "replayed", at: new Date().toISOString(), scope: null, subscription: sub, position: String(position), detail: null, resolved: true });
       return undefined;
