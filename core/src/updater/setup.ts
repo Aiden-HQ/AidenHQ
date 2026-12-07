@@ -8,6 +8,7 @@ import { mergeCaps } from "./daemon.ts";
 import { Paths, UID } from "./compose.ts";
 import { type Exec } from "./host.ts";
 import pins from "./host-pins.json" with { type: "json" };
+import kernelUpdatesScript from "./kernel-updates.sh" with { type: "text" };
 
 const PIN_KEYS = ["docker", "tailscale", "gvisor"] as const;
 /** The new core's vault unit. Every name it writes is its own (`aidenhq-core-vault*`), never legacy's `aidenhq-vault*`: a cutover lays
@@ -52,6 +53,38 @@ RestartSec=5
 WantedBy=multi-user.target
 `;
 
+// Kernel packages from the distro's -updates pocket, daily, and the kernels they supersede pruned (kernel-updates.sh, a copy of
+// legacy's ops/vm one, says why a timer and not unattended-upgrades). Reboots stay manual.
+const KERNEL_UPDATES_SERVICE = (script: string) => `[Unit]
+Description=AidenHQ kernel updates: installed linux* packages from the distro's -updates pocket, then prune superseded kernels
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash ${script}
+# apt lists, a kernel image's unpack and the initramfs rebuild take minutes; systemd's 90 s default would kill it mid-run.
+TimeoutStartSec=45min
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Nice=10
+IOSchedulingClass=idle
+`;
+const KERNEL_UPDATES_TIMER = `[Unit]
+Description=AidenHQ kernel updates once a day (installed linux* packages from -updates, superseded kernels pruned)
+
+[Timer]
+OnCalendar=*-*-* 04:30
+RandomizedDelaySec=20min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+`;
+/** The linux* lifts for the host's own base, -updates and -security pockets (990: over another repo's 500, below a downgrade's 1000),
+ * written as legacy's setup writes them. Ubuntu's pockets differ by Suite (a=), Debian's by Codename (n=). */
+const kernelPins = (distro: string, codename: string) =>
+  ["", "-updates", "-security"].map((p) => `Package: linux*\nPin: release o=${distro},${distro === "ubuntu" ? "a" : "n"}=${codename}${p}\nPin-Priority: 990\n\n`).join("");
+
 class SkipInit extends Error {}
 const releases: Record<string, { distro: string; apt: Record<string, string>; base?: Record<string, string> }> = pins.releases;
 export type Setup = ReturnType<typeof hostSetup>;
@@ -68,6 +101,13 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
     return r;
   };
   const apt = (...args: string[]) => ok(["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-y", ...args], `apt-get ${args[0] ?? ""}`);
+  // needrestart restarts services after a library upgrade (an unattended one included): the vault's gocryptfs links OpenSSL and
+  // Docker requires the vault, so a restart would end every container; a user's systemd manager is never restarted either.
+  // Written before setup's first apt call and again with the vault (a cutover runs no package step).
+  const noRestarts = () => {
+    mkdirSync(join(roots.etc, "needrestart", "conf.d"), { recursive: true });
+    writeFileSync(join(roots.etc, "needrestart", "conf.d", "50-aidenhq-core.conf"), "$nrconf{override_rc}{qr(^aidenhq-core-vault)} = 0;\n$nrconf{override_rc}{qr(^user@)} = 0;\n");
+  };
   // Docker requires the vault: no container starts without its secrets.
   const dockerNeedsVault = async () => {
     mkdirSync(join(unitDir, "docker.service.d"), { recursive: true });
@@ -121,6 +161,7 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
       if (!rel) throw new Error(`no pins for ${cn}`);
       const repo = (k: keyof typeof pins.repos) => pins.repos[k].replace("{distro}", rel.distro).replace("{codename}", cn);
       mkdirSync(paths.opt, { recursive: true });
+      noRestarts();
       await apt("update");
       // The base tools at the exact versions the archive offered when they were pinned (host-pins.json), like Docker and runsc below.
       if (!rel.base) throw new Error(`no base package pins for ${cn}`);
@@ -139,8 +180,32 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
       const exact = [...Object.entries(rel.apt).map(([k, v]) => `${k}=${v}`), `runsc=${pins.apt.runsc}`, ...(o.tailscale !== false ? [`tailscale=${pins.apt.tailscale}`] : [])];
       await apt("install", "--allow-downgrades", "--allow-change-held-packages", ...exact);
       await ok(["apt-mark", "hold", ...Object.keys(rel.apt), "runsc", ...(o.tailscale !== false ? ["tailscale"] : [])], "holding the pinned packages");
+      await this.autoUpdates(rel.distro, cn);
       const which = await ok(["sh", "-c", "command -v runsc"], "finding runsc");
       return which.out.trim();
+    },
+
+    /** Security updates install by themselves (unattended-upgrades; the held pins stay held) and kernels from -updates through
+     * the daily timer; the host never reboots on its own: the owner reboots when /var/run/reboot-required exists. */
+    async autoUpdates(distro: string, codename: string): Promise<void> {
+      const apt = join(roots.etc, "apt");
+      mkdirSync(join(apt, "apt.conf.d"), { recursive: true });
+      mkdirSync(join(apt, "preferences.d"), { recursive: true });
+      writeFileSync(join(apt, "apt.conf.d", "20auto-upgrades"), 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n');
+      writeFileSync(join(apt, "apt.conf.d", "52aidenhq-unattended"), 'Unattended-Upgrade::Automatic-Reboot "false";\n');
+      const pinsText = kernelPins(distro, codename);
+      writeFileSync(join(apt, "preferences.d", "52aidenhq-kernel-updates"), pinsText);
+      // The timer's own view: the same lifts, then every other origin's linux* at -1 (after them: apt takes the first match).
+      writeFileSync(join(apt, "aidenhq-kernel-updates.preferences"), `${pinsText}Package: linux*\nPin: release *\nPin-Priority: -1\n`);
+      const script = join(paths.opt, "kernel-updates.sh");
+      mkdirSync(paths.opt, { recursive: true });
+      writeFileSync(script, kernelUpdatesScript, { mode: 0o755 });
+      chmodSync(script, 0o755);
+      mkdirSync(unitDir, { recursive: true });
+      writeFileSync(join(unitDir, "aidenhq-kernel-updates.service"), KERNEL_UPDATES_SERVICE(script));
+      writeFileSync(join(unitDir, "aidenhq-kernel-updates.timer"), KERNEL_UPDATES_TIMER);
+      await ok(["systemctl", "daemon-reload"], "reloading systemd");
+      await ok(["systemctl", "enable", "--now", "apt-daily.timer", "apt-daily-upgrade.timer", "unattended-upgrades.service", "aidenhq-kernel-updates.timer"], "enabling automatic updates");
     },
 
     /** Docker's host-wide caps where daemon.json has none; reloaded, never restarted under running containers. */
@@ -202,6 +267,7 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
         rmSync(tmp, { recursive: true, force: true });
       }
       mkdirSync(paths.secrets, { recursive: true, mode: 0o700 });
+      noRestarts();
       mkdirSync(unitDir, { recursive: true });
       writeFileSync(join(unitDir, VAULT_SERVICE), VAULT_UNIT(paths, sealed));
       if (v.docker !== false) await dockerNeedsVault();

@@ -25,7 +25,10 @@ if has '^core/'; then
   else
     snap=$(mktemp -d) || exit 1
     git ls-files -z core | git checkout-index -z --stdin --prefix="$snap/"
-    ln -s "$PWD/core/node_modules" "$snap/core/node_modules"
+    # every workspace member's own node_modules too (bun's isolated linker keeps a member's deps there: sdk's canonicalize)
+    find core -name node_modules -type d -prune | while IFS= read -r d; do
+      [ -d "$snap/$(dirname "$d")" ] && ln -s "$PWD/$d" "$snap/$d"
+    done
     (cd "$snap/core" && bun run --silent check) || status=1
     export DATABASE_URL=${DATABASE_URL:-postgres://postgres:postgres@127.0.0.1:54318/postgres}
     if bun -e 'const u = new URL(process.env.DATABASE_URL); await Bun.connect({ hostname: u.hostname, port: Number(u.port || 5432), socket: { data() {}, open(s) { s.end(); } } });' 2>/dev/null; then
