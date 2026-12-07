@@ -1,0 +1,75 @@
+// Records a vendor tape for a ported source that reads through its connection's tools, from the LIVE legacy instance's
+// connection: the source runs here, through the real runner, and each tool read goes over ssh to scripts/legacy-read-relay.mjs on
+// the legacy server, which sends it through the legacy kernel's proxy as the legacy module that already makes that read. Only a
+// tool the connection tags `read` is sent; the credential stays on the server. The tape (real message text) stays outside every
+// repo, beside a `.json` that holds its clock and a text-free summary of what the run wrote, which the replay must equal.
+//
+//   DATABASE_URL=<scratch pg> bun scripts/record-legacy-tape.ts --module linear [--days 7] [--max 1000]
+//
+// AIDENHQ_LEGACY_SSH (default `ssh -i ~/.ssh/aidenhq-ex44 mudit@95.216.21.102`) names the legacy server.
+import type { SourceImpl } from "@aidenhq/core-sdk";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { parseArgs } from "node:util";
+import { parse } from "yaml";
+import { z } from "zod";
+import { openTape, withToolTape, type ToolRead } from "../src/sources/index.ts";
+import { tapeRun, type Meta } from "../test/fixtures/vendor-tapes.ts";
+
+const { values } = parseArgs({ options: { module: { type: "string" }, days: { type: "string", default: "7" }, max: { type: "string", default: "1000" }, out: { type: "string" } } });
+const module = values.module;
+if (!module) {
+  console.error("usage: bun scripts/record-legacy-tape.ts --module <m> [--days <history days>] [--max <reads>] [--out <dir>]");
+  process.exit(2);
+}
+const dir = new URL(`../modules/${module}/`, import.meta.url).pathname;
+const manifest = z.object({ sources: z.record(z.string(), z.object({ connection: z.string() })) }).parse(parse(readFileSync(join(dir, "manifest.yaml"), "utf8")));
+const connection = manifest.sources[module]?.connection;
+if (!connection) throw new Error(`module ${module} declares no source ${module}`);
+const impl = z.custom<(now: () => Date) => SourceImpl>((v) => typeof v === "function").parse((await import(join(dir, "src/source.ts")))[module]);
+
+const at = new Date();
+const out = join(values.out ?? join(homedir(), "Development/Aiden/.private/core-rebuild-fixtures/tapes", module), `${at.toISOString().replaceAll(":", "-")}.tools.ndjson.gz`);
+if (existsSync(out)) throw new Error(`${out} exists`);
+
+// The relay, sent to the server as its program text: nothing is installed or written there.
+const relay = readFileSync(new URL("./legacy-read-relay.mjs", import.meta.url), "utf8");
+const ssh = (process.env.AIDENHQ_LEGACY_SSH ?? `ssh -i ${homedir()}/.ssh/aidenhq-ex44 mudit@95.216.21.102`).split(" ");
+const proc = Bun.spawn([...ssh, `node --input-type=module -e "$(echo ${Buffer.from(relay).toString("base64")} | base64 -d)" ${Number(values.max)}`], { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
+const waiting = new Map<number, (answer: unknown) => void>();
+void (async () => {
+  let held = "";
+  for await (const chunk of proc.stdout.pipeThrough(new TextDecoderStream())) {
+    const lines = (held + chunk).split("\n");
+    held = lines.pop() ?? "";
+    for (const l of lines.filter((x) => x.trim())) {
+      const m = z.object({ id: z.number(), answer: z.unknown() }).parse(JSON.parse(l));
+      waiting.get(m.id)?.(m.answer);
+      waiting.delete(m.id);
+    }
+  }
+})();
+let ids = 0;
+let reads = 0;
+const live: ToolRead = (c, tool, args) =>
+  new Promise((resolve) => {
+    const id = ++ids;
+    reads++;
+    waiting.set(id, resolve);
+    proc.stdin.write(`${JSON.stringify({ id, connection: c, tool, args })}\n`);
+  });
+
+const tape = openTape({ record: out });
+const historyDays = Number(values.days);
+try {
+  const summary = await tapeRun({ module, connection, impl, tools: withToolTape(live, tape), at, historyDays });
+  tape.close();
+  const meta: Meta = { module, connection, at: at.toISOString(), historyDays, summary };
+  writeFileSync(`${out}.json`, JSON.stringify(meta, null, 2), { mode: 0o600, flag: "wx" });
+  // Aggregates only: the tape and its meta stay in the private folder.
+  console.log(JSON.stringify({ tape: out, reads, tables: Object.fromEntries(Object.entries(summary.tables).map(([k, v]) => [k, v.rows])), events: summary.events.count, scopes: summary.scopes.map((s) => `${s.scope}:${s.state}${s.last_error ? " FAILED" : ""}`) }));
+} finally {
+  proc.stdin.end();
+  proc.kill();
+}

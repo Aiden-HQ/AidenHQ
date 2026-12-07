@@ -1,0 +1,74 @@
+import type { SourceImpl } from "@aidenhq/core-sdk";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { z } from "zod";
+import { openTape, withToolTape, type ToolRead } from "../../src/sources/index.ts";
+import { sourceWorld } from "./source-world.ts";
+
+// A ported source run on its vendor's REAL answers, read through the legacy instance's connection
+// (scripts/record-legacy-tape.ts) and replayed from the private tape folder ($AIDENHQ_VENDOR_TAPES/<module>/). A run is the same
+// in both: connect, every scope's first passes, then one later live pass. What it wrote is summed up without its text (counts
+// and digests of the keys and event ids), so a replay is checked against the recording without the repo holding real data.
+
+const TAPES = process.env.AIDENHQ_VENDOR_TAPES;
+const MIN = 60_000;
+
+const Summary = z.object({
+  tables: z.record(z.string(), z.object({ rows: z.number(), keys: z.string() })),
+  events: z.object({ count: z.number(), distinct: z.number(), ids: z.string() }),
+  // Per scope: its state, whether its live cursor is set, and the error its last pass left.
+  scopes: z.array(z.object({ scope: z.string(), state: z.string(), live: z.boolean(), last_error: z.string().nullable() })),
+});
+type Summary = z.infer<typeof Summary>;
+const Meta = z.object({ module: z.string(), connection: z.string(), at: z.string(), historyDays: z.number(), summary: Summary });
+export type Meta = z.infer<typeof Meta>;
+
+const digest = (xs: string[]) => createHash("sha256").update([...xs].sort().join("\n")).digest("hex").slice(0, 16);
+
+// The source with its history window cut to `days`: a tape covers a small window, and its replay asks for the same one.
+const windowed = (impl: (now: () => Date) => SourceImpl, days: number) => (now: () => Date) => {
+  const s = impl(now);
+  return { ...s, decl: { ...s.decl, historyDays: Math.min(s.decl.historyDays, days) } };
+};
+
+export async function tapeRun(o: { module: string; connection: string; impl: (now: () => Date) => SourceImpl; tools: ToolRead; at: Date; historyDays: number }): Promise<Summary> {
+  const impl = windowed(o.impl, o.historyDays);
+  const w = await sourceWorld({ module: o.module, connection: o.connection, impl, tools: o.tools, at: o.at, pin: true, bulk: true });
+  try {
+    const failed = await w.connect();
+    if (failed) throw new Error(`connect: ${failed.why}`);
+    await w.settle({ failures: true });
+    await w.advance(5 * MIN, { failures: true });
+    const tables: Summary["tables"] = {};
+    for (const t of impl(w.now).decl.tables) {
+      const rows = await w.rows(t.name);
+      tables[t.name] = { rows: rows.length, keys: digest(rows.map((r) => JSON.stringify(t.key.map((k) => r[k])))) };
+    }
+    const ids = (await w.events()).map((e) => String(e.source_id));
+    const scopes = (await w.w.q("select scope, state, live is not null as live, last_error from core.source_scopes order by scope")).map((s) => ({ scope: String(s.scope), state: String(s.state), live: s.live === true, last_error: s.last_error === null ? null : String(s.last_error) }));
+    return { tables, events: { count: ids.length, distinct: new Set(ids).size, ids: digest(ids) }, scopes };
+  } finally {
+    await w.close();
+  }
+}
+
+// The recorded tapes of one module: each `<instant>.tools.ndjson.gz` with its `.json` meta beside it.
+export function tapesOf(module: string): { tape: string; meta: Meta }[] {
+  if (!TAPES) return [];
+  const dir = join(TAPES, module);
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((f) => f.endsWith(".tools.ndjson.gz") && existsSync(join(dir, `${f}.json`)))
+    .map((f) => ({ tape: join(dir, f), meta: Meta.parse(JSON.parse(readFileSync(join(dir, `${f}.json`), "utf8"))) }));
+}
+
+// Replays one tape: no vendor call leaves, an unrecorded read fails naming it.
+export async function replayTape(t: { tape: string; meta: Meta }, impl: (now: () => Date) => SourceImpl) {
+  const tape = openTape({ replay: t.tape });
+  const none: ToolRead = async (_c, tool) => {
+    throw new Error(`a replay makes no live read (${tool})`);
+  };
+  const summary = await tapeRun({ module: t.meta.module, connection: t.meta.connection, impl, tools: withToolTape(none, tape), at: new Date(t.meta.at), historyDays: t.meta.historyDays });
+  return { summary, unused: tape.unused() };
+}

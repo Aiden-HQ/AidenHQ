@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import type { Output } from "./compare-mappers.ts";
 import { diffLegacy, EMPTY } from "./golden.ts";
 import { sourceWorld, type SourceWorld, type Vendor } from "./source-world.ts";
+import { replayTape, tapesOf } from "./vendor-tapes.ts";
 
 // The tests every ported source meets (plan phase 4, Tasks 8-13): its relations match the legacy DDL's, a scripted
 // scenario gives the rows and events legacy wrote, a repeat changes nothing, and a vendor failure mid-run leaves no gap.
@@ -67,4 +68,16 @@ export function portSuite<V extends { answer(tool: string, args: Record<string, 
       { wrap: (vendor) => (tool, args) => (++calls === 7 ? (() => { throw new Error("the vendor connection dropped"); })() : vendor(tool, args)) },
     );
   }, 120_000);
+  // The vendor's real answers, when this module's private tapes are here ($AIDENHQ_VENDOR_TAPES/<module>): each replays to what
+  // its recording wrote, every pass ends clean (a shape the mapper can't read fails it) and every recorded read is asked for.
+  const tapes = tapesOf(s.module);
+  test.skipIf(tapes.length === 0)(`replays ${s.module}'s recorded vendor tapes`, async () => {
+    for (const t of tapes) {
+      const r = await replayTape(t, s.impl);
+      expect(r.summary.scopes.filter((x) => x.last_error !== null || x.state !== "live" || !x.live)).toEqual([]);
+      expect(r.summary.events.distinct).toBe(r.summary.events.count);
+      expect(r.unused).toEqual([]);
+      expect(r.summary).toEqual(t.meta.summary);
+    }
+  }, 300_000);
 }

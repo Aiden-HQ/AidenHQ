@@ -2,7 +2,7 @@ import type { HostApi, HttpRequest, HttpResponse, SourceImpl } from "@aidenhq/co
 import { CallId, sourceOps } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { WorkspaceId } from "../../src/kinds/index.ts";
-import { openTape, sourceReader, validateDecl, withTape, type SourceCalls } from "../../src/sources/index.ts";
+import { openTape, sourceReader, validateDecl, withTape, type SourceCalls, type ToolRead } from "../../src/sources/index.ts";
 import { world, type World } from "../fixture.ts";
 import { memVault } from "../sources-fixture.ts";
 import { until } from "../until.ts";
@@ -40,6 +40,8 @@ export async function sourceWorld(o: {
   connection: string;
   impl: (now: () => Date) => SourceImpl;
   vendor?: Vendor;
+  // The connection's whole answer to each tool read (`tools.call`), in place of `vendor`'s: a vendor tape, recording or replaying.
+  tools?: ToolRead;
   // A source that reads vendor REST through the module's `http.fetch` (a recorded tape), not through its connection's tools.
   http?: (req: HttpRequest) => Promise<HttpResponse>;
   at: Date;
@@ -81,6 +83,7 @@ export async function sourceWorld(o: {
         const a = typeof args === "object" && args !== null ? Object.fromEntries(Object.entries(args)) : {};
         requests.push({ tool, args: a });
         if (process.env.TRACE && requests.length < 80) console.error(requests.length, tool, JSON.stringify(a).slice(0, 160));
+        if (o.tools) return o.tools(connection, tool, a);
         try {
           return { kind: "ok", result: (o.vendor ?? unavailable("a vendor tool"))(tool, a) };
         } catch (err) {
