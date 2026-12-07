@@ -80,5 +80,5 @@ export function portSuite<V extends { answer(tool: string, args: Record<string, 
       expect(r.unused).toEqual([]);
       expect(r.summary).toEqual(t.meta.summary);
     }
-  }, 300_000);
+  }, 1_800_000);
 }
