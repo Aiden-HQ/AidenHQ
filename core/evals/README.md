@@ -34,9 +34,12 @@ replay in parallel (`--concurrency`, default 4); Intake replays its window in or
   recorded it last at or before the case (another batch's read of that chat, Intake's rules); a read with no arguments
   (a source's state) falls back to the first one after. Anything else is `not_recorded` and marks the case `tape_miss`.
   A write is recorded as an outcome and never sent. Core tools run for real.
-- The tools offered are those the agent was seen to call anywhere in the store, with the module's declared schema when
-  one exists, else a schema inferred from the shape most recorded calls used; plus the core tools the agent's module
-  grants it (`fleet_status`, `change_settings`, …) and the ones its tapes map to (`self_change`). A tool name's verb
+- The tools offered are the ones the agent's module grants it in its manifest, as in the core: each that the agent was
+  seen to call anywhere in the store, with the module's declared schema when one exists, else a schema inferred from the
+  shape most recorded calls used, and each declared one the store never saw; plus the core tools the module grants
+  (`fleet_status`, `change_settings`, …) and the ones its tapes map to (`self_change`). A tool the legacy agent used that
+  its module no longer grants (a retired connection, `gh` for the chief of staff) is not offered: the case still runs and
+  is judged, so the gap shows in the verdict. A tool name's verb
   decides read or write until phase 3a's manifests carry access tags.
 - The legacy-to-core mapping is one table, `tool-map.ts`. `paperclip_tasks` calls map to the core task tools (`task_cancel`
   to `task_close`; `fleet_status`, `fleet_catalog`, `task_approvals`, `task_schedule`, `task_update`, `task_stale`,

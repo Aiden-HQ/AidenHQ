@@ -4,11 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildCases, parsePrompt, readStore, vocabulary, type EvalCase } from "../../evals/cases.ts";
 import { textFree } from "../../evals/report.ts";
-import { agentCoreTools, moduleTools } from "../../evals/schemas.ts";
+import { agentGrants, moduleTools, offeredTools } from "../../evals/schemas.ts";
 import { evalModels, runEval } from "../../evals/run.ts";
 import { effectHolds, intakeReferences, scoreIntake, type ItemRef } from "../../evals/score.ts";
 import { evalDatabases, replayAiden, replayIntake, type IntakeReplay } from "../../evals/tape.ts";
-import { action, coverage, effectful, toolMap } from "../../evals/tool-map.ts";
+import { action, coverage, effectful, toolMap, writes } from "../../evals/tool-map.ts";
 import { OPENROUTER_PICKS } from "../../src/models/index.ts";
 import { answer, fakeServer, fnCall, type Reply } from "../fake-openrouter.ts";
 
@@ -142,7 +142,8 @@ const models = { data: Object.values(OPENROUTER_PICKS).map((p) => ({ id: p.model
 test("recorded tasks replay on the new loop and score with counts only", async () => {
   const or = fakeServer({ models, route: (_h, body) => script(body) });
   try {
-    const base = { from: "2030-01-01", to: "2030-01-05", files, adminUrl, key: "eval-key", upstream: or.url, cacheDir: cache, skills: new Map(), concurrency: 2, allowSmall: true };
+    // The invented agents' tools are the store's own: no module grant narrows them.
+    const base = { from: "2030-01-01", to: "2030-01-05", files, adminUrl, key: "eval-key", upstream: or.url, cacheDir: cache, skills: new Map(), concurrency: 2, allowSmall: true, grants: undefined };
     const [intake] = await runEval({ ...base, workload: "intake" });
     const [aiden] = await runEval({ ...base, workload: "aiden" });
     if (!intake || !aiden) throw new Error("no report");
@@ -395,7 +396,16 @@ test("the modules' declared tools carry their real schemas", async () => {
   const decide = JSON.stringify(declared.get("intake.intake_decide")?.schema);
   expect(decide).toContain('"outcome"');
   expect(decide).toContain('"minItems"');
-  expect(agentCoreTools(new URL("../../modules/", import.meta.url).pathname, "chief-of-staff")).toContain("fleet_status");
+  const grants = agentGrants(new URL("../../modules/", import.meta.url).pathname, "chief-of-staff");
+  expect(grants?.get("core")).toContain("fleet_status");
+  // Offered: what the module still grants (by name, or `read` for a read), plus its declared tools the store never saw.
+  const seen = new Map([["glean.search", [{ query: "q" }]], ["fleet_steward.flow_report", [{}]], ["github_official.pull_request_read", []]]);
+  const offered = offeredTools(seen, grants, declared, writes);
+  expect(offered.has("fleet_steward.flow_report")).toBe(false);
+  expect(offered.has("github_official.pull_request_read")).toBe(false);
+  expect(offered.get("glean.search")).toEqual([{ query: "q" }]);
+  expect(offered.has("github.github_product_issue")).toBe(true);
+  expect(offeredTools(seen, undefined, declared, writes)).toEqual(seen);
 });
 
 test("an Intake batch is read inline, a state read is served from the store, and a resized read matches", async () => {

@@ -31,16 +31,37 @@ export async function moduleTools(modulesDir: string): Promise<Map<string, Modul
 }
 
 const AgentConnections = z.looseObject({ agents: z.record(z.string(), z.looseObject({ connections: z.record(z.string(), z.unknown()).optional() })).optional() });
+const Grant = z.union([z.enum(["read", "write"]), z.array(z.string())]);
+export type Grant = z.infer<typeof Grant>;
 
-/** The core tools an agent's module grants it (`connections: core:` or `core?:`), as its manifest names them: the replay offers it the same. */
-export function agentCoreTools(modulesDir: string, agent: string): string[] {
+/** The connections an agent's module grants it (`<connection>[?]: read | write | [tools]`), or undefined when no module defines the agent. */
+export function agentGrants(modulesDir: string, agent: string): Map<string, Grant> | undefined {
   for (const m of readdirSync(modulesDir)) {
     const manifest = join(modulesDir, m, "manifest.yaml");
     if (!existsSync(manifest)) continue;
-    const parsed = AgentConnections.safeParse(parse(readFileSync(manifest, "utf8")));
-    const connections = parsed.data?.agents?.[agent]?.connections;
+    const connections = AgentConnections.safeParse(parse(readFileSync(manifest, "utf8"))).data?.agents?.[agent]?.connections;
     if (!connections) continue;
-    return z.array(z.string()).catch([]).parse(connections["core"] ?? connections["core?"]);
+    return new Map(Object.entries(connections).flatMap(([name, g]) => {
+      const grant = Grant.safeParse(g);
+      return grant.success ? [[name.replace(/\?$/, ""), grant.data] as const] : [];
+    }));
   }
-  return [];
+  return undefined;
+}
+
+/**
+ * The tools a replay offers: those the agent was seen to call that its module still grants it, plus the declared ones it
+ * grants that the store never saw. A tool its module no longer grants (a retired connection) is not offered, as in the core.
+ */
+export function offeredTools(seen: ReadonlyMap<string, unknown[]>, grants: ReadonlyMap<string, Grant> | undefined, declared: ReadonlyMap<string, ModuleTool>, writes: (tool: string) => boolean): Map<string, unknown[]> {
+  if (!grants) return new Map(seen);
+  const granted = (name: string) => {
+    const dot = name.indexOf(".");
+    const g = grants.get(name.slice(0, dot));
+    const tool = name.slice(dot + 1);
+    return g === "write" || (g === "read" && !writes(tool)) || (Array.isArray(g) && g.includes(tool));
+  };
+  const out = new Map([...seen].filter(([name]) => name.slice(0, name.indexOf(".")) !== "core" && granted(name)));
+  for (const name of declared.keys()) if (!out.has(name) && granted(name)) out.set(name, []);
+  return out;
 }
