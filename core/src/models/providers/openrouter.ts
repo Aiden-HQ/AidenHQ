@@ -10,6 +10,9 @@ export const OPENROUTER_KEY = "openrouter_key";
 export const IGNORED_UPSTREAMS = ["sail-research"] as const;
 /** The one OpenRouter routing every call carries: zero data retention, and never an ignored upstream. */
 export const ZDR_ROUTING: Readonly<{ zdr: true; ignore: readonly string[] }> = Object.freeze({ zdr: true, ignore: Object.freeze([...IGNORED_UPSTREAMS]) });
+// OpenRouter's hosted search (its `openrouter:web_search` server tool, billed per search on the generation), on Exa, a
+// few results and at most two searches a call, so one `web.search` stays a few cents.
+export const OPENROUTER_WEB_SEARCH = Object.freeze({ type: "openrouter:web_search", parameters: Object.freeze({ engine: "exa", max_results: 5, max_uses: 2 }) });
 export const OPENROUTER_PICKS: Picks = {
   default: { model: "~deepseek/deepseek-flash-latest", effort: "high" },
   checker: { model: "~openai/gpt-luna-latest", effort: "" },
@@ -98,6 +101,7 @@ export function createOpenRouter(o: { secret: SecretPort; upstream?: string }): 
       const model = String(body["model"]);
       // ZDR and the ignore list are written last, so nothing in the body can unset them.
       const b: RequestBody = { ...body, provider: ZDR_ROUTING };
+      if (Array.isArray(b["tools"])) b["tools"] = b["tools"].map((t: unknown) => (t && typeof t === "object" && "type" in t && t.type === "web_search" ? OPENROUTER_WEB_SEARCH : t));
       // Anthropic caches only at explicit breakpoints; a body marking its own is left alone (one more passes the limit of 4).
       if (/^~?anthropic\//.test(model) && !marksCache(b)) b["cache_control"] = { type: "ephemeral" };
       // OpenRouter keeps its prompt cache per upstream host: one session id keeps one agent on one host. Not for its router

@@ -175,23 +175,27 @@ const standingTask = async (store: Store, ws: string, id: TaskId) =>
 const numberOf = async (store: Store, ws: string, id: TaskId) =>
   z.coerce.number().parse((await store.tx((tx) => tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ws, id]))).rows[0]?.number);
 
-/** A paid side call (the advisor, fan-out, the chat's promise check) in its own step: a failure is journaled as such. */
-export async function sideCall(e: Pick<ToolEnv, "a" | "store" | "models" | "billedCall" | "taskSince">, step: string, role: Role, instructions: string, text: string): Promise<{ text: string } | { failed: string }> {
+/**
+ * A paid side call (the advisor, fan-out, the chat's promise check, the web search) in its own step: a failure is
+ * journaled as such. `web`: the provider's hosted search runs in the call; its fee is reserved beside the tokens, and the
+ * answer comes back with the links it cites.
+ */
+export async function sideCall(e: Pick<ToolEnv, "a" | "store" | "models" | "billedCall" | "taskSince">, step: string, role: Role, instructions: string, text: string, o: { web?: boolean } = {}): Promise<{ text: string } | { failed: string }> {
   const { a } = e;
   const out = await a.step(step, async () => {
     const pick = e.models.resolve(`role:${role}`);
-    const req: TurnRequest = { model: pick.model, effort: pick.effort, instructions, input: [{ role: "user", content: text }], tools: [], affinity: a.agent, maxOutput: 0 };
+    const req: TurnRequest = { model: pick.model, effort: pick.effort, instructions, input: [{ role: "user", content: text }], tools: [], affinity: a.agent, maxOutput: 0, ...(o.web ? { web: true } : {}) };
     const ports = billingPorts(e.store, a.ws);
     try {
       const est = e.models.estimateUsd(req, TASK_USD);
       const turn = await e.billedCall(refOf(a), step, {
         schema: Turn,
-        estimateUsd: est.usd,
+        estimateUsd: est.usd + (o.web ? WEB_SEARCH_RESERVE_USD : 0),
         ...(e.taskSince ? { taskSince: e.taskSince } : {}),
         call: modelCall(e.models, { ...req, maxOutput: est.maxOutput }, ports),
       });
       // A cut-off or tool-calling answer is not an answer.
-      return turn.kind === "final" ? { text: turn.text } : { failed: turn.kind === "incomplete" ? `the answer was cut off (${turn.reason})` : "the answer was not plain text" };
+      return turn.kind === "final" ? { text: o.web ? withSources(turn.text, turn.output) : turn.text } : { failed: turn.kind === "incomplete" ? `the answer was cut off (${turn.reason})` : "the answer was not plain text" };
     } catch (err) {
       // Only the provider's failure is this call's own: policy, billing and storage failures end the step as usual.
       ports.rethrow();
@@ -200,6 +204,22 @@ export async function sideCall(e: Pick<ToolEnv, "a" | "store" | "models" | "bill
     }
   });
   return z.union([z.object({ text: z.string() }), z.object({ failed: z.string() })]).parse(out);
+}
+
+// What one hosted search may cost beyond its tokens (OpenRouter's Exa: about $0.007 a search, at most two a call, and the
+// results' text as input), held with the call's reservation and settled at the real cost.
+const WEB_SEARCH_RESERVE_USD = 0.05;
+const Cited = z.looseObject({ type: z.literal("message"), content: z.array(z.looseObject({ annotations: z.array(z.looseObject({ type: z.string(), url: z.string().optional(), title: z.string().optional() })).optional() })) });
+/** The answer, then each page its search cited (the Responses `url_citation` annotations) that the text doesn't already link. */
+function withSources(text: string, output: Record<string, unknown>[]): string {
+  const seen = new Map<string, string>();
+  for (const item of output) {
+    const m = Cited.safeParse(item);
+    if (!m.success) continue;
+    for (const part of m.data.content) for (const n of part.annotations ?? []) if (n.type === "url_citation" && n.url && !seen.has(n.url)) seen.set(n.url, n.title ?? "");
+  }
+  const extra = [...seen].filter(([url]) => !text.includes(url));
+  return extra.length ? `${text}\n\nSources:\n${extra.map(([url, title]) => `- ${title ? `${title}: ` : ""}${url}`).join("\n")}` : text;
 }
 
 const agentTask = async (store: Store, ws: string, task: TaskId) =>

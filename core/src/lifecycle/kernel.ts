@@ -5,7 +5,7 @@ import { loadConfig, type Config } from "../config/index.ts";
 import { firstRunRoutes } from "../board/index.ts";
 import { WorkspaceId } from "../kinds/index.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
-import { adapterClient, detectSandbox, fileVault, isolatedRunner, ownServiceUrl, type Registry } from "../modhost/index.ts";
+import { adapterClient, detectSandbox, fileVault, isolatedRunner, netPolicy, ownServiceUrl, type Registry } from "../modhost/index.ts";
 import { keyCheck, markSignedOut, providerReadiness, providerSignin } from "../board/index.ts";
 import { activeFromSettings, createChatGPT, createClaude, createModels, createOpenRouter, launcherClaudeBox } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
@@ -125,6 +125,8 @@ export async function runKernel(env: Env): Promise<void> {
       ...(keyed ? { keys: { openrouter: { secret: keyed.secret, check: keyCheck((key) => createOpenRouter({ secret: { secret: (n) => (n === keyed.secret ? key : vault.get(n)) } })) } } } : {}),
     });
   const isolated = isolatedRunner();
+  // web.fetch reaches the public web only: the module host's address check runs on every socket it opens.
+  const net = netPolicy();
   const loop = createLoop({
     models,
     prompts: loadPrompts(PROMPTS_DIR),
@@ -136,6 +138,7 @@ export async function runKernel(env: Env): Promise<void> {
     log: (m, f) => console.error(m, f ?? ""),
     heartbeatMs: 5_000,
     ...(isolated ? { isolated } : {}),
+    fetchPage: (url, o) => net.request(url, { method: "GET", headers: { accept: "text/html, text/plain, application/pdf;q=0.9, */*;q=0.5" }, ...o }),
   });
   const runDir = kernelRunDir(env);
   mkdirSync(runDir, { recursive: true, mode: 0o700 });

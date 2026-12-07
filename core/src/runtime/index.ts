@@ -5,7 +5,7 @@ import { effectKey, startEngine, type Engine } from "../engine/index.ts";
 import { boardListen, markSignedOut, setupGuide, taskIdentifier } from "../board/index.ts";
 import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity } from "../identity/index.ts";
-import { installLocalTools, resultText, type HostPorts } from "../loop/index.ts";
+import { installLocalTools, installWebTools, resultText, type HostPorts } from "../loop/index.ts";
 import { refuse, WorkspaceId, type Actor, type AttemptRef, type Refusal, type SandboxId } from "../kinds/index.ts";
 import { appSources, appUrl, appUrls, asText, createGate, gateSecret, identityKeys, mountAppCalls, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { createNotices, type Channel, type Notices } from "../notify/index.ts";
@@ -191,6 +191,7 @@ export async function startCore(
   await store.tx(async (tx) => {
     await installCoreTools(tx);
     await installLocalTools(tx);
+    await installWebTools(tx);
   });
   // The code tools' rows before the modules load, so a default grant naming one (the tasks module's library_change) or a module agent's optional `code?` grant finds them on the first start.
   if (deps.sandbox) {
