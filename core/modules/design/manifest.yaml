@@ -137,6 +137,9 @@ agents:
         - github_issue_update
     max_parallel: 2
     effort: medium
+# The subscribers read another module's GitHub events as the UI Reviewer (its github_issue_read grant).
+calls:
+  as: ui-reviewer
 # The handlers match each event against settings.ui_testing themselves: a resource filter naming a setting is not bound by the runtime yet.
 subscribes:
   apps:

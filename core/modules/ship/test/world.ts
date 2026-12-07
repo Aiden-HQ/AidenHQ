@@ -45,16 +45,26 @@ worker: { entry: src/main.ts }`,
 worker: { entry: src/main.ts }`,
     main: `export default { tools: { github_official: { list_repository_collaborators: () => [{ login: "maya", permissions: { push: true } }, { login: "rando", permissions: { pull: true } }] } } };`,
   },
-  "code-review": { manifest: "" },
+  // Code review's gate answers the tier the test sets (none: a repo it doesn't watch).
+  "code-review": {
+    manifest: `connections:
+  code_review:
+    transport: { kind: worker }
+    tools: { read: [code_review_gate], write: [] }
+migrations: true
+worker: { entry: src/main.ts }`,
+    main: `export default { tools: { code_review: { code_review_gate: async (_a, ctx) => { const t = (await ctx.db.query("select tier from tier")).rows[0]?.tier; return t ? { verdict: "pass", tier: t } : { verdict: "pass" }; } } } };`,
+  },
   engineering: { manifest: `agents:\n  engineer: { name: Engineer }`, agent: "engineer" },
   board: { manifest: "" },
   apps: { manifest: `connections:\n  apps:\n    transport: { kind: worker }\n    tools: { read: [app_view, web_view] }\nworker: { entry: src/main.ts }`, main: "export default { tools: { apps: { app_view: () => ({}), web_view: () => ({}) } } };" },
   "chief-of-staff": { manifest: `agents:\n  chief-of-staff: { name: Aiden }`, agent: "chief-of-staff" },
 });
 
-const FACTS_OK: Facts = { task: null, headRef: "agent/1/x", state: "open", head: "h1", draft: false, fork: false, labels: [], dirty: false, checks: { state: "green", failing: 0 }, tier: "standard", review: { passed: true, open_findings: 0 }, member_comments: 0 };
+// `ready` is the stand-in's own answer: green checks and a passed review.
+const FACTS_OK: Omit<Facts, "ready"> = { task: null, headRef: "agent/1/x", state: "open", head: "h1", draft: false, fork: false, labels: [], dirty: false, checks: { state: "green", failing: 0 }, tier: "standard", review: { passed: true, open_findings: 0 }, member_comments: 0 };
 
-export type ShipWorld = HostWorld & { facts(f: Partial<Facts>): Promise<void>; merges(): Promise<Record<string, unknown>[]>; setting(key: string, value: unknown): Promise<void> };
+export type ShipWorld = HostWorld & { facts(f: Partial<Omit<Facts, "ready">>): Promise<void>; merges(): Promise<Record<string, unknown>[]>; setting(key: string, value: unknown): Promise<void> };
 
 export async function shipWorld(): Promise<ShipWorld> {
   const dir = mkdtempSync(join(tmpdir(), "ahq-ship-"));
@@ -71,13 +81,17 @@ export async function shipWorld(): Promise<ShipWorld> {
   // The stand-in's own state is in its schema (a worker may be sandboxed away from the host's files): the facts the test sets and the merges it was asked for.
   mkdirSync(join(dir, "github", "migrations"), { recursive: true });
   writeFileSync(join(dir, "github", "migrations", "0001_stub.sql"), "create table facts (f jsonb not null);\ncreate table merges (args jsonb not null, at timestamptz not null default now());\n");
+  mkdirSync(join(dir, "code-review", "migrations"), { recursive: true });
+  writeFileSync(join(dir, "code-review", "migrations", "0001_stub.sql"), "create table tier (tier text);\n");
   mkdirSync(join(dir, "engineering", "skills", "ship"), { recursive: true });
   const h = await hostWorld({ dirs: { official: dir }, livenessMs: 5_000 });
   const refused = h.host.registry.refused.get("ship");
   if (refused || h.host.registry.refused.size || !h.host.registry.modules.has("ship")) throw new Error(`ship did not load: ${refused ?? "absent"}; ${JSON.stringify([...h.host.registry.refused])}`);
-  const setFacts = async (f: Partial<Facts>) => {
+  const setFacts = async (f: Partial<Omit<Facts, "ready">>) => {
     await h.db.owner.pool.query("delete from mod_github.facts");
     await h.db.owner.pool.query("insert into mod_github.facts (f) values ($1)", [JSON.stringify({ ...FACTS_OK, ...f })]);
+    await h.db.owner.pool.query(`delete from "mod_code-review".tier`);
+    await h.db.owner.pool.query(`insert into "mod_code-review".tier (tier) values ($1)`, [{ ...FACTS_OK, ...f }.tier]);
   };
   await setFacts({});
   return Object.assign(h, {

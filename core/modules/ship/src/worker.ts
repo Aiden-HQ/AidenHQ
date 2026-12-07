@@ -29,10 +29,14 @@ export default defineModule({
     // this branch as the code host's Ship type, or nothing when Ship does not hold it.
     "codehost": async (rest, input, ctx) => {
       if (rest !== "facts") throw new Error(`ship has no op codehost:${rest}`);
-      const q = z.object({ repo: z.string(), branch: z.string(), task: z.string().optional() }).parse(input);
+      const q = z.object({ repo: z.string(), branch: z.string(), task: z.string().optional(), open: z.array(z.object({ number: z.number(), repo: z.string() })).default([]) }).parse(input);
       const r = (await ctx.db.query("select number, generation, head, head_ref, state, held_why, task from adoptions where repo = $1 and head_ref = $2 and state <> 'closed'", [q.repo.toLowerCase(), q.branch])).rows[0];
       if (!r) return {};
-      const hold = !q.task ? { kind: "no-task", reason: "the push names no task" } : r.state === "active" ? undefined : { kind: String(r.state), ...(r.held_why ? { reason: String(r.held_why) } : {}) };
+      // The push lands on every open PR of the branch: Ship vouches only when its adoption is the only one.
+      if (q.open.some((p) => p.number !== Number(r.number) || p.repo.toLowerCase() !== q.repo.toLowerCase())) return {};
+      // The kill switch stops pushes too, read live: work filed before the pause doesn't land while it holds.
+      const paused = z.object({ ship_paused: z.object({ value: z.unknown() }).optional() }).parse(await ctx.host("settings.read", { keys: ["ship_paused"] })).ship_paused?.value === true;
+      const hold = !q.task ? { kind: "no-task", reason: "the push names no task" } : paused ? { kind: "paused", reason: "Ship is paused" } : r.state === "active" ? undefined : { kind: String(r.state), ...(r.held_why ? { reason: String(r.held_why) } : {}) };
       // The tasks Ship filed for this adoption's current generation, and the task that opened a fleet PR: a push from any other
       // task is refused by the gate, and so is every push while none is known yet (fail closed).
       const fixes = (await ctx.db.query("select task from fixes where repo = $1 and number = $2 and generation = $3 and task is not null", [q.repo.toLowerCase(), r.number, r.generation])).rows.map((x) => String(x.task));

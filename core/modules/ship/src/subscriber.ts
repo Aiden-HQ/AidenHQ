@@ -7,7 +7,7 @@
 //   quiet      a person's open PR is tracked for the quiet-PR duty (tools.ts `ship_quiet`).
 import type { HostApi } from "@aidenhq/core-sdk";
 import { z } from "@aidenhq/core-sdk";
-import { isMember, MERGE, readFacts, type Facts } from "./codehost.ts";
+import { AGENT, isMember, MERGE, readFacts, type Facts } from "./codehost.ts";
 import { parseEvent, prsOf, type Ev } from "./events.ts";
 import { decide, wanted, type Book, type Fix } from "./round.ts";
 import { effective, type Settings } from "./settings.ts";
@@ -15,13 +15,8 @@ import { effective, type Settings } from "./settings.ts";
 type Query = HostApi["db"]["query"];
 export const ENGINEER = "engineer";
 
-export type Effect =
-  | { position: string; kind: "create_task"; agent: string; title: string; body: string; markers: string[] }
-  | { position: string; kind: "call"; connection: string; tool: string; args: Record<string, unknown> };
-const Stored = z.array(z.union([
-  z.object({ position: z.string(), kind: z.literal("create_task"), agent: z.string(), title: z.string(), body: z.string(), markers: z.array(z.string()) }),
-  z.object({ position: z.string(), kind: z.literal("call"), connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()) }),
-]));
+export type Effect = { position: string; kind: "create_task"; agent: string; title: string; body: string; markers: string[] };
+const Stored = z.array(z.object({ position: z.string(), kind: z.literal("create_task"), agent: z.string(), title: z.string(), body: z.string(), markers: z.array(z.string()) }));
 
 const Value = z.object({ value: z.unknown(), rev: z.number().optional() }).optional();
 /** Ship's settings from one read: the values, and the revisions they are at (a change computed from them is pinned to those). */
@@ -62,6 +57,18 @@ function fixTask(e: Ev, n: number, at: { head: string; generation: number }, fix
   };
 }
 
+/** The merge of one head, asked of Ship's agent: it calls the code host's merge, which re-checks everything at that head. */
+function mergeTask(e: Ev, n: number, at: { head: string; generation: number }, tries: number): Effect {
+  return {
+    position: e.position,
+    kind: "create_task",
+    agent: AGENT,
+    title: `Ship: merge ${e.repo}#${n}`,
+    body: `Ship found ${url(e.repo, n)} ready to merge at head ${at.head}. Call ${MERGE.tool} once with repo ${e.repo}, number ${n} and head ${at.head}, exactly, and finish with its answer in one line.`,
+    markers: [`ship:merge:${e.repo.toLowerCase()}#${n}:${at.head}:g${at.generation}:${tries}`],
+  };
+}
+
 /** Hand a PR to Ship: a new generation, with its counters reset. */
 async function adopt(q: Query, e: Ev, n: number, via: string, by: string | null): Promise<void> {
   // A fork's head is another account's repository: Ship files no repair work for it, so it adopts nothing.
@@ -82,7 +89,8 @@ const AUTHORED = new Set(["pull_request.synchronize", "issue_comment.created", "
 async function watch(q: Query, e: Ev, n: number, fleet: boolean): Promise<void> {
   const repo = e.repo.toLowerCase();
   if (e.kind === "pull_request.closed") return void (await q("delete from watched where repo = $1 and number = $2", [repo, n]));
-  if (e.kind === "pull_request.opened" && !e.bot && !fleet) {
+  // A reopened PR starts a fresh quiet period (its row went when it closed).
+  if ((e.kind === "pull_request.opened" || e.kind === "pull_request.reopened") && !e.bot && !fleet) {
     await q("insert into watched (repo, number, author, draft, activity) values ($1, $2, $3, $4, now()) on conflict do nothing", [repo, n, e.author.toLowerCase(), e.data.draft === true]);
   } else if (e.kind === "pull_request.converted_to_draft" || e.kind === "pull_request.ready_for_review") {
     await q("update watched set draft = $3 where repo = $1 and number = $2", [repo, n, e.kind === "pull_request.converted_to_draft"]);
@@ -95,9 +103,10 @@ type Cfg = Awaited<ReturnType<typeof readConfig>>;
 
 async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg): Promise<Effect[]> {
   // A fleet task PR is the one the code host recorded a task opening (never the feed's footer-based author_kind).
-  const task = e.kind === "pull_request.opened" ? (await readFacts(ctx, e.repo, n)).task : null;
+  const task = e.kind === "pull_request.opened" || e.kind === "pull_request.reopened" ? (await readFacts(ctx, e.repo, n)).task : null;
   await watch(q, e, n, task !== null);
-  if (cfg.paused) return [];
+  // Paused, nothing is adopted and no round runs, but stops, drafts, closes and reopens still land, so a resume starts from the PR as it is.
+  const adopting = !cfg.paused;
   const s = effective(cfg.raw, e.repo, cfg.fleet);
   // A repo Ship is off for records nothing and files nothing (the quiet-PR watch above still runs).
   if (!s?.enabled) return [];
@@ -108,6 +117,7 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg): Promise
   const stopLabel = s.stop_label;
   switch (e.kind) {
     case "pull_request.opened":
+      if (!adopting) break;
       if (task !== null) await adopt(q, e, n, "task", null);
       else if (isDependabot(e) && s.dependabot !== "off") {
         await adopt(q, e, n, "dependabot", null);
@@ -122,7 +132,7 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg): Promise
       break;
     case "pull_request.labeled": {
       const label = e.data.label ?? "";
-      if (label === "ship" && s.handoff !== "none" && !(await isStopped(q, repo, n)) && (await isMember(ctx, e.repo, e.data.actor ?? ""))) await adopt(q, e, n, "label", e.data.actor ?? null);
+      if (label === "ship" && adopting && s.handoff !== "none" && !(await isStopped(q, repo, n)) && (await isMember(ctx, e.repo, e.data.actor ?? ""))) await adopt(q, e, n, "label", e.data.actor ?? null);
       else if (label === stopLabel && row) await q("update adoptions set state = 'stopped' where repo = $1 and number = $2 and state <> 'closed'", [repo, n]);
       break;
     }
@@ -131,7 +141,7 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg): Promise
       break;
     case "issue_comment.created":
       // A member is a collaborator with write access, as for the label (the feed's `owner` also counts members without it).
-      if (e.text.trim().startsWith("/ship") && s.handoff !== "none" && !e.bot && !(await isStopped(q, repo, n)) && (await isMember(ctx, e.repo, e.author))) await adopt(q, e, n, "comment", e.author);
+      if (e.text.trim().startsWith("/ship") && adopting && s.handoff !== "none" && !e.bot && !(await isStopped(q, repo, n)) && (await isMember(ctx, e.repo, e.author))) await adopt(q, e, n, "comment", e.author);
       break;
     case "pull_request.converted_to_draft":
       if (row) await q("update adoptions set state = 'stopped' where repo = $1 and number = $2 and state <> 'closed'", [repo, n]);
@@ -148,7 +158,7 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg): Promise
     default:
   }
   row = await adoption(q, repo, n);
-  if (!row || row.state === "closed") return out;
+  if (cfg.paused || !row || row.state === "closed") return out;
   return [...out, ...(await round(q, ctx, e, n, s, cfg, row))];
 }
 
@@ -193,12 +203,12 @@ async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Settings, cfg:
     return [];
   }
   if (d.kind === "merge") {
-    await q("update adoptions set merge_asked = $3, merge_asked_at = now() where repo = $1 and number = $2", [repo, n, f.head]);
-    return [{ position: e.position, kind: "call", connection: MERGE.connection, tool: MERGE.tool, args: { repo: e.repo, number: n, head: f.head } }];
+    // A merge is destructive, so it is an attempt's (where it is reviewed): a task for Ship's own agent, bound to this head.
+    const tries = z.number().parse((await q("update adoptions set merge_asked = $3, merge_asked_at = now(), merge_tries = merge_tries + 1 where repo = $1 and number = $2 returning merge_tries", [repo, n, f.head])).rows[0]?.merge_tries);
+    return [mergeTask(e, n, at, tries)];
   }
   if (d.kind === "fix") {
     const task = fixTask(e, n, at, d.fix, s);
-    if (task.kind !== "create_task") return [];
     const first = await q("insert into fixes (marker, repo, number, head, generation) values ($1, $2, $3, $4, $5) on conflict do nothing returning marker", [task.markers[0], repo, n, f.head, r.generation]);
     if (!first.rowCount) return [];
     await q("update adoptions set wakes = wakes + 1, rounds = rounds + 1 where repo = $1 and number = $2", [repo, n]);

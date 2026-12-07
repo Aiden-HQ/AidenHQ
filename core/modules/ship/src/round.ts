@@ -39,9 +39,10 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
   }
   if (f.checks.state === "pending") return { kind: "idle", why: "checks are still running" };
   if (f.checks.state !== "green") return { kind: "idle", why: "a check is red and this repo's fixes don't cover it" };
+  // The code host's own verdict (checks, code review, receipts) comes first: a merge is asked only when it says merge.
+  if (!f.ready) return { kind: "idle", why: "waiting for the code host's merge verdict (code review, receipts)" };
   // A repo code review doesn't watch has no tier: its own `unwatched` rule says whether Ship merges it.
   const rule = f.tier ? s.by_tier[f.tier].merge : s.unwatched.merge;
-  if (f.tier && !f.review.passed) return { kind: "idle", why: "waiting for code review to pass" };
   if (rule !== "ready") return { kind: "idle", why: "this repo's settings leave the merge to a person" };
   if (b.mergeAsked === f.head) return { kind: "idle", why: "the merge was asked for at this head" };
   return { kind: "merge" };

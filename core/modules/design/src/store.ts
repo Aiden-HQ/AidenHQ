@@ -95,8 +95,11 @@ export async function noteIssue(q: Query, i: { app: string; marker: string; repo
 }
 
 /** The pass holding an app's slot, if any. A pass past PASS_MS no longer holds it. */
-export async function claimPass(q: Query, a: { app: string; target: string; model: string; depth: string; mode: string; trigger: string }): Promise<{ run: string } | { running: string }> {
+export async function claimPass(q: Query, a: { app: string; target: string; model: string; depth: string; mode: string; trigger: string; capUsd: number }): Promise<{ run: string } | { running: string } | { capped: number }> {
   await q("update runs set status = 'failed', why = 'it ran past two hours', ended = now(), slot = null where kind = 'pass' and slot = 1 and started < now() - ($1 || ' milliseconds')::interval", [String(PASS_MS)]);
+  // The app's day cap: what its passes of the last 24 hours cost; a cap of 0 runs none.
+  const spent = Number((await q("select coalesce(sum(cost_usd), 0) as usd from runs where kind = 'pass' and app = $1 and started > now() - interval '1 day'", [a.app])).rows[0]?.usd ?? 0);
+  if (a.capUsd <= 0 || spent >= a.capUsd) return { capped: spent };
   const id = newId();
   const r = await q("insert into runs (id, target, kind, app, model, status, depth, mode, trigger, slot) values ($1,$2,'pass',$3,$4,'running',$5,$6,$7,1) on conflict (app) where kind = 'pass' and slot = 1 do nothing returning id", [id, a.target, a.app, a.model, a.depth, a.mode, a.trigger]);
   if (r.rowCount) return { run: id };

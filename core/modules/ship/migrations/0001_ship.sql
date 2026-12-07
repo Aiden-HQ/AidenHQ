@@ -19,6 +19,8 @@ create table adoptions (
   held_why text,
   merge_asked text,
   merge_asked_at timestamptz,
+  -- How many merge tasks Ship has filed for this PR: each one's marker is its own.
+  merge_tries integer not null default 0,
   fork boolean not null default false,
   -- The task that opened the PR (the code host's record), for a fleet task PR: it keeps pushing to its own PR once adopted.
   task text,

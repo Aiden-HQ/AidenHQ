@@ -172,6 +172,7 @@ connections:
           routes:
             - DELETE /repos/[^/]+/[^/]+/git/refs/heads/.+
       github_issue_comment:
+        recheck: true
         signs: body
         verify:
           format: json
@@ -278,6 +279,7 @@ connections:
             /state: [open, closed]
             /state_reason: [completed, not_planned]
       github_release_graduate:
+        recheck: true
         none: promotes a stalled pre-release to a full release, closes the graduation issues it settles and mirrors the release; the comments it posts are fixed words naming the tag and the failed run
         verify:
           format: json

@@ -3,7 +3,7 @@
 // holds the slot a second event files nothing (the reviewer reads the app as it stands when it opens it). Rows and effects of
 // one event are recorded together under its position, so a replayed batch returns what it returned before.
 import { z, type HostApi } from "@aidenhq/core-sdk";
-import { ceiling, DEPTHS, depthOf, MODES, readApps, type App, type Depth, type Mode } from "./apps.ts";
+import { budgetOf, ceiling, DEPTHS, depthOf, MODES, readApps, type App, type Depth, type Mode } from "./apps.ts";
 import { claimPass } from "./store.ts";
 
 type Query = HostApi["db"]["query"];
@@ -34,11 +34,13 @@ async function passEffects(q: Query, position: string, a: App, o: PassOpts): Pro
   const trigger = o.trigger;
   const model = o.model ?? a.models.design ?? "role:advisor";
   const target = a.url;
-  const r = await claimPass(q, { app: a.name, target, model, depth, mode, trigger });
-  if ("running" in r) return [];
+  const r = await claimPass(q, { app: a.name, target, model, depth, mode, trigger, capUsd: a.day_cap_usd });
+  if ("running" in r || "capped" in r) return [];
+  const budget = budgetOf(a, depth);
   const body = [
     `Review the UI of app ${a.name} (${a.url}${a.repo ? `, repo ${a.repo}, default branch only` : ""}) as your skill design.ui-review says.`,
     `Pass run ${r.run}: start your run with design_run_start (app ${a.name}, kind pass, target ${target}), put the evidence with design_evidence_put and finish with design_run_finish. Depth ${depth}; the most a pass may do on the live app is ${mode}${a.aidenhq_app === true ? " (an AidenHQ app: always read-only)" : ""}.`,
+    `Spend: ${a.spend}: fix the top ${budget.fixes} improvement${budget.fixes === 1 ? "" : "s"}, ${budget.clicking} clicking pass${budget.clicking === 1 ? "" : "es"}.`,
     `Triggered by ${trigger}. Models: design ${model}${a.models.fixes ? `, fixes ${a.models.fixes}` : ""}${a.models.clicking ? `, clicking ${a.models.clicking}` : ""}. Recording ${a.recording ? "on" : "off"}.`,
   ].join("\n\n");
   return [{ position, kind: "create_task", agent: AGENT, title: `UI review pass: ${a.name}`, body, markers: [`design:pass:${a.name}:${r.run}`] }];

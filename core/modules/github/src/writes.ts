@@ -136,11 +136,16 @@ export const writes: Record<string, Write> = {
       } else if (p.repo === slug.toLowerCase()) signedClean(a.body, p.terms, "comment");
       return { requests: [request("POST", `/repos/${r.owner}/${r.repo}/issues/${r.number}/comments`, { body: a.body })] };
     },
-    async (a, { ctx }) => {
+    async (a, { gh, ctx }, recheck) => {
       const r = parseRef(a);
-      const p = await publicTerms(ctx);
       const slug = `${r.owner}/${r.repo}`.toLowerCase();
       const listed = (await maintained(ctx)).find((m) => m.repo.toLowerCase() === slug);
+      // Right before sending, after any wait for approval: the issue's fix label must still be trusted.
+      if (recheck) {
+        if (listed) await assertTrusted(gh, listed, r.number);
+        return a;
+      }
+      const p = await publicTerms(ctx);
       if (listed) return { ...a, body: publicText(a.body, p.terms.filter((t) => t.toLowerCase() !== listed.owner.toLowerCase()), "comment") };
       return p.repo === slug ? { ...a, body: publicText(a.body, p.terms, "comment") } : a;
     },

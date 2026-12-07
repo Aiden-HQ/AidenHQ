@@ -112,6 +112,8 @@ export function bindCodeHostFns(host: ModuleHost, store: Store, ws: WorkspaceId,
       const ref = call.ref;
       // A module's own write (no task) changes a repo in scope; opening a PR is always a task's.
       if (!ref) return branch === undefined ? { ok: true } : refuse("not_allowed", "a pull request is a task's work");
+      // Asked before the transaction: it may be a call to the Maintainer's worker.
+      const listed = await scope.securityPrs(repo);
       return store.tx(async (tx) => {
         const task = TaskId.parse(ref.task);
         if (branch !== undefined && !scope.platform(ref.agent)) {
@@ -120,7 +122,7 @@ export function bindCodeHostFns(host: ModuleHost, store: Store, ws: WorkspaceId,
           if (!n.success) return refuse("unknown_task", "the call's task is gone");
           if (!branch.startsWith(`agent/${n.data}/`)) return refuse("branch-namespace", `\`${branch}\` isn't this task's branch: name it \`agent/${n.data}/<topic>\` and publish again`);
         }
-        return (await publishScopeRefusal(tx, ws, task, repo, scope)) ?? { ok: true };
+        return (await publishScopeRefusal(tx, ws, task, repo, scope, listed)) ?? { ok: true };
       });
     },
     codeHost,

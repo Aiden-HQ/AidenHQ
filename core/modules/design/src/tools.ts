@@ -94,6 +94,8 @@ export const designTools: Record<string, (input: unknown, ctx: HostApi) => Promi
     if (a.mode && rank(a.mode) > rank(ceiling(app))) throw new Error(`Refused: mode may only narrow the app's live_mode (${ceiling(app)}).`);
     const active = (await ctx.db.query("select id from runs where kind = 'pass' and slot = 1 and app = $1 and started > now() - interval '2 hours'", [app.name])).rows[0];
     if (active) throw new Error(`Refused: already running: ${String(active.id)}.`);
+    const spent = Number((await ctx.db.query("select coalesce(sum(cost_usd), 0) as usd from runs where kind = 'pass' and app = $1 and started > now() - interval '1 day'", [app.name])).rows[0]?.usd ?? 0);
+    if (app.day_cap_usd <= 0 || spent >= app.day_cap_usd) throw new Error(`Refused: ${app.name}'s day cap (${app.day_cap_usd} USD) is spent (${spent.toFixed(2)} USD in the last 24 hours).`);
     await ctx.events.append({ kind: "design.pass", sourceId: `pass:${app.name}:${ctx.call.id}`, externalId: `${app.name}:${crypto.randomUUID()}`, body: { resource: app.name, kind: "design.pass", data: { ...(a.depth ? { depth: a.depth } : {}), ...(a.mode ? { mode: a.mode } : {}), ...(a.model ? { model: a.model } : {}) } } });
     return { requested: app.name };
   },

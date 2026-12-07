@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { AgentNotice, recordNotice } from "../events/index.ts";
-import { AgentId, TaskId, UserId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
+import { Actor, AgentId, TaskId, UserId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import { forget, note, view as memoryView } from "../memory/index.ts";
 import { NOTICE_CURSOR, recentNotices } from "../notify/index.ts";
 import { ModelError, modelCall, Turn, type Models, type Role, type TurnRequest } from "../models/index.ts";
@@ -344,10 +344,20 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
     case "task_get": {
       const p = Schemas.task_get.parse(raw);
       const out = await read(async (tx) => {
-        const { rows } = await tx.query("select id, number, title, body, status from core.tasks where workspace_id = $1 and number = $2", [ws, p.task]);
+        const { rows } = await tx.query("select id, number, title, body, status, assignee_agent_id::text as assignee from core.tasks where workspace_id = $1 and number = $2", [ws, p.task]);
         if (!rows[0]) return null;
-        const c = await tx.query("select body from core.comments where workspace_id = $1 and task_id = $2 order by at desc, id desc limit 10", [ws, rows[0].id]);
-        return { head: `#${rows[0].number} [${rows[0].status}] ${rows[0].title}`, body: cap(stripHidden(String(rows[0].body)), 6_000), comments: c.rows.map((r) => cap(stripHidden(String(r.body)), 1_000)).reverse() };
+        // Each comment names who wrote it: the task's assignee, another agent by key, the owner, or the source it came from.
+        const c = await tx.query(
+          `select c.body, c.author, a.key from core.comments c left join core.agents a on a.workspace_id = c.workspace_id and c.author->>'kind' = 'agent' and a.id::text = c.author->>'agent'
+           where c.workspace_id = $1 and c.task_id = $2 order by c.at desc, c.id desc limit 10`,
+          [ws, rows[0].id],
+        );
+        const by = (author: unknown, key: unknown): string => {
+          const a = Actor.safeParse(author).data;
+          if (a?.kind === "agent") return a.agent === rows[0]?.assignee ? "the assignee" : `agent ${String(key ?? "unknown")}`;
+          return a?.kind === "user" ? "the owner" : (a?.kind ?? "unknown");
+        };
+        return { head: `#${rows[0].number} [${rows[0].status}] ${rows[0].title}`, body: cap(stripHidden(String(rows[0].body)), 6_000), comments: c.rows.map((r) => `by ${by(r.author, r.key)}:\n${cap(stripHidden(String(r.body)), 1_000)}`).reverse() };
       });
       const t = z.object({ head: z.string(), body: z.string(), comments: z.array(z.string()) }).nullable().parse(out);
       if (!t) return error("unknown_task", `no task #${p.task}`);

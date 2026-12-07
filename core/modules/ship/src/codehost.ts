@@ -2,10 +2,13 @@
 //   facts   `github.pr_state({ repo, number })`: a read of one PR's merge-relevant state at its current head, with the code
 //           host's own merge verdict (`merge`: merge, wait, fail or done), which already weighs checks, review and receipts.
 //   merge   `github.pr_merge({ repo, number, head })`: the destructive, synchronous merge bound to the reviewed head. It
-//           refuses with "wait: ..." or "fail: ..." until the merge rule holds, so Ship asks once the verdict says merge.
+//           refuses with "wait: ..." or "fail: ..." until the merge rule holds, so Ship asks once the verdict says merge,
+//           through a task for its own agent (a destructive write is an attempt's, where it is reviewed).
+//   tier    `code_review.code_review_gate({ repo, number, head })`: code review's tier for the head, read once the PR is
+//           ready to merge, for the repo's `by_tier` rule.
 //   close   `github.pr_close({ repo, number })`.
 //   member  `github_official.list_repository_collaborators({ owner, repo })`: who holds write access, for a `ship` label.
-// Tier, open findings and member comments are not in pr_state (code review's op and C1b): Ship reads them as zero.
+// Open findings and member comments are not in pr_state (C1b): Ship reads them as zero.
 import { z, type HostApi } from "@aidenhq/core-sdk";
 
 export const AGENT = "ship";
@@ -41,6 +44,8 @@ export type Facts = {
   labels: string[];
   /** The task that opened the PR: set for a fleet task PR, which Ship adopts when it opens. */
   task: string | null;
+  /** The code host's verdict at the head is `merge`: checks, review and receipts all pass. */
+  ready: boolean;
   /** GitHub cannot merge it as it stands: a conflict with the base. */
   dirty: boolean;
   checks: { state: "green" | "red" | "pending"; failing: number };
@@ -63,6 +68,7 @@ function factsOf(s: z.infer<typeof State>): Facts {
     fork: s.fork,
     labels: s.labels,
     task: s.task,
+    ready: s.merge.do === "merge",
     dirty: s.merge_state.toUpperCase() === "DIRTY",
     checks: { state: failing ? "red" : pending ? "pending" : "green", failing },
     tier: null,
@@ -81,8 +87,14 @@ async function read(ctx: HostApi, connection: string, tool: string, args: unknow
   throw new Error(`${connection} ${tool}: ${a.kind === "refused" ? `${a.code}: ${a.why}` : a.kind === "failed" ? a.error : "no answer"}`);
 }
 
+const TIERS = ["skip", "trivial", "standard", "sensitive"] as const;
+const Gate = z.object({ tier: z.enum(TIERS).optional() }).loose();
+
 export async function readFacts(ctx: HostApi, repo: string, number: number): Promise<Facts> {
-  return factsOf(State.parse(await read(ctx, STATE.connection, STATE.tool, { repo, number })));
+  const f = factsOf(State.parse(await read(ctx, STATE.connection, STATE.tool, { repo, number })));
+  // Only a PR ready to merge needs its tier: a repo code review doesn't watch answers none, and its `unwatched` rule applies.
+  if (!f.ready) return f;
+  return { ...f, tier: Gate.parse(await read(ctx, "code_review", "code_review_gate", { repo, number, head: f.head })).tier ?? null };
 }
 
 const Collaborators = z.array(z.object({ login: z.string(), permissions: z.object({ admin: z.boolean().optional(), maintain: z.boolean().optional(), push: z.boolean().optional() }).optional() }).loose());

@@ -327,7 +327,7 @@ export const maintainerWrites: Record<string, Write> = {
     async (a, { ctx }) => ({ ...a, label: labelFor(await target(ctx, a.repo), a.label) }),
   ),
   github_issue_state: write(
-    "Close a maintained repo's issue as completed or not_planned, or reopen it. A `note` is posted as a comment, signed by you, before the state change; reopening refuses one. An issue already in the requested state is not patched: only the note is posted. A note closing an issue cites its PR as owner/name#number. Refused when the issue's current fix label is untrusted.",
+    "Close a maintained repo's issue as completed or not_planned, or reopen it. A `note` is posted as a comment, signed by you, before the state change; reopening refuses one. An issue already in the requested state is refused (a closed issue keeps its reason: reopening it to change the reason would file its work again); comment on it with github_issue_comment instead. A note closing an issue cites its PR as owner/name#number. Refused when the issue's current fix label is untrusted.",
     StateArgs,
     async (a, { gh, ctx }) => {
       const r = await target(ctx, a.repo);
@@ -337,17 +337,12 @@ export const maintainerWrites: Record<string, Write> = {
       await assertTrusted(gh, r, a.number);
       const base = `/repos/${r.owner}/${r.name}/issues/${a.number}`;
       const cur = await gh.get<GhIssue>(base);
-      const wanted = a.reason ?? "completed";
+      // Only a real state change is sent: a note alone would be an unreviewed comment, and changing a closed issue's reason
+      // means reopening it, which the Maintainer reads as a new request for work.
+      if (cur.state === a.state) throw new Refused(`#${a.number} is already ${a.state}${cur.state_reason ? ` (${cur.state_reason})` : ""}: comment on it with github_issue_comment instead`);
       const requests = [];
       if (a.note !== undefined) requests.push(request("POST", `${base}/comments`, { body: a.note }));
-      // A closed pull request counts as already closed whatever reason is asked: GitHub doesn't let its reason change.
-      const settled = cur.pull_request !== undefined || a.state === "open" || cur.state_reason === wanted;
-      if (cur.state !== a.state || !settled) {
-        // GitHub ignores `state_reason` on a PATCH that leaves the state alone: a different reason is set by reopening, then closing again.
-        if (cur.state === a.state && a.state === "closed") requests.push(request("PATCH", base, { state: "open" }));
-        requests.push(request("PATCH", base, a.state === "closed" ? { state: "closed", state_reason: wanted } : { state: "open" }));
-      }
-      if (!requests.length) throw new Refused(`#${a.number} is already ${a.state}`);
+      requests.push(request("PATCH", base, a.state === "closed" ? { state: "closed", state_reason: a.reason ?? "completed" } : { state: "open" }));
       return { requests };
     },
     // The note as it will be posted: owner data replaced, as on every maintained repo's public text.
@@ -367,6 +362,15 @@ export const maintainerWrites: Record<string, Write> = {
       const r = await target(ctx, a.repo);
       const product = (await publicTerms(ctx)).repo;
       return graduate(gh, r.repo, a.tag, product, a.publish_notes === true);
+    },
+    // Right before sending, after any wait for approval: every check again (graduation may have judged the tag, or a newer
+    // release taken latest, meanwhile), so a stale plan is refused rather than sent.
+    async (a, { gh, ctx }, recheck) => {
+      if (recheck) {
+        const r = await target(ctx, a.repo);
+        await graduate(gh, r.repo, a.tag, (await publicTerms(ctx)).repo, a.publish_notes === true);
+      }
+      return a;
     },
   ),
 };

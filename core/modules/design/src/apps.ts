@@ -32,6 +32,12 @@ export type App = z.infer<typeof AppSchema>;
 /** The most a pass on this app may do: an AidenHQ app is always read-only whatever its `live_mode` says (owner, 2026-11-26). */
 export const ceiling = (a: App): Mode => (a.aidenhq_app === true ? "read" : a.live_mode);
 export const depthOf = (a: App): Depth => SPEND[a.spend].depth;
+/** A pass's budget: the spend mode's fixes and clicking passes, at the depth asked (scan does neither, signed-in never clicks, tester clicks at least once). */
+export function budgetOf(a: App, depth: Depth): { fixes: number; clicking: number } {
+  const s = SPEND[a.spend];
+  if (depth === "scan") return { fixes: 0, clicking: 0 };
+  return { fixes: s.fixes, clicking: depth === "tester" ? Math.max(1, s.clicking) : 0 };
+}
 
 /** Each entry that holds, and one sentence per entry that doesn't (`apps[i]: <field> <what it must be>`). */
 export function readApps(raw: unknown): { apps: App[]; errors: string[] } {
