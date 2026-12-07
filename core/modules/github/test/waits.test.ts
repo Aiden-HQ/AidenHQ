@@ -70,3 +70,36 @@ test("a repo the feed does not watch is refused, and a late close from before th
   const [e] = await deliver(w, [closed("7", "issues.closed", { number: 5, closed_at: "2999-01-01T00:00:00Z", state_reason: "not_planned" }, "acme/api")]);
   expect(e?.body).toBe("GitHub: acme/api#5 closed (not_planned).");
 }, 120_000);
+
+test("a commit not yet on the default branch arms the wait; the push or merge that lands it ends it once, and one already there answers at once", async () => {
+  g = await githubWorld();
+  const w = g;
+  await w.setting("github_repos", ["acme/api"]);
+  const SHA = "abc1234def5678abc1234def5678abc1234def56";
+  let onMain = false;
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api") return { status: 200, body: { default_branch: "main" } };
+    if (p === "/repos/acme/api/compare/abc1234...main" || p === "/repos/acme/api/compare/fff0000...main") return { status: 200, body: { status: onMain && p.includes("abc1234") ? "ahead" : "diverged" } };
+    return { status: 404, body: {} };
+  };
+  expect(await w.call("github_wait", { repo: "acme/api", sha: "ABC1234" })).toMatchObject({ kind: "ok", result: { armed: true } });
+  expect(await w.call("github_wait", { repo: "acme/api", sha: "fff0000" })).toMatchObject({ kind: "ok", result: { armed: true } });
+  const taskOf = async (sha: string) => String((await w.h.db.owner.pool.query('select task from "mod_github".task_sha_waits where sha = $1', [sha])).rows[0]?.task);
+  const task = await taskOf("abc1234");
+  const other = await taskOf("fff0000");
+
+  const push = (position: string, after: string, resource = "acme/api") => ({ position, kind: "push", body: { resource, data: { ref: "refs/heads/main", before: "t0", after } } });
+  // Another tip, another repo's push, and an unmerged close change nothing.
+  expect(await deliver(w, [push("10", "0000000aaaa"), push("11", SHA, "acme/other"), closed("12", "pull_request.closed", { number: 3, merged: false, merge_sha: SHA }, "acme/api")])).toEqual([]);
+  const first = await deliver(w, [push("13", SHA)]);
+  expect(first).toEqual([{ position: "13", kind: "comment", task, body: "GitHub: abc1234 is on acme/api's default branch." }]);
+  expect(await deliver(w, [push("13", SHA)])).toEqual(first);
+  expect(await deliver(w, [push("14", SHA)])).toEqual([]);
+  // A merged PR's merge commit lands its commit too.
+  expect(await deliver(w, [closed("15", "pull_request.closed", { number: 4, merged: true, merge_sha: "FFF0000999" }, "Acme/Api")])).toEqual([{ position: "15", kind: "comment", task: other, body: "GitHub: fff0000 is on Acme/Api's default branch." }]);
+
+  onMain = true;
+  expect(await w.call("github_wait", { repo: "acme/api", sha: "abc1234" })).toMatchObject({ kind: "ok", result: { armed: false, now: "GitHub: abc1234 is on acme/api's default branch." } });
+  expect((await w.h.db.owner.pool.query('select 1 from "mod_github".task_sha_waits')).rowCount).toBe(0);
+}, 120_000);

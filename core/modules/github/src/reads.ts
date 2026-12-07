@@ -480,7 +480,7 @@ export const reads: Record<string, Read> = {
     (a, c) => issueRead(parseRef(a), a, c),
   ),
   github_search_issues: read(
-    "Search GitHub issues and pull requests with GitHub's search syntax, e.g. 'repo:acme/api is:open label:bug' or 'org:acme is:pr author:@me signing'. Returns titles and links; read one with github_issue_read.",
+    "Search GitHub issues and pull requests with GitHub's search syntax, e.g. 'repo:acme/api is:open label:bug', 'org:acme is:pr author:@me signing', or 'org:acme is:pr is:open status:failure' for open pull requests whose checks fail. Returns titles and links; read one with github_issue_read.",
     z.object({ query: z.string().min(1).max(256), limit: z.number().int().min(1).max(50).default(20) }),
     async (a, { gh }) => {
       const res = await gh.get<{ total_count: number; items: Issue[] }>("/search/issues", { q: a.query, per_page: a.limit });
