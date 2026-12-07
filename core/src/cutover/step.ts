@@ -9,6 +9,17 @@ import type { LegacySources } from "./legacy.ts";
 
 /** The DDL of one legacy warehouse schema; the cutover verb runs `pg_dump` from the release's Postgres image (plan Tech Stack). */
 export type DumpSchema = (legacyUrl: string, schema: string) => Promise<string>;
+/**
+ * What the cutover needs of the module host (plan Task 7): each loaded module's declared legacy files, the directory its
+ * worker reads read-only (`dir` on the host, `at` as the worker sees it) and the call into the module.
+ */
+export type ModuleImports = {
+  files(module: string): readonly string[] | undefined;
+  // Where the module's worker reads staged files read-only (`dir` on the host, `at` as the worker sees it); no other
+  // module's worker sees it.
+  stage(module: string): { dir: string; at: string } | undefined;
+  invoke(module: string, input: unknown): Promise<{ ok: true; value: unknown } | { error: string; why: string }>;
+};
 export type Stage = "pre" | "final" | "tail";
 export type Counts = { legacy: number; imported: number; dropped: Record<string, number> };
 export type ImportReport = { stage: Stage; counts: Record<string, Counts>; listed: { kind: string; ref: string; why: string }[] };
@@ -19,5 +30,5 @@ export type ImportReport = { stage: Stage; counts: Record<string, Counts>; liste
  * routing stage spawns) and `connections` (each event connection's source and account, which legacy events do not carry)
  * are what the cutover verb passes for the event stages; a stage that needs one stops by name without it.
  */
-export type StepCtx = { store: Store; owner: Store; ws: WorkspaceId; src: LegacySources; stage: Stage; now(): Date; dumpSchema: DumpSchema; settings: Settings; ownerEmail?: string; work?: WorkDeps; writes?: Writes; connections?: Record<string, { source: string; account: string }> };
+export type StepCtx = { store: Store; owner: Store; ws: WorkspaceId; src: LegacySources; stage: Stage; now(): Date; dumpSchema: DumpSchema; settings: Settings; ownerEmail?: string; work?: WorkDeps; writes?: Writes; modules?: ModuleImports; connections?: Record<string, { source: string; account: string }> };
 export type ImportStep = { name: string; stage: Stage; run(ctx: StepCtx): Promise<Counts> };
