@@ -98,7 +98,7 @@ async function setup(o: { frameMs?: number } = {}) {
   let bot = false;
   const routes = [
     ...pageRoutes({ store: x.core.store, pages: port, settings: x.s, modules: () => x.facts, writes: x.core.writes, secrets: secrets.port, ...(o.frameMs ? { frameMs: o.frameMs } : {}) }),
-    ...reachRoutes({ store: x.core.store, pages: port, settings: x.s, secrets: secrets.port, bot: async () => bot }),
+    ...reachRoutes({ store: x.core.store, pages: port, settings: x.s, secrets: secrets.port, bot: async () => bot, status: async (_ws, _module, view, agent) => (view === "kit_status" && agent === "aria" ? { state: "needs", detail: "the bot token and the app-level token are from different apps" } : undefined) }),
   ];
   const http = boardHttp({
     store: x.core.store,
@@ -336,6 +336,18 @@ test("the reach card reads each way's setting and stored keys, never a value", a
   const on = await reach("aria");
   expect([on.rows[0].state, on.bot, JSON.stringify(on).includes(SENTINEL)]).toEqual(["on", true, false]);
   expect((await b.at("/api/teammates/aria/reach")).status).toBe(401);
+});
+
+test("the reach card shows an app's own problem from the module's status view, and waits for a first connection without one", async () => {
+  const b = await setup();
+  await b.x.q("insert into core.module_contributions (workspace_id, point, contributor, id, entry) values ($1, 'board.reach', 'kit', 'kit_app', $2)", [b.x.ws, JSON.stringify({ id: "kit_app", label: "Own app", kind: "app", setting: "kit_agents", secret_map: "kit_keys", status_view: "kit_status" })]);
+  expect(await b.x.s.ownerSave(b.x.ws, b.user, [{ subject: { kind: "setting", key: "kit_agents" }, value: [{ agent: "aria" }, { agent: "bo" }], base: 0 }], "board")).toMatchObject({ revision: expect.any(String) });
+  b.secrets.stored.set("aria", { private_key: SENTINEL });
+  b.secrets.stored.set("bo", { private_key: SENTINEL });
+  const row = async (key: string) => ((await (await b.get(`/api/teammates/${key}/reach`)).json()) as { rows: { state: string; detail: string }[] }).rows[0];
+  expect(await row("aria")).toMatchObject({ state: "needs", detail: "the bot token and the app-level token are from different apps" });
+  // The module has said nothing of this one yet: tokens are stored, but nothing proves they work.
+  expect(await row("bo")).toMatchObject({ state: "needs", detail: "Waiting for its first connection" });
 });
 
 test("a JSON-map secret lists its keys and writes one entry at a time", () => {

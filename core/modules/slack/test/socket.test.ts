@@ -1,7 +1,8 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
-import { cpSync, mkdtempSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { append } from "../../../src/events/index.ts";
 import { netPolicy } from "../../../src/modhost/index.ts";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 import { until } from "../../../test/until.ts";
@@ -63,9 +64,16 @@ afterEach(async () => {
 type Api = { opened: { auth: string | undefined; method: string }[]; reactions: { auth: string | undefined; body: unknown }[]; posts: { auth: string | undefined; body: Record<string, unknown> }[] };
 const reply = (v: unknown) => ({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(v)) });
 
-async function world(o: { conversations?: (auth: string | undefined, channel: string | null) => unknown; agents?: boolean; foreign?: string; mismatch?: boolean; review?: boolean } = {}) {
+async function world(o: { conversations?: (auth: string | undefined, channel: string | null) => unknown; agents?: boolean; foreign?: string; mismatch?: boolean; review?: boolean; declare?: boolean } = {}) {
   const official = mkdtempSync(join(tmpdir(), "ahq-slack-sock-"));
   cpSync(new URL("..", import.meta.url).pathname, join(official, "slack"), { recursive: true, filter: (from) => !from.includes("/slack/test") });
+  if (o.declare) {
+    // A module agent called ada (an agent is granted by its module's declarations).
+    const file = join(official, "slack", "manifest.yaml");
+    writeFileSync(file, `${readFileSync(file, "utf8")}\nagents:\n  ada:\n    name: Ada\n    description: A test teammate with a Slack app of her own.\n    model: role:default\n`);
+    mkdirSync(join(official, "slack", "agents", "ada"), { recursive: true });
+    writeFileSync(join(official, "slack", "agents", "ada", "AGENTS.md"), "You are Ada.\n");
+  }
   const api: Api = { opened: [], reactions: [], posts: [] };
   const ada = APPS.ada;
   const botOf = (auth: string | undefined) => (auth === `Bearer ${ada?.bot_token}` ? "ada" : auth === "Bearer xoxb-bot-token" ? "instance" : auth === `Bearer ${OTHER_BOT}` ? "other" : undefined);
@@ -328,4 +336,41 @@ test("the kernel's credential store reads a secret map's entries as accounts: no
   expect(store.signsIn("slack_app")).toBe(false);
   expect(await store.unbound("slack_app")).toBe(false);
   expect((await x.q("select status from core.connections where name = 'slack_app'"))[0]?.status).toBe("connected");
+});
+
+// --- Grants and the card
+
+// Saved as the settings layer saves a setting: the row, then the revision's event and the notice the host converges on.
+async function saveSetting(x: HostWorld, key: string, value: unknown) {
+  await x.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, $2, $3) on conflict (workspace_id, key) do update set value = excluded.value", [x.ws, key, JSON.stringify(value)]);
+  await x.db.store.tx((tx) => append(tx, x.ws, { source: "core", sourceId: `settings.changed:${crypto.randomUUID()}`, kind: "settings.changed", actor: { kind: "system" }, body: { revision: crypto.randomUUID(), subjects: [`setting:${key}`] } }));
+  await x.db.owner.pool.query("select pg_notify('core_settings', $1)", [x.ws]);
+}
+
+test("an agent listed in slack_agent_apps holds slack_app.post for its own app, from the save that lists it, and loses it when unlisted", async () => {
+  const { h: x } = await world({ declare: true });
+  const holds = async () => (await x.q("select 1 from core.grants g join core.agents a on a.id = g.agent_id where a.key = 'ada' and g.connection = 'slack_app' and g.tool = 'post'")).length === 1;
+  // Not listed: no grant, however the module declares her.
+  expect(await holds()).toBe(false);
+  await saveSetting(x, "slack_agent_apps", [{ agent: "ada" }]);
+  await until("the listed agent holds the grant", holds, 15_000);
+  // Only the post: not the kernel's acknowledgement.
+  expect((await x.q("select g.tool from core.grants g join core.agents a on a.id = g.agent_id where a.key = 'ada' and g.connection = 'slack_app'")).map((r) => r.tool)).toEqual(["post"]);
+  await saveSetting(x, "slack_agent_apps", []);
+  await until("the unlisted agent loses it", async () => !(await holds()), 15_000);
+});
+
+test("the teammate's reach card says what is wrong with its app, from the module's own state", async () => {
+  const { h: x } = await world({ agents: true, mismatch: true });
+  await until("the refusal is recorded", async () => (await x.db.owner.pool.query("select 1 from mod_slack.agent_app_problems")).rowCount === 1, 20_000);
+  // Read as the module's own role, the way the Board's card asks.
+  expect(await x.host.agentStatus("slack", "reach_status", "ada")).toMatchObject({ state: "needs", detail: expect.stringContaining("from different apps") });
+  expect(await x.host.agentStatus("slack", "reach_status", "nobody")).toBeUndefined();
+  expect(await x.host.agentStatus("slack", "agent_apps", "ada")).toBeUndefined();
+});
+
+test("a connected app reads as connected on the card", async () => {
+  const { h: x } = await world({ agents: true });
+  await until("the app is proven", async () => (await x.db.owner.pool.query("select 1 from mod_slack.agent_apps where agent = 'ada'")).rowCount === 1);
+  expect(await x.host.agentStatus("slack", "reach_status", "ada")).toEqual({ state: "on", detail: "Connected as its own app" });
 });

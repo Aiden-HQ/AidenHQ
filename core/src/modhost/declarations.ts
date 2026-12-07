@@ -513,6 +513,18 @@ export async function ceilingOf(tx: Tx, ws: WorkspaceId, agent: AgentId, tools: 
  * through the same seed, so an owner's saved grant stays. `publishing`: the module whose revision this is; its own
  * agents' unresolvable grants refuse it, others' are left out until their connection loads.
  */
+/** The agent keys a list setting names (`{ <field>: key }` entries or bare keys), as the install holds it, else the setting's default. */
+async function listedAgents(tx: Tx, ws: WorkspaceId, owner: LoadedModule, l: { setting: string; field: string }): Promise<Set<string>> {
+  const row = (await tx.query("select value from core.settings where workspace_id = $1 and key = $2", [ws, l.setting])).rows[0];
+  const value: unknown = row ? row.value : owner.manifest.settings?.[l.setting]?.default;
+  const keys = (Array.isArray(value) ? value : []).flatMap((e): string[] => {
+    if (typeof e === "string") return [e];
+    const k = z.object({ [l.field]: z.string() }).safeParse(e);
+    return k.success ? [k.data[l.field] ?? ""] : [];
+  });
+  return new Set(keys);
+}
+
 export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule) {
   const { tx, ws, admitted } = l;
   const rows = (await tx.query("select id, key, name, module, model, effort, enabled, settler, max_parallel, template from core.agents where workspace_id = $1 and module is not null order by key", [ws])).rows.map((r) => AgentRow.parse(r));
@@ -551,6 +563,7 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
     const view = { tools: new Set([...held].flatMap(([c, ts]) => [...ts].map((t) => `${c}.${t}`))), modules, fields: { profile: "crew", ...a } };
     for (const owner of admitted.values()) {
       for (const g of owner.manifest.default_grants ?? []) {
+        if (g.listed && !(await listedAgents(tx, ws, owner, g.listed)).has(a.key)) continue;
         if (!applies({ ...(g.when ? { when: g.when } : {}), ...(g.unless ? { unless: g.unless } : {}) }, view)) continue;
         for (const t of g.tools) {
           const [c = "", tool = ""] = t.split(/\.(.*)/s);

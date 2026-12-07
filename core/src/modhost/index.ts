@@ -111,6 +111,9 @@ export type ModuleHost = {
   // Converges the running modules on their rows after a `module` revision: the modules it started or stopped, and
   // whether any failed and waits to be tried again.
   converge(): Promise<{ changed: string[]; retry: boolean }>;
+  // One row of a view in a module's own schema (the Board's teammate card reads an app's state this way), as the module's own role:
+  // `state` and `detail` where its `agent` is the key; undefined when it has no row, or the view is not readable.
+  agentStatus(module: string, view: string, agent: string): Promise<{ state: string; detail: string } | undefined>;
   workers: Workers;
   // The sandbox module code runs in, with the bwrap form its probe chose, or why none could start.
   sandbox: string;
@@ -398,22 +401,29 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // failed is tried again on the next pass.
   const ModRow = z.object({ tier: z.enum(["official", "local", "third-party"]), enabled: z.boolean(), source: z.unknown() });
   let cursor = headBefore;
+  // A list setting some module's grants follow changed and its reseed has not succeeded yet.
+  let regrant = false;
   const retry = new Set<string>();
   let converging: Promise<unknown> = Promise.resolve();
   const converge = () => {
     const run = converging.then(async () => {
       const names = new Set(retry);
       retry.clear();
+      // The list settings some module's default grants follow: a save of one reseeds the grants.
+      const followed = new Set([...registry.modules.values()].flatMap((m) => (m.manifest.default_grants ?? []).flatMap((g) => (g.listed ? [`setting:${g.listed.setting}`] : []))));
       for (;;) {
-        const page = await store.tx((tx) => readEvents(tx, o.ws, cursor, { kinds: ["module.changed"], limit: 500 }));
+        const page = await store.tx((tx) => readEvents(tx, o.ws, cursor, { kinds: ["module.changed", "settings.changed"], limit: 500 }));
         // Revisions pruned before they were read: every module is checked against its row.
         if (page.gap) {
           for (const r of (await store.pool.query("select name from core.modules where workspace_id = $1", [o.ws])).rows) names.add(String(r.name));
+          // A followed setting may have changed in what was pruned: the grants are seeded again from the settings as they are.
+          regrant = true;
           if (page.prunedThrough > cursor) cursor = page.prunedThrough;
         }
         for (const e of page.rows) {
           const m = z.object({ module: z.string() }).safeParse(e.body);
           if (m.success) names.add(m.data.module);
+          if (e.kind === "settings.changed" && z.object({ subjects: z.array(z.string()) }).safeParse(e.body).data?.subjects.some((s) => followed.has(s))) regrant = true;
           cursor = e.position;
         }
         if (page.rows.length < 500) break;
@@ -460,7 +470,17 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
           console.error(`modhost: module ${m.name} did not start; it is tried again`, err);
         }
       }
-      return { changed, retry: retry.size > 0 };
+      // A followed list setting changed: every module agent's grants are seeded again against it.
+      // Kept until it succeeds: a failed pass is tried again with the next.
+      if (regrant) {
+        try {
+          await settleDeclarations(store, o.ws, registry.modules, decl.seed);
+          regrant = false;
+        } catch (err) {
+          console.error("modhost: the grants a list setting drives were not seeded; they are tried again", err);
+        }
+      }
+      return { changed, retry: retry.size > 0 || regrant };
     });
     converging = run.catch(() => undefined);
     return run;
@@ -703,6 +723,12 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     skills: () => skills,
     publish,
     converge,
+    async agentStatus(module, view, agent) {
+      if (!/^[a-z][a-z0-9_]{0,62}$/.test(view) || !registry.modules.has(module)) return undefined;
+      const r = await db.query(module, `select state, detail from "${view}" where agent = $1 limit 1`, [agent], Date.now() + 5_000).catch(() => undefined);
+      const row = z.object({ state: z.string(), detail: z.string() }).safeParse(r?.rows[0]);
+      return row.success ? row.data : undefined;
+    },
     workers,
     sandbox: "unavailable" in sandbox ? `unavailable: ${sandbox.unavailable}` : sandbox.describe(),
     tools: toolHost.ports,

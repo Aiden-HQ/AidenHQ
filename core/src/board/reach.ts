@@ -9,7 +9,7 @@ import { TeammateReach } from "./contract.ts";
 import type { PagesDeps } from "./pages.ts";
 import { NoInput, route, type AnyRoute } from "./route.ts";
 
-const Point = z.object({ id: z.string(), label: z.string(), kind: z.enum(["app", "address"]), setting: z.string(), secret_map: z.string().optional() });
+const Point = z.object({ id: z.string(), label: z.string(), kind: z.enum(["app", "address"]), setting: z.string(), secret_map: z.string().optional(), status_view: z.string().regex(/^[a-z][a-z0-9_]{0,62}$/).optional() });
 type Row = z.infer<typeof TeammateReach>["rows"][number];
 const AGENT_KEY = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -17,6 +17,8 @@ const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object
 export type ReachDeps = Pick<PagesDeps, "store" | "pages" | "settings" | "secrets"> & {
   // Whether people can already reach every teammate through a connected channel bot of a module offering reach.
   bot(ws: WorkspaceId): Promise<boolean>;
+  // The module's own word on an app (its status view): `on` or something wrong, and what to say; undefined when it has none.
+  status(ws: WorkspaceId, module: string, view: string, agent: string): Promise<{ state: string; detail: string } | undefined>;
 };
 
 async function points(store: Store, ws: WorkspaceId): Promise<(z.infer<typeof Point> & { module: string })[]> {
@@ -56,7 +58,14 @@ export function reachRoutes(d: ReachDeps): AnyRoute[] {
             // A dedicated app works once its tokens are stored; a read that fails is no answer, never a yes.
             const keys = p.secret_map ? await d.secrets.keys(ctx.ws, p.module, p.secret_map).catch(() => null) : [agent];
             if (!keys) return { ...row, state: "needs", detail: "Can't check its app tokens right now" };
-            return keys.includes(agent) ? { ...row, state: "on", detail: "Connected as its own app" } : { ...row, state: "needs", detail: "Waiting for its app tokens" };
+            if (!keys.includes(agent)) return { ...row, state: "needs", detail: "Waiting for its app tokens" };
+            // The module's own word on whether the tokens work (a broken pair, a rotated token), where it gives one.
+            if (p.status_view) {
+              const said = await d.status(ctx.ws, p.module, p.status_view, agent);
+              const state = said?.state === "on" ? "on" : "needs";
+              return { ...row, state, detail: typeof said?.detail === "string" ? said.detail : "Waiting for its first connection" };
+            }
+            return { ...row, state: "on", detail: "Connected as its own app" };
           }),
         );
         return { rows, address: rows.some((r) => r.state === "on" && (r.address?.length ?? 0) > 0), bot: await d.bot(ctx.ws) };
