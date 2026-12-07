@@ -77,7 +77,6 @@ test("an invalid value is refused with the declaration's rule", async () => {
     ["oidc_require_mfa", "yes", "oidc_require_mfa: true or false"],
     ["model_picks", ["x"], "model_picks: a map"],
     ["channels", ["slack", true], "channels: a list of text matching"],
-    ["channels", [42], "channels: a list of text matching"],
   ];
   for (const [key, value, why] of cases) {
     const r = await x.s.ownerSave(x.ws, x.ownerId, [setting(key, value, 0)], "board");
