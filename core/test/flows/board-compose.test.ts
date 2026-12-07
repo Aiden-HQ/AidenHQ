@@ -176,6 +176,10 @@ setup_flows:
   expect(await h.host.credentials.get("kit_bot")).toBeUndefined();
   expect((await h.q("select status from core.connections where name = 'kit_bot'"))[0]).toEqual({ status: "needs_connect" });
   expect(h.vault.vault.get("secrets/kit/kit_bot_token")).toBeUndefined();
+  // A token too short to keep out of the vendor's answers is refused and never written.
+  expect((await post("/api/secrets", { module: "kit", secret: "kit_bot_token", value: "abc" })).status).toBe(422);
+  expect(h.vault.vault.get("secrets/kit/kit_bot_token")).toBeUndefined();
+  expect(await h.host.credentials.get("kit_bot")).toBeUndefined();
   // A secret the module doesn't declare is never written.
   expect((await post("/api/secrets", { module: "kit", secret: "other_secret", value: "x" })).status).toBe(404);
   expect(h.vault.vault.get("secrets/kit/other_secret")).toBeUndefined();

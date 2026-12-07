@@ -96,3 +96,21 @@ test("nothing listening is not_sent; a slow credential is held to the call's dea
   expect(Date.now() - t0).toBeLessThan(2_000);
   expect(slow.v?.calls).toEqual([]);
 }, 20_000);
+
+test("every vendor answer is redacted of the credential this call sent, a short one included, though it rotates meanwhile", async () => {
+  // The first call's credential is a 5-character key; every later lookup gets a rotated one.
+  let lookups = 0;
+  const { mcp, v } = await world({ headers: async () => (lookups++ === 0 ? { authorization: "k-5ab" } : { authorization: "rotated-key-0123456789" }) });
+  if (!v) throw new Error("no vendor");
+  let seen = "";
+  const echo = (f: (key: string) => ReturnType<typeof v.state.answer>) => (v.state.answer = (c) => f((seen = String(c.authorization))));
+  echo((key) => ({ rpcError: { code: -32000, message: `bad key ${key}` } }));
+  const r = await mcp.request("c", "default", "tools/call", call("search"), { write: false });
+  expect(seen).toBe("k-5ab");
+  expect(r).toEqual({ kind: "rpc_error", code: -32000, message: expect.stringMatching(/bad key <redacted>$/) });
+  echo((key) => ({ status: 401, body: `no ${encodeURIComponent(key)}` }));
+  expect(await mcp.request("c", "default", "tools/call", call("search"), { write: true })).toEqual({ kind: "http", status: 401, body: "no <redacted>" });
+  echo((key) => ({ result: { content: [{ type: "text", text: `hello ${key}` }], structuredContent: { [key]: key } } }));
+  expect(await mcp.request("c", "default", "tools/call", call("search"), { write: false })).toEqual({ kind: "ok", result: { content: [{ type: "text", text: "hello <redacted>" }], structuredContent: { "<redacted>": "<redacted>" } } });
+  mcp.reset();
+}, 20_000);

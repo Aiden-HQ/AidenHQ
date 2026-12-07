@@ -5,6 +5,7 @@ import { createParser } from "eventsource-parser";
 import { z } from "zod";
 import type { Credentials } from "./host-api.ts";
 import type { NetPolicy } from "./netpolicy.ts";
+import { redactText, redactValue, secretsOf } from "./redact.ts";
 import { hasSettingRef } from "./registry.ts";
 
 // The kernel's one MCP client: the SDK's `Client` over Streamable HTTP, one session per (connection, account), created
@@ -23,6 +24,22 @@ export type McpOutcome =
   | { kind: "session_ended" }
   | { kind: "not_sent"; why: string }
   | { kind: "lost"; why: string };
+function redactOutcome(r: McpOutcome, secrets: readonly string[]): McpOutcome {
+  if (!secrets.length) return r;
+  switch (r.kind) {
+    case "ok":
+      return { kind: "ok", result: redactValue(r.result, secrets) };
+    case "rpc_error":
+      return { ...r, message: redactText(r.message, secrets) };
+    case "http":
+      return { ...r, body: redactText(r.body, secrets) };
+    case "not_sent":
+    case "lost":
+      return { ...r, why: redactText(r.why, secrets) };
+    default:
+      return r;
+  }
+}
 type McpTarget = { url: string; headers: Record<string, string>; credential: boolean; timeoutMs: number };
 export type Mcp = {
   // `write`: a lost request is never sent again; a read is retried once on a new session.
@@ -306,7 +323,9 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
       let r = await once();
       // A read is asked again once on a new session. A write never is: it may already have acted.
       if (!o.write && (r.kind === "session_ended" || r.kind === "lost")) r = await once();
-      return r;
+      // A vendor that echoes the credential never hands it back, whatever it answered: redacted here, once, with the
+      // headers this call sent, so a credential rotated during the call is still the one hidden.
+      return redactOutcome(r, secretsOf(auth));
     },
     reset: (connection) => {
       for (const [k, s] of sessions) {

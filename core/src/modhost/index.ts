@@ -14,6 +14,7 @@ import { hostFns, ownSourceRead, type Credentials } from "./host-api.ts";
 import { createMcp } from "./mcp.ts";
 import { modDb, type Vault } from "./moddb.ts";
 import { netPolicy, type NetPolicy } from "./netpolicy.ts";
+import { tooShort } from "./redact.ts";
 import { loadSkills, type SkillIndex } from "../loop/index.ts";
 import { pointEntries, writeHome, type Seed } from "./declarations.ts";
 import { codeRefused, KERNEL_DIGEST, loadModules, publishOrder, readNamed, refuseModule, publishModule, retractModule, seedKernelModule, settleDeclarations, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
@@ -615,13 +616,20 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     probe: (connection, tool, args) => toolHost.readFor(undefined, { connection, tool, args }),
   });
 
-  // A pasteable secret's one writer; a connection signing with it holds it as its credential too.
-  const writeSecret = async (module: string, name: string, value: string): Promise<{ ok: true }> => {
-    const m = registry.modules.get(module);
-    const signs = Object.entries(m?.manifest.connections ?? {}).filter(([, c]) => {
+  // The connections of a module that sign with one of its secrets (a key header or a path token).
+  const signingWith = (module: string, name: string) =>
+    Object.entries(registry.modules.get(module)?.manifest.connections ?? {}).filter(([, c]) => {
       const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
       return typeof auth === "object" && (("path_token" in auth && auth.path_token === name) || ("header" in auth && auth.secret === name));
     });
+  // A secret a connection signs with is a credential, held to a credential's shortest length; an empty one clears it.
+  const shortCredential = (module: string, name: string, value: string): Refusal | undefined => {
+    const why = value && signingWith(module, name).length ? tooShort(value) : undefined;
+    return why ? { kind: "refused", code: "invalid", why } : undefined;
+  };
+  // A pasteable secret's one writer; a connection signing with it holds it as its credential too.
+  const writeSecret = async (module: string, name: string, value: string): Promise<{ ok: true }> => {
+    const signs = signingWith(module, name);
     // Read only by the kernel (a sign-in client, a host-bound header the worker's calls carry); never returned.
     if (value) o.vault.put(`secrets/${module}/${name}`, value);
     else o.vault.remove(`secrets/${module}/${name}`);
@@ -656,6 +664,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     async saveSecret(module, name, value) {
       const m = registry.modules.get(module);
       if (!m || !pasteableSecrets(m).includes(name)) return { kind: "refused", code: "not_found", why: `${module} declares no secret ${name}` };
+      const short = shortCredential(module, name, value);
+      if (short) return short;
       // The owner's own value now: an organisation's later return to own apps keeps it.
       o.vault.remove(asideOf(module, name));
       return writeSecret(module, name, value);
@@ -664,6 +674,10 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       for (const c of [...set, ...unset]) {
         const m = registry.modules.get(c.module);
         if (!m || !pasteableSecrets(m).includes(c.secret)) return { kind: "refused", code: "not_found", why: `${c.module} declares no secret ${c.secret}` };
+      }
+      for (const c of set) {
+        const short = shortCredential(c.module, c.secret, c.value);
+        if (short) return short;
       }
       const touched = [...set, ...unset].map((c) => ({ ...c, value: o.vault.get(`secrets/${c.module}/${c.secret}`), aside: o.vault.get(asideOf(c.module, c.secret)) }));
       try {
