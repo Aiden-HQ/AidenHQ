@@ -763,6 +763,8 @@ export const AddedSave = z.object({
 });
 export const AddedSaved = z.object({ revision: z.number().int() });
 export const AddedRemove = z.object({ revision: z.number().int().min(1) });
+/** One connection's tools as every agent holds them: `rev` is the grant subject's revision, the `base` of a save. */
+export const ConnectionAccess = z.object({ agents: z.array(z.object({ id: z.string(), key: z.string(), name: z.string(), job: z.string().nullable(), rev: z.number(), tools: z.array(z.object({ name: z.string(), class: ToolClass, granted: z.boolean() })) })) });
 export const AddedRefreshed = z.object({ tools: z.array(AddedTool), revision: z.number().int() });
 
 export const Connections = z.object({
@@ -790,17 +792,20 @@ export const ConnectStarted = z.union([
 export const PairState = z.object({ state: z.enum(["waiting", "linked", "failed"]), step: PairStep.optional(), account: z.string().optional(), why: z.string().optional() });
 export const PairSubmit = z.object({ value: z.string().min(1).max(256) });
 /** `code`: what the vendor showed after sign-in (Claude's paste-back); `url`: the address a loopback sign-in ended on. */
-export const ConnectionTestInput = z.object({ code: z.string().max(4096).optional(), url: z.string().max(8192).optional() });
+/** `account`: the account a device sign-in was started for, so its dialog reads its own attempt. */
+export const ConnectionTestInput = z.object({ code: z.string().max(4096).optional(), url: z.string().max(8192).optional(), account: z.string().max(200).optional() });
 /** `account`: which account of a connection holding several; absent, the default one. */
 export const DisconnectInput = z.object({ account: z.string().max(200).optional() });
 // A one-time pairing code: the owner sends it from their own account (Telegram's `/start <code>`) within 15 minutes.
 export const PairCode = z.object({ code: z.string(), expires_at: z.string() });
-export const ConnectionTested = z.object({ state: z.enum(["pending", "connected", "checked"]), status: z.string().optional(), account: z.string().optional(), problem: z.string().nullable().optional() });
+/** `ended`: a device sign-in attempt that expired or was denied (`problem` says which). */
+export const ConnectionTested = z.object({ state: z.enum(["pending", "connected", "checked", "ended"]), status: z.string().optional(), account: z.string().optional(), problem: z.string().nullable().optional() });
 export const ConnectionSetupFlows = z.object({
   module: z.string(),
   flows: z.array(z.object({ id: z.string(), label: z.string(), steps: z.array(z.object({ id: z.string(), kind: z.enum(["paste", "choose", "action", "wait"]), secret: z.string().optional(), values: z.array(z.string()).optional() })) })),
 });
-export const ConnectionSetupStep = z.object({ flow: z.string().max(80), step: z.string().max(80), input: z.record(z.string(), z.unknown()).default({}) });
+/** `request`: this press's own id; an action sent again with it runs once. */
+export const ConnectionSetupStep = z.object({ flow: z.string().max(80), step: z.string().max(80), input: z.record(z.string(), z.unknown()).default({}), request: z.string().min(8).max(100).optional() });
 export const ConnectionSetupDone = z.object({ result: z.unknown() });
 /** `id: null` returns to the owner's own apps. */
 export const OrganisationChoice = z.object({ id: z.string().regex(/^[a-z][a-z0-9-]{1,40}$/).nullable() });

@@ -20,7 +20,8 @@ export function boardEventOf(kind: string, task?: string | null, chatTasks?: Rea
   if (is("task", "comment", "attempt")) names.push("tasks", "home");
   if (is("task", "comment") && task && chatTasks?.has(task)) names.push("chat");
   if (is("attempt", "agent", "module")) names.push("fleet");
-  if (kind === "connection.status") names.push("connections", "home");
+  // A second account's sign-in is an account event, not a status change: the page waiting on it wakes on either.
+  if (kind === "connection.status" || kind === "connection.account") names.push("connections", "home");
   if (is("setup")) names.push("setup", "home");
   if (kind === "settings.changed") names.push("settings");
   return [...new Set(names)];
@@ -48,7 +49,7 @@ const MAX_QUEUED = 8 * 1024 * 1024;
 const frame = (event: string, data: unknown, id?: bigint) => `${id === undefined ? "" : `id: ${id}\n`}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 const HEADERS = { "content-type": "text/event-stream", "cache-control": "no-cache, no-transform", connection: "keep-alive", "x-accel-buffering": "no" };
 const Pos = z.coerce.bigint();
-const ConnectionIds = z.object({ connection: z.string(), module: z.string() });
+const ConnectionIds = z.object({ connection: z.string(), module: z.string(), account: z.string().optional() });
 
 function sse(req: Request, open: (sink: Sink) => (() => void) | Promise<() => void>, o: { pingMs: number; track: (s: Sink) => () => void; alive: Alive }): Response {
   const { pingMs, track, alive } = o;
@@ -131,8 +132,8 @@ export function startHub(store: Store, o: { pingMs?: number } = {}): Hub {
   const frames = (rows: Awaited<ReturnType<typeof batch>>["rows"], chatTasks: ReadonlySet<string>) =>
     rows.flatMap((e) => {
       const names = boardEventOf(e.kind, e.taskId, chatTasks);
-      const conn = e.kind === "connection.status" ? ConnectionIds.safeParse(e.body) : undefined;
-      const data = { ...(e.taskId ? { task: e.taskId } : {}), ...(conn?.success ? { connection: conn.data.connection, module: conn.data.module } : {}) };
+      const conn = e.kind === "connection.status" || e.kind === "connection.account" ? ConnectionIds.safeParse(e.body) : undefined;
+      const data = { ...(e.taskId ? { task: e.taskId } : {}), ...(conn?.success ? { connection: conn.data.connection, module: conn.data.module, ...(conn.data.account ? { account: conn.data.account } : {}) } : {}) };
       return names.map((n, i) => frame(n, data, i === names.length - 1 ? e.position : undefined));
     });
 

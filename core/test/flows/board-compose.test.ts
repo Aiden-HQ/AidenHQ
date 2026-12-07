@@ -3,6 +3,7 @@ import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { z } from "zod";
 import { join } from "node:path";
 import { netPolicy } from "../../src/modhost/index.ts";
 import { fakeMcp } from "../fakes/mcp-server.ts";
@@ -109,6 +110,87 @@ test("an owner-added connection saved through the mounted Board shows under Adde
   // A stale save is a conflict the web can tell apart.
   expect((await post("/api/connections/added", { name: "notes", kind: "mcp", url: vendor.url, auth: { mode: "none" }, tools: [] })).status).toBe(409);
 }, 60_000);
+
+test("an added connection's key stays out of every read and log, its grants save on each agent's revision, and removal takes them", async () => {
+  const KEY = "Bearer sk-live-NEVER-STORED-IN-VIEWS";
+  const vendor = await fakeMcp({ tools: [{ name: "search", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }, { name: "post", inputSchema: { type: "object" } }], headers: true });
+  cleanups.push(() => vendor.close());
+  const h = await hostWorld({ withBoard: true, dirs: { official: "/nonexistent" }, net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], allowHttp: true }) });
+  cleanups.push(() => h.close());
+  const http = h.core.http;
+  if (!http) throw new Error("the board option starts the listener");
+  const cookie = await signIn(h, http.url);
+  const post = (path: string, body: unknown, c: string | undefined = cookie) => fetch(`${http.url}${path}`, { method: "POST", headers: { ...(c ? { cookie: c } : {}), origin: http.url, "content-type": "application/json" }, body: JSON.stringify(body) });
+  const get = async (path: string): Promise<unknown> => (await fetch(`${http.url}${path}`, { headers: { cookie } })).json();
+  const Grants = z.object({ grants: z.array(z.object({ id: z.string(), rev: z.number(), tools: z.array(z.object({ name: z.string(), granted: z.boolean() })) })) });
+  const grantsOnPage = async () => Grants.parse(await get("/api/agents/alpha")).grants;
+  const alpha = await h.agent("alpha");
+  const def = { name: "vault", kind: "mcp", url: vendor.url, auth: { mode: "header", header: "authorization" }, tools: [{ name: "search", class: "read", on: true }, { name: "post", class: "write", on: true }] };
+
+  // Only the owner's session adds one, tries one or removes one.
+  expect((await post("/api/connections/added", { ...def, value: KEY }, "")).status).toBe(401);
+  expect((await post("/api/connections/added/try", { kind: "mcp", url: vendor.url, auth: def.auth, value: KEY }, "")).status).toBe(401);
+
+  // Try sends the key to the vendor for this try only; nothing is stored.
+  const tried = await post("/api/connections/added/try", { kind: "mcp", url: vendor.url, auth: def.auth, value: KEY });
+  expect(await tried.json()).toMatchObject({ ok: true, tools: [{ name: "search", proposed: "read" }, { name: "post" }] });
+  expect(await h.q("select count(*)::int as n from core.added_connections")).toEqual([{ n: 0 }]);
+
+  const saved = await post("/api/connections/added", { ...def, value: KEY });
+  expect(saved.status).toBe(200);
+  const first = z.object({ revision: z.number() }).parse(await saved.json()).revision;
+  // The key is in the credential store, never in a response, a row the Board reads or the event log.
+  const list = JSON.stringify(await get("/api/connections"));
+  expect(list).not.toContain("NEVER-STORED");
+  expect(await h.q("select 1 from core.added_connections where def::text like '%NEVER-STORED%'")).toEqual([]);
+  expect(await h.q("select 1 from events.log where body::text like '%NEVER-STORED%'")).toEqual([]);
+  expect((await h.host.credentials.headers({ connection: "vault", account: "default" }))?.authorization).toBe(KEY);
+
+  // Grants are settings saves on each agent's revision: the agent's page lists the new connection's tools before any grant.
+  const Access = z.object({ agents: z.array(z.object({ id: z.string(), rev: z.number(), tools: z.array(z.object({ name: z.string(), class: z.string(), granted: z.boolean() })) })) });
+  // The editor's one read: every agent's tools on this connection with the revision a save is on, held or not.
+  const alphaAccess = async () => Access.parse(await get("/api/connections/added/vault/access")).agents.find((a) => a.id === alpha);
+  expect(await alphaAccess()).toMatchObject({ rev: 0, tools: [{ name: "post", class: "write", granted: false }, { name: "search", class: "read", granted: false }] });
+  const before = await grantsOnPage();
+  expect(before.find((g) => g.id === "vault")).toMatchObject({ rev: 0, tools: [{ name: "post", granted: false }, { name: "search", granted: false }] });
+  const grant = (value: string[], base: number) => post("/api/settings", { changes: [{ subject: { kind: "grant", agent: alpha, connection: "vault" }, value, base }] });
+  expect((await grant(["search"], 0)).status).toBe(200);
+  expect(await h.q("select tool from core.grants where connection = 'vault' order by tool")).toEqual([{ tool: "search" }]);
+  expect(await alphaAccess()).toMatchObject({ rev: 1, tools: [{ name: "post", granted: false }, { name: "search", granted: true }] });
+  // A stale save is refused, not applied over a newer one.
+  expect((await grant(["search", "post"], 0)).status).toBe(409);
+  // Taking the last grant away leaves the connection to edit again.
+  expect((await grant([], 1)).status).toBe(200);
+  expect((await grantsOnPage()).some((g) => g.id === "vault")).toBe(true);
+  expect((await grant(["search"], 2)).status).toBe(200);
+
+  // A replace sends no key, so the stored one stays; a stale revision is a conflict.
+  const replaced = await post("/api/connections/added", { ...def, label: "Vault", revision: first });
+  expect(replaced.status).toBe(200);
+  const second = z.object({ revision: z.number() }).parse(await replaced.json()).revision;
+  expect((await h.host.credentials.headers({ connection: "vault", account: "default" }))?.authorization).toBe(KEY);
+  expect((await post("/api/connections/added", { ...def, revision: first })).status).toBe(409);
+  expect((await post("/api/connections/added/vault/remove", { revision: first })).status).toBe(409);
+
+  // A tool served in another class loses its grants in the same step; the others keep theirs.
+  expect((await grant(["post", "search"], 3)).status).toBe(200);
+  const moved = await post("/api/connections/added", { ...def, tools: [{ name: "search", class: "read", on: true }, { name: "post", class: "destructive", on: true }], revision: second });
+  expect(moved.status).toBe(200);
+  expect(await h.q("select tool from core.grants where connection = 'vault' order by tool")).toEqual([{ tool: "search" }]);
+  // An editor opened before still holds the old revision: its save is refused, not put back under the new class.
+  expect((await grant(["post", "search"], 4)).status).toBe(409);
+  const third = z.object({ revision: z.number() }).parse(await moved.json()).revision;
+  // A connection with no tool on still carries each agent's revision, so its next grant is on the right base.
+  const dark = await post("/api/connections/added", { ...def, tools: [{ name: "search", class: "read", on: false }, { name: "post", class: "destructive", on: false }], revision: third });
+  expect(dark.status).toBe(200);
+  const off = z.object({ revision: z.number() }).parse(await dark.json()).revision;
+  expect(await alphaAccess()).toMatchObject({ rev: 6, tools: [] });
+
+  // Removal takes the connection, its credential and every grant.
+  expect((await post("/api/connections/added/vault/remove", { revision: off })).status).toBe(200);
+  expect(await h.q("select 1 from core.grants where connection = 'vault'")).toEqual([]);
+  expect(JSON.stringify(await get("/api/connections"))).not.toContain("vault");
+}, 90_000);
 
 // Signs the fixture's owner in for real on the mounted Board and returns the session cookie.
 async function signIn(h: Awaited<ReturnType<typeof hostWorld>>, url: string): Promise<string> {
@@ -360,3 +442,18 @@ pages:
   await until("the stop reaches the live view", async () => (await h.q("select body from events.log where workspace_id = $1 and kind = 'module.live'", [h.ws])).some((r) => JSON.stringify(r.body).includes("paged")));
   expect(boardEventOf("module.live")).toContain("fleet");
 });
+
+test("an added connection listing a tool twice is refused, whatever the order of its classes", async () => {
+  const vendor = await fakeMcp({ tools: [{ name: "search", inputSchema: { type: "object" } }] });
+  cleanups.push(() => vendor.close());
+  const h = await hostWorld({ withBoard: true, dirs: { official: "/nonexistent" }, net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], allowHttp: true }) });
+  cleanups.push(() => h.close());
+  const http = h.core.http;
+  if (!http) throw new Error("the board option starts the listener");
+  const cookie = await signIn(h, http.url);
+  const save = (tools: unknown[]) => fetch(`${http.url}/api/connections/added`, { method: "POST", headers: { cookie, origin: http.url, "content-type": "application/json" }, body: JSON.stringify({ name: "twice", kind: "mcp", url: vendor.url, auth: { mode: "none" }, tools }) });
+  const d = { name: "search", class: "destructive", on: true };
+  const r = { name: "search", class: "read", on: true };
+  expect([(await save([d, r])).status, (await save([r, d])).status]).toEqual([422, 422]);
+  expect(await h.q("select count(*)::int as n from core.added_connections")).toEqual([{ n: 0 }]);
+}, 60_000);

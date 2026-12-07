@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { HttpStatusError, SignInRequired } from "./kernel";
 import { connectionsApi, type SetupFlows } from "./kernel-connections";
+import { uuid } from "./kernel-chat";
 import { subscribe } from "./events";
 import { Markdown } from "./markdown";
 import { QUERIES, useQuery } from "./queries";
@@ -92,16 +93,21 @@ function StepCard({ module, flow, step, n, state, onDone, onSignIn }: { module: 
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // This action press's own id: the kernel runs a press once however often it is sent.
+  const press = useRef<string | undefined>(undefined);
   const run = useCallback(
     async (input: Record<string, unknown> = {}) => {
       setBusy(true);
       setError("");
       try {
         // A paste step's value goes to the step itself: the kernel checks and stores it as the step's secret.
-        await connectionsApi.step(module, flow, step.id, input);
+        await connectionsApi.step(module, flow, step.id, input, step.kind === "action" ? (press.current ??= uuid()) : undefined);
+        press.current = undefined;
         setValue("");
         onDone();
       } catch (e) {
+        // A refusal is a definite answer, so the next press is a new one; a lost, proxied, failed-server or unknown answer keeps the id, and a retry runs once.
+        if (e instanceof HttpStatusError && e.status >= 400 && e.status < 500 && e.code !== "unknown" && e.code !== "in_flight" && e.code !== "http_error") press.current = undefined;
         if (e instanceof SignInRequired) onSignIn();
         else setError(message(e));
       } finally {
