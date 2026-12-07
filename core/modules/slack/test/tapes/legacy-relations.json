@@ -1,0 +1,524 @@
+[
+ {
+  "rel": "changes",
+  "kind": "VIEW",
+  "col": "seq",
+  "type": "bigint"
+ },
+ {
+  "rel": "changes",
+  "kind": "VIEW",
+  "col": "entity",
+  "type": "text"
+ },
+ {
+  "rel": "changes",
+  "kind": "VIEW",
+  "col": "entity_id",
+  "type": "text"
+ },
+ {
+  "rel": "changes",
+  "kind": "VIEW",
+  "col": "team_id",
+  "type": "text"
+ },
+ {
+  "rel": "changes",
+  "kind": "VIEW",
+  "col": "channel_id",
+  "type": "text"
+ },
+ {
+  "rel": "changes",
+  "kind": "VIEW",
+  "col": "field",
+  "type": "text"
+ },
+ {
+  "rel": "changes",
+  "kind": "VIEW",
+  "col": "old_value",
+  "type": "text"
+ },
+ {
+  "rel": "changes",
+  "kind": "VIEW",
+  "col": "new_value",
+  "type": "text"
+ },
+ {
+  "rel": "changes",
+  "kind": "VIEW",
+  "col": "url",
+  "type": "text"
+ },
+ {
+  "rel": "changes",
+  "kind": "VIEW",
+  "col": "observed_at",
+  "type": "timestamp with time zone"
+ },
+ {
+  "rel": "changes",
+  "kind": "VIEW",
+  "col": "baseline",
+  "type": "boolean"
+ },
+ {
+  "rel": "channel",
+  "kind": "BASE TABLE",
+  "col": "team_id",
+  "type": "text"
+ },
+ {
+  "rel": "channel",
+  "kind": "BASE TABLE",
+  "col": "channel_id",
+  "type": "text"
+ },
+ {
+  "rel": "channel",
+  "kind": "BASE TABLE",
+  "col": "name",
+  "type": "text"
+ },
+ {
+  "rel": "channel",
+  "kind": "BASE TABLE",
+  "col": "channel_type",
+  "type": "text"
+ },
+ {
+  "rel": "channel",
+  "kind": "BASE TABLE",
+  "col": "baseline",
+  "type": "boolean"
+ },
+ {
+  "rel": "channel",
+  "kind": "BASE TABLE",
+  "col": "first_seen_at",
+  "type": "timestamp with time zone"
+ },
+ {
+  "rel": "channel",
+  "kind": "BASE TABLE",
+  "col": "ingested_at",
+  "type": "timestamp with time zone"
+ },
+ {
+  "rel": "channel",
+  "kind": "BASE TABLE",
+  "col": "seq",
+  "type": "bigint"
+ },
+ {
+  "rel": "message",
+  "kind": "BASE TABLE",
+  "col": "team_id",
+  "type": "text"
+ },
+ {
+  "rel": "message",
+  "kind": "BASE TABLE",
+  "col": "channel_id",
+  "type": "text"
+ },
+ {
+  "rel": "message",
+  "kind": "BASE TABLE",
+  "col": "ts",
+  "type": "text"
+ },
+ {
+  "rel": "message",
+  "kind": "BASE TABLE",
+  "col": "channel_type",
+  "type": "text"
+ },
+ {
+  "rel": "message",
+  "kind": "BASE TABLE",
+  "col": "user_id",
+  "type": "text"
+ },
+ {
+  "rel": "message",
+  "kind": "BASE TABLE",
+  "col": "bot_id",
+  "type": "text"
+ },
+ {
+  "rel": "message",
+  "kind": "BASE TABLE",
+  "col": "subtype",
+  "type": "text"
+ },
+ {
+  "rel": "message",
+  "kind": "BASE TABLE",
+  "col": "text",
+  "type": "text"
+ },
+ {
+  "rel": "message",
+  "kind": "BASE TABLE",
+  "col": "text_truncated",
+  "type": "boolean"
+ },
+ {
+  "rel": "message",
+  "kind": "BASE TABLE",
+  "col": "thread_ts",
+  "type": "text"
+ },
+ {
+  "rel": "message",
+  "kind": "BASE TABLE",
+  "col": "source_ts",
+  "type": "timestamp with time zone"
+ },
+ {
+  "rel": "message",
+  "kind": "BASE TABLE",
+  "col": "edited_at",
+  "type": "timestamp with time zone"
+ },
+ {
+  "rel": "message",
+  "kind": "BASE TABLE",
+  "col": "deleted",
+  "type": "boolean"
+ },
+ {
+  "rel": "message",
+  "kind": "BASE TABLE",
+  "col": "permalink",
+  "type": "text"
+ },
+ {
+  "rel": "message",
+  "kind": "BASE TABLE",
+  "col": "tsv",
+  "type": "tsvector"
+ },
+ {
+  "rel": "message",
+  "kind": "BASE TABLE",
+  "col": "baseline",
+  "type": "boolean"
+ },
+ {
+  "rel": "message",
+  "kind": "BASE TABLE",
+  "col": "first_seen_at",
+  "type": "timestamp with time zone"
+ },
+ {
+  "rel": "message",
+  "kind": "BASE TABLE",
+  "col": "ingested_at",
+  "type": "timestamp with time zone"
+ },
+ {
+  "rel": "message",
+  "kind": "BASE TABLE",
+  "col": "seq",
+  "type": "bigint"
+ },
+ {
+  "rel": "messages",
+  "kind": "VIEW",
+  "col": "team_id",
+  "type": "text"
+ },
+ {
+  "rel": "messages",
+  "kind": "VIEW",
+  "col": "channel_id",
+  "type": "text"
+ },
+ {
+  "rel": "messages",
+  "kind": "VIEW",
+  "col": "channel_name",
+  "type": "text"
+ },
+ {
+  "rel": "messages",
+  "kind": "VIEW",
+  "col": "channel_type",
+  "type": "text"
+ },
+ {
+  "rel": "messages",
+  "kind": "VIEW",
+  "col": "ts",
+  "type": "text"
+ },
+ {
+  "rel": "messages",
+  "kind": "VIEW",
+  "col": "thread_ts",
+  "type": "text"
+ },
+ {
+  "rel": "messages",
+  "kind": "VIEW",
+  "col": "user_id",
+  "type": "text"
+ },
+ {
+  "rel": "messages",
+  "kind": "VIEW",
+  "col": "bot_id",
+  "type": "text"
+ },
+ {
+  "rel": "messages",
+  "kind": "VIEW",
+  "col": "subtype",
+  "type": "text"
+ },
+ {
+  "rel": "messages",
+  "kind": "VIEW",
+  "col": "text",
+  "type": "text"
+ },
+ {
+  "rel": "messages",
+  "kind": "VIEW",
+  "col": "text_truncated",
+  "type": "boolean"
+ },
+ {
+  "rel": "messages",
+  "kind": "VIEW",
+  "col": "deleted",
+  "type": "boolean"
+ },
+ {
+  "rel": "messages",
+  "kind": "VIEW",
+  "col": "edited_at",
+  "type": "timestamp with time zone"
+ },
+ {
+  "rel": "messages",
+  "kind": "VIEW",
+  "col": "source_ts",
+  "type": "timestamp with time zone"
+ },
+ {
+  "rel": "messages",
+  "kind": "VIEW",
+  "col": "permalink",
+  "type": "text"
+ },
+ {
+  "rel": "messages",
+  "kind": "VIEW",
+  "col": "baseline",
+  "type": "boolean"
+ },
+ {
+  "rel": "messages",
+  "kind": "VIEW",
+  "col": "first_seen_at",
+  "type": "timestamp with time zone"
+ },
+ {
+  "rel": "messages",
+  "kind": "VIEW",
+  "col": "ingested_at",
+  "type": "timestamp with time zone"
+ },
+ {
+  "rel": "messages",
+  "kind": "VIEW",
+  "col": "seq",
+  "type": "bigint"
+ },
+ {
+  "rel": "messages",
+  "kind": "VIEW",
+  "col": "tsv",
+  "type": "tsvector"
+ },
+ {
+  "rel": "threads",
+  "kind": "VIEW",
+  "col": "team_id",
+  "type": "text"
+ },
+ {
+  "rel": "threads",
+  "kind": "VIEW",
+  "col": "channel_id",
+  "type": "text"
+ },
+ {
+  "rel": "threads",
+  "kind": "VIEW",
+  "col": "channel_name",
+  "type": "text"
+ },
+ {
+  "rel": "threads",
+  "kind": "VIEW",
+  "col": "channel_type",
+  "type": "text"
+ },
+ {
+  "rel": "threads",
+  "kind": "VIEW",
+  "col": "thread_ts",
+  "type": "text"
+ },
+ {
+  "rel": "threads",
+  "kind": "VIEW",
+  "col": "first_ts",
+  "type": "text"
+ },
+ {
+  "rel": "threads",
+  "kind": "VIEW",
+  "col": "last_ts",
+  "type": "text"
+ },
+ {
+  "rel": "threads",
+  "kind": "VIEW",
+  "col": "reply_count",
+  "type": "bigint"
+ },
+ {
+  "rel": "threads",
+  "kind": "VIEW",
+  "col": "participants",
+  "type": "ARRAY"
+ },
+ {
+  "rel": "threads",
+  "kind": "VIEW",
+  "col": "last_text",
+  "type": "text"
+ },
+ {
+  "rel": "threads",
+  "kind": "VIEW",
+  "col": "last_at",
+  "type": "timestamp with time zone"
+ },
+ {
+  "rel": "threads",
+  "kind": "VIEW",
+  "col": "baseline",
+  "type": "boolean"
+ },
+ {
+  "rel": "threads",
+  "kind": "VIEW",
+  "col": "ingested_at",
+  "type": "timestamp with time zone"
+ },
+ {
+  "rel": "threads",
+  "kind": "VIEW",
+  "col": "seq",
+  "type": "bigint"
+ },
+ {
+  "rel": "threads",
+  "kind": "VIEW",
+  "col": "permalink",
+  "type": "text"
+ },
+ {
+  "rel": "users",
+  "kind": "BASE TABLE",
+  "col": "team_id",
+  "type": "text"
+ },
+ {
+  "rel": "users",
+  "kind": "BASE TABLE",
+  "col": "user_id",
+  "type": "text"
+ },
+ {
+  "rel": "users",
+  "kind": "BASE TABLE",
+  "col": "handle",
+  "type": "text"
+ },
+ {
+  "rel": "users",
+  "kind": "BASE TABLE",
+  "col": "display_name",
+  "type": "text"
+ },
+ {
+  "rel": "users",
+  "kind": "BASE TABLE",
+  "col": "email",
+  "type": "text"
+ },
+ {
+  "rel": "users",
+  "kind": "BASE TABLE",
+  "col": "is_bot",
+  "type": "boolean"
+ },
+ {
+  "rel": "users",
+  "kind": "BASE TABLE",
+  "col": "tz",
+  "type": "text"
+ },
+ {
+  "rel": "users",
+  "kind": "BASE TABLE",
+  "col": "tz_offset",
+  "type": "integer"
+ },
+ {
+  "rel": "users",
+  "kind": "BASE TABLE",
+  "col": "title",
+  "type": "text"
+ },
+ {
+  "rel": "users",
+  "kind": "BASE TABLE",
+  "col": "deleted",
+  "type": "boolean"
+ },
+ {
+  "rel": "users",
+  "kind": "BASE TABLE",
+  "col": "baseline",
+  "type": "boolean"
+ },
+ {
+  "rel": "users",
+  "kind": "BASE TABLE",
+  "col": "first_seen_at",
+  "type": "timestamp with time zone"
+ },
+ {
+  "rel": "users",
+  "kind": "BASE TABLE",
+  "col": "ingested_at",
+  "type": "timestamp with time zone"
+ },
+ {
+  "rel": "users",
+  "kind": "BASE TABLE",
+  "col": "seq",
+  "type": "bigint"
+ }
+]
