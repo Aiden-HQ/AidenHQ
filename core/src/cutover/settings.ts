@@ -45,15 +45,20 @@ export function legacyConnections(root: string, legacy: z.infer<typeof GrantsJso
   const installed = z.object({ mcp_servers: z.record(z.string(), z.unknown()).optional() }).parse(existsSync(file) ? Bun.YAML.parse(readFileSync(file, "utf8")) : {});
   return new Set([...Object.keys(installed.mcp_servers ?? {}), ...Object.values(legacy.agents).flatMap((g) => Object.keys(g.tools))]);
 }
-/** Legacy `settings.edge` fields the new core keeps as settings of its own. */
 /** Legacy settings whose default the new core changed: an install that never set one ran legacy's default, which is carried. */
 export const LEGACY_DEFAULTS: Record<string, unknown> = { primer_mode: "self-host" };
-const EDGE_SETTINGS: Record<string, string> = { identity: "app_identity", team_domain: "access_team" };
+/** Legacy `settings.edge` fields the new core keeps as settings of its own, each as that setting's value. */
+const EDGE_SETTINGS: Record<string, [string, (v: unknown) => unknown]> = {
+  identity: ["app_identity", (v) => v],
+  team_domain: ["access_team", (v) => v],
+  // { host, aud? } in both (legacy's password mode allowed a null aud: none): the host the gate lists My apps on.
+  my_apps: ["my_apps", (v) => (v && typeof v === "object" && !Array.isArray(v) && "aud" in v && v.aud == null ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== "aud")) : v)],
+  // { address, port } in legacy, `<address>:<port>` in the new core (a value that isn't legacy's shape is refused as it is).
+  front: ["app_front", (v) => { const f = z.object({ address: z.string(), port: z.number() }).safeParse(v); return f.success ? `${f.data.address}:${f.data.port}` : v; }],
+};
 /** Why each other `edge` field is not carried. */
 const EDGE_DROPPED: Record<string, string> = {
   tunnel_id: "legacy's own Cloudflare tunnel for shared apps: the new core runs a tunnel only in its cloudflare exposure, linked by the owner",
-  front: "the address the front door reached legacy's gate on: the new core's gate has no front-door listener, so shared hosts behind the front door need one before they answer",
-  my_apps: "the gate's My apps page: the new core has no such page",
   previews: "pull request previews at pr-<n>.<host>: the new core serves no preview hosts",
   test_user: "the account agents signed in to shared apps as: the new core's app sessions are the owner's own",
 };
@@ -183,11 +188,11 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
     else if (typeof r === "object" && "refused" in r) list("setting", key, r.refused, "refused");
   }
 
-  // The shared apps' front door: legacy kept it in `edge` (scripts/edge.ts), the new core in three settings of its own. Legacy's
+  // The shared apps' front door: legacy kept it in `edge` (scripts/edge.ts), the new core in settings of its own. Legacy's
   // sign-in for shared apps was Cloudflare Access when `app_login` was unset; the new default is the password.
   const edge = z.record(z.string(), z.unknown()).catch({}).parse(legacySettings.edge ?? {});
   const door: [string, unknown][] = [];
-  for (const [from, to] of Object.entries(EDGE_SETTINGS)) if (edge[from] !== undefined) door.push([to, edge[from]]);
+  for (const [from, [to, as]] of Object.entries(EDGE_SETTINGS)) if (edge[from] !== undefined) door.push([to, as(edge[from])]);
   if (legacySettings.edge !== undefined && legacySettings.app_login === undefined) door.unshift(["app_login", "access"]);
   for (const [key, value] of door) {
     counts.legacy++;

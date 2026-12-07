@@ -424,7 +424,14 @@ export type RoutineDecl = z.infer<typeof Routine>;
 const Prompt = z
   .strictObject({ id: name, file: text.optional(), text: text.optional(), order: z.enum(["first", "last"]).optional(), ...Selectors })
   .refine((p) => (p.file === undefined) !== (p.text === undefined), "a prompt has exactly one of file or text");
-const DefaultGrant = z.strictObject({ id: name.optional(), tools: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/, "a tool is <connection>.<tool>")).min(1), ...Selectors });
+// `listed`: only the agents a list setting of the install names (entries `{ <field>: <agent key> }`, or bare keys): an agent added to
+// the list holds the grant from that save, one removed loses it.
+const DefaultGrant = z.strictObject({
+  id: name.optional(),
+  tools: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/, "a tool is <connection>.<tool>")).min(1),
+  listed: z.strictObject({ setting: text, field: text }).optional(),
+  ...Selectors,
+});
 const Label = z.strictObject({ name: text, color: z.string().regex(/^#[0-9a-fA-F]{6}$/, "a colour is #rrggbb") });
 const Point = z.strictObject({ schema: z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_./-]*\.json$/, "a point's schema is a .json file in the module") });
 // `<module>.<point>`, with `?` when the contribution is dropped while that module is off. Each entry carries its id.
@@ -616,6 +623,8 @@ export const Manifest = z.strictObject({
   routines: z.record(name, Routine).optional(),
   prompts: z.array(Prompt).optional(),
   default_grants: z.array(DefaultGrant).optional(),
+  // Skills this module adds to other agents' lists, by agent key: how a local `library` module's skills reach the agents that use them.
+  agent_skills: z.record(name, z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*\.[a-z0-9][a-z0-9-]*$/, "a skill id is <module>.<skill>"))).optional(),
   labels: z.array(Label).optional(),
   points: z.record(name, Point).optional(),
   contributes: z.record(ContributionKey, z.array(Entry)).optional(),
@@ -633,6 +642,8 @@ export const Manifest = z.strictObject({
   // The apps platform's host powers: run the declared apps on the launcher (start, stop, status, logs, images).
   apps_host: z.literal(true).optional(),
   services: z.record(name, Service).optional(),
+  // An official adapter's environment from its module's settings (`NAME: ${settings.<key>}`): the host-apply body carries the values and the updater puts them in the adapter's container (a chat exclusion list).
+  adapter_env: z.record(z.string().regex(ENV_NAME, "an environment name is letters, digits and _"), z.string().regex(/^\$\{settings\.[A-Za-z0-9_.-]+\}$/, "a single ${settings.<key>}")).optional(),
   apps: z.array(App).optional(),
   pages: Pages.optional(),
   provides: Provides.optional(),
@@ -669,6 +680,10 @@ export const Manifest = z.strictObject({
       seen.add(id);
     }
   };
+  for (const [k, v] of Object.entries(m.adapter_env ?? {})) {
+    const key = /^\$\{settings\.(.+)\}$/.exec(v)?.[1] ?? "";
+    if (!m.settings || !Object.hasOwn(m.settings, key)) fail(["adapter_env", k], `${v} names no setting of this module: declare it under settings`);
+  }
   for (const [svc, def] of Object.entries(m.services ?? {})) {
     for (const [k, v] of Object.entries(def.env ?? {})) {
       for (const [, key = ""] of v.matchAll(/\$\{settings\.([A-Za-z0-9_.-]+)\}/g)) {
@@ -786,6 +801,7 @@ function tierErrors(m: Manifest, tier: Tier): string[] {
     for (const use of productOnlyUses(m)) errors.push(`${use} is on the product-only list (PRODUCT_ONLY): only an official module may declare it, so remove it`);
   }
   if (tier === "third-party") {
+    if (m.agent_skills !== undefined) errors.push("agent_skills is not open to third-party modules: a skill steers an agent, so only the owner's own and official modules add them to other agents");
     for (const a of m.apps ?? []) {
       for (const k of ["caps", "isolation"] as const) if (a[k] !== undefined) errors.push(`apps.${a.name}.${k} is not open to third-party modules: their code runs in the sandboxed tier, so remove it`);
       // An app acts as its owner: a third-party app may act only as its own module's agent, never borrow another's grants.
@@ -805,7 +821,7 @@ export const KEY_HOMES: Record<string, Home> = {
   connections: { to: "connections" }, secrets: { to: "secrets" }, settings: { to: "settings" }, calls: { to: "calls" },
   license: { to: "license" }, replaces: { to: "replaces" }, points: { to: "points" }, contributes: { to: "contributes" },
   // Owned by Task 7b, phase 4, phase 5 and the apps-platform port; stored in `later`.
-  agents: { to: "agents" }, routines: { to: "routines" }, prompts: { to: "prompts" }, default_grants: { to: "default_grants" },
+  agents: { to: "agents" }, routines: { to: "routines" }, prompts: { to: "prompts" }, default_grants: { to: "default_grants" }, agent_skills: { to: "agent_skills" },
   labels: { to: "labels" }, kind: { to: "kind" }, needs: { to: "needs" }, uses: { to: "uses" }, web_search: { to: "web_search" },
   group: { to: "group" }, sample: { to: "sample" }, subscribes: { to: "subscribes" }, summon: { to: "summon" }, apps: { to: "apps" },
   provides: { to: "provides (product-only, feeds a push gate)" },

@@ -17,11 +17,10 @@ export const Config = z.strictObject({
   exposure: z.unknown(),
   domain: z.unknown().optional(),
   board_hostname: z.unknown().optional(),
+  app_front: z.unknown().optional(),
   deadman_url: z.unknown().optional(),
   foreign_enabled: z.array(z.string().regex(/^[a-z][a-z0-9-]{0,40}$/)),
-  // The values of the settings an enabled official module's services read (`${settings.k}` in the release's entries), by module:
-  // values only, filled into environment names the release already chose. Never an image, a mount or a name.
-  foreign_settings: z.record(z.string().regex(/^[a-z][a-z0-9-]{0,40}$/), z.record(z.string().regex(/^[a-z][a-z0-9_]{0,63}$/), z.string().max(4096))).optional(),
+  foreign_env: z.record(z.string(), z.record(z.string(), z.string())).optional(),
   // Identifiers only: what a module service runs is never named over this socket.
   module_services: z.array(z.strictObject({ module: z.string(), service: z.string() })).optional(),
 });

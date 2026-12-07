@@ -86,9 +86,9 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       if (who.c.kind === "check") return who.model && who.c.envelope ? forwardModel({ env: { ws: who.c.ws, id: who.c.envelope }, models: null, route, req }, { ...d.gateway, store }) : status(403, "forbidden");
       const s = session(who);
       if (!s || !s.c.envelope) return status(403, "forbidden");
-      // The provider the session was launched on. Only OpenRouter's arm is built: a plan provider's arm lands once its
-      // harness passes spike S8, and until then no session is launched on one.
-      if (s.provider !== "openrouter") return status(503, `no harness arm for provider ${s.provider}`);
+      // The provider the session was launched on. A session on the owner's Claude plan calls Anthropic itself, on the login
+      // its box mounts: it has no model calls here.
+      if (s.provider !== "openrouter") return status(403, `a session on ${s.provider} calls its vendor itself`);
       return forwardModel({ env: { ws: s.c.ws, id: s.c.envelope }, models: s.spec.models, route, req }, { ...d.gateway, store });
     }),
   }));

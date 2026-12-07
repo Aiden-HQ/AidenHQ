@@ -144,7 +144,8 @@ export function netPolicy(o: { allow?: string[]; lookup?(host: string): Promise<
             method: r.method,
             // Some vendors refuse a request with no User-Agent (GitHub does); a module's own read may name its own.
             headers: Object.keys(r.headers).some((k) => k.toLowerCase() === "user-agent") ? r.headers : { ...r.headers, "user-agent": "AidenHQ" },
-            ...(r.own ? {} : { lookup: pinned(port) }),
+            // An own-service request never shares a pooled socket: another connection's request to that name must not ride on it.
+            ...(r.own ? { agent: false } : { lookup: pinned(port) }),
           },
           (res) => {
             response = res;

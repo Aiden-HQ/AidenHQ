@@ -3,7 +3,7 @@ import { ComputerYaml, declaredEvidence, SessionResult, SessionSpec } from "../.
 import { append } from "../events/index.ts";
 import { effectKey } from "../engine/index.ts";
 import { SandboxId, refuse, type Actor, type AttemptRef, type Refusal, type TaskId, type WorkspaceId } from "../kinds/index.ts";
-import { AgentModels, OPENROUTER_PICKS } from "../models/index.ts";
+import { AgentModels, CLAUDE_PICKS, OPENROUTER_PICKS } from "../models/index.ts";
 import { authorize, closeEnvelope, envelopeUsd, holds, reserveEnvelope, type LimitsOf, type TrueUp } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { attachOnce, type AttemptCtx } from "../work/index.ts";
@@ -56,8 +56,8 @@ export const CodeResult = z.object({
 export type CodeResult = z.infer<typeof CodeResult>;
 
 // What the session runs: the harness, its model and effort, and the models it may call. `provider` is where its calls go:
-// OpenRouter until a plan provider's harness arm is measured (spike S8).
-export type SessionHarness = { harness: "codex" | "claude"; model: string; effort: string; models: string[]; provider: "openrouter" };
+// OpenRouter through the box gateway, or `claude`, the owner's Claude plan, which the unmodified CLI calls itself.
+export type SessionHarness = { harness: "codex" | "claude"; model: string; effort: string; models: string[]; provider: "openrouter" | "claude" };
 export type SessionDeps = {
   store: Store;
   codeHost: CodeHost;
@@ -71,7 +71,9 @@ export type SessionDeps = {
   boxUrl: string;
   // The computer image, every repo image's base.
   baseImage(): string;
-  harness?(agent: { models: unknown }): SessionHarness;
+  // The harness a session runs, given whether the owner chose the Claude plan (read in the launch transaction); absent,
+  // `planHarness` on the plan, else `openRouterHarness`.
+  harness?(agent: { models: unknown }, plan: boolean): SessionHarness;
   trueUp?: TrueUp;
   now(): Date;
 };
@@ -81,6 +83,13 @@ export type SessionDeps = {
 export function openRouterHarness(agent: { models: unknown }): SessionHarness {
   const pick = AgentModels.safeParse(agent.models).data?.openrouter ?? OPENROUTER_PICKS.default;
   return { harness: "codex", model: pick.model, effort: pick.effort || "high", models: [pick.model], provider: "openrouter" };
+}
+
+// On the owner's Claude plan (the install's model provider is Claude, as legacy engine-claude chose it): Claude Code on the
+// agent's own Claude pick, else the plan's default.
+export function planHarness(agent: { models: unknown }): SessionHarness {
+  const pick = AgentModels.safeParse(agent.models).data?.claude ?? CLAUDE_PICKS.default;
+  return { harness: "claude", model: pick.model, effort: pick.effort || CLAUDE_PICKS.default.effort, models: [pick.model], provider: "claude" };
 }
 
 const SUMMARY_MAX = 4 * 1024;
@@ -140,6 +149,34 @@ const PROPOSE_SCHEMA = {
   },
   additionalProperties: false,
 };
+const LIBRARY_SCHEMA = {
+  type: "object",
+  required: ["changes", "why"],
+  properties: {
+    changes: {
+      type: "array",
+      minItems: 1,
+      maxItems: 10,
+      items: {
+        type: "object",
+        required: ["kind"],
+        properties: {
+          kind: { type: "string", enum: ["skill", "skills", "routine_def"], description: "skill: a shared skill library.<name> (any agent may improve one); skills: the library skills you use; routine_def: your own routine" },
+          name: { type: "string", description: "skill: its name (a-z, 0-9, -), id library.<name>" },
+          text: { type: "string", description: "skill: the whole SKILL.md (frontmatter with a one-line description), at most 20,000 characters" },
+          agent: { type: "string", description: "skills: your own key" },
+          add: { type: "array", items: { type: "string" }, description: "skills: skill ids (<module>.<name>) to give yourself" },
+          remove: { type: "array", items: { type: "string" }, description: "skills: skill ids to take off your list" },
+          key: { type: "string", description: "routine_def: the routine's key; it is saved as <your key>-<key>" },
+          routine: { type: "object", description: "routine_def: the routine's manifest entry (title, description, schedules, …); its agent is you" },
+          delete: { type: "boolean", description: "routine_def: true removes your routine" },
+        },
+      },
+    },
+    why: { type: "string", description: "One line on what it fixes and its evidence (task ids)" },
+  },
+  additionalProperties: false,
+};
 const PUSH_SCHEMA = { type: "object", required: ["session"], properties: { session: { type: "string", description: "The finished session to push (CodeResult.session)" } }, additionalProperties: false };
 // The coding tool is granted, never a write; `push` is the one write; `push_reviewed` is the same push when it holds a
 // part the AI reviewer reads (a default-branch push in the agents org, a `.github/` change).
@@ -152,6 +189,14 @@ const CODE_TOOLS = [
     fenced: true,
     description: "Commit a module proposal (name, base, files under the module's folder, plan) onto the instance repository: one commit at base, only under modules/<name>/.",
     schema: PROPOSE_SCHEMA,
+  },
+  {
+    tool: "library_change",
+    access: "destructive",
+    fenced: true,
+    description:
+      "Change your own skills and routines: `changes` is a list of skill / skills / routine_def changes, `why` the evidence. It becomes a commit on the instance's local `library` module that the AI reviewer reads first, and the module is pinned at it once it lands (a change that did not take effect says so).",
+    schema: LIBRARY_SCHEMA,
   },
   { tool: "push_reviewed", access: "destructive", fenced: true, description: "Push a finished session whose push needs the AI reviewer (a default-branch push in the agents org, a change under .github/).", schema: PUSH_SCHEMA },
 ] as const;
@@ -223,6 +268,9 @@ export function codeSession(d: SessionDeps): CodeSession {
     const out = await store.tx(async (tx): Promise<{ id: SandboxId; deadline: string } | Refusal> => {
       const limits = await d.limits(tx, a.ws);
       const az = await authorize(tx, ref, { connection: CODE, tool: "code_session" }, limits);
+      // The owner's choice as saved, read in the transaction that records the launch (never a cache that lags a switch).
+      const chosen = await tx.query("select value from core.settings where workspace_id = $1 and key = 'model_provider'", [a.ws]);
+      const plan = chosen.rows[0]?.value === "claude";
       if (az.kind === "refused") return refuse(az.code, az.why);
       // A base that is not the existing branch's tip would drop its commits: refused, after authority is rechecked.
       if (args.base && branchTip && branchTip !== args.base && !args.continue) return refuse("branch_exists", `\`${args.branch}\` already exists: work on it without a base, or name a new branch`);
@@ -231,6 +279,8 @@ export function codeSession(d: SessionDeps): CodeSession {
       let prevUntrusted = false;
       // A continuation resumes the harness's own saved state, so it stays on the harness that wrote it.
       let continuedOn: SessionHarness["harness"] | undefined;
+      let continuedPlan = false;
+      let billedUsd = 0;
       let base = args.base ?? branchTip ?? head;
       if (args.continue) {
         // Before anything of that session is read or copied.
@@ -242,6 +292,9 @@ export function codeSession(d: SessionDeps): CodeSession {
         if (spec.data.branch !== args.branch) return refuse("continue_branch", `that session worked on \`${spec.data.branch}\`: continue it there`);
         prevUntrusted = prev.untrusted;
         continuedOn = spec.data.harness;
+        continuedPlan = prev.provider === "claude";
+        // What Claude Code already reported for the conversation this one resumes (its running total, billed by then).
+        billedUsd = SessionResult.partial().safeParse(prev.result).data?.costUsd ?? spec.data.plan?.billedUsd ?? 0;
         base = spec.data.base;
         const n = z.object({ checkpoint: z.number().nullable() }).safeParse(prev.result).data?.checkpoint;
         // Checkpoint 0 is none: a session that saved nothing leaves nothing to resume.
@@ -254,18 +307,24 @@ export function codeSession(d: SessionDeps): CodeSession {
       }
       const marked = (await tx.query("select 1 from core.code_untrusted where workspace_id = $1 and task_id = $2", [a.ws, a.task])).rowCount === 1;
       const untrusted = marked || prevUntrusted || foreign;
+      // The plan login never goes to a box running code from outside the repository: such a session runs on OpenRouter.
+      const onPlan = plan && !untrusted;
+      // A plan session's saved conversation is in the login's folder, which a box off the plan won't get.
+      if (continuedPlan && !onPlan) return refuse("provider_changed", "that session ran on the Claude plan, which this one can't use (the plan is off, or the task holds code from outside the repository): start a new session on the branch");
       const env = await reserveEnvelope(tx, { workItem: a.item, attempt: ref }, `code:${name}`, envelopeUsd, limits);
       if ("kind" in env) return env;
       if (foreign) await markUntrusted(tx, a.ws, a.task, `a session started at ${args.base}, outside ${args.repo}'s own branches`);
       const { rows } = await tx.query("select name, models, skills from core.agents where workspace_id = $1 and id = $2", [a.ws, a.agent]);
       const agent = z.object({ name: z.string(), models: z.unknown(), skills: z.array(z.string()) }).parse(rows[0]);
-      const h = (d.harness ?? openRouterHarness)({ models: agent.models });
+      const picked = (d.harness ?? ((g, on) => (on ? planHarness(g) : openRouterHarness(g))))({ models: agent.models }, onPlan);
+      // A continuation of an OpenRouter session stays on OpenRouter: its saved state is not in the plan login's folder.
+      const h = continuedOn && !continuedPlan && picked.provider === "claude" ? openRouterHarness({ models: agent.models }) : picked;
       const deadline = new Date(d.now().getTime() + (args.timeoutMin ?? 120) * 60_000);
       const spec = SessionSpec.parse({
         sandbox: id, repo: args.repo, branch: args.branch, base, also, prompt: args.prompt, preamble: "", agent: agent.name,
         harness: continuedOn ?? h.harness, model: h.model, effort: h.effort, models: h.models, skills: agent.skills,
         computer, computerFrom: head, declared: declaredEvidence(computer), deadlineAt: deadline.toISOString(),
-        ...(resumeFrom ? { resumeFrom } : {}), kernelUrl: d.boxUrl,
+        ...(resumeFrom ? { resumeFrom } : {}), kernelUrl: d.boxUrl, ...(h.provider === "claude" ? { plan: { budgetUsd: envelopeUsd, ...(continuedPlan && billedUsd > 0 ? { billedUsd } : {}) } } : {}),
       });
       await tx.query(
         // The repo's newest ready image built on today's computer image, whatever its key: the runner reruns setup when its
@@ -403,7 +462,7 @@ function completionOf(raw: unknown): SessionResult | Synthesized {
   if (r.success) return r.data;
   const s = z
     .union([
-      z.object({ exit: z.literal("lost"), why: z.enum(["missing", "no_result", "no_computer", "unobserved"]), checkpoint: z.number().nullable() }),
+      z.object({ exit: z.literal("lost"), why: z.enum(["missing", "no_result", "no_computer", "unobserved", "claude_signed_out", "untrusted"]), checkpoint: z.number().nullable() }),
       z.object({ exit: z.literal("harness_failed"), why: z.literal("oom"), checkpoint: z.number().nullable() }),
       z.object({ exit: z.literal("stopped"), checkpoint: z.number().nullable() }),
     ])

@@ -81,20 +81,33 @@ test("Slack's events mode is what legacy used: its own slack_events, else legacy
   expect(await socket.w.value("slack_events")).toBe("socket");
 });
 
-test("legacy's front door for shared apps becomes the new core's three settings; what has no home is listed", async () => {
+test("legacy's front door for shared apps becomes the new core's settings; what has no home is listed", async () => {
   const identity = { header: "x-front-identity", issuer: "https://auth.example.test", jwks_url: "https://auth.example.test/jwks", auth_method: "okta" };
   const x = await open({
-    instance: `settings:\n  edge:\n    identity: ${JSON.stringify(identity)}\n    team_domain: team.cloudflareaccess.com\n    front: { address: 100.64.0.1, port: 8443 }\n    previews: true\n`,
+    instance: `settings:\n  edge:\n    identity: ${JSON.stringify(identity)}\n    team_domain: team.cloudflareaccess.com\n    front: { address: 100.64.0.1, port: 8443 }\n    my_apps: { host: aidenhq-apps.app.example.test, aud: aud-apps }\n    previews: true\n`,
   });
   const report = await x.run();
   // Legacy's sign-in for shared apps was Cloudflare Access when app_login was unset.
   expect(await x.w.value("app_login")).toBe("access");
   expect(await x.w.value("app_identity")).toEqual(identity);
   expect(await x.w.value("access_team")).toBe("team.cloudflareaccess.com");
-  expect(report.listed.filter((l) => l.ref.startsWith("edge.")).map((l) => l.ref)).toEqual(["edge.front", "edge.previews"]);
+  // The front door's listener: legacy's { address, port } is the new core's `<address>:<port>`, a host setting the updater applies.
+  expect(await x.w.value("app_front")).toBe("100.64.0.1:8443");
+  // The My apps host, as legacy named it.
+  expect(await x.w.value("my_apps")).toEqual({ host: "aidenhq-apps.app.example.test", aud: "aud-apps" });
+  expect((await x.w.q("select r.host_state from core.revisions r join core.revision_changes c on c.revision_id = r.id where c.subject_key = 'setting:app_front'"))[0]).toEqual({ host_state: "pending" });
+  expect(report.listed.filter((l) => l.ref.startsWith("edge.")).map((l) => l.ref)).toEqual(["edge.previews"]);
   expect(report.listed.some((l) => l.ref === "edge")).toBe(false);
   await x.run();
-  expect((await x.w.q("select 1 from core.revisions")).length).toBe(3);
+  expect((await x.w.q("select 1 from core.revisions")).length).toBe(5);
+});
+
+test("a front door identity whose keys aren't https is refused and listed, never saved", async () => {
+  const identity = { header: "x-front-identity", issuer: "https://auth.example.test", jwks_url: "http://auth.example.test/jwks" };
+  const x = await open({ instance: `settings:\n  app_login: header-jwt\n  edge:\n    identity: ${JSON.stringify(identity)}\n` });
+  const report = await x.run();
+  expect(await x.w.value("app_identity")).toBeNull();
+  expect(report.listed.find((l) => l.ref === "app_identity")?.why).toContain("https");
 });
 
 test("an app_login legacy set is carried as it is, with no edge", async () => {
@@ -280,4 +293,17 @@ test("a legacy board that chose no organisation carries none", async () => {
   const x = await tail(undefined);
   expect(Object.values((await x.run()).counts.organisation ?? {})).toEqual([0, 0, {}]);
   expect(await x.w.value("organisation")).toBe("");
+});
+
+test("a My apps host that isn't a DNS name is refused and listed, never saved", async () => {
+  const x = await open({ instance: "settings:\n  edge:\n    my_apps: { host: Not_A_Host }\n" });
+  const report = await x.run();
+  expect(await x.w.value("my_apps")).toBeNull();
+  expect(report.listed.find((l) => l.ref === "my_apps")?.why).toContain("my_apps must be");
+});
+
+test("a My apps host with a null audience (legacy's password mode) is carried without one", async () => {
+  const x = await open({ instance: "settings:\n  edge:\n    my_apps: { host: apps.example.test, aud: null }\n" });
+  await x.run();
+  expect(await x.w.value("my_apps")).toEqual({ host: "apps.example.test" });
 });

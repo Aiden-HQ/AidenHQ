@@ -24,7 +24,7 @@ export const moduleFacts = (name: string, o: Partial<ModuleFacts> = {}): ModuleF
  * `core.modules`), ceilings are per agent, and the module's own check is a
  * function the test sets. The runtime installed the core tools at start.
  */
-export async function settingsWorld(o: { modules?: ModuleFacts[]; review?: ReviewHook; executor?: Executor; updater?: UpdaterClient; attempts?: number; gate?: SendGate; ports?: Partial<SettingsPorts> } = {}) {
+export async function settingsWorld(o: { modules?: ModuleFacts[]; review?: ReviewHook; executor?: Executor; updater?: UpdaterClient; hostStartup?: boolean; attempts?: number; gate?: SendGate; ports?: Partial<SettingsPorts> } = {}) {
   const facts: ModuleFacts[] = [...(o.modules ?? [])];
   const ceilings = new Map<string, Set<string>>();
   const validateCalls: { module: string; input: unknown }[] = [];
@@ -38,7 +38,7 @@ export async function settingsWorld(o: { modules?: ModuleFacts[]; review?: Revie
     validate: async (ws, module, input) => (validateCalls.push({ module, input }), validator(ws, module, input)),
     ...o.ports,
   };
-  const w = await world({ settings: ports, ...(o.review ? { review: o.review } : {}), ...(o.executor ? { executor: o.executor } : {}), ...(o.updater ? { updater: o.updater } : {}), ...(o.attempts ? { attempts: o.attempts } : {}), ...(o.gate ? { gate: o.gate } : {}) });
+  const w = await world({ settings: ports, ...(o.review ? { review: o.review } : {}), ...(o.executor ? { executor: o.executor } : {}), ...(o.updater ? { updater: o.updater, ...(o.hostStartup ? { hostStartup: true } : {}) } : {}), ...(o.attempts ? { attempts: o.attempts } : {}), ...(o.gate ? { gate: o.gate } : {}) });
   const s = w.core.settings;
   return {
     ...w,

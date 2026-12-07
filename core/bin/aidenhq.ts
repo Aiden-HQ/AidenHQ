@@ -18,6 +18,7 @@
 //                               (run as legacy's own user)
 //   import --stage pre|final|tail --from <staged root> [--pc-schema s] [--ddl d] [--runner-logs d] [--connections f]
 //          [--owner e] [--legacy-vault d]   one import stage, run by the held kernel (asked over its cutover socket)
+//   import --connections-plan --from <legacy root>   what carries of each connection (read only; names from AIDENHQ_LEGACY_CONNECTIONS), as JSON
 //   import --apps [--held] --from <legacy root>   each legacy app and what carries into it, as JSON (read only: the release's
 //                               own manifests, or with --held the held kernel's loaded apps; the host's facts in AIDENHQ_LEGACY_APP_HOST)
 //   import --report --post      the import report to the owner channel, once
@@ -27,12 +28,12 @@
 //   launcher                    the sandbox launcher (the compose service `launcher`)
 import { loadConfig } from "../src/config/index.ts";
 import { migrationsDir, packagedSchema, probeReady, recordOpen, runKernel, runMigrate, runProvision, runReset, runSetupLink } from "../src/lifecycle/index.ts";
-import { accountsLive, appHostOf, appsPlan, askKernel, bundledManifests, AppsAnswer, legacyApps, manifestApps, planLine, CarriedStates, checkLegacy, controlSocket, ImportRequest, modulesDir, postReport, readConnections, stageCopy, verifyImport, writeVerifyReport } from "../src/cutover/index.ts";
+import { accountsLive, appHostOf, appsPlan, askKernel, bundledManifests, connectionHostOf, connectionsPlan, AppsAnswer, legacyApps, manifestApps, planLine, CarriedStates, checkLegacy, controlSocket, ImportRequest, modulesDir, postReport, readConnections, stageCopy, verifyImport, writeVerifyReport } from "../src/cutover/index.ts";
 import { bwrapSandbox, fileVault } from "../src/modhost/index.ts";
 import { openStore } from "../src/store/index.ts";
 
 const [cmd, ...args] = process.argv.slice(2);
-const usage = "usage: aidenhq kernel | migrate | schema --packaged | prepared | open --release <r> | ready | provision | sandbox-args official [-- <cmd...>] | setup-link [--hash h] [--email e] | reset <email> | verify --from <legacy root> [--pc-schema s] [--warehouse-url u] | import (--check | --apps | --stage-copy | --stage <s> | --report --post) … | accounts --live | signin-check | launcher";
+const usage = "usage: aidenhq kernel | migrate | schema --packaged | prepared | open --release <r> | ready | provision | sandbox-args official [-- <cmd...>] | setup-link [--hash h] [--email e] | reset <email> | verify --from <legacy root> [--pc-schema s] [--warehouse-url u] | import (--check | --apps | --connections-plan | --stage-copy | --stage <s> | --report --post) … | accounts --live | signin-check | launcher";
 const flag = (name: string) => {
   const at = args.indexOf(name);
   return at >= 0 ? args[at + 1] : undefined;
@@ -139,6 +140,9 @@ switch (cmd) {
         ? AppsAnswer.parse(await askKernel(controlSocket(process.env), "/apps", { from, appHost: appHostOf(process.env) })).apps
         : appsPlan(manifestApps(bundledManifests(modulesDir(process.env)).manifests.values()), legacyApps(from), appHostOf(process.env));
       console.log(JSON.stringify({ apps: plans.map((p) => ({ ...p, line: planLine(p) })) }));
+    } else if (args.includes("--connections-plan")) {
+      if (!from) throw new Error(`import --connections-plan needs --from\n${usage}`);
+      console.log(JSON.stringify({ connections: connectionsPlan(bundledManifests(modulesDir(process.env)).manifests, connectionHostOf(process.env)) }));
     } else if (args.includes("--check")) {
       const connections = flag("--connections");
       if (!from || !warehouseUrl) throw new Error(`import --check needs --from and AIDENHQ_LEGACY_WAREHOUSE_URL\n${usage}`);

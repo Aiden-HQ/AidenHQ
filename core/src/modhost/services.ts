@@ -148,7 +148,8 @@ export function ownServiceUrl(module: string, services: Record<string, { port: n
   if (!URL.canParse(url)) return false;
   const u = new URL(url);
   if (u.protocol !== "http:" || u.username || u.password) return false;
-  return Object.entries(services ?? {}).some(([name, s]) => u.hostname === serviceName(module, name) && u.port === String(s.port));
+  const port = u.port || "80";
+  return Object.entries(services ?? {}).some(([name, s]) => u.hostname === serviceName(module, name) && port === String(s.port));
 }
 
 /** The kernel's address for a module's service: its container on the module's network, which the kernel joins. */

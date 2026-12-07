@@ -8,7 +8,7 @@ import type { CoreManifest } from "./decide.ts";
 import { isModuleServices, moduleServicesOf, moduleVolume } from "./module-services.ts";
 
 /** What the host tells of legacy, names only: whether a path under its data directory exists, and the vault's flat file names. */
-export type ServiceFacts = { dataHas(rel: string): boolean; vaultNames: readonly string[] };
+type ServiceFacts = { dataHas(rel: string): boolean; vaultNames: readonly string[] };
 
 export type ServicePlan = {
   module: string;

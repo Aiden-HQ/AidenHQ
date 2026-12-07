@@ -24,6 +24,7 @@ let seen: Seen[] = [];
 let kernelSeen: { path: string; gate: string | null; body: unknown; headers: Headers }[] = [];
 let table: Table;
 let whoAnswer: { status: number; body: unknown } = { status: 200, body: { email: "o@x.test", name: "Owner", role: "admin" } };
+let mineAnswer: { status: number; body: unknown } = { status: 200, body: { email: "o@x.test", name: "Owner", apps: [] } };
 let appCookies: string[] = [];
 let clock = 0;
 
@@ -56,6 +57,7 @@ beforeAll(async () => {
       if (req.headers.get("x-aidenhq-gate") !== SECRET) return new Response("not found", { status: 404 });
       if (u.pathname === "/v1/gate/routes") return Response.json(table);
       if (u.pathname === "/v1/gate/who") return Response.json(whoAnswer.body, { status: whoAnswer.status });
+      if (u.pathname === "/v1/gate/mine") return Response.json(mineAnswer.body, { status: mineAnswer.status });
       if (u.pathname === "/v1/gate/handoff") return body.code === "good" ? Response.json({ token: "t".repeat(43) }) : Response.json({ why: "used" }, { status: 403 });
       if (u.pathname === "/v1/gate/sign-out") return Response.json({ ok: true });
       if (u.pathname === "/v1/gate/app-session") return body.token === `ahqs_${"a".repeat(43)}` && body.app === "alpha" ? Response.json({ email: "o@x.test", name: "Owner", role: "member", origin: "https://alpha.app-session.invalid", until: Date.now() + 60_000 }) : Response.json({ why: "ended" }, { status: 401 });
@@ -83,7 +85,9 @@ beforeEach(() => {
   kernelSeen = [];
   appCookies = [];
   whoAnswer = { status: 200, body: { email: "o@x.test", name: "Owner", role: "admin", app: "alpha" } };
+  mineAnswer = { status: 200, body: { email: "o@x.test", name: "Owner", apps: [{ host: "alpha.example.com", app: "alpha", role: "admin" }, { host: "beta.example.com", app: "beta", role: "viewer" }] } };
   table = {
+    my_apps: { host: "apps.example.com" },
     login: "password",
     signin: "https://board.example.com",
     access: { issuer: "https://acme.cloudflareaccess.com", certs_url: `http://127.0.0.1:${kernel.port}/certs` },
@@ -256,6 +260,37 @@ test("header-jwt: a front door's ES256 token for the host's audience, with the c
   const ok = await hit({ host: "beta.example.com", headers: { "x-front-identity": await token("sso") } });
   expect(ok.status).toBe(200);
   expect(seen[0]?.headers["x-front-identity"]).toBeUndefined();
+  // The app sees the person the front door named, by the header-jwt sign-in.
+  expect(await verifyIdentity(String(seen[0]?.headers["x-aidenhq-identity"]), "beta")).toMatchObject({ email: "ann@x.test", role: "member", idp: "header-jwt" });
+  expect(kernelSeen.find((k) => k.path === "/v1/gate/who")?.body).toMatchObject({ host: "beta.example.com", idp: "header-jwt", email: "ann@x.test" });
+});
+
+test("header-jwt: a missing, forged, expired or another host's token is refused as legacy refused it, and an unshared host isn't served", async () => {
+  table.login = "header-jwt";
+  table.identity = { header: "x-front-identity", issuer: "https://front.example.com", jwks_url: `http://127.0.0.1:${kernel.port}/certs` };
+  table.hosts["alpha.example.com"] = { app: "alpha", origin: "https://alpha.example.com", aud: "aud-alpha" };
+  const forger = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const token = (o: { aud?: string; key?: typeof front.privateKey; exp?: number | string; iss?: string } = {}) =>
+    new SignJWT({ email: "ann@x.test" }).setProtectedHeader({ alg: "ES256", kid: "f1" }).setIssuer(o.iss ?? "https://front.example.com").setAudience(o.aud ?? "aud-beta").setExpirationTime(o.exp ?? "5m").sign(o.key ?? front.privateKey);
+  const status = async (host: string, headers: Record<string, string>) => (await hit({ host, headers })).status;
+  expect(await status("beta.example.com", {})).toBe(401);
+  expect(await status("beta.example.com", { "x-front-identity": await token({ key: forger.privateKey }) })).toBe(401);
+  expect(await status("beta.example.com", { "x-front-identity": await token({ exp: Math.floor(Date.now() / 1000) - 600 }) })).toBe(401);
+  // Expiry is strict (no leeway), unlike nbf.
+  expect(await status("beta.example.com", { "x-front-identity": await token({ exp: Math.floor(Date.now() / 1000) - 5 }) })).toBe(401);
+  expect(await status("beta.example.com", { "x-front-identity": await token({ iss: "https://elsewhere.example.com" }) })).toBe(401);
+  // App A's token on app B's host.
+  expect(await status("alpha.example.com", { "x-front-identity": await token() })).toBe(401);
+  // Cloudflare Access's header is not the front door's.
+  expect(await status("beta.example.com", { "cf-access-jwt-assertion": await token() })).toBe(401);
+  expect(seen).toEqual([]);
+  expect(kernelSeen.some((k) => k.path === "/v1/gate/who")).toBe(false);
+  // A front door's clock a little ahead: nbf has a minute of leeway.
+  whoAnswer = { status: 200, body: { email: "ann@x.test", name: "", role: "member", app: "beta" } };
+  const ahead = await new SignJWT({ email: "ann@x.test" }).setProtectedHeader({ alg: "ES256", kid: "f1" }).setIssuer("https://front.example.com").setAudience("aud-beta").setNotBefore(Math.floor(Date.now() / 1000) + 30).setExpirationTime("5m").sign(front.privateKey);
+  expect(await status("beta.example.com", { "x-front-identity": ahead })).toBe(200);
+  // A host the route table doesn't share: not found, whatever token it carries.
+  expect(await status("other.example.com", { "x-front-identity": await token() })).toBe(404);
 });
 
 test("an app session reaches one app as one role", async () => {
@@ -298,4 +333,69 @@ test("the app door carries only an app's /apps/v1 calls to the kernel, with its 
   expect((await hit({ host: "gate:3131", port: doorPort, from: "app", path: "/apps/v1/%2e%2e/v1/gate/routes" })).status).toBe(404);
   // Only from an app network: anything else on the compose network is refused.
   expect((await hit({ host: "gate:3131", port: doorPort, method: "POST", path: "/apps/v1/c/notes/mcp", headers: { authorization: "Bearer ahqa_x" } })).status).toBe(403);
+});
+
+test("My apps: the my-apps host signs in like an app host and lists the apps the kernel names, nothing else", async () => {
+  // No session: a page goes to the Board to sign in for this host; a write is refused.
+  const page = await hit({ host: "apps.example.com" });
+  expect(page.status).toBe(302);
+  const to = new URL(String(page.headers.location));
+  expect(to.origin + to.pathname).toBe("https://board.example.com/auth/app-handoff");
+  expect(to.searchParams.get("to")).toBe("https://apps.example.com");
+  expect((await hit({ host: "apps.example.com", method: "POST" })).status).toBe(401);
+  // The handoff is the same one an app host has.
+  const state = "0123456789abcdef0123456789abcdef";
+  const back = await hit({ host: "apps.example.com", path: `/.auth/handoff?code=good&state=${state}`, headers: { cookie: `__Host-aidenhq-gate.state=${state}` } });
+  expect(back.status).toBe(302);
+  // Signed in: the page lists each app with its role, as the kernel's answer for this session and host, and reaches no app.
+  const ok = await hit({ host: "apps.example.com", headers: session });
+  expect(ok.status).toBe(200);
+  expect(ok.headers["content-type"]).toContain("text/html");
+  expect(ok.headers["cache-control"]).toBe("no-store");
+  expect(ok.body).toContain("Signed in as o@x.test.");
+  expect(ok.body).toContain('<a href="https://alpha.example.com/">alpha</a> <span class="muted">admin</span>');
+  expect(ok.body).toContain('<a href="https://beta.example.com/">beta</a> <span class="muted">viewer</span>');
+  expect(kernelSeen.find((k) => k.path === "/v1/gate/mine")?.body).toEqual({ host: "apps.example.com", session: "s".repeat(43) });
+  expect(seen).toEqual([]);
+  expect((await hit({ host: "apps.example.com", headers: { ...session, host: "apps.example.com" }, method: "HEAD" })).body).toBe("");
+  // Nothing but the page: another path, a write or the gate's own paths are not found.
+  for (const [path, method] of [["/other", "GET"], ["/", "POST"], ["/.aidenhq/ask", "POST"], ["/.aidenhq/requests", "GET"]] as const) {
+    expect((await hit({ host: "apps.example.com", path, method, headers: { ...session, origin: "https://apps.example.com" } })).status).toBe(404);
+  }
+  // A kernel that no longer knows the session sends the visitor to sign in again; a blocked or disabled account is refused.
+  mineAnswer = { status: 401, body: { why: "sign in again" } };
+  expect((await hit({ host: "apps.example.com", headers: session })).status).toBe(302);
+  mineAnswer = { status: 403, body: { why: "forbidden: this account is disabled" } };
+  expect((await hit({ host: "apps.example.com", headers: session })).status).toBe(403);
+  // An empty list says so.
+  mineAnswer = { status: 200, body: { email: "o@x.test", name: "", apps: [] } };
+  expect((await hit({ host: "apps.example.com", headers: session })).body).toContain("No apps are shared with you yet.");
+});
+
+test("My apps: escapes what it prints, answers Caddy's certificate question, and isn't there when unset", async () => {
+  mineAnswer = { status: 200, body: { email: "<b>x</b>@x.test", name: "", apps: [{ host: "a.example.com", app: '"><script>', role: "admin" }] } };
+  const body = (await hit({ host: "apps.example.com", headers: session })).body;
+  expect(body).not.toContain("<script>");
+  expect(body).not.toContain("<b>x</b>");
+  expect((await hit({ host: "gate", path: "/.aidenhq/door-ask?domain=apps.example.com" })).status).toBe(200);
+  delete table.my_apps;
+  clock += 10_000; // past the client's cached route table
+  expect((await hit({ host: "apps.example.com", headers: session })).status).toBe(404);
+  expect((await hit({ host: "gate", path: "/.aidenhq/door-ask?domain=apps.example.com" })).status).toBe(404);
+});
+
+test("My apps behind a front door: its token for the my-apps audience names the visitor; any other is refused", async () => {
+  table.login = "header-jwt";
+  table.my_apps = { host: "apps.example.com", aud: "aud-apps" };
+  table.identity = { header: "x-front-identity", issuer: "https://front.example.com", jwks_url: `http://127.0.0.1:${kernel.port}/certs` };
+  const token = (aud: string) => new SignJWT({ email: "ann@x.test" }).setProtectedHeader({ alg: "ES256", kid: "f1" }).setIssuer("https://front.example.com").setAudience(aud).setExpirationTime("5m").sign(front.privateKey);
+  expect((await hit({ host: "apps.example.com" })).status).toBe(401);
+  expect((await hit({ host: "apps.example.com", headers: { "x-front-identity": await token("aud-beta") } })).status).toBe(401);
+  const ok = await hit({ host: "apps.example.com", headers: { "x-front-identity": await token("aud-apps") } });
+  expect(ok.status).toBe(200);
+  expect(kernelSeen.find((k) => k.path === "/v1/gate/mine")?.body).toEqual({ host: "apps.example.com", email: "ann@x.test" });
+  // No audience for the host: refused, as for an app host.
+  table.my_apps = { host: "apps.example.com" };
+  clock += 10_000;
+  expect((await hit({ host: "apps.example.com", headers: { "x-front-identity": await token("aud-apps") } })).status).toBe(401);
 });

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,9 +7,7 @@ import { parse as parseYaml } from "yaml";
 import { serviceName } from "../../src/kinds/index.ts";
 import { runProvision } from "../../src/lifecycle/index.ts";
 import { fileVault } from "../../src/modhost/index.ts";
-import { signer } from "../../modules/apps-platform/gate/src/identity.ts";
-import { HEADER, Paths, provisionPlan, renderCompose, type CoreManifest, type Exposure } from "../../src/updater/index.ts";
-import { volumeOwners } from "../../src/updater/module-services.ts";
+import { HEADER, Paths, provisionPlan, renderCompose, volumeOwners, type CoreManifest, type Exposure } from "../../src/updater/index.ts";
 import { manifest } from "./world.ts";
 
 type Pins = { images: Record<string, string>; foreign: Record<string, { services?: Record<string, { image: string; env?: Record<string, string>; when?: Record<string, string> }> }> };
@@ -64,7 +63,7 @@ test("the release pins every service of every official module that declares one,
 
 test("with every such module on, each service is placed on its module's network under its short name and the kernel's address", () => {
   const enabled = declaring.map((d) => d.module);
-  const text = renderCompose(release, local, { launcher: false, foreignEnabled: enabled, foreignSettings: SELF_HOST }, Paths);
+  const text = renderCompose(release, local, { launcher: false, foreignEnabled: enabled, foreignEnv: SELF_HOST }, Paths);
   const { services, volumes, networks } = doc(text);
   for (const { module, services: declared } of declaring) {
     for (const name of Object.keys(declared)) {
@@ -111,9 +110,9 @@ test("with every such module on, each service is placed on its module's network 
 });
 
 test("Primer's services run only in self-host mode", () => {
-  const off = doc(renderCompose(release, local, { launcher: false, foreignEnabled: ["primer"], foreignSettings: { primer: { primer_mode: "connect" } } }, Paths));
+  const off = doc(renderCompose(release, local, { launcher: false, foreignEnabled: ["primer"], foreignEnv: { primer: { primer_mode: "connect" } } }, Paths));
   expect(Object.keys(off.services).filter((k) => k.startsWith("primer-"))).toEqual([]);
-  const on = doc(renderCompose(release, local, { launcher: false, foreignEnabled: ["primer"], foreignSettings: SELF_HOST }, Paths));
+  const on = doc(renderCompose(release, local, { launcher: false, foreignEnabled: ["primer"], foreignEnv: SELF_HOST }, Paths));
   expect(Object.keys(on.services).filter((k) => k.startsWith("primer-")).sort()).toEqual(["primer-primer-db", "primer-primer-server"]);
 });
 
@@ -121,7 +120,7 @@ test("docker compose accepts the rendered module services", () => {
   const opt = mkdtempSync(join(tmpdir(), "ahq-mods-"));
   for (const f of ["postgres.env", "kernel.env"]) writeFileSync(join(opt, f), "A=b\n");
   const file = join(opt, "compose.yaml");
-  writeFileSync(file, renderCompose(release, local, { launcher: false, foreignEnabled: declaring.map((d) => d.module), foreignSettings: SELF_HOST }, { ...Paths, opt }));
+  writeFileSync(file, renderCompose(release, local, { launcher: false, foreignEnabled: declaring.map((d) => d.module), foreignEnv: SELF_HOST }, { ...Paths, opt }));
   const r = Bun.spawnSync(["docker", "compose", "-p", "aidenhq", "-f", file, "config", "-q"], { stdout: "pipe", stderr: "pipe" });
   expect([r.exitCode, r.stderr.toString()]).toEqual([0, ""]);
 });
@@ -145,7 +144,10 @@ test("provision makes each module's keys, its empty token files and the gate's p
   const keys = JSON.parse(String(v.get("identity/keys.json"))) as { keys: { iss: string; kid: string; x: string }[] };
   expect(keys.keys).toHaveLength(1);
   expect(keys.keys[0]?.iss).toBe("aidenhq-gate");
-  expect(keys.keys[0]?.kid).toBe(signer(String(v.get("identity/gate.pem"))).kid);
+  // The kid the gate signs with: base64url(sha256(raw public key)), first 16 characters.
+  const x = keys.keys[0]?.x ?? "";
+  expect(keys.keys[0]?.kid).toBe(createHash("sha256").update(Buffer.from(x, "base64url")).digest("base64url").slice(0, 16));
+  expect((createPublicKey(createPrivateKey(String(v.get("identity/gate.pem")))).export({ format: "jwk" }) as { x: string }).x).toBe(x);
   // A carried or earlier value is never replaced.
   v.put("primer_db_password", "carried");
   runProvision(env, { gate: true, adapters: [], generate: plan.generated, empty: plan.empty, shared: plan.shared, identityKeys: true });
@@ -163,10 +165,14 @@ test("a release may not widen a module's services: no writable host path, no soc
   expect(() => render(bad({ secrets: ["openrouter_key"] }))).toThrow("files named for it");
   expect(() => render(bad({ secrets: ["identity/gate.pem"] }))).toThrow("files named for it");
   expect(() => render(bad({}, { generated: ["slack_bot_token"] }))).toThrow("files named for it");
+  // Checked before provision touches the vault.
+  expect(() => provisionPlan(bad({ secrets: ["openrouter_key"] }), ["primer"])).toThrow("files named for it");
   expect(() => render(bad({ publish: "0.0.0.0:5432:5432" }))).toThrow();
   expect(() => render(bad({ image: "nope" }))).toThrow("does not pin");
   expect(() => render(bad({ depends_on: ["primer-server"] }))).toThrow("not one of primer's running services");
   // The settings the kernel sends fill only the names the release chose.
   const m = bad({ env: { A: "${settings.x}" } });
-  expect(doc(renderCompose(m, local, { launcher: false, foreignEnabled: ["primer"], foreignSettings: { primer: { x: "1", OTHER: "2" } } }, Paths)).services["primer-primer-db"]?.environment).toEqual({ A: "1" });
+  expect(doc(renderCompose(m, local, { launcher: false, foreignEnabled: ["primer"], foreignEnv: { primer: { x: "1", OTHER: "2" } } }, Paths)).services["primer-primer-db"]?.environment).toEqual({ A: "1" });
+  // A value is text to compose too: its dollar signs are never compose's interpolation.
+  expect(doc(renderCompose(m, local, { launcher: false, foreignEnabled: ["primer"], foreignEnv: { primer: { x: "a$X${B}" } } }, Paths)).services["primer-primer-db"]?.environment).toEqual({ A: "a$$X$${B}" });
 });

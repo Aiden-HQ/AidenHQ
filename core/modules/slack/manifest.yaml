@@ -494,6 +494,12 @@ pages:
         fields:
           - { name: app_token, label: App token, kind: password, maxLength: 400 }
           - { name: bot_token, label: Bot token, kind: password, maxLength: 400 }
+# An agent with its own Slack app posts as that app with no grant of anyone's to ask for (as legacy): the agents the setting lists hold
+# `slack_app.post`, and the module's hook sends it only as the caller's own proven app.
+default_grants:
+  - id: own-app-post
+    tools: [slack_app.post]
+    listed: { setting: slack_agent_apps, field: agent }
 contributes:
   intake.sources?:
     - connection: slack
@@ -506,6 +512,7 @@ contributes:
       kind: app
       setting: slack_agent_apps
       secret_map: slack_agent_apps
+      status_view: reach_status
 secrets:
   slack_agent_apps:
     header: authorization

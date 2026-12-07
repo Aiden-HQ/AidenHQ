@@ -139,7 +139,7 @@ const tip = async (r: Rig, branch: string, repo = "demo") => {
 // An agent granted both pushes whose body files the given calls on its first work item, keeping each result by name.
 async function pusher(r: Rig, key = "eng") {
   const a = await r.x.agent(key);
-  for (const t of ["push", "push_reviewed", "code_session", "propose_module"]) await r.x.tx((x) => grant(x, a, "code", t));
+  for (const t of ["push", "push_reviewed", "code_session", "propose_module", "library_change"]) await r.x.tx((x) => grant(x, a, "code", t));
   const got = new Map<string, ToolResult>();
   const calls: { name: string; tool: string; args: unknown }[] = [];
   // Only the pusher's own task makes the calls: a task filed for the same agent meanwhile (a security parent) wakes it too.
@@ -433,6 +433,29 @@ test("a reviewed push with a binary file is refused, and an unreviewed one lands
   expect(code(p.got.get("a"))).toBe("binary_in_review");
   expect(code(p.got.get("b"))).toBe("ok");
   expect(await tip(r, `agent/${p.number}/bin`)).toBe(head);
+}, 60_000);
+
+test("a library change lands the local library module's files in one commit, on the instance's main", async () => {
+  const r = await setup();
+  const p = await pusher(r);
+  const inst = join(r.remotes, "instance.git");
+  const main = async () => (await git(r.dir, "--git-dir", inst, "rev-parse", "main")).trim();
+  const base = await main();
+  const skill = "---\nname: owner-taste\ndescription: What the owner likes.\n---\nPrefer calm colours.\n";
+  await p.push(
+    { name: "bad", tool: "library_change", args: { changes: [{ kind: "skill", name: "owner-taste", text: "no frontmatter" }], why: "evidence" } },
+    { name: "ok", tool: "library_change", args: { changes: [{ kind: "skill", name: "owner-taste", text: skill }, { kind: "skills", add: ["library.owner-taste"] }], why: "the owner corrected me twice" } },
+  );
+  expect(code(p.got.get("bad"))).toBe("bad_skill");
+  expect(code(p.got.get("ok"))).toBe("ok");
+  const landed = await main();
+  expect(await git(r.dir, "--git-dir", inst, "rev-parse", `${landed}^`)).toBe(base);
+  expect((await git(r.dir, "--git-dir", inst, "diff", "--name-only", base, landed)).split("\n").sort()).toEqual(["modules/library/PLAN.md", "modules/library/manifest.yaml", "modules/library/skills/owner-taste/SKILL.md"]);
+  expect(await git(r.dir, "--git-dir", inst, "show", `${landed}:modules/library/manifest.yaml`)).toContain("library.owner-taste");
+  // The next change builds on the module as it landed, its generated PLAN.md left out of the input.
+  await p.push({ name: "again", tool: "library_change", args: { changes: [{ kind: "skills", remove: ["library.owner-taste"] }], why: "taste moved to the reviewer" } });
+  expect(code(p.got.get("again"))).toBe("ok");
+  expect(await git(r.dir, "--git-dir", inst, "show", `${await main()}:modules/library/manifest.yaml`)).not.toContain("agent_skills");
 }, 60_000);
 
 test("a module proposal writes only its module path at its base", async () => {

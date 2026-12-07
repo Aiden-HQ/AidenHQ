@@ -216,11 +216,11 @@ test("an official module's services get the values of the settings they read: th
   await set("owner_email", "ada@example.com");
   await turn("mon", true);
   // The core's timezone is not the module's, so it is never sent; the owner's email is.
-  expect(u.pushes.at(-1)).toMatchObject({ foreign_enabled: ["mon"], foreign_settings: { mon: { mon_mode: "off", mon_url: "", owner_email: "ada@example.com" } } });
-  expect(Object.keys(u.pushes.at(-1)?.foreign_settings.mon ?? {})).not.toContain("timezone");
+  expect(u.pushes.at(-1)).toMatchObject({ foreign_enabled: ["mon"], foreign_env: { mon: { mon_mode: "off", mon_url: "", owner_email: "ada@example.com" } } });
+  expect(Object.keys(u.pushes.at(-1)?.foreign_env.mon ?? {})).not.toContain("timezone");
   // A change to one is pushed, as of its revision.
   await set("mon_mode", "on");
-  expect(u.pushes.at(-1)?.foreign_settings).toEqual({ mon: { mon_mode: "on", mon_url: "", owner_email: "ada@example.com" } });
+  expect(u.pushes.at(-1)?.foreign_env).toEqual({ mon: { mon_mode: "on", mon_url: "", owner_email: "ada@example.com" } });
   await turn("mon", false);
-  expect(u.pushes.at(-1)).toMatchObject({ foreign_enabled: [], foreign_settings: {} });
+  expect(u.pushes.at(-1)).toMatchObject({ foreign_enabled: [], foreign_env: {} });
 }, 60_000);

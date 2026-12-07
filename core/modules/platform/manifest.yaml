@@ -7,7 +7,7 @@ license: MIT
 requires:
   - engineering
 prompts:
-  - { id: improving, file: prompts/improving.md, order: first, when: { tools: [core.self_change] } }
+  - { id: improving, file: prompts/improving.md, order: first, when: { tools_any: [core.self_change, code.library_change] } }
 routines:
   fork-switchback:
     title: "Platform: fork switch-back"

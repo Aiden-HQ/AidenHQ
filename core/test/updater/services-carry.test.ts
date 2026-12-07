@@ -2,9 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type CoreManifest } from "../../src/updater/index.ts";
-import { carryServices, serviceLine, servicePlans } from "../../src/updater/services-carry.ts";
-import { exec } from "../../src/updater/host.ts";
+import { carryServices, exec, serviceLine, servicePlans, type CoreManifest } from "../../src/updater/index.ts";
 import { manifest } from "./world.ts";
 
 const pins = JSON.parse(readFileSync(new URL("../../release-pins.json", import.meta.url), "utf8")) as { images: Record<string, string>; foreign: CoreManifest["foreign"] };

@@ -16,6 +16,9 @@ import type { Counts, StepCtx } from "./step.ts";
 const MODULE = "primer";
 const SERVICE = "primer-server";
 const TOKEN = "primer_connector_token";
+// The carry copies Primer's data only with both keys it was made with (services-carry): without the database's password there is no
+// carried Primer, and provision makes a new token, so the connection is not pointed at it either.
+const PASSWORD = "primer_db_password";
 
 export async function importSelfHosted(ctx: StepCtx): Promise<Counts> {
   const counts: Counts = { legacy: 0, imported: 0, dropped: {} };
@@ -28,8 +31,9 @@ export async function importSelfHosted(ctx: StepCtx): Promise<Counts> {
   const m = port.official().get(MODULE);
   const path = join(dir, TOKEN);
   const secret = existsSync(path) && statSync(path).isFile() ? readFileSync(path, "utf8").trim() : "";
-  // Legacy never ran its Primer (the module off, or never applied): nothing to point the connection at.
-  if (!m || !secret) return counts;
+  const password = existsSync(join(dir, PASSWORD)) && statSync(join(dir, PASSWORD)).isFile();
+  // Legacy never ran its Primer (the module off, or never applied), or its data is not carried: nothing to point the connection at.
+  if (!m || !secret || !password) return counts;
   counts.legacy++;
   const list = (why: string) => ctx.store.tx((tx) => listed(tx, ctx.ws, "tail", { kind: "connection", ref: `${MODULE}/${CARRIED_ACCOUNT}`, why }));
   const svc = m.services?.[SERVICE];
@@ -38,10 +42,18 @@ export async function importSelfHosted(ctx: StepCtx): Promise<Counts> {
     await list("legacy ran its own Primer, which this release does not: connect your organization's Primer instead");
     return counts;
   }
-  const r = await saveIfDiffers(ctx, { kind: "setting", key: "primer_mcp_url" }, `http://${serviceName(MODULE, SERVICE)}:${svc.port}/mcp`);
+  const address = `http://${serviceName(MODULE, SERVICE)}:${svc.port}/mcp`;
+  const r = await saveIfDiffers(ctx, { kind: "setting", key: "primer_mcp_url" }, address);
   if (typeof r === "object") {
     counts.dropped.refused = (counts.dropped.refused ?? 0) + 1;
     await list(`its address could not be set (${"refused" in r ? r.refused : "no such setting"}): connect it again`);
+    return counts;
+  }
+  // The module host reads the saved address a moment later: the token is bound only once it does (as the sign-ins step waits).
+  for (let i = 0; i < 100 && port.binding(MODULE).endpoint !== address; i++) await Bun.sleep(100);
+  if (port.binding(MODULE).endpoint !== address) {
+    counts.dropped["no address"] = (counts.dropped["no address"] ?? 0) + 1;
+    await list("its address was saved but the new core did not take it in time: connect it again");
     return counts;
   }
   const token = { access_token: `primer_pat_${secret}` };
@@ -53,5 +65,8 @@ export async function importSelfHosted(ctx: StepCtx): Promise<Counts> {
   }
   counts.imported++;
   await carried(ctx, TOKEN, `${MODULE}/${CARRIED_ACCOUNT}`);
+  // Its server starts only once the new core is open, so verification can't read it yet: named, so a refused probe is not a failure,
+  // and checked by the sign-in check after open like every connection.
+  await list("carried to this server's own Primer, which starts once the new core is open; its sign-in is checked then");
   return counts;
 }

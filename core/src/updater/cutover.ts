@@ -7,6 +7,8 @@ import { type CoreManifest } from "./decide.ts";
 import { Paths } from "./compose.ts";
 import { APP_HOST_ENV, Connections, type CutoverResult, type CutoverState, checkedProblems, cutoverResume, cutoverSettled, cutoverStep } from "./decide-cutover.ts";
 import { type CoreSide, type CutoverPaths, cutoverCore } from "./cutover-core.ts";
+import { adapterLine, adapterPlans } from "./adapters-plan.ts";
+import { serviceLine, servicePlans } from "./services-carry.ts";
 import { exec } from "./host.ts";
 import { archKey, replaceBinary } from "./run.ts";
 import { hostSetup } from "./setup.ts";
@@ -139,9 +141,11 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
         for (const a of await core.appsPlan(s.to, facts, true)) if (a.copy) await core.copyAppVolume(s.to, a.app, a.copy);
         await legacy.archiveVault(P.archive);
         await core.legacyVault(P.archive);
-        // Legacy's own services are stopped now: their data and keys go to the release's before anything provisions new ones.
-        const legacyMounts = await legacy.mounts();
-        for (const line of await core.carryServices(s.to, legacyMounts.data ?? join(legacyMounts.root, "data"))) d.say?.(`cutover: ${line}`);
+        // Legacy's adapters are stopped now (one client per session): their sessions and keys go to the new adapters before the tail reads the vault.
+        const mounts = await legacy.mounts();
+        for (const line of await core.carryAdapters(s.to, mounts.data ?? join(mounts.root, "data"))) d.say?.(`cutover: ${line}`);
+        // Legacy's own services are stopped too: their data and keys go to the release's before anything provisions new ones.
+        for (const line of await core.carryServices(s.to, mounts.data ?? join(mounts.root, "data"))) d.say?.(`cutover: ${line}`);
         await core.kernel([...importArgs(s, P, "tail"), "--legacy-vault", P.vault], s.to, { [APP_HOST_ENV]: JSON.stringify(facts) });
         return { ok: true, interrupted: [...new Set([...s.interrupted, ...killed])].sort() };
       }
@@ -198,6 +202,8 @@ async function finish(d: CutoverDeps, s: CutoverState) {
   if (!route.ok) await d.alerts.alert(said(s, "route"), `AidenHQ runs on ${s.to.release}, but its route failed (${route.hop}): run the installer again to repair access.`);
   // Each connection's live sign-in check: a failure marks it needs_connect and is told once by the kernel.
   await d.core.kernel(["signin-check"], s.to).catch((e: unknown) => d.alerts.alert(said(s, "signin"), `A connection could not be checked after the cutover: ${why(e)}`));
+  // Legacy's Grafana database is not carried: the Viewer token agents read metrics with is made again, so nothing is left for the owner.
+  await d.core.mintGrafanaToken().then((line) => d.say?.(`cutover: ${line}`), (e: unknown) => d.alerts.alert(said(s, "grafana"), `Grafana's Viewer token could not be made after the cutover (${why(e)}): agents cannot read metrics until it is.`));
   await d.core.kernel(["import", "--report", "--post"], s.to);
 }
 
@@ -258,7 +264,7 @@ export async function cutover(d: CutoverDeps, root: string, o: CutoverOpts): Pro
  * What `checked` would find, and each legacy app with what carries into it. Read only: no lock and no write; the release's kernel
  * image is pulled to read the apps (a one-shot with legacy mounted read-only). Returns the reasons it would stop (none: it would go on).
  */
-export async function cutoverDryRun(d: FactsDeps & { core: Pick<CoreSide, "appsPlan">; store: CutoverStore; say(line: string): void }, root: string, release: CoreManifest): Promise<string[]> {
+export async function cutoverDryRun(d: FactsDeps & { core: Pick<CoreSide, "appsPlan" | "connectionsPlan">; legacy: Pick<LegacyHost, "connectionFacts" | "mounts">; store: CutoverStore; say(line: string): void }, root: string, release: CoreManifest): Promise<string[]> {
   const cur = await d.store.read();
   const problems = checkedProblems(await facts(d, cur?.coreLeft ?? null));
   d.say(cur ? `dry run: a cutover of ${cur.legacyRoot} is recorded at ${cur.phase}` : `dry run: would cut ${root} over to ${release.release}`);
@@ -267,9 +273,18 @@ export async function cutoverDryRun(d: FactsDeps & { core: Pick<CoreSide, "appsP
     const apps = await d.core.appsPlan(release, await d.legacy.appHost(), false);
     d.say(apps.length ? `dry run: ${apps.length} legacy apps (as the release's own modules declare them)` : "dry run: legacy has no apps");
     for (const a of apps) d.say(`dry run: app ${a.line}`);
+    // What carries of the connections: the adapters' sessions and keys, and each sign-in, key and address the vault holds.
+    const [facts, mounts] = [await d.legacy.connectionFacts(), await d.legacy.mounts()];
+    const data = mounts.data ?? join(mounts.root, "data");
+    const adapters = adapterPlans(release, { dataHas: (rel) => existsSync(join(data, rel)), vaultNames: facts.files.filter((f) => !f.includes("/")) });
+    for (const a of adapters) d.say(`dry run: ${adapterLine(a)}`);
+    // Official modules' own services legacy ran (self-hosted Primer's database and documents), as the carry will copy them.
+    for (const p of servicePlans(release, { dataHas: (rel) => existsSync(join(data, rel)), vaultNames: facts.files.filter((f) => !f.includes("/")) })) d.say(`dry run: ${serviceLine(p)}`);
+    for (const c of await d.core.connectionsPlan(release, facts)) d.say(`dry run: connection ${c.line}`);
+    if (facts.files.includes("grafana_admin_password")) d.say("dry run: grafana: legacy's database is not carried; once the release has placed monitoring's Grafana, a Viewer service-account token is minted through its API with the admin password (carried) and stored in the vault (grafana_service_account_token)");
   } catch (e) {
     // The cutover reads the same plan, so a dry run that cannot is a failed one.
-    const p = `the apps could not be read: ${why(e)}`;
+    const p = `the apps and connections could not be read: ${why(e)}`;
     d.say(`dry run: ${p}`);
     problems.push(p);
   }

@@ -22,9 +22,12 @@ const rows = (before: (text: string) => unknown = () => undefined) => {
   return { store, written };
 };
 
-// A pass writes a start row first and its finish row last; `finishes` drops the start row so the assertions below read the
-// finish row's own values the way they did before start markers existed.
-const finishes = (written: Query[]) => written.filter((q) => !/status|detail/.test(q.text));
+// A pass writes a start row first and its finish row last; `finishes` drops the start marker so the assertions below read the
+// pass rows' own values.
+const finishes = (written: Query[]) => written
+  .filter((q) => !/\(source, scope, started_at, rows, error, status\) VALUES/.test(q.text) && !/status, detail/.test(q.text))
+  // A finish row's new trailing `detail` is shown, the column list kept to what the assertions below name.
+  .map((q) => ({ text: q.text.replace(", finished, detail) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)", ", finished) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"), values: q.values.slice(0, 9) }));
 const pass = ({ text, values }: Query) => ({ total: values[6], fetched: values[7], finished: values[8], error: values[4], status: /status/.test(text) ? "gap" : null });
 
 test("run: the start row is written before the pass runs, as a marker that is not a completed pass", async () => {
@@ -101,6 +104,34 @@ test("run: a pass that ran to its end records total, fetched and finished true, 
 const missing = (column: string) => (text: string) => {
   if (text.includes(column)) throw Object.assign(new Error(`column "${column}" does not exist`), { code: "42703" });
 };
+
+test("run: the widest finish row carries the pass's cut detail, and the 42703 fallback still lands it without the column", async () => {
+  const { store, written } = rows();
+  await store.run("x", "scope", async (pass: Pass) => {
+    pass.total = 558;
+    pass.fetched = 558;
+    pass.finished = false;
+    pass.detail = "the rate reserve ended this pass";
+    return 1;
+  });
+  const widest = written.filter((q) => /commit/.test(q.text)).at(-1)!;
+  assert.match(widest!.text, /\(source, scope, started_at, rows, error, commit, total, fetched, finished, detail\)/);
+  assert.equal(widest!.values.length, 10);
+  assert.equal(widest!.values[9], "the rate reserve ended this pass");
+  // A warehouse provisioned before `detail`: the widest statement is rejected and the row still lands on the next one.
+  const older = rows(missing("detail"));
+  await older.store.run("x", "scope", async (pass: Pass) => {
+    pass.total = 10;
+    pass.fetched = 4;
+    pass.finished = false;
+    pass.detail = "the pass hit its time budget";
+    return 1;
+  });
+  const landed = older.written.filter((q) => /commit/.test(q.text));
+  assert.equal(landed.length, 1);
+  assert.doesNotMatch(landed[0]!.text, /detail/);
+  assert.deepEqual(landed[0]!.values.slice(5), [null, 10, 4, false]);
+});
 
 test("run: an ingest_run insert rejected on finished retries without it, keeping total and fetched", async () => {
   const { store, written } = rows(missing("finished"));

@@ -85,11 +85,12 @@ export const HostConfig = z.strictObject({
   exposure: z.enum(["public", "tailscale", "cloudflare", "local", "gateway"]).nullable(),
   domain: z.string().optional(),
   board_hostname: z.string().optional(),
+  app_front: z.string().optional(),
   deadman_url: z.string().optional(),
   // Official modules' foreign runtimes on (the release's `foreign`), by module name.
   foreign_enabled: z.array(z.string()),
-  // The values of the settings those modules' services read (`${settings.<key>}` and `when` in their manifests), by module.
-  foreign_settings: z.record(z.string(), z.record(z.string(), z.string())),
+  // The environment each enabled official adapter gets from its module's settings (`adapter_env`), by module then variable name.
+  foreign_env: z.record(z.string(), z.record(z.string(), z.string())).default({}),
   // Local and third-party modules' own containers, placed by the updater (phase 3b Task 10).
   module_services: z.array(ModuleServiceSpec),
 });

@@ -46,7 +46,7 @@ const refuse = (why: string): never => {
 // The web connection's search tool, which a recipe's `web_search: true` adds to its run's tools.
 export const WEB_SEARCH = "web.search";
 // The coding tools (the core's `code` connection, sandbox/session.ts) an untrusted (third-party) module's agent never holds.
-const NEVER_UNTRUSTED = new Set(["code.code_session", "code.push", "code.push_reviewed", "code.propose_module"]);
+const NEVER_UNTRUSTED = new Set(["code.code_session", "code.push", "code.push_reviewed", "code.propose_module", "code.library_change"]);
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const bare = (key: string) => key.replace(/\?$/, "");
@@ -118,6 +118,9 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
   }
   await recheckPointEntries(tx, ws, m);
   const skills = skillsOf(all, m);
+  // Skills other modules add to an agent by key (a local `library` module's `agent_skills`), alongside the agent's own module's list.
+  const adders = [...[...admitted.values()].filter((x) => x.name !== m.name), m];
+  const extraOf = (key: string): string[] => [...new Set(adders.flatMap((x) => x.manifest.agent_skills?.[key] ?? []))].filter((id) => skills.has(id));
 
   // (2) Agents. Handbook: the module's agents/<key>/AGENTS.md, then the instance's rules for the agent.
   for (const [key, a] of agents) {
@@ -128,7 +131,7 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
        on conflict (workspace_id, key) do update set model = excluded.model, effort = excluded.effort, skills = excluded.skills, description = excluded.description
        where core.agents.module = excluded.module
        returning id`,
-      [ws, key, a.name, a.model ?? "role:default", a.effort ?? null, a.skills ?? [], m.name, a.description ?? ""],
+      [ws, key, a.name, a.model ?? "role:default", a.effort ?? null, [...new Set([...(a.skills ?? []), ...extraOf(key)])], m.name, a.description ?? ""],
     );
     const id = AgentId.parse(Row.parse(up.rows[0] ?? refuse(`agent ${key} belongs to another module`)).id);
     const seeds: [Extract<Subject, { kind: "agent" }>["field"], unknown][] = [
@@ -144,6 +147,13 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
     const to = a.reports_to ? await tx.query("select id from core.agents where workspace_id = $1 and key = $2", [ws, a.reports_to]) : undefined;
     if (to && !to.rows[0]) refuse(`agent ${key} reports to ${a.reports_to}, which no loaded module declares`);
     await tx.query("update core.agents set reports_to = $3 where workspace_id = $1 and key = $2", [ws, key, to ? Row.parse(to.rows[0]).id : null]);
+  }
+  // The agents of the other loaded modules take (or lose) what this revision adds to them: their own list, then the additions.
+  for (const r of (await tx.query("select key, module, skills from core.agents where workspace_id = $1 and module is not null and module <> $2 and template is null", [ws, m.name])).rows) {
+    const declared = all.get(String(r.module))?.manifest.agents?.[String(r.key)];
+    if (!declared) continue;
+    const next = [...new Set([...(declared.skills ?? []), ...extraOf(String(r.key))])];
+    if (JSON.stringify(next) !== JSON.stringify(r.skills)) await tx.query("update core.agents set skills = $3 where workspace_id = $1 and key = $2", [ws, String(r.key), next]);
   }
   // An agent this revision no longer declares stops; it keeps its key, so no other module takes its history.
   await tx.query("update core.agents set enabled = false where workspace_id = $1 and module = $2 and not (key = any($3)) and template is null", [ws, m.name, keys]);
@@ -513,6 +523,18 @@ export async function ceilingOf(tx: Tx, ws: WorkspaceId, agent: AgentId, tools: 
  * through the same seed, so an owner's saved grant stays. `publishing`: the module whose revision this is; its own
  * agents' unresolvable grants refuse it, others' are left out until their connection loads.
  */
+/** The agent keys a list setting names (`{ <field>: key }` entries or bare keys), as the install holds it, else the setting's default. */
+async function listedAgents(tx: Tx, ws: WorkspaceId, owner: LoadedModule, l: { setting: string; field: string }): Promise<Set<string>> {
+  const row = (await tx.query("select value from core.settings where workspace_id = $1 and key = $2", [ws, l.setting])).rows[0];
+  const value: unknown = row ? row.value : owner.manifest.settings?.[l.setting]?.default;
+  const keys = (Array.isArray(value) ? value : []).flatMap((e): string[] => {
+    if (typeof e === "string") return [e];
+    const k = z.object({ [l.field]: z.string() }).safeParse(e);
+    return k.success ? [k.data[l.field] ?? ""] : [];
+  });
+  return new Set(keys);
+}
+
 export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule) {
   const { tx, ws, admitted } = l;
   const rows = (await tx.query("select id, key, name, module, model, effort, enabled, settler, max_parallel, template from core.agents where workspace_id = $1 and module is not null order by key", [ws])).rows.map((r) => AgentRow.parse(r));
@@ -551,6 +573,7 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
     const view = { tools: new Set([...held].flatMap(([c, ts]) => [...ts].map((t) => `${c}.${t}`))), modules, fields: { profile: "crew", ...a } };
     for (const owner of admitted.values()) {
       for (const g of owner.manifest.default_grants ?? []) {
+        if (g.listed && !(await listedAgents(tx, ws, owner, g.listed)).has(a.key)) continue;
         if (!applies({ ...(g.when ? { when: g.when } : {}), ...(g.unless ? { unless: g.unless } : {}) }, view)) continue;
         for (const t of g.tools) {
           const [c = "", tool = ""] = t.split(/\.(.*)/s);

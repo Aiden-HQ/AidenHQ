@@ -49,7 +49,7 @@ const settingsOver = (values: Map<string, unknown>) =>
     },
   }) as unknown as ReturnType<typeof createSettings>;
 
-async function run(o: { mode?: string; token?: boolean }) {
+async function run(o: { mode?: string; token?: boolean; password?: boolean }) {
   open = await importedWorld();
   const i = open;
   const instance = mkdtempSync(join(tmpdir(), "legacy-instance-"));
@@ -58,6 +58,7 @@ async function run(o: { mode?: string; token?: boolean }) {
   const dir = mkdtempSync(join(tmpdir(), "legacy-vault-"));
   mkdirSync(dir, { recursive: true });
   if (o.token !== false) writeFileSync(join(dir, "primer_connector_token"), `${SECRET}\n`);
+  if (o.password !== false) writeFileSync(join(dir, "primer_db_password"), "pw\n");
   const values = new Map<string, unknown>();
   const port = await credentialsPort({ store: i.w.core.store, ws: i.w.ws, vault: i.vault, manifests: [PRIMER], settings: values });
   const go = () => importLegacy(i.w.core.store, i.owner, i.src, "tail", { now: () => new Date(), settings: settingsOver(values), only: ["self-hosted"], legacyVault: dir, vault: i.vault, credentials: port });
@@ -73,6 +74,8 @@ test("legacy's own Primer (its default mode) is the release's: the address and t
   expect(tokenOf(i)).toMatchObject({ access_token: `primer_pat_${SECRET}`, endpoint: ADDRESS });
   expect(await i.q("select connection, account, is_default from core.connection_accounts where connection = 'primer'")).toEqual([{ connection: "primer", account: "default", is_default: true }]);
   expect(await i.q("select legacy_id, new_id from cutover.idmap where new_id = 'primer/default'")).toEqual([{ legacy_id: "primer_connector_token", new_id: "primer/default" }]);
+  // Named, so verification (before its server runs) never fails the cutover on its probe.
+  expect(await i.q("select ref from cutover.report where kind = 'connection'")).toEqual([{ ref: "primer/default" }]);
   // A second run changes nothing and logs no second sign-in.
   const signins = async () => (await i.q("select count(*)::int as n from events.log where kind = 'connection.account'"))[0]?.n;
   const once = await signins();
@@ -83,8 +86,8 @@ test("legacy's own Primer (its default mode) is the release's: the address and t
   expect(JSON.stringify(logged.mock.calls)).not.toContain(SECRET);
 });
 
-test("an organization's Primer (connect mode), or no token, leaves the connection to the sign-ins step", async () => {
-  for (const o of [{ mode: "connect" }, { token: false }]) {
+test("an organization's Primer (connect mode), or no token or database password (no carried Primer), leaves the connection to the sign-ins step", async () => {
+  for (const o of [{ mode: "connect" }, { token: false }, { password: false }]) {
     const { i, values, go } = await run(o);
     await go();
     expect([o, values.get("primer_mcp_url"), tokenOf(i)]).toEqual([o, undefined, null]);

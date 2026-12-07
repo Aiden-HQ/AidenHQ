@@ -398,6 +398,19 @@ export async function chargeChild(store: Store, env: SpendRef, estimateUsd: numb
   }
 }
 
+// A plan session's cost, as Claude Code reported it when the box ended: a settled child of its envelope (an API-equivalent
+// estimate the plan pays; legacy engine-claude settled its hold from `total_cost_usd`). Never refused: it is already spent.
+export async function recordPlanCost(tx: Tx, env: SpendRef, costUsd: number, model: string): Promise<void> {
+  if (!Number.isFinite(costUsd) || costUsd <= 0) return;
+  await tx.query(
+    `insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, cost_usd, model, parent_id, component, tokens)
+     select e.workspace_id, e.attempt_id, e.effect_key || ':plan', e.step, (select count(*) + 1 from core.spend where workspace_id = $1 and parent_id = $2),
+            'settled', $3, $3, $4, e.id, 'sandbox', '{}'
+     from core.spend e where e.workspace_id = $1 and e.id = $2 and e.parent_id is null and e.status = 'reserved'`,
+    [env.ws, env.id, costUsd, model],
+  );
+}
+
 // Phase 2's stampGeneration rule for a child: named as soon as the stream shows it, so a cut-off call is trued up.
 export async function stampChild(store: Store, c: SpendRef, generationId: string): Promise<void> {
   await store.tx((tx) =>

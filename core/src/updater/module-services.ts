@@ -50,7 +50,7 @@ const Svc = z.strictObject({
   depends_on: z.array(z.string().regex(NAME)).optional(),
   limits: z.strictObject({ memory: z.string().regex(/^[1-9][0-9]{0,5}[mg]$/), cpus: z.number().positive().max(64), pids: z.number().int().min(16).max(32768).optional() }),
 });
-export const ModuleServices = z.strictObject({
+const ModuleServices = z.strictObject({
   services: z.record(z.string().regex(NAME), Svc).refine((s) => Object.keys(s).length > 0, "a module with services names at least one"),
   // Vault files `aidenhq provision` makes before `up` when absent: random keys the module never asks the owner for, and empty files
   // a later step fills (a token minted after the cutover) so the single-file mount exists.
@@ -68,7 +68,7 @@ export const ModuleServices = z.strictObject({
     })
     .optional(),
 });
-export type ModuleServices = z.infer<typeof ModuleServices>;
+type ModuleServices = z.infer<typeof ModuleServices>;
 
 /** A release `foreign` entry written as a module's services (the other form is one adapter container). */
 export const isModuleServices = (raw: unknown): boolean => typeof raw === "object" && raw !== null && "services" in raw;
@@ -91,7 +91,18 @@ function ownFile(module: string, services: string[], file: string): boolean {
   return [module, ...services].some((p) => file.startsWith(`${p.replaceAll("-", "_")}_`));
 }
 
-const resolve = (v: string, settings: Record<string, string>) => v.replace(SETTING_REF, (_m, key: string) => settings[key] ?? "");
+/** A module's vault files, each checked against the naming rule before anything makes or opens one: the random keys `provision`
+ * makes, the empty files, and every file a service mounts (`shared`, for the vault's group), the gate's public keys included. */
+export function vaultFiles(m: CoreManifest, module: string): { generated: string[]; empty: string[]; shared: string[] } {
+  const spec = moduleServicesOf(m, module);
+  const names = Object.keys(spec.services);
+  const shared = Object.values(spec.services).flatMap((s) => (s.secrets ?? []).map((e) => e.split("=")[0] ?? ""));
+  for (const f of [...spec.generated, ...spec.empty, ...(spec.legacy?.secrets ?? []), ...shared]) if (!VAULT_FILE.test(f) || !ownFile(module, names, f)) throw new Error(`module ${module} asks for vault file ${f}: a module reads only files named for it or its services`);
+  return { generated: spec.generated, empty: spec.empty, shared };
+}
+
+// A value goes in as the kernel sent it: compose would read a `$` in it as its own interpolation, so each is doubled.
+const resolve = (v: string, settings: Record<string, string>) => v.replace(SETTING_REF, (_m, key: string) => (settings[key] ?? "").replaceAll("$", "$$$$"));
 
 /** Whether a service's `when` holds for the values the kernel sent. */
 export const runs = (s: { when?: Record<string, string> | undefined }, settings: Record<string, string>) => Object.entries(s.when ?? {}).every(([k, v]) => settings[k] === v);
