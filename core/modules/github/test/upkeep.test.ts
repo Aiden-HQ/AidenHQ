@@ -60,13 +60,14 @@ test("a re-run asks only the newest red run of each workflow at the head, and no
 test("a note is posted once with its marker, signed, then edited in place; an assignment names its login", async () => {
   g = await githubWorld({ publish: {} });
   const w = g;
-  const comments: { id: number; body: string; user: { login: string } }[] = [{ id: 5, body: "<!-- aidenhq-ship -->\nsomeone else's copy", user: { login: "zed" } }];
+  const at = "2026-12-01T00:00:00Z";
+  const comments: { id: number; body: string; user: { login: string }; updated_at: string }[] = [{ id: 5, body: "<!-- aidenhq-ship -->\nsomeone else's copy", user: { login: "zed" }, updated_at: at }];
   w.vendor.state.answer = (r) => {
     const p = path(r);
     if (p === "/user") return { status: 200, body: { login: "owner" } };
     if (p === "/repos/acme/api/issues/7/comments" && r.method === "GET") return { status: 200, body: comments };
     if (p === "/repos/acme/api/issues/7/comments" && r.method === "POST") {
-      comments.push({ id: 9, body: String(json(r).body), user: { login: "owner" } });
+      comments.push({ id: 9, body: String(json(r).body), user: { login: "owner" }, updated_at: at });
       return { status: 201, body: { id: 9 } };
     }
     return { status: 200, body: {} };
@@ -80,12 +81,27 @@ test("a note is posted once with its marker, signed, then edited in place; an as
   expect(json(sent(w).at(-1))).toEqual({ assignees: ["zed"] });
 }, 90_000);
 
-test("a quiet close is sent only while the PR is at its head and its author stayed quiet", async () => {
-  let comments: { user: { login: string }; created_at: string }[] = [];
-  g = await githubWorld({ publish: {}, review: async () => void (comments = [{ user: { login: "zed" }, created_at: "2026-12-07T12:00:00Z" }]) });
+test("a quiet close is sent only while the PR is at its head, its reminder is on it in time and its author stayed quiet", async () => {
+  const reminder = { id: 3, user: { login: "owner" }, body: "<!-- aidenhq-ship-quiet -->\nquiet", created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-01T00:00:00Z" };
+  const comments: { user: { login: string }; created_at: string; updated_at: string; id: number; body: string }[] = [reminder];
+  g = await githubWorld({ publish: {}, review: async () => void comments.push({ user: { login: "zed" }, created_at: "2026-12-07T12:00:00Z", updated_at: "2026-12-07T12:00:00Z", id: 4, body: "on it" }) });
   const w = g;
-  w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/pulls/7" && r.method === "GET" ? { status: 200, body: pull() } : path(r) === "/repos/acme/api/issues/7/comments" ? { status: 200, body: comments } : path(r) === "/repos/acme/api/pulls/7/comments" ? { status: 200, body: [] } : { status: 200, body: {} });
-  expect(await w.call("pr_close", { repo: "acme/api", number: 7, head: HEAD, quiet_since: "2026-12-01T00:00:00Z" })).toMatchObject({ kind: "failed", error: expect.stringContaining("author wrote") });
+  w.vendor.state.answer = (r) =>
+    path(r) === "/user"
+      ? { status: 200, body: { login: "owner" } }
+      : path(r) === "/repos/acme/api/pulls/7" && r.method === "GET"
+        ? { status: 200, body: pull() }
+        : path(r) === "/repos/acme/api/issues/7/comments"
+          ? { status: 200, body: comments }
+          : path(r) === "/repos/acme/api/pulls/7/comments"
+            ? { status: 200, body: [] }
+            : { status: 200, body: {} };
+  const close = (by: string) => w.call("pr_close", { repo: "acme/api", number: 7, head: HEAD, quiet_since: "2026-11-20T00:00:00Z", reminded: { marker: "aidenhq-ship-quiet", by } });
+  // A reminder written after the time the close counts from (or none at all) leaves the PR open.
+  expect(await close("2026-11-30T00:00:00Z")).toMatchObject({ kind: "refused", why: expect.stringContaining("no reminder") });
+  expect(await w.call("pr_close", { repo: "acme/api", number: 7, head: HEAD, quiet_since: "2026-11-20T00:00:00Z" })).toMatchObject({ kind: "refused" });
+  // In time, but the author wrote before it was sent.
+  expect(await close("2026-12-01T01:00:00Z")).toMatchObject({ kind: "failed", error: expect.stringContaining("author wrote") });
   expect(sent(w)).toHaveLength(0);
 }, 60_000);
 

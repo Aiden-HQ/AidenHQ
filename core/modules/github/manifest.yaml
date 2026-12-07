@@ -53,7 +53,8 @@ connections:
     app:
       target: /repos/([^/]+/[^/]+)(?:/.*)?
       routes:
-        - { path: "/repos/[^/]+/[^/]+/pulls/\\d+/merge", permission: contents }
+        - { path: "/repos/[^/]+/[^/]+/pulls/\\d+/merge(?:-async(?:/[^/]+)?)?", permission: contents }
+        - { path: "/repos/[^/]+/[^/]+/pulls/\\d+/update-branch", permission: [contents, pull_requests] }
         - { path: "/repos/[^/]+/[^/]+/pulls(?:/.*)?", permission: pull_requests }
         - { path: "/repos/[^/]+/[^/]+/(?:issues|labels|milestones)(?:/.*)?", permission: issues }
         - { path: "/repos/[^/]+/[^/]+/(?:commits/[^/]+/)?check-(?:runs|suites)(?:/.*)?", permission: checks }

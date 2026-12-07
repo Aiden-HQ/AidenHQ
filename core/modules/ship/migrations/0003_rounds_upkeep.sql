@@ -27,8 +27,9 @@ create table asks (
   primary key (repo, number, head, kind)
 );
 
--- A quiet PR whose close the duty asked for: its closing words wait for the confirmed close.
-alter table watched add column closing boolean not null default false;
+-- A quiet PR's reminder is bound to the head it was given at; a close the duty asked for waits for the confirmed close
+-- for its closing words, and one that never landed sends the reminder again.
+alter table watched add column nudge_head text, add column closing_at timestamptz;
 
 -- The daily duties (quiet PRs, the branch sweep): when each last ran.
 create table duties (

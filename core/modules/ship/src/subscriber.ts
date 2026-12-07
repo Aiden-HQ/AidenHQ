@@ -130,7 +130,7 @@ async function watch(q: Query, e: Ev, n: number, fleet: boolean): Promise<Effect
   const repo = e.repo.toLowerCase();
   // Either word of the close (the code host's own, or the feed's) ends the watch; only a close the quiet duty asked for gets the closing words.
   if (e.kind === "pull_request.closed" || (e.kind === "codehost.pr_changed" && e.data.change === "closed")) {
-    const quiet = (await q("delete from watched where repo = $1 and number = $2 returning closing", [repo, n])).rows[0]?.closing === true;
+    const quiet = (await q("delete from watched where repo = $1 and number = $2 returning closing_at", [repo, n])).rows[0]?.closing_at != null;
     return quiet ? [call(e.position, NOTE, { repo: e.repo, number: n, marker: CLOSED_MARKER, body: "Closing: no activity since the reminder. Reopen it any time." })] : [];
   }
   // A reopened PR starts a fresh quiet period (its row went when it closed).
@@ -139,7 +139,7 @@ async function watch(q: Query, e: Ev, n: number, fleet: boolean): Promise<Effect
   } else if (e.kind === "pull_request.converted_to_draft" || e.kind === "pull_request.ready_for_review") {
     await q("update watched set draft = $3 where repo = $1 and number = $2", [repo, n, e.kind === "pull_request.converted_to_draft"]);
   } else if (AUTHORED.has(e.kind)) {
-    await q("update watched set activity = now(), nudged_at = null, closing = false where repo = $1 and number = $2 and author = $3", [repo, n, e.author.toLowerCase()]);
+    await q("update watched set activity = now(), nudged_at = null, nudge_head = null, closing_at = null where repo = $1 and number = $2 and author = $3", [repo, n, e.author.toLowerCase()]);
   }
   return [];
 }

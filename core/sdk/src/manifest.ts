@@ -27,6 +27,7 @@ const validRegex = (source: string): boolean => {
   }
 };
 const Regex = z.string().refine(validRegex, "not a valid regular expression");
+const AppPermission = z.string().regex(/^[a-z_]{1,40}$/);
 
 // `*.example.com` is the widest wildcard: one leading label, then at least two labels.
 const Host = text.superRefine((h, ctx) => {
@@ -182,12 +183,12 @@ const Connection = z
     health: z.strictObject({ tool: text, args: z.record(z.string(), z.unknown()).optional() }).optional(),
     // The install's code-host App as this connection's account `app` (docs/design/github-identity.md): a request whose path
     // under the base names a `target` (its one capture group, whole match) and a `routes` entry (the first whose `path`
-    // matches whole) goes as the App, with that permission (read for GET and HEAD, else write), where it is installed on
+    // matches whole) goes as the App, with that permission or every one of a list (read for GET and HEAD, else write), where it is installed on
     // the target and has accepted it. Product-only.
     app: z
       .strictObject({
         target: Regex,
-        routes: z.array(z.strictObject({ path: Regex, permission: z.string().regex(/^[a-z_]{1,40}$/) })).min(1),
+        routes: z.array(z.strictObject({ path: Regex, permission: z.union([AppPermission, z.array(AppPermission).min(1).max(5)]) })).min(1),
       })
       .optional(),
     tools: Tools,

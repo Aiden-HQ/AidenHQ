@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { lastSlot } from "../../src/schedule/index.ts";
 import { startScheduler } from "../../src/work/index.ts";
 import { hostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
@@ -15,7 +16,9 @@ afterEach(async () => {
   h = undefined;
 });
 
-const SLOT = "2026-01-01T03:00:00.000Z";
+const YEARLY = "0 3 1 1 *";
+// The latest due slot of the yearly line when the test runs: the running scheduler posts that one, in any year.
+const SLOT = lastSlot(YEARLY, "UTC", new Date())?.toISOString() ?? "";
 
 function modules(): string {
   const dir = mkdtempSync(join(tmpdir(), "ahq-ticks-"));
@@ -28,7 +31,7 @@ function modules(): string {
   };
   const heard = `export default { ops: { subscriber: async (_rest, input, ctx) => { for (const e of input.events) await ctx.db.query("insert into heard (kind, body) values ($1, $2)", [e.kind, JSON.stringify(e.body)]); return []; } } };`;
   // A yearly line, so the real clock never fires it during the test.
-  write("beater", `ticks:\n  beat:\n    schedule: "0 3 1 1 *"\n    timezone: UTC\nsubscribes:\n  beater:\n    handler: on_tick\n    filter:\n      kind: [beater.tick]`, heard);
+  write("beater", `ticks:\n  beat:\n    schedule: "${YEARLY}"\n    timezone: UTC\nsubscribes:\n  beater:\n    handler: on_tick\n    filter:\n      kind: [beater.tick]`, heard);
   // Another module naming beater's events hears none of its ticks.
   write("listener", `subscribes:\n  beater:\n    handler: on_beat\n    filter:\n      kind: [beater.tick]`, heard);
   return dir;
@@ -37,7 +40,7 @@ function modules(): string {
 test("a tick is posted once per slot, with no agent, and reaches only its own module's subscriber", async () => {
   h = await hostWorld({ dirs: { official: modules() }, livenessMs: 10_000 });
   const x = h;
-  expect(await x.q("select module, name, cron, tz from core.module_ticks")).toEqual([{ module: "beater", name: "beat", cron: "0 3 1 1 *", tz: "UTC" }]);
+  expect(await x.q("select module, name, cron, tz from core.module_ticks")).toEqual([{ module: "beater", name: "beat", cron: YEARLY, tz: "UTC" }]);
   const ticks = async () => x.q("select source, source_id, kind, body from events.log where kind = 'beater.tick'");
   // Due now: the running scheduler posts the latest due slot once and moves on to the next.
   await x.q("update core.module_ticks set next_at = $1", [SLOT]);
@@ -46,7 +49,7 @@ test("a tick is posted once per slot, with no agent, and reaches only its own mo
   expect(new Date(String((await x.q("select next_at from core.module_ticks"))[0]?.next_at)).getTime()).toBeGreaterThan(Date.now());
   // A pass that finds the same slot due again (a restart before the cursor moved, a second scheduler) posts nothing more.
   await x.q("update core.module_ticks set next_at = $1", [SLOT]);
-  const again = startScheduler(x.core.store, { engine: x.core.engine, now: () => new Date(), attests: () => false });
+  const again = startScheduler(x.core.store, { engine: x.core.engine, now: () => new Date(Date.parse(SLOT) + 60_000), attests: () => false });
   await again.ticks();
   await again.close();
   expect(await ticks()).toHaveLength(1);

@@ -43,6 +43,8 @@ const noComments = { data: { repository: { pullRequest: { reviewThreads: { pageI
 // `comments`: each PR's conversation comments as GitHub lists them; `reviews` counts the AI reviewer's calls.
 async function shipWorld(ci: (n: number) => string, o: { ship?: unknown; comments?: Record<number, unknown[]> } = {}) {
   const reviews = { n: 0 };
+  // The comments posted through the fake GitHub, read back as the connection's own.
+  const posted: Record<number, Record<string, unknown>[]> = {};
   g = await githubWorld({ publish: {}, modules: ["ship", "code-review", "tasks"], stubs: STUBS, review: async () => void reviews.n++ });
   const w = g;
   w.vendor.state.answer = (r) => {
@@ -56,7 +58,13 @@ async function shipWorld(ci: (n: number) => string, o: { ship?: unknown; comment
     if (p === "/repos/acme/api/collaborators/maya/permission") return { status: 200, body: { permission: "write" } };
     if (p === "/user") return { status: 200, body: { login: "owner" } };
     const issue = /^\/repos\/acme\/api\/issues\/(\d+)\/comments$/.exec(p);
-    if (issue) return r.method === "GET" ? { status: 200, body: o.comments?.[Number(issue[1])] ?? [] } : { status: 201, body: { id: 1 } };
+    if (issue) {
+      const n = Number(issue[1]);
+      if (r.method === "GET") return { status: 200, body: [...(o.comments?.[n] ?? []), ...(posted[n] ?? [])] };
+      const at = new Date().toISOString();
+      (posted[n] ??= []).push({ id: 100 + n, user: { login: "owner" }, body: json(r).body, created_at: at, updated_at: at });
+      return { status: 201, body: { id: 100 + n } };
+    }
     if (/^\/repos\/acme\/api\/pulls\/\d+\/comments$/.test(p)) return { status: 200, body: [] };
     if (/^\/repos\/acme\/api\/pulls\/\d+$/.test(p)) return { status: 200, body: { state: "open", user: { login: "zed" }, head: { sha: HEAD, repo: { full_name: "acme/api" } } } };
     if (p === "/repos/acme/api/actions/runs") return { status: 200, body: { workflow_runs: [{ id: 77, workflow_id: 1, status: "completed", conclusion: "failure", created_at: "2026-12-07T10:00:00Z", head_sha: HEAD }] } };
@@ -66,7 +74,7 @@ async function shipWorld(ci: (n: number) => string, o: { ship?: unknown; comment
     return { status: 404, body: { message: "Not Found" } };
   };
   await w.setting("ship", o.ship ?? { defaults: "cautious", repos: { "acme/api": "cautious" } });
-  return Object.assign(w, { reviews });
+  return Object.assign(w, { reviews, posted });
 }
 
 // One change-feed event, as the github source posts it.
@@ -116,7 +124,10 @@ test("the tick nudges a quiet PR, then closes it through the gated pr_close with
   const nudge = await until("the nudge", async () => sent(w, /\/issues\/12\/comments$/)[0], 60_000);
   expect(String(json(nudge).body)).toMatch(/^<!-- aidenhq-ship-quiet -->\nThis pull request has been quiet for 8 days/);
   // Quiet as long again after the nudge: #12 is closed; #13's author wrote since its quiet spell began, so it stays open.
+  await until("both nudges", async () => (w.posted[12]?.length && w.posted[13]?.length ? true : undefined), 60_000);
   await w.h.db.owner.pool.query("update mod_ship.watched set nudged_at = now() - interval '8 days'");
+  const long = new Date(Date.now() - 8 * 86_400_000).toISOString();
+  for (const c of [...(w.posted[12] ?? []), ...(w.posted[13] ?? [])]) c.updated_at = long;
   await tickNow(w);
   await until("the close", async () => (sent(w, /\/pulls\/12$/).length ? true : undefined), 60_000);
   expect(json(sent(w, /\/pulls\/12$/)[0] as Seen)).toEqual({ state: "closed" });

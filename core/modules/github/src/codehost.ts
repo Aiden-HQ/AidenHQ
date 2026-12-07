@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z, type HostApi } from "@aidenhq/core-sdk";
-import { HttpError, Refused, request, splitRepo, UNTRUSTED, type GitHub } from "./client.ts";
+import { errorDetail, HttpError, parse, Refused, request, splitRepo, UNTRUSTED, type GitHub } from "./client.ts";
 import { checksOf, decide, MergeState, UNCHECKED, type Path, type Review } from "./merge-rule.ts";
 import { openMemberComments } from "./member-comments.ts";
 import { publicTerms, signedClean } from "./product.ts";
@@ -152,6 +152,27 @@ async function queueRequest(gh: GitHub, ctx: HostApi, owner: string, name: strin
   return status === "failed" ? undefined : `GitHub ${status === "merged" ? "merged it" : "put it in the merge queue"} (request ${uuid}); read it again for its state`;
 }
 
+const NoteRow = z.looseObject({ id: z.number(), body: z.string().nullish(), updated_at: z.string(), user: z.looseObject({ login: z.string() }).nullish(), performed_via_github_app: z.looseObject({ id: z.number() }).nullish() });
+const NOTE_PAGES = 10;
+/** This connection's own comment on the PR that opens with `<!-- marker -->`, if any: posted as its sign-in, or as the App when the read went as it. */
+export async function ownNote(gh: GitHub, owner: string, name: string, n: number, marker: string): Promise<{ id: number; updated_at: string } | undefined> {
+  const mark = `<!-- ${marker} -->`;
+  let me: string | undefined;
+  for (let page = 1; page <= NOTE_PAGES; page++) {
+    const path = `/repos/${owner}/${name}/issues/${n}/comments`;
+    const r = await gh.raw(path, { per_page: 100, page });
+    if (r.status >= 300) throw new HttpError(r.status, `GitHub ${r.status} for GET ${path}: ${errorDetail(parse(r.body))}`);
+    const got = z.array(NoteRow).parse(parse(r.body));
+    for (const c of got.filter((x) => (x.body ?? "").startsWith(mark))) {
+      if (r.app !== undefined && String(c.performed_via_github_app?.id ?? "") === r.app) return c;
+      me ??= z.looseObject({ login: z.string() }).parse(await gh.get("/user")).login.toLowerCase();
+      if (c.user?.login.toLowerCase() === me) return c;
+    }
+    if (got.length < 100) return undefined;
+  }
+  return undefined;
+}
+
 const QuietPull = z.looseObject({ state: z.string(), user: z.looseObject({ login: z.string() }).nullish(), head: z.looseObject({ sha: z.string() }) });
 const AuthorComment = z.array(z.looseObject({ user: z.looseObject({ login: z.string() }).nullish(), created_at: z.string() }));
 /** Refused unless the PR is still open at `head` and its author wrote no comment after `since`. */
@@ -223,6 +244,10 @@ const closeInput = z.object({
   number,
   head: z.string().regex(SHA).optional().describe("The head the close was decided at: nothing is closed once the PR moved past it (a module's own close names it)"),
   quiet_since: z.string().datetime({ offset: true }).optional().describe("The author's last activity the close was decided on: nothing is closed once they commented since (a module's own close names it)"),
+  reminded: z
+    .object({ marker: z.string().regex(/^aidenhq-[a-z][a-z-]{0,40}$/), by: z.string().datetime({ offset: true }) })
+    .optional()
+    .describe("The reminder the close follows: this connection's own note opening with the marker, last written at or before `by` (a module's own close names it)"),
 });
 const retargetInput = z.object({ repo: repoArg, number, base: branchArg.optional().describe("Set by the code host: the repository's default branch") });
 const commentsArg = z.object({
@@ -441,7 +466,11 @@ export const codehostWrites: Record<string, Write> = {
       await publishable(ctx, `${owner}/${name}`);
       // A module's own close (a quiet PR's) has no task to answer for it: it is bound to the head and the author's quiet
       // spell it was decided on, checked at intent and again right before sending.
-      if (!ctx.call.ref?.task && (!a.head || !a.quiet_since)) throw new Refused("a module's own close names the head and the author's last activity it was decided on");
+      if (!ctx.call.ref?.task && (!a.head || !a.quiet_since || !a.reminded)) throw new Refused("a module's own close names the head, the author's last activity and the reminder it was decided on");
+      if (a.reminded) {
+        const note = await ownNote(gh, owner, name, a.number, a.reminded.marker);
+        if (!note || Date.parse(note.updated_at) > Date.parse(a.reminded.by)) throw new Refused(`${owner}/${name}#${a.number} has no reminder old enough on it: it stays open`);
+      }
       if (a.head && a.quiet_since) await stillQuiet(gh, owner, name, a.number, a.head, a.quiet_since);
       return { ...a, repo: `${owner}/${name}` };
     },

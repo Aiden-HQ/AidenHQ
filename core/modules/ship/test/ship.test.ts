@@ -285,12 +285,27 @@ test("the tick nudges a quiet person's PR in fixed words, closes it bound to its
   // Author activity clears the nudge; quiet again after one, the close names its head and the last activity.
   await feed(h, event("pull_request.synchronize", { number: 12 }, { author: "zed" }));
   expect((await rows(h, "select nudged_at from mod_ship.watched"))[0]?.nudged_at).toBeNull();
-  await h.db.owner.pool.query("update mod_ship.watched set activity = now() - interval '20 days', nudged_at = now() - interval '8 days'");
+  // New commits after the reminder start the quiet spell over rather than close it.
+  await h.db.owner.pool.query("update mod_ship.watched set activity = now() - interval '20 days', nudged_at = now() - interval '8 days', nudge_head = 'h0'");
+  await h.db.owner.pool.query("update mod_ship.duties set at = now() - interval '1 day'");
+  expect(calls(await tick(h), "pr_close")).toEqual([]);
+  expect((await rows(h, "select nudged_at, (activity > now() - interval '1 minute') as fresh from mod_ship.watched"))[0]).toEqual({ nudged_at: null, fresh: true });
+  // The close is bound to the head the reminder was given at, the quiet spell and the reminder being on the PR in time.
+  await h.db.owner.pool.query("update mod_ship.watched set activity = now() - interval '20 days', nudged_at = now() - interval '8 days', nudge_head = 'h1'");
   await h.db.owner.pool.query("update mod_ship.duties set at = now() - interval '1 day'");
   const closing = await tick(h);
-  expect(calls(closing, "pr_close")).toEqual([{ repo: REPO, number: 12, head: "h1", quiet_since: expect.any(String) }]);
+  expect(calls(closing, "pr_close")).toEqual([{ repo: REPO, number: 12, head: "h1", quiet_since: expect.any(String), reminded: { marker: "aidenhq-ship-quiet", by: expect.any(String) } }]);
   // The closing words follow only the code host's confirmed close.
   expect(calls(closing, "pr_note")).toEqual([]);
+  // A close that never landed (here: no confirmation by the next day) sends the reminder again.
+  await h.db.owner.pool.query("update mod_ship.watched set closing_at = now() - interval '21 hours'");
+  await h.db.owner.pool.query("update mod_ship.duties set at = now() - interval '1 day'");
+  const again = await tick(h);
+  expect(calls(again, "pr_note")).toEqual([expect.objectContaining({ marker: "aidenhq-ship-quiet" })]);
+  expect(calls(again, "pr_close")).toEqual([]);
+  await h.db.owner.pool.query("update mod_ship.watched set nudged_at = now() - interval '8 days'");
+  await h.db.owner.pool.query("update mod_ship.duties set at = now() - interval '1 day'");
+  expect(calls(await tick(h), "pr_close")).toHaveLength(1);
   const closed = await feed(h, event("codehost.pr_changed", { number: 12, change: "closed" }));
   expect(calls(closed, "pr_note")).toEqual([{ repo: REPO, number: 12, marker: "aidenhq-ship-closed", body: expect.stringContaining("Closing") }]);
   // Paused, the tick does nothing.

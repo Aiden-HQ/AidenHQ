@@ -4,7 +4,7 @@ import { append, prune } from "../events/index.ts";
 import { AgentId, AttemptId, Authority, TaskId, WorkspaceId, type Actor } from "../kinds/index.ts";
 import { lowest } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
-import { nextSlot } from "../schedule/index.ts";
+import { lastSlot, nextSlot } from "../schedule/index.ts";
 import { end } from "./attempt.ts";
 import { serialPass } from "./loop.ts";
 import { TICK } from "./subscribe.ts";
@@ -328,8 +328,9 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
         const locked = await w.tx.query("select cron, tz, next_at from core.module_ticks where workspace_id = $1 and module = $2 and name = $3 and next_at <= $4 for update skip locked", [w.ws, r.module, r.name, now]);
         const t = z.object({ cron: z.string(), tz: z.string(), next_at: z.date() }).safeParse(locked.rows[0]);
         if (!t.success) return;
-        let slot = t.data.next_at;
-        for (let next = nextSlot(t.data.cron, t.data.tz, slot); next <= now; next = nextSlot(t.data.cron, t.data.tz, next)) slot = next;
+        // The latest due slot, never before the stored cursor.
+        const latest = lastSlot(t.data.cron, t.data.tz, now);
+        const slot = latest && latest > t.data.next_at ? latest : t.data.next_at;
         await append(w.tx, w.ws, { source: r.module, sourceId: `${TICK}${r.name}:${slot.toISOString()}`, kind: `${r.module}.tick`, actor: { kind: "system" }, body: { name: r.name, slot: slot.toISOString() } });
         await w.tx.query("update core.module_ticks set next_at = $4 where workspace_id = $1 and module = $2 and name = $3", [w.ws, r.module, r.name, nextSlot(t.data.cron, t.data.tz, slot)]);
       });

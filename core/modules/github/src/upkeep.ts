@@ -1,6 +1,6 @@
 import { noInstanceDetails, withoutInstanceDetails, z } from "@aidenhq/core-sdk";
 import { Refused, request, splitRepo, type GitHub } from "./client.ts";
-import { publishable } from "./codehost.ts";
+import { ownNote, publishable } from "./codehost.ts";
 import { publicTerms, signedClean } from "./product.ts";
 import { publicText } from "./scrub.ts";
 import { read, write, type Read, type Write } from "./tool.ts";
@@ -76,21 +76,6 @@ async function wedgedJobs(gh: GitHub, owner: string, name: string, at: string): 
 }
 const same = (a: number[] | undefined, b: number[]) => (a ?? []).length === b.length && b.every((x, i) => x === a?.[i]);
 
-const CommentRow = z.looseObject({ id: z.number(), body: z.string().nullish(), user: z.looseObject({ login: z.string() }).nullish() });
-const NOTE_PAGES = 10;
-/** This connection's own comment on the PR that carries the note's marker, if any. */
-async function ownNote(gh: GitHub, owner: string, name: string, n: number, marker: string): Promise<number | undefined> {
-  const me = z.looseObject({ login: z.string() }).parse(await gh.get("/user")).login.toLowerCase();
-  const mark = `<!-- ${marker} -->`;
-  for (let page = 1; page <= NOTE_PAGES; page++) {
-    const got = z.array(CommentRow).parse(await gh.get(`/repos/${owner}/${name}/issues/${n}/comments`, { per_page: 100, page }));
-    const hit = got.find((c) => c.user?.login.toLowerCase() === me && (c.body ?? "").startsWith(mark));
-    if (hit) return hit.id;
-    if (got.length < 100) return undefined;
-  }
-  return undefined;
-}
-
 const deny = (why: string): never => {
   throw new Refused(why);
 };
@@ -165,7 +150,7 @@ export const upkeepWrites: Record<string, Write> = {
       const p = await publicTerms(ctx);
       const clean = p.repo === repo.toLowerCase() ? publicText(text, p.terms, "note") : text;
       // The comment to edit is read from GitHub every time, never taken from the caller.
-      const comment = await ownNote(gh, owner, name, a.number, a.marker);
+      const comment = (await ownNote(gh, owner, name, a.number, a.marker))?.id;
       return { repo, number: a.number, marker: a.marker, body: `${mark}\n${clean}`, ...(comment ? { comment } : {}) };
     },
   ),

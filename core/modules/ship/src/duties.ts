@@ -1,7 +1,8 @@
 // Ship's duties on its tick, all in code (no agent run, no review), each a Ship call through the code host's gated writes:
 //   quiet    a person's PR quiet for the repo's quiet_pr_days (a draft twice as long) gets one nudge in fixed words; quiet as
-//            long again after it, it is closed, bound to its head and the author's last activity, and the closing words follow
-//            the confirmed close (subscriber.ts). Author activity clears it.
+//            long again after it, it is closed, bound to the head the reminder was given at, the author's last activity and
+//            the reminder being on the PR; the closing words follow the confirmed close (subscriber.ts). Author activity or new
+//            commits start the quiet spell over; a close that never landed sends the reminder again.
 //   sweep    once a day, the merged or closed PRs' head branches of the repos Ship works, each deleted at its tip.
 //   waiting  PRs whose next step waits on time, not an event: a merge asked long enough ago to ask again, a re-run past its
 //            grace, a PR not rounded for a while (checks pending long enough are looked at for wedged jobs).
@@ -13,7 +14,11 @@ import { again, call, MERGE_WAIT, QUIET_MARKER, type Cfg, type Effect, type Quer
 
 const DAILY = "20 hours";
 const WAITING_PER_TICK = 20;
+const QUIET_PER_TICK = 100;
 const SWEEP_PER_TICK = 100;
+/** A reminder counts once GitHub holds it within this long of Ship asking for it (the wait runs from the ask). */
+const REMINDER_LAG_MS = 3_600_000;
+const DAILY_MS = 20 * 3_600_000;
 const nudgeWords = (days: number, closeIn: number, author: string) => `This pull request has been quiet for ${days} days. It will be closed in ${closeIn} more days unless there is new activity from @${author}.`;
 
 /** One item's part of the tick: a vendor read that fails is logged and that item skipped, never the tick (the next one tries again). */
@@ -33,34 +38,71 @@ async function each<T>(what: string, items: T[], fn: (item: T) => Promise<Effect
 async function due(q: Query, name: string): Promise<boolean> {
   return (await q(`insert into duties (name, at) values ($1, now()) on conflict (name) do update set at = now() where duties.at < now() - interval '${DAILY}' returning name`, [name])).rowCount > 0;
 }
+/** A duty that stopped at its page is due again on the next tick. */
+const release = (q: Query, name: string) => q("delete from duties where name = $1", [name]);
 
-const Watched = z.object({ repo: z.string(), number: z.number(), author: z.string(), draft: z.boolean(), activity: z.string(), quiet_ms: z.number(), nudged_ms: z.number().nullable() });
+const Watched = z.object({
+  repo: z.string(),
+  number: z.number(),
+  author: z.string(),
+  draft: z.boolean(),
+  activity: z.string(),
+  quiet_ms: z.number(),
+  nudged_at: z.string().nullable(),
+  nudged_ms: z.number().nullable(),
+  nudge_head: z.string().nullable(),
+  closing_ms: z.number().nullable(),
+});
 
 async function quiet(q: Query, ctx: HostApi, position: string, cfg: Cfg): Promise<Effect[]> {
   const { rows } = await q(
     `select repo, number, author, draft, to_json(activity) #>> '{}' as activity, (extract(epoch from now() - activity) * 1000)::float8 as quiet_ms,
-       (extract(epoch from now() - nudged_at) * 1000)::float8 as nudged_ms from watched order by activity`,
+       to_json(nudged_at) #>> '{}' as nudged_at, (extract(epoch from now() - nudged_at) * 1000)::float8 as nudged_ms, nudge_head,
+       (extract(epoch from now() - closing_at) * 1000)::float8 as closing_ms
+     from watched order by activity`,
   );
-  return each("quiet PR", rows.map((r) => Watched.parse(r)), async (w) => {
+  let full = false;
+  let count = 0;
+  const out = await each("quiet PR", rows.map((r) => Watched.parse(r)), async (w) => {
     const out: Effect[] = [];
     const days = effective(cfg.raw, w.repo, cfg.fleet);
     if (!days?.enabled || days.quiet_pr_days === null) return out;
     const window = days.quiet_pr_days * 86_400_000 * (w.draft ? 2 : 1);
     const pr = { repo: w.repo, number: w.number };
-    if (w.nudged_ms === null && w.quiet_ms >= window) {
-      out.push(call(position, NOTE, { ...pr, marker: QUIET_MARKER, body: nudgeWords(Math.floor(w.quiet_ms / 86_400_000), days.quiet_pr_days * (w.draft ? 2 : 1), w.author) }));
-      await q("update watched set nudged_at = now() where repo = $1 and number = $2", [w.repo, w.number]);
-    } else if (w.nudged_ms !== null && w.nudged_ms >= window) {
-      // The row stays until the code host confirms the close (then its closing note is posted): a refused close is tried again.
-      const f = await readFacts(ctx, w.repo, w.number);
-      if (f.state !== "open") await q("delete from watched where repo = $1 and number = $2", [w.repo, w.number]);
-      else {
-        await q("update watched set closing = true where repo = $1 and number = $2", [w.repo, w.number]);
-        out.push(call(position, CLOSE, { ...pr, head: f.head, quiet_since: new Date(w.activity).toISOString() }));
-      }
+    const where = [w.repo, w.number];
+    // A close asked for on an earlier day that never landed (refused, or the reminder never reached GitHub): remind again.
+    if (w.closing_ms !== null) {
+      if (w.closing_ms < DAILY_MS) return out;
+      await q("update watched set nudged_at = null, nudge_head = null, closing_at = null where repo = $1 and number = $2", where);
+      w = { ...w, nudged_at: null, nudged_ms: null, nudge_head: null };
     }
+    const remind = w.nudged_ms === null && w.quiet_ms >= window;
+    const close = w.nudged_ms !== null && w.nudged_ms >= window;
+    if (!remind && !close) return out;
+    if (full) return out;
+    const f = await readFacts(ctx, w.repo, w.number);
+    if (f.state !== "open") {
+      await q("delete from watched where repo = $1 and number = $2", where);
+      return out;
+    }
+    if (remind) {
+      out.push(call(position, NOTE, { ...pr, marker: QUIET_MARKER, body: nudgeWords(Math.floor(w.quiet_ms / 86_400_000), days.quiet_pr_days * (w.draft ? 2 : 1), w.author) }));
+      await q("update watched set nudged_at = now(), nudge_head = $3 where repo = $1 and number = $2", [...where, f.head]);
+    } else if (f.head !== w.nudge_head) {
+      // New commits since the reminder: the PR is active, and its quiet spell starts over.
+      await q("update watched set activity = now(), nudged_at = null, nudge_head = null where repo = $1 and number = $2", where);
+    } else {
+      // The row stays until the code host confirms the close (then its closing note is posted). The close is bound to the
+      // head the reminder was given at, the author's quiet spell, and the reminder itself being on the PR in time.
+      await q("update watched set closing_at = now() where repo = $1 and number = $2", where);
+      const by = new Date(Date.parse(w.nudged_at ?? "") + REMINDER_LAG_MS).toISOString();
+      out.push(call(position, CLOSE, { ...pr, head: w.nudge_head, quiet_since: new Date(w.activity).toISOString(), reminded: { marker: QUIET_MARKER, by } }));
+    }
+    if (out.length && ++count >= QUIET_PER_TICK) full = true;
     return out;
   });
+  if (full) await release(q, "quiet");
+  return out;
 }
 
 async function sweep(q: Query, ctx: HostApi, position: string, cfg: Cfg): Promise<Effect[]> {
@@ -69,7 +111,7 @@ async function sweep(q: Query, ctx: HostApi, position: string, cfg: Cfg): Promis
   const adopted = (await q("select distinct repo from adoptions")).rows.map((r) => String(r.repo));
   const repos = [...new Set([...Object.keys(listed), ...adopted].map((r) => r.toLowerCase()))].filter((r) => effective(cfg.raw, r, cfg.fleet)?.enabled).sort();
   let left = SWEEP_PER_TICK;
-  return each("the branch sweep of", repos, async (repo) => {
+  const out = await each("the branch sweep of", repos, async (repo) => {
     const out: Effect[] = [];
     let after: string | undefined;
     do {
@@ -80,19 +122,29 @@ async function sweep(q: Query, ctx: HostApi, position: string, cfg: Cfg): Promis
     left -= out.length;
     return out;
   });
+  if (left <= 0) await release(q, "sweep");
+  return out;
 }
 
 async function waiting(q: Query, ctx: HostApi, position: string, cfg: Cfg): Promise<Effect[]> {
+  // Only repos Ship works now, so a disabled repo's PRs never hold the page; each PR picked moves to the back, so one whose
+  // round fails or waits on something else never starves the rest.
+  const repos = (await q("select distinct repo from adoptions where state = 'active'")).rows.map((r) => String(r.repo)).filter((r) => effective(cfg.raw, r, cfg.fleet)?.enabled);
+  if (!repos.length) return [];
   const { rows } = await q(
-    `select a.repo, a.number from adoptions a where a.state = 'active'
-       and (a.merge_asked_at < now() - interval '${MERGE_WAIT}' or a.rounded_at is null or a.rounded_at < now() - interval '30 minutes'
-            or exists (select 1 from asks k where k.repo = a.repo and k.number = a.number and k.head = a.head and k.kind = 'rerun' and k.at < now() - interval '3 minutes' and (a.rounded_at is null or a.rounded_at < k.at + interval '3 minutes')))
-     order by a.rounded_at nulls first limit ${WAITING_PER_TICK}`,
+    `update adoptions set rounded_at = now() where (repo, number) in (
+       select a.repo, a.number from adoptions a where a.state = 'active' and a.repo = any($1)
+         and (a.merge_asked_at < now() - interval '${MERGE_WAIT}' or a.rounded_at is null or a.rounded_at < now() - interval '30 minutes'
+              or exists (select 1 from asks k where k.repo = a.repo and k.number = a.number and k.head = a.head and k.kind = 'rerun' and k.at < now() - interval '3 minutes' and (a.rounded_at is null or a.rounded_at < k.at + interval '3 minutes')))
+       order by a.rounded_at nulls first limit ${WAITING_PER_TICK})
+     returning repo, number`,
+    [repos],
   );
   return each("the round of", rows.map((r) => ({ repo: String(r.repo), number: Number(r.number) })), (pr) => again(q, ctx, position, pr, cfg));
 }
 
-/** The tick's handler: nothing runs while Ship is paused. */
+/** The tick's handler: nothing runs while Ship is paused. Its effects stay within a subscriber reply's 500 (a daily duty
+ *  pages: what it leaves is due on the next tick). */
 export async function onTick(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg): Promise<Effect[]> {
   const position = z.object({ position: z.string() }).loose().parse(raw).position;
   if (cfg.paused) return [];

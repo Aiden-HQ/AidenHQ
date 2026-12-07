@@ -68,8 +68,8 @@ export type GitHub = {
   api: Api;
   /** A REST read as the connection; `path` is from the API root. */
   get<T = unknown>(path: string, query?: Record<string, string | number>): Promise<T>;
-  /** A REST read's raw answer (status and headers too), for a redirect such as a job log's. */
-  raw(path: string): Promise<HttpResponse>;
+  /** A REST read's raw answer (status and headers too, and the App when it went as one), for a redirect such as a job log's. */
+  raw(path: string, query?: Record<string, string | number>): Promise<HttpResponse>;
   /** One of the module's GraphQL documents (`graphql/<name>.graphql`). */
   graphql<T = unknown>(document: string, variables: Record<string, unknown>): Promise<T>;
   /** A link outside api.github.com (a log download), fetched with no credential. */
@@ -95,7 +95,7 @@ export function client(ctx: HostApi, api: Api): GitHub {
       // as: GitHub's documented REST answer; each caller reads only the fields GitHub documents for that route.
       return parse(r.body) as never;
     },
-    raw: (path) => raw(path),
+    raw: (path, query) => raw(path, query),
     async graphql(document, variables) {
       // Every document is a query (writes are plans the kernel sends), so a request-level 5xx is read again.
       const r = await readAgain(() => fetch({ url: `${api.rest}/graphql`, method: "POST", credential: true, headers: HEADERS, graphql: { document, variables } }));
