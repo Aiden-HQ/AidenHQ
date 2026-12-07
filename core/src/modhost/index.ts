@@ -31,7 +31,8 @@ import { HostRefused, opNamespaces, startWorkers, type CallBy, type HostFn, type
 export { adapterClient, mcpCall, type AdapterAt, type AdapterCall, type AdapterClient, type AdapterClientOpts, type AdapterPairing } from "./adapter-client.ts";
 export { ADDED_CALLBACK, ADDED_MODULE, ADDED_NAME, propose, type Added, type AddedAuth, type AddedDef, type AddedRow, type AddedSecrets, type AddedTool, type DraftTest } from "./added.ts";
 export { appSchema, appSources, appTokenSecret, mountAppCalls, type AppCaller, type AppCalls, type Apps } from "./apps.ts";
-export type { Credential, CredentialStore } from "./credentials.ts";
+export { connectionDir, type Credential, type CredentialStore } from "./credentials.ts";
+export { canRefresh, StoredToken } from "./oauth.ts";
 export { hostMatches, type Credentials } from "./host-api.ts";
 export { createMcp, type Mcp, type McpOutcome } from "./mcp.ts";
 export type { Vault } from "./moddb.ts";
@@ -465,7 +466,12 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     return readAs({ module: call.module.name, agent: as }, c, "external", call);
   };
 
-  const notify = async (ref: AttemptRef, n: { key: string; notice: OwnerNotice; module: string }) => {
+  const notify = async (ref: AttemptRef | undefined, n: { key: string; notice: OwnerNotice; module: string }) => {
+    // From a source run (no attempt): one notice per key from the module, so a notice a source offers on every pass is told once.
+    if (!ref) {
+      await store.tx((tx) => recordNotice(tx, o.ws, { source: n.module, key: `source-notice:${n.key}`, actor: { kind: "system" }, notice: n.notice }));
+      return;
+    }
     // Recorded only while the attempt still holds its task, under the module's key on that task, so a retry records
     // nothing new; the notice intake delivers it from the log.
     const recorded = await store.tx(async (tx) =>
