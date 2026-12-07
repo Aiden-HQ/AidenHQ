@@ -175,7 +175,7 @@ async function announce(tx: Tx, ws: WorkspaceId, o: { decision: string; actor: A
 // take, so an owner's decision racing a reassignment waits instead of deadlocking.
 const lockTask = (tx: Tx, ws: WorkspaceId, task: TaskId) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [ws, task]);
 
-// Spec §3: an approval is a task state plus a decision row. The row is the truth; the write's `awaiting_decision` follows
+// An approval is a task state plus a decision row. The row is the truth; the write's `awaiting_decision` follows
 // it, moved only by `ask` and `answered`, and every check of whether a write is asked about or approved reads the row.
 async function approvalOf(tx: Tx, ws: WorkspaceId, w: { id: string; digest: string }): Promise<z.infer<typeof Approval> | undefined> {
   const { rows } = await tx.query("select *, expires_at <= now() as lapsed from core.decisions where workspace_id = $1 and write_id = $2 and digest = $3", [ws, w.id, w.digest]);

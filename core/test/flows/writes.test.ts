@@ -334,7 +334,7 @@ test("an approval landing before the wait is registered is honoured", async () =
   expect(v.calls).toHaveLength(1);
 });
 
-// Spec §3: the decision row is the approval's truth. On every path that moves it, the write follows it and the wait of
+// The decision row is the approval's truth. On every path that moves it, the write follows it and the wait of
 // the task holding it ends with it.
 const FOLLOWS: Record<string, string[]> = {
   pending: ["awaiting_decision"],
