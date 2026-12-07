@@ -156,6 +156,19 @@ test("a refusal after the hold strands nothing", async () => {
   expect(await x.q("select 1 from core.code_untrusted")).toEqual([]);
 });
 
+test("a refusal after the hold strands nothing, within the task cap", async () => {
+  // A cap the envelope fits under: a hold taken before the launch is refused would stay reserved.
+  const { world: x } = await setup();
+  const a = await x.agent("eng");
+  await x.tx((t) => grant(t, a, "code", "code_session"));
+  const got = caller(x, a, [{ name: "s1", args: { repo: "local/demo", branch: "main", prompt: "p" } }]);
+  const task = await x.task(a);
+  await x.settled(task);
+  expect(got.map((g) => ("kind" in g ? g.code : g.status))).toEqual(["default_branch"]);
+  expect(await rows(x, task)).toEqual([]);
+  expect(await spend(x)).toBe(0);
+});
+
 test("continue is authorized before anything is copied", async () => {
   const { world: x, launcher } = await setup();
   const a = await x.agent("eng");
