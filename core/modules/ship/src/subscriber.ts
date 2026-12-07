@@ -237,7 +237,8 @@ export async function handle(handler: string, input: unknown, ctx: HostApi): Pro
     for (const e of events) {
       const prior = (await q("select effects from deliveries where position = $1", [e.position])).rows[0];
       let out: Effect[];
-      if (prior) out = Stored.parse(prior.effects);
+      // A replay returns what the first delivery owed, except a merge once Ship is paused: the kill switch holds it.
+      if (prior) out = Stored.parse(prior.effects).filter((x) => !(cfg.paused && x.kind === "call"));
       else {
         out = [];
         for (const n of prsOf(e)) out.push(...(await onPr(q, ctx, e, n, cfg)));

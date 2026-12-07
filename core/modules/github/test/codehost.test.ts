@@ -458,6 +458,16 @@ test("a module listing the gated merge makes it with no agent run and no review,
   expect(r.attempts).toBe(0);
 }, 90_000);
 
+test("the gated merge is checked again right before sending: a head that moved after intent is not merged", async () => {
+  let reads = 0;
+  // Green when the write is decided, moved by the time it is sent.
+  const r = await mergeFrom({ listed: true, state: () => (++reads === 1 ? mergeState() : mergeState({ head: "b".repeat(40) })) });
+  const row = await until("the merge write to settle", async () => (await r.w.h.q("select state from core.writes where tool = 'pr_merge' and state <> 'sending'"))[0], 30_000);
+  expect(reads).toBeGreaterThan(1);
+  expect(row?.state).not.toBe("delivered");
+  expect(sent(r.w).filter((x) => path(x) === "/repos/acme/api/pulls/7/merge")).toHaveLength(0);
+}, 90_000);
+
 test("the gated merge is refused when the verdict isn't green at that head", async () => {
   const running = await mergeFrom({ listed: true, state: () => mergeState({ checks: [{ name: "ci", conclusion: null }] }) });
   expect(running.puts).toHaveLength(0);
