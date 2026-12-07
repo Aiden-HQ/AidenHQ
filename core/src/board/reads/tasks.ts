@@ -198,7 +198,7 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
   };
 }
 
-const CommentRow = z.object({ id: z.string(), body: z.string(), kind: z.enum(["comment", "notice"]), authority: z.enum(["owner", "external"]), at: z.date(), author: z.object({ kind: z.string(), user: z.string().optional(), connection: z.string().optional(), externalId: z.string().optional() }), user_name: z.string().nullable(), agent_name: z.string().nullable() });
+const CommentRow = z.object({ id: z.string(), body: z.string(), kind: z.enum(["comment", "notice"]), authority: z.enum(["owner", "external"]), at: z.date(), author: z.object({ kind: z.string(), user: z.string().optional(), connection: z.string().optional(), externalId: z.string().optional() }), user_name: z.string().nullable(), agent_name: z.string().nullable(), corrected: z.boolean() });
 
 // The task as the drawer shows it. Everything not the owner's own words is marked untrusted.
 export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueView | undefined> {
@@ -209,9 +209,10 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
   if (!got.rows[0]) return undefined;
   const r = Row.parse(got.rows[0]);
   const waiting = await tx.query("select waiting_on from core.tasks where workspace_id = $1 and id = $2", [i.ws, id]);
-  const w = z.object({ kind: z.enum(["reply", "decision", "delivery"]), requester: z.object({ kind: z.string() }).optional(), write: z.string().optional() }).nullable().parse(waiting.rows[0]?.waiting_on ?? null);
+  const w = z.object({ kind: z.enum(["reply", "decision", "delivery"]), wait: z.string(), requester: z.object({ kind: z.string() }).optional(), write: z.string().optional() }).nullable().parse(waiting.rows[0]?.waiting_on ?? null);
   const comments = await tx.query(
-    `select c.id, c.body, c.kind, c.authority, c.at, c.author, u.name as user_name, g.name as agent_name from core.comments c
+    `select c.id, c.body, c.kind, c.authority, c.at, c.author, u.name as user_name, g.name as agent_name,
+       exists (select 1 from core.corrections k where k.workspace_id = c.workspace_id and k.reply_id = c.id) as corrected from core.comments c
      left join core.users u on u.workspace_id = c.workspace_id and u.id::text = c.author->>'user'
      left join core.agents g on g.workspace_id = c.workspace_id and g.id::text = c.author->>'agent'
      where c.workspace_id = $1 and c.task_id = $2 order by c.at, c.id`,
@@ -235,12 +236,12 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
       const me = k === "user" && m.author.user === i.user;
       const kind = me ? "me" : k === "user" || k === "agent" || k === "connector" || k === "schedule" ? k : "system";
       const name = me ? "You" : (m.user_name ?? m.agent_name ?? m.author.externalId ?? m.author.connection ?? kind);
-      return { id: m.id, body: m.body, kind: m.kind, author: { kind, name }, untrusted: !(k === "user" && m.authority === "owner") && k !== "system" && k !== "schedule", createdAt: iso(m.at) };
+      return { id: m.id, body: m.body, kind: m.kind, author: { kind, name }, untrusted: !(k === "user" && m.authority === "owner") && k !== "system" && k !== "schedule", corrected: m.corrected, createdAt: iso(m.at) };
     }),
     files: files.rows.map((f) => z.object({ id: z.string(), name: z.string(), mime: z.string(), size: Num }).transform((x) => ({ id: x.id, name: x.name, type: x.mime, size: x.size })).parse(f)),
     parentRef: parent?.rows[0] ? ref(parent.rows[0]) : null,
     children: kids.rows.map((k) => ({ ...ref(k), status: z.enum(["open", "waiting_owner", "done", "cancelled"]).parse(k.status) })),
-    waiting: w ? { kind: w.kind, since: iso(r.updated_at), toOwner: w.kind !== "reply" || w.requester?.kind === "owner", ...(w.write ? { write: w.write } : {}) } : null,
+    waiting: w ? { kind: w.kind, wait: w.wait, since: iso(r.updated_at), toOwner: w.kind !== "reply" || w.requester?.kind === "owner", ...(w.write ? { write: w.write } : {}) } : null,
     decisions: await decisionRows(tx, i.ws, { task: id, pending: true, limit: 20 }),
     attempts: attempts.rows.map((a) => z.object({ id: z.string(), name: z.string(), state: z.string(), started_at: z.date(), ended_at: z.date().nullable(), why: z.string().nullable() }).transform((x) => ({ id: x.id, agent: x.name, state: x.state, startedAt: iso(x.started_at), endedAt: isoOrNull(x.ended_at), why: x.why })).parse(a)),
     mergedInto: merged?.rows[0] ? ref(merged.rows[0]) : null,

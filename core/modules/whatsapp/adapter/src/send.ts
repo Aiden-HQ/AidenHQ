@@ -33,7 +33,7 @@ type Stored = { sender: string | null; from_me: number; deleted: number };
 
 const now = () => Math.floor(Date.now() / 1000);
 
-export function sender(d: { wa: () => WaClient | undefined; store: Store; aliases: Aliases; excluded: Excluded; me: () => Me | undefined; /** Paces the account's actions (`sendPacer`): the 30 an hour and one per chat per 10 s a limited account needs. */ pacer?: { take(chat: string, account?: string): string | undefined }; id?: () => string }) {
+export function sender(d: { wa: () => WaClient | undefined; store: Store; aliases: Aliases; excluded: Excluded; me: () => Me | undefined; /** Paces the account's actions (`sendPacer`): the 30 an hour and one per chat per 10 s a limited account needs. */ pacer?: { take(chat: string, account?: string): string | undefined }; /** The ids of the sends in flight, `<chat>:<id>`: an echo that beats the stored copy is still the agent's. */ agentSends?: Set<string>; /** Told of each send just stored, so the source's feed has it too. */ onSent?: (chat: string, m: { id: string; sender: string | null; ts: number; text: string | null; quoted: string | null }) => void; id?: () => string }) {
   const { canon } = d.aliases;
   const id = d.id ?? newId;
   const msg = d.store.db.prepare(`SELECT sender, from_me, deleted FROM message WHERE chat = ? AND id = ?`);
@@ -134,10 +134,17 @@ export function sender(d: { wa: () => WaClient | undefined; store: Store; aliase
           case "reply": {
             const quoted = action === "reply" ? a.reply_to_message_id : undefined;
             const quotedSender = quoted ? stored(chat, quoted)?.sender : undefined;
-            await wa.call("send", { chat, id: mid, text: rendered, ...(quoted ? { quoted, ...(quotedSender ? { quoted_sender: quotedSender } : {}) } : {}) });
-            // Kept now, so the message can be read, edited or deleted at once; wa's own echo of it changes nothing (insert or ignore).
-            q.chat.run(chat, kindOf(chat));
-            q.own.run(chat, mid, d.me()?.jid ? canon(d.me()!.jid) : null, now(), rendered ?? null, quoted ?? null);
+            d.agentSends?.add(`${chat}:${mid}`);
+            try {
+              await wa.call("send", { chat, id: mid, text: rendered, ...(quoted ? { quoted, ...(quotedSender ? { quoted_sender: quotedSender } : {}) } : {}) });
+              // Kept now, so the message can be read, edited or deleted at once; wa's own echo of it changes nothing (insert or ignore).
+              q.chat.run(chat, kindOf(chat));
+              const sender = d.me()?.jid ? canon(d.me()!.jid) : null;
+              // An echo that came first stored it already: the feed has it then.
+              if (q.own.run(chat, mid, sender, now(), rendered ?? null, quoted ?? null).changes) d.onSent?.(chat, { id: mid, sender, ts: now(), text: rendered ?? null, quoted: quoted ?? null });
+            } finally {
+              d.agentSends?.delete(`${chat}:${mid}`);
+            }
             return { outcome: "delivered", result: { message_id: mid } };
           }
         }

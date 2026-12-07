@@ -11,6 +11,7 @@ import type { Executor, ToolCall } from "../writes/index.ts";
 import type { LauncherClient } from "./client.ts";
 import { repoScope, type CodeHost, type OpenPull } from "./codehost.ts";
 import type { GitCache } from "./git.ts";
+import { proposeModule, ProposePrepared } from "./propose.ts";
 import { publishParts, type Branch, type Part, type Ship } from "./publish.ts";
 import { CODE, CodeResult } from "./session.ts";
 
@@ -43,7 +44,7 @@ const PushArgs = z.object({ session: SandboxId }).strict();
 // `bases`: what the change was measured against (the default branch's merge base, null for the empty tree, and the
 // branch's tip), bound so a moved base re-decides rather than sends what nobody reviewed.
 const Prepared = z.object({ session: SandboxId, repo: z.string(), branch: z.string(), head: z.string(), remoteBefore: z.string().nullable(), bases: z.array(z.string().nullable()), workflows: z.boolean(), reviewed: z.boolean(), diff: z.string().optional() }).strict();
-const WriteRow = z.object({ task_id: z.string(), agent_id: z.string(), connection: z.string(), tool: z.string(), account: z.string().nullable(), args: z.unknown(), rendered: z.unknown().nullable(), digest: z.string() });
+const WriteRow = z.object({ task_id: z.string().nullable(), agent_id: z.string().nullable(), connection: z.string(), tool: z.string(), account: z.string().nullable(), args: z.unknown(), rendered: z.unknown().nullable(), digest: z.string() });
 const Row = z.object({ state: z.string(), task_id: z.string().nullable(), agent_id: z.string().nullable(), untrusted: z.boolean(), spec: z.unknown(), code_result: z.unknown().nullable(), result: z.unknown().nullable(), number: z.coerce.number() });
 const Checkpoint = z.object({ checkpoint: z.number().int().nonnegative() });
 const TaskRow = z.object({ parent_id: z.string().nullable(), created_by: z.unknown(), assignee_agent_id: z.string().nullable() });
@@ -181,7 +182,34 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
 
   const securityRefusal = (tx: Tx, ws: WorkspaceId, task: TaskId, repo: string) => publishScopeRefusal(tx, ws, task, repo, d.scope);
 
+  const propose = proposeModule({ store, git, codeHost: d.codeHost, instanceRepo: d.scope.instanceRepo });
+
+  // The stored request as authorized, by its id or its effect key: undefined when it is gone or no longer hashes to its
+  // digest (a changed row is never sent and proves nothing).
+  async function stored(ws: WorkspaceId, by: { writeId: string } | { effectKey: string }): Promise<z.infer<typeof WriteRow> | undefined> {
+    const [col, v] = "writeId" in by ? ["id", by.writeId] : ["effect_key", by.effectKey];
+    const { rows } = await store.pool.query(`select task_id, agent_id, connection, tool, account, args, rendered, digest from core.writes where workspace_id = $1 and ${col} = $2 and connection = $3`, [ws, v, CODE]);
+    const row = WriteRow.safeParse(rows[0]);
+    return row.success && writeDigest(row.data) === row.data.digest ? row.data : undefined;
+  }
+
+  // A task whose code ran from outside the repository publishes nothing, a proposal included [R:core.box-no-credentials].
+  async function untrustedTask(ws: WorkspaceId, task: string): Promise<Refusal | undefined> {
+    const { rowCount } = await store.pool.query("select 1 from core.code_untrusted where workspace_id = $1 and task_id = $2", [ws, task]);
+    return rowCount ? refuse("untrusted_session", "this task ran code from outside the repository: it publishes nothing") : undefined;
+  }
+
+  // An agent's proposal follows its task's rules: a trusted task, and the security rule on the instance repo.
+  async function agentProposalRefusal(ws: WorkspaceId, task: string): Promise<Refusal | undefined> {
+    const untrusted = await untrustedTask(ws, task);
+    if (untrusted) return untrusted;
+    const repo = d.scope.instanceRepo();
+    return repo ? store.tx((tx) => securityRefusal(tx, ws, TaskId.parse(task), repo)) : undefined;
+  }
+
   async function prepare(ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }): Promise<{ args: unknown } | Refusal> {
+    // A module proposal is the owner's (its owner tool, no task) or an agent's; an agent's task must be trusted.
+    if (c.tool === "propose_module") return (ref && (await agentProposalRefusal(c.ws, ref.task))) ?? propose.prepare(c.ws, c.args);
     if (!ref) return refuse("not_allowed", "a push is an agent's, from its own session");
     if (c.tool !== "push" && c.tool !== "push_reviewed") return refuse("unknown_tool", `no code tool ${c.tool}`);
     const args = PushArgs.safeParse(c.args);
@@ -213,18 +241,44 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     return { args: Prepared.parse({ session: id, repo, branch, head, remoteBefore: p.remoteBefore, bases: p.bases, workflows, reviewed, ...(reviewed ? { diff: p.diff } : {}) }) };
   }
 
+  // A proposal's one commit, sent only while the instance's main is at its base, never past the preflight window.
+  async function sendProposal(w: Parameters<Executor["execute"]>[0], p: ProposePrepared, task: string | null): ReturnType<Executor["execute"]> {
+    const notAfter = Date.now() + PREFLIGHT_MS;
+    let token: string;
+    try {
+      const bad = task ? await agentProposalRefusal(w.ws, task) : undefined;
+      if (bad) return { outcome: "failed", error: bad.why };
+      const r = await propose.ready(w.ws, p);
+      if ("kind" in r) return { outcome: "failed", error: r.why };
+      if (r.already) return { outcome: "delivered", result: { repo: p.repo, branch: p.branch, commit: p.expected } };
+      ({ token } = await d.codeHost.token(p.repo, "write"));
+    } catch (e) {
+      return { outcome: "failed", error: `nothing was written: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}` };
+    }
+    const gate = async () => (task ? (await agentProposalRefusal(w.ws, task))?.why : undefined);
+    const out = await git.push(p.repo, p.expected, p.branch, token, p.base, notAfter, gate);
+    if (out !== "pushed") {
+      if ("refused" in out) return { outcome: "failed", error: out.refused };
+      if ("rejected" in out) return { outcome: "failed", error: `the instance repository refused the commit, so nothing landed (${out.rejected.slice(0, 200)}): if its main moved, propose again on the new base` };
+      if (!(await propose.landed(p).catch(() => false))) return { outcome: "unknown", why: "the commit's answer was lost" };
+    }
+    return { outcome: "delivered", result: { repo: p.repo, branch: p.branch, commit: p.expected } };
+  }
+
   const executor: Executor = {
     async execute(w) {
+      if (w.tool === "propose_module") {
+        const r = await stored(w.ws, { writeId: w.writeId }).catch(() => undefined);
+        const p = r && r.tool === w.tool ? ProposePrepared.safeParse(r.args) : undefined;
+        return p?.success && r ? sendProposal(w, p.data, r.task_id) : { outcome: "failed", error: "the stored request no longer matches what was authorized" };
+      }
       const notAfter = Date.now() + PREFLIGHT_MS;
       // Until git.push runs nothing can have reached the remote, so any refusal or error before it is a definite failure.
       let ready: { p: z.infer<typeof Prepared>; task: string; token: string; owner: { task: string; agent: string }; rules: Plan["rules"] };
       try {
         // The stored request, as authorized: its tool and digest, then its own arguments (never the caller's copy).
-        const { rows } = await store.pool.query("select task_id, agent_id, connection, tool, account, args, rendered, digest from core.writes where workspace_id = $1 and id = $2", [w.ws, w.writeId]);
-        const row = WriteRow.safeParse(rows[0]);
-        if (!row.success) return { outcome: "failed", error: "no such write in this workspace" };
-        const r = row.data;
-        if (r.connection !== CODE || r.connection !== w.connection || r.tool !== w.tool || writeDigest(r) !== r.digest) return { outcome: "failed", error: "the stored request no longer matches what was authorized" };
+        const r = await stored(w.ws, { writeId: w.writeId });
+        if (!r || r.connection !== w.connection || r.tool !== w.tool || !r.task_id || !r.agent_id) return { outcome: "failed", error: "the stored request no longer matches what was authorized" };
         const p = Prepared.safeParse(r.args);
         if (!p.success) return { outcome: "failed", error: "the write's arguments are not a prepared push" };
         const { session: id, repo, branch, head, remoteBefore } = p.data;
@@ -249,7 +303,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
         const { token } = await d.codeHost.token(repo, p.data.workflows ? "workflows" : "write");
         if (Date.now() > notAfter) return { outcome: "failed", error: "the checks before sending took too long, so nothing was pushed: push again" };
         if (!rules) return { outcome: "failed", error: "the push was not checked, so nothing was pushed" };
-        ready = { p: p.data, task: r.task_id, token, owner, rules };
+        ready = { p: p.data, task: owner.task, token, owner, rules };
       } catch (e) {
         return { outcome: "failed", error: `nothing was pushed: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}` };
       }
@@ -280,16 +334,19 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     },
     // Only the remote branch at the pushed head proves delivery: a tip still where it was cannot show the push never
     // landed (it may have landed and been reset), so anything else is unknown. A proved push gets its event too.
+    // A proposal is delivered once its expected commit is in the instance's history.
     async status(w) {
-      const { rows } = await store.pool.query("select task_id, agent_id, connection, tool, account, args, rendered, digest from core.writes where workspace_id = $1 and effect_key = $2 and connection = $3", [w.ws, w.effectKey, CODE]);
-      const row = WriteRow.safeParse(rows[0]);
-      // Only the request as authorized is evidence: a changed row proves nothing.
-      if (!row.success || writeDigest(row.data) !== row.data.digest) return "unknown";
-      const p = Prepared.safeParse(row.data.args);
-      if (!p.success) return "unknown";
+      const row = await stored(w.ws, { effectKey: w.effectKey });
+      if (!row) return "unknown";
+      if (row.tool === "propose_module") {
+        const q = ProposePrepared.safeParse(row.args);
+        return q.success && (await propose.landed(q.data).catch(() => false)) ? { state: "delivered", result: { repo: q.data.repo, branch: q.data.branch, commit: q.data.expected } } : "unknown";
+      }
+      const p = Prepared.safeParse(row.args);
+      if (!p.success || !row.task_id) return "unknown";
       const tip = await git.remoteTip(p.data.repo, p.data.branch).catch(() => undefined);
       if (tip !== p.data.head) return "unknown";
-      await pushed(w.ws, w.effectKey, row.data.task_id, { repo: p.data.repo, branch: p.data.branch, head: p.data.head, session: p.data.session });
+      await pushed(w.ws, w.effectKey, row.task_id, { repo: p.data.repo, branch: p.data.branch, head: p.data.head, session: p.data.session });
       return { state: "delivered", result: { repo: p.data.repo, branch: p.data.branch, head: p.data.head } };
     },
   };

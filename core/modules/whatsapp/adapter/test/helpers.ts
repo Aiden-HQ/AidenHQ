@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { updateFeed } from "@aidenhq/core-sdk/adapter";
 import { createEvents } from "../src/events.js";
 import { aliases, exclusions, type Me } from "../src/filter.js";
 import { openStore, type Store } from "../src/store.js";
@@ -46,8 +47,10 @@ export function setup(o: { exclude?: string[]; store?: Store; answers?: Paramete
   const names = aliases(store);
   const wa = scriptedWa(o.answers);
   const excluded = exclusions(o.exclude ?? [], names.canon);
-  const handle = createEvents({ store, aliases: names, excluded, me: () => ME, wa: () => wa.client, now: () => NOW_MS, log });
-  return { store, names, wa, excluded, handle };
+  const feed = updateFeed(store.db);
+  const agentSends = new Set<string>();
+  const handle = createEvents({ store, feed, agentSends, aliases: names, excluded, me: () => ME, wa: () => wa.client, now: () => NOW_MS, log });
+  return { store, names, wa, excluded, handle, feed, agentSends };
 }
 
 type MsgOpts = { id: string; sender?: string; from_me?: boolean; text?: string | null; ts?: number; quoted_id?: string; sender_alt?: string; chat_alt?: string; media_kind?: string };
