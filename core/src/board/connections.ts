@@ -119,6 +119,18 @@ async function joined(tx: Tx, ws: WorkspaceId, decls: ConnectionDecl[]): Promise
   return rows.map((r) => ({ name: z.string().parse(r.name), row: Row.parse(r), bulk: z.boolean().parse(r.bulk_ingest), decl: decls.find((d) => d.name === r.name) }));
 }
 
+/**
+ * Why a model provider can't take calls now, in the words its Connections tile shows; undefined when it is connected.
+ * A provider with no connection row reads as never connected.
+ */
+export async function providerReadiness(store: Pick<Store, "pool">, ws: WorkspaceId, p: Pick<ProviderInfo, "id" | "label">): Promise<string | undefined> {
+  const { rows } = await store.pool.query(`select ${STATUS_COLS} from core.connections where workspace_id = $1 and name = $2`, [ws, p.id]);
+  const row = rows[0] ? Row.parse(rows[0]) : undefined;
+  if (row?.status === "connected") return undefined;
+  const v = connectionView(row ? { status: row.status, problem: row.problem, lastOkAt: row.last_ok_at } : { status: "needs_connect", problem: null, lastOkAt: null });
+  return `${p.label} isn't ready: ${v.label.toLowerCase()}${v.why ? `. ${v.why}` : ""}`;
+}
+
 // The provider the `model_provider` setting selects to run the agents.
 const activeProvider = async (settings: Pick<Settings, "read">, ws: WorkspaceId) => z.string().catch("openrouter").parse((await settings.read(ws, [{ kind: "setting", key: "model_provider" }]))[0]?.value);
 

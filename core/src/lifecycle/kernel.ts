@@ -6,8 +6,9 @@ import { firstRunRoutes } from "../board/index.ts";
 import { WorkspaceId } from "../kinds/index.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
 import { detectSandbox, fileVault } from "../modhost/index.ts";
-import { keyCheck, providerSignin } from "../board/index.ts";
-import { createModels, createOpenRouter } from "../models/index.ts";
+import { keyCheck, providerReadiness, providerSignin } from "../board/index.ts";
+import { activeFromSettings, createChatGPT, createModels, createOpenRouter } from "../models/index.ts";
+import type { SettingsView } from "../settings/index.ts";
 import { startCore } from "../runtime/index.ts";
 import { migrate, openStore, type Store } from "../store/index.ts";
 import { drain } from "./drain.ts";
@@ -90,7 +91,17 @@ export async function runKernel(env: Env): Promise<void> {
   const lifecycle = createLifecycle(lcStore, release);
 
   const openrouter = createOpenRouter({ secret: { secret: (n) => vault.get(n) } });
-  const models = createModels({ providers: [openrouter], active: () => undefined, log: (m, f) => console.error(m, f ?? "") });
+  const chatgpt = createChatGPT({ store: { secret: (n) => vault.get(n), saveSecret: (n, v) => (v ? vault.put(n, v) : vault.remove(n)) }, log: (m, f) => console.error(m, f ?? ""), now: Date.now });
+  // The owner's provider and picks are live settings, read through the settings view once the core has started it.
+  let view: SettingsView | undefined;
+  const chosen = activeFromSettings((k) => view?.get(ws, k));
+  const models = createModels({
+    providers: [openrouter, chatgpt],
+    active: () => (view ? chosen() : undefined),
+    // OpenRouter is the default and fails loudly at the vendor without its key; a plan provider must be signed in.
+    ready: (id) => (id === "openrouter" ? Promise.resolve(undefined) : providerReadiness(lcStore, ws, { id: id === "chatgpt" ? "chatgpt" : "claude", label: id === "chatgpt" ? "ChatGPT" : "Claude" })),
+    log: (m, f) => console.error(m, f ?? ""),
+  });
   // The pasted key the Connections door saves: checked on its own (a provider built around the candidate), then kept.
   const keyed = openrouter.key;
   const provider = (store: Store) =>
@@ -127,6 +138,11 @@ export async function runKernel(env: Env): Promise<void> {
     // The Board is the listener: its API, the sign-in callbacks, first run and the built web (core/web/dist in the image).
     board: { ws, stream: loop.stream, models, providers: [{ id: "openrouter", label: "OpenRouter", terms: openrouter.terms, key: Boolean(keyed) }], provider, routes: (p) => firstRunRoutes({ store: p.store, identity: p.identity, ws: p.ws, vault, verifyKey: openRouterAccepts, admit: async (own) => (own !== p.ws ? undefined : (await p.store.tx((tx) => p.settings.login(tx, p.ws))).oidc ? { kind: "refused" as const, code: "oidc_only", why: "this install signs in through its identity provider" } : undefined) }), ...(env.AIDENHQ_BOARD_ORIGIN ? { origin: env.AIDENHQ_BOARD_ORIGIN } : {}), listen: { port: Number(env.AIDENHQ_PORT ?? 3000), hostname: env.AIDENHQ_HOST ?? "0.0.0.0", webDir: env.AIDENHQ_WEB_DIR ?? new URL("../../web/dist", import.meta.url).pathname } },
     modules: { ws, ...(env.AIDENHQ_BOARD_ORIGIN?.startsWith("https://") ? { board: env.AIDENHQ_BOARD_ORIGIN } : {}), dirs: { official: env.AIDENHQ_MODULES_DIR ?? new URL("../../modules/", import.meta.url).pathname }, runDir, vault, sandbox: sandbox.sandbox },
+  });
+  view = core.view;
+  // A new provider's price list loads now, not at the next hourly refresh.
+  view.onChange((w, keys) => {
+    if (w === ws && keys.some((k) => k === "model_provider" || k === "model_picks")) void models.refresh().catch((err: unknown) => console.error("kernel: the model catalog is not reachable", err));
   });
   if (!core.http) throw new Error("kernel: the listener did not start");
   mountLifecycle(core.http, lifecycle, { install: ws });
