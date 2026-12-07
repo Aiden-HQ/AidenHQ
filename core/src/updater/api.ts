@@ -82,6 +82,7 @@ export function createApi(d: ApiDeps) {
       available: d.available(),
       config: lastConfig,
       phase: s ? (settled(s) ? s.phase : `${s.phase}`) : "none",
+      settled: s ? settled(s) : false,
       last_run: lastRun,
       disk: await d.disk(),
       alerts,

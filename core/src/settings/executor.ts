@@ -19,7 +19,7 @@ const ChangeIn = z.object({ subject: Subject, value: z.unknown(), base: z.number
 const ChangesIn = z.object({ changes: z.array(ChangeIn).min(1).max(50) });
 // One plain line each, so a decision can never add lines or headings to the profile.
 const Line = z.string().trim().max(500).regex(/^[^\n\r]*$/, "one line");
-// The owner's words a decision rests on: a phrase as long as the routine-run quote, or one whole short message ("Use UTC.").
+// The owner's words a decision rests on: whole sentences as long as the routine-run quote, or one whole short message ("Use UTC.").
 const OWNER_WORDS_MIN = 12;
 const DecisionIn = z.object({ decision: Line.min(2), replaces: Line.optional() });
 // self_change: the caller's typed change to itself. Only its own rules today; a change naming another agent is refused in prepare.
@@ -52,16 +52,31 @@ const changesSchema = {
 // Compared with runs of white space ignored, so a quote survives the model's re-spacing but never its rewording or recasing
 // (what is saved is the agent's copy, so it must be theirs letter for letter).
 const plain = (s: string) => s.replace(/\s+/g, " ").trim();
-// The owner's own prose in a message: without hidden comments, fenced data, code blocks and quoted lines.
+// Their whole message, or whole sentences of it: the quote starts and ends where a sentence does, so it can never drop a
+// "do not" or an "until" around it.
+function said(own: string, want: string): boolean {
+  if (own === want) return true;
+  if (want.length < OWNER_WORDS_MIN) return false;
+  for (let at = own.indexOf(want); at >= 0; at = own.indexOf(want, at + 1)) {
+    const before = own.slice(0, at).trimEnd();
+    const after = own.slice(at + want.length);
+    if ((before === "" || /[.!?:;]$/.test(before)) && (after.trim() === "" || /^[.!?;]/.test(after) || /[.!?]$/.test(want))) return true;
+  }
+  return false;
+}
+// The owner's own prose in a message: without hidden comments, fenced data, code (blocks and inline) and quoted lines.
+// What it takes out leaves a break no quote can span, so the words on either side never join into a sentence they did not write.
+const BREAK = " \u0000 ";
 const prose = (text: string) =>
   text
-    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<!--[\s\S]*?-->/g, BREAK)
     .split(FENCE_OPEN)
     .map((part, i) => (i === 0 ? part : part.slice(part.indexOf(FENCE_CLOSE) < 0 ? part.length : part.indexOf(FENCE_CLOSE) + FENCE_CLOSE.length)))
-    .join(" ")
-    .replace(/```[\s\S]*?(```|$)/g, " ")
+    .join(BREAK)
+    .replace(/(```|~~~)[\s\S]*?(\1|$)/g, BREAK)
+    .replace(/`[^`\n]*`/g, BREAK)
     .split("\n")
-    .filter((l) => !/^\s*>/.test(l))
+    .map((l) => (/^\s*>/.test(l) ? BREAK : l))
     .join("\n");
 /**
  * Whether the owner's own words that this attempt's work item received (a comment with owner authority from the owner's account
@@ -88,8 +103,7 @@ async function ownerSaid(tx: Tx, ref: AttemptRef, quote: string): Promise<boolea
     const owner = from.success && (from.data.kind === "user" || (from.data.kind === "connector" && from.data.attestedOwner));
     const text = typeof r.text === "string" ? r.text : "";
     if (!owner || /<!--\s*aidenhq-/.test(text) || /^\[\w+\] Forwarded from /m.test(text)) return false;
-    const own = plain(prose(text));
-    return own === want || (want.length >= OWNER_WORDS_MIN && own.includes(want));
+    return said(plain(prose(text)), want);
   });
 }
 
@@ -150,10 +164,9 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
     const ws = ref.ws;
     const d = DecisionIn.safeParse(args);
     if (!d.success) return refuse("bad_args", "pass { decision, replaces? }: decision is one line");
-    // Only the core's own date suffix (as `normalise` reads it) is dropped: a date that is part of what they said stays.
-    const words = d.data.decision.replace(/\s+\(\s*\d{4}-\d{1,2}-\d{1,2}\s*(,\s*[A-Za-z][A-Za-z0-9]*-\d+\s*)?\)\s*$/, "");
+    const words = d.data.decision.trim();
     if (!(await ownerSaid(tx, ref, words)))
-      return refuse("not_owner_words", `\`decision\` must be the owner's own words, copied exactly from their own message this run answers (a phrase of ${OWNER_WORDS_MIN}+ characters, or their whole short message); record a decision only when the owner states it`);
+      return refuse("not_owner_words", `\`decision\` must be the owner's own words, copied exactly from their own message this run answers (whole sentences of it, or the whole message); record a decision only when the owner states it`);
     const ctx = ctxOf(ws, ports, now());
     const [row] = await read(tx, ws, [{ kind: "setting", key: "owner_profile" }], ctx);
     // The line is what the owner said, never an agent's reading of it, dated by the core.

@@ -329,7 +329,8 @@ export function createBody(d: BodyDeps): AttemptBody {
               }
               return { reply: NO_WORK_STOPPED };
             }
-            return { reply: closeNote ? `${action.text}\n\n${closeNote}` : action.text, ...(close ? { close } : {}) };
+            const said = reported ? `${reported}\n\n${action.text}` : action.text;
+            return { reply: closeNote ? `${said}\n\n${closeNote}` : said, ...(close ? { close } : {}) };
           }
           case "stop_silent": {
             if (reported) return { reply: closeNote ? `${reported}\n\n${closeNote}` : reported, ...(close ? { close } : {}) };

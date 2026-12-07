@@ -14,6 +14,7 @@ export const UpdaterStatus = z.object({
   running_kernel: z.string().nullable(),
   // An updater from before these fields answers without them: unknown.
   started: z.string().nullable().default(null),
+  settled: z.boolean().default(false),
   why: z.string().nullable().default(null),
   good: z.string().nullable(),
   previous: z.string().nullable(),
@@ -34,12 +35,12 @@ export type FullClient = UpdaterClient & {
 };
 
 /** The live deploy for the agents' fleet read (`fleet_status`'s `deploy`), from the updater's own status: healthy only once an
- * update settled `good`; while one runs or after one failed, `phase` and `last_error` say which. */
+ * update settled `good` (its route checked); while one runs or after one failed, `phase` and `last_error` say which. */
 export function deployPort(client: Pick<FullClient, "state">): DeployPort {
   return async () => {
     const s = await client.state();
     const waiting = s.available && s.available.release !== s.running ? { release: s.available.release, product: s.available.kernel } : null;
-    return { release: s.running, product: s.running_kernel, healthy: s.phase === "good", phase: s.phase, since: s.started, previous: s.previous, update_waiting: waiting, last_error: s.why ?? s.last_run.error ?? null };
+    return { release: s.running, product: s.running_kernel, healthy: s.phase === "good" && s.settled, phase: s.phase, since: s.started, previous: s.previous, update_waiting: waiting, last_error: s.why ?? s.last_run.error ?? null };
   };
 }
 

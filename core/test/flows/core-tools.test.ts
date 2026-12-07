@@ -291,6 +291,11 @@ test("a report on a task that is part of none is the run's reply there", async (
   await w.settled(chat, 2);
   expect(outputs(w.bodies().at(-1))[0]).not.toStartWith("error:");
   expect((await w.comments(chat)).filter((c) => c.author.kind === "agent").map((c) => c.body)).toContain("Generation 5 is live and healthy.");
+  // A final of its own follows the report; neither is lost.
+  w.replyAs(agent, { events: calls(call("r2", "core__report", { body: "Generation 6 is live." })) }, { events: answer("Nothing else moved.") });
+  await say(w, chat, "and the next one?");
+  await w.settled(chat, 3);
+  expect((await w.comments(chat)).map((c) => c.body)).toContain("Generation 6 is live.\n\nNothing else moved.");
 });
 
 test("a run woken by its reminder that would end silent with nothing armed goes back once; the owner's word never does", async () => {

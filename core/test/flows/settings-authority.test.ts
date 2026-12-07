@@ -379,13 +379,13 @@ test("record_decision merges one line of the owner's own words, dated", async ()
   const { x } = await open();
   const aiden = await agentWith(x);
   const day = new Date().toISOString().slice(0, 10);
-  const said = "From now on: prefer async updates. Also Prefer calls for incidents.";
+  const said = "From now on: prefer async updates. Prefer calls for incidents.";
   const add = async (args: Record<string, unknown>) => (await callOn(x, aiden, "record_decision", args, said)).results[0];
   expect(await add({ decision: "prefer async updates" })).toMatchObject({ kind: "ok" });
   const first = `- prefer async updates (${day})`;
   expect(await x.value("owner_profile")).toBe(`## Owner decisions\n\n${first}\n`);
-  // The same words again (a date the agent added is the core's to add) are a duplicate; recased words are not theirs.
-  expect(await add({ decision: "prefer async updates (2026-12-01)" })).toMatchObject({ kind: "refused", code: "duplicate" });
+  // The same words again are a duplicate (the core's date aside); recased words are not theirs.
+  expect(await add({ decision: "prefer async updates" })).toMatchObject({ kind: "refused", code: "duplicate" });
   expect(await add({ decision: "Prefer Async Updates" })).toMatchObject({ kind: "refused", code: "not_owner_words" });
   expect(await add({ decision: "Prefer   calls for incidents", replaces: first })).toMatchObject({ kind: "ok" });
   expect(await add({ decision: "One\n## Heading" })).toMatchObject({ kind: "refused", code: "bad_args" });
@@ -408,6 +408,10 @@ test("record_decision records only the owner's own words from the run's input", 
   // Text they quote is not their prose; a short phrase must be a whole message.
   expect(await decide$("backups stay off by default", "> backups stay off by default\nWhat do you think?")).toMatchObject({ kind: "refused", code: "not_owner_words" });
   expect(await decide$("off", "Keep them off by default")).toMatchObject({ kind: "refused", code: "not_owner_words" });
+  // Part of a sentence can drop what turns it around ("do not", "until …"), and inline code is quoted, not said.
+  expect(await decide$("send weekly reports to vendors", "Do not send weekly reports to vendors.")).toMatchObject({ kind: "refused", code: "not_owner_words" });
+  expect(await decide$("deploy on Fridays freely", "Is `deploy on Fridays freely` safe?")).toMatchObject({ kind: "refused", code: "not_owner_words" });
+  expect(await decide$("Send reports to vendors.", "Send reports to `internal reviewers, not` vendors.")).toMatchObject({ kind: "refused", code: "not_owner_words" });
   expect(await x.value("owner_profile")).toBe("");
   // Their own message carrying it, or a whole short one: recorded.
   expect(await decide$("backups stay off by default", "Decision: backups stay off by default.")).toMatchObject({ kind: "ok" });
