@@ -1,8 +1,11 @@
 // A build check of the pinned Claude Code (core/image/Dockerfile): an `@path` in a prompt never puts that file in a model call
 // under the flags the core sets, and the workloads keep their skill list. The claude box holds the owner's plan login in reach
 // of its process (CLAUDE_CODE_DISABLE_ATTACHMENTS); a session harness and a review engine set CLAUDE_CODE_DISABLE_FILE_MENTIONS,
-// which leaves skills listed. A CLI bump that stops honouring either fails the build. Run with bun; calls only a local recorder.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+// which leaves skills listed. A CLI bump that stops honouring either fails the build. A session on the owner's plan sets no vendor
+// variable and points CLAUDE_CONFIG_DIR at the mounted login: the CLI must then dial Anthropic itself on that login (seen as its
+// proxy CONNECT), never a gateway. Run with bun; calls only local recorders.
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { join } from "node:path";
 
 const FILE = "claude-check-canary-file", SKILL = "claude-check-canary-skill", PROMPT = "Summarise @";
@@ -65,4 +68,44 @@ if (work.includes(FILE)) fail("CLAUDE_CODE_DISABLE_FILE_MENTIONS no longer keeps
 if (!work.includes(SKILL)) fail("CLAUDE_CODE_DISABLE_FILE_MENTIONS drops the skill list");
 // With no setting sources the config folder's skills are not listed: this is what the harness once passed, and why its agent had none.
 if ((await sent({ ...gateway, CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1" }, workload.map((a) => (a === "user" ? "" : a)))).includes(SKILL)) fail("an empty --setting-sources lists skills now: the harness's choice of \"user\" needs revisiting");
+
+// The plan session's setup (harness-claude.ts claudeEnv with a plan): only the login folder, and a proxy that records where the
+// CLI dials and refuses every tunnel. The login is fresh, so the CLI has no reason to refresh it, and the file stays as it was.
+const dials: string[] = [];
+const proxy = createServer((s) => {
+  s.once("data", (d) => {
+    dials.push(d.toString("latin1").split("\r\n")[0] ?? "");
+    s.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+  });
+  s.on("error", () => undefined);
+});
+await new Promise<void>((r) => proxy.listen(0, "127.0.0.1", r));
+const port = (() => {
+  const a = proxy.address();
+  return a && typeof a === "object" ? a.port : 0;
+})();
+{
+  const login = mkdtempSync("/tmp/claude-check-login-");
+  const creds = JSON.stringify({ claudeAiOauth: { accessToken: "sk-ant-oat01-check", refreshToken: "sk-ant-ort01-check", expiresAt: Date.now() + 3_600_000, scopes: ["user:inference", "user:profile"], subscriptionType: "max" } });
+  writeFileSync(join(login, ".credentials.json"), creds, { mode: 0o600 });
+  bodies.length = 0;
+  const p = Bun.spawn(["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--model", "sonnet", ...workload.map((a) => (a === "user" ? "" : a))], {
+    cwd: login,
+    env: { PATH: process.env.PATH ?? "", HOME: login, CLAUDE_CONFIG_DIR: login, HTTPS_PROXY: `http://127.0.0.1:${port}`, HTTP_PROXY: `http://127.0.0.1:${port}`, CLAUDE_CODE_MAX_RETRIES: "0", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1", IS_SANDBOX: "1", CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1" },
+    stdin: "pipe",
+    stdout: "ignore",
+    stderr: "ignore",
+  });
+  p.stdin.write(`${JSON.stringify({ type: "user", message: { role: "user", content: "hi" } })}\n`);
+  await p.stdin.end();
+  const timer = setTimeout(() => p.kill("SIGKILL"), 60_000);
+  await p.exited;
+  clearTimeout(timer);
+  const after = readFileSync(join(login, ".credentials.json"), "utf8");
+  rmSync(login, { recursive: true, force: true });
+  // Anthropic, and nothing but Anthropic: a gateway variable left set would send the model call elsewhere.
+  if (!dials.length || bodies.length || !dials.every((l) => /^CONNECT api\.anthropic\.com:443 /.test(l))) fail(`a plan session's CLI must dial only Anthropic itself (it dialled: ${dials.join(", ") || "nothing"})`);
+  if (after !== creds) fail("a plan session's CLI changed a fresh login it had no reason to refresh");
+}
+proxy.close();
 void recorder.stop(true);

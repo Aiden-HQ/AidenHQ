@@ -1,12 +1,14 @@
+import { createHash } from "node:crypto";
 import { cpSync, lstatSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { BuildResult, CheckResult, CONTEXT_MAX, SessionResult, SessionSpec, type LaunchSpec, type Limits, type RunView } from "../../launcher/protocol.ts";
+import { BuildResult, CheckResult, CONTEXT_MAX, redactTokens, SessionResult, SessionSpec, type LaunchSpec, type Limits, type RunView } from "../../launcher/protocol.ts";
 import type { Engine } from "../engine/index.ts";
 import { append } from "../events/index.ts";
-import { SandboxId, TaskId, WorkspaceId } from "../kinds/index.ts";
-import { closeEnvelope, interruptChildren, type TrueUp } from "../policy/index.ts";
+import { SandboxId, TaskId, WorkspaceId, checkInputKey } from "../kinds/index.ts";
+import { claudeErrorKind } from "../models/index.ts";
+import { closeEnvelope, interruptChildren, recordPlanCost, type TrueUp } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { resumeWait, serialPass } from "../work/index.ts";
 import type { LauncherClient } from "./client.ts";
@@ -40,6 +42,9 @@ export type ReconcileDeps = {
   trueUp?: TrueUp;
   // Phase 7's reopen gate: no lock and no launcher call before it resolves.
   whenOpen(): Promise<void>;
+  // A plan session's CLI said the owner's Claude login is no good (revoked or expired): the connection needs a reconnect,
+  // unless the owner signed in again after `startedAt` (epoch ms).
+  planSignedOut?(ws: WorkspaceId, startedAt: number): Promise<void>;
 };
 
 export const SESSION_LIMITS: Limits = { memoryMb: 8192, cpus: 4, pids: 4096 };
@@ -65,6 +70,7 @@ const Row = z.object({
   wait: z.string().nullable(),
   task_id: TaskId.nullable(),
   volume: z.string().nullable(),
+  provider: z.string().nullable(),
   item: z.enum(["open", "done", "abandoned"]).nullable(),
   assigned: z.boolean().nullable(),
   enabled: z.boolean().nullable(),
@@ -117,7 +123,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
   async function tick() {
     const { rows } = await store.pool.query(
       `select s.workspace_id, s.id, s.kind, s.state, s.gen, s.relaunches, s.stop_reason, s.queued_at, s.deadline_at, s.spec, s.envelope::text as envelope,
-              s.wait, s.task_id, s.volume,
+              s.wait, s.task_id, s.volume, s.provider,
               case when t.status in ('done', 'cancelled') then 'done' else wi.state end as item,
               t.assignee_agent_id = wi.agent_id as assigned, g.enabled, (p.live_run is not null) as live
        from core.sandboxes s
@@ -203,6 +209,12 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     const { rows } = await store.pool.query("select spec, image from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3", [r.workspace_id, r.id, gen]);
     if (!rows[0]) return false;
     const spec = SessionSpec.parse(rows[0].spec);
+    // The plan login never goes to a box whose task was marked as holding outside code since this session was admitted (a
+    // relaunch included): it ends instead.
+    if (spec.plan && r.task_id && (await store.pool.query("select 1 from core.code_untrusted where workspace_id = $1 and task_id = $2", [r.workspace_id, r.task_id])).rowCount) {
+      await exited({ ...r, gen }, { exit: "lost", why: "untrusted", checkpoint: null }, r.stop_reason);
+      return "refused";
+    }
     // The repo image chosen at launch, else the computer image.
     const image = z.string().nullable().parse(rows[0].image) ?? d.image();
     await d.launcher.context(r.id, await contextTar(spec.skills, (id) => d.skillDir(r.workspace_id, id)));
@@ -231,7 +243,10 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     if ("busy" in out) return false;
     if ("refused" in out) {
       console.error(`sandbox: the launcher refused ${r.id}: ${out.refused}`);
-      await exited({ ...r, gen }, { exit: "lost", why: "no_computer", checkpoint: null }, r.stop_reason);
+      // A plan session with no Claude sign-in says so; any other refusal is a computer that couldn't start.
+      const signedOut = out.refused.startsWith("refused: claude_signed_out");
+      await exited({ ...r, gen }, { exit: "lost", why: signedOut ? "claude_signed_out" : "no_computer", checkpoint: null }, r.stop_reason);
+      if (signedOut) await d.planSignedOut?.(r.workspace_id, r.queued_at.getTime()).catch((e: unknown) => console.error("sandbox: recording the Claude sign-out failed", e instanceof Error ? e.message : e));
       return "refused";
     }
     return true;
@@ -247,7 +262,10 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     if (!contexted.has(key)) {
       let tar: { file: string; done(): void };
       try {
-        tar = await checkContext(d.git, spec, judge);
+        tar = await checkContext(d.git, spec, judge, async (sha) => {
+          const { rows } = await store.pool.query("select bytes from core.staged_files where workspace_id = $1 and module = $2 and key = $3", [r.workspace_id, spec.module, checkInputKey(sha)]);
+          return rows[0] ? z.instanceof(Buffer).parse(rows[0].bytes) : undefined;
+        });
       } catch (e) {
         // No snapshot, no run: lost with no receipt, as legacy; asking again runs it again.
         console.error(`sandbox: check ${r.id} has no snapshot`, e);
@@ -299,20 +317,22 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
   // The exit transaction: the result, the spend settled and the waiting step resumed, all at once. A check that ran gets
   // its receipt here, signed from the locked row's own spec and the launcher's record, never from what the box said.
   async function exited(r: Row, result: Completion, why: StopReason) {
-    await store.tx(async (tx) => {
+    const moved = await store.tx(async (tx) => {
       const locked = await tx.query(
         "select stop_reason from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3 and state in ('launching', 'running', 'stopping') for update",
         [r.workspace_id, r.id, r.gen],
       );
-      if (!locked.rowCount) return;
+      if (!locked.rowCount) return false;
       // A stop that committed first, or one this pass applied, leaves no receipt.
       const stopped = z.string().nullable().parse(locked.rows[0]?.stop_reason) ?? why;
       const receipt = r.kind === "check" && !stopped ? receiptOf(r, result) : undefined;
       const u = await tx.query(
         `update core.sandboxes set state = 'exited', result = $4, ended_at = now(), stop_reason = coalesce(stop_reason, $5), updated_at = now(), receipt = $6
          where workspace_id = $1 and id = $2 and gen = $3 returning wait`,
-        [r.workspace_id, r.id, r.gen, JSON.stringify(result), why, receipt ? JSON.stringify(receipt) : null],
+        [r.workspace_id, r.id, r.gen, r.kind === "session" ? redactTokens(JSON.stringify(result)) : JSON.stringify(result), why, receipt ? JSON.stringify(receipt) : null],
       );
+      const plan = r.kind === "session" && r.provider === "claude" ? SessionResult.safeParse(result).data : undefined;
+      if (r.envelope && plan?.costUsd) await recordPlanCost(tx, { ws: r.workspace_id, id: r.envelope }, planCost(r, plan.costUsd), SessionSpec.safeParse(r.spec).data?.model ?? "claude");
       if (r.envelope) await closeEnvelope(tx, { ws: r.workspace_id, id: r.envelope }, d.trueUp ? { trueUp: d.trueUp } : {});
       if (r.kind === "build") {
         // The repo image is ready only when the launcher loaded and tagged it; anything else is failed, with why.
@@ -331,7 +351,21 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       // The wait as it stands now: collect may have moved it to its late wait in the meantime.
       const wait = z.string().nullable().parse(u.rows[0]?.wait);
       if (r.kind === "session" && wait) await resumeWait({ tx, ws: r.workspace_id, engine: d.engine }, wait, { exited: true });
+      return true;
     });
+    // Claude Code's own error text for a refused login (models' `claudeErrorKind`), on a plan session.
+    const ended = SessionResult.safeParse(result).data;
+    const error = ended?.exit === "harness_failed" ? ended.harnessError : undefined;
+    if (moved && r.kind === "session" && r.provider === "claude" && error && claudeErrorKind(error) === "auth") {
+      await d.planSignedOut?.(r.workspace_id, r.queued_at.getTime()).catch((e: unknown) => console.error("sandbox: recording the Claude sign-out failed", e instanceof Error ? e.message : e));
+    }
+  }
+
+  // What a plan run cost beyond what was already billed: Claude Code reports a resumed conversation's running total, so what
+  // its continuation's spec says was billed before comes off (a relaunch keeps the spec); a box can't claim past its budget.
+  function planCost(r: Row, total: number): number {
+    const plan = SessionSpec.safeParse(r.spec).data?.plan;
+    return Math.min(Math.max(0, total - (plan?.billedUsd ?? 0)), plan?.budgetUsd ?? 0);
   }
 
   // Only a run the launcher saw end has a receipt; a lost run, or one the kernel stopped before it ended, has none (a fail
@@ -440,8 +474,8 @@ function completion(kind: Row["kind"], raw: unknown): Completion | null {
 // The snapshot's tar file with the pinned `judge/` folder (the kernel's own tar of the module's files) appended, and `out/`:
 // the spec at `out/spec.json` (with the repo and head, each `merge_base` field resolved to the merge base of it, or of its
 // branch's tip read now, and the head) and each commit the spec names laid once, as `out/<field>/` of the first field naming it (legacy `checkjobs.ts` inBox),
-// which start in the box's out folder. A commit the repo can't give is no snapshot: the check ends with no receipt.
-async function checkContext(git: GitCache, spec: CheckSpec, judge: Buffer | null): Promise<{ file: string; done(): void }> {
+// which start in the box's out folder; each `input` field's uploaded file is laid whole as `out/<field>`. A commit the repo can't give is no snapshot: the check ends with no receipt.
+async function checkContext(git: GitCache, spec: CheckSpec, judge: Buffer | null, input: (sha256: string) => Promise<Buffer | undefined>): Promise<{ file: string; done(): void }> {
   const tree = await git.archive(spec.repo, spec.sha, "ws/");
   const root = mkdtempSync(join(tmpdir(), "ahq-chk-"));
   try {
@@ -455,6 +489,14 @@ async function checkContext(git: GitCache, spec: CheckSpec, judge: Buffer | null
     const laid = new Set<string>();
     const tips = new Map<string, string | null | undefined>();
     for (const [field, kind] of Object.entries(spec.recipe.kinds ?? {})) {
+      if (kind === "input") {
+        // An uploaded file (`checks.input`), laid whole as the file `out/<field>` (a copy, mode 0444); none given lays none.
+        if (!values[field]) continue;
+        const bytes = await input(values[field]);
+        if (!bytes || createHash("sha256").update(bytes).digest("hex") !== values[field]) throw new Error(`the input ${field} (${values[field].slice(0, 12)}) is gone`);
+        writeFileSync(join(root, "out", field), bytes, { mode: 0o444 });
+        continue;
+      }
       if (kind !== "sha" && kind !== "merge_base") continue;
       const given = values[field] ?? "";
       // A branch is read from the code host now, at the check's start: a PR's base as it stands, never as an old event had it.

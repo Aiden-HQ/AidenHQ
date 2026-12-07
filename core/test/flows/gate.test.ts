@@ -103,6 +103,122 @@ test("a visitor's role: the owner is admin, then the email's role, the app's def
   expect((await g.post("/v1/gate/who", { host: "alpha.team.example.com", email: "o@x.test" }, "wrong")).status).toBe(404);
 });
 
+test("My apps: the setting names the host; the list is every shared app the visitor isn't blocked from, by name, with their role", async () => {
+  const g = await gateWorld("owner");
+  await g.share("beta", "beta.team.example.com", "viewer");
+  await g.share("alpha", "alpha.team.example.com");
+  const mine = (host: string, who: Record<string, string>) => g.post("/v1/gate/mine", { host, ...who });
+  // Unset: no host lists apps, and the table names none.
+  expect((await mine("apps.team.example.com", { email: "o@x.test" })).status).toBe(403);
+  expect((await gateTable(g.deps)).my_apps).toBeUndefined();
+  g.settings.my_apps = { host: "apps.team.example.com", aud: "aud-apps" };
+  expect((await gateTable(g.deps)).my_apps).toEqual({ host: "apps.team.example.com", aud: "aud-apps" });
+  expect((await mine("beta.team.example.com", { email: "o@x.test" })).status).toBe(403);
+  // The owner is admin of every shared app; a door is never listed.
+  const owner = await mine("apps.team.example.com", { email: "O@X.test" });
+  expect(owner).toEqual({ status: 200, body: { email: "o@x.test", name: "Owner", apps: [{ host: "alpha.team.example.com", app: "alpha", role: "admin" }, { host: "beta.team.example.com", app: "beta", role: "admin" }] } });
+  // Anyone else: their assignment, else the app's default, else the app is left off.
+  expect((await mine("apps.team.example.com", { email: "ann@x.test" })).body.apps).toEqual([{ host: "beta.team.example.com", app: "beta", role: "viewer" }]);
+  await g.q("insert into core.app_roles (workspace_id, app, email, role) values ($1, 'alpha', 'ann@x.test', 'member')", [g.ws]);
+  expect((await mine("apps.team.example.com", { email: "ann@x.test" })).body.apps).toEqual([{ host: "alpha.team.example.com", app: "alpha", role: "member" }, { host: "beta.team.example.com", app: "beta", role: "viewer" }]);
+  // A disabled account, a bad request and a stranger to the gate get nothing.
+  await g.q("insert into core.users (workspace_id, email, name, role, disabled_at) values ($1, 'gone@x.test', 'Gone', 'member', now())", [g.ws]);
+  expect((await mine("apps.team.example.com", { email: "gone@x.test" })).status).toBe(403);
+  expect((await mine("apps.team.example.com", { email: "not-an-email" })).status).toBe(401);
+  expect((await g.post("/v1/gate/mine", { host: "apps.team.example.com" })).status).toBe(400);
+  expect((await g.post("/v1/gate/mine", { host: "apps.team.example.com", email: "o@x.test" }, "wrong")).status).toBe(404);
+  // An app with only a door (the owner's) is left off the list.
+  await g.q("delete from core.app_access where workspace_id = $1 and app = 'beta'", [g.ws]);
+  await g.q(`update core.apps set decl = decl || '{"expose": true}' where workspace_id = $1 and name = 'beta'`, [g.ws]);
+  expect((await gateTable(g.deps)).hosts["beta.apps.example.com"]?.door).toBe(true);
+  expect((await mine("apps.team.example.com", { email: "o@x.test" })).body.apps).toEqual([{ host: "alpha.team.example.com", app: "alpha", role: "admin" }]);
+  // An app's door never takes the My apps host: it stays the catalogue's.
+  g.settings.my_apps = { host: "beta.apps.example.com" };
+  const reserved = await gateTable(g.deps);
+  expect(reserved.hosts["beta.apps.example.com"]).toBeUndefined();
+  expect(reserved.my_apps).toEqual({ host: "beta.apps.example.com" });
+  g.settings.my_apps = { host: "apps.team.example.com", aud: "aud-apps" };
+  // An app shared at the My apps host's name keeps it.
+  g.settings.my_apps = { host: "alpha.team.example.com" };
+  expect((await gateTable(g.deps)).my_apps).toBeUndefined();
+  // A setting that isn't { host, aud? } names nothing.
+  g.settings.my_apps = { host: "Not A Host" };
+  expect((await gateTable(g.deps)).my_apps).toBeUndefined();
+});
+
+test("My apps: an app's Access page is for its admins, who set roles and the default under legacy's rules, each change logged", async () => {
+  const g = await gateWorld();
+  await g.share("alpha", "alpha.team.example.com", "viewer");
+  await g.share("beta", "beta.team.example.com");
+  g.settings.my_apps = { host: "apps.team.example.com" };
+  const H = "apps.team.example.com";
+  const page = (email: string, app = "alpha", host = H) => g.post("/v1/gate/access/page", { host, email, app });
+  const role = (email: string, target: string, r: string | null, app = "alpha") => g.post("/v1/gate/access/role", { host: H, email, app, target, role: r });
+  const dflt = (email: string, r: string, app = "alpha") => g.post("/v1/gate/access/default", { host: H, email, app, role: r });
+  await g.q("insert into core.app_roles (workspace_id, app, email, role) values ($1, 'alpha', 'ann@x.test', 'admin'), ($1, 'alpha', 'bob@x.test', 'member')", [g.ws]);
+  // The owner and the app's own admins; a member, a stranger, another app's admin and a stranger to the gate are refused.
+  expect((await page("o@x.test")).status).toBe(200);
+  expect((await page("ann@x.test")).status).toBe(200);
+  expect((await page("bob@x.test")).status).toBe(403);
+  expect((await page("nobody@x.test")).status).toBe(403);
+  expect((await page("ann@x.test", "beta")).status).toBe(403);
+  expect((await page("o@x.test", "nope")).status).toBe(404);
+  expect((await page("o@x.test", "alpha", "alpha.team.example.com")).status).toBe(403);
+  expect((await g.post("/v1/gate/access/page", { host: H, email: "o@x.test", app: "alpha" }, "wrong")).status).toBe(404);
+  // An admin whose account is disabled is nobody.
+  await g.q("insert into core.users (workspace_id, email, name, role, disabled_at) values ($1, 'ann@x.test', 'Ann', 'member', now())", [g.ws]);
+  expect((await page("ann@x.test")).status).toBe(403);
+  await g.q("delete from core.users where workspace_id = $1 and email = 'ann@x.test'", [g.ws]);
+  expect((await role("bob@x.test", "cat@x.test", "member")).status).toBe(403);
+  // An app admin sets, changes and removes a role; the page shows the people, the roles in use and who changed what.
+  expect((await role("ann@x.test", "Cat@X.test", "member")).body).toEqual({ ok: true });
+  expect((await role("ann@x.test", "cat@x.test", "viewer")).status).toBe(200);
+  const view = (await page("ann@x.test")).body;
+  expect(view.assignments).toEqual([{ email: "ann@x.test", role: "admin", set_by: "" }, { email: "bob@x.test", role: "member", set_by: "" }, { email: "cat@x.test", role: "viewer", set_by: "ann@x.test" }]);
+  expect(view.default).toBe("viewer");
+  expect(view.host).toBe("alpha.team.example.com");
+  expect(view.roles.map((r: { name: string }) => r.name)).toEqual(["blocked", "member", "admin", "viewer"]);
+  expect(view.log.map((l: { subject: string; before: string | null; after: string | null; by: string }) => [l.subject, l.before, l.after, l.by])).toEqual([["cat@x.test", "member", "viewer", "ann@x.test"], ["cat@x.test", null, "member", "ann@x.test"]]);
+  expect((await role("ann@x.test", "cat@x.test", null)).status).toBe(200);
+  expect((await g.q("select role from core.app_roles where app = 'alpha' and email = 'cat@x.test'")).length).toBe(0);
+  // The rules: an address, the owner (an admin of every app), a role the app doesn't have, a default of admin.
+  expect((await role("ann@x.test", "not-an-email", "member")).status).toBe(400);
+  expect((await role("ann@x.test", "o@x.test", "member")).body.why).toContain("AidenHQ admin");
+  expect((await role("ann@x.test", "dan@x.test", "boss")).body.why).toContain("no role boss");
+  expect((await dflt("ann@x.test", "admin")).status).toBe(400);
+  expect((await dflt("ann@x.test", "boss")).status).toBe(400);
+  expect((await dflt("ann@x.test", "member")).status).toBe(200);
+  expect((await g.q("select default_role from core.app_access where app = 'alpha'"))[0]?.default_role).toBe("member");
+  expect((await page("ann@x.test")).body.log[0]).toMatchObject({ subject: "(default)", before: "viewer", after: "member", by: "ann@x.test" });
+  // A change on another app by that app's non-admin is refused whole.
+  expect((await role("ann@x.test", "dan@x.test", "member", "beta")).status).toBe(403);
+  expect((await g.q("select by from core.app_access_log where app = 'alpha' order by id")).map((r) => r.by)).toEqual(["ann@x.test", "ann@x.test", "ann@x.test", "ann@x.test"]);
+  // Two admins changing each other at once: each is answered (the second may find it is no longer one), nobody deadlocks.
+  await g.q("update core.app_roles set role = 'admin' where app = 'alpha' and email = 'bob@x.test'");
+  const both = await Promise.all(Array.from({ length: 6 }, (_, i) => (i % 2 ? role("bob@x.test", "ann@x.test", "admin") : role("ann@x.test", "bob@x.test", "admin"))));
+  expect(both.every((r) => r.status === 200 || r.status === 403)).toBe(true);
+  const swap = await Promise.all([role("ann@x.test", "bob@x.test", "member"), role("bob@x.test", "ann@x.test", "member")]);
+  expect(swap.map((r) => r.status).sort()).toContain(200);
+  expect(swap.every((r) => r.status === 200 || r.status === 403)).toBe(true);
+});
+
+test("My apps: the Board hands a signed-in person a code for the My apps host, whose session lists their apps", async () => {
+  const g = await gateWorld("owner");
+  await g.share("alpha", "alpha.team.example.com");
+  g.settings.my_apps = { host: "apps.team.example.com" };
+  const state = "0123456789abcdef0123456789abcdef";
+  const start = (to: string) => fetch(`${g.url}/auth/app-handoff?${new URLSearchParams({ to, state, next: "/" })}`, { headers: { cookie: "board=ok" }, redirect: "manual" });
+  expect((await start("https://apps.team.example.com/x")).status).toBe(400);
+  expect((await start("http://apps.team.example.com")).status).toBe(400);
+  const ok = await start("https://apps.team.example.com");
+  expect(ok.status).toBe(302);
+  const code = new URL(ok.headers.get("location") ?? "").searchParams.get("code") ?? "";
+  const token = String((await g.post("/v1/gate/handoff", { code, host: "apps.team.example.com", state })).body.token);
+  expect((await g.post("/v1/gate/mine", { host: "apps.team.example.com", session: token })).body).toEqual({ email: "o@x.test", name: "Owner", apps: [{ host: "alpha.team.example.com", app: "alpha", role: "admin" }] });
+  // A session handed to an app's host lists nothing on this one.
+  expect((await g.post("/v1/gate/mine", { host: "apps.team.example.com", session: "x".repeat(43) })).status).toBe(401);
+});
+
 test("the Board hands a signed-in person one code for one host and browser, redeemed once for that host's session", async () => {
   const g = await gateWorld("owner");
   await g.share("alpha", "alpha.team.example.com");

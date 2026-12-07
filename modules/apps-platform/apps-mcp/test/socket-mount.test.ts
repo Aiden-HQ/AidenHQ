@@ -50,6 +50,12 @@ describe("the apps service's Docker access", () => {
     expect(socket).toMatch(/^SocketMode=0600$/m);
     // Every accepted connection is forwarded to the daemon's socket as it is then, so a replaced one is followed.
     expect(unit("aidenhq-docker-proxy.service")).toMatch(/^ExecStart=\/usr\/lib\/systemd\/systemd-socket-proxyd \/run\/docker\.sock$/m);
+
+    // scripts/bootstrap.sh starts the proxy, so the documented plain `docker compose up` after it finds the socket listening
+    // (apps-mcp runs `docker inspect` before it serves, and exits without it).
+    const bootstrap = readFileSync(join(repo, "scripts/bootstrap.sh"), "utf8");
+    expect(bootstrap).toMatch(/cp ops\/units\/aidenhq-docker-proxy\.socket ops\/units\/aidenhq-docker-proxy\.service/);
+    expect(bootstrap).toMatch(/systemctl --user enable --now --quiet aidenhq-docker-proxy\.socket/);
   });
 
   it("follows a socket the daemon replaces, where a file bind holds the dead inode", async () => {

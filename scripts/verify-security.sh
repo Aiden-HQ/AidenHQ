@@ -61,7 +61,8 @@ for c in $containers; do
   mounts="$(field 6)"; service="$(field 4)"
   # Docker access is the daemon's socket, the directory that holds it (a single-file bind keeps a dead inode when the daemon
   # replaces it), or the proxy directory apps-mcp mounts (ops/units/aidenhq-docker-proxy.socket): every one reaches the daemon.
-  dockerMount() { echo "$mounts" | tr ';' '\n' | awk -F'|' '$1=="/var/run/docker.sock" || $1=="/run/docker.sock" || $1=="/var/run" || $1=="/run" || $1 ~ /\/docker-proxy(\/docker\.sock)?$/'; }
+  # A mount reaches it by source, or by a destination named docker.sock (a socket given from a nonstandard path).
+  dockerMount() { echo "$mounts" | tr ';' '\n' | awk -F'|' '$1=="/var/run/docker.sock" || $1=="/run/docker.sock" || $1=="/var/run" || $1=="/run" || $1 ~ /\/docker-proxy(\/docker\.sock)?$/ || $2 ~ /(^|\/)docker\.sock$/'; }
   # apps-mcp alone holds the Docker socket (matched by compose service, never by name); any other container with it fails.
   if [ "$service" = "apps-mcp" ]; then
     pass "$c: Docker socket allowed (apps-mcp builds and runs the apps)"
@@ -687,7 +688,7 @@ app_lookups="$(grep -oE 'lookup\(`[^`]*`, \[[^]]*\]' modules/github/connections/
 [ "$app_paths" = 'api("GET", "/app", api("GET", "/app", api("GET", `/app/installations?per_page=100&page=${page}`, api("GET", `/users/${encodeURIComponent(login)}`, api("GET", path, api("POST", `/app/installations/${installation}/access_tokens`, api("POST", `/app/installations/${installation}/access_tokens`, ' ] && [ "$app_calls" = 8 ] \
   && [ "$app_lookups" = '[`/orgs/${org}/installation`, `/users/${org}/installation`] [`/repos/${o}/${n}/installation`] ' ] \
   && pass "github-mcp: the App fetches only its identity, installation and token endpoints" || fail "github-mcp: the App fetches more than its fixed endpoints: $app_paths / $app_lookups ($app_calls api( sites)"
-[ "$gh_mutations" = "addProjectV2ItemById createCommitOnBranch dequeuePullRequest updateProjectV2ItemFieldValue updateRefs " ] && [ "$gh_inline" = 0 ] \
+[ "$gh_mutations" = "addProjectV2ItemById createCommitOnBranch dequeuePullRequest enqueuePullRequest updateProjectV2ItemFieldValue updateRefs " ] && [ "$gh_inline" = 0 ] \
   && pass "github-mcp: GraphQL mutations limited to the registry (a signed commit, a bound ref update, a dequeue, a project item and its status, resolving a review thread)" || fail "github-mcp: unexpected GraphQL mutations: $gh_mutations (inline in github.ts: $gh_inline)"
 # The AI reviewer's own code (evalgate.ts REVIEWER_CODE) merges on CI's reviewer-eval job: its list covers the reviewer's files.
 if node --input-type=module -e 'const { touchesReviewer } = await import(process.argv[1]); const must = ["kernel/src/review-loop.ts", "kernel/src/reviews.ts", "kernel/sdk/src/reviewer.ts", "modules/ai-reviewer/service/src/review.ts"]; const miss = must.filter((f) => !touchesReviewer([f])); if (miss.length) { console.error("not reviewer code: " + miss.join(" ")); process.exit(1); }' "$repo/modules/github/service/src/evalgate.ts"; then

@@ -12,8 +12,9 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingHttpHeaders, type IncomingMessage, type OutgoingHttpHeaders, type Server, type ServerResponse } from "node:http";
 import { isIPv4 } from "node:net";
 import type { Duplex } from "node:stream";
+import { z } from "zod";
 import { IDENTITY_HEADER, KeysUnavailable, mint, verifyFront, type FrontDoor, type Signer } from "./identity.ts";
-import { GATE_HEADER, KernelUnavailable, type Kernel, type Site, type Table } from "./kernel.ts";
+import { GATE_HEADER, KernelUnavailable, type Kernel, type Mine, type Site, type Table } from "./kernel.ts";
 import { cookieName, cookies, forwardable, proxyHttp, proxyUpgrade, refuseSocket, STRIP } from "./proxy.ts";
 
 const APP_SESSION_HOST = /^([a-z0-9][a-z0-9-]{0,39})\.app-session\.internal$/;
@@ -115,7 +116,8 @@ const callerPath = (url: string) => {
 type Refusal = { status: number; msg: string; location?: string; cookies?: string[] };
 type Pass = { app: string; at: { host: string; port: number }; token: string; host: string; proto: string; strip?: string };
 type Intake = { op: "new" | "one" | "mine"; id?: string; who: { host: string; session: string } | { host: string; email: string } };
-type Decision = { refuse: Refusal } | { handoff: URLSearchParams } | { signOut: string } | { intake: Intake } | { pass: Pass };
+type Access = { who: { host: string; session: string } | { host: string; email: string }; write: boolean };
+type Decision = { refuse: Refusal } | { mine: Mine } | { access: Access } | { handoff: URLSearchParams } | { signOut: string } | { intake: Intake } | { pass: Pass };
 const ASK_ONE = /^\/\.aidenhq\/ask\/(req_[0-9a-f]{12})$/;
 /** The gate's own intake paths on an app host: a visitor's ask or action, one of their own, and their own list. */
 const intakeOf = (method: string, path: string): { op: Intake["op"]; id?: string } | undefined => {
@@ -142,6 +144,43 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown> |
   } catch {
     return undefined;
   }
+}
+const esc = (v: string) => v.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+// The My apps page is the gate's own: no script, no frames, no referrer, never cached.
+// `clear-site-data: "storage"`: a service worker or stored state an app left on this origin (a host an app once used) is dropped each time.
+const PAGE = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "clear-site-data": '"storage"', "x-frame-options": "DENY", "referrer-policy": "no-referrer", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'" };
+const ACCESS_PATH = "/access";
+const FORM_MAX = 8 * 1024;
+/** The My apps page: the apps this visitor may open, each with their role. */
+export function myAppsPage(m: Mine): string {
+  const items = m.apps.map((a) => `<li><a href="https://${esc(a.host)}/">${esc(a.app)}</a> <span class="muted">${esc(a.role)}</span>${a.role === "admin" ? ` · <a class="muted" href="${ACCESS_PATH}?app=${encodeURIComponent(a.app)}">Access</a>` : ""}</li>`).join("");
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>My apps</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:44rem;margin:2rem auto;padding:0 1rem}a{color:inherit}.muted{color:#777;font-size:14px}</style></head><body><h1>My apps</h1><p>Signed in as ${esc(m.email)}.</p>${items ? `<ul>${items}</ul>` : "<p>No apps are shared with you yet.</p>"}</body></html>\n`;
+}
+const AccessPageBody = z.object({
+  app: z.string(),
+  host: z.string(),
+  roles: z.array(z.object({ name: z.string(), meaning: z.string() })),
+  default: z.string(),
+  assignments: z.array(z.object({ email: z.string(), role: z.string(), set_by: z.string() })),
+  log: z.array(z.object({ at: z.string(), subject: z.string(), before: z.string().nullable(), after: z.string().nullable(), by: z.string(), asked_by: z.string().nullable(), request_id: z.string().nullable() })),
+});
+type AccessPage = { app: string; host: string; roles: { name: string; meaning: string }[]; default: string; assignments: { email: string; role: string; set_by: string }[]; log: { at: string; subject: string; before: string | null; after: string | null; by: string; asked_by: string | null; request_id: string | null }[] };
+/** A stored UTC instant on a page with no script: stated as UTC, the instant kept in `datetime`. */
+const utc = (at: string) => { const t = Date.parse(at); return Number.isFinite(t) ? `<time datetime="${new Date(t).toISOString()}">${new Date(t).toISOString().slice(0, 16).replace("T", " ")} UTC</time>` : ""; };
+/** One app's Access page (its admins only): the roles, the default, who has which role, and the last changes. */
+export function accessPage(p: AccessPage): string {
+  const app = esc(p.app);
+  const hidden = `<input type="hidden" name="app" value="${app}">`;
+  const options = (pick: string, omit: string[] = []) => p.roles.filter((r) => !omit.includes(r.name)).map((r) => `<option value="${esc(r.name)}"${r.name === pick ? " selected" : ""}>${esc(r.name)}</option>`).join("");
+  const form = (action: string, inner: string) => `<form method="post" action="${ACCESS_PATH}"><input type="hidden" name="action" value="${action}">${hidden}${inner}</form>`;
+  const row = (a: AccessPage["assignments"][number]) => `<tr><td>${esc(a.email)}</td><td>${form("role", `<input type="hidden" name="email" value="${esc(a.email)}"><select name="role">${options(a.role)}</select> <button>Save</button>`)}</td><td>${form("remove", `<input type="hidden" name="email" value="${esc(a.email)}"><button>Remove</button>`)}</td><td class="muted">${esc(a.set_by)}</td></tr>`;
+  const change = (l: AccessPage["log"][number]) => `<tr><td class="muted">${utc(l.at)}</td><td>${esc(l.subject)}</td><td>${esc(l.before ?? "none")} → ${esc(l.after ?? "none")}</td><td class="muted">${esc(l.by)}${l.asked_by ? `, asked by ${esc(l.asked_by)}` : ""}${l.request_id ? ` (${esc(l.request_id)})` : ""}</td></tr>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${app}: access</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:44rem;margin:2rem auto;padding:0 1rem}a{color:inherit}table{border-collapse:collapse;width:100%}td{padding:6px 8px 6px 0;vertical-align:middle}form{display:inline}.muted{color:#777;font-size:14px}input,select,button{font:inherit;padding:4px 8px}</style></head><body><p><a href="/">My apps</a> · <a href="https://${esc(p.host)}/">Open ${app}</a></p><h1>${app}: access</h1>
+<h2>Default</h2><p class="muted">What someone with no role below gets. AidenHQ's owner is an admin of every app.</p>${form("default", `<select name="role">${options(p.default, ["admin"])}</select> <button>Save</button>`)}
+<h2>People</h2>${form("role", `<input name="email" type="email" placeholder="Email" required> <select name="role">${options("member")}</select> <button>Set</button>`)}
+<table>${p.assignments.map(row).join("")}</table>
+<h2>Roles</h2><dl>${p.roles.map((r) => `<dt><b>${esc(r.name)}</b></dt><dd class="muted">${esc(r.meaning)}</dd>`).join("")}</dl>
+<h2>Changes</h2><table>${p.log.map(change).join("") || `<tr><td class="muted">None yet.</td></tr>`}</table></body></html>\n`;
 }
 const no = (status: number, msg: string, extra: Omit<Refusal, "status" | "msg"> = {}): Decision => ({ refuse: { status, msg, ...extra } });
 export type Log = (o: Record<string, unknown>) => void;
@@ -191,7 +230,10 @@ export function createGate(d: GateDeps): Server {
     const t = await d.kernel.table();
     const sessionApp = APP_SESSION_HOST.exec(host)?.[1];
     if (sessionApp) return appSession(req, t, sessionApp, { norm, raw, read, upgrade });
-    const site = Object.hasOwn(t.hosts, host) ? t.hosts[host] : undefined;
+    // The My apps host (setting my_apps) signs in like an app's host and lists apps instead of serving one; an app's host wins.
+    const shared = Object.hasOwn(t.hosts, host) ? t.hosts[host] : undefined;
+    const mine = !shared && t.my_apps?.host === host;
+    const site: Site | undefined = shared ?? (mine && t.my_apps ? { app: "", origin: `https://${host}`, ...(t.my_apps.aud ? { aud: t.my_apps.aud } : {}) } : undefined);
     if (!site) return no(404, "not found");
     const origin = site.origin;
     const sessions = site.door === true || t.login === "password";
@@ -218,7 +260,27 @@ export function createGate(d: GateDeps): Server {
     if (sessions && !OPAQUE_SHAPE.test(session)) return toSignIn(false);
     if (!sessions && !fe) return no(503, "unavailable: misconfigured"); // access and header-jwt hosts always verify a token above
     const idp = sessions ? "password" : (fe?.idp ?? "access");
-    const who = await d.kernel.who({ host, idp, ...(sessions ? { session } : { email: fe?.email ?? "" }) });
+    const q = { host, ...(sessions ? { session } : { email: fe?.email ?? "" }) };
+    if (mine) {
+      const m = await d.kernel.mine(q);
+      if ("status" in m) {
+        log({ msg: "denied", host, why: m.why });
+        return m.status === 401 && sessions ? toSignIn(true) : no(m.status, m.why);
+      }
+      if (upgrade) return no(404, "not found");
+      // An app's Access page (its admins; the kernel checks): read, or a form post from exactly this origin.
+      if (norm.pathname === ACCESS_PATH && !ENCODED.test(raw)) {
+        if (!read && req.method !== "POST") return no(404, "not found");
+        // Exactly this origin; a form post from a page that sends no referrer carries `Origin: null`, which only the browser's own
+        // Sec-Fetch-Site (a header no page can set) says came from this origin.
+        const o = req.headers.origin;
+        if (!read && !(o === origin || (o === "null" && req.headers["sec-fetch-site"] === "same-origin"))) return no(403, "forbidden: cross-origin");
+        return { access: { who: q, write: !read } };
+      }
+      // The list itself, read only: nothing else lives here, and the gate's own /.aidenhq paths are an app host's.
+      return !read || norm.pathname !== "/" ? no(404, "not found") : { mine: m };
+    }
+    const who = await d.kernel.who({ ...q, idp });
     if ("status" in who) {
       log({ msg: "denied", host, why: who.why });
       if (who.status === 401 && sessions) return toSignIn(true);
@@ -291,6 +353,34 @@ export function createGate(d: GateDeps): Server {
     replyJson(res, r.status, r.body);
   }
 
+  /** The kernel's answer to a refused change, as plain text with its status. */
+  const refused = (res: ServerResponse, r: { status: number; body: unknown }) => plain(res, [400, 403, 404].includes(r.status) ? r.status : 400, z.object({ why: z.string() }).safeParse(r.body).data?.why ?? "bad request");
+
+  // My apps host, /access?app=<name>: the app's Access page for its admins; the form posts back here. The kernel says whether the visitor
+  // is an admin of that app and makes every change; the gate names the visitor and carries nothing else of the request.
+  async function accessRequest(req: IncomingMessage, res: ServerResponse, a: Access) {
+    if (!a.write) {
+      const app = new URL(`http://gate${req.url}`).searchParams.get("app") ?? "";
+      const r = await d.kernel.access("page", { ...a.who, app });
+      if (r.status !== 200) return refused(res, r);
+      return void res.writeHead(200, PAGE).end(req.method === "HEAD" ? undefined : accessPage(AccessPageBody.parse(r.body)));
+    }
+    if (!String(req.headers["content-type"] ?? "").startsWith("application/x-www-form-urlencoded")) return plain(res, 400, "bad request");
+    let text = "";
+    for await (const c of req) if ((text += String(c)).length > FORM_MAX) return plain(res, 400, "bad request");
+    const f = new URLSearchParams(text);
+    const app = f.get("app") ?? "";
+    const action = f.get("action");
+    const email = f.get("email") ?? "";
+    const role = f.get("role") ?? "";
+    const call: [Parameters<Kernel["access"]>[0], Record<string, unknown>] | undefined = action === "role" ? ["role", { target: email, role }] : action === "remove" ? ["role", { target: email, role: null }] : action === "default" ? ["default", { role }] : undefined;
+    if (!call) return plain(res, 400, "bad request");
+    const r = await d.kernel.access(call[0], { ...a.who, app, ...call[1] });
+    if (r.status !== 200) return refused(res, r);
+    // Back to the page, so a reload doesn't post it again.
+    plain(res, 303, "done", { location: `${ACCESS_PATH}?app=${encodeURIComponent(app)}` });
+  }
+
   const answer = (res: ServerResponse, r: Refusal) =>
     plain(res, r.status, r.msg, { ...(r.location ? { location: r.location } : {}), ...(r.cookies ? { "set-cookie": r.cookies } : {}) });
 
@@ -303,10 +393,12 @@ export function createGate(d: GateDeps): Server {
       // Caddy's on-demand TLS asks before ordering a certificate: only for a host the table names.
       const domain = (new URL(`http://gate${req.url}`).searchParams.get("domain") ?? "").toLowerCase();
       const t = await d.kernel.table();
-      return Object.hasOwn(t.hosts, domain) ? plain(res, 200, "ok") : plain(res, 404, "not found");
+      return Object.hasOwn(t.hosts, domain) || t.my_apps?.host === domain ? plain(res, 200, "ok") : plain(res, 404, "not found");
     }
     const a = await authorize(req, false);
     if ("refuse" in a) return answer(res, a.refuse);
+    if ("access" in a) return accessRequest(req, res, a.access);
+    if ("mine" in a) return void res.writeHead(200, PAGE).end(req.method === "HEAD" ? undefined : myAppsPage(a.mine));
     if ("handoff" in a) return handoff(req, res, a.handoff);
     if ("signOut" in a) return signOut(req, res, a.signOut);
     if ("intake" in a) return intake(req, res, a.intake);

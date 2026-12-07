@@ -22,7 +22,7 @@ const listen = (handler) => new Promise((ok) => { const s = createServer(handler
 const REPO = "acme-agents/widget";
 const SHIP = { kind: "module", module: "ship", roles: [] };
 
-async function setup(t, { generation = 2, queue = {}, asyncMerge = { put: () => ({ status: 202, body: { status: "pending", details: { uuid: "u-d" } } }), get: () => ({ status: 200, body: { status: "enqueued", details: {} } }) }, app = true, appOps = ["pr"], appTokens = undefined, toolsDir = false, fleetOrg = "acme-agents", listed = [], connected = () => true, reviewGate = async () => undefined, queueRead = () => undefined, signedBranches = () => false, classicSigned = () => false, baseAhead = false } = {}) {
+async function setup(t, { generation = 2, queue = {}, enqueue = () => ({ status: 200, body: { data: { enqueuePullRequest: { mergeQueueEntry: { id: "MQE_1" } } } } }), app = true, appOps = ["pr"], appTokens = undefined, toolsDir = false, fleetOrg = "acme-agents", listed = [], connected = () => true, reviewGate = async () => undefined, queueRead = () => undefined, signedBranches = () => false, classicSigned = () => false, baseAhead = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "ship-effects-"));
   const origin = join(root, "github", REPO, "..", "widget.git");
   mkdirSync(origin, { recursive: true });
@@ -157,9 +157,8 @@ async function setup(t, { generation = 2, queue = {}, asyncMerge = { put: () => 
       const branch = decodeURIComponent(path.split("/branches/")[1]!.split("/protection/")[0]!);
       return { status: 200, body: { enabled: classicSigned(branch) } };
     }
-    // The asynchronous merge REST API: the one way into the queue.
-    if (asyncMerge && method === "PUT" && path === `/repos/${REPO}/pulls/7/merge-async`) return asyncMerge.put(body);
-    if (asyncMerge && method === "GET" && path.startsWith(`/repos/${REPO}/pulls/7/merge-async/`)) return asyncMerge.get(path.split("/").pop());
+    // GitHub's enqueuePullRequest mutation: the way into the queue for an App.
+    if (path === "/graphql" && body.query.includes("enqueuePullRequest")) return enqueue(body.variables.input);
     if (path === "/graphql" && body.query.includes("MemberComments") === false && body.query.includes("reviewThreads(last")) return { status: 200, body: { data: { repository: { pullRequest: memberPr.v } } } };
     // A queue read GitHub could not answer (`queueRead()` returns a failure for it): the transient case a read must survive.
     if (path === "/graphql" && body.query.includes("isInMergeQueue")) {
@@ -684,7 +683,7 @@ test("approve and enqueue are ship's alone and Tier 0 at the head; approve posts
   assert.equal(enq.json.raise?.rule, "agents-org-merge-foreign-head");
   const queued = await run("k-00000000000000c2", "github.enqueue", e);
   assert.match(queued.text, /in the merge queue/, queued.text);
-  const sent = calls.filter((c) => c.method === "PUT" && /\/merge-async$/.test(c.path));
+  const sent = calls.filter((c) => c.path === "/graphql" && c.body.query.includes("enqueuePullRequest"));
   assert.equal(sent.length, 1);
   assert.ok(sent.every((c) => c.as === undefined), "the queue is joined as the code host's sign-in, never the reviewer App");
 });
@@ -698,7 +697,7 @@ test("a member's comment since the record was filed ends an approve and an enque
   assert.match(approve.text, /^ship-tier-pending: .*members have open review comments/, approve.text);
   assert.equal(calls.filter((c) => c.method === "POST" && c.path.endsWith("/reviews")).length, 0);
   assert.match((await run("k-00000000000000e1", "github.enqueue", { ...a, attempt: 1 })).text, /^ship-tier-pending: .*members have open review comments/);
-  assert.equal(calls.filter((c) => /\/merge-async$/.test(c.path)).length, 0);
+  assert.equal(calls.filter((c) => c.body?.query?.includes("enqueuePullRequest")).length, 0);
 });
 
 test("ship's final tier check refuses an approve before it posts; a dismissal asks no tier and dismisses only the App's approvals", async (t) => {
@@ -717,18 +716,19 @@ test("ship's final tier check refuses an approve before it posts; a dismissal as
 test("an enqueue GitHub didn't answer is reconciled by reading the queue entry, never sent twice", async (t) => {
   let sent = 0;
   const queue = {};
-  const { c1, run } = await setup(t, { queue, asyncMerge: { put: () => { sent++; queue.head = queue.lands ? c1Ref.v : undefined; return { status: 502, body: {} }; }, get: () => ({ status: 404, body: {} }) } });
+  const { c1, run } = await setup(t, { queue, enqueue: () => { sent++; queue.head = queue.lands ? c1Ref.v : undefined; return { status: 502, body: {} }; } });
   const c1Ref = { v: c1 };
   queue.lands = true;
   const out = await run("k-00000000000000d1", "github.enqueue", { repo: REPO, number: 7, head: c1, generation: 2, attempt: 1, base: "main" });
   assert.equal(out.ok, true, out.text);
   assert.match(out.text, /in the merge queue/);
   assert.equal(sent, 1);
-  // It didn't land: failed for the next round, still only one call.
+  // It didn't land: asked again next round (a wait, never a hold), still one call per attempt.
   queue.head = undefined;
   queue.lands = false;
   const lost = await run("k-00000000000000d2", "github.enqueue", { repo: REPO, number: 7, head: c1, generation: 2, attempt: 2, base: "main" });
   assert.equal(lost.ok, false);
+  assert.match(lost.text, /^ship-tier-pending: .*didn't take the enqueue request/);
   assert.equal(sent, 2);
   // GitHub still counts an earlier commit's approval, but none is on this head: not queued, asked again once there is one.
   queue.review = { reviewDecision: "APPROVED", latestOpinionatedReviews: { nodes: [{ state: "APPROVED", authorCanPushToRepository: true, author: { __typename: "User", login: "maria" }, commit: { oid: "e".repeat(40) } }] } };
@@ -737,58 +737,53 @@ test("an enqueue GitHub didn't answer is reconciled by reading the queue entry, 
   assert.equal(sent, 2, "never sent");
 });
 
-test("an enqueue goes through the async merge API at the bound head with merge_queue", async (t) => {
-  const puts = [];
-  const { c1, calls, run } = await setup(t, {
-    asyncMerge: {
-      put: (body) => { puts.push(body); return { status: 202, body: { status: "pending", details: { message: "Merge request is in progress.", uuid: "u-1", merge_action: "merge_queue", expected_head_sha: c1Ref.v } } }; },
-      get: () => ({ status: 200, body: { status: "enqueued", details: { message: "Pull request is in the merge queue." } } }),
-    },
-  });
-  const c1Ref = { v: c1 };
+test("an enqueue sends the enqueuePullRequest mutation bound to the head", async (t) => {
+  const inputs = [];
+  const { c1, calls, run } = await setup(t, { enqueue: (input) => { inputs.push(input); return { status: 200, body: { data: { enqueuePullRequest: { mergeQueueEntry: { id: "MQE_1" } } } } }; } });
   const out = await run("k-00000000000000e1", "github.enqueue", { repo: REPO, number: 7, head: c1, generation: 2, attempt: 1, base: "main" });
   assert.equal(out.ok, true, out.text);
-  assert.match(out.text, /in the merge queue at/);
-  assert.deepEqual(puts, [{ sha: c1, merge_action: "merge_queue" }], "the head the enqueue was bound to, and the queue action");
-  assert.equal(calls.filter((c) => c.method === "PUT" && /\/merge-async$/.test(c.path)).length, 1);
+  assert.equal(out.text, `https://github.com/${REPO}/pull/7 is in the merge queue at \`${c1.slice(0, 12)}\`.`);
+  assert.deepEqual(inputs, [{ pullRequestId: "PR_7", expectedHeadOid: c1 }], "the PR's node id and the head the enqueue was bound to");
+  assert.equal(calls.filter((c) => c.method === "PUT" && /merge-async/.test(c.path)).length, 0, "the REST async API is never used: GitHub refuses an App there");
 });
 
-test("a stacked PR's 202 is polled to a terminal result and never reported as merged before GitHub says merged", async (t) => {
-  const polls = [];
-  const { c1, run } = await setup(t, {
-    asyncMerge: {
-      put: () => ({ status: 202, body: { status: "pending", details: { message: "Merge request is in progress.", uuid: "u-1" } } }),
-      // Two pending reads, then the merge: only the terminal `merged` may be reported as merged.
-      get: (uuid) => {
-        polls.push(uuid);
-        if (polls.length < 3) return { status: 200, body: { status: "pending", details: { message: "Merge request is in progress.", uuid } } };
-        return { status: 200, body: { status: "merged", details: { message: "Pull request was merged.", sha: "b".repeat(40) } } };
-      },
-    },
-  });
+test("a GraphQL error from the enqueue is GitHub's refusal, in its words", async (t) => {
+  const { c1, run } = await setup(t, { enqueue: () => ({ status: 200, body: { data: { enqueuePullRequest: null }, errors: [{ message: "This pull request is part of a stack and must be enqueued using the asynchronous merge REST API" }] } }) });
   const out = await run("k-00000000000000e2", "github.enqueue", { repo: REPO, number: 7, head: c1, generation: 2, attempt: 1, base: "main" });
-  assert.equal(out.ok, true, out.text);
-  assert.deepEqual(polls, ["u-1", "u-1", "u-1"], "the request's own uuid, read until it is terminal");
-  assert.match(out.text, /is merged at/);
-  assert.ok(out.text.includes(`merge commit \`${"b".repeat(12)}\``), out.text);
-  assert.doesNotMatch(out.text, /in the merge queue/, "an accepted request is never the queue's word");
+  assert.equal(out.ok, false, out.text);
+  assert.equal(out.text, `GitHub refused to queue https://github.com/${REPO}/pull/7: This pull request is part of a stack and must be enqueued using the asynchronous merge REST API`);
 });
 
-test("a 409 naming another head's request asks this head again once, then waits instead of holding or looping", async (t) => {
-  const { c1, run } = await setup(t, {
-    asyncMerge: {
-      put: () => ({ status: 409, body: { status: "pending", details: { message: "A merge request is already pending.", uuid: "u-old", merge_action: "merge_queue", expected_head_sha: "f".repeat(40) } } }),
-      get: () => ({ status: 200, body: { status: "pending", details: { uuid: "u-old" } } }),
-    },
-  });
-  const first = await run("k-00000000000000f5", "github.enqueue", { repo: REPO, number: 7, head: c1, generation: 2, attempt: 1, base: "main" });
-  assert.equal(first.ok, false, first.text);
-  assert.match(first.text, /^ship-enqueue-pending: .*holds an async merge request for `ffffffffffff`, not/);
-  const again = await run("k-00000000000000f6", "github.enqueue", { repo: REPO, number: 7, head: c1, generation: 2, attempt: 2, base: "main" });
-  assert.equal(again.ok, false, again.text);
-  assert.doesNotMatch(again.text, /^ship-enqueue-pending:/, "not a second endless ask");
-  assert.match(again.text, /asks once that request clears/);
-  assert.ok(!/is merged|in the merge queue/.test(again.text), "the other head's request is never credited");
+test("a refusal after an earlier attempt landed is read back as queued, never a hold", async (t) => {
+  const queue = {};
+  const { c1, run } = await setup(t, { queue, enqueue: () => { queue.head = c1Ref.v; return { status: 200, body: { errors: [{ message: "Pull request is already in the merge queue" }] } }; } });
+  const c1Ref = { v: c1 };
+  const out = await run("k-00000000000000e3", "github.enqueue", { repo: REPO, number: 7, head: c1, generation: 2, attempt: 2, base: "main" });
+  assert.equal(out.ok, true, out.text);
+  assert.match(out.text, /in the merge queue at/);
+});
+
+test("a GraphQL rate limit on the enqueue is a wait, never a refusal", async (t) => {
+  const { c1, run } = await setup(t, { enqueue: () => ({ status: 200, body: { errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }] } }) });
+  const out = await run("k-00000000000000e5", "github.enqueue", { repo: REPO, number: 7, head: c1, generation: 2, attempt: 1, base: "main" });
+  assert.equal(out.ok, false, out.text);
+  assert.match(out.text, /^ship-tier-pending: /);
+});
+
+test("a transient GraphQL failure on the enqueue is a wait, never a refusal", async (t) => {
+  const { c1, run } = await setup(t, { enqueue: () => ({ status: 200, body: { data: { enqueuePullRequest: null }, errors: [{ type: "INTERNAL", message: "Something went wrong while executing your query" }] } }) });
+  const out = await run("k-00000000000000e6", "github.enqueue", { repo: REPO, number: 7, head: c1, generation: 2, attempt: 1, base: "main" });
+  assert.equal(out.ok, false, out.text);
+  assert.match(out.text, /^ship-tier-pending: .*didn't take the enqueue request/);
+});
+
+test("a head that moved is refused before any request", async (t) => {
+  let sent = 0;
+  const { c1, run } = await setup(t, { enqueue: () => { sent++; return { status: 200, body: {} }; } });
+  const out = await run("k-00000000000000e4", "github.enqueue", { repo: REPO, number: 7, head: "f".repeat(40), generation: 2, attempt: 1, base: "main" });
+  assert.equal(out.ok, false, out.text);
+  assert.match(out.text, /^ship-head-moved: /);
+  assert.equal(sent, 0, `never sent (PR is at ${c1.slice(0, 12)})`);
 });
 
 test("one readiness rule: ship's actions with its context, the merge queue's without", () => {
@@ -1499,7 +1494,8 @@ test("where the App is installed with every permission each write goes as the Ap
   // The merge queue is joined as the App.
   const queued = await run("k-0000000000000a03", "github.enqueue", { repo: REPO, number: 7, head: c1, generation: 2, base: "main", attempt: 1 });
   assert.match(queued.text, /in the merge queue/, queued.text);
-  assert.ok(calls.filter((c) => c.method === "PUT" && /\/merge-async$/.test(c.path)).every((c) => c.as === "app"));
+  const enqueues = calls.filter((c) => c.path === "/graphql" && String(c.body?.query).includes("enqueuePullRequest"));
+  assert.ok(enqueues.length && enqueues.every((c) => c.as === "app"));
   // A PR the App opened waits for a person's approval: nothing is posted.
   pr.author = "acme-app[bot]";
   const approve = await run("k-0000000000000a04", "github.approve", { repo: REPO, number: 7, head: pr.head, generation: 2, base: "main" });
@@ -1507,14 +1503,14 @@ test("where the App is installed with every permission each write goes as the Ap
   assert.equal(calls.filter((c) => c.method === "POST" && c.path.endsWith("/reviews")).length, 0);
 });
 
-test("the async enqueue rechecks code review's gate before the PUT", async (t) => {
+test("the enqueue rechecks code review's gate before the mutation", async (t) => {
   let puts = 0, calls = 0;
   const { c1, run } = await setup(t, {
     reviewGate: async () => (++calls === 1 ? undefined : { wait: "code review: running" }),
-    asyncMerge: { put: () => { puts++; return { status: 202, body: { status: "pending", details: { uuid: "u-g" } } }; }, get: () => ({ status: 200, body: { status: "enqueued", details: {} } }) },
+    enqueue: () => { puts++; return { status: 200, body: { data: { enqueuePullRequest: { mergeQueueEntry: { id: "MQE_1" } } } } }; },
   });
   const out = await run("k-00000000000000fa", "github.enqueue", { repo: REPO, number: 7, head: c1, generation: 2, attempt: 1, base: "main" });
   assert.equal(out.ok, false, out.text);
   assert.match(out.text, /^ship-tier-pending: not queued: code review: running/, "a gate wait is retryable, never a hold");
-  assert.equal(puts, 0, "a review gate that closed while the enqueue was in flight stops the request");
+  assert.equal(puts, 0, "a review gate that closed while the enqueue was in flight stops the mutation");
 });

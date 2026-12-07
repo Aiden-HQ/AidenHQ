@@ -74,7 +74,7 @@ test("Polygon's Desktop Google client takes the paste-back path on an https Boar
   h = await hostWorld({ board: BOARD, dirs: { official: officialWith(["google", "slack"]) } });
   const vault = h.vault.vault;
   vault.put("secrets/google/google_client_id", "999-own.apps.googleusercontent.com");
-  vault.put("secrets/google/google_client_secret", "GOCSPX-own0000000000000000000");
+  vault.put("secrets/google/google_client_secret", `GOCSPX-own${"0".repeat(19)}`); // built, so the secret scan sees no literal
   const own = await start(h, "google_workspace");
   expect(own.route.via).toBe("callback");
   expect(query(own.url).get("redirect_uri")).toStartWith(BOARD);

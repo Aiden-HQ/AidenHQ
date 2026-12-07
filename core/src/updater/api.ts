@@ -18,6 +18,8 @@ export const Config = z.strictObject({
   domain: z.unknown().optional(),
   board_hostname: z.unknown().optional(),
   app_front: z.unknown().optional(),
+  // Every hostname an app or My apps is shared at (the tunnel routes each, whatever its zone).
+  app_hosts: z.array(z.string()).optional(),
   deadman_url: z.unknown().optional(),
   foreign_enabled: z.array(z.string().regex(/^[a-z][a-z0-9-]{0,40}$/)),
   foreign_env: z.record(z.string(), z.record(z.string(), z.string())).optional(),

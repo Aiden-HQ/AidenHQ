@@ -82,6 +82,8 @@ export const CheckSpec = z
       if (!kind || !SPEC_KINDS[kind](v)) ctx.addIssue({ code: "custom", path: ["spec", k], message: `spec.${k} isn't a ${s.run} check's (${Object.keys(kinds).join(", ") || "none"})` });
     }
     for (const k of Object.keys(kinds)) if (!(k in s.spec)) ctx.addIssue({ code: "custom", path: ["spec"], message: `a ${s.run} check's spec names ${k}` });
+    // An input is a file at out/<field>, which the box's own out entries (its home, the kept file, the SBOM batch) already hold.
+    for (const [k, kind] of Object.entries(kinds)) if (kind === "input" && ["home", "keep", "sbom"].includes(k)) ctx.addIssue({ code: "custom", path: ["recipe", "kinds", k], message: `${k} is a box path: name the input field otherwise` });
     const cwd = s.recipe.cwdFrom;
     if (cwd !== undefined && kinds[cwd] !== "dir") ctx.addIssue({ code: "custom", path: ["recipe", "cwdFrom"], message: "cwdFrom names a dir field" });
   });
