@@ -33,8 +33,14 @@ if (cmd === "selftest") {
     process.exit(2);
   }
   const owner = flag("--owner");
-  const connections = flag("--connections");
-  process.exit(await cutoverCli({ root, release, ...(owner ? { owner } : {}), ...(connections ? { connections } : {}), rollback: args.includes("--rollback"), dryRun: args.includes("--dry-run") }));
+  const { resolve } = await import("node:path");
+  const given = flag("--connections");
+  const connections = given ? resolve(given) : undefined;
+  // Its children run as legacy's owner (`runuser`), who may not enter the operator's directory (root's home): there `find` exits 1
+  // and the vault listing was dropped (cutover rehearsal, 2026-12-07). Paths are resolved first, then the verb works from `/`.
+  const legacyRoot = resolve(root);
+  process.chdir("/");
+  process.exit(await cutoverCli({ root: legacyRoot, release, ...(owner ? { owner } : {}), ...(connections ? { connections } : {}), rollback: args.includes("--rollback"), dryRun: args.includes("--dry-run") }));
 } else if (cmd === "install") {
   const { install } = await import("../src/updater/install.ts");
   const { wire } = await import("../src/updater/wire.ts");
