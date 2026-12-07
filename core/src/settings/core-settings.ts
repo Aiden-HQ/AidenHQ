@@ -226,6 +226,13 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     default: "send",
     values: ["send", "mute"],
   },
+  teams: {
+    title: "Agent teams",
+    doc: "Teams of agents: each `<name>: { template: <module>.<agent>, members: { <key>: { name, repos?, model?, reasoning_effort?, max_parallel?, handbook? } }, defaults?, routing?: { weights: { repo, continuity, load } } }`. Every member is an agent copied from the template; work given to the template goes to the member whose repos match, then the one that worked on the same parent or repo lately, then the least loaded.",
+    type: "object",
+    default: {},
+    writers: ["owner"],
+  },
   push_decide: {
     title: "Phone approvals",
     doc: "What Approve and Reject on a phone notification may decide: all; standard (everything but changes to settings, modules and agents); none (the notification only opens the card). A paired device deciding any other way is held to it too.",

@@ -567,10 +567,16 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
           const owners = source?.owner_held ? source : source?.parent_id ? await infoById(w.tx, ws, source.parent_id) : undefined;
           if (!owners?.owner_held || closed(owners)) return refused("owner_task_only", "a comment passes on to an agent's part of the owner's open task");
           await onePart(w, owners.id, AgentId.parse(to));
-          const { rows } = await w.tx.query("select id from core.tasks where workspace_id = $1 and parent_id = $2 and assignee_agent_id = $3 and status not in ('done', 'cancelled') order by number limit 1", [ws, owners.id, to]);
+          // Its part, or (for a team's address) the part one of its members already holds; a new one goes to a member.
+          const { rows } = await w.tx.query(
+            `select t.id from core.tasks t where t.workspace_id = $1 and t.parent_id = $2 and t.status not in ('done', 'cancelled')
+               and (t.assignee_agent_id = $3 or t.assignee_agent_id in (select m.id from core.agents m join core.agents a on a.workspace_id = m.workspace_id and a.id = $3 where m.workspace_id = $1 and m.template = a.key and m.module = a.module))
+             order by t.number limit 1`,
+            [ws, owners.id, to],
+          );
           const part =
             z.string().optional().parse(rows[0]?.id) ??
-            (await createTask(w, { title: `${owners.title.slice(0, 180)} (passed on)`, body: `Your part of the owner's task #${owners.number}.`, assignee: { agent: AgentId.parse(to) }, parent: owners.id, by: by.actor, authority: by.authority, effect: by.effect }));
+            (await createTask(w, { title: `${owners.title.slice(0, 180)} (passed on)`, body: `Your part of the owner's task #${owners.number}.`, assignee: { agent: AgentId.parse(to) }, parent: owners.id, by: by.actor, authority: by.authority, effect: by.effect, route: true }));
           const r = await deliver(w, words, { to: TaskId.parse(part), note: "Passed on from the owner's task.", item: by.effect.item });
           return r ?? { text: `passed on to ${p.to}` };
         }),

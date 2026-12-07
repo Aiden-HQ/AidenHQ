@@ -60,6 +60,11 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   `task_merge` and `task_pass_on`. A tool that carries the owner's words (`task_pass_on`, `chat_open`, `app_request_from_owner`,
   `fleet_control`'s quote) takes the id of the owner's own comment and copies it as theirs, never text from the agent.
   `test/flows/module-tool-names.test.ts` fails when a handbook, skill or routine names a tool its agent isn't offered.
+- Agent teams (the core setting `teams`): each member is an agent copied from its team's template (`core.agents.template`,
+  written by `syncTeams` in `src/modhost/declarations.ts` when the template's module publishes and when the setting saves).
+  A task created for or assigned to the template goes to one member (`routeTo` in `src/work/teams.ts`: repo, then
+  continuity on the parent or the repo, then load), with the decision as a notice on it; its own chat and standing routine
+  tasks stay its own. The cutover saves instance.yaml `teams` before the agents, so members keep their open tasks.
 - A module's `services:` are placed by the updater: the host-apply body carries official modules in `foreign_enabled` and
   local and third-party ones as `module_services` (`ModuleServiceSpec` and `placement` in `src/kinds`, derived by
   `moduleServices` in `src/modhost/services.ts`); a worker reaches only its own module's service through `services.call`.

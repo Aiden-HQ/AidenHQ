@@ -30,3 +30,17 @@ test("a read cut before its answer is sent again; a cut write is not", async () 
   expect(write.status).toBe(502);
   expect(seen).toEqual(["GET /sandbox/git/local/demo/bundle", "GET /sandbox/git/local/demo/bundle", "POST /sandbox/api/v1/responses"]);
 });
+
+test("the git token route passes as a write: sent once, with the bearer", async () => {
+  const seen: { line: string; auth: string | undefined }[] = [];
+  const kernel = http.createServer((req, res) => {
+    seen.push({ line: `${req.method} ${req.url}`, auth: req.headers.authorization });
+    res.end("{}");
+  });
+  const kernelPort = await listen(kernel);
+  const box = await listen(boxServer({ kernelUrl: `http://127.0.0.1:${kernelPort}`, key: "k", retryMs: 20 }));
+  const r = await fetch(`http://127.0.0.1:${box}/git-token`, { method: "POST", headers: { authorization: "Bearer t" }, body: '{"repo":"acme/app"}' });
+  expect(r.status).toBe(200);
+  expect(seen).toEqual([{ line: "POST /sandbox/git-token", auth: "Bearer t" }]);
+  expect((await fetch(`http://127.0.0.1:${box}/git-token`)).status).toBe(404);
+});

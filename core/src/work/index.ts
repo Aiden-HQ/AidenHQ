@@ -5,6 +5,7 @@ export { pendingStep, spawnKey, taskStep, type PendingEvent, type PendingState, 
 export { agentReview, CATALOG_SECTIONS, fleetCatalog, fleetCosts, fleetStatus, type FleetStatus } from "./fleet.ts";
 export { block } from "./blockers.ts";
 export { requesterOf, tellRequester } from "./requester.ts";
+export { readTeams, routeTo, teamsProblems, type TeamMember } from "./teams.ts";
 export { partitionUpkeep, RECORD_DAYS, runAfterSetup, runNow, runTrial, startScheduler } from "./scheduler.ts";
 export { matches, Selector, type SelectedEvent } from "./selector.ts";
 export { connectionOf, Effect, enqueueRoutineWork, resync, startConsumer, subscriptionDisposition, resumeRoutineSubscriptions, retractRoutineSubscriptions, syncModuleSubscriptions, syncRoutineSubscription, type ConsumerPorts, type Delivered, type ModuleCall, type SubscriberCalls } from "./subscribe.ts";
