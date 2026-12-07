@@ -1,4 +1,5 @@
 import { DESTRUCTIVE_NAME, PORT_TODO } from "@aidenhq/core-sdk";
+import { scheduleCrons } from "./port-schedule.ts";
 
 // The pure half of the port codemod: one legacy `module.yaml` (parsed) in, a protocol 2 manifest object, the files to
 // copy and a list of findings out. Nothing is dropped silently: a legacy key either maps, retires with its reason (a
@@ -49,7 +50,6 @@ const AGENT_KEEP = ["name", "title", "description", "model", "models", "reports_
 const AGENT_DROPPED: Record<string, string> = {
   department: "display grouping: the Board derives teams from reports_to",
   timeout_sec: "run limits are the scheduler's lease deadline (phase 1), not an agent key",
-  heartbeat: "a heartbeat is a routine: declare `<key>-check-in` every 4 hours with concurrency skip_if_active",
   graded: "grading is the grading module's event routine on task.closed",
   brief: "the done report is graded by the grading module's event routine on task.closed",
   computer: "an agent computer is launched from the repo's .aidenhq/computer.yaml (phase 6)",
@@ -58,11 +58,23 @@ const AGENT_DROPPED: Record<string, string> = {
   isolation: "the grant ceiling follows the module's tier (3a Task 7b); code_session needs a code grant (phase 6)",
   chat: "the chat lane is retired: the loop answers directly (phase 2)",
   delegate_to: "delegation is core task_create plus assign: restrict it with grants",
-  web_search: "the web search tool is granted through connections",
   jobcaps: "retired with the phase 1 trust model",
   roles: "roles become writer-tool grants (phase 5 Decision 6)",
 };
-const AGENT_KEYS = new Set([...AGENT_KEEP, "reasoning_effort", ...Object.keys(AGENT_DROPPED)]);
+const AGENT_KEYS = new Set([...AGENT_KEEP, "reasoning_effort", "heartbeat", "web_search", ...Object.keys(AGENT_DROPPED)]);
+/** Legacy's `heartbeat: true` (every 4 hours) or `heartbeat: <hours>` (a divisor of 24) as the check-in routine the official modules declare for it. */
+const HEARTBEAT_HOURS = [1, 2, 3, 4, 6, 8, 12, 24];
+const checkIn = (key: string, hours: number): Obj => {
+  // A minute of its own per agent, so the check-ins of one install don't all start together.
+  const minute = [...key].reduce((n, c) => n + c.charCodeAt(0), 0) % 60;
+  return {
+    title: "Check in on open work",
+    agent: key,
+    description: 'A scheduled check-in on your open work (how you work, "Check-ins").',
+    concurrency: "skip_if_active",
+    schedules: [{ schedule: `${minute} ${hours === 24 ? "0" : `*/${hours}`} * * *`, timezone: "${settings.timezone}", label: hours === 1 ? "every hour" : `every ${hours} hours` }],
+  };
+};
 const ROUTINE_KEYS = new Set(["title", "agent", "schedules", "description", "concurrency", "wake", "event", "needs", "when", "after_setup", "after_connect", "trial", "status", "webhook", "model"]);
 const CONNECTION_KEYS = new Set(["setup", "guide", "url", "auth", "tools", "returns", "model_as_caller", "events", "tool_timeout_sec", "health_probes", "upstream"]);
 const TOOL_KEYS = new Set(["read", "write", "destructive", "named", "app", "unreviewed", "signed", "owner"]);
@@ -105,7 +117,7 @@ class Findings {
   /** Reports every key of `o` outside `known`, so a key this table has never seen stops the port instead of vanishing. */
   closed(at: (string | number)[], o: Obj, known: Set<string>): void {
     for (const k of Object.keys(o)) {
-      if (!known.has(k)) this.unmapped([...at, k], `${k} is a legacy key the codemod has no mapping for`, `add ${k} to its table in core/scripts/port-map.ts with its protocol 2 home or its retirement reason, then rerun`);
+      if (!known.has(k)) this.unmapped([...at, k], `${k} is a legacy key the codemod has no mapping for`, `add ${k} to its table in core/src/cutover/port-map.ts with its protocol 2 home or its retirement reason, then rerun`);
     }
   }
 }
@@ -551,6 +563,9 @@ function mapAgents(L: Obj, f: Findings, out: Obj, assets: string[]): void {
     f.closed(["agents", key], a, AGENT_KEYS);
     const copy = pick(a, AGENT_KEEP);
     if (a.reasoning_effort !== undefined) copy.effort = a.reasoning_effort;
+    // Legacy `web_search: disabled` is the agent's opt-out of the web (model-tools' default grant); `cached` and `live` are the default.
+    if (a.web_search === "disabled") copy.web_search = "disabled";
+    else if (a.web_search !== undefined && a.web_search !== "cached" && a.web_search !== "live") f.note(["agents", key, "web_search"], `web_search ${String(a.web_search)} is not disabled, cached or live`, "write web_search: disabled to keep the web off, or drop it");
     // A legacy agent's `models` is the allow-list of model ids it may be run with, not the per-provider picks the loader stores
     // from `models` (core/models AgentModels); copying it would make the loader read a list as picks. Drop it with a note.
     if (Array.isArray(a.models)) {
@@ -561,6 +576,21 @@ function mapAgents(L: Obj, f: Findings, out: Obj, assets: string[]): void {
       if (a[k] !== undefined) f.note(["agents", key, k], `${k} is dropped: ${why}`, "re-express it as a routine, a grant or a prompt when the agent needs the behaviour");
     }
     if (isObj(copy.connections)) copy.connections = coreGrants(copy.connections, ["agents", key, "connections"], f);
+    if (a.heartbeat !== undefined && a.heartbeat !== false) {
+      const hours = a.heartbeat === true ? 4 : typeof a.heartbeat === "number" && HEARTBEAT_HOURS.includes(a.heartbeat) ? a.heartbeat : undefined;
+      const routines = isObj(out.routines) ? out.routines : (out.routines = {});
+      const name = `${key}-check-in`;
+      // A legacy routine of that name is the module's own check-in, and it stands for the heartbeat.
+      if (isObj(L.routines) && L.routines[name] !== undefined) f.note(["agents", key, "heartbeat"], `heartbeat is the module's own routine ${name}`, "nothing to do");
+      else if (hours === undefined) {
+        f.add("todo", ["agents", key, "heartbeat"], `heartbeat ${JSON.stringify(a.heartbeat)} is not true or a number of hours that divides 24`, `declare the routine ${name} with the schedule you want`);
+        // The marker keeps the manifest from loading until a person picks the schedule.
+        if (routines[name] === undefined) routines[name] = { ...checkIn(key, 4), schedules: [{ schedule: todo(`legacy heartbeat ${JSON.stringify(a.heartbeat)}: write ${name}'s cron schedule`), timezone: "${settings.timezone}" }] };
+      } else {
+        if (routines[name] === undefined) routines[name] = checkIn(key, hours);
+        f.note(["agents", key, "heartbeat"], `heartbeat becomes the routine ${name} (every ${hours} hour${hours === 1 ? "" : "s"}, concurrency skip_if_active)`, "nothing to do");
+      }
+    }
     agents[key] = copy;
     assets.push(`agents/${key}`);
   }
@@ -569,17 +599,46 @@ function mapAgents(L: Obj, f: Findings, out: Obj, assets: string[]): void {
 
 function mapRoutines(L: Obj, f: Findings, out: Obj): void {
   if (!isObj(L.routines)) return;
-  const routines: Obj = {};
+  // An agent's heartbeat routine is mapped already: a legacy routine of the same key is the module's own and wins.
+  const routines: Obj = isObj(out.routines) ? out.routines : {};
   for (const [key, r] of Object.entries(L.routines)) {
     if (!isObj(r)) continue;
     f.closed(["routines", key], r, ROUTINE_KEYS);
     const copy: Obj = { ...r };
+    if (r.schedules !== undefined) copy.schedules = cronSchedules(r.schedules, ["routines", key, "schedules"], f);
     if (r.webhook !== undefined) {
       copy.webhook = todo(`declare the webhook as a source and replace this routine's webhook with an event`);
     }
     routines[key] = copy;
   }
   out.routines = routines;
+}
+
+/**
+ * A routine's schedules with each plain-English one as the cron lines legacy's parser ran (several lines: one entry each, labelled
+ * `<label>#<n>` as legacy's triggers were); legacy's `cron:` key is `schedule:`. One that can't be said is a step for a person.
+ */
+function cronSchedules(list: unknown, at: (string | number)[], f: Findings): unknown {
+  if (!Array.isArray(list)) return list;
+  return list.flatMap((sc, i): unknown[] => {
+    if (!isObj(sc)) return [sc];
+    const { cron, ...rest } = sc;
+    if (sc.schedule !== undefined && cron !== undefined) {
+      f.add("todo", [...at, i], "a schedule names both schedule and cron (legacy refused that)", "keep the one you mean as a five-field cron line in schedule");
+      return [{ ...rest, schedule: todo("keep schedule or cron, as a five-field cron line") }];
+    }
+    const text = str(sc.schedule) ?? str(cron);
+    if (text === undefined) return [sc];
+    const r = scheduleCrons(text);
+    if ("error" in r) {
+      f.add("todo", [...at, i], `the schedule "${text}" can't be said as cron (${r.error})`, "write it as a five-field cron line");
+      return [{ ...rest, schedule: todo(`write "${text}" as a five-field cron line`) }];
+    }
+    const named = str(sc.label) || undefined;
+    const label = named ?? (list.length === 1 ? "schedule" : `schedule-${i + 1}`);
+    const { label: _given, ...bare } = rest;
+    return r.crons.map((c, n) => ({ ...bare, schedule: c, ...(r.crons.length > 1 ? { label: `${label}#${n + 1}` } : named ? { label: named } : {}) }));
+  });
 }
 
 function mapPrompts(L: Obj, f: Findings, out: Obj, assets: string[]): void {
@@ -703,7 +762,7 @@ export function mapModule(src: Source): Mapped {
   const L = src.input;
   const assets: string[] = [];
   for (const k of Object.keys(L)) {
-    if (!(k in KEY_TABLE)) f.unmapped([k], `${k} is a legacy key the codemod has no mapping for`, `add ${k} to KEY_TABLE in core/scripts/port-map.ts with its protocol 2 home or its retirement reason, then rerun`);
+    if (!(k in KEY_TABLE)) f.unmapped([k], `${k} is a legacy key the codemod has no mapping for`, `add ${k} to KEY_TABLE in core/src/cutover/port-map.ts with its protocol 2 home or its retirement reason, then rerun`);
   }
   const services = classify(src, f);
   const mapped: Obj = {};

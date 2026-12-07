@@ -232,3 +232,64 @@ export async function sourceAck(input: unknown, ctx: HostApi): Promise<{ view: s
   );
   return { view: a.view, cursor: a.cursor };
 }
+
+// ---- The owner's Claude's look at the sources (the owner MCP's source_sample) ----
+
+// Small: the owner MCP fences every string of the reply on its own, which adds to its size (legacy apps-mcp sources.ts).
+const SAMPLE = { rows: 10, field: 200, bytes: 3000 };
+const Ident = z.string().regex(/^[a-z_][a-z0-9_]{0,62}$/);
+const SampleArgs = z.strictObject({ source: Ident.optional(), view: Ident.optional(), limit: z.number().int().min(1).max(SAMPLE.rows).optional() });
+
+/**
+ * What the owner's Claude builds against: with no source, the readable sources and their views' names; with a view too, its
+ * columns with their SQL types and a few of its newest real rows (history included), capped small (rows, field length, total bytes). Read as the
+ * agents' reader login, so it sees exactly what an app's agents see. Each row is a list in the columns' order (a column's name
+ * is the source's words too): untrusted data.
+ */
+export async function sourceSample(input: unknown, ctx: HostApi): Promise<unknown> {
+  const a = parse(SampleArgs, input, "source_sample");
+  if (!a.source) {
+    const rows = await read(ctx, `SELECT table_schema AS s, array_agg(DISTINCT table_name::text ORDER BY table_name::text) AS v FROM information_schema.columns WHERE table_schema LIKE 'src\\_%' AND table_schema <> 'src_meta' GROUP BY table_schema ORDER BY table_schema`);
+    return { sources: rows.map((r) => ({ source: String(r.s).replace(/^src_/, ""), views: z.array(z.string()).parse(r.v) })) };
+  }
+  const schema = a.source.startsWith("src_") ? a.source : `src_${a.source}`;
+  const cols = await read(ctx, `SELECT table_name AS v, array_agg(column_name::text ORDER BY ordinal_position) AS c, array_agg(CASE WHEN data_type = 'ARRAY' THEN substr(udt_name::text, 2) || '[]' ELSE data_type::text END ORDER BY ordinal_position) AS t FROM information_schema.columns WHERE table_schema = $1 AND column_name <> 'tsv' GROUP BY table_name ORDER BY table_name`, [schema]);
+  const views = new Map(cols.map((r) => [String(r.v), z.array(z.string()).parse(r.c)]));
+  const types = new Map(cols.map((r) => [String(r.v), z.array(z.string()).parse(r.t)]));
+  if (!a.view) {
+    if (!views.size) throw new Error(`no readable source ${schema}: call source_sample with no source for the list`);
+    return { source: schema, views: [...views.keys()] };
+  }
+  const columns = views.get(a.view);
+  if (!columns) throw new Error(`no readable view ${schema}.${a.view}; views of ${schema}: ${[...views.keys()].join(", ") || "none (no such source)"}`);
+  // The newest first: by the view's commit order where it has one, else by its ingest time.
+  const order = columns.includes("seq") ? "seq" : ["ingested_at", "observed_at", "updated_at"].find((c) => columns.includes(c));
+  // Each field is cut in the database, one character past the limit (so a cut one is seen as cut), keeping the row whole.
+  const cut = SAMPLE.field + 1;
+  const raw = await read(
+    ctx,
+    `SELECT (SELECT jsonb_object_agg(k, CASE WHEN jsonb_typeof(v) = 'string' THEN to_jsonb(left(v #>> '{}', ${cut})) WHEN jsonb_typeof(v) IN ('object', 'array') THEN to_jsonb(left(v::text, ${cut})) ELSE v END)
+       FROM jsonb_each(to_jsonb(x)) AS e(k, v))::text AS r
+     FROM (SELECT * FROM ${ident(schema)}.${ident(a.view)}${order ? ` ORDER BY ${ident(order)} DESC` : ""} LIMIT ${a.limit ?? 5}) x`,
+  );
+  let truncated = false;
+  const rows: unknown[][] = [];
+  let bytes = 0;
+  for (const { r } of raw) {
+    const row = z.record(z.string(), z.unknown()).parse(JSON.parse(String(r)));
+    const out = columns.map((c) => {
+      const v = row[c];
+      return typeof v === "string" && v.length > SAMPLE.field ? ((truncated = true), `${v.slice(0, SAMPLE.field)}…`) : (v ?? null);
+    });
+    const size = JSON.stringify(out).length;
+    // A row that doesn't fit is left out (a later, smaller one may).
+    if (bytes + size > SAMPLE.bytes) {
+      truncated = true;
+      continue;
+    }
+    bytes += size;
+    rows.push(out);
+  }
+  // Each column's SQL type beside its name: a sampled value shows as text whatever it is.
+  return { view: `${schema}.${a.view}`, columns, types: types.get(a.view) ?? [], rows, truncated };
+}

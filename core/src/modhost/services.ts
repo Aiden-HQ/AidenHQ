@@ -1,6 +1,6 @@
 import { SERVICE_OWNER_SETTINGS } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { ModuleServiceSpec, serviceName, type WorkspaceId } from "../kinds/index.ts";
+import { errText, ModuleServiceSpec, serviceName, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { HostRefused, type HostFn, type LiveCall } from "./workers.ts";
 
@@ -130,7 +130,7 @@ export function serviceFns(o: { urlOf(module: string, service: string, port: num
       return { status: res.status, headers: Object.fromEntries(res.headers), body: bytes.toString("utf8") };
     } catch (err) {
       if (err instanceof HostRefused) throw err;
-      throw new HostRefused(`service ${a.service} did not answer: ${err instanceof Error ? err.message : String(err)}`);
+      throw new HostRefused(`service ${a.service} did not answer: ${errText(err)}`);
     } finally {
       clearTimeout(timer);
       const i = call.cleanup.indexOf(hook);

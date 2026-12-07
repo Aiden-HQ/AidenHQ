@@ -9,7 +9,7 @@ import { agentGrants, checkIns, defaultGrants, moduleTools } from "../../evals/s
 import { evalModels, offered, runEval } from "../../evals/run.ts";
 import { effectHolds, intakeReferences, scoreIntake, type ItemRef } from "../../evals/score.ts";
 import { deployOf, evalDatabases, operatorMarked, replayAiden, replayIntake, type IntakeReplay } from "../../evals/tape.ts";
-import { action, coverage, effectful, sideEffect, toolMap } from "../../evals/tool-map.ts";
+import { action, coverage, effectful, SAME_ANSWER, sideEffect, toolMap } from "../../evals/tool-map.ts";
 import { OPENROUTER_PICKS } from "../../src/models/index.ts";
 import { answer, fakeServer, fnCall, type Reply } from "../fake-openrouter.ts";
 
@@ -268,7 +268,8 @@ test("the tool map and the prompt parser", () => {
   expect(toolMap("paperclip_tasks.task_team", {})).toEqual({ kind: "core", tool: "team" });
   expect(toolMap("shell", { cmd: "cat /codex-home/skills/triage/references/slack.md" })).toEqual({ kind: "core", tool: "skill_read" });
   const shell = (cmd: string) => toolMap("shell", { cmd });
-  const read = (tool: string, connection = "github_official") => ({ kind: "shell_read" as const, reads: [{ connection, tool }] });
+  // A github_official read also answers the github module's reads of the same question.
+  const read = (tool: string, connection = "github_official") => ({ kind: "shell_read" as const, reads: [{ connection, tool }, ...(connection === "github_official" ? (SAME_ANSWER[tool] ?? []).map((t) => ({ connection: "github", tool: t })) : [])] });
   // `gh` reads go to the github module's tools; the plumbing around them (env, cd, date, loops, pipes, redirects) is ignored.
   expect(shell("GH_REPO=x gh pr list --state open")).toEqual(read("list_pull_requests"));
   expect(shell("cd /work && date -u; for n in 1 2; do gh -R o/r pr view $n --json files 2>&1 | head -5; done")).toEqual(read("pull_request_read"));
@@ -290,7 +291,7 @@ test("the tool map and the prompt parser", () => {
   expect(shell("gh api repos/o/r/issues/1/labels -f 'labels[]=x'")).toEqual({ kind: "unmapped", why: "shell:gh_write" });
   expect(shell("gh api graphql -f query='mutation { x }'")).toEqual({ kind: "unmapped", why: "shell:gh_write" });
   expect(shell("gh pr merge 3")).toEqual({ kind: "unmapped", why: "shell:gh" });
-  expect(shell("cd /repo && gh pr view 1 && rg -n foo src")).toEqual({ kind: "shell_read", reads: [{ connection: "github_official", tool: "pull_request_read" }, { connection: "github_official", tool: "search_code" }] });
+  expect(shell("cd /repo && gh pr view 1 && rg -n foo src")).toEqual({ kind: "shell_read", reads: [...read("pull_request_read").reads, { connection: "github_official", tool: "search_code" }] });
   expect(shell("cd /repo && git push origin main")).toEqual({ kind: "unmapped", why: "shell:git" });
   expect(shell("curl -s https://example.com")).toEqual({ kind: "unmapped", why: "shell:curl" });
   expect(toolMap("paperclip_tasks.task_cancel", {})).toEqual({ kind: "core", tool: "task_close" });
@@ -352,7 +353,7 @@ test("the tool map and the prompt parser", () => {
   // A shell read is offered as the github tool, with no argument shapes of its own.
   const store = { jobs: [{ day: "d", rec: { input: { agent: "chief-of-staff" }, expected: { tape: [{ i: 0, tool: "shell", args: { cmd: "gh pr list" } }, { i: 1, tool: "slack.slack_read_thread", args: { thread: "T" } }] } } }] };
   // as: a store of the two fields `vocabulary` reads
-  expect([...vocabulary(store as never, "chief-of-staff")]).toEqual([["github_official.list_pull_requests", []], ["slack.slack_read_thread", [{ thread: "T" }]]]);
+  expect([...vocabulary(store as never, "chief-of-staff")]).toEqual([["github_official.list_pull_requests", []], ["github.github_search_issues", []], ["slack.slack_read_thread", [{ thread: "T" }]]]);
   const p = parsePrompt(aidenPrompt("Go ahead."));
   expect(p).toMatchObject({ ownerName: "Pat", number: 7, title: "Plan the offsite", body: "Find a venue for twelve.", owner: ["Go ahead."] });
   expect(p.thread.map((l) => [l.who, l.text])).toEqual([

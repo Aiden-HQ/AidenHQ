@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import pg from "pg";
 import { z } from "zod";
 import { append, lockHead, NOTICE_EVENT } from "../events/index.ts";
-import { refuse, type Refusal, type SourceKey, type WorkspaceId } from "../kinds/index.ts";
+import { isMap, type Refusal, refuse, type SourceKey, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { classify, deriveEvent, scopeStep, type Disposition, type ScopeEffect, type ScopeEvent, type ScopeState, type Up, type Walk } from "./decide.ts";
 import { schemaOf } from "./schema.ts";
@@ -27,7 +27,7 @@ export type CommitInput = Pick<Page, "next" | "done" | "state" | "lost" | "measu
 
 // What the page transaction needs beyond the rows: the source's declaration (from its load), whether its connection
 // attests, which tables bulk-off keeps writing, and the injected clock.
-export type CommitCtx = { decl: ParsedSourceDecl; attests: boolean; writes(table: string): boolean; now: Date; startedAt?: Date; fetchedAt?: Date };
+type CommitCtx = { decl: ParsedSourceDecl; attests: boolean; writes(table: string): boolean; now: Date; startedAt?: Date; fetchedAt?: Date };
 
 /** A source event's identity in the log: two accounts of one connection may reuse an id, so the account is part of it. */
 export const eventSourceId = (account: string, e: { id: string; revision?: string | undefined }) =>
@@ -395,10 +395,9 @@ async function replaceIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, r: N
 }
 
 function jsonDiff(a: unknown, b: unknown): [string, unknown, unknown][] {
-  const o = isRecord(a) ? a : {};
-  const n = isRecord(b) ? b : {};
+  const o = isMap(a) ? a : {};
+  const n = isMap(b) ? b : {};
   const keys = [...new Set([...Object.keys(o), ...Object.keys(n)])].sort();
   // Deep equality ignores object key order, which jsonb does not keep.
   return keys.filter((k) => !isDeepStrictEqual(o[k] ?? null, n[k] ?? null)).map((k) => [k, o[k] ?? null, n[k] ?? null]);
 }
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);

@@ -77,4 +77,4 @@ product text (a module handbook, skill or shared section); new agents go to the 
 - An agent that writes to its app: the entry gets `api: { callers: [<agent keys>], paths: [<prefixes>] }` (and a
   `health.url` naming its compose service) and the agent gets `apps: [app_api]`, in one change (docs/design/app-identity.md).
 - `share:` changes only when the owner asked for that exact change.
-- Every codex agent's definition keeps `apps: [web_view, app_view]`; `web_search` may be `cached` or `disabled`.
+- Every codex agent's definition keeps `apps: [web_view, app_view]`. Every agent searches and reads the web (`web.search`, `web.fetch`) unless its definition says `web_search: disabled`, which an agent reading untrusted outside text keeps.

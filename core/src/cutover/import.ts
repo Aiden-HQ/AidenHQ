@@ -15,6 +15,7 @@ import { TASK_STEPS } from "./tasks.ts";
 import { importObligations } from "./effects.ts";
 import { readerPositions, sourceScopes } from "./cursors.ts";
 import { importModuleStores } from "./modules.ts";
+import { localModulesFinal } from "./local-modules.ts";
 import { importPairings } from "./pairings.ts";
 import { eventsTail, routingTail } from "./events.ts";
 import { importRuns } from "./runs.ts";
@@ -34,6 +35,8 @@ const STEPS: ImportStep[] = [
   identityStep,
   pairingsStep,
   { name: "projects", stage: "final", run: importProjects },
+  // The instance's local modules load before anything maps legacy agents and tasks onto theirs.
+  { name: "local_modules", stage: "final", run: localModulesFinal },
   // The team members are agents before the agents step maps the legacy ones.
   { name: "teams", stage: "final", run: teamsFinal },
   { name: "agent_text", stage: "final", run: agentTextFinal },
@@ -87,7 +90,7 @@ export async function importLegacy(store: Store, owner: Store, src: LegacySource
   const counts: Record<string, Counts> = {};
   // `only` re-runs named steps (after a fix to one of them); every step is idempotent, so the rest stay as they were.
   for (const step of STEPS.filter((s) => s.stage === stage && (!o.only || o.only.includes(s.name))))
-    counts[step.name] = await step.run({ store, owner, ws, src, stage, now: o.now, dumpSchema: o.dumpSchema ?? pgDumpSchema, settings: o.settings, ...(o.ownerEmail === undefined ? {} : { ownerEmail: o.ownerEmail }), ...(o.work ? { work: o.work } : {}), ...(o.writes ? { writes: o.writes } : {}), ...(o.modules ? { modules: o.modules } : {}), ...(o.connections ? { connections: o.connections } : {}), ...(o.runnerLogs ? { runnerLogs: o.runnerLogs } : {}), ...(o.legacyVault ? { legacyVault: o.legacyVault } : {}), ...(o.vault ? { vault: o.vault } : {}), ...(o.credentials ? { credentials: o.credentials } : {}), ...(o.appHost ? { appHost: o.appHost } : {}), ...(o.ciRunners ? { ciRunners: o.ciRunners } : {}) });
+    counts[step.name] = await step.run({ store, owner, ws, src, stage, now: o.now, dumpSchema: o.dumpSchema ?? pgDumpSchema, settings: o.settings, ...(o.ownerEmail === undefined ? {} : { ownerEmail: o.ownerEmail }), ...(o.work ? { work: o.work } : {}), ...(o.writes ? { writes: o.writes } : {}), ...(o.modules ? { modules: o.modules } : {}), ...(o.connections ? { connections: o.connections } : {}), ...(o.runnerLogs ? { runnerLogs: o.runnerLogs } : {}), ...(o.legacyVault ? { legacyVault: o.legacyVault } : {}), ...(o.vault ? { vault: o.vault } : {}), ...(o.credentials ? { credentials: o.credentials } : {}), ...(o.appHost ? { appHost: o.appHost } : {}), ...(o.ciRunners ? { ciRunners: o.ciRunners } : {}), ...(o.localPins ? { localPins: o.localPins } : {}) });
   return owner.tx(async (tx) => {
     await tx.query("update cutover.runs set ended_at = now(), counts = $3 where workspace_id = $1 and id = $2", [ws, run, JSON.stringify(counts)]);
     const listed = (await tx.query("select kind, ref, why from cutover.report where workspace_id = $1 and stage = $2 and kind <> 'verify' order by kind, ref", [ws, stage])).rows.map((r) => Listed.parse(r));

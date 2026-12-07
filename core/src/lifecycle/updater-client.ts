@@ -9,7 +9,7 @@ import { reviewUpdate, type OwnerNotice, type RefusedUpdate, type Refusals, type
 
 const Available = z.object({ release: z.string(), kernel: z.string(), manifest_sha256: z.string(), upgrade: z.enum(["auto", "manual"]), notes: z.array(z.string()), manifest: z.record(z.string(), z.unknown()) });
 const Alert = z.object({ id: z.string(), text: z.string(), at: z.string() });
-export const UpdaterStatus = z.object({
+const UpdaterStatus = z.object({
   running: z.string().nullable(),
   running_kernel: z.string().nullable(),
   // An updater from before these fields answers without them: unknown.
@@ -25,7 +25,7 @@ export const UpdaterStatus = z.object({
   disk: z.object({ free: z.number(), reserve: z.number() }),
   alerts: z.array(Alert),
 });
-export type UpdaterStatus = z.infer<typeof UpdaterStatus>;
+type UpdaterStatus = z.infer<typeof UpdaterStatus>;
 
 export type FullClient = UpdaterClient & {
   state(): Promise<UpdaterStatus>;
@@ -59,9 +59,9 @@ export function updaterClient(call: (method: string, path: string, body?: unknow
       return s.config ? { config: s.config } : {};
     },
     async config(body: HostConfig): Promise<HostResult> {
-      const { revision, auto_update, timezone, exposure, domain, board_hostname, app_front, app_hosts, deadman_url, foreign_enabled, foreign_env, module_services } = body;
+      const { revision } = body;
       // Module services go as identifiers only: what they run is never named over the socket.
-      const r = await must("PUT", "/config", { revision, auto_update, timezone, exposure, domain, board_hostname, app_front, app_hosts, deadman_url, foreign_enabled, foreign_env, module_services: module_services.map((s) => ({ module: s.module, service: s.service })) });
+      const r = await must("PUT", "/config", { ...body, module_services: body.module_services.map((s) => ({ module: s.module, service: s.service })) });
       // Busy (an update is running): the revision stays pending and the next pass pushes it again.
       if (r.status === 409) throw new Error("the updater is busy with an update; the settings are pushed again at the next pass");
       const parsed = HostResult.safeParse(r.body);
@@ -95,7 +95,7 @@ export const socketCall = (path: string) => async (method: string, route: string
 const HOUR_MS = 3_600_000;
 const POLL_MS = 60_000;
 
-export type UpdateLoopDeps = {
+type UpdateLoopDeps = {
   client: FullClient;
   review: UpdateReviewer;
   owner: OwnerNotice;

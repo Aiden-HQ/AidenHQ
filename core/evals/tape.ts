@@ -10,11 +10,11 @@ import { Turn, type Models } from "../src/models/index.ts";
 import { startCore } from "../src/runtime/index.ts";
 import { migrate, openStore } from "../src/store/index.ts";
 import { assign, comment, createAgent, createTask, enqueue, type W } from "../src/work/index.ts";
-import type { Executor, ToolPorts } from "../src/writes/index.ts";
+import type { Executor, ToolPorts, ToolResult } from "../src/writes/index.ts";
 import { createdBy, legacyNumber, sized, tapeTasks, taskAt, type EvalCase, type Store, type StoreRead, type TapeCall, type TaskSeen } from "./cases.ts";
 import type { ModuleTool, ShippedAgent } from "./schemas.ts";
 import { answers, callSubjects, GITHUB_CONNECTIONS, latestObject, recordedRead, type StoredGithub } from "./github.ts";
-import { action, sideEffect, toolMap, writes } from "./tool-map.ts";
+import { action, readsOnly, sideEffect, toolMap, writes } from "./tool-map.ts";
 
 // Tape replay: the real loop on a disposable Postgres through `startCore`, with connection reads served from the
 // recorded tape and connection writes recorded as outcomes, never sent. Core tools run for real on the replay's tasks.
@@ -126,6 +126,8 @@ type ReplayDeps = {
   github?: readonly StoredGithub[];
   // The tools offered to the replayed agent: legacy name → argument examples.
   tools: ReadonlyMap<string, readonly unknown[]>;
+  // The tools legacy recorded as writes (`<connection>.<tool>`): writes here too, whatever their verb.
+  wrote?: ReadonlySet<string>;
   // The modules' real tool declarations by `<connection>.<tool>`: a tool the tape names that is declared here is offered with them; any other with a schema inferred from the tape.
   declared?: ReadonlyMap<string, ModuleTool>;
   // The core tools the agent's module grants it (`fleet_status`, `change_settings`, …): granted in the replay as in the core.
@@ -188,6 +190,17 @@ function latest(list: readonly StoreRead[] | undefined, at: number, tool: string
   return after.length && (noArgs(args) || STATIC_READ.test(tool)) ? after.reduce((a, b) => (b.at < a.at ? b : a)).result : undefined;
 }
 
+
+// The issue or PR number a read asks about (`number`, or the last number in its `url`/`ref`), if it names one.
+const numberOf = (args: unknown): string | undefined => {
+  const a = z.looseObject({ number: z.union([z.number(), z.string()]).optional(), url: z.string().optional(), ref: z.string().optional() }).catch({}).parse(args);
+  return a.number !== undefined ? String(a.number) : /(\d+)\D*$/.exec(a.url ?? a.ref ?? "")?.[1];
+};
+/** A recorded shell read answers a read of a numbered issue or PR only when its command names that number. */
+const namesSame = (args: unknown, recorded: unknown) => {
+  const n = numberOf(args);
+  return n === undefined || new RegExp(`(^|\\D)${n}(\\D|$)`).test(JSON.stringify(recorded ?? ""));
+};
 
 // Legacy operator posts (an operator's session writing with the owner's key) carried `<!-- aidenhq-from:operator -->`, which the
 // recordings strip; their visible signature line is left, so the replay puts the marker back as the core would receive it.
@@ -252,14 +265,14 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     const unused = (match: "exact" | "sized" | "shell") =>
       current.tape.findIndex((c, i) => {
         const m = toolMap(c.tool, c.args);
-        if (match === "shell") return m.kind === "shell_read" && m.reads.filter((r) => r.connection === connection && r.tool === tool).length > (current.uses.get(`${i}:${connection}.${tool}`) ?? 0);
+        if (match === "shell") return m.kind === "shell_read" && m.reads.filter((r) => r.connection === connection && r.tool === tool).length > (current.uses.get(`${i}:${connection}.${tool}`) ?? 0) && namesSame(args, c.args);
         const same = match === "exact" ? canonicalJson(c.args ?? null) === exactly : canonicalJson(sized(c.args)) === want;
         return m.kind === "connection" && m.connection === connection && m.tool === tool && !current.uses.has(`${i}`) && same;
       });
     // A GitHub read of an object the tape recorded under any GitHub tool or `gh` command: the best fitting recording that did
     // not fail (the same tool first, then a shell read), reusable since several tools ask about one object.
     const object = () => {
-      const subjects = read && GITHUB_CONNECTIONS.has(connection) && !writes(tool) ? callSubjects(tool, args) : [];
+      const subjects = read && GITHUB_CONNECTIONS.has(connection) && !writes(connection, tool, args) ? callSubjects(tool, args) : [];
       let best = -1;
       let bestRank = 3;
       if (subjects.length) {
@@ -285,27 +298,34 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     current.uses.set(key, (current.uses.get(key) ?? 0) + 1);
     return current.tape[at];
   };
+  // A read as the replay answers it: the case's own tape, an inline batch read, then the store's recording, else not_recorded.
+  const serveRead = async (c: { connection: string; tool: string; args: unknown }): Promise<ToolResult> => {
+    const hit = served(c.connection, c.tool, c.args, true);
+    // The legacy agent read its batch by id; the new core delivers it inline, and these reads return that delivery.
+    const inline = await INLINE_READS[`${c.connection}.${c.tool}`]?.(current.batch, q);
+    if (inline !== undefined) return { kind: "ok", result: inline };
+    const stored = hit ? undefined : latest(d.reads?.get(`${c.connection}.${c.tool}`), o.clock.at, c.tool, c.args);
+    if (stored !== undefined) return { kind: "ok", result: stored };
+    const name = `${c.connection}.${c.tool}`;
+    if (!hit) {
+      current.misses.push(name);
+      await unanswered(name, "not_recorded");
+      return { kind: "failed", error: "not_recorded" };
+    }
+    if (hit.error) await unanswered(name, "failed");
+    return hit.error ? { kind: "failed", error: hit.error } : { kind: "ok", result: hit.result ?? "" };
+  };
   const ports: ToolPorts = {
     prepare: async (_ref, c) => ({ args: c.args }),
-    async read(_ref, c) {
-      const hit = served(c.connection, c.tool, c.args, true);
-      // The legacy agent read its batch by id; the new core delivers it inline, and these reads return that delivery.
-      const inline = await INLINE_READS[`${c.connection}.${c.tool}`]?.(current.batch, q);
-      if (inline !== undefined) return { kind: "ok", result: inline };
-      const stored = hit ? undefined : (latest(d.reads?.get(`${c.connection}.${c.tool}`), o.clock.at, c.tool, c.args) ?? latestObject(d.github, o.clock.at, FRESH_MS, c.connection, c.tool, c.args));
-      if (stored !== undefined) return { kind: "ok", result: stored };
-      const name = `${c.connection}.${c.tool}`;
-      if (!hit) {
-        current.misses.push(name);
-        await unanswered(name, "not_recorded");
-        return { kind: "failed", error: "not_recorded" };
-      }
-      if (hit.error) await unanswered(name, "failed");
-      return hit.error ? { kind: "failed", error: hit.error } : { kind: "ok", result: hit.result ?? "" };
-    },
+    read: (_ref, c) => serveRead(c),
   };
   const executor: Executor = {
     async execute(w) {
+      // An HTTP-style tool that also writes (`app_api`) called with GET or HEAD only reads: it is served as a read, never an outcome.
+      if (readsOnly(w.args)) {
+        const r = await serveRead(w);
+        return r.kind === "ok" ? { outcome: "delivered", result: r.result } : { outcome: "failed", error: "error" in r ? r.error : "not_recorded" };
+      }
       current.writes.push({ connection: w.connection, tool: w.tool, args: w.args });
       const hit = served(w.connection, w.tool, w.args, false);
       return { outcome: "delivered", result: hit?.result ?? "recorded" };
@@ -367,7 +387,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     const real = d.declared?.get(name);
     await q(
       "insert into core.tools (workspace_id, connection, tool, access, description, input_schema, fenced) values ($1, $2, $3, $4, $5, $6, true) on conflict do nothing",
-      [ws, connection, tool, writes(tool) ? "write" : "read", real?.description || `${connection} ${tool}`, real?.schema ?? inferSchema(examples)],
+      [ws, connection, tool, writes(connection, tool) || d.wrote?.has(name) ? "write" : "read", real?.description || `${connection} ${tool}`, real?.schema ?? inferSchema(examples)],
     );
     await q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, $4) on conflict do nothing", [ws, agent, connection, tool]);
   }
