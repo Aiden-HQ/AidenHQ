@@ -27,6 +27,9 @@ test("an item is the first finished Engineer job of a task, with its task block 
     job("T-3", 0, 3, { state: "failed" }),
     job("T-4", 0, 4, { profile: "crew" }),
     job("T-5", 0, 6, { prompt: null }),
+    // Its first job was a follow-up: a later fresh-looking job does not make it an item.
+    job("T-6", 1, 1),
+    job("T-6", 0, 8),
   ];
   writeFileSync(join(dir, "2030-01-01.ndjson.gz"), gzipSync(rows.map((r) => JSON.stringify(r)).join("\n")));
   const got = firstJobs(dir);

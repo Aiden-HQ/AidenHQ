@@ -229,6 +229,8 @@ export function codeSession(d: SessionDeps): CodeSession {
       if (args.branch === defaultBranch && !inAgentsOrg(args.repo, d.agentsOrgs())) return refuse("default_branch", `\`${args.branch}\` is ${args.repo}'s default branch: work on a branch of this task's own`);
       let resumeFrom: { sandbox: string; checkpoint: number } | undefined;
       let prevUntrusted = false;
+      // A continuation resumes the harness's own saved state, so it stays on the harness that wrote it.
+      let continuedOn: SessionHarness["harness"] | undefined;
       let base = args.base ?? branchTip ?? head;
       if (args.continue) {
         // Before anything of that session is read or copied.
@@ -239,6 +241,7 @@ export function codeSession(d: SessionDeps): CodeSession {
         }
         if (spec.data.branch !== args.branch) return refuse("continue_branch", `that session worked on \`${spec.data.branch}\`: continue it there`);
         prevUntrusted = prev.untrusted;
+        continuedOn = spec.data.harness;
         base = spec.data.base;
         const n = z.object({ checkpoint: z.number().nullable() }).safeParse(prev.result).data?.checkpoint;
         // Checkpoint 0 is none: a session that saved nothing leaves nothing to resume.
@@ -260,7 +263,7 @@ export function codeSession(d: SessionDeps): CodeSession {
       const deadline = new Date(d.now().getTime() + (args.timeoutMin ?? 120) * 60_000);
       const spec = SessionSpec.parse({
         sandbox: id, repo: args.repo, branch: args.branch, base, also, prompt: args.prompt, preamble: "", agent: agent.name,
-        harness: h.harness, model: h.model, effort: h.effort, models: h.models, skills: agent.skills,
+        harness: continuedOn ?? h.harness, model: h.model, effort: h.effort, models: h.models, skills: agent.skills,
         computer, computerFrom: head, declared: declaredEvidence(computer), deadlineAt: deadline.toISOString(),
         ...(resumeFrom ? { resumeFrom } : {}), kernelUrl: d.boxUrl,
       });

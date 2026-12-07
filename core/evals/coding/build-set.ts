@@ -50,21 +50,23 @@ function rng(seed: number) {
   };
 }
 
-/** The first job of each task: it has a prompt, ran as an Engineer and finished. */
+/** The first recorded job of each task, when it has a prompt, ran as an Engineer and finished: later jobs carry what the first one did. */
 export function firstJobs(dir: string) {
-  const first = new Map<string, { at: number; brief: string }>();
+  const earliest = new Map<string, { at: number; brief: string | undefined }>();
   for (const f of readdirSync(dir).filter((n) => /^\d{4}-\d\d-\d\d\.ndjson\.gz$/.test(n)).sort()) {
     for (const line of new TextDecoder().decode(Bun.gunzipSync(readFileSync(join(dir, f)))).split("\n")) {
       if (!line.includes('"coding"')) continue;
       const j = Job.safeParse(JSON.parse(line));
-      if (!j.success || j.data.input.profile !== "engineer" || j.data.input.resumed !== 0 || j.data.expected.state !== "done") continue;
-      const id = j.data.input.identifier;
-      const b = j.data.input.prompt ? brief(j.data.input.prompt) : undefined;
-      if (!id || !b) continue;
-      const have = first.get(id);
-      if (!have || j.data.input.started_at < have.at) first.set(id, { at: j.data.input.started_at, brief: b });
+      const id = j.success ? j.data.input.identifier : undefined;
+      if (!j.success || !id) continue;
+      const have = earliest.get(id);
+      if (have && have.at <= j.data.input.started_at) continue;
+      const fits = j.data.input.profile === "engineer" && j.data.input.resumed === 0 && j.data.expected.state === "done";
+      earliest.set(id, { at: j.data.input.started_at, brief: fits && j.data.input.prompt ? brief(j.data.input.prompt) : undefined });
     }
   }
+  const first = new Map<string, { at: number; brief: string }>();
+  for (const [id, e] of earliest) if (e.brief) first.set(id, { at: e.at, brief: e.brief });
   return first;
 }
 

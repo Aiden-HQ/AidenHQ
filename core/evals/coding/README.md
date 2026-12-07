@@ -82,5 +82,9 @@ cat <eval key file> | bun evals/coding/run.ts --set set.json --split dev --mirro
 cat <eval key file> | bun evals/coding/report.ts --set set.json --split dev --mirror aidenhq.git --out out-dev
 ```
 
+Run `run.ts` as an unprivileged user in the `docker` group (the launcher runs boxes as its own uid, and Claude Code refuses
+root), and `net.sh` as root. Boxes run under gVisor when `SANDBOX_RUNTIME=runsc` is set; the recorded run used `runc` on a
+throwaway VM, with `net.sh` as the only boundary.
+
 The key is read from stdin and held in memory; it is never written to disk or passed to a box (boxes hold only their
 sandbox token).

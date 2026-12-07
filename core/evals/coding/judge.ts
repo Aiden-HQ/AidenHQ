@@ -23,10 +23,14 @@ async function vote(models: Models, text: string, key: string): Promise<z.infer<
   // A malformed verdict is asked once more, then left out of the vote: it never counts as a pass.
   for (const again of [false, true]) {
     const input = [{ role: "user", content: text }, ...(again ? [{ role: "user", content: "Answer with the JSON object only." }] : [])];
-    const r = await models.turn(
-      { model: pick.model, effort: pick.effort, instructions: GRADER, input, tools: [], affinity: "coding-grader", maxOutput: 4_000 },
-      { signal: AbortSignal.timeout(300_000), effectKey: key + (again ? ":again" : ""), stamp: async () => undefined, release: async () => undefined },
-    );
+    // A request the provider refused or timed out leaves this vote ungraded, never the whole report.
+    const r = await models
+      .turn(
+        { model: pick.model, effort: pick.effort, instructions: GRADER, input, tools: [], affinity: "coding-grader", maxOutput: 4_000 },
+        { signal: AbortSignal.timeout(300_000), effectKey: key + (again ? ":again" : ""), stamp: async () => undefined, release: async () => undefined },
+      )
+      .catch((e: unknown) => console.error(`grader request failed: ${e instanceof Error ? e.name : "error"}`));
+    if (!r) continue;
     try {
       const v = Verdict.safeParse(JSON.parse(r.value.text.trim().replace(/^```(?:json)?\s*|\s*```$/g, "")));
       if (v.success) return v.data;
