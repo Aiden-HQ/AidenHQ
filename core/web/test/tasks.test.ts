@@ -366,7 +366,7 @@ describe("Later", () => {
 
 describe("the task drawer", () => {
   const issue = (over: object = {}) => ({
-    ...card(1, "Triage the inbox"), description: "", bucket: "triage", lane: null, files: [], parentRef: null, children: [], waiting: null, decisions: [], attempts: [], mergedInto: null, chat: null, aside: null, asideOf: null,
+    ...card(1, "Triage the inbox"), description: "", bucket: "triage", lane: null, files: [], parentRef: null, children: [], waiting: null, decisions: [], attempts: [], mergedInto: null, chat: null, aside: null, asideOf: null, lines: [],
     comments: [{ id: "c1", body: "See https://example.com/a/path\n\n1. one\n2. two", kind: "comment", author: { kind: "agent", name: "Iris" }, untrusted: true, createdAt: "2026-12-06T00:00:00Z" }, { id: "c2", body: "Moved to Today", kind: "notice", author: { kind: "system", name: "Board" }, untrusted: false, createdAt: "2026-12-06T01:00:00Z" }],
     ...over,
   });
@@ -434,6 +434,21 @@ describe("the task drawer", () => {
     await mount("task", (path, method) => (method === "GET" && path === `/api/tasks/${uuid(1)}` ? answer(issue({ asideOf: { id: uuid(7), identifier: "WOR-7", title: "Ship the report" }, aside: null })) : undefined));
     expect(document.querySelector(".tk-dwait a")?.getAttribute("href")).toBe(`#/t/${uuid(7)}`);
     expect(document.querySelector(".side-chat")).toBeNull();
+  });
+
+  it("shows each line a module adds to the task, in its tone", async () => {
+    await mount("task", (path, method) => (method === "GET" && path === `/api/tasks/${uuid(1)}` ? answer(issue({ lines: [{ id: "grading.grade", label: "Check", text: "Not met: the report says the migration was skipped.", tone: "bad" }, { id: "other.note", label: "Note", text: "Plain." }] })) : undefined));
+    const rows = [...document.querySelectorAll(".tk-fields > div")].map((r) => [r.querySelector("dt")?.textContent, r.querySelector("dd")?.textContent, r.querySelector("dd")?.className]);
+    expect(rows).toContainEqual(["Check", "Not met: the report says the migration was skipped.", "tk-line bad"]);
+    expect(rows).toContainEqual(["Note", "Plain.", ""]);
+  });
+
+  it("shows a module's line in the quick drawer too", async () => {
+    const { sent } = await mount("mine", (path, method) => (method === "GET" && /^\/api\/tasks\/[0-9a-f-]{36}$/.test(path) ? answer(issue({ lines: [{ id: "grading.grade", label: "Check", text: "Met: done.", tone: "ok" }] })) : undefined));
+    await key("j");
+    await key("Enter");
+    await settle(12);
+    expect(document.querySelector(".tasks-drawer dd.tk-line.ok")?.textContent).toBe("Met: done.");
   });
 
   it("keeps a sub-task's title when the add fails, and clears it once one is added", async () => {

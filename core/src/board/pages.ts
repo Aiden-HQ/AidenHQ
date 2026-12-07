@@ -1,6 +1,7 @@
 // Module pages (Decision 8): each `pages` view is an MCP Apps resource its module serves, framed on this origin under its
 // own sandbox CSP, so the module's HTML reaches nothing but the web's postMessage bridge. The page calls only the tools
 // it declares, through the route below; a settings change it proposes is inert until the owner's Save.
+import { readFileSync } from "node:fs";
 import type { InvokeResult, LoadedModule } from "../modhost/index.ts";
 import { PAGE_ID } from "@aidenhq/core-sdk";
 import { z } from "zod";
@@ -94,12 +95,18 @@ const PageResource = z.object({ contents: z.array(z.object({ uri: z.string(), mi
 // What a module tool answers with, as the host reads it: a proposal is its `_aidenhq.settings_change`.
 const Proposed = z.object({ _aidenhq: z.object({ settings_change: z.array(z.unknown()) }) });
 
+// The shared page kit (the bridge, helpers and common styles), inlined into a view at its `/*kit:css*/` and `/*kit:js*/` markers:
+// a module serves its own parts only, and the frame gives every page the one kit.
+const KIT_CSS = readFileSync(new URL("./page-kit.css", import.meta.url), "utf8");
+const KIT_JS = readFileSync(new URL("./page-kit.js", import.meta.url), "utf8");
+const withKit = (html: string) => html.replace("/*kit:css*/", () => KIT_CSS).replace("/*kit:js*/", () => KIT_JS);
+
 function viewHtml(page: PageDecl, value: unknown): string | undefined {
   const r = PageResource.safeParse(value);
   const c = r.success ? r.data.contents.find((x) => x.uri === page.view) : undefined;
   if (!c || (c.mimeType ?? "").replace(/\s/g, "") !== VIEW_MIME) return undefined;
-  if (c.text !== undefined) return c.text;
-  return c.blob !== undefined ? Buffer.from(c.blob, "base64").toString("utf8") : undefined;
+  if (c.text !== undefined) return withKit(c.text);
+  return c.blob !== undefined ? withKit(Buffer.from(c.blob, "base64").toString("utf8")) : undefined;
 }
 
 const answer = (value: unknown) => {

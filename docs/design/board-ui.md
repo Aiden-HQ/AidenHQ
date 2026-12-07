@@ -344,8 +344,8 @@ contributes:
   write them, so the view sets `color-scheme` to `theme`; `teammates` maps each teammate's key to its current name; `frameViewport` is the part of the frame the board shows, in the frame's own pixels (`{ top, height, width }` at the board's scroll position, cut by the top-level `visualViewport` so a phone keyboard shortens it, and sent again whenever that viewport moves or resizes: the frame runs the page's whole height in its own `innerHeight`, most of it below the fold, so a popover placed against `innerHeight` would open out of sight); `origin` is the board's own address, for a link to another board page, opened with `ui/open-link`), `ui/notifications/initialized`, `ui/notifications/host-context-changed` (the board sends the host context again when the system theme flips or its page scrolls or resizes, so a view placing a popover stays in the visible part of its frame; the frame inherits the board's color-scheme, so the two must match or the browser paints an opaque backdrop), `tools/call`, `ui/message` (opens Ask Aiden with the text ready), `ui/flush` (the board asks a view whose kit advertised `appCapabilities.flush` at `ui/initialize` to settle its own draft before Save: the page kit runs its pending debounced edits and answers once their proposals are back; a view that doesn't answer files nothing, and one that didn't advertise keeps the old path) and `ui/notifications/size-changed`
   (the frame's height). Nothing else is answered. A web host should use a sandbox proxy on a second origin; the board has one
   origin in every exposure mode, so the single sandboxed frame stands in for it.
-- **The page kit** (`kernel/sdk/assets/page-kit.css|js`, shipped in `@aidenhq/sdk`'s `assets/` and inlined by
-  `module-mcp`'s `pageHtml`) gives a view the board's look through those variables only, with
+- **The page kit** (`core/src/board/page-kit.css|js`, inlined by the frame route at a view's `/*kit:css*/` and `/*kit:js*/`
+  markers; the legacy copy is `kernel/sdk/assets/`) gives a view the board's look through those variables only, with
   neutral fallbacks, so another MCP Apps host's theme maps too: `.card` with a `.head` (title, meta, action), `.row`,
   `button` and `.primary`, and `.tag` with `.ok`, `.needs` and `.failed` (radius, hairline borders, hover lift, press
   scale, focus ring, reduced motion), plus `.collapse` (an in-place grow), `button.quiet|.sm`, `select.pick` (auto width) and `.tag.run`; a view's `ask(text)` sends `ui/message`. A module page uses these classes instead of its own styles.
@@ -374,9 +374,9 @@ real state (the applied setting, the stored tokens): On, Needs tokens or Off, wi
 (the one that edits that secret map) or its settings. Two fixed rows come first: "Your chats" (always on; it names email only when the
 teammate has an address) and "AidenHQ bot" (only while the Slack advanced setup's tokens are stored, so a basic install advertises no bot).
 
-**`board.reads`** are a module's owner-view reads for Home: `{id, connection, tool}`, a read tool of its own connection,
-called by the board through the kernel's view route (google's `calendar_today`, owner-channel's `told`). Home names no
-module: it asks for a read by id, and leaves its block out when the read is absent or fails.
+**`board.task_lines`** are a module's lines in a task's detail: `{id, label, connection, tool}`, a read tool of its own connection that takes
+`{ task: <number> }` and answers `{ text, tone? }` (tone `ok`, `warn` or `bad`) or null. The board asks each for the task it shows and
+adds the answers to `GET /api/tasks/:id` as `lines`; a read that fails is logged and left out. The drawer names no module (grading's `grading_line` is one).
 
 ## Library and Scheduled
 

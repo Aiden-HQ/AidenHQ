@@ -405,10 +405,6 @@ contributes:
       label: Email
       kind: address
       setting: google_agent_addresses
-  board.reads?:
-    - id: calendar_today
-      connection: google_workspace
-      tool: calendar_today
 signins:
   - id: google
     label: Google

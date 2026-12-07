@@ -51,7 +51,10 @@ export function settingsRoutes(d: BoardDeps): Route[] {
         const catalog = settings.catalog(ctx.ws);
         const all = await settings.read(ctx.ws);
         const values = new Map(all.map((r) => [r.key, r.value]));
-        const mine = new Set(catalog.all().filter(([, v]) => v.module === ctx.input.scope).map(([k]) => `setting:${k}`));
+        // A page's own list: the keys it may propose, which can name another module's setting (the Maintainer's repos are the github module's).
+        const pageKeys = ctx.input.page ? d.ports?.pages?.keysOf(ctx.ws, ctx.input.page) : undefined;
+        if (ctx.input.page && !pageKeys) return refuse("unknown_page", "no module page by that name");
+        const mine = new Set((pageKeys ?? catalog.all().filter(([, v]) => v.module === ctx.input.scope).map(([k]) => k)).map((k) => `setting:${k}`));
         const revs = await settings.revisions(ctx.ws, { subjects: [...mine], limit: 30 });
         const hostState = await settings.hostStates(ctx.ws, [...mine]);
         return {

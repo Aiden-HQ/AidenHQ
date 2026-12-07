@@ -62,7 +62,7 @@ export default legacyImport("maintainer", async (run) => {
     { table: "repos.cursor, repos.triage_cursor, repos.noted, repos.featured", why: "feed bookkeeping and a log-only set of untrusted-label notes: nothing reads them" },
     { table: "maintainer_prs", why: "quiet-PR nudges belong to Ship's watch (another module's schema, which an import cannot write); Ship tracks a PR from its next event" },
   ];
-  if (heldIssues) dropped.push({ table: "repos.held", why: `${heldIssues} issue(s) waiting on a freed triage slot: the new Maintainer holds none, and the daily run triages them` });
+  if (heldIssues) dropped.push({ table: "repos.held", why: `${heldIssues} issue(s) waiting on a freed triage slot: the new Maintainer holds none. Where triage is "new+backlog" the daily run triages them; where it is "new" they stay untriaged until a person labels them` });
   if (unsure) dropped.push({ table: "repos.unsure", why: `${unsure} issue(s) whose needs-decision label was never read: the label is read again when its next event arrives` });
   if (orphanRuns) dropped.push({ table: "repos.recent", why: `${orphanRuns} triage run(s) with no issue number cannot be keyed; they only counted toward today's per-author cap` });
   if (malformed) dropped.push({ table: "repos", why: `${malformed} repo entr${malformed === 1 ? "y" : "ies"} not in the legacy shape` });

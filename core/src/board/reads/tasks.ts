@@ -257,5 +257,6 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
     chat: c0.key !== null && c0.name !== null ? { agent: { key: c0.key, name: c0.name }, settled: c0.settled } : null,
     aside: side.rows[0] ? ref(side.rows[0]) : null,
     asideOf: c0.of_id !== null && c0.of_number !== null && c0.of_title !== null ? { id: c0.of_id, identifier: identifier(c0.of_number), title: c0.of_title } : null,
+    lines: [],
   };
 }
