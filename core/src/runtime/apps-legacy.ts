@@ -9,7 +9,7 @@ import type { Store } from "../store/index.ts";
 // `legacy_import:apps-platform`, which the kernel names (never the worker): no other call of the module can change a role.
 
 /** The only op that may call `apps.legacy_gate`. */
-export const LEGACY_GATE_OP = "legacy_import:apps-platform";
+const LEGACY_GATE_OP = "legacy_import:apps-platform";
 const ROLE = /^[a-z][a-z0-9-]{1,30}$/;
 const EMAIL = /^[^@\s]+@[^@\s]+$/;
 
@@ -29,7 +29,7 @@ const Args = z.strictObject({
 });
 
 /** What each named app became: declared by an enabled app of a loaded module (else nothing is written for it), its `calls`, and the rows now live. */
-export type LegacyGate = Record<string, { declared: boolean; calls: boolean; roles: number; refused_roles: number; default: number; task: number }>;
+type LegacyGate = Record<string, { declared: boolean; calls: boolean; roles: number; refused_roles: number; default: number; task: number }>;
 
 /** What the import writes for each named app; refused for any call but the apps platform's own legacy import. */
 export async function legacyGate(d: { ws: WorkspaceId; store: Store }, call: Pick<LiveCall, "op"> & { module: Pick<LiveCall["module"], "name"> }, raw: unknown): Promise<LegacyGate> {
