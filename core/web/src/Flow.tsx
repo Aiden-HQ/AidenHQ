@@ -3,7 +3,7 @@
 // dropped or skipped, with Replay on a poisoned event and Resync on a subscription that fell behind.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SignInRequired } from "./kernel";
-import { agentsApi, type FlowRead, type Journey, type WhyHit } from "./kernel-agents";
+import { agentsApi, type FlowRead, type Journey, type Lifecycle, type WhyHit } from "./kernel-agents";
 import { Banner, Button, EmptyState, Input, Page, PageHeader, Section, Segmented, StatBlock, StatusDot, Tabs, type StatusTone } from "./ui";
 import { agoLabel } from "./util";
 import "./flow.css";
@@ -52,20 +52,42 @@ export function FlowView({ onSignIn }: { onSignIn: () => void }) {
       <PageHeader title="Flow" sub="Where work went: what started, what finished and what stalled." actions={<Segmented label="Period" value={days} onChange={setDays} options={PERIODS} />} />
       <Tabs<Tab> label="View" value={tab} tabs={TABS} href={(k) => `#/agents/flow${k === "overview" ? "" : `/${k}`}`} />
       {error && <Banner tone="danger" action={<Button size="sm" onClick={() => void load()}>Try again</Button>}>Couldn't load flow: {error}</Banner>}
-      {!data ? (error ? null : <p className="cost-empty" role="status">Loading flow…</p>) : tab === "overview" ? <Overview journeys={data.journeys} /> : <Timeline journeys={data.journeys} days={Number(days)} />}
+      {!data ? (error ? null : <p className="cost-empty" role="status">Loading flow…</p>) : tab === "overview" ? <Overview journeys={data.journeys} lifecycles={data.lifecycles} /> : <Timeline journeys={data.journeys} days={Number(days)} />}
       {tab === "overview" && <Why onSignIn={onSignIn} />}
     </Page>
   );
 }
 
-function Overview({ journeys }: { journeys: Journey[] }) {
+/** A module's declared journey (a pull request from opened to closed): how many are in progress or finished, how long they take, and the ones in progress first. */
+function Lifecycles({ lifecycles }: { lifecycles: Lifecycle[] }) {
+  return (
+    <>
+      {lifecycles.filter((l) => l.rows.length).map((l) => (
+        <Section key={l.name} title={l.label} info="Counted from the events the module records: it starts at one kind of event and ends at another.">
+          <p className="flow-note">{l.open} in progress · {l.finished} finished{l.medianMs !== null ? ` · typically ${dur(l.medianMs)} to finish` : ""}</p>
+          <ul className="flow-list">
+            {l.rows.map((r) => (
+              <li key={r.subject}>
+                {r.url ? <a href={r.url} target="_blank" rel="noreferrer noopener" title={r.title ?? r.subject}>{r.subject}{r.title ? `: ${r.title}` : ""}</a> : <span title={r.title ?? r.subject}>{r.subject}{r.title ? `: ${r.title}` : ""}</span>}
+                <span className="flow-meta">{r.endedAt ? `Finished in ${dur(Date.parse(r.endedAt) - Date.parse(r.startedAt))}` : `In progress for ${dur(Date.now() - Date.parse(r.startedAt))}`}</span>
+              </li>
+            ))}
+          </ul>
+        </Section>
+      ))}
+    </>
+  );
+}
+
+function Overview({ journeys, lifecycles }: { journeys: Journey[]; lifecycles: Lifecycle[] }) {
   const done = journeys.filter((j) => j.status === "done").length;
   const open = journeys.filter((j) => j.status === "open" || j.status === "waiting_owner").length;
   const failed = journeys.reduce((n, j) => n + j.failed, 0);
   const slowest = useMemo(() => [...journeys].sort((a, b) => span(b) - span(a)).slice(0, 5), [journeys]);
-  if (!journeys.length) return <EmptyState>No work in this period.</EmptyState>;
+  if (!journeys.length) return lifecycles.some((l) => l.rows.length) ? <Lifecycles lifecycles={lifecycles} /> : <EmptyState>No work in this period.</EmptyState>;
   return (
     <>
+      <Lifecycles lifecycles={lifecycles} />
       <div className="flow-stats">
         <StatBlock label="Started" value={journeys.length} />
         <StatBlock label="Finished" value={done} />

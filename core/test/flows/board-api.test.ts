@@ -2,7 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { indexTask, InputError, laneOf, type SourcesPort, type WhyHit } from "../../src/board/index.ts";
-import { prune, recordNotice } from "../../src/events/index.ts";
+import { append, prune, recordNotice } from "../../src/events/index.ts";
+import { declaredJourneys, lifecycles } from "../../src/board/reads/flow.ts";
 import { AgentId, AttemptId, TaskId, UserId, WriteId } from "../../src/kinds/index.ts";
 import { close, comment, createTask, type AttemptCtx } from "../../src/work/index.ts";
 import type { Executor, ReviewHook } from "../../src/writes/index.ts";
@@ -85,6 +86,33 @@ test("needs you holds asks, cards, people waiting and failed work, newest first,
   for (const ref of [`task:${ask}`, `task:${waitingId}`]) await x.q("insert into core.snoozes (workspace_id, user_id, ref, until) values ($1, $2, $3, now() + interval '1 hour')", [x.ws, x.ownerId, ref]);
   const after = await x.call("GET", "/api/home");
   expect(after.body).toMatchObject({ needs: { total: 3 }, waiting: { total: 0, rows: [] } });
+});
+
+test("a module's declared journey reads as subjects in progress and finished, with the median time to finish", async () => {
+  const x = await open();
+  const now = Date.now();
+  const at = (minutes: number) => new Date(now - minutes * 60_000);
+  const ev = (sourceId: string, kind: string, minutesAgo: number, body: object = {}) =>
+    x.tx((t) => append(t.tx, x.ws, { source: "github", sourceId, kind, actor: { kind: "system" }, body, at: at(minutesAgo) }));
+  // PR 1 took 60 minutes, PR 2 20, PR 3 is still open; a reopened and re-closed PR counts its first close.
+  await ev("acme/api#1:opened", "pull_request.opened", 300, { url: "https://github.com/acme/api/pull/1", text: "Fix the export\n\nlong body" });
+  await ev("acme/api#1:closed", "pull_request.closed", 240);
+  await ev("acme/api#2:opened", "pull_request.opened", 100);
+  await ev("acme/api#2:closed", "pull_request.closed", 80);
+  await ev("acme/api#2:reclosed", "pull_request.closed", 10);
+  await ev("acme/api#3:opened", "pull_request.opened", 30, { url: "javascript:alert(1)" });
+  await ev("acme/api#9:closed", "pull_request.closed", 5);
+  const decls = declaredJourneys([{ journeys: { pull_request: { label: "Pull request", start: "pull_request.opened", end: "pull_request.closed" } } }, { journeys: "later" }, {}]);
+  expect(decls).toEqual([{ name: "pull_request", label: "Pull request", start: "pull_request.opened", end: "pull_request.closed" }]);
+  const [lc] = await x.tx((t) => lifecycles(t.tx, x.ws, decls, at(24 * 60)));
+  expect(lc).toMatchObject({ name: "pull_request", open: 1, finished: 2, medianMs: 40 * 60_000 });
+  // In progress first; the title is the first line only, and a link that isn't https is dropped.
+  expect(lc?.rows.map((r) => [r.subject, r.endedAt === null, r.title, r.url])).toEqual([
+    ["acme/api#3", true, null, null],
+    ["acme/api#2", false, null, null],
+    ["acme/api#1", false, "Fix the export", "https://github.com/acme/api/pull/1"],
+  ]);
+  expect(await x.tx((t) => lifecycles(t.tx, x.ws, [], at(60)))).toEqual([]);
 });
 
 test("Home asks the open question, an FYI says its notice, and module labels reach the board", async () => {
