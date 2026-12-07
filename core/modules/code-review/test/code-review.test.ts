@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { until } from "../../../test/until.ts";
-import { finishCheck, newRuns, reviewWorld, type ReviewWorld } from "./world.ts";
+import { finishCheck, newRuns, postOutcome, reviewWorld, type ReviewWorld } from "./world.ts";
 
 let h: ReviewWorld | undefined;
 afterEach(async () => {
@@ -42,7 +42,7 @@ const deliver = async (x: HostWorld, ...events: { position: string; kind: string
 const gate = async (x: HostWorld, head: string) => (await tool(x, "code_review_gate", { repo: REPO, number: 7, head })) as { ok: { verdict: string; reasons: { code: string }[]; requires_review: boolean } };
 const finish = async (x: HostWorld, run: string, findings: unknown[]) => {
   await finishCheck(x, run, { findings });
-  await tool(x, "code_review_posted", { run, state: "posted" });
+  await postOutcome(x, run);
 };
 const imp = (id: string) => ({ id, severity: "important", path: "src/a.ts", line: 3, title: `bug ${id}`, why: "w", evidence: "e" });
 
@@ -147,8 +147,8 @@ test("each head's aidenhq/review status is set when its verdict changes, and onl
   expect(status[0]).toMatchObject({ tool: "github_commit_status", args: { sha: A, context: "aidenhq/review", state: "pending", description: "code review is running" } });
   // A state change announces the head, and the module's own subscriber turns it into the next status (through the event log).
   const last = async (state: string) => until(`status ${state}`, async () => (await h!.db.owner.pool.query("select args->>'state' as state, args->>'description' as description from core.writes where tool = 'github_commit_status' order by created_at desc")).rows.find((r) => r.state === state));
-  expect(await finishCheck(h, run, { findings: [imp("f1")] })).toContainEqual(expect.objectContaining({ kind: "create_task", agent: "reviewer-manager", markers: [`post:${run}`] }));
-  expect(await tool(h, "code_review_posted", { run, state: "posted" })).toMatchObject({ ok: { state: "posted" } });
+  expect(await finishCheck(h, run, { findings: [imp("f1")] })).toContainEqual(expect.objectContaining({ kind: "call", tool: "github_pr_review", ref: `post:${run}` }));
+  await postOutcome(h, run);
   expect(await last("failure")).toEqual({ state: "failure", description: "1 important finding open" });
   expect(await tool(h, "code_review_resolve", { repo: REPO, number: 7, id: "f1", word: "fixed", reason: "moved the check before the write" })).toEqual({ ok: { resolved: "f1" } });
   expect(await last("success")).toEqual({ state: "success", description: "code review passed" });
@@ -177,7 +177,7 @@ test("a review that left part of the change unread passes the head, said as part
   const [t] = await deliver(h, event("pull_request.opened", A));
   const run = t!.markers[0]!.replace("review:", "");
   await finishCheck(h, run, { findings: [], coverage: { reviewed: [], excluded: [], incomplete: "src/a.ts was not read" } });
-  await tool(h, "code_review_posted", { run, state: "posted" });
+  await postOutcome(h, run);
   expect((await gate(h, A)).ok).toMatchObject({ verdict: "pass" });
   const status = await until("the partial status", async () => (await rows(h!, "select args->>'description' as d from core.writes where tool = 'github_commit_status' order by created_at desc"))[0]?.d.includes("partial") || undefined);
   expect(status).toBe(true);
@@ -200,6 +200,59 @@ test("the reviewer reads the PR's title and description as data", async () => {
   await deliver(h, { ...e, body: { ...e.body, text: "Fix the gate\r\n\r\nIt now waits." } });
   const spec = (await h.core.store.pool.query("select spec->'spec'->>'intent' as intent from core.sandboxes where kind = 'check'")).rows;
   expect(spec).toEqual([{ intent: "Fix the gate\n\nIt now waits." }]);
+});
+
+type Post = { kind: string; tool: string; ref: string; args: { commit_id: string; body: string; comments?: { path: string; line: number; body: string }[] } };
+const postOf = (effects: unknown) => (effects as Post[]).find((e) => e.kind === "call" && e.tool === "github_pr_review");
+const sentPosts = async (x: HostWorld, run: string) => (await rows(x, `select args from core.writes where tool = 'github_pr_review' and args->>'body' like '%aidenhq-review-run: ${run}%' order by created_at`)).map((r) => r.args as Post["args"]);
+const status = async (x: HostWorld, run: string) => (await rows(x, `select posted from ${T}.runs where id = '${run}'`))[0]?.posted;
+
+test("the module posts each review itself: anchored findings as threads, the rest in the body; one GitHub can't place goes again in the body", async () => {
+  h = await reviewWorld({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [t] = await deliver(h, event("pull_request.opened", A));
+  const run = t!.markers[0]!.replace("review:", "");
+  const off = { ...imp("f2"), path: "src/untouched.ts", line: 40 };
+  const post = postOf(await finishCheck(h, run, { findings: [imp("f1"), off], anchors: { f1: { line: 3 } } }));
+  // One review at the reviewed head: f1 on its line, f2 (its file has no lines on the diff) in the body, never a line comment.
+  expect(post).toMatchObject({ ref: `post:${run}`, args: { commit_id: A } });
+  expect(post!.args.comments?.map((c) => [c.path, c.line])).toEqual([["src/a.ts", 3]]);
+  expect(post!.args.body).toContain("bug f2");
+  expect(post!.args.comments![0]!.body).toContain("<!-- aidenhq-finding: f1 -->");
+  // GitHub couldn't place a line comment (422, which made nothing): the module sends the review once more, every finding in its
+  // body and no line comment; that one lands and the run is posted.
+  await postOutcome(h, run, { outcome: "failed", why: 'failed: the vendor refused the write: 422 {"message":"Unprocessable Entity","errors":["Path could not be resolved"]}' });
+  await until("the resend to land", async () => ((await status(h!, run)) === "posted") || undefined, 20_000);
+  const sent = await sentPosts(h, run);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]!.comments).toBeUndefined();
+  expect(sent[0]!.body).toContain("bug f1");
+  expect(sent[0]!.body).toContain("couldn't place on the diff");
+});
+
+test("a post GitHub refuses for any other reason is refused at once and never sent again", async () => {
+  h = await reviewWorld({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [t] = await deliver(h, event("pull_request.opened", A));
+  const run = t!.markers[0]!.replace("review:", "");
+  expect(postOf(await finishCheck(h, run, { findings: [imp("f1")], anchors: { f1: { line: 3 } } }))).toBeDefined();
+  await postOutcome(h, run, { outcome: "failed", why: "failed: the vendor refused the write: 403 Resource not accessible" });
+  expect(await status(h, run)).toBe("refused");
+  expect(await sentPosts(h, run)).toEqual([]);
+  expect((await gate(h, A)).ok.reasons.map((r) => r.code)).toContain("not_posted");
+  // A body-only resend GitHub refused too is final: nothing goes a third time.
+  const [t2] = await deliver(h, event("pull_request.synchronize", B));
+  const run2 = t2!.markers[0]!.replace("review:", "");
+  await finishCheck(h, run2, { findings: [imp("f1")], anchors: { f1: { line: 3 } } });
+  await postOutcome(h, run2, { outcome: "failed", why: "failed: 422 could not be resolved", body: true });
+  expect(await status(h, run2)).toBe("refused");
+  expect(await sentPosts(h, run2)).toEqual([]);
+});
+
+test("a review diffs against the PR's base branch as it stands when the check is laid, never a base an old event carried", async () => {
+  h = await reviewWorld({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  await deliver(h, event("pull_request.opened", A, { base: C, base_ref: "main" }));
+  // The check names the base branch: the kernel reads its tip from the code host when it lays the check (merge_base).
+  const spec = (await h.core.store.pool.query("select spec->'spec'->>'base' as base, spec->'spec'->>'incremental_from' as incremental_from from core.sandboxes where kind = 'check'")).rows;
+  expect(spec).toEqual([{ base: "main", incremental_from: "main" }]);
 });
 
 test("self-review asks which reviews gate its change, and the status is no agent's to write", async () => {

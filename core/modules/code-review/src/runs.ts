@@ -8,10 +8,10 @@ import { LENSES } from "../recipe/catalog.ts";
 import { readConfig } from "./config.ts";
 import { readSetting } from "./settings.ts";
 import { statusCall, type CallEffect } from "./status.ts";
-import { failRun, recordReview, type Tx } from "./state.ts";
+import { renderPost, type PostArgs } from "./post.ts";
+import { failRun, recordReview, settlePost, type Tx } from "./state.ts";
 
 const CHECK = "code-review";
-const AGENT = "reviewer-manager";
 // A run claimed but never given its check (the worker stopped between the two) is claimed again after this long.
 const STRANDED = "15 minutes";
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -36,12 +36,14 @@ function shards(findings: unknown[]): Record<string, string> {
   return Object.fromEntries(out.map((l, i) => [i ? `previous_${"bcdef"[i - 1] ?? ""}` : "previous", JSON.stringify(i ? { findings: l } : { findings: l, cut })]));
 }
 
-type RunRow = { id: string; repo: string; number: number; head: string; kind: string; engine: string; model: string; effort: string; mandatory: boolean; why: string | null; base_sha: string | null; intent: string };
+type RunRow = { id: string; repo: string; number: number; head: string; kind: string; engine: string; model: string; effort: string; mandatory: boolean; why: string | null; base_sha: string | null; base_ref: string; intent: string };
 
 /** The check's spec (every declared field, each a string of its kind): a PR's change against its base, or a whole tree for an audit. */
 async function specOf(tx: Tx, ctx: HostApi, r: RunRow): Promise<Record<string, string>> {
   const tree = r.number === 0;
-  const base = tree ? r.head : r.base_sha;
+  // A PR's base branch by name: the kernel reads its tip from the code host when it lays the check, so the review diffs against
+  // the PR's merge base as it stands now (a base merged into the head since the last event never reappears as the PR's change).
+  const base = tree ? r.head : r.base_ref || r.base_sha;
   if (!base) throw new Error("the pull request's base is not known yet: its next event records it");
   const entry = readConfig(await readSetting(ctx, "code_review")).repos.find((x) => x.repo === r.repo);
   const target = tree && r.why?.startsWith("audit:") ? r.why.slice("audit:".length) : "";
@@ -77,7 +79,7 @@ export async function statusFor(ctx: HostApi, heads: Head[], position: string | 
 /** Starts every queued run as its check: claimed first, so two workers never start one twice; a run the kernel refuses fails with
  *  why, and one whose check already ended (its `check.finished` came before the link, so it found no run) is settled here.
  *  Returns the heads whose status changed, and the post tasks owed at `position` (an event's, when the caller has one). */
-export async function startQueued(ctx: HostApi, position?: string): Promise<{ heads: Head[]; posts: PostTask[] }> {
+export async function startQueued(ctx: HostApi, position?: string): Promise<{ heads: Head[]; posts: PostCall[] }> {
   const claimed = await ctx.db.tx(async (tx) =>
     (
       await tx.query(
@@ -85,11 +87,12 @@ export async function startQueued(ctx: HostApi, position?: string): Promise<{ he
            select r.id from runs r where r.check_id is null and (r.status = 'queued' or (r.status = 'running' and r.started_at < now() - interval '${STRANDED}'))
            order by r.created_at limit 20 for update skip locked)
          returning id, repo, number, head, kind, engine, model, effort, mandatory, why, (select base_sha from prs p where p.repo = runs.repo and p.number = runs.number) as base_sha,
+           (select base_ref from prs p where p.repo = runs.repo and p.number = runs.number) as base_ref,
            (select intent from prs p where p.repo = runs.repo and p.number = runs.number) as intent`,
       )
-    ).rows.map((x): RunRow => ({ id: text(x.id), repo: text(x.repo), number: Number(x.number), head: text(x.head), kind: text(x.kind), engine: text(x.engine), model: text(x.model), effort: text(x.effort), mandatory: x.mandatory === true, why: typeof x.why === "string" ? x.why : null, base_sha: typeof x.base_sha === "string" ? x.base_sha : null, intent: typeof x.intent === "string" ? x.intent : "" })),
+    ).rows.map((x): RunRow => ({ id: text(x.id), repo: text(x.repo), number: Number(x.number), head: text(x.head), kind: text(x.kind), engine: text(x.engine), model: text(x.model), effort: text(x.effort), mandatory: x.mandatory === true, why: typeof x.why === "string" ? x.why : null, base_sha: typeof x.base_sha === "string" ? x.base_sha : null, base_ref: typeof x.base_ref === "string" ? x.base_ref : "", intent: typeof x.intent === "string" ? x.intent : "" })),
   );
-  const heads: Head[] = [], posts: PostTask[] = [];
+  const heads: Head[] = [], posts: PostCall[] = [];
   for (const r of claimed) {
     let check: { id: string; hash: string };
     try {
@@ -112,10 +115,14 @@ export async function startQueued(ctx: HostApi, position?: string): Promise<{ he
   return { heads, posts };
 }
 
-type PostTask = { position: string; kind: "create_task"; agent: string; title: string; body: string; markers: string[] };
+/** A PR review's post: one `github_pr_review` the module makes itself (a gated write: the github module's own recheck, no agent
+ *  and no review), named so its outcome comes back as `call.outcome`. */
+type PostCall = { position: string; kind: "call"; connection: "github"; tool: "github_pr_review"; args: PostArgs; ref: string };
+const postCall = (run: string, args: unknown, position: string, ref = `post:${run}`): PostCall[] =>
+  isMap(args) ? [{ position, kind: "call", connection: "github", tool: "github_pr_review", args: args as PostArgs, ref }] : []; // as: renderPost wrote it
 
-/** One finished check: the run's verified result is recorded (or the run fails with why), and a PR's review is handed to the PR reviewer to post. */
-async function settle(ctx: HostApi, run: { id: string; repo: string; number: number; head: string; check: string; hash: string }, position = ""): Promise<PostTask[]> {
+/** One finished check: the run's verified result is recorded (or the run fails with why), and a PR's review is rendered and posted. */
+async function settle(ctx: HostApi, run: { id: string; repo: string; number: number; head: string; check: string; hash: string }, position = ""): Promise<PostCall[]> {
   const view = await ctx.host("checks.result", { id: run.check });
   const receipt = isMap(view) ? view.receipt : undefined;
   const result = isMap(view) && isMap(view.result) && typeof view.result.result === "string" ? view.result.result : undefined;
@@ -136,44 +143,39 @@ async function settle(ctx: HostApi, run: { id: string; repo: string; number: num
     return fail("the review's result is not JSON");
   }
   if (!isMap(review) || !Array.isArray(review.findings)) return fail("the review's result has no findings list");
-  const done = await ctx.db.tx(async (tx) => {
+  const post = await ctx.db.tx(async (tx) => {
     // A result that finishes after the PR moved on files its findings but closes none: a newer head may have brought one back.
     const current = run.number === 0 || (await tx.query("select head from prs where repo = $1 and number = $2", [run.repo, run.number])).rows[0]?.head === run.head;
     await recordReview(tx, run.id, review, { closes: current });
     await tx.query("update runs set receipt = $2 where id = $1", [run.id, JSON.stringify(receipt)]);
-    // A review that withheld important findings did not finish (recordReview fails it): there is nothing to post.
-    return (await tx.query("select status from runs where id = $1", [run.id])).rows[0]?.status === "done";
+    // A review that withheld important findings did not finish (recordReview fails it): there is nothing to post. An audit posts nothing.
+    const r = (await tx.query("select status, engine, model, effort, partial from runs where id = $1", [run.id])).rows[0];
+    if (r?.status !== "done" || run.number === 0) return undefined;
+    const args = renderPost({ ...run, engine: text(r.engine), model: text(r.model), effort: text(r.effort), partial: typeof r.partial === "string" ? r.partial : null }, review);
+    await tx.query("update runs set post = $2 where id = $1", [run.id, JSON.stringify(args)]);
+    return args;
   });
-  return done ? postTask(run, position) : [];
+  return post && position ? postCall(run.id, post, position) : [];
 }
 
-/** A PR review recorded and waiting for its post: the PR reviewer posts it (an audit posts nothing). */
-const postTask = (run: { id: string; repo: string; number: number; head: string }, position: string): PostTask[] =>
-  run.number === 0
-    ? []
-    : [{
-        position, kind: "create_task", agent: AGENT, markers: [`post:${run.id}`],
-        title: `Post the code review: ${run.repo}#${run.number}`.slice(0, 200),
-        body: `The review run ${run.id} of ${run.repo}#${run.number} at ${run.head} finished and its findings are recorded. Read them with code_review_findings (repo, number and run ${run.id}), post them to the pull request as your handbook says, then record the post with code_review_posted.`,
-      }];
-
 /** `check.finished` (the kernel's, a trigger only): each of this module's runs whose check it names is settled from the kernel's record. */
-export async function onCheckFinished(input: unknown, ctx: HostApi): Promise<(PostTask | CallEffect)[]> {
+export async function onCheckFinished(input: unknown, ctx: HostApi): Promise<(PostCall | CallEffect)[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isMap) : [];
-  const out: (PostTask | CallEffect)[] = [];
+  const out: (PostCall | CallEffect)[] = [];
   for (const e of events) {
     const position = text(e.position);
     const check = isMap(e.body) ? text(e.body.sandbox) : "";
     if (!position || !check) continue;
     const prior = await ctx.db.tx(async (tx) => (await tx.query("select effects from deliveries where position = $1", [position])).rows[0]);
     if (prior) {
-      out.push(...(Array.isArray(prior.effects) ? prior.effects.filter((x): x is PostTask | CallEffect => isMap(x) && (x.kind === "create_task" || x.kind === "call")) : []));
+      out.push(...(Array.isArray(prior.effects) ? prior.effects.filter((x): x is PostCall | CallEffect => isMap(x) && x.kind === "call") : []));
       continue;
     }
-    const r = await ctx.db.tx(async (tx) => (await tx.query("select id, repo, number, head, check_hash, status, posted, receipt from runs where check_id = $1", [check])).rows[0]);
+    const r = await ctx.db.tx(async (tx) => (await tx.query("select id, repo, number, head, check_hash, status, posted, receipt, post from runs where check_id = $1", [check])).rows[0]);
     const run = r ? { id: text(r.id), repo: text(r.repo), number: Number(r.number), head: text(r.head), check, hash: text(r.check_hash) } : undefined;
-    // A run already settled from this check (a delivery replayed after its record) only owes its post task again.
-    const posts = !run ? [] : r?.status === "running" ? await settle(ctx, run, position) : r?.status === "done" && r.posted === "pending" && r.receipt ? postTask(run, position) : [];
+    // A run already settled from this check (a delivery replayed after its record) owes its stored post again: the same call at
+    // the same event, which the write path's key makes one write.
+    const posts = !run ? [] : r?.status === "running" ? await settle(ctx, run, position) : r?.status === "done" && r.posted === "pending" && r.receipt ? postCall(run.id, r.post, position) : [];
     // The head's status follows what the run came to.
     const mine = [...posts, ...(run ? await statusFor(ctx, [run], position) : [])];
     await ctx.db.tx((tx) => tx.query("insert into deliveries (position, effects) values ($1, $2) on conflict do nothing", [position, JSON.stringify(mine)]));
@@ -183,4 +185,51 @@ export async function onCheckFinished(input: unknown, ctx: HostApi): Promise<(Po
   const started = await startQueued(ctx, last);
   out.push(...started.posts, ...(await statusFor(ctx, started.heads, last)));
   return out;
+}
+
+// GitHub refuses a review whose line comment it can't place on the diff (422 "Path/Line could not be resolved") and makes
+// nothing: the review goes once more with every finding in its body. Any other refusal is final, never sent again.
+const UNPLACED = /could not be resolved/i;
+
+/** `call.outcome` (the module's own, for its named calls): a post that landed is posted; one GitHub couldn't place goes again
+ *  with its line comments in the body; anything else is refused with why. Each receipt is handled once. */
+export async function onCallOutcome(input: unknown, ctx: HostApi): Promise<(PostCall | CallEffect)[]> {
+  const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isMap) : [];
+  const out: (PostCall | CallEffect)[] = [];
+  for (const e of events) {
+    const position = text(e.position);
+    const b = isMap(e.body) ? e.body : {};
+    const m = /^post:([A-Za-z0-9_-]{1,64})(:body)?$/.exec(text(b.ref));
+    if (!position || !m?.[1]) continue;
+    const id = m[1], again = m[2] !== undefined;
+    const prior = await ctx.db.tx(async (tx) => (await tx.query("select effects from deliveries where position = $1", [position])).rows[0]);
+    if (prior) {
+      out.push(...(Array.isArray(prior.effects) ? prior.effects.filter((x): x is PostCall | CallEffect => isMap(x) && x.kind === "call") : []));
+      continue;
+    }
+    const mine = await ctx.db.tx(async (tx) => {
+      const r = (await tx.query("select repo, number, head, posted, post from runs where id = $1 for update", [id])).rows[0];
+      if (!r || r.posted !== "pending") return [];
+      const why = text(b.why);
+      const comments = isMap(r.post) && Array.isArray(r.post.comments) ? r.post.comments.filter(isMap) : [];
+      if (b.outcome !== "delivered" && !again && comments.length && UNPLACED.test(why)) return postCall(id, inBody(r.post), position, `post:${id}:body`);
+      await settlePost(tx, id, b.outcome === "delivered" ? "posted" : "refused", b.outcome === "delivered" ? undefined : `GitHub didn't take the review: ${why || text(b.outcome)}`);
+      return [];
+    });
+    const run = await ctx.db.tx(async (tx) => (await tx.query("select repo, number, head from runs where id = $1", [id])).rows[0]);
+    const all = [...mine, ...(run ? await statusFor(ctx, [{ repo: text(run.repo), number: Number(run.number), head: text(run.head) }], position) : [])];
+    await ctx.db.tx((tx) => tx.query("insert into deliveries (position, effects) values ($1, $2) on conflict do nothing", [position, JSON.stringify(all)]));
+    out.push(...all);
+  }
+  return out;
+}
+
+/** A stored post with its line comments moved into the body, each under the place it was meant for. */
+function inBody(post: unknown): unknown {
+  if (!isMap(post)) return post;
+  const comments = Array.isArray(post.comments) ? post.comments.filter(isMap) : [];
+  const moved = comments.map((c) => `\n_At \`${text(c.path).replace(/[`\r\n]/g, "")}:${Number(c.line)}\`:_\n\n${text(c.body)}`);
+  const body = [text(post.body), "", "**Findings GitHub couldn't place on the diff:**", ...moved].join("\n");
+  const rest = Object.fromEntries(Object.entries(post).filter(([k]) => k !== "comments"));
+  return { ...rest, body: body.length > 60_000 ? `${body.slice(0, 59_960)}\n\n…(cut to fit GitHub's limit)` : body };
 }

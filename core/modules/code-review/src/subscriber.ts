@@ -221,7 +221,7 @@ function overtaken(events: Delivered[], e: Delivered): boolean {
   });
 }
 
-export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effect | CallEffect)[]> {
+export async function onPullRequest(input: unknown, ctx: HostApi): Promise<unknown[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered).filter((e) => KINDS.has(e.kind)) : [];
   const cfg = readConfig(await readSetting(ctx, "code_review"));
   const out = await ctx.db.tx(async (tx) => {
@@ -241,8 +241,7 @@ export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effe
     return out;
   });
   const started = await startQueued(ctx, events.at(-1)?.position);
-  out.push(...started.posts, ...(await statusFor(ctx, started.heads, events.at(-1)?.position)));
-  return out;
+  return [...out, ...started.posts, ...(await statusFor(ctx, started.heads, events.at(-1)?.position))];
 }
 
 /** The mandatory opening reviews this open head's tier names that the PR never had: a settings change adds them, and nothing else would queue them before the next push. */
@@ -255,7 +254,7 @@ async function queueOwedOpening(tx: Tx, entry: Entry | undefined, at: { repo: st
   await queueRuns(tx, pr, (await owed(tx, found.cfg, pr, "open")).filter((o) => o.combo.mandatory), "auto");
 }
 
-export async function onHeadChanged(input: unknown, ctx: HostApi): Promise<(Effect | CallEffect)[]> {
+export async function onHeadChanged(input: unknown, ctx: HostApi): Promise<unknown[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events : [];
   const cfg = readConfig(await readSetting(ctx, "code_review"));
   const out = await ctx.db.tx(async (tx) => {
@@ -279,6 +278,5 @@ export async function onHeadChanged(input: unknown, ctx: HostApi): Promise<(Effe
   const last = events.at(-1);
   const position = isMap(last) ? text(last.position) || undefined : undefined;
   const started = await startQueued(ctx, position);
-  out.push(...started.posts, ...(await statusFor(ctx, started.heads, position)));
-  return out;
+  return [...out, ...started.posts, ...(await statusFor(ctx, started.heads, position))];
 }

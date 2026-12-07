@@ -23,7 +23,7 @@ function findingOf(v: unknown): Finding | undefined {
   if (!isMap(v)) return undefined;
   const severity = SEVERITIES.find((s) => s === v.severity);
   const line = int(v.line), end = int(v.end_line);
-  if (!severity || typeof v.id !== "string" || !/^[A-Za-z0-9_-]{6,64}$/.test(v.id) || typeof v.path !== "string" || !v.path || line === undefined) return undefined;
+  if (!severity || typeof v.id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(v.id) || typeof v.path !== "string" || !v.path || line === undefined) return undefined;
   return { id: v.id, severity, path: v.path.slice(0, 500), line, ...(end && end > line ? { end_line: end } : {}), title: text(v.title).slice(0, 200), why: text(v.why), evidence: text(v.evidence), fix_brief: text(v.fix_brief) };
 }
 function anchorOf(v: unknown): Anchor | undefined {

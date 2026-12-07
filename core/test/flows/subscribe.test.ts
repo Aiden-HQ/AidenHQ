@@ -130,6 +130,37 @@ test("a subscriber's call is authorized like an agent's", () =>
     expect(s.sent).toHaveLength(2);
   }));
 
+test("a named call's outcome comes back to its own module once, and an unnamed call files none", () =>
+  run(async (s) => {
+    const bot = await s.w.agent("sub-bot", false, "watcher");
+    await s.w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, $2, 'post', 'write'), ($1, $2, 'nogrant', 'write')", [s.w.ws, CONN]);
+    await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'post')", [s.w.ws, bot, CONN]);
+    s.ref.calls = { as: "sub-bot", tools: { [CONN]: ["post", "nogrant"] } };
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "other", [{ handler: "notes", filter: { connection: "watcher", resource: "*" } }]));
+    const otherSub = z.string().parse((await s.w.q("select id from core.subscriptions where module = 'other'"))[0]?.id);
+    const sub = await s.sub();
+    s.ref.handle = async (events) =>
+      events.flatMap((e) => [
+        { kind: "call", position: e.position, connection: CONN, tool: "post", args: { n: 1 }, ref: "post:r1" },
+        { kind: "call", position: e.position, connection: CONN, tool: "nogrant", args: {}, ref: "post:r2" },
+        { kind: "call", position: e.position, connection: CONN, tool: "post", args: { n: 2 } },
+      ]);
+    await s.post({ id: "o1", owner: true });
+    await drained(s, sub);
+    const receipts = async () => (await s.w.q("select source, body from events.log where kind = 'call.outcome' order by position")).map((r) => ({ source: r.source, ...z.object({ ref: z.string(), outcome: z.string(), why: z.string().optional() }).parse(r.body) }));
+    expect(await receipts()).toEqual([{ source: "watcher", ref: "post:r1", outcome: "delivered" }, { source: "watcher", ref: "post:r2", outcome: "refused", why: expect.stringContaining("not_granted") }]);
+    // A replayed batch sends nothing again and files no second receipt.
+    await s.w.q("update core.subscriptions set position = 0 where id = $1", [sub]);
+    await drained(s, sub);
+    expect(s.sent).toHaveLength(2);
+    expect(await receipts()).toHaveLength(2);
+    // Another module reading the watcher's emitted events never sees its receipts.
+    const seen: string[] = [];
+    s.ref.handle = async (events) => (seen.push(...events.map((e) => e.kind)), []);
+    await drained(s, otherSub);
+    expect(seen).not.toContain("call.outcome");
+  }));
+
 test("poison event is isolated and skipped visibly", () =>
   run(async (s) => {
     const sub = await s.sub();

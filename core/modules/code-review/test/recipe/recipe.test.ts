@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { bound, checklistDiff, dedupe, history, review, unreadDiffs } from "../../recipe/review.ts";
+import { anchorsOf, bound, checklistDiff, dedupe, history, review, rightLines, unreadDiffs } from "../../recipe/review.ts";
 import { guidePaths } from "../../recipe/scope.ts";
 import { factsOf, INSTRUCTIONS, classify, DEFAULT_RULES, matches } from "../../recipe/tiers.ts";
 import { scrub } from "../../recipe/brief.ts";
@@ -398,4 +398,33 @@ test("a rule id in a title does not make two different findings look alike", () 
   const f = (id, title) => ({ id, severity: "important", path: "a.ts", line: 10, title, evidence: "e" });
   const got = dedupe([f("1", "Missing await [R:code.no-any] [R:design.one-way]"), f("2", "Lost update [R:code.no-any] [R:design.one-way]")].map((x, i) => ({ ...x, line: 10 + i * 2, severity: i ? "nit" : "important" })));
   assert.equal(got.length, 2);
+});
+
+test("each important finding is anchored on the PR's diff as GitHub shows it, or left for the post's body", () => {
+  const lines = (n, at = {}) => Array.from({ length: n }, (_, i) => at[i + 1] ?? `line ${i + 1}`).join("\n") + "\n";
+  const { ws, out } = box({
+    base: { "src/a.js": lines(40), "src/same.js": lines(10), "old/name.js": lines(40) },
+    head: { "src/a.js": lines(40, { 20: "changed" }), "src/same.js": lines(10), "new/name.js": lines(40, { 30: "changed" }) },
+  });
+  const h = history(ws, out, spec({ pr: "7" }));
+  const at = (id, path, line, end_line) => ({ id, severity: "important", path, line, ...(end_line ? { end_line } : {}), title: "t", why: "w", evidence: "e", fix_brief: "f" });
+  const got = anchorsOf(h.git, h.base, [
+    at("on-line", "src/a.js", 20),
+    at("in-context", "src/a.js", 18, 22),
+    at("off-hunk", "src/a.js", 2),
+    at("untouched", "src/same.js", 5),
+    at("renamed", "new/name.js", 30),
+    at("not-in-pr", "src/gone.js", 1),
+    { ...at("a-nit", "src/a.js", 20), severity: "nit" },
+  ]);
+  assert.deepEqual(got["on-line"], { line: 20 });
+  assert.deepEqual(got["in-context"], { line: 22, start_line: 18 });
+  // Off the hunk but in a changed file: the nearest diff line, said in its comment.
+  assert.deepEqual(got["off-hunk"], { line: 17, moved: true });
+  // A renamed file is diffed as GitHub shows it (rename followed): only its hunk's lines, not the whole file.
+  assert.deepEqual(got.renamed, { line: 30 });
+  assert.equal(got["untouched"], undefined);
+  assert.equal(got["not-in-pr"], undefined);
+  assert.equal(got["a-nit"], undefined);
+  assert.deepEqual([...rightLines("@@ -1,0 +5 @@\n@@ -9,2 +10,0 @@")], [5]);
 });

@@ -99,20 +99,6 @@ export const codeReviewFindings = async (a: unknown, ctx: HostApi) => {
 
 export const codeReviewGate = gate;
 
-/** A run's state changed: its head's status may too. */
-async function changed(ctx: HostApi, run: string, change: string): Promise<void> {
-  const at = await ctx.db.tx((tx) => runHead(tx, run));
-  if (at && at.number > 0) await announce(ctx, at, `${run}:${change}`);
-}
-
-export const codeReviewPosted = async (a: unknown, ctx: HostApi) => {
-  const run = isMap(a) ? text(a.run) : "";
-  const state = isMap(a) && a.state === "refused" ? "refused" : "posted";
-  const out = await ctx.db.tx(async (tx) => (await settlePost(tx, run, state, isMap(a) ? text(a.why) || undefined : undefined), { run, state }));
-  await changed(ctx, run, state);
-  return out;
-};
-
 /** A finding's outcome changed: the PR's current head's status may too. */
 async function answered(ctx: HostApi, at: { repo: string; number: number; id: string }): Promise<void> {
   const head = await ctx.db.tx((tx) => headOf(tx, at));

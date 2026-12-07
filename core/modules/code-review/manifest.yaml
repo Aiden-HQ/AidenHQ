@@ -2,7 +2,7 @@
 # watched PR's row, risk tier and queued runs in mod_code_review, a review is the `code-review` check (recipe/, copied as it
 # was) the module starts itself through the kernel's `checks.run` and records from the check's verified receipt (src/runs.ts),
 # and the merge rubric (src/rubric.ts, answered by the op `review:gate` and the read tool `code_review_gate`) judges a head from
-# those rows. The PR reviewer posts each recorded review. The other catalog recipes (skills, tools, deepsec, UI scan) are carried
+# those rows. The module posts each recorded review itself, rendered in code (src/post.ts). The other catalog recipes (skills, tools, deepsec, UI scan) are carried
 # in recipe/.
 protocol: 2
 name: code-review
@@ -30,8 +30,6 @@ connections:
         # Whether a PR head may merge: the verdict the merge rule and the aidenhq/review status read.
         - code_review_gate
       write:
-        # A recorded review's post outcome (the PR reviewer's own work).
-        - code_review_posted
         # An agent's answer to an open finding (fixed, disputed, by design, won't fix, with a reason): closes it at once.
         - code_review_resolve
         # Watch or unwatch a repo, or tune one: the one change to settings.code_review. The owner's page only proposes it; an agent's call is saved, held to the setting's writers.
@@ -42,8 +40,6 @@ connections:
         - code_review_audit
       destructive: []
     sends:
-      code_review_posted:
-        none: records where a review was posted in code review's own store; nothing leaves the workspace
       code_review_resolve:
         none: records an answer in code review's own store; the reply on GitHub is a separate signed post
       code_review_configure:
@@ -84,11 +80,12 @@ pages:
 migrations: true
 worker:
   entry: src/worker.ts
-# The subscriber reads a PR's changed files and sets commit statuses as `review-status`, an agent no task is ever filed for: it
-# reads no untrusted text, so nothing a pull request says can reach its grant.
+# The subscriber reads a PR's changed files, sets commit statuses and posts each recorded review as `review-status`, an agent
+# no task is ever filed for: it reads no untrusted text, so nothing a pull request says can reach its grant. A post is the
+# github module's gated `github_pr_review` (its own recheck before sending, no agent and no review), rendered here in code.
 calls:
   as: review-status
-  github: [github_pr_files, github_commit_status]
+  github: [github_pr_files, github_commit_status, github_pr_review]
 # The commit status is written only by this module's own subscriber (the `calls` grant above), never by an agent that reads
 # untrusted pull request text.
 # The module's own event: a head's verdict may have changed, so its aidenhq/review commit status is set again (src/status.ts).
@@ -107,6 +104,12 @@ subscribes:
     filter:
       kind:
         - check.finished
+  # How the module's own post went (the kernel's receipt of its named call): posted, sent again unplaced, or refused.
+  code-review:
+    handler: on_call_outcome
+    filter:
+      kind:
+        - call.outcome
   github:
     handler: on_pull_request
     filter:
@@ -176,17 +179,18 @@ checks:
 agents:
   review-status:
     name: Review status
-    title: Holds the module's own grants on pull request files and commit statuses; no task is ever filed for it.
-    description: The identity the code-review subscriber acts as to read a pull request's changed files and to set the aidenhq/review commit status. It runs no loop and reads no untrusted text.
+    title: Holds the module's own grants on pull request files, commit statuses and review posts; no task is ever filed for it.
+    description: The identity the code-review subscriber acts as to read a pull request's changed files, set the aidenhq/review commit status and post each recorded review (rendered in code). It runs no loop and reads no untrusted text.
     reports_to: chief-of-staff
     connections:
       github:
         - github_pr_files
         - github_commit_status
+        - github_pr_review
   reviewer-manager:
     name: Max
     title: Sets up code review when the owner asks, starts one-off reviews and answers questions on its reviews.
-    description: "Code review's agent: watches repos and sets which combos (engine, model, effort) review them when the owner asks the chief of staff (one reviewed settings change), runs a one-off review of a PR link or a whole repository, posts each review's findings and answers `aiden` questions on its reviews. It never reviews code itself: the review runs in the code-review check's box."
+    description: "Code review's agent: watches repos and sets which combos (engine, model, effort) review them when the owner asks the chief of staff (one reviewed settings change), runs a one-off review of a PR link or a whole repository, and answers `aiden` questions on its reviews (the module posts each review itself). It never reviews code itself: the review runs in the code-review check's box."
     reports_to: chief-of-staff
     teammate:
       job: PR reviewer
@@ -210,13 +214,11 @@ agents:
         - code_review_available
         - code_review_findings
         - code_review_gate
-        - code_review_posted
         - code_review_resolve
         - code_review_audit
       github:
         - github_pr_files
         - github_issue_read
         - github_pr_threads
-        - github_pr_review
         - github_issue_comment
     effort: high

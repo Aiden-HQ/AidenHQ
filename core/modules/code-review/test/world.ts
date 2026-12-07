@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { bindCheckFns } from "../../../src/runtime/index.ts";
 import { checkResult, resultHash, runCheck, signReceipt, verifyReceipt, type CodeHost } from "../../../src/sandbox/index.ts";
+import { append } from "../../../src/events/index.ts";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 import { until } from "../../../test/until.ts";
 
@@ -101,4 +102,22 @@ export async function finishCheck(h: HostWorld, run: string, review: unknown, o:
   const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_check_finished", { events: [{ position: String(position++), kind: "check.finished", body: { sandbox: r.check_id, verdict: receipt.verdict } }] }, 20_000, {});
   if (!("ok" in res)) throw new Error(res.why);
   return res.value;
+}
+
+/** The kernel's receipt of the module's named call (`call.outcome`), appended to the log as the kernel appends it once the
+ *  call's write ends: the post of `run` (or its body-only resend with `body`) delivered, or refused with `why`. The module's own
+ *  subscription takes it from there; this waits until the run's post is settled (posted or refused) or resent. */
+export async function postOutcome(h: HostWorld, run: string, o: { outcome?: "delivered" | "failed" | "refused"; why?: string; body?: boolean } = {}): Promise<void> {
+  const ref = `post:${run}${o.body ? ":body" : ""}`;
+  const before = await resends(h, run);
+  await h.core.store.tx((tx) => append(tx, h.ws, { source: "code-review", sourceId: `sub:test:${position++}:call`, kind: "call.outcome", actor: { kind: "system" }, body: { ref, connection: "github", tool: "github_pr_review", outcome: o.outcome ?? "delivered", ...(o.why ? { why: o.why } : {}) } }));
+  await until(`the post of ${run} to settle`, async () => {
+    const r = (await h.db.owner.pool.query(`select posted from "mod_code-review".runs where id = $1`, [run])).rows[0];
+    return r?.posted !== "pending" || (await resends(h, run)) > before || undefined;
+  }, 20_000);
+}
+
+/** The review posts the module made for `run` through the write path (its stand-in github takes each). */
+export async function resends(h: HostWorld, run: string): Promise<number> {
+  return (await h.core.store.pool.query("select 1 from core.writes where tool = 'github_pr_review' and args->>'body' like $1", [`%aidenhq-review-run: ${run}%`])).rowCount ?? 0;
 }
