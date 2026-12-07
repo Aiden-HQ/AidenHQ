@@ -18,8 +18,9 @@ const isProvider = (id: string): id is ProviderId => PROVIDER_CONNECTIONS.some((
 
 export type SigninRoute = { via: "callback" | "loopback" | "none"; origin?: string; why: string };
 /** A module's declared sign-in, as phase 3a's registry holds it, with its `Route` for the current exposure. */
-/** `groups`: the optional scope groups a Connect may ask for besides the always-asked scopes. */
-export type SigninDecl = { id: string; label: string; callbackPath: string; mode: "redirect" | "device" | "qr" | "none"; offer?: boolean; groups?: string[]; /** A qr sign-in that can also link by a code typed in the vendor's app. */ phone?: boolean; route: SigninRoute };
+/** `groups`: the optional scope groups a Connect may ask for besides the always-asked scopes (`on`: the picker starts it ticked). */
+export type ScopeGroup = { id: string; label: string; scopes: string[]; on: boolean };
+export type SigninDecl = { id: string; label: string; callbackPath: string; mode: "redirect" | "device" | "qr" | "none"; offer?: boolean; groups?: ScopeGroup[]; /** A qr sign-in that can also link by a code typed in the vendor's app. */ phone?: boolean; route: SigninRoute };
 export type ConnectionDecl = {
   name: string;
   module: string;
@@ -74,7 +75,9 @@ type ViewDecl = Partial<Pick<ConnectionDecl, "module" | "signin" | "setup" | "bu
  */
 export function connectionView(s: StatusRow, d: ViewDecl = {}): ConnectionStateView {
   const si = d.signin && d.signin.mode !== "none" ? d.signin : undefined;
-  const reconnect = si ? { action: { kind: "reconnect" as const, label: si.offer ? "Change access" : "Reconnect" } } : {};
+  // A working connection whose service has access to choose (its scope groups) offers "Change access"; one that stopped working says "Reconnect".
+  const reconnect = si ? { action: { kind: "reconnect" as const, label: "Reconnect" } } : {};
+  const change = si ? { action: { kind: "reconnect" as const, label: si.offer || (si.groups?.length ?? 0) > 0 ? "Change access" : "Reconnect" } } : {};
   const setup = d.setup && !d.setup.done ? { action: { kind: "setup" as const, label: "Set up", href: `#/connections/setup/${d.module ?? ""}` } } : {};
   const since = s.lastOkAt ? { since: s.lastOkAt.toISOString() } : {};
   switch (s.status) {
@@ -82,16 +85,17 @@ export function connectionView(s: StatusRow, d: ViewDecl = {}): ConnectionStateV
       return { state: "disabled", label: "Off" };
     case "connected":
       // Connected from the start (it signs in to nothing) but never checked: nothing says it answers yet.
-      if (!s.lastOkAt && !d.builtin) return { state: "unchecked", label: "Not checked yet", ...reconnect };
-      return { state: "connected", label: d.builtin ? "Built in" : "Connected", ...reconnect };
+      if (!s.lastOkAt && !d.builtin) return { state: "unchecked", label: "Not checked yet", ...change };
+      return { state: "connected", label: d.builtin ? "Built in" : "Connected", ...change };
     case "problem":
       return { state: "problem", label: "Not working", ...(s.problem ? { why: s.problem } : {}), ...(s.lastOkAt ? reconnect : {}), ...since };
     case "needs_connect":
       if (!s.lastOkAt) {
         if (setup.action) return { state: "needs_setup", label: "Not set up", ...(d.why ? { why: d.why } : {}), ...setup };
-        return { state: "not_connected", label: "Not connected", ...(d.why ? { why: d.why } : {}), ...(si ? { action: { kind: "connect" as const, label: "Connect" } } : {}) };
+        // A sign-in that stopped fitting before it was ever checked still says why (the app it was made with changed).
+        return { state: "not_connected", label: "Not connected", ...(s.problem ?? d.why ? { why: s.problem ?? d.why } : {}), ...(si ? { action: { kind: "connect" as const, label: "Connect" } } : {}) };
       }
-      return { state: "needs_reconnect", label: "Needs reconnecting", why: "The sign-in stopped working.", ...(si ? reconnect : setup), ...since };
+      return { state: "needs_reconnect", label: "Needs reconnecting", why: s.problem ?? "The sign-in stopped working.", ...(si ? reconnect : setup), ...since };
     default: {
       const never: never = s.status;
       return never;
@@ -166,11 +170,36 @@ export function connectionStatusPort(store: Store, settings: Pick<Settings, "rea
   };
 }
 
+/**
+ * A module's setup flows as a person reads them for the host they are on: the markers in each step's text filled with the
+ * address its sign-in returns to (`{redirect_url}`) and how the tab comes back (`{callback_note}`). The Board's setup page and
+ * the chief of staff's chat walk-through read the same answer.
+ */
+export async function setupGuide(
+  d: { flows(module: string): z.infer<typeof ConnectionSetupFlows>["flows"] | undefined; connection(module: string): string | undefined; status?(connection: string, host: string): Promise<unknown> },
+  module: string,
+  host: string,
+): Promise<z.infer<typeof ConnectionSetupFlows> | undefined> {
+  const f = d.flows(module);
+  if (!f) return undefined;
+  // The address its sign-in returns to: the answer Connect itself acts on, for the host this page was opened by.
+  const connection = d.connection(module);
+  const st = connection && d.status ? SigninAnswer.safeParse(await d.status(connection, host)) : undefined;
+  const si = st?.success ? st.data.signin : undefined;
+  const redirect: z.infer<typeof ConnectionSetupFlows>["redirect"] = si?.redirect && si.via === "callback" ? { url: si.redirect, via: "callback" } : si?.redirect && si.via === "loopback" ? { url: si.redirect, via: "loopback" } : undefined;
+  // A browser already on the loopback address lands back on the board whichever way the sign-in returns.
+  const here = redirect?.via === "callback" || /^(?:localhost|127\.0\.0\.1)(?::\d+)?$/.test(host);
+  // Connect refuses from an address its client can't return to: the steps say so, with the reason, instead of describing a callback that can't happen.
+  const note = si?.via === "none" ? `Connect won't start from this address (${si.why ?? "its client can't return here"}): open the board at its own address and press Connect there.` : here ? SIGNIN_RETURNS_TO_BOARD : SIGNIN_LOOPBACK_PAGE;
+  const fill = (t: string) => t.split("{redirect_url}").join(redirect?.url ?? "the address its sign-in returns to").split("{callback_note}").join(note);
+  return { module, ...(redirect ? { redirect } : {}), flows: f.map((w) => ({ ...w, steps: w.steps.map((x) => (x.text ? { ...x, text: fill(x.text) } : x)) })) };
+}
+
 export type ConnectionDeps = {
   store: Store;
   settings: Pick<Settings, "read" | "checkSecret" | "ownerSave">;
   /** 3a's sign-in for the module host's workspace; absent (no module host), a module connection refuses `not_wired`. */
-  signin?: Pick<Signin, "start" | "callback" | "check" | "device" | "status" | "disconnect" | "pairStatus" | "submit" | "cancel">;
+  signin?: Pick<Signin, "start" | "callback" | "check" | "device" | "status" | "disconnect" | "pairStatus" | "submit" | "cancel" | "access">;
   /** Code pairing for an attesting connection (the module host's). */
   pairing?: Pairing;
   connections: ConnectionsPort;
@@ -225,21 +254,26 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     return out;
   }
 
-  const tile = (j: Joined & { bulk: boolean }, users: Map<string, ConnectionTile["usedBy"]>): ConnectionTile => {
+  const tile = (j: Joined & { bulk: boolean }, users: Map<string, ConnectionTile["usedBy"]>, access: Map<string, { readOnly: boolean; granted?: Record<string, string[]>; defaultAccount?: string }>): ConnectionTile => {
     const decl = j.decl;
     const view = connectionView({ status: j.row.status, problem: j.row.problem, lastOkAt: j.row.last_ok_at }, decl ?? {});
+    const held = access.get(j.name);
+    // With the organisation's read-only app in place there is no access to change: it is a plain Reconnect. A grant that records its scopes starts the picker from them.
+    const shown = held?.readOnly && view.action?.label === "Change access" ? { ...view, action: { ...view.action, label: "Reconnect" } } : view;
+    const start = held?.defaultAccount ? held.granted?.[held.defaultAccount] : undefined;
+    const groups = (decl?.signin?.groups ?? []).map((g) => (start ? { ...g, on: start.includes(g.id) } : g));
     return {
       name: j.name,
       module: decl?.module ?? "",
       title: decl?.title ?? j.name,
       kind: decl?.kind ?? "connection",
-      view,
+      view: shown,
       account: j.row.account,
       lines: j.row.lines,
       accounts: j.row.accounts,
       connectedAt: j.row.connected_at?.toISOString() ?? null,
       lastOkAt: j.row.last_ok_at?.toISOString() ?? null,
-      signin: decl?.signin ? { id: decl.signin.id, mode: decl.signin.mode, offer: decl.signin.offer ?? false, phone: decl.signin.phone ?? false, groups: decl.signin.groups ?? [], many: decl.many === true } : null,
+      signin: decl?.signin ? { id: decl.signin.id, mode: decl.signin.mode, offer: decl.signin.offer ?? false, phone: decl.signin.phone ?? false, groups, granted: held?.granted ?? {}, readOnly: held?.readOnly === true, many: decl.many === true } : null,
       setup: decl?.setup ?? null,
       bulkIngest: j.bulk,
       usedBy: users.get(j.name) ?? [],
@@ -259,16 +293,18 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const defs = new Map((await (d.added?.list() ?? Promise.resolve([]))).map((r) => [r.name, r]));
       const mine = rows.filter((j) => !isProvider(j.name) && listed(j.decl, j.row.status));
       const active = await activeProvider(d.settings, ctx.ws);
+      // What Connect may ask each connection that has scope groups: whether an organisation's read-only app refuses them, and which its grant holds.
+      const access = new Map(await Promise.all(mine.filter((j) => j.decl?.signin?.groups?.length).map(async (j) => [j.name, (await d.signin?.access(j.name)) ?? { readOnly: false }] as const)));
       const [chosen, email] = await d.settings.read(ctx.ws, [ORGANISATION, { kind: "setting", key: "owner_email" }]);
       const orgs = d.connections.organisations?.(ctx.ws) ?? [];
       const picked = z.string().catch("").parse(chosen?.value);
       const domain = z.string().catch("").parse(email?.value).split("@")[1]?.toLowerCase() ?? "";
       return {
-        tiles: mine.filter((j) => !j.decl?.added).map((j) => tile(j, users)),
+        tiles: mine.filter((j) => !j.decl?.added).map((j) => tile(j, users, access)),
         added: mine.flatMap((j) => {
           const r = defs.get(j.name);
           if (!j.decl?.added || !r) return [];
-          return [{ ...tile(j, users), title: r.label || j.name, def: { label: r.label, kind: r.kind, url: r.url, auth: r.auth, tools: r.tools, guide: r.guide ?? null, reviewAll: r.reviewAll === true, testPath: r.testPath ?? null, revision: r.revision } }];
+          return [{ ...tile(j, users, access), title: r.label || j.name, def: { label: r.label, kind: r.kind, url: r.url, auth: r.auth, tools: r.tools, guide: r.guide ?? null, reviewAll: r.reviewAll === true, testPath: r.testPath ?? null, revision: r.revision } }];
         }),
         organisations: orgs.map((o) => ({ id: o.id, name: o.name, domains: o.domains, connections: [...new Set(o.clients.map((c) => c.module))] })),
         organisation: {
@@ -445,21 +481,8 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     async handle(ctx) {
       if (!d.setup) return notWired("setup");
       const module = ctx.params.module ?? "";
-      const f = d.setup.flows(ctx.ws, module);
-      if (!f) return refuse("unknown_module", `no module ${module} with a setup`);
-      // The address its sign-in returns to: the answer Connect itself acts on, for the host this page was opened by.
-      const host = new URL(ctx.req.url).host;
-      const connection = decls(ctx.ws).find((c) => c.module === module && c.signin)?.name;
-      const st = connection && d.signin ? SigninAnswer.safeParse(await d.signin.status(connection, host)) : undefined;
-      const si = st?.success ? st.data.signin : undefined;
-      const redirect = si?.redirect && (si.via === "callback" || si.via === "loopback") ? { url: si.redirect, via: si.via } : undefined;
-      // A browser already on the loopback address lands back on the board whichever way the sign-in returns.
-      const here = redirect?.via === "callback" || /^(?:localhost|127\.0\.0\.1)(?::\d+)?$/.test(host);
-      // Connect refuses from an address its client can't return to: the steps say so, with the reason, instead of describing a callback that can't happen.
-      const note = si?.via === "none" ? `Connect won't start from this address (${si.why ?? "its client can't return here"}): open the board at its own address and press Connect there.` : here ? SIGNIN_RETURNS_TO_BOARD : SIGNIN_LOOPBACK_PAGE;
-      const fill = (t: string) => t.split("{redirect_url}").join(redirect?.url ?? "the address its sign-in returns to").split("{callback_note}").join(note);
-      const flows = f.map((w) => ({ ...w, steps: w.steps.map((x) => (x.text ? { ...x, text: fill(x.text) } : x)) }));
-      return { module, ...(redirect ? { redirect } : {}), flows };
+      const g = await setupGuide({ flows: (m) => d.setup?.flows(ctx.ws, m), connection: (m) => decls(ctx.ws).find((c) => c.module === m && c.signin)?.name, ...(d.signin ? { status: d.signin.status } : {}) }, module, new URL(ctx.req.url).host);
+      return g ?? refuse("unknown_module", `no module ${module} with a setup`);
     },
   });
 

@@ -38,7 +38,7 @@ Part of the modules' `AGENTS.md` (building a module). Read this before changing 
     (`kernel/src/relay.ts`);
   - a summoned task: `conversation_reply` only. Its final message is a run note on the task and never reaches the owner's
     own channel;
-  - a routine, heartbeat or delegated task: a report on its task. The owner hears of it only through `notify`;
+  - a routine or delegated task: a report on its task. The owner hears of it only through `notify`;
   - a fast-lane chat: the lane's reply on the agent's chat task, or `chat_send` from a background run.
 
   A run with nothing to say ends with exactly `NO_REPLY` as its whole final message. Empty messages are never sent

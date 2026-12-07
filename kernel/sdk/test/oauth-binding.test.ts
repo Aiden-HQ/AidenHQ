@@ -11,8 +11,8 @@ const MCP = "https://mcp.acme.example/mcp";
 const REDIRECT = "http://localhost:3121/acme/callback";
 
 /** A vendor whose metadata a test may bend: PRM at the MCP origin, AS metadata and a token endpoint on auth.acme.example.
- *  `failFirst` makes the next N token calls answer 502 before a token; `alwaysDown` answers every token call 502; `failThenRefuse` makes the first 502 and then invalid_grant. */
-function vendor(bend: { issuer?: string | null; authorize?: string; resource?: string; refresh?: Record<string, unknown>; begin?: { failFirst?: number; alwaysDown?: boolean; failThenRefuse?: boolean } } = {}) {
+ *  `failFirst` makes the next N token calls answer 502 before a token; `alwaysDown` answers every token call 502; `failThenRefuse` makes the first 502 and then invalid_grant; `rateLimit` answers 429. */
+function vendor(bend: { issuer?: string | null; authorize?: string; resource?: string; refresh?: Record<string, unknown>; begin?: { failFirst?: number; alwaysDown?: boolean; failThenRefuse?: boolean; rateLimit?: boolean } } = {}) {
   let failing = bend.begin?.failFirst ?? 0;
   let refuse = bend.begin?.failThenRefuse ?? false;
   return (async (url: string) => {
@@ -22,6 +22,7 @@ function vendor(bend: { issuer?: string | null; authorize?: string; resource?: s
       return Response.json({ ...(bend.issuer === null ? {} : { issuer: bend.issuer ?? "https://auth.acme.example" }), authorization_endpoint: bend.authorize ?? "https://auth.acme.example/authorize", token_endpoint: "https://auth.acme.example/token", registration_endpoint: "https://auth.acme.example/register", scopes_supported: ["read"] });
     if (url === "https://auth.acme.example/register") return Response.json({ client_id: "c-1" });
     if (url === "https://auth.acme.example/token") {
+      if (bend.begin?.rateLimit) return new Response("slow down", { status: 429 });
       if (bend.begin?.alwaysDown) return new Response("bad gateway", { status: 502 });
       if (refuse) {
         refuse = false;
@@ -54,6 +55,20 @@ describe("oauth binding", () => {
     const unavailable = oauth({ name: "Acme", mcpUrl: MCP, stateDir: down, fetchImpl: vendor({ begin: { alwaysDown: true } }), wait: async () => {} });
     await expect(unavailable.headers()).rejects.toThrow("Acme is unavailable: its token endpoint answered 502 after 3 tries");
     expect(unavailable.status().state).not.toBe("expired");
+  });
+
+  it("a 429 is one attempt and never marks the sign-in expired", async () => {
+    const dir = tmp();
+    writeFileSync(join(dir, "token.json"), JSON.stringify({ access_token: "old", refresh_token: "rt-1", expires_at: Date.now() - 1, client_id: "c-1", token_endpoint: "https://auth.acme.example/token", endpoint: MCP, resource: MCP }));
+    let calls = 0;
+    const counts = ((url: string, init?: RequestInit) => {
+      if (url === "https://auth.acme.example/token") calls += 1;
+      return vendor({ begin: { rateLimit: true } })(url as never, init as never);
+    }) as unknown as typeof fetch;
+    const limited = oauth({ name: "Acme", mcpUrl: MCP, stateDir: dir, fetchImpl: counts, wait: async () => {} });
+    await expect(limited.headers()).rejects.toThrow("429");
+    expect(calls).toBe(1);
+    expect(limited.status().state).not.toBe("expired");
   });
 
   it("a refusal after an ambiguous 502 is not an expiry", async () => {

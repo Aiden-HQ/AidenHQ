@@ -112,7 +112,8 @@ const pastedSecret = (c: Connection): string | undefined => {
  * token the kernel holds) is `internal`: no tile while it works, and one when it has a problem.
  */
 export function declsOf(modules: Iterable<{ name: string; manifest: Manifest }>, board: URL | undefined): ConnectionDecl[] {
-  return [...modules].flatMap((m) =>
+  const mods = [...modules];
+  return mods.flatMap((m) =>
     Object.entries(m.manifest.connections ?? {}).map(([name, c]): ConnectionDecl => {
       const added = m.name === ADDED_MODULE;
       const base = { name, module: m.name, title: c.title ?? m.manifest.title, kind: "connection" as const, ...(c.accounts === "many" ? { many: true } : {}), ...(added ? { added: true } : {}) };
@@ -129,7 +130,10 @@ export function declsOf(modules: Iterable<{ name: string; manifest: Manifest }>,
       const redirect = s.route.https_only ? "https" : s.route.loopback_only ? "loopback" : oauth?.register === "dynamic" ? "register" : "preregistered";
       const route = resolveRoute({ redirect, ...(s.route.named_host ? { namedHost: true } : {}), ...(board ? { board } : {}), host: board?.host ?? "", signedBefore: false, ...(s.route.also_loopback ? { alsoLoopback: true } : {}) });
       const mode = adapter ? "qr" : oauth?.device ? "device" : oauth ? "redirect" : "none";
-      const groups = Object.keys(oauth?.scopes.optional ?? {});
+      const optional = oauth?.scopes.optional ?? {};
+      // Ticked to start: the module's recommended groups, and a group named for a loaded module that requires this one (github's `ci` while the ci module runs its runners).
+      const wanted = (id: string) => oauth?.scopes.recommended?.includes(id) === true || mods.some((x) => x.name === id && x.manifest.requires?.includes(m.name) === true);
+      const groups = Object.entries(optional).map(([id, scopes]) => ({ id, label: oauth?.scopes.labels?.[id] ?? id, scopes, on: wanted(id) }));
       return { ...base, why: s.missing, signin: { id: s.id, label: s.label, callbackPath: s.callback_path ?? `/${s.id}/callback`, mode, ...(s.phone ? { phone: true } : {}), ...(groups.length ? { groups } : {}), route } };
     }),
   );
@@ -146,14 +150,16 @@ function scopesOf(manifest: Manifest | undefined): string {
   });
   return [...new Set(asked)].map((x) => `\`${x}\``).join("\n   ");
 }
+/** A module's setup flows with each step's `{scopes}` filled: what the Board's setup page and the chief of staff's chat read. */
+export function setupFlows(m: ModuleHost, module: string): ReturnType<SetupPort["flows"]> {
+  const loaded = m.registry.modules.get(module);
+  return loaded?.manifest.setup_flows?.map((f) => ({ id: f.id, label: f.label, steps: f.steps.map((s) => ({ id: s.id, kind: s.kind, ...(s.title ? { title: s.title } : {}), ...(s.text ? { text: s.text.split("{scopes}").join(scopesOf(loaded.manifest)) } : {}), ...(s.secret ? { secret: s.secret } : {}), ...(s.values ? { values: s.values } : {}) })) }));
+}
 function setupPort(m: ModuleHost, settings: Settings, writes: Pick<Writes, "ownerWrite">): SetupPort {
   const module_ = (module: string) => m.registry.modules.get(module);
   const flowsOf = (module: string) => module_(module)?.manifest.setup_flows;
   return {
-    flows(_ws, module) {
-      const m = module_(module);
-      return flowsOf(module)?.map((f) => ({ id: f.id, label: f.label, steps: f.steps.map((s) => ({ id: s.id, kind: s.kind, ...(s.title ? { title: s.title } : {}), ...(s.text ? { text: s.text.split("{scopes}").join(scopesOf(m?.manifest)) } : {}), ...(s.secret ? { secret: s.secret } : {}), ...(s.values ? { values: s.values } : {}) })) }));
-    },
+    flows: (_ws, module) => setupFlows(m, module),
     async run(ws, module, flow, step, input, press) {
       const s = flowsOf(module)?.find((f) => f.id === flow)?.steps.find((x) => x.id === step);
       if (!s) return refuse("not_found", `${module} has no setup step ${flow}.${step}`);

@@ -84,8 +84,9 @@ test("a refusal after an ambiguous 502 is not a dead grant: it throws, and the s
   v.cfg.revoked = true;
   const got = await attempt();
   // Not `{ refused }`: a single-use refresh token may have rotated on the attempt that 502'd, so this is not proof.
+  // It reads as the vendor being unavailable, so the store passes it on and never lapses the sign-in.
   expect("refused" in (got as object)).toBe(false);
-  expect(got).toBeInstanceOf(SignInError);
+  expect(got).toBeInstanceOf(SignInUnavailable);
   expect(v.stats.refresh).toBe(2);
   // The grant is still refreshable, and a token that has not run out keeps serving.
   expect(canRefresh(token)).toBe(true);
@@ -108,9 +109,9 @@ test("a refusal after an ambiguous 502 is not a dead grant: it throws, and the s
   at200.cfg.revoked = true;
   const got200 = await attempt200();
   expect("refused" in (got200 as object)).toBe(false);
-  expect(got200).toBeInstanceOf(SignInError);
+  expect(got200).toBeInstanceOf(SignInUnavailable);
   expect(at200.stats.refresh).toBe(2);
-  // Not yet run out: the refusal after the retry leaves the stored token serving, and nothing lapses it.
+  // Not yet run out: the ambiguous refusal leaves the stored token serving, and nothing lapses it.
   store_token(Date.now() + 30_000);
   expect(await creds.get("lightdash")).toMatchObject({ value: issued.access_token });
   expect(vendor.stats.refresh).toBe(2);

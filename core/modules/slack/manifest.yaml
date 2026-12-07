@@ -50,16 +50,24 @@ connections:
               - lists:read
               - reactions:read
             optional:
-              write:
+              post:
                 - chat:write
-                - reactions:write
-                - channels:write
-                - groups:write
                 - im:write
                 - mpim:write
+              react:
+                - reactions:write
+              channels:
+                - channels:write
+                - groups:write
+              files:
                 - files:write
                 - canvases:write
                 - lists:write
+            labels:
+              post: Post and reply as you, in channels and direct messages (add its scopes to your Slack app first)
+              react: Add reactions as you (add its scope to your Slack app first)
+              channels: Create and change channels as you (add its scopes to your Slack app first)
+              files: Upload files, write canvases and lists as you (add its scopes to your Slack app first)
           resource: false
           endpoints:
             authorize: https://slack.com/oauth/v2_user/authorize
@@ -447,7 +455,7 @@ setup_flows:
         kind: wait
         title: Allow the app
         text: |
-          Press **Connect** on the Slack connection (Settings, Connections): Slack asks you to allow the app, and a workspace admin may need to approve it. Connect starts with the recommended reads: agents see only what you can see.
+          Press **Connect** on the Slack connection (Settings, Connections): Slack asks you to allow the app, and a workspace admin may need to approve it. Connect asks for what you tick: reading what you can see is always on. To let agents act as you too, add the **User Token Scopes** you want under **OAuth & Permissions** in your Slack app (`chat:write`, `reactions:write`, `channels:write`, `groups:write`, `im:write`, `mpim:write`, `files:write`, `canvases:write`, `lists:write`; every one an agent writes goes through the write gates), then use **Change access** on the Slack connection (Settings, Connections) and tick them.
   - id: slack-app-update
     label: Update the Slack app
     steps:

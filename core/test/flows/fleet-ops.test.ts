@@ -220,6 +220,67 @@ test("fleet_status names a routine whose schedule stopped, a paused routine, an 
   expect(await w.tx((x) => agentReview(x.tx, x.ws, "nobody", async () => ""))).toBeUndefined();
 }, 60_000);
 
+test("fleet_status names a scope whose last two finished passes read fewer records than the source held, with its latest pass and the writer's words", async () => {
+  w = await world();
+  const worldNow = w;
+  let n = 0;
+  // One ingest-log row for `scope` finished `hoursAgo` hours back: a finished pass reading `fetched` of `total`, a cut pass (`finished: false`), a failure or a marker.
+  const run = (scope: string, hoursAgo: number, o: { total?: number; fetched?: number; finished?: boolean; error?: string; detail?: string; status?: "gap" | "retired" } = {}) =>
+    worldNow.db.owner.pool.query(
+      `insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, error, status, total, fetched, finished, detail)
+       values ($1, 'github', $2, now() - ($3::numeric * interval '1 hour') - interval '1 minute', now() - ($3::numeric * interval '1 hour'), 0, $4, $5, $6, $7, $8, $9)`,
+      [worldNow.ws, scope, hoursAgo + n++ * 0.001, o.error ?? null, o.status ?? null, o.error ? null : (o.total ?? null), o.error ? null : (o.fetched ?? null), o.status ? null : (o.finished ?? (o.error ? null : true)), o.detail ?? null],
+    );
+  // Both of its last two finished passes were short.
+  await run("o/short", 30, { total: 10, fetched: 8 });
+  await run("o/short", 20, { total: 10, fetched: 9 });
+  // Complete passes, one short pass among them, a single short pass: none is a shortfall over two passes.
+  await run("o/whole", 30, { total: 10, fetched: 10 });
+  await run("o/whole", 20, { total: 10, fetched: 10 });
+  await run("o/mixed", 30, { total: 10, fetched: 8 });
+  await run("o/mixed", 20, { total: 10, fetched: 10 });
+  await run("o/once", 20, { total: 10, fetched: 8 });
+  // An unfinished pass between two short finished ones is not one of the two compared; a gap marker is no pass at all.
+  await run("o/between", 30, { total: 10, fetched: 8 });
+  await run("o/between", 25, { total: 10, fetched: 10, finished: false });
+  await run("o/between", 20, { total: 10, fetched: 8 });
+  await run("o/between", 1, { status: "gap", detail: "feed gap" });
+  // Short twice, and the latest pass ended with more to read (a walk under way): the row says so, with the writer's words when it gave any.
+  await run("o/cut", 30, { total: 558, fetched: 520 });
+  await run("o/cut", 20, { total: 558, fetched: 540 });
+  await run("o/cut", 3, { total: 558, fetched: 558, finished: false, detail: "the rate reserve ended this pass" });
+  // Its latest pass failed: the failure is what it reads as, not a cut.
+  await run("o/failed", 30, { total: 10, fetched: 8 });
+  await run("o/failed", 20, { total: 10, fetched: 8 });
+  await run("o/failed", 3, { error: "credentials were rejected" });
+  // A walk under way for over a week with no finished pass in it and nothing counted: more to read is not a shortfall.
+  await run("o/never", 2, { total: 558, fetched: 558, finished: false, detail: "a releases batch was refused" });
+  // Retired after short passes, and one re-added since whose pass is whole: neither is listed.
+  await run("o/retired", 30, { total: 10, fetched: 8 });
+  await run("o/retired", 20, { total: 10, fetched: 8 });
+  await run("o/retired", 10, { status: "retired" });
+  await run("o/readded", 30, { total: 10, fetched: 8 });
+  await run("o/readded", 20, { total: 10, fetched: 8 });
+  await run("o/readded", 10, { status: "retired" });
+  await run("o/readded", 2, { total: 10, fetched: 10 });
+  // One short pass and one that measured only the total (no fetched count): one measured shortfall is not two.
+  await run("o/unmeasured", 30, { total: 10, fetched: 8 });
+  await run("o/unmeasured", 20, { total: 10 });
+  // Two old shortfalls and a newer finished pass that measured nothing: the last two finished passes are not both short.
+  await run("o/newer", 40, { total: 10, fetched: 8 });
+  await run("o/newer", 30, { total: 10, fetched: 8 });
+  await run("o/newer", 20, {});
+  // A writer that never records completion (no finished marker, no total) is in neither list.
+  await run("o/silent", 3);
+  await worldNow.db.owner.pool.query("update src_meta.ingest_run set finished = null where workspace_id = $1 and scope = 'o/silent'", [worldNow.ws]);
+  const s = await worldNow.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
+  expect(s.incomplete_sources.items.map((r) => r.scope)).toEqual(["o/between", "o/cut", "o/failed", "o/short"]);
+  const by = (scope: string) => s.incomplete_sources.items.find((r) => r.scope === scope);
+  expect(by("o/short")).toMatchObject({ short: true, total: 10, fetched: 9, latest_finished: true, detail: null });
+  expect(by("o/cut")).toMatchObject({ short: true, total: 558, fetched: 540, latest_finished: false, detail: "the rate reserve ended this pass" });
+  expect(by("o/failed")).toMatchObject({ short: true, latest_error: "credentials were rejected" });
+}, 60_000);
+
 test("the settler pauses a failing routine with change_settings from what fleet_status names, and its loop reaches the settings tools", async () => {
   const sw = await settingsWorld();
   try {

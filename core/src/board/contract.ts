@@ -701,6 +701,8 @@ export const ConnectionStateView = z.object({ state: ConnState, label: z.string(
 export type ConnectionStateView = z.infer<typeof ConnectionStateView>;
 const ConnLine = z.object({ label: z.string(), value: z.string(), time: z.string().optional(), state: z.enum(["ok", "warn", "error"]), hint: z.string().optional() });
 const ConnAccount = z.object({ id: z.string(), label: z.string(), detail: z.string().optional(), state: z.enum(["ok", "expired", "unknown"]), primary: z.boolean().optional() });
+/** An optional scope group Connect may ask for: its words, the vendor scopes it adds, and whether the picker starts it ticked. */
+const ScopeGroupView = z.object({ id: z.string(), label: z.string(), scopes: z.array(z.string()), on: z.boolean() });
 export const ConnectionTile = z.object({
   name: z.string(),
   module: z.string(),
@@ -712,8 +714,8 @@ export const ConnectionTile = z.object({
   accounts: z.array(ConnAccount).nullable(),
   connectedAt: z.string().nullable(),
   lastOkAt: z.string().nullable(),
-  /** `groups`: optional scope groups Connect may ask for; `many`: Connect may name another account to add. */
-  signin: z.object({ id: z.string(), mode: z.enum(["redirect", "device", "qr", "none"]), offer: z.boolean(), phone: z.boolean(), groups: z.array(z.string()), many: z.boolean() }).nullable(),
+  /** `groups`: optional scope groups Connect may ask for (`granted`: per account, the groups its grant holds, where it records them; `readOnly`: the organisation's read-only app is the client, so none is asked); `many`: Connect may name another account to add. */
+  signin: z.object({ id: z.string(), mode: z.enum(["redirect", "device", "qr", "none"]), offer: z.boolean(), phone: z.boolean(), groups: z.array(ScopeGroupView), granted: z.record(z.string(), z.array(z.string())), readOnly: z.boolean(), many: z.boolean() }).nullable(),
   setup: z.object({ flow: z.string(), done: z.boolean() }).nullable(),
   /** The "Ingest everything" toggle (phase 4 reads it). */
   bulkIngest: z.boolean(),

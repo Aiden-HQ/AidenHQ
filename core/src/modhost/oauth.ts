@@ -27,7 +27,10 @@ const MAX_BYTES = 1024 * 1024;
 // A refresh the vendor can't answer (its token endpoint is having an outage) is tried again after these waits, 3 tries in all.
 // One budget for the whole sequence, so a hanging endpoint costs one timeout, not one per try.
 const REFRESH_RETRY_MS = [300, 900];
-const REFRESH_BUDGET_MS = 15_000;
+// The whole retry sequence, kept under the callers' 20 s ceiling while leaving the first try room for a slow answer.
+const REFRESH_BUDGET_MS = 18_000;
+// Each attempt keeps a floor for the ones after it, so a hung first request still leaves a retry time to answer.
+const REFRESH_ATTEMPT_MIN_MS = 1_500;
 const UNAVAILABLE = new Set([502, 503, 504]);
 
 // The token file (`connections/<connection>/<account>.json`): the pair, and what it is bound to. A refresh answer
@@ -302,8 +305,9 @@ export async function refresh(d: OAuthNet, t: StoredToken, tokenIn?: "authed_use
     for (let tries = 1; ; tries++) {
       // One budget for the whole sequence: each attempt may use what is left after the waits still owed, so a slow but
       // live answer is kept while a hanging endpoint ends in ~15 s rather than 15 s per try.
+      const future = REFRESH_RETRY_MS.length - tries;
       const waitsLeft = REFRESH_RETRY_MS.slice(tries - 1).reduce((sum, ms) => sum + ms, 0);
-      const left = Math.floor(deadline - Date.now() - waitsLeft);
+      const left = Math.floor(deadline - Date.now() - waitsLeft - REFRESH_ATTEMPT_MIN_MS * future);
       if (left <= 0) throw unanswered(tries - 1);
       const r = await tokenRequest(d, t.token_endpoint, form, Math.max(1, Math.min(TIMEOUT_MS, left))).catch(() => undefined);
       if (r && r.status !== 0 && !UNAVAILABLE.has(r.status)) return { ...r, tried: tries };
@@ -315,7 +319,7 @@ export async function refresh(d: OAuthNet, t: StoredToken, tokenIn?: "authed_use
   const r = await answered();
   // A 4xx after an ambiguous attempt is only reported as a refusal when the current token still works: a rotated token's
   // refusal says nothing about the grant, so the caller keeps the token it has and the sign-in is not lapsed.
-  if (r.status >= 400 && r.status < 500 && r.tried > 1) throw new SignInError(`the token endpoint refused after a retry: ${r.body ? refusal(r.status, r.body) ?? `it answered ${r.status}` : `it answered ${r.status}`}`);
+  if (r.status >= 400 && r.status < 500 && r.tried > 1) throw new SignInUnavailable(`${vendor} is unavailable: its token endpoint refused after a retry (${r.body ? refusal(r.status, r.body) ?? `it answered ${r.status}` : `it answered ${r.status}`})`);
   // A 5xx or a rate limit may pass: neither says the grant was revoked.
   if (r.status >= 500 || r.status === 429) throw new SignInError(`the token endpoint answered ${r.status}`);
   // Any other non-2xx (a 4xx refusal, a 3xx redirect never followed) is the vendor saying no: the owner must connect again.
@@ -327,7 +331,7 @@ export async function refresh(d: OAuthNet, t: StoredToken, tokenIn?: "authed_use
   // ambiguous retry it is not proof the grant is dead, for the same reason as the 4xx above.
   if (r.body && typeof r.body.error === "string") {
     const said = `${r.body.error}${typeof r.body.error_description === "string" ? `: ${r.body.error_description}` : ""}`.slice(0, 200);
-    if (r.tried > 1) throw new SignInError(`the token endpoint refused after a retry: ${said}`);
+    if (r.tried > 1) throw new SignInUnavailable(`${vendor} is unavailable: its token endpoint refused after a retry (${said})`);
     return { refused: said };
   }
   // Otherwise a 2xx answer is read as the pre-SDK code read it: a bad body throws so the sign-in is kept and retried.

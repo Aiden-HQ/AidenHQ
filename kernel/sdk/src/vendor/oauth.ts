@@ -173,7 +173,9 @@ interface Endpoints {
 const LOOPBACK = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/[\w/-]*$/;
 const VENDOR_DOWN = new Set([502, 503, 504]);
 const RETRY_WAITS = [300, 900];
-const RETRY_BUDGET_MS = 15_000;
+// The whole sequence, under the legacy Board's 20 s check ceiling; the first try keeps room for a slow answer.
+const RETRY_BUDGET_MS = 18_000;
+const RETRY_ATTEMPT_MIN_MS = 1_500;
 export function redirectAllowed(redirectUri: string, boardUrl = process.env.BOARD_URL ?? ""): boolean {
   if (LOOPBACK.test(redirectUri)) return true;
   const board = URL.canParse(boardUrl) ? new URL(boardUrl) : undefined;
@@ -346,8 +348,9 @@ export function oauth(o: OAuthOptions): Auth {
       for (let tries = 1; ; tries++) {
         // One budget for the whole sequence: each attempt may use what is left after the waits still owed, so a slow
         // but live answer is kept while a hung endpoint ends in ~15 s rather than 15 s per try.
+        const future = RETRY_WAITS.length - tries;
         const waitsLeft = RETRY_WAITS.slice(tries - 1).reduce((sum, ms) => sum + ms, 0);
-        const left = Math.floor(deadline - Date.now() - waitsLeft);
+        const left = Math.floor(deadline - Date.now() - waitsLeft - RETRY_ATTEMPT_MIN_MS * future);
         if (left <= 0) throw unanswered(tries - 1);
         const r = await fetchImpl(endpoint, { method: "POST", body, redirect: "error", headers: { accept: "application/json" }, signal: AbortSignal.timeout(Math.max(1, left)) }).catch(() => undefined);
         if (r && !VENDOR_DOWN.has(r.status)) return { res: r, tried: tries };
@@ -367,7 +370,8 @@ export function oauth(o: OAuthOptions): Auth {
       // A refusal (invalid_grant) needs the owner; a 5xx is the vendor's and may pass. A refused refresh on a token the vendor still answers (rotated refresh token reused after a restart) is not an expiry, and one after an ambiguous retry proves nothing about the grant.
       // A refusal after an ambiguous retry (a 502, 504 or timeout may have rotated the token) is not proof of expiry,
       // whichever status carried it; the SDK marks no expiry for it.
-      if (res.status < 500 && tried === 1) {
+      // A 429 is a rate limit that may pass, never a refusal: it never marks the grant expired.
+      if (res.status < 500 && res.status !== 429 && tried === 1) {
         const gone = await refused();
         // A reconnect saved a newer grant while the probe was in flight: its verdict is on the old token.
         if (token() !== t) return token()!;

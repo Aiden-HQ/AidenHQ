@@ -1,3 +1,4 @@
+import { CLAIM_STALE_S, close } from "./incidents.ts";
 import type { HostApi } from "@aidenhq/core-sdk";
 import { LIVE_KEPT_MS } from "./builds.ts";
 import { summary } from "./checks.ts";
@@ -15,9 +16,9 @@ type Kind = "deploy" | "restart" | "rollback";
 // identity gate acts (a rollback target, whose pages may predate a newer check). `none`: health alone (a restart).
 type Checks = "full" | "identity" | "none";
 type Gen = { image: string; sha: string | null; kind: Kind; checks: Checks; shorter?: number | undefined; endsAt: number; reserveS: number };
-// `hold`: a rollback target the identity gate refused. `unsafe`: it answered without the platform's sign-in (or only with errors),
-// so it is stopped and never a target again. `unconfirmed`: the probe could not run, so it stays up and the next attempt probes again.
-type Outcome = { gen: number; image: string; healthy: boolean; started: boolean; detail?: string; hold?: "unsafe" | "unconfirmed" };
+// `hold`: a rollback target the identity gate refused: it answered without the platform's sign-in (or only with errors), so it is
+// stopped and never a target again. A probe that could not run refuses nothing: the target is routed and recorded "not checked".
+type Outcome = { gen: number; image: string; healthy: boolean; started: boolean; detail?: string; hold?: "unsafe" };
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const num = (v: unknown): number => (typeof v === "number" ? v : Number(v));
@@ -32,8 +33,6 @@ const RESERVE_S = 90;
 const CLEANUP_S = 35;
 // The kernel's start may run this long past its cutover deadline (the launcher's stop and run).
 const CUTOVER_S = 45;
-// A claim older than this belongs to a call that is long gone (a tool call lasts at most 180 s).
-const CLAIM_STALE_S = 300;
 // The post-deploy checks take what the call has left above the rollback reserve, at most CHECK_MAX_S (the longest a page check
 // runs); under CHECK_MIN_S they are not started and the record says so.
 const CHECK_MAX_S = 75;
@@ -83,7 +82,8 @@ export async function list(ctx: HostApi): Promise<unknown> {
       const name = String(a.name);
       const build = builds.get(name);
       builds.delete(name);
-      return { ...a, status: await status(ctx, name), last: (await history(ctx, name))[0] ?? null, ...(build ? { build } : {}) };
+      const open = (await ctx.db.query("select kind, detail, opened_at::text as at from incidents where app = $1 and closed_at is null", [name])).rows[0];
+      return { ...a, status: await status(ctx, name), last: (await history(ctx, name))[0] ?? null, ...(open ? { incident: { kind: String(open.kind), detail: String(open.detail), at: String(open.at) } } : {}), ...(build ? { build } : {}) };
     }),
   );
   return [...listed, ...[...builds.values()].map((build) => ({ name: isMap(build) ? build.name : "", status: null, last: null, build_only: true, build }))];
@@ -140,35 +140,35 @@ async function run(ctx: HostApi, name: string, { image, sha, kind, checks, short
     s = await status(ctx, name).catch(() => null);
   }
   if (!proven(s)) return fail(`not healthy after ${graceS}s (${s ? `${s.state}, restarts ${s.restarts}${s.oom ? ", out of memory" : ""}${s.exitCode !== null ? `, exit ${s.exitCode}` : ""}` : "no container"})`);
-  try {
-    await ctx.host("apps.route", { name, gen, restarts: s?.restarts ?? 0 });
-  } catch (err) {
-    return fail(`healthy, but not routed: ${message(err)}`);
-  }
-  // Routed, so the checks can reach it (the renderer and the agent probe go to the routed address). A generation they refuse is
-  // recorded failed, never healthy, so it is never a rollback target.
-  const verdict = checks === "none" ? undefined : await postCheck(ctx, name, checks, endsAt - reserveS * 1000);
+  // Checked before it takes the public route (the renderer and the agent probe reach the candidate directly): an app that answers
+  // without sign-in is never publicly routed. A generation the checks refuse is recorded failed, never healthy, so it is never a
+  // rollback target.
+  const verdict = checks === "none" ? undefined : await postCheck(ctx, name, gen, checks, endsAt - reserveS * 1000);
   if (verdict && !verdict.ok) {
     // An image found open serves no more, however it came back: every healthy record of it goes, so neither the recovery after a
     // failed deploy nor a later restart picks it up unprobed.
     if (verdict.unsafe) {
       await ctx.db.query("update deploys set state = 'failed', detail = $3 where app = $1 and image = $2 and state = 'healthy'", [name, image, "answers without the platform's sign-in"]);
-      // A deploy found open stops serving now, not when the rollback's image has been pulled and cuts over (`apps.stop` withdraws the route
-      // first). A rollback target found open is stopped by `retire`.
+      // A deploy found open stops now, not when the rollback's image has been pulled and cuts over. A rollback target found open is stopped by `retire`.
       if (checks === "full") await ctx.host("apps.stop", { name, gen }).catch((err: unknown) => console.error(`apps: stopping ${name} generation ${gen} failed after its identity check failed`, err));
     }
     return fail(verdict.why, true, verdict.hold);
+  }
+  try {
+    await ctx.host("apps.route", { name, gen, restarts: s?.restarts ?? 0 });
+  } catch (err) {
+    return fail(`healthy, but not routed: ${message(err)}`);
   }
   await ctx.db.query("update deploys set state = 'healthy', detail = $3 where app = $1 and gen = $2", [name, gen, verdict?.note ?? null]);
   return { gen, image, healthy: true, started: true };
 }
 
 // `unsafe`: the identity gate found it answering without the platform's sign-in (or only with errors): its image is never a target again.
-type Verdict = { ok: true; note: string } | { ok: false; why: string; unsafe?: true; hold?: "unsafe" | "unconfirmed" };
+type Verdict = { ok: true; note: string } | { ok: false; why: string; unsafe?: true; hold?: "unsafe" };
 
-// The light post-deploy checks on the routed generation (app_check's: identity gate, front page, agent API; ported from
+// The light post-deploy checks on the candidate generation, before it is routed (app_check's: identity gate, front page, agent API; ported from
 // apps-mcp's verify). One attempt. Record text is generated (`summary`), never the page's or the app's own words.
-async function postCheck(ctx: HostApi, name: string, mode: "full" | "identity", until: number): Promise<Verdict> {
+async function postCheck(ctx: HostApi, name: string, gen: number, mode: "full" | "identity", until: number): Promise<Verdict> {
   const seconds = Math.min(CHECK_MAX_S, Math.floor((until - Date.now()) / 1000) - 5);
   if (seconds < CHECK_MIN_S) return { ok: true, note: "checks not run: no time left in this call" };
   let result: Awaited<ReturnType<typeof checkApp>>;
@@ -178,12 +178,12 @@ async function postCheck(ctx: HostApi, name: string, mode: "full" | "identity", 
     const late = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error(`the checks did not finish within ${seconds}s`)), seconds * 1000 + 3000);
     });
-    result = await Promise.race([checkApp(ctx, name, seconds, mode === "identity", Date.now() + seconds * 1000), late]);
+    result = await Promise.race([checkApp(ctx, name, seconds, mode === "identity", Date.now() + seconds * 1000, gen), late]);
   } catch (err) {
     // An install with no renderer has nothing to probe with; any other failure is a probe that could not run, which fails closed.
     if (err instanceof NoRenderer) return { ok: true, note: `checks not run: ${err.message}` };
     const why = `couldn't confirm the app refuses requests without the platform's sign-in (${message(err).slice(0, 160)})`;
-    return mode === "identity" ? { ok: false, why, hold: "unconfirmed" } : { ok: false, why };
+    return mode === "identity" ? { ok: true, note: `not checked: ${why}` } : { ok: false, why };
   } finally {
     clearTimeout(timer);
   }
@@ -194,7 +194,7 @@ async function postCheck(ctx: HostApi, name: string, mode: "full" | "identity", 
   if (mode === "identity" && !open && result.checks.some((c) => c.probe === "health" && !c.ok)) return { ok: false, why: note };
   if (mode === "full") return result.checks.some((c) => !c.ok) ? { ok: false, why: note, ...(open ? { unsafe: true as const } : {}) } : { ok: true, note };
   if (open) return { ok: false, why: `${note}; stopped: it answers without the platform's sign-in, or its identity could not be confirmed`, unsafe: true, hold: "unsafe" };
-  return hard.length ? { ok: false, why: `${note}; left running: the next attempt probes it again`, hold: "unconfirmed" } : { ok: true, note };
+  return { ok: true, note: hard.length ? `${note}; not checked: the identity probe could not run` : note };
 }
 
 // A failed generation goes back to the last healthy image. When that fails too, or there is none, the last generation
@@ -202,7 +202,7 @@ async function postCheck(ctx: HostApi, name: string, mode: "full" | "identity", 
 // the running one still serves, so there is nothing to recover.
 async function recover(ctx: HostApi, name: string, failed: Outcome, o: { shorter?: number | undefined; endsAt: number }): Promise<unknown> {
   if (!failed.started) return { ok: false, app: name, gen: failed.gen, detail: failed.detail };
-  // A rollback the identity gate refused is not rolled back again: it is stopped (answers without sign-in) or left for the next attempt.
+  // A rollback the identity gate refused (answers without sign-in) is not rolled back again: it is stopped.
   if (failed.hold) {
     const stopped = await retire(ctx, name, failed);
     await incident(ctx, name, failed.gen, "rollback_failed", `${failed.detail ?? ""}${stopped}`);
@@ -212,6 +212,8 @@ async function recover(ctx: HostApi, name: string, failed: Outcome, o: { shorter
   // Too little of the call left to judge a rollback: the failed generation stops and the incident says so.
   const time = (o.endsAt - Date.now()) / 1000 >= CLEANUP_S + CUTOVER_S + 5;
   const back = good && time ? await run(ctx, name, { image: good.image, sha: good.sha, kind: "rollback", checks: "identity", ...o, reserveS: CLEANUP_S }) : undefined;
+  // The automatic rollback proved healthy: the app serves the last good image again, so an incident open from before is over.
+  if (back?.healthy) await close(ctx, name);
   if (!back?.healthy) {
     // The last generation that started: a rollback the launcher refused leaves the failed one in place.
     const last = back?.started ? back : failed;
@@ -222,10 +224,10 @@ async function recover(ctx: HostApi, name: string, failed: Outcome, o: { shorter
 }
 
 // Stops a generation that must not keep serving (`apps.stop` withdraws its route first, so a container that will not stop is still not
-// routed). One whose identity could not be confirmed stays up: the next attempt probes it again. Answers the note for the incident when
+// routed). Answers the note for the incident when
 // stopping failed.
 async function retire(ctx: HostApi, name: string, g: Outcome): Promise<string> {
-  if (!g.started || g.hold === "unconfirmed") return "";
+  if (!g.started) return "";
   try {
     await ctx.host("apps.stop", { name, gen: g.gen });
     return "";
@@ -233,7 +235,13 @@ async function retire(ctx: HostApi, name: string, g: Outcome): Promise<string> {
     return ` (stopping generation ${g.gen} failed: ${message(err)})`;
   }
 }
-const incident = (ctx: HostApi, name: string, gen: number, kind: string, detail: string) => ctx.events.append({ kind: "app.incident", sourceId: `incident:${name}:${gen}`, body: { app: name, kind, detail } });
+// The app's open incident (one at a time: the health tick's outage joins it), then the event every failed deploy sends; published only once the
+// event is in the log, so a worker that stopped in between leaves it for the next health look to say.
+async function incident(ctx: HostApi, name: string, gen: number, kind: string, detail: string): Promise<void> {
+  await ctx.db.query("insert into incidents (app, kind, detail, published) values ($1, $2, $3, false) on conflict (app) where closed_at is null do update set kind = excluded.kind, detail = excluded.detail, published = false", [name, kind, detail.slice(0, 200)]);
+  await ctx.events.append({ kind: "app.incident", sourceId: `incident:${name}:${gen}`, body: { app: name, kind, detail } });
+  await ctx.db.query("update incidents set published = true where app = $1 and closed_at is null", [name]);
+}
 
 // One deploy, restart or rollback per app at a time: a second caller is told the app is busy.
 async function exclusive(ctx: HostApi, name: string, op: (endsAt: number) => Promise<unknown>): Promise<unknown> {
@@ -279,6 +287,8 @@ export async function deploy(input: unknown, ctx: HostApi): Promise<unknown> {
     }
     const r = await run(ctx, name, { image, sha: commit, kind: "deploy", checks: "full", shorter, endsAt, reserveS: RESERVE_S });
     if (!r.healthy) return recover(ctx, name, r, { shorter, endsAt });
+    // A deploy that proves healthy is the fix an open incident waits for.
+    await close(ctx, name);
     await ctx.events.append({ kind: "app.deployed", sourceId: `deployed:${name}:${r.gen}`, body: { app: name, gen: r.gen, image, sha: commit } });
     return { ok: true, app: name, gen: r.gen, image };
   });
@@ -291,7 +301,9 @@ export async function restart(input: unknown, ctx: HostApi): Promise<unknown> {
     const current = await healthy(ctx, name);
     if (!current) return { ok: false, app: name, detail: `app ${name} has no healthy generation to restart: deploy it` };
     const r = await run(ctx, name, { image: current.image, sha: current.sha, kind: "restart", checks: "none", shorter, endsAt, reserveS: RESERVE_S });
-    return r.healthy ? { ok: true, app: name, gen: r.gen } : recover(ctx, name, r, { shorter, endsAt });
+    if (!r.healthy) return recover(ctx, name, r, { shorter, endsAt });
+    await close(ctx, name);
+    return { ok: true, app: name, gen: r.gen };
   });
 }
 
@@ -303,6 +315,8 @@ export async function rollback(input: unknown, ctx: HostApi): Promise<unknown> {
     const before = current ? await healthy(ctx, name, current.gen, current.image) : undefined;
     if (!before) return { ok: false, app: name, detail: `app ${name} has no earlier healthy image to roll back to` };
     const r = await run(ctx, name, { image: before.image, sha: before.sha, kind: "rollback", checks: "identity", shorter, endsAt, reserveS: RESERVE_S });
-    return r.healthy ? { ok: true, app: name, gen: r.gen, image: before.image } : recover(ctx, name, r, { shorter, endsAt });
+    if (!r.healthy) return recover(ctx, name, r, { shorter, endsAt });
+    await close(ctx, name);
+    return { ok: true, app: name, gen: r.gen, image: before.image };
   });
 }

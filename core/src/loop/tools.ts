@@ -84,7 +84,7 @@ export const isLocalCore = (tool: string): boolean => isName(tool) || isTaskTool
 
 const DESCRIPTIONS: Record<Name, { text: string; access: "read" | "write"; fenced: boolean }> = {
   task_create: { access: "write", fenced: false, text: "Create a task for an agent (by key, yourself included) or the owner, with a clear title and what done looks like. `markers` (such as source:<conversation>) let a later run find it with task_search. `priority` (none, low, medium, high, urgent) only when it is known; left out, the task has none." },
-  task_comment: { access: "write", fenced: false, text: "Post a real comment on a task (by number; this task when omitted), once you have its words: the task's agent reads it as new input. Its answer tells you when your comment starts no work there (it does when you asked for that task, or you are the owner or a fleet overseer), so there is nothing to test first. A task's title, body and comments are read with task_get." },
+  task_comment: { access: "write", fenced: false, text: "Comment on a task (by number; this task when omitted): its agent reads it as new input. The answer says when it starts no work there (only the task's asker, the owner or a fleet overseer start work). task_get reads a task's comments." },
   report: { access: "write", fenced: false, text: "Report on the task this one is part of (its parent), without waking anyone: how a reminder, check or follow-up delivers its note." },
   team: { access: "read", fenced: true, text: "The enabled agents, by key and name, each with what it does (as its module describes it)." },
   notify: {
@@ -110,7 +110,7 @@ const DESCRIPTIONS: Record<Name, { text: string; access: "read" | "write"; fence
   fleet_status: {
     access: "read",
     fenced: true,
-    text: "The fleet's open problems, each a list of at most 20 (oldest first, `more` when cut): agent tasks nobody is moving, work owed that has not started, children waiting on an agent's answer (with that agent's task), the owner's tasks untouched 48 hours (by number; `owner_after` a number pages on), agents and routines whose last 3 runs failed, routines whose schedule is overdue, paused routines (each with its schedule id and the revision of its `paused` field, for change_settings), connected sources that failed 3 passes in a row or need a resync, and modules that report their own work failing (`degraded_modules`, their words as data). The fleet's settler may pass `agent` (a key) for that agent's handbook, skills, grants, latest 20 runs and memory, to review it.",
+    text: "The fleet's open problems, each a list of at most 20 (oldest first, `more` when cut): agent tasks nobody is moving, work owed that has not started, children waiting on an agent's answer (with that agent's task), the owner's tasks untouched 48 hours (by number; `owner_after` a number pages on), agents and routines whose last 3 runs failed, routines whose schedule is overdue, paused routines (each with its schedule id and the revision of its `paused` field, for change_settings), connected sources that failed 3 passes in a row or need a resync, scopes whose last two finished passes read fewer records than the source held (`incomplete_sources`: counts, the last finished pass and the newest pass's own words, as data), and modules that report their own work failing (`degraded_modules`, their words as data). The fleet's settler may pass `agent` (a key) for that agent's handbook, skills, grants, latest 20 runs and memory, to review it.",
   },
 };
 

@@ -189,3 +189,11 @@ subscribes:
     filter:
       kind:
         - design.pass
+routines:
+  ui-designer-check-in:
+    title: Check in on open work
+    agent: ui-designer
+    description: A scheduled check-in on your open work (how you work, "Check-ins").
+    concurrency: skip_if_active
+    schedules:
+      - { schedule: "34 */4 * * *", timezone: "${settings.timezone}", label: every 4 hours }

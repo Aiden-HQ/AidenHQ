@@ -49,7 +49,7 @@ const AGENT_KEEP = ["name", "title", "description", "model", "models", "reports_
 const AGENT_DROPPED: Record<string, string> = {
   department: "display grouping: the Board derives teams from reports_to",
   timeout_sec: "run limits are the scheduler's lease deadline (phase 1), not an agent key",
-  heartbeat: "wakes follow events and schedules (phase 2): declare a routine if the agent must wake on a timer",
+  heartbeat: "a heartbeat is a routine: declare `<key>-check-in` every 4 hours with concurrency skip_if_active",
   graded: "grading is the grading module's event routine on task.closed",
   brief: "the done report is graded by the grading module's event routine on task.closed",
   computer: "an agent computer is launched from the repo's .aidenhq/computer.yaml (phase 6)",

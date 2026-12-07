@@ -2,6 +2,7 @@
 // Modes (an app's `live_mode` is the most a pass may do): read = GET/HEAD only, any origin, no WebSocket/WebTransport/peer connection; test-write = the test account may change its own data, except DELETE and DESTRUCTIVE-named paths (best effort: the guarantee is the owner's choice of test-write for a test account); any = everything (local throwaway build).
 // A refused request fails with BlockedByClient and is recorded as { method, origin, path, page } (a socket as method "WS"). The guard also seeds every new browser context with the session's storage state so agent-opened tabs are signed in.
 import { appendFileSync } from "node:fs";
+import { hiddenMatcher } from "./hidden.ts";
 import type { Blocked } from "./types.ts";
 
 export type { Blocked };
@@ -50,21 +51,28 @@ export type Paused = { url: string; method: string; headers?: Record<string, str
 
 /**
  * While a stored login is typed and sent (the kernel's sign-in job): a request is stopped before it leaves when it would carry
- * the login away: anything but a GET or HEAD to another origin, any request to another origin with an Authorization header,
- * and any address holding the password. `why` says why it was stopped; `carried` whether it held the login (the password in its
- * address or body, an Authorization header, or a body Chrome didn't hand over): only that fails the sign-in, so a page's own
- * beacon to another origin is stopped and the sign-in goes on.
+ * the login away: anything but a GET or HEAD to another origin, any request with an Authorization header (same origin too, a
+ * tightening of the contract beyond a proven off-origin leak), and any address or body holding the password in any spelling.
+ * `why` says why it was stopped; `carried` whether it held the login (the password in its address or body, an Authorization
+ * header, or a request the check cannot read: a body Chrome didn't hand over, or an address that isn't one): only that fails
+ * the sign-in, so a page's own beacon to another origin is stopped and the sign-in goes on.
  */
 export function loginCheck(own: string, password: string, r: Paused): { why: string; carried: boolean } {
-  const spelled = [password, encodeURIComponent(password), new URLSearchParams({ p: password }).toString().slice(2)].filter((v) => v.length >= 4);
-  const inBody = [...spelled, JSON.stringify(password).slice(1, -1), Buffer.from(password).toString("base64")].filter((v) => v.length >= 4);
-  const origin = (() => { try { return new URL(r.url).origin; } catch { return ""; } })();
-  const away = origin !== own && /^https?:/.test(r.url);
-  const auth = Object.keys(r.headers ?? {}).some((h) => h.toLowerCase() === "authorization");
-  const params = (() => { try { return [...new URL(r.url).searchParams.values()]; } catch { return []; } })();
-  const why = spelled.some((v) => r.url.includes(v)) || params.includes(password) ? "in an address" : away && (!["GET", "HEAD"].includes(r.method) || auth) ? `to ${origin}` : "";
+  const keeps = hiddenMatcher([password]);
+  const parsed = (() => { try { return new URL(r.url); } catch { return undefined; } })();
+  const away = parsed !== undefined && parsed.origin !== own && /^https?:/.test(r.url);
+  const auth = Object.entries(r.headers ?? {}).filter(([h]) => h.toLowerCase() === "authorization").map(([, v]) => v);
+  // `Basic dXNlcjpwYXNz` holds the login in its decoded credentials: the whole value and the credentials after the scheme are read.
+  const authCarries = auth.some((v) => [v, v.replace(/^\S+\s+/, "")].some(keeps));
   const body = r.postData ?? "";
-  const carried = why === "in an address" || auth || (r.hasPostData === true && !body) || (password.length < 4 ? password.length > 0 && body.includes(password) : inBody.some((v) => body.includes(v)));
+  // The address, its decoded pieces and every value the reader finds: one vocabulary, the same the session check uses.
+  const inAddress = keeps(r.url) || (parsed !== undefined && [...parsed.pathname.split("/"), ...parsed.searchParams.values()].some(keeps));
+  // A request the check can't read fails the sign-in: no login page needs one, so it counts as carrying the login.
+  const unreadable = parsed === undefined || (r.hasPostData === true && !body);
+  // Same origin included: an Authorization header holding the login is refused too (a tightening of the contract beyond a
+  // proven off-origin leak).
+  const why = inAddress ? "in an address" : unreadable ? "in a request the check can't read" : authCarries ? "in an Authorization header" : away && (!["GET", "HEAD"].includes(r.method) || auth.length > 0) ? `to ${parsed?.origin ?? ""}` : "";
+  const carried = inAddress || authCarries || unreadable || keeps(body) || (away && auth.length > 0);
   return { why, carried: Boolean(why) && carried };
 }
 
