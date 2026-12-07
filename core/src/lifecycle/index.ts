@@ -10,3 +10,4 @@ export { refusedUpdate, retryRefusedUpdate, startUpdates, updateRefusals } from 
 export { runProvision } from "./provision.ts";
 export { adapterAt } from "./adapters.ts";
 export { runReset, runSetupLink } from "./links.ts";
+export { kernelFacts } from "./facts.ts";

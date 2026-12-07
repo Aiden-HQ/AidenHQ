@@ -828,4 +828,4 @@ function computersMaxOf(v: unknown): number {
   if (typeof v === "number" && Number.isInteger(v) && v >= 1) return Math.min(64, v);
   return Math.max(4, Math.min(64, Math.floor(totalmem() / 1024 ** 3 / 1.5)));
 }
-export { computersOpts, installApps, type SandboxOpts } from "./computers.ts";
+export { computersOpts, installApps, provisionInstanceRepo, repoSettings, type SandboxOpts } from "./computers.ts";

@@ -11,7 +11,7 @@ import { action, effectful, writes } from "./tool-map.ts";
 import { AGENTS, buildCases, coreUsed, readStore, vocabulary, type EvalCase, type Store, type Workload } from "./cases.ts";
 import { baselineOf, costOf, count, textFree, type Report } from "./report.ts";
 import { closedOnEvidence, MIN_DAYS, intakeReferences, outcomes, scoreAiden, scoreIntake, toJudge, type ItemRef, type JudgeVerdict } from "./score.ts";
-import { agentGrants, connectionTools, defaultGrants, moduleNames, moduleTools, shippedAgent, shippedPrompts, type ModuleTool } from "./schemas.ts";
+import { agentGrants, checkIns, connectionTools, defaultGrants, moduleNames, moduleTools, shippedAgent, shippedPrompts, type ModuleTool } from "./schemas.ts";
 import { evalDatabases, replayAiden, replayIntake, type AidenReplay, type CaseRun, type OpenTask } from "./tape.ts";
 
 // The recorded-task eval: `bun run eval --workload intake|aiden --from YYYY-MM-DD --to YYYY-MM-DD [--model <id|role>,…]
@@ -215,9 +215,9 @@ function openAtStart(s: Store, from: string): OpenTask[] {
 }
 
 /** How many eligible jobs of a window have a tape the new core can serve, and why the rest are not: no model call, no database. */
-async function coverageOnly(o: Pick<EvalOptions, "workload" | "from" | "to" | "files">) {
+async function coverageOnly(o: Pick<EvalOptions, "workload" | "from" | "to" | "files" | "modulesDir">) {
   const store = await readStore(o.files ?? defaultFiles(STORE_DIR, o.from, o.to));
-  const built = buildCases(store, o.workload, o.from, o.to);
+  const built = buildCases(store, o.workload, o.from, o.to, checkIns(o.modulesDir ?? MODULES_DIR));
   return {
     workload: o.workload,
     eligible: built.cases.length + built.uncovered.length,
@@ -231,7 +231,7 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
   const log = o.log ?? (() => undefined);
   const files = o.files ?? defaultFiles(STORE_DIR, o.from, o.to);
   const store = await readStore(files);
-  const built = buildCases(store, o.workload, o.from, o.to);
+  const built = buildCases(store, o.workload, o.from, o.to, checkIns(o.modulesDir ?? MODULES_DIR));
   // Every recorded day is run; fewer than MIN_DAYS stop the run before any spend.
   const recordedDays = new Set([...built.cases, ...built.uncovered].map((c) => c.day)).size;
   if (recordedDays < MIN_DAYS && !o.allowSmall) throw new Error(`only ${recordedDays} recorded day(s) in the window; ${MIN_DAYS} are needed`);
@@ -257,6 +257,7 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
     // The core tools its module grants; an agent no module defines keeps those its recorded calls map to.
     core: [...new Set([...(Array.isArray(coreGrant) ? coreGrant : []), ...defaults.flatMap((t) => (t.startsWith("core.") ? [t.slice(5)] : [])), ...(grants ? [] : coreUsed(store, agent))])],
     reads: store.reads,
+    github: store.github,
     team: [...store.team].sort(),
     tools: offered({ grants, defaults: defaults.filter((t) => !t.startsWith("core.")), own: vocabulary(store, agent), seen: store.seen, declared, tagged: connectionTools(modulesDir) }),
     tasks: store.tasks,
