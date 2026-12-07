@@ -227,6 +227,9 @@ const assigneeOf = (args: unknown): string | undefined => {
   return to.success ? (typeof to.data === "string" ? to.data : to.data.agent) : undefined;
 };
 
+// The capture can list an item's decision more than once (a repeated `intake_decide`): its last one stands, scored once.
+const lastPerItem = <T extends { item: string }>(ds: readonly T[]): T[] => [...new Map(ds.map((d) => [d.item, d])).values()];
+
 /** One case per eligible job in [from, to] for the workload; every other eligible job is listed with why it is uncovered. */
 export function buildCases(s: Store, workload: Workload, from: string, to: string): { cases: EvalCase[]; uncovered: { id: string; day: string; at: number; why: Uncovered; unmapped?: string[] }[] } {
   const agent = AGENTS[workload];
@@ -262,7 +265,7 @@ export function buildCases(s: Store, workload: Workload, from: string, to: strin
     }
     const reference: Reference =
       workload === "intake"
-        ? { kind: "intake", decisions: e.decisions ?? [] }
+        ? { kind: "intake", decisions: lastPerItem(e.decisions ?? []) }
         : {
             kind: "aiden",
             final: e.final ?? "",

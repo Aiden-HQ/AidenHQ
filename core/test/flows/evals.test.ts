@@ -52,7 +52,11 @@ beforeAll(() => {
   ];
   day("2030-01-01", [
     ...handbooks("2030-01-01"),
-    intakeRun("run-1", "2030-01-01", 9, [{ item: "itm-one", conv: "conv-alpha", text: "Can you confirm the date?" }], [{ item: "itm-one", key: "k1", outcome: "owner" }], [
+    intakeRun("run-1", "2030-01-01", 9, [{ item: "itm-one", conv: "conv-alpha", text: "Can you confirm the date?" }], [
+      // Recorded twice, as the capture sometimes does: the last decision stands, scored once.
+      { item: "itm-one", key: "k1", outcome: "nothing" },
+      { item: "itm-one", key: "k1", outcome: "owner" },
+    ], [
       tool(0, "paperclip_tasks.routine_events", {}),
       tool(1, "intake.intake_items", { batch: "b1" }, '[{"item":"itm-one"}]'),
       tool(2, "paperclip_tasks.task_team", {}),
