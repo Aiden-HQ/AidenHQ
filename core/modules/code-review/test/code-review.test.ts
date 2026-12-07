@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import type { HostWorld } from "../../../test/modhost-world.ts";
+import { append } from "../../../src/events/index.ts";
 import { until } from "../../../test/until.ts";
 import { finishCheck, newRuns, postOutcome, reviewWorld, type ReviewWorld } from "./world.ts";
 
@@ -310,11 +311,58 @@ test("the catalog lists the ready-made reviewers, says which fit a repo, and an 
   expect(run).toMatchObject({ ok: { runs: [{ target: "cor.codex-native" }] } });
   // A tool or a skill needs its own recipe, not wired yet: it queues nothing.
   expect(await tool(h, "code_review_audit", { repo: REPO, commit: A, options: ["sec.govulncheck"], paths: ["go.mod"] })).toMatchObject({ error: expect.stringContaining("can't run yet") });
-  // An engine that needs inputs the kernel doesn't serve yet is refused, never run as another engine under its name.
-  expect(await tool(h, "code_review_audit", { repo: REPO, commit: A, options: ["sec.deepsec"], paths: ["go.mod"] })).toMatchObject({ error: expect.stringContaining("the deepsec engine") });
+  // deepsec runs as an audit (its own engine, with the catalog's spend cap); another engine the check can't serve yet is refused.
+  expect(await tool(h, "code_review_audit", { repo: REPO, commit: A, options: ["sec.deepsec"], paths: ["go.mod"] })).toMatchObject({ ok: { runs: [{ target: "sec.deepsec" }] } });
   expect(await tool(h, "code_review_audit", { repo: REPO, commit: A, options: ["maint.vulture"], paths: ["go.mod"] })).toMatchObject({ error: expect.stringContaining("Needs Python files") });
   expect(await tool(h, "code_review_audit", { repo: REPO, commit: A, options: ["nope.x"] })).toMatchObject({ error: expect.stringContaining("no review option") });
-  expect(await rows(h, `select why from ${T}.runs`)).toEqual([{ why: "audit:cor.codex-native" }]);
+  expect((await rows(h, `select why, engine from ${T}.runs order by why`)).map((r) => [r.why, r.engine])).toEqual([["audit:cor.codex-native", "codex-native"], ["audit:sec.deepsec", "deepsec"]]);
+});
+
+const SETUP_FILES = { ".deepsec/deepsec.config.ts": "export default {};\n", ".deepsec/package.json": "{}\n", "src/evil.ts": "not a setup path" };
+const deepsecRun = async (x: HostWorld, commit = A) => {
+  const out = (await tool(x, "code_review_audit", { repo: REPO, commit, options: ["sec.deepsec"], paths: ["go.mod"] }, "owner")) as { ok: { runs: { run: string }[] } };
+  return out.ok.runs[0]!.run;
+};
+const setupCalls = (effects: unknown) => (Array.isArray(effects) ? effects : []).filter((e) => e.tool === "pr_setup");
+const specOf = async (x: HostWorld, run: string) => {
+  const id = (await rows(x, `select check_id from ${T}.runs where id = '${run}'`))[0]?.check_id;
+  const spec = (await x.core.store.pool.query("select spec from core.sandboxes where id = $1", [id])).rows[0]?.spec;
+  return spec as { spec: Record<string, string> };
+};
+
+test("a deepsec run's set-up files are filed once as a setup PR, only the allowed paths, and a refusal waits", async () => {
+  h = await reviewWorld({ code_review: WATCHED });
+  const run = await deepsecRun(h);
+  // deepsec runs with the catalog option's spend cap and, with no setup PR open, no files of its own.
+  const spec = (await specOf(h, run)).spec;
+  expect(JSON.parse(spec.combo ?? "{}")).toMatchObject({ engine: "deepsec", max_cost_usd: 150 });
+  expect(spec.setup_files).toBe("{}");
+  const effects = await finishCheck(h, run, { findings: [], setup: SETUP_FILES });
+  const [call] = setupCalls(effects);
+  expect(setupCalls(effects)).toHaveLength(1);
+  expect(call).toMatchObject({ kind: "call", connection: "github", tool: "pr_setup", ref: `setup:${REPO}`, args: { repo: REPO, files: { ".deepsec/deepsec.config.ts": "export default {};\n", ".deepsec/package.json": "{}\n" } } });
+  expect(Object.keys(call.args.files)).not.toContain("src/evil.ts");
+  // A second deepsec run finishing while the first request is out asks for no second PR.
+  const again = await deepsecRun(h, B);
+  expect(setupCalls(await finishCheck(h, again, { findings: [], setup: SETUP_FILES }))).toEqual([]);
+  // The code host refused it: kept, so the next ask waits a day rather than asking at once.
+  await h.tx((w) => append(w.tx, w.ws, { source: "code-review", sourceId: "sub:test:setup:refused", kind: "call.outcome", actor: { kind: "system" }, body: { position: "0", ref: `setup:${REPO}`, connection: "github", tool: "pr_setup", outcome: "refused", why: "nothing to add" } }));
+  await until("the refusal to be kept", async () => (await rows(h!, "select answer from " + T + ".setups"))[0]?.answer?.startsWith("refused") || undefined);
+  const third = await deepsecRun(h, C);
+  expect(setupCalls(await finishCheck(h, third, { findings: [], setup: SETUP_FILES }))).toEqual([]);
+  await h.db.owner.pool.query(`update ${T}.setups set asked_at = now() - interval '2 days'`);
+  const fourth = await deepsecRun(h, "d".repeat(40));
+  expect(setupCalls(await finishCheck(h, fourth, { findings: [], setup: SETUP_FILES }))).toHaveLength(1);
+});
+
+test("an open setup PR blocks a second request and its small files go to the next deepsec run", async () => {
+  const pending = { pr: { number: 9, files: { ".deepsec/deepsec.config.ts": "export default {};\n", ".deepsec/package.json": "{}\n", ".deepsec/data/api/INFO.md": "# api\n" } } };
+  h = await reviewWorld({ code_review: WATCHED }, [], {}, pending);
+  const run = await deepsecRun(h);
+  // Only deepsec's own config, matchers and summary ride the spec: its package and lockfile stay in the PR.
+  expect(JSON.parse((await specOf(h, run)).spec.setup_files ?? "{}")).toEqual({ ".deepsec/deepsec.config.ts": "export default {};\n", ".deepsec/data/api/INFO.md": "# api\n" });
+  expect(setupCalls(await finishCheck(h, run, { findings: [], setup: SETUP_FILES }))).toEqual([]);
+  expect(await rows(h, `select 1 from ${T}.setups`)).toEqual([]);
 });
 
 test("the page shows each watched repo's open pull requests with the gate's verdict and their open findings", async () => {

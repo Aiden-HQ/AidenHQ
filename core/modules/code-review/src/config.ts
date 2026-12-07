@@ -13,6 +13,8 @@ export const ENGINES = {
   "codex-native": { efforts: ["minimal", "low", "medium", "high", "xhigh"] },
 } as const;
 export type Engine = keyof typeof ENGINES;
+/** What a run can be made by: a combo's engine, or deepsec, which only a repository audit runs (it sets a repo up and scans it; never a PR's reviewer). */
+export type RunEngine = Engine | "deepsec";
 
 /** One review run's reviewer. A mandatory combo's review gates the repo's merges. */
 export type Combo = { engine: Engine; model: string; effort: string; mandatory: boolean };
@@ -82,7 +84,7 @@ export const tierOf = (e: Entry, name: string): { name: Tier; cfg: TierCfg } | u
 };
 /** Whether any tier of the repo has a mandatory combo: the repo's merges wait on code review, so its heads carry the status. */
 export const gatesAny = (e: Entry) => TIERS.some((t) => gated(e.tiers[t]));
-export const label = (c: Pick<Combo, "engine" | "model" | "effort">) => `${c.engine} · ${c.model} · ${c.effort}`;
+export const label = (c: { engine: string; model: string; effort: string }) => `${c.engine} · ${c.model} · ${c.effort}`;
 export const sameCombo = (a: Pick<Combo, "engine" | "model" | "effort">, b: Pick<Combo, "engine" | "model" | "effort">) => a.engine === b.engine && a.model === b.model && a.effort === b.effort;
 
 const SLUG = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;

@@ -11,6 +11,8 @@ import { LINE, postOf } from "./post.ts";
 import { isCall, statusCall, type CallEffect } from "./status.ts";
 import { failRun, recordReview, type Tx } from "./state.ts";
 import { toldAsks, type Comment } from "./asks.ts";
+import { CATALOG } from "./catalog.ts";
+import { pendingFiles, setupCall } from "./setup.ts";
 
 const CHECK = "code-review";
 // A run claimed but never given its check (the worker stopped between the two) is claimed again after this long.
@@ -49,6 +51,9 @@ async function specOf(tx: Tx, ctx: HostApi, r: RunRow): Promise<Record<string, s
   const entry = readConfig(await readSetting(ctx, "code_review")).repos.find((x) => x.repo === r.repo);
   const target = tree && r.why?.startsWith("audit:") ? r.why.slice("audit:".length) : "";
   const lens = LENSES.find((l) => l === target) ?? "";
+  // deepsec's own spend cap (its catalog option's) and, while a setup PR it opened waits for its merge, that branch's small files.
+  const cap = r.engine === "deepsec" ? CATALOG.find((o) => o.id === target)?.run.max_cost_usd : undefined;
+  const setup = r.engine === "deepsec" ? await pendingFiles(ctx, r.repo) : "{}";
   // The still-open findings of the PR, rechecked by this review.
   // A gating one (important, from a mandatory review that was posted) is always rechecked.
   const open = tree
@@ -62,7 +67,7 @@ async function specOf(tx: Tx, ctx: HostApi, r: RunRow): Promise<Record<string, s
       ).rows;
   return {
     base, run: r.id, incremental_from: base, pr: tree ? "" : String(r.number), target: tree ? "tree" : "pr", option: lens ? "" : target, lens,
-    combo: JSON.stringify({ engine: r.engine, model: r.model, effort: r.effort, ignore: entry?.ignore ?? [], max_nits: entry?.max_nits ?? 5, mandatory: r.mandatory }),
+    combo: JSON.stringify({ engine: r.engine, model: r.model, effort: r.effort, ignore: entry?.ignore ?? [], max_nits: entry?.max_nits ?? 5, mandatory: r.mandatory, ...(cap ? { max_cost_usd: cap } : {}) }), setup_files: setup,
     focus: tree ? "" : r.focus.slice(0, 300), intent: tree ? "" : r.intent.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, " ").slice(0, 2000), threads: "", area: "{}", area_map: "{}", unseen: "{}", ...shards(open),
   };
 }
@@ -146,7 +151,10 @@ async function settle(ctx: HostApi, run: { id: string; repo: string; number: num
     // A review that withheld important findings did not finish (recordReview fails it): there is nothing to post.
     return (await tx.query("select status from runs where id = $1", [run.id])).rows[0]?.status === "done";
   });
-  return done ? owedPost(ctx, run.id, position) : [];
+  const owed = done ? await owedPost(ctx, run.id, position) : [];
+  // deepsec set the repository up in this run: its set-up files go up as one setup PR.
+  const setup = done && run.number === 0 && isMap(review) && review.setup !== undefined ? await setupCall(ctx, run.repo, review.setup, position) : [];
+  return [...owed, ...setup];
 }
 
 /** The run's one post, owed to the first event that settles it (the claim); a later event, or a start with no event, owes none. */
