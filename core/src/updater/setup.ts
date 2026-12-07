@@ -101,6 +101,13 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
     return r;
   };
   const apt = (...args: string[]) => ok(["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-y", ...args], `apt-get ${args[0] ?? ""}`);
+  // needrestart restarts services after a library upgrade (an unattended one included): the vault's gocryptfs links OpenSSL and
+  // Docker requires the vault, so a restart would end every container; a user's systemd manager is never restarted either.
+  // Written before setup's first apt call and again with the vault (a cutover runs no package step).
+  const noRestarts = () => {
+    mkdirSync(join(roots.etc, "needrestart", "conf.d"), { recursive: true });
+    writeFileSync(join(roots.etc, "needrestart", "conf.d", "50-aidenhq-core.conf"), "$nrconf{override_rc}{qr(^aidenhq-core-vault)} = 0;\n$nrconf{override_rc}{qr(^user@)} = 0;\n");
+  };
   // Docker requires the vault: no container starts without its secrets.
   const dockerNeedsVault = async () => {
     mkdirSync(join(unitDir, "docker.service.d"), { recursive: true });
@@ -154,6 +161,7 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
       if (!rel) throw new Error(`no pins for ${cn}`);
       const repo = (k: keyof typeof pins.repos) => pins.repos[k].replace("{distro}", rel.distro).replace("{codename}", cn);
       mkdirSync(paths.opt, { recursive: true });
+      noRestarts();
       await apt("update");
       // The base tools at the exact versions the archive offered when they were pinned (host-pins.json), like Docker and runsc below.
       if (!rel.base) throw new Error(`no base package pins for ${cn}`);
@@ -259,10 +267,7 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
         rmSync(tmp, { recursive: true, force: true });
       }
       mkdirSync(paths.secrets, { recursive: true, mode: 0o700 });
-      // needrestart restarts services after a library upgrade (an unattended one included): the vault's gocryptfs links OpenSSL and
-      // Docker requires the vault, so a restart would end every container; a user's systemd manager is never restarted either.
-      mkdirSync(join(roots.etc, "needrestart", "conf.d"), { recursive: true });
-      writeFileSync(join(roots.etc, "needrestart", "conf.d", "50-aidenhq-core.conf"), "$nrconf{override_rc}{qr(^aidenhq-core-vault)} = 0;\n$nrconf{override_rc}{qr(^user@)} = 0;\n");
+      noRestarts();
       mkdirSync(unitDir, { recursive: true });
       writeFileSync(join(unitDir, VAULT_SERVICE), VAULT_UNIT(paths, sealed));
       if (v.docker !== false) await dockerNeedsVault();
