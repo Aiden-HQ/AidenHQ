@@ -1,5 +1,6 @@
 import { defineModule } from "@aidenhq/core-sdk";
 import { deploy, list, logs, restart, rollback, show } from "./deploy.ts";
+import { appCheck, appView, pageCanary, webView } from "./render.ts";
 
 const notYet = (tool: string) => ({ ok: false, error: `${tool} is not available in this release yet` });
 
@@ -10,10 +11,10 @@ export default defineModule({
       app_status: (input, ctx) => show(input, ctx),
       app_logs: (input, ctx) => logs(input, ctx),
       // These tools land with the tools PR (E2c, with the browser renderer and the warehouse reads); the module is not in the default bundle until then, and each answers plainly.
-      app_view: () => notYet("app_view"),
-      app_check: () => notYet("app_check"),
-      web_view: () => notYet("web_view"),
-      app_page_canary: () => notYet("app_page_canary"),
+      app_view: (input, ctx) => appView(input, ctx),
+      app_check: (input, ctx) => appCheck(input, ctx),
+      web_view: (input, ctx) => webView(input, ctx),
+      app_page_canary: () => pageCanary(),
       app_api: () => notYet("app_api"),
       app_build_update: () => notYet("app_build_update"),
       warehouse_query: () => notYet("warehouse_query"),
