@@ -268,18 +268,17 @@ export function controlServer(cfg: Config, runtime: string) {
     }
   }
 
-  // The host's own OS packages (legacy's `host` target): syft over the root filesystem, read-only, as nobody, with no network,
+  // The host's own OS packages (legacy's `host` target): syft over the root filesystem, read-only, as the launcher's user (so its work folder stays private), with no network,
   // in Docker's default runtime (the sandbox runtime is for untrusted images). The scan leaves out the install's own folders,
   // Docker's storage and what no apt upgrade clears (homes, caches, node_modules). `host.json` is its SBOM, or `host.err` says
   // why there is none; aidenhq-sbom turns either into the `host` line of the batch.
   async function stageHost(id: string, next: string, job: { cancelled: boolean }) {
     const work = join(next, "hostwork"), name = `aidenhq-sbom-${id}-host`;
     mkdirSync(work, { recursive: true });
-    chmodSync(work, 0o777);
     try {
       const skip = [...HOST_SKIP, cfg.state, ...cfg.hostSkip].flatMap((p) => ["--exclude", `./${p.replace(/^\/+/, "")}/**`]);
       const scan = await docker([
-        "run", "--rm", "--name", name, "--network", "none", "--runtime=runc", "--user", "65534:65534", "--memory", "6144m", "--cpus", "2", "--pids-limit", "1024",
+        "run", "--rm", "--name", name, "--network", "none", "--runtime=runc", "--user", ctx().user, "--memory", "6144m", "--cpus", "2", "--pids-limit", "1024",
         "-e", "SYFT_CHECK_FOR_APP_UPDATE=false", "-e", "TMPDIR=/work", "-e", "XDG_CACHE_HOME=/work", "-v", `${work}:/work`, "-v", "/:/host:ro", SYFT_IMAGE,
         "scan", "dir:/host", ...skip, "--exclude", "**/node_modules/**", "--source-name", "host", "-q", "-o", "syft-json=/work/sbom.json",
       ], { timeoutMs: 30 * 60_000 });
