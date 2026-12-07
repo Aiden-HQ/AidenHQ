@@ -221,6 +221,7 @@ const loop =
         models,
         prompts: loadPrompts(PROMPTS_DIR),
         skills: () => new Map(),
+        guides: () => new Map(),
         facts: () => ({ ownerName: "Owner", timezone: "Asia/Dubai", timeFormat: "12h", agentsOrgs: [] }),
         modules: () => [],
         attests: () => false,

@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { noteProblem } from "../../modules/github/src/maintainer.ts";
-import { securityPrsFrom } from "../../src/runtime/index.ts";
+import { securityPrsFrom, securityPrsKnown } from "../../src/runtime/index.ts";
 import type { Seen } from "../fakes/http-vendor.ts";
 import { githubWorld, type GithubWorld } from "../github-world.ts";
 
@@ -188,4 +188,13 @@ test("the security-PRs gate asks the Maintainer's entries first, the install's l
   await g.setting("maintainer_repos", { repos: [{ repo: "Acme/Api", security_prs: true }, { repo: "acme/web" }, "acme/docs"] });
   expect([await ask("acme/api"), await ask("ACME/WEB"), await ask("acme/docs")]).toEqual([true, false, false]);
   expect([await ask("acme/elsewhere"), await ask("acme/other")]).toEqual([true, undefined]);
+});
+
+test("an unreadable Maintainer answer is no for the publish gate, but unknown (a rejection) for the scan's scope", async () => {
+  g = await githubWorld();
+  const real = g.h.host;
+  const broken = Object.create(real, { workers: { value: { invoke: async () => ({ error: "timed out" }) } } });
+  expect(await securityPrsFrom(broken, () => true)("acme/api")).toBe(false);
+  await expect(securityPrsKnown(broken, () => true)("acme/api")).rejects.toThrow("could not be read");
+  expect(await securityPrsKnown(real, () => undefined)("acme/api")).toBeUndefined();
 });

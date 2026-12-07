@@ -204,12 +204,18 @@ const Maintained = z.object({ repos: z.array(z.object({ repo: z.string(), securi
  * An answer that does not parse, or an error, says no (`false`), so unreadable settings never open a repo to security PRs.
  */
 export function securityPrsFrom(host: ModuleHost | undefined, base: PushScope["securityPrs"]): (repo: string) => Promise<boolean | undefined> {
+  const known = securityPrsKnown(host, base);
+  return async (repo) => known(repo).catch(() => false);
+}
+
+/** The same answer, but an unreadable setting rejects instead of saying no: a reader that must not mistake "unknown" for "off" (the scan's scope) waits and asks again. */
+export function securityPrsKnown(host: ModuleHost | undefined, base: PushScope["securityPrs"]): (repo: string) => Promise<boolean | undefined> {
   return async (repo) => {
     const m = [...(host?.registry.modules.values() ?? [])].find((x) => x.manifest.provides?.includes("security_prs"));
     if (!host || !m) return base(repo);
     const r = await host.workers.invoke(m.name, "maintained:security_prs", {}, FACTS_MS);
     const answer = "ok" in r ? Maintained.safeParse(r.value) : undefined;
-    if (!answer?.success) return false;
+    if (!answer?.success) throw new Error("the Maintainer's security-PR setting could not be read");
     return answer.data.repos.find((x) => x.repo === repo.toLowerCase())?.security_prs ?? (await base(repo));
   };
 }

@@ -5,7 +5,7 @@ import { closeSync, fsyncSync, openSync, readFileSync, renameSync, writeFileSync
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { CutoverState } from "./decide-cutover.ts";
-import { UpdaterState } from "./decide.ts";
+import { NIGHT_RETRIES, RETRY_BACKOFF_MS, Retries, UpdaterState } from "./decide.ts";
 
 export const STATE_DIR = "/var/lib/aidenhq/updater";
 
@@ -89,6 +89,13 @@ export interface StateStore {
   alert(id: string, text: string): Promise<void>;
   /** The owner has been told: these alerts stop appearing as new in status (they stay in the file, so a resumed step never tells twice). */
   ack(ids: string[]): Promise<void>;
+  /** The night's retry records, keyed by release, `retries.json` beside state.json. */
+  retries(): Promise<Retries>;
+  /** The pull-only failure of `release` at `at`: its next try waits the backoff, and is not counted past the cap. The first
+   * failure records 0 retries; each later failure adds one, so the cap allows `NIGHT_RETRIES` retries after it. */
+  retryFailed(release: string, at: Date): Promise<void>;
+  /** The release installed (or no longer worth retrying): forget its record. */
+  retryClear(release: string): Promise<void>;
 }
 
 export function fileStore(dir: string, fs: Fs = nodeFs, now: () => Date = () => new Date()): StateStore {
@@ -96,7 +103,10 @@ export function fileStore(dir: string, fs: Fs = nodeFs, now: () => Date = () => 
   const alertsPath = join(dir, "alerts.json");
   const parse = <T>(schema: z.ZodType<T>, path: string): T | null => readParsed(fs, schema, path);
   const alerts = async () => parse(Alerts, alertsPath) ?? [];
-  // Whole read-modify-write cycles of alerts.json run one at a time: an ack never rewrites the file from a snapshot older than an alert.
+  const retriesPath = join(dir, "retries.json");
+  const retries = async (): Promise<Retries> => parse(Retries, retriesPath) ?? {};
+  // Whole read-modify-write cycles of alerts.json and retries.json run one at a time: an ack never rewrites the file from a
+  // snapshot older than an alert, and two runs never lose each other's retry count.
   let chain: Promise<unknown> = Promise.resolve();
   const exclusive = <T>(fn: () => Promise<T>): Promise<T> => {
     const run = chain.then(fn, fn);
@@ -112,6 +122,23 @@ export function fileStore(dir: string, fs: Fs = nodeFs, now: () => Date = () => 
       if (list.some((a) => a.id === id)) return;
       list.push({ id, text, at: now().toISOString() });
       writeAtomic(fs, alertsPath, `${JSON.stringify(list, null, 2)}\n`);
+    }),
+    retries,
+    retryFailed: (release, at) => exclusive(async () => {
+      const all = await retries();
+      // The same settled failure told again (a restart's resume) is not another attempt.
+      if (all[release]?.at === at.toISOString()) return;
+      // No record yet is the initial failed pull: 0 retries used, not one.
+      const seen = all[release]?.attempts ?? -1;
+      const attempts = Math.min(seen + 1, NIGHT_RETRIES);
+      all[release] = { attempts, at: at.toISOString(), after: new Date(at.getTime() + RETRY_BACKOFF_MS).toISOString() };
+      writeAtomic(fs, retriesPath, `${JSON.stringify(all, null, 2)}\n`);
+    }),
+    retryClear: (release) => exclusive(async () => {
+      const all = await retries();
+      if (!(release in all)) return;
+      delete all[release];
+      writeAtomic(fs, retriesPath, `${JSON.stringify(all, null, 2)}\n`);
     }),
     ack: (ids) => exclusive(async () => {
       const list = await alerts();

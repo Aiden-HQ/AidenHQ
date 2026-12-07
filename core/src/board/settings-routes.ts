@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
-import { Subject, whenActive, type Change } from "../settings/index.ts";
+import { Subject, suggestAddress, whenActive, type Change } from "../settings/index.ts";
 import type { Tx } from "../store/index.ts";
 import { NoInput, route, type Route } from "./route.ts";
 import { Marketplaces, RefusedUpdate, RevisionRow, Revisions, RevisionsQuery, SettingDeclWire, SettingRow, SettingsRead, SettingsSave, SettingsSaved, SettingsScope, SettingsUndo, SkillList, UpdateRetried, UpdateRetry, UpdateStatus } from "./contract.ts";
@@ -57,6 +57,7 @@ export function settingsRoutes(d: BoardDeps): Route[] {
         const mine = new Set((pageKeys ?? catalog.all().filter(([, v]) => v.module === ctx.input.scope).map(([k]) => k)).map((k) => `setting:${k}`));
         const revs = await settings.revisions(ctx.ws, { subjects: [...mine], limit: 30 });
         const hostState = await settings.hostStates(ctx.ws, [...mine]);
+        const email = z.string().optional().parse((await store.pool.query("select email from core.users where workspace_id = $1 and role = 'owner' and disabled_at is null limit 1", [ctx.ws])).rows[0]?.email);
         return {
           rows: all
             .filter((r) => mine.has(r.key))
@@ -71,6 +72,7 @@ export function settingsRoutes(d: BoardDeps): Route[] {
                 overridden: r.overridden,
                 ...(decl ? { decl: SettingDeclWire.parse(decl) } : {}),
                 active: decl ? whenActive(decl, (k) => values.get(`setting:${k}`)) : true,
+                ...(decl?.suggest && suggestAddress(decl.suggest, decl.pattern, email) ? { suggestion: suggestAddress(decl.suggest, decl.pattern, email) } : {}),
                 ...(decl?.apply === "host" && hostOf(hostState.get(r.key)?.state) ? { host: hostOf(hostState.get(r.key)?.state) } : {}),
                 ...(decl?.apply === "host" && hostState.get(r.key)?.state === "failed" && hostState.get(r.key)?.detail ? { hostDetail: hostState.get(r.key)?.detail } : {}),
               });

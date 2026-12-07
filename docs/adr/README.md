@@ -30,3 +30,4 @@ architecture guidance; rules live in `docs/conventions-*.md` (`[R:design.rules-o
 - [0021](0021-board-on-the-kernel.md) The Board on the kernel: one origin, one session class, one live stream
 - [0022](0022-sandbox-launcher-and-coding-tool.md) The sandbox launcher and the coding tool
 - [0023](0023-app-images-on-host-buildkit.md) App images build from source on the host daemon's BuildKit, through the launcher
+- [0024](0024-codex-runtime.md) Every agent runs as Codex in its computer

@@ -83,9 +83,13 @@ function headElsewhere(facts: Awaited<ReturnType<PublishFacts["facts"]>>, repo: 
 // facts say: a task created or held, itself or an ancestor, by an agent granted a loaded module's `publish_scope` holder
 // tool. The holders and the task chain are read from core tables; `code.push` and the code host's PR writes both ask it.
 // `listed` is `scope.securityPrs(repo)`, asked before the transaction: it may be a call to a module's worker.
+/** Whether security fixes may open PRs on `repo`: its Maintainer entry's answer (`listed`), else whether it is in an agents org. The security scan's scope uses the same rule. */
+export function securityPrsOpen(repo: string, listed: boolean | undefined, agentsOrgs: string[]): boolean {
+  return listed ?? agentsOrgs.some((o) => o.toLowerCase() === repo.split("/")[0]?.toLowerCase());
+}
+
 export async function publishScopeRefusal(tx: Tx, ws: WorkspaceId, task: TaskId, repo: string, scope: Pick<PushScope, "agentsOrgs" | "holderTools">, listed: boolean | undefined): Promise<Refusal | undefined> {
-  const open = listed ?? scope.agentsOrgs().some((o) => o.toLowerCase() === repo.split("/")[0]?.toLowerCase());
-  if (open) return undefined;
+  if (securityPrsOpen(repo, listed, scope.agentsOrgs())) return undefined;
   // The loaded modules' holder tools and every one ever declared: a holder module that is off or refused leaves its work scoped.
   const kept = (await tx.query("select holder_tool from core.publish_scopes where workspace_id = $1", [ws])).rows.map((r) => String(r.holder_tool));
   const tools = [...new Set([...scope.holderTools(), ...kept])];

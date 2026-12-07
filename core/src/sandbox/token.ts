@@ -13,6 +13,8 @@ export type SandboxCaller = {
   gen: number;
   kind: SandboxKind;
   ref: AttemptRef | null;
+  // The work item a session box serves (null for a check or a build).
+  item: string | null;
   untrusted: boolean;
   envelope: string | null;
 };
@@ -51,5 +53,5 @@ export async function sandboxCaller(tx: Tx, claim: { id: SandboxId; gen: number 
     if (!owner.live) return undefined;
     ref = owner.ref;
   }
-  return { ws: row.ws, sandbox: claim.id, gen: row.gen, kind: row.kind, ref, untrusted: row.untrusted, envelope: row.envelope };
+  return { ws: row.ws, sandbox: claim.id, gen: row.gen, kind: row.kind, ref, item: row.work_item, untrusted: row.untrusted, envelope: row.envelope };
 }

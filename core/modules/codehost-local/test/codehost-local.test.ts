@@ -136,6 +136,8 @@ test("a local change request merges after its check passes, and only at that hea
   const tip = git(root, "--git-dir", bare, "rev-parse", "refs/heads/main");
   expect(merged).toEqual({ ok: { change: "codehost:local/app/change/1", merged: tip } });
   expect(git(root, "--git-dir", bare, "rev-parse", `${tip}^`)).toBe(main);
+  // The branch move is said as the change feed says a GitHub one, so the apps built from the repo deploy it.
+  expect((await x.q("select body from events.log where kind = 'push'")).map((r) => r.body)).toEqual([{ resource: REPO, data: { ref: "refs/heads/main", before: main, after: tip } }]);
   expect(git(root, "--git-dir", bare, "ls-tree", "--name-only", tip).split("\n").sort()).toEqual(["README.md", "a.txt", "b.txt"]);
   expect(git(root, "--git-dir", bare, "for-each-ref", "refs/heads/agent")).toBe("");
   expect((await call(x, agent, "change_state", () => ({ repo: REPO, number: 1 }))).ok).toMatchObject({ state: "merged" });

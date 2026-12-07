@@ -12,12 +12,14 @@ import {
   claimOnce,
   comment,
   createTask,
+  claimEffect,
   edit,
   fleetCatalog,
   fleetCosts,
   merge,
   plan,
   PRIORITIES,
+  recordEffect,
   recur,
   runNow,
   snooze,
@@ -27,7 +29,7 @@ import {
   type W,
 } from "../work/index.ts";
 import { isPdf, pdfText } from "./pdf.ts";
-import { coreTool, error, Num, ok, taskByNumber, type CoreCall, type CoreResult, type CoreTool, type CoreToolDecl, type SetupGuide } from "./core-kit.ts";
+import { choicesText, coreTool, error, formMarker, Num, ok, Questions, taskByNumber, type CoreCall, type CoreResult, type CoreTool, type CoreToolDecl, type SetupGuide } from "./core-kit.ts";
 import { cap, FENCE_OPEN, stripHidden } from "./fence.ts";
 
 // The core's task tools beyond create, comment, assign, list, get, search and close: editing and planning a task, its
@@ -90,6 +92,12 @@ async function infoById(tx: Tx, ws: string, id: string): Promise<Info | undefine
   const { rows } = await tx.query(`${INFO} and t.id = $2`, [ws, id]);
   return rows[0] ? Info.parse(rows[0]) : undefined;
 }
+// A handoff that waits on an answer is the task's open question, as an `ask` is: the Board reads the question and its
+// one-tap choices from the newest `ask` effect's comment.
+const asked = async (w: W, effect: { key: string; item: string }, comment: string) => {
+  const key = `${effect.key}:question`;
+  if ((await claimEffect(w, key, effect.item, "ask")).fresh) await recordEffect(w, key, comment);
+};
 const closed = (t: Info) => t.status === "done" || t.status === "cancelled";
 const filedBy = (t: Info, agent: AgentId) => t.created_by.kind === "agent" && t.created_by.agent === agent;
 
@@ -343,10 +351,12 @@ export const TASK_TOOLS = {
   }),
   task_handoff: taskTool({
     access: "write", fenced: false,
-    text: "Hand this task back with a comment saying what you did or need. An owner's task goes back to the owner; your part of an owner's task (this task, or with `task` another part of yours) stays yours and waits for their reply, which wakes you. Any other task stays yours and its question goes to whoever asked for it (its delegator, else the Fleet Steward), whose answer wakes you.",
-    schema: z.object({ comment: z.string().min(1).max(20_000), task: Num.optional() }),
-    run: async ({ e, a, ws, act, target }, p) => {
-      if (e.standing && p.task === undefined) return error("standing_task", "a chat or a feed is never handed back: reply instead");
+    text: "Hand this task back with a comment saying what you did or need (offer `questions` with options, recommended first, when the answer is a choice). An owner's task goes back to the owner; your part of an owner's task (this task, or with `task` another part of yours) stays yours and waits for their reply, which wakes you. Any other task stays yours and its question goes to whoever asked for it (its delegator, else the Fleet Steward), whose answer wakes you.",
+    // `questions`: choices the owner (or the delegator) answers with one tap, recommended first, as `ask` offers them.
+    schema: z.object({ comment: z.string().min(1).max(20_000), task: Num.optional(), questions: Questions.optional() }),
+    run: async ({ e, a, ws, act, target }, raw) => {
+      if (e.standing && raw.task === undefined) return error("standing_task", "a chat or a feed is never handed back: reply instead");
+      const p = { ...raw, comment: `${raw.comment}${formMarker(raw.questions)}` };
       return answer(
         act(async (w, by) => {
           const t = await target(w.tx, p.task);
@@ -365,19 +375,20 @@ export const TASK_TOOLS = {
           if (ownerFiled && !parent?.owner_held && t.id === a.task) {
             const owner = z.string().optional().parse((await w.tx.query("select id from core.users where workspace_id = $1 and role = 'owner' and disabled_at is null order by id limit 1", [ws])).rows[0]?.id);
             if (!owner) return refused("no_owner", "this install has no owner to hand it to");
-            await comment(w, t.id, { body: p.comment, by: by.actor });
+            // The task leaves the agent, so no answer form waits on it: the choices are written out where the owner reads.
+            await comment(w, t.id, { body: `${raw.comment}${choicesText(raw.questions)}`, by: by.actor });
             await assign(w, t.id, { to: { user: UserId.parse(owner) }, by: by.actor, authority: by.authority });
             return { text: `task #${t.number} is back with the owner` };
           }
           // Your part of the owner's task stays yours and waits for their reply.
           if (parent?.owner_held) {
             if (closed(parent)) return refused("parent_closed", `the owner closed task #${parent.number}: close your part with task_close`);
-            await comment(w, t.id, { body: p.comment, by: by.actor });
+            await asked(w, by.effect, await comment(w, t.id, { body: p.comment, by: by.actor }));
             await waitOn(w, t.id, { kind: "reply", wait: `handoff:${by.effect.key}`, requester: { kind: "owner" } });
             return { text: `task #${t.number} waits for the owner's reply; end your turn` };
           }
           // Any other task stays yours, and its question goes to whoever asked for it (its delegator, else the Fleet Steward).
-          await comment(w, t.id, { body: p.comment, by: by.actor });
+          await asked(w, by.effect, await comment(w, t.id, { body: p.comment, by: by.actor }));
           const wait = `handoff:${by.effect.key}`;
           const body = { kind: "child.needs", child: t.id, number: t.number, question: p.comment };
           const requester = await tellRequester(w, t.id, { key: wait, item: by.effect.item, title: `Answer a question: ${p.comment.slice(0, 80)}`, body, notice: { kind: "decision", text: p.comment.slice(0, 4000) }, by: by.actor, authority: by.authority, noticeDirectOwner: false });
