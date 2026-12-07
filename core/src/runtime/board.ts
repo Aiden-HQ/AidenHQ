@@ -9,6 +9,7 @@ import {
   mountBoard,
   ownerMcp,
   pageRoutes,
+  reachRoutes,
   PROVIDER_CONNECTIONS,
   sseRoutes,
   startHub,
@@ -145,8 +146,17 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
         read: async () => ({ kind: "refused", code: "not_wired", why: "no module host runs in this build" }),
       };
   const pageOf = (ws: WorkspaceId, id: string): PageDecl | undefined => pages.pages(ws).find((x) => x.id === id);
-  // A JSON-map secret has no writer in the module host yet: page secret maps refuse.
-  const secrets: SecretsPort = { keys: async () => [], put: async () => refuse("not_wired", "page secret maps aren't available on this install") };
+  // A module's JSON-map secret, in this workspace's vault; the page route has checked an entry before it is stored.
+  const secrets: SecretsPort = m
+    ? {
+        keys: async (ws, module, secret) => (ws === m.registry.ws ? m.secretMaps.keys(module, secret) : []),
+        put: async (ws, module, secret, key, entry) => {
+          if (ws !== m.registry.ws) return refuse("not_found", "no such workspace");
+          m.secretMaps.put(module, secret, key, entry);
+          return { ok: true };
+        },
+      }
+    : { keys: async () => [], put: async () => refuse("not_wired", "no module host runs in this build") };
   const routes = [
     ...boardRoutes({
       store,
@@ -174,6 +184,20 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
     }),
     ...sseRoutes(store, hub, o.stream ?? createStream(), p.identity),
     ...pageRoutes({ store, pages, settings, modules: p.ports.modules, writes: p.writes, secrets }),
+    ...reachRoutes({
+      store,
+      pages,
+      settings,
+      secrets,
+      // A module that offers reach and whose channel connection is connected: its bot takes messages naming any teammate.
+      async bot(ws) {
+        if (!m || ws !== m.registry.ws) return false;
+        const { rows } = await store.pool.query("select distinct contributor from core.module_contributions where workspace_id = $1 and point = 'board.reach'", [ws]);
+        const channels = rows.flatMap((r) => Object.entries(m.registry.modules.get(String(r.contributor))?.manifest.connections ?? {}).flatMap(([name, c]) => (c.channel ? [name] : [])));
+        if (!channels.length) return false;
+        return (await store.pool.query("select 1 from core.connections where workspace_id = $1 and name = any($2::text[]) and status = 'connected'", [ws, channels])).rowCount !== 0;
+      },
+    }),
     ...connectionRoutes({
       store,
       settings,

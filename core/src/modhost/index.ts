@@ -21,6 +21,7 @@ import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { defaultServiceUrl, serviceFns } from "./services.ts";
 import { signins, type Signin } from "./signin.ts";
 import { shareFns, type MarketplaceHeads, type RepoTrees } from "./share.ts";
+import { secretMaps, type SecretMaps } from "./secret-maps.ts";
 import { reportModuleStatus, reportStatus } from "./status.ts";
 import { createToolHost } from "./tools.ts";
 import { HostRefused, opNamespaces, startWorkers, type HostFn, type LiveCall, type Workers } from "./workers.ts";
@@ -103,6 +104,8 @@ export type ModuleHost = {
   // A setting changed: sessions to the old address end and every tool list is asked for again.
   settingsChanged(): Promise<void>;
   credentials: CredentialStore;
+  // The modules' JSON-map secrets: which keys are set (never a value) and the owner's write of one entry.
+  secretMaps: SecretMaps;
   signin: Signin;
   // The runtime's review hook, with each destructive tool's declared `review` applied first.
   review(inner: ReviewHook): ReviewHook;
@@ -475,6 +478,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       await reconcileBindings();
     },
     credentials: creds,
+    secretMaps: secretMaps(o.vault),
     signin,
     review: (inner) => async (r) => {
       // This host's workspace only; a write it can't find there goes to the owner, the strictest rule.

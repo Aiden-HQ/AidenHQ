@@ -3,7 +3,12 @@ import { boardHttp } from "../board-http.ts";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import type { z } from "zod";
-import { allowedKeysOf, pageRoutes, type PageDecl, type PagesPort, type SecretsPort } from "../../src/board/index.ts";
+import { allowedKeysOf, pageRoutes, reachRoutes, type PageDecl, type PagesPort, type SecretsPort } from "../../src/board/index.ts";
+import { fileVault } from "../../src/modhost/index.ts";
+import { secretMaps } from "../../src/modhost/secret-maps.ts";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { InvokeResult } from "../../src/modhost/index.ts";
 import type { Refusal } from "../../src/kinds/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
@@ -80,7 +85,7 @@ async function setup(o: { frameMs?: number } = {}) {
   await x.addModule(moduleFacts("dep", { settings: { dep_mode: { title: "Mode", default: "a" } } }), true);
   await x.addModule(moduleFacts("other", { settings: { other_mode: { title: "Mode", default: "a" } } }), true);
   await x.addModule(
-    moduleFacts("kit", { requires: ["dep"], writeTools: ["kit.kit_save", "kit.kit_delete"], validates: true, secrets: { kit_keys: {} }, settings: { kit_mode: { title: "Mode", default: "a" }, kit_hosts: { title: "Hosts", type: "array", entry: "name", default: [] } } }),
+    moduleFacts("kit", { requires: ["dep"], writeTools: ["kit.kit_save", "kit.kit_delete"], validates: true, secrets: { kit_keys: {} }, settings: { kit_mode: { title: "Mode", default: "a" }, kit_hosts: { title: "Hosts", type: "array", entry: "name", default: [] }, kit_agents: { title: "Agents with their own app", type: "array", entry: "agent", default: [] } } }),
     true,
   );
   for (const [tool, access] of [["kit_status", "read"], ["kit_save", "write"], ["kit_delete", "destructive"], ["kit_undeclared", "read"]] as const) await x.tool("kit", tool, access);
@@ -91,7 +96,11 @@ async function setup(o: { frameMs?: number } = {}) {
   if (!("uri" in enrolled)) throw new Error(enrolled.why);
   const { host, port } = fakeHost([KIT]);
   const secrets = fakeSecrets();
-  const routes = pageRoutes({ store: x.core.store, pages: port, settings: x.s, modules: () => x.facts, writes: x.core.writes, secrets: secrets.port, ...(o.frameMs ? { frameMs: o.frameMs } : {}) });
+  let bot = false;
+  const routes = [
+    ...pageRoutes({ store: x.core.store, pages: port, settings: x.s, modules: () => x.facts, writes: x.core.writes, secrets: secrets.port, ...(o.frameMs ? { frameMs: o.frameMs } : {}) }),
+    ...reachRoutes({ store: x.core.store, pages: port, settings: x.s, secrets: secrets.port, bot: async () => bot }),
+  ];
   const http = boardHttp({
     store: x.core.store,
     identity: x.core.identity,
@@ -113,7 +122,7 @@ async function setup(o: { frameMs?: number } = {}) {
   const post = (path: string, body: unknown, c = cookie) => at(path, { method: "POST", headers: { cookie: c, origin: base, "content-type": "application/json" }, body: JSON.stringify(body) });
   const get = (path: string, c = cookie) => at(path, { headers: { cookie: c } });
   const writes = () => x.q("select origin, connection, tool, state from core.writes where workspace_id = $1", [x.ws]);
-  return { x, user, host, secrets, routes, at, post, get, writes, executed: () => executed };
+  return { x, user, host, secrets, routes, at, post, get, writes, executed: () => executed, setBot: (b: boolean) => void (bot = b) };
 }
 
 test("no session, no page route", async () => {
@@ -208,7 +217,7 @@ test("proposal outside the page's keys refused at save", async () => {
   const b = await setup();
   const keys = allowedKeysOf(KIT, b.x.s.catalog(b.x.ws), b.x.facts);
   // Its module's own keys and the listed key of a module it requires; never another module's or a core one.
-  expect(keys.sort()).toEqual(["dep_mode", "kit_hosts", "kit_mode"]);
+  expect(keys.sort()).toEqual(["dep_mode", "kit_agents", "kit_hosts", "kit_mode"]);
   const set = (key: string, value: unknown) => ({ subject: { kind: "setting" as const, key }, value, base: 0 });
   for (const key of ["other_mode", "autonomy"]) expect(await b.x.s.ownerSave(b.x.ws, b.user, [set("kit_mode", "b"), set(key, "off")], "page", keys)).toMatchObject({ code: "outside_page" });
   expect(await b.x.value("kit_mode")).toBe("a");
@@ -295,4 +304,35 @@ test("a new module's own page works with no kernel change", async () => {
     expect(saved).toMatchObject({ revision: expect.any(String) });
     expect(await b.x.value(`${name}_mode`)).toBe("z");
   }
+});
+
+test("the reach card reads each way's setting and stored keys, never a value", async () => {
+  const b = await setup();
+  await b.x.q("insert into core.module_contributions (workspace_id, point, contributor, id, entry) values ($1, 'board.reach', 'kit', 'kit_app', $2)", [b.x.ws, JSON.stringify({ id: "kit_app", label: "Own app", kind: "app", setting: "kit_agents", secret_map: "kit_keys" })]);
+  const reach = async (key: string) => {
+    const r = await b.get(`/api/teammates/${key}/reach`);
+    expect(r.status).toBe(200);
+    return r.json();
+  };
+  // Not listed: off. Listed without tokens: waiting. Listed with its key stored: on. Manage opens the page keeping the map.
+  expect(await reach("aria")).toEqual({ rows: [{ id: "kit:kit_app", label: "Own app", kind: "app", state: "off", detail: "Not set up", manage: { module: "kit", page: "kit" } }], address: false, bot: false });
+  expect(await b.x.s.ownerSave(b.x.ws, b.user, [{ subject: { kind: "setting", key: "kit_agents" }, value: [{ agent: "aria" }], base: 0 }], "board")).toMatchObject({ revision: expect.any(String) });
+  expect((await reach("aria")).rows[0]).toMatchObject({ state: "needs", detail: "Waiting for its app tokens" });
+  b.secrets.stored.set("aria", { private_key: SENTINEL });
+  b.setBot(true);
+  const on = await reach("aria");
+  expect([on.rows[0].state, on.bot, JSON.stringify(on).includes(SENTINEL)]).toEqual(["on", true, false]);
+  expect((await b.at("/api/teammates/aria/reach")).status).toBe(401);
+});
+
+test("a JSON-map secret lists its keys and writes one entry at a time", () => {
+  const vault = fileVault(mkdtempSync(join(tmpdir(), "maps-")));
+  const maps = secretMaps(vault);
+  expect(maps.keys("kit", "kit_keys")).toEqual([]);
+  maps.put("kit", "kit_keys", "aria", { private_key: SENTINEL });
+  maps.put("kit", "kit_keys", "bob", { private_key: "b" });
+  expect(maps.keys("kit", "kit_keys")).toEqual(["aria", "bob"]);
+  maps.put("kit", "kit_keys", "aria", null);
+  expect([maps.keys("kit", "kit_keys"), JSON.parse(vault.get("secrets/kit/kit_keys") ?? "{}")]).toEqual([["bob"], { bob: { private_key: "b" } }]);
+  expect(() => maps.put("kit", "kit_keys", "Bad Key", null)).toThrow();
 });
