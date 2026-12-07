@@ -347,20 +347,16 @@ connections:
             - { arg: login, at: /assignees/0, required: true }
           only: { body: [assignees] }
       publish_module:
-        none: commits the files the owner previewed under the module's folder of a repository he named, and lists the module in its marketplace.json; the commit message is fixed words
+        none: commits the files the owner previewed under the module's folder of a repository he named, and lists the module in its marketplace.json, as one GitHub-made commit bound to the branch tip he previewed; the commit message is fixed words
         verify:
           format: json
           routes:
-            - POST /repos/[^/]+/[^/]+/git/trees
-            - POST /repos/[^/]+/[^/]+/git/commits
             - POST /graphql
-          only: { body: [base_tree, tree, message, parents, query, variables] }
+          only: { body: [query, variables] }
+          fixed:
+            /query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }"
           allowed:
-            /parents: ["[0-9a-f]{40}"]
-            /base_tree: ["[0-9a-f]{40}"]
-            /query: ["mutation\\(\\$repo: ID!, \\$ref: GitRefname!, \\$before: GitObjectID!, \\$after: GitObjectID!\\) \\{ updateRefs\\(input: \\{ repositoryId: \\$repo, refUpdates: \\[\\{ name: \\$ref, beforeOid: \\$before, afterOid: \\$after \\}\\] \\}\\) \\{ clientMutationId \\} \\}"]
-            /variables/before: ["[0-9a-f]{40}"]
-            /variables/ref: ["refs/heads/.+"]
+            /variables/input/expectedHeadOid: ["[0-9a-f]{40}"]
       repo_create:
         none: creates a private repository with the app starter as its first commit, and turns on deleting merged head branches; its commit message is fixed words
         verify:

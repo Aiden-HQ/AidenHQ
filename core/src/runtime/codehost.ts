@@ -206,12 +206,24 @@ const SEEDS = [
   { module: "ci", folder: "template", always: false },
 ] as const;
 
-/** The paths a folder's `.gitattributes` marks `export-ignore` (a name, a folder, or a `*` glob over one segment). */
+const glob = (pattern: string) => pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*");
+/**
+ * The paths a folder leaves out of a new repository: what its `.gitattributes` marks `export-ignore` and what its `.gitignore`
+ * names (build output a working copy may hold), each a name, a folder or a `*` glob over one segment; a name without a slash
+ * matches at any depth, one with a slash from the folder's root. Negations are not read.
+ */
 function exportIgnored(root: string): (path: string) => boolean {
-  const file = join(root, ".gitattributes");
-  const rules = (existsSync(file) ? readFileSync(file, "utf8").split("\n") : []).flatMap((l) => {
-    const [pattern, ...attrs] = l.trim().split(/\s+/);
-    return pattern && !pattern.startsWith("#") && attrs.includes("export-ignore") ? [new RegExp(`^${pattern.replace(/^\//, "").replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*")}(?:/|$)`)] : [];
+  const lines = (name: string) => (existsSync(join(root, name)) ? readFileSync(join(root, name), "utf8").split("\n") : []).map((l) => l.trim()).filter((l) => l && !l.startsWith("#") && !l.startsWith("!"));
+  const patterns = [
+    ...lines(".gitattributes").flatMap((l) => {
+      const [pattern, ...attrs] = l.split(/\s+/);
+      return pattern && attrs.includes("export-ignore") ? [pattern] : [];
+    }),
+    ...lines(".gitignore"),
+  ];
+  const rules = patterns.map((p) => {
+    const anchored = p.replace(/\/$/, "").includes("/");
+    return new RegExp(`^${anchored ? "" : "(?:.*/)?"}${glob(p.replace(/^\//, "").replace(/\/$/, ""))}(?:/|$)`);
   });
   return (path) => rules.some((r) => r.test(path));
 }
