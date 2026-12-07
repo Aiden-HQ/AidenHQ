@@ -42,6 +42,8 @@ function legacyFake(): LegacyHost {
     mounts: async () => ({ root: "/home/owner/aidenhq", uid: 1000, gid: 1000, instance: "/home/owner/aidenhq-instance", logs: "/home/owner/.local/state/aidenhq-runner/logs" }),
     warehouseAccess: async () => ({ network: "app-warehouse", url: `postgres://postgres:${PASSWORD}@app-warehouse-postgres-1:5432/warehouse` }),
     dumpAppSchemas: nothing,
+    exposureMode: async () => "tailscale",
+    archiveVault: nothing,
     lockApply: nothing,
     authSecret: async () => "legacy-secret",
     freeze: status,
@@ -89,8 +91,8 @@ function setup() {
     state: async () => ({ exposure: { mode: "local", lan: false }, launcher: true }),
     verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined,
   });
-  const self = join(tmp, "self-bin");
-  writeFileSync(self, "binary");
+  let updaters = 0;
+  let exposures = 0;
   const core = cutoverCore({
     paths, exec, host,
     // The real setup, except the chown to the kernel's uid that needs root.
@@ -101,7 +103,8 @@ function setup() {
     stateDir,
     verifyRoute: async () => ({ ok: true }),
     bin: join(tmp, "bin/aidenhq-updater"),
-    self,
+    updater: async () => void (updaters += 1),
+    exposure: async () => void (exposures += 1),
     sleep: async () => undefined,
   });
   const store = cutoverStore(stateDir);
@@ -119,7 +122,7 @@ function setup() {
     cutover({ legacy: legacyFake(), core, store: tracked, alerts: fileStore(stateDir), sleep: async () => undefined }, "/home/owner/aidenhq", {
       release: TARGET, manifestSha256: h("9"), owner: "owner@example.com", connections: { slack: { source: "slack", account: "T1" } },
     });
-  return { run, calls, paths, roots, commit: () => atCommit };
+  return { run, calls, paths, roots, commit: () => atCommit, counts: () => ({ updaters, exposures }) };
 }
 
 const BEFORE = new Set(["checked", "installed", "precopied", "frozen", "imported", "ingress_stopped", "verified"]);
@@ -166,6 +169,8 @@ describe("the new core's cutover adapter", () => {
     // After reopen, Docker requires the new vault and the release comes up whole.
     expect(existsSync(join(t.roots.etc, "systemd/system/docker.service.d/aidenhq-core-vault.conf"))).toBe(true);
     expect(t.calls.some((c) => c.phase === "reopening" && c.argv.includes("--remove-orphans"))).toBe(true);
+    // The release's own updater is installed at adopt and the owner's exposure carried, once each.
+    expect(t.counts()).toEqual({ updaters: 1, exposures: 1 });
   });
 
   test("the warehouse password reaches the importer by env only, never an argv", async () => {
@@ -189,8 +194,35 @@ describe("the new core's cutover adapter", () => {
     expect(check[check.indexOf("--network") + 1]).toBe("app-warehouse");
     const held = t.calls.find((c) => c.argv.includes("up") && c.argv.includes("kernel"))!.argv;
     expect(held).toContain(join(t.paths.opt, "compose.cutover.yaml"));
+    // The override is gone after reopen; what it held is checked where startHeld writes it.
+    expect(existsSync(join(t.paths.opt, "compose.cutover.yaml"))).toBe(false);
     // The staged copy is the kernel's to read, and gone once the cutover is good.
-    expect(t.calls.some((c) => c.argv[0] === "chown" && c.argv[2] === "10001:10001")).toBe(true);
-    expect(existsSync(join(t.paths.data, "kernel/cutover"))).toBe(false);
+    expect(t.calls.some((c) => c.argv[0] === "chown" && c.argv.includes("-h") && c.argv.includes("10001:10001"))).toBe(true);
+    expect(existsSync(join(t.paths.data, "cutover"))).toBe(false);
+    // The cutover dir stays root's: only the copies in it are handed to the kernel; the override holds the database password (0600)
+    // and names the core's database by container name.
+    for (const c of t.calls.filter((c) => c.argv[0] === "chown")) expect(c.argv.at(-1)).not.toBe(join(t.paths.data, "cutover"));
+  });
+});
+
+describe("the held kernel's override", () => {
+  test("names the core's database by container name, mounts the staged copies read-only and is 0600", async () => {
+    const t = setup();
+    // Stop at the commit point, so the override is still there to read.
+    const d = await import("node:fs");
+    let seen: { text: string; mode: number } | null = null;
+    const file = join(t.paths.opt, "compose.cutover.yaml");
+    const orig = t.calls.push.bind(t.calls);
+    t.calls.push = (...items) => {
+      if (!seen && items.some((c) => c.phase === "reopening") && d.existsSync(file)) seen = { text: d.readFileSync(file, "utf8"), mode: d.statSync(file).mode & 0o777 };
+      return orig(...items);
+    };
+    await t.run();
+    expect(seen).not.toBeNull();
+    const doc = JSON.parse(seen!.text.slice(seen!.text.indexOf("{")));
+    expect(seen!.mode).toBe(0o600);
+    expect(doc.services.kernel.environment.DATABASE_URL).toContain("@aidenhq-postgres-1:5432/");
+    expect(doc.services.kernel.volumes).toEqual([`${join(t.paths.data, "cutover")}:${join(t.paths.data, "cutover")}:ro`]);
+    expect(doc.networks.legacy_warehouse).toEqual({ external: true, name: "app-warehouse" });
   });
 });

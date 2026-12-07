@@ -68,10 +68,12 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
     return r;
   };
   const apt = (...args: string[]) => ok(["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-y", ...args], `apt-get ${args[0] ?? ""}`);
-  // Docker requires the vault: no container starts without its secrets.
+  // Docker requires the vault: no container starts without its secrets. A legacy install's own requirement (its drop-in for its
+  // vault, which a cutover retires) goes, so Docker no longer depends on the old vault mounting.
   const dockerNeedsVault = async () => {
     mkdirSync(join(unitDir, "docker.service.d"), { recursive: true });
     writeFileSync(join(unitDir, "docker.service.d", "aidenhq-core-vault.conf"), DOCKER_NEEDS_VAULT);
+    rmSync(join(unitDir, "docker.service.d", "aidenhq-vault.conf"), { force: true });
     await ok(["systemctl", "daemon-reload"], "reloading systemd");
   };
 

@@ -1,13 +1,14 @@
 // `aidenhq-updater cutover` (plan p8 Task 9): moves a legacy install onto the new core as a resumable state machine with one commit
 // point, the same rule as an upgrade. Before `reopening` every failure restarts legacy as it was; from `reopening` on it only
 // recovers forward. Every phase is written to cutover.json before its step runs. The caller holds the updater lock.
-import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { type CoreManifest } from "./decide.ts";
 import { Paths } from "./compose.ts";
 import { Connections, type CutoverResult, type CutoverState, checkedProblems, cutoverResume, cutoverSettled, cutoverStep } from "./decide-cutover.ts";
 import { type CoreSide, type CutoverPaths, cutoverCore } from "./cutover-core.ts";
 import { exec } from "./host.ts";
+import { archKey, replaceBinary } from "./run.ts";
 import { hostSetup } from "./setup.ts";
 import { seedFiles } from "./seed.ts";
 import { type LegacyHost, type LegacyRecord, legacyHost } from "./legacy-host.ts";
@@ -131,7 +132,8 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
         // Restaged from the stopped state; the vault copy goes into the new (encrypted) vault, which the tail stage empties.
         await core.connections(s.connections);
         await core.stage(s.to);
-        await core.legacyVault(await legacy.vaultDir());
+        await legacy.archiveVault(P.archive);
+        await core.legacyVault(P.archive);
         await core.kernel([...importArgs(s, P, "tail"), "--legacy-vault", P.vault], s.to);
         return { ok: true, interrupted: [...new Set([...s.interrupted, ...killed])].sort() };
       }
@@ -261,12 +263,17 @@ export async function cutoverCli(o: { root: string; release: string; owner?: str
   try {
     const root = realpathSync(o.root);
     const source = github();
-    const published = await fetchPublished(source, o.release);
-    const m = await verifyManifest(published.raw, { source, assetSha256: published.sha256, runningKernel: null, explicit: true, origin: "cli", review: null });
-    if ("needsSelfUpdate" in m) throw new Refused(`${o.release} needs a newer updater: run the installer for it first`);
-    const { BIN, wire } = await import("./wire.ts");
+    // A published release, checked end to end: only a new attempt (and a dry run) needs one.
+    const verified = async () => {
+      const published = await fetchPublished(source, o.release);
+      const m = await verifyManifest(published.raw, { source, assetSha256: published.sha256, runningKernel: null, explicit: true, origin: "cli", review: null });
+      if ("needsSelfUpdate" in m) throw new Refused(`${o.release} needs a newer updater: run the installer for it first`);
+      return { manifest: m, sha256: published.sha256 };
+    };
+    const { BIN, sha256File, wire } = await import("./wire.ts");
     const w = wire({ say });
     const legacy = legacyHost({ root });
+    const install = w.installDeps({});
     const core = cutoverCore({
       paths: Paths,
       exec,
@@ -281,18 +288,41 @@ export async function cutoverCli(o: { root: string; release: string; owner?: str
         return r.ok ? { ok: true } : { ok: false, hop: r.hop };
       },
       bin: BIN,
-      self: process.execPath,
+      updater: async (release) => {
+        const want = release.updater[archKey()];
+        const have = existsSync(BIN) ? `sha256:${await sha256File(BIN)}` : null;
+        if (have === want) return;
+        // replaceBinary keeps the binary it replaces: the one running this cutover stands in for a missing one.
+        if (!have) {
+          mkdirSync(dirname(BIN), { recursive: true });
+          copyFileSync(process.execPath, BIN);
+        }
+        await replaceBinary({ source, release: release.release, sha256: want, bin: BIN, stateDir: STATE_DIR });
+      },
+      exposure: async () => {
+        const mode = await legacy.exposureMode();
+        if ((mode !== "tailscale" && mode !== "public") || w.expo.read().mode !== "local") return;
+        const next = await install.exposure.resolve(mode, undefined);
+        const r = await install.exposure.switch(w.expo.read(), next);
+        if (!r.ok) throw new Error(`the board's ${mode} route did not verify (${r.hop}); it stays on local: run the installer with --exposure ${mode}`);
+      },
     });
     const store = cutoverStore(STATE_DIR);
-    if (o.dryRun) return (await cutoverDryRun({ legacy, core, store, say }, root, m)).length ? 1 : 0;
-    // A resume or a rollback reads the map it recorded; a new attempt needs it.
+    if (o.dryRun) return (await cutoverDryRun({ legacy, core, store, say }, root, (await verified()).manifest)).length ? 1 : 0;
     const connections = o.connections ? Connections.parse(JSON.parse(readFileSync(o.connections, "utf8"))) : undefined;
     mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
     const end = await withLock(STATE_DIR, async () => {
+      // A resume or a rollback runs on the release it recorded, without GitHub: legacy may be frozen and the network away.
       const cur = await store.read();
       const fresh = !cur || cur.phase === "failed" || (cur.phase === "rolled_back" && cur.settled);
-      if (fresh && !o.rollback && !connections) throw new Refused("a new cutover needs --connections <file>: each legacy event connection's new source and account");
-      return cutover({ legacy, core, store, alerts: w.store, say }, root, { release: m, manifestSha256: published.sha256, ...(o.owner ? { owner: o.owner } : {}), ...(connections ? { connections } : {}), rollback: o.rollback });
+      const deps = { legacy, core, store, alerts: w.store, say };
+      if (!fresh || o.rollback) {
+        if (!cur) throw new Refused("no cutover is recorded: there is nothing to roll back");
+        return cutover(deps, root, { release: cur.to, manifestSha256: cur.manifestSha256, rollback: o.rollback });
+      }
+      if (!connections) throw new Refused("a new cutover needs --connections <file>: each legacy event connection's new source and account");
+      const v = await verified();
+      return cutover(deps, root, { release: v.manifest, manifestSha256: v.sha256, ...(o.owner ? { owner: o.owner } : {}), connections, rollback: false });
     });
     say(`cutover: ${end.phase}${end.why ? ` (${end.why})` : ""}`);
     return end.phase === "good" || (end.phase === "rolled_back" && o.rollback) ? 0 : 1;

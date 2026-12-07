@@ -82,6 +82,8 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
     mounts: async () => ({ root: ROOT, uid: 1000, gid: 1000, instance: null, logs: null }),
     warehouseAccess: async () => ({ network: "app-warehouse", url: "postgres://u:p@wh:5432/d" }),
     dumpAppSchemas: () => call("legacy.dumpAppSchemas", () => undefined),
+    exposureMode: async () => "tailscale",
+    archiveVault: () => call("legacy.archiveVault", () => undefined),
     lockApply: () => call("legacy.lockApply", () => void (L.locked = true)),
     authSecret: () => call("legacy.authSecret", () => SECRET),
     freeze: (on) => call(`legacy.freeze ${on ? "on" : "off"}`, () => ((L.frozen = on), status())),
@@ -256,12 +258,12 @@ describe("cutover", () => {
   test("each stage reads a fresh staged copy; the DDL comes before pre, legacy's vault before tail, and good drops the copies", async () => {
     const t = setup();
     await cutover(t.deps(), ROOT, { ...opts, connections: { slack: { source: "slack", account: "T1" } } });
-    const steps = t.w.log.filter((l) => /^(core\.(stage|legacyVault|unstage|connections)|legacy\.dumpAppSchemas|kernel import)/.test(l));
+    const steps = t.w.log.filter((l) => /^(core\.(stage|legacyVault|unstage|connections)|legacy\.(dumpAppSchemas|archiveVault)|kernel import)/.test(l));
     expect(steps).toEqual([
       "core.connections", "kernel import --check --owner owner@example.com",
       "core.connections", "legacy.dumpAppSchemas", "core.stage", "kernel import --stage pre --owner owner@example.com",
       "core.connections", "core.stage", "kernel import --stage final --owner owner@example.com",
-      "core.connections", "core.stage", "core.legacyVault", "kernel import --stage tail --owner owner@example.com",
+      "core.connections", "core.stage", "legacy.archiveVault", "core.legacyVault", "kernel import --stage tail --owner owner@example.com",
       "core.unstage", "kernel import --report --post",
     ]);
     expect((await t.read()).connections).toEqual({ slack: { source: "slack", account: "T1" } });
