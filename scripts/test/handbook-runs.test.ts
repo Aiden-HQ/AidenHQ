@@ -52,8 +52,8 @@ test("publishHandbooks writes each crew agent's handbook per kind of run under t
   assert.ok(approvals, "the Approvals section is in the handbook");
   assert.ok(!approvals.includes("{{"), "no raw placeholder is left");
   // No identifier: the section is the template with the placeholder and its note removed, so no raw token or empty slot is left.
-  const template = section("approvals").replace("{{fleet_issues}}", "");
-  assert.equal(approvals.trim(), template.slice(template.indexOf("Approvals are")).trim(), "the section is the template, with no identifier and no note");
+  const body = section("approvals").replace("{{fleet_issues}}", "").trim().replace(/^## [^\n]+\n+/, "");
+  assert.equal(approvals.trim(), body.trim(), "the section is the template, with no identifier and no note");
   // A handbook whose section needs the Fleet issues task this run does not know is skipped, not written half-built; setup, which
   // has the identifier, writes it.
   rmSync(join(out, "handbooks"), { recursive: true, force: true });
