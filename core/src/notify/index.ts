@@ -3,6 +3,8 @@ import { z } from "zod";
 import { NOTICE_EVENT, NOTICE_KINDS, OwnerNotice, read } from "../events/index.ts";
 import { TaskId, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
+export { NOTIFY_LIMIT, notifyBrake } from "./brake.ts";
+export { startOfDay } from "./day.ts";
 import { serialPass } from "../work/index.ts";
 import type { ToolCall, ToolResult } from "../writes/index.ts";
 
