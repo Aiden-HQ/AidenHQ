@@ -124,6 +124,26 @@ describe("Scheduled", () => {
     expect(posts).toEqual([]);
   });
 
+  it("reads a typed cron line the way the scheduler does: the 15-minute floor, extra spaces, a rare date", async () => {
+    const { el, posts } = await mount(() => reply(200, { revision: "r3", rev: {} }));
+    await act(async () => button(el, "Change time").click());
+    const box = el.querySelector<HTMLInputElement>(".sched-change input")!;
+    const type = async (v: string) => {
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), "value")!.set!.call(box, v);
+      await act(async () => box.dispatchEvent(new Event("input", { bubbles: true })));
+    };
+    await type("* * * * *");
+    expect(el.querySelector(".sched-bad")?.textContent).toContain("at most every 15 minutes");
+    await type("0  8 * * 1-5");
+    expect(el.querySelector(".sched-bad")).toBeNull();
+    await type("0 0 29 2 *");
+    expect(el.querySelector(".sched-bad")).toBeNull();
+    expect(el.querySelector(".sched-preview")?.textContent).toContain("next:");
+    await act(async () => button(el, "Save").click());
+    await settle();
+    expect(posts.length).toBe(1);
+  });
+
   it("saves a change on the revision the draft began with, even after another tab's save refreshed the row", async () => {
     const current = { rows: [row] };
     const { el, posts } = await mount(() => reply(409, { code: "stale_base", why: "changed" }), [row], current);

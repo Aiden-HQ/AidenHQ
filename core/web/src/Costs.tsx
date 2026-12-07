@@ -194,12 +194,12 @@ function TimeChart({ d, days }: { d: CostLedger; days: number }) {
           <li key={k}><span className="cost-swatch" style={{ background: fill(k) }} />{k === "Other" ? "Other models" : short(k)}</li>
         ))}
       </ul>
-      <div role="img" aria-label="Spend by day and model">
+      <div>
         <ResponsiveContainer width="100%" height={220} minWidth={280}>
-          <BarChart data={rows} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+          <BarChart data={rows} margin={{ top: 8, right: 8, bottom: 0, left: 0 }} title="Spend by day and model">
             <CartesianGrid vertical={false} stroke="var(--border)" strokeDasharray="2 3" />
             <XAxis dataKey="t" tickFormatter={fmtDay} tickLine={false} axisLine={{ stroke: "var(--border-strong)" }} minTickGap={24} tick={{ className: "cost-tick" }} />
-            <YAxis tickFormatter={usd} tickLine={false} axisLine={false} width={52} tick={{ className: "cost-tick" }} />
+            <YAxis tickFormatter={tick} tickLine={false} axisLine={false} width={52} tick={{ className: "cost-tick" }} />
             <Tooltip content={<Tip />} cursor={{ className: "cost-hover-band" }} isAnimationActive={false} />
             {keys.map((k) => <Bar key={k} dataKey={k} stackId="spend" fill={fill(k)} stroke="var(--surface)" maxBarSize={28} isAnimationActive={false} />)}
           </BarChart>
@@ -208,6 +208,9 @@ function TimeChart({ d, days }: { d: CostLedger; days: number }) {
     </div>
   );
 }
+
+/** An axis label: cents from $1, enough places under it that neighbouring ticks stay distinct ($0.0165 and $0.022 at low spend). */
+const tick = (v: number) => (v === 0 ? "$0" : v < 1 ? `$${Number(v.toFixed(3))}` : usd(v));
 
 function TaskTable({ d }: { d: CostLedger }) {
   return (

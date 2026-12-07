@@ -1,44 +1,42 @@
 // A schedule is a cron line: Aiden writes it, and the owner can edit it here. The preview says the line in words, with its time zone
 // and next runs; the server's answer stays the truth on save.
 import { useId } from "react";
-import { nextRuns } from "@aidenhq/sdk/schedule";
+import { isRefusal, nextRuns, scheduleSpec } from "@aidenhq/sdk/schedule";
 import { cronText } from "./settings-format";
 import { runTime } from "./util";
 
 const NEXT = 3;
 
 /** The next runs of a cron line in `zone`, or why it can't be read (a bad line, or a zone the browser doesn't know). */
-function runsOf(cron: string, zone: string): { runs: Date[] } | { problem: string } {
-  if (!/^\S+( \S+){4}$/.test(cron)) return { problem: "A cron line has five fields: minute, hour, day, month, weekday (like 0 8 * * 1-5). Ask Aiden to write one." };
+function runsOf(text: string, zone: string): { cron: string; runs: Date[] } | { problem: string } {
+  const cron = text.trim().split(/\s+/).join(" ");
+  if (cron.split(" ").length !== 5) return { problem: "A cron line has five fields: minute, hour, day, month, weekday (like 0 8 * * 1-5). Ask Aiden to write one." };
   try {
     new Intl.DateTimeFormat("en-US", { timeZone: zone });
   } catch {
     return { problem: `"${zone}" isn't a time zone: use a name like Europe/London.` };
   }
-  try {
-    const runs = nextRuns([cron], zone, new Date(), NEXT);
-    return runs.length ? { runs } : { problem: "That cron line never runs." };
-  } catch {
-    return { problem: "That isn't a cron line the scheduler reads." };
-  }
+  // The scheduler's own check (grammar and the 15-minute floor) decides; the preview only adds the next runs, which can be none for a line that runs rarely (29 February).
+  const ok = scheduleSpec({ crons: [cron] });
+  if (isRefusal(ok)) return { problem: `${ok.error.replace(/[.\s]+$/, "")}.` };
+  return { cron, runs: nextRuns([cron], zone, new Date(), NEXT) };
 }
 
 /** What is wrong with a typed cron line, or null. */
 export const cronProblem = (text: string, zone: string): string | null => {
-  const r = runsOf(text.trim(), zone);
+  const r = runsOf(text, zone);
   return "problem" in r ? r.problem : null;
 };
 
 export function SchedulePreview({ value, zone }: { value: string; zone: string }) {
-  const cron = value.trim();
-  if (!cron) return null;
-  const r = runsOf(cron, zone);
+  if (!value.trim()) return null;
+  const r = runsOf(value, zone);
   if ("problem" in r) return <p className="sched-preview sched-bad" role="status">{r.problem}</p>;
   return (
     <p className="sched-preview" role="status">
-      <b>{cronText(cron)}</b>
+      <b>{cronText(r.cron)}</b>
       <span className="muted"> · {zone}</span>
-      <span className="muted"> · next: {r.runs.map((d) => runTime(d.toISOString(), zone)).join("; ")}</span>
+      <span className="muted"> · {r.runs.length ? `next: ${r.runs.map((d) => runTime(d.toISOString(), zone)).join("; ")}` : "no run in the next two years"}</span>
     </p>
   );
 }
