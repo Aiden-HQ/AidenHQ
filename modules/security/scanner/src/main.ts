@@ -38,8 +38,9 @@ async function readBatch(): Promise<Batch> {
   return readSbomBatch(SBOM);
 }
 
+// No -q: grype's own errors go to stderr only while logging is on, and the failure message is built from them; the report still goes to stdout.
 const execGrype = async (sbomFile: string, timeoutMs: number): Promise<string> => {
-  const { stdout } = await run("grype", [`sbom:${sbomFile}`, "-o", "json", "-q"], { env: GRYPE_ENV, timeout: timeoutMs, maxBuffer: 512 * 1024 * 1024 });
+  const { stdout } = await run("grype", [`sbom:${sbomFile}`, "-o", "json"], { env: GRYPE_ENV, timeout: timeoutMs, maxBuffer: 512 * 1024 * 1024 });
   return stdout;
 };
 
