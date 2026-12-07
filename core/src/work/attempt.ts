@@ -6,7 +6,7 @@ import type { Store, Tx } from "../store/index.ts";
 import { plan, type Priority } from "./board.ts";
 import type { ToolAttempt, ToolStep } from "../writes/index.ts";
 import { requesterOf } from "./requester.ts";
-import { recordNotice } from "../events/index.ts";
+import { lockHead, recordNotice } from "../events/index.ts";
 import {
   applyPending,
   applyTask,
@@ -188,6 +188,8 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
       // A1, outside the journal at every entry: the upsert never revives a terminal row, then admission on fresh state.
       const entry = await tx(async (w) => {
         await lockTask(w.tx, ref);
+        // The event head before the attempt row, whose agent key it shares: a chat's first message holds the head and then locks that agent row.
+        await lockHead(w.tx, w.ws);
         // A new row starts at its snapshot's lowest authority; an existing row keeps its own, which only ever goes down.
         // Replies the item already took count too, so a retry or successor never regains authority a reply lowered.
         const sent = await w.tx.query(
