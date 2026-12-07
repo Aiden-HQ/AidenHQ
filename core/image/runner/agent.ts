@@ -92,7 +92,8 @@ async function originIs(dir: string, repo: string): Promise<boolean> {
 /**
  * A named repo in the workspace (legacy `aidenhq clone`, services/computer/image/bin/aidenhq): its clone at /workspace/<name> (or
  * <org>--<name>) whose origin is this repo gets the default branch fetched into origin/<branch>, never touching the agent's own
- * branches or files; with none, a full clone is made beside it and renamed into place. A note for the run when it can't be.
+ * branches or files; with none, a full clone is made beside it and renamed into place. The kernel note for the run when it lands
+ * at anything but /workspace/<name> (the prompt says each repo is at <name>), or when it can't be brought at all.
  */
 async function syncRepo(repo: string, o: AgentRunOpts): Promise<string | undefined> {
   const [org = "", name = ""] = repo.split("/");
@@ -101,7 +102,8 @@ async function syncRepo(repo: string, o: AgentRunOpts): Promise<string | undefin
   for (const d of there) if (!have && (await originIs(d, repo))) have = d;
   // A folder of that name taken (another org's repo of the same name): the clone goes to <org>--<name>.
   const dest = have ?? [name, `${org}--${name}`].map((d) => join(o.ws, d)).find((d) => !existsSync(d));
-  if (!dest) return `${join(o.ws, name)} and ${join(o.ws, `${org}--${name}`)} are taken by other repositories or files`;
+  if (!dest) return `\`${repo}\` is named in the task but couldn't be cloned into your workspace (${join(o.ws, name)} and ${join(o.ws, `${org}--${name}`)} are taken by other repositories or files).`;
+  const misplaced = dest === join(o.ws, name) ? undefined : `\`${repo}\` is named in the task and cloned at ${dest}, not ${join(o.ws, name)}, which is another repository's or a file.`;
   const file = join(o.out, `repo-${createHash("sha1").update(repo).digest("hex").slice(0, 8)}.bundle`);
   try {
     if (have) {
@@ -109,7 +111,7 @@ async function syncRepo(repo: string, o: AgentRunOpts): Promise<string | undefin
       const known = await git(have, ["for-each-ref", "--count=1", "--format=%(objectname)", "refs/remotes/origin/"]).catch(() => "");
       await o.bundle(repo, file, known || undefined);
       await git(have, ["fetch", "--quiet", "--no-tags", file, "+refs/heads/*:refs/remotes/origin/*"]);
-      return undefined;
+      return misplaced;
     }
     await o.bundle(repo, file);
     // origin has no transport (writes go through the kernel); set before the clone is moved into place.
@@ -122,10 +124,10 @@ async function syncRepo(repo: string, o: AgentRunOpts): Promise<string | undefin
       rmSync(part, { recursive: true, force: true });
       throw e;
     }
-    return undefined;
+    return misplaced;
   } catch (e) {
     if (e instanceof BundleUnavailable) throw e;
-    return e instanceof Error ? e.message : String(e);
+    return `\`${repo}\` is named in the task but couldn't be cloned into your workspace (${(e instanceof Error ? e.message : String(e)).slice(0, 200)}).`;
   } finally {
     rmSync(file, { force: true });
   }
@@ -163,12 +165,12 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
     // Codex runs in the workspace, which is no repository: instructions left at its root (by an earlier run) would load
     // beside the frozen handbook, so none stays there. A repo's own AGENTS.md, in its folder, applies as Codex means it to.
     for (const f of ["AGENTS.md", "AGENTS.override.md"]) removeEntry(join(o.ws, f));
-    // The kernel's own notes (the push policy) lead, then any repo that couldn't be brought (legacy kernel/src/boxes.ts).
+    // The kernel's own notes (the push policy) lead, then each repo's note: cloned elsewhere, or not brought (legacy kernel/src/boxes.ts).
     const notes: string[] = [...spec.notes];
     for (const repo of spec.repos) {
       o.progress(`bringing ${repo}`);
       const said = await syncRepo(repo, o);
-      if (said) notes.push(`\`${repo}\` is named in the task but couldn't be cloned into your workspace (${said.slice(0, 200)}).`);
+      if (said) notes.push(said);
     }
     // Legacy kernel/src/boxes.ts: what the kernel has to say leads the turn's prompt, the full one and the resumed one alike.
     const withNotes = (text: string) => (notes.length ? `(Kernel note: ${notes.join(" ")})\n\n${text}` : text);
