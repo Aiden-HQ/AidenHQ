@@ -31,7 +31,7 @@ worker: { entry: src/main.ts }`,
   pr_state: async (_a, ctx) => {
     const f = (await ctx.db.query("select f from facts")).rows[0].f;
     const status = f.checks.state === "red" ? "failure" : f.checks.state === "pending" ? "in_progress" : "success";
-    return { state: f.state.toUpperCase(), head: f.head, head_ref: f.headRef ?? "agent/1/x", draft: f.draft, fork: f.fork, labels: f.labels, merge_state: f.dirty ? "DIRTY" : null, task: f.task ?? null, member_comments: f.member_comments, checks: [{ name: "ci", status }], merge: { do: f.review.passed && f.checks.state === "green" ? "merge" : "wait" } };
+    return { state: f.state.toUpperCase(), head: f.head, head_ref: f.headRef ?? "agent/1/x", draft: f.draft, fork: f.fork, labels: f.labels, merge_state: f.dirty ? "DIRTY" : null, review_decision: f.approved ? "APPROVED" : null, task: f.task ?? null, member_comments: f.member_comments, checks: [{ name: "ci", status }], merge: { do: f.review.passed && f.checks.state === "green" ? "merge" : "wait" } };
   },
   github_issue_read: () => ({}),
   pr_merge: async (a, ctx) => { await ctx.db.query("insert into merges (args) values ($1)", [JSON.stringify(a)]); return { merged: true }; },
@@ -63,7 +63,7 @@ worker: { entry: src/main.ts }`,
 });
 
 // `ready` is the stand-in's own answer: green checks and a passed review.
-const FACTS_OK: Omit<Facts, "ready"> = { task: null, headRef: "agent/1/x", state: "open", head: "h1", draft: false, fork: false, labels: [], dirty: false, checks: { state: "green", failing: 0 }, tier: "standard", review: { passed: true, open_findings: 0 }, member_comments: 0 };
+const FACTS_OK: Omit<Facts, "ready"> = { task: null, headRef: "agent/1/x", state: "open", head: "h1", draft: false, fork: false, labels: [], dirty: false, approved: false, checks: { state: "green", failing: 0 }, tier: "standard", review: { passed: true, open_findings: 0 }, member_comments: 0 };
 
 export type ShipWorld = HostWorld & { facts(f: Partial<Omit<Facts, "ready">>): Promise<void>; merges(): Promise<Record<string, unknown>[]>; setting(key: string, value: unknown): Promise<void> };
 

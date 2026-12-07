@@ -235,7 +235,7 @@ export const codehostReads: Record<string, Read> = {
     },
   ),
   pr_state: read(
-    "A pull request as the merge rule sees it: open, merged or closed, head commit and branch, draft, from a fork or not, labels, the task that opened it (`task`, null for a PR no task opened), GitHub's merge state, its checks by name (newest run each), code review's open important findings and risk tier (null when unknown), and `merge`: what pr_merge would do at its head now (merge, with `via` direct or the merge queue; wait, with `retarget` when the PR it was stacked on merged; fail or done; each with why). With `comments`, also `member_comments`: the members' review threads and conversation comments nobody has answered, and their ids.",
+    "A pull request as the merge rule sees it: open, merged or closed, head commit and branch, draft, from a fork or not, labels, the task that opened it (`task`, null for a PR no task opened), GitHub's merge state, its review decision (`review_decision`: APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED, or null when the branch requires no review), its checks by name (newest run each), code review's open important findings and risk tier (null when unknown), and `merge`: what pr_merge would do at its head now (merge, with `via` direct or the merge queue; wait, with `retarget` when the PR it was stacked on merged; fail or done; each with why). With `comments`, also `member_comments`: the members' review threads and conversation comments nobody has answered, and their ids.",
     z.object({ repo: repoArg, number, comments: commentsArg.optional() }),
     async (a, { gh, ctx }) => {
       const { owner, name } = splitRepo(a.repo);
@@ -261,6 +261,7 @@ export const codehostReads: Record<string, Read> = {
         fork: pr.isCrossRepository ?? false,
         labels: (pr.labels?.nodes ?? []).map((l) => l.name),
         merge_state: pr.mergeStateStatus ?? null,
+        review_decision: pr.reviewDecision ?? null,
         checks: checksOf(pr),
         open_findings: seen.findings,
         tier: seen.tier,

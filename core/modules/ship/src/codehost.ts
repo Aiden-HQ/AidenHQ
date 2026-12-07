@@ -25,6 +25,8 @@ const State = z.object({
   fork: z.boolean().default(false),
   labels: z.array(z.string()).default([]),
   merge_state: z.string().nullish().transform((v) => v ?? ""),
+  // GitHub's review decision; absent from an older code host, which reads as not approved.
+  review_decision: z.string().nullish().transform((v) => v ?? ""),
   // The task that opened the PR (the code host's pr_tasks record), when an agent's task did: a fleet task PR.
   task: z.string().nullable().default(null),
   checks: z.array(z.object({ name: z.string(), status: z.string() })).default([]),
@@ -48,6 +50,8 @@ export type Facts = {
   ready: boolean;
   /** GitHub cannot merge it as it stands: a conflict with the base. */
   dirty: boolean;
+  /** GitHub's review decision on the PR is APPROVED: a person has signed it off, so a push would change what they approved. */
+  approved: boolean;
   checks: { state: "green" | "red" | "pending"; failing: number };
   tier: "skip" | "trivial" | "standard" | "sensitive" | null;
   review: { passed: boolean; open_findings: number };
@@ -70,6 +74,7 @@ function factsOf(s: z.infer<typeof State>): Facts {
     task: s.task,
     ready: s.merge.do === "merge",
     dirty: s.merge_state.toUpperCase() === "DIRTY",
+    approved: s.review_decision.toUpperCase() === "APPROVED",
     checks: { state: failing ? "red" : pending ? "pending" : "green", failing },
     tier: null,
     // The code host's verdict weighs review and receipts: only "merge" (or already merged) means they passed.

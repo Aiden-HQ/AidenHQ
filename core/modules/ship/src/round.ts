@@ -1,6 +1,6 @@
 // One round for an adopted PR, as a pure decision over its settings, its bookkeeping and what the code host reports.
 // Ported from the legacy rounds.ts's normal path: conflicts, red checks and members' comments go to the Engineer once per
-// head; a green PR is merged; a cap stops the rounds and holds the PR for a person. Ship never edits or approves anything.
+// head; a green PR is merged; a cap stops the rounds and holds the PR for a person; an approved PR gets no fix at all (`approved: hold`, the default). Ship never edits or approves anything.
 import type { Facts } from "./codehost.ts";
 import type { Settings } from "./settings.ts";
 
@@ -31,6 +31,8 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
   if (b.state === "stopped" || f.draft || f.labels.includes(s.stop_label)) return { kind: "idle", why: "stopped: a draft or the stop label" };
   if (b.state === "held") return { kind: "idle", why: "held until a person hands it over again" };
   const fix = wanted(s, f);
+  // An approved PR keeps the head its reviewer saw: Ship pushes nothing to it, and a merge it can still ask for.
+  if (fix && f.approved && s.approved === "hold") return { kind: "idle", why: `approved: ship doesn't push to it (${fix} is left to a person)` };
   if (fix) {
     if (over(s.caps.rounds, b.rounds)) return { kind: "hold", why: `the round cap (${s.caps.rounds}) is reached` };
     if (over(s.caps.wakes_per_head, b.wakes)) return { kind: "hold", why: `the fixes asked at this head reached the cap (${s.caps.wakes_per_head})` };

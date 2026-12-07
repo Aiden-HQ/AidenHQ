@@ -251,3 +251,26 @@ test("a merge waits for the code host's verdict and follows the tier's rule; the
   await feed(h, event("pull_request.labeled", { number: 30, label: "ship:stop", actor: "maya" }));
   expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("stopped");
 });
+
+test("an approved PR gets no fix from Ship, but still merges; the owner can let Ship push to approved PRs", async () => {
+  h = await shipWorld();
+  await h.setting("ship", ship);
+  await h.facts({ checks: { state: "red", failing: 1 }, approved: true });
+  // Approved and red: no task, so no commit lands on the head the reviewer approved.
+  expect(await feed(h, event("pull_request.labeled", { number: 9, label: "ship", actor: "maya" }))).toEqual([]);
+  await h.facts({ checks: { state: "red", failing: 1 }, approved: true, dirty: true });
+  expect(await feed(h, event("check_run.completed", { head: "h1", prs: [9] }))).toEqual([]);
+  expect(await rows(h, "select 1 from mod_ship.fixes")).toEqual([]);
+  // Approved and green: the merge is still asked for, as it is not a push to the PR.
+  await h.facts({ approved: true });
+  expect(await feed(h, event("status", { head: "h1", prs: [9] }))).toEqual([merge(9, "h1")]);
+  // Approval gone (dismissed on a new push, say): a red PR is fixed as before.
+  await h.facts({ head: "h2", checks: { state: "red", failing: 1 }, approved: false });
+  expect(await feed(h, event("pull_request.synchronize", { number: 9, head: "h2" }))).toEqual([expect.objectContaining({ kind: "create_task", title: expect.stringContaining("fix ci") })]);
+  // `approved: fix` is the owner's setting: it loosens, so an agent cannot make it.
+  const { plan } = await import("../src/tools.ts");
+  expect(plan({ repo: REPO, change: { approved: "fix" } }, ship, false, []).loosened).toEqual([`${REPO}.approved`]);
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { approved: "fix" } } });
+  await h.facts({ head: "h3", checks: { state: "red", failing: 1 }, approved: true });
+  expect(await feed(h, event("pull_request.synchronize", { number: 9, head: "h3" }))).toEqual([expect.objectContaining({ kind: "create_task", title: expect.stringContaining("fix ci") })]);
+});

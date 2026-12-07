@@ -9,6 +9,8 @@ export const TIERS = ["skip", "trivial", "standard", "sensitive"] as const;
 export const FIX = ["conflicts", "ci", "review"] as const;
 const HANDOFF = ["none", "label", "all"] as const;
 const REBASE = ["conflict", "behind"] as const;
+// `hold` first: the stricter value ranks lower, so a move to `fix` is a loosening.
+const APPROVED = ["hold", "fix"] as const;
 const MERGE = ["off", "ready"] as const;
 const DEPENDABOT = ["off", "failing", "all"] as const;
 const WORKFLOW = /^[\w.-]{1,100}\.ya?ml$/;
@@ -27,6 +29,7 @@ const Entry = z.strictObject({
   enabled: z.boolean().optional(),
   handoff: z.enum(HANDOFF).optional(),
   rebase: z.enum(REBASE).optional(),
+  approved: z.enum(APPROVED).optional(),
   generated: z.union([z.null(), Generated]).optional(),
   fix: z.array(z.enum(FIX)).optional(),
   protected: z.array(z.string().min(1).max(300)).optional(),
@@ -46,6 +49,7 @@ export type Settings = {
   enabled: boolean;
   handoff: (typeof HANDOFF)[number];
   rebase: (typeof REBASE)[number];
+  approved: (typeof APPROVED)[number];
   generated: { globs: string[]; command: string; ci?: string } | null;
   fix: (typeof FIX)[number][];
   protected: string[];
@@ -65,6 +69,7 @@ const CAUTIOUS: Settings = {
   enabled: true,
   handoff: "label",
   rebase: "conflict",
+  approved: "hold",
   generated: null,
   fix: ["conflicts", "ci", "review"],
   protected: PROTECTED,
@@ -145,6 +150,8 @@ export function loosens(before: unknown, after: unknown, fleet: string[]): strin
     if (y.enabled && !x.enabled) add("enabled");
     if (rank(HANDOFF, y.handoff) > rank(HANDOFF, x.handoff)) add("handoff");
     if (y.rebase === "behind" && x.rebase !== "behind") add("rebase");
+    // `fix` lets Ship push to a PR a person already approved, which resets what they signed off: the owner's.
+    if (rank(APPROVED, y.approved) > rank(APPROVED, x.approved)) add("approved");
     // `failing` merges green bumps unasked and `all` files a task for each; closing quiet human PRs too: the owner's.
     if (y.dependabot !== "off" && y.dependabot !== x.dependabot) add("dependabot");
     if (y.quiet_pr_days !== null && (x.quiet_pr_days === null || y.quiet_pr_days < x.quiet_pr_days)) add("quiet_pr_days");

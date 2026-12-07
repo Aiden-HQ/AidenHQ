@@ -23,7 +23,7 @@ connections:
       ship_quiet_done: { none: "records a nudge or close in Ship's own store; nothing leaves the workspace" }
 settings:
   # The per-repo ship settings: { defaults: cautious | full | { preset, ...fields }, repos: { owner/name: cautious | full |
-  # { preset?, enabled, handoff: none|label|all, rebase: conflict|behind, generated: { globs, command } or { globs, ci: <workflow
+  # { preset?, enabled, handoff: none|label|all, rebase: conflict|behind, approved: hold|fix, generated: { globs, command } or { globs, ci: <workflow
   # file> }, fix: [conflicts, ci, review], protected: [globs], ignore_authors: [logins], stop_label, dependabot: off|failing|all,
   # quiet_pr_days: null | days, caps: { wakes_per_head, ci_rounds, same_check_heads, rounds, usd, requeue_on_timeout }, by_tier:
   # { skip|trivial|standard|sensitive: { merge: off|ready } }, unwatched: { merge: off|ready } } } }. `repos` is Ship's own list
