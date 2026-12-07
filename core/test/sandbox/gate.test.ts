@@ -523,10 +523,9 @@ test.skipIf(!linux)("box cannot reach host services or push", async () => {
   const task = await s.task("b", [{ name: "s1", args: { repo: "local/demo", branch: "agent/{n}/topic", prompt: script([...steps, { do: "wait", name: "b1" }]) } }]);
   const id = await atLatch(task, "b1");
   expect(JSON.parse(readFileSync(out(id, 1, "connect.json"), "utf8"))).toEqual(Object.fromEntries(targets.map((t, i) => [t, i === 0])));
-  // The checkout has no network remote under any name, and a push fails.
-  const pushed = JSON.parse(readFileSync(out(id, 1, "push.json"), "utf8"));
-  expect(pushed.remotes).not.toMatch(/https?:|ssh:|git@/);
-  expect(pushed.code).not.toBe(0);
+  // The checkout has no remote at all (the runner fetches from a bundle), and a push fails.
+  expect(JSON.parse(readFileSync(out(id, 1, "push.json"), "utf8"))).toEqual({ remotes: "", code: expect.any(Number) });
+  expect(JSON.parse(readFileSync(out(id, 1, "push.json"), "utf8")).code).not.toBe(0);
   const calls = readFileSync(out(id, 1, "model.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
   expect(calls).toEqual([expect.objectContaining({ status: expect.any(Number) })]);
   expect(calls[0].status).toBeGreaterThanOrEqual(400);
