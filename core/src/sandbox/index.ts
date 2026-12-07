@@ -21,7 +21,7 @@ export {
 } from "./decide.ts";
 
 export { verifySandboxToken, type SandboxCaller } from "./token.ts";
-export { codeHostFor, githubCodeHost, localCodeHost, repoScope, type CodeHost } from "./codehost.ts";
+export { codeHostFor, githubCodeHost, localCodeHost, repoScope, type CodeHost, type OpenPull } from "./codehost.ts";
 export { gitCache, type GitCache } from "./git.ts";
 export { type GatewayDeps } from "./gateway.ts";
 export { readTools, type ReadTool, type ReadTools } from "./tools.ts";
@@ -34,5 +34,5 @@ export { checkResult, CheckSpec, runCheck, type CheckRequest, type CheckView } f
 export { Receipt, resultHash, signReceipt, verifyReceipt, type Binding } from "./receipts.ts";
 export { buildDockerfile, repoImageTag, startPrebuilder, type PrebuildDeps } from "./prebuild.ts";
 export { proposalRefusal, ProposeArgs } from "./propose.ts";
-export { codePush, openPrFacts, type PublishFacts, type PushDeps, type PushScope } from "./push.ts";
+export { codePush, openPrFacts, publishScopeRefusal, unverifiedFacts, type PublishFacts, type PushDeps, type PushScope } from "./push.ts";
 export { holdAdmits, publishParts, shipRefusal, type Branch, type Part, type PublishState, type Ship, type ShipHold } from "./publish.ts";

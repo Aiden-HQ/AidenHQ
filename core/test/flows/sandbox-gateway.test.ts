@@ -501,7 +501,7 @@ test("the App's token is narrowed to one repo and cached", async () => {
       const ref = (JSON.parse(String(init?.body)) as { variables: { ref: string } }).variables.ref;
       if (ref === "refs/heads/broken") return Response.json({ data: null, errors: [{ message: "x" }] });
       if (ref === "refs/heads/hidden") return Response.json({ data: { repository: null } });
-      return Response.json({ data: { repository: { ref: ref === "refs/heads/topic" ? { associatedPullRequests: { nodes: [{ number: 12 }] } } : null } } });
+      return Response.json({ data: { repository: { ref: ref === "refs/heads/topic" ? { associatedPullRequests: { nodes: [{ number: 12, baseRepository: { nameWithOwner: "upstream/app" } }] } } : null } } });
     }
     return Response.json({}, { status: 500 });
   };
@@ -520,7 +520,7 @@ test("the App's token is narrowed to one repo and cached", async () => {
   expect(createVerify("RSA-SHA256").update(`${h}.${p}`).verify(publicKey, s ?? "", "base64url")).toBe(true);
   await expect(gh.token("../x", "read")).rejects.toThrow("not a repository");
   // A branch's open PRs come from its head-ref association, into any repo of the network; an unreadable answer throws.
-  expect(await gh.openPulls("acme/app", "topic")).toEqual([12]);
+  expect(await gh.openPulls("acme/app", "topic")).toEqual([{ number: 12, repo: "upstream/app" }]);
   expect(await gh.openPulls("acme/app", "fresh")).toEqual([]);
   await expect(gh.openPulls("acme/app", "broken")).rejects.toThrow("could not list");
   await expect(gh.openPulls("acme/app", "hidden")).rejects.toThrow("could not be checked");

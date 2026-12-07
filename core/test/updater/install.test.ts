@@ -1,0 +1,141 @@
+import { expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileStore, install, seedFiles, type Exposure, type InstallDeps, type InstallFlags, type Paths } from "../../src/updater/index.ts";
+import { fakeHost, manifest, memFs } from "./world.ts";
+
+const SHA = "a".repeat(64);
+const FLAGS: InstallFlags = { exposure: "local", oneClick: false, dryRun: false, uninstall: false };
+
+function world(o: { exposure?: Exposure; routeFail?: string; running?: boolean } = {}) {
+  const log: string[] = [];
+  const out: string[] = [];
+  const fs = memFs([]);
+  const store = fileStore("/state", fs);
+  const host = fakeHost(log);
+  let live: Exposure = o.exposure ?? { mode: "local", lan: false };
+  const deps: InstallDeps = {
+    say: (l) => out.push(l),
+    store,
+    host: Object.assign(host, { bootstrap: async () => void log.push("bootstrap") }),
+    manifest: async (_r, x) => (log.push(`manifest selfUpdate=${x.selfUpdate}`), { manifest: manifest(), sha256: SHA }),
+    setup: { packages: async () => (log.push("packages"), "/usr/bin/runsc"), dirs: () => void log.push("dirs"), vault: async () => void log.push("vault"), unit: async (s) => void log.push(`unit ${s}`), removeUnit: async () => void log.push("removeUnit") },
+    daemon: async (p) => void log.push(`daemon ${p}`),
+    seed: async () => void log.push("seed"),
+    exposure: {
+      read: () => live,
+      facts: async () => ({ tailnet: null, publicIPv4: "203.0.113.7" }),
+      resolve: async (mode, domain) => (mode === "public" ? { mode: "public", ip: "203.0.113.7" } : mode === "cloudflare" ? { mode: "cloudflare", domain: domain ?? "x.test" } : { mode: "local", lan: false }),
+      switch: async (_prev, next) => (log.push(`switch ${next.mode}`), o.routeFail && next.mode !== "local" ? { ok: false, hop: o.routeFail, restored: true } : ((live = next), { ok: true, url: "x", notes: [] })),
+      verify: async (e) => (e.mode === "public" ? { ok: true, url: "https://203.0.113.7", notes: [] } : { ok: true, url: "http://localhost:3121", notes: [] }),
+    },
+    kernel: async (args) => (log.push(`kernel ${args.join(" ")}`), "/setup?token=abc"),
+    down: async () => void log.push("down"),
+    sshTunnel: () => "ssh -L 3121:localhost:3121 me@host",
+  };
+  return { deps, log, out, store, host };
+}
+
+test("a fresh install runs the steps in order and prints only verified lines", async () => {
+  const w = world();
+  expect(await install(w.deps, FLAGS)).toBe(0);
+  const order = ["packages", "daemon /usr/bin/runsc", "dirs", "vault", "seed", "bootstrap", "pull", "up core-2026.12.20", "prepared", "open core-2026.12.20", "ready", "unit true", "kernel setup-link"];
+  const at = order.map((s) => w.log.findIndex((l) => l === s));
+  expect(at.every((i) => i >= 0)).toBe(true);
+  expect(at).toEqual([...at].sort((a, b) => a - b));
+  expect(w.out).toContain("AIDENHQ_EXPOSURE=local");
+  expect(w.out).toContain("AIDENHQ_BOARD_URL=http://localhost:3121");
+  expect(w.out).toContain("AIDENHQ_SETUP_URL=http://localhost:3121/setup?token=abc");
+  expect(w.out.some((l) => l.startsWith("AIDENHQ_SSH_TUNNEL="))).toBe(true);
+  expect(w.out.filter((l) => l.startsWith("AIDENHQ_PROGRESS=")).length).toBe(5);
+  expect((await w.store.read())?.phase).toBe("good");
+});
+
+test("a verified public route is the printed address; no owner email and no terminal still succeeds", async () => {
+  const w = world();
+  expect(await install(w.deps, { ...FLAGS, exposure: "auto" })).toBe(0);
+  expect(w.log).toContain("switch public");
+  expect(w.out).toContain("AIDENHQ_SETUP_URL=https://203.0.113.7/setup?token=abc");
+  expect(w.out.some((l) => l.startsWith("AIDENHQ_SSH_TUNNEL="))).toBe(false);
+});
+
+test("a failed public route ends in local, names the hop and exits 0; --one-click exits 1", async () => {
+  const w = world({ routeFail: "public: no certificate for 203.0.113.7 after 180 s" });
+  expect(await install(w.deps, { ...FLAGS, exposure: "public" })).toBe(0);
+  expect(w.out).toContain("AIDENHQ_EXPOSURE=local");
+  expect(w.out.some((l) => l.includes("no certificate for 203.0.113.7"))).toBe(true);
+  // The restored route is what is reported, and it was verified.
+  expect(w.out).toContain("AIDENHQ_BOARD_URL=http://localhost:3121");
+  expect(w.out.some((l) => l.startsWith("AIDENHQ_SETUP_URL=https://"))).toBe(false);
+  const one = world({ routeFail: "public: down" });
+  expect(await install(one.deps, { ...FLAGS, exposure: "public", oneClick: true, setupTokenHash: "b".repeat(64) })).toBe(1);
+});
+
+test("the setup link is bound to AIDENHQ_OWNER_EMAIL; one-click stores the supplied hash, prints the preset and no token", async () => {
+  const bound = world();
+  await install(bound.deps, { ...FLAGS, ownerEmail: "me@example.com" });
+  expect(bound.log).toContain("kernel setup-link --email me@example.com");
+  const one = world();
+  await install(one.deps, { ...FLAGS, oneClick: true, setupTokenHash: "b".repeat(64) });
+  expect(one.log).toContain(`kernel setup-link --hash ${"b".repeat(64)}`);
+  expect(one.out).toContain("AIDENHQ_SETUP_PRESET=ok");
+  expect(one.out.some((l) => l.startsWith("AIDENHQ_SETUP_URL="))).toBe(false);
+});
+
+test("a rerun of the running release only re-verifies; a rerun with another mode switches it", async () => {
+  const w = world();
+  await install(w.deps, FLAGS);
+  const upBefore = w.log.filter((l) => l.startsWith("up ")).length;
+  await install(w.deps, FLAGS);
+  expect(w.log.filter((l) => l.startsWith("up ")).length).toBe(upBefore);
+  expect(w.log.filter((l) => l === "packages").length).toBe(0 + 1);
+  await install(w.deps, { ...FLAGS, exposure: "public" });
+  expect(w.log).toContain("switch public");
+});
+
+test("--one-click without the setup token's hash refuses before anything starts; a dry run never lets the manifest replace the updater", async () => {
+  const w = world();
+  expect(await install(w.deps, { ...FLAGS, oneClick: true })).toBe(1);
+  expect(await install(w.deps, { ...FLAGS, oneClick: true, setupTokenHash: "xyz" })).toBe(1);
+  expect(w.log).toEqual([]);
+  await install(w.deps, { ...FLAGS, dryRun: true });
+  expect(w.log).toEqual(["manifest selfUpdate=false"]);
+});
+
+test("--dry-run changes nothing; --uninstall stops the service and keeps the data", async () => {
+  const w = world();
+  expect(await install(w.deps, { ...FLAGS, dryRun: true })).toBe(0);
+  expect(w.log.filter((l) => !l.startsWith("manifest"))).toEqual([]);
+  // A dry run of an uninstall only says what it would do.
+  expect(await install(w.deps, { ...FLAGS, uninstall: true, dryRun: true })).toBe(0);
+  expect(w.log.filter((l) => !l.startsWith("manifest"))).toEqual([]);
+  expect(await install(w.deps, { ...FLAGS, uninstall: true })).toBe(0);
+  expect(w.log.filter((l) => !l.startsWith("manifest"))).toEqual(["down", "removeUnit"]);
+});
+
+test("seeding never replaces an existing file, and the vault's model key is written once", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-seed-"));
+  const paths: Paths = { opt: join(dir, "opt"), data: join(dir, "data"), secrets: join(dir, "secrets"), dumps: join(dir, "dumps"), run: join(dir, "run") };
+  seedFiles(paths, "fake-openrouter-key");
+  const pg = readFileSync(join(paths.opt, "postgres.env"), "utf8");
+  const kernel = readFileSync(join(paths.opt, "kernel.env"), "utf8");
+  expect(kernel).toContain(pg.match(/POSTGRES_PASSWORD=(.*)/)?.[1] ?? "never");
+  expect(kernel).toMatch(/AIDENHQ_PROBE_KEY=\S{40,}/);
+  expect(statSync(join(paths.opt, "kernel.env")).mode & 0o777).toBe(0o600);
+  seedFiles(paths, "another-key-should-not-win");
+  expect(readFileSync(join(paths.opt, "postgres.env"), "utf8")).toBe(pg);
+  expect(readFileSync(join(paths.opt, "kernel.env"), "utf8")).toBe(kernel);
+  expect(readFileSync(join(paths.secrets, "openrouter_key"), "utf8")).toBe("fake-openrouter-key");
+  expect(existsSync(join(paths.secrets, "openrouter_key"))).toBe(true);
+  // The kernel's two start-up secrets exist, and a rerun keeps them (an imported auth_secret is never replaced).
+  const auth = readFileSync(join(paths.secrets, "auth_secret"), "utf8");
+  expect(auth.length).toBeGreaterThanOrEqual(40);
+  expect(readFileSync(join(paths.secrets, "agent_token_key"), "utf8").length).toBeGreaterThanOrEqual(40);
+  seedFiles(paths);
+  expect(readFileSync(join(paths.secrets, "auth_secret"), "utf8")).toBe(auth);
+  // An install interrupted between the two env files rebuilds kernel.env from the password postgres.env holds.
+  rmSync(join(paths.opt, "kernel.env"));
+  seedFiles(paths);
+  expect(readFileSync(join(paths.opt, "kernel.env"), "utf8")).toContain(pg.match(/POSTGRES_PASSWORD=(.*)/)?.[1] ?? "never");
+});

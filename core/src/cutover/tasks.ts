@@ -114,6 +114,8 @@ const Fact = z.object({ seq: z.number(), type: z.string(), subject: z.string(), 
 const PcUser = z.object({ id: z.string(), email: z.string() });
 const Owner = z.object({ id: UserId, email: z.string() });
 
+const MEETING_ACTION = /<!-- (?:merged-)?source:meeting:(\S+?):action:([0-9a-f]+) -->/g;
+
 /** Paperclip issues with their threads and attachments → `core.tasks` through `work.importHistory`, numbers kept. */
 async function importTasks(ctx: StepCtx): Promise<Counts> {
   const { active, others } = await companies(ctx);
@@ -245,6 +247,9 @@ async function importTasks(ctx: StepCtx): Promise<Counts> {
     } satisfies Omit<HistoricalTask, "status">;
     const h: HistoricalTask = wait ? { ...base, status: "waiting_owner", waitingOn: { kind: "reply", requester: await askerOf(tx, ws, wait.asker), question: wait.question, at: wait.at } } : { ...base, status };
     const { task, refs } = await importHistory(tx, ws, h);
+    // A meeting action filed by legacy carries `<!-- source:meeting:<event>:action:<key> -->` (`merged-source:` on a survivor of a merge); Meetings now marks it `meeting:<event>:<key>`.
+    for (const m of (issue.description ?? "").matchAll(MEETING_ACTION))
+      await tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [ws, `meeting:${m[1]}:${m[2]}`, task]);
     // This runs once per task, inside the task's own idmap upsert, so its comments and attachments are new here too.
     await mapAll(tx, ws, KIND.comment, legacy, refs);
     await mapAll(tx, ws, KIND.attachment, files.map((a) => a.id), refs);

@@ -163,6 +163,8 @@ calls:
   as: chief-of-staff
   core: [notify]
 migrations: true
+legacy_import:
+  files: [data/modules/monitoring/]
 worker: { entry: src/worker.ts }
 # Alertmanager's own API is read each minute (it cannot sign a webhook, and a poll needs no credential): one row per
 # alert that is firing, which announces `monitoring.alert` once when it first appears.
