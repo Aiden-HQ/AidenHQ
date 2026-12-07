@@ -20,7 +20,7 @@ import { consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
 import { seedProviders, startBoard, type BoardOpts } from "./board.ts";
 
-export type { BoardOpts } from "./board.ts";
+export { declsOf, type BoardOpts } from "./board.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
 type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined> };

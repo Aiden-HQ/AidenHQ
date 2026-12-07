@@ -29,7 +29,7 @@ import type { Http, HttpOptions } from "../http/index.ts";
 import type { Identity } from "../identity/index.ts";
 import { refuse, type WorkspaceId } from "../kinds/index.ts";
 import { createStream } from "../loop/index.ts";
-import type { Connection, Manifest } from "@aidenhq/core-sdk";
+import type { Manifest } from "@aidenhq/core-sdk";
 import { KERNEL_DIGEST, libraryListings, resolveRoute, savedMarketplaces, seedKernelModule, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
 import { EMBEDDING_MODEL } from "../models/index.ts";
 import type { Settings, SettingsPorts, SettingsView } from "../settings/index.ts";
@@ -77,28 +77,18 @@ const PROVIDERS_MODULE = "models";
 /** Reserves the providers' module and connection names; runs before any module loads, so none can take them. */
 export const seedProviders = (store: Store, ws: WorkspaceId) => seedKernelModule(store, ws, PROVIDERS_MODULE, PROVIDER_CONNECTIONS);
 
-// The secret names an owner pastes for a connection: a header or path token, the credential the setup flow asks for.
-const pastedSecret = (c: Connection): string | undefined => {
-  const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : undefined;
-  return typeof auth !== "object" ? undefined : "secret" in auth ? auth.secret : "path_token" in auth ? auth.path_token : undefined;
-};
-
 /**
  * What each module's manifest says of its connections and sign-ins. The route is the one for the board's own address;
  * 3a's sign-in decides each attempt's own route from the request it starts with. A connection needs a person when it has a
- * sign-in or a setup flow that pastes its credential; every other one (a module's own worker, a token the kernel holds)
- * is `internal` and has no tile, its health shows through its module.
+ * sign-in; every other one (a module's own worker, a pasted token) is `internal` and has no tile, its health shows
+ * through its module. A pasted-credential connection joins the list when the board's setup and secret-save ports are wired.
  */
 export function declsOf(modules: Iterable<{ name: string; manifest: Manifest }>, board: URL | undefined): ConnectionDecl[] {
   return [...modules].flatMap((m) =>
     Object.entries(m.manifest.connections ?? {}).map(([name, c]): ConnectionDecl => {
       const base = { name, module: m.name, title: c.title ?? m.manifest.title, kind: "connection" as const };
       const s = (m.manifest.signins ?? []).find((x) => x.connection === name);
-      if (!s) {
-        const secret = pastedSecret(c);
-        const flow = secret ? (m.manifest.setup_flows ?? []).find((f) => f.steps.some((x) => x.kind === "paste" && x.secret === secret)) : undefined;
-        return flow ? { ...base, ...(c.why ? { why: c.why } : {}), setup: { flow: flow.id, done: false } } : { ...base, internal: true };
-      }
+      if (!s) return { ...base, internal: true };
       const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
       const adapter = c.transport.kind === "adapter";
       const oauth = typeof auth === "object" && "oauth" in auth ? auth.oauth : undefined;
@@ -130,7 +120,8 @@ function mcpPorts(store: Store, m: ModuleHost | undefined, library: BoardOpts["l
     connect: {
       async tiles(ws) {
         const { rows } = await store.pool.query("select name, module, status, problem from core.connections where workspace_id = $1 order by name", [ws]);
-        return rows.map((raw) => {
+        const internal = new Set(m ? declsOf(m.registry.modules.values(), undefined).filter((d) => d.internal).map((d) => d.name) : []);
+        return rows.filter((raw) => !internal.has(ConnRow.parse(raw).name)).map((raw) => {
           const r = ConnRow.parse(raw);
           return { module: r.module, connection: r.name, title: m?.registry.modules.get(r.module)?.manifest.connections?.[r.name]?.title ?? m?.registry.modules.get(r.module)?.manifest.title ?? r.name, status: r.status, ...(r.problem ? { problem: r.problem } : {}) };
         });

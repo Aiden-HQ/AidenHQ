@@ -146,7 +146,6 @@ connections:
         none: the agent's own note about its channel, kept in the module's own storage; it reaches no one
   slack_bot:
     title: Slack (Aiden's bot)
-    why: Aiden can't answer you in Slack until its bot is set up.
     transport:
       kind: http
       base: https://slack.com/api

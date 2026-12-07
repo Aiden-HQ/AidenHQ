@@ -136,10 +136,9 @@ const Tools = z.strictObject({
 
 const Connection = z
   .strictObject({
-    // What the owner sees on the Connections page when the module's own title would repeat (`Slack (Aiden's bot)`): the
-    // vendor's own words. `why` is the line shown while it isn't connected, for a connection with no sign-in to carry one.
+    // What the owner sees on the Connections page when the module's own title would repeat (`Slack (your account)`): the
+    // vendor's own words.
     title: z.string().min(1).max(60).optional(),
-    why: z.string().min(1).optional(),
     transport: Transport,
     accounts: z.enum(["one", "many"]).default("one"),
     hosts: z.array(Host).optional(),

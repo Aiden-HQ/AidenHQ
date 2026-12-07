@@ -7,7 +7,6 @@ requires:
   - board
 connections:
   telegram_bot:
-    why: Aiden can't message you on Telegram until its bot token is saved.
     transport:
       kind: http
       base: https://api.telegram.org

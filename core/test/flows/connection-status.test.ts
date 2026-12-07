@@ -22,7 +22,7 @@ import {
   type Route,
   type StatusPort,
 } from "../../src/board/index.ts";
-import { declsOf } from "../../src/runtime/board.ts";
+import { declsOf } from "../../src/runtime/index.ts";
 import { refuse, type UserId } from "../../src/kinds/index.ts";
 import { reportStatus, type Signin } from "../../src/modhost/index.ts";
 import { createChatGPT, createClaude, createModels, createOpenRouter, type Provider } from "../../src/models/index.ts";
@@ -507,8 +507,9 @@ test("the list holds only connections a person can act on, each with its own nam
   const names = tiles.map((t) => t.name);
   // Internal connections (a module's own worker, a token the kernel holds) have no tile.
   for (const internal of ["slack_live", "github_report_link", "github_official", "mcp_grafana", "monitoring", "security", "google_docs", "ci", "intake", "voice", "server_manager", "library_hub", "aria", "meetings"]) expect(names).not.toContain(internal);
-  // The Slack connections that need the owner each carry their own title.
-  expect(tiles.filter((t) => t.module === "slack").map((t) => t.title).sort()).toEqual(["Slack (Aiden's bot)", "Slack (your account)"]);
+  // A module's connection carries its own title, and one with only a pasted token has no tile until its setup is wired.
+  expect(tiles.filter((t) => t.module === "slack").map((t) => t.title)).toEqual(["Slack (your account)"]);
+  for (const pasted of ["slack_bot", "app_auditor", "telegram_bot"]) expect(names).not.toContain(pasted);
   expect(new Set(tiles.map((t) => t.title)).size).toBe(tiles.length);
   for (const t of tiles) {
     expect({ name: t.name, why: t.view.why ? "set" : "missing", action: t.view.action ? "set" : "missing" }).toEqual({ name: t.name, why: "set", action: "set" });

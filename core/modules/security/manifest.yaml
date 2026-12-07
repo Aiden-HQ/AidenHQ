@@ -42,7 +42,6 @@ connections:
   # settings, and the client secret is this connection's own credential (nothing in this module's code holds it).
   app_auditor:
     title: App Auditor
-    why: Security Watch can't audit your apps until the auditor's access key is saved.
     transport:
       kind: mcp
       url: ${settings.app_auditor_url}
