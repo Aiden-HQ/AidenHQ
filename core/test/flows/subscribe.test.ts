@@ -10,6 +10,7 @@ import { world } from "../fixture.ts";
 import { until } from "../until.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
 import { memVault, testDecl } from "../sources-fixture.ts";
+import { channelChat } from "../chat-fixture.ts";
 
 setDefaultTimeout(30_000);
 const CONN = "attesting";
@@ -489,7 +490,7 @@ test("a reply to an agent's chat lands on its chat task, and names one target", 
     const agent = await s.w.agent("aide");
     const chat = await s.w.task(agent, { title: "Chat with aide" });
     await s.w.settled(chat);
-    await s.w.q("update core.agents set chat_task = $2 where id = $1", [agent, chat]);
+    await channelChat(s.w.q, agent, chat);
     const sub = await s.sub();
     s.ref.handle = async (events) =>
       events.map((e) => {
@@ -510,7 +511,7 @@ test("an owner's stop ends the live run on that agent's chat only, once, and its
     const gate = Promise.withResolvers<void>();
     s.w.bodies.set(agent, async () => (await gate.promise, {}));
     const chat = await s.w.task(agent, { title: "Chat with aide" });
-    await s.w.q("update core.agents set chat_task = $2 where id = $1", [agent, chat]);
+    await channelChat(s.w.q, agent, chat);
     await until("the chat's run is live", async () => (await s.w.attempts(chat)).length === 1);
     // Another module reading everything the watcher module emits, and the watcher reading its own receipts.
     await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "other", [{ handler: "notes", filter: { connection: "watcher", resource: "*" } }]));

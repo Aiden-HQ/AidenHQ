@@ -6,6 +6,7 @@ import { AttemptId } from "../../src/kinds/index.ts";
 import { close, comment, createTask, type AttemptCtx } from "../../src/work/index.ts";
 import { boardWorld, type BoardWorld } from "../board-fixture.ts";
 import { until } from "../until.ts";
+import { channelChat } from "../chat-fixture.ts";
 
 let w: BoardWorld | undefined;
 const gates: (() => void)[] = [];
@@ -243,7 +244,7 @@ test("a chat message resent with its request id posts once", async () => {
   const x = await open();
   const agent = await x.agent("helper");
   const chat = await x.tx((t) => createTask(t, { title: "Chat", assignee: { agent }, by: x.owner, authority: "owner" }));
-  await x.q("update core.agents set chat_task = $2 where id = $1", [agent, chat]);
+  await channelChat(x.q, agent, chat);
   const request = randomUUID();
   const send = () => x.call("POST", "/api/agents/:key/chat", { params: { key: "helper" }, input: { body: "hi", request } });
   const [a, b] = [await send(), await send()];

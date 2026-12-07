@@ -192,6 +192,11 @@ export const IssueView = Card.extend({
   decisions: z.array(DecisionRow),
   attempts: z.array(AttemptRow),
   mergedInto: TaskRef.nullable(),
+  /** An owner chat: the agent it is with and whether it is settled. */
+  chat: z.object({ agent: z.object({ key: z.string(), name: z.string() }), settled: z.boolean() }).nullable(),
+  /** The side chat about this task, and (on a side chat) the task it is about. */
+  aside: TaskRef.nullable(),
+  asideOf: TaskRef.nullable(),
 });
 export type IssueView = z.infer<typeof IssueView>;
 
@@ -223,7 +228,11 @@ export const ChatMessage = z.object({ body: z.string().trim().min(1).max(20_000)
 export const NotRight = z.object({ text: z.string().trim().min(1).max(500), reply: z.uuid().optional() });
 export const Stopped = z.object({ stopped: z.boolean() });
 export const NewChat = z.object({ text: z.string().trim().min(1).max(20_000), agent: z.string().max(80).optional() });
-export const NewChatOut = z.object({ identifier: z.string() });
+export const NewChatOut = z.object({ identifier: z.string(), task: Id, comment: Id });
+export const ChatSettle = z.object({ settled: z.boolean() });
+export const ChatSettled = z.object({ settled: z.boolean() });
+export const SideChatAsk = z.object({ text: z.string().trim().min(1).max(20_000) });
+export const SideChat = z.object({ task: Id, identifier: z.string(), comment: Id });
 export const Posted = z.object({ task: Id, comment: Id });
 export const Resolved = z.object({ id: Id });
 export const RunStarted = z.object({ task: Id });
@@ -392,9 +401,11 @@ export const AgentPage = z.object({
   chatTask: Id.nullable(),
 });
 export type AgentPage = z.infer<typeof AgentPage>;
-export const ChatRow = z.object({ task: TaskRef, open: z.boolean(), updatedAt: At });
+/** `settled`: out of the active list until something is said on it. `current`: the one chat channels land in. */
+export const ChatRow = z.object({ task: TaskRef, open: z.boolean(), settled: z.boolean(), current: z.boolean(), updatedAt: At });
 export type ChatRow = z.infer<typeof ChatRow>;
-export const Chats = z.object({ current: Id.nullable(), earlier: z.array(ChatRow) });
+/** An agent's chats, active before settled, newest first: `currentRow` is the channel chat, `earlier` every other one (side chats are on their task). */
+export const Chats = z.object({ current: Id.nullable(), currentRow: ChatRow.nullable(), earlier: z.array(ChatRow) });
 
 // --- Agents door: teammates, memory, scorecard, stop now, a module page's contents ---
 /** `ref` is `<module>:<key>`, what start takes; `connections` are its module's connections not yet connected. */

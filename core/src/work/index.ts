@@ -7,4 +7,5 @@ export { requesterOf } from "./requester.ts";
 export { partitionUpkeep, RECORD_DAYS, runAfterSetup, runNow, runTrial, startScheduler } from "./scheduler.ts";
 export { matches, Selector, type SelectedEvent } from "./selector.ts";
 export { connectionOf, Effect, enqueueRoutineWork, resync, startConsumer, subscriptionDisposition, resumeRoutineSubscriptions, retractRoutineSubscriptions, syncModuleSubscriptions, syncRoutineSubscription, type ConsumerPorts, type Delivered, type ModuleCall, type SubscriberCalls } from "./subscribe.ts";
+export { settleChat, sideChat, SIDE_CHAT_AGENT, startChat, type Said } from "./chats.ts";
 export { applyPending, assign, attach, attachOnce, authorityFor, chatTask, close, comment, correct, createAgent, createTask, enqueue, fireWake, grant, importHistory, recur, remind, reopen, resumeWait, retry, stop, taskWaits, wake, type HistoricalAttachment, type HistoricalComment, type HistoricalTask, type NewTask, type W, type WorkDeps } from "./tasks.ts";

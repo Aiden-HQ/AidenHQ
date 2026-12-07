@@ -9,6 +9,7 @@ import { close, comment, createTask, enqueue } from "../../src/work/index.ts";
 import { external } from "../fixture.ts";
 import { answer, calls, fnCall, inputOf, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
+import { channelChat } from "../chat-fixture.ts";
 
 // The core tools on the loop: tasks, reports, reminders, memory, skills, the advisor, fan-out and recipe scope.
 
@@ -28,7 +29,7 @@ async function chatAgent(l: LoopWorld, key: string): Promise<{ agent: AgentId; c
   l.replyAs(agent, { events: answer("NO_REPLY") });
   const chat = await l.task(agent, { title: "chat" });
   await l.settled(chat);
-  await l.q("update core.agents set chat_task = $2 where id = $1", [agent, chat]);
+  await channelChat(l.q, agent, chat);
   return { agent, chat };
 }
 const say = (l: LoopWorld, task: TaskId, body: string) => {
@@ -78,7 +79,7 @@ test("a reminder set in the chat reaches the chat after a rollover", async () =>
   w.replyAs(agent, { events: answer("NO_REPLY") });
   const next = await w.task(agent, { title: "chat 2" });
   await w.settled(next);
-  await w.q("update core.agents set chat_task = $2 where id = $1", [agent, next]);
+  await channelChat(w.q, agent, next);
   await w.tx((x) => close(x, chat, "done", w?.owner ?? external));
   w.replyAs(agent, { events: answer("Time to call the bank.") });
   const before = w.bodies(agent).length;

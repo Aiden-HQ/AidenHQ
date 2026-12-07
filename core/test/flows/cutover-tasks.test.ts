@@ -23,9 +23,9 @@ afterEach(async () => {
   open = undefined;
 });
 
-async function setup(): Promise<Setup> {
+async function setup(stores: string[] = []): Promise<Setup> {
   const w = await world();
-  const mini = buildLegacyMini({ stores: [KERNEL] });
+  const mini = buildLegacyMini({ stores: [KERNEL, ...stores] });
   const core = { chief: await w.agent("chief-of-staff"), eng: await w.agent("engineer") };
   const pc = { work: randomUUID(), bak: randomUUID(), user: "pcuser-1", chief: randomUUID(), eng: randomUUID(), old: randomUUID() };
   const file = (rel: string, text: string) => {
@@ -228,5 +228,35 @@ describe("cutover tasks", () => {
       { kind: "agent", ref: "old-scout" },
       { kind: "task", ref: "WOR-12" },
     ]);
+  });
+
+  test("chats keep their agent and settled state, and an open one is held by its agent", async () => {
+    const BOARD = "data/board/board.sqlite";
+    const s = await setup([BOARD]);
+    const label = randomUUID();
+    await s.w.db.owner.tx((tx) => tx.query("insert into cutover_pc.labels (id, company_id, name, color) values ($1, $2, 'chat', 'blue')", [label, s.pc.work]));
+    const marker = (agent: string) => `hello\n\n<!-- aidenhq-chat-agent:${agent} -->`;
+    const chats = {
+      // An open chat the agent handed back to the owner: held by the marker's agent again.
+      handedBack: await issue(s, { n: 21, status: "todo", user: s.pc.user, byUser: true, description: marker(s.pc.eng) }),
+      assigned: await issue(s, { n: 22, status: "done", agent: s.pc.eng, byUser: true }),
+      // The agent is retired in the new core: a finished chat stays with it; an open one goes to the chief of staff.
+      retiredDone: await issue(s, { n: 23, status: "done", agent: s.pc.old, byUser: true }),
+      retiredOpen: await issue(s, { n: 24, status: "todo", agent: s.pc.old, byUser: true }),
+      plain: await issue(s, { n: 25, status: "todo", agent: s.pc.eng, byUser: true }),
+    };
+    await s.w.db.owner.tx((tx) => tx.query("insert into cutover_pc.issue_labels (issue_id, label_id, company_id) select x, $2, $3 from unnest($1::uuid[]) x", [[chats.handedBack, chats.assigned, chats.retiredDone, chats.retiredOpen], label, s.pc.work]));
+    s.mini.insert(BOARD, "settled", { issue_id: chats.assigned, identifier: "WOR-22", title: "task 22", agent: "Engineer", kind: "chat", at: "2026-12-01T10:00:00Z" });
+    s.mini.insert(BOARD, "settled", { issue_id: chats.plain, identifier: "WOR-25", title: "task 25", agent: "Engineer", kind: "task", at: "2026-12-01T10:00:00Z" });
+
+    await run(s);
+    const row = (n: number) => taskByNumber(s, n);
+    const [handed, assigned, retiredDone, retiredOpen, plain] = [await row(21), await row(22), await row(23), await row(24), await row(25)];
+    expect([handed.chat_agent, handed.assignee_agent_id, handed.assignee_user_id]).toEqual([s.core.eng, s.core.eng, null]);
+    expect([assigned.chat_agent, assigned.settled_at?.toISOString()]).toEqual([s.core.eng, "2026-12-01T10:00:00.000Z"]);
+    expect(retiredDone.chat_agent).toBe(retiredDone.assignee_agent_id);
+    expect(retiredDone.chat_agent).not.toBe(s.core.chief);
+    expect([retiredOpen.chat_agent, retiredOpen.assignee_agent_id]).toEqual([s.core.chief, s.core.chief]);
+    expect([plain.chat_agent, plain.settled_at]).toEqual([null, null]);
   });
 });

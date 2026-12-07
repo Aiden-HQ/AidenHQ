@@ -4,7 +4,7 @@ import type { Registry } from "../../modhost/index.ts";
 import { isEnvelope } from "../../policy/index.ts";
 import { validZone } from "../../settings/index.ts";
 import type { Tx } from "../../store/index.ts";
-import type { ActivityItem, AgentPage, Attention, BehindRow, GrantConnection, RosterAgent, Scorecard, TeammateCard, TeammateRow, Teammates } from "../contract.ts";
+import type { ActivityItem, AgentPage, Attention, BehindRow, ChatRow, GrantConnection, RosterAgent, Scorecard, TeammateCard, TeammateRow, Teammates } from "../contract.ts";
 import { identifier, iso, isoOrNull, Num, revsOf, revsSql } from "./common.ts";
 
 // A manifest's `teammate:` block is typed loosely until its strict schema lands: one that doesn't parse is no teammate.
@@ -185,7 +185,7 @@ export async function agentPageRest(tx: Tx, ws: WorkspaceId, key: string, reg?: 
     const e = z.object({ kind: z.string(), at: z.date(), id: z.string().nullable(), number: Num.nullable(), title: z.string().nullable() }).parse(x);
     return { at: iso(e.at), kind: e.kind, task: e.id && e.number !== null && e.title !== null ? { id: e.id, identifier: identifier(e.number), title: e.title } : null };
   });
-  const tasks = await tx.query("select id, number, title, status, updated_at from core.tasks where workspace_id = $1 and assignee_agent_id = $2 and merged_into is null order by updated_at desc limit 20", [ws, profile.id]);
+  const tasks = await tx.query("select id, number, title, status, updated_at from core.tasks where workspace_id = $1 and assignee_agent_id = $2 and merged_into is null and chat_agent is null order by updated_at desc limit 20", [ws, profile.id]);
   return {
     profile,
     handbook: a.handbook,
@@ -201,23 +201,22 @@ export async function agentPageRest(tx: Tx, ws: WorkspaceId, key: string, reg?: 
   };
 }
 
-/** The agent's current chat task and its earlier chats (closed chat tasks marked `chat:<key>`). */
-export async function chatsOf(tx: Tx, ws: WorkspaceId, key: string): Promise<{ current: string | null; earlier: { task: { id: string; identifier: string; title: string }; open: boolean; updatedAt: string }[] } | undefined> {
-  const cur = await tx.query("select chat_task from core.agents where workspace_id = $1 and key = $2", [ws, key]);
+/** The agent's chats: the channel chat (`current`) and its others, active before settled, newest first. Side chats are listed on their task. */
+export async function chatsOf(tx: Tx, ws: WorkspaceId, key: string): Promise<{ current: string | null; currentRow: ChatRow | null; earlier: ChatRow[] } | undefined> {
+  const cur = await tx.query("select id, chat_task from core.agents where workspace_id = $1 and key = $2", [ws, key]);
   if (!cur.rows[0]) return undefined;
   const current = z.string().nullable().parse(cur.rows[0].chat_task);
   const { rows } = await tx.query(
-    `select t.id, t.number, t.title, t.status, t.updated_at from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
-     where m.workspace_id = $1 and m.marker = $2 and t.id is distinct from $3::uuid order by t.updated_at desc limit 50`,
-    [ws, `chat:${key}`, current],
+    `select t.id, t.number, t.title, t.status, t.updated_at, t.settled_at from core.tasks t
+     where t.workspace_id = $1 and t.chat_agent = $2 and t.aside_of is null
+     order by (t.settled_at is not null or t.status in ('done', 'cancelled')), t.updated_at desc limit 200`,
+    [ws, cur.rows[0].id],
   );
-  return {
-    current,
-    earlier: rows.map((x) => {
-      const t = z.object({ id: z.string(), number: Num, title: z.string(), status: z.string(), updated_at: z.date() }).parse(x);
-      return { task: { id: t.id, identifier: identifier(t.number), title: t.title }, open: t.status === "open" || t.status === "waiting_owner", updatedAt: iso(t.updated_at) };
-    }),
-  };
+  const all = rows.map((x): ChatRow => {
+    const t = z.object({ id: z.string(), number: Num, title: z.string(), status: z.string(), updated_at: z.date(), settled_at: z.date().nullable() }).parse(x);
+    return { task: { id: t.id, identifier: identifier(t.number), title: t.title }, open: t.status === "open" || t.status === "waiting_owner", settled: t.settled_at !== null, current: t.id === current, updatedAt: iso(t.updated_at) };
+  });
+  return { current, currentRow: all.find((c) => c.current) ?? null, earlier: all.filter((c) => !c.current) };
 }
 
 /** Teammate keys in Get started's order: a declared `first` rank, then by key. Undefined without a registry. */

@@ -4,10 +4,10 @@ import { AgentId, refuse, TaskId, type Actor, type Refusal, type UserId, type Wo
 import type { Tx } from "../store/index.ts";
 import { scheduleProblem } from "../settings/index.ts";
 import { facts } from "../memory/index.ts";
-import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, markRead, merge, plan, RECORD_DAYS, recur, reopen, retry, runNow, seen, skipStep, snooze, stop, stopRun, type Plan, type W } from "../work/index.ts";
+import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, markRead, merge, plan, RECORD_DAYS, recur, reopen, retry, runNow, seen, settleChat, sideChat, skipStep, snooze, startChat, stop, stopRun, type Plan, type W } from "../work/index.ts";
 import {
   Agents, AgentPage as AgentPageOut, Board, ChatMessage, GetStartedSkip, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskMerge, TaskPlan, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
-  NewChat, NewChatOut, TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
+  ChatSettle, ChatSettled, NewChat, NewChatOut, SideChat, SideChatAsk, TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
   AgentMemory, AgentStop, AgentStopped, ModuleContents, Scorecard, Teammates, TeammateStarted,
 } from "./contract.ts";
 import type { BoardDeps } from "./ports.ts";
@@ -151,6 +151,23 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
             if (on.rows[0]?.wait !== ctx.input.wait) return refuse("stale", "this question was already answered or replaced");
           }
           return { task: t.id, comment: await comment(w(tx, ctx.ws), t.id, { body: ctx.input.body, by: o.by }) };
+        }),
+    }),
+    route({
+      method: "POST",
+      path: "/api/tasks/:id/aside",
+      auth: "session",
+      input: SideChatAsk,
+      output: SideChat,
+      // The owner's question about this task, in its side chat (made on the first ask, the same one after). Nothing is posted on the task and its agent is not woken.
+      handle: (ctx) =>
+        asOwner(ctx, async (tx, o) => {
+          const t = await taskIn(tx, ctx.ws, ctx.params.id);
+          if (!t) return notFound("task");
+          const said = await sideChat(w(tx, ctx.ws), t.id, o.by, ctx.input.text);
+          if ("code" in said) return said;
+          const { rows } = await tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ctx.ws, said.task]);
+          return { identifier: identifier(Num.parse(rows[0]?.number)), ...said };
         }),
     }),
     route({
@@ -472,17 +489,29 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       auth: "session",
       input: NewChat,
       output: NewChatOut,
-      // Ask Aiden (or the named teammate): a new task for that agent, the owner's own words as its body; its answer is the thread.
+      // A new chat with Aiden (or the named teammate), alongside its others: the owner's own words are its first message, and its answer the thread.
       handle: (ctx) =>
         asOwner(ctx, async (tx, o) => {
           const { rows: found } = await tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled", [ctx.ws, ctx.input.agent ?? "chief-of-staff"]);
           const agent = AgentId.safeParse(found[0]?.id);
           if (!agent.success) return refuse("unknown_agent", "no such teammate");
-          const x = w(tx, ctx.ws);
-          const first = ctx.input.text.split("\n")[0] ?? ctx.input.text;
-          const id = await createTask(x, { title: first.length > 120 ? `${first.slice(0, 117)}...` : first, body: ctx.input.text, assignee: { agent: agent.data }, by: o.by, authority: await authorityFor(x, o.by) });
-          const { rows } = await tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ctx.ws, id]);
-          return { identifier: identifier(Num.parse(rows[0]?.number)) };
+          const said = await startChat(w(tx, ctx.ws), agent.data, o.by, ctx.input.text);
+          if ("code" in said) return said;
+          const { rows } = await tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ctx.ws, said.task]);
+          return { identifier: identifier(Num.parse(rows[0]?.number)), ...said };
+        }),
+    }),
+    route({
+      method: "POST",
+      path: "/api/chats/:id/settle",
+      auth: "session",
+      input: ChatSettle,
+      output: ChatSettled,
+      // Out of the active list once the chat is at rest, or back; anything said on it brings it back by itself.
+      handle: (ctx) =>
+        asOwner(ctx, async (tx, o) => {
+          const t = await taskIn(tx, ctx.ws, ctx.params.id);
+          return t ? settleChat(w(tx, ctx.ws), t.id, ctx.input.settled, o.by) : notFound("chat");
         }),
     }),
     route({
