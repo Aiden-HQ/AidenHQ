@@ -508,9 +508,10 @@ task links and the app links people have.
 2. Install and enable the same user units the old host had:
 
    ```sh
-   cp ops/units/{aidenhq-kernel,aidenhq-computers,prune-docker,aidenhq-security-sbom}.* ops/units/aidenhq-ci-runner@.service ~/.config/systemd/user/
+   cp ops/units/{aidenhq-kernel,aidenhq-computers,prune-docker,aidenhq-security-sbom,aidenhq-docker-proxy}.* ops/units/aidenhq-ci-runner@.service ~/.config/systemd/user/
+   mkdir -p -m 0700 ~/.local/state/aidenhq/docker-proxy   # apps-mcp mounts it, and Docker must not make it root
    systemctl --user daemon-reload
-   systemctl --user enable --now aidenhq-kernel aidenhq-computers prune-docker.service prune-docker.timer aidenhq-security-sbom.timer
+   systemctl --user enable --now aidenhq-kernel aidenhq-computers prune-docker.service prune-docker.timer aidenhq-security-sbom.timer aidenhq-docker-proxy.socket
    systemctl --user enable --now aidenhq-ci-runner@1 aidenhq-ci-runner@2   # the instances the old host had
    ```
 
