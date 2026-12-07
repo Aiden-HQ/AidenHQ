@@ -167,6 +167,11 @@ test("a chat reply goes at once, to the channel it answers first, in every round
   await pass(x);
   expect(paths().slice(3)).toEqual(["/ch-b"]);
   expect((await notices(x)).map((r) => [r.state, r.channel])).toEqual([["delivered", "ch-b"]]);
+  // The owner asked on a channel their setting leaves out: the reply still goes there first.
+  await setChannels(x, ["ch-a"]);
+  await notice(x, { kind: "reply", text: "And this one.", via: "ch_b" });
+  await pass(x);
+  expect(paths().at(-1)).toBe("/ch-b");
 }, 60_000);
 
 test("routine notices wait for the digest, and the owner's last channel goes first", async () => {

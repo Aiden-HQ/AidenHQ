@@ -118,4 +118,15 @@ test("the owner's Telegram message reaches the agent's chat, the answer goes bac
   // Each answer went out once, whatever the passes after it.
   expect(sent().length).toBe(2);
   expect((await w.q("select count(*)::int as n from core.notices where kind = 'reply'"))[0]?.n).toBe(2);
+
+  // Asked on the Board, the agent asks back, and the owner answers on Telegram: the final answer goes to Telegram.
+  w.bodies.set(aiden, async (a) => {
+    const said = await a.ask("which", "Staging or production?");
+    return { reply: said === "expired" ? "No answer." : `Deploying to ${said.reply}.` };
+  });
+  await w.tx((x) => comment(x, chat, { body: "Deploy it.", by: w.owner }));
+  await until("the agent asks", async () => (await w.core.pass(), (await w.q("select status from core.tasks where id = $1", [chat]))[0]?.status === "waiting_owner"), 20_000);
+  await say("production");
+  await until("the answer after the ask reaches Telegram", async () => (await delivered(), sent().some((m) => m.text === "Deploying to production.")), 20_000);
+  expect(sent().length).toBe(3);
 }, 90_000);

@@ -71,8 +71,10 @@ function channelOrder(setting: unknown, connected: Channel[], kind: NoticeKind, 
   return kind === "decision" || kind === "alert" ? [...to.filter((c) => !c.silent), ...to.filter((c) => c.silent)] : to;
 }
 
-/** A reply's channel first, when it is in the order at all; the rest keep theirs. */
-const promote = (order: string[], prefer: string | null) => (prefer && order.includes(prefer) ? [prefer, ...order.filter((m) => m !== prefer)] : order);
+/** A reply's channel first, whenever it is a channel at all (even one the owner's setting leaves out: the owner asked
+ *  there); the rest keep their order. */
+const promote = (order: string[], prefer: string | null, channels: Channel[]) =>
+  prefer && channels.some((c) => c.module === prefer) ? [prefer, ...order.filter((m) => m !== prefer)] : order;
 
 /** A `recentNotices` cursor: a notice's creation in microseconds and its id. */
 export const NOTICE_CURSOR = /^(\d{1,17}):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
@@ -129,7 +131,7 @@ export function createNotices(d: Deps) {
     const state = muted ? "muted" : dup ? "duplicate" : routine ? "digest" : "queued";
     // A reply goes first to the channel it answers, in every round, not to wherever the owner wrote last.
     const prefer = (n.via ? d.moduleOf(n.via) : undefined) ?? null;
-    const order = promote(channelOrder(d.setting("channels"), all, n.kind, last).map((c) => c.module), prefer);
+    const order = promote(channelOrder(d.setting("channels"), all, n.kind, last).map((c) => c.module), prefer, all);
     await tx.query(
       `insert into core.notices (workspace_id, source, task_id, kind, text, questions, dedupe_key, state, channels, prefer) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) on conflict (workspace_id, source) do nothing`,
       [d.ws, n.source, n.task ?? null, n.kind, n.text, n.questions ? JSON.stringify(n.questions) : null, key, state, order, prefer],
@@ -204,7 +206,7 @@ export function createNotices(d: Deps) {
     let n = row;
     if (n.at === 0 && n.channel === null && n.attempts > 0) {
       const last = (await d.store.pool.query("select last_channel from core.notice_cursor where workspace_id = $1", [d.ws])).rows[0]?.last_channel;
-      const channels = promote(channelOrder(d.setting("channels"), [...by.values()], n.kind, typeof last === "string" ? last : null).map((c) => c.module), n.prefer);
+      const channels = promote(channelOrder(d.setting("channels"), [...by.values()], n.kind, typeof last === "string" ? last : null).map((c) => c.module), n.prefer, [...by.values()]);
       await d.store.pool.query("update core.notices set channels = $3 where workspace_id = $1 and id = $2", [d.ws, n.id, channels]);
       n = { ...n, channels };
     }
