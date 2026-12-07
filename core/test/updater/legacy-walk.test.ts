@@ -15,6 +15,10 @@ test("the stage copy never enters a restore's aside folder, readable or not", as
       const db = new Database(join(dir, "kernel.db"));
       db.run("create table jobs (id text)");
       db.close();
+    }
+    // A JSON state file the map names, in the live data and in the aside copy.
+    for (const dir of [join(from, "data", "updates"), join(aside, "updates")]) {
+      mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, "state.json"), "{}");
     }
     chmodSync(aside, 0o000);
@@ -24,7 +28,7 @@ test("the stage copy never enters a restore's aside folder, readable or not", as
     // The copy's private mask ends with the copy: the test worker's next fixture (a Postgres data directory for Docker) is not 0700.
     expect(process.umask()).toBe(before);
     expect(existsSync(join(to, "data", "kernel", "kernel.db"))).toBe(true);
-    expect(existsSync(join(to, "data", "kernel", "state.json"))).toBe(true);
+    expect(existsSync(join(to, "data", "updates", "state.json"))).toBe(true);
     expect(existsSync(join(to, "data", ".pre-restore-20261207-152933"))).toBe(false);
   } finally {
     chmodSync(aside, 0o700);
