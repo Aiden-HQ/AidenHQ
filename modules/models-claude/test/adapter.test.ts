@@ -49,6 +49,7 @@ test("fresh install to connected (claude)", async () => {
   assert.equal(createAdapter(d).unready(), undefined);
   assert.ok(d.spawns.some((x) => x.argv.join(" ") === "claude auth status --json"));
   assert.ok(d.spawns.every((x) => !x.argv.includes("--bare")));
+  for (const x of d.spawns.filter((x) => x.argv[0] === "claude")) assert.equal(x.env?.CLAUDE_CODE_DISABLE_ATTACHMENTS, "1", x.argv.join(" "));
 });
 
 test("a refused paste shows and logs claude's real reason", async () => {
