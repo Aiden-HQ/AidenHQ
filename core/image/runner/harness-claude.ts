@@ -15,6 +15,12 @@ export function claudeArgv(spec: SessionSpec, mcpConfig: string, resume: string 
     "--tools", TOOLS.join(","), "--permission-mode", "bypassPermissions", "--model", spec.model, ...(EFFORTS.includes(spec.effort) ? ["--effort", spec.effort] : []), ...(resume ? ["--resume", resume] : [])];
 }
 
+// The box is the sandbox: IS_SANDBOX lets Claude Code's bypass mode run as the launcher's uid, which is root in the standard deployment.
+export const claudeEnv = (base: NodeJS.ProcessEnv, spec: SessionSpec, stateDir: string, token: string): NodeJS.ProcessEnv => ({
+  ...base, CLAUDE_CONFIG_DIR: stateDir, ANTHROPIC_BASE_URL: `${spec.kernelUrl}/api`, ANTHROPIC_AUTH_TOKEN: token, AIDENHQ_SANDBOX_TOKEN: token, IS_SANDBOX: "1",
+  DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_MAX_RETRIES: "20",
+});
+
 type Event = { type?: string; subtype?: string; session_id?: string; result?: string; is_error?: boolean; errors?: unknown[]; message?: { content?: { type?: string; name?: string; text?: string }[] } };
 
 export const claude: Harness = {
@@ -22,7 +28,7 @@ export const claude: Harness = {
   async run(spec: SessionSpec, o: HarnessOpts): Promise<HarnessResult> {
     const mcp = join(o.stateDir, "mcp.json");
     writeFileSync(mcp, JSON.stringify({ mcpServers: { aidenhq: { type: "http", url: `${spec.kernelUrl}/mcp`, headers: { Authorization: "Bearer ${AIDENHQ_SANDBOX_TOKEN}" } } } }), { mode: 0o600 });
-    const env = { ...process.env, CLAUDE_CONFIG_DIR: o.stateDir, ANTHROPIC_BASE_URL: `${spec.kernelUrl}/api`, ANTHROPIC_AUTH_TOKEN: o.token, AIDENHQ_SANDBOX_TOKEN: o.token, DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_MAX_RETRIES: "20" };
+    const env = claudeEnv(process.env, spec, o.stateDir, o.token);
     let session: string | null = o.resume;
     const outcome: { r: { final: string; error: boolean } | null } = { r: null };
     const proc = startProcess(claudeArgv(spec, mcp, o.resume), {
