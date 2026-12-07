@@ -241,7 +241,7 @@ async function summaryPass(store: Store, s: NonNullable<SearchPorts["summaries"]
     return;
   }
   const { rows } = await store.pool.query(
-    "select task_id, summary_tries from core.task_search where workspace_id = $1 and (base_hash is null or base_hash is distinct from summary_of) and (summary_after is null or summary_after <= now()) order by updated_at limit $2",
+    "select task_id, base_hash, summary_tries from core.task_search where workspace_id = $1 and (base_hash is null or base_hash is distinct from summary_of) and (summary_after is null or summary_after <= now()) order by updated_at limit $2",
     [ws, SUMMARY_BATCH],
   );
   for (const r of rows) {
@@ -251,6 +251,8 @@ async function summaryPass(store: Store, s: NonNullable<SearchPorts["summaries"]
     const loaded = await store.tx((tx) => loadDocInput(tx, ws, task));
     if (!loaded) continue;
     const hash = baseHash(loaded.input);
+    // The task's words moved on past the row (the event reader has not rebuilt it yet): its next rebuild is the one to summarise.
+    if (typeof r.base_hash === "string" && r.base_hash !== hash) continue;
     const text = buildDoc(loaded.input, null);
     const key = `summary:${task}:${hash}${tries ? `:${tries}` : ""}`;
     const held = await store.tx((tx) => p.billing.reserveKeyed(tx, ws, { key, component: "search", estimateUsd: s.models.estimateUsd(summaryRequest(s.models, text), 0.05).usd }));
@@ -278,19 +280,20 @@ async function summaryPass(store: Store, s: NonNullable<SearchPorts["summaries"]
       });
       continue;
     }
-    // The call's known charge is settled whatever the answer turns out to be.
-    await store.tx((tx) => p.billing.settleKeyed(tx, ws, key, got.receipt));
+    // The call's charge is settled with its answer (one transaction), or on its own when the answer is no summary or no longer wanted.
+    let done: { summary: string; tags: string[] } | undefined;
     try {
-      const done = summaryOf(got.answer);
-      if (!s.on()) return;
-      await store.tx(async (tx) => {
-        await tx.query("update core.task_search set summary = $4, tags = $5, summary_of = $3, base_hash = $3, summary_tries = 0, summary_after = null where workspace_id = $1 and task_id = $2 and (base_hash = $3 or base_hash is null)", [ws, task, hash, done.summary, done.tags]);
-        await indexTask(tx, ws, task, p.model, true);
-      });
+      done = summaryOf(got.answer);
     } catch (e) {
       console.error("search: summary answer unusable", String(e instanceof Error ? e.message : e).slice(0, 200));
-      await store.tx(later);
     }
+    const publish = done !== undefined && s.on();
+    await store.tx(async (tx) => {
+      await p.billing.settleKeyed(tx, ws, key, got.receipt);
+      if (!done || !publish) return void (await later(tx));
+      await tx.query("update core.task_search set summary = $4, tags = $5, summary_of = $3, base_hash = $3, summary_tries = 0, summary_after = null where workspace_id = $1 and task_id = $2 and (base_hash = $3 or base_hash is null)", [ws, task, hash, done.summary, done.tags]);
+      await indexTask(tx, ws, task, p.model, true);
+    });
   }
 }
 
