@@ -1,6 +1,6 @@
 export { clockOpts, clockText, setTimeFormat, stampOpts } from "./time-format.js";
 import { useEffect, useState } from "react";
-import { clockOpts } from "./time-format.js";
+import { clockOpts, stampOpts } from "./time-format.js";
 import type { Assignee, Bucket, Card } from "./types.js";
 
 export function ago(iso: string, now = Date.now()): string {
@@ -34,6 +34,12 @@ export function agentShort(agent: string): string {
 export function when(iso: string): string {
   return new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", ...clockOpts() });
 }
+
+/** The clock time of an instant in the owner's format ("8:00 AM"), in `timeZone` when given. */
+export const clockTime = (iso: string | Date, timeZone?: string) => new Date(iso).toLocaleTimeString(undefined, { ...clockOpts(), timeZone });
+
+/** An instant to the second, for a tooltip ("11/27/2026, 8:00:05 PM"). */
+export const stamp = (iso: string) => new Date(iso).toLocaleString(undefined, stampOpts());
 
 export const PRIORITIES = ["critical", "high", "medium", "low"] as const;
 export const PRIORITY_NAMES: Record<string, string> = { critical: "Urgent", high: "High", medium: "Normal", low: "Low" };
@@ -98,7 +104,7 @@ export function todayIn(timeZone: string | undefined, at = new Date()): string {
 /** When an instant falls, in the board's timezone: "today 8:00 AM", "tomorrow 8:00 AM", "Thu 8:00 AM" within a week, else "Oct 15, 8:00 AM". */
 export function dueWords(iso: string, timeZone: string | undefined, now = new Date()): string {
   const at = new Date(iso);
-  const time = at.toLocaleTimeString(undefined, { ...clockOpts(), timeZone });
+  const time = clockTime(at, timeZone);
   const today = todayIn(timeZone, now), day = todayIn(timeZone, at);
   if (day === today) return `today ${time}`;
   if (day === addDays(today, 1)) return `tomorrow ${time}`;
@@ -146,7 +152,7 @@ export const runAt = (iso: string, zone?: string) => {
   const timeZone = zone && validZone(zone) ? zone : undefined;
   const dayOf = (x: Date) => x.toLocaleDateString("en-CA", { timeZone });
   const day = dayOf(d) === dayOf(new Date()) ? "" : `${d.toLocaleDateString(undefined, { weekday: "short", timeZone })} `;
-  return `${day}${d.toLocaleTimeString(undefined, { ...clockOpts(), timeZone })}`;
+  return `${day}${clockTime(d, timeZone)}`;
 };
 
 /** A Source line's date ("2026-10-09") or zoned date and time ("2026-11-25T15:13Z", "…+04:00") as the drawer writes dates
