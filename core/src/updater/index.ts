@@ -8,7 +8,7 @@ export { HEADER, INTERNAL_NETWORK, PROJECT, Paths, UID, adapterVolume, adaptersO
 export { parseFront, renderFrontCaddy } from "./caddy.ts";
 export { adapterLine, adapterPlans, type AdapterFacts, type AdapterPlan } from "./adapters-plan.ts";
 export { CI_NET_ENV, dockerHost, exec, type DockerHostOpts, type Exec, type Result } from "./host.ts";
-export { RUNSC_ARGS, mergeDaemon } from "./daemon.ts";
+export { RUNSC_ARGS, buildCacheCeilingGb, mergeDaemon } from "./daemon.ts";
 export { applyExposure, applyRoutes, chooseDefault, exposureStore, publicIPv4Problem, recoverExposure, renderCaddy, renderCloudflared, signinHost, switchExposure, type ExposureOps, type HostFacts, type Switch } from "./exposure.ts";
 export { checked, tunnelHosts } from "./caddy.ts";
 export { hostProbe, verifyRoute, type Probe, type Reply, type RouteResult } from "./route.ts";

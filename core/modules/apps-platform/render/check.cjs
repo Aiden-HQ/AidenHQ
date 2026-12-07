@@ -3,7 +3,8 @@
 // forged }], health_path, pages: [{ path }] }; answers { probes: [{ status }], quality, pages: PageFacts[], error? }.
 const results = [];
 const answers = { probes: [], quality: null, pages: results };
-setTimeout(() => out({ ...answers, error: "the check timed out" }), VARS.checkTimeoutMs - 2000);
+// The job's own budget, when the kernel gives one (a caller with a deadline), wins over the script's: it answers before the launcher stops it.
+setTimeout(() => out({ ...answers, error: "the check timed out" }), Math.min(VARS.checkTimeoutMs, input().budget_ms || Infinity) - 2000);
 const cap = (a, n) => a.slice(0, n).map((s) => typeof s === "string" ? s.slice(0, 300) : s);
 // A token for the app that is well formed in every way (the platform's own kid, fresh times, an agent subject) but signed
 // by a throwaway key: only a signature check refuses it.

@@ -1,10 +1,14 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, statfsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { dockerHost, mergeDaemon, Paths, type Exec } from "../../src/updater/index.ts";
+import { dirname, join } from "node:path";
+import { buildCacheCeilingGb, dockerHost, hostSetup, mergeDaemon, Paths, type Exec } from "../../src/updater/index.ts";
 
 const RUNSC = "/usr/bin/runsc";
+const diskBytes = (path: string) => {
+  const f = statfsSync(path);
+  return f.blocks * f.bsize;
+};
 
 test("runsc gets --overlay2=none and every other key survives", () => {
   const out = JSON.parse(mergeDaemon('{"live-restore": true, "runtimes": {"other": {"path": "/x"}, "runsc": {"path": "/old", "extra": 1}}}', RUNSC));
@@ -84,4 +88,75 @@ test("computer-net.sh with the CI values opens no host port and writes no app ru
   expect(rules).not.toContain("ahqa");
   expect(rules).toContain('iifname "ahq-ci" counter drop');
   expect(rules).toContain('iifname "ahq-ci" ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/3 } counter drop');
+});
+
+test("the build cache ceiling is 15 % of Docker's disk between 20 and 45 GB, and an unreadable disk gives the floor", () => {
+  const GB = 1e9;
+  expect(buildCacheCeilingGb(100 * GB)).toBe(20);
+  expect(buildCacheCeilingGb(200 * GB)).toBe(30);
+  expect(buildCacheCeilingGb(256 * GB)).toBe(38);
+  expect(buildCacheCeilingGb(2000 * GB)).toBe(45);
+  expect(buildCacheCeilingGb(undefined)).toBe(20);
+  expect(buildCacheCeilingGb(Number.NaN)).toBe(20);
+});
+
+test("daemon.json gets the ceiling where it has no builder, replaces only the 5 GB an earlier installer wrote, and keeps an operator's own", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-daemon-caps-"));
+  // No data-root in the file: Docker's default root, or the nearest folder of it that exists.
+  let root = "/var/lib/docker";
+  while (!existsSync(root)) root = dirname(root);
+  const gb = buildCacheCeilingGb(diskBytes(root));
+  const setup = hostSetup({ run: async () => ({ code: 1, out: "", err: "" }), log: () => undefined, roots: { etc: dir, home: dir, run: dir } });
+  const caps = async (before: string | undefined) => {
+    const file = join(dir, `daemon-${Math.random()}.json`);
+    if (before !== undefined) writeFileSync(file, before);
+    await setup.dockerCaps(file);
+    return JSON.parse(readFileSync(file, "utf8"));
+  };
+  expect(await caps(undefined)).toEqual({ "live-restore": true, builder: { gc: { enabled: true, defaultKeepStorage: `${gb}GB` } } });
+  expect((await caps('{"builder":{"gc":{"enabled":true,"defaultKeepStorage":"5GB"}}}')).builder.gc.defaultKeepStorage).toBe(`${gb}GB`);
+  const own = { "live-restore": false, builder: { gc: { enabled: true, defaultKeepStorage: "8GB" } } };
+  expect(await caps(JSON.stringify(own))).toEqual(own);
+});
+
+test("the prune caps the build cache at the ceiling, trying buildx's flag first and the classic builder's after it", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ahq-docker-root-"));
+  const gb = buildCacheCeilingGb(diskBytes(root));
+  for (const buildxKnown of [true, false]) {
+    const seen: string[] = [];
+    const exec: Exec = async (argv) => {
+      seen.push(argv.join(" "));
+      if (argv[1] === "info") return { code: 0, out: `${root}\n`, err: "" };
+      if (argv.includes("--max-used-space") && !buildxKnown) return { code: 1, out: "", err: "unknown flag" };
+      return { code: 0, out: "", err: "" };
+    };
+    const host = dockerHost({ exec, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+    await host.prune([]);
+    const caps = seen.filter((a) => a.startsWith("docker builder prune"));
+    expect(caps).toEqual(buildxKnown ? [`docker builder prune -af --max-used-space ${gb}GB`] : [`docker builder prune -af --max-used-space ${gb}GB`, `docker builder prune -af --keep-storage ${gb}GB`]);
+  }
+});
+
+test("setup reads the cap from the disk of Docker's configured data root", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-daemon-root-"));
+  const elsewhere = mkdtempSync(join(tmpdir(), "ahq-data-root-"));
+  const setup = hostSetup({ run: async () => ({ code: 1, out: "", err: "" }), log: () => undefined, roots: { etc: dir, home: dir, run: dir } });
+  const file = join(dir, "daemon.json");
+  writeFileSync(file, JSON.stringify({ "data-root": join(elsewhere, "docker-not-yet") }));
+  await setup.dockerCaps(file);
+  expect(JSON.parse(readFileSync(file, "utf8")).builder.gc.defaultKeepStorage).toBe(`${buildCacheCeilingGb(diskBytes(elsewhere))}GB`);
+});
+
+test("an update replaces the 5 GB cap an earlier installer wrote, and keeps an operator's own", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-daemon-old-"));
+  const daemonFile = join(dir, "daemon.json");
+  const host = () => dockerHost({ paths: { ...Paths, opt: dir }, exec: async () => ({ code: 0, out: "", err: "" }), daemonFile, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  let root = "/var/lib/docker";
+  while (!existsSync(root)) root = dirname(root);
+  writeFileSync(daemonFile, JSON.stringify({ builder: { gc: { enabled: true, defaultKeepStorage: "5GB" } } }));
+  expect(await host().applyDaemonConfig(RUNSC)).toBe(true);
+  expect(JSON.parse(readFileSync(daemonFile, "utf8")).builder.gc.defaultKeepStorage).toBe(`${buildCacheCeilingGb(diskBytes(root))}GB`);
+  writeFileSync(daemonFile, JSON.stringify({ builder: { gc: { enabled: true, defaultKeepStorage: "8GB" } } }));
+  await host().applyDaemonConfig(RUNSC);
+  expect(JSON.parse(readFileSync(daemonFile, "utf8")).builder.gc.defaultKeepStorage).toBe("8GB");
 });

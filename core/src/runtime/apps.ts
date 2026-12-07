@@ -244,48 +244,62 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
       [d.ws, name],
     );
     if (!rows[0]) throw new HostRefused(`no enabled app ${name}: app_list names them`);
-    return { key: who.key, decl: Decl.extend({ expose: z.boolean().optional(), api: z.object({ paths: z.array(z.string()) }).optional(), checks: z.object({ render: z.array(z.string()).optional() }).optional() }).parse(rows[0].decl), address: z.string().nullable().parse(rows[0].address) };
+    return { key: who.key, decl: Decl.extend({ expose: z.boolean().optional(), api: z.object({ paths: z.array(z.string()) }).optional(), checks: z.object({ render: z.array(z.string()).optional(), agent: z.array(z.string()).optional() }).optional() }).parse(rows[0].decl), address: z.string().nullable().parse(rows[0].address) };
   };
   // What a page check plans from: whether the app runs healthy, where its health answers, whether people open it, its agent API's paths.
   add("apps.facts", App, async (call, a) => {
     const v = await viewer(call, a.name);
     const s = await d.port.status(a.name);
-    return { name: a.name, running: v.address !== null, healthy: s?.healthy === true, state: s?.state ?? null, health_path: v.decl.health?.url ? healthOf(v.decl).health : null, expose: v.decl.expose === true, api_paths: v.decl.api?.paths ?? [], render_paths: v.decl.checks?.render ?? null };
+    return { name: a.name, agent_declared: v.decl.checks?.agent !== undefined, renders: d.jobs !== undefined && d.renderImage !== undefined, running: v.address !== null, healthy: s?.healthy === true, state: s?.state ?? null, health_path: v.decl.health?.url ? healthOf(v.decl).health : null, expose: v.decl.expose === true, api_paths: v.decl.api?.paths ?? [], render_paths: v.decl.checks?.render ?? null };
   });
   // One page render (or page probe) in the computer image: the module's script on the app's own network, signed in as a
   // member that may only read, or on the boxes network for a public web page. The kernel decides the network and the
   // identity, and the identity never comes back: it is written only into the job's input and redacted from its answer.
   let renders = 0;
-  const waiting: (() => void)[] = [];
-  // A render waits for a slot at most this long, so a backlog never launches browsers for calls that already gave up.
-  const SLOT_WAIT_MS = 30_000;
-  const slot = async () => {
-    if (renders < RENDERS_MAX) renders++;
-    else {
-      let turn: () => void = () => undefined;
-      const got = await new Promise<boolean>((ok) => {
-        turn = () => ok(true);
-        waiting.push(turn);
-        setTimeout(() => ok(false), SLOT_WAIT_MS);
-      });
-      if (!got) {
-        const i = waiting.indexOf(turn);
-        if (i >= 0) waiting.splice(i, 1);
-        // Handed the slot just as the wait ran out: pass it on.
-        else (waiting.shift() ?? (() => void renders--))();
-        throw new HostRefused("the renderer is busy with other pages: try again in a minute");
-      }
-    }
-    return () => {
+  const waiting: { turn: () => void }[] = [];
+  // A render queues for a slot as long as its call lives: no refusal for waiting (a deploy's check and a person's page both wait
+  // their turn), but a call that ended while it waited starts no browser. A caller with its own deadline (`until`, ms since epoch: a
+  // deploy's check, which must keep time for its rollback) leaves the queue at it.
+  const slot = (call: LiveCall, until?: number): Promise<() => void> => {
+    const release = () => {
       const next = waiting.shift();
-      if (next) next();
+      if (next) next.turn();
       else renders--;
     };
+    if (call.ended) throw new HostRefused("the call ended before the page was rendered");
+    if (renders < RENDERS_MAX) {
+      renders++;
+      return Promise.resolve(release);
+    }
+    return new Promise((ok, no) => {
+      const ended = () => new HostRefused("the call ended while the page waited for the renderer");
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const w = {
+        turn: () => {
+          clearTimeout(timer);
+          // Handed the slot after the call ended: pass it on at once.
+          if (!call.ended) return ok(release);
+          release();
+          no(ended());
+        },
+      };
+      const leave = (why: HostRefused) => {
+        const i = waiting.indexOf(w);
+        if (i < 0) return;
+        waiting.splice(i, 1);
+        clearTimeout(timer);
+        no(why);
+      };
+      waiting.push(w);
+      call.cleanup.push(() => leave(ended()));
+      if (until !== undefined) timer = setTimeout(() => leave(new HostRefused("no renderer slot came free before the caller's deadline")), Math.max(0, until - Date.now()));
+    });
   };
   const Render = z.strictObject({
     script: z.string().min(1).max(RENDER_SCRIPT_MAX),
     input: z.record(z.string(), z.unknown()),
     timeout_s: z.number().int().min(5).max(120),
+    wait_until: z.number().int().positive().optional(),
     target: z.union([z.strictObject({ app: NAME, path: z.string().max(2000) }), z.strictObject({ url: z.string() })]),
   });
   add("apps.render", Render, async (call, a) => {
@@ -314,14 +328,18 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
       at = { url: u.href, origin: u.origin, network: "boxes" };
     }
     if (JSON.stringify(a.input).length > JOB_INPUT_MAX - 4096) throw new HostRefused("the render's input is too large");
-    const done = await slot();
+    const done = await slot(call, a.wait_until);
     let secret: string | undefined;
     const redact = (s: string) => (secret ? s.replaceAll(secret, "***") : s);
     try {
+      // The job's own budget: the render's, or what a caller with its own deadline has left. A caller's deadline is told to the script (`budget_ms`), which answers with
+      // what it has before the launcher stops it.
+      const budget = a.wait_until === undefined ? a.timeout_s * 1000 : Math.min(a.timeout_s * 1000, a.wait_until - Date.now());
+      if (budget < 1000) throw new HostRefused("the caller's deadline passed while the page waited for a renderer");
       // Minted once the render has its slot, so its five minutes cover the render, never the wait.
       secret = at.as ? agentSigner(d.vault)(at.as.app, at.as.key, READ_ONLY_MEMBER) : undefined;
-      const input = JSON.stringify({ ...a.input, url: at.url, origin: at.origin, ...(secret ? { headers: { [IDENTITY_HEADER]: secret } } : {}) });
-      const r = await d.jobs.run({ image: d.renderImage, command: ["node", "-e", a.script], input, timeoutMs: a.timeout_s * 1000, network: at.network, resultMax: RENDER_RESULT_MAX });
+      const input = JSON.stringify({ ...a.input, url: at.url, origin: at.origin, ...(a.wait_until === undefined ? {} : { budget_ms: budget }), ...(secret ? { headers: { [IDENTITY_HEADER]: secret } } : {}) });
+      const r = await d.jobs.run({ image: d.renderImage, command: ["node", "-e", a.script], input, timeoutMs: budget, network: at.network, resultMax: RENDER_RESULT_MAX });
       const raw = r.output === null ? null : redact(r.output);
       let result: unknown = null;
       if (raw !== null) {
@@ -348,7 +366,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     const ref = call.ref;
     if (call.op !== "tool:apps.app_page_canary" || !ref) throw new HostRefused("only an agent's own app_page_canary call, on its own task, signs in as the test user");
     await viewer(call, a.app);
-    const done = await slot();
+    const done = await slot(call);
     let session: { id: string; expires: string; revoked: boolean } | undefined;
     let secrets: string[] = [];
     const redact = (s: string) => scrubHandoff(secrets.reduce((x, v) => x.replaceAll(v, "***"), s));
@@ -389,8 +407,9 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     await live(call, a.name);
     // Abandoned first: its credential goes even if the launcher's answer does not come back.
     await host.apps.discard(a.name, a.gen);
-    await d.port.stop(a.name, a.gen);
+    // The route goes before the stop is tried: a container that will not stop is still not routed.
     await d.store.pool.query("update core.apps set address = null where workspace_id = $1 and name = $2 and gen <= $3", [d.ws, a.name, a.gen]);
+    await d.port.stop(a.name, a.gen);
     return { stopped: a.gen };
   });
 }

@@ -4,7 +4,7 @@
 // is idempotent and throws on failure; a rerun converges.
 import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { mergeCaps } from "./daemon.ts";
+import { buildCacheCeilingGb, dataRootOf, diskBytesAt, mergeCaps } from "./daemon.ts";
 import { Paths, UID } from "./compose.ts";
 import { type Exec } from "./host.ts";
 import pins from "./host-pins.json" with { type: "json" };
@@ -212,7 +212,7 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
     async dockerCaps(file = join(roots.etc, "docker", "daemon.json")): Promise<void> {
       mkdirSync(dirname(file), { recursive: true });
       const before = existsSync(file) ? readFileSync(file, "utf8") : "";
-      const after = mergeCaps(before);
+      const after = mergeCaps(before, buildCacheCeilingGb(diskBytesAt(dataRootOf(before))));
       if (after === before) return;
       writeFileSync(file, after, { mode: existsSync(file) ? undefined : 0o600 });
       const active = (await o.run(["systemctl", "is-active", "--quiet", "docker"])).code === 0;

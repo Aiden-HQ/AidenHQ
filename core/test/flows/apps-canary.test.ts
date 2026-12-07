@@ -41,7 +41,8 @@ function fakePort(): AppPort {
 type Browser = (job: JobRun, input: Record<string, unknown>) => Promise<{ output: unknown; log?: string }>;
 function fakeJobs() {
   const runs: JobRun[] = [];
-  let browser: Browser = async () => ({ output: { error: "no browser" } });
+  // Until a test says otherwise: a page check (the deploy's own) finds the app refusing every probe, any other job has no browser.
+  let browser: Browser = async (_job, input) => ({ output: Array.isArray(input.probes) ? { probes: input.probes.map(() => ({ status: 401 })), quality: null, pages: [{ path: "/", status: 200, contentType: "text/html" }] } : { error: "no browser" } });
   const jobs: JobPort = {
     async run(job): Promise<JobOutcome> {
       runs.push(job);
@@ -69,7 +70,9 @@ async function world() {
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
   const deployed = await w.core.writes.moduleWrite(w.ws, { module: "apps-platform", agent: "app-maintainer", authority: "external", key: "deploy-site", connection: "apps", tool: "app_deploy", args: { name: "site" } });
-  if (deployed.kind !== "ok") throw new Error(`deploy: ${JSON.stringify(deployed)}`);
+  if (deployed.kind !== "ok" || !JSON.stringify(deployed.result).includes('"ok":true')) throw new Error(`deploy: ${JSON.stringify(deployed)}`);
+  // The deploy's own page check is not a canary run.
+  fake.runs.length = 0;
   await w.q("insert into core.app_access (workspace_id, app, host) values ($1, 'site', $2)", [w.ws, HOST]);
   const http = w.core.http;
   if (!http) throw new Error("no listener");

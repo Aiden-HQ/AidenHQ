@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { mergeDaemon } from "./daemon.ts";
+import { buildCacheCeilingGb, dataRootOf, diskBytesAt, mergeDaemon, replaceOldCap } from "./daemon.ts";
 import { CoreManifest } from "./decide.ts";
 import { HEADER, PROJECT, Paths, UID, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
 import { renderCaddy, renderFrontCaddy } from "./caddy.ts";
@@ -243,7 +243,8 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     async applyDaemonConfig(runscPath) {
       const file = o.daemonFile ?? "/etc/docker/daemon.json";
       const before = existsSync(file) ? readFileSync(file, "utf8") : "";
-      const after = mergeDaemon(before, runscPath);
+      // And an old 5 GB cap this installer wrote becomes the ceiling, on every update (a host installed before the ceiling).
+      const after = replaceOldCap(mergeDaemon(before, runscPath), buildCacheCeilingGb(diskBytesAt(dataRootOf(before))));
       if (after === before) return false;
       // The file keeps its own mode (it may hold a proxy credential); a new one is 0600.
       writeWhole(file, after, existsSync(file) ? statSync(file).mode & 0o777 : 0o600);
@@ -413,7 +414,11 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
         // Kept only when the label's key exists, whatever its value; an unreadable inspection keeps the image.
         if (labels.success && !(labels.data && KEEP_LABEL in labels.data)) await run(["docker", "image", "rm", row.ID]);
       }
-      await run(["docker", "builder", "prune", "-f", "--keep-storage", "5GB"]);
+      // The ceiling is a share of the disk Docker's data root lives on (legacy's ops/prune-docker.sh), least recently used first. buildx and
+      // the classic builder each know one flag form (`--max-used-space`, `--keep-storage`): the first failing is expected on an older CLI.
+      const root = await run(["docker", "info", "-f", "{{.DockerRootDir}}"]);
+      const cap = `${buildCacheCeilingGb(root.code === 0 && root.out.trim() ? diskBytesAt(root.out.trim()) : undefined)}GB`;
+      if ((await run(["docker", "builder", "prune", "-af", "--max-used-space", cap])).code !== 0) await ok(["docker", "builder", "prune", "-af", "--keep-storage", cap], "capping the build cache");
     },
   };
 }
