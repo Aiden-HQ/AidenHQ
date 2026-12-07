@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { AgentId, type TaskId } from "../src/kinds/index.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR, type SkillIndex, type StreamBus } from "../src/loop/index.ts";
+import { isolatedRunner } from "../src/modhost/index.ts";
 import { createModels, createOpenRouter, OPENROUTER_PICKS } from "../src/models/index.ts";
 import type { Executor, ReviewHook, SendGate, ToolPorts, ToolResult } from "../src/writes/index.ts";
 import { answer, fakeServer, fnCall, type Reply } from "./fake-openrouter.ts";
@@ -44,6 +45,7 @@ export async function loopWorld(
   await models.refresh();
   const held: { w?: World } = {};
   const now = () => new Date(Date.now() + (held.w?.clock.offsetMs ?? 0));
+  const isolated = isolatedRunner();
   const loop = createLoop({
     models,
     prompts: loadPrompts(PROMPTS_DIR),
@@ -54,6 +56,7 @@ export async function loopWorld(
     now,
     log: () => undefined,
     heartbeatMs: o.heartbeatMs ?? 5_000,
+    ...(isolated ? { isolated } : {}),
     ...(o.ackAfterMs ? { ackAfterMs: o.ackAfterMs } : {}),
     ...(o.pauseMs ? { pauseMs: o.pauseMs } : {}),
   });

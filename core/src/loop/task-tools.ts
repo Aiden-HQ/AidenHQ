@@ -355,7 +355,7 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
           return { text: pageOf(f.name, f.bytes.toString("utf8"), p.offset) };
         });
         if (!("bytes" in found) || !found.bytes) return found;
-        const text = await pdfText(found.bytes);
+        const text = await pdfText(e.isolated, found.bytes);
         return text ? { text: pageOf(found.pdf, text, p.offset, " (text version)") } : { refused: `${plain(found.pdf)} (application/pdf) can't be read here: ask the user for a PDF, text or image version` };
       });
       const r = z.union([z.object({ refused: z.string() }), z.object({ text: z.string() }), z.object({ image: z.string(), name: z.string() })]).parse(out);
