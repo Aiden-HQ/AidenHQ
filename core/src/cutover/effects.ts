@@ -386,7 +386,7 @@ async function importLanes(ctx: StepCtx, counts: Counts): Promise<void> {
             if (agent && chat && o.due_at && o.due_at.getTime() > now.getTime())
               await wake({ ...needWork(ctx), tx, ws }, { agent, task: chat, due: o.due_at, note: `Tell the owner now, exactly as written, with core__notify: ${text}`, key, sender: SYSTEM, authority: "external" });
             else await recordNotice(tx, ws, { source: "import", key: `lane:${n}:${o.id}`, actor: SYSTEM, notice: { kind: "info", text } });
-            await obligation(tx, ws, { key, store: rel, state: "lane_owed.open", disposition: "imported", payload: { due: o.due_at?.toISOString() ?? null } });
+            await obligation(tx, ws, { key, store: rel, state: "lane_owed.open", disposition: "imported", ...(chat ? { task: chat } : {}), payload: { due: o.due_at?.toISOString() ?? null } });
             counts.imported++;
           } else {
             const ask = o.ask ?? "A follow-up from before the cutover";
