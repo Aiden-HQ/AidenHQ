@@ -94,6 +94,8 @@ subscribes:
         - pull_request.edited
         - pull_request.closed
         - pull_request.reopened
+        # `aiden review` from someone with write access runs the head's mandatory reviews again.
+        - issue_comment.created
 # The PR's head, its tier and its review are one journey, correlated by subject (pr:<repo>#<n>) and head.
 journeys:
   review:

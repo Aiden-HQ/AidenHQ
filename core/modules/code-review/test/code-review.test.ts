@@ -35,9 +35,9 @@ const event = (kind: string, head: string, over: Record<string, unknown> = {}) =
   position: String(pos++), kind, body: { resource: REPO, author: "dev", data: { number: 7, head, base_ref: "main", author_kind: "owner", draft: false, fork: false, ...over } },
 });
 type Effects = { kind: string; markers: string[]; title: string; agent: string; tool: string; args: { sha: string; context: string; state: string; description: string } }[];
-const deliverAll = (x: HostWorld, ...events: ReturnType<typeof event>[]) => op(x, "subscriber:code-review.on_pull_request", { events }) as Promise<Effects>;
+const deliverAll = (x: HostWorld, ...events: { position: string; kind: string; body: unknown }[]) => op(x, "subscriber:code-review.on_pull_request", { events }) as Promise<Effects>;
 // The work a delivery files; its head's status call is the other effect.
-const deliver = async (x: HostWorld, ...events: ReturnType<typeof event>[]) => (await deliverAll(x, ...events)).filter((e) => e.kind === "create_task");
+const deliver = async (x: HostWorld, ...events: { position: string; kind: string; body: unknown }[]) => (await deliverAll(x, ...events)).filter((e) => e.kind === "create_task");
 const gate = async (x: HostWorld, head: string) => (await tool(x, "code_review_gate", { repo: REPO, number: 7, head })) as { ok: { verdict: string; reasons: { code: string }[]; requires_review: boolean } };
 const finish = async (x: HostWorld, run: string, findings: unknown[]) => {
   await tool(x, "code_review_record", { run, result: { findings } });
@@ -178,4 +178,28 @@ test("self-review asks which reviews gate its change, and the status is no agent
   // The PR reviewer reads untrusted text, so it holds no grant on the commit status: only the module's subscriber writes it.
   const grants = h.host.registry.modules.get("code-review")?.manifest.agents?.["reviewer-manager"]?.connections?.github;
   expect(grants).not.toContain("github_commit_status");
+});
+
+const comment = (text: string, over: Record<string, unknown> = {}) => ({
+  position: String(pos++), kind: "issue_comment.created", body: { resource: REPO, author: "maint", text, data: { number: 7, pr: true, author_kind: "owner", ...over } },
+});
+
+test("aiden review from someone with write access runs the head's mandatory reviews again", async () => {
+  h = await reviewWorld({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [first] = await deliver(h, event("pull_request.opened", A));
+  await tool(h, "code_review_record", { run: first!.markers[0]!.replace("review:", ""), failed: "no finder finished" });
+  expect((await gate(h, A)).ok).toMatchObject({ verdict: "wait", reasons: [{ code: "failed" }] });
+  // A stranger's comment, or any other text, asks for nothing.
+  expect(await deliver(h, comment("aiden review", { author_kind: "outside" }))).toEqual([]);
+  expect(await deliver(h, comment("please look again"))).toEqual([]);
+  expect(await deliver(h, comment("aiden review", { pr: false }))).toEqual([]);
+  // The maintainer's command queues the opening review again and the push review, once for this comment.
+  const asked = comment("Aiden review please");
+  const again = await deliver(h, asked);
+  expect(again).toHaveLength(2);
+  expect(await deliver(h, asked)).toEqual(again);
+  // The new run replaces the failed one in the gate.
+  const run = again.find((e) => e.markers[0] !== first!.markers[0])!.markers[0]!.replace("review:", "");
+  await finish(h, run, []);
+  expect((await gate(h, A)).ok.reasons.map((r) => r.code)).not.toContain("failed");
 });

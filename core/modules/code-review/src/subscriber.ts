@@ -11,7 +11,8 @@ import { reservedRounds, runId, type Tx } from "./state.ts";
 
 const AGENT = "reviewer-manager";
 const OPENS = new Set(["pull_request.opened", "pull_request.ready_for_review", "pull_request.reopened"]);
-const KINDS = new Set([...OPENS, "pull_request.synchronize", "pull_request.edited", "pull_request.converted_to_draft", "pull_request.closed"]);
+const COMMENT = "issue_comment.created";
+const KINDS = new Set([...OPENS, COMMENT, "pull_request.synchronize", "pull_request.edited", "pull_request.converted_to_draft", "pull_request.closed"]);
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const text = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -94,22 +95,51 @@ async function queue(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivere
   // Only a new head or an opening asks for a review; an edit or a draft toggle changes the row and nothing else.
   const moment: Moment | undefined = e.kind === "pull_request.synchronize" ? "push" : OPENS.has(e.kind) ? "open" : undefined;
   if (!moment) return [];
+  return queueRuns(tx, p, await owed(tx, found.cfg, p, moment), "auto", e.position);
+}
+
+/** One keyed task per run queued: the same head, moment, kind and combo give the same run, so a replay files nothing twice. */
+async function queueRuns(tx: Tx, p: { repo: string; number: number; head: string }, owedRuns: { combo: Combo; moment: Moment }[], kind: string, position: string): Promise<Effect[]> {
   const out: Effect[] = [];
-  for (const o of await owed(tx, found.cfg, p, moment)) {
-    const id = runId({ repo: p.repo, number: p.number, head: p.head, moment: o.moment, kind: "auto" }, o.combo);
+  for (const o of owedRuns) {
+    const id = runId({ repo: p.repo, number: p.number, head: p.head, moment: o.moment, kind }, o.combo);
     const made = await tx.query(
-      `insert into runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status) values ($1, $2, $3, $4, $5, 'auto', $6, $7, $8, $9, 'queued') on conflict do nothing`,
-      [id, p.repo, p.number, p.head, o.moment, o.combo.engine, o.combo.model, o.combo.effort, o.combo.mandatory],
+      `insert into runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'queued') on conflict do nothing`,
+      [id, p.repo, p.number, p.head, o.moment, kind.split(":")[0], o.combo.engine, o.combo.model, o.combo.effort, o.combo.mandatory],
     );
     if (!made.rowCount) continue;
     out.push({
-      position: e.position, kind: "create_task", agent: AGENT, markers: [`review:${id}`],
+      position, kind: "create_task", agent: AGENT, markers: [`review:${id}`],
       title: `Code review: ${p.repo}#${p.number}`.slice(0, 200),
-      body: `Review ${p.repo}#${p.number} at ${p.head.slice(0, 12)} (${o.moment === "open" ? "opening review" : "push review"}, ${label(o.combo)}; run ${id}). Start the \`code-review\` check for run ${id}; its result is recorded with code_review_record, then post the findings to the pull request and record the post with code_review_posted.`,
+      body: `Review ${p.repo}#${p.number} at ${p.head.slice(0, 12)} (${o.moment === "open" ? "opening review" : "push review"}${kind === "auto" ? "" : ", asked for"}, ${label(o.combo)}; run ${id}). Start the \`code-review\` check for run ${id}; its result is recorded with code_review_record, then post the findings to the pull request and record the post with code_review_posted.`,
     });
   }
   return out;
 }
+
+const COMMAND = /^\s*aiden review\b/i;
+
+/**
+ * `aiden review` on a pull request from someone with write access (an owner, member or collaborator): the head's mandatory
+ * reviews run again, once for this comment. It is what a fork PR under `forks: manual` waits for and how a failed or unposted
+ * review is tried again; the new run replaces the old one in the gate.
+ */
+async function onComment(tx: Tx, entry: Entry | undefined, e: Delivered): Promise<(Effect | CallEffect)[]> {
+  const b = isMap(e.body) ? e.body : {};
+  const d = isMap(b.data) ? b.data : {};
+  const repo = text(b.resource).toLowerCase();
+  if (!entry || entry.repo !== repo || d.pr !== true || d.author_kind !== "owner" || typeof d.number !== "number" || !COMMAND.test(text(b.text))) return [];
+  const pr = (await tx.query("select head, open, tier from prs where repo = $1 and number = $2", [repo, d.number])).rows[0];
+  const found = pr && pr.open === true ? tierOf(entry, text(pr.tier)) : undefined;
+  if (!found || typeof pr?.head !== "string") return [];
+  const at = { repo, number: d.number, head: pr.head };
+  const have = (await tx.query("select 1 from runs where repo = $1 and number = $2 and head = $3 and kind <> 'oneoff' and moment = 'open' limit 1", [repo, d.number, pr.head])).rowCount > 0;
+  // The opening review the PR never had, else the head's push reviews, else the opening ones again: always the tier's mandatory combos.
+  const mandatory = (list: Combo[], moment: Moment) => list.filter((c) => c.mandatory).map((combo) => ({ combo, moment }));
+  const wanted = [...mandatory(found.cfg.on_open, "open"), ...(have ? mandatory(found.cfg.on_push, "push") : [])];
+  return [...(await queueRuns(tx, at, wanted, `command:${e.position}`, e.position)), ...(await statusCall(tx, entry, at, e.position))];
+}
+
 
 const asEffect = (x: unknown): (Effect | CallEffect)[] =>
   isCall(x) ? [x] : asWork(x);
@@ -137,8 +167,9 @@ export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effe
         out.push(...(Array.isArray(prior.effects) ? prior.effects.flatMap(asEffect) : []));
         continue;
       }
-      const repo = prOf(e.body, e.kind)?.repo;
-      const mine = await onEvent(ctx, tx, cfg.repos.find((r) => r.repo === repo), e);
+      const repo = e.kind === COMMENT ? (isMap(e.body) ? text(e.body.resource).toLowerCase() : "") : prOf(e.body, e.kind)?.repo;
+      const entry = cfg.repos.find((r) => r.repo === repo);
+      const mine = e.kind === COMMENT ? await onComment(tx, entry, e) : await onEvent(ctx, tx, entry, e);
       await tx.query("insert into deliveries (position, effects) values ($1, $2)", [e.position, JSON.stringify(mine)]);
       out.push(...mine);
     }
