@@ -5,12 +5,12 @@ import { loadConfig, type Config } from "../config/index.ts";
 import { firstRunRoutes } from "../board/index.ts";
 import { WorkspaceId } from "../kinds/index.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
-import { adapterClient, detectSandbox, fileVault, isolatedRunner, type Registry } from "../modhost/index.ts";
+import { adapterClient, detectSandbox, fileVault, isolatedRunner, ownServiceUrl, type Registry } from "../modhost/index.ts";
 import { keyCheck, markSignedOut, providerReadiness, providerSignin } from "../board/index.ts";
 import { activeFromSettings, createChatGPT, createClaude, createModels, createOpenRouter, launcherClaudeBox } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
 import { computersOpts, installApp, launcherApps, launcherClient, launcherJobs, startCore } from "../runtime/index.ts";
-import { migrate, openStore, type Store } from "../store/index.ts";
+import { MIGRATION_FILE, migrate, openStore, type Store } from "../store/index.ts";
 import { controlSocket, hostCredentials, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
 import { adapterAt } from "./adapters.ts";
 import { drain } from "./drain.ts";
@@ -19,7 +19,6 @@ import { socketClient, startUpdates, UPDATER_SOCKET } from "./updates.ts";
 
 type Env = Record<string, string | undefined>;
 const packaged = new URL("../../migrations/", import.meta.url);
-const MIGRATION = /^\d{4}_.+\.sql$/;
 
 /** The packaged migrations, plus (tests only) the files in `AIDENHQ_MIGRATIONS_EXTRA` merged into one directory. */
 export function migrationsDir(env: Env): URL {
@@ -27,7 +26,7 @@ export function migrationsDir(env: Env): URL {
   if (!extra) return packaged;
   const merged = mkdtempSync(join(tmpdir(), "aidenhq-migrations-"));
   for (const [from, files] of [[packaged.pathname, readdirSync(packaged)], [extra, readdirSync(extra)]] as const) {
-    for (const f of files.filter((n) => MIGRATION.test(n))) copyFileSync(join(from, f), join(merged, f));
+    for (const f of files.filter((n) => MIGRATION_FILE.test(n))) copyFileSync(join(from, f), join(merged, f));
   }
   return new URL(`file://${merged}/`);
 }
@@ -49,8 +48,8 @@ export async function runMigrate(env: Env): Promise<string[]> {
 async function assertMigrated(cfg: Config, dir: URL) {
   const owner = openStore(cfg, { role: "owner" });
   try {
-    const done = await owner.pool.query("select id from core_meta.migrations").then((r) => new Set(r.rows.map((x: { id: number }) => x.id)), () => new Set<number>());
-    const pending = readdirSync(dir).filter((f) => MIGRATION.test(f) && !done.has(Number(f.slice(0, 4))));
+    const done = await owner.pool.query("select name from core_meta.migrations").then((r) => new Set<string>(r.rows.map((x: { name: string }) => x.name)), () => new Set<string>());
+    const pending = readdirSync(dir).filter((f) => MIGRATION_FILE.test(f) && !done.has(f));
     if (pending.length) throw new Error(`migrations are pending (${pending.join(", ")}): the updater runs \`aidenhq migrate\` before it starts a kernel`);
   } finally {
     await owner.close();
@@ -193,7 +192,15 @@ export async function runKernel(env: Env): Promise<void> {
     ? serveCutover(controlSocket(env), {
         ws, store: core.store, owner: cutoverOwner, settings: core.settings, writes: core.writes, modules: hostImports(host), vault, vaultDir: env.AIDENHQ_SECRETS ?? "/var/lib/aidenhq/secrets",
         credentials: hostCredentials(host),
-        signin: { check: (c) => host.signin.check(c), serves: (c) => host.registry.ownerOf(c) !== undefined },
+        signin: {
+          check: (c) => host.signin.check(c),
+          serves: (c) => host.registry.ownerOf(c) !== undefined,
+          ownService: (c) => {
+            const m = host.registry.ownerOf(c);
+            const t = m?.manifest.connections?.[c]?.transport;
+            return Boolean(m && t?.kind === "mcp" && ownServiceUrl(m.name, m.manifest.services, t.url));
+          },
+        },
         work: { engine: core.engine, now: () => new Date(), attests: host.registry.attests }, isOpen: () => lifecycle.isOpen(), now: () => new Date(),
       })
     : undefined;

@@ -176,6 +176,7 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
     }),
     appsPlan: () => call("core.appsPlan", () => C.apps),
     copyAppVolume: (_r, app) => call(`core.copyAppVolume ${app}`, () => void C.copied.push(app)),
+    carryServices: (_r, data) => call(`core.carryServices ${data}`, () => []),
     restorePaperclip: () => call("core.restorePaperclip", () => undefined),
     prepared: () => call("core.prepared", () => undefined),
     stop: () => call("core.stop", () => C.running.clear()),
@@ -274,12 +275,13 @@ describe("cutover", () => {
   test("each stage reads a fresh staged copy; the DDL comes before pre, legacy's vault before tail, and good drops the copies", async () => {
     const t = setup();
     await cutover(t.deps(), ROOT, { ...opts, connections: { slack: { source: "slack", account: "T1" } } });
-    const steps = t.w.log.filter((l) => /^(core\.(stage|legacyVault|unstage|connections)|legacy\.(dumpAppSchemas|archiveVault)|kernel import)/.test(l));
+    const steps = t.w.log.filter((l) => /^(core\.(stage|legacyVault|unstage|connections|carryServices)|legacy\.(dumpAppSchemas|archiveVault)|kernel import)/.test(l));
     expect(steps).toEqual([
       "core.connections", "kernel import --check --owner owner@example.com",
       "core.connections", "legacy.dumpAppSchemas", "core.stage", "kernel import --stage pre --owner owner@example.com",
       "core.connections", "core.stage", "kernel import --stage final --owner owner@example.com",
-      "core.connections", "core.stage", "legacy.archiveVault", "core.legacyVault", "kernel import --stage tail --owner owner@example.com",
+      // Legacy's own services' data goes over after its vault is unpacked and before the tail reads it.
+      "core.connections", "core.stage", "legacy.archiveVault", "core.legacyVault", `core.carryServices ${ROOT}/data`, "kernel import --stage tail --owner owner@example.com",
       "core.unstage", "kernel import --report --post",
     ]);
     expect((await t.read()).connections).toEqual({ slack: { source: "slack", account: "T1" } });
@@ -585,9 +587,9 @@ describe("cutover", () => {
     const release = { ...TARGET, images: { ...TARGET.images, "telegram-adapter": `ghcr.io/aiden-hq/aidenhq-telegram-adapter@sha256:${h("a")}`, "whatsapp-adapter": `ghcr.io/aiden-hq/aidenhq-whatsapp-adapter@sha256:${h("b")}` }, foreign: pins.foreign };
     // A legacy install that ran Telegram and WhatsApp, a hosted Primer, a ClickHouse and a Jira at addresses of their own.
     const root = mkdtempSync(join(tmpdir(), "legacy-root-"));
-    for (const d of ["modules/telegram/telegram-live/tdlib", "modules/whatsapp/whatsapp-live/wa"]) mkdirSync(join(root, "data", d), { recursive: true });
+    for (const d of ["modules/telegram/telegram-live/tdlib", "modules/whatsapp/whatsapp-live/wa", "modules/primer/db", "modules/primer/blobs"]) mkdirSync(join(root, "data", d), { recursive: true });
     const facts = {
-      files: ["grafana_admin_password", "telegram_api_hash", "telegram_api_id", "telegram_tdlib_key", "primer_mcp_url", "modules/primer/token.json", "modules/connections/clickhouse/token.json", "modules/connections/jira/token.json"],
+      files: ["grafana_admin_password", "primer_connector_token", "primer_db_password", "telegram_api_hash", "telegram_api_id", "telegram_tdlib_key", "primer_mcp_url", "modules/primer/token.json", "modules/connections/clickhouse/token.json", "modules/connections/jira/token.json"],
       endpoints: {
         "modules/primer/token.json": "https://primer.example.com/mcp",
         "modules/connections/clickhouse/token.json": "https://eu.mcp.clickhouse.cloud/mcp",
@@ -607,6 +609,8 @@ describe("cutover", () => {
     const text = said.join("\n");
     expect(said).toContain("dry run: telegram (adapter): carries its session (tdlib) into the adapter's volume; key telegram_tdlib_key; secrets telegram_api_id, telegram_api_hash");
     expect(said).toContain("dry run: whatsapp (adapter): carries its session (wa) into the adapter's volume");
+    // Legacy's self-hosted Primer: its database and documents into the release's own Primer, with the keys they were made with.
+    expect(said).toContain("dry run: primer (services): carries its data (modules/primer/blobs, modules/primer/db) into its volumes; vault files primer_db_password, primer_connector_token");
     expect(said).toContain("dry run: connection primer (module primer): carries its sign-in; its address https://primer.example.com/mcp is saved as setting primer_mcp_url");
     expect(said).toContain("dry run: connection clickhouse (module clickhouse): carries its sign-in; its address https://eu.mcp.clickhouse.cloud/mcp is saved as setting clickhouse_mcp_url");
     expect(said).toContain("dry run: connection jira (module jira): carries its sign-in; its address https://mcp.atlassian.com/v1/sse is saved as setting atlassian_mcp_url");

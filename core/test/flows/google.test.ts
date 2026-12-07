@@ -104,6 +104,23 @@ test("archive acts on exactly the messages read, and a thread that changed since
   expect(writes(g)).toHaveLength(1);
 }, 60_000);
 
+test("restore-to-Inbox adds INBOX to exactly the messages read, and a thread that changed since is refused with nothing sent", async () => {
+  g = await googleWorld();
+  let current = thread;
+  g.vendor.state.answer = (r) => {
+    if (path(r).endsWith("/messages") && r.method === "GET") return { status: 200, body: { messages: current.messages } };
+    if (r.method === "GET") return { status: 200, body: current };
+    return { status: 204 };
+  };
+  expect(await g.call("gmail_restore_to_inbox", { thread_id: "t-0001", message_ids: ["m1", "m2"] })).toMatchObject({ kind: "ok" });
+  const [modify] = writes(g);
+  expect(path(modify!)).toBe("/gmail/v1/users/me/messages/batchModify");
+  expect(json(modify)).toEqual({ ids: ["m1", "m2"], addLabelIds: ["INBOX"] });
+  current = { ...thread, messages: [...thread.messages, { id: "m3", threadId: "t-0001" }] };
+  expect(await g.call("gmail_restore_to_inbox", { thread_id: "t-0001", message_ids: ["m1", "m2"] })).toMatchObject({ kind: "refused" });
+  expect(writes(g)).toHaveLength(1);
+}, 60_000);
+
 test("a share mails no one: a person's grant carries sendNotificationEmail=false", async () => {
   g = await googleWorld();
   g.vendor.state.answer = () => ({ status: 200, body: { id: "p1", role: "reader" } });

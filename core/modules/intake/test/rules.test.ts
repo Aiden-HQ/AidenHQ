@@ -1,6 +1,8 @@
 // The legacy rule cases (modules/intake/test/intake.test.ts), on the copied pure helpers.
 import { expect, test } from "bun:test";
-import { BUILTIN, conv, hit, matches, settle, type Ctx, type Ev, type Marker, type Rule, type SourceDecl } from "../src/rules.ts";
+import { readFileSync } from "node:fs";
+import { z } from "zod";
+import { BUILTIN, conv, hit, matches, messageAt, settle, type Ctx, type Ev, type Marker, type Rule, type SourceDecl } from "../src/rules.ts";
 
 const SOURCES: SourceDecl[] = [
   { connection: "google_workspace", prefix: "gmail", label: "Email", channels: false },
@@ -80,4 +82,36 @@ test("the selector matches as the legacy one does", () => {
   expect(matches({ connection: "slack", resource: "*", data: { team: "T2" } }, e)).toBe(false);
   expect(matches({ connection: "slack", resource: "*", bot: true }, e)).toBe(false);
   expect(hit({ present: ["automated"] }, { ...e, id: "x", data: { automated: "list" } })).toBe(true);
+});
+
+// What a module declares for Intake (`contributes: intake.sources? / intake.rules?`), read from its real manifest and shaped as the store does.
+const declared = (module: string) => {
+  const y = z.object({ contributes: z.object({ "intake.sources?": z.array(z.looseObject({})).default([]), "intake.rules?": z.array(z.looseObject({ match: z.looseObject({}), action: z.string(), id: z.string() })).default([]) }).partial() }).parse(Bun.YAML.parse(readFileSync(new URL(`../../${module}/manifest.yaml`, import.meta.url), "utf8")));
+  const rules: Rule[] = (y.contributes["intake.rules?"] ?? []).map((r) => ({ origin: "module", match: r.match, action: r.action, source: `module:${module}:${r.id}` }));
+  const sources: SourceDecl[] = z.array(z.object({ connection: z.string(), prefix: z.string(), label: z.string(), channels: z.boolean().optional() })).parse(y.contributes["intake.sources?"] ?? []).map(({ channels, ...rest }) => (channels === undefined ? rest : { ...rest, channels }));
+  return { rules, sources };
+};
+
+test("microsoft declares its mail source and leaves OneDrive file changes, so a file is never judged as mail", () => {
+  const { rules, sources } = declared("microsoft");
+  expect(sources).toEqual([{ connection: "microsoft_365", prefix: "outlook", label: "Email", channels: false }]);
+  const c: Ctx = { rules: [...rules, ...BUILTIN], marker: () => undefined, refuse: () => "it is not on the team", sources };
+  const file: Ev = { connection: "microsoft_365", resource: "owner@example.com", id: "owner@example.com:f1", kind: "drive_file", text: "Budget.xlsx" };
+  expect(settle(file, c)).toMatchObject({ action: "leave", rule: "module:microsoft:leave" });
+  const mailEv: Ev = { connection: "microsoft_365", resource: "owner@example.com", id: "owner@example.com:m1", kind: "message", thread: "AAQk1", author: "dana@acme.com", text: "Renewal\nSign off?" };
+  expect(settle(mailEv, c).action).toBe("judge");
+  expect(conv(mailEv, { sources })).toBe("outlook:owner_example.com:AAQk1");
+});
+
+test("Outlook items are ordered by their own sent time", () => {
+  const ev: Ev = { connection: "microsoft_365", resource: "o", id: "o:m1", kind: "message", at: "2026-12-06T10:00:00Z", data: { sent_at: "2026-12-01T08:30:00Z" } };
+  expect(messageAt(ev)).toBe(Date.parse("2026-12-01T08:30:00Z"));
+  expect(messageAt({ ...ev, data: {} })).toBe(Date.parse("2026-12-06T10:00:00Z"));
+});
+
+test("a Linear issue assigned to the owner routes to the owner through linear's own declared rule", () => {
+  const { rules, sources } = declared("linear");
+  const c: Ctx = { rules: [...rules, ...BUILTIN], marker: () => undefined, refuse: () => undefined, sources };
+  const ev: Ev = { connection: "linear", resource: "ENG", id: "ENG:issue-1:assigned", kind: "issue_assigned", text: "Fix the build" };
+  expect(settle(ev, c)).toMatchObject({ action: "route", target: "owner", rule: "module:linear:route-owner" });
 });

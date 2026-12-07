@@ -150,10 +150,45 @@ sources:
       - primer_get_comments
       - primer_get_document_comments
 settings:
+  # Your organization's Primer (https), or this server's own Primer in self-host mode: the kernel's address for its primer-server
+  # service, the one plain-http address an MCP connection may use (a cutover sets it with the connector's token).
   primer_mcp_url:
     title: Primer MCP address
     required: true
-    pattern: ^https://[a-z0-9.-]+(:[0-9]{2,5})?/[A-Za-z0-9._/-]*$
+    pattern: ^(https://[a-z0-9.-]+(:[0-9]{2,5})?|http://aidenhq-primer-primer-server-[0-9a-f]{16}:3000)/[A-Za-z0-9._/-]*$
+  # self-host: this server runs Primer (primer-server and its own Postgres, primer-db), as legacy did by default; connect: an
+  # organization's hosted Primer only.
+  primer_mode:
+    title: How Primer runs
+    default: connect
+    values: [self-host, connect]
+  # self-host: the host people open the self-hosted Primer at (its links name it), e.g. primer.example.com.
+  primer_host:
+    title: Shared Primer host
+    default: ""
+    pattern: '^([a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+)?$'
+# self-host only: the release places both (core/release-pins.json `foreign.primer`: their vault files, volumes and loopback port).
+services:
+  primer-server:
+    image: ghcr.io/aiden-hq/primer-server@sha256:17463fc598e91ced132312c8075ca31e08442fee9a1fe30738af050836d8242a
+    port: 3000
+    when: { primer_mode: self-host }
+    env:
+      ADMIN_EMAILS: ${settings.owner_email}
+      OWNER_EMAIL: ${settings.owner_email}
+      OWNER_NAME: ${settings.owner_name}
+      AIDENHQ_APP: primer
+      AIDENHQ_APP_URL: https://${settings.primer_host}
+    limits: { memory: 1g, cpus: 1 }
+  primer-db:
+    image: ghcr.io/aiden-hq/primer-db@sha256:8658dbe69227fd70ca4e1eb22796e53ae58dc4b11784aa4760164aa5206c0c16
+    port: 5432
+    when: { primer_mode: self-host }
+    env:
+      POSTGRES_USER: primer
+      POSTGRES_DB: primer
+      PGDATA: /var/lib/postgresql/data/pgdata
+    limits: { memory: 512m, cpus: 1 }
 signins:
   - id: primer
     label: Primer

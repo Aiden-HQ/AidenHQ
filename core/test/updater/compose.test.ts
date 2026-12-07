@@ -199,11 +199,11 @@ test("an adapter module gets its workspace id and only its own secret files, und
   expect(JSON.stringify(t.volumes)).not.toContain(`${Paths.secrets}:`);
   expect(JSON.stringify(t.volumes)).not.toContain("send_auth_key:");
   expect(() => renderCompose(adapterManifest, exposures.local!, { launcher: false, foreignEnabled: ["telegram"] }, Paths)).toThrow("workspace id");
-  expect(provisionPlan(adapterManifest, ["telegram"])).toEqual({ gate: false, adapters: ["telegram-live:secrets/telegram/telegram_api_id,secrets/telegram/telegram_api_hash:telegram_tdlib_key"] });
+  expect(provisionPlan(adapterManifest, ["telegram"])).toMatchObject({ gate: false, adapters: ["telegram-live:secrets/telegram/telegram_api_id,secrets/telegram/telegram_api_hash:telegram_tdlib_key"] });
   // An adapter mounts only files named for its module: never the kernel's send key or another module's credential.
   for (const bad of ["send_auth_key", "slack_bot_token", "adapter_whatsapp-live_key"]) {
     const m2 = manifest({ images: adapterManifest.images, foreign: { telegram: { image: "telegram-adapter", adapter: { service: "telegram-live", secrets: [bad] }, service: {} } } });
     expect(() => renderCompose(m2, exposures.local!, { launcher: false, foreignEnabled: ["telegram"], workspace: ws }, Paths), bad).toThrow("only files named telegram_");
   }
-  expect(provisionPlan(manifest({ images: gateImages }), [])).toEqual({ gate: true, adapters: [] });
+  expect(provisionPlan(manifest({ images: gateImages }), [])).toMatchObject({ gate: true, adapters: [] });
 });

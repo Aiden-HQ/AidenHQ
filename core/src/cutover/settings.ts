@@ -45,6 +45,8 @@ export function legacyConnections(root: string, legacy: z.infer<typeof GrantsJso
   const installed = z.object({ mcp_servers: z.record(z.string(), z.unknown()).optional() }).parse(existsSync(file) ? Bun.YAML.parse(readFileSync(file, "utf8")) : {});
   return new Set([...Object.keys(installed.mcp_servers ?? {}), ...Object.values(legacy.agents).flatMap((g) => Object.keys(g.tools))]);
 }
+/** Legacy settings whose default the new core changed: an install that never set one ran legacy's default, which is carried. */
+export const LEGACY_DEFAULTS: Record<string, unknown> = { primer_mode: "self-host" };
 /** Legacy `settings.edge` fields the new core keeps as settings of its own, each as that setting's value. */
 const EDGE_SETTINGS: Record<string, [string, (v: unknown) => unknown]> = {
   identity: ["app_identity", (v) => v],
@@ -77,7 +79,7 @@ export function instanceDir(root: string): string | undefined {
 }
 // ---- teams
 
-const readInstance = (root: string) => {
+export const readInstance = (root: string) => {
   const dir = instanceDir(root);
   return dir && existsSync(join(dir, "instance.yaml")) ? Instance.parse(Bun.YAML.parse(readFileSync(join(dir, "instance.yaml"), "utf8")) ?? {}) : undefined;
 };
@@ -169,7 +171,8 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
   const dir = instanceDir(src.root);
   const instance = readInstance(src.root);
   const catalog = s.catalog(ws);
-  const legacySettings = instance?.settings ?? {};
+  // A legacy default the new core does not share is carried as the value legacy ran (its self-hosted Primer).
+  const legacySettings = { ...LEGACY_DEFAULTS, ...(instance?.settings ?? {}) };
   for (const [key, value] of Object.entries(legacySettings)) {
     if (key === "edge") continue;
     counts.legacy++;

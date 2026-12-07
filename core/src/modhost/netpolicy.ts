@@ -15,7 +15,9 @@ export type NetPolicy = {
   // A pinned request: the same check is the socket's lookup.
   // `timeoutMs` bounds the whole exchange, not just a quiet socket; `signal` ends it early. With `onData` the body
   // streams to it (an SSE stream) instead of being collected, and `onResponse` hears the status first.
-  request(url: URL, o: { method: string; headers: Record<string, string>; body?: Buffer; timeoutMs: number; maxBytes: number; onData?(chunk: string): void; onResponse?(status: number, headers: Record<string, string>): void; onConnect?(): void; signal?: AbortSignal }): Promise<{ status: number; headers: Record<string, string>; body: Buffer }>;
+  // `own`: the url is a service of the calling connection's own module (`ownServiceUrl`), on its module network: the one private
+  // address a request may reach. The caller derives it; nothing a vendor or a setting says can set it.
+  request(url: URL, o: { method: string; headers: Record<string, string>; body?: Buffer; timeoutMs: number; maxBytes: number; onData?(chunk: string): void; onResponse?(status: number, headers: Record<string, string>): void; onConnect?(): void; signal?: AbortSignal; own?: boolean }): Promise<{ status: number; headers: Record<string, string>; body: Buffer }>;
   // A websocket held open to a url (ws/wss, or http/https as `request` takes): the same address check is its socket's lookup.
   // Text frames reach `onMessage`; `onClose` is told once why the socket ended, however it ended.
   websocket(url: URL, o: { headers: Record<string, string>; maxBytes: number; onOpen(): void; onMessage(text: string): void; onClose(why: string): void }): { send(text: string): Promise<void>; close(): void };
@@ -64,6 +66,18 @@ export function netPolicy(o: { allow?: string[]; lookup?(host: string): Promise<
     if (allow.has(`${a.address}:${port}`)) return false;
     return base.check(a.address, a.family);
   };
+  // The narrower set an own service may be on: the private networks Docker puts a module's network on, never the
+  // metadata, link-local, multicast or host-interface ranges the general blocklist also covers. Loopback is exempt only
+  // where the test allow-list names it.
+  const privateNet = new BlockList();
+  for (const [net, prefix] of [["10.0.0.0", 8], ["172.16.0.0", 12], ["192.168.0.0", 16]] as const) privateNet.addSubnet(net, prefix, "ipv4");
+  privateNet.addSubnet("fc00::", 7, "ipv6");
+  const isPrivate = (ip: string, port: number) => {
+    const a = canonical(ip);
+    if (!a) return false;
+    if (allow.has(`${a.address}:${port}`)) return true;
+    return privateNet.check(a.address, a.family);
+  };
   async function resolve(host: string, port: number): Promise<LookupAddress[]> {
     const name = host.replace(/^\[|\]$/g, "");
     const addrs = o.lookup ? await o.lookup(name) : await new Promise<LookupAddress[]>((res, rej) => dnsLookup(name, { all: true }, (err, a) => (err ? rej(err) : res(a))));
@@ -73,6 +87,15 @@ export function netPolicy(o: { allow?: string[]; lookup?(host: string): Promise<
   const pinned = (port: number) => (host: string, opts: { all?: boolean | undefined }, cb: (err: Error | null, address: string | LookupAddress[], family?: number) => void) =>
     resolve(host, port).then(
       (a) => (opts.all ? cb(null, a) : cb(null, a[0]?.address ?? "", a[0]?.family)),
+      (err: unknown) => cb(err instanceof Error ? err : new Error(String(err)), ""),
+    );
+  // The inverse check, for an own service only: every address the name resolves to is private.
+  const privateOnly = (port: number) => (host: string, opts: { all?: boolean | undefined }, cb: (err: Error | null, address: string | LookupAddress[], family?: number) => void) =>
+    (o.lookup ? o.lookup(host) : new Promise<LookupAddress[]>((res, rej) => dnsLookup(host, { all: true }, (err, a) => (err ? rej(err) : res(a))))).then(
+      (a) => {
+        if (!a.length || a.some((x) => !isPrivate(x.address, port))) return cb(new Error(`refused ${host}: a module's own service is on its private network, and this name resolves elsewhere`), "");
+        return opts.all ? cb(null, a) : cb(null, a[0]?.address ?? "", a[0]?.family);
+      },
       (err: unknown) => cb(err instanceof Error ? err : new Error(String(err)), ""),
     );
   return {
@@ -133,7 +156,7 @@ export function netPolicy(o: { allow?: string[]; lookup?(host: string): Promise<
       const lib = url.protocol === "https:" ? https : http;
       // An address literal never goes through `lookup`, so it is checked here.
       const literal = url.hostname.replace(/^\[|\]$/g, "");
-      if (isIP(literal) && blocked(literal, port)) return Promise.reject(new Error(`refused ${literal}: it is a private, local or metadata address`));
+      if (isIP(literal) && (r.own || blocked(literal, port))) return Promise.reject(new Error(`refused ${literal}: it is a private, local or metadata address`));
       return new Promise((done, fail) => {
         let response: http.IncomingMessage | undefined;
         const req = lib.request(
@@ -142,7 +165,10 @@ export function netPolicy(o: { allow?: string[]; lookup?(host: string): Promise<
             method: r.method,
             // Some vendors refuse a request with no User-Agent (GitHub does); a module's own read may name its own.
             headers: Object.keys(r.headers).some((k) => k.toLowerCase() === "user-agent") ? r.headers : { ...r.headers, "user-agent": "AidenHQ" },
-            lookup: pinned(port),
+            // An own-service request never shares a pooled socket (another connection's request to that name must not ride on it), and
+            // its name must resolve to a private address, as a container on the module's network does: a name a DNS search domain
+            // answers from outside is refused, so its credential never leaves this host.
+            ...(r.own ? { agent: false, lookup: privateOnly(port) } : { lookup: pinned(port) }),
           },
           (res) => {
             response = res;

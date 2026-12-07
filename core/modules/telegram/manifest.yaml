@@ -83,11 +83,22 @@ setup_flows:
       - id: telegram_api_id
         kind: paste
         secret: telegram_api_id
+        title: Make a Telegram app
+        text: |
+          1. [Open my.telegram.org/apps](https://my.telegram.org/apps), sign in with your phone number and press **Create new application**.
+          2. Fill the form: any **App title**, a **Short name** of 5 to 32 letters and digits, **URL** blank, **Platform: Desktop** (AidenHQ links as a desktop device), description optional. Copy the **api_id** and paste it below. If Telegram answers "ERROR" or "Too many attempts", wait an hour, turn off any VPN, proxy or ad blocker, and try another browser.
       - id: telegram_api_hash
         kind: paste
         secret: telegram_api_hash
+        title: api_hash
+        text: Copy the **api_hash** from the same page and paste it below.
       - id: pair
         kind: wait
+        title: Link your account
+        text: |
+          1. Press **Connect** on the Telegram connection (Settings, Connections). In Telegram open **Settings, Devices, Link Desktop Device** and scan the QR code.
+          2. If your account has a two-step password, enter it when asked.
+          3. AidenHQ now shows in Telegram's Devices list, where you can end it any time. **Disconnect** here signs it out too.
 # The warehouse source: its code reads the connection's feed and history walk, and an agent holding one of `reads` may read its events.
 legacy_import:
   files: [data/modules/telegram/telegram-live/telegram-live.sqlite]

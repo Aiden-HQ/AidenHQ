@@ -250,6 +250,24 @@ export const writes: Record<string, Write> = {
       return { ...a, commit_id: pr.head.sha, body: cleaned(a.body), ...(a.comments ? { comments: a.comments.map((c) => ({ ...c, body: cleaned(c.body) })) } : {}) };
     },
   ),
+  github_pr_line_comment: write(
+    "Post one line comment, signed by you, on a line a pull request changes (`path`, `line`; `end_line` makes a range), pinned to the commit you reviewed (`commit_id`). It stands on its own: a line GitHub can't place on the diff refuses this comment alone. Owner data is taken out before it is sent.",
+    z.object({
+      ...ref,
+      path: z.string().min(1).max(500),
+      line: z.number().int().min(1),
+      end_line: z.number().int().min(1).optional(),
+      body: z.string().min(1).max(8000),
+      commit_id: z.string().regex(/^[0-9a-f]{40}$/).describe("The head commit the comment is on (head_sha from github_issue_read)"),
+    }),
+    async (a) => {
+      const r = parseRef(a);
+      outside(a.body, "line comment");
+      const range = a.end_line && a.end_line > a.line;
+      return { requests: [request("POST", `/repos/${r.owner}/${r.repo}/pulls/${r.number}/comments`, { commit_id: a.commit_id, path: a.path, line: range ? a.end_line : a.line, side: "RIGHT", ...(range ? { start_line: a.line, start_side: "RIGHT" } : {}), body: a.body })] };
+    },
+    async (a) => ({ ...a, body: cleaned(a.body) }),
+  ),
   github_pr_thread_reply: write(
     "Reply on a pull request's review thread (`comment`: the thread's first comment id, from github_pr_threads), signed by you. Answer a reviewer's comment: \"fixed in <commit>: <what changed>\" or \"declined: <reason, file:line>\". It does not resolve the thread (github_pr_thread_resolve does). Owner data is taken out before it is sent.",
     z.object({ ...ref, comment: z.number().int().min(1), body: z.string().min(1).max(2000) }),

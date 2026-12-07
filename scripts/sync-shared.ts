@@ -84,7 +84,9 @@ function sharedCopies(root = repo) {
   // write-code carries them too: an agent granted write-code only through an instance override still gets the rules it cites.
   ...Object.fromEntries(["code", "design"].map((p) => [`docs/conventions-${p}.md`, ["engineering-standards", "write-code"].map((s) => `modules/engineering/skills/${s}/references/conventions-${p}.md`)])),
   // The core's own rules, for agents working on core/ (the standards skill's references).
-  "docs/conventions-core.md": ["modules/engineering/skills/engineering-standards/references/conventions-core.md"],
+  "docs/conventions-core.md": ["modules/engineering/skills/engineering-standards/references/conventions-core.md", "core/modules/engineering/skills/engineering-standards/references/conventions-core.md"],
+  // The host's daily kernel updates: legacy setup installs ops/vm's, the new core's updater carries this copy (embedded in its binary).
+  "ops/vm/kernel-updates.sh": ["core/src/updater/kernel-updates.sh"],
   // opencode's curated plugin set: the computer image installs exactly this list (its build context is the image folder).
   // Its package.json and bun.lock pin the plugins' whole tree: the image runs `bun install --frozen-lockfile` on them.
   "modules/engine-opencode/plugins.json": ["services/computer/image/opencode/plugins.json"],
