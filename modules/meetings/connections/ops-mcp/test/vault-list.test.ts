@@ -14,7 +14,7 @@ describe("vault listing", () => {
     const vault = new Vault(env.cfg.vault);
 
     expect(vault.search("zzz-no-match")).toEqual([]);
-    const all = vault.list({ hash: true });
+    const all = vault.list({ hash: true }).entries;
     expect(all.map((e) => e.path)).toEqual(["Meetings/Standup.md", "Projects/Quiet.md"]);
     expect(all[1]).toEqual({
       path: "Projects/Quiet.md",
@@ -22,7 +22,7 @@ describe("vault listing", () => {
       size: Buffer.byteLength(content),
       hash: sha256(content),
     });
-    const plain = vault.list();
+    const plain = vault.list().entries;
     expect(plain[1]).toEqual({ path: "Projects/Quiet.md", mtime: "2026-11-20T09:15:00.000Z", size: Buffer.byteLength(content) });
   });
 
@@ -33,13 +33,16 @@ describe("vault listing", () => {
     writeAt(join(env.vault, "Meetings", "Mid.md"), "mid\n", "2026-11-10T00:00:00Z");
     const vault = new Vault(env.cfg.vault);
 
-    expect(vault.list({ since: "2026-11-10T00:00:00Z" }).map((e) => e.path)).toEqual(["Meetings/Mid.md", "Projects/New.md"]);
-    expect(vault.list({ since: "2026-11-10T00:00:01Z" }).map((e) => e.path)).toEqual(["Projects/New.md"]);
+    expect(vault.list({ since: "2026-11-10T00:00:00Z" }).entries.map((e) => e.path)).toEqual(["Meetings/Mid.md", "Projects/New.md"]);
+    expect(vault.list({ since: "2026-11-10T00:00:01Z" }).entries.map((e) => e.path)).toEqual(["Projects/New.md"]);
 
     const first = vault.list({ limit: 1 });
-    expect(first.map((e) => e.path)).toEqual(["Meetings/Mid.md"]);
-    const second = vault.list({ limit: 1, after: first[0]!.path });
-    expect(second.map((e) => e.path)).toEqual(["Projects/New.md"]);
+    expect(first.entries.map((e) => e.path)).toEqual(["Meetings/Mid.md"]);
+    expect(first.more).toBe(true);
+    const second = vault.list({ limit: 1, after: first.entries[0]!.path });
+    expect(second.entries.map((e) => e.path)).toEqual(["Projects/New.md"]);
+    expect(second.more).toBe(true);
+    expect(vault.list({ limit: 10 }).more).toBe(false);
     expect(() => vault.list({ since: "not an instant" })).toThrow(/ISO 8601/);
   });
 
@@ -54,6 +57,6 @@ describe("vault listing", () => {
     symlinkSync(join(env.vault, "Personal"), join(env.vault, "Projects", "sneaky"));
 
     const vault = new Vault(env.cfg.vault);
-    expect(vault.list().map((e) => e.path)).toEqual(["Projects/Kept.md"]);
+    expect(vault.list().entries.map((e) => e.path)).toEqual(["Projects/Kept.md"]);
   });
 });

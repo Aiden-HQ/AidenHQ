@@ -178,17 +178,24 @@ export function buildServer(deps: ToolDeps): McpServer {
     {
       title: "List notes with mtime and size",
       description:
-        "The way to diff the vault since a previous run: every note in the allowed vault folders as { path, mtime (ISO 8601 UTC), size (bytes) }, sorted by path, with an optional sha256 hash when `hash` is true. `since` keeps notes whose mtime is at or after an instant; `prefix` keeps one folder. At most `limit` notes (default 200, max 1000) come back, so page a larger vault with `after` set to the last path received. Read-only.",
+        "Diff the vault since a previous run: notes in the allowed folders as { path, mtime (ISO 8601 UTC), size }, sorted by path, plus a sha256 with `hash`. `since` keeps notes at or after an instant; `prefix` one folder. Read-only.",
       inputSchema: {
         since: z.string().max(64).optional().describe("ISO 8601 instant; only notes with mtime at or after it"),
         prefix: z.string().max(512).optional().describe("Vault-relative folder to limit the listing to, e.g. 'Projects'"),
-        after: z.string().max(512).optional().describe("Return only notes whose path sorts after this one (the last path of the previous page)"),
+        after: z.string().max(512).optional().describe("Only notes whose path sorts after this one"),
         hash: z.boolean().default(false).describe("Include a sha256 of each note's content (reads every listed file)"),
         limit: z.number().int().min(1).max(1000).default(200),
       },
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    wrap("obsidian_list", (a: { since?: string; prefix?: string; after?: string; hash: boolean; limit: number }) => vault.list(a)),
+    wrap("obsidian_list", (a: { since?: string; prefix?: string; after?: string; hash: boolean; limit: number }) => {
+      const { entries, more } = vault.list(a);
+      let kept = entries;
+      // The reply must stay under the engine's ~8k cut: drop entries rather than let it truncate a page.
+      while (kept.length > 1 && JSON.stringify(kept).length > 7000) kept = kept.slice(0, -1);
+      const next = more || kept.length < entries.length ? kept[kept.length - 1]?.path : undefined;
+      return next ? { entries: kept, next } : { entries: kept };
+    }),
   );
 
   server.registerTool(

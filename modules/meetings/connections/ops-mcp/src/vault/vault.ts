@@ -139,8 +139,8 @@ export class Vault {
     return results;
   }
 
-  /** Read-only listing of every note under the read roots: path, mtime, size, and an opt-in content hash. Sorted by path; page with `after`. */
-  list(options: ListOptions = {}): VaultEntry[] {
+  /** Read-only listing of every note under the read roots: path, mtime, size, and an opt-in content hash. Sorted by path; page with `after` when `more`. */
+  list(options: ListOptions = {}): { entries: VaultEntry[]; more: boolean } {
     const limit = options.limit ?? DEFAULT_LIST_LIMIT;
     if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIST_LIMIT) throw new UserFacingError("Limit out of range", "bad_request");
     let sinceMs: number | undefined;
@@ -167,7 +167,7 @@ export class Vault {
     found.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
     const out: VaultEntry[] = [];
     for (const { rel, abs } of found) {
-      if (out.length >= limit) break;
+      if (out.length > limit) break;
       if (after !== undefined && rel <= after) continue;
       let st: ReturnType<typeof statSync>;
       try {
@@ -187,7 +187,7 @@ export class Vault {
       }
       out.push(entry);
     }
-    return out;
+    return { entries: out.slice(0, limit), more: out.length > limit };
   }
 
   createNote(rel: string, content: string): NoteSnapshot {
