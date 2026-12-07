@@ -61,9 +61,12 @@ test("a pull request's journey shows its steps, rounds, waits and author; checks
   await ev("github", "merge_group_closed:abc", "merge_group.closed", 95, { data: { head: "m1" } });
   await ev("github", "acme/api#7:merged:abc", "pull_request.closed", 60, { data: { number: 7, merged: true } });
   // PR 8 (a bot's) is still waiting on its checks; a check on another head names neither.
+  // A pending commit status is no result; a terminal one is.
+  await ev("github", "status:1", "status", 119, { data: { head: "h8", state: "pending", prs: [8] } });
   await ev("github", "check:2", "check_run.completed", 80, { data: { head: "zz", prs: [99] } });
   // PR 9 (a person's) has an open review wait only.
   await ev("github", "acme/api#9:opened", "pull_request.opened", 30, { author: "dana", data: { number: 9, author_kind: "owner" } });
+  await ev("github", "status:2", "status", 25, { data: { head: "h9", state: "success", prs: [9] } });
 
   // Two accounts recording one pull request are two items; one account's close finishes only its own.
   const acct = (account: string, id: string, kind: string, minutesAgo: number) => ev("github", `${encodeURIComponent(account)}/${id}`, kind, minutesAgo, { account });
@@ -77,15 +80,16 @@ test("a pull request's journey shows its steps, rounds, waits and author; checks
   const row = (s: string) => pr?.rows.find((r) => r.subject === s);
   const min = (t: string | null, u: string | null) => Math.round((Date.parse(u ?? "") - Date.parse(t ?? "")) / 60_000);
   // The steps run to the next step's first event, the last to the end; a wait ends at its closing event, or at the end.
-  expect(row("acme/api#7")?.steps.map((s) => [s.name, min(s.startedAt, s.endedAt), s.rounds])).toEqual([["open", 60, 1], ["pushed", 10, 2], ["ai_review", 30, 1], ["reviewed", 50, 1], ["merge_queue", 40, 1]]);
+  expect(row("acme/api#7")?.steps.map((s) => [s.name, min(s.startedAt, s.endedAt), s.rounds])).toEqual([["open", 60, 1], ["pushed", 10, 2], ["ai_review", 30, 1], ["reviewed", 50, 1], ["merge_queue", 5, 1]]);
   expect(row("acme/api#7")?.waits.map((s) => [s.reason, min(s.startedAt, s.endedAt)]).sort()).toEqual([["ai_review", 30], ["checks", 20], ["checks", 180], ["merge_queue", 5], ["review", 150]].sort());
   // In progress: the checks wait is still open on PR 8 (the other head's check named PR 99).
   expect(row("acme/api#8")?.waits).toMatchObject([{ reason: "checks", endedAt: null }, { reason: "review", endedAt: null }, { reason: "merge_queue", endedAt: expect.any(String) }]);
-  expect(row("acme/api#8")?.steps).toMatchObject([{ name: "open", endedAt: expect.any(String) }, { name: "merge_queue", endedAt: null }]);
+  expect(row("acme/api#8")?.steps).toMatchObject([{ name: "open", endedAt: expect.any(String) }, { name: "merge_queue", endedAt: expect.any(String) }]);
+  expect(row("acme/api#9")?.waits).toMatchObject([{ reason: "checks", endedAt: expect.any(String) }, { reason: "review", endedAt: null }]);
   // Authors: our agent, a bot account, a person.
   expect([7, 8, 9].map((n) => row(`acme/api#${n}`)?.author)).toEqual([{ name: "aiden-bot", kind: "agent" }, { name: "dependabot[bot]", kind: "bot" }, { name: "dana", kind: "human" }]);
   // Where the time went: every step that took place and what items waited on.
   expect(pr?.steps.map((s) => s.name)).toEqual(["open", "pushed", "ai_review", "reviewed", "merge_queue"]);
-  expect(pr?.idle.find((i) => i.reason === "checks")).toMatchObject({ n: 3 });
+  expect(pr?.idle.find((i) => i.reason === "checks")).toMatchObject({ n: 4 });
   expect(pr?.idle.find((i) => i.reason === "ai_review")).toMatchObject({ n: 1, medianMs: 30 * 60_000 });
 });

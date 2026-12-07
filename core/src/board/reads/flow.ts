@@ -35,7 +35,7 @@ export type JourneyDecl = {
   end: string;
   sources: string[];
   phases: { name: string; label: string; from: string[]; until: string[]; where: Record<string, string>; by: string | null }[];
-  waits: { reason: string; label: string; from: string[]; to: string[]; where: Record<string, string>; by: string | null }[];
+  waits: { reason: string; label: string; from: string[]; to: string[]; where: Record<string, string>; endWhere: Record<string, string>; by: string | null }[];
   subjects: Record<string, string | { from: string; by: string }>;
   authorKind: string | null;
 };
@@ -48,7 +48,7 @@ const Decl = z.record(
     start: z.string(),
     end: z.string(),
     phases: z.array(z.object({ name: z.string(), label: z.string(), from: kinds, until: z.array(z.string()).default([]), where, by: z.string().nullable().default(null) })).default([]),
-    waits: z.array(z.object({ reason: z.string(), label: z.string(), from: kinds, to: z.array(z.string()).default([]), where, by: z.string().nullable().default(null) })).default([]),
+    waits: z.array(z.object({ reason: z.string(), label: z.string(), from: kinds, to: z.array(z.string()).default([]), where, end_where: where, by: z.string().nullable().default(null) })).default([]),
     subjects: z.record(z.string(), z.union([z.string(), z.object({ from: z.string(), by: z.string() })])).default({}),
     author_kind: z.string().optional(),
   }),
@@ -58,7 +58,7 @@ export function declaredJourneys(modules: Iterable<{ name: string; manifest: { j
   const out = new Map<string, JourneyDecl>();
   for (const { name: module, manifest: m } of modules) {
     const d = Decl.safeParse(m.journeys);
-    if (d.success) for (const [name, j] of Object.entries(d.data)) out.set(`${module}\0${name}`, { module, name, label: j.label, start: j.start, end: j.end, sources: [module, ...Object.keys(m.connections ?? {})], phases: j.phases, waits: j.waits, subjects: j.subjects, authorKind: j.author_kind ?? null });
+    if (d.success) for (const [name, j] of Object.entries(d.data)) out.set(`${module}\0${name}`, { module, name, label: j.label, start: j.start, end: j.end, sources: [module, ...Object.keys(m.connections ?? {})], phases: j.phases, waits: j.waits.map(({ end_where, ...w }) => ({ ...w, endWhere: end_where })), subjects: j.subjects, authorKind: j.author_kind ?? null });
   }
   return [...out.values()];
 }
@@ -97,7 +97,8 @@ const median = (xs: number[]) => {
   return s.length ? (s.length % 2 ? s[(s.length - 1) / 2]! : (s[s.length / 2 - 1]! + s[s.length / 2]!) / 2) : null;
 };
 
-const fits = (x: { where: Record<string, string> }, e: Seen) => Object.entries(x.where).every(([path, v]) => pick(e.body, path.split(".")).includes(v));
+// A value starting with `!` must not be the one at that path (`data.state: "!pending"`).
+const fits = (where: Record<string, string>, e: Seen) => Object.entries(where).every(([path, v]) => pick(e.body, path.split(".")).includes(v.startsWith("!") ? v.slice(1) : v) === !v.startsWith("!"));
 /** One item's steps and waits from its events in order: a step ends where the next begins (or at its `until`, or the item's end), a wait runs from a `from` event to the next `to` (of the same `by` value, where it has one). */
 function shape(d: JourneyDecl, it: Item) {
   const phases: { name: string; label: string; id?: string; startedAt: Date; endedAt: Date | null; rounds: number }[] = [];
@@ -105,21 +106,21 @@ function shape(d: JourneyDecl, it: Item) {
   for (const e of it.events) {
     const last = phases.at(-1);
     for (const x of d.phases) if (last && !last.endedAt && last.name === x.name && x.until.includes(e.kind) && (x.by === null || last.id === valueAt(e.body, x.by))) last.endedAt = e.at;
-    const p = d.phases.find((x) => x.from.includes(e.kind) && fits(x, e));
+    const p = d.phases.find((x) => x.from.includes(e.kind) && fits(x.where, e));
     if (p) {
       const now = phases.at(-1);
-      if (now && !now.endedAt && now.name === p.name) now.rounds++;
+      const id = valueAt(e.body, p.by);
+      if (now && !now.endedAt && now.name === p.name && (p.by === null || now.id === id)) now.rounds++;
       else {
         if (now) now.endedAt ??= e.at;
-        const id = valueAt(e.body, p.by);
         phases.push({ name: p.name, label: p.label, ...(id === undefined ? {} : { id }), startedAt: e.at, endedAt: null, rounds: 1 });
       }
     }
     for (const w of d.waits) {
       const id = valueAt(e.body, w.by);
       const open = waits.findLast((x) => x.reason === w.reason && !x.endedAt && (w.by === null || x.id === id));
-      if (open && w.to.includes(e.kind)) open.endedAt = e.at;
-      else if (!open && w.from.includes(e.kind) && fits(w, e) && (w.by === null || id !== undefined)) waits.push({ reason: w.reason, label: w.label, ...(id === undefined ? {} : { id }), startedAt: e.at, endedAt: null });
+      if (open && w.to.includes(e.kind) && fits(w.endWhere, e)) open.endedAt = e.at;
+      else if (!open && w.from.includes(e.kind) && fits(w.where, e) && (w.by === null || id !== undefined)) waits.push({ reason: w.reason, label: w.label, ...(id === undefined ? {} : { id }), startedAt: e.at, endedAt: null });
     }
   }
   if (it.endedAt) for (const x of [...phases, ...waits]) x.endedAt ??= it.endedAt;
