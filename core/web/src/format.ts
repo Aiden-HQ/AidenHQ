@@ -17,3 +17,6 @@ export const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.strin
 
 export const cap = (s: string) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
 export const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+
+/** How long a run took: "850ms", "4.2s" or "3m 12s"; a dash while it has no end. */
+export const duration = (ms: number | null) => (ms == null ? dash : ms < 1000 ? `${ms}ms` : ms < 60_000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.floor(ms / 60_000)}m ${Math.round((ms % 60_000) / 1000)}s`);

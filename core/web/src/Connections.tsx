@@ -182,6 +182,7 @@ function Detail({ t, addedTile, onClose, reload, onSignIn }: { t: ConnectionTile
                   <StatusDot tone={a.state === "ok" ? "ok" : a.state === "expired" ? "needs" : "idle"}>{a.label}</StatusDot>
                   <span>{a.detail ?? ""}{a.primary ? " · main account" : ""}</span>
                   {a.state !== "ok" && canSignIn(t) && <ConnectButton c={{ id: t.name, label: t.title, signin: t.signin, account: a.id }} word="Reconnect" size="sm" />}
+                  {a.state === "ok" && !a.primary && canSignIn(t) && t.accounts!.length > 1 && <Button size="sm" variant="quiet" disabled={busy} onClick={() => void act(() => connectionsApi.primary(t.name, a.id), () => `${a.label} is now the main account.`)}>Make main</Button>}
                   {a.state === "ok" && canSignIn(t) && !t.signin?.readOnly && (t.signin?.groups.length ?? 0) > 0 && t.accounts!.length > 1 && <ConnectButton c={{ id: t.name, label: t.title, signin: t.signin, account: a.id }} word="Change access" size="sm" />}
                   {canSignIn(t) && t.accounts!.length > 1 && (confirmAccount === a.id ? (
                     <>

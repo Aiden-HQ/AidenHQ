@@ -56,7 +56,7 @@ const LEGACY = [
   "task_current", "task_team", "task_comments", "task_files", "task_file_read", "task_approvals", "fleet_costs", "fleet_catalog", "handbook_list",
   "handbook_read", "memory_read", "memory_rewrite", "routine_events", "self_change", "coach_record", "task_delegate", "task_route", "task_join",
   "task_schedule", "task_stale", "task_recurring", "task_merge", "task_update", "task_pass_on", "task_handoff", "task_file_upload", "task_finish",
-  "task_wait", "task_block", "task_cancel", "task_relay_owner_words", "chat_open", "app_request_from_owner", "fleet_control", "notify_owner",
+  "task_wait", "task_block", "task_cancel", "task_relay_owner_words", "chat_open", "fleet_control", "notify_owner",
   "fleet_stale_followups", "fleet_followup_snooze",
 ];
 

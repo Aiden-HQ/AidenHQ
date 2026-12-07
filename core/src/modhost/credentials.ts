@@ -34,6 +34,8 @@ export type CredentialStore = Credentials & {
   // Deletes the account and returns the token it held, so the caller can revoke it at the vendor.
   remove(connection: string, account: string): Promise<StoredToken | undefined>;
   accounts(connection: string): Promise<{ account: string; isDefault: boolean }[]>;
+  // Makes one saved account the default: the one calls naming no account use. False when it is not saved.
+  setDefault(connection: string, account: string): Promise<boolean>;
   // The scopes an account's (default: the default account's) saved grant records, read as saved (nothing is refreshed, no status moves); undefined with no grant or none recorded.
   grantedScopes(connection: string, account?: string): Promise<string[] | undefined>;
   // Whether the connection's calls carry a sign-in or key (its own or the one it borrows); false for `auth: none` and
@@ -350,6 +352,18 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       if (!c) return false;
       const auth = authOf(c);
       return auth !== "none" && !(typeof auth === "object" && ("pairing" in auth || "secret_map" in auth));
+    },
+    async setDefault(borrower, account) {
+      const connection = lender(borrower);
+      return d.store.tx(async (tx) => {
+        await lock(tx, lockKey(d.ws, connection));
+        const held = await tx.query("select 1 from core.connection_accounts where workspace_id = $1 and connection = $2 and account = $3", [d.ws, connection, account]);
+        if (!held.rowCount) return false;
+        // The one-default index is checked per row: the old default is cleared before the new one is set.
+        await tx.query("update core.connection_accounts set is_default = false where workspace_id = $1 and connection = $2 and is_default", [d.ws, connection]);
+        await tx.query("update core.connection_accounts set is_default = true where workspace_id = $1 and connection = $2 and account = $3", [d.ws, connection, account]);
+        return true;
+      });
     },
     async accounts(borrower) {
       const connection = lender(borrower);

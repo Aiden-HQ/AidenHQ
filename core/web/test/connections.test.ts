@@ -172,17 +172,25 @@ describe("The Connections door", () => {
 });
 
 describe("Reconnect banner", () => {
-  it("names what worked and stopped, and links to the door", async () => {
-    const { el } = await mount(createElement(ReconnectBanner), { "GET /api/connections/banner": () => ({ rows: [{ connection: "github", name: "GitHub" }] }) });
+  const banner = { "GET /api/connections/banner": () => ({ rows: [{ connection: "github", name: "GitHub" }] }) };
+  it("names what worked and stopped; with one lapsed sign-in it reconnects it on the spot", async () => {
+    const { el } = await mount(createElement(ReconnectBanner), { ...banner, "GET /api/connections": () => list });
     expect(el.textContent).toContain("GitHub needs reconnecting");
-    expect(el.querySelector("a")?.getAttribute("href")).toBe("#/connections");
+    await settle();
+    expect(el.querySelector("button")?.textContent).toBe("Reconnect");
+    expect(el.querySelector("a[href='#/connections']")).toBeNull();
   });
 
-  it("offers a quiet button: the page's one filled button stays elsewhere", async () => {
-    const { el } = await mount(createElement(ReconnectBanner), { "GET /api/connections/banner": () => ({ rows: [{ connection: "github", name: "GitHub" }] }) });
-    const link = el.querySelector("a[href='#/connections']");
+  it("links to the door for several, or for a connection that cannot sign in from here", async () => {
+    const two = { "GET /api/connections/banner": () => ({ rows: [{ connection: "github", name: "GitHub" }, { connection: "notion", name: "Notion" }] }) };
+    const several = await mount(createElement(ReconnectBanner), { ...two, "GET /api/connections": () => list });
+    expect(several.el.textContent).toContain("GitHub and Notion need reconnecting");
+    const link = several.el.querySelector("a[href='#/connections']");
     expect(link?.classList.contains("btn")).toBe(true);
     expect(link?.classList.contains("primary")).toBe(false);
+    const lone = await mount(createElement(ReconnectBanner), { ...banner, "GET /api/connections": () => ({ ...list, tiles: [] }) });
+    await settle();
+    expect(lone.el.querySelector("a[href='#/connections']")?.textContent).toBe("Reconnect");
   });
 });
 

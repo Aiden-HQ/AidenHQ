@@ -14,6 +14,7 @@ export type SearchResult = Of<typeof C.SearchResult>;
 export type Planned = Of<typeof C.Planned>;
 export type TaskPlan = In<typeof C.TaskPlan>;
 export type TaskCreate = In<typeof C.TaskCreate>;
+export type TaskEdit = In<typeof C.TaskEdit>;
 
 /** An answer to a question that has since been replaced (409 `stale`): the page reads the new one. */
 export class StaleAnswer extends Error {
@@ -64,6 +65,10 @@ export const tasksApi = {
   merge: (id: string, into: string) => kernel.post(path`/api/tasks/${id}/merge`, { into }),
   read: (id: string) => kernel.post(path`/api/tasks/${id}/read`),
   retry: (id: string) => kernel.post(path`/api/tasks/${id}/retry`),
+  /** Stops the task's running work; the task stays open and can be started again by a comment or Retry. */
+  stop: (id: string) => kernel.post<Of<typeof C.Stopped>>(path`/api/tasks/${id}/stop`),
+  /** Each field present is changed: title, description, project (by name; null clears) and the model and effort this task runs on (null clears). */
+  edit: (id: string, e: TaskEdit) => kernel.post(path`/api/tasks/${id}/edit`, e),
   attach: (id: string, file: { name: string; mime: string; data: string }) => kernel.post<{ id: string }>(path`/api/tasks/${id}/attachments`, file),
   fileHref: (id: string, file: string) => path`/api/tasks/${id}/attachments/${file}`,
   recurring: (id: string, cron: string, tz: string) => kernel.post<Of<typeof C.RecurringSet>>(path`/api/tasks/${id}/recurring`, { cron, tz }),

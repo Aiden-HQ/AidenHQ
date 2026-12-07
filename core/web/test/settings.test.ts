@@ -41,6 +41,9 @@ const body = (data: unknown, status = 200) => ({ ok: status < 400, status, text:
 
 const provider = (id: string, label: string, state: string, terms: string, action?: { kind: string; label: string }) => ({ id, label, terms, connection: id, account: state === "connected" ? `${id}@example.com` : null, view: { state, label: state === "connected" ? "Connected" : "Not connected", ...(action ? { action } : {}) } });
 
+/** What the updater reports: the test moves it as an update lands or fails. */
+const updater: { status: { running: string; available: { release: string; notes: string[] } | null; phase: string; settled: boolean; error: string | null } } = { status: { running: "core-2026.12.01", available: { release: "core-2026.12.05", notes: ["Faster boards"] }, phase: "good", settled: true, error: null } };
+
 /** The kernel: settings rows with revisions (stale bases refused, Undo restoring), the session, the board and the connections. */
 function kernel(initial: Row[], opts: { providers?: ReturnType<typeof provider>[] } = {}) {
   const rows = new Map(initial.map((r) => [r.key, structuredClone(r)]));
@@ -75,6 +78,10 @@ function kernel(initial: Row[], opts: { providers?: ReturnType<typeof provider>[
       return body({ revision: `undo-${++n}`, rev: {} });
     }
     if (path === "/api/models/providers/openrouter/key" && method === "POST") return body({ state: "connected" });
+    if (path === "/api/skills") return body({ skills: [{ id: "brand.kit", summary: "Our brand kit." }, { id: "brand.voice", summary: "Write like us." }] });
+    if (path === "/api/settings/updates/status") return body(updater.status);
+    if (path === "/api/settings/updates/now" && method === "POST") return body({ said: "updating to core-2026.12.05" });
+    if (path === "/api/settings/updates/refused") return body(null);
     if (path === "/api/session") return body({ user: "u1", name: "Alex", role: "owner", ready: true, login: "password" });
     if (path === "/api/board") return body({ assignees: [{ key: "iris", kind: "agent", name: "Iris", model: "deepseek/flash" }], timezone: "UTC", spend: { day: { spent: 3.42, cap: 50 }, month: { spent: 80, cap: 1000 }, task: { cap: 20, tasks: SPEND_TASKS } } });
     if (path === "/api/connections") return body({ tiles: [], added: [], organisations: [], model: { active: String(rows.get("setting:model_provider")?.value ?? "openrouter"), providers: opts.providers ?? [] } });
@@ -220,6 +227,48 @@ describe("Settings", () => {
     await wait(400);
     await settle(3);
     expect(el.textContent).toContain("The host couldn't apply this change: systemd refused: unit not found");
+  });
+
+  it("Updates shows what runs and what is available, and Update now asks the updater", async () => {
+    const k = kernel([row("auto_update", "off", { title: "Install updates automatically", values: ["on", "off"] }, { default: "on" })]);
+    const el = await mount(k, "updates");
+    expect(el.textContent).toContain("core-2026.12.01");
+    expect(el.textContent).toContain("core-2026.12.05 is available: Faster boards.");
+    await click(button(el, "Update now"));
+    expect(k.sent.filter((s) => s.method === "POST" && s.path === "/api/settings/updates/now")).toHaveLength(1);
+    expect(el.textContent).toContain("updating to core-2026.12.05");
+  });
+
+  it("Update now keeps reading the updater until the release changes or it fails, then says the outcome", async () => {
+    updater.status = { running: "core-2026.12.01", available: { release: "core-2026.12.05", notes: [] }, phase: "good", settled: true, error: null };
+    const k = kernel([row("auto_update", "on", { title: "Install updates automatically", values: ["on", "off"] }, { default: "on" })]);
+    const el = await mount(k, "updates");
+    await click(button(el, "Update now"));
+    expect(el.textContent).toContain("updating to core-2026.12.05");
+    // The run is under way (the release name already moved): the acknowledgment stays until it settles.
+    updater.status = { running: "core-2026.12.05", available: null, phase: "reopening", settled: false, error: null };
+    await wait(4_400);
+    await settle(2);
+    expect(el.textContent).toContain("updating to core-2026.12.05");
+    // It settles: the next read shows the outcome and the acknowledgment gives way to it.
+    updater.status = { running: "core-2026.12.05", available: null, phase: "good", settled: true, error: null };
+    await wait(4_400);
+    await settle(2);
+    expect(el.textContent).toContain("core-2026.12.05");
+    expect(el.textContent).not.toContain("updating to");
+    expect(el.textContent).toContain("You are up to date.");
+  }, 25_000);
+
+  it("Skills saves the every-agent list on its revision, and a skill whose module is gone stays listed to take off", async () => {
+    const k = kernel([row("agent_skills_all", ["brand.kit", "old.skill"], { title: "Skills every agent gets", type: "array" }, { default: [] })]);
+    const el = await mount(k, "skills");
+    const boxes = [...el.querySelectorAll<HTMLInputElement>(".st-skills input")];
+    expect(boxes.map((b) => b.checked)).toEqual([true, false, true]);
+    expect(el.textContent).toContain("old.skill");
+    await act(async () => void boxes[1]!.click());
+    await act(async () => void boxes[2]!.click());
+    await click(button(el, "Save"));
+    expect(k.posts()[0]!.body.changes).toEqual([{ subject: { kind: "setting", key: "agent_skills_all" }, value: ["brand.kit", "brand.voice"], base: 1 }]);
   });
 
   it("autonomy saves and undoes from Settings", async () => {

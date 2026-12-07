@@ -188,7 +188,8 @@ over several runs instead of never.
      fix task already open for that target is closed (cancelled) with a note naming the private task. The kernel refuses security
      work's pushes, PRs and git tokens on those repos.
 6. **Tell the owner only what is theirs:** a decision, a credential or a security trade-off; `kind: alert` only for a
-   confirmed critical exploited in the wild and reachable in our setup. Everything else is **tracked** on its task: report
+   confirmed critical exploited in the wild and reachable in our setup. Send at most one owner message per result; send
+   another only when its state changes. Everything else is **tracked** on its task: report
    it with its task id and the signal that changes it. A finding with no fix available that you settled as an upstream wait
    is tracked: nothing of the owner's waits on it, so never say a decision, approval or card does. The only decision you
    may name is one the same message can point at; re-read every task id you name and keep it to a task that asks them for a

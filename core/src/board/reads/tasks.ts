@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { UserId, WorkspaceId } from "../../kinds/index.ts";
+import { askForm, type UserId, type WorkspaceId } from "../../kinds/index.ts";
 import { openTaskSpend, spent, TASK_USD, type Limits } from "../../policy/index.ts";
 import type { Tx } from "../../store/index.ts";
 import { Bucket, type Assignee, type Board, type Card, type IssueView, type Label, type Lane, type SpendNow, type WorkCard } from "../contract.ts";
@@ -23,7 +23,7 @@ export function laneOf(t: TaskFacts, pending: { owed: boolean } | null, attempt:
   return "queued";
 }
 
-const Executor = z.object({ model: z.string().optional(), effort: z.string().optional() });
+const Executor = z.object({ model: z.string().optional(), effort: z.string().optional(), provider: z.string().optional() });
 export const Row = z.object({
   id: z.string(),
   number: Num,
@@ -176,6 +176,8 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
     // One-off routines (trial, after_setup) have no cron: they are not recurring.
     `select s.id, s.task_template->>'title' as title, s.cron, s.tz, s.next_at, s.last_slot, s.paused, g.key, g.name,
             (select t.id from core.tasks t where t.workspace_id = s.workspace_id and t.schedule_id = s.id limit 1) as task,
+            (select to_jsonb(x) from (select a.id as run, a.state, a.why from core.attempts a join core.tasks t on t.workspace_id = a.workspace_id and t.id = a.task_id
+               where a.workspace_id = s.workspace_id and t.schedule_id = s.id and a.state <> 'running' and a.state <> 'superseded' order by a.started_at desc limit 1) x) as last,
             ${revsSql("s.workspace_id", "'schedule:' || s.id", SCHEDULE_FIELDS)} as revs
      from core.schedules s join core.agents g on g.workspace_id = s.workspace_id and g.id = s.agent_id
      where s.workspace_id = $1 and s.cron is not null order by s.next_at`,
@@ -187,8 +189,8 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
     work: work.map((r) => workCard(r, c)),
     done: done.map((r) => cardOf(r, c)),
     schedules: sched.rows.map((r) => {
-      const s = z.object({ id: z.string(), title: z.string().nullable(), cron: z.string(), tz: z.string(), next_at: z.date(), last_slot: z.date().nullable(), paused: z.boolean(), key: z.string(), name: z.string(), task: z.string().nullable(), revs: ScheduleRevs }).parse(r);
-      return { id: s.id, agent: { key: s.key, name: s.name }, title: s.title ?? "", cron: s.cron, tz: s.tz, nextRunAt: s.paused ? null : iso(s.next_at), lastRunAt: isoOrNull(s.last_slot), paused: s.paused, task: s.task, revs: s.revs };
+      const s = z.object({ id: z.string(), title: z.string().nullable(), cron: z.string(), tz: z.string(), next_at: z.date(), last_slot: z.date().nullable(), paused: z.boolean(), key: z.string(), name: z.string(), task: z.string().nullable(), last: z.object({ run: z.string(), state: z.string(), why: z.string().nullable() }).nullable(), revs: ScheduleRevs }).parse(r);
+      return { id: s.id, agent: { key: s.key, name: s.name }, title: s.title ?? "", cron: s.cron, tz: s.tz, nextRunAt: s.paused ? null : iso(s.next_at), lastRunAt: isoOrNull(s.last_slot), last: s.last ? { run: s.last.run, state: s.last.state, why: s.last.why ? { text: s.last.why, untrusted: true } : null } : null, paused: s.paused, task: s.task, revs: s.revs };
     }),
     assignees,
     labels,
@@ -252,7 +254,7 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
     files: files.rows.map((f) => z.object({ id: z.string(), name: z.string(), mime: z.string(), size: Num }).transform((x) => ({ id: x.id, name: x.name, type: x.mime, size: x.size })).parse(f)),
     parentRef: parent?.rows[0] ? ref(parent.rows[0]) : null,
     children: kids.rows.map((k) => ({ ...ref(k), status: z.enum(["open", "waiting_owner", "done", "cancelled"]).parse(k.status) })),
-    waiting: w ? { kind: w.kind, wait: w.wait, since: iso(r.updated_at), toOwner: w.kind !== "reply" || w.requester?.kind === "owner", ...(w.write ? { write: w.write } : {}) } : null,
+    waiting: w ? { kind: w.kind, wait: w.wait, since: iso(r.updated_at), toOwner: w.kind !== "reply" || w.requester?.kind === "owner", ...(w.write ? { write: w.write } : {}), ...(w.kind === "reply" ? { questions: askForm(z.string().nullable().parse((await tx.query("select c.body from core.effects e join core.comments c on c.workspace_id = e.workspace_id and c.id::text = e.ref_id where e.workspace_id = $1 and e.kind = 'ask' and c.task_id = $2 order by e.at desc limit 1", [i.ws, id])).rows[0]?.body ?? null) ?? "").questions } : {}) } : null,
     decisions: await decisionRows(tx, i.ws, { task: id, pending: true, limit: 20 }),
     attempts: attempts.rows.map((a) => z.object({ id: z.string(), name: z.string(), state: z.string(), started_at: z.date(), ended_at: z.date().nullable(), why: z.string().nullable() }).transform((x) => ({ id: x.id, agent: x.name, state: x.state, startedAt: iso(x.started_at), endedAt: isoOrNull(x.ended_at), why: x.why })).parse(a)),
     mergedInto: merged?.rows[0] ? ref(merged.rows[0]) : null,

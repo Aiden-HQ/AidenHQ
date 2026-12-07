@@ -260,10 +260,10 @@ connections:
       gmail_restore_to_inbox:
         none: changes labels or folders only; it sends no message
         verify:
-          # The write, then a read of the thread's messages' labels (one of them must hold INBOX).
+          # The write, then a read of one written message's labels (it must hold INBOX).
           routes:
           - "POST /gmail/v1/users/me/messages/batchModify"
-          - "GET /gmail/v1/users/me/threads/[^/]+"
+          - "GET /gmail/v1/users/me/messages/[^/]+"
           format: json
           only:
             query:

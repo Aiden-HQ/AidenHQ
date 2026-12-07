@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AttemptId, type Actor, type AgentId, type TaskId } from "../../src/kinds/index.ts";
@@ -549,3 +549,53 @@ test("queue upkeep preserves owed work", async () => {
   await partitionUpkeep(w.db.owner);
   expect((await w.db.owner.tx((tx) => tx.query("select count(*)::int as n from absurd.t_pfix"))).rows[0].n).toBe(1);
 });
+
+test("the kernel heartbeat writes a suspend mark for a host sleep and a boot mark only for a restart", async () => {
+  // A held core, so its own scheduler doesn't race this test's heartbeat writes.
+  w = await world({ reopen: { whenOpen: () => new Promise<void>(() => undefined), isOpen: () => false } });
+  // Heartbeats a minute apart, driven by `beat()` inside a scheduler pass. Both clocks are scripted: the wall clock is the
+  // test's own `at`, and the monotonic uptime is mocked so a sleep (wall moves, uptime does not) and a restart (uptime drops)
+  // are exact. Nothing else runs here, so the mocked `Date` and `process.uptime` only affect this scheduler.
+  // Anchor the scripted clock at the process's own start, so `boot` (computed once from it) is a real past instant.
+  const base = Math.floor(Date.now() / 60_000) * 60_000 + 120_000;
+  let at = new Date(base);
+  const dateNow = spyOn(Date, "now").mockReturnValue(base);
+  let uptimeS = 100;
+  const uptime = spyOn(process, "uptime").mockImplementation(() => uptimeS);
+  const sched = startScheduler(w.core.store, { engine: w.core.engine, now: () => at, attests: () => false });
+  const pass = async (ms: number) => {
+    at = new Date(ms);
+    dateNow.mockReturnValue(ms);
+    await sched.pass();
+  };
+  const beatRow = async () => (await w.q("select at, boot, uptime_ms, events from core.kernel_heartbeat where workspace_id = $1", [w.ws]))[0];
+  const marks = async () => ((await beatRow()).events as { kind: string }[]).map((e) => e.kind);
+  const count = async (kind: string) => (await marks()).filter((k) => k === kind).length;
+  // Boot marks written after a given instant (the row's first write already carries one for this process's start).
+  const bootsAfter = async (t: Date) => ((await beatRow()).events as { kind: string; at: string }[]).filter((e) => e.kind === "boot" && new Date(e.at) > t).length;
+
+  // The first pass here writes the row with this process's start as its first boot mark.
+  uptimeS = 100;
+  await pass(base + 120_000);
+  const first = await beatRow();
+  expect(await count("boot")).toBe(1);
+
+  // A host sleep: wall time jumps 20 minutes while the monotonic clock does not move. The process start (`boot`) does not
+  // move, a suspend mark is written, and no boot mark is added (that would name a restart that did not happen).
+  await pass(base + 20 * 60_000);
+  const slept = await beatRow();
+  expect(new Date(slept.boot).getTime()).toBe(new Date(first.boot).getTime());
+  expect(await count("suspend")).toBe(1);
+  expect(await bootsAfter(new Date(first.at))).toBe(0);
+
+  // A restart: the process's own uptime goes back down (a new process), so a boot mark is added. The wall clock is only two
+  // minutes on, so no second suspend fires.
+  uptimeS = 5;
+  await pass(base + 22 * 60_000);
+  expect(Number((await beatRow()).uptime_ms)).toBe(5000);
+  // The boot mark is the point: it is written when the process restarted (uptime dropped).
+  expect(await bootsAfter(new Date(first.at))).toBeGreaterThanOrEqual(1);
+  uptime.mockRestore();
+  dateNow.mockRestore();
+  await sched.close();
+}, 30_000);
