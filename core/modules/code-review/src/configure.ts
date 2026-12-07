@@ -5,8 +5,8 @@ import type { HostApi } from "@aidenhq/core-sdk";
 import { readConfig } from "./config.ts";
 import { SLUG } from "./findings.ts";
 import { readSettingRow } from "./settings.ts";
+import { isMap } from "@aidenhq/core-sdk";
 
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const WATCH_FIELDS = ["repo", "preset", "repo_class", "drafts", "forks"];
 
 export async function configure(input: unknown, ctx: HostApi) {

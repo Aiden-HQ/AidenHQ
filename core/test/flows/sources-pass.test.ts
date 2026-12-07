@@ -304,6 +304,9 @@ test("rate limit honours Retry-After, errors back off to 1 h", () =>
     const wait = new Date(sc.next_at).getTime() - s.now().getTime();
     expect(wait).toBeGreaterThan(2 * HOUR - MIN);
     expect(sc.fails).toBe(1);
+    // The failed pass records the retry deadline it scheduled, so a fleet read does not call a vendor's wait a stall.
+    const retry = (await s.w.q("select next_at < $1 as early from src_meta.ingest_run where source = 'test' and scope = 'acct/c1' and error is not null order by finished_at desc limit 1", [s.now()]))[0];
+    expect(retry.early).toBe(false);
     expect(backoff(30, 60_000)).toBe(HOUR);
     expect(backoff(1, 60_000)).toBe(60_000);
     expect(backoff(3, 60_000, 1000)).toBe(240_000);

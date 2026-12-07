@@ -7,8 +7,8 @@ import { startQueued } from "./runs.ts";
 import { runId } from "./state.ts";
 import { SLUG } from "./findings.ts";
 import { CATALOG, modelOf, whyNot } from "./catalog.ts";
+import { isMap } from "@aidenhq/core-sdk";
 
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const COMBO: Combo = { engine: "codex", model: DEFAULT_MODEL, effort: "medium", mandatory: false };
 
 export async function audit(input: unknown, ctx: HostApi) {

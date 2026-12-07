@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import pg from "pg";
 import { z } from "zod";
 import { append, lockHead, NOTICE_EVENT } from "../events/index.ts";
-import { refuse, type Refusal, type SourceKey, type WorkspaceId } from "../kinds/index.ts";
+import { isMap, type Refusal, refuse, type SourceKey, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { classify, deriveEvent, scopeStep, type Disposition, type ScopeEffect, type ScopeEvent, type ScopeState, type Up, type Walk } from "./decide.ts";
 import { schemaOf } from "./schema.ts";
@@ -27,7 +27,7 @@ export type CommitInput = Pick<Page, "next" | "done" | "state" | "lost" | "measu
 
 // What the page transaction needs beyond the rows: the source's declaration (from its load), whether its connection
 // attests, which tables bulk-off keeps writing, and the injected clock.
-export type CommitCtx = { decl: ParsedSourceDecl; attests: boolean; writes(table: string): boolean; now: Date; startedAt?: Date; fetchedAt?: Date };
+type CommitCtx = { decl: ParsedSourceDecl; attests: boolean; writes(table: string): boolean; now: Date; startedAt?: Date; fetchedAt?: Date };
 
 /** A source event's identity in the log: two accounts of one connection may reuse an id, so the account is part of it. */
 export const eventSourceId = (account: string, e: { id: string; revision?: string | undefined }) =>
@@ -104,7 +104,9 @@ export async function saveScope(tx: Tx, ws: WorkspaceId, k: Pick<SourceKey, "sou
 
 // Effects of a scope transition, in the transaction that made it. The page transaction calls nothing in `work`, so the
 // resync events are appended directly.
-export async function applyEffects(tx: Tx, ws: WorkspaceId, k: SourceKey, effects: ScopeEffect[], ctx: Pick<CommitCtx, "decl" | "now" | "startedAt"> & { rows?: number; measured?: Page["measured"] }) {
+// `nextAt`: the poll the transition scheduled after the pass (its cadence, or a vendor's retry deadline), written on the row
+// so a fleet read tells a source the poller was told to wait on from one that stopped being polled.
+export async function applyEffects(tx: Tx, ws: WorkspaceId, k: SourceKey, effects: ScopeEffect[], ctx: Pick<CommitCtx, "decl" | "now" | "startedAt"> & { rows?: number; measured?: Page["measured"]; nextAt?: Date | null }) {
   const subject = subjectOf(k);
   for (const e of effects) {
     if (e.kind === "disposition") await disposition(tx, ws, subject, e.d, { key: k });
@@ -113,9 +115,9 @@ export async function applyEffects(tx: Tx, ws: WorkspaceId, k: SourceKey, effect
       await append(tx, ws, { source: "core", sourceId: id, kind: e.event, actor: { kind: "system" }, body: { source: k.source, account: k.account, scope: k.scope, ...e.body } });
     } else if (e.kind === "ingest_run") {
       await tx.query(
-        `insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, error, status, total, fetched, finished, detail)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-        [ws, k.source, `${k.account}/${k.scope}`, ctx.startedAt ?? ctx.now, ctx.now, ctx.rows ?? 0, e.error ?? null, e.status, e.error ? null : (ctx.measured?.total ?? null), e.error ? null : (ctx.measured?.fetched ?? null), e.finished ?? null, e.detail ?? null],
+        `insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, error, status, total, fetched, finished, detail, next_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+        [ws, k.source, `${k.account}/${k.scope}`, ctx.startedAt ?? ctx.now, ctx.now, ctx.rows ?? 0, e.error ?? null, e.status, e.error ? null : (ctx.measured?.total ?? null), e.error ? null : (ctx.measured?.fetched ?? null), e.finished ?? null, e.detail ?? null, ctx.nextAt ?? null],
       );
     } else if (e.kind === "purge") {
       // Warehouse rows carry the scope, not the account: another account still reading the same scope keeps them.
@@ -148,7 +150,7 @@ export async function transition(tx: Tx, ws: WorkspaceId, k: SourceKey, s: Loade
   const r = scopeStep(s, e, ctx.now);
   if ("refused" in r) return refuse("superseded", r.refused);
   await saveScope(tx, ws, k, r.state, { insert: !s || (e.kind === "declared" && s.state === "retired"), ...(ctx.moduleState ? { moduleState: ctx.moduleState } : {}) });
-  await applyEffects(tx, ws, k, r.effects, ctx);
+  await applyEffects(tx, ws, k, r.effects, { ...ctx, nextAt: r.state.nextAt });
   return r.state;
 }
 
@@ -395,10 +397,9 @@ async function replaceIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, r: N
 }
 
 function jsonDiff(a: unknown, b: unknown): [string, unknown, unknown][] {
-  const o = isRecord(a) ? a : {};
-  const n = isRecord(b) ? b : {};
+  const o = isMap(a) ? a : {};
+  const n = isMap(b) ? b : {};
   const keys = [...new Set([...Object.keys(o), ...Object.keys(n)])].sort();
   // Deep equality ignores object key order, which jsonb does not keep.
   return keys.filter((k) => !isDeepStrictEqual(o[k] ?? null, n[k] ?? null)).map((k) => [k, o[k] ?? null, n[k] ?? null]);
 }
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);

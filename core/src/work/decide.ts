@@ -146,7 +146,7 @@ type PendingEffect =
   | { kind: "end_item"; item: string; as: "done" | "abandoned" }
   | { kind: "event"; event: string; body?: Record<string, unknown> };
 
-export const spawnKey = (agent: AgentId, task: TaskId, seq: number) => `attempt:${agent}:${task}:${seq}`;
+const spawnKey = (agent: AgentId, task: TaskId, seq: number) => `attempt:${agent}:${task}:${seq}`;
 
 const eligible = (p: PendingState, now: Date) =>
   p.atCap !== true && p.liveRun === null && p.revision > p.acked && p.dueAt <= now && (p.failedRev === null || p.revision > p.failedRev);

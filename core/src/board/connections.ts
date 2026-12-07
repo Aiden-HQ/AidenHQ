@@ -9,14 +9,14 @@ import type { ProviderId } from "../models/index.ts";
 import type { Settings } from "../settings/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ConnectionStateView, ConnectionTile } from "./contract.ts";
-import { AddedRefreshed, AddedRemove, AddedSave, AddedSaved, AddedTried, AddedTry, ConnectInput, Connections, ConnectionSetupDone, ConnectionSetupFlows, ConnectionSetupStep, ConnectionTested, ConnectionTestInput, ConnectStarted, Disconnected, DisconnectInput, IngestInput, Ok, OrganisationApplied, OrganisationChoice, PairCode, PairState, PairSubmit, ProviderKeyInput, ReconnectBanner, SecretSave, SigninRoutes } from "./contract.ts";
+import { AddedRefreshed, AddedRemove, AddedSave, AddedSaved, AddedTried, AddedTry, ConnectInput, Connections, ConnectionSetupDone, ConnectionSetupFlows, ConnectionSetupStep, ConnectionTested, ConnectionTestInput, ConnectStarted, Disconnected, DisconnectInput, IngestInput, Ok, OrganisationApplied, OrganisationChoice, OwnerPaired, PairCode, PairState, PairSubmit, ProviderKeyInput, ReconnectBanner, SecretSave, SigninRoutes } from "./contract.ts";
 import type { StatusFacts, StatusPort } from "./ports.ts";
 import { NoInput, route, type Ctx, type Route } from "./route.ts";
 
 export const PROVIDER_CONNECTIONS: readonly ProviderId[] = ["openrouter", "chatgpt", "claude"];
 const isProvider = (id: string): id is ProviderId => PROVIDER_CONNECTIONS.some((p) => p === id);
 
-export type SigninRoute = { via: "callback" | "loopback" | "none"; origin?: string; why: string };
+type SigninRoute = { via: "callback" | "loopback" | "none"; origin?: string; why: string };
 /** A module's declared sign-in, as phase 3a's registry holds it, with its `Route` for the current exposure. */
 /** `groups`: the optional scope groups a Connect may ask for besides the always-asked scopes (`on`: the picker starts it ticked). */
 export type ScopeGroup = { id: string; label: string; scopes: string[]; on: boolean };
@@ -39,11 +39,13 @@ export type ConnectionDecl = {
   internal?: boolean;
   signin?: SigninDecl;
   setup?: { flow: string; done: boolean };
+  /** A setup step pairs the owner's own account on it (`pairs`): connected is not finished until that pairing lands. */
+  pairs?: boolean;
 };
 import type { Organisation } from "../settings/index.ts";
 export type { Organisation };
 /** Phase 3a's registry as the Connections door reads it: each connection's declaration, and the organisations' shared apps. */
-export type ConnectionsPort = { decls(ws: WorkspaceId): ConnectionDecl[]; organisations?(ws: WorkspaceId): Organisation[] };
+type ConnectionsPort = { decls(ws: WorkspaceId): ConnectionDecl[]; organisations?(ws: WorkspaceId): Organisation[] };
 /** Setup flows through 3a's `Workers.invoke(setup:<flow>.<step>)`. */
 export type SetupPort = {
   flows(ws: WorkspaceId, module: string): z.infer<typeof ConnectionSetupFlows>["flows"] | undefined;
@@ -52,7 +54,7 @@ export type SetupPort = {
 };
 /** A module's declared secret, written through 3a's credential store; a stored value is never read back. */
 /** An empty `value` clears the secret. */
-export type SecretSavePort = {
+type SecretSavePort = {
   save(ws: WorkspaceId, module: string, secret: string, value: string): Promise<{ ok: true } | Refusal>;
 };
 export type ProviderSignin = {
@@ -195,7 +197,7 @@ export async function setupGuide(
   return { module, ...(redirect ? { redirect } : {}), flows: f.map((w) => ({ ...w, steps: w.steps.map((x) => (x.text ? { ...x, text: fill(x.text) } : x)) })) };
 }
 
-export type ConnectionDeps = {
+type ConnectionDeps = {
   store: Store;
   settings: Pick<Settings, "read" | "checkSecret" | "ownerSave">;
   /** 3a's sign-in for the module host's workspace; absent (no module host), a module connection refuses `not_wired`. */
@@ -254,12 +256,15 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     return out;
   }
 
-  const tile = (j: Joined & { bulk: boolean }, users: Map<string, ConnectionTile["usedBy"]>, access: Map<string, { readOnly: boolean; granted?: Record<string, string[]>; defaultAccount?: string }>): ConnectionTile => {
+  const tile = (j: Joined & { bulk: boolean }, users: Map<string, ConnectionTile["usedBy"]>, access: Map<string, { readOnly: boolean; granted?: Record<string, string[]>; defaultAccount?: string }>, paired: Set<string>): ConnectionTile => {
     const decl = j.decl;
     const view = connectionView({ status: j.row.status, problem: j.row.problem, lastOkAt: j.row.last_ok_at }, decl ?? {});
     const held = access.get(j.name);
     // With the organisation's read-only app in place there is no access to change: it is a plain Reconnect. A grant that records its scopes starts the picker from them.
-    const shown = held?.readOnly && view.action?.label === "Change access" ? { ...view, action: { ...view.action, label: "Reconnect" } } : view;
+    const unpaired = decl?.pairs === true && !paired.has(j.name) && (view.state === "connected" || view.state === "unchecked");
+    const shown: ConnectionStateView = unpaired
+      ? { state: "needs_setup", label: "Not paired yet", why: "Open the link on your phone to finish.", action: { kind: "setup", label: "Finish pairing", href: `#/connections/setup/${decl?.module ?? ""}` } }
+      : held?.readOnly && view.action?.label === "Change access" ? { ...view, action: { ...view.action, label: "Reconnect" } } : view;
     const start = held?.defaultAccount ? held.granted?.[held.defaultAccount] : undefined;
     const groups = (decl?.signin?.groups ?? []).map((g) => (start ? { ...g, on: start.includes(g.id) } : g));
     return {
@@ -290,6 +295,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const ds = decls(ctx.ws);
       const rows = await store.tx((tx) => joined(tx, ctx.ws, ds));
       const users = await usedBy(ctx.ws);
+      const paired = new Set((await store.pool.query("select connection from core.connection_owners where workspace_id = $1", [ctx.ws])).rows.map((r) => String(r.connection)));
       const defs = new Map((await (d.added?.list() ?? Promise.resolve([]))).map((r) => [r.name, r]));
       const mine = rows.filter((j) => !isProvider(j.name) && listed(j.decl, j.row.status));
       const active = await activeProvider(d.settings, ctx.ws);
@@ -300,11 +306,11 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const picked = z.string().catch("").parse(chosen?.value);
       const domain = z.string().catch("").parse(email?.value).split("@")[1]?.toLowerCase() ?? "";
       return {
-        tiles: mine.filter((j) => !j.decl?.added).map((j) => tile(j, users, access)),
+        tiles: mine.filter((j) => !j.decl?.added).map((j) => tile(j, users, access, paired)),
         added: mine.flatMap((j) => {
           const r = defs.get(j.name);
           if (!j.decl?.added || !r) return [];
-          return [{ ...tile(j, users, access), title: r.label || j.name, def: { label: r.label, kind: r.kind, url: r.url, auth: r.auth, tools: r.tools, guide: r.guide ?? null, reviewAll: r.reviewAll === true, testPath: r.testPath ?? null, revision: r.revision } }];
+          return [{ ...tile(j, users, access, paired), title: r.label || j.name, def: { label: r.label, kind: r.kind, url: r.url, auth: r.auth, tools: r.tools, guide: r.guide ?? null, reviewAll: r.reviewAll === true, testPath: r.testPath ?? null, revision: r.revision } }];
         }),
         organisations: orgs.map((o) => ({ id: o.id, name: o.name, domains: o.domains, connections: [...new Set(o.clients.map((c) => c.module))] })),
         organisation: {
@@ -640,5 +646,18 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     },
   });
 
-  return [list, banner, flows, step, secret, organisation, providerKey, addedTry, addedSave, addedRemove, addedRefresh, signins, connect, disconnect, test, pairState, pairSubmit, pairCancel, ingest, pair];
+  // Whether the owner is paired yet, and when: the Board's pairing step reads it until the code is used.
+  const paired = route({
+    method: "GET",
+    path: "/api/connections/:id/owner-pairing",
+    auth: "session",
+    input: NoInput,
+    output: OwnerPaired,
+    async handle(ctx) {
+      if (!(await owner(ctx))) return noOwner;
+      return d.pairing ? d.pairing.status(ctx.params.id ?? "") : notWired("pairing");
+    },
+  });
+
+  return [list, banner, flows, step, secret, organisation, providerKey, addedTry, addedSave, addedRemove, addedRefresh, signins, connect, disconnect, test, pairState, pairSubmit, pairCancel, ingest, pair, paired];
 }

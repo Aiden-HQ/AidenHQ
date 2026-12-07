@@ -1,6 +1,7 @@
 // Runs, evidence and issue notes in mod_design (ported from modules/design/service/src/store.ts: SQLite and a volume became tables).
 import { randomBytes } from "node:crypto";
 import type { HostApi } from "@aidenhq/core-sdk";
+import { isMap } from "@aidenhq/core-sdk";
 
 type Query = HostApi["db"]["query"];
 export const PASS_MS = 2 * 3_600_000;
@@ -14,7 +15,6 @@ const KINDS = ["review", "scan", "pass"];
 const HEAD = "id, target, kind, app, task, agent, model, status, started, ended, cost_usd, depth, mode, trigger, why, slot";
 
 const newId = () => `r-${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`;
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const iso = (v: unknown) => (v instanceof Date ? v.toISOString() : v === null || v === undefined ? null : String(v));
 const head = (r: Record<string, unknown>) => ({ ...r, started: iso(r.started), ended: iso(r.ended) });
 

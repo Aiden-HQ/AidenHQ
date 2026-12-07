@@ -39,7 +39,9 @@ const verbatimSkill = (f: string) => {
 // A box program ported from the legacy module (the code-review recipe, the reviewer eval's pass rule and case padding, the ui-review engine) keeps its
 // legacy lint level until phase 9 deletes the legacy copy (the app starter is the same kit as the legacy one, under its own lint config); the only edits are the optional-property types core's tsconfig needs, and the ui-review engine's job tools moving onto the design module's box ops.
 const legacyBox = (f: string) => /^core\/modules\/(code-review\/recipe|apps-platform\/starter)\//.test(f) || /^core\/modules\/approval-carry\/recipe\/(responses|provider)\.ts$/.test(f) || /^core\/modules\/ai-reviewer\/recipe\/(case-pad|pass-rule)\.ts$/.test(f) || f.startsWith("core/image/ui-review/");
-const judged = (f: string) => source(f) && !/(\.test\.tsx?$|(^|\/)(test|fixtures)\/)/.test(f) && !verbatimSkill(f) && !legacyBox(f);
+// The app CI template is the legacy one, byte for byte (scripts/sync-shared.ts keeps it so until the legacy copy goes).
+const ciTemplate = (f: string) => f.startsWith("core/modules/ci/template/");
+const judged = (f: string) => source(f) && !/(\.test\.tsx?$|(^|\/)(test|fixtures)\/)/.test(f) && !verbatimSkill(f) && !legacyBox(f) && !ciTemplate(f);
 
 // Fixed prefixes and no external diff or colour: the user's git config must not change the format parsed below.
 const DIFF = ["--src-prefix=a/", "--dst-prefix=b/", "--no-ext-diff", "--no-color", "-U0", "--diff-filter=ACMR"];

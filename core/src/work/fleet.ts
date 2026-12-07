@@ -86,7 +86,7 @@ const Silent = z.object({
 });
 
 type List<T> = { items: T[]; more: boolean };
-export type FleetStatus = {
+type FleetStatus = {
   stuck: List<z.infer<typeof Task>>;
   queued: List<z.infer<typeof Queued>>;
   asked: List<z.infer<typeof Asked>>;
@@ -223,10 +223,11 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
       [ws, before(INCOMPLETE_MS)],
     ),
     // One row per all-sources stop: no pass for ten minutes while a connected, enabled scope is ten minutes past the poll it
-    // scheduled (so a rate limit's own delay is not a stall), or a pass failed inside the silence (so a retry's backoff does not
-    // clear it); and a gap that closed within two hours, for the hourly Steward to read. Each source's own cadence decides a
-    // closed gap, and only a scope that was active across that gap counts, so a faster source added later does not rewrite
-    // history. `passes` counts every finished error-free pass, retired scopes included: the fleet's timeline is what happened.
+    // scheduled, or a failed pass's own scheduled retry is ten minutes overdue (so a vendor's rate-limit delay is not a stall);
+    // and a gap that closed within two hours, for the hourly Steward to read. Each source's own scheduled poll decides a closed
+    // gap, and only a scope that stayed eligible across that gap counts (so a faster source added later, or a deliberate
+    // disconnect and reconnect, does not rewrite history). `passes` counts every finished error-free pass, retired scopes
+    // included: the fleet's timeline is what happened.
     // The kernel's own heartbeat says whether the host slept or restarted through the gap, which makes it a note, not an
     // incident; a kernel that ticked straight through leaves `expected` false. `applied_at` is the latest apply the kernel
     // opened inside the gap (`core_meta.reopened`), evidence only.
@@ -235,7 +236,7 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
       tx,
       Silent,
       `with hb as (select at, boot, coalesce(events, '[]'::jsonb) as events from core.kernel_heartbeat where workspace_id = $1),
-       passes as (select i.source, i.scope, i.finished_at from src_meta.ingest_run i
+       passes as (select i.source, i.scope, i.finished_at, i.next_at from src_meta.ingest_run i
                   where i.workspace_id = $1 and i.status is null and i.error is null and i.finished is true),
        eligible as (select s.source, s.account || '/' || s.scope as run_scope, s.every_ms, s.next_at, s.live_run,
                            coalesce(s.live_since, a.live_since) as start_at
@@ -256,16 +257,25 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
                 or (coalesce(l.at, f.at) <= $2 - make_interval(secs => $4)
                     and exists (select 1 from src_meta.ingest_run i join eligible e on e.run_scope = i.scope and e.source = i.source
                                 where i.workspace_id = $1 and i.finished_at > coalesce(l.at, f.at) and i.finished_at <= $2
-                                  and (i.error is not null or i.finished is not true))))
+                                  and (i.error is not null or i.finished is not true)
+                                  -- The poll the failed pass scheduled (its cadence, or a vendor's retry deadline) is itself ten
+                                  -- minutes overdue: a retry the vendor asked to wait for is not a stall.
+                                  and coalesce(i.next_at, i.finished_at + make_interval(secs => e.every_ms::double precision / 1000.0)) <= $2 - make_interval(secs => $4))))
          union all
          select p.starts, p.ends from (select lag(q.finished_at) over (order by q.finished_at) as starts, q.finished_at as ends
                                        from (select distinct finished_at from passes) q) p
          where p.starts is not null and p.ends > $2 - make_interval(secs => $5)
            and p.ends - p.starts >= make_interval(secs => $4)
            and exists (select 1 from eligible e
-                       where exists (select 1 from passes q1 where q1.source = e.source and q1.scope = e.run_scope and q1.finished_at <= p.starts)
-                         and exists (select 1 from passes q2 where q2.source = e.source and q2.scope = e.run_scope and q2.finished_at >= p.ends)
-                         and p.ends - p.starts >= make_interval(secs => e.every_ms::double precision / 1000.0 + $4))),
+                       -- Only a scope that was eligible across the whole gap counts: a reconnect restarts its start, so a
+                       -- deliberate disconnect and reconnect does not pair the passes on either side of it.
+                       where e.start_at <= p.starts
+                         and exists (select 1 from passes q1
+                                     where q1.source = e.source and q1.scope = e.run_scope and q1.finished_at <= p.starts
+                                       -- The pass that closed the gap came after the poll the earlier one scheduled, by the bound:
+                                       -- a vendor's retry deadline is no stall while it is still being waited on.
+                                       and p.ends >= coalesce(q1.next_at, q1.finished_at + make_interval(secs => e.every_ms::double precision / 1000.0)) + make_interval(secs => $4))
+                         and exists (select 1 from passes q2 where q2.source = e.source and q2.scope = e.run_scope and q2.finished_at >= p.ends))),
        pg as (select pg_postmaster_start_time() as started),
        marks as (select (e->>'at')::timestamptz as at, e->>'kind' as kind from hb cross join lateral jsonb_array_elements(hb.events) e),
        stop as (select g.starts, g.ends,

@@ -5,12 +5,13 @@ import { z } from "zod";
 import { canonicalJson } from "@aidenhq/core-sdk";
 import type { CheckIn } from "./schemas.ts";
 import { recordedRead, type StoredGithub } from "./github.ts";
-import { action, coverage, effectful, toolMap, writes } from "./tool-map.ts";
+import { action, coverage, effectful, readsOnly, toolMap, writes } from "./tool-map.ts";
 
 // The private fixture store's day files → eval cases. Every case is built from one `intake` record, or one `job` record
 // of the chief of staff, with that day's `memory` and `handbook` records. Nothing here leaves the Mac.
 
-export const TapeCall = z.object({ i: z.number(), tool: z.string(), args: z.unknown(), result: z.string().optional(), error: z.string().optional() });
+// Other agents record a null result (a call that returned nothing) where the chief of staff left the key out.
+export const TapeCall = z.object({ i: z.number(), tool: z.string(), args: z.unknown(), result: z.preprocess((v) => v ?? undefined, z.string().optional()), error: z.preprocess((v) => v ?? undefined, z.string().optional()) });
 export type TapeCall = z.infer<typeof TapeCall>;
 const Usage = z.object({ input: z.number(), cached: z.number(), output: z.number() });
 // One legacy call row: at, kind, component, model, input, cached, output, ms, cost_usd, status (capture.mjs `callsOf`).
@@ -51,8 +52,10 @@ const HandbookRec = z.object({
 export const Outcome = z.looseObject({ kind: z.string(), key: z.string().nullable().optional(), at: z.number().optional() });
 const OutcomeRec = z.object({ flow: z.literal("intake_outcome"), input: Outcome, expected: z.looseObject({}).default({}) });
 
-export const AGENTS = { intake: "inbox-agent", aiden: "chief-of-staff" } as const;
-export type Workload = keyof typeof AGENTS;
+// A workload is `intake` (Intake's batches) or any agent's recorded jobs, by agent key; `aiden` names the chief of staff.
+export type Workload = string;
+const ALIASES: Record<string, string> = { intake: "inbox-agent", aiden: "chief-of-staff" };
+export const agentOf = (w: Workload): string => ALIASES[w] ?? w;
 
 /** A comment on the case's task: the owner's words, the agent's own earlier reply, or anyone else's (data). */
 export type Line = { who: "owner" | "self" | "other"; label: string; text: string };
@@ -71,7 +74,7 @@ export type EvalCase = {
   workload: Workload;
   day: string;
   at: number;
-  agent: (typeof AGENTS)[Workload];
+  agent: string;
   ownerName: string;
   // The task's legacy number (the digits of its `WOR-` id): the replay files its task under it.
   number?: number;
@@ -124,7 +127,10 @@ export type Store = {
   github: StoredGithub[];
   // The owner's profile by day, from any handbook record of that day.
   profiles: Map<string, string>;
+  // Every connection tool legacy recorded as a write (`<connection>.<tool>`): what today's side did, whatever its verb.
+  wrote: Set<string>;
 };
+const WriteRec = z.looseObject({ input: z.looseObject({ kind: z.literal("conn.tool"), args: z.looseObject({ connection: z.string(), tool: z.string() }) }) });
 
 const FLOWS = new Set(["intake", "job", "coding", "memory", "handbook", "intake_outcome"]);
 // Any run's tape, read only for the legacy tasks it saw and the connections it called.
@@ -133,7 +139,7 @@ const FlowOf = z.looseObject({ flow: z.string(), input: z.looseObject({ agent: z
 
 /** Reads day files (`<YYYY-MM-DD>.ndjson.gz`) line by line, keeping only the flows the evals use. */
 export async function readStore(files: readonly { day: string; path: string }[]): Promise<Store> {
-  const s: Store = { days: [], jobs: [], memory: new Map(), handbooks: new Map(), outcomes: [], team: new Set(), tasks: new Map(), seen: new Map(), reads: new Map(), github: [], profiles: new Map() };
+  const s: Store = { days: [], jobs: [], memory: new Map(), handbooks: new Map(), outcomes: [], team: new Set(), tasks: new Map(), seen: new Map(), reads: new Map(), github: [], profiles: new Map(), wrote: new Set() };
   const saw = (at: number, tape: readonly TapeCall[]) => {
     for (const c of tape) {
       const m = toolMap(c.tool, c.args);
@@ -145,7 +151,7 @@ export async function readStore(files: readonly { day: string; path: string }[])
         if (list.length < 50) list.push(...n.args);
         s.seen.set(n.name, list);
       }
-      if (m.kind === "connection" && !writes(m.tool) && !c.error && c.result !== undefined) {
+      if (m.kind === "connection" && !writes(m.connection, m.tool, c.args) && !c.error && c.result !== undefined) {
         const name = `${m.connection}.${m.tool}`;
         const list = s.reads.get(name) ?? [];
         list.push({ at, args: canonicalJson(sized(c.args)), result: c.result });
@@ -166,6 +172,11 @@ export async function readStore(files: readonly { day: string; path: string }[])
       const raw: unknown = JSON.parse(line);
       // A line of a flow the evals don't read is never checked: only its flow name decides.
       const head = FlowOf.safeParse(raw);
+      if (head.success && head.data.flow === "write") {
+        const w = WriteRec.safeParse(raw);
+        if (w.success) s.wrote.add(`${w.data.input.args.connection}.${w.data.input.args.tool}`);
+        continue;
+      }
       if (!head.success || !FLOWS.has(head.data.flow)) continue;
       if (head.data.input?.agent) s.team.add(head.data.input.agent);
       const any = AnyRun.safeParse(raw);
@@ -173,7 +184,6 @@ export async function readStore(files: readonly { day: string; path: string }[])
       switch (head.data.flow) {
         case "intake":
         case "job": {
-          if (head.data.flow === "job" && head.data.input?.agent !== AGENTS.aiden) break;
           s.jobs.push({ day: f.day, rec: JobRec.parse(raw) });
           break;
         }
@@ -456,7 +466,7 @@ function firstPerItem(ds: readonly Decision[]): Decision[] {
 
 /** One case per eligible job in [from, to] for the workload; every other eligible job is listed with why it is uncovered. */
 export function buildCases(s: Store, workload: Workload, from: string, to: string, checkIns?: ReadonlyMap<string, CheckIn>): { cases: EvalCase[]; uncovered: { id: string; day: string; at: number; why: Uncovered; unmapped?: string[] }[] } {
-  const agent = AGENTS[workload];
+  const agent = agentOf(workload);
   const cases: EvalCase[] = [];
   const uncovered: { id: string; day: string; at: number; why: Uncovered; unmapped?: string[] }[] = [];
   for (const { day, rec } of s.jobs) {
@@ -484,7 +494,7 @@ export function buildCases(s: Store, workload: Workload, from: string, to: strin
     const p = parsePrompt(rec.input.prompt);
     const created = createdBy(e.tape);
     // A resumed job's prompt holds only what is new; its task and earlier thread were in the old session.
-    if (workload === "aiden" && !p.title) {
+    if (workload !== "intake" && !p.title) {
       uncovered.push({ id, day, at: rec.at, why: "no_task_context" });
       continue;
     }
@@ -500,8 +510,8 @@ export function buildCases(s: Store, workload: Workload, from: string, to: strin
             final: e.final ?? "",
             // A recorded call that failed is only something asked for, as on the replay's side.
             // What took effect, as on the replay's side (writes and core changes, never reads); a failed one was only asked for.
-            actions: e.tape.filter((c) => !c.error && effectful(c.tool, c.args)).map((c) => action(c.tool, c.args)),
-            asked: e.tape.filter((c) => c.error && effectful(c.tool, c.args)).map((c) => action(c.tool, c.args)),
+            actions: e.tape.filter((c) => !c.error && (effectful(c.tool, c.args) || (s.wrote.has(c.tool) && !readsOnly(c.args)))).map((c) => action(c.tool, c.args)),
+            asked: e.tape.filter((c) => c.error && (effectful(c.tool, c.args) || (s.wrote.has(c.tool) && !readsOnly(c.args)))).map((c) => action(c.tool, c.args)),
             // Only a teammate assignment is a delegation: a legacy task for the owner names no assignee.
             delegated: e.tape.flatMap((c) => {
               const to = DELEGATING.has(c.tool) && !c.error ? agentKey(assigneeOf(c.args) ?? "") : undefined;
@@ -516,7 +526,7 @@ export function buildCases(s: Store, workload: Workload, from: string, to: strin
       at: rec.at,
       agent,
       ownerName: p.ownerName,
-      ...(workload === "aiden" && p.number !== undefined ? { number: p.number } : {}),
+      ...(workload !== "intake" && p.number !== undefined ? { number: p.number } : {}),
       task: checkIn ? { title: checkIn.title, body: renderRoutine(checkIn.description, rec.at), comments: [] } : { title: p.title, body: p.parent ? `${p.body}\n\nThis task is part of:\n${p.parent}` : p.body, comments: p.thread },
       inputs:
         workload === "intake"

@@ -5,7 +5,7 @@ import { effectKey, startEngine, type Engine } from "../engine/index.ts";
 import { boardListen, markSignedOut, setupGuide, taskIdentifier } from "../board/index.ts";
 import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity } from "../identity/index.ts";
-import { installLocalTools, resultText, type HostPorts } from "../loop/index.ts";
+import { installLocalTools, installWebTools, resultText, type HostPorts } from "../loop/index.ts";
 import { refuse, WorkspaceId, type Actor, type AttemptRef, type Refusal, type SandboxId } from "../kinds/index.ts";
 import { appSources, appUrl, appUrls, asText, createGate, gateSecret, identityKeys, mountAppCalls, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { createNotices, type Channel, type Notices } from "../notify/index.ts";
@@ -15,14 +15,15 @@ import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
 import { validZone } from "../schedule/index.ts";
 import { importBody } from "../cutover/index.ts";
 import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, mountWebhooks, push, reconcileAll, reactions, reactTarget, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
-import { checkResult, CODE, codePush, codeSession, gitCache, localChanges, openPrFacts, type PublishFacts, type PushScope, installCodeTools, launcherClient, readTools, runCheck, sandboxRoutes, startPrebuilder, startReconciler, stopSandbox, verifyReceipt, type Binding, type CheckRequest, type CheckView, type CodeHost, type CodeSession, type GatewayDeps, type SessionHarness } from "../sandbox/index.ts";
+import { checkResult, CODE, codePush, codeSession, gitCache, localChanges, openPrFacts, type PublishFacts, type PushScope, installCodeTools, launcherClient, readTools, runCheck, sandboxRoutes, startPrebuilder, startReconciler, stopSandbox, verifyReceipt, type Binding, type CheckRequest, type CheckView, type CodeHost, type CodeSession, type GatewayDeps, type GitCache, type SessionHarness } from "../sandbox/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
-import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
+import { appEffectKey, createWrites, moduleEffectKey, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
 import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptBody, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
 import { consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
 import type { SandboxOpts } from "./computers.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
 import { bindAppHostFns, retireApps, type AppsHost } from "./apps.ts";
+import { appImages, launcherBuilds } from "./app-images.ts";
 import { bindPreviewHostFns } from "./app-previews.ts";
 import { bindAppDataHostFns } from "./apps-data.ts";
 import { mountAppRequests, ownerAppRequest } from "./app-requests.ts";
@@ -35,7 +36,9 @@ import { bindCheckFns, bindLocalRepoFns, type Checks } from "./checks.ts";
 import { registerRunnerOps, startCiRunners } from "./ci-runners.ts";
 
 export { declsOf, type BoardOpts } from "./board.ts";
+export { todayPort } from "./today.ts";
 export { retireApps, type AppImages } from "./apps.ts";
+export { appImages, BuildFailed, launcherBuilds, type AppImage, type AppSource } from "./app-images.ts";
 export { CANARY_DISCOVERY, CANARY_SCRIPT } from "./canary.ts";
 export { authorize, checkRead, parseRoute, plainPath, type ApiDecl } from "./app-api.ts";
 // The launcher's deploy port, for the kernel entry to bind (only loop and runtime import the sandbox module).
@@ -191,6 +194,7 @@ export async function startCore(
   await store.tx(async (tx) => {
     await installCoreTools(tx);
     await installLocalTools(tx);
+    await installWebTools(tx);
   });
   // The code tools' rows before the modules load, so a default grant naming one (the tasks module's library_change) or a module agent's optional `code?` grant finds them on the first start.
   if (deps.sandbox) {
@@ -333,7 +337,14 @@ export async function startCore(
   if (host && deps.apps && gateDeps) {
     const db = String((await store.pool.query("select current_database() as db")).rows[0]?.db);
     const g = gateDeps;
-    const appsHost = { identityKeys: async () => identityKeys(g.vault), appUrl: (name: string) => appUrl(g, name), appUrls: () => appUrls(g), setting: g.setting, ...deps.apps, ws: host.registry.ws, store, vault: g.vault, database: db };
+    // App images build from source on the computers launcher, from the kernel's git cache, for the repos sessions may reach.
+    const images = deps.apps.images ?? (sb && git ? appImages({ ws: host.registry.ws, git, builds: launcherBuilds({ url: sb.launcher.url, key: sb.launcher.key }), listed: sb.scope.listed }) : undefined);
+    const ws = host.registry.ws;
+    // `writes` is set once the engine starts; a deploy filed before then is refused and filed again on the next tick.
+    // A deploy filed again once its build ends: the call it continues already passed the autonomy's hold (`resumed`).
+    const moduleWrite: AppsHost["moduleWrite"] = async (w) => (writes ? writes.moduleWrite(ws, { ...w, authority: "external", resumed: true }) : Promise.reject(new Error("the kernel's writes are not up yet")));
+    const filed: AppsHost["filed"] = async (module, key) => ((await store.pool.query("select 1 from core.writes where workspace_id = $1 and effect_key = $2", [ws, moduleEffectKey(module, key)])).rowCount ?? 0) > 0;
+    const appsHost = { identityKeys: async () => identityKeys(g.vault), appUrl: (name: string) => appUrl(g, name), appUrls: () => appUrls(g), setting: g.setting, ...deps.apps, ...(images ? { images } : {}), moduleWrite, filed, ws, store, vault: g.vault, database: db };
     bindAppHostFns(host, appsHost);
     bindPreviewHostFns(host, appsHost);
   }
@@ -627,7 +638,7 @@ export async function startCore(
           }
         : {}),
     });
-    const consumer = startConsumer(store, work, { route: router.pass, ports: { ...consumerPorts({ ...(host ? { host } : {}), writes: () => writes, sources: () => [...sourceList.values()] }), ...(deps.consumer && deps.sources ? { ...deps.consumer, workspace: deps.sources.ws } : {}) } });
+    const consumer = startConsumer(store, work, { route: router.pass, ports: { ...consumerPorts({ ...(host ? { host } : {}), writes: () => writes, sources: () => [...sourceList.values()], tapDeps: (ws) => (writes ? { decide: writes.decide, covers: (tx, call) => phoneDecides(tx, ws, call, settings.catalog(ws)) } : undefined) }), ...(deps.consumer && deps.sources ? { ...deps.consumer, workspace: deps.sources.ws } : {}) } });
     // Owner notices send like every other writer: only once the kernel is open.
     notices?.start();
     return { scheduler, consumer, hostApply: startHostApply(store, ports, deps.updater, { now: base.now, ...(deps.hostStartup === false ? { startup: false } : {}) }) };
@@ -689,7 +700,7 @@ export async function startCore(
   // Q6: one poisoned or skipped event delivered again (an agent's input, or a module handler's run). Held until the
   // reopen row exists, so nothing is delivered while the kernel is gated.
   const replaySubscription = (ws: WorkspaceId, sub: string, position: bigint, by: Actor) => (writers ? writers.consumer.replay(ws, sub, position, by) : Promise.resolve(refuse("held", "the kernel is held until it reopens")));
-  const board = http && deps.board ? await startBoard(http, { store, identity, settings, view, writes, billing, work, ports, secret: deps.secret, ...(host ? { modules: host } : {}), ...(deps.modules ? { vault: deps.modules.vault } : {}), ...(notices ? { notices } : {}), ...(sb && git ? { instanceBase: async () => { const repo = sb.publish?.instanceRepo(); return repo ? (await git.fetch(repo)).head : null; } } : {}), ...(gate ? { appSessions: { mint: (ws, user, app, role) => gate.appSession(ws, user, app, role) } } : {}), sources: { ...(sd ? { resync: (ws: WorkspaceId, source: string, account: string, scope: string) => resync(sd, ws, source, account, scope) } : {}), replay: replaySubscription } }, deps.updates ? { ...deps.board, updates: deps.updates } : deps.board) : undefined;
+  const board = http && deps.board ? await startBoard(http, { store, identity, settings, view, writes, billing, work, ports, secret: deps.secret, ...(host ? { modules: host } : {}), ...(deps.modules ? { vault: deps.modules.vault } : {}), ...(notices ? { notices } : {}), ...(sb && git ? { instanceBase: async () => { const repo = sb.publish?.instanceRepo(); return repo ? (await git.fetch(repo)).head : null; } } : {}), ...(sb?.publish && git ? { instanceModule: async (name: string) => instanceModule(git, sb.publish?.instanceRepo(), name) } : {}), ...(host && deps.modules && sb?.publish ? { pin: pinLocal(store, host, settings, deps.modules.ws, sb.publish.instanceRepo, (repo) => sb.codeHost.remote(repo)) } : {}), ...(gate ? { appSessions: { mint: (ws, user, app, role) => gate.appSession(ws, user, app, role) } } : {}), sources: { ...(sd ? { resync: (ws: WorkspaceId, source: string, account: string, scope: string) => resync(sd, ws, source, account, scope) } : {}), replay: replaySubscription } }, deps.updates ? { ...deps.board, updates: deps.updates } : deps.board) : undefined;
   if (http && sb && git && reconciler) {
     const routes = sandboxRoutes(store, {
       launcherKey: sb.launcher.key,
@@ -806,6 +817,18 @@ function sourcesApi(d: SourcesDeps, listeners: Listeners) {
 }
 
 // `computers_max` as set, else the host's memory in GB divided by 1.5, within 4 to 64 (the setting's documented default).
+/** A local module's files at the instance repository's main, and that commit: what `build_kit` hands down, and the base its proposal names. */
+export async function instanceModule(git: GitCache, repo: string | undefined, name: string): Promise<{ base: string; files: { path: string; mode?: string; data?: Buffer }[] } | Refusal> {
+  if (!repo) return refuse("no_instance_repo", "this install has no instance repository");
+  const { head } = await git.fetch(repo);
+  // The listing's own byte bound is the folder's (24 MiB): what a download leaves out (build output) is dropped after, so it never counts.
+  const tree = await git.tree(repo, head, `modules/${name}`, 24 * 1024 * 1024);
+  if (!tree) return refuse("no_module", `the instance repository has no local module ${name}`);
+  // A regular file carries its bytes; any other entry (a symlink or submodule, no size) is kept with its mode, so the download
+  // refuses it rather than leaving it out (the proposal would delete it).
+  return { base: head, files: tree.map((e) => ({ path: e.path, mode: e.mode, ...(e.bytes ? { data: e.bytes } : {}) })) };
+}
+
 /** Puts the local module `name` at the instance-repository commit `sha`: its pinned source is saved as the owner's own settings save, once the reviewed change that made the commit has landed. */
 function pinLocal(store: Store, host: ModuleHost, settings: Settings, ws: WorkspaceId, repoOf: () => string | undefined, remote: (repo: string) => string) {
   return async (name: string, sha: string): Promise<string | undefined> => {

@@ -69,6 +69,30 @@ const drained = async (s: S, sub: string) => {
   throw new Error("the subscription never caught up");
 };
 
+test("a create_task marked once files one task per marker, ever", () =>
+  run(async (s) => {
+    await s.w.agent("worker");
+    const sub = await s.sub();
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "create_task", position: e.position, agent: "worker", title: "Fix f1", markers: ["finding:f1"], once: true }));
+    await s.post({ id: "o1" });
+    await drained(s, sub);
+    const filed = () => s.w.q("select t.id, t.status from core.task_markers m join core.tasks t on t.id = m.task_id where m.marker = 'finding:f1'");
+    expect(await filed()).toHaveLength(1);
+    // A second event asking again files nothing, even once the first task is done.
+    await s.w.q("update core.tasks set status = 'done' where id = $1", [(await filed())[0]?.id]);
+    await s.post({ id: "o2" });
+    await drained(s, sub);
+    expect(await filed()).toEqual([{ id: expect.any(String), status: "done" }]);
+    // An agent's own task carrying the marker does not count: only one this module's subscriber filed.
+    await s.w.q("update core.tasks set status = 'open' where id = $1", [(await filed())[0]?.id]);
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "create_task", position: e.position, agent: "worker", title: "Fix f2", markers: ["finding:f2"], once: true }));
+    const mine = await s.w.task(await s.w.agent("other"), { title: "an agent's note" });
+    await s.w.q("insert into core.task_markers (workspace_id, marker, task_id) values ($1, 'finding:f2', $2)", [s.w.ws, mine]);
+    await s.post({ id: "o3" });
+    await drained(s, sub);
+    expect(await s.w.q("select 1 from core.task_markers where marker = 'finding:f2'")).toHaveLength(2);
+  }));
+
 test("module effects commit with the checkpoint", () =>
   run(async (s) => {
     const agent = await s.w.agent("worker");
@@ -459,6 +483,21 @@ test("kernel events reach only a core subscription, and only the task lifecycle"
     for (const r of ids) await drained(s, z.string().parse(r.id));
     expect(seen.any).toEqual([]);
     expect(seen.kernel).toEqual(["task.created", "task.done"]);
+  }));
+
+test("a button's reply is exact: a question since answered refuses it, where typed words still land as a message", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("asker2");
+    const task = await s.w.task(agent, { title: "asked once" });
+    await s.w.settled(task);
+    const sub = await s.sub();
+    // The task no longer waits (the owner answered on the Board): a button names the old wait.
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "reply", position: e.position, task, wait: "o:reply:q", ...((e.body as { text: string }).text === "tap" ? { exact: true } : {}), body: (e.body as { text: string }).text }));
+    await s.post({ id: "t1", text: "tap", owner: true });
+    await s.post({ id: "t2", text: "typed", owner: true });
+    await drained(s, sub);
+    expect((await s.w.q("select why from core.dispositions where outcome = 'refused' order by at")).map((r) => String(r.why))).toEqual([expect.stringContaining("no longer open")]);
+    expect((await s.w.q("select body from core.comments where task_id = $1 and kind = 'comment'", [task])).map((r) => r.body)).toEqual(["typed"]);
   }));
 
 test("a reply speaks only for an attested owner's event and only to the wait it names", () =>

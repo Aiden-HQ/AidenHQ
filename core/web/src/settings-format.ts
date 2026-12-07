@@ -5,8 +5,11 @@ import { clockFormat } from "./time-format.js";
 import type { SettingRow } from "./kernel-settings";
 import { plural } from "./format";
 
-/** A cron line in plain words, in the owner's clock format (describeCron). */
-export const cronText = (cron: string) => describeCron(cron, clockFormat());
+/** A cron line in plain words, in the owner's clock format (describeCron). A minute step that doesn't divide the hour (every 45) restarts at :00, so it is shown as the line itself rather than as "every 45 min". */
+export const cronText = (cron: string) => {
+  const step = /^\*\/(\d+)\s/.exec(cron.trim());
+  return step && 60 % Number(step[1]) !== 0 ? cron.trim() : describeCron(cron, clockFormat());
+};
 
 /** "openrouter/~deepseek/deepseek-flash-latest" → "deepseek-flash": the part a person recognizes. */
 export const modelShort = (id: string) => (id ? id.split("/").at(-1)!.replace(/^~/, "").replace(/-latest$/, "") : "");

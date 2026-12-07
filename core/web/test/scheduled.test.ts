@@ -103,7 +103,7 @@ describe("Scheduled", () => {
     const { el, posts } = await mount(() => reply(200, { revision: "r2", rev: { [`schedule:${row.id}:cron`]: 8 } }), [tasked]);
     await act(async () => button(el, "Change time").click());
     const box = el.querySelector<HTMLInputElement>(".sched-change input, .sched-change textarea")!;
-    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), "value")!.set!.call(box, "every day at 9am");
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), "value")!.set!.call(box, "0 9 * * *");
     await act(async () => box.dispatchEvent(new Event("input", { bubbles: true })));
     await act(async () => button(el, "Save").click());
     await settle();
@@ -111,12 +111,40 @@ describe("Scheduled", () => {
     expect(posts).toEqual([{ path: "/api/settings", body: { changes: [{ subject: { kind: "schedule", schedule: row.id, field: "cron" }, value: "0 9 * * *", base: 7 }] } }]);
   });
 
+  it("previews what the SDK can read, says so when it can't, and leaves the decision to the server", async () => {
+    const { el, posts } = await mount(() => reply(400, { code: "invalid", why: "not a cron expression" }));
+    await act(async () => button(el, "Change time").click());
+    const box = el.querySelector<HTMLInputElement>(".sched-change input")!;
+    expect(box.value).toBe(row.cron);
+    const type = async (v: string) => {
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), "value")!.set!.call(box, v);
+      await act(async () => box.dispatchEvent(new Event("input", { bubbles: true })));
+    };
+    await type("every day at 9am");
+    expect(el.querySelector(".sched-preview")?.textContent).toContain("No preview for this line");
+    await act(async () => button(el, "Save").click());
+    await settle();
+    expect(posts.map((p) => (p.body as { changes: { value: string }[] }).changes[0]!.value)).toEqual(["every day at 9am"]);
+    expect(el.textContent).toContain("not a cron expression");
+    await type("0  8 * * 1-5");
+    expect(el.querySelector(".sched-preview")?.textContent).toContain("next:");
+    await type("0 0 29 2 *");
+    expect(el.querySelector(".sched-preview")?.textContent).not.toContain("No preview");
+  });
+
+  it("names the schedule's own time zone for the next run, and shows a step that restarts each hour as its line", async () => {
+    const { el } = await mount(() => reply(200, { revision: "r3", rev: {} }), [{ ...row, tz: "Pacific/Kiritimati", nextRunAt: "2026-12-08T04:00:00Z", cron: "*/45 * * * *" }, { ...row, id: "s9", title: "Odd zone", tz: "Not/AZone", nextRunAt: "2026-12-08T04:00:00Z" }]);
+    expect(el.querySelector(".sched-next")?.textContent).toContain("6:00");
+    expect(el.textContent).toContain("4:00");
+    expect(el.querySelector(".sched-when")?.textContent).toContain("*/45 * * * *");
+  });
+
   it("saves a change on the revision the draft began with, even after another tab's save refreshed the row", async () => {
     const current = { rows: [row] };
     const { el, posts } = await mount(() => reply(409, { code: "stale_base", why: "changed" }), [row], current);
     await act(async () => button(el, "Change time").click());
     const box = el.querySelector<HTMLInputElement>(".sched-change input, .sched-change textarea")!;
-    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), "value")!.set!.call(box, "every day at 9am");
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), "value")!.set!.call(box, "0 9 * * *");
     await act(async () => box.dispatchEvent(new Event("input", { bubbles: true })));
     current.rows = [{ ...row, revs: { ...row.revs, cron: 5 } }];
     await act(async () => {

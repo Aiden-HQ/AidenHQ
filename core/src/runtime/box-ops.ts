@@ -8,6 +8,7 @@ import type { JobPort } from "../sandbox/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { attach } from "../work/index.ts";
 import type { BoxAppSessions } from "./app-sessions.ts";
+import { isMap } from "../kinds/index.ts";
 
 // A module's box ops (legacy's job tools): a session's box asks its module for something bound to the work it runs, such as
 // a signed-in session for a UI review pass. The module's `box:<op>` decides from the kernel's record of the attempt
@@ -58,7 +59,6 @@ type Reply = { status: number; body: Record<string, unknown> };
 /** The box the op is asked from: its record's repo, and whether it started at its repo's default-branch head. */
 type BoxSession = { sandbox: SandboxId; gen: number; repo: string; defaultBase: boolean };
 const no = (status: number, error: string): Reply => ({ status, body: { error } });
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 // A box op acts under the grant that opened the box: authorized as the session's `code.code_session` call by the attempt that
 // holds the task, in one transaction held while the module answers, so a revocation waits on the op (its grant row is read

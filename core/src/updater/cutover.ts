@@ -5,7 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 
 import { dirname, join } from "node:path";
 import { type CoreManifest } from "./decide.ts";
 import { Paths } from "./compose.ts";
-import { APP_HOST_ENV, Connections, type CutoverResult, type CutoverState, checkedProblems, ciRunnerCounts, ciRunnerLines, ciRunnersValue, cutoverResume, cutoverSettled, cutoverStep } from "./decide-cutover.ts";
+import { APP_HOST_ENV, Connections, StageOut, type CutoverResult, type CutoverState, checkedProblems, checkpointRefusal, ciRunnerCounts, ciRunnerLines, ciRunnersValue, cutoverResume, cutoverSettled, cutoverStep } from "./decide-cutover.ts";
 import { type CoreSide, type CutoverPaths, cutoverCore } from "./cutover-core.ts";
 import { adapterLine, adapterPlans } from "./adapters-plan.ts";
 import { serviceLine, servicePlans } from "./services-carry.ts";
@@ -110,12 +110,14 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
         await core.startHeld(s.to);
         break;
       }
-      case "precopied":
+      case "precopied": {
         await core.connections(s.connections);
         await legacy.dumpAppSchemas(recOf(s), P.ddl);
-        await core.stage(s.to);
+        const local = s.local ?? (await commitLocal(d, s));
+        await core.stage(s.to, local?.sha ?? undefined);
         await core.kernel(await importArgs(legacy, s, P, "pre"), s.to);
-        break;
+        return { ok: true, local };
+      }
       case "frozen": {
         await legacy.freeze(true);
         // Running jobs may finish and claimed writes settle while their executors still run; jobs still running at the bound are
@@ -141,18 +143,19 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
         await legacy.stopPaperclip(recOf(s));
         return { ok: true, interrupted };
       }
-      case "imported":
+      case "imported": {
         await core.connections(s.connections);
-        await core.stage(s.to);
-        await core.kernel(await importArgs(legacy, s, P, "final"), s.to);
-        break;
+        await core.stage(s.to, s.local?.sha ?? undefined);
+        const out = await core.kernel(await importArgs(legacy, s, P, "final"), s.to);
+        return { ok: true, local: leftByImport(s.local, out) };
+      }
       case "ingress_stopped": {
         await legacy.stopAllButWarehouse(recOf(s));
         const killed = await legacy.killJobs();
         await legacy.quiesceWarehouse(recOf(s));
         // Restaged from the stopped state; the vault copy goes into the new (encrypted) vault, which the tail stage empties.
         await core.connections(s.connections);
-        await core.stage(s.to);
+        await core.stage(s.to, s.local?.sha ?? undefined);
         // Each app's volume, with its app stopped, into the app the held kernel loaded; the tail carries its host and secrets. The
         // vault copy is unpacked only then, so a failed copy leaves none behind.
         const facts = await legacy.appHost();
@@ -196,6 +199,12 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
         if (late) undo.push(["resetting the warehouse", () => legacy.resetWarehouse(recOf(s))]);
         if (paperclip) undo.push(["resetting Paperclip", () => legacy.resetPaperclip(recOf(s), pgImage(s))]);
         undo.push(["lifting the freeze", () => legacy.freeze(false)], ["restarting legacy", () => legacy.restore(recOf(s))]);
+        // The local modules' commit is undone by a revert (legacy ignores the manifests, so a failed revert is told, never a failed rollback).
+        const git = await legacy.instanceGit().catch(() => null);
+        if (git)
+          await git.revert(s.attempt, `revert: protocol 2 manifests for the local modules (the cutover to ${s.to.release} was rolled back)`).catch((e: unknown) =>
+            d.alerts.alert(said(s, "local-revert"), `The cutover was rolled back, but its commit of the local modules' manifests in the instance repository could not be reverted (${why(e)}): legacy ignores those files, so revert it by hand when convenient.`),
+          );
         // Every step from here runs even when one before it failed: one failure never leaves legacy frozen or stopped.
         const failed: string[] = [];
         for (const [what, run] of undo) await run().catch((e: unknown) => void failed.push(`${what}: ${why(e)}`));
@@ -213,8 +222,52 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
 
 const said = (s: CutoverState, what: string) => `cutover:${s.attempt}:${what}`;
 
+/**
+ * Legacy's local modules ported by the release's codemod and their manifests committed to the instance repository as one commit
+ * (legacy's own files untouched): the commit the import pins each module that ports clean at. Null without an instance checkout;
+ * a checkout not under git is ported for its report only (nothing is committed or pinned). A resumed step finds this attempt's
+ * commit again instead of making another.
+ */
+async function commitLocal(d: CutoverDeps, s: CutoverState): Promise<CutoverState["local"]> {
+  if (!(await d.legacy.mounts()).instance) return null;
+  const port = await d.core.localPort(s.to, true);
+  for (const m of port.modules) d.say?.(`cutover: ${m.line}`);
+  const modules = port.modules.map(({ module, agents, apps, line }) => ({ module, agents, apps, line }));
+  const git = await d.legacy.instanceGit();
+  if (!git) return { sha: null, made: false, modules, left: modules.map((m) => m.module) };
+  const files = port.modules.filter((m) => m.written).map((m) => `modules/${m.module}/manifest.yaml`);
+  const { sha, made } = await git.commit(port.dir, files, `feat(modules): protocol 2 manifests for the local modules (cutover to ${s.to.release})`, s.attempt);
+  return { sha, made, modules, left: port.modules.filter((m) => m.state === "needs_agent").map((m) => m.module) };
+}
+
+/** The local modules the final import left off (a pin refused, a load that failed), added to those the port left off. */
+function leftByImport(local: CutoverState["local"], out: string): CutoverState["local"] {
+  if (!local) return local;
+  let refs: string[] = [];
+  try {
+    refs = StageOut.parse(JSON.parse(out)).report.listed.filter((l) => l.kind === "local_module").map((l) => l.ref);
+  } catch {
+    // ignore: an answer without a report names none (the archive then holds the port's own list)
+  }
+  return { ...local, left: [...new Set([...local.left, ...refs.filter((r) => local.modules.some((m) => m.module === r))])].sort() };
+}
+
 // After the commit point nothing rolls back: a failed check is told once and fixed forward.
 async function finish(d: CutoverDeps, s: CutoverState) {
+  // The local modules' commit reaches the instance repository's remote as legacy's instance bumps did; a failure is told, not fatal.
+  const git = await d.legacy.instanceGit().catch(() => null);
+  if (git && s.local?.made) await git.push().then((line) => line && d.say?.(`cutover: instance repository ${line}`), (e: unknown) => d.alerts.alert(said(s, "local-push"), `AidenHQ runs on ${s.to.release}, but the commit of the local modules' manifests could not be pushed from the instance repository (${why(e)}): push it from ${git.dir}.`));
+  const left = s.local?.modules.filter((m) => s.local?.left.includes(m.module)) ?? [];
+  if (left.length) {
+    const facts = await d.legacy.appHost();
+    for (const m of left) {
+      // After the commit point a failed archive is told, never a reason to skip the rest of the finish.
+      await d.core.archiveLocal(m, facts).then(
+        (at) => d.say?.(`cutover: local module ${m.module} stays off; its legacy data is kept in ${at}`),
+        (e: unknown) => d.alerts.alert(said(s, `archive:${m.module}`), `Local module ${m.module} stays off, and its legacy data could not be archived (${why(e)}): it is still where legacy kept it.`),
+      );
+    }
+  }
   await d.core.exposure().catch((e: unknown) => d.alerts.alert(said(s, "exposure"), `AidenHQ runs on ${s.to.release}, but your board's address could not be carried over (${why(e)}): it is on local for now.`));
   const route = await d.core.verifyRoute().catch((e: unknown) => ({ ok: false as const, hop: why(e) }));
   if (!route.ok) await d.alerts.alert(said(s, "route"), `AidenHQ runs on ${s.to.release}, but its route failed (${route.hop}): run the installer again to repair access.`);
@@ -270,10 +323,13 @@ export async function cutover(d: CutoverDeps, root: string, o: CutoverOpts): Pro
       return drive(d, r.run);
     }
   } else if (o.rollback) throw new Refused("no cutover is recorded: there is nothing to roll back");
+  // A new attempt only: a resume or a rollback runs on the release it recorded.
+  const hop = checkpointRefusal(o.release);
+  if (hop) throw new Refused(hop);
   const now = d.now ?? (() => new Date());
   const start: CutoverState = {
     phase: "checked", legacyRoot: root, owner: o.owner ?? null, connections: o.connections ?? {}, to: o.release, manifestSha256: o.manifestSha256, attempt: now().toISOString(),
-    legacy: null, interrupted: [], coreLeft: cur?.coreLeft ?? null, settled: false, last: null, why: null, at: "",
+    legacy: null, local: null, interrupted: [], coreLeft: cur?.coreLeft ?? null, settled: false, last: null, why: null, at: "",
   };
   return drive(d, start);
 }
@@ -282,13 +338,17 @@ export async function cutover(d: CutoverDeps, root: string, o: CutoverOpts): Pro
  * What `checked` would find, and each legacy app with what carries into it. Read only: no lock and no write; the release's kernel
  * image is pulled to read the apps (a one-shot with legacy mounted read-only). Returns the reasons it would stop (none: it would go on).
  */
-export async function cutoverDryRun(d: FactsDeps & { core: Pick<CoreSide, "appsPlan" | "connectionsPlan">; legacy: Pick<LegacyHost, "connectionFacts" | "mounts">; store: CutoverStore; say(line: string): void }, root: string, release: CoreManifest): Promise<string[]> {
+export async function cutoverDryRun(d: FactsDeps & { core: Pick<CoreSide, "appsPlan" | "connectionsPlan" | "localPort">; legacy: Pick<LegacyHost, "connectionFacts" | "mounts">; store: CutoverStore; say(line: string): void }, root: string, release: CoreManifest): Promise<string[]> {
   const cur = await d.store.read();
+  const hop = checkpointRefusal(release);
+  if (hop) throw new Refused(hop);
   const f = await facts(d, cur?.coreLeft ?? null, release);
   const problems = checkedProblems(f);
   d.say(cur ? `dry run: a cutover of ${cur.legacyRoot} is recorded at ${cur.phase}` : `dry run: would cut ${root} over to ${release.release}`);
   d.say(problems.length ? `dry run: checked would stop: ${problems.join("; ")}` : "dry run: the host checks pass; the importer checks the legacy release and the owner at checked");
   try {
+    // Each local module as the codemod ports it: "ports clean" or "needs an agent" (it stays off; never a reason to stop).
+    for (const m of (await d.core.localPort(release, false)).modules) d.say(`dry run: ${m.line}`);
     const apps = await d.core.appsPlan(release, await d.legacy.appHost(), false);
     d.say(apps.length ? `dry run: ${apps.length} legacy apps (as the release's own modules declare them)` : "dry run: legacy has no apps");
     for (const a of apps) d.say(`dry run: app ${a.line}`);

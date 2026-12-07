@@ -6,7 +6,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import { AgentState, Bucket, DecisionState, Explanation, Lane, NotifyTestResult as NotifyTestOut, Priority, SettingsSave, Teammates as TeammatesOut, WriteState } from "./contract.ts";
-import { refuse, type Actor, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
+import { type Actor, errText, type Refusal, refuse, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { FENCE_CLOSE, FENCE_OPEN } from "../loop/index.ts";
 import { scheduleProblem, Subject, type Settings } from "../settings/index.ts";
 import { RECORD_DAYS } from "../work/index.ts";
@@ -15,7 +15,7 @@ import { InputError, isRaw, isRefusal, refusalBody, type AnyRoute, type Method, 
 
 /** Every owner tool name, this phase's and later phases': a module page whose opener or tool takes one fails its manifest load. */
 export const OWNER_TOOLS = ["status", "ask", "tasks", "get_task", "create_task", "update_task", "approvals", "decide", "fleet", "modules", "change_settings", "update", "connect", "attach_file", "teammates", "set_up_teammate", "notify_test", "finish_onboarding", "apps", "app_session", "app_build_update", "costs", "build_guide", "build_kit", "source_sample", "propose_module"] as const;
-export type OwnerToolName = (typeof OWNER_TOOLS)[number];
+type OwnerToolName = (typeof OWNER_TOOLS)[number];
 const RESERVED: ReadonlySet<string> = new Set(OWNER_TOOLS);
 export const VIEW_MIME = "text/html;profile=mcp-app";
 
@@ -31,17 +31,17 @@ export type ModuleRow = { name: string; description: string; tier: "official" | 
 /** A module a saved marketplace lists at its pin and that isn't installed (the Library's listing). */
 export type LibraryRow = { name: string; marketplace: string; title: string; description: string; sha: string };
 /** 3a's `Registry` and Task 7's catalog: the installed modules, and the saved marketplaces' modules to browse. */
-export type ModulesPort = { list(ws: WorkspaceId): Promise<ModuleRow[]>; browse?(ws: WorkspaceId): Promise<LibraryRow[]> };
-export type ConnectRow = { module: string; connection: string; title: string; status: "connected" | "needs_connect" | "problem" | "disabled"; problem?: string };
+type ModulesPort = { list(ws: WorkspaceId): Promise<ModuleRow[]>; browse?(ws: WorkspaceId): Promise<LibraryRow[]> };
+type ConnectRow = { module: string; connection: string; title: string; status: "connected" | "needs_connect" | "problem" | "disabled"; problem?: string };
 /** Task 9's connection tiles (`GET /api/connections`) over 3a's `core.connections`. */
-export type ConnectPort = { tiles(ws: WorkspaceId): Promise<ConnectRow[]> };
+type ConnectPort = { tiles(ws: WorkspaceId): Promise<ConnectRow[]> };
 /** Phase 7's updater: Update now, and Retry of the refused update. `to: "retry"` re-runs the refused release itself. */
-export type UpdaterPort = { update(ws: WorkspaceId, to: "main" | "retry", by: Actor, manifestSha256?: string): Promise<{ said: string } | Refusal> };
-export type McpPage = { id: string; module: string; title: string; view: string; tools: string[] };
-export type PageContent = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
-export type PageAnswer = { content: PageContent[]; structuredContent?: Record<string, unknown>; isError?: boolean };
+type UpdaterPort = { update(ws: WorkspaceId, to: "main" | "retry", by: Actor, manifestSha256?: string): Promise<{ said: string } | Refusal> };
+type McpPage = { id: string; module: string; title: string; view: string; tools: string[] };
+type PageContent = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
+type PageAnswer = { content: PageContent[]; structuredContent?: Record<string, unknown>; isError?: boolean };
 /** Module pages as MCP Apps (Task 10's frame source and page-tool route satisfy it): the view's HTML and its declared tools. */
-export type McpPagesPort = {
+type McpPagesPort = {
   pages(ws: WorkspaceId): McpPage[];
   html(ws: WorkspaceId, page: string): Promise<string>;
   call(ws: WorkspaceId, user: UserId, page: string, tool: string, args: Record<string, unknown>): Promise<PageAnswer | Refusal>;
@@ -50,7 +50,7 @@ export type McpPagesPort = {
 export type AppSessionsPort = { mint(ws: WorkspaceId, user: UserId, app: string, role: string): Promise<{ token: string; origin: string; expiresAt: string } | Refusal> };
 export type McpPorts = { modules?: ModulesPort; connect?: ConnectPort; updater?: UpdaterPort; pages?: McpPagesPort; appSessions?: AppSessionsPort };
 
-export type OwnerMcpDeps = {
+type OwnerMcpDeps = {
   store: Store;
   // The Board's routes: tools call their JSON routes in process.
   routes: AnyRoute[];
@@ -93,10 +93,12 @@ const VALID = new Map<string, Valid>([
   ...["cut", "part"].map((k): [string, Valid] => [k, any(uuid, re(PATH))]),
   ...["link", "connect_link", "add_connection"].map((k): [string, Valid] => [k, link]),
   ["position", re(/^\d{1,18}$/)],
-  ["base", re(/^[0-9a-f]{40}$/)],
+  ...["base", "commit"].map((k): [string, Valid] => [k, re(/^[0-9a-f]{40}$/)]),
   ["token", re(/^ahqs_[A-Za-z0-9_-]{43}$/)],
   ["app_origin", re(/^https:\/\/[a-z0-9][a-z0-9-]{0,39}\.app-session\.invalid$/)],
   ["relay", link],
+  // build_kit's one-time addresses (`/mcp/files/<token>`), the kernel's own.
+  ...["download", "upload"].map((k): [string, Valid] => [k, link]),
   ["header", oneOf("X-AidenHQ-App-Session")],
   ["role", re(/^[a-z][a-z0-9-]{1,30}$/)],
   ["next_cursor", re(/^[sk]?\d{1,9}$/)],
@@ -157,7 +159,7 @@ export type ToolCtx = {
   ports: McpPorts;
 };
 /** A tool's answer: one line for the reader (counts and ids only, never untrusted text) and its data. */
-export type ToolOut = { text: string; data: Record<string, unknown> };
+type ToolOut = { text: string; data: Record<string, unknown> };
 export type OwnerTool = {
   name: OwnerToolName;
   description: string;
@@ -573,7 +575,7 @@ function boardTools(): OwnerTool[] {
           // One decision that throws fails alone: the others still go through and every outcome comes back.
           const r = await c.call("POST", "/api/decisions/:id/decide", { params: { id: d.id }, input: { digest: d.digest, decision: d.decision, ...(d.reason ? { reason: d.reason } : {}), ...(d.stale ? { stale: true } : {}) } }).catch((err: unknown) => {
             console.error("owner MCP: a decision failed", d.id, err);
-            return refuse("internal", err instanceof Error ? err.message : String(err));
+            return refuse("internal", errText(err));
           });
           outcomes.push(fail(r) ? { id: d.id, ok: false, code: r.code, error: `${r.why}; call approvals again to read it as it is now` } : { id: d.id, ok: true, state: z.object({ state: z.string() }).parse(r).state });
         }
@@ -802,7 +804,7 @@ export function ownerMcp(d: OwnerMcpDeps): { routes: RawRoute[]; registerOwnerTo
         return await run();
       } catch (err) {
         console.error("owner MCP: a tool failed", name, err);
-        return refusal(refuse("internal", err instanceof Error ? err.message : String(err)));
+        return refusal(refuse("internal", errText(err)));
       }
     };
     const s = new McpServer({ name: "aidenhq", version: "1.0.0" }, { instructions: INSTRUCTIONS });

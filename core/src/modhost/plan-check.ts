@@ -4,6 +4,7 @@ import PostalMime, { type Address } from "postal-mime";
 import webpush from "web-push";
 import { z } from "zod";
 import { hostMatches } from "./host-api.ts";
+import { errText, isMap } from "../kinds/index.ts";
 
 // The kernel's trusted side of a planned write ([R:core.one-executor]): what a module's `plan:` returned is checked
 // against the signed logical arguments before anything is stored, by decoding each request with the tool's declared
@@ -17,23 +18,39 @@ const pointed = (doc: unknown, pt: { at: string; each?: string | undefined }): u
   return pt.each !== undefined && Array.isArray(got) ? got.map((x) => pointerGet(x, pt.each ?? "")) : got;
 };
 const onRoute = (route: string, req: PlanRequest, url: URL) => new RegExp(`^(?:${route})$`).test(`${req.method} ${url.pathname}`);
+/** The route holds only when the argument `arg` has one of the values `in` (a permanent delete only in mode permanent). */
+const ArgWhen = z.object({ arg: z.string(), in: z.array(z.union([z.string(), z.number(), z.boolean()])).min(1) });
+/** A body field's route, and its guard: `when: { arg, in }` holds on that argument's value; `when: { present }` while that argument is
+ *  given; `when: { absent }` while it is not (a tool's two shapes, chosen by one optional argument). */
+const Route = z.object({ route: z.string(), when: z.union([ArgWhen, z.object({ present: z.string() }), z.object({ absent: z.string() })]).optional() });
+/** A body pointer only on requests on `route` (a tool that sends two shapes, Gmail's messages/send and its drafts/send). */
+const RoutedRaw = z.object({ at: z.string(), route: z.string() });
+/** A path segment (`at`: its 0-based index in the path as sent) that must be the argument itself: a delete acts on the one draft
+ *  its argument names, so a plan that names another id is refused. `route` limits the pin to that route's requests. */
+const PathArg = z.object({ arg: z.string(), at: z.number().int().min(0), route: z.string().optional() });
 /** A tool's declared `verify`, as stored in `core.tools.sends`. `recipient` may list several pointers (To, Cc, Bcc);
- *  `raw` names the JSON body field that carries a `mime` message as base64url (Gmail's `{ raw, threadId }`). */
+ *  `raw` names the JSON body field that carries a `mime` message as base64url (Gmail's `{ raw, threadId }`). With `{ at, route }`
+ *  it names the field on that route only, so one tool may send two shapes (Gmail's messages/send and drafts/send). */
 export const Verify = z.object({
   format: z.enum(["json", "mime", "form", "webpush", "related"]),
   recipient: z.union([Pointer, z.array(Pointer).min(1)]).optional(),
   content: Pointer.extend({ clip: z.number().int().optional() }).optional(),
-  raw: z.string().optional(),
+  raw: z.union([z.string(), z.array(RoutedRaw).min(1)]).optional(),
   fixed: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
   // The pins hold only on requests whose body value at `at` is one of `in` (Drive takes sendNotificationEmail only on
   // a user or group grant, the only kinds that mail anyone).
   // A route may hold only when an argument has one of the listed values (a permanent delete only in mode permanent).
-  routes: z.array(z.union([z.string(), z.object({ route: z.string(), when: z.object({ arg: z.string(), in: z.array(z.union([z.string(), z.number(), z.boolean()])).min(1) }) })])).optional(),
+  routes: z.array(z.union([z.string(), Route])).optional(),
   via: z.object({ route: z.string(), at: z.string(), answer: z.string() }).optional(),
   // The top-level body fields and query parameters a request may carry at all.
   only: z.object({ body: z.array(z.string()).optional(), query: z.array(z.string()).optional() }).optional(),
-  // A body value, when present, must be the argument or one of its items (a grant names one of the given emails).
-  member: z.array(Pointer).optional(),
+  // A body value, when present, must be the argument or one of its items (a grant names one of the given emails). `when` names an
+  // argument the pointer holds only while it is given (a draft's /id names the draft_id, and only a send that passes one).
+  member: z.array(Pointer.extend({ when: z.string().optional() })).optional(),
+  // The path segments that must be the argument they name (the draft id a delete acts on).
+  path: z.array(PathArg).min(1).optional(),
+  // The plan holds exactly this many requests: a call that deletes one draft sends one DELETE, never several.
+  requests: z.number().int().min(1).max(20).optional(),
   // The values a body field may hold: a scalar, or each item of a list, must match one of the patterns (whole match);
   // an absent field passes, and `[]` allows only an absent or empty one.
   allowed: z.record(z.string(), z.array(z.string())).optional(),
@@ -80,7 +97,6 @@ const StoredRequest = z.union([PlanRequest, z.strictObject({ webpush: Webpush })
 export const Rendered = z.strictObject({ requests: z.array(StoredRequest).min(1) });
 export type Rendered = z.infer<typeof Rendered>;
 
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const scalar = (v: unknown): v is string | number | boolean => typeof v === "string" || typeof v === "number" || typeof v === "boolean";
 const header = (h: Record<string, string> | undefined, name: string) => Object.entries(h ?? {}).find(([k]) => k.toLowerCase() === name)?.[1];
 
@@ -184,14 +200,14 @@ const RECIPIENTS = ["to", "cc", "bcc"];
 
 /** One request decoded with the declared format, as the document its pointers read. A MIME message decodes to the
  *  header and text views `at` names. */
-async function decode(v: Verify, req: PlanRequest): Promise<{ doc: unknown } | { mime: Awaited<ReturnType<typeof PostalMime.parse>> } | string> {
+async function decode(v: Verify, req: PlanRequest, raw: string | undefined = typeof v.raw === "string" ? v.raw : undefined): Promise<{ doc: unknown; mime?: Awaited<ReturnType<typeof PostalMime.parse>> } | string> {
   const format = v.format;
   const type = (header(req.headers, "content-type") ?? "").toLowerCase();
   const parseMime = async (raw: Buffer) => {
     try {
       return { mime: await PostalMime.parse(raw) };
     } catch (err) {
-      return `the message could not be read: ${err instanceof Error ? err.message : String(err)}`;
+      return `the message could not be read: ${errText(err)}`;
     }
   };
   switch (format) {
@@ -241,18 +257,22 @@ async function decode(v: Verify, req: PlanRequest): Promise<{ doc: unknown } | {
       return { doc: fields };
     }
     case "mime": {
-      if (v.raw !== undefined) {
+      if (raw !== undefined) {
         // The message rides base64url in one field of a JSON body; no other field may carry text a person reads.
         if (!isMap(req.body) || req.body_base64 !== undefined) return "this mime request carries a JSON object body";
         if (type && !type.startsWith("application/json")) return `this mime request is sent as application/json, not ${type}`;
-        const raw = pointerGet(req.body, v.raw);
-        if (typeof raw !== "string" || !/^[A-Za-z0-9_-]*={0,2}$/.test(raw)) return `${v.raw} holds the message as base64url`;
-        return parseMime(Buffer.from(raw, "base64url"));
+        const held = pointerGet(req.body, raw);
+        if (typeof held !== "string" || !/^[A-Za-z0-9_-]*={0,2}$/.test(held)) return `${raw} holds the message as base64url`;
+        const m = await parseMime(Buffer.from(held, "base64url"));
+        return typeof m === "string" ? m : { ...m, doc: req.body };
       }
+      // A tool with a route-scoped raw names none for this request, so its message could not be checked: its body must be the raw form.
+      if (v.raw !== undefined) return `${req.method} ${req.path} carries a mime message on no route the tool declares`;
       if (!type.startsWith("message/rfc822")) return "a mime request is sent as message/rfc822";
-      const raw = req.body_base64 !== undefined ? Buffer.from(req.body_base64, "base64") : typeof req.body === "string" ? Buffer.from(req.body) : undefined;
-      if (!raw) return "a mime request carries the message as `body_base64` or a text `body`";
-      return parseMime(raw);
+      const bytes = req.body_base64 !== undefined ? Buffer.from(req.body_base64, "base64") : typeof req.body === "string" ? Buffer.from(req.body) : undefined;
+      if (!bytes) return "a mime request carries the message as `body_base64` or a text `body`";
+      const m = await parseMime(bytes);
+      return typeof m === "string" ? m : { ...m, doc: undefined };
     }
     case "webpush":
       return "a webpush plan is a `webpush` result, not requests";
@@ -280,47 +300,67 @@ function openerBody(at: string, value: unknown): unknown {
   return keys.reduceRight<unknown>((inner, k) => ({ [k]: inner }), value);
 }
 
+/** The `raw` body pointer for this request: a plain string applies everywhere; a list gives each route's own, and `undefined` (no
+ *  listed route) leaves a bare action with no MIME to check. An unlisted request on a MIME tool then has no raw, which fails the check. */
+function rawFor(v: Verify, req: PlanRequest, url: URL): string | undefined {
+  if (typeof v.raw === "string") return v.raw;
+  for (const r of v.raw ?? []) {
+    if (typeof r === "string") return r;
+    if (onRoute(r.route, req, url)) return r.at;
+  }
+  return undefined;
+}
+
 async function checkRequest(v: Verify, req: PlanRequest, args: Record<string, unknown>, url: URL, openers: ReadonlySet<number> = new Set()): Promise<string | undefined> {
   const names = Object.keys(req.headers ?? {}).map((k) => k.toLowerCase());
   if (new Set(names).size !== names.length) return "a header is named twice";
   for (const k of names) if (!PLAN_HEADERS.has(k)) return `header ${k} is the kernel's to set`;
   if (req.body !== undefined && req.body_base64 !== undefined) return "a request carries `body` or `body_base64`, not both";
   if (v.only?.query) for (const k of url.searchParams.keys()) if (!v.only.query.includes(k)) return `query parameter ${k} is not one the tool may send`;
-  const d = await decode(v, req);
+  const d = await decode(v, req, rawFor(v, req, url));
   if (typeof d === "string") return d;
-  if ("mime" in d) return checkMime(v, d.mime, args);
+  // A MIME message is checked by its headers and text: recipient and content are its own. A message carried in a JSON body (Gmail's
+  // `{ raw, threadId }`) also falls through to the body-field checks, where a pin binds a field such as the draft id it consumes.
+  if (d.mime) return checkMime(v, d.mime, args) ?? (isMap(req.body) ? checkFields(v, d.doc, req, args, url, openers, true) : undefined);
+  return checkFields(v, d.doc, req, args, url, openers);
+}
+
+/** The body-field checks (recipient, content, member, allowed, snapshot and fixed pins) against the request's decoded document. */
+function checkFields(v: Verify, doc: unknown, req: PlanRequest, args: Record<string, unknown>, url: URL, openers: ReadonlySet<number> = new Set(), inMessage = false): string | undefined {
   const bodiless = req.body === undefined && req.body_base64 === undefined;
-  for (const [name, pt] of [...recipients(v).map((p) => ["recipient", p] as const), ["content", v.content] as const]) {
+  // Inside the JSON body a MIME message is checked by its headers and text, so its recipients and content do not read the JSON fields.
+  for (const [name, pt] of inMessage ? [] : [...recipients(v).map((p) => ["recipient", p] as const), ["content", v.content] as const]) {
     if (!pt || (pt.route !== undefined && !onRoute(pt.route, req, url))) continue;
     // Content the agent left out is sent nowhere: the request holds none at its place either.
     if (name === "content" && fieldAt(args, pt.arg) === undefined) {
-      if (!bodiless && pointerGet(d.doc, pt.at) !== undefined) return `the content (${pt.at}) is in the request, and the agent gave no ${pt.arg}`;
+      if (!bodiless && pointerGet(doc, pt.at) !== undefined) return `the content (${pt.at}) is in the request, and the agent gave no ${pt.arg}`;
       // A response reference could fill it in at send time, unsigned.
-      if (hasRef(d.doc)) return `the agent gave no ${pt.arg}, so the request may hold no response reference that could fill it`;
+      if (hasRef(doc)) return `the agent gave no ${pt.arg}, so the request may hold no response reference that could fill it`;
       continue;
     }
     if (fieldAt(args, pt.arg) === undefined) {
       // An optional recipient list left out sends to no one there: the request says so with an empty list at its place, since
       // a vendor may fill an omitted one in (Graph's reply-all copies the original's Cc).
       if (name === "recipient" && pt.each !== undefined) {
-        const held = pointerGet(d.doc, pt.at);
+        const held = pointerGet(doc, pt.at);
         if (Array.isArray(held) && held.length === 0) continue;
         if (held === undefined) return `${name}: the agent gave no ${pt.arg}, so the request must hold an empty list at ${pt.at}`;
       }
       return `${name}: the tool has no argument ${pt.arg}`;
     }
-    const got = pointed(d.doc, pt);
+    const got = pointed(doc, pt);
     if (name === "recipient" && viaRef(v, got, openers)) continue;
     if (!same(got, fieldAt(args, pt.arg), v.format === "form")) return `the ${name} in the request (${pt.at}) is not the argument ${pt.arg} the agent gave`;
     // A response reference inside a checked value is replaced at send time, so what was checked is not what is sent;
     // the one exception is a recipient the vendor resolved from the argument itself (`via`).
     if (hasRef(got) && !(name === "recipient" && viaRef(v, got, openers))) return `the ${name} (${pt.at}) may not hold a response reference`;
   }
-  if (v.only?.body && isMap(d.doc)) for (const k of Object.keys(d.doc)) if (!v.only.body.includes(k)) return `body field ${k} is not one the tool may send`;
+  if (v.only?.body && isMap(doc)) for (const k of Object.keys(doc)) if (!v.only.body.includes(k)) return `body field ${k} is not one the tool may send`;
   for (const pt of v.member ?? []) {
-    // A member pointer with a route binds only that route's requests (a tool that sends one of two shapes).
+    // A member pointer with a route binds only that route's requests (a tool that sends one of two shapes); `when` only while the argument is given.
     if (pt.route !== undefined && !onRoute(pt.route, req, url)) continue;
-    const got = pointerGet(d.doc, pt.at);
+    if (pt.when !== undefined && !Object.hasOwn(args, pt.when)) continue;
+    const got = pointerGet(doc, pt.at);
     if (got === undefined && pt.required) return `the request leaves out ${pt.at}, which must be the argument ${pt.arg}`;
     if (got === undefined) continue;
     const arg = args[pt.arg];
@@ -328,7 +368,7 @@ async function checkRequest(v: Verify, req: PlanRequest, args: Record<string, un
     if (!(Array.isArray(arg) ? arg.some((x) => same(x, got, form)) : same(arg, got, form))) return `${pt.at} is not one of the argument ${pt.arg} the agent gave`;
   }
   for (const [at, patterns] of Object.entries(v.allowed ?? {})) {
-    const got = pointerGet(d.doc, at);
+    const got = pointerGet(doc, at);
     if (got === undefined) continue;
     const items = Array.isArray(got) ? got : [got];
     const fits = (x: unknown) => scalar(x) && patterns.some((p) => new RegExp(`^(?:${p})$`).test(String(x)));
@@ -337,10 +377,15 @@ async function checkRequest(v: Verify, req: PlanRequest, args: Record<string, un
   // A pin holds on every request that carries content: `?name` is a query parameter (text on the wire), anything else a
   // pointer into the body. A bodiless request (a DELETE, a POST action) creates nothing a pin could guard.
   if (bodiless) return undefined;
+  return checkPins(v, doc, url);
+}
+
+/** The body pins and `fixed_when`, for a JSON body or a MIME message held in one (whose shape another field checks). */
+function checkPins(v: Verify, doc: unknown, url: URL): string | undefined {
   if (v.fixed_when) {
-    const sel = pointerGet(d.doc, v.fixed_when.at);
+    const sel = pointerGet(doc, v.fixed_when.at);
     // The condition is decided now, so the body may not wait on a value an earlier response fills in at send time.
-    if (hasRef(d.doc)) return `${v.fixed_when.at} decides which pins hold, so the body may hold no response reference`;
+    if (hasRef(doc)) return `${v.fixed_when.at} decides which pins hold, so the body may hold no response reference`;
     if (!v.fixed_when.in.some((x) => same(sel, x, v.format === "form"))) return undefined;
   }
   for (const [at, want] of Object.entries(v.fixed ?? {})) {
@@ -348,7 +393,7 @@ async function checkRequest(v: Verify, req: PlanRequest, args: Record<string, un
       // The URL as it will be sent: a parameter written into the path counts too, and exactly once.
       const got = url.searchParams.getAll(at.slice(1));
       if (got.length !== 1 || got[0] !== String(want)) return `query parameter ${at.slice(1)} must be ${JSON.stringify(String(want))}, once, in the request`;
-    } else if (!same(pointerGet(d.doc, at), want, v.format === "form")) return `${at} must be ${JSON.stringify(want)} in the request`;
+    } else if (!same(pointerGet(doc, at), want, v.format === "form")) return `${at} must be ${JSON.stringify(want)} in the request`;
   }
   return undefined;
 }
@@ -434,6 +479,7 @@ export async function checkPlan(c: Connection, o: { tool: Tool; plan: Plan; args
     }
     for (const j of openers) if (!plan.requests.some((r, i) => i > j && viaRef(verify, pointerGet(r.body, pt?.at ?? ""), openers))) return `request ${j}: an opening request must be what a later request's recipient refers to`;
   }
+  if (verify.requests !== undefined && plan.requests.length !== verify.requests) return `the plan holds ${plan.requests.length} request(s), and the tool sends exactly ${verify.requests}`;
   const scoped = new Set([...recipients(verify), ...(verify.content ? [verify.content] : [])].filter((pt) => pt.route !== undefined && fieldAt(args, pt.arg) !== undefined));
   for (const [i, req] of plan.requests.entries()) {
     // A read-back is the last request: it proves what the requests before it wrote, so none of them is left out of its verdict.
@@ -452,8 +498,28 @@ export async function checkPlan(c: Connection, o: { tool: Tool; plan: Plan; args
     if (typeof target === "string") return `request ${i}: ${target}`;
     // The routes a tool may write to: its review and access are decided from its name, so it may reach only its own.
     const route = `${req.method} ${target.pathname}`;
-    const open = (r: NonNullable<Verify["routes"]>[number]) => typeof r === "string" || (Object.hasOwn(args, r.when.arg) && r.when.in.some((x) => same(args[r.when.arg], x)));
+    const open = (r: NonNullable<Verify["routes"]>[number]) => {
+      if (typeof r === "string") return true;
+      const when = r.when;
+      if (!when) return true;
+      if ("present" in when) return Object.hasOwn(args, when.present);
+      if ("absent" in when) return !Object.hasOwn(args, when.absent);
+      return Object.hasOwn(args, when.arg) && when.in.some((x) => same(args[when.arg], x));
+    };
     if (verify.routes && !verify.routes.some((r) => open(r) && new RegExp(`^(?:${typeof r === "string" ? r : r.route})$`).test(route))) return `request ${i}: ${route} is not one of the tool's routes for these arguments`;
+    for (const pin of verify.path ?? []) {
+      if (pin.route !== undefined && !onRoute(pin.route, req, target)) continue;
+      const got = target.pathname.split("/")[pin.at];
+      const arg = fieldAt(args, pin.arg);
+      if (arg === undefined) return `request ${i}: the tool has no argument ${pin.arg}`;
+      let decoded = got;
+      try {
+        decoded = got === undefined ? undefined : decodeURIComponent(got);
+      } catch {
+        return `request ${i}: path segment ${pin.at} is not a decoded value`;
+      }
+      if (decoded === undefined || String(arg) !== decoded) return `request ${i}: path segment ${pin.at} is not the argument ${pin.arg} the agent gave`;
+    }
     const bad = await checkRequest(verify, req, args, target, openers);
     if (bad) return `request ${i}: ${bad}`;
     for (const pt of scoped) if (pt.route !== undefined && onRoute(pt.route, req, target)) scoped.delete(pt);

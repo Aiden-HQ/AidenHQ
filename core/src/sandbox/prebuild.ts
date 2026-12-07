@@ -15,7 +15,7 @@ import type { GitCache } from "./git.ts";
 // A key whose setup failed is not built again until the key changes (a fix to setup or its lockfile, or a new base); a
 // build that never ran (lost, no computer) drops its row, so the next pass tries again.
 
-export type PrebuildDeps = {
+type PrebuildDeps = {
   launcher: LauncherClient;
   git: GitCache;
   // The computer image sessions run when no repo image is ready, and every repo image's base.
@@ -36,11 +36,11 @@ const KEEP = 2;
 const RECENT_DAYS = 14;
 
 // The tag a repo image gets: Docker's grammar, lowercase, one per repo and key.
-export const repoImageTag = (repo: string, key: string) => `${REPO_IMAGE}${repo.toLowerCase().replace(/[^a-z0-9._-]+/g, "-")}:${key.slice(0, 12)}`;
+const repoImageTag = (repo: string, key: string) => `${REPO_IMAGE}${repo.toLowerCase().replace(/[^a-z0-9._-]+/g, "-")}:${key.slice(0, 12)}`;
 
 // The build's Dockerfile: the bundle cloned at the repo's default-branch head, setup run as a session would run it (network
 // on, no credential), the marker the runner reads, and a workspace any session uid may write.
-export function buildDockerfile(o: { repo: string; head: string; key: string; computer: ComputerYaml }): string {
+function buildDockerfile(o: { repo: string; head: string; key: string; computer: ComputerYaml }): string {
   const setup = o.computer.setup ?? "true";
   return [
     "FROM base",

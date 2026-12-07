@@ -1,7 +1,7 @@
 import { refuse, type Actor, type AgentId, type AttemptId, type Authority, type Refusal, type UserId } from "../kinds/index.ts";
 
-export type AdmitInput = { assignee: AgentId | null; agent: AgentId; taskStatus: string; enabled: boolean };
-export type Principals = {
+type AdmitInput = { assignee: AgentId | null; agent: AgentId; taskStatus: string; enabled: boolean };
+type Principals = {
   userRole(user: UserId): "owner" | "member" | undefined;
   attests(connection: string): boolean;
 };

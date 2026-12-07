@@ -166,7 +166,7 @@ function deep(v: Json, f: (s: string) => string): Json {
 // A URL as a tape names it: each parameter masked on its own, as `name=value` (so a masked token never swallows the
 // parameters after it), a credential-named parameter masked whole, and each path segment masked in its decoded form.
 // `subst` is the recording's (Tape.subst).
-export function maskUrl(href: string, subst: (s: string) => string = same): string {
+function maskUrl(href: string, subst: (s: string) => string = same): string {
   const u = new URL(href);
   const params = [...u.searchParams].map(([k, raw]) => {
     const v = subst(raw);
@@ -198,7 +198,7 @@ function bodyText(body: Buffer, headers: Record<string, string>, f: (s: string) 
   return form ? new URLSearchParams([...new URLSearchParams(text)].map(([k, x]) => [k, SECRET_KEY.test(k) ? MASK : f(x)])).toString() : f(text);
 }
 
-export function readTape(path: string): { key: string; req: Json; res: Json }[] {
+function readTape(path: string): { key: string; req: Json; res: Json }[] {
   const raw = readFileSync(path);
   const text = (path.endsWith(".gz") ? gunzipSync(raw) : raw).toString("utf8");
   return text

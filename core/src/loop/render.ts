@@ -21,6 +21,11 @@ export const ToolView = z.object({
   fenced: z.boolean(),
 });
 export type ToolView = z.infer<typeof ToolView>;
+/**
+ * The coding tool (`code.code_session`): granted as a read, but its call edits, commits and tests in a box across journal
+ * steps and a wait of up to hours. So the watchdog counts it as a write, and owner chat is never offered it. [R:core.no-chat-suspension]
+ */
+export const suspends = (t: Pick<ToolView, "connection" | "tool">): boolean => t.connection === "code" && t.tool === "code_session";
 
 // A module prompt's selectors, as today's manifests write them: every `when` test holds and no `unless` test does.
 // `tools` and `tools_any` name `<connection>.<tool>`; `modules` names loaded modules; `fields` tests the agent's fields

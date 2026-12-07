@@ -1,6 +1,6 @@
 // Code review's rows, read as the rubric's facts and written as reviews finish. Every function takes one transaction.
 import { createHash } from "node:crypto";
-import { text, type HostApi } from "@aidenhq/core-sdk";
+import { text, type HostApi, isMap } from "@aidenhq/core-sdk";
 import { label, tierOf, type Combo, type Entry, type Moment } from "./config.ts";
 import type { Facts, OpenFinding, Run } from "./rubric.ts";
 
@@ -8,7 +8,6 @@ export type Tx = { query: HostApi["db"]["query"] };
 export type Ref = { repo: string; number: number };
 
 const num = (v: unknown): number => (typeof v === "number" ? v : Number(v));
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** One review run's id: the same head, moment and combo give the same id, so a replayed event queues nothing twice. */
 export const runId = (r: Ref & { head: string; moment: Moment; kind: string }, c: Pick<Combo, "engine" | "model" | "effort"> & { mandatory?: boolean }) =>
@@ -35,9 +34,9 @@ export async function pushRounds(tx: Tx, p: Ref): Promise<number> {
   return num(rows[0]?.n);
 }
 
-/** The pushed heads of a PR with an automatic push review queued, running or finished: the rounds spent or in flight. */
+/** The pushed heads of a PR with an automatic push review queued, running or finished: the rounds spent or in flight. A head whose push batch a newer head superseded (any of it skipped) holds none, as pushRounds counts it. */
 export async function reservedRounds(tx: Tx, p: Ref): Promise<number> {
-  const { rows } = await tx.query("select count(distinct head)::int as n from runs where repo = $1 and number = $2 and kind = 'auto' and moment = 'push' and status <> 'skipped'", [p.repo, p.number]);
+  const { rows } = await tx.query("select count(*)::int as n from (select head from runs where repo = $1 and number = $2 and kind = 'auto' and moment = 'push' group by head having bool_and(status <> 'skipped')) h", [p.repo, p.number]);
   return num(rows[0]?.n);
 }
 
@@ -68,10 +67,12 @@ const finding = (v: unknown): Finding | undefined => {
 };
 
 /** A finished review: the run is done and awaiting its post; its findings are filed (a finding still open stays one row, a closed one stays closed); the ones it says it saw fixed close. */
-export async function recordReview(tx: Tx, run: string, review: unknown, o: { closes: boolean } = { closes: true }): Promise<{ filed: number; fixed: number }> {
-  const r = (await tx.query("select repo, number, status from runs where id = $1 for update", [run])).rows[0];
+export async function recordReview(tx: Tx, run: string, review: unknown, o: { closes: boolean; check?: string } = { closes: true }): Promise<{ filed: number; fixed: number }> {
+  const r = (await tx.query("select repo, number, status, check_id from runs where id = $1 for update", [run])).rows[0];
   if (!r) throw new Error(`no review run ${run}`);
-  if (r.status === "done") return { filed: 0, fixed: 0 };
+  // Only a run still waiting on this check records it: one already done, failed, superseded by a newer head, or queued again
+  // with another check (its head came back) records nothing.
+  if (r.status !== "running" || (o.check !== undefined && r.check_id !== o.check)) return { filed: 0, fixed: 0 };
   if (!isMap(review) || !Array.isArray(review.findings)) throw new Error("a review result has a findings list");
   const at = { repo: text(r.repo), number: num(r.number) };
   const mandatory = (await tx.query("select mandatory from runs where id = $1", [run])).rows[0]?.mandatory === true;
@@ -101,10 +102,9 @@ export async function recordReview(tx: Tx, run: string, review: unknown, o: { cl
   return { filed, fixed: closed.rowCount };
 }
 
-/** A run that could not finish (past its retries), with the reason the rubric shows. */
+/** A run that could not finish (past its retries), with the reason the rubric shows. One already settled (a newer head superseded it) stays as it is. */
 export async function failRun(tx: Tx, run: string, why: string): Promise<void> {
-  const r = await tx.query("update runs set status = 'failed', why = $2, ended_at = now() where id = $1 and status in ('queued', 'running')", [run, why.slice(0, 500)]);
-  if (!r.rowCount) throw new Error(`review run ${run} isn't waiting for a result`);
+  await tx.query("update runs set status = 'failed', why = $2, ended_at = now() where id = $1 and status in ('queued', 'running')", [run, why.slice(0, 500)]);
 }
 
 /** What the post of a finished review came to: posted, or refused with the reason (false when no post was waiting: a replayed receipt). Only a review recorded from a verified receipt is posted. */

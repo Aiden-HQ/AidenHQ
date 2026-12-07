@@ -58,7 +58,7 @@ async function dataWorld(o: { run?: boolean } = {}) {
     },
     ...(o.run === false ? {} : { run: async (name, gen, script, timeoutMs) => (ran.push({ name, gen, script, timeoutMs }), { exitCode: 0, timedOut: false, output: `ran ${script}` }) }),
   };
-  const images: AppImages = { image: async () => ({ image: `example.test/x@sha256:${"a".repeat(64)}`, sha: "a".repeat(40) }) };
+  const images: AppImages = { state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40), image: async () => ({ image: `example.test/x@sha256:${"a".repeat(64)}`, sha: "a".repeat(40) }) };
   const sourceVault = memVault();
   const w = await hostWorld({
     http: true,
@@ -125,7 +125,7 @@ test("app_query reads api.reads for any granted agent; app_api only for declared
   if (!first) throw new Error("nothing sent");
   // To the routed generation, which the launcher checks is the one running.
   expect(first.gen).toBe(3);
-  expect(claims(first)).toMatchObject({ iss: "aidenhq-apps", aud: "tracker", sub: "agent:reader-bot", kind: "agent", role: "member", methods: ["GET"], path: "/api/read/items" });
+  expect(claims(first)).toMatchObject({ iss: "aidenhq-apps", aud: "tracker", sub: "agent:reader-bot", kind: "agent", role: "member", methods: ["GET"], path: "/api/read/items", idp: "aidenhq-apps" });
   expect(signedByApps(a, first.headers["x-aidenhq-identity"] ?? "")).toBe(true);
   // Never outside the read prefixes, never a traversal, never an app that serves none, nor one that isn't running.
   for (const path of ["/api/agent/x", "/api/reader", "/api/read/../agent", "api/read"]) expect(await a.fails(() => a.read("app_query", { name: "tracker", path }))).toBeDefined();
@@ -154,7 +154,8 @@ test("app_query reads api.reads for any granted agent; app_api only for declared
   const post = a.sent.at(-1);
   if (!post) throw new Error("nothing sent");
   expect(post).toMatchObject({ method: "POST", url: "http://10.232.0.5:8080/api/agent/items", body: JSON.stringify({ t: 1 }) });
-  expect(claims(post)).toMatchObject({ sub: "agent:tracker-bot", role: "admin", methods: ["POST"], path: "/api/agent/items" });
+  // One signer (app-identity.ts agentSigner): the same `idp` as an app identity's agent token.
+  expect(claims(post)).toMatchObject({ sub: "agent:tracker-bot", role: "admin", methods: ["POST"], path: "/api/agent/items", idp: "aidenhq-apps" });
   expect(JSON.stringify(done)).not.toContain(post.headers["x-aidenhq-identity"] ?? "no token");
   expect(await a.write("app_api", { name: "tracker", method: "POST", path: "/api/public/x" })).toMatchObject({ ok: false, error: expect.stringContaining("isn't under tracker's agent API paths") });
   // An object caller keeps to its one route; as member a plain caller reaches the app's member paths.
@@ -476,6 +477,44 @@ test("the Studio's build records merge, keep one builder and one active build pe
   expect(listed.find((x) => x.name === "tracker")).toMatchObject({ build: { stage: "plan" } });
   expect(listed.find((x) => x.name === "velocity")).toMatchObject({ status: null, build: { stage: "plan" } });
   expect(listed.find((x) => x.name === "scout")).toMatchObject({ build: { stage: "plan" } });
+}, 120_000);
+
+test("the owner's Claude reads the sources it builds on, and reports its build as the Claude builder", async () => {
+  const a = await dataWorld();
+  h = a;
+  await message(a, "C1", "1", "old backfill", true);
+  await message(a, "C1", "2", "first");
+  await message(a, "C2", "3", "x".repeat(500));
+  // The owner MCP's paths: the module host's owner read, and the owner's own action on the write record.
+  const look = async (args: Record<string, unknown>) => {
+    const r = await a.host.readOwner({ connection: "apps", tool: "source_sample", args });
+    if (r.kind !== "ok") throw new Error(`source_sample: ${r.kind === "refused" ? `${r.code}: ${r.why}` : JSON.stringify(r)}`);
+    return r.result;
+  };
+  let n = 0;
+  const upd = async (args: Record<string, unknown>) => {
+    const r = await a.core.writes.ownerWrite(a.ws, { user: a.ownerId, key: `b${n++}`, connection: "apps", tool: "app_build_update", args });
+    if (r.kind !== "ok") throw new Error(`app_build_update: ${JSON.stringify(r)}`);
+    return r.result as Record<string, unknown>;
+  };
+  // The sources and their views, a source's views, then a view's columns and a few of its newest rows, cut small.
+  expect(((await look({})) as { sources: { source: string; views: string[] }[] }).sources).toContainEqual({ source: "test", views: ["messages"] });
+  expect(await look({ source: "test" })).toEqual({ source: "src_test", views: ["messages"] });
+  const sample = (await look({ source: "src_test", view: "messages", limit: 5 })) as { view: string; columns: string[]; types: string[]; rows: unknown[][]; truncated: boolean };
+  expect(sample.view).toBe("src_test.messages");
+  expect(sample.columns).toEqual(["channel_id", "ts", "user_id", "text", "deleted", "baseline", "seq"]);
+  expect(sample.types).toEqual(["text", "text", "text", "text", "boolean", "boolean", "bigint"]);
+  // Newest first, the history too, a long field clipped; each row a list in the columns' order.
+  const text = sample.rows.map((r) => String(r[3]));
+  expect(text.map((t) => t.slice(0, 3))).toEqual(["xxx", "fir", "old"]);
+  expect(text[0]?.length).toBe(201);
+  expect(sample.truncated).toBe(true);
+  expect(await a.fails(() => look({ source: "test", view: "nope" }))).toContain("views of src_test: messages");
+  // The owner's build record: always the Claude builder, whatever the call says; the fleet's record of an app stays the fleet's.
+  expect(await upd({ name: "tracker-two", title: "Tracker two", task: "WOR-12", builder: "fleet" })).toMatchObject({ builder: "claude", stage: "plan" });
+  expect(await upd({ kind: "teammate", name: "scout", title: "Scout", task: "WOR-13" })).toMatchObject({ kind: "teammate", builder: "claude" });
+  await a.write("app_build_update", { name: "velocity", title: "Velocity", task: "WOR-14", builder: "fleet" }, a.as("app-maintainer", "apps-platform"));
+  expect(await upd({ name: "velocity", stage: "build" })).toMatchObject({ ok: false, error: expect.stringContaining("one builder per app") });
 }, 120_000);
 
 test("the librarian confirms or rejects only a proposed link whose email every source still shows", async () => {

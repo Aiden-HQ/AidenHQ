@@ -528,7 +528,25 @@ export const Journey = z.object({
   failed: z.number(),
 });
 export type Journey = z.infer<typeof Journey>;
-export const Flow = z.object({ journeys: z.array(Journey) });
+/**
+ * A module's declared journey (`journeys:` in its manifest: a start and an end event kind, such as a pull request opened and closed),
+ * as the events of one subject show it: in progress (open) or finished, with how long it took. `title` and `url` are the
+ * source's own words, shown as data.
+ */
+export const Lifecycle = z.object({
+  /** The declaring module: two modules may declare a journey of one name. */
+  module: z.string(),
+  name: z.string(),
+  label: z.string(),
+  open: z.number(),
+  finished: z.number(),
+  medianMs: z.number().nullable(),
+  /** In-progress ones first, the oldest start first, then the newest finished; at most 30. */
+  /** `id`: stable per source, account and subject (two accounts may ingest one pull request); `subject` is what reads. */
+  rows: z.array(z.object({ id: z.string(), subject: z.string(), title: z.string().nullable(), url: z.string().nullable(), startedAt: At, endedAt: At.nullable() })),
+});
+export type Lifecycle = z.infer<typeof Lifecycle>;
+export const Flow = z.object({ journeys: z.array(Journey), lifecycles: z.array(Lifecycle) });
 export type Flow = z.infer<typeof Flow>;
 
 // --- Trace ---
@@ -814,7 +832,8 @@ export const ConnectionTestInput = z.object({ code: z.string().max(4096).optiona
 /** `account`: which account of a connection holding several; absent, the default one. */
 export const DisconnectInput = z.object({ account: z.string().max(200).optional() });
 // A one-time pairing code: the owner sends it from their own account (Telegram's `/start <code>`) within 15 minutes.
-export const PairCode = z.object({ code: z.string(), expires_at: z.string() });
+export const PairCode = z.object({ code: z.string(), expires_at: z.string(), link: z.string().optional(), command: z.string().optional() });
+export const OwnerPaired = z.object({ paired: z.boolean(), paired_at: z.string().optional() });
 /** `ended`: a device sign-in attempt that expired or was denied (`problem` says which). */
 export const ConnectionTested = z.object({ state: z.enum(["pending", "connected", "checked", "ended"]), status: z.string().optional(), account: z.string().optional(), problem: z.string().nullable().optional() });
 /**
@@ -825,7 +844,7 @@ export const ConnectionTested = z.object({ state: z.enum(["pending", "connected"
 export const ConnectionSetupFlows = z.object({
   module: z.string(),
   redirect: z.object({ url: z.string(), via: z.enum(["callback", "loopback"]) }).optional(),
-  flows: z.array(z.object({ id: z.string(), label: z.string(), steps: z.array(z.object({ id: z.string(), kind: z.enum(["paste", "choose", "action", "wait"]), title: z.string().optional(), text: z.string().optional(), secret: z.string().optional(), values: z.array(z.string()).optional() })) })),
+  flows: z.array(z.object({ id: z.string(), label: z.string(), steps: z.array(z.object({ id: z.string(), kind: z.enum(["paste", "choose", "action", "wait"]), title: z.string().optional(), text: z.string().optional(), pairs: z.string().optional(), ask: z.array(z.string()).optional(), secret: z.string().optional(), values: z.array(z.string()).optional() })) })),
 });
 /** `request`: this press's own id; an action sent again with it runs once. */
 export const ConnectionSetupStep = z.object({ flow: z.string().max(80), step: z.string().max(80), input: z.record(z.string(), z.unknown()).default({}), request: z.string().min(8).max(100).optional() });

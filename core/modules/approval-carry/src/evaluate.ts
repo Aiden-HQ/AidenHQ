@@ -196,20 +196,22 @@ async function store(ctx: HostApi, repo: string, number: number, head: string, b
   // What GitHub shows on this head is the last verdict posted for it, whatever binding it had: a PR that returns to an earlier binding posts again.
   const latest = (await ctx.db.query("select head, conclusion, reason, title, summary from verdicts where repo = $1 and number = $2 order by at desc limit 1", [repo, number])).rows[0];
   const shown = latest?.head === head ? latest : undefined;
+  const effects: CallEffect[] = [];
+  const posted = shown && shown.conclusion === v.conclusion && shown.title === v.title && shown.summary === v.summary;
+  if (!posted) effects.push(checkRun(position, set.mode, repo, head, v));
+  if (!posted || !latest || latest.conclusion !== v.conclusion || latest.reason !== v.reason) effects.push(...(await groupChecks(ctx, repo, number, position, { binding, reason: v.reason })));
+  // Stored last: a failure above leaves no row, so a retry still owes the check run (a stored verdict reads as already posted).
   await ctx.db.query(
     `insert into verdicts (repo, number, head, binding, mode, conclusion, reason, title, uncovered, covers, summary) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
      on conflict (repo, number, binding) do update set mode = excluded.mode, conclusion = excluded.conclusion, reason = excluded.reason, title = excluded.title, uncovered = excluded.uncovered, covers = excluded.covers, summary = excluded.summary, at = now()`,
     [repo, number, head, binding, set.mode, v.conclusion, v.reason, v.title, `{${v.uncovered.join(",")}}`, JSON.stringify(covers), v.summary],
   );
-  const effects: CallEffect[] = [];
-  const posted = shown && shown.conclusion === v.conclusion && shown.title === v.title && shown.summary === v.summary;
-  if (!posted) effects.push(checkRun(position, set.mode, repo, head, v));
-  if (!posted || !latest || latest.conclusion !== v.conclusion || latest.reason !== v.reason) effects.push(...(await groupChecks(ctx, repo, number, position)));
   return effects;
 }
 
+type Own = { number: number; binding: string; reason: string };
 /** The check run on one merge group's commit: each member PR must hold a current pass at its queued head. */
-async function groupCheck(ctx: HostApi, g: { group_sha: string; repo: string; prs: unknown }, position: string): Promise<CallEffect[]> {
+async function groupCheck(ctx: HostApi, g: { group_sha: string; repo: string; prs: unknown }, position: string, own?: Own): Promise<CallEffect[]> {
   const set = repoSetting((await readSetting(ctx)).value, g.repo);
   if (!set?.enabled) return [];
   const members = z.array(z.object({ number: z.number(), head: z.string() })).parse(g.prs);
@@ -220,17 +222,18 @@ async function groupCheck(ctx: HostApi, g: { group_sha: string; repo: string; pr
     const pr = await gh.pr(ctx, g.repo, m.number);
     const live = pr.state === "OPEN" && pr.head === m.head;
     const { binding } = live ? await bindingOf(ctx, pr, g.repo, m.number, await gh.reviews(ctx, g.repo, m.number), setting.rev) : { binding: "" };
-    const row = live ? (await ctx.db.query("select reason from verdicts where repo = $1 and number = $2 and binding = $3", [g.repo, m.number, binding])).rows[0] : undefined;
+    // The verdict being stored now is not yet a row: it stands in for its own binding.
+    const row = !live ? undefined : own && own.number === m.number && own.binding === binding ? { reason: own.reason } : (await ctx.db.query("select reason from verdicts where repo = $1 and number = $2 and binding = $3", [g.repo, m.number, binding])).rows[0];
     states.push({ number: m.number, head: m.head, pass: row?.reason === "ok", pending: row?.reason === "pending" });
   }
   return [checkRun(position, set.mode, g.repo, g.group_sha, groupVerdict(set.mode, states))];
 }
 
 /** Every active merge group that holds this PR, checked again. */
-async function groupChecks(ctx: HostApi, repo: string, number: number, position: string): Promise<CallEffect[]> {
+async function groupChecks(ctx: HostApi, repo: string, number: number, position: string, verdictNow: { binding: string; reason: string }): Promise<CallEffect[]> {
   const groups = (await ctx.db.query("select group_sha, repo, prs from groups where active and repo = $1 and prs @> $2::jsonb", [repo, JSON.stringify([{ number }])])).rows;
   const out: CallEffect[] = [];
-  for (const g of groups) out.push(...(await groupCheck(ctx, { group_sha: text(g.group_sha), repo: text(g.repo), prs: g.prs }, position)));
+  for (const g of groups) out.push(...(await groupCheck(ctx, { group_sha: text(g.group_sha), repo: text(g.repo), prs: g.prs }, position, { number, ...verdictNow })));
   return out;
 }
 
@@ -276,16 +279,20 @@ export async function resync(ctx: HostApi, repo: string, position: string): Prom
     if (view.success && view.data.state === "exited") out.push(...(await settle(ctx, text(r.check_id), position)));
   }
   const open = await ctx.db.query("select distinct on (number) number, reason from verdicts where repo = $1 order by number, at desc", [repo]);
-  for (const r of open.rows.filter((x) => x.reason === "pending" || x.reason === "outage")) out.push(...(await evaluate(ctx, repo, Number(r.number), position)));
+  const again = new Set(open.rows.filter((x) => x.reason === "pending" || x.reason === "outage").map((x) => Number(x.number)));
+  // A PR whose first attempt failed after its judge run was rated has no verdict yet: it is judged again too.
+  for (const r of (await ctx.db.query("select distinct number from ratings where repo = $1 and state = 'failed' and number not in (select number from verdicts where repo = $1)", [repo])).rows) again.add(Number(r.number));
+  for (const n of again) out.push(...(await evaluate(ctx, repo, n, position)));
   return out;
 }
 
 
 /**
  * Repos whose setting is newly enabled, or whose mode or model changed since last seen: their open PRs are judged once, so switching
- * on never leaves a PR waiting at "Expected". `seen` records the settings as processed: call it only after every request is queued.
+ * on never leaves a PR waiting at "Expected". `seen` records the settings as processed, all but the `failed` repos (tried again later):
+ * call it only after every request is queued.
  */
-export async function changedRepos(ctx: HostApi): Promise<{ repos: string[]; seen(): Promise<void> }> {
+export async function changedRepos(ctx: HostApi): Promise<{ repos: string[]; seen(failed: string[]): Promise<void> }> {
   const all = allRepos((await readSetting(ctx)).value);
   const prior = new Map((await ctx.db.query("select repo, enabled, mode, model from repo_state")).rows.map((r) => [text(r.repo), r]));
   const repos = Object.entries(all).filter(([repo, s]) => {
@@ -294,8 +301,11 @@ export async function changedRepos(ctx: HostApi): Promise<{ repos: string[]; see
   }).map(([repo]) => repo);
   return {
     repos,
-    async seen() {
-      for (const [repo, s] of Object.entries(all)) await ctx.db.query("insert into repo_state (repo, enabled, mode, model) values ($1, $2, $3, $4) on conflict (repo) do update set enabled = excluded.enabled, mode = excluded.mode, model = excluded.model", [repo, s.enabled, s.mode, s.model]);
+    async seen(failed) {
+      for (const [repo, s] of Object.entries(all)) {
+        if (failed.includes(repo)) continue;
+        await ctx.db.query("insert into repo_state (repo, enabled, mode, model) values ($1, $2, $3, $4) on conflict (repo) do update set enabled = excluded.enabled, mode = excluded.mode, model = excluded.model", [repo, s.enabled, s.mode, s.model]);
+      }
       await ctx.db.query("delete from repo_state where not (repo = any($1))", [Object.keys(all)]);
     },
   };

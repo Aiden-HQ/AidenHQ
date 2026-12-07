@@ -25,7 +25,9 @@ const PLAN_FILE = "PLAN.md";
 const MANIFEST = "manifest.yaml";
 const WHO = { name: "AidenHQ", email: "aidenhq@users.noreply.github.com" };
 
-export const ProposeArgs = z.object({ name: z.string(), base: z.string(), files: z.record(z.string(), z.string()), plan: z.string() }).strict();
+/** What a module proposal may hold, so a download that cannot go back is refused up front: files, a file's and all files' characters, and text only. */
+export const MODULE_BOUNDS = { files: LIMITS.files, file: LIMITS.file, total: LIMITS.total, isText: (s: string) => TEXT.test(s) };
+const ProposeArgs = z.object({ name: z.string(), base: z.string(), files: z.record(z.string(), z.string()), plan: z.string() }).strict();
 export const ProposePrepared = z.object({ name: z.string(), base: z.string(), files: z.record(z.string(), z.string()), plan: z.string(), repo: z.string(), branch: z.string(), expected: z.string() }).strict();
 export type ProposePrepared = z.infer<typeof ProposePrepared>;
 type ProposeDeps = { store: Store; git: GitCache; codeHost: CodeHost; instanceRepo(): string | undefined };

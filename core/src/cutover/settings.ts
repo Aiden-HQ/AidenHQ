@@ -65,6 +65,12 @@ const EDGE_SETTINGS: Record<string, [string, (v: unknown) => unknown]> = {
   // { email, apps } in both: the identity app_page_canary signs in as, and the shared apps it may open.
   test_user: ["test_user", (v) => v],
 };
+/** Legacy's model step state: the provider and its picks (the rest is the sign-in's own state). */
+const PROVIDER_STATE = "data/kernel/provider.json";
+const ProviderState = z.object({ provider: z.string(), picks: z.record(z.string(), z.unknown()).default({}) }).loose();
+/** Host settings the cutover verb does not carry, saved like any setting (the host follows the saved value): legacy read
+ * `auto_update` as on unless it was "off". */
+const HOST_CARRIED: Record<string, (v: unknown) => unknown> = { timezone: (v) => v, auto_update: (v) => (v === "off" ? "off" : "on") };
 /** Why each other `edge` field is not carried. */
 const EDGE_DROPPED: Record<string, string> = {
   tunnel_id: "legacy's own Cloudflare tunnel for shared apps: the new core runs a tunnel only in its cloudflare exposure, linked by the owner",
@@ -196,6 +202,11 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
   for (const m of modules) {
     counts.legacy++;
     const subject: Subject = { kind: "module", module: m.name };
+    // A local module the cutover left off stays off and is listed already, with its reason (local-modules.ts).
+    if ((await owner.pool.query("select 1 from cutover.report where workspace_id = $1 and kind = 'local_module' and ref = $2", [ws, m.name])).rowCount) {
+      dropped(counts, "local_module");
+      continue;
+    }
     const [cur] = await s.read(ws, [subject]);
     if (!cur) {
       if (m.enabled) list("module", m.name, "no module of this name in the new core: not enabled", "no_module");
@@ -217,7 +228,7 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
     if (legacyKey === "edge") continue;
     const key = SETTING_RENAMES[legacyKey] ?? legacyKey;
     counts.legacy++;
-    if (HOST_KEYS.some((h) => h === key)) {
+    if (HOST_KEYS.some((h) => h === key) && !(key in HOST_CARRIED)) {
       list("setting", key, "a host setting: the cutover verb carries the host's own configuration", "host");
       continue;
     }
@@ -225,7 +236,10 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
       list("setting", key, "no module declares this setting in the new core: not carried", "unknown_key");
       continue;
     }
-    const r = await saveIfDiffers(ctx, { kind: "setting", key }, value);
+    // Lists under a pattern hold text; legacy installs stored unquoted numeric chat ids there.
+    const was = HOST_CARRIED[key]?.(value) ?? value;
+    const carried = catalog.decl(key)?.decl.pattern !== undefined && Array.isArray(was) ? was.map((x) => (Number.isInteger(x) ? BigInt(x).toString() : x)) : was;
+    const r = await saveIfDiffers(ctx, { kind: "setting", key }, carried);
     if (r === "saved") counts.imported++;
     else if (typeof r === "object" && "refused" in r) list("setting", key, r.refused, "refused");
   }
@@ -271,6 +285,30 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
   await owner.tx(async (tx) => {
     for (const i of issues) await listed(tx, ws, "final", i);
   });
+  return counts;
+}
+
+// ---- models
+
+/**
+ * The tail step after the credentials: legacy's model step state (kernel/provider.json). The chosen provider and its per-role picks
+ * are the owner's, carried as the `model_provider` and `model_picks` settings once the provider's sign-in is carried (the new core
+ * refuses a provider that isn't connected); the sign-in's probe, privacy acknowledgement and pauses are the new core's own.
+ */
+export async function modelsTail(ctx: StepCtx): Promise<Counts> {
+  const counts = empty();
+  const provider = readJson(join(ctx.src.root, PROVIDER_STATE), ProviderState);
+  if (!provider) return counts;
+  for (const [key, value] of [["model_picks", provider.picks], ["model_provider", provider.provider]] as const) {
+    counts.legacy++;
+    const r = await saveIfDiffers(ctx, { kind: "setting", key }, value);
+    if (r === "saved" || r === "same") counts.imported++;
+    else {
+      const why = "refused" in r ? r.refused : "the core declares no such setting";
+      await ctx.owner.tx((tx) => listed(tx, ctx.ws, "tail", { kind: "setting", ref: key, why: `${why}; choose it again in Settings → Models` }));
+      dropped(counts, "refused");
+    }
+  }
   return counts;
 }
 
@@ -399,7 +437,19 @@ export async function schedulesFinal(ctx: StepCtx): Promise<Counts> {
     const routineKey = legacy.routine_keys[r.id];
     if (!routineKey) continue;
     counts.legacy++;
-    const sched = await owner.tx(async (tx) => (await tx.query("select id, cron, tz from core.schedules where workspace_id = $1 and key = $2", [ws, routineKey])).rows[0]);
+    // Legacy compiled an agent's `heartbeat` as `heartbeat-<agent>`; the new core declares it as `<module>.<agent>-check-in`.
+    const heartbeat = /(?:^|\.)heartbeat-([a-z0-9][a-z0-9_-]*)$/.exec(routineKey)?.[1];
+    const sched = await owner.tx(async (tx) => {
+      const exact = (await tx.query("select id, cron, tz from core.schedules where workspace_id = $1 and key = $2", [ws, routineKey])).rows[0];
+      if (exact || !heartbeat) return exact;
+      // The one check-in of that agent (an agent key holds no regex character but - and _, which are literal here).
+      const found = await tx.query(
+        `select s.id, s.cron, s.tz from core.schedules s join core.agents a on a.workspace_id = s.workspace_id and a.id = s.agent_id
+          where s.workspace_id = $1 and a.key = $2 and s.key ~ ('^[a-z0-9_-]+\\.' || $2 || '-check-in$')`,
+        [ws, heartbeat],
+      );
+      return found.rows.length === 1 ? found.rows[0] : undefined;
+    });
     if (!sched) {
       dropped(counts, "no_schedule");
       issues.push({ kind: "schedule", ref: routineKey, why: "no schedule of this key in the new core: not carried" });

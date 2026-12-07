@@ -9,7 +9,7 @@ export const signinHost = (ip: string) => `0-signin.${dashes(ip)}.sslip.io`;
 export const KERNEL = "kernel:3000";
 // The apps gate is its own official container: app and door hosts, the loopback 3130 and the certificate question go to it.
 export const GATE = "gate:3130";
-export const CLOUDFLARE_PORT = 8080;
+const CLOUDFLARE_PORT = 8080;
 
 // A DNS name: dot-separated labels of 1 to 63 letters, digits and inner hyphens, 253 characters at most.
 const isHostname = (h: string) => h.length <= 253 && h.split(".").every((l) => /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(l));

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { effectKey, handler, isEngineControl, waitName, type Handler, type StepCtx } from "../engine/index.ts";
-import { Actor, AgentId, AttemptId, Authority, Input, TaskId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
+import { Actor, AgentId, askForm, AttemptId, type AttemptRef, Authority, errText, Input, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import { admit, holds, lowest, PolicyRefused, type ModelAttempt, type ModelStep } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { plan, type Priority } from "./board.ts";
@@ -78,7 +78,7 @@ export type AttemptCtx = {
 // `reply` is posted once by finish, and reaches an agent requester as `child.done`; `close` closes the attempt's own task
 // at finish, the only point where that cannot refuse its own outcome.
 export type AttemptBody = (a: AttemptCtx) => Promise<{ reply?: string; close?: "done" | "cancelled" }>;
-export type AttemptDeps = WorkDeps & {
+type AttemptDeps = WorkDeps & {
   store: Store;
   mint(attempt: AttemptId, fence: number): string;
   replyExpiryMs?: number;
@@ -373,7 +373,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
                 if (claim.fresh) {
                   const asked = await comment(w, i.task, { body: question, by: actor });
                   const body = { kind: "child.needs", child: i.task, number: await numberOf(w, i.task), question };
-                  const requester = await tellRequester(w, i.task, { key: wait, item: i.item, title: `Answer a question: ${question.slice(0, 80)}`, body, notice: { kind: "decision", text: question.slice(0, 4000) }, by: actor, authority: ref.authority, noticeDirectOwner: false });
+                  const requester = await tellRequester(w, i.task, { key: wait, item: i.item, title: `Answer a question: ${question.slice(0, 80)}`, body, notice: askNotice(question, wait), by: actor, authority: ref.authority, noticeDirectOwner: false });
                   rec = { requester, expiresAt: new Date(w.now().getTime() + replyExpiryMs).toISOString() };
                   await recordEffect(w, k.key, asked, rec);
                 } else rec = AskRecord.parse(claim.result);
@@ -445,7 +445,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
         if (err instanceof Stale || (err instanceof PolicyRefused && err.code === "stale_authority")) return tx(async (w) => ((await superseded(w, ref)) ? { kind: "refused", code: "superseded", why: "fenced" } : end(w, ref, { state: "refused", why: "stale_authority", actor })));
         // A6 only after the engine's last retry: nothing retries silently, and a failed item waits for input or retry.
         if (!ctx.final) throw err;
-        return tx((w) => end(w, ref, { state: "failed", why: err instanceof Error ? err.message : String(err), actor }));
+        return tx((w) => end(w, ref, { state: "failed", why: errText(err), actor }));
       }
     },
   });
@@ -502,12 +502,20 @@ const NOTICE_MAX = 4_000;
 // An agent's answer on its own chat goes back to the channel the owner asked on: when the owner's last word to this run
 // (an answer to its `ask`, else the last of the inputs it answers, frozen with its item so a retry answers the same) came in
 // through a channel (an attested connection), the answer is a `reply` notice to that connection's channel first, sent at
-// once. A chat the owner keeps on the Board stays there. One notice per run.
+// once (a run no word of theirs started answers where they last wrote there). A chat the owner keeps on the Board stays there.
+// One notice per run.
 const ownerWord = (a: Actor) => a.kind === "user" || (a.kind === "connector" && a.attestedOwner === true);
 async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: string; origKey: string }, inputs: Input[], reply: string, actor: Actor) {
   const answered = await w.tx.query("select payload->'sender' as sender from core.wait_results where workspace_id = $1 and starts_with(wait, $2 || ':reply:') and payload ? 'sender' order by at desc limit 1", [w.ws, r.origKey]);
   const answer = Actor.safeParse(answered.rows[0]?.sender);
-  const asked = answer.success && ownerWord(answer.data) ? answer.data : inputs.findLast((n) => n.authority === "owner" && ownerWord(n.sender))?.sender;
+  // A run the owner's word did not start (their reminder, a wait's answer) answers where they last wrote on this chat.
+  const last = async () => {
+    const { rows } = await w.tx.query(`select author from core.comments where workspace_id = $1 and task_id = $2 and kind = 'comment' and authority = 'owner'
+         and (author->>'kind' = 'user' or (author->>'kind' = 'connector' and author->>'attestedOwner' = 'true')) order by at desc, id desc limit 1`, [w.ws, r.task]);
+    const a = Actor.safeParse(rows[0]?.author);
+    return a.success && ownerWord(a.data) ? a.data : undefined;
+  };
+  const asked = answer.success && ownerWord(answer.data) ? answer.data : (inputs.findLast((n) => n.authority === "owner" && ownerWord(n.sender))?.sender ?? (await last()));
   if (asked?.kind !== "connector") return;
   const { rows } = await w.tx.query(
     "select t.number from core.tasks t join core.agents a on a.workspace_id = t.workspace_id and a.chat_task = t.id where t.workspace_id = $1 and t.id = $2 and a.id = $3",
@@ -523,4 +531,19 @@ async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: 
   const key = `chat.reply:${r.attempt}`;
   // Its own dedupe key: two turns answering the same words both reach the owner.
   await recordNotice(w.tx, w.ws, { source: "core", key, actor, task: r.task, notice: { kind: "reply", text, dedupe_key: key, via: asked.connection } });
+}
+
+// The notice an ask sends the owner: its words and the form's question (the Board's form marker never goes out) and, when it is
+// one question with options, those options (a channel offers them as one-tap answers; the numbered list carries them as words).
+// A form of several questions goes as their words, answered on the Board or in the owner's own words.
+function askNotice(question: string, wait: string): { kind: "decision"; text: string; dedupe_key: string; questions?: string[] } {
+  const form = askForm(question);
+  const asked = form.questions.filter((q) => q.question !== form.text);
+  const whole = [form.text, ...(asked.length === 1 ? [asked[0]?.question ?? ""] : asked.map((q, i) => `${i + 1}. ${q.question}`))].filter(Boolean).join("\n\n") || "(a question)";
+  const text = whole.slice(0, 4000);
+  const one = form.questions.length === 1 ? form.questions[0] : undefined;
+  const options = one && !one.multi ? one.options.map((o) => o.trim().slice(0, 200)).filter(Boolean) : [];
+  // Options only beside the whole question: a clipped one is answered where it is read whole.
+  // Its own wait is its sameness: the same words asked again with other choices are a new question, never the queue's repeat.
+  return { kind: "decision", text, dedupe_key: wait.slice(0, 200), ...(options.length && whole.length === text.length ? { questions: options } : {}) };
 }

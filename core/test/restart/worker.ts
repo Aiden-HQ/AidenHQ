@@ -1,7 +1,7 @@
 import pg from "pg";
 import { z } from "zod";
 import { loadConfig } from "../../src/config/index.ts";
-import { pingParent } from "../../src/engine/index.ts";
+import { pingParent } from "../../src/proc/index.ts";
 import { UserId, WorkspaceId } from "../../src/kinds/index.ts";
 import { adapterClient, fileVault } from "../../src/modhost/index.ts";
 import { startCore } from "../../src/runtime/index.ts";

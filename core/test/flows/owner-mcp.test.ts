@@ -1,14 +1,18 @@
 import { afterEach, expect, test } from "bun:test";
 import { boardHttp } from "../board-http.ts";
 import { createHash, randomBytes } from "node:crypto";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { z } from "zod";
 import type { Store } from "../../src/store/index.ts";
-import { appsOwnerTools, boardRoutes, indexTask, isRaw, isRefusal, OWNER_TOOLS, ownerMcp, ownerTool, pushRoutes, refusalBody, statusOf, type BoardPorts, type McpPorts, type Route } from "../../src/board/index.ts";
-import { TaskId, type UserId } from "../../src/kinds/index.ts";
+import { appsOwnerTools, boardRoutes, buildKit, indexTask, isRaw, isRefusal, OWNER_TOOLS, ownerMcp, ownerTool, pushRoutes, refusalBody, statusOf, type BoardPorts, type McpPorts, type RawRoute, type Route } from "../../src/board/index.ts";
+import { refuse, TaskId, type UserId } from "../../src/kinds/index.ts";
+import { KIT_KINDS, kitFiles } from "../../src/modhost/index.ts";
 import { createTask, type AttemptCtx } from "../../src/work/index.ts";
-import type { Executor, ReviewHook } from "../../src/writes/index.ts";
+import type { Executor, ReviewHook, ToolResult } from "../../src/writes/index.ts";
 import { world } from "../fixture.ts";
 import { until } from "../until.ts";
 import { channelChat } from "../chat-fixture.ts";
@@ -26,7 +30,7 @@ afterEach(async () => {
   for (const c of cleanups.splice(0).reverse()) await c();
 });
 
-type Setup = { ports?: McpPorts; board?: BoardPorts; executor?: Executor; review?: ReviewHook; routes?: (r: Route[], store: Store) => Route[]; register?: (mcp: ReturnType<typeof ownerMcp>) => void };
+type Setup = { ports?: McpPorts; board?: BoardPorts; executor?: Executor; review?: ReviewHook; routes?: (r: Route[], store: Store) => Route[]; register?: (mcp: ReturnType<typeof ownerMcp>) => void | RawRoute[] };
 
 // A running core with the Board's routes and the owner MCP on one real listener, and an owner who signs in for real.
 async function setup(o: Setup = {}) {
@@ -43,8 +47,8 @@ async function setup(o: Setup = {}) {
   const routes = o.routes ? [...built.filter(isRaw), ...o.routes(built.filter((r): r is Route => !isRaw(r)), w.core.store)] : built;
   let base = "";
   const mcp = ownerMcp({ store: w.core.store, routes, settings: w.core.settings, origin: () => base, ...(o.ports ? { ports: o.ports } : {}) });
-  o.register?.(mcp);
-  const http = boardHttp({ store: w.core.store, identity: w.core.identity, writes: w.core.writes, ws: w.ws, settingOf: (ws, k) => w.core.view.get(ws, k), login: (tx, ws) => w.core.settings.login(tx, ws), secret: vault, routes: [...routes, ...mcp.routes], listen: { port: 0, hostname: "127.0.0.1" } });
+  const extra = o.register?.(mcp) ?? [];
+  const http = boardHttp({ store: w.core.store, identity: w.core.identity, writes: w.core.writes, ws: w.ws, settingOf: (ws, k) => w.core.view.get(ws, k), login: (tx, ws) => w.core.settings.login(tx, ws), secret: vault, routes: [...routes, ...mcp.routes, ...extra], listen: { port: 0, hostname: "127.0.0.1" } });
   cleanups.push(async () => http.stop());
   base = http.url;
   const at = (path: string, init: RequestInit = {}) => fetch(`${base}${path}`, { redirect: "manual", ...init });
@@ -561,6 +565,28 @@ test("apps lists the apps and the builds through the apps page's app_list, as th
   expect((await odd.tool("apps")).isError).toBe(true);
 });
 
+test("source_sample and app_build_update reach the apps platform's own tools as the owner: a read, and a write with a fresh key each", async () => {
+  const calls: { user: string; tool: string; args: Record<string, unknown>; key?: string }[] = [];
+  let answer: ToolResult = { kind: "ok", result: { view: "src_github.issues", columns: ["n"], rows: [[1]], truncated: false } };
+  const tool = async (_ws: unknown, user: string, c: { tool: string; args: Record<string, unknown>; key?: string }) => (calls.push({ user, ...c }), answer);
+  const x = await setup({ register: (m) => appsOwnerTools({ dir: () => APPS_DIR, tool }).forEach((t) => m.registerOwnerTool(t)) });
+  const r = await x.tool("source_sample", { source: "github", view: "issues" });
+  expect(r.content[0]?.text).toContain("1 rows of src_github.issues.");
+  expect(calls[0]).toEqual({ user: x.user, tool: "source_sample", args: { source: "github", view: "issues" } });
+  expect((await x.tool("source_sample", { view: "issues" })).structuredContent).toMatchObject({ code: "invalid_input" });
+  answer = { kind: "ok", result: { name: "tracker", stage: "plan", builder: "claude" } };
+  expect((await x.tool("app_build_update", { name: "tracker", title: "Tracker", task: "WOR-1" })).content[0]?.text).toContain("Recorded tracker at stage plan.");
+  await x.tool("app_build_update", { name: "tracker", stage: "build" });
+  const writes = calls.filter((c) => c.tool === "app_build_update");
+  expect(writes.map((c) => c.args)).toEqual([{ name: "tracker", title: "Tracker", task: "WOR-1" }, { name: "tracker", stage: "build" }]);
+  expect(new Set(writes.map((c) => c.key)).size).toBe(2);
+  // The module's own refusal comes back as one.
+  answer = { kind: "ok", result: { ok: false, error: "tracker is already being built by the fleet: one builder per app" } };
+  expect((await x.tool("app_build_update", { name: "tracker", stage: "live" })).structuredContent).toMatchObject({ code: "invalid_input", why: expect.stringContaining("one builder per app") });
+  const bare = await setup({ register: (m) => appsOwnerTools({ dir: () => APPS_DIR }).forEach((t) => m.registerOwnerTool(t)) });
+  expect((await bare.tool("source_sample", {})).structuredContent).toMatchObject({ code: "not_wired" });
+});
+
 test("build_guide serves the product's files in pages, then the instance's facts, with the base bare", async () => {
   const base = "a".repeat(40);
   const x = await setup({ routes: pageTools(apps), register: (m) => appsOwnerTools({ dir: () => APPS_DIR, base: async () => base }).forEach((t) => m.registerOwnerTool(t)) });
@@ -607,4 +633,146 @@ test("build_guide serves the product's files in pages, then the instance's facts
   // Without the apps platform the guide is not available.
   const bare = await setup({ register: (m) => appsOwnerTools({ dir: () => undefined }).forEach((t) => m.registerOwnerTool(t)) });
   expect((await bare.tool("build_guide", { kind: "app" })).structuredContent).toMatchObject({ code: "not_wired" });
+});
+
+// build_kit: the kit as files over one-time addresses, the built folder back, and propose_module on what was sent.
+const BOUNDS = { files: 200, file: 400_000, total: 800_000, isText: (s: string) => !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(s) };
+const HUB = new URL("../../modules/library-hub", import.meta.url).pathname;
+type Proposed = { name: string; base: string; files: Record<string, string>; plan: string };
+function kitTools(o: { existing?: Record<string, { path: string; data?: Buffer }[]>; owner?: () => boolean; proposed?: Proposed[]; propose?: () => ReturnType<typeof refuse> | undefined; notActivated?: string } = {}) {
+  const k = buildKit({
+    kit: (kind, name) => {
+      const known = KIT_KINDS.find((x) => x === kind);
+      return known ? kitFiles(HUB, known, name) : { refused: "no such kit" };
+    },
+    kinds: KIT_KINDS,
+    bounds: BOUNDS,
+    existing: async (name) => {
+      const files = o.existing?.[name];
+      return files ? { base: "c".repeat(40), files } : refuse("no_module", `no local module ${name}`);
+    },
+    propose: async (_ws, _user, p) => (o.proposed?.push(p), o.propose?.() ?? { commit: "d".repeat(40), ...(o.notActivated ? { notActivated: o.notActivated } : {}) }),
+    stillOwner: async () => o.owner?.() ?? true,
+  });
+  return (m: ReturnType<typeof ownerMcp>) => (k.tools.forEach((t) => m.registerOwnerTool(t)), k.routes);
+}
+const sh = async (cmd: string) => {
+  const p = Bun.spawn(["sh", "-c", cmd], { stdout: "pipe", stderr: "pipe" });
+  const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
+  return { code: await p.exited, out, err };
+};
+// The two commands the answer prints, run as the owner's Claude runs them.
+const commands = (text: string, folder: string) => {
+  const dl = /Download them once, within 15 minutes: (.+?) Send the built folder/.exec(text)?.[1] ?? "";
+  const up = /within 2 hours: (.+?) It answers/.exec(text)?.[1] ?? "";
+  return { dl: dl.replaceAll("<folder>", folder), up: up.replaceAll("<folder>", folder) };
+};
+const tree = (root: string, rel = ""): string[] => readdirSync(join(root, rel), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? tree(root, join(rel, e.name)) : [join(rel, e.name)])).sort();
+
+test("build_kit hands a new module's kit down, takes the edited folder back and proposes it", async () => {
+  const proposed: Proposed[] = [];
+  const x = await setup({ register: kitTools({ proposed }) });
+  const r = await x.tool("build_kit", { kind: "feature", name: "my-notes" });
+  expect(r.isError ?? false).toBe(false);
+  // The addresses are the kernel's own: bare in the data, on the board's own origin.
+  const sc = r.structuredContent ?? {};
+  expect(String(sc.download)).toMatch(new RegExp(`^${x.base}/mcp/files/[A-Za-z0-9_-]{43}$`));
+  expect(String(sc.upload)).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp\/files\/[A-Za-z0-9_-]{43}$/);
+  const folder = mkdtempSync(join(tmpdir(), "ahq-kit-dl-"));
+  const cmd = commands(r.content[0]?.text ?? "", folder);
+  expect((await sh(cmd.dl)).code).toBe(0);
+  expect(tree(folder)).toContain("module/manifest.yaml");
+  expect(z.object({ name: z.string() }).loose().parse(Bun.YAML.parse(readFileSync(join(folder, "module/manifest.yaml"), "utf8"))).name).toBe("my-notes");
+  expect(tree(folder)).toContain("module/skills/my-notes-howto/SKILL.md");
+  // A download is once only.
+  expect((await fetch(String(sc.download))).status).toBe(404);
+  // The owner's Claude edits it and sends the folder back.
+  writeFileSync(join(folder, "module/skills/my-notes-howto/SKILL.md"), "# edited\n");
+  const sent = await sh(cmd.up);
+  expect(sent.code).toBe(0);
+  const answer = z.object({ upload: z.string(), files: z.number() }).parse(JSON.parse(sent.out));
+  expect(answer.files).toBe(tree(folder).length);
+  expect((await sh(cmd.up)).code).not.toBe(0);
+  const base = "a".repeat(40);
+  const ok = await x.tool("propose_module", { name: "my-notes", base, upload: answer.upload, plan: "A notes module." });
+  expect(ok.isError ?? false).toBe(false);
+  expect(proposed).toHaveLength(1);
+  expect(proposed[0]?.base).toBe(base);
+  expect(Object.keys(proposed[0]?.files ?? {}).sort()).toEqual(tree(folder).map((f) => f.slice("module/".length)));
+  expect(proposed[0]?.files["skills/my-notes-howto/SKILL.md"]).toBe("# edited\n");
+  // The held upload is retried by the same id (a lost answer), and an unknown id is refused.
+  expect((await x.tool("propose_module", { name: "my-notes", base, upload: answer.upload, plan: "A notes module." })).isError ?? false).toBe(false);
+  const missing = await x.tool("propose_module", { name: "my-notes", base, upload: "nope", plan: "p" });
+  expect(missing.isError).toBe(true);
+  expect(missing.structuredContent?.code).toBe("no_upload");
+});
+
+test("build_kit refuses what has no kit, and an address serves no browser page, a stray folder or a stale owner", async () => {
+  let owner = true;
+  const x = await setup({ register: kitTools({ owner: () => owner, propose: () => refuse("base_moved", "the instance moved") }) });
+  expect((await x.tool("build_kit", {})).isError).toBe(true);
+  const app = await x.tool("build_kit", { kind: "app", name: "tracker" });
+  expect([app.isError, app.structuredContent?.code]).toEqual([true, "no_kit"]);
+  expect((await x.tool("build_kit", { module: "nope" })).structuredContent?.code).toBe("no_module");
+  const r = await x.tool("build_kit", { kind: "agent", name: "digest-bot" });
+  const sc = r.structuredContent ?? {};
+  // A browser page carries an Origin: only a client outside it moves a folder.
+  expect((await fetch(String(sc.download), { headers: { origin: "https://evil.example" } })).status).toBe(403);
+  expect((await fetch(`${x.base}/mcp/files/${"A".repeat(43)}`)).status).toBe(404);
+  // An upload holds module/ only.
+  const stray = mkdtempSync(join(tmpdir(), "ahq-kit-up-"));
+  mkdirSync(join(stray, "other"));
+  writeFileSync(join(stray, "other/x.txt"), "x");
+  const put = await sh(`tar -czf - -C ${stray} other | curl -sS -w ' %{http_code}' -T - ${String(sc.upload)}`);
+  expect(put.out).toContain("module/ only");
+  expect(put.out.endsWith(" 422")).toBe(true);
+  // A binary file or a refusal from the proposal comes back as the reason, and an owner no longer the owner moves nothing.
+  const again = await x.tool("build_kit", { kind: "recipe", name: "digest" });
+  const folder = mkdtempSync(join(tmpdir(), "ahq-kit-dl-"));
+  const cmd = commands(again.content[0]?.text ?? "", folder);
+  await sh(cmd.dl);
+  writeFileSync(join(folder, "module/blob.bin"), Buffer.from([0, 159, 146, 150]));
+  const bin = JSON.parse((await sh(cmd.up)).out);
+  const refused = await x.tool("propose_module", { name: "digest", base: "b".repeat(40), upload: bin.upload, plan: "p" });
+  expect([refused.isError, refused.structuredContent?.code]).toEqual([true, "bad_proposal"]);
+  rmSync(join(folder, "module/blob.bin"));
+  const fresh = await x.tool("build_kit", { kind: "recipe", name: "digest" });
+  const c2 = commands(fresh.content[0]?.text ?? "", folder);
+  const sent = JSON.parse((await sh(c2.up)).out);
+  const moved = await x.tool("propose_module", { name: "digest", base: "b".repeat(40), upload: sent.upload, plan: "p" });
+  expect([moved.isError, moved.structuredContent?.code]).toEqual([true, "base_moved"]);
+  const last = await x.tool("build_kit", { kind: "recipe", name: "digest" });
+  owner = false;
+  expect((await fetch(String(last.structuredContent?.download))).status).toBe(404);
+});
+
+test("build_kit with a module hands down the instance's files at its commit, leaving out its plan", async () => {
+  const files = Object.entries({ "manifest.yaml": "protocol: 2\nname: mine\ntitle: M\ndescription: D.\n", "PLAN.md": "plan", "src/main.ts": "x", "agents/bot/AGENTS.md": "bot" }).map(([path, text]) => ({ path, data: Buffer.from(text) }));
+  const x = await setup({ register: kitTools({ existing: { mine: files, huge: [{ path: "manifest.yaml" }, { path: "src/big.js" }], bundled: [{ path: "dist/app.js" }, { path: "manifest.yaml", data: Buffer.from("m") }], keyed: [{ path: ".env", data: Buffer.from("S=1") }, { path: "manifest.yaml", data: Buffer.from("m") }], binary: [{ path: "logo.png", data: Buffer.from([0, 159, 146, 150]) }], many: Array.from({ length: 201 }, (_, i) => ({ path: `f${i}.md`, data: Buffer.from("x") })) }, notActivated: "pinning is off" }) });
+  // A file too large to read, or one a folder never carries (the proposal would delete it), refuses the download.
+  expect((await x.tool("build_kit", { module: "huge" })).structuredContent?.code).toBe("too_large");
+  expect((await x.tool("build_kit", { module: "bundled" })).structuredContent?.code).toBe("not_movable");
+  expect((await x.tool("build_kit", { module: "keyed" })).structuredContent?.code).toBe("not_movable");
+  // What the proposal would refuse on the way back (binary, more files than it carries) refuses the download too.
+  expect((await x.tool("build_kit", { module: "binary" })).structuredContent?.code).toBe("not_movable");
+  expect((await x.tool("build_kit", { module: "many" })).structuredContent?.code).toBe("too_large");
+  const r = await x.tool("build_kit", { module: "mine" });
+  expect(r.isError ?? false).toBe(false);
+  expect(r.structuredContent?.files).toBe(3);
+  // The commit the files are from comes back bare: it is the proposal's base.
+  expect(r.structuredContent?.base).toBe("c".repeat(40));
+  const folder = mkdtempSync(join(tmpdir(), "ahq-kit-dl-"));
+  const cmd = commands(r.content[0]?.text ?? "", folder);
+  expect((await sh(cmd.dl)).code).toBe(0);
+  expect(tree(folder)).toEqual(["module/agents/bot/AGENTS.md", "module/manifest.yaml", "module/src/main.ts"]);
+  const sent = JSON.parse((await sh(cmd.up)).out);
+  // A proposal that landed but could not be activated says so, with the commit.
+  const done = await x.tool("propose_module", { name: "mine", base: "c".repeat(40), upload: sent.upload, plan: "p" });
+  expect(done.isError ?? false).toBe(false);
+  expect(done.content[0]?.text).toContain("not running yet");
+  expect(unfence(done.structuredContent)).toMatchObject({ not_activated: "pinning is off" });
+  // The reason is data, never in the kernel's own sentence.
+  expect(done.content[0]?.text?.split("\n")[0]).not.toContain("pinning is off");
+  expect(done.structuredContent?.commit).toBe("d".repeat(40));
+  expect((await x.tool("build_kit", { module: "gone" })).structuredContent?.code).toBe("no_module");
 });

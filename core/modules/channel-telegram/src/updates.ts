@@ -3,13 +3,13 @@
 // a message in the owner's paired private chat becomes a `message` event from the owner. Nothing else is kept.
 import type { HostApi, Item, SourceDecl } from "@aidenhq/core-sdk";
 import { mediaOf, type Media } from "./media.ts";
+import { isMap } from "@aidenhq/core-sdk";
 
 const CONNECTION = "telegram_bot";
 const POLL_S = 25;
 
 export const DECL: SourceDecl = { name: CONNECTION, tables: [], cursor: "token", historyDays: 0, everyMs: 0 };
 
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown): string => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
 
 // What listen reaches of the host: its call's signal, the kernel's fetch and `sources.push`.
@@ -23,13 +23,14 @@ export async function listen(input: unknown, ctx: ListenHost): Promise<void> {
   // a restart is the same event id, which the log keeps once.
   let confirm: string | undefined;
   while (!ctx.call.signal.aborted) {
-    const url = `https://api.telegram.org/bot<token>/getUpdates?timeout=${POLL_S}${confirm ? `&offset=${confirm}` : ""}&allowed_updates=${encodeURIComponent('["message"]')}`;
+    const url = `https://api.telegram.org/bot<token>/getUpdates?timeout=${POLL_S}${confirm ? `&offset=${confirm}` : ""}&allowed_updates=${encodeURIComponent('["message","callback_query"]')}`;
     const res = await ctx.http.fetch({ url, credential: true });
     const body: unknown = JSON.parse(res.body);
     if (!isMap(body) || body.ok !== true || !Array.isArray(body.result)) throw new Error(`getUpdates answered ${res.status}: ${res.body.slice(0, 200)}`);
     confirm = undefined;
     for (const update of body.result) {
       if (!isMap(update) || typeof update.update_id !== "number") continue;
+      await ackTap(ctx, update);
       // A file or voice note in the owner's chat is fetched here, before the update is pushed: the mapping only names it.
       const media = await ownerMedia(ctx, update);
       // A refused push ends the lease before anything past it is confirmed.
@@ -38,6 +39,19 @@ export async function listen(input: unknown, ctx: ListenHost): Promise<void> {
       confirm = String(update.update_id + 1);
     }
   }
+}
+
+// A press on a button of the owner's own chat is acknowledged (Telegram shows a spinner on the button until it is): the bare
+// `answerCallbackQuery` carries only the press's id and sends no text to anyone. A press from anywhere else is left alone.
+async function ackTap(ctx: ListenHost, update: Record<string, unknown>): Promise<void> {
+  const cb = isMap(update.callback_query) ? update.callback_query : undefined;
+  const msg = cb && isMap(cb.message) ? cb.message : undefined;
+  const chat = msg && isMap(msg.chat) ? msg.chat : {};
+  if (!cb || !/^[0-9A-Za-z_-]{1,64}$/.test(str(cb.id)) || chat.type !== "private") return;
+  const owner = await ctx.host("pairing.owner", { connection: CONNECTION });
+  if (!isMap(owner) || owner.identity !== str(chat.id)) return;
+  // A failed ack only leaves the spinner: the press itself is recorded by the push that follows.
+  await ctx.http.fetch({ url: `https://api.telegram.org/bot<token>/answerCallbackQuery?callback_query_id=${encodeURIComponent(str(cb.id))}`, credential: true }).catch(() => undefined);
 }
 
 // A message's file or voice note, only from the owner's paired private chat (a stranger's never fetches anything).
@@ -68,12 +82,33 @@ function origin(f: Record<string, unknown>): string {
   return typeof f.date === "number" ? `${who}, ${new Date(f.date * 1000).toISOString()}` : who;
 }
 
+// A press on one of the bot's buttons in the owner's paired private chat, as an event from the owner: the data it carries, the
+// text of the message it sat under (a decision's tap names it) and, for an option, the label shown and the task its notice was about.
+async function tap(o: { cb: Record<string, unknown>; updateId: string; account: string; position: string }, ctx: HostApi): Promise<{ account: string; scope: string; items: Item[]; position: string }> {
+  const { cb, updateId, account, position } = o;
+  const msg = isMap(cb.message) ? cb.message : {};
+  const chat = isMap(msg.chat) ? msg.chat : {};
+  const chatId = str(chat.id);
+  const none = { account, scope: chatId || "bot", items: [], position };
+  const data = str(cb.data);
+  const owner = await ctx.host("pairing.owner", { connection: CONNECTION });
+  if (chat.type !== "private" || !chatId || !data || !isMap(owner) || owner.identity !== chatId || !isMap(cb.from) || str(cb.from.id) !== chatId) return none;
+  const markup = isMap(msg.reply_markup) && Array.isArray(msg.reply_markup.inline_keyboard) ? msg.reply_markup.inline_keyboard : [];
+  const label = markup.flat().filter(isMap).find((b) => b.callback_data === data)?.text;
+  const option = /^o:\d$/.test(data);
+  const answered = option ? await ctx.host("notices.answered", { connection: CONNECTION, exact: true, match: { "/result/message_id": str(msg.message_id), "/result/chat/id": chatId } }) : undefined;
+  const reply = isMap(answered) && typeof answered.task === "string" ? { task: answered.task, ...(typeof answered.wait === "string" ? { wait: answered.wait } : {}) } : undefined;
+  const at = new Date().toISOString();
+  return { account, scope: chatId, position, items: [{ at, events: [{ id: `callback:${updateId}`, kind: "callback", resource: chatId, author: chatId, text: data, from_owner: true, data: { callback: data, shown: str(msg.text), ...(typeof label === "string" ? { label } : {}), ...(reply ? { reply_to: reply } : {}) } }] }] };
+}
+
 export async function webhook(input: unknown, ctx: HostApi): Promise<{ account: string; scope: string; items: Item[]; position: string }> {
   const env = isMap(input) && isMap(input.envelope) ? input.envelope : {};
   const p = isMap(env.payload) ? env.payload : {};
   const u = isMap(p.update) ? p.update : {};
   const account = str(p.account);
   const position = String(Number(u.update_id) + 1);
+  if (isMap(u.callback_query)) return tap({ cb: u.callback_query, updateId: str(u.update_id), account, position }, ctx);
   const msg = isMap(u.message) ? u.message : {};
   const chat = isMap(msg.chat) ? msg.chat : {};
   const chatId = str(chat.id);

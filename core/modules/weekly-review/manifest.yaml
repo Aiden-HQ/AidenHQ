@@ -31,7 +31,7 @@ routines:
     # Paused until the core can serve it: it counts the week's done tasks and open loops, and task_list has no completed-task or label read until phase 2 adds them.
     status: paused
     schedules:
-      - schedule: every Friday at 16:00
+      - schedule: "0 16 * * 5"
     description: |
       Today is {{date}}, now {{timestamp}}. Review the owner's week.
 

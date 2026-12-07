@@ -23,6 +23,8 @@ agents:
     title: "The fleet's operator: owns every fleet incident until it is resolved live, and settles agents' questions from the owner's decisions."
     description: "The fleet's operator: answers agents' questions and settles stuck work from the owner's standing decisions, owns each incident and alert until it is resolved live, pauses looping routines, gives every interruption that reached the owner a disposition, reviews other agents' outcomes, keeps the notes, the people directory and the agents' memory consistent, and routes the security agent's fix tasks."
     reports_to: chief-of-staff
+    # It reads every agent's private data and untrusted text (notes, task text, handbooks) and needs nothing from the web.
+    web_search: disabled
     skills:
       - fleet-steward.agent-review
       - fleet-steward.fleet-check

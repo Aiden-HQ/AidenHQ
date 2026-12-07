@@ -98,6 +98,7 @@ export function fakeHost(log: string[], o: { installed?: number; digest?: string
     dbBytes: async () => (rec("dbBytes"), 1e9),
     missingImageBytes: async () => (rec("missingImageBytes"), 2e9),
     prune: async () => rec("prune"),
+    capBuildCache: async () => rec("capBuildCache"),
     selfDigest: async () => (rec("selfDigest"), host.digest),
     selfReplace: async () => rec("selfReplace"),
   };

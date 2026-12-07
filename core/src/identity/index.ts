@@ -10,7 +10,7 @@ export { capTokens };
 
 export type Session = { user: UserId; workspace: WorkspaceId; role: "owner" | "member" };
 // A request's session with the Board session's own id (auth.session), which what it hands out (an app session) lives and dies with.
-export type BoardSession = Session & { id: string };
+type BoardSession = Session & { id: string };
 export type Identity = ReturnType<typeof createIdentity>;
 type SignInBody = { email: string; password: string } & ({ totp: string } | { backupCode: string });
 
@@ -490,4 +490,4 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
     readSandboxToken: (token: string): { id: SandboxId; gen: number } | undefined => boxes.read(token),
   };
 }
-export { cookieValue, createOidc, type OidcRefusal, type OidcSettings } from "./oidc.ts";
+export { cookieValue, createOidc, type OidcSettings } from "./oidc.ts";
