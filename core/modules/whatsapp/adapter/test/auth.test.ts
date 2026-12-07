@@ -92,3 +92,26 @@ test("a client that cannot say who it is names no account, whatever the store he
   expect(w.auth.me()).toBeUndefined();
   expect(w.auth.status().state).toBe("ok");
 });
+
+test("a link is pending, not failed, between WhatsApp pairing and the account being read", async () => {
+  let release: (v: unknown) => void = () => undefined;
+  const w = world({ me: () => new Promise((r) => (release = r)) });
+  await w.auth.deviceStart().catch(() => undefined);
+  void w.wa.emit({ event: "paired", data: {} });
+  expect(w.auth.deviceState()).toEqual({ state: "pending" });
+  release(ME);
+  await new Promise((r) => setImmediate(r));
+  expect(w.auth.deviceState()).toEqual({ state: "ok" });
+});
+
+test("a failed logout keeps the session and says so; the next disconnect can try again", async () => {
+  let fail = true;
+  const w = world({ pair_qr: () => queueMicrotask(() => void w.wa.emit({ event: "qr", data: { code: "2@q" } })), logout: () => { if (fail) throw new Error("offline"); return {}; } });
+  await w.auth.deviceStart();
+  await w.wa.emit({ event: "paired", data: {} });
+  await expect(w.auth.disconnect()).rejects.toMatchObject({ message: expect.stringContaining("try again") });
+  expect(w.auth.wa()).toBeDefined();
+  fail = false;
+  await w.auth.disconnect();
+  expect(w.exits).toEqual([]);
+});

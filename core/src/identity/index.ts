@@ -4,7 +4,7 @@ import { z } from "zod";
 import { refuse, UserId, WorkspaceId, type AttemptId, type Refusal, type SandboxId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { cookiesOf, makeAuth, makeOauth, type Oauth } from "./auth.ts";
-import { agentTokens, capTokens, sandboxTokens, type AgentTokenClaims, type CapClaims } from "./tokens.ts";
+import { agentTokens, capTokens, inviteTokens, sandboxTokens, type AgentTokenClaims, type CapClaims } from "./tokens.ts";
 
 export { capTokens };
 
@@ -13,6 +13,7 @@ export type Identity = ReturnType<typeof createIdentity>;
 type SignInBody = { email: string; password: string } & ({ totp: string } | { backupCode: string });
 
 const PAIR_MS = 10 * 60_000;
+const INVITE_MS = 72 * 3600_000;
 // Failed sign-ins and enrolments per email before further tries are refused unchecked, within the window.
 const TRIES = { max: 10, windowMs: 15 * 60_000 };
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -36,6 +37,7 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
   const tokens = agentTokens(secret("agent_token_key"));
   const caps = capTokens(secret("agent_token_key"));
   const boxes = sandboxTokens(secret("agent_token_key"));
+  const invites = inviteTokens(secret("agent_token_key"));
 
   const userRow = async (id: UserId) => {
     const { rows } = await store.pool.query(
@@ -188,6 +190,21 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
         if (err instanceof Error && "constraint" in err && err.constraint === "users_email_key") return refuse("email_taken", "that email already has an account");
         throw err;
       }
+    },
+
+    // A link for one address to become a member: its holder picks their own name and password, once, within three days.
+    invite(ws: WorkspaceId, email: string, now = Date.now()): { code: string; expires: string } | Refusal {
+      if (!z.email().safeParse(email).success) return refuse("invalid_email", "that is not an email address");
+      const until = now + INVITE_MS;
+      return { code: invites.mint({ workspace: ws, email: email.toLowerCase(), until }), expires: new Date(until).toISOString() };
+    },
+
+    async acceptInvite(ws: WorkspaceId, code: string, b: { name: string; password: string }, now = Date.now()): Promise<UserId | Refusal> {
+      const claim = invites.read(code);
+      if (!claim || claim.workspace !== ws || claim.until < now) return refuse("invalid_invite", "this invitation is wrong or has expired");
+      // A spent invitation is refused before any password hashing, and the hashing shares sign-in's bound.
+      if (await exists(claim.email)) return refuse("email_taken", "that email already has an account");
+      return bounded(async () => this.signUp(claim.workspace, { email: claim.email, ...b }, "member"));
     },
 
     // Starts enrolment; the first signIn with a code from this authenticator confirms it. Refused once one is confirmed.

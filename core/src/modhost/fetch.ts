@@ -8,7 +8,7 @@ import { join, posix, relative } from "node:path";
 import { z } from "zod";
 import { MarketplacePin, PIN_URL, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
-import type { PinnedDir } from "./registry.ts";
+import { treeDigest, type PinnedDir } from "./registry.ts";
 
 /** A git repository (https URL or, for the owner's own, a local absolute path), a folder in it, a commit. `owned`: the owner's settings name this repository, so the credential helper and local paths are allowed. */
 export type Where = { url: string; path: string; sha: string; owned?: boolean };
@@ -22,7 +22,7 @@ export const SHA = /^[0-9a-f]{40}$/;
 const NAME = /^[a-z][a-z0-9-]{0,62}$/;
 // A marketplace's name as `core.marketplaces` allows it.
 const MARKET = /^[a-z0-9][a-z0-9_-]{0,62}$/;
-const AGENT_KEY = /^[a-z0-9][a-z0-9-]{0,62}$/;
+export const AGENT_KEY = /^[a-z0-9][a-z0-9-]{0,62}$/;
 /** Hosts a marketplace may point a module at: https only, never a local path, never the host's credentials. */
 export const THIRD_PARTY_HOSTS: readonly string[] = ["github.com"];
 const NET_MS = 120_000;
@@ -140,15 +140,20 @@ export function marketplaceEntries(json: unknown, where: string): { name: string
 
 const cacheRepo = (url: string, f: FetchOpts) => join(f.cacheDir, "git", `${short(url)}.git`);
 
-/** The bare cache repository of `w.url`, holding `w.sha` (fetched by sha, else every branch) and checked to be that commit. */
-async function repoAt(w: Where, f: FetchOpts, deadline?: number): Promise<string> {
-  if (!SHA.test(w.sha)) throw new Error(`${w.url}: ${JSON.stringify(w.sha)} is not a 40-character sha (a ref is refused)`);
-  const repo = cacheRepo(w.url, f);
-  // A repository cut off mid-init has no HEAD: it is initialised again.
+// The bare cache repository of `url`; one cut off mid-init has no HEAD and is initialised again.
+async function bareRepo(url: string, f: FetchOpts): Promise<string> {
+  const repo = cacheRepo(url, f);
   if (!existsSync(join(repo, "HEAD"))) {
     mkdirSync(repo, { recursive: true });
     await (f.run ?? spawnRun)(["git", "init", "-q", "--bare", repo], { timeoutMs: 30_000, env: gitEnv() });
   }
+  return repo;
+}
+
+/** The bare cache repository of `w.url`, holding `w.sha` (fetched by sha, else every branch) and checked to be that commit. */
+async function repoAt(w: Where, f: FetchOpts, deadline?: number): Promise<string> {
+  if (!SHA.test(w.sha)) throw new Error(`${w.url}: ${JSON.stringify(w.sha)} is not a 40-character sha (a ref is refused)`);
+  const repo = await bareRepo(w.url, f);
   if (!(await has(f, repo, w.sha))) {
     const net = () => ({ owned: w.owned === true, timeoutMs: netMs(deadline) });
     try {
@@ -159,6 +164,25 @@ async function repoAt(w: Where, f: FetchOpts, deadline?: number): Promise<string
   }
   if (!(await has(f, repo, w.sha)) || (await git(f, repo, ["rev-parse", "--verify", `${w.sha}^{commit}`])).toString().trim() !== w.sha) throw new Error(`${w.url} has no commit ${w.sha}`);
   return repo;
+}
+
+/** A branch, tag or sha of the owner's repository as the commit it names now and that commit's date: what a marketplace is pinned at. Only the owner's own address comes here (their credential helper applies). */
+export async function resolveRef(f: FetchOpts, url: string, ref: string): Promise<{ sha: string; date: string } | Refused> {
+  try {
+    const repo = await bareRepo(url, f);
+    // Into a ref of its own: FETCH_HEAD is shared by every fetch into this cache.
+    const tmp = `refs/resolve/${randomBytes(8).toString("hex")}`;
+    try {
+      await git(f, repo, ["fetch", "-q", "--no-tags", "--no-recurse-submodules", "--", url, `${ref}:${tmp}`], { owned: true, timeoutMs: NET_MS });
+      const sha = (await git(f, repo, ["rev-parse", "--verify", `${tmp}^{commit}`])).toString().trim();
+      const date = (await git(f, repo, ["log", "-1", "--format=%cI", sha])).toString().trim();
+      return { sha, date: new Date(date).toISOString() };
+    } finally {
+      await git(f, repo, ["update-ref", "-d", tmp]).catch(() => undefined);
+    }
+  } catch (e) {
+    return { refused: message(e) };
+  }
 }
 
 /** Extracts the tree at `w` into the new folder `into`. Symlinks, submodules and any path that leaves the folder are refused before a byte is written. */
@@ -316,20 +340,21 @@ export async function browse(f: FetchOpts, marketplaces: Marketplace[], skip: Se
   return { listings, problems };
 }
 
-// A folder's identity: every file's relative path and bytes, in order; a link or special file anywhere refuses it.
+// A folder's identity (registry.ts `treeDigest`): every file's relative path and bytes; a link or special file anywhere
+// refuses it. The share export digests a local module's pinned files the same way (share.ts `pinDigest`).
 function digestOf(dir: string): string {
-  const h = createHash("sha256");
+  const files: { path: string; bytes: () => Buffer }[] = [];
   const walk = (d: string) => {
-    for (const name of readdirSync(d).sort()) {
+    for (const name of readdirSync(d)) {
       const p = join(d, name);
       const st = lstatSync(p);
       if (st.isDirectory()) walk(p);
-      else if (st.isFile()) h.update(relative(dir, p)).update("\0").update(readFileSync(p)).update("\0");
+      else if (st.isFile()) files.push({ path: relative(dir, p), bytes: () => readFileSync(p) });
       else throw new Error(`${relative(dir, p)} is not a plain file`);
     }
   };
   walk(dir);
-  return `sha256:${h.digest("hex")}`;
+  return `sha256:${treeDigest(files)}`;
 }
 
 /** The instance repository the local modules come from: the owner's own, so the credential helper applies. */
