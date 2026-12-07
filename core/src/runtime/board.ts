@@ -380,7 +380,21 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
   ];
   const mcp = ownerMcp({ store, routes, origin: () => origin, settings, ports: mcpPorts(store, m, o.library, p.appSessions, o.updates) });
   // The apps tools: their text is the apps platform's own files (its folder, wherever the loader found it), the base the instance's main.
-  for (const t of appsOwnerTools({ dir: () => m?.registry.modules.get("apps-platform")?.dir, ...(p.instanceBase ? { base: p.instanceBase } : {}) })) mcp.registerOwnerTool(t);
+  for (const t of appsOwnerTools({
+    dir: () => m?.registry.modules.get("apps-platform")?.dir,
+    ...(p.instanceBase ? { base: p.instanceBase } : {}),
+    ...(m
+      ? {
+          // Only the apps platform's own `apps` connection: another module that claims the name never gets these calls.
+          tool: async (ws, user, c) =>
+            ws !== m.registry.ws ? { kind: "refused" as const, code: "not_found", why: "no such workspace" }
+            : m.registry.ownerOf("apps")?.name !== "apps-platform" ? { kind: "refused" as const, code: "not_wired", why: "the apps platform is not running" }
+            : c.key ? p.writes.ownerWrite(ws, { connection: "apps", tool: c.tool, args: c.args, user, key: c.key })
+            : m.readOwner({ connection: "apps", tool: c.tool, args: c.args }),
+        }
+      : {}),
+  }))
+    mcp.registerOwnerTool(t);
   // The build handover: the owner's Claude downloads a kit (or a local module's files), edits it and proposes it back as the owner's own
   // `code.propose_module` write. The kits are the library hub's, the local module's files the loaded folder.
   const kit = buildKit({

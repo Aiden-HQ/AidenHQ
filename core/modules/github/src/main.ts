@@ -2,6 +2,7 @@ import { defineModule, z, type HostApi, type ModuleDef } from "@aidenhq/core-sdk
 import { checkerReads, checkerWrites } from "./checker.ts";
 import { client, GITHUB, Refused, type Api } from "./client.ts";
 import { codehostReads, codehostWrites, proveWrite, publishFacts, recordDelivered } from "./codehost.ts";
+import legacyImport from "./legacy-import.ts";
 import { maintainerReads, maintainerWrites, securityPrRepos, validateRepos } from "./maintainer.ts";
 import { noteAnswer } from "./needs.ts";
 import { rates as shared, type Rates } from "./rate.ts";
@@ -49,6 +50,7 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
       [CHECKER]: Object.fromEntries(Object.entries(checkerWrites).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(input, ctxOf(ctx)))])),
     },
     ops: {
+      legacy_import: legacyImport,
       // The security-PRs push gate's reader: the repos whose Maintainer entry sets `security_prs` (a malformed list throws, so the gate fails closed).
       maintained: async (rest, _input, ctx) => (rest === "security_prs" ? securityPrRepos(ctx) : Promise.reject(new Error(`github has no op maintained:${rest}`))),
       // The github source (source-op.ts): decl, scopes, start, fetch.
