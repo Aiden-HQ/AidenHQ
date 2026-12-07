@@ -42,9 +42,11 @@ const Speaker = ({ name, size, mates }: { name: string; size: number; mates: Mat
 type Chat = { agent: { key: string; name: string }; mobile: boolean; mates: Mate[]; go: (h: string) => void; onSignIn: () => void; toast: Toast; /** Ask Aiden: the header drops the agent's face. */ compact?: boolean; /** A message the caller takes instead (Ask Aiden: "@Max …" goes to Max's chat); true when it did. */ intercept?: (text: string, files: File[]) => Promise<boolean>; /** Words to put in the composer once (a bumped `n` seeds again), and example asks for the empty chat. */ seed?: { text: string; n: number }; /** Called with the seed's `n` once a composer started from it. */ onSeeded?: (n: number) => void; starters?: string[]; /** The empty chat's words. */ empty?: React.ReactNode };
 
 /** One chat's thread, with its composer, live reply text and the Settle / Bring back button. */
-export function Conversation({ agent, task, mobile, mates, go, onSignIn, toast, compact, intercept, seed, onSeeded, starters, empty }: Chat & { task: string }) {
+export function Conversation({ agent: asked, task, mobile, mates, go, onSignIn, toast, compact, intercept, seed, onSeeded, starters, empty }: Chat & { task: string }) {
   const query = useQuery(threadQuery(task), onSignIn);
   const thread = query.data ?? null;
+  // Whom the chat is with: what the kernel says once the thread is read, else who the caller opened it for.
+  const agent = thread?.chat?.agent ?? asked;
   const load = query.reload;
   // Cards shown from an earlier load can't be decided until the fresh copy lands.
   const hold = query.stale;
@@ -150,6 +152,8 @@ export function Conversation({ agent, task, mobile, mates, go, onSignIn, toast, 
   );
 
   const lines = useMemo(() => foldNotes((thread?.comments ?? []).map(lineOf)), [thread?.comments]);
+  // A finished chat has no Settle: it is listed as settled already, and a message sent in it opens it again.
+  const closed = thread?.status === "done" || thread?.status === "cancelled";
   const lastAgent = useMemo(() => thread?.comments.findLast((c) => c.author.kind === "agent" && c.kind === "comment")?.id, [thread?.comments]);
   const state = thread ? liveOf(thread) : "idle";
   const prefix = prefixOf(thread?.identifier ?? "");
@@ -196,9 +200,9 @@ export function Conversation({ agent, task, mobile, mates, go, onSignIn, toast, 
       {!compact && <Speaker name={agent.name} size={32} mates={mates} />}
       <span className="conv-who">
         <span className="conv-name" title={thread?.title}>{thread ? shortTitle(thread.title) : agent.name}</span>
-        <span className="conv-title">{agent.name}{thread?.chat?.settled && <Tag tone="neutral">Settled</Tag>}</span>
+        <span className="conv-title">{agent.name}{(thread?.chat?.settled || closed) && <Tag tone="neutral">Settled</Tag>}</span>
       </span>
-      {thread?.chat && !thread.asideOf && (
+      {thread?.chat && !thread.asideOf && !closed && (
         <button className="btn" disabled={settling} onClick={() => void settle(!thread.chat!.settled)} title={thread.chat.settled ? "Back to the active chats" : "Out of the active chats until something is said on it"}>
           {thread.chat.settled ? "Bring back" : "Settle"}
         </button>
@@ -346,12 +350,16 @@ function FirstMessage({ agent, mobile, mates, onSignIn, intercept, seed, onSeede
 
 /** A chat with no messages yet (`#/agents/<key>/c/new`): the composer alone. Its first message makes the chat, beside the agent's others. */
 export function NewChat({ agent, mobile, mates, onSignIn, started }: Pick<Chat, "agent" | "mobile" | "mates" | "onSignIn"> & { started: (task: string) => void }) {
+  // The chat is opened only if this view is still the one showing: the owner may have moved on while the first message was in flight.
+  const here = useRef(true);
+  useEffect(() => () => void (here.current = false), []);
   const send = async (text: string, files: File[]) => {
     if (!text.trim()) return;
     try {
       // Files attach to the chat task, which the first message makes: the box takes words only until a chat exists.
       if (files.length) throw new Error("Send a message first; files can go with the next one.");
-      started((await chatApi.start(agent.key, text)).task);
+      const made = await chatApi.start(agent.key, text);
+      if (here.current) started(made.task);
     } catch (e) {
       if (e instanceof SignInRequired) onSignIn();
       throw e;

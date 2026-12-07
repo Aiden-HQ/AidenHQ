@@ -15,9 +15,11 @@ export function SideChat({ issue, mobile, go, onSignIn, toast, onChanged }: Prop
   const mates = useMates(onSignIn);
   const aiden = { key: FRONT, name: mates.find((m) => m.key === FRONT)?.name ?? "Aiden" };
   const who = issue.assigneeName ?? "its agent";
-  const ask = async (text: string) => {
+  const ask = async (text: string, files: File[]) => {
     if (!text.trim()) return;
     try {
+      // The side chat doesn't exist until this question makes it, so a file has nowhere to go yet.
+      if (files.length) throw new Error("Ask first; files can go with the next message.");
       await chatApi.ask(issue.id, text, FRONT);
       onChanged();
     } catch (e) {

@@ -437,6 +437,18 @@ describe("several chats", () => {
     expect(button("Settle")).not.toBeUndefined();
   });
 
+  it("offers no Settle on a finished chat, which is listed as settled and opens again with a message", async () => {
+    const { el } = await open({ thread: thread() }, (path) => (path === "/api/tasks/t-old" ? answer(thread({ id: "t-old", title: "Planning", status: "done", chat: { agent: { key: "chief-of-staff", name: "Aiden" }, settled: false } })) : undefined));
+    await act(async () => panel(el).querySelector<HTMLButtonElement>('[aria-label="Chats"]')!.click());
+    await act(async () => panel(el).querySelector<HTMLAnchorElement>('a[href$="/c/t-old"]')!.click());
+    await settle();
+    const names = [...panel(el).querySelectorAll<HTMLButtonElement>("button")].map((b) => b.textContent);
+    expect(names).not.toContain("Settle");
+    expect(names).not.toContain("Bring back");
+    expect(panel(el).textContent).toContain("Settled");
+    expect(panel(el).querySelector("textarea")).not.toBeNull();
+  });
+
   it("says why a busy chat can't be settled", async () => {
     stubGlobal("EventSource", FakeSource);
     const told: string[] = [];
