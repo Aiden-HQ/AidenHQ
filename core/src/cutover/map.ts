@@ -168,8 +168,6 @@ export const JSON_STATE: Record<string, Fate> = {
  */
 export const STORE_PREFIXES: { prefix: string; fate: Fate }[] = [
   { prefix: "data/paperclip/", fate: drop("Paperclip's runtime homes; Paperclip itself is read from its dump") },
-  // scripts/restore.sh moves what a restore replaced to `.pre-restore-<stamp>`: a copy, never the live store.
-  { prefix: "data/.pre-restore-", fate: drop("what a restore replaced, kept aside by scripts/restore.sh; the live stores are imported") },
   // A kube install's app volumes: the cutover verb copies each into its app's new one (cutover/apps.ts). Any other store under
   // `data/apps/` is unclassified, so the census stops on it by name.
   { prefix: "data/apps/.volumes/", fate: drop("app volumes: the cutover verb copies each into its app's new volume") },
