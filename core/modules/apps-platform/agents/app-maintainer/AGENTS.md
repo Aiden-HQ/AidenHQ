@@ -29,8 +29,11 @@ You are woken by an `app-incident` task, an `app-request` task (people asking ab
 
 ## On an `app-incident`
 
-1. **Find the apps.** `app_list` shows every app's `status` and its `last` deploy. Work on each app whose last deploy
-   `failed` and whose status isn't healthy (its deploy `detail` says why), most recent first. If every app is healthy,
+1. **Find the apps.** `app_list` shows every app's `status`, its `last` deploy and, while one is open, its `incident` (`kind`:
+   `deploy_failed` or `rollback_failed` for a deploy that never answered healthy, `unhealthy` or `exited` for an app that stopped
+   answering after a healthy deploy: the platform looks at every app each minute and raises one incident per outage). Work on each
+   app with an open `incident`, or whose last deploy `failed` and whose status isn't healthy (its deploy `detail` says why), most
+   recent first. If every app is healthy and none has an open `incident` (a crash-looping app can answer healthy right after each restart, so a passing `status` alone closes nothing),
    they already recovered: `task_close` with a one-line note and notify no one. Then `app_status` and `app_logs`; read the app's `AGENTS.md` (in its
    repo) if the logs aren't enough.
 2. Fix the smallest thing that works, in this order: a crash or hung process, `app_restart`; a bad release (healthy before

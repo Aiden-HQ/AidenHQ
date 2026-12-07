@@ -21,12 +21,14 @@ const store = { open: false, agent: FRONT, chat: null as string | null, text: ""
 const emit = () => (store.n++, store.listeners.forEach((l) => l()));
 const subscribe = (l: () => void) => (store.listeners.add(l), () => void store.listeners.delete(l));
 
-/** Opens Ask Aiden (with `text` in the composer, on Aiden's chat); `toggle` closes it when open. */
-export function openAsk(opts: { text?: string; toggle?: boolean } = {}): void {
+/** Opens Ask Aiden (with `text` in the composer, on Aiden's chat, or on its chat `chat`); `toggle` closes it when open. */
+export function openAsk(opts: { text?: string; chat?: string; toggle?: boolean } = {}): void {
   if (opts.toggle && store.open) store.open = false;
   else {
     store.open = true;
     if (opts.text) (store.text = opts.text), (store.agent = FRONT), (store.chat = null);
+    // One of Aiden's own chats (a task id), shown in the panel.
+    if (opts.chat) (store.agent = FRONT), (store.chat = opts.chat);
   }
   emit();
   window.dispatchEvent(new CustomEvent("aidenhq:ask", { detail: opts }));
@@ -59,6 +61,12 @@ function AskPanel({ mobile, go, onSignIn, toast }: Props) {
   const open = store.open;
   const [history, setHistory] = useState(false);
   const handoffs = useRef(sendRequests());
+  // A chat opened from elsewhere (a Home step) shows its conversation, not the list the panel was last on.
+  useEffect(() => {
+    const h = (e: Event) => void ((e as CustomEvent<{ chat?: string }>).detail?.chat && setHistory(false));
+    window.addEventListener("aidenhq:ask", h);
+    return () => window.removeEventListener("aidenhq:ask", h);
+  }, []);
   const mates = useMates(onSignIn);
   const roster = useQuery(QUERIES.chatAgents, onSignIn).data?.roster ?? [];
   const agent = roster.find((r) => r.key === store.agent) ?? { key: store.agent, name: store.agent === FRONT ? "Aiden" : store.agent };
