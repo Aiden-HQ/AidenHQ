@@ -76,11 +76,11 @@ export type SessionDeps = {
   now(): Date;
 };
 
-// The harness the coding eval picked (`core/evals/coding/README.md`, ADR 0022) on the agent's own OpenRouter pick, else
-// OpenRouter's default (DeepSeek Flash at high effort).
+// Codex stays the default until a valid coding-eval run decides (`core/evals/coding/README.md`, ADR 0022), on the agent's own
+// OpenRouter pick, else OpenRouter's default (DeepSeek Flash at high effort).
 export function openRouterHarness(agent: { models: unknown }): SessionHarness {
   const pick = AgentModels.safeParse(agent.models).data?.openrouter ?? OPENROUTER_PICKS.default;
-  return { harness: "claude", model: pick.model, effort: pick.effort || "high", models: [pick.model], provider: "openrouter" };
+  return { harness: "codex", model: pick.model, effort: pick.effort || "high", models: [pick.model], provider: "openrouter" };
 }
 
 const SUMMARY_MAX = 4 * 1024;

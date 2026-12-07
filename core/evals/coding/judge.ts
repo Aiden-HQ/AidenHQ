@@ -17,7 +17,8 @@ const DIFF_MAX = 60_000;
 const RETRIES = 4;
 // Candidates graded at once: three votes each, so this bounds the requests in flight.
 const GRADING = 6;
-const PASSING = new Set(["done", "unverified"]);
+// Only `done` passes: an item with no declared check (`unverified`) has no evidence [R:core.evidence-bound].
+const PASSING = new Set(["done"]);
 const clip = (s: string) => (s.length > DIFF_MAX ? `${s.slice(0, DIFF_MAX)}\n[cut]` : s);
 
 export type Graded = { id: string; arm: ItemRun["arm"]; pass: boolean; votes: number; status: string; costUsd: number; wallMs: number; commits: number; relaunches: number; ungraded: number };

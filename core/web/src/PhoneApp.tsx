@@ -1,8 +1,8 @@
 // Settings' Phone app card: install AidenHQ on a phone or desktop, turn on its notifications, and see which devices get them.
 import { useCallback, useEffect, useState } from "react";
-import { SignInRequired, api } from "./api";
+import { SignInRequired } from "./kernel";
+import { pushApi, type PushDevice } from "./kernel-push";
 import { hereId, platformOf, preparePush, pushSupported, removeDevice, standalone, subscribeHere, type Prepared } from "./phone";
-import type { PushDevice } from "./types";
 import { agoLabel } from "./util";
 import { Button, FieldRow, Input, StatusDot } from "./ui";
 
@@ -26,15 +26,15 @@ export function PhoneApp({ owner, onSignIn }: { owner: boolean; onSignIn: () => 
 
   const fail = useCallback((e: unknown) => (e instanceof SignInRequired ? onSignIn() : setNote((e as Error).message)), [onSignIn]);
   // The worker and the key load now, so the tap below can subscribe at once (iOS needs the subscribe call to come from the tap).
-  const refused = useCallback((e: unknown) => (e instanceof SignInRequired ? onSignIn() : setOff((e as { status?: number }).status === 503 ? "Push notifications aren't set up on this server." : (e as Error).message)), [onSignIn]);
+  const refused = useCallback((e: unknown) => (e instanceof SignInRequired ? onSignIn() : setOff((e as Error).message)), [onSignIn]);
   useEffect(() => {
     if (!owner) return;
     // Any browser lists the enrolled devices; only one that can subscribe loads the worker for the tap.
-    if (!supported || needsInstall) return void api.push().then((l) => setDevices(l.devices), refused);
+    if (!supported || needsInstall) return void pushApi.list().then((l) => setDevices(l.devices), refused);
     preparePush().then((p) => (setPrepared(p), setDevices(p.devices)), refused);
   }, [owner, supported, needsInstall, refused]);
 
-  const reload = () => api.push().then((l) => setDevices(l.devices), fail);
+  const reload = () => pushApi.list().then((l) => setDevices(l.devices), fail);
   const turnOn = () => {
     if (!prepared || busy) return;
     setBusy(true);
@@ -48,12 +48,12 @@ export function PhoneApp({ owner, onSignIn }: { owner: boolean; onSignIn: () => 
   const rename = () => {
     if (!renaming || !renaming.label.trim()) return;
     setBusy(true);
-    api.pushRename(renaming.id, renaming.label.trim()).then(() => (setRenaming(null), reload()), fail).finally(() => setBusy(false));
+    pushApi.rename(renaming.id, renaming.label.trim()).then(() => (setRenaming(null), reload()), fail).finally(() => setBusy(false));
   };
   const test = () => {
     setBusy(true);
     setNote("");
-    api.notifyTest("channel-push").then((r) => (void reload(), setNote(r.sent ? "Sent to the devices above. It should arrive on at least one in a moment." : r.reason ?? "Nothing was sent to the devices above: turn notifications on first.")), fail).finally(() => setBusy(false));
+    pushApi.test("channel-push").then((r) => (void reload(), setNote(r.sent ? "Sent to the devices above. It should arrive on at least one in a moment." : r.reason ?? "Nothing was sent to the devices above: turn notifications on first.")), fail).finally(() => setBusy(false));
   };
 
   const here = hereId();

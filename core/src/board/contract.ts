@@ -569,6 +569,15 @@ export const Revisions = z.object({ revisions: z.array(RevisionRow) });
 
 // --- Phones and desktops that get notifications ---
 export const PushDevice = z.object({ id: z.string(), label: z.string(), created: z.string(), last_ok: z.string().nullable() });
+const PushLabel = z.string().trim().min(1).max(80);
+// What a browser's `PushSubscription.toJSON()` holds; the push service's endpoint is https and nothing else.
+const PushSubscription = z.object({
+  endpoint: z.url({ protocol: /^https$/ }).max(2048),
+  keys: z.object({ p256dh: z.string().min(1).max(200), auth: z.string().min(1).max(100) }),
+});
+export const PushAdd = z.object({ subscription: PushSubscription, label: PushLabel });
+export const PushRename = z.object({ label: PushLabel });
+export const NotifyTestInput = z.object({ transport: z.string().min(1).max(100) });
 export const PushList = z.object({ key: z.string(), devices: z.array(PushDevice) });
 export const PushAdded = z.object({ id: z.string() });
 // One channel's own answer to the owner's test message.

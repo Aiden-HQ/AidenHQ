@@ -51,7 +51,7 @@
 .home-detail-content { display: grid; gap: 16px; min-width: 0; }
 .home-detail-part { display: grid; gap: 6px; min-width: 0; }
 .home-detail-part p { margin: 0; font-size: var(--text-body); line-height: 1.55; color: var(--text); }
-.home-detail-h { margin: 0; font-size: var(--text-xs); font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--faint); }
+.home-detail-h { margin: 0; font-size: var(--text-sm); font-weight: 600; color: var(--muted); }
 .home-detail-md { font-size: var(--text-body); line-height: 1.55; overflow-wrap: anywhere; }
 .home-detail-md > :first-child { margin-top: 0; }
 .home-detail-md > :last-child { margin-bottom: 0; }
@@ -69,7 +69,7 @@
 .home-ident { font-family: var(--mono); font-size: var(--text-sm); color: var(--muted); }
 .home-draft { margin: 0; padding: 10px 12px; border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: var(--radius-md); background: var(--surface-2); color: var(--text); font-size: var(--text-body); line-height: 1.55; white-space: pre-line; }
 .home-done { display: flex; align-items: center; gap: 8px; margin: 0; font-weight: 600; color: var(--ok-text); }
-.home-pick { display: inline-flex; align-items: center; margin-right: 2px; }
+.home-since-who { display: block; padding: 0 0 2px; font-size: var(--text-sm); }
 /* Capped, so the card stays about as tall as the viewport and "in view" means its newest entries are. */
 .home-since-all { display: grid; gap: 14px; padding: 12px 16px; max-height: 22rem; overflow-y: auto; }
 .home-since-all section { display: grid; gap: 4px; }
@@ -125,3 +125,10 @@
 .home-needs .need-out { overflow: hidden; animation: need-out 250ms var(--ease-out) forwards; }
 @keyframes need-out { from { max-height: 64px; opacity: 1; } to { max-height: 0; opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .home-needs .need-out { animation-duration: 1ms; } }
+.home-pick { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.home-batch-bar { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 8px 16px; border-top: 1px solid var(--border); background: var(--surface); font-size: var(--text-sm); color: var(--muted); }
+.home-batch-bar > span { margin-right: auto; }
+.home-batch-list { display: grid; gap: 16px; max-height: 60dvh; overflow-y: auto; }
+.home-batch-item { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border); }
+.home-batch-item:first-child { padding-top: 0; border-top: 0; }
+.home-batch-item h3 { margin: 0; font-size: var(--text-md); font-weight: 600; }

@@ -2,26 +2,27 @@
 // or Clear one entry of a JSON-map secret. The values go from here to the kernel's vault as the signed-in admin and never come back:
 // the board only ever learns which keys are set, and the fields are emptied once a save lands.
 import { useCallback, useEffect, useState } from "react";
-import { api, SignInRequired } from "./api";
-import type { SecretMapView } from "./types";
+import { SignInRequired } from "./kernel";
+import { modulesApi, type SecretMaps as Maps } from "./kernel-modules";
 import { Button, Field, Input, Section, StatusDot } from "./ui";
 
-type Key = SecretMapView["keys"][number];
+type MapView = Maps["maps"][number];
+type Key = MapView["keys"][number];
 
 export function SecretMaps({ page, reload, onSignIn }: { page: string; /** Changes when the page starts over (a saved setting went live): the keys are read again. */ reload: number; onSignIn: () => void }) {
-  const [maps, setMaps] = useState<SecretMapView[]>([]);
+  const [maps, setMaps] = useState<MapView[]>([]);
   const [open, setOpen] = useState<{ secret: string; key: string } | null>(null);
   const [values, setValues] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState("");
-  const read = useCallback(() => api.pageSecrets(page).then((r) => setMaps(r.maps), (e: Error) => (e instanceof SignInRequired ? onSignIn() : setMaps([]))), [page, onSignIn]);
+  const read = useCallback(() => modulesApi.secretMaps(page).then((r) => setMaps(r.maps), (e: Error) => (e instanceof SignInRequired ? onSignIn() : setMaps([]))), [page, onSignIn]);
   useEffect(() => void read(), [read, reload]);
   const close = () => (setOpen(null), setValues({}));
-  async function send(m: SecretMapView, k: Key, v: Record<string, string> | null) {
+  async function send(m: MapView, k: Key, v: Record<string, string> | null) {
     setBusy(true);
     setSaid("");
     try {
-      await api.pageSecretSet(page, m.secret, k.key, v);
+      await modulesApi.setSecret(page, m.secret, k.key, v);
       setSaid(v ? `Saved the sign-in for ${k.key}.` : `Cleared the sign-in for ${k.key}.`);
       close();
     } catch (e) {

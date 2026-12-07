@@ -6,7 +6,7 @@ import webpush from "web-push";
 import { z } from "zod";
 import { refuse, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
-import { NotifyTestResult, Ok, PushAdded, PushList } from "./contract.ts";
+import { NotifyTestInput, NotifyTestResult, Ok, PushAdd, PushAdded, PushList, PushRename } from "./contract.ts";
 import { NoInput, route, type AnyRoute } from "./route.ts";
 
 export type PushDeps = {
@@ -18,13 +18,6 @@ export type PushDeps = {
 };
 
 const Vapid = z.object({ subject: z.string().min(1), publicKey: z.string().min(1), privateKey: z.string().min(1) });
-const Label = z.string().trim().min(1).max(80);
-// What a browser's `PushSubscription.toJSON()` holds; the service's endpoint is https and nothing else.
-const Subscription = z.object({
-  endpoint: z.url({ protocol: /^https$/ }).max(2048),
-  keys: z.object({ p256dh: z.string().min(1).max(200), auth: z.string().min(1).max(100) }),
-});
-
 export function pushRoutes(d: PushDeps): AnyRoute[] {
   const off = () => refuse("not_wired", "Push notifications aren't set up on this server.");
   // The key pair, made once from the owner's email as its contact.
@@ -65,7 +58,7 @@ export function pushRoutes(d: PushDeps): AnyRoute[] {
       method: "POST",
       path: "/api/push",
       auth: "session",
-      input: z.object({ subscription: Subscription, label: Label }),
+      input: PushAdd,
       output: PushAdded,
       async handle({ ws, user, input }) {
         if (!user) return refuse("not_owner", "sign in as the owner");
@@ -84,7 +77,7 @@ export function pushRoutes(d: PushDeps): AnyRoute[] {
       method: "PATCH",
       path: "/api/push/:id",
       auth: "session",
-      input: z.object({ label: Label }),
+      input: PushRename,
       output: Ok,
       async handle({ ws, user, params, input }) {
         if (!user) return refuse("not_owner", "sign in as the owner");
@@ -108,7 +101,7 @@ export function pushRoutes(d: PushDeps): AnyRoute[] {
       method: "POST",
       path: "/api/notify/test",
       auth: "session",
-      input: z.object({ transport: z.string().min(1).max(100) }),
+      input: NotifyTestInput,
       output: NotifyTestResult,
       async handle({ user, input }) {
         if (!user) return refuse("not_owner", "sign in as the owner");

@@ -5,6 +5,8 @@ const paths = {
   tasks: "M2.5 3.5h3v9h-3zM6.5 3.5h3v6h-3zM10.5 3.5h3v4h-3z",
   agents: "M8 7.2a2.4 2.4 0 1 0 0-4.8 2.4 2.4 0 0 0 0 4.8zM3.2 13.6c.5-2.4 2.4-4 4.8-4s4.3 1.6 4.8 4",
   apps: "M2.8 2.8h4.4v4.4H2.8zM8.8 2.8h4.4v4.4H8.8zM2.8 8.8h4.4v4.4H2.8zM8.8 8.8h4.4v4.4H8.8z",
+  plug: "M6 1.5v3M10 1.5v3M4 4.5h8v2.7a4 4 0 0 1-8 0zM8 11.2v3.3",
+  hire: "M6.5 7.2a2.4 2.4 0 1 0 0-4.8 2.4 2.4 0 0 0 0 4.8zM2 13.6c.5-2.4 2.2-4 4.5-4 .9 0 1.7.2 2.4.6M12.5 9v4.6M10.2 11.3h4.6",
   modules: "M8 1.8 13.6 5 8 8.2 2.4 5zM2.4 8 8 11.2 13.6 8M2.4 11 8 14.2l5.6-3.2",
   reviews: "M4.5 2.5v6M4.5 8.5a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM11.5 7.5a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM11.5 7.5c0 3-3 3-5.5 4.6",
   costs: "M2.5 13.5h11M4 11V8M7 11V5M10 11V7M13 11V3.5",
@@ -36,6 +38,8 @@ const paths = {
 } as const;
 
 export type IconName = keyof typeof paths;
+/** A name from outside the kit (a module page's declared icon) that the kit draws. */
+export const isIcon = (name: string): name is IconName => Object.hasOwn(paths, name);
 
 export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
   const round = name === "more";
