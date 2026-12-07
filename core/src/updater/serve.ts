@@ -16,7 +16,13 @@ export async function serve(): Promise<void> {
   mkdirSync(w.dir, { recursive: true, mode: 0o700 });
   const dir = join(w.paths.run, "updater");
   mkdirSync(dir, { recursive: true });
-  await w.host.networkUp().catch((e: unknown) => console.error("updater: the computers network did not come up", e));
+  // The computers' firewall is a prerequisite for the launcher: Docker restarts the containers by itself after a reboot, so when the
+  // rules cannot be loaded the launcher is stopped (and the owner told) rather than left running without them.
+  await w.host.networkUp().catch(async (e: unknown) => {
+    console.error("updater: the computers network did not come up", e);
+    await w.ops.run([...w.compose, "stop", "launcher"]);
+    await w.store.alert(`firewall:${Date.now()}`, `The firewall rules that keep agent computers off the host and your network could not be loaded (${e instanceof Error ? e.message : String(e)}), so the launcher is stopped. Agent computers pause until this is fixed: check \`journalctl -u aidenhq-updater\`.`);
+  });
   // Under the updater lock: a switch the root installer is making now is not an interrupted one.
   const undone = await withLock(w.dir, () => recoverExposure(w.ops, w.verifyExposure, w.expo)).catch((e: unknown) => {
     if (!(e instanceof Busy)) console.error("updater: recovering an interrupted exposure switch failed", e);

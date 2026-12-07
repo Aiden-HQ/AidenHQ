@@ -35,6 +35,7 @@ if (cmd === "selftest") {
   const email = process.env.AIDENHQ_OWNER_EMAIL;
   const oneClick = args.includes("--one-click");
   const { Restart } = await import("../src/updater/run.ts");
+  const { SelfUpdated } = await import("../src/updater/wire.ts");
   const { withLock } = await import("../src/updater/state.ts");
   const { mkdirSync } = await import("node:fs");
   mkdirSync(w.dir, { recursive: true, mode: 0o700 });
@@ -44,7 +45,7 @@ if (cmd === "selftest") {
     { exposure, ...(domain ? { domain } : {}), oneClick, ...(hash ? { setupTokenHash: hash } : {}), dryRun: args.includes("--dry-run"), ...(email ? { ownerEmail: email } : {}), uninstall: args.includes("--uninstall"), ...(release ? { release } : {}) },
   )).catch((e: unknown) => {
     // The new updater binary is on disk and the run is recorded: it carries on from there, with the same arguments.
-    if (e instanceof Restart) return Bun.spawnSync([process.execPath, ...process.argv.slice(2)], { stdio: ["inherit", "inherit", "inherit"] }).exitCode;
+    if (e instanceof Restart || e instanceof SelfUpdated) return Bun.spawnSync([process.execPath, ...process.argv.slice(2)], { stdio: ["inherit", "inherit", "inherit"] }).exitCode;
     throw e;
   });
   process.exit(code);

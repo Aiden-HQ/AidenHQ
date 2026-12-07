@@ -107,6 +107,9 @@ test("--dry-run changes nothing; --uninstall stops the service and keeps the dat
   const w = world();
   expect(await install(w.deps, { ...FLAGS, dryRun: true })).toBe(0);
   expect(w.log.filter((l) => !l.startsWith("manifest"))).toEqual([]);
+  // A dry run of an uninstall only says what it would do.
+  expect(await install(w.deps, { ...FLAGS, uninstall: true, dryRun: true })).toBe(0);
+  expect(w.log.filter((l) => !l.startsWith("manifest"))).toEqual([]);
   expect(await install(w.deps, { ...FLAGS, uninstall: true })).toBe(0);
   expect(w.log.filter((l) => !l.startsWith("manifest"))).toEqual(["down", "removeUnit"]);
 });

@@ -2,12 +2,13 @@
 // CLI before. `link` and `reset` run the kernel's entries inside its container, where the database and the vault are.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { z } from "zod";
 import { CoreManifest, runningOf } from "./decide.ts";
 import { Refused } from "./manifest.ts";
 import { Restart, EXIT_RESTART, runUpgrade } from "./run.ts";
 import { Busy, withLock } from "./state.ts";
 import { exec } from "./host.ts";
-import { wire } from "./wire.ts";
+import { BIN, SelfUpdated, sha256File, wire } from "./wire.ts";
 
 export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
   const w = wire();
@@ -43,8 +44,11 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           const s = await w.store.read();
           // The dump's own provenance, read before anything is dropped: a dump older than the last upgrade is restored as that release.
           const file = join(w.paths.dumps, "pre-upgrade.dump.release");
-          const from = existsSync(file) ? CoreManifest.nullable().parse(JSON.parse(readFileSync(file, "utf8"))) : null;
-          if (!from) throw new Error("this dump records no release it belongs to: it is not restored by hand");
+          const rec = existsSync(file) ? z.object({ from: CoreManifest.nullable(), sha256: z.string() }).parse(JSON.parse(readFileSync(file, "utf8"))) : null;
+          const from = rec?.from ?? null;
+          if (!rec || !from) throw new Error("this dump records no release it belongs to: it is not restored by hand");
+          // The record binds the dump it was written for: a dump replaced after it (a kill between the two writes) is refused.
+          if ((await sha256File(join(w.paths.dumps, "pre-upgrade.dump"))) !== rec.sha256) throw new Error("the dump on disk is not the one its release record was written for: it is not restored by hand");
           await w.host.stop();
           await w.host.restoreDump();
           // The database is the one before the upgrade, so the record says the previous release runs (the attempted one is newer again).
@@ -57,6 +61,8 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
         return 2;
     }
   } catch (e) {
+    // The binary was replaced for a newer-format release (every lock is released by now): the same command, by the new binary.
+    if (e instanceof SelfUpdated) return Bun.spawnSync([BIN, ...process.argv.slice(2)], { stdio: ["inherit", "inherit", "inherit"] }).exitCode;
     if (e instanceof Restart) {
       // The new binary is on disk and the run is recorded: the service (still the old binary) restarts and resumes it.
       await exec(["systemctl", "restart", "aidenhq-updater.service"]);

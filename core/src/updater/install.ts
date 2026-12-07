@@ -5,7 +5,7 @@ import { type CoreManifest, type UpdaterState, runningOf, settled } from "./deci
 import { type Exposure } from "./compose.ts";
 import { chooseDefault, type HostFacts, type Switch } from "./exposure.ts";
 import { Refused } from "./manifest.ts";
-import { resume, runUpgrade, type Host } from "./run.ts";
+import { repair, resume, runUpgrade, type Host } from "./run.ts";
 import type { StateStore } from "./state.ts";
 
 export type Mode = Exposure["mode"];
@@ -49,6 +49,10 @@ const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** Returns the process exit code. */
 export async function install(d: InstallDeps, f: InstallFlags): Promise<number> {
+  if (f.uninstall && f.dryRun) {
+    d.say("dry run: would stop AidenHQ's containers and remove the updater service; nothing changed");
+    return 0;
+  }
   if (f.uninstall) {
     await d.down();
     await d.setup.removeUnit();
@@ -78,6 +82,8 @@ export async function install(d: InstallDeps, f: InstallFlags): Promise<number> 
   progress(d.say, 2);
   // An unfinished run (the updater replaced itself and was restarted by hand, a kill) carries on from its recorded phase first.
   if (before && !settled(before)) await resume(d.host, d.store);
+  // A rollback that failed hard is repaired by this very command (the message a refused run gives): its failed step runs again first.
+  if (before?.phase === "failed_hard") await repair(d.host, d.store);
   const now = await d.store.read();
   const running = now && settled(now) ? runningOf(now) : null;
   // The same release only re-verifies, once its services answer; a host whose containers are gone (an uninstall kept the record) is

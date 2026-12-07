@@ -1,5 +1,6 @@
 // The updater on a real machine: every dependency the verbs, the install and the service loops take, bound to Docker, the vault
 // files, GitHub and the host's own tools. Tested by the fake-host install tests and, for the real thing, on a throwaway server.
+import { createHash } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { z } from "zod";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -18,8 +19,16 @@ import { Busy, STATE_DIR, fileStore, withLock } from "./state.ts";
 import { hostProbe, verifyRoute } from "./route.ts";
 import type { ApiDeps, Available, Config, ConfigResult } from "./api.ts";
 
+/** The updater replaced its own binary: the same command is run again by the new one (bin/updater.ts, after every lock is released). */
+export class SelfUpdated extends Error {}
 export const BIN = "/usr/local/lib/aidenhq/aidenhq-updater";
 const LOCAL: Exposure = { mode: "local", lan: false };
+/** sha256 hex of a file, streamed (a dump can be large). */
+export async function sha256File(path: string): Promise<string> {
+  const h = createHash("sha256");
+  for await (const chunk of Bun.file(path).stream()) h.update(chunk);
+  return h.digest("hex");
+}
 const good = (r: { status: number } | { error: string }) => "status" in r && r.status === 200;
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const envValue = (file: string, key: string): string | undefined => (existsSync(file) ? new RegExp(`^${key}=(.*)$`, "m").exec(readFileSync(file, "utf8"))?.[1] : undefined);
@@ -64,7 +73,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   host.dump = async () => {
     const s = await store.read();
     await baseDump();
-    writeFileSync(join(paths.dumps, "pre-upgrade.dump.release"), `${JSON.stringify(s?.from ?? null)}\n`);
+    writeFileSync(join(paths.dumps, "pre-upgrade.dump.release"), `${JSON.stringify({ from: s?.from ?? null, sha256: await sha256File(join(paths.dumps, "pre-upgrade.dump")) })}\n`);
   };
   const ops: ExposureOps = {
     paths,
@@ -113,8 +122,8 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       // dry run, or a request whose review has not been matched yet).
       if (!selfUpdate) throw new Refused(`${release} needs a newer updater: run \`aidenhq-updater update ${release}\` as root`);
       await replaceBinary({ source, release: v.release, sha256: v.updater[archKey()], bin: BIN, stateDir: dir });
-      // The same command again, by the binary that can read this release; its exit status is ours.
-      process.exit(Bun.spawnSync([BIN, ...process.argv.slice(2)], { stdio: ["inherit", "inherit", "inherit"] }).exitCode);
+      // The caller runs the same command again, by the binary that can read this release, once its own lock is released.
+      throw new SelfUpdated(`the updater replaced itself for ${release}`);
     }
     return { manifest: v, sha256 };
   }
