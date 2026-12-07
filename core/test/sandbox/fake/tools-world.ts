@@ -77,6 +77,8 @@ await run("flagValue", ["gh", "repo", "view", "--json=name", "acme/other"]);
 await run("browser", ["chromium", "--dump-dom", "http://127.0.0.1:4173/"]);
 
 writeFileSync(`${OUT}/results.json`, JSON.stringify({ results, asked, seen }));
+// The host reads and removes what this uid wrote (Chrome makes 0700 folders in HOME).
+Bun.spawnSync(["chmod", "-R", "a+rwX", OUT]);
 kernel.stop(true);
 github.stop(true);
 page.stop(true);
