@@ -4,6 +4,7 @@ import { refuse, type AgentId, type Refusal, type WorkspaceId } from "../kinds/i
 import { AppIdentity, MyApps, TestUser } from "../modhost/index.ts";
 import { AgentModels } from "../models/index.ts";
 import type { Tx } from "../store/index.ts";
+import { agentTextProblem, type AgentTextField } from "../text/index.ts";
 import { resumeRoutineSubscriptions, teamsProblems } from "../work/index.ts";
 import type { Catalog, ModuleFacts } from "./catalog.ts";
 import { MarketplaceValue, ModuleValue, validateValue, type Subject } from "./decide.ts";
@@ -136,6 +137,15 @@ async function teamsProblem(tx: Tx, ws: WorkspaceId, after: unknown): Promise<Re
   return undefined;
 }
 
+const agentText = (field: AgentTextField) =>
+  z
+    .string()
+    .superRefine((v, c) => {
+      // Blank is accepted so Undo can restore the empty text an agent made by hand started with; the Board's editor never sends it.
+      const why = v.trim() ? agentTextProblem(field, v) : null;
+      if (why) c.addIssue({ code: "custom", message: why });
+    })
+    .transform((v) => v.trim());
 const AGENT_SCHEMA = {
   name: z.string().trim().min(1).max(80),
   models: AgentModels,
@@ -143,10 +153,13 @@ const AGENT_SCHEMA = {
   handbook: z.string().max(120_000),
   rules: z.string().max(20_000).nullable(),
   max_parallel: z.number().int().min(1).max(10),
+  // How the agent is described (and routed to): the module's text unless the instance overrides it; a reset restores the module's.
+  title: agentText("title"),
+  description: agentText("description"),
 };
 const AGENT_BLANK: Partial<Record<keyof typeof AGENT_SCHEMA, { value: unknown }>> = { models: { value: {} }, handbook: { value: "" }, rules: { value: null }, max_parallel: { value: 1 } };
 // Column names are fixed here, never taken from input: the field enum above is the only way in.
-const AGENT_COLUMN: Record<keyof typeof AGENT_SCHEMA, string> = { name: "name", models: "models", enabled: "enabled", handbook: "handbook", rules: "rules", max_parallel: "max_parallel" };
+const AGENT_COLUMN: Record<keyof typeof AGENT_SCHEMA, string> = { name: "name", models: "models", enabled: "enabled", handbook: "handbook", rules: "rules", max_parallel: "max_parallel", title: "title", description: "description" };
 
 const agent: SubjectKind = {
   stored: "home",

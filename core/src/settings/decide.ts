@@ -171,7 +171,7 @@ export function shapeProblem(name: string, shape: SecretShape | undefined, value
 
 // ---- Subjects: what one change names.
 
-const AGENT_FIELDS = ["name", "models", "enabled", "handbook", "rules", "max_parallel"] as const;
+const AGENT_FIELDS = ["name", "models", "enabled", "handbook", "rules", "max_parallel", "title", "description"] as const;
 const SCHEDULE_FIELDS = ["cron", "tz", "paused"] as const;
 export const Subject = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("setting"), key: z.string().regex(SETTING_KEY) }),

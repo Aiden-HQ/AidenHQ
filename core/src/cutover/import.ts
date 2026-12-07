@@ -8,7 +8,7 @@ import type { Settings } from "../settings/index.ts";
 import type { WorkDeps } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
 import { importBoard, importMarkers, importMemoryFiles, importProjects } from "./board.ts";
-import { grantsFinal, pausesFinal, schedulesFinal, organisationTail, settingsFinal, teamsFinal } from "./settings.ts";
+import { grantsFinal, pausesFinal, schedulesFinal, organisationTail, settingsFinal, teamsFinal, agentTextFinal } from "./settings.ts";
 import { spendFinal } from "./spend.ts";
 import { pgDumpSchema, warehousePre, warehouseTail } from "./warehouse.ts";
 import { TASK_STEPS } from "./tasks.ts";
@@ -36,6 +36,7 @@ const STEPS: ImportStep[] = [
   { name: "projects", stage: "final", run: importProjects },
   // The team members are agents before the agents step maps the legacy ones.
   { name: "teams", stage: "final", run: teamsFinal },
+  { name: "agent_text", stage: "final", run: agentTextFinal },
   ...TASK_STEPS,
   { name: "settings", stage: "final", run: settingsFinal },
   { name: "grants", stage: "final", run: grantsFinal },
