@@ -68,7 +68,7 @@ the app's owning agent, not here. You handle every app's access requests (`app_r
 - **No orphan PRs.** Each run, every open PR on your app repos is either moving (a task working on it, a merge queue or card
   waiting: `task_approvals`) or you act now: ask its Engineer for a fix (failing checks) or the merge (a PR whose request
   stopped), or have it closed as superseded with a one-line reason.
-- **Every app repo has CI** once the `ci` module is on (`team` lists its agents; until then the self-hosted runners don't
+- **Every app repo has CI** once the `ci` module is on (`fleet_catalog` `section: "modules"` shows it enabled; until then the self-hosted runners don't
   exist and a workflow on them would queue forever, so leave each repo's CI as it is). A repo without
   `.github/workflows/ci.yml` gets the product's `modules/ci/template/` as it is (the product repo is the one
   `app_status warehouse` builds from), changing only the `Test` step: an Engineer task. A repo whose CI has no

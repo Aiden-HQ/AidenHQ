@@ -193,7 +193,8 @@ test("task_approvals lists the writes filed on a task with their decision", asyn
   );
   await l.q("insert into core.decisions (workspace_id, task_id, write_id, origin_key, digest, expires_at) values ($1, $2, $3, 'w', 'd', now() + interval '1 day')", [l.ws, first.task, wr[0]?.id]);
   const again = await run(l, eng, () => agentTask(l, eng), ["task_approvals", { task: await numberOf(l, first.task) }]);
-  expect(again.out[0]).toContain("github.merge [awaiting_decision] decision: pending");
+  expect(again.out[0]).toContain("github.merge [awaiting_decision] live true, wakes false");
+  expect(again.out[0]).toContain("decision: pending");
 }, 30_000);
 
 test("granted tools: task_stale, task_recurring and task_merge are offered only by grant, and act on the owner's tasks", async () => {
@@ -256,7 +257,7 @@ test("task_pass_on carries the owner's own words to another agent once, and refu
   expect(r.out[1]).toContain("already");
   expect(r.out[2]).toContain("not_owner_words");
   const part = TaskId.parse((await l.q("select id from core.tasks where parent_id = $1 and assignee_agent_id = $2", [owners, kai]))[0]?.id);
-  const delivered = (await l.q("select author, authority, body from core.comments where task_id = $1", [part])).map((c) => ({ author: c.author, authority: c.authority, starts: String(c.body).split("\n")[0] }));
+  const delivered = (await l.q("select author, authority, body from core.comments where task_id = $1 and author->>'kind' = 'user'", [part])).map((c) => ({ author: c.author, authority: c.authority, starts: String(c.body).split("\n")[0] }));
   expect(delivered).toEqual([{ author: l.owner, authority: "owner", starts: "Kai: add the Q3 numbers to the report" }]);
   await until("kai runs on the owner's words", async () => (await l.attempts(part)).length > 0);
 }, 30_000);
@@ -294,11 +295,12 @@ test("the chief of staff's fleet tools: costs, catalog, running a routine on the
     ["fleet_catalog", { section: "agents", query: "chief" }],
     ["fleet_control", { action: "run_routine", routine: "daily brief", quote: "run the daily brief now" }],
     ["fleet_control", { action: "run_routine", routine: "daily brief", quote: "run the daily brief now" }],
-    ["fleet_control", { action: "run_routine", routine: "daily brief", quote: "the owner never said the daily brief" }],
+    ["fleet_control", { action: "run_routine", routine: "daily brief", quote: "run the daily brief twice" }],
     ["chat_open", { comment: build, agent: "architect" }],
     ["chat_open", { comment: brief, agent: "chief-of-staff" }],
     ["app_request_from_owner", { comment: access, app: "roadmap" }],
     ["fleet_status", {}],
+    ["fleet_control", { action: "run_routine", routine: "daily brief", quote: "don't run the daily brief" }],
   );
   expect(r.out[0]).toContain('"agent":"chief-of-staff"');
   expect(r.out[1]).toContain("chief-of-staff.daily-brief");
@@ -315,6 +317,8 @@ test("the chief of staff's fleet tools: costs, catalog, running a routine on the
   const req = TaskId.parse((await l.q("select id from core.tasks where assignee_agent_id = $1", [maint]))[0]?.id);
   expect(String((await l.q("select body from core.comments where task_id = $1", [req]))[0]?.body)).toStartWith("make ann@x.test an editor of roadmap");
   expect(r.out[7]).toContain("stuck");
+  // A refusal or a mention is no request to run it.
+  expect(r.out[8]).toContain("not_a_request");
 }, 60_000);
 
 test("words older than two hours never act now", async () => {

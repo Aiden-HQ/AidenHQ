@@ -35,6 +35,7 @@ agents:
     effort: high
     connections:
       apps: [app_list, app_status, app_logs, app_deploy, app_restart, app_rollback]
+      core?: [fleet_catalog]
     teammate:
       job: App builder
       sample: Hiring pipeline board, fed by recruiter emails.

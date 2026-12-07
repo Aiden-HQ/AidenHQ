@@ -5,7 +5,7 @@ description: "Produces one period of a recurring task the owner set up (run task
 
 # Running a recurring task
 
-Your run task names the definition task, the repositories and the run time.
+Your run task's body starts with `Definition: task #<n>`, the definition task; its instructions name the repositories, and the run time is when the run task was filed.
 
 1. `task_get` the definition: its body is the instructions and format; its comments hold later changes.
 2. Find the previous period's task: `task_search` for the marker `recurring:<definition number>` with `closed: true`; the newest is the previous period's. The period runs from the `<until>` of the "Period: <since> to <until>" line in its comment (step 6; without one, its creation time) to the run time (no previous task: one schedule step back). Keep its format; the owner's comments on it are feedback for this run.

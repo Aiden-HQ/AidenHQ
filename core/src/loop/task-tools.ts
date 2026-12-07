@@ -24,6 +24,7 @@ import {
   waitOn,
   type W,
 } from "../work/index.ts";
+import { GRANTED_TOOLS, SETTLER_TOOLS } from "./core-sets.ts";
 import { error, Num, ok, taskByNumber, type CoreResult, type ToolEnv } from "./core-kit.ts";
 import { cap, FENCE_OPEN, stripHidden } from "./fence.ts";
 
@@ -111,7 +112,7 @@ export const TASK_DESCRIPTIONS: Record<TaskToolName, Desc> = {
     fenced: false,
     text: "Join one of the owner's open tasks as your own part (a task under it, assigned to you): the owner's comments on your part reach you. Returns the same part every time; say in the title and body what you track.",
   },
-  task_approvals: { access: "read", fenced: true, text: "The writes filed on a task (this task by default) with their decision and outcome, newest first: each write's tool, state, the decision on it and what it returned." },
+  task_approvals: { access: "read", fenced: true, text: "The writes filed on a task (this task by default) with their decision and outcome, newest first: each write's tool, state, whether it is `live` (not yet decided or delivered) and `wakes` this run when it ends, its `request` (the arguments, such as the head a merge names), the decision on it and what it returned." },
   task_stale: {
     access: "read",
     fenced: true,
@@ -198,16 +199,24 @@ const refused = refuse;
 
 const MIME: Record<string, string> = { md: "text/markdown", txt: "text/plain", csv: "text/csv", json: "application/json", html: "text/html", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", pdf: "application/pdf", yaml: "application/yaml", yml: "application/yaml" };
 const TEXTUAL = /^(text\/|application\/(json|yaml|xml|x-yaml))/;
+const RUN_ASK = /\b(run|rerun|re-run|start|trigger|kick(?:\s+it)?\s+off|fire)\b/i;
+const NOT_ASK = /\b(don'?t|do not|never|not|no|stop|skip|cancel|pause|hold off|without|instead of)\b|n't\b/i;
 const mimeOf = (name: string) => MIME[name.split(".").pop()?.toLowerCase() ?? ""] ?? "application/octet-stream";
 
 /**
  * The owner's own comment `id`, as its words may travel: on one of `on`, written by the owner principal (never a notice,
  * an agent's line, or text the core relayed), not forwarded or fenced content, and under FRESH_MS old when `fresh`.
  */
-async function ownerWords(w: W, id: string, on: TaskId[], fresh: boolean): Promise<{ id: string; task: TaskId; author: Actor; body: string } | Refusal> {
-  const { rows } = await w.tx.query("select task_id, author, authority, body, kind, at from core.comments where workspace_id = $1 and id = $2", [w.ws, id]);
-  const c = z.object({ task_id: TaskId, author: Actor, authority: z.string(), body: z.string(), kind: z.string(), at: z.date() }).optional().parse(rows[0]);
-  if (!c || !on.includes(c.task_id)) return refused("not_found", "no such comment on this task or your chat");
+async function ownerWords(w: W, id: string, on: TaskId[], fresh: boolean, ownerTasks = false): Promise<{ id: string; task: TaskId; author: Actor; body: string } | Refusal> {
+  const { rows } = await w.tx.query(
+    `select c.task_id, c.author, c.authority, c.body, c.kind, c.at,
+       exists (select 1 from core.tasks t join core.users u on u.workspace_id = t.workspace_id and u.id = t.assignee_user_id and u.role = 'owner' where t.workspace_id = c.workspace_id and t.id = c.task_id) as owner_held
+     from core.comments c where c.workspace_id = $1 and c.id = $2`,
+    [w.ws, id],
+  );
+  const c = z.object({ task_id: TaskId, author: Actor, authority: z.string(), body: z.string(), kind: z.string(), at: z.date(), owner_held: z.boolean() }).optional().parse(rows[0]);
+  // `ownerTasks`: also a comment on any task the owner holds (a reply run reads the owner's tasks from its own task).
+  if (!c || !(on.includes(c.task_id) || (ownerTasks && c.owner_held))) return refused("not_found", "no such comment on this task, your chat or a task the owner holds");
   const role = c.author.kind === "user" ? z.string().optional().parse((await w.tx.query("select role from core.users where workspace_id = $1 and id = $2 and disabled_at is null", [w.ws, c.author.user])).rows[0]?.role) : undefined;
   if (c.kind !== "comment" || c.authority !== "owner" || !isOwnerPrincipal(c.author, { userRole: () => (role === "owner" || role === "member" ? role : undefined), attests: w.attests }))
     return refused("not_owner_words", "that comment is not the owner's own");
@@ -234,12 +243,21 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
   const ws = a.ws;
   const read = <T>(fn: (tx: Tx) => Promise<T>) => a.step(name, () => store.tx(fn));
   const target = async (tx: Tx, n: number | undefined) => (n === undefined ? infoById(tx, ws, a.task) : infoByNumber(tx, ws, n));
+  // A granted tool's grant is checked again, and held, in the transaction that acts: a revocation either commits first and
+  // refuses the call, or waits for it.
+  const act = (fn: Parameters<typeof a.act>[1]) =>
+    a.act(name, async (w, by) => {
+      if (!GRANTED_TOOLS.has(tool)) return fn(w, by);
+      const g = await w.tx.query("select 1 from core.grants where workspace_id = $1 and agent_id = $2 and connection = 'core' and tool = $3 for share", [ws, a.agent, tool]);
+      const s = g.rowCount || !SETTLER_TOOLS.has(tool) ? g : await w.tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and settler and enabled for share", [ws, a.agent]);
+      return s.rowCount ? fn(w, by) : refused("not_granted", `${tool} is not one of your tools`);
+    });
   switch (tool) {
     case "task_update": {
       const p = TASK_SCHEMAS.task_update.parse(raw);
       if (p.title === undefined && p.body === undefined && p.priority === undefined && p.project === undefined && p.labels === undefined) return error("nothing_to_update", "name a field to change");
       return answer(
-        a.act(name, async (w, by) => {
+        act(async (w, by) => {
           const t = await target(w.tx, p.task);
           if (!t) return refused("unknown_task", `no task #${p.task}`);
           const mine = t.id === a.task || t.parent_id === a.task || t.assignee_agent_id === a.agent || filedBy(t, a.agent);
@@ -259,7 +277,7 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
     case "task_schedule": {
       const p = TASK_SCHEMAS.task_schedule.parse(raw);
       return answer(
-        a.act(name, async (w, by) => {
+        act(async (w, by) => {
           const t = await infoByNumber(w.tx, ws, p.task);
           if (!t) return refused("unknown_task", `no task #${p.task}`);
           if (!t.owner_held || closed(t)) return refused("owner_task_only", "only an open task the owner holds goes on their board");
@@ -298,9 +316,13 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
         if (!f) return { refused: "no such file on that task (task_files lists them)" };
         if (!TEXTUAL.test(f.mime) && !/\.(txt|md|csv|json|ya?ml|log|xml|html?)$/i.test(f.name)) return { refused: "that file isn't text, so it can't be read here; ask for a text version" };
         const all = f.bytes.toString("utf8");
-        const from = p.offset ?? 0;
-        const chunk = all.slice(from, from + READ_CHUNK);
-        return { text: `${f.name}, characters ${from}-${from + chunk.length} of ${all.length}:\n${chunk}${from + READ_CHUNK < all.length ? `\n\nMore follows: read again with offset ${from + READ_CHUNK}.` : ""}` };
+        // Pages end and start on whole characters: an emoji is never split across two reads.
+        const half = (i: number) => /[\uDC00-\uDFFF]/.test(all.charAt(i));
+        const from = Math.min(p.offset ?? 0, all.length) + (half(p.offset ?? 0) ? 1 : 0);
+        let end = Math.min(from + READ_CHUNK, all.length);
+        if (end < all.length && half(end)) end--;
+        const chunk = all.slice(from, end);
+        return { text: `${f.name}, characters ${from}-${end} of ${all.length}:\n${chunk}${end < all.length ? `\n\nMore follows: read again with offset ${end}.` : ""}` };
       });
       const r = z.union([z.object({ refused: z.string() }), z.object({ text: z.string() })]).parse(out);
       return "refused" in r ? error("unreadable", r.refused) : ok(r.text);
@@ -311,7 +333,7 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
       const bytes = p.data === undefined ? Buffer.from(p.text ?? "", "utf8") : Buffer.from(p.data.replace(/\s+/g, ""), "base64");
       if (!bytes.length || bytes.length > FILE_MAX) return error("bad_size", "a file is 1 byte to 10 MB");
       return answer(
-        a.act(name, async (w, by) => {
+        act(async (w, by) => {
           const t = await target(w.tx, p.task);
           if (!t || (t.id !== a.task && t.assignee_agent_id !== a.agent)) return refused("not_yours", "a file goes on this task or one assigned to you");
           const [id] = await attachOnce(w, t.id, [{ name: p.name, mime: p.mime ?? mimeOf(p.name), bytes }], { ...by.effect, by: by.actor });
@@ -322,7 +344,7 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
     case "task_block": {
       const p = TASK_SCHEMAS.task_block.parse(raw);
       return answer(
-        a.act(name, async (w, by) => {
+        act(async (w, by) => {
           const ids: TaskId[] = [];
           for (const n of p.blocked_by) {
             const t = await taskByNumber(w.tx, ws, n);
@@ -340,9 +362,10 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
       const p = TASK_SCHEMAS.task_handoff.parse(raw);
       if (e.standing && p.task === undefined) return error("standing_task", "a chat or a feed is never handed back: reply instead");
       return answer(
-        a.act(name, async (w, by) => {
+        act(async (w, by) => {
           const t = await target(w.tx, p.task);
           if (!t || closed(t)) return refused("unknown_task", "no such open task");
+          if ((await w.tx.query("select 1 from core.agents where workspace_id = $1 and chat_task = $2", [ws, t.id])).rowCount) return refused("standing_task", "a chat is never handed back: reply instead");
           // Another task than this run's is only a part of yours: a run hands back no one else's work.
           if (t.id !== a.task && t.assignee_agent_id !== a.agent) return refused("not_yours", "you hand back this task or a part of yours");
           // A part whose own run already waits on an answer keeps that wait: its run asks the owner itself.
@@ -374,7 +397,7 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
     case "task_join": {
       const p = TASK_SCHEMAS.task_join.parse(raw);
       return answer(
-        a.act(name, async (w, by) => {
+        act(async (w, by) => {
           const parent = await infoByNumber(w.tx, ws, p.parent);
           if (!parent || !parent.owner_held) return refused("owner_task_only", "you join one of the owner's tasks");
           const { rows } = await w.tx.query(
@@ -395,13 +418,22 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
         const t = await target(tx, p.task);
         if (!t) return null;
         const { rows } = await tx.query(
-          `select w.connection, w.tool, w.state, w.outcome, w.created_at, d.state as decision, d.reason from core.writes w
+          `select w.connection, w.tool, w.state, w.args, w.outcome, w.created_at, d.state as decision, d.reason,
+             w.state in ('intent', 'awaiting_decision', 'sending') as live,
+             exists (select 1 from core.attempts a where a.workspace_id = w.workspace_id and a.id = w.attempt_id and a.state = 'running' and a.waiting is not null) as wakes
+           from core.writes w
            left join core.decisions d on d.workspace_id = w.workspace_id and d.write_id = w.id
            where w.workspace_id = $1 and w.task_id = $2 order by w.created_at desc limit ${LIST_MAX}`,
           [ws, t.id],
         );
+        // `live`: not decided or delivered yet; `wakes`: its outcome resumes the run that filed it; `request`: what it asks.
         return rows.map((r) =>
-          [`- ${String(r.connection)}.${String(r.tool)} [${String(r.state)}]`, r.decision ? `decision: ${String(r.decision)}${r.reason ? ` (${cap(String(r.reason), 200)})` : ""}` : "", r.outcome ? `outcome: ${cap(JSON.stringify(r.outcome), 300)}` : ""]
+          [
+            `- ${String(r.connection)}.${String(r.tool)} [${String(r.state)}] live ${String(r.live)}, wakes ${String(r.wakes)}, filed ${r.created_at instanceof Date ? r.created_at.toISOString() : ""}`,
+            `request: ${cap(JSON.stringify(r.args), 300)}`,
+            r.decision ? `decision: ${String(r.decision)}${r.reason ? ` (${cap(String(r.reason), 200)})` : ""}` : "",
+            r.outcome ? `outcome: ${cap(JSON.stringify(r.outcome), 300)}` : "",
+          ]
             .filter(Boolean)
             .join(" "),
         );
@@ -416,7 +448,9 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
         (
           await tx.query(
             `select t.number, left(t.title, 120) as title, floor(extract(epoch from ($2::timestamptz - t.updated_at)) / 86400) as idle from core.tasks t
-             where t.workspace_id = $1 and t.stale_at is not null and t.status in ('open', 'waiting_owner') order by t.number limit ${LIST_MAX}`,
+             where t.workspace_id = $1 and t.stale_at is not null and t.status in ('open', 'waiting_owner')
+               and not exists (select 1 from core.snoozes z where z.workspace_id = t.workspace_id and z.user_id = t.assignee_user_id and z.ref = 'task:' || t.id::text and z.until > $2)
+             order by t.number limit ${LIST_MAX}`,
             [ws, e.now()],
           )
         ).rows.map((r) => `#${Number(r.number)} ${String(r.title)} (${Number(r.idle)} days)`),
@@ -426,9 +460,10 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
     case "task_snooze": {
       const p = TASK_SCHEMAS.task_snooze.parse(raw);
       return answer(
-        a.act(name, async (w) => {
+        act(async (w, by) => {
           const t = await infoByNumber(w.tx, ws, p.task);
           if (!t || !t.owner_held || !t.assignee_user_id) return refused("owner_task_only", "you snooze only a task the owner holds");
+          if (by.authority !== "owner") return refused("owner_word", "a task is snoozed only on the owner's own request");
           const until = p.clear ? null : new Date(w.now().getTime() + (p.days ?? 7) * 86_400_000);
           const r = await snooze(w, t.assignee_user_id, `task:${t.id}`, until);
           if (isRefusal(r)) return r;
@@ -439,7 +474,7 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
     case "task_recurring": {
       const p = TASK_SCHEMAS.task_recurring.parse(raw);
       return answer(
-        a.act(name, async (w, by) => {
+        act(async (w, by) => {
           const t = await infoByNumber(w.tx, ws, p.task);
           if (!t) return refused("unknown_task", `no task #${p.task}`);
           if (!t.owner_held && t.assignee_agent_id !== a.agent && t.parent_id !== a.task) return refused("not_yours", "you make recurring only one of the owner's tasks or your own work");
@@ -473,7 +508,7 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
     case "task_merge": {
       const p = TASK_SCHEMAS.task_merge.parse(raw);
       return answer(
-        a.act(name, async (w, by) => {
+        act(async (w, by) => {
           const from = await infoByNumber(w.tx, ws, p.task);
           const into = await infoByNumber(w.tx, ws, p.into);
           if (!from || !into) return refused("unknown_task", "no such task");
@@ -493,10 +528,11 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
       const p = TASK_SCHEMAS.task_pass_on.parse(raw);
       if ((p.to === undefined) === (p.task === undefined)) return error("bad_args", "name exactly one of `to` (an agent) or `task` (a task number)");
       return answer(
-        a.act(name, async (w, by) => {
+        act(async (w, by) => {
           const here = await infoById(w.tx, ws, a.task);
           const on = [a.task, ...(here?.parent_id ? [here.parent_id] : []), ...(await myChat(w.tx, ws, a.agent))];
-          const words = await ownerWords(w, p.comment, on, p.task !== undefined);
+          // Only the owner's recent words travel: an old comment never becomes a fresh instruction elsewhere.
+          const words = await ownerWords(w, p.comment, on, true, true);
           if (isRefusal(words)) return words;
           if (p.task !== undefined) {
             const t = await infoByNumber(w.tx, ws, p.task);
@@ -535,7 +571,7 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
     case "fleet_control": {
       const p = TASK_SCHEMAS.fleet_control.parse(raw);
       return answer(
-        a.act(name, async (w, by) => {
+        act(async (w, by) => {
           const { rows: found } = await w.tx.query(
             "select id, key, task_template->>'title' as title from core.schedules where workspace_id = $1 and (key = $2 or id::text = $2 or lower(task_template->>'title') like '%' || lower($2) || '%') order by key limit 2",
             [ws, p.routine],
@@ -545,6 +581,8 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
           // The owner's exact words, in their own fresh message here, naming the routine as they did: an agent never runs one on
           // its own say-so, and one message runs it once.
           if (!p.quote.toLowerCase().includes(p.routine.toLowerCase())) return refused("not_named", "`quote` must name the routine as the owner did (`routine` is their words for it)");
+          // The words ask for a run: a mention, or a refusal ("don't run the brief today"), never starts one.
+          if (!RUN_ASK.test(p.quote) || NOT_ASK.test(p.quote)) return refused("not_a_request", "`quote` must be the owner asking to run it now (run, start, trigger), with no negation");
           const on = [a.task, ...(await myChat(w.tx, ws, a.agent))];
           const { rows } = await w.tx.query("select id from core.comments where workspace_id = $1 and task_id = any($2::uuid[]) and kind = 'comment' and authority = 'owner' and at > $3 and position($4 in body) > 0 order by at desc", [
             ws,
@@ -566,7 +604,7 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
     case "chat_open": {
       const p = TASK_SCHEMAS.chat_open.parse(raw);
       return answer(
-        a.act(name, async (w) => {
+        act(async (w) => {
           const words = await ownerWords(w, p.comment, [a.task, ...(await myChat(w.tx, ws, a.agent))], true);
           if (isRefusal(words)) return words;
           const to = z.string().optional().parse((await w.tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled", [ws, p.agent])).rows[0]?.id);
@@ -576,14 +614,14 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
           const r = await deliver(w, words, { to: chat, note: "Opened from the owner's chat with the chief of staff.", item: a.item });
           if (r) return r;
           const n = await infoById(w.tx, ws, chat);
-          return { text: `the owner's message opened ${p.agent}'s chat, task #${n?.number ?? "?"}` };
+          return { text: `the owner's message opened ${p.agent}'s chat, task #${n?.number ?? "?"}: link it as [the chat](#/c/${chat})` };
         }),
       );
     }
     case "app_request_from_owner": {
       const p = TASK_SCHEMAS.app_request_from_owner.parse(raw);
       return answer(
-        a.act(name, async (w, by) => {
+        act(async (w, by) => {
           const words = await ownerWords(w, p.comment, [a.task, ...(await myChat(w.tx, ws, a.agent))], true);
           if (isRefusal(words)) return words;
           if (!words.body.toLowerCase().includes(p.app)) return refused("app_not_named", `the owner's message doesn't name ${p.app}: ask them which app`);
