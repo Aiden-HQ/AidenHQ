@@ -62,10 +62,12 @@ export async function tellRequester(
       await enqueue(w, { agent: r.agent, task: r.task, key: o.key, input });
       return r;
     case "settler": {
+      // Filed by the core, not by the run it tells about: the settler works it with its own tools, never inside that run's
+      // recipe scope.
       const settle = await createTask(w, {
         title: o.title,
         assignee: { agent: r.agent },
-        by: o.by,
+        by: { kind: "system" },
         authority: o.authority,
         effect: { key: `settle:${task}:${o.key}`, item: o.item },
         input: { key: o.key, body: o.body },

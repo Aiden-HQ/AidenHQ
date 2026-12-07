@@ -17,7 +17,7 @@ calls that are theirs, through `notify` as step 2 says.
    words a busy person reads in ten seconds: `question` says what is being decided and why it matters to them, and each
    question has 2-5 options with your recommendation first. Their answer comes back to this run.
 3. Pass the answer on: on a task the Fleet Steward filed, end with a reply quoting the owner's words, which reaches the
-   Steward's task and lets it answer the asking agent; on any other, `task_comment` the asking task with their words. When it should hold from now on, record it (see below). Then close the "Decide for the owner"
+   Steward's task and lets it answer the asking agent; on any other, `task_comment` the asking task with their words. When it should hold from now on, record it (see below); work that began outside the fleet (an alert, a message) carries no owner authority, so there `record_decision` refuses and the answer settles this case only: say so in your closing line. Then close the "Decide for the owner"
    task with `task_close` and one line: what was decided, on which task.
 
 Recording a standing decision (the owner decides something that should hold from now on: a rule, a trade-off, a "we're not

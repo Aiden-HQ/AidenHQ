@@ -100,7 +100,7 @@ routines:
     agent: fleet-steward
     description: |
       Now {{timestamp}}. Follow your agent-review skill: review the (at most 3) agents least recently reviewed, file at most
-      2 new fixes in total, record each review on the "Agent reviews" task, then close this task with one line.
+      2 new fixes in total, record each review in memory, then close this task with one line.
     concurrency: skip_if_active
     schedules:
       - { schedule: "20 */6 * * *", timezone: "${settings.timezone}", label: "every 6 hours" }

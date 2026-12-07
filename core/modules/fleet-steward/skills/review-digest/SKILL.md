@@ -7,7 +7,8 @@ tools: [ core.task_search, core.task_get, core.task_create, core.notify, core.ta
 # Review digest
 
 1. `task_search` marker `coach-digest:<date>`: one exists, close your run task.
-2. Read the week's records on your "Agent reviews" task and the `coach:` fixes you filed.
+2. Read the week's reviews (your memory's `reviewed · ` facts dated this week) and the `coach:` fixes you filed
+   (`task_search` `coach:` with `closed: true`).
 3. `task_create` "Agent Coach — <date>" for the owner, marker `coach-digest:<date>`: each owner-only question, recommendation
    first with the reason and evidence, then the reviews, the fixes filed and landed, and what stays open.
 4. One `notify` (`kind: info`): a two-line headline and the task's number. `task_close` your run task.

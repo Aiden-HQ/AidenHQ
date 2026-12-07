@@ -83,6 +83,9 @@ test("an agent's question on a routine's task is answered by the settler from th
   expect(settle.title).toStartWith("Answer a question");
   const needs = (await l.q("select body from core.inputs where task_id = $1 and body->>'kind' = 'child.needs'", [settle.id]))[0].body;
   expect(needs).toMatchObject({ child: asking, number: n });
+  // The core files it, so the settler works it with its own tools, never inside the asking run's recipe scope.
+  const filed = (await l.q("select t.created_by, t.tools, i.tools as input_tools from core.tasks t join core.inputs i on i.task_id = t.id where t.id = $1 and i.body->>'kind' = 'child.needs'", [settle.id]))[0];
+  expect(filed).toEqual({ created_by: { kind: "system" }, tools: null, input_tools: null });
   expect(outputs(l.bodies(steward)[1])[0]).toContain("Retries cover 429 and 5xx only");
   expect(JSON.stringify(inputOf(l.bodies(b).at(-1)))).toContain("the owner decided retries cover only those");
   expect((await l.events("notice.owner")).length).toBe(0);
