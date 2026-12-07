@@ -86,7 +86,8 @@ export async function repairMerge(git: GitRun, tmp: string, a: RepairAsk): Promi
       // file as it was laid is no change, so git's merge stands there. Any other change to a submodule can't be written.
       if (mode === "120000" && e.sha === sha && e.mode === "100644") continue;
       if (mode === "160000") {
-        if (e.content !== undefined && Buffer.from(e.content, "base64").toString("utf8") === `Subproject commit ${sha}\n`) continue;
+        const placeholder = (await ok(["hash-object", "--stdin"], { input: Buffer.from(`Subproject commit ${sha}\n`) })).trim();
+        if (e.sha === placeholder && e.mode === "100644") continue;
         if (!(e.sha === sha && e.mode === mode)) return refuse(`changed the submodule \`${e.path}\``);
       }
       // As git's merge has it: nothing to write, but on a generated path or a lockfile it is the repair's decision (a conflict
