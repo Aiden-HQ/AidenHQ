@@ -513,8 +513,9 @@ test("an app deploys itself once declared and whenever its branch moves; a commi
   expect(await tick()).toEqual([{ tool: "app_deploy", args: { name: "dash", auto: "token" } }]);
   expect(await mod(a, "select sha, auto from <m>.deploys order by gen")).toEqual([{ sha: "a".repeat(40), auto: true }]);
   expect(await tick()).toEqual([]);
-  // A deploy asked by an agent is never the pass's own, whatever it names.
-  await a.write("app_deploy", { name: "dash", sha: "a".repeat(40), auto: "guess" });
+  // A deploy naming a token that is not the pass's current ask touches nothing; one asked plainly is never the pass's own.
+  expect(await a.write("app_deploy", { name: "dash", sha: "a".repeat(40), auto: "guess" })).toMatchObject({ ok: false, superseded: true });
+  await a.write("app_deploy", { name: "dash", sha: "a".repeat(40) });
   expect((await mod(a, "select auto from <m>.deploys order by gen desc limit 1"))[0]?.auto).toBe(false);
   // A move of its branch deploys the new head; a move of another branch, or of another repository, is not its.
   await pushed(a, 2001, "b".repeat(40), "refs/heads/feature");

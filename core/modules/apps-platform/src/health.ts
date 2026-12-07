@@ -118,8 +118,8 @@ async function watch(ctx: HostApi, l: z.infer<typeof Look>[number], seen: { ok: 
   // An answered status with no container counts against it; a container of another generation says nothing.
   const watched = !seen.ok && !!serving && (l.status === null || l.status?.gen === gen) && serving.auto === true && serving.no_auto_rollback !== true && l.stateful !== true;
   if (!watched) {
-    // A generation the watch already filed a rollback for keeps its row: it is never rolled back twice over.
-    await ctx.db.query("delete from watch_streaks where app = $1 and (gen <> $2 or filed_at is null)", [l.name, gen]);
+    // A healthy look (or another generation) ends the streak and its filings: a rolled-back generation never serves again.
+    await ctx.db.query("delete from watch_streaks where app = $1", [l.name]);
     return;
   }
   const { rows } = await ctx.db.query(

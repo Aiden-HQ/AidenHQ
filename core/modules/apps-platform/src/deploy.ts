@@ -308,7 +308,9 @@ export async function deploy(input: unknown, ctx: HostApi): Promise<unknown> {
     token = strOrNull(ask.auto);
   } else {
     const asked = isMap(input) && typeof input.auto === "string" ? input.auto : null;
-    token = asked && (await isAuto(ctx.db.query, name, asked)) ? asked : null;
+    // The pass's filing of an ask a newer push (or the app's leaving auto-deploy) replaced since: it touches nothing.
+    if (asked && !(await isAuto(ctx.db.query, name, asked))) return superseded;
+    token = asked;
     await ctx.db.query(
       "insert into pending_deploys (app, req, sha, grace, auto) values ($1, $2, null, $3, $4) on conflict (app) do update set req = excluded.req, sha = null, grace = excluded.grace, auto = excluded.auto, handed = false, since = now()",
       [name, req, shorter ?? null, token],
@@ -368,7 +370,11 @@ export async function deploy(input: unknown, ctx: HostApi): Promise<unknown> {
     const auto = token !== null;
     const opt = auto && commit ? await ctx.host("apps.no_auto_rollback", { name, sha: commit }).catch((err: unknown) => (console.error(`apps: reading ${name}'s commit trailers failed`, err), { no_auto_rollback: true })) : undefined;
     const r = await run(ctx, name, { image, sha: commit, kind: "deploy", checks: "full", shorter, endsAt, reserveS: RESERVE_S });
-    if (!r.healthy) return recover(ctx, name, r, { shorter, endsAt });
+    if (!r.healthy) {
+      // A start the launcher refused counts against the auto ask like a failed build (a started one settles it).
+      if (!r.started) await failedTry(ctx.db.query, name, token);
+      return recover(ctx, name, r, { shorter, endsAt });
+    }
     if (auto) await ctx.db.query("update deploys set auto = true, no_auto_rollback = $3 where app = $1 and gen = $2", [name, r.gen, isMap(opt) && opt.no_auto_rollback === true]);
     // A deploy that proves healthy is the fix an open incident waits for.
     await close(ctx, name);
