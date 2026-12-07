@@ -256,7 +256,7 @@ contributes:
     expect(get(m, "checks", "gate")).toEqual({ recipe: "checks", argv: ["bash", "/aidenhq-out/recipe/gate.sh"], timeout_min: 10, title: "the gate" });
     expect(get(m, "journeys", 0, "name")).toBe("pr");
     expect(get(m, "signins", 0)).toEqual({ id: "vendor", label: "Vendor", connection: "vendor", route: { https_only: true }, secrets: ["vendor_key"], missing: "m", stopped: "s" });
-    expect(get(m, "pages", "demo")).toEqual({ title: "Demo", icon: "rocket", connection: "own", view: "ui://demo/page", tools: ["look"] });
+    expect(get(m, "pages", "demo")).toEqual({ title: "Demo", icon: "rocket", connection: "own", view: "ui://demo/page", tools: ["look"], order: 10 });
     expect(get(m, "contributes", "intake.sources?", 0, "id")).toBe("vendor");
     expect(get(m, "contributes", "warehouse.sources")).toBeUndefined();
     for (const gone of ["facts", "stages", "writes", "roles", "generated_secrets", "optional_secrets"]) expect(get(m, gone)).toBeUndefined();

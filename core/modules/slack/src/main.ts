@@ -1,8 +1,10 @@
 import { defineModule, type HostApi, type PlanResult } from "@aidenhq/core-sdk";
-import { MANIFESTS } from "./app-manifests.ts";
 import { toSlackMrkdwn } from "./mrkdwn.ts";
+import { argsOf, isMap, Refused, str } from "./args.ts";
+import page from "./page.html" with { type: "text" };
 import { ownerOf, sourceOp } from "./live.ts";
 import { handle } from "./owner.ts";
+import { createApp, updateApp } from "./slack-apps.ts";
 
 // The Slack bot's code on the new core: `slack_post` and `send_notice` are plans the kernel checks and sends over the
 // `slack_bot` connection (the pasted xoxb token), the owner's app is created by an owner write on `slack_config` (the
@@ -15,13 +17,6 @@ const POST_MAX = 3000;
 const NOTE_MAX = 2048;
 const NOTICE_SECTION_MAX = 2900;
 
-class Refused extends Error {}
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
-const str = (a: Record<string, unknown>, k: string): string | undefined => (typeof a[k] === "string" ? String(a[k]) : undefined);
-const argsOf = (v: unknown): Record<string, unknown> => {
-  if (!isMap(v)) throw new Refused("the arguments must be an object");
-  return v;
-};
 
 // An agent's post goes out exactly as signed: Slack reads the agent's markdown as mrkdwn, and a special mention
 // (`<!here>`, `<!channel>`, a user group) is refused rather than rewritten, so an agent never pages a whole channel.
@@ -59,43 +54,6 @@ async function sendNotice(input: unknown, ctx: HostApi): Promise<PlanResult> {
   const text = toSlackMrkdwn(words);
   const body = a.kind === "alert" ? { channel, text, blocks: alertBlocks(text) } : { channel, text };
   return { requests: [{ method: "POST", path: "/chat.postMessage", headers: { "content-type": "application/json; charset=utf-8" }, body: { ...body, unfurl_links: false, unfurl_media: false } }] };
-}
-
-/** The instance's slug for an app's names: lowercased, outside `a-z0-9-` becomes `-`. */
-const slugOf = (name: string) => name.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
-const BOT_NAME_MAX = 21;
-const APP_NAME_MAX = 35;
-
-/** The manifest for the owner's new app, with the instance's own names so several AidenHQ bots in one workspace don't all want `@AidenHQ` (Slack fixes the handle at first install). */
-function named(manifest: Record<string, unknown>, slug: string): Record<string, unknown> {
-  if (!slug) return manifest;
-  const appSlug = slug.slice(0, APP_NAME_MAX - "AidenHQ ()".length).replace(/-+$/, "");
-  const bot = `aidenhq-${slug}`.slice(0, BOT_NAME_MAX).replace(/[-_.]+$/, "");
-  const display = isMap(manifest.display_information) ? manifest.display_information : {};
-  const features = isMap(manifest.features) ? manifest.features : undefined;
-  const botUser = features && isMap(features.bot_user) ? features.bot_user : undefined;
-  return {
-    ...manifest,
-    display_information: { ...display, name: `AidenHQ (${appSlug})` },
-    ...(features ? { features: { ...features, ...(botUser ? { bot_user: { ...botUser, display_name: bot } } : {}) } } : {}),
-  };
-}
-
-// The owner's app, made from the shipped manifest: `basic` is the sign-in app, `advanced` adds the bot. The board's
-// callback joins the loopback redirect when the board has an https address.
-function createApp(input: unknown): PlanResult {
-  const a = argsOf(input);
-  const part = a.part === "advanced" ? "advanced" : a.part === "basic" ? "basic" : undefined;
-  if (!part) throw new Refused("part is basic (the sign-in app) or advanced (with the bot)");
-  let manifest: Record<string, unknown> = named(structuredClone(MANIFESTS[part]), slugOf(str(a, "name") ?? ""));
-  const board = str(a, "board_url");
-  if (board) {
-    if (!URL.canParse(board) || new URL(board).protocol !== "https:") throw new Refused("board_url is the board's https address");
-    const oauth = isMap(manifest.oauth_config) ? manifest.oauth_config : {};
-    const urls = Array.isArray(oauth.redirect_urls) ? oauth.redirect_urls : [];
-    manifest = { ...manifest, oauth_config: { ...oauth, redirect_urls: [...urls, `${new URL(board).origin}/slack/callback`] } };
-  }
-  return { requests: [{ method: "POST", path: "/apps.manifest.create", headers: { "content-type": "application/json; charset=utf-8" }, body: { manifest: JSON.stringify(manifest) } }] };
 }
 
 /** The bound channel's agent is the caller's: phase 4's `/aiden assign-channel` records the binding. */
@@ -166,6 +124,16 @@ async function slackOwner(_input: unknown, ctx: HostApi) {
 const CHANNEL_ID = { type: "string", pattern: "^[CG][A-Z0-9]{6,}$", description: "a channel id, e.g. C0123ABCD" };
 const NOTICE = { type: "object", required: ["kind", "text"], properties: { kind: { type: "string" }, text: { type: "string" }, task: { type: "string" }, questions: { type: "array", items: { type: "string" } } } };
 // Each tool's description and input schema, as the agents see them.
+const APP_INPUT = {
+  type: "object" as const,
+  properties: {
+    part: { type: "string", enum: ["basic", "advanced"], description: "the instance's app: basic is the sign-in app, advanced adds the bot" },
+    agent: { type: "object", required: ["key", "name"], properties: { key: { type: "string" }, name: { type: "string", description: "the name the agent's bot shows" } } },
+    name: { type: "string" },
+    board_url: { type: "string" },
+  },
+};
+
 const TOOLS = {
   slack_bot: {
     slack_post: {
@@ -186,8 +154,12 @@ const TOOLS = {
   },
   slack_config: {
     create_app: {
-      description: "Create the owner's Slack app from the shipped manifest (the owner's setup action).",
-      input_schema: { type: "object", required: ["part"], properties: { part: { type: "string", enum: ["basic", "advanced"] }, name: { type: "string" }, board_url: { type: "string" } } },
+      description: "Create a Slack app from the shipped manifest (the owner's setup action): the instance's app (part) or an agent's own (agent).",
+      input_schema: APP_INPUT,
+    },
+    update_app: {
+      description: "Bring a Slack app the owner already has up to the shipped manifest, keeping the settings the owner chose (the owner's setup action).",
+      input_schema: { ...APP_INPUT, required: ["app_id"], properties: { ...APP_INPUT.properties, app_id: { type: "string", description: "the app's id (A…), on its Basic Information page" } } },
     },
   },
   slack_live: {
@@ -211,12 +183,17 @@ export default defineModule({
   hooks: { tools: () => TOOLS },
   ops: {
     // `subscriber:slack.<handler>`, the handler the `subscribes` entry names (the owner's presses, src/owner.ts).
+    // `page:slack`, the Slack page as an MCP Apps resource.
+    page: (rest) => {
+      if (rest !== "slack") throw new Refused(`slack has no page ${rest}`);
+      return { contents: [{ uri: "ui://slack/page", mimeType: "text/html;profile=mcp-app", text: page }] };
+    },
     subscriber: (rest, input, ctx) => handle(rest.startsWith("slack.") ? rest.slice("slack.".length) : rest, input, ctx),
     source: sourceOp,
   },
   plans: {
     slack_bot: { slack_post: slackPost, send_notice: sendNotice },
-    slack_config: { create_app: createApp },
+    slack_config: { create_app: createApp, update_app: updateApp },
   },
   tools: {
     slack_live: { slack_owner: slackOwner, slack_channel_context: channelContext, channel_memory: channelMemory },

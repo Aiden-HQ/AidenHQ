@@ -1,0 +1,40 @@
+<!doctype html>
+<!-- The Slack page: an MCP Apps view (text/html;profile=mcp-app) the module serves as ui://slack/page.
+     Its own parts only: the shared kit is inlined where the markers sit. Calls only the tools the page declares in the manifest. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+/*kit:css*/
+  .wrap { width: 100%; max-width: 720px; display: grid; gap: 14px; }
+  .card { padding: 16px 20px; display: grid; gap: 10px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .row input { height: 32px; min-width: 220px; }
+  .soft { color: var(--soft); font-size: 13px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+<div class="card">
+  <b>Create a Slack app</b>
+  <p class="soft">Makes the app from the shipped manifest, in your workspace, with the configuration token you pasted. For an agent's own app, give its key and the name its bot shows.</p>
+  <div class="row"><input id="agent" type="text" placeholder="agent key (empty: the instance's app)" aria-label="Agent key"><input id="name" type="text" placeholder="bot name" aria-label="Bot name"><button id="create">Create app</button></div>
+</div>
+<div class="card">
+  <b>Update a Slack app</b>
+  <p class="soft">Brings an app you already have up to the shipped manifest. The scopes, URLs and names you set stay.</p>
+  <div class="row"><input id="app" type="text" placeholder="App id (A…)" aria-label="App id"><input id="uagent" type="text" placeholder="agent key (empty: the instance's app)" aria-label="Agent key"><input id="uname" type="text" placeholder="bot name" aria-label="Bot name"><button id="update">Update app</button></div>
+</div>
+<div class="note" id="note" role="status"></div>
+</div>
+<script>
+/*kit:js*/
+  const val = (id) => document.getElementById(id).value.trim();
+  const who = (a, n) => (val(a) ? { agent: { key: val(a), name: val(n) } } : { part: "advanced" });
+  const run = (name, args) => tool(name, args).then(() => say("Done. Slack made the change."), (e) => say(e.message, true));
+  document.getElementById("create").addEventListener("click", () => run("create_app", who("agent", "name")));
+  document.getElementById("update").addEventListener("click", () => run("update_app", { ...who("uagent", "uname"), app_id: val("app") }));
+</script>
+</body>
+</html>

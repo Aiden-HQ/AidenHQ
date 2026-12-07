@@ -82,7 +82,8 @@ export const DECLARED = {
     meeting_publish: {
       description:
         "Publish a matched source's meeting note from your extraction (summary, decisions, actions with owner and deadline, open questions, context, people, topics). Leave extraction out only for a document with no usable text (a stub note), to re-render the stored one, or when source_read says `draft_kept` (publishes the extraction already kept for this revision). An off-calendar meeting takes a short title. Publishing again replaces the note; each action keeps its key for the life of the meeting.",
-      input_schema: objectSchema({ source_id: id, extraction, title: text(120) }, ["source_id"]),    },
+      input_schema: objectSchema({ source_id: id, extraction, title: text(120) }, ["source_id"]),
+    },
     meeting_note_correct: {
       description: "Correct a published note: replace every occurrence of find (exact text in the note) with replace, in the note and the extraction it came from.",
       input_schema: objectSchema({ meeting_id: id, find: { type: "string", minLength: 2, maxLength: 500 }, replace: text(500) }, ["meeting_id", "find", "replace"]),

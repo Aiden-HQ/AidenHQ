@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseManifest } from "@aidenhq/core-sdk";
 import type { AppPort, AppSpec, AppStatus } from "../../launcher/protocol.ts";
-import { appTokenSecret } from "../../src/modhost/index.ts";
+import { appTokenSecret, identityKeys } from "../../src/modhost/index.ts";
 import { retireApps, type AppImages } from "../../src/runtime/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 
@@ -112,6 +112,8 @@ test("an app declared by a local module deploys with the spec the kernel assembl
         DASH_SALT: "salt-value",
         DATABASE_URL: `postgres://${login}:${encodeURIComponent(a.host.apps.password("dash"))}@postgres:5432/${db}`,
         AIDENHQ_APP_TOKEN: a.vault.vault.get(appTokenSecret("dash")) ?? "",
+        // The gate's and the platform's public keys: the app verifies X-AidenHQ-Identity with them.
+        AIDENHQ_IDENTITY_KEYS: identityKeys(a.vault.vault),
       },
     },
   });
