@@ -141,6 +141,8 @@ export function claudeBox(d: Deps) {
       d.log("launcher: the claude box:", e instanceof Error ? e.message : String(e));
       return reply(socket, e instanceof Refusal ? e.status : "503 Service Unavailable", { error: "busy", message: "the claude box could not start" });
     }
+    // The kernel gave up while the box started (its call timed out): nothing runs for it.
+    if (socket.destroyed) return void open--;
     sockets.add(socket);
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: ${EXEC_UPGRADE}\r\n\r\n`);
     // Never a word of the process's streams in the launcher's log: they are the owner's conversation and login.
