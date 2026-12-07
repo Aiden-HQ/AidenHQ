@@ -32,9 +32,9 @@ const steps: Record<string, (arg: string) => Promise<void> | void> = {
     });
     writeFileSync(`${out}/model.json`, JSON.stringify({ status: r.status, body: await r.text() }));
   },
-  // A Claude Code harness's call: the Anthropic-format route at ANTHROPIC_BASE_URL (`${base}/api`), the box's token as bearer.
+  // A Claude Code harness's call, as harness-claude.ts makes it: ANTHROPIC_BASE_URL is the spec's `${kernelUrl}/api`, the box's token the bearer.
   messages: async () => {
-    const r = await fetch(`${base}/api/v1/messages`, {
+    const r = await fetch(`${spec.kernelUrl}/api/v1/messages`, {
       method: "POST",
       headers: { "content-type": "application/json", "anthropic-version": "2023-06-01", authorization: `Bearer ${process.env.AIDENHQ_SANDBOX_TOKEN}` },
       body: JSON.stringify({ model: spec.model, max_tokens: 16, messages: [{ role: "user", content: "hi" }] }),

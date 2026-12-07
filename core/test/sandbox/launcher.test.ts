@@ -312,7 +312,7 @@ test("a claude-harness session and a model check hold no credential but their ow
   const before = kernel.seen.length;
   const run = session(id, "env;messages;sleep=60");
   if (run.spec.kind !== "session") throw new Error("not a session");
-  await put(id, { ...run, spec: { ...run.spec, sessionJson: { ...run.spec.sessionJson, harness: "claude" } } });
+  await put(id, { ...run, spec: { ...run.spec, sessionJson: { ...run.spec.sessionJson, harness: "claude", kernelUrl: loadConfig(env()).boxUrl } } });
   await until("the session's messages call", async () => (await file(id, "messages.json")).status === 200 || undefined, 60_000);
   clean(await (await file(id, "env.json")).json(), id);
   mounts(id, { "/etc/resolv.conf": resolv, "/aidenhq-out": outDir(state, id, 1), "/aidenhq-in": inDir(state, id) });
@@ -322,12 +322,14 @@ test("a claude-harness session and a model check hold no credential but their ow
   const cid = `${RUN}credc`;
   const ctx = mkdtempSync(join(tmpdir(), "ahq-ctx-"));
   mkdirSync(join(ctx, "ws"));
+  mkdirSync(join(ctx, "recipe"));
+  writeFileSync(join(ctx, "recipe", "recipe.ts"), "// the recipe");
   expect((await api(`/runs/${cid}/context`, { method: "PUT", body: tarOf(ctx) })).status).toBe(200);
   const probe = `require("node:fs").writeFileSync("/aidenhq-out/env.json", JSON.stringify(process.env)); setTimeout(() => {}, 60000)`;
-  expect((await put(cid, PutRun.parse({ gen: 1, spec: { kind: "check", image: IMAGE, command: ["bun", "-e", probe], timeoutMs: 120_000, readOnly: true, token: `token-${cid}` } }))).status).toBe(200);
+  expect((await put(cid, PutRun.parse({ gen: 1, spec: { kind: "check", image: IMAGE, command: ["bun", "-e", probe], timeoutMs: 120_000, readOnly: true, judge: "recipe", token: `token-${cid}` } }))).status).toBe(200);
   await until("the check's env", async () => (await file(cid, "env.json")).status === 200 || undefined, 60_000);
   clean(await (await file(cid, "env.json")).json(), cid);
-  mounts(cid, { "/etc/resolv.conf": resolv, "/aidenhq-out": outDir(state, cid, 1), "/workspace": join(inDir(state, cid), "ws") });
+  mounts(cid, { "/etc/resolv.conf": resolv, "/aidenhq-out": outDir(state, cid, 1), "/workspace": join(inDir(state, cid), "ws"), "/aidenhq-judge": join(inDir(state, cid), "recipe") });
   rmSync(ctx, { recursive: true, force: true });
   rmSync(join(login, ".credentials.json"));
 }, 180_000);
