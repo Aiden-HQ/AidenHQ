@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appendInstallLog, fileStore, INSTALL_LOG, install, Restart, seedFiles, SelfUpdated, type Exposure, type InstallDeps, type InstallFlags, type Paths } from "../../src/updater/index.ts";
+import { appendInstallLog, CommandFailed, fileStore, INSTALL_LOG, install, Restart, seedFiles, SelfUpdated, type Exposure, type InstallDeps, type InstallFlags, type Paths } from "../../src/updater/index.ts";
 import { fakeHost, manifest, memFs } from "./world.ts";
 
 const SHA = "a".repeat(64);
@@ -191,16 +191,20 @@ test("a failed log write never masks the original error, and the line says the l
   expect(failed[0]).toContain("could not write it");
 });
 
-test("a failed upgrade the state machine records still writes the step and reason to the install log", async () => {
+test("a failed upgrade the state machine records writes its step, its reason and the full command output to the log", async () => {
   const w = world();
-  w.host.fail.pull = "pulling ghcr.io/aiden-hq/aidenhq:x failed (exit 1): …EACCES";
+  const long = `Pulling fs layer: ${"progress ".repeat(80)}`;
+  w.host.pull = async () => {
+    throw new CommandFailed("pulling ghcr.io/aiden-hq/aidenhq:x", { code: 1, out: long, err: "EACCES: provisioning the vault files" });
+  };
   expect(await install(w.deps, FLAGS)).toBe(1);
   const line = w.out.find((l) => l.startsWith("install did not finish"));
-  expect(line).toContain("EACCES");
+  expect(line).toContain("EACCES: provisioning the vault files");
   expect(line).toContain(w.deps.logFile ?? "");
   const log = readFileSync(w.deps.logFile ?? "", "utf8");
   expect(log).toContain("release");
-  expect(log).toContain("EACCES");
+  expect(log).toContain("EACCES: provisioning the vault files");
+  expect(log).toContain("progress progress progress");
 });
 
 test("Restart and SelfUpdated propagate out of install untouched", async () => {

@@ -6,6 +6,7 @@ import { type Exposure } from "./compose.ts";
 import { chooseDefault, type HostFacts, type Switch } from "./exposure.ts";
 import { Refused } from "./manifest.ts";
 import { Restart, SelfUpdated, repair, resume, runUpgrade, type Host } from "./run.ts";
+import { CommandFailed } from "./host.ts";
 import type { StateStore } from "./state.ts";
 import { closeSync, openSync, writeSync } from "node:fs";
 import { errText } from "../kinds/index.ts";
@@ -75,6 +76,42 @@ export function appendInstallLog(text: string, path = INSTALL_LOG): string | nul
 const failureDetail = (e: unknown): string =>
   e instanceof Error && "detail" in e && typeof e.detail === "function" ? String(e.detail()) : errText(e);
 
+/** The same host, noting each failed command's whole output before the state machine keeps only its one-line message. */
+function captured(host: InstallDeps["host"], detail: string[]): InstallDeps["host"] {
+  const note = async <T>(p: Promise<T>): Promise<T> => {
+    try {
+      return await p;
+    } catch (e) {
+      if (e instanceof CommandFailed) detail.push(e.detail());
+      throw e;
+    }
+  };
+  return {
+    ...host,
+    pull: (images) => note(host.pull(images)),
+    stop: () => note(host.stop()),
+    dump: () => note(host.dump()),
+    restoreDump: () => note(host.restoreDump()),
+    migrate: (image) => note(host.migrate(image)),
+    migrationEnded: () => note(host.migrationEnded()),
+    installedSchema: () => note(host.installedSchema()),
+    up: (release) => note(host.up(release)),
+    prepared: (timeoutMs) => note(host.prepared(timeoutMs)),
+    open: (release) => note(host.open(release)),
+    ready: (timeoutMs) => note(host.ready(timeoutMs)),
+    verifyRoute: () => note(host.verifyRoute()),
+    exposeLocal: () => note(host.exposeLocal()),
+    disk: () => note(host.disk()),
+    dbBytes: () => note(host.dbBytes()),
+    missingImageBytes: (images) => note(host.missingImageBytes(images)),
+    prune: (keep) => note(host.prune(keep)),
+    capBuildCache: () => note(host.capBuildCache()),
+    selfDigest: () => note(host.selfDigest()),
+    selfReplace: (release, sha256) => note(host.selfReplace(release, sha256)),
+    bootstrap: (release) => note(host.bootstrap(release)),
+  };
+}
+
 /** Returns the process exit code. An unexpected failure prints one line (the step, the cause and the log) and exits 1. */
 export async function install(d: InstallDeps, f: InstallFlags): Promise<number> {
   let step = BEFORE;
@@ -138,21 +175,23 @@ async function installSteps(d: InstallDeps, f: InstallFlags, track: Track): Prom
   await d.seed();
 
   track.enter(2);
+  const detail: string[] = [];
+  const host = captured(d.host, detail);
   // An unfinished run (the updater replaced itself and was restarted by hand, a kill) carries on from its recorded phase first.
-  if (before && !settled(before)) await resume(d.host, d.store);
+  if (before && !settled(before)) await resume(host, d.store);
   // A rollback that failed hard is repaired by this very command (the message a refused run gives): its failed step runs again first.
-  if (before?.phase === "failed_hard") await repair(d.host, d.store);
+  if (before?.phase === "failed_hard") await repair(host, d.store);
   const now = await d.store.read();
   const running = now && settled(now) ? runningOf(now) : null;
   // The same release only re-verifies, once its services answer; a host whose containers are gone (an uninstall kept the record) is
   // brought up again by the same run, forced.
   const same = running?.release === manifest.release;
-  const up = same ? await d.host.ready(10_000).then(() => true, () => false) : false;
+  const up = same ? await host.ready(10_000).then(() => true, () => false) : false;
   if (!same || !up) {
-    await d.host.bootstrap(manifest);
+    await host.bootstrap(manifest);
     let end: UpdaterState;
     try {
-      end = await runUpgrade(d.host, d.store, manifest, { origin: "install", manifestSha256: sha256, force: same });
+      end = await runUpgrade(host, d.store, manifest, { origin: "install", manifestSha256: sha256, force: same });
     } catch (e) {
       if (e instanceof Refused) {
         d.say(`install refused: ${e.message}`);
@@ -164,7 +203,8 @@ async function installSteps(d: InstallDeps, f: InstallFlags, track: Track): Prom
       const reason = end.why ?? "no reason recorded";
       // The state machine records the failure instead of throwing it: its log gets the step and the reason, as a throw's would.
       const path = d.logFile ?? INSTALL_LOG;
-      const logged = appendInstallLog(`${new Date().toISOString()} ${track.name()}: the upgrade to ${manifest.release} failed (${end.phase}): ${reason}`, path);
+      const full = detail.length ? `\n${detail.join("\n")}` : "";
+      const logged = appendInstallLog(`${new Date().toISOString()} ${track.name()}: the upgrade to ${manifest.release} failed (${end.phase}): ${reason}${full}`, path);
       const where = logged === null ? path : `${path} (could not write it: ${logged})`;
       track.at(`the release step (the upgrade ended ${end.phase})`);
       d.say(`install did not finish (${end.phase}): ${reason} (full output in ${where})`);
