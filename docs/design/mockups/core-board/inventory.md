@@ -308,3 +308,10 @@ changed screens.
   - *Lighter button borders.* The owner asked for every control border at 3:1, and buttons are controls.
   - *Phone More lost items.* Costs, Flow, Decisions, Modules and Library are on the Agents tab, Scheduled is a Tasks tab,
     and Sessions is retired.
+
+## Walked at PR 5 (phase 5 gate)
+
+Checked on the built web over a kernel from `dev:board --state full`:
+- **Every mapped destination loads** at the six sizes, light and dark (Home, Tasks, Scheduled, the Agents pages, an agent's page, a module frame, Connections with its banner and Add, every Settings page, a setup flow with a paste step, sign-in, consent and first run's four screens), with no sideways scroll at 390.
+- **Every retired address still lands.** `#/team…`, `#/insight/…`, `#/fleet/library`, `#/settings/(connections|skills|modules)`, `#/setup/<module>`, `#/tasks/(decisions|costs|flow)` and `#/agents/<key>` redirect to their new home. Three bare forms (`#/team/`, `#/insight/`, `#/fleet/`) and `#/team/hire/<name>` land on Home.
+- **The actions behind the gate and the flow tests:** a spend save with its receipt, Undo, a second page's "Changed elsewhere", Autonomy gating the next write, and a paste step stored and reaching its connection. The other rows' actions are covered by the web's own tests (`core/web/test`, 224 cases); no click-count regression was found, and none was measured row by row.
