@@ -1,7 +1,7 @@
 // The Connections door (#/connections): outside systems only, grouped by what needs the owner. A tile that stopped working
 // shows the reconnect state itself (there is no banner on this door) and holds the screen's one primary action. A tile
 // opens its detail: health, accounts, Test, Disconnect and the "Ingest everything" switch.
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AddConnection } from "./AddConnection";
 import { ConnectButton } from "./Connect";
 import { HttpStatusError } from "./kernel";
@@ -31,7 +31,13 @@ function actionOf(t: ConnectionTile, primary?: boolean) {
 export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: () => void }) {
   const q = useQuery(QUERIES.connections, onSignIn);
   useEvents(["connections"], q.reload);
-  const [open, setOpen] = useState<string | null>(null);
+  // A connect/authorize link (a source's `needs_authorization` state, Aiden's connect tool) opens that connection's dialog,
+  // including when the owner follows a second one while this page is already open (the route's `connect` changes).
+  const wanted = new URLSearchParams(location.hash.split("?")[1] ?? "").get("connect");
+  const [open, setOpen] = useState<string | null>(wanted);
+  useEffect(() => {
+    if (wanted) setOpen(wanted);
+  }, [wanted]);
   const [org, setOrg] = useState(false);
   const d = q.data;
   const all = d ? [...d.tiles, ...d.added] : [];

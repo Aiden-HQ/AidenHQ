@@ -387,7 +387,18 @@ export async function startCore(
       );
       const summon = settleSummon({ ...work, store, summonOf, summonsOn, signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE), calls: { summonCheck }, systemWrite: (ws, x) => w.systemWrite(ws, x) });
       if (!runSources) return { attempt, summon };
-      const s: SourcesDeps = { store, engine, calls: runSources.calls, needs: deps.sourceNeeds ?? loadedModules, now: base.now, attests, source: (n) => sourceList.get(n), loaded: () => [...sourceList.values()] };
+      const s: SourcesDeps = {
+        store,
+        engine,
+        calls: runSources.calls,
+        needs: deps.sourceNeeds ?? loadedModules,
+        now: base.now,
+        attests,
+        source: (n) => sourceList.get(n),
+        loaded: () => [...sourceList.values()],
+        // The state a scope waits on the owner with opens that connection's Connect dialog.
+        ...(origin ? { connectLink: (connection: string) => `${origin}/#/settings/connections?connect=${encodeURIComponent(connection)}` } : {}),
+      };
       sourcesDeps = s;
       return { attempt, summon, source: sourceHandler(s), accounts: accountsHandler(s, signedIn) };
     },
@@ -512,7 +523,7 @@ export async function startCore(
     summonOf,
     summonsOn,
     signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE),
-    ...(sd ? { accountsChanged: async (tx: Tx, ws: WorkspaceId, connection: string, position: bigint) => void (sd.loaded().some((l) => l.connection === connection) && (await spawnAccountsSync(started.engine, tx, ws, connection, position.toString()))) } : {}),
+    ...(sd ? { accountsChanged: async (tx: Tx, ws: WorkspaceId, connection: string, position: bigint, account?: string) => void (sd.loaded().some((l) => l.connection === connection) && (await spawnAccountsSync(started.engine, tx, ws, connection, position.toString(), account))) } : {}),
   });
   // The lease keeper starts a source's `listen`, which takes vendor traffic: a held kernel starts none (it opens with the writers).
   const gatedListeners = sd ? gateListeners(sd) : undefined;
