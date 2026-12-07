@@ -60,18 +60,20 @@ test("a reopen or a trusted relabel of an issue with an open fix task files noth
   expect(await deliver(h, [fix(7)])).toHaveLength(1);
   // The label removed and added again, a close and a reopen (which reads the labels afresh), the build label twice: one task each.
   // (The stand-in trusts every label of an odd issue, so a reopen reads all three labels; only fix tasks are counted here.)
-  const fixes = (e: unknown) => (e as { markers: string[] }[]).filter((x) => x.markers[0]?.startsWith("maintainer-issue:"));
+  type Filed = { markers: string[] }[];
+  const only = (e: unknown, prefix: string) => (e as Filed).filter((x) => x.markers[0]?.startsWith(prefix));
+  const fixes = (e: unknown) => only(e, "maintainer-issue:");
   const again = await deliver(h, [ev("issues.unlabeled", { number: 7, label: "agent-fix" }), fix(7), ev("issues.closed", { number: 7, state_reason: "completed" }), ev("issues.reopened", { number: 7 })]);
   expect(fixes(again)).toEqual([]);
   const build = ev("issues.labeled", { number: 9, label: "agent-build" });
-  expect((await deliver(h, [build, { ...build, position: "9999" }])).filter((x: { markers: string[] }) => x.markers[0]?.startsWith("maintainer-build:"))).toHaveLength(1);
-  expect((await deliver(h, [ev("issues.reopened", { number: 9 })])).filter((x: { markers: string[] }) => x.markers[0]?.startsWith("maintainer-build:"))).toEqual([]);
+  expect(only(await deliver(h, [build, { ...build, position: "9999" }]), "maintainer-build:")).toHaveLength(1);
+  expect(only(await deliver(h, [ev("issues.reopened", { number: 9 })]), "maintainer-build:")).toEqual([]);
   // Another issue is its own: the marker is per issue.
   expect(await deliver(h, [fix(11)])).toHaveLength(1);
   expect((await rows(h, "select marker from mod_maintainer.filed where marker like 'maintainer-issue:%' order by marker")).map((r) => r.marker)).toEqual(["maintainer-issue:acme/api#11", "maintainer-issue:acme/api#7", "maintainer-issue:acme/api#9"]);
   // A reopened issue is triaged once, too.
   const opened = ev("issues.opened", { number: 21, member: false, state: "open" }, { author: "ann" });
-  expect((await deliver(h, [opened, ev("issues.closed", { number: 21, state_reason: "completed" }), ev("issues.reopened", { number: 21 }), { ...opened, position: "9998" }])).filter((x: { markers: string[] }) => x.markers[0]?.startsWith("maintainer-triage:"))).toHaveLength(1);
+  expect(only(await deliver(h, [opened, ev("issues.closed", { number: 21, state_reason: "completed" }), ev("issues.reopened", { number: 21 }), { ...opened, position: "9998" }]), "maintainer-triage:")).toHaveLength(1);
 });
 
 test("the fleet's own issue past the cap is still triaged, and a forged footer does not make an outsider the fleet", async () => {

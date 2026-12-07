@@ -1,0 +1,71 @@
+import { afterEach, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { legacyInvoke } from "../../../test/legacy-stage.ts";
+import { SHIP_STATE } from "../src/legacy-import.ts";
+import { shipWorld, type ShipWorld } from "./world.ts";
+
+let h: ShipWorld | undefined;
+afterEach(async () => {
+  await h?.close();
+  h = undefined;
+});
+
+const SHA = (c: string) => c.repeat(40);
+const NOW = "2026-12-01T10:00:00.000Z";
+const TASK_ID = "6f1d2c3a-0000-4000-8000-000000000009";
+const base = { hold: null, did: [], seen: { head: SHA("a"), at: NOW } };
+// A synthetic state.json (neutral names): one record per kind of hand-off and hold.
+const RECORDS = {
+  "acme/api#1": { ...base, repo: "Acme/API", number: 1, generation: 2, trigger: { kind: "fleet", event: "opened:x", actor: "pc-task-1", at: NOW, head: SHA("a") }, task: "pc-task-1", owner: { kind: "task", task: "pc-task-1" }, counters: { head: SHA("a"), wakes: 2, rounds: 3, ci: 2, review: 0, red: { ci: [SHA("a")] }, acted: ["fix_ci", "fix_review:abc", "fix_ci:title"] }, merge: { head: SHA("a"), attempt: 2, record: "r1" } },
+  "acme/api#2": { ...base, repo: "acme/api", number: 2, generation: 1, trigger: { kind: "label", event: "labeled", actor: "maya", at: NOW, head: SHA("b") }, owner: { kind: "member", login: "ann" }, hold: { kind: "stalled", reason: "3 rounds (rounds)", at: NOW }, counters: { head: SHA("b"), wakes: 1, rounds: 3, ci: 0, review: 0, red: {}, acted: ["repair"] } },
+  "acme/api#3": { ...base, repo: "acme/api", number: 3, generation: 1, trigger: { kind: "comment", event: "c", actor: "maya", at: NOW, head: SHA("c") }, seen: { head: SHA("c") }, hold: { kind: "stopped", reason: "stop label" } },
+  "acme/api#4": { ...base, repo: "acme/api", number: 4, generation: 3, trigger: { kind: "tool", event: "t", actor: "aiden", at: NOW, head: SHA("d") }, seen: { head: SHA("d") }, hold: { kind: "handed_back", reason: "a person took it" } },
+  "acme/api#5": { ...base, repo: "acme/api", number: 5, generation: 1, trigger: { kind: "all", event: "o", actor: "ann", at: NOW, head: SHA("e") }, counters: { head: SHA("e"), wakes: 0, rounds: 1, ci: 0, review: 0, red: {}, lastRound: "merge:done" }, fork: true },
+  "acme/api#6": { repo: "acme/api", number: 6 },
+};
+function legacy(): string {
+  const root = mkdtempSync(join(tmpdir(), "legacy-ship-"));
+  mkdirSync(dirname(join(root, SHIP_STATE)), { recursive: true });
+  writeFileSync(join(root, SHIP_STATE), JSON.stringify({ records: RECORDS }));
+  return root;
+}
+const rows = async (x: ShipWorld, sql: string) => (await x.db.owner.pool.query(sql)).rows;
+
+test("each legacy record becomes an adoption with its hand-off, hold and counters, and the fixes asked at its head", async () => {
+  h = await shipWorld();
+  const root = legacy();
+  const first = await legacyInvoke(h, "ship", root, [SHIP_STATE], { tasks: { "pc-task-1": TASK_ID } });
+  expect(first).toMatchObject({ ok: true, value: { counts: { adoptions: 5, fixes: 4 } } });
+  const dropped = (first as { value: { dropped: { table: string; why: string }[] } }).value.dropped;
+  expect(dropped.map((d) => d.table)).toEqual(expect.arrayContaining(["loop.json", "contributor-prs.json", "records.counters.acted", "records"]));
+  expect(await rows(h, "select repo, number, state, via, head, generation, handed_by, held_why, merge_asked, merge_tries, fork, task, wakes, rounds from mod_ship.adoptions order by number")).toEqual([
+    { repo: "acme/api", number: 1, state: "active", via: "task", head: SHA("a"), generation: 2, handed_by: null, held_why: null, merge_asked: SHA("a"), merge_tries: 2, fork: false, task: TASK_ID, wakes: 2, rounds: 3 },
+    { repo: "acme/api", number: 2, state: "held", via: "label", head: SHA("b"), generation: 1, handed_by: "maya", held_why: "3 rounds (rounds)", merge_asked: null, merge_tries: 0, fork: false, task: null, wakes: 1, rounds: 3 },
+    { repo: "acme/api", number: 3, state: "stopped", via: "comment", head: SHA("c"), generation: 1, handed_by: "maya", held_why: null, merge_asked: null, merge_tries: 0, fork: false, task: null, wakes: 0, rounds: 0 },
+    { repo: "acme/api", number: 4, state: "closed", via: "label", head: SHA("d"), generation: 3, handed_by: "aiden", held_why: null, merge_asked: null, merge_tries: 0, fork: false, task: null, wakes: 0, rounds: 0 },
+    { repo: "acme/api", number: 5, state: "closed", via: "label", head: SHA("e"), generation: 1, handed_by: "ann", held_why: null, merge_asked: null, merge_tries: 0, fork: true, task: null, wakes: 0, rounds: 1 },
+  ]);
+  // #1: a ci fix and a review fix at its head, and one more ci round (the counter says two); #2: its conflict repair.
+  expect((await rows(h, "select marker from mod_ship.fixes order by marker")).map((r) => r.marker)).toEqual([
+    `ship:fix:acme/api#1:${SHA("a")}:g2:ci`,
+    `ship:fix:acme/api#1:${SHA("a")}:g2:review`,
+    `ship:fix:acme/api#1:imported-2:g2:ci`,
+    `ship:fix:acme/api#2:${SHA("b")}:g1:conflicts`,
+  ].sort());
+  // A second import changes nothing.
+  expect(await legacyInvoke(h, "ship", root, [SHIP_STATE], { tasks: { "pc-task-1": TASK_ID } })).toMatchObject({ ok: true, value: { counts: {} } });
+  expect(await rows(h, "select 1 from mod_ship.adoptions")).toHaveLength(5);
+});
+
+test("an imported fix is not asked again at its head", async () => {
+  h = await shipWorld();
+  await legacyInvoke(h, "ship", legacy(), [SHIP_STATE], { tasks: { "pc-task-1": TASK_ID } });
+  // The imported #1 is at generation 2 with its ci fix asked at head a: a red round at the same head files nothing.
+  await h.setting("ship_fleet", ["acme/api"]);
+  await h.facts({ state: "open", head: SHA("a"), checks: { state: "red", failing: 1 } });
+  const r = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: [{ position: "9001", source: "github", kind: "pull_request.synchronize", actor: { kind: "connector", connection: "github" }, body: { resource: "acme/api", kind: "pull_request.synchronize", author: "ann", data: { number: 1, head: SHA("a") } } }] }, 20_000, {});
+  expect(r).toMatchObject({ ok: true, value: [] });
+  expect(await rows(h, "select 1 from mod_ship.fixes")).toHaveLength(4);
+});
