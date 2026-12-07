@@ -70,17 +70,20 @@ export function keySet(url: string, o: { fetch?: typeof fetch; now?: () => numbe
   return async (header, token) => {
     // A refresh already under way is joined (a cold gate's first requests all wait for the one load); a new one is rate limited.
     if (inflight || ((!local || now() - at > KEYS_MAX_AGE_MS) && now() - tried > KEYS_REFETCH_MS)) await refresh();
-    let keys = usable();
+    const keys = usable();
     if (!keys) throw new KeysUnavailable(`no fresh signing keys from ${url}`);
     try {
       return await keys(header, token);
     } catch (e) {
-      // An unknown kid may be a key rotated in since the last load: one rate-limited refetch, then the set decides.
-      if (!(e instanceof errors.JWKSNoMatchingKey) || now() - tried <= KEYS_REFETCH_MS) throw e;
-      await refresh();
-      keys = usable();
-      if (!keys) throw new KeysUnavailable(`no fresh signing keys from ${url}`);
-      return keys(header, token);
+      if (!(e instanceof errors.JWKSNoMatchingKey)) throw e;
+      // An unknown kid may be a key rotated in since this set loaded: join a refresh under way, or start one (rate limited),
+      // and try the newer set once; the set then decides.
+      if (inflight) await inflight;
+      else if (now() - tried > KEYS_REFETCH_MS) await refresh();
+      const newer = usable();
+      if (!newer) throw new KeysUnavailable(`no fresh signing keys from ${url}`);
+      if (newer === keys) throw e;
+      return newer(header, token);
     }
   };
 }

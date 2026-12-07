@@ -77,3 +77,27 @@ test("the key server's redirect is a failed refresh, never a source of keys", as
   await expect(verifyFront(await token(), "aud", f, keySet(f.jwksUrl, { fetch: fetchImpl }))).rejects.toBeInstanceOf(KeysUnavailable);
   expect(init?.redirect).toBe("error");
 });
+
+test("requests under a key the issuer just rotated in all wait for the one refetch", async () => {
+  const next = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const set = async (...ks: { kid: string; key: typeof pair.publicKey }[]) => ({ keys: await Promise.all(ks.map(async (k) => ({ ...(await exportJWK(k.key)), kid: k.kid, alg: "ES256" }))) });
+  let body = await set({ kid: "k1", key: pair.publicKey });
+  let release: (() => void) | undefined;
+  let calls = 0;
+  const fetchImpl = (async () => {
+    calls++;
+    if (release === undefined && calls > 1) await new Promise<void>((r) => (release = r));
+    return Response.json(body);
+  }) as unknown as typeof fetch;
+  let clock = 0;
+  const keys = keySet(f.jwksUrl, { fetch: fetchImpl, now: () => clock });
+  expect(await verifyFront(await token(), "aud", f, keys)).toBe("a@x.test");
+  body = await set({ kid: "k1", key: pair.publicKey }, { kid: "k2", key: next.publicKey });
+  clock += 60_000;
+  const rotated = () => new SignJWT({ email: "b@x.test" }).setProtectedHeader({ alg: "ES256", kid: "k2" }).setIssuer(f.issuer).setAudience("aud").setExpirationTime("1h").sign(next.privateKey);
+  const all = Promise.all([0, 1, 2].map(async () => verifyFront(await rotated(), "aud", f, keys)));
+  while (release === undefined) await new Promise((r) => setTimeout(r, 1));
+  release();
+  expect(await all).toEqual(["b@x.test", "b@x.test", "b@x.test"]);
+  expect(calls).toBe(2);
+});
