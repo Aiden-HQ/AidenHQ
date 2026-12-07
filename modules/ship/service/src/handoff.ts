@@ -179,7 +179,7 @@ async function adopt(d: HandoffDeps, pr: PrView, was: Kept | undefined, trigger:
   const generation = (was?.generation ?? 0) + 1;
   for (const t of was ? tasksOf(was) : []) await closeTask(d, t, `${pr.url} was handed over again (generation ${generation}).`);
   if (was?.assigned?.length) await d.unassign(pr.repo, pr.number, was.assigned).catch((e) => d.log("unassign failed", { pr: pr.url, err: String((e as Error).message).slice(0, 200) }));
-  const a: Kept = { repo: pr.repo, number: pr.number, generation, trigger, owner: { kind: "member", login: trigger.actor }, hold: null, ...(pr.fork ? { fork: true as const } : {}), ...(was?.report ? { report: was.report, ...(was.posts ? { posts: was.posts } : {}), ...(was.pending ? { pending: was.pending } : {}), ...(was.said ? { said: was.said } : {}) } : {}), ...(was?.approve && !was.approve.why ? { approve: was.approve } : {}), did: [] };
+  const a: Kept = { repo: pr.repo, number: pr.number, generation, trigger, owner: { kind: "member", login: trigger.actor }, hold: null, ...(pr.fork ? { fork: true as const } : {}), ...(was?.report ? { report: was.report } : {}), ...(was?.posts ? { posts: was.posts } : {}), ...(was?.pending ? { pending: was.pending } : {}), ...(was?.report && was.said ? { said: was.said } : {}), ...(was?.approve && !was.approve.why ? { approve: was.approve } : {}), did: [] };
   if (late) {
     const held: Kept = { ...a, hold: { kind: "stopped", reason: HEAD_UNSEEN, at: new Date().toISOString() }, reportStale: { head: pr.head, facts: { kind: "hold", text: HEAD_UNSEEN } } };
     d.state.put(held);
@@ -201,7 +201,8 @@ async function acknowledge(d: HandoffDeps, pr: PrView, a: Kept): Promise<Kept> {
   try {
     const seq = nextSeq(a, ACK);
     // The sequence is kept before the post: a stop between the post and the save never lets other words take it.
-    d.state.put({ ...a, pending: { seq, text: ACK } });
+    const { said: _s, ...unsaid } = a;
+    d.state.put({ ...unsaid, pending: { seq, text: ACK } });
     const id = await d.comment(pr.repo, pr.number, renderReport(ACK, seq), seq);
     const { pending: _p, ...clean } = a;
     const next: Kept = { ...clean, report: id, posts: seq, said: ACK };

@@ -746,7 +746,9 @@ export async function report(d: RoundDeps, a: Kept, pr: PrView, f: Facts): Promi
   }
   try {
     const seq = nextSeq(a, text);
-    d.state.put({ ...kept, pending: { seq, text } });
+    // What the last comment says is unknown from here until the post is saved: a stop in between never lets a return to the earlier words be skipped as already said.
+    const { said: _s, ...unsaid } = kept;
+    d.state.put({ ...unsaid, pending: { seq, text } });
     const id = await d.comment(pr.repo, pr.number, renderReport(text, seq), seq);
     const { pending: _p, ...clean } = kept;
     const next = { ...clean, report: id, posts: seq, said: text };
