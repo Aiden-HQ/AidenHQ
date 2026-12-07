@@ -149,8 +149,13 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
     const claim = claims.find((c) => c.id === id);
     const task = claim?.task;
     if (!task || !claim) continue;
-    const where = chatty && owner && f.thread !== undefined ? eventConversation(connection, e.body) : undefined;
-    const t = (where ? await conversationChat(w, AgentId.parse(claim.agent), e.actor, where) : undefined) ?? TaskId.parse(task);
+    // Only a reply in a thread the claim opened on its timeline (a DM's top-level message) is a different conversation: a
+    // claim already opened in the thread keeps its own task, so the owner's follow-up keeps that thread's history.
+    const split = chatty && owner && (claim.conversation.split("|")[3] ?? "") === "" && f.thread !== undefined;
+    const where = split ? eventConversation(connection, e.body) : undefined;
+    // The new chat's first run carries the follow-up's own thread, so the agent can read the discussion it answers.
+    const context = where === undefined ? undefined : { body: { kind: "summon", connection, conversation: where.key, message: f.id ?? `${f.resource ?? ""}:${f.thread ?? ""}` } };
+    const t = (where ? await conversationChat(w, AgentId.parse(claim.agent), e.actor, where, undefined, context) : undefined) ?? TaskId.parse(task);
     await comment(w, t, { body: lineOf(f, owner), by: e.actor });
     // The filed claim holds the line too, so no other claim's release hands it to triage.
     await tx.query("update core.summon_claims set events = array_append(events, $3::bigint) where workspace_id = $1 and id = $2", [ws, id, e.position.toString()]);

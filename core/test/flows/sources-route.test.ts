@@ -207,6 +207,11 @@ test("the owner's reply in a DM thread opens that thread's chat, apart from the 
     const chats = await s.chats(s.ada);
     expect(chats.map((c) => c.conversation_thread)).toEqual([null, "1"]);
     expect(chats[1]).toMatchObject({ conversation: `${CONN}|acct|D1|1` });
+    // Its first run carries the thread's own identifiers, so the agent can read what it answers.
+    const context = z.object({ body: z.object({ kind: z.string().optional(), conversation: z.string().optional(), message: z.string().optional() }) }).parse(
+      (await s.w.q("select body from core.inputs where task_id = $1 order by revision", [chats[1]?.id])).find((r) => (r.body as { kind?: string }).kind === "summon"),
+    );
+    expect(context.body).toMatchObject({ conversation: `${CONN}|acct|D1|1`, message: "D1:2" });
     const held = async (thread: string | null) => (await s.w.q("select c.body from core.comments c join core.tasks t on t.workspace_id = c.workspace_id and t.id = c.task_id where t.chat_agent = $1 and t.conversation_thread is not distinct from $2::text order by c.at", [s.ada, thread])).map((r) => String(r.body));
     expect(await held(null)).toEqual(["cc Ada start here"]);
     expect(await held("1")).toEqual(["and in this thread"]);
@@ -231,6 +236,42 @@ test("a thread reply that arrives while the DM's summons is pending opens its ow
     expect(await held("1")).toEqual(["under the first line"]);
   });
 });
+
+test("the owner's follow-up on a colleague's thread keeps that thread's task", () =>
+  run({}, async (s) => {
+    // A colleague summons Ada in a thread: that thread's task holds the context the owner's follow-up must keep.
+    await s.post({ id: "C0TEAM:9.1", text: "Ada, the options are A and B", owner: false, author: "U9", resource: "C0TEAM", thread: "9.1", to_agent: "ada" });
+    await pass(s.w);
+    await claimIs(s, "filed");
+    const [filed] = await s.tasksOf(s.ada);
+    await s.post({ id: "C0TEAM:9.2", text: "use the second option", owner: true, resource: "C0TEAM", thread: "9.1" });
+    await pass(s.w);
+    // The owner's line lands on that same thread's task, never a second chat or a follow-up on the timeline.
+    expect((await s.tasksOf(s.ada)).map((t) => t.id)).toEqual([filed.id]);
+    const comments = (await s.w.q("select body from core.comments where task_id = $1 order by at", [filed.id])).map((r) => String(r.body));
+    expect(comments[0]).toContain("Ada, the options are A and B");
+    expect(comments[1]).toBe("use the second option");
+    expect(comments).toHaveLength(2);
+  }));
+
+test("a summons to an agent whose thread chat the owner reassigned re-files it to the agent", () =>
+  run({}, async (s) => {
+    await s.post({ id: "C0TEAM:7.1", text: "cc Ada start here", owner: true, resource: "C0TEAM", thread: "7.1" });
+    await pass(s.w);
+    await claimIs(s, "filed");
+    const [chat] = await s.chats(s.ada);
+    expect(chat).toMatchObject({ conversation: `${CONN}|acct|C0TEAM|7.1` });
+    // The owner takes the chat: it keeps `chat_agent` but no agent holds it, so a fresh summons must re-file it to Ada.
+    await s.w.tx((x) => x.tx.query("update core.tasks set assignee_agent_id = null, assignee_user_id = (select id from core.users where workspace_id = $1 limit 1), status = 'done' where id = $2", [x.ws, chat.id]));
+    await s.post({ id: "C0TEAM:7.2", text: "cc Ada keep going", owner: true, resource: "C0TEAM", thread: "7.1" });
+    await until("Ada holds her thread's chat again", async () => {
+      await pass(s.w);
+      return (await s.w.q("select assignee_agent_id, assignee_user_id from core.tasks where id = $1", [chat.id]))[0]?.assignee_agent_id === s.ada;
+    }, 15_000);
+    expect((await s.w.q("select assignee_user_id from core.tasks where id = $1", [chat.id]))[0]).toMatchObject({ assignee_user_id: null });
+    // Still one chat for that thread, never a second with the same key.
+    expect((await s.chats(s.ada)).filter((c) => c.conversation === `${CONN}|acct|C0TEAM|7.1`)).toHaveLength(1);
+  }));
 
 test("a stranger in a summoned conversation is external", () =>
   run({}, async (s) => {

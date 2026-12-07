@@ -427,10 +427,12 @@ async function threadChat(w: W, agent: AgentId, by: Actor, conversation: Convers
 
 async function findConversationChat(w: W, agent: AgentId, conversation: Conversation, lock: "" | "for no key update"): Promise<TaskId | undefined> {
   await w.tx.query("select pg_advisory_xact_lock(hashtextextended('core.chat:' || $1 || ':' || $2 || ':' || $3, 0))", [w.ws, agent, conversation.key]);
-  const hit = await w.tx.query(`select id, settled_at from core.tasks where workspace_id = $1 and chat_agent = $2 and conversation = $3 ${lock}`, [w.ws, agent, conversation.key]);
+  const hit = await w.tx.query(`select id, settled_at, assignee_agent_id from core.tasks where workspace_id = $1 and chat_agent = $2 and conversation = $3 ${lock}`, [w.ws, agent, conversation.key]);
   if (!hit.rows[0]) return undefined;
-  // A settled chat comes back with the message that names it, as any chat the owner says something on does; so does a closed one.
-  await w.tx.query("update core.tasks set settled_at = null where workspace_id = $1 and id = $2 and settled_at is not null", [w.ws, hit.rows[0].id]);
+  // The chat is the agent's again: the owner may have reassigned it to themselves (which keeps `chat_agent`), and a summons
+  // to that agent is its next message. One chat per conversation keeps it that chat, never a second with the same key.
+  // A settled chat comes back with the message that names it, as any chat the owner says something on does.
+  await w.tx.query("update core.tasks set assignee_agent_id = $3, assignee_user_id = null, settled_at = null where workspace_id = $1 and id = $2 and (assignee_agent_id is distinct from $3 or settled_at is not null)", [w.ws, hit.rows[0].id, agent]);
   return TaskId.parse(hit.rows[0].id);
 }
 
