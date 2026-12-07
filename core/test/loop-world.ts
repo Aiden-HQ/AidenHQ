@@ -31,6 +31,7 @@ export async function loopWorld(
     attempts?: number;
     leaseSeconds?: number;
     heartbeatMs?: number;
+    isolated?: ReturnType<typeof isolatedRunner>;
     ackAfterMs?: number;
     pauseMs?: number;
     skills?: SkillIndex;
@@ -45,7 +46,7 @@ export async function loopWorld(
   await models.refresh();
   const held: { w?: World } = {};
   const now = () => new Date(Date.now() + (held.w?.clock.offsetMs ?? 0));
-  const isolated = isolatedRunner();
+  const isolated = o.isolated ?? isolatedRunner();
   const loop = createLoop({
     models,
     prompts: loadPrompts(PROMPTS_DIR),
