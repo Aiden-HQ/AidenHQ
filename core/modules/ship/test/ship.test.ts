@@ -131,6 +131,45 @@ test("a member's PR gets a status note at hand-off and a new one only when Ship'
   expect(await feed(h, event("pull_request.opened", { number: 41, head: "h1" }, { author: "aidenhq" }))).toEqual([]);
 });
 
+test("a PR the kernel opened for the owner's app code is adopted when it opens, as a fleet task's is, whoever the code host made its author, and is never watched as a quiet one", async () => {
+  h = await shipWorld();
+  // Every person's PR is handed over here: the app's own is still adopted as the install's own, once.
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { handoff: "all" } } });
+  // Published, no task, authored by a person (the owner's own sign-in made it where the App was not installed): adopted at once, silently.
+  await h.facts({ published: true, checks: { state: "pending", failing: 0 } });
+  expect(await feed(h, event("pull_request.opened", { number: 45, head: "h1" }, { author: "mudit" }))).toEqual([]);
+  expect(await rows(h, "select number, state, via, handed_by, task from mod_ship.adoptions where number = 45")).toEqual([{ number: 45, state: "active", via: "task", handed_by: null, task: null }]);
+  expect(await rows(h, "select number from mod_ship.watched where number = 45")).toEqual([]);
+  // The code host's word that it opened (the feed may only baseline a repository first read after the PR opened) adopts it, once: the feed's own opening then adds nothing.
+  await h.facts({ published: true, checks: { state: "pending", failing: 0 } });
+  const codehost = (number: number) => ({ ...event("codehost.pr_changed", { number, change: "opened", head: "h1" }, { author: "" }) });
+  expect(await feed(h, codehost(47))).toEqual([]);
+  expect(await rows(h, "select state, via, generation from mod_ship.adoptions where number = 47")).toEqual([{ state: "active", via: "task", generation: 1 }]);
+  expect(await feed(h, event("pull_request.opened", { number: 47, head: "h1" }, { author: "mudit" }))).toEqual([]);
+  expect(await rows(h, "select via, generation from mod_ship.adoptions where number = 47")).toEqual([{ via: "task", generation: 1 }]);
+  // Not the install's own: the code host's word alone adopts nothing.
+  await h.facts({ published: false, checks: { state: "pending", failing: 0 } });
+  await feed(h, codehost(48));
+  expect(await rows(h, "select number from mod_ship.adoptions where number = 48")).toEqual([]);
+  // The same person's ordinary PR is neither spared from the quiet watch, nor (where handoff is not "all") adopted.
+  await h.facts({ published: false, checks: { state: "pending", failing: 0 } });
+  await feed(h, event("pull_request.opened", { number: 46, head: "h1" }, { author: "mudit" }));
+  expect(await rows(h, "select number, via from mod_ship.adoptions where number = 46")).toEqual([{ number: 46, via: "label" }]);
+  expect(await rows(h, "select number from mod_ship.watched where number = 46")).toEqual([{ number: 46 }]);
+});
+
+test("the agents org is Ship's with no entry of its own, so a publication in a fresh app repository is adopted", async () => {
+  h = await shipWorld();
+  await h.facts({ published: true, checks: { state: "pending", failing: 0 } });
+  // Nothing names the repository yet: Ship leaves its PR alone.
+  await feed(h, event("pull_request.opened", { number: 90, head: "h1" }, { author: "mudit" }));
+  expect(await rows(h, "select number from mod_ship.adoptions where number = 90")).toEqual([]);
+  // The fleet's org is the github module's setting: its repositories are Ship's (legacy's `SHIP_FLEET_ORG`).
+  await h.setting("github_fleet_org", "acme");
+  await feed(h, event("pull_request.opened", { number: 91, head: "h1" }, { author: "mudit" }));
+  expect(await rows(h, "select number, via from mod_ship.adoptions where number = 91")).toEqual([{ number: 91, via: "task" }]);
+});
+
 test("members' comments and code review's findings file one review fix per head, counted from the hand-off without ignored logins", async () => {
   h = await shipWorld();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { ignore_authors: ["deploy-bot"] } } });

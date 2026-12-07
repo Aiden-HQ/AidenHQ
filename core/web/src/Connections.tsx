@@ -13,6 +13,8 @@ import { ListedPanel } from "./ListedConnections";
 import { OrganisationPicker } from "./Organisation";
 import { QUERIES, useQuery } from "./queries";
 import { SkeletonLines } from "./Skeleton";
+import { SourcesSection } from "./SourcesSection";
+import { Suggestions } from "./Suggestions";
 import { Banner, Button, Dialog, Disclosure, EmptyState, Facts, FieldRow, LinkButton, PageHeader, Section, StatusDot, Switch, Tag, Tile, TileGrid } from "./ui";
 import { when } from "./util";
 import "./connections.css";
@@ -91,6 +93,7 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
               <TileGrid>{g.connected.map((t) => tileOf(t))}</TileGrid>
             </Section>
           )}
+          <Suggestions onSignIn={onSignIn} />
           {g.notConnected.length > 0 && (
             <Section title="Not connected yet" count={g.notConnected.length}>
               <ul className="conn-compact">
@@ -104,6 +107,7 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
               </ul>
             </Section>
           )}
+          <SourcesSection onSignIn={onSignIn} />
           {all.length === 0 && <EmptyState><strong>No connections yet.</strong> Modules that talk to an outside system list it here.</EmptyState>}
           {g.builtIn.length > 0 && (
             <Disclosure summary={`Built in (${g.builtIn.length})`}>

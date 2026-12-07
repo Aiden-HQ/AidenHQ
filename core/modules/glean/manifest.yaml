@@ -65,3 +65,4 @@ settings:
     title: Glean MCP address
     required: true
     pattern: ^https://[a-z0-9-]+(\.[a-z0-9-]+)*\.glean\.com/mcp(/[A-Za-z0-9_-]+)?/?$
+    suggest: https://{company}-be.glean.com/mcp/default

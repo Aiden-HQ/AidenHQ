@@ -3,7 +3,8 @@
 // YAML, so the output has one stable shape and the updater needs no YAML library.
 import { z } from "zod";
 import type { CoreManifest } from "./decide.ts";
-import { isModuleServices, moduleNetwork, renderModuleServices, vaultFiles } from "./module-services.ts";
+import type { ModuleServiceSpec } from "../kinds/index.ts";
+import { isModuleServices, moduleNetwork, placeModuleServices, renderModuleServices, vaultFiles } from "./module-services.ts";
 
 export type Paths = { opt: string; data: string; secrets: string; dumps: string; run: string };
 export const Paths: Paths = {
@@ -192,7 +193,7 @@ function caddy(m: CoreManifest, e: Exposure, paths: Paths): Service {
 }
 
 /** The compose file for one release and one exposure. `foreignEnabled` and `foreignEnv` are what the kernel's `PUT /config` lists (for a module's own services, `foreignEnv` holds its settings' values by key). */
-export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boolean; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; workspace?: string; front?: Front }, paths: Paths = Paths): string {
+export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boolean; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; workspace?: string; front?: Front; /** The local and third-party modules' own containers the kernel sent, and whether this host has runsc (their runtime). */ moduleServices?: ModuleServiceSpec[]; runsc?: boolean }, paths: Paths = Paths): string {
   const services: Record<string, Service> = {
     postgres: {
       image: m.images.postgres,
@@ -206,6 +207,8 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
     kernel: {
       image: m.images.aidenhq,
       command: ["kernel"],
+      // An init reaps what the kernel's watchdog restarts leave behind (a killed kernel's workers are reparented to PID 1).
+      init: true,
       restart: "unless-stopped",
       stop_grace_period: "30s",
       user: `${UID}:${UID}`,
@@ -279,6 +282,9 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
         LAUNCHER_KEY_FILE: `${paths.data}/launcher/key`,
         // The host's package scan leaves out the install's own folders (its data holds the secrets and dumps).
         LAUNCHER_HOST_SKIP: [paths.opt, paths.data, paths.run].join(","),
+        // The release's own images: a security scan covers them only where the install may push to the product source.
+        LAUNCHER_PRODUCT_IMAGES: Object.values(m.images).join(","),
+        LAUNCHER_COMPOSE_PROJECT: PROJECT,
         KERNEL_URL: `http://127.0.0.1:${BOARD_PORT}`,
         // The apps' networks join the gate and Postgres by container name; the pool is the one the gate also reads.
         LAUNCHER_APP_MEMBERS: `gate=${GATE_CONTAINER},postgres=${POSTGRES_CONTAINER}`,
@@ -293,7 +299,7 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
     };
   }
   const named: Record<string, Record<string, never>> = {};
-  const networks: Record<string, Record<string, never>> = { internal: {} };
+  const networks: Record<string, Record<string, string>> = { internal: {} };
   for (const name of [...(o.foreignEnabled ?? [])].sort()) {
     if (name in services || RESERVED.has(name)) throw new Error(`foreign module ${name} would replace the release's own service ${name}`);
     if (isModuleServices(m.foreign[name])) {
@@ -309,6 +315,14 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
     services[name] = f.service;
     for (const v of f.volumes) named[v] = {};
   }
+  // A local or third-party module's own containers: the kernel's specs, placed by one rule. Their networks are not the kernel's in this
+  // file (attaching it here would recreate the kernel in the middle of its own push): the host joins it after `up` (host.ts).
+  const placed = placeModuleServices(o.moduleServices ?? [], { paths, runsc: o.runsc ?? false, log });
+  for (const [k, svc] of Object.entries(placed.services)) {
+    if (k in services || RESERVED.has(k)) throw new Error(`module service ${k} would replace the release's own service ${k}`);
+    services[k] = svc;
+  }
+  for (const n of placed.networks) networks[n] = { name: n };
   // The kernel is on every module network the release defines, used or not, so switching a module on or off never recreates it:
   // there a module's services answer, and only there, to the address `services.call` derives.
   const moduleNets = Object.keys(m.foreign).filter((n) => isModuleServices(m.foreign[n])).sort().map(moduleNetwork);

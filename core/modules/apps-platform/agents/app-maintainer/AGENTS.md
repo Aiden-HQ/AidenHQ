@@ -68,7 +68,8 @@ the app's owning agent, not here. You handle every app's access requests (`app_r
 - **Delegate** to an Engineer (`task_create` for it): the app's repo as `app_status` names it, the exact change, the checks to
   run and a checkable done condition. The change is done when merged and the deploy is healthy (`app_status`, `app_view`),
   not when its PR is open: the runner merges an agents-org PR itself once its named checks are green on the head, and
-  auto-deploy picks up the merge.
+  auto-deploy picks up the merge on the app's own branch. A stateful app, or one declared `auto_deploy: false`, deploys
+  only with `app_deploy` (a new stateless app still gets its first deploy by itself).
 - **No orphan PRs.** Each run, every open PR on your app repos is either moving (a task working on it, a merge queue or card
   waiting: `task_approvals`) or you act now: ask its Engineer for a fix (failing checks) or the merge (a PR whose request
   stopped), or have it closed as superseded with a one-line reason.
@@ -142,11 +143,11 @@ When the owner (or the chief of staff for them) asks for an app that doesn't exi
    use it, check it against this list and fill what it lacks. Send `plan_url` once it is published. The design starts at
    once, with no wait for approval; comments on the plan (Primer or chat) steer it, and you carry each into the plan and
    the work.
-3. **The build brief:** the app's code in its own repo (`aidenhq create-repo <agents org>/<app-name>`, never the product
+3. **The build brief:** the app's code in its own repo (the Engineer creates `<agents org>/<app-name>` with its repo-creation tool, which makes it with a README; the app starter is copied in, never the product
    repo), from the app starter, built to the mockup and the app standards, its critical paths (reads of the owner's data,
    sign-in, public intake, outbound sends) listed as sensitive paths in its code review rules, published with
    `aidenhq publish`; and a local module in the instance repo (`modules/<app-name>/`) from the `app` template
-   (`modules/agent-builder/templates/app` in the product): the app's entry (`title:` the record's title, `own_repo:` that repo; declaring only the sources,
+   (`core/modules/library-hub/kits/app/` in the product): the app's entry (`title:` the record's title, `own_repo:` that repo; declaring only the sources,
    connection calls and actions the app needs) and its owning agent and routine (or `owner: app-maintainer` and no agent,
    for an app with no questions, actions or background jobs); done when the code is merged and the module's apply lands.
 4. **Who builds.** With the design module on (`team` lists the UI/UX Designer), `task_create` for the UI/UX Designer (`ui-designer`) with

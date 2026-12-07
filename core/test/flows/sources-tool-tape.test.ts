@@ -58,3 +58,41 @@ test("a credential a vendor echoes is masked in the recorded answer", async () =
   rec.close();
   expect(readFileSync(path, "utf8")).not.toContain(SECRET);
 });
+
+// Two scopes read concurrently; the recording had `issues` finish before `changelog` read what it stored. A replay answers at once,
+// so `changelog` can ask first: replayed in order it waits for its turn, and gets the answer recorded for it, not `issues`'.
+test("an in-order replay holds a call until the calls recorded before it were asked", async () => {
+  const path = join(mkdtempSync(join(tmpdir(), "ahq-tape-")), "jira.tools.ndjson");
+  const rec = openTape({ record: path });
+  const live = withToolTape(async (_c, tool, args) => ({ tool, args }), rec);
+  for (const [tool, n] of [["search", 1], ["search", 2], ["changelog", 1]] as const) await live("jira", tool, { n });
+  rec.close();
+
+  const order: string[] = [];
+  const play = withToolTape(async () => {
+    throw new Error("no live read");
+  }, openTape({ replay: path, inOrder: true }));
+  const ask = async (tool: string, n: number) => void order.push(`${tool}${n}:${JSON.stringify(await play("jira", tool, { n }))}`);
+  // The later-recorded read is asked first.
+  await Promise.all([ask("changelog", 1), ask("search", 1).then(() => ask("search", 2))]);
+  expect(order.map((o) => o.split(":")[0])).toEqual(["search1", "search2", "changelog1"]);
+
+  // Without the order, the same race answers the later read first.
+  const loose = withToolTape(async () => {
+    throw new Error("no live read");
+  }, openTape({ replay: path }));
+  const got: string[] = [];
+  await Promise.all([loose("jira", "changelog", { n: 1 }).then(() => got.push("changelog")), loose("jira", "search", { n: 1 }).then(() => got.push("search"))]);
+  expect(got).toEqual(["changelog", "search"]);
+});
+
+test("an in-order replay that is never asked for an earlier line fails naming it", async () => {
+  const path = join(mkdtempSync(join(tmpdir(), "ahq-tape-")), "jira.tools.ndjson");
+  const rec = openTape({ record: path });
+  const live = withToolTape(async () => ({}), rec);
+  await live("jira", "search", {});
+  await live("jira", "changelog", {});
+  rec.close();
+  const play = withToolTape(async () => ({}), openTape({ replay: path, inOrder: true, waitMs: 50 }));
+  await expect(play("jira", "changelog", {})).rejects.toThrow(/waited 50 ms for tool jira\.search/);
+});

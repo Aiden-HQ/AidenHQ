@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import type { Evidence, EvidenceName, SessionSpec } from "../../launcher/protocol.ts";
+import type { CodeSessionSpec, Evidence, EvidenceName } from "../../launcher/protocol.ts";
 import { git, killGroup, run } from "./proc.ts";
 
 const SIZES = [[1512, 945], [390, 844]] as const;
@@ -29,7 +29,7 @@ async function waitFor(url: string, until: number): Promise<boolean> {
   return false;
 }
 
-type App = NonNullable<NonNullable<SessionSpec["computer"]["evidence"]>["app"]>;
+type App = NonNullable<NonNullable<CodeSessionSpec["computer"]["evidence"]>["app"]>;
 
 async function shots(app: App, { cwd, env, out, deadline }: { cwd: string; env: NodeJS.ProcessEnv; out: string; deadline: Date }): Promise<{ code: number; output: string; files: string[] }> {
   const dir = join(out, "shots");
@@ -67,7 +67,7 @@ const bound = async (cwd: string, head: string) => (await git(cwd, ["rev-parse",
 // Evidence for every declared name, each measured on a tree bound to `head` and in a clean environment. A check runs in the repo
 // when the repo is clean at head, else in a fresh checkout of head (with setup run there). It must leave that tree as it found it:
 // a check that changes HEAD or the files, or whose tree cannot be bound, fails. A name with no command fails too.
-export async function gatherEvidence(o: { spec: SessionSpec; repo: string; head: string; out: string; scratch: string; deadline: Date }): Promise<Evidence[]> {
+export async function gatherEvidence(o: { spec: CodeSessionSpec; repo: string; head: string; out: string; scratch: string; deadline: Date }): Promise<Evidence[]> {
   const { spec } = o;
   const env = cleanEnv();
   const decl = spec.computer.evidence ?? {};

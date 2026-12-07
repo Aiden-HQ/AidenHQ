@@ -14,4 +14,4 @@ agents to hand work to gets none and stays hidden staff.
 | `triage-bot` | Sorts a feed into act, delegate or ignore and files tasks | slack? read; its feed's items arrive through an `event:` routine (fill `event.resource`) |
 
 Connections other than the core's are granted with a `?`, so the module loads whether or not that connection is installed.
-The archetype kits (`agent`, `feature`, `connection`, `recipe`) are the other starting points.
+The archetype kits (`agent`, `feature`, `connection`, `recipe`, `service`) and the `app` kit (one app and the agent that owns it, with the app starter as `app/`) are the other starting points.

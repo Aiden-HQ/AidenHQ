@@ -1,14 +1,14 @@
 import { canonicalJson } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { Actor, Input, modelToolName, TOOL_NAME, toolUnavailable, type AttemptRef, type UserId } from "../kinds/index.ts";
+import { Actor, Input, isMap, modelToolName, ownerDecisionsBlock, TOOL_NAME, toolUnavailable, type AttemptRef, type UserId } from "../kinds/index.ts";
 import { view as memoryView } from "../memory/index.ts";
 import { isOwnerPrincipal, scopeOf } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { AttemptCtx } from "../work/index.ts";
 import type { Prompts } from "./prompts.ts";
 import type { CoreToolView } from "./core-kit.ts";
-import { PromptApplies, render, suspends, ToolView, type Context, type Facts, type Item, type Line, type ModulePrompt } from "./render.ts";
+import { PromptApplies, render, suspends, ToolView, type Context, type Down, type Envelope, type Facts, type Item, type Line, type ModulePrompt } from "./render.ts";
 import type { SkillIndex } from "./skills.ts";
 
 // The context shell: one read transaction loads what a work item's first attempt renders, and the rendered text is
@@ -22,6 +22,8 @@ const CHAT_WINDOW_MS = 86_400_000;
 export type ContextDeps = {
   prompts: Prompts;
   skills(): SkillIndex;
+  // Each connection's guide (when to use it), by connection name.
+  guides(): ReadonlyMap<string, string>;
   facts(): Facts;
   // The names of the loaded modules, for prompts' `modules` selector: the module host's `loaded()`.
   modules(): string[];
@@ -91,7 +93,7 @@ async function asideText(tx: Tx, ws: string, task: string): Promise<{ title: str
 }
 
 /** Everything a work item's context renders, read in the caller's transaction. */
-async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): Promise<{ context: Context; chat: boolean }> {
+export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): Promise<{ context: Context; chat: boolean }> {
   const item = await itemOf(tx, ref);
   const agent = AgentRow.parse(
     (
@@ -220,7 +222,11 @@ async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): Promise<
     // Only the owner's own posted comment is a user turn; any other envelope (an event, an assignment, a decision) is data,
     // whoever it is attributed to.
     const said = Said.safeParse(n.body);
-    return { from: said.success && owned(n.sender) ? "owner" : "other", ...sender(n.sender), text: said.success ? said.data.body : JSON.stringify(n.body), ...(said.data?.operator ? { operator: true } : {}) };
+    if (said.success) return { from: owned(n.sender) ? "owner" : "other", ...sender(n.sender), text: said.data.body, ...(said.data.operator ? { operator: true } : {}) };
+    const body = isMap(n.body) ? n.body : { value: n.body };
+    const kind = typeof body.kind === "string" ? body.kind : undefined;
+    const by: Envelope["by"] = owned(n.sender) ? "owner" : n.sender.kind === "agent" || n.sender.kind === "schedule" ? n.sender.kind : "other";
+    return { from: "other", ...sender(n.sender), text: JSON.stringify(n.body), ...(kind ? { kind } : {}), envelope: { kind: kind ?? "", by, body } };
   });
 
   const about = t.aside_of ? await asideText(tx, ref.ws, t.aside_of) : undefined;
@@ -231,6 +237,7 @@ async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): Promise<
     const s = index.get(id);
     return s ? [{ id, summary: s.summary }] : [];
   });
+  const profile = z.string().catch("").parse((await tx.query("select value from core.settings where workspace_id = $1 and key = 'owner_profile'", [ref.ws])).rows[0]?.value);
   // Every agent on this loop is a crew agent (Engineers run through the coding harness), so `profile` is `crew`.
   const fields = { profile: "crew", key: agent.key, name: agent.name, model: agent.model, effort: agent.effort, enabled: agent.enabled, settler: agent.settler, max_parallel: agent.max_parallel, module: agent.module };
   return {
@@ -246,11 +253,41 @@ async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): Promise<
       facts: d.facts(),
       now: at,
       memory: await memoryView(tx, ref.ws, ref.agent),
+      decisions: ownerDecisionsBlock(profile),
       task: { title: t.title, body: t.body, ...(t.ptitle !== null ? { parent: { title: t.ptitle, body: t.pbody ?? "" } } : {}), ...(about ? { about } : {}) },
+      sources: await sourcesOf(tools, d.guides()),
+      down: await downOf(tx, ref.ws, tools),
       thread,
       inputs,
     },
   };
+}
+
+const DownRow = z.object({
+  name: z.string(),
+  status: z.enum(["connected", "needs_connect", "problem", "disabled"]),
+  last_ok_at: z.date().nullable(),
+  accounts: z.array(z.object({ id: z.string(), label: z.string(), state: z.enum(["ok", "expired", "unknown"]) })).nullable(),
+});
+
+/** The offered tools' connections that say when to use them, Glean first (one search beats searching each system). */
+function sourcesOf(tools: ToolView[], guides: ReadonlyMap<string, string>): { connection: string; guide: string }[] {
+  const names = [...new Set(tools.map((t) => t.connection))].filter((n) => guides.has(n));
+  return names.sort((a, b) => (a === "glean" ? -1 : b === "glean" ? 1 : a < b ? -1 : a > b ? 1 : 0)).map((connection) => ({ connection, guide: guides.get(connection) ?? "" }));
+}
+
+/** The offered tools' connections that are down now (their status row; an account that expired while others work is named). */
+async function downOf(tx: Tx, ws: string, tools: ToolView[]): Promise<Down[]> {
+  const names = [...new Set(tools.map((t) => t.connection))];
+  if (!names.length) return [];
+  const { rows } = await tx.query("select name, status, last_ok_at, accounts from core.connections where workspace_id = $1 and name = any($2) and status <> 'disabled' order by name", [ws, names]);
+  return rows.flatMap((r): Down[] => {
+    const c = DownRow.parse(r);
+    const since = c.last_ok_at?.toISOString() ?? null;
+    if (c.status === "needs_connect") return [{ connection: c.name, cause: c.last_ok_at ? "expired" : "not_connected", since }];
+    if (c.status === "problem") return [{ connection: c.name, cause: "problem", since }];
+    return (c.accounts ?? []).filter((a) => a.state === "expired").map((a) => ({ connection: c.name, cause: "expired" as const, since, account: a.label }));
+  });
 }
 
 /** A tool as offered under its model-facing name; a name the model cannot carry is refused, naming the tool. */

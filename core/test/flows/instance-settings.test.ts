@@ -16,9 +16,14 @@ const SHA = h("9");
 const DIR = "/var/lib/aidenhq/updater";
 
 // The kernel's client talking to the real updater API handler in-process (the socket carries the same HTTP).
-function pair(o: { applied?: Config[]; available?: Available | null; updateStarted?: string[]; running?: string; phase?: "good" | "failed"; settled?: boolean } = {}) {
+function pair(o: { applied?: Config[]; available?: Available | null; updateStarted?: string[]; running?: string; phase?: "good" | "failed"; settled?: boolean; failed?: { last: "pulled" | "prepared"; attempt?: string; at?: string }; retries?: Record<string, { attempts: number; at: string; after: string }> } = {}) {
   const fs = memFs([]);
-  fs.files.set(`${DIR}/state.json`, JSON.stringify(state(o.phase ?? "good", { to: o.running ? { ...PREVIOUS, release: o.running } : PREVIOUS, from: null, settled: o.settled ?? true })));
+  const at = o.failed?.attempt ?? "2026-12-06T00:00:00.000Z";
+  const current = o.failed
+    ? state("failed", { to: TARGET, from: PREVIOUS, why: "pull: connection reset", last: o.failed.last, attempt: at, at: o.failed.at ?? at })
+    : state(o.phase ?? "good", { to: o.running ? { ...PREVIOUS, release: o.running } : PREVIOUS, from: null, settled: o.settled ?? true });
+  fs.files.set(`${DIR}/state.json`, JSON.stringify(current));
+  if (o.retries) fs.files.set(`${DIR}/retries.json`, JSON.stringify(o.retries));
   const store = fileStore(DIR, fs);
   let avail: Available | null = o.available === undefined ? { release: TARGET.release, kernel: TARGET.kernel, manifest_sha256: SHA, upgrade: "auto", notes: [], manifest: { release: TARGET.release } } : o.available;
   const api = createApi({
@@ -35,11 +40,13 @@ function pair(o: { applied?: Config[]; available?: Available | null; updateStart
     config: async (c) => (o.applied?.push(c), { revision: c.revision, state: "applied" }),
     disk: async () => ({ free: 100e9, reserve: 15e9 }),
   });
+  const sent: unknown[] = [];
   const client = updaterClient(async (method, path, body) => {
     const res = await api.fetch(new Request(`http://updater${path}`, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }));
+    if (method === "POST" && path === "/update") sent.push(body);
     return { status: res.status, body: await res.json() };
   });
-  return { client, store, api, set: (a: Available | null) => void (avail = a) };
+  return { client, store, api, sent, set: (a: Available | null) => void (avail = a) };
 }
 
 test("saving auto_update off through the revision API pushes the host config once", async () => {
@@ -83,6 +90,63 @@ function loop(p: ReturnType<typeof pair>, o: { deployed?: Deployed[]; auto?: boo
   });
   return { l, told, reviewed, clock };
 }
+
+const retryOf = (after: string, attempts = 1) => ({ [TARGET.release]: { attempts, at: "2026-12-06T00:00:00.000Z", after } });
+
+test("in the night window a due pull-only retry is reviewed and started again; before its backoff, and at the cap, nothing starts", async () => {
+  const started: string[] = [];
+  const p = pair({ failed: { last: "pulled" }, retries: retryOf("2026-12-06T22:00:00.000Z"), updateStarted: started });
+  const x = loop(p);
+  await x.l.tick();
+  await p.api.idle();
+  expect(started).toEqual([TARGET.release]);
+  expect(x.reviewed).toHaveLength(1);
+  // The night's filing says so to the updater: the updater enforces the same gate for an older kernel.
+  expect(p.sent).toMatchObject([{ release: TARGET.release, nightly: true }]);
+  // The same release and manifest the failed run took, so its record is the one this retry moves on.
+  expect(x.reviewed[0]).toMatchObject({ release: TARGET.release, manifestSha256: SHA });
+
+  const early: string[] = [];
+  const e = pair({ failed: { last: "pulled" }, retries: retryOf("2026-12-07T22:00:00.000Z"), updateStarted: early });
+  const y = loop(e);
+  expect(await y.l.tick()).toBeUndefined();
+  expect([y.reviewed.length, early.length]).toEqual([0, 0]);
+
+  const capped: string[] = [];
+  const c = pair({ failed: { last: "pulled" }, retries: retryOf("2026-12-06T22:00:00.000Z", 3), updateStarted: capped });
+  const z = loop(c);
+  await z.l.tick();
+  expect([z.reviewed.length, capped.length]).toEqual([0, 0]);
+});
+
+test("Update now starts a pull-only release whatever its retry state; a night loop never re-files one that did not fail at the pull", async () => {
+  const started: string[] = [];
+  const p = pair({ failed: { last: "pulled" }, retries: retryOf("2026-12-07T22:00:00.000Z", 3), updateStarted: started });
+  const x = loop(p);
+  expect(await x.l.updateNow()).toBe(`updating to ${TARGET.release}`);
+  await p.api.idle();
+  expect(started).toEqual([TARGET.release]);
+  // Update now is the owner's own request: the updater is told not to gate it.
+  expect(p.sent).toMatchObject([{ release: TARGET.release, nightly: false }]);
+
+  // A failure after the pull (something was stopped) has no retry record: the night leaves it for Update now.
+  const other: string[] = [];
+  const q = pair({ failed: { last: "prepared" }, updateStarted: other });
+  const y = loop(q);
+  await y.l.tick();
+  expect([y.reviewed.length, other.length]).toEqual([0, 0]);
+  expect(await y.l.updateNow()).toBe(`updating to ${TARGET.release}`);
+  expect(other).toEqual([TARGET.release]);
+
+  // A release that never failed here is still the night's to file, whatever an older release's failure left behind.
+  const newest: string[] = [];
+  const next = { release: "core-2099.1.1", kernel: "d".repeat(40), manifest_sha256: "d".repeat(64), upgrade: "auto" as const, notes: [], manifest: { release: "core-2099.1.1" } };
+  const n = pair({ failed: { last: "prepared", attempt: "2026-12-06T00:00:00.000Z" }, retries: retryOf("2026-12-06T22:00:00.000Z"), available: next, updateStarted: newest });
+  const w = loop(n);
+  await w.l.tick();
+  await n.api.idle();
+  expect(newest).toEqual(["core-2099.1.1"]);
+});
 
 test("a stopped core service's alert reaches the owner and the operator's event, a module's only the operator's", async () => {
   const p = pair({ available: null });

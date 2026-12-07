@@ -586,6 +586,16 @@ test("the kernel's request reaches the running generation at the address the lau
   await port.stop(name, 1, { remove: true });
 }, 180_000);
 
+test("an app gets back only the capabilities it declares, and the launcher reads its CPU and memory", async () => {
+  const name = `${RUN}c`, port = apps();
+  await port.start(name, 1, appSpec(appImage(6), { caps: ["NET_BIND_SERVICE"] }));
+  await appLog(name, "app up");
+  expect(sh("docker", ["inspect", "-f", "{{json .HostConfig.CapAdd}}|{{json .HostConfig.CapDrop}}", appContainer(name, 1)]).trim()).toMatch(/^\["(CAP_)?NET_BIND_SERVICE"\]\|\["(CAP_)?ALL"\]$/);
+  const used = await port.stats?.();
+  expect(used?.[name]).toMatchObject({ mem_bytes: expect.any(Number), mem_limit_bytes: 256 * 1024 * 1024 });
+  await port.stop(name, 1, { remove: true });
+}, 180_000);
+
 test("a replacement that does not start leaves the running generation serving", async () => {
   const name = `${RUN}u`, port = apps();
   await port.start(name, 1, appSpec(appImage(4)));

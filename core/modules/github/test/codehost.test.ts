@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
 import { signedClean } from "../src/product.ts";
@@ -124,6 +126,48 @@ test("a PR opens from the task's own branch, signed, and records its task once; 
   expect(sent(g)).toHaveLength(1);
   expect((await g.h.db.owner.pool.query("select 1 from mod_github.pr_tasks")).rowCount).toBe(1);
 }, 90_000);
+
+test("a branch the kernel records for an app's code, then the PR GitHub confirmed, make that PR the install's own, said at once, and no other", async () => {
+  g = await githubWorld({ publish: { instanceRepo: "acme/instance" } });
+  const state = (o: { fork?: boolean } = {}) => {
+    g!.vendor.state.answer = (r) => (path(r) === "/graphql" ? { status: 200, body: mergeState(o) } : { status: 404 });
+  };
+  const record = async (repo: string, branch: string, opened?: { number: number; head?: string }) => {
+    const r = await g!.h.host.workers.invoke("github", "codehost:published", { repo, branch, ...opened }, 10_000, { bound: { connection: "github", account: "default" } });
+    return "ok" in r ? r.value : r.why;
+  };
+  const published = async (number: number, repo = "acme/api") => ((await g!.call("pr_state", { repo, number })) as { result: { published: boolean } }).result.published;
+  state();
+  // Nothing recorded: not published, and no task either.
+  expect(await g.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { published: false, task: null } });
+  // The branch is recorded before the PR exists, and again by a retry: whatever PR is on it is the install's own until one is confirmed.
+  expect(await record("ACME/api", "fix")).toEqual({});
+  expect(await record("acme/api", "fix")).toEqual({});
+  expect((await g.h.db.owner.pool.query("select repo, branch, number from mod_github.pr_publications")).rows).toEqual([{ repo: "acme/api", branch: "fix", number: null }]);
+  expect(await published(7)).toBe(true);
+  // A fork's PR from a branch of that name is another's, and so is another repository's.
+  state({ fork: true });
+  expect(await published(7)).toBe(false);
+  state();
+  expect(await published(7, "acme/web")).toBe(false);
+  // Confirmed: PR 7 is the one, said at once as the code host's own change; a later PR from the same branch name is not.
+  const head = "a".repeat(40);
+  expect(await record("acme/api", "fix", { number: 7, head })).toEqual({});
+  expect(await record("acme/api", "fix", { number: 7, head })).toEqual({});
+  expect(await published(7)).toBe(true);
+  expect(await published(9)).toBe(false);
+  const said = (await g.h.db.owner.pool.query("select kind, body from events.log where kind = 'codehost.pr_changed'")).rows;
+  expect(said).toHaveLength(1);
+  expect(said[0]?.body).toMatchObject({ resource: "acme/api", data: { number: 7, change: "opened", head_ref: "fix", head, parent: null } });
+  // A retry that opens a new PR from the branch makes the branch pending again, then that PR the one.
+  expect(await record("acme/api", "fix")).toEqual({});
+  expect(await published(9)).toBe(true);
+  expect(await record("acme/api", "fix", { number: 9 })).toEqual({});
+  expect(await published(7)).toBe(false);
+  expect(await published(9)).toBe(true);
+  // A record is a repository's owner/name and a branch, nothing else.
+  expect(String(await record("not a repo", "fix"))).toContain("invalid");
+}, 60_000);
 
 test("an open whose answer was lost is proved by the PR now open from its branch, and recorded as the task's", async () => {
   g = await githubWorld({ publish: {} });
@@ -332,7 +376,7 @@ test("publish facts fail closed: an adoption wins, then the task's own PR, else 
   const w = g;
   const pr = (number: number, repo = "acme/api") => ({ number, repo });
   const open: Record<string, { number: number; repo: string }[]> = { "agent/1/fix": [pr(7)], adopted: [pr(4)], taskless: [pr(5)], "agent/1/other": [pr(9)], "agent/1/upstream": [pr(8, "upstream/api")] };
-  const codeHost: CodeHost = { reach: async () => true, defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date() }), remote: () => "", openPulls: async (_repo, branch) => open[branch] ?? [] };
+  const codeHost: CodeHost = { reach: async () => true, reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date() }), remote: () => "", openPulls: async (_repo, branch) => open[branch] ?? [] };
   const facts = moduleFacts(w.h.host, codeHost);
   const task = TaskId.parse("00000000-0000-4000-8000-000000000001");
   await w.h.db.owner.pool.query("insert into mod_github.pr_tasks (repo, number, branch, task_id) values ('acme/api', 7, 'agent/1/fix', $1), ('acme/api', 8, 'agent/1/upstream', $1)", [task]);
@@ -775,4 +819,29 @@ test("a failed approval check holds the merge rule like any red check; one still
   expect(await checksHold([{ name: "ci", conclusion: "SUCCESS" }, { name: "aidenhq/approval-holds", conclusion: null as unknown as string }])).toBe(false);
   expect(await checksHold([{ name: "ci", conclusion: "SUCCESS" }, { name: "aidenhq/approval-holds (observe)", conclusion: null as unknown as string }])).toBe(false);
   expect(await checksHold([{ name: "ci", conclusion: null as unknown as string }])).toBe(true);
+});
+
+test("repo_create makes a private repository with a README in an allowed org, and repo_settings turns on deleting merged branches", async () => {
+  g = await githubWorld({ publish: { instanceRepo: "acme/instance", listed: (repo) => repo.startsWith("acme-agents/") } });
+  g.vendor.state.answer = (r) => (r.method === "POST" && path(r) === "/orgs/acme-agents/repos" ? { status: 201, body: { full_name: "acme-agents/tracker" } } : r.method === "PATCH" && path(r) === "/repos/acme-agents/tracker" ? { status: 200, body: {} } : { status: 404 });
+  const made = await callIn(g, "repo_create", () => ({ repo: "acme-agents/tracker" }));
+  expect(made.result).toMatchObject({ kind: "ok" });
+  expect(json(sent(g).find((r) => path(r) === "/orgs/acme-agents/repos"))).toEqual({ name: "tracker", private: true, auto_init: true });
+  const opted = await callIn(g, "repo_settings", () => ({ repo: "acme-agents/tracker" }));
+  expect(opted.result).toMatchObject({ kind: "ok" });
+  expect(json(sent(g).find((r) => path(r) === "/repos/acme-agents/tracker"))).toEqual({ delete_branch_on_merge: true });
+  // Never the instance repository or a repository outside the install's own.
+  expect(await callIn(g, "repo_create", () => ({ repo: "acme/instance" })).then((x) => x.result)).toMatchObject({ kind: "refused" });
+  expect(await callIn(g, "repo_create", () => ({ repo: "stranger/tracker" })).then((x) => x.result)).toMatchObject({ kind: "refused" });
+  expect(sent(g).filter((r) => path(r) === "/orgs/stranger/repos" || path(r) === "/orgs/acme/repos")).toHaveLength(0);
+}, 60_000);
+
+test("no `github: write` grant reaches repo_create or repo_settings: only a grant that names one does", () => {
+  const manifest = z.object({ connections: z.object({ github: z.object({ tools: z.object({ write: z.array(z.string()), destructive: z.array(z.string()), review: z.record(z.string(), z.string()) }) }) }) }).parse(Bun.YAML.parse(readFileSync(join(import.meta.dir, "../manifest.yaml"), "utf8")));
+  const tools = manifest.connections.github.tools;
+  for (const t of ["repo_create", "repo_settings"]) {
+    expect(tools.write).not.toContain(t);
+    expect(tools.destructive).toContain(t);
+    expect(tools.review[t]).toBe("none");
+  }
 });

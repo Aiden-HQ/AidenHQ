@@ -16,7 +16,14 @@ export async function held(tx: Tx, ref: AttemptRef) {
     [ref.ws, ref.attempt],
   );
   const r = rows[0] ? Held.parse(rows[0]) : undefined;
-  return r && r.agent_id === ref.agent && r.task_id === ref.task ? r : undefined;
+  return r && r.agent_id === ref.agent && r.task_id === ref.task && (await boxHolds(tx, ref)) ? r : undefined;
+}
+
+// A box's call holds only while its box is at the generation that made it ([R:core.box-token]): a relaunch retires it.
+export async function boxHolds(tx: Tx, ref: AttemptRef): Promise<boolean> {
+  if (!ref.box) return true;
+  const { rowCount } = await tx.query("select 1 from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3 and state in ('launching', 'running') for share", [ref.ws, ref.box.sandbox, ref.box.gen]);
+  return Boolean(rowCount);
 }
 
 // AUTH(run) for work that is not a tool call (a model call, a wait): the attempt still runs at this fence and its agent

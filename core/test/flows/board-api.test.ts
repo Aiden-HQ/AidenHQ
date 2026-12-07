@@ -102,6 +102,23 @@ test("a held ask carries its options on the task, so the thread can answer with 
   expect(view.waiting.questions).toEqual([{ question: "Which vendor?", options: ["Acme", "Globex"] }]);
 });
 
+test("a chat's live run paused at the model provider reports why, from its own wait record", async () => {
+  const x = await open();
+  const agent = await x.agent("asker");
+  // Held so the attempt is still running while the test writes the pause onto its wait record (as the loop's sleepUntil does).
+  const g = gate();
+  x.bodies.set(agent, async () => (await g.promise, {}));
+  const task = await x.task(agent, { title: "A chat" });
+  await until("a running attempt", async () => (await x.attempts(task)).some((a) => a.state === "running"));
+  // The run holds no pause yet: nothing to say.
+  expect((await x.call("GET", "/api/tasks/:id", { params: { id: task } })).body).toMatchObject({ modelPaused: null });
+  await x.q(
+    "update core.attempts set waiting = $3 where workspace_id = $1 and task_id = $2 and state = 'running'",
+    [x.ws, task, JSON.stringify({ kind: "timer", name: "pause:m1:1", expires_at: new Date().toISOString(), pause: { kind: "model", state: "quota", message: "Model calls are paused (the key's credit or spend limit is reached)." } })],
+  );
+  expect((await x.call("GET", "/api/tasks/:id", { params: { id: task } })).body).toMatchObject({ modelPaused: { state: "quota", message: "Model calls are paused (the key's credit or spend limit is reached)." } });
+});
+
 test("a task's title, description, project and model are edited from the Board", async () => {
   const x = await open();
   const made = z.object({ id: z.string() }).parse((await x.call("POST", "/api/tasks", { input: { title: "Vague", assignee: "me" } })).body);

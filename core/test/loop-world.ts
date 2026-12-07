@@ -1,11 +1,11 @@
 import { z } from "zod";
 import { AgentId, type TaskId } from "../src/kinds/index.ts";
-import { createLoop, loadPrompts, PROMPTS_DIR, type DeployPort, type PageFetch, type SetupGuidePort, type SkillIndex, type TaskSearch, type StreamBus } from "../src/loop/index.ts";
+import { createLoop, loadPrompts, PROMPTS_DIR, type CodexPrompt, type DeployPort, type PageFetch, type SetupGuidePort, type SkillIndex, type TaskSearch, type StreamBus } from "../src/loop/index.ts";
 import { isolatedRunner } from "../src/modhost/index.ts";
 import { createModels, createOpenRouter, OPENROUTER_PICKS } from "../src/models/index.ts";
 import type { Executor, ReviewHook, SendGate, ToolPorts, ToolResult } from "../src/writes/index.ts";
 import { answer, fakeServer, fnCall, type Reply } from "./fake-openrouter.ts";
-import { world, type World } from "./fixture.ts";
+import { world, type World, type WorldOpts } from "./fixture.ts";
 
 // An agent's calls go out on its routing session, or a fresh one the loop moved it to (`aidenhq:<agent>:<attempt>:<n>`).
 const ofAgent = (session: string, agent: string) => session === `aidenhq:${agent}` || session.startsWith(`aidenhq:${agent}:`);
@@ -43,6 +43,10 @@ export async function loopWorld(
     deploy?: DeployPort;
     fetchPage?: PageFetch;
     searchTasks?: TaskSearch;
+    // ADR 0024: agents run as Codex turns in boxes; `sandbox` wires the launcher (a stub in flow tests).
+    runtime?: "loop" | "codex";
+    codexPrompt?: CodexPrompt;
+    sandbox?: WorldOpts["sandbox"];
   } = {},
 ): Promise<LoopWorld> {
   const scripts = new Map<string, Reply[]>();
@@ -59,6 +63,7 @@ export async function loopWorld(
     models,
     prompts: loadPrompts(PROMPTS_DIR),
     skills: () => o.skills ?? new Map(),
+    guides: () => new Map(),
     facts: () => ({ ownerName: "Owner", timezone: "Asia/Dubai", timeFormat: "12h", agentsOrgs: [] }),
     modules: () => [],
     attests: (c) => c === "attesting",
@@ -70,19 +75,22 @@ export async function loopWorld(
     ...(o.pauseMs ? { pauseMs: o.pauseMs } : {}),
     ...(o.fetchPage ? { fetchPage: o.fetchPage } : {}),
     ...(o.searchTasks ? { searchTasks: o.searchTasks } : {}),
+    ...(o.runtime ? { runtime: o.runtime } : {}),
+    ...(o.codexPrompt ? { codexPrompt: o.codexPrompt } : {}),
   });
   const tools: ToolPorts = {
     prepare: async (_ref, c) => ({ args: c.args }),
     read: async (_ref, c) => (o.reads ? o.reads(c) : { kind: "ok", result: `read ${c.connection}.${c.tool}` }),
   };
   const w = await world({
-    loop: (x) => loop.build({ ...x, ...(o.deploy ? { deploy: o.deploy } : {}), ...(o.setupGuide ? { host: { modules: () => [], skills: () => o.skills ?? new Map(), ...(o.setupGuide ? { setupGuide: o.setupGuide } : {}) } } : {}) }),
+    loop: (x) => loop.build({ ...x, ...(o.deploy ? { deploy: o.deploy } : {}), ...(o.setupGuide ? { host: { modules: () => [], skills: () => o.skills ?? new Map(), guides: () => new Map(), ...(o.setupGuide ? { setupGuide: o.setupGuide } : {}) } } : {}) }),
     tools,
     ...(o.executor ? { executor: o.executor } : {}),
     ...(o.review ? { review: o.review } : {}),
     ...(o.gate ? { gate: o.gate } : {}),
     ...(o.attempts ? { attempts: o.attempts } : {}),
     ...(o.leaseSeconds ? { leaseSeconds: o.leaseSeconds } : {}),
+    ...(o.sandbox ? { sandbox: o.sandbox } : {}),
   });
   held.w = w;
   const close = w.close;

@@ -638,8 +638,16 @@ export class MultiWorkspace {
     return this.write(account, WRITE_SCOPE.gmail, (w) => w.gmailUntrash(threadId, messageIds));
   }
 
+  gmailUntrashBatch(threads: { thread_id: string; message_ids: string[] }[], account?: string) {
+    return this.write(account, WRITE_SCOPE.gmail, (w) => w.gmailUntrashBatch(threads));
+  }
+
   gmailRestoreToInbox(threadId: string, messageIds: string[], account?: string) {
     return this.write(account, WRITE_SCOPE.gmail, (w) => w.gmailRestoreToInbox(threadId, messageIds));
+  }
+
+  gmailRestoreToInboxBatch(threads: { thread_id: string; message_ids: string[] }[], account?: string) {
+    return this.write(account, WRITE_SCOPE.gmail, (w) => w.gmailRestoreToInboxBatch(threads));
   }
 
   gmailTrash(threadId: string, messageIds: string[], mode: "trash" | "permanent" = "trash", account?: string) {

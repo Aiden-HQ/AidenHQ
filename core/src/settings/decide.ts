@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { numberProblem, SettingDecl } from "../../sdk/src/manifest.ts";
-import { AgentId, isMap, MarketplacePin, PIN_URL, type Refusal, refuse, validZone } from "../kinds/index.ts";
+import { AgentId, DECISIONS_HEAD, DECISIONS_HEADING, isMap, MarketplacePin, PIN_URL, type Refusal, refuse, validZone } from "../kinds/index.ts";
 
 // The pure half of settings: value rules, subjects, the authority table, the autonomy gate and undo planning. Setting
 // declarations are the SDK's `SettingDecl`, so a third-party manifest validates with no core import.
@@ -352,9 +352,9 @@ export function withDecision(profile: string, decision: string, replaces?: strin
     if (Buffer.byteLength(out.trim()) > PROFILE_MAX) return refuse("invalid", `profile: with this decision the profile is over ${PROFILE_MAX} bytes, past what agents read: shorten it first`);
     return out;
   };
-  let head = lines.findIndex((l) => /^#{1,6}\s+Owner decisions\s*$/i.test(l));
+  let head = lines.findIndex((l) => DECISIONS_HEAD.test(l));
   const sectionEnd = () => {
-    const e = lines.findIndex((l, i) => i > head && /^#{1,6}\s/.test(l));
+    const e = lines.findIndex((l, i) => i > head && DECISIONS_HEADING.test(l));
     return e < 0 ? lines.length : e;
   };
   const isDecision = (l: string, i: number) => i > head && i < sectionEnd() && /^-\s/.test(l.trim());
@@ -362,7 +362,11 @@ export function withDecision(profile: string, decision: string, replaces?: strin
     const old = replaces.trim().replace(/^-\s+/, "");
     const at = head < 0 ? -1 : lines.findIndex((l, i) => isDecision(l, i) && l.trim().replace(/^-\s+/, "") === old);
     if (at < 0) return refuse("invalid", 'profile: the decision `replaces` names isn\'t under "Owner decisions" now: read it again');
-    lines[at] = entry;
+    // A changed decision moves to the end, with the newest, so it stays in the block every run carries.
+    lines.splice(at, 1);
+    let end = sectionEnd();
+    while (end > head + 1 && !lines[end - 1]?.trim()) end--;
+    lines.splice(end, 0, entry);
     return done();
   }
   const key = normalise(decision);

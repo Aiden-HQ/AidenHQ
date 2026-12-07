@@ -2,7 +2,7 @@ import { defineModule, z, type HostApi, type ModuleDef } from "@aidenhq/core-sdk
 import { churnTick, flowReads, queueMerges } from "./churn-pass.ts";
 import { checkerReads, checkerWrites } from "./checker.ts";
 import { client, GITHUB, Refused, type Api } from "./client.ts";
-import { codehostReads, codehostWrites, proveWrite, publishFacts, recordDelivered } from "./codehost.ts";
+import { codehostReads, codehostWrites, proveWrite, publishFacts, recordDelivered, recordPublication } from "./codehost.ts";
 import legacyImport from "./legacy-import.ts";
 import { maintainerReads, maintainerWrites, securityPrRepos, validateRepos } from "./maintainer.ts";
 import { noteAnswer } from "./needs.ts";
@@ -11,6 +11,7 @@ import { linkReads, productReads, productWrites } from "./product.ts";
 import { reads as coreReads } from "./reads.ts";
 import { proveRepair, repairReads, repairWrites } from "./repair.ts";
 import { setupReads, setupWrites } from "./setup.ts";
+import { shareWrites } from "./share.ts";
 import { statusWrites } from "./status.ts";
 import type { Ctx, Read, Write } from "./tool.ts";
 import { sourceOp } from "./source-op.ts";
@@ -30,7 +31,7 @@ const LINK = "github_report_link";
 // `rates`: the worker's one record of GitHub's budgets, shared with the source (a test passes its own).
 export function github(api: Api, rates: Rates = shared): ModuleDef {
   const reads: Record<string, Read> = { ...coreReads, ...productReads, ...maintainerReads, ...codehostReads, ...upkeepReads, ...repairReads, ...setupReads, ...waitReads, ...flowReads };
-  const writes: Record<string, Write> = { ...coreWrites, ...productWrites, ...maintainerWrites, ...statusWrites, ...codehostWrites, ...upkeepWrites, ...repairWrites, ...setupWrites };
+  const writes: Record<string, Write> = { ...coreWrites, ...productWrites, ...maintainerWrites, ...statusWrites, ...codehostWrites, ...upkeepWrites, ...repairWrites, ...setupWrites, ...shareWrites };
   const ctxOf = (ctx: HostApi): Ctx => ({ gh: client(ctx, api, rates), ctx });
   // A refusal is the agent's to read; GitHub's own errors pass through with their status in the words.
   const words = async <T>(f: () => Promise<T>): Promise<T> => {
@@ -71,6 +72,7 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
         return out;
       },
       codehost: (rest, input, ctx) => {
+        if (rest === "published") return recordPublication(input, ctx);
         if (rest !== "facts") throw new Error(`github answers no codehost:${rest}`);
         return publishFacts(input, ctx);
       },

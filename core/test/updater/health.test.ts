@@ -116,3 +116,19 @@ test("a services listing reads one array or one object per line", () => {
   // An enabled service with no container at all is stopped too; a service the release does not configure is not listed.
   expect(composeServices(JSON.stringify(rows), ["caddy", "gate", "prometheus"])).toEqual([...expected, { name: "gate", running: false, core: true }]);
 });
+
+test("every tick joins the kernel to the module networks again, and a failure to do so stops nothing", async () => {
+  const log: string[] = [];
+  let fail = true;
+  const h = createHealth({ store: fileStore("/var/lib/aidenhq/updater", memFs([])), now: () => 1, disk: async () => ({ free: 100e9, reserve: 15e9 }), prune: async () => undefined, live: async () => true, ready: async () => true, deadman: async () => null, ping: async () => undefined, networks: async () => (log.push("join"), fail ? Promise.reject(new Error("no kernel")) : undefined) });
+  const err = console.error;
+  console.error = () => undefined;
+  try {
+    await h.tick();
+    fail = false;
+    await h.tick();
+  } finally {
+    console.error = err;
+  }
+  expect(log).toEqual(["join", "join"]);
+});

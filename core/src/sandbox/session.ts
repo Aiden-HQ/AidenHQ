@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ComputerYaml, declaredEvidence, SessionResult, SessionSpec } from "../../launcher/protocol.ts";
+import { ComputerYaml, declaredEvidence, SessionResult, CodeSessionSpec } from "../../launcher/protocol.ts";
 import { append } from "../events/index.ts";
 import { effectKey } from "../engine/index.ts";
 import { SandboxId, refuse, type Actor, type AttemptRef, type Refusal, type TaskId, type WorkspaceId } from "../kinds/index.ts";
@@ -177,6 +177,21 @@ const LIBRARY_SCHEMA = {
   },
   additionalProperties: false,
 };
+const PUBLISH_SCHEMA = {
+  type: "object",
+  required: ["repo", "branch", "title", "body", "files"],
+  properties: {
+    repo: { type: "string" },
+    branch: { type: "string" },
+    title: { type: "string" },
+    body: { type: "string" },
+    files: { type: "array", items: { type: "object", required: ["path", "text"], properties: { path: { type: "string" }, text: { type: "string" } } } },
+    delete: { type: "array", items: { type: "string" } },
+    base: { type: "string" },
+    seed: { type: "string" },
+  },
+  additionalProperties: false,
+};
 const PUSH_SCHEMA = { type: "object", required: ["session"], properties: { session: { type: "string", description: "The finished session to push (CodeResult.session)" } }, additionalProperties: false };
 // The coding tool is granted, never a write; `push` is the one write; `push_reviewed` is the same push when it holds a
 // part the AI reviewer reads (a default-branch push in the agents org, a `.github/` change).
@@ -189,6 +204,13 @@ const CODE_TOOLS = [
     fenced: true,
     description: "Commit a module proposal (name, base, files under the module's folder, plan) onto the instance repository: one commit at base, only under modules/<name>/.",
     schema: PROPOSE_SCHEMA,
+  },
+  {
+    tool: "publish_app",
+    access: "write",
+    fenced: true,
+    description: "The owner's own Claude's app code: a change set as one commit on a new build/ branch of the app's own repository in the agents org, and a pull request. The owner's alone: only propose_module's own call is accepted.",
+    schema: PUBLISH_SCHEMA,
   },
   {
     tool: "library_change",
@@ -285,7 +307,7 @@ export function codeSession(d: SessionDeps): CodeSession {
       if (args.continue) {
         // Before anything of that session is read or copied.
         const prev = await loadRow(tx, a.ws, args.continue);
-        const spec = SessionSpec.safeParse(prev?.spec);
+        const spec = CodeSessionSpec.safeParse(prev?.spec);
         if (!prev || !spec.success || prev.task_id !== a.task || prev.agent_id !== a.agent || spec.data.repo !== args.repo || prev.state !== "collected") {
           return refuse("not_your_session", "continue names a finished session of this task, by this agent, on this repo");
         }
@@ -320,7 +342,7 @@ export function codeSession(d: SessionDeps): CodeSession {
       // A continuation of an OpenRouter session stays on OpenRouter: its saved state is not in the plan login's folder.
       const h = continuedOn && !continuedPlan && picked.provider === "claude" ? openRouterHarness({ models: agent.models }) : picked;
       const deadline = new Date(d.now().getTime() + (args.timeoutMin ?? 120) * 60_000);
-      const spec = SessionSpec.parse({
+      const spec = CodeSessionSpec.parse({
         sandbox: id, repo: args.repo, branch: args.branch, base, also, prompt: args.prompt, preamble: "", agent: agent.name,
         harness: continuedOn ?? h.harness, model: h.model, effort: h.effort, models: h.models, skills: agent.skills,
         computer, computerFrom: head, declared: declaredEvidence(computer), deadlineAt: deadline.toISOString(),
@@ -375,7 +397,7 @@ export function codeSession(d: SessionDeps): CodeSession {
       if (!row) return refuse("lost", "the session's record is gone");
       if (row.code_result) return CodeResult.parse(row.code_result);
       if (row.state === "exited" && first.state !== "exited") return EXITED_MEANWHILE;
-      const spec = SessionSpec.parse(row.spec);
+      const spec = CodeSessionSpec.parse(row.spec);
       let result: SessionResult | Synthesized;
       if (row.state === "exited") result = completionOf(row.result);
       else {

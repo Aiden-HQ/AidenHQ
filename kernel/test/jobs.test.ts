@@ -194,6 +194,8 @@ test("a job's own finish is recorded on its row and read back on JobView", async
   jobs.selfFinished(j.id);
   assert.equal((await jobs.get("acme-dispatch", j.id)).selfFinished, true, "JobView reports the job's own finish");
   assert.equal(jobs.db.prepare("SELECT self_finished FROM jobs WHERE id = ?").get(j.id).self_finished, 1, "kept on the row");
+  assert.equal(jobs.selfFinishedOf(j.id), true, "and outcomes.ts can read the mark back");
+  assert.equal(jobs.selfFinishedOf("no-such-job"), false, "a job it has never seen is not marked");
   writeFileSync(join(sb.cfg.workDir, "..", "state", "logs", "release"), "");
   await finished(jobs, j.id);
 });

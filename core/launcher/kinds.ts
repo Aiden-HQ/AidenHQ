@@ -2,9 +2,10 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { EXTRA } from "./docker.ts";
 import { canaryNetwork } from "./appnet.ts";
-import { appRunId, containerName, LABEL, PLAN_LOGIN, type LaunchSpec, type Limits } from "./protocol.ts";
+import { appRunId, containerName, LABEL, PLAN_LOGIN, PRODUCT_OUT_OF_SCOPE, type LaunchSpec, type Limits } from "./protocol.ts";
 
-export type Ctx = { state: string; runtime: string; network: string; boxUrl: string; user: string; now: number; envFile?: string; hosts?: string[]; baseDigest?: string };
+// `blankLabels`: labels the image carries that the app container must not (Docker Compose's), set empty.
+export type Ctx = { state: string; runtime: string; network: string; boxUrl: string; user: string; now: number; envFile?: string; hosts?: string[]; baseDigest?: string; blankLabels?: string[] };
 
 export const runDir = (state: string, id: string) => join(state, "runs", id);
 // One out folder per generation, made fresh by the launcher: a later generation never sees an earlier one's files.
@@ -74,7 +75,7 @@ export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): stri
     // login by replacing the file in place (rotating its refresh token), which a read-only or single-file mount would break,
     // signing the claude box out (legacy claudeLoginMount). Only such a session; never before a sign-in (Docker would make the
     // folder as root). [R:core.box-no-credentials]
-    const plan = spec.sessionJson.plan ? [`${planLogin(c.state)}:${PLAN_LOGIN}`] : [];
+    const plan = spec.sessionJson.mode !== "agent" && spec.sessionJson.plan ? [`${planLogin(c.state)}:${PLAN_LOGIN}`] : [];
     return [
       ...head(spec.limits), ...(c.envFile ? ["--env-file", c.envFile] : []), ...Object.entries(env).flatMap(([k, x]) => ["-e", `${k}=${x}`]), "-w", "/workspace",
       ...v(resolv, `${out}:/aidenhq-out`, `${inn}:/aidenhq-in:ro`, ...(spec.volume ? [`${spec.volume}:/workspace`] : []), ...plan),
@@ -92,6 +93,7 @@ export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): stri
       ...head(FIXED, { extra: { [EXTRA.deadline]: String(c.now + spec.timeoutMs) } }), ...(spec.token && c.envFile ? ["--env-file", c.envFile] : []),
       ...Object.entries(env).flatMap(([k, x]) => ["-e", `${k}=${x}`]), "-w", spec.cwd ? `/workspace/${spec.cwd}` : "/workspace",
       ...(spec.repo ? ["-e", `AIDENHQ_REPO=${spec.repo}`] : []), ...(spec.head ? ["-e", `AIDENHQ_HEAD=${spec.head}`] : []),
+      ...(spec.images && spec.productRepo && !spec.scanProduct ? ["-e", `AIDENHQ_REPO_OUT_OF_SCOPE=${PRODUCT_OUT_OF_SCOPE}`] : []),
       ...v(resolv, `${join(inn, "ws")}:/workspace${spec.readOnly ? ":ro" : ""}`, `${out}:/aidenhq-out`, ...(spec.judge ? [`${join(inn, spec.judge)}:/aidenhq-judge:ro`] : []),
         ...(spec.images ? [`${imagesDir(c.state, id)}:/aidenhq-images:ro`] : [])),
       "--entrypoint", cmd ?? "", spec.image, ...rest,
@@ -117,16 +119,25 @@ export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): stri
   }
 
   if (spec.kind === "app") {
-    // The image's own user, no capability, its own network and nothing else of the host but its secrets and volume. The
-    // network's members (the gate, Postgres) are named by `hosts`.
+    // An untrusted app runs under gVisor or not at all (legacy `runtime: runsc` for `untrusted`).
+    if (spec.untrusted && c.runtime !== "runsc") throw new Refused("this app is untrusted: it runs only under gVisor (runsc), which this server lacks; install gVisor (see the install guide)");
+    // The image's own user, no capability but the ones it declares, its own network and nothing else of the host but its
+    // secrets and volume. The network's members (the gate, Postgres) are named by `hosts`.
     return [
       ...head(spec.limits, { user: null, network: appNetwork(id), shm: false, extra: { [EXTRA.port]: String(spec.port), [EXTRA.health]: spec.health } }), "--restart", "unless-stopped", "--cap-drop", "ALL",
+      ...(spec.caps ?? []).flatMap((cap) => ["--cap-add", cap]),
       // The local driver rotates by default, so an app that runs for months never fills the disk with its logs.
       "--log-driver", "local",
       ...(c.hosts ?? []).flatMap((h) => ["--add-host", h]),
+      ...(c.blankLabels ?? []).flatMap((k) => ["--label", `${k}=`]),
       ...Object.entries(spec.env).flatMap(([k, x]) => ["-e", `${k}=${x}`]),
       ...v(resolv, `${secretsDir(c.state, id, gen)}:/run/secrets:ro`, ...(spec.stateful ? [`${appVolume(id)}:/data`] : [])),
+      ...(spec.readOnly ? ["--read-only"] : []), ...(spec.tmpfs ?? []).flatMap((t) => ["--tmpfs", t]),
+      ...(spec.user ? ["--user", spec.user] : []), ...(spec.workdir ? ["-w", spec.workdir] : []),
+      // docker run takes one entrypoint word; the rest go before the command (Compose's own mapping).
+      ...(spec.entrypoint ? ["--entrypoint", spec.entrypoint[0] ?? ""] : []),
       spec.image,
+      ...(spec.entrypoint ?? []).slice(1), ...(spec.command ?? []),
     ];
   }
 

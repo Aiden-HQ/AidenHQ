@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 import { HttpStatusError, SignInRequired } from "./kernel";
 import { accessOf, addedApi, grantsOf, saveAdded, type Access, type AddedTile, type Grants } from "./kernel-added";
 import { ToolsEditor, WhoUses, type ToolRow } from "./ListedParts";
-import { canWriteGrants, cleanGrants } from "./AddConnection";
+import { canWriteGrants, cleanGrants, GUIDE_MAX } from "./AddConnection";
 import { Banner, Button, Switch } from "./ui";
 import "./listed-connections.css";
 
@@ -23,22 +23,24 @@ export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { ti
   const shown = (d: AddedTile["def"]): ToolRow[] => d.tools.map((t) => (d.kind === "http" ? { ...t, class: t.name === "get" ? "read" : "destructive" } : t));
   // The draft and the definition it was made from stay together: a refreshed definition replaces a clean draft, and a draft
   // the owner has edited keeps its own revision, so saving it is refused if the connection moved on, never applied over it.
-  const [origin, setOrigin] = useState({ tools: shown(def), reviewAll: def.reviewAll, revision: def.revision });
+  const [origin, setOrigin] = useState({ tools: shown(def), reviewAll: def.reviewAll, guide: def.guide ?? "", revision: def.revision });
   const [tools, setTools] = useState<ToolRow[]>(origin.tools);
   const [reviewAll, setReviewAll] = useState(origin.reviewAll);
-  const edited = (o: typeof origin) => !same(tools.map(({ name: n, class: c, on }) => [n, c, on]), o.tools.map((t) => [t.name, t.class, t.on])) || reviewAll !== o.reviewAll;
+  const [guide, setGuide] = useState(origin.guide);
+  const edited = (o: typeof origin) => !same(tools.map(({ name: n, class: c, on }) => [n, c, on]), o.tools.map((t) => [t.name, t.class, t.on])) || reviewAll !== o.reviewAll || guide.trim() !== o.guide.trim();
   // Who held what when the dialog read it, and the owner's choices on top: only an agent the owner changed is saved.
   const [seen, setSeen] = useState<Access[] | null>(null);
   const [grants, setGrants] = useState<Grants>({});
   const pending = seen !== null && !same(grants, grantsOf(seen));
   useEffect(() => {
     if (def.revision === origin.revision) return;
-    const next = { tools: shown(def), reviewAll: def.reviewAll, revision: def.revision };
+    const next = { tools: shown(def), reviewAll: def.reviewAll, guide: def.guide ?? "", revision: def.revision };
     if (!edited(next)) setOrigin(next);
     else if (!edited(origin) && !pending) {
       setOrigin(next);
       setTools(next.tools);
       setReviewAll(next.reviewAll);
+      setGuide(next.guide);
       void loadAccess().catch(fail);
     }
   }, [def.revision]);
@@ -57,6 +59,7 @@ export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { ti
   useEffect(() => void loadAccess().catch(fail), [name]);
 
   const was = grantsOf(seen ?? []);
+  const guideTooLong = guide.trim().length > GUIDE_MAX;
   const dirty = edited(origin) || (seen !== null && !same(grants, was));
   const choices = (seen ?? []).map((a) => a.agent);
   // The destructive tools any agent may be given by name: those the kernel lists on this connection.
@@ -110,7 +113,7 @@ export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { ti
             auth: def.auth,
             tools: list,
             revision: origin.revision,
-            ...(def.guide ? { guide: def.guide } : {}),
+            ...(guide.trim() ? { guide: guide.trim() } : {}),
             ...(def.kind === "http" ? { reviewAll } : {}),
             ...(def.testPath ? { testPath: def.testPath } : {}),
           }),
@@ -151,6 +154,12 @@ export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { ti
         <h3>Who uses it</h3>
         {seen === null ? <p className="lc-muted">Loading…</p> : <WhoUses agents={choices} grants={grants} onChange={setGrants} destructive={destructive} disabled={busy !== ""} canWrite={canWriteGrants(def.kind, tools)} />}
       </section>
+      <section className="lc-step">
+        <h3>What agents know about it</h3>
+        <textarea className="ui-input lc-docs" rows={6} value={guide} disabled={busy !== ""} aria-label="What agents know about it" onChange={(e) => setGuide(e.target.value)} />
+        <p className="lc-muted">Your notes on what it is for and how to use it. Agents with access read the first 3,000 characters.</p>
+        {guideTooLong && <Banner tone="danger">The notes are over {GUIDE_MAX.toLocaleString("en-US")} characters: shorten them to save.</Banner>}
+      </section>
       {def.kind === "http" && (
         <label className="lc-switch">
           <Switch on={reviewAll} onChange={setReviewAll} disabled={busy !== ""} label="Review every call" />
@@ -158,7 +167,7 @@ export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { ti
         </label>
       )}
       <div className="lc-row">
-        <Button variant={primary && dirty ? "primary" : undefined} disabled={!dirty || busy !== "" || seen === null} onClick={() => void save()}>{busy === "save" ? "Saving…" : "Save changes"}</Button>
+        <Button variant={primary && dirty ? "primary" : undefined} disabled={!dirty || guideTooLong || busy !== "" || seen === null} onClick={() => void save()}>{busy === "save" ? "Saving…" : "Save changes"}</Button>
         {confirm ? (
           <>
             <Button variant="danger" disabled={busy !== ""} onClick={() => void remove()}>Remove {tile.title}</Button>

@@ -9,6 +9,7 @@ import { CheckSpec } from "./check.ts";
 import { SHA, type GitCache } from "./git.ts";
 import { verifySandboxToken, type SandboxCaller } from "./token.ts";
 import { serveMcp, type ReadTools, type RenderResult } from "./tools.ts";
+import { serveAgentMcp, type AgentCalls } from "./agent-mcp.ts";
 
 // The kernel's side of the box route, mounted under `/sandbox/` on the one kernel listener. Every request must come
 // through the launcher (its key in `x-aidenhq-launcher`, else 403); every box route then verifies the box's sandbox
@@ -31,6 +32,8 @@ type SandboxDeps = {
   listed(repo: string): boolean;
   tools: ReadTools;
   render: RenderResult;
+  // An agent box's MCP calls (ADR 0024), answered as the attempt that holds its work item.
+  agentCalls?: AgentCalls;
   gateway: Omit<GatewayDeps, "store">;
   // Wakes the reconciler (a launcher's exit hint).
   wake(): void;
@@ -98,7 +101,9 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       // The provider the session was launched on. A session on the owner's Claude plan calls Anthropic itself, on the login
       // its box mounts: it has no model calls here.
       if (s.provider !== "openrouter") return status(403, `a session on ${s.provider} calls its vendor itself`);
-      return forwardModel({ env: { ws: s.c.ws, id: s.c.envelope }, models: s.spec.models, route, req }, { ...d.gateway, store });
+      // An agent box searches the web as its agent may, never on an untrusted task (ADR 0022: it reaches no connection either).
+      const web = s.spec.mode === "agent" && s.spec.web && !s.c.untrusted;
+      return forwardModel({ env: { ws: s.c.ws, id: s.c.envelope }, models: s.spec.models, route, req, web }, { ...d.gateway, store });
     }),
   }));
 
@@ -106,20 +111,22 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     const s = session(who);
     if (!s) return status(403, "forbidden");
     const repo = `${params["owner"] ?? ""}/${params["repo"] ?? ""}`;
-    const own = repo === s.spec.repo;
-    if ((!own && !s.spec.also.includes(repo)) || !(await repoScope(repo, d))) return status(403, "forbidden");
+    // An agent run's repos (ADR 0024) come as a session's `also` do: the default branch, never a branch or base of its own.
+    const code = s.spec.mode === "agent" ? undefined : s.spec;
+    const own = code !== undefined && repo === code.repo;
+    if ((!own && !(s.spec.mode === "agent" ? s.spec.repos : s.spec.also).includes(repo)) || !(await repoScope(repo, d))) return status(403, "forbidden");
     const have = new URL(req.url).searchParams.get("have") ?? undefined;
     if (have !== undefined && !SHA.test(have)) return status(400, "have must be a full commit sha");
     let made: { file: string; done(): void };
     try {
-      const { defaultBranch } = await d.git.fetch(repo, own ? s.spec.base : undefined);
+      const { defaultBranch } = await d.git.fetch(repo, own ? code.base : undefined);
       const refs = ["HEAD", `refs/heads/${defaultBranch}`];
       const extra: string[] = [];
       if (own) {
-        const branch = `refs/heads/${s.spec.branch}`;
-        if (s.spec.branch !== defaultBranch && (await d.git.has(repo, branch))) refs.push(branch);
-        if (!(await d.git.has(repo, s.spec.base))) return status(409, "the session's base commit is not in its repository");
-        extra.push(s.spec.base);
+        const branch = `refs/heads/${code.branch}`;
+        if (code.branch !== defaultBranch && (await d.git.has(repo, branch))) refs.push(branch);
+        if (!(await d.git.has(repo, code.base))) return status(409, "the session's base commit is not in its repository");
+        extra.push(code.base);
       }
       made = await d.git.bundle(repo, refs, { ...(have ? { have } : {}), extra });
     } catch (e) {
@@ -175,16 +182,18 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     return Response.json({ token: minted.token, expiresAt: minted.expiresAt.toISOString() }, { headers: { "cache-control": "no-store" } });
   });
 
-  const mcp = box(async (who, req) =>
-    serveMcp(who.c, req, {
+  const mcp = box(async (who, req) => {
+    const trusted = async () => {
+      const again = await caller(req);
+      return Boolean(again && !again.c.untrusted);
+    };
+    if (who.spec?.mode === "agent") return d.agentCalls ? serveAgentMcp(who.c, req, { calls: d.agentCalls, again: async () => (await caller(req))?.c }) : status(503, "this kernel answers no agent box");
+    return serveMcp(who.c, req, {
       tools: d.tools,
       render: d.render,
-      trusted: async () => {
-        const again = await caller(req);
-        return Boolean(again && !again.c.untrusted);
-      },
-    }),
-  );
+      trusted,
+    });
+  });
 
   // A module's box op (legacy's job tools, same path): only a trusted session whose work item an attempt holds now asks, and the
   // module answers from the kernel's record of that attempt, never from what the box names. The answer may hold a released
@@ -192,7 +201,8 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
   const boxOp = box(async (who, req, params) => {
     const s = session(who);
     const op = d.boxOp;
-    if (!s || !op || s.c.untrusted) return status(403, "forbidden");
+    // A box op is decided from a coding session's repo and base: an agent run has none.
+    if (!s || !op || s.c.untrusted || s.spec.mode === "agent") return status(403, "forbidden");
     if (!s.c.ref) return new Response("the session's work item is between attempts; retry shortly", { status: 503, headers: { "retry-after": "2" } });
     const module = params["module"] ?? "";
     const name = params["op"] ?? "";

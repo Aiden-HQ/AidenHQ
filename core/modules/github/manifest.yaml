@@ -114,6 +114,12 @@ connections:
         # A review thread resolved by its root comment (Ship's, once the fix that answered it landed): reversible, no text.
         - pr_resolve_thread
       destructive:
+        # A new app's repository from the owner's Claude (propose_module), and its opt-in to deleting merged branches: the owner's
+        # own. Destructive only so no `github: write` grant reaches them; an explicit grant naming one does.
+        - repo_create
+        - repo_settings
+        # The owner's share of a local module (his own save of a preview; no agent is granted it).
+        - publish_module
         - pr_merge
         # Ship's conflict repair: one merge commit of the head and the base's tip with the repair check's generated files.
         - pr_apply_repair
@@ -164,6 +170,9 @@ connections:
       # before it goes. They stay destructive so only a grant that names one reaches it. A module's close is still bound by
       # its own check above. github_rerun_failed (any run URL) and release_graduate stay reviewed.
       review:
+        repo_create: none
+        repo_settings: none
+        publish_module: owner
         pr_close: none
         github_issue_comment: none
         github_issue_create: none
@@ -212,7 +221,7 @@ connections:
       # answers 200 with a null updateRefs, and a refused queue entry with a null enqueuePullRequest (GitHub puts `data` before `errors`).
       # Either changed nothing.
       - status: [200]
-        error: '^\s*\{\s*"errors"\s*:|"updateRefs"\s*:\s*null|"enqueuePullRequest"\s*:\s*null'
+        error: '^\s*\{\s*"errors"\s*:|"updateRefs"\s*:\s*null|"enqueuePullRequest"\s*:\s*null|"createCommitOnBranch"\s*:\s*null'
         doc: https://docs.github.com/en/graphql/reference/mutations#updaterefs
     sends:
       pr_open:
@@ -375,6 +384,36 @@ connections:
           member:
             - { arg: login, at: /assignees/0, required: true }
           only: { body: [assignees] }
+      repo_create:
+        none: creates a private repository with a README; it carries no text
+        verify:
+          format: json
+          routes:
+            - POST /orgs/[^/]+/repos
+          only: { body: [name, private, auto_init] }
+          fixed:
+            /private: true
+            /auto_init: true
+      repo_settings:
+        none: turns on deleting merged pull requests' branches; it carries no text
+        verify:
+          format: json
+          routes:
+            - PATCH /repos/[^/]+/[^/]+
+          only: { body: [delete_branch_on_merge] }
+          fixed:
+            /delete_branch_on_merge: true
+      publish_module:
+        none: commits the files the owner previewed under the module's folder of a repository he named, and lists the module in its marketplace.json, as one GitHub-made commit bound to the branch tip he previewed; the commit message is fixed words
+        verify:
+          format: json
+          routes:
+            - POST /graphql
+          only: { body: [query, variables] }
+          fixed:
+            /query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }"
+          allowed:
+            /variables/input/expectedHeadOid: ["[0-9a-f]{40}"]
       pr_close:
         recheck: true
         none: closes a pull request; it carries no text
@@ -660,6 +699,13 @@ agents:
     connections:
       github:
         - flow_churn_merge
+prompts:
+  - id: product-bugs
+    file: prompts/product-bugs.md
+    when:
+      tools_any:
+        - github.github_product_issue
+        - github_report_link.github_issue_link
 # `github_wait`'s end: a pull request or issue the feed saw close or merge, or the default branch's move that brought a
 # commit, comments on the task waiting on it; a settled deploy (the kernel's `deploy.settled`) wakes the tasks waiting for one.
 subscribes:
@@ -707,8 +753,8 @@ journeys:
       check.started: "{repo}#{spec.pr}"
       check.finished: { from: check.started, by: sandbox }
     author_kind: data.author_kind
-# Who owns a branch's open PRs (`codehost:facts`), which the kernel's push gate reads.
-provides: [publish_facts, security_prs]
+# Who owns a branch's open PRs (`codehost:facts`), which the kernel's push gate reads; the branches of the PRs the kernel opened for an app's code (`codehost:published`).
+provides: [publish_facts, security_prs, pr_origin]
 sources:
   github:
     connection: github
@@ -747,6 +793,8 @@ settings:
       - security
       # Code review reviews a repo of this org with its default settings unless the code_review setting lists the repo.
       - code-review
+      # Ship works a repo of this org with no entry of its own.
+      - ship
     writers:
       - owner
   github_orgs:
@@ -766,7 +814,7 @@ settings:
     pattern: ^[A-Za-z0-9_.-]{1,100}(/[A-Za-z0-9_.-]{1,100})?$
   github_repos:
     title: Watched repositories
-    doc: "Repositories whose pull request, issue and check events the change feed reads, for code review, Ship and the Maintainer."
+    doc: "Repositories whose pull request, issue, check and branch events the change feed reads, for code review, Ship, the Maintainer and the apps' previews. An auto-deploying app's own branch is read without being listed here."
     type: array
     default: []
     pattern: ^[\w.-]+/[\w.-]+$

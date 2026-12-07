@@ -12,7 +12,7 @@ import { CardAlone, RowDetail, WaitingDetail, type Acts, type Receipt } from "./
 import { LaterMenu, localInstant } from "./LaterMenu";
 import { doneAction, needDom, needKey, laterRef, useNeedsKeys } from "./needs";
 import { QUERIES, useQuery } from "./queries";
-import { GetStartedCard, HomeAsk } from "./GettingStarted";
+import { GetStartedCard, HomeAsk, ModelPauseCard, Tips } from "./GettingStarted";
 import { Bone } from "./Skeleton";
 import { Banner, Button, DigestList, DigestRow, type DigestItem, Face, Kbd, Monogram, Page, SectionCard, Tile, type FaceState } from "./ui";
 import { addDays, ago, clockOpts, todayIn, untilLabel } from "./util";
@@ -319,6 +319,8 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
         <h1>{`${hello}${needsLine(n)}`.trim()}</h1>
       </header>
       {gs && <GetStartedCard gs={gs} reload={reload} onSignIn={onSignIn} />}
+      {/* A pause stays on Home through setup and after it, until the cause is fixed, not only a notice that goes once seen. */}
+      {gs && <ModelPauseCard model={gs.model} />}
       {gs && gs.phase === "open" && <HomeAsk secondary />}
       {day && onDone && <YourDay day={day} onDone={onDone} />}
       {/* Two rows of two equal halves on one grid: Needs you | You're waiting on, then Today | Since you last looked. A lone card takes its row. */}
@@ -373,6 +375,7 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
           {sinceCard && <div className="home-side home-pair-cell enter" style={{ "--i": 6 } as CSSProperties}><div ref={setSinceEl}>{sinceCard}</div></div>}
         </div>
       )}
+      {gs && <Tips gs={gs} reload={reload} />}
       <TeamRow team={data.team} />
       {detail}
       {reviewing && picked.length > 0 && <BatchReview rows={picked} onClose={() => setReviewing(false)} onDecided={(r, as) => acts.decided(r, as)} onSignIn={onSignIn} />}

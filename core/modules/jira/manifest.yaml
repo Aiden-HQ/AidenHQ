@@ -284,6 +284,7 @@ settings:
     required: true
     type: url
     pattern: ^https://[a-z0-9-]+\.atlassian\.net/?$
+    suggest: https://{company}.atlassian.net
     doc: The Atlassian site your agents work in and whose issues, boards and Confluence pages are copied to the warehouse, such as https://acme.atlassian.net.
     writers:
       - owner

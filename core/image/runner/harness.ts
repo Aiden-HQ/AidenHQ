@@ -27,6 +27,8 @@ export function saveSession(stateDir: string, id: string) {
   writeFileSync(`${f}.tmp`, id, { flag: "wx" });
   renameSync(`${f}.tmp`, f);
 }
+/** The marker goes (a link there included, never followed): the next run starts a fresh session. */
+export const forgetSession = (stateDir: string) => rmSync(join(stateDir, SESSION_FILE), { force: true });
 // Restored from a checkpoint the box wrote: read only through a descriptor that never follows a link (on the plan one could reach
 // the login), small, holding a session id; written by replacing the marker, so a link left there is never written through.
 const SESSION_ID = /^[A-Za-z0-9._:-]{1,200}$/;
@@ -128,7 +130,7 @@ export const CONTINUE = "You were interrupted by a restart. Your working tree is
 export async function runHarness(h: Harness, spec: SessionSpec, o: HarnessOpts): Promise<HarnessResult> {
   let r = await h.run(spec, o);
   // A plan session calls Anthropic, not the listener, and a new CLI process would get its whole budget again: no retry.
-  for (let tries = 0; tries < 3 && !spec.plan && r.exit === "failed" && r.session && CONNECTION.test(r.final) && !o.abort.aborted; tries++) {
+  for (let tries = 0; tries < 3 && (spec.mode === "agent" || !spec.plan) && r.exit === "failed" && r.session && CONNECTION.test(r.final) && !o.abort.aborted; tries++) {
     o.progress("waiting for the model listener");
     if (!(await listenerAnswers(spec.kernelUrl, o))) break;
     r = await h.run(spec, { ...o, resume: r.session, prompt: CONTINUE });

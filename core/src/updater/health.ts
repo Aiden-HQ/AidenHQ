@@ -24,6 +24,8 @@ export type HealthDeps = {
   ready(): Promise<boolean>;
   deadman(): Promise<string | null>;
   ping(url: string): Promise<void>;
+  /** Joins the kernel to the networks of the modules' own services again (a recreated kernel starts without them); a failure is logged, never fatal. */
+  networks?(): Promise<void>;
   /** The release's containers (the kernel's own is `live`'s): `core` marks the core's, as the module services are not. */
   services?(): Promise<{ name: string; running: boolean; core: boolean }[]>;
 };
@@ -58,6 +60,7 @@ export function createHealth(d: HealthDeps) {
         cacheAt = t;
         await d.cache().catch((e: unknown) => console.error("updater: capping the build cache failed", e));
       }
+      await d.networks?.().catch((e: unknown) => console.error("updater: joining the kernel to the module networks failed", e));
       if (await d.live()) downSince = null;
       else {
         downSince ??= t;

@@ -3,14 +3,24 @@
 import { defineModule, z, type HostApi } from "@aidenhq/core-sdk";
 import { healthTick } from "./health.ts";
 import { onGithub, onPreviews } from "./previews.ts";
+import { onPush } from "./reconcile.ts";
 import legacyImport from "./legacy-import.ts";
 import tools from "./main.ts";
 
 // `subscriber:apps-platform.<handler>`: pull request previews (previews.ts).
 const Tick = z.object({ position: z.string(), kind: z.string(), body: z.object({ name: z.string() }).loose() });
 // The module's one tick subscription: a `previews` tick runs the preview pass, a `health` tick the periodic health look.
+const Events = z.object({ events: z.array(z.unknown()) }).catch({ events: [] });
+const isPush = (e: unknown) => z.object({ kind: z.literal("push") }).safeParse(e).success;
 const subscribers: Record<string, (input: unknown, ctx: HostApi) => Promise<unknown>> = {
-  on_github: onGithub,
+  // The change feed: a branch move leaves the apps' deploy asks (reconcile.ts); its PR events keep the previews.
+  on_github: async (input, ctx) => {
+    const events = Events.parse(input).events;
+    await onPush(events, ctx);
+    return onGithub({ events: events.filter((e) => !isPush(e)) }, ctx);
+  },
+  // The local code host's merges.
+  on_push: async (input, ctx) => (await onPush(Events.parse(input).events, ctx), []),
   on_previews: async (input, ctx) => {
     const owed = await onPreviews(input, ctx);
     const health = z.object({ events: z.array(z.unknown()) }).catch({ events: [] }).parse(input).events.flatMap((e) => {

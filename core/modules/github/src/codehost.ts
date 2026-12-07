@@ -20,6 +20,8 @@ import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
 const SHA = /^[0-9a-f]{40}$/;
 const MARK = /^AidenHQ-Merge: [0-9a-f-]{36}$/;
 const repoArg = z.string().min(3).max(201).describe("owner/repo");
+// A repository exactly as GitHub names it (no trailing slash or extra segment): what a creation or setting change is checked and sent for.
+const plainRepo = z.string().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/).describe("owner/repo");
 const number = z.number().int().min(1).max(9_999_999_999);
 // A branch name GitHub takes: no spaces, no `..`, no leading `-` or `/`.
 const branchArg = z.string().min(1).max(255).regex(/^(?!-|\/)(?!.*\.\.)[^\s~^:?*[\\]+$/, "a branch name");
@@ -309,7 +311,7 @@ export const codehostReads: Record<string, Read> = {
     },
   ),
   pr_state: read(
-    "A pull request as the merge rule sees it: open, merged or closed, title, author, head commit and branch, draft, from a fork or not (its head repository, and whether maintainers may push to it), labels, whether a review is requested or changes are, whether a person with write access approved it (`approved`), its review threads still open (`open_threads`: id, `comment` for pr_resolve_thread, file, author, `can_resolve`), the task that opened it (`task`, null for a PR no task opened), GitHub's merge state, its checks by name (newest run each), code review's open important findings and risk tier (null when unknown), and `merge`: what pr_merge would do at its head now (merge, with `via` direct or the merge queue; wait, with `retarget` when the PR it was stacked on merged; fail or done; each with why). With `comments`, also `member_comments`: the members' review threads and conversation comments nobody has answered, and their ids.",
+    "A pull request as the merge rule sees it: open, merged or closed, title, author, head commit and branch, draft, from a fork or not (its head repository, and whether maintainers may push to it), labels, whether a review is requested or changes are, whether a person with write access approved it (`approved`), its review threads still open (`open_threads`: id, `comment` for pr_resolve_thread, file, author, `can_resolve`), the task that opened it (`task`, null for a PR no task opened), whether the kernel opened it for the owner's own app code (`published`), GitHub's merge state, its checks by name (newest run each), code review's open important findings and risk tier (null when unknown), and `merge`: what pr_merge would do at its head now (merge, with `via` direct or the merge queue; wait, with `retarget` when the PR it was stacked on merged; fail or done; each with why). With `comments`, also `member_comments`: the members' review threads and conversation comments nobody has answered, and their ids.",
     z.object({ repo: repoArg, number, comments: commentsArg.optional() }),
     async (a, { gh, ctx }) => {
       const { owner, name } = splitRepo(a.repo);
@@ -325,8 +327,11 @@ export const codehostReads: Record<string, Read> = {
       const decided = decide(state, pr.headRefOid, Date.now(), seen.review, path);
       // The task that opened it (the code host's own record, written only once GitHub confirmed the open): null for any other PR.
       const opened = (await ctx.db.query("select task_id::text as task from pr_tasks where repo = $1 and number = $2", [`${owner}/${name}`.toLowerCase(), a.number])).rows[0];
+      // Opened by the kernel for the owner's app code: the PR GitHub confirmed (its number), or one from a branch recorded and not yet confirmed (a fork's PR of that name is another's).
+      const published = !(pr.isCrossRepository ?? false) && pr.headRefName != null && (await ctx.db.query("select 1 from pr_publications where repo = $1 and branch = $2 and (number = $3 or number is null)", [`${owner}/${name}`.toLowerCase(), pr.headRefName, a.number])).rows.length > 0;
       return {
         untrusted: UNTRUSTED,
+        published,
         task: typeof opened?.task === "string" ? opened.task : null,
         state: pr.state,
         head: pr.headRefOid,
@@ -356,6 +361,31 @@ export const codehostReads: Record<string, Read> = {
 };
 
 export const codehostWrites: Record<string, Write> = {
+  repo_create: write(
+    "Create a private repository, with a README, in an organization of the install: where the owner's Claude's new app's code goes (propose_module). It changes no code, settings or access elsewhere.",
+    z.object({ repo: plainRepo }),
+    async (a) => {
+      const { owner, name } = splitRepo(a.repo);
+      return { requests: [request("POST", `/orgs/${owner}/repos`, { name, private: true, auto_init: true })] };
+    },
+    async (a, { ctx }) => {
+      // Never the instance repo, and only an organization of the install's own (the kernel's check, as a push's).
+      await publishable(ctx, a.repo);
+      return a;
+    },
+  ),
+  repo_settings: write(
+    "Opt a repository in to deleting merged pull requests' branches (the fleet's own repositories are: Ship's branch sweep reads it).",
+    z.object({ repo: plainRepo }),
+    async (a) => {
+      const { owner, name } = splitRepo(a.repo);
+      return { requests: [request("PATCH", `/repos/${owner}/${name}`, { delete_branch_on_merge: true })] };
+    },
+    async (a, { ctx }) => {
+      await publishable(ctx, a.repo);
+      return a;
+    },
+  ),
   pr_open: write(
     "Open a pull request, signed by you, from a branch of the same repository (agent/<task number>/<topic>, already pushed with code.push) into its default branch, or `base`. Returns GitHub's PR (number, html_url). Once GitHub confirms it, this task is the PR's owner, so later pushes onto the branch land.",
     openInput,
@@ -617,6 +647,25 @@ export async function recordDelivered(tool: string, args: unknown, result: unkno
   const pr = Created.safeParse(result);
   if (!a.success || !pr.success || !task) return;
   await ctx.db.query("insert into pr_tasks (repo, number, branch, task_id) values ($1, $2, $3, $4) on conflict (repo, number) do nothing", [a.data.repo.toLowerCase(), pr.data.number, a.data.head, task]);
+}
+
+/**
+ * `codehost:published`: the kernel is opening a pull request for the owner's app code from `branch`, and (with `number`) GitHub confirmed it.
+ * The branch is recorded first, so no event for the PR can come before its record; the number then makes that PR, and no later one from the
+ * branch, the install's own, and is said at once (`codehost.pr_changed`, `opened`) as the other changes of the install's own PRs are, so Ship
+ * takes it up whether or not the feed ever announces its opening (a repository first read after the PR opened only baselines it). Asked again, it records again.
+ */
+export async function recordPublication(input: unknown, ctx: HostApi): Promise<Record<string, never>> {
+  const a = z.object({ repo: z.string().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/), branch: z.string().min(1).max(255), number: z.number().int().positive().optional(), head: z.string().regex(/^[0-9a-f]{40}$/).optional() }).parse(input);
+  const repo = a.repo.toLowerCase();
+  if (a.number === undefined) {
+    await ctx.db.query("insert into pr_publications (repo, branch) values ($1, $2) on conflict (repo, branch) do update set number = null, at = now()", [repo, a.branch]);
+    return {};
+  }
+  await ctx.db.query("insert into pr_publications (repo, branch, number) values ($1, $2, $3) on conflict (repo, branch) do update set number = excluded.number, at = now()", [repo, a.branch, a.number]);
+  const id = `${repo}#${a.number}:opened:${a.branch}`;
+  await ctx.events.append({ kind: PR_CHANGED, sourceId: id, body: { resource: repo, id, kind: PR_CHANGED, url: `https://github.com/${repo}/pull/${a.number}`, data: { number: a.number, subject: `pr:${repo}#${a.number}`, parent: null, change: "opened", head_ref: a.branch, ...(a.head ? { head: a.head } : {}) } } });
+  return {};
 }
 
 /**
