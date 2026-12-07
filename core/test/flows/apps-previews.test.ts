@@ -61,7 +61,7 @@ function fakeJobs() {
     async run(job): Promise<JobOutcome> {
       runs.push(job);
       const out = await answer(job, JSON.parse(job.input));
-      return { exitCode: 0, timedOut: false, output: JSON.stringify(out), log: "" };
+      return { exitCode: out === undefined ? 1 : 0, timedOut: false, output: out === undefined ? null : JSON.stringify(out), log: "" };
     },
   };
   return { jobs, runs, answer: (f: typeof answer) => (answer = f) };
@@ -292,11 +292,13 @@ test("a preview is routed only once it passes the identity gate: one serving wit
   await a.resync();
   // What each check saw: the preview's own generation, reached directly while the gate held no address for it.
   const seen: { app: unknown; url: unknown; network: unknown; address: unknown }[] = [];
-  let faults = 1;
+  // dash-pr-23: the launcher refuses the first check's job, and the second exits without an answer.
+  let faults = 0;
   a.jobs.answer(async (job, input) => {
     const [row] = await a.q("select address from core.app_previews where workspace_id = $1 and name = $2", [a.ws, input.app]);
     seen.push({ app: input.app, url: input.url, network: job.network, address: row?.address });
-    if (input.app === "dash-pr-23" && faults-- > 0) throw new Error("the launcher refused the job");
+    if (input.app === "dash-pr-23" && faults++ === 0) throw new Error("the launcher refused the job");
+    if (input.app === "dash-pr-23" && faults === 2) return undefined;
     return { probes: (input.probes as unknown[]).map((_p, i) => ({ status: input.app === "dash-pr-22" && i === 0 ? 200 : 401 })), quality: null, pages: [] };
   });
   await a.invoke("on_github", [21, 22, 23].map((x) => a.event("pull_request.opened", x, sha(String(x - 20)))));
@@ -313,12 +315,13 @@ test("a preview is routed only once it passes the identity gate: one serving wit
   expect(a.fake.stops).toContainEqual({ name: "dash-pr-22", gen: 1, remove: false });
   expect((await gateTable(a.gate({ app_previews: true }))).apps["dash-pr-22"]?.address).toBeNull();
 
-  // Couldn't be checked: stopped and left `unknown`; the next pass tries the same head again, and it passes.
+  // Couldn't be checked: stopped and left `unknown`; the next passes try the same head again until it passes.
   await until("dash-pr-23 unknown", async () => (await a.rows()).find((x) => x.name === "dash-pr-23" && x.state === "unknown"));
   expect(a.fake.stops).toContainEqual({ name: "dash-pr-23", gen: 1, remove: false });
   expect((await a.rows()).find((x) => x.name === "dash-pr-23")).toMatchObject({ address: null, reason: expect.stringContaining("not checked:") });
   await until("dash-pr-23 healthy", async () => (await a.tick(), (await a.rows()).find((x) => x.name === "dash-pr-23" && x.state === "healthy")));
-  expect(a.fake.starts.filter((x) => x.name === "dash-pr-23").map((x) => [x.gen, x.spec.image])).toEqual([[1, digest(sha("3"))], [2, digest(sha("3"))]]);
+  expect(a.fake.starts.filter((x) => x.name === "dash-pr-23").map((x) => [x.gen, x.spec.image])).toEqual([1, 2, 3].map((g) => [g, digest(sha("3"))]));
+  expect(a.fake.stops.filter((x) => x.name === "dash-pr-23").map((x) => x.gen)).toEqual([1, 2]);
   // A failed head is not tried again.
   expect(a.fake.starts.filter((x) => x.name === "dash-pr-22")).toHaveLength(1);
 }, 90_000);

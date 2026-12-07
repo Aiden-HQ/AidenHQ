@@ -145,6 +145,9 @@ export async function previewCheck(input: unknown, ctx: HostApi): Promise<{ ok: 
   }
   const id = checks.find((c) => c.probe === "identity");
   if (id?.ok) return { ok: true };
+  // The renderer gave no answer at all: the platform's, not the head's.
+  const fault = id?.findings.find((f) => f.verdict === "fault");
+  if (fault) return { ok: false, fault: true, why: `not checked: ${fault.what}` };
   // No identity result: the generation stopped running before it could be probed.
   return { ok: false, why: (id ?? checks[0])?.findings[0]?.what ?? "couldn't confirm the app refuses requests without the platform's sign-in" };
 }

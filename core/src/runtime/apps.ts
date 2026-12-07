@@ -49,6 +49,8 @@ export type AppsHost = {
 };
 
 const NAME = z.string().regex(/^[a-z][a-z0-9-]{1,30}$/);
+// An app, or one of its pull request previews (app-previews.ts), to look at.
+const SEEN = z.union([NAME, z.string().max(40).regex(/^[a-z][a-z0-9-]*-pr-[1-9][0-9]*$/)]);
 const IMAGE = AppSpec.shape.image;
 // What the app's list shows of its declaration (the page's Details).
 const Listed = z.object({
@@ -360,7 +362,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     return { app: String(rows[0].name), status: gen === undefined ? undefined : (mine ?? null), key: who.key, decl: Decl.extend({ expose: z.boolean().optional(), api: z.object({ paths: z.array(z.string()) }).optional(), checks: z.object({ render: z.array(z.string()).optional(), agent: z.array(z.string()).optional() }).optional() }).parse(rows[0].decl), address };
   };
   // What a page check plans from: whether the app runs healthy, where its health answers, whether people open it, its agent API's paths.
-  add("apps.facts", z.strictObject({ name: NAME, gen: z.number().int().positive().optional() }), async (call, a) => {
+  add("apps.facts", z.strictObject({ name: SEEN, gen: z.number().int().positive().optional() }), async (call, a) => {
     const v = await viewer(call, a.name, a.gen);
     // One read of the generation: for a candidate, the same status says whether it runs and whether it is healthy.
     const s = v.status !== undefined ? v.status : await d.port.status(a.name);
@@ -416,7 +418,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     input: z.record(z.string(), z.unknown()),
     timeout_s: z.number().int().min(5).max(120),
     wait_until: z.number().int().positive().optional(),
-    target: z.union([z.strictObject({ app: NAME, path: z.string().max(2000), gen: z.number().int().positive().optional() }), z.strictObject({ url: z.string() })]),
+    target: z.union([z.strictObject({ app: SEEN, path: z.string().max(2000), gen: z.number().int().positive().optional() }), z.strictObject({ url: z.string() })]),
   });
   add("apps.render", Render, async (call, a) => {
     if (!d.jobs || !d.renderImage) throw new HostRefused("this install renders no pages: it has no computer image");
