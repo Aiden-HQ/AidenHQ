@@ -186,30 +186,53 @@ describe("deploy engine", () => {
     faulted = true;
     const r = await r0.engine.deploy(app(), { sha: "v3", by: "t" });
     // v3 is up and its pages pass, but the security gate never ran. Fail closed: v3 did not stay running (an app that
-    // `connects` here reaches it on the shared network, behind any edge hold), and the previous verified commit is restored.
+    // `connects` here reaches it on the shared network, behind any edge hold), and the previous commit — whose own deploy
+    // passed the gate — is restored and served.
     expect(r).toMatchObject({ sha: "v3", status: "unknown", previous: "v2" });
     const id = r.checks?.find((c) => c.probe === "identity");
     expect(id?.ok).toBe(false); // never a pass
     expect(id?.fault).toBeTruthy();
     expect(id?.findings).toEqual([{ hard: false, verdict: "fault", what: expect.stringContaining("not checked: the identity probe couldn't run") }]);
     expect(r0.store.openIncident("demo")).toBeUndefined(); // no deploy_failed (or any) incident for the fault
-    expect(r0.store.running("demo")).toBe("v2"); // the verified commit runs, not the unverified one
-    // An unknown row is no healthy record of v3: not a rollback target, no app.deployed, and v2's healthy record stands.
+    expect(r0.store.running("demo")).toBe("v2"); // the gate-verified commit runs, not the unverified one
+    // An unknown row is no healthy record of v3: not a rollback target, no app.deployed, and v2's verified healthy record stands.
     expect(r0.store.goodDeploys("demo").map((g) => g.sha)).toEqual(["v2", "v1"]);
     expect(r0.st.deployed.map((e) => e.sha)).toEqual(["v1", "v2"]);
-    expect(r0.store.withheld("demo")).toBeUndefined(); // v2, recorded healthy, is served
+    expect(r0.store.withheld("demo")).toBeUndefined();
     expect(r0.store.publishable("demo")).toBe(true);
 
     // The manual rollback path sees the same fault: the target that passed health is not accepted as healthy on a probe
-    // that proved nothing, so nothing is recorded healthy for it; it is left running for the next probe, still not
-    // disqualified. A historical healthy record says nothing about a revision that could predate the gate, so its routes are
-    // withheld meanwhile.
+    // that proved nothing, and an unverified revision may not run, so it is stopped rather than left reachable, though not
+    // disqualified. Nothing is recorded healthy for it. (Stop v2 first so the rollback targets v1, whose own deploy passed
+    // the gate but whose probe now can't run.)
+    r0.st.running = "";
     const back = await r0.engine.rollback(app(), { by: "t" });
-    expect(back.status).toBe("unknown");
-    expect(back.stopped).toBeUndefined();
-    expect(r0.store.running("demo")).toBe("v1"); // the target is left serving for the next probe
+    expect(back.status).toBe("failed");
+    expect(back.stopped).toBeUndefined(); // the stop confirmed; `stopped` carries only a failed teardown
+    expect(r0.store.running("demo")).toBeUndefined(); // the unverified target is not left serving
     expect(r0.store.goodDeploys("demo").find((g) => g.sha === "v1")?.disqualified).toBeFalsy();
     expect(r0.store.recentDeploys("demo").filter((d) => d.by === "auto-rollback")).toHaveLength(0); // never recorded healthy
+    expect(r0.store.withheld("demo")).toBe(GATE_PENDING);
+    expect(r0.store.publishable("demo")).toBe(false);
+  });
+
+  // A rollback target recorded healthy before the identity gate existed carries no `gate`: health alone must not restore it
+  // into service when the new revision's probe faults. Nothing unverified runs; nothing verified is recorded for it.
+  it("a gate fault does not restore a pre-gate healthy record into service", async () => {
+    let faulted = false;
+    const r0 = setup(["v1", "v2"], undefined, async () => {
+      if (faulted) throw new PlatformFault("the identity probe couldn't run: docker ps failed: empty stdout");
+      return probeResult("identity", "/", []);
+    });
+    // A healthy record from before this column existed: status healthy, `gate` unset.
+    r0.store.addDeploy({ app: "demo", sha: "v1", images_json: "[]", by: "auto-deploy", at: 0, status: "healthy", detail: "" });
+    r0.st.deployed.length = 0;
+    faulted = true;
+    const r = await r0.engine.deploy(app(), { sha: "v2", by: "t" });
+    expect(r).toMatchObject({ sha: "v2", status: "unknown" });
+    expect(r.previous).toBeUndefined(); // v1 is not gate-verified, so it is not restored
+    expect(r0.store.running("demo")).toBeUndefined(); // nothing unverified runs
+    expect(r0.store.openIncident("demo")).toBeUndefined(); // still no incident: the platform's fault, not the app's
     expect(r0.store.withheld("demo")).toBe(GATE_PENDING);
     expect(r0.store.publishable("demo")).toBe(false);
   });
