@@ -14,13 +14,14 @@ const stubs = (): Record<string, { manifest: string; main?: string; agent?: stri
   github:
     transport: { kind: worker }
     tools:
-      read: [pr_state, github_issue_read]
+      read: [pr_state, github_issue_read, pr_repair_plan]
       write: []
-      destructive: [pr_merge, pr_close, github_issue_comment]
-      # The real pr_merge is gated by its own merge rule (an http tool's recheck); this worker stand-in only records the ask.
-      review: { pr_merge: none, pr_close: none, github_issue_comment: none }
+      destructive: [pr_merge, pr_close, github_issue_comment, pr_apply_repair]
+      # The real pr_merge and pr_apply_repair are gated by their own checks (an http tool's recheck); this worker stand-in only records the ask.
+      review: { pr_merge: none, pr_close: none, github_issue_comment: none, pr_apply_repair: none }
     sends:
       pr_merge: { none: "merges a reviewed PR" }
+      pr_apply_repair: { none: "writes a repair's merge commit" }
       github_issue_comment: { none: "posts a comment on a PR" }
       pr_close: { none: "closes a PR" }
 migrations: true
@@ -34,6 +35,8 @@ worker: { entry: src/main.ts }`,
     return { state: f.state.toUpperCase(), head: f.head, head_ref: f.headRef ?? "agent/1/x", draft: f.draft, fork: f.fork, labels: f.labels, merge_state: f.dirty ? "DIRTY" : null, task: f.task ?? null, member_comments: f.member_comments, checks: [{ name: "ci", status }], merge: { do: f.review.passed && f.checks.state === "green" ? "merge" : "wait" } };
   },
   github_issue_read: () => ({}),
+  pr_repair_plan: () => ({}),
+  pr_apply_repair: () => ({}),
   pr_merge: async (a, ctx) => { await ctx.db.query("insert into merges (args) values ($1)", [JSON.stringify(a)]); return { merged: true }; },
   github_issue_comment: () => ({}), pr_close: () => ({}),
 } } };`,

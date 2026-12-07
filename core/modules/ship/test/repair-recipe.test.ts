@@ -40,7 +40,7 @@ test("ship-repair: generated conflicts regenerated into the files on top of the 
   // The generator also re-indents the lockfile: whitespace only, so it is put back.
   const GEN = "cat src/*.txt > gen/out.txt && node -e \"const f='lock/package-lock.json';require('fs').writeFileSync(f, JSON.stringify(JSON.parse(require('fs').readFileSync(f,'utf8')), null, 4))\"";
   const r = run(head, { globs: ["gen/**", "**/package-lock.json"], commands: [{ dir: ".", cmd: GEN }] });
-  assert.deepEqual(r.result, { changed: 2 });
+  assert.deepEqual(r.result, { changed: 2, conflicts: 1 });
   const byPath = Object.fromEntries(r.keep!.entries.map((e) => [e.path, e]));
   assert.deepEqual(Object.keys(byPath).sort(), ["gen/out.txt", "src/a.txt"]);
   assert.equal(Buffer.from(byPath["gen/out.txt"]!.content!, "base64").toString(), "a2\nb\n");
@@ -82,7 +82,7 @@ test("ship-repair: a conflicted go.sum keeps both sides' lines and no command ru
   const out = mkdtempSync(join(root, "out-"));
   snap(base, join(out, "base")); snap(mb, join(out, "merge_base"));
   const r = repair(snap(head, mkdtempSync(join(root, "ws-"))), out, { base, merge_base: mb, base_ref: "main", plan: "{}" });
-  assert.deepEqual(r.result, { changed: 1 });
+  assert.deepEqual(r.result, { changed: 1, conflicts: 1 });
   assert.equal(Buffer.from(r.keep!.entries[0]!.content!, "base64").toString(), "a v1 h1:a\nb v1 h1:b\nc v1 h1:c\n");
 });
 
@@ -103,6 +103,6 @@ test("ship-repair, the repo's CI regenerating: a conflicted lockfile its globs n
   snap(base, join(out, "base")); snap(mb, join(out, "merge_base"));
   // No package.json: an npm run here would fail the repair.
   const r = repair(snap(head, mkdtempSync(join(root, "ws-"))), out, { base, merge_base: mb, base_ref: "main", plan: JSON.stringify({ globs: ["**/package-lock.json"], commands: [], ci_regenerates: true }) });
-  assert.deepEqual(r.result, { changed: 1 });
+  assert.deepEqual(r.result, { changed: 1, conflicts: 1 });
   assert.equal(r.keep!.entries[0]!.sha, git("rev-parse", `${base}:package-lock.json`));
 });

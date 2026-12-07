@@ -13,18 +13,26 @@ import type { Store, Tx } from "../store/index.ts";
 // calling module's installed manifest and files, never from the call, and the run name is that recipe's name. The receipt's
 // `hash` binds the module, the recipe as declared and its folder's bytes, so no other module's (or older) recipe stands in.
 // `checks.result` reads only the caller's own checks; `checks.verify` checks a receipt against the caller's binding, whose
-// hash must be the recipe's as installed now.
+// hash must be the recipe's as installed now; `checks.kept` serves the file a finished `keep: true` recipe left
+// (/aidenhq-out/keep) to the module that ran it, and to no other.
 
 export type Checks = {
   run(b: CheckRequest): Promise<SandboxId>;
   result(tx: Tx, ws: WorkspaceId, id: SandboxId): Promise<CheckView | undefined>;
   verify(receipt: unknown, binding: Binding): { ok: true } | { ok: false; why: string };
+  // The file the finished run left at /aidenhq-out/keep (the box's data, never read by the kernel): undefined when there is
+  // none, or it is over `max` bytes (legacy keeps none then).
+  kept(id: SandboxId, max: number): Promise<Uint8Array | undefined>;
 };
+
+// The most a kept file may be (legacy `checkjobs.ts` INPUT_MAX).
+const KEPT_MAX = 64 * 1024 * 1024;
 
 const Repo = z.string().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/, "owner/name");
 const Sha = z.string().regex(/^[0-9a-f]{40}$/, "a full commit sha");
 const RunArgs = z.strictObject({ check: z.string().min(1).max(100), repo: Repo, sha: Sha, spec: z.record(z.string(), z.string()).optional() });
 const ResultArgs = z.strictObject({ id: SandboxId });
+const utf8 = new TextDecoder("utf-8", { fatal: true });
 const VerifyArgs = z.strictObject({
   receipt: z.unknown(),
   binding: z.strictObject({ repo: Repo, head: Sha, run: z.string().min(1).max(100), hash: z.string().min(1), result: z.string().regex(/^[0-9a-f]{64}$/).exactOptional(), none: z.boolean().exactOptional() }),
@@ -102,6 +110,32 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
         if (!v) throw new HostRefused(`no check ${id}`);
         return v;
       });
+    },
+    declaresChecks,
+  );
+  host.registerHostFn(
+    "checks.kept",
+    ResultArgs,
+    async (call, args) => {
+      const { id } = ResultArgs.parse(args);
+      const row = await d.store.tx(async (tx) => {
+        const { rows } = await tx.query("select spec->>'module' as module, spec->>'run' as run from core.sandboxes where workspace_id = $1 and id = $2 and kind = 'check'", [d.ws, id]);
+        // Another module's check reads as no check at all.
+        if (rows[0]?.module !== call.module.name) throw new HostRefused(`no check ${id} of module ${call.module.name}`);
+        return { run: String(rows[0]?.run), view: await d.checks.result(tx, d.ws, id) };
+      });
+      if (call.module.manifest.checks?.[row.run]?.keep !== true) throw new HostRefused(`check ${row.run} keeps no file (its recipe declares no keep)`);
+      // Only a run that ended with its receipt: while the box runs, its out folder is still its own to change.
+      if (!row.view?.receipt) throw new HostRefused(`check ${id} has not finished with a receipt, so what it kept is not served`);
+      const got = await d.checks.kept(id, KEPT_MAX).catch((e: unknown) => {
+        throw new HostRefused(`check ${id}'s kept file could not be read: ${e instanceof Error ? e.message.slice(0, 200) : String(e)}`);
+      });
+      if (got === undefined) return { none: true };
+      try {
+        return { kept: utf8.decode(got) };
+      } catch {
+        throw new HostRefused(`check ${id} kept a file that isn't UTF-8 text`);
+      }
     },
     declaresChecks,
   );

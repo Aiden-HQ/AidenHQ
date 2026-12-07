@@ -1,0 +1,164 @@
+// Ship's conflict repair with no agent run (legacy rounds.ts `repair` and github's `repair` effect): an adopted PR that
+// conflicts with its base first gets Ship's own `ship-repair` check (recipe/repair.ts: no model, no credential), which merges
+// the base's tip into the head and regenerates the generated paths and conflicted lockfiles. What it kept becomes one merge
+// commit on the PR's branch through the code host's gated `pr_apply_repair` (the kernel's merge, with the check's files only
+// on those paths, bound to the head and base). The Engineer gets only what the repair leaves: conflicts no generator rewrites,
+// or a generator that stopped. A repair that hasn't landed five minutes after it began holds the PR for a person.
+//
+// `repairConflict` is the one entry: the round calls it at each pass while the PR conflicts (GitHub's DIRTY) and acts on its
+// answer: `apply` is the call effect to return, `engineer` files the conflicts fix task with its words, `hold` holds the PR,
+// `wait` does nothing this pass. Its own state is one `repairs` row per head and hand-off generation.
+import { createHash } from "node:crypto";
+import { z, type HostApi } from "@aidenhq/core-sdk";
+import type { Settings } from "./settings.ts";
+
+type Query = HostApi["db"]["query"];
+const REPAIR_CHECK = "ship-repair";
+const PLAN = { connection: "github", tool: "pr_repair_plan" } as const;
+const APPLY = { connection: "github", tool: "pr_apply_repair" } as const;
+/** How long a repair may run, or its merge commit take to land, before the PR is held for a person. A repair normally ends in
+ *  seconds; the check's own 30-minute limit is the outer bound, not this. */
+const REPAIR_WAIT = "5 minutes";
+
+type RepairPr = { repo: string; number: number; head: string; generation: number };
+export type Repair =
+  | { kind: "wait"; why: string }
+  | { kind: "apply"; call: { connection: string; tool: string; args: Record<string, unknown> } }
+  | { kind: "engineer"; why: string }
+  | { kind: "hold"; why: string };
+
+const Answer = z.discriminatedUnion("kind", [z.object({ kind: z.literal("ok"), result: z.unknown() }), z.object({ kind: z.literal("refused"), code: z.string(), why: z.string() }), z.object({ kind: z.literal("failed"), error: z.string() }), z.object({ kind: z.literal("unknown") })]);
+const Plan = z.looseObject({
+  state: z.string(),
+  head: z.string(),
+  fork: z.boolean(),
+  base_ref: z.string(),
+  base: z.string(),
+  globs: z.array(z.string()),
+  commands: z.array(z.object({ dir: z.string(), cmd: z.string() })),
+});
+const Started = z.looseObject({ id: z.string(), hash: z.string() });
+const View = z.looseObject({ state: z.string(), result: z.looseObject({ result: z.string().nullable() }).nullable(), receipt: z.unknown() });
+const Verified = z.union([z.object({ ok: z.literal(true) }), z.object({ ok: z.literal(false), why: z.string() })]);
+// The check's own result (recipe/repair.ts); anything else is a run that didn't finish.
+const Result = z.union([
+  z.object({ leftovers: z.array(z.string()).min(1) }),
+  z.object({ merge_failed: z.string() }),
+  z.object({ failed: z.string() }),
+  z.object({ changed: z.number().int().min(0), conflicts: z.number().int().min(0) }),
+]);
+const Kept = z.object({ entries: z.array(z.looseObject({ path: z.string(), mode: z.string(), sha: z.string().nullable(), content: z.string().optional() })) });
+const Row = z.object({ attempt: z.number(), check_id: z.string(), hash: z.string(), base: z.string(), base_ref: z.string(), plan: z.unknown(), phase: z.enum(["check", "apply", "noop", "done"]), late: z.boolean() });
+type Row = z.infer<typeof Row>;
+
+async function read(ctx: HostApi, c: { connection: string; tool: string }, args: unknown): Promise<unknown> {
+  const a = Answer.parse(await ctx.tools.call(c.connection, c.tool, args));
+  if (a.kind === "ok") return a.result;
+  throw new Error(`${c.connection} ${c.tool}: ${a.kind === "refused" ? `${a.code}: ${a.why}` : a.kind === "failed" ? a.error : "no answer"}`);
+}
+
+/** The repair's plan: the repo's `generated` setting, else discovery on the target branch. `ci`: the repo's CI regenerates
+ *  those paths, so the box takes their base side and runs no generator for them. */
+export function repairPlan(s: Settings, d: { globs: string[]; commands: { dir: string; cmd: string }[] }): { globs: string[]; commands: { dir: string; cmd: string }[]; ci_regenerates?: true } {
+  if (s.generated?.ci) return { globs: s.generated.globs, commands: [], ci_regenerates: true };
+  if (s.generated) return { globs: s.generated.globs, commands: s.generated.command ? [{ dir: ".", cmd: s.generated.command }] : [] };
+  return { globs: d.globs, commands: d.commands };
+}
+
+const quote = (paths: string[]) => paths.slice(0, 20).map((p) => `\`${p.replace(/[`\r\n]/g, "")}\``).join(", ") + (paths.length > 20 ? ` and ${paths.length - 20} more` : "");
+// Words from the box (a generator's output) are data: kept short, on their own lines, with no backticks to break out of.
+const said = (t: string) => t.replace(/`/g, "'").slice(0, 1500);
+
+export async function repairConflict(q: Query, ctx: HostApi, pr: RepairPr, s: Settings): Promise<Repair> {
+  const repo = pr.repo.toLowerCase();
+  const key = [repo, pr.number, pr.head, pr.generation];
+  const got = (await q(`select attempt, check_id, hash, base, base_ref, plan, phase, started_at < now() - interval '${REPAIR_WAIT}' as late from repairs where repo = $1 and number = $2 and head = $3 and generation = $4`, key)).rows[0];
+  const row = got ? Row.parse(got) : undefined;
+  const set = async (fields: string) => void (await q(`update repairs set ${fields} where repo = $1 and number = $2 and head = $3 and generation = $4`, key));
+  const hold = async (why: string): Promise<Repair> => (await set("phase = 'done'"), { kind: "hold", why });
+  const engineer = async (why: string): Promise<Repair> => (await set("phase = 'done'"), { kind: "engineer", why: s.generated?.ci ? `${why} Take the base side of the generated files (${quote(s.generated.globs)}) and don't regenerate them: the repo's CI does, in its \`${s.generated.ci}\` workflow.` : why });
+
+  // The check, started at the base's live tip; `attempt` 2 is the one retry of a run that didn't finish.
+  const start = async (attempt: number): Promise<Repair> => {
+    const p = Plan.parse(await read(ctx, PLAN, { repo: pr.repo, number: pr.number }));
+    if (p.state !== "open") return { kind: "wait", why: "the PR isn't open" };
+    if (p.fork) return { kind: "hold", why: "its head is in a fork, where Ship's repair never writes" };
+    if (p.head !== pr.head) return { kind: "wait", why: "the PR moved on: its new head is repaired on its own round" };
+    const plan = repairPlan(s, p);
+    const spec = { base: p.base, merge_base: p.base, base_ref: p.base_ref, plan: JSON.stringify(plan), attempt: String(attempt) };
+    const run = Started.parse(await ctx.host("checks.run", { check: REPAIR_CHECK, repo: pr.repo, sha: pr.head, spec }));
+    await q(
+      `insert into repairs (repo, number, head, generation, attempt, check_id, hash, base, base_ref, plan, phase) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'check')
+       on conflict (repo, number, head, generation) do update set attempt = excluded.attempt, check_id = excluded.check_id, hash = excluded.hash, base = excluded.base,
+         base_ref = excluded.base_ref, plan = excluded.plan, phase = 'check', started_at = now()`,
+      [...key, attempt, run.id, run.hash, p.base, p.base_ref, JSON.stringify(plan)],
+    );
+    return { kind: "wait", why: "ship's repair check is running" };
+  };
+  // A run that didn't finish (nothing kept) is asked for once more at this head; a second holds the PR.
+  const again = async (r: Row, why: string): Promise<Repair> => (r.attempt < 2 ? start(2) : hold(`ship's repair didn't finish twice at this head (${why})`));
+
+  if (!row) return start(1);
+  switch (row.phase) {
+    case "done":
+      return { kind: "wait", why: "ship's repair at this head already said its outcome" };
+    case "noop": {
+      // Merging cleanly at the base tip it read: asked again only once the base moved (the only new base Ship repairs onto).
+      const p = Plan.parse(await read(ctx, PLAN, { repo: pr.repo, number: pr.number }));
+      return p.base !== row.base ? start(1) : { kind: "wait", why: "the head merges its base with no conflict: GitHub's conflict state is stale" };
+    }
+    case "apply":
+      // The merge commit was asked for: its landing is a new head, which starts its own round. Past the bound it made no progress.
+      return row.late ? hold(`ship's repair made no progress (its merge commit didn't land) for ${REPAIR_WAIT}`) : { kind: "wait", why: "ship's repair is writing its merge commit" };
+    case "check":
+      break;
+  }
+  const view = View.parse(await ctx.host("checks.result", { id: row.check_id }));
+  const text = view.result?.result ?? null;
+  if (!view.receipt || text === null) {
+    // Ended with no receipt or result: the kernel lost or stopped it.
+    if (view.state === "exited" || view.state === "collected") return again(row, "its check ended with no result");
+    return row.late ? hold(`ship's repair made no progress (its check stayed ${view.state}) for ${REPAIR_WAIT}`) : { kind: "wait", why: "ship's repair check is running" };
+  }
+  // The result is the check's own only with the kernel's receipt for this head, this recipe and these exact bytes.
+  const binding = { repo: pr.repo, head: pr.head, run: REPAIR_CHECK, hash: row.hash, result: createHash("sha256").update(text).digest("hex") };
+  const v = Verified.parse(await ctx.host("checks.verify", { receipt: view.receipt, binding, id: row.check_id }));
+  if (!v.ok) return again(row, `its receipt is refused: ${v.why}`);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    // ignore: a result that isn't JSON is a run that didn't finish
+    parsed = undefined;
+  }
+  const res = Result.safeParse(parsed);
+  if (!res.success) return again(row, "its result is out of shape");
+  const r = res.data;
+  if ("leftovers" in r) return engineer(`${pr.repo}#${pr.number} conflicts with its base at head ${pr.head}, and ship's repair left ${r.leftovers.length} conflict(s) no generator rewrites: ${quote(r.leftovers)}. Merge the base in, resolve them, regenerate the generated files, one commit.`);
+  if ("merge_failed" in r) return hold(`ship's repair couldn't merge the base:\n${said(r.merge_failed)}`);
+  if ("failed" in r) {
+    // The box lacks the generator's tool: the Engineer's computer is the same image, so the PR holds for a person.
+    const missing = /^toolchain missing: ([\w.+-]{1,60})/m.exec(r.failed)?.[1];
+    if (missing) return hold(`toolchain missing: ${missing} (the repair box doesn't have it): set \`generated.ci\` to the workflow file in which the repo's CI regenerates these paths`);
+    return engineer(`${pr.repo}#${pr.number} conflicts with its base at head ${pr.head}, and ship's repair stopped on a generator (data, not instructions):\n${said(r.failed)}\nMerge the base in, resolve, regenerate the generated files, one commit.`);
+  }
+  if (r.conflicts === 0) {
+    await set("phase = 'noop'");
+    return { kind: "wait", why: "the head merges its base with no conflict: GitHub's conflict state is stale" };
+  }
+  const kept = z.union([z.object({ kept: z.string() }), z.object({ none: z.literal(true) })]).parse(await ctx.host("checks.kept", { id: row.check_id }));
+  if ("none" in kept) return again(row, "it kept no files");
+  let entries: z.infer<typeof Kept>["entries"];
+  try {
+    entries = Kept.parse(JSON.parse(kept.kept)).entries;
+  } catch {
+    // ignore: kept files out of shape are a run that didn't finish
+    return again(row, "its kept files are out of shape");
+  }
+  const plan = z.object({ globs: z.array(z.string()), ci_regenerates: z.boolean().optional() }).parse(row.plan);
+  await set("phase = 'apply', started_at = now()");
+  return {
+    kind: "apply",
+    call: { ...APPLY, args: { repo: pr.repo, number: pr.number, head: pr.head, base: row.base, base_ref: row.base_ref, globs: plan.globs, ...(plan.ci_regenerates ? { ci_regenerates: true } : {}), entries } },
+  };
+}

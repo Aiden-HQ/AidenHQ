@@ -17,10 +17,11 @@ export const CONN = "github";
 
 // `stubs`: other official modules beside it (a manifest body and, optionally, a worker entry), such as one declaring a
 // `publish_scope`.
-// `publish`: the install's publish settings (no computers run here: the launcher is unreachable), so PRs may open.
+// `publish`: the install's publish settings (no computers run here: the launcher is unreachable), so PRs may open; `repos`:
+// the folder of the local code host's bare repos (`local/<name>` is `<repos>/<name>.git`), which the kernel's git cache fetches.
 // `review`: the AI reviewer, run between a destructive write's intent and its send (default: approve).
 // `app`: the install's GitHub App, minted against the fake's address.
-export async function githubWorld(o: { stubs?: Record<string, { manifest: string; main?: string; agent?: string }>; publish?: { instanceRepo?: string; listed?: (repo: string) => boolean }; review?: () => Promise<void>; app?: (api: string) => AppMint } = {}) {
+export async function githubWorld(o: { stubs?: Record<string, { manifest: string; main?: string; agent?: string }>; publish?: { instanceRepo?: string; listed?: (repo: string) => boolean; repos?: string }; review?: () => Promise<void>; app?: (api: string) => AppMint } = {}) {
   const vendor = await fakeHttp();
   const host = `127.0.0.1:${vendor.port}`;
   const root = mkdtempSync(join(tmpdir(), "ahq-github-"));
@@ -54,7 +55,7 @@ export async function githubWorld(o: { stubs?: Record<string, { manifest: string
       ? {
           code: {
             launcher: { url: "http://127.0.0.1:9", key: () => "k", boxUrl: "http://127.0.0.1:9" },
-            codeHost: localCodeHost(join(root, "repos")),
+            codeHost: localCodeHost(o.publish.repos ?? join(root, "repos")),
             dataDir: join(root, "data"),
             scope: { listed: (repo: string) => o.publish?.listed?.(repo) ?? true, agentsOrgs: () => [] },
             publish: { instanceRepo: () => o.publish?.instanceRepo, productRepo: () => undefined, platform: () => false, securityPrs: () => undefined },
