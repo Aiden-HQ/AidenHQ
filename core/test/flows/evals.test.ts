@@ -53,9 +53,9 @@ beforeAll(() => {
   day("2030-01-01", [
     ...handbooks("2030-01-01"),
     intakeRun("run-1", "2030-01-01", 9, [{ item: "itm-one", conv: "conv-alpha", text: "Can you confirm the date?" }], [
-      // Recorded twice, as a retry is: the first decision is the one kept, scored once.
+      // Recorded once per key it matched: scored once, on the first decision.
       { item: "itm-one", key: "k1", outcome: "owner" },
-      { item: "itm-one", key: "k1", outcome: "nothing" },
+      { item: "itm-one", key: "k1b", outcome: "nothing" },
     ], [
       tool(0, "paperclip_tasks.routine_events", {}),
       tool(1, "intake.intake_items", { batch: "b1" }, '[{"item":"itm-one"}]'),
@@ -82,6 +82,8 @@ beforeAll(() => {
       ],
       [
         { item: "itm-two", key: "k2", outcome: "nothing" },
+        // The owner's rule names the item's second key: it still corrects the item.
+        { item: "itm-three", key: "k3-author", outcome: "owner" },
         { item: "itm-three", key: "k3", outcome: "owner" },
         { item: "itm-five", key: "k5", outcome: "alert" },
       ],

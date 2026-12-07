@@ -55,9 +55,11 @@ export function intakeReferences(cases: readonly EvalCase[], outcomes: Store["ou
       const window = outcomes.filter((o) => o.day >= c.day);
       let reference: Label = d.outcome;
       let corrected = false;
+      // Every key the item matched: an owner rule on any of them corrects it.
+      const keys = d.keys ?? (d.key ? [d.key] : []);
       for (const o of window) {
         const rule = RuleRec.safeParse(o.o);
-        if (rule.success && rule.data.origin === "owner" && d.key && rule.data.key === d.key && after(ms(o.o.at), o.day)) {
+        if (rule.success && rule.data.origin === "owner" && rule.data.key && keys.includes(rule.data.key) && after(ms(o.o.at), o.day)) {
           const to = ruleLabel(rule.data.action);
           if (to) {
             corrected = to !== d.outcome || corrected;

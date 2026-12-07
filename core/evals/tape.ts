@@ -196,7 +196,7 @@ const INLINE_READS: Record<string, (batch: Batch, q: Query) => Promise<string>> 
 };
 
 // Arguments that size or format an answer, not what it is about: a read that differs only in them is the same read.
-const SIZING = new Set(["limit", "max_results", "num_results", "response_format", "format", "full"]);
+const SIZING = new Set(["limit", "max_results", "num_results", "response_format", "format"]);
 const sized = (args: unknown): unknown =>
   args && typeof args === "object" && !Array.isArray(args) ? Object.fromEntries(Object.entries(args).filter(([k]) => !SIZING.has(k))) : (args ?? null);
 // A read of who someone is (a person's profile, the owner's account) changes rarely and carries no messages: any recording
