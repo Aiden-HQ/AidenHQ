@@ -379,19 +379,19 @@ test("record_decision merges one line of the owner's own words, dated", async ()
   const { x } = await open();
   const aiden = await agentWith(x);
   const day = new Date().toISOString().slice(0, 10);
-  const said = "From now on: prefer async updates. Prefer calls for incidents.";
+  const said = "From now on: prefer async updates. Prefer calls for incidents. Keep standups short.";
   const add = async (args: Record<string, unknown>) => (await callOn(x, aiden, "record_decision", args, said)).results[0];
   expect(await add({ decision: "prefer async updates" })).toMatchObject({ kind: "ok" });
   const first = `- prefer async updates (${day})`;
   expect(await x.value("owner_profile")).toBe(`## Owner decisions\n\n${first}\n`);
-  expect(await add({ decision: "From now on" })).toMatchObject({ kind: "ok" });
+  expect(await add({ decision: "Keep standups short." })).toMatchObject({ kind: "ok" });
   // The same words again are a duplicate (the core's date aside); recased words are not theirs.
   expect(await add({ decision: "prefer async updates" })).toMatchObject({ kind: "refused", code: "duplicate" });
   expect(await add({ decision: "Prefer Async Updates" })).toMatchObject({ kind: "refused", code: "not_owner_words" });
   expect(await add({ decision: "Prefer   calls for incidents", replaces: first })).toMatchObject({ kind: "ok" });
   expect(await add({ decision: "One\n## Heading" })).toMatchObject({ kind: "refused", code: "bad_args" });
   // A changed decision moves to the end, with the newest: it stays inside the block every run carries.
-  expect(await x.value("owner_profile")).toBe(`## Owner decisions\n\n- From now on (${day})\n- Prefer   calls for incidents (${day})\n`);
+  expect(await x.value("owner_profile")).toBe(`## Owner decisions\n\n- Keep standups short. (${day})\n- Prefer   calls for incidents (${day})\n`);
   // Another tool on the profile is refused, naming its writer tool.
   const other = await call(x, aiden, "change_settings", { changes: [set("owner_profile", "x", 2)] });
   await x.settled(other.task);

@@ -239,20 +239,23 @@ test("the decisions block keeps the newest decisions past its size, and points t
   expect(block).toMatch(/\(\d+ older decisions in `owner_profile`\.\)$/);
 });
 
-test("every advisor question is answered and billed to the attempt", async () => {
+test("the advisor answers up to five real briefs a run, each billed and saying how many are left", async () => {
   w = await loopWorld();
   const agent = await w.agent("a");
-  const asks = Array.from({ length: 6 }, (_, i) => call(`c${i}`, "core__advisor_ask", { question: `q${i}` }));
-  w.replyAs(agent, { events: calls(...asks) }, ...Array.from({ length: 6 }, (_, i) => ({ events: answer(`advice ${i}`) })), { events: answer("NO_REPLY") });
+  const brief = (i: number) => ({ question: `Which of the two rollout plans should go first, case ${i}?`, context: "Plan A is safer; plan B is faster." });
+  const asks = [call("short", "core__advisor_ask", { question: "help?" }), ...Array.from({ length: 6 }, (_, i) => call(`c${i}`, "core__advisor_ask", brief(i)))];
+  w.replyAs(agent, { events: calls(...asks) }, ...Array.from({ length: 5 }, (_, i) => ({ events: answer(`advice ${i}`) })), { events: answer("NO_REPLY") });
   const task = await w.task(agent);
   await w.settled(task);
   const outs = outputs(w.bodies().at(-1));
-  expect(outs).toEqual(["advice 0", "advice 1", "advice 2", "advice 3", "advice 4", "advice 5"]);
+  expect(outs[0]).toStartWith("error: brief_too_short");
+  expect(outs.slice(1, 6)).toEqual([4, 3, 2, 1, 0].map((left, i) => `advice ${i}\n\n(advisor calls left this run: ${left})`));
+  expect(outs[6]).toStartWith("error: advisor_limit");
   const run = String((await w.attempts(task))[0]?.id);
-  expect((await w.q("select 1 from core.spend where attempt_id = $1 and step like '%:advice'", [run])).length).toBe(6);
+  expect((await w.q("select 1 from core.spend where attempt_id = $1 and step like '%:advice'", [run])).length).toBe(5);
   // The advisor model gets its own instruction, never the agent-facing "when to consult" text.
   const advice = w.bodies().filter((b) => !b["tools"] || (Array.isArray(b["tools"]) && b["tools"].length === 0));
-  expect(advice.length).toBe(6);
+  expect(advice.length).toBe(5);
   for (const b of advice) {
     expect(String(b["instructions"])).toStartWith("You advise an AI agent");
     expect(String(b["instructions"])).not.toContain("advisor_ask");
