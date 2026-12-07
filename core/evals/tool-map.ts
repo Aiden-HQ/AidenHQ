@@ -153,8 +153,10 @@ function commands(line: string): string[][] {
 // Commands that read the files they name, and the words of theirs that are not files (a `sed` script, a line count).
 const FILE_READS = new Set(["cat", "sed", "head", "tail", "ls", "wc"]);
 const operands = (cmd: string, args: string[]) => {
-  const words = args.filter((w) => !w.startsWith("-") && !/^\d+$/.test(w));
-  return cmd === "sed" && !args.includes("-e") ? words.slice(1) : words;
+  // `-e <script>` is a script, not a file; `< file` is the file read.
+  const scripted = cmd === "sed" && args.includes("-e");
+  const words = args.filter((w, i) => w !== "<" && !w.startsWith("-") && !/^\d+$/.test(w) && !(scripted && args[i - 1] === "-e"));
+  return cmd === "sed" && !scripted ? words.slice(1) : words;
 };
 
 function simpleMap(all: string[], inSkills = false, skillVars: ReadonlySet<string> = new Set()): Mapped | undefined {
@@ -230,7 +232,10 @@ function shellMap(cmd: string): Mapped {
   const skillVars = new Set<string>();
   const maps = commands(cmd).flatMap((c) => {
     if (c[0] === "cd") inSkills = SKILL_PATH.test(c[1] ?? "");
-    if (c[0] === "for" && c[2] === "in" && c.length > 3 && c.slice(3).every((w) => SKILL_PATH.test(w))) skillVars.add(c[1] ?? "");
+    if (c[0] === "for" && c[2] === "in") {
+      if (c.length > 3 && c.slice(3).every((w) => SKILL_PATH.test(w))) skillVars.add(c[1] ?? "");
+      else skillVars.delete(c[1] ?? "");
+    }
     return simpleMap(c, inSkills, skillVars) ?? [];
   });
   const bad = maps.find((m) => m.kind === "unmapped");
@@ -243,7 +248,7 @@ function shellMap(cmd: string): Mapped {
 // and routines are a library commit the replay cannot make.
 const SELF_KINDS: Record<string, string> = { profile: "record_decision", rules: "self_change" };
 function selfChange(args: unknown): Mapped {
-  const changes = typeof args === "object" && args !== null && "changes" in args && Array.isArray(args.changes) ? (args.changes as unknown[]) : [];
+  const changes: unknown[] = typeof args === "object" && args !== null && "changes" in args && Array.isArray(args.changes) ? args.changes : [];
   const tools = new Set(changes.map((c) => SELF_KINDS[typeof c === "object" && c !== null && "kind" in c ? String(c.kind) : ""]));
   const [tool] = tools;
   return tools.size === 1 && tool ? { kind: "core", tool } : { kind: "unmapped", why: "paperclip_tasks.self_change" };
@@ -259,6 +264,8 @@ export function toolMap(name: string, args: unknown): Mapped {
   if (dot < 0) return HARNESS_TOOLS.has(name) ? { kind: "none" } : { kind: "unmapped", why: "bare" };
   const connection = name.slice(0, dot);
   const tool = name.slice(dot + 1);
+  // The replay's own calls of core tools (`core.task_update`), judged like the legacy ones they map from.
+  if (connection === "core") return { kind: "core", tool };
   if (connection === TASKS) {
     if (tool === "routine_events") return { kind: "input" };
     if (tool === "task_current" || tool === "memory_read") return { kind: "none" };

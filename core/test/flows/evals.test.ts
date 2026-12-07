@@ -8,7 +8,7 @@ import { agentCoreTools, moduleTools } from "../../evals/schemas.ts";
 import { evalModels, runEval } from "../../evals/run.ts";
 import { effectHolds, intakeReferences, scoreIntake, type ItemRef } from "../../evals/score.ts";
 import { evalDatabases, replayAiden, replayIntake, type IntakeReplay } from "../../evals/tape.ts";
-import { coverage, toolMap } from "../../evals/tool-map.ts";
+import { coverage, effectful, toolMap } from "../../evals/tool-map.ts";
 import { OPENROUTER_PICKS } from "../../src/models/index.ts";
 import { answer, fakeServer, fnCall, type Reply } from "../fake-openrouter.ts";
 
@@ -264,6 +264,8 @@ test("the tool map and the prompt parser", () => {
   expect(self("profile", "profile")).toEqual({ kind: "core", tool: "record_decision" });
   expect(self("rules")).toEqual({ kind: "core", tool: "self_change" });
   for (const k of [["skill"], ["rules", "profile"], []]) expect(self(...k)).toEqual({ kind: "unmapped", why: "paperclip_tasks.self_change" });
+  // Both sides' task calls are judged alike: a board move is listed on neither.
+  expect([effectful("paperclip_tasks.task_schedule", {}), effectful("core.task_schedule", {}), effectful("core.task_create", {})]).toEqual([false, false, true]);
   expect(toolMap("paperclip_tasks.memory_rewrite", {})).toEqual({ kind: "unmapped", why: "paperclip_tasks.memory_rewrite" });
   expect(toolMap("paperclip_tasks.memory_read", {})).toEqual({ kind: "none" });
   expect(toolMap("owner_channel.notify_recent", { limit: 5 })).toEqual({ kind: "core", tool: "notify_recent" });
@@ -278,10 +280,12 @@ test("the tool map and the prompt parser", () => {
     "ls /h/skills/a && aidenhq 2>&1 | head",
     "sed -n 1,80p /h/skills/a/SKILL.md",
     'for f in /h/skills/a/*.md; do echo "== $f"; cat "$f"; done',
+    "cat < /h/skills/a/SKILL.md",
+    "sed -n -e '1,80p' /h/skills/a/SKILL.md",
   ])
     expect(shell(cmd)).toEqual({ kind: "core", tool: "skill_read" });
   // Any file outside the skills keeps the read uncovered.
-  for (const cmd of ["cd /work && cat notes.md", "cat /h/skills/a/SKILL.md notes.md", 'for f in /work/*.md; do cat "$f"; done']) expect(shell(cmd)).toEqual({ kind: "unmapped", why: "shell:cat" });
+  for (const cmd of ["cd /work && cat notes.md", "cat /h/skills/a/SKILL.md notes.md", 'for f in /work/*.md; do cat "$f"; done', 'for f in /h/skills/a/*.md; do echo; done; for f in /work/*.md; do cat "$f"; done']) expect(shell(cmd)).toEqual({ kind: "unmapped", why: "shell:cat" });
   expect(shell("which aidenhq; aidenhq task_list --mine 2>&1 | head")).toEqual({ kind: "none" });
   expect(shell("aidenhq clone o/r")).toEqual({ kind: "unmapped", why: "shell:aidenhq" });
   expect(shell("gh -R o/r run view 12 --log-failed | tail -20")).toEqual(read("github_job_log", "github"));
