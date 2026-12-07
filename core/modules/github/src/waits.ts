@@ -33,9 +33,14 @@ export const waitReads: Record<string, Read> = {
       if (before) return { armed: false, now: said(full, r.number, before) };
       await ctx.db.query("insert into task_waits (task, repo, number) values ($1, $2, $3) on conflict (task, repo, number) do update set armed_at = now()", [task, full.toLowerCase(), r.number]);
       // A close that came between the read and the row would find no wait: look again now that it is armed.
-      const after = await look();
+      const unarm = () => ctx.db.query("delete from task_waits where task = $1 and repo = $2 and number = $3", [task, full.toLowerCase(), r.number]);
+      // A failed look leaves nothing armed: the call fails whole.
+      const after = await look().catch(async (err: unknown) => {
+        await unarm();
+        throw err;
+      });
       if (after) {
-        await ctx.db.query("delete from task_waits where task = $1 and repo = $2 and number = $3", [task, full.toLowerCase(), r.number]);
+        await unarm();
         return { armed: false, now: said(full, r.number, after) };
       }
       return { armed: true, now: `${full}#${r.number} is open: this task runs again when it closes or merges. End your turn.` };
@@ -48,6 +53,7 @@ type Effect = z.infer<typeof Effects>[number];
 const Ev = z.object({
   position: z.string(),
   kind: z.string(),
+  at: z.string().optional(),
   body: z.object({ resource: z.string(), data: z.object({ number: z.number().int().optional(), merged: z.boolean().optional(), change: z.string().optional(), state_reason: z.string().nullable().optional(), closed_at: z.string().optional() }).loose().optional() }).loose(),
 });
 
@@ -73,8 +79,9 @@ export async function onWait(input: unknown, ctx: HostApi): Promise<Effect[]> {
         const pr = e.kind !== "issues.closed";
         const merged = e.kind === "pull_request.closed" ? d.merged === true : d.change === "merged";
         // A close the feed delivers late, from before a wait was armed (the item reopened meanwhile), is not that wait's end.
-        const at = d.closed_at && !Number.isNaN(Date.parse(d.closed_at)) ? new Date(d.closed_at) : null;
-        const rows = (await q("delete from task_waits where repo = $1 and number = $2 and ($3::timestamptz is null or armed_at <= $3) returning task", [repo, d.number, at])).rows;
+        // GitHub's times are whole seconds, so a close in the second a wait was armed counts; with no close time, the event's logged time.
+        const when = [d.closed_at, e.at].map((t) => (t && !Number.isNaN(Date.parse(t)) ? new Date(t) : null)).find((t) => t !== null) ?? null;
+        const rows = (await q("delete from task_waits where repo = $1 and number = $2 and ($3::timestamptz is null or date_trunc('second', armed_at) <= $3) returning task", [repo, d.number, when])).rows;
         for (const r of rows) effects.push({ position: e.position, kind: "comment", task: String(r.task), body: said(e.body.resource, d.number, { merged, reason: d.state_reason, pr }) });
       }
       await q("insert into wait_deliveries (position, effects) values ($1, $2)", [e.position, JSON.stringify(effects)]);
