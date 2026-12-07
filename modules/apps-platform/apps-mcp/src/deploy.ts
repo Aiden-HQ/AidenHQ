@@ -364,8 +364,13 @@ export function createEngine(d: Deps) {
         if (!restored) {
           const left = await halt(app);
           if (left) r.stopped = left;
+          if (d.store.withhold(app.name, GATE_PENDING)) await d.expose?.(app).catch(() => {});
+        } else {
+          // The restored revision just passed a fresh probe: record it healthy for what runs, so `running` names it, the hold
+          // an earlier fault left lifts, and the edge serves it again.
+          // `record` lifts an existing hold (a healthy record proves what runs) and re-reads the edge.
+          await record(app, { sha: prev!.sha, status: "healthy", images: back!.images }, "platform-fault-restore", `the identity probe could not run for ${next.sha.slice(0, 8)}; the restored revision passed it`);
         }
-        if (!restored) if (d.store.withhold(app.name, GATE_PENDING)) await d.expose?.(app).catch(() => {});
         await record(app, r, o.by, `platform fault: ${gate.what}; ${restored ? `restored ${prev!.sha.slice(0, 8)} and probed it again, which passed` : `stopped (nothing verified to restore${r.stopped ? `; ${r.stopped}` : ""}), routes withheld until a deploy is recorded healthy`}`);
         return r;
       }

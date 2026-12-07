@@ -197,8 +197,9 @@ describe("deploy engine", () => {
     expect(id?.findings).toEqual([{ hard: false, verdict: "fault", what: expect.stringContaining("not checked: the identity probe couldn't run") }]);
     expect(r0.store.openIncident("demo")).toBeUndefined(); // no deploy_failed (or any) incident for the fault
     expect(r0.store.running("demo")).toBe("v2"); // the gate-verified commit runs, not the unverified one
-    // An unknown row is no healthy record of v3: not a rollback target, no app.deployed, and v2's verified healthy record stands.
-    expect(r0.store.goodDeploys("demo").map((g) => g.sha)).toEqual(["v2", "v1"]);
+    // An unknown row is no healthy record of v3: not a rollback target, no app.deployed. v2's restore passed a fresh probe and
+    // is recorded healthy for what runs, on top of its earlier record.
+    expect(r0.store.goodDeploys("demo").map((g) => g.sha)).toEqual(["v2", "v2", "v1"]);
     expect(r0.st.deployed.map((e) => e.sha)).toEqual(["v1", "v2"]);
     expect(r0.store.withheld("demo")).toBeUndefined();
     expect(r0.store.publishable("demo")).toBe(true);

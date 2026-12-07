@@ -215,7 +215,7 @@ describe("post-deploy watch", () => {
   // no deploy_failed incident, and the next tick does not redeploy it (no storm while the platform is down).
   it("a deploy whose identity gate couldn't run opens no incident and isn't retried on the next tick", async () => {
     let faulted = true;
-    const { p, st, store, raised } = setup({ identity: async () => {
+    const { p, st, store, raised, ticks } = setup({ identity: async () => {
       if (faulted) throw new PlatformFault("the identity probe couldn't run: docker ps failed: empty stdout");
       return probeResult("identity", "/", []);
     } });
@@ -232,6 +232,11 @@ describe("post-deploy watch", () => {
     expect(raised).toEqual([]);
     // A new commit still deploys (the fault does not wedge the app); once the gate runs again it is healthy.
     expect(store.publishable("demo")).toBe(false); // withheld: nothing is running and nothing verified
+    // The health loop does not probe the intentionally stopped app into an `unhealthy` incident: an `unknown` row with
+    // nothing running is the gate fault's own stop, not an outage of the app's.
+    await ticks(1);
+    expect(raised).toEqual([]);
+    expect(store.openIncident("demo")).toBeUndefined();
     faulted = false;
     st.app = { ...st.app, pin: "g".repeat(40) };
     st.good.add("g".repeat(40));

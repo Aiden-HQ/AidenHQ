@@ -18,7 +18,9 @@ export async function healthTick(p: Platform, log: Log, now: () => number = Date
     try {
       // A deploy that got nothing running (a failed first deploy, or one whose build never ran and had nothing to fall back
       // on) was stopped, so there is nothing to probe; anything with a good deploy behind it is probed.
-      if (last && ((last.status !== "failed" && last.status !== "build_failed") || p.store.goodDeploys(app.name).length) && !p.engine.locked(app) && now() - last.at >= app.health.grace_sec * 1000) {
+      // A gate fault that stopped the app (fail closed: nothing verified to restore) is not an outage to probe: its `unknown`
+      // row has no running commit, so a probe would read the intentional stop as the app's own failure.
+      if (last && !(last.status === "unknown" && !p.store.running(app.name)) && ((last.status !== "failed" && last.status !== "build_failed") || p.store.goodDeploys(app.name).length) && !p.engine.locked(app) && now() - last.at >= app.health.grace_sec * 1000) {
         const probed = await p.probe(app);
         if (probed.ok) {
           streaks.delete(app.name);
@@ -200,8 +202,12 @@ export async function reconcileTick(p: Platform, log: Log): Promise<void> {
         if (p.store.openIncident(app.name)?.detail.startsWith(SAME_COMMIT)) p.store.closeIncident(app.name);
         continue;
       }
-      // The platform couldn't run the gate: not the app's failure, so no incident; the route hold stands until a deploy is healthy.
-      if (r.status === "unknown") continue;
+      // The platform couldn't run the gate: not the app's failure, so no incident for the fault itself. A teardown that failed
+      // still pages, since the unverified container may remain reachable on the shared network behind the withheld edge.
+      if (r.status === "unknown") {
+        if (r.stopped) await p.raise(app.name, "deploy_failed", `${what}: the platform fault stopped it, but ${r.stopped}; routes stay withheld`);
+        continue;
+      }
       detail = `${what} ${r.status}${r.checks && failed(r.checks).length ? `: ${summary(r.checks)}` : ""}; its routes stay withheld until a deploy is healthy`;
     } catch (err) {
       log.warn({ app: app.name, err: String(err) }, "same-commit redeploy failed");
