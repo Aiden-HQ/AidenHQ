@@ -21,11 +21,11 @@ const writes = (w: GithubWorld) => w.vendor.seen.filter((r) => r.method !== "GET
 test("every tool is described, every write declares a checked send, and a Maintainer tool refuses a repo nobody listed", async () => {
   g = await githubWorld();
   const rows = await g.h.q("select tool, access, sends from core.tools where connection = $1", [CONN]);
-  expect(rows).toHaveLength(36);
+  expect(rows).toHaveLength(43);
   for (const r of rows) if (r.access !== "read") expect((r.sends as { verify?: unknown }).verify).toBeDefined();
   // Only the irreversible ones are AI-reviewed; the merge and the repair are gated by their own rules, and the rest go with no review.
   const reviewed = await g.h.q("select tool, review from core.tools where connection = $1 and access = 'destructive' and review <> 'none' order by tool", [CONN]);
-  expect(reviewed.map((r) => `${String(r.tool)}:${String(r.review)}`)).toEqual(["branch_delete:ai", "github_release_graduate:ai", "github_rerun_failed:ai", expect.stringMatching(/^pr_apply_repair:/), expect.stringMatching(/^pr_merge:/)]);
+  expect(reviewed.map((r) => `${String(r.tool)}:${String(r.review)}`)).toEqual(["branch_delete:ai", "github_release_graduate:ai", "github_rerun_failed:ai", expect.stringMatching(/^pr_apply_repair:/), expect.stringMatching(/^pr_merge:/), "pr_rerun:ai", "pr_update_branch:ai"]);
   expect(await g.call("github_repo_file", { repo: "acme/api", path: "README.md" })).toMatchObject({ kind: expect.stringMatching(/failed|refused/) });
   expect(await g.call("github_issue_label", { repo: "acme/api", number: 1, action: "add" })).toMatchObject({ kind: "refused", why: expect.stringContaining("maintainer_repos") });
   expect(g.vendor.seen).toHaveLength(0);

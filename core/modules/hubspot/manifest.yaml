@@ -123,6 +123,18 @@ setup_flows:
       - id: hubspot_client_id
         kind: paste
         secret: hubspot_client_id
+        title: Make an MCP connector in HubSpot
+        text: |
+          Needs a HubSpot login that can create an MCP connector.
+
+          1. Open [Development, MCP Connectors](https://app.hubspot.com/l/mcp-auth-apps/) in your HubSpot account (pick the account if HubSpot asks).
+          2. Press **Create MCP connector**. Give it any name (for example `AidenHQ`) and set its **Redirect URL** to `{redirect_url}` exactly.
+          3. Save. HubSpot opens the connector's details page: copy its **Client ID** and paste it below.
       - id: hubspot_client_secret
         kind: paste
         secret: hubspot_client_secret
+        title: Client secret
+        text: |
+          Copy the connector's **Client secret** and paste it below. Then press **Connect** on the HubSpot connection (Settings, Connections) and allow access: {callback_note}
+
+          Agents read as you, so they see only what you can see in HubSpot.

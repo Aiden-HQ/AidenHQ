@@ -10,7 +10,7 @@ import { type Box, boxes, docker, exec, EXTRA, removeBox } from "./docker.ts";
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
 import { ensureAppNetwork, memberHosts, removeAppNetwork } from "./appnet.ts";
 import { appNetwork, appVolume, baseDir, type Ctx, imagesDir, inDir, JOB_KEEP_MS, loadedMarker, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, sessionSecrets } from "./kinds.ts";
-import { type AppSpec, type AppStatus, appRunId, BuildResult, CheckpointManifest, CheckResult, containerName, CONTEXT_MAX, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE } from "./protocol.ts";
+import { APP_BODY_CAP, APP_REQUEST_MAX, APP_REQUEST_TIMEOUT_MS, AppRequest, type AppResponse, type AppSpec, type AppStatus, appRunId, BuildResult, CheckpointManifest, CheckResult, containerName, CONTEXT_MAX, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE } from "./protocol.ts";
 import { TERM_ROUTE, termProxy } from "./term.ts";
 import { claudeBox, EXEC_ROUTE } from "./claude-box.ts";
 
@@ -52,6 +52,7 @@ function walkClean(dir: string) {
 
 const PROGRESS_BYTES = 256 * 1024;
 const LINE_MAX = 16 * 1024;
+const AppRequestBody = z.object({ gen: z.number().int().positive(), request: AppRequest }).strict();
 const AppExec = z.object({ gen: z.number().int().positive(), script: z.string().regex(/^[a-z0-9][a-z0-9:_-]{0,63}$/), timeoutMs: z.number().int().min(1000).max(600_000) }).strict();
 const TermJson = z.object({ username: z.string().min(1), credential: z.string().min(1) });
 const CKPT_FILES = ["state.bundle", "harness.tar", "manifest.json"];
@@ -118,12 +119,36 @@ export function controlServer(cfg: Config, runtime: string) {
   const latest = (list: Box[]) => list.sort((a, b) => b.gen - a.gen)[0];
   const locks = new Map<string, Promise<unknown>>();
   // One mutation of a run at a time (launch, publish a context, stop, purge), so two PUTs of one generation make one container.
+  // An app's requests in flight (shared): a lifecycle step on the run waits for them, and they wait for it, so a request never
+  // reaches a generation other than the one it checked, nor an address another container took over meanwhile.
+  const inflight = new Map<string, Set<Promise<unknown>>>();
   const serial = <T>(id: string, f: () => Promise<T>): Promise<T> => {
-    const run = (locks.get(id) ?? Promise.resolve()).then(f, f);
+    const step = async () => {
+      await Promise.allSettled([...(inflight.get(id) ?? [])]);
+      return f();
+    };
+    const run = (locks.get(id) ?? Promise.resolve()).then(step, step);
     const tail = run.catch(() => undefined);
     locks.set(id, tail);
     void tail.then(() => locks.get(id) === tail && locks.delete(id));
     return run;
+  };
+
+  const shared = async <T>(id: string, f: () => Promise<T>): Promise<T> => {
+    for (;;) {
+      const tail = locks.get(id);
+      await tail;
+      if (locks.get(id) === tail) break;
+    }
+    const p = f();
+    const set = inflight.get(id) ?? new Set<Promise<unknown>>();
+    inflight.set(id, set.add(p));
+    try {
+      return await p;
+    } finally {
+      set.delete(p);
+      if (!set.size && inflight.get(id) === set) inflight.delete(id);
+    }
   };
 
   const dir = (b: Box) => outDir(cfg.state, b.id, b.gen);
@@ -398,21 +423,62 @@ export function controlServer(cfg: Config, runtime: string) {
     chmodSync(dir, 0o755);
   }
 
+  // A running app's `ip:port` on its own network and its health path, inspected from Docker and the labels the launcher set.
+  async function appAddress(b: Box): Promise<{ address: string; health: string } | undefined> {
+    if (b.state !== "running") return undefined;
+    const r = await docker(["inspect", b.name]);
+    const x = r.exitCode === 0 ? AppLabels.parse(JSON.parse(r.stdout))[0] : undefined;
+    const ip = x?.NetworkSettings.Networks?.[appNetwork(b.id)]?.IPAddress, l = x?.Config.Labels ?? {};
+    return ip && l[EXTRA.port] ? { address: `${ip}:${l[EXTRA.port]}`, health: l[EXTRA.health] ?? "/" } : undefined;
+  }
+
   async function appStatus(b: Box): Promise<AppStatus> {
-    let address: string | null = null, healthy = false;
-    if (b.state === "running") {
-      const r = await docker(["inspect", b.name]);
-      const x = r.exitCode === 0 ? AppLabels.parse(JSON.parse(r.stdout))[0] : undefined;
-      const ip = x?.NetworkSettings.Networks?.[appNetwork(b.id)]?.IPAddress, l = x?.Config.Labels ?? {};
-      if (ip && l[EXTRA.port]) {
-        address = `${ip}:${l[EXTRA.port]}`;
-        // Built from the inspected address and the labels the launcher set, never a URL from the caller.
-        healthy = await fetch(`http://${address}${l[EXTRA.health] ?? "/"}`, { redirect: "manual", signal: AbortSignal.timeout(HEALTH_MS) })
+    const at = await appAddress(b);
+    // Built from the inspected address and the labels the launcher set, never a URL from the caller.
+    const healthy = at
+      ? await fetch(`http://${at.address}${at.health}`, { redirect: "manual", signal: AbortSignal.timeout(HEALTH_MS) })
           .then((res) => (res.body?.cancel(), res.ok))
-          .catch(() => false);
+          .catch(() => false)
+      : false;
+    return { gen: b.gen, state: b.state === "created" ? "missing" : b.state, healthy, restarts: b.restarts, exitCode: b.exitCode, oom: b.oom, address: at?.address ?? null, startedAt: b.startedAt };
+  }
+
+  // The kernel's request to an app (AppPort.request): sent from the host, which reaches every app network, to the address
+  // inspected now, so it can't land elsewhere if the app's IP changed hands. Redirects are not followed; the body is capped.
+  async function appRequest(id: string, gen: number, r: AppRequest): Promise<AppResponse> {
+    const run = latest(await boxes(id));
+    const at = run?.kind === "app" && run.gen === gen ? await appAddress(run) : undefined;
+    if (!at) throw new Problem(409, "not_running", `app run ${id} is not running generation ${gen}`);
+    const base = `http://${at.address}`;
+    const url = new URL(base + r.path);
+    if (url.origin !== base) throw new Problem(400, "bad_path", "the path leaves the app's origin");
+    const res = await fetch(url, { method: r.method, headers: r.headers, ...(r.body !== undefined ? { body: r.body } : {}), redirect: "manual", signal: AbortSignal.timeout(APP_REQUEST_TIMEOUT_MS) }).catch((e: unknown) => {
+      throw new Problem(502, "app_unreachable", `the app didn't answer: ${e instanceof Error ? e.message : String(e)}`);
+    });
+    const headers: Record<string, string | string[]> = {};
+    res.headers.forEach((v, k) => (headers[k] = k === "set-cookie" ? res.headers.getSetCookie() : v));
+    const reader = res.body?.getReader();
+    const dec = new TextDecoder();
+    let text = "";
+    let cut = false;
+    let interrupted = false;
+    // The status stands even when the body breaks off: what arrived is returned, marked cut.
+    try {
+      while (reader) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        text += dec.decode(value, { stream: true });
+        if (text.length >= APP_BODY_CAP) {
+          await reader.cancel();
+          text = text.slice(0, APP_BODY_CAP);
+          cut = true;
+          break;
+        }
       }
+    } catch {
+      interrupted = true;
     }
-    return { gen: b.gen, state: b.state === "created" ? "missing" : b.state, healthy, restarts: b.restarts, exitCode: b.exitCode, oom: b.oom, address, startedAt: b.startedAt };
+    return { status: res.status, headers, body: text, ...(cut ? { cut: true as const } : {}), ...(interrupted ? { interrupted: true as const } : {}) };
   }
 
   // The upload is staged under names of its own and published atomically under the run's lock.
@@ -518,7 +584,7 @@ export function controlServer(cfg: Config, runtime: string) {
       if (r.exitCode === 0 || /No such image/i.test(r.stderr)) return json(res, 200, { removed: ref });
       throw new Problem(409, "in_use", r.stderr.trim().slice(0, 300));
     }
-    const r = /^\/runs\/([^/]+)(?:\/(context|result|progress|app|logs|exec|files\/.+))?$/.exec(p);
+    const r = /^\/runs\/([^/]+)(?:\/(context|result|progress|app|logs|exec|request|files\/.+))?$/.exec(p);
     if (!r) throw new Problem(404, "not_found");
     const id = RunId.parse(r[1]), sub = r[2];
     if (id === cfg.claudeRun) throw new Problem(404, "not_found");
@@ -538,6 +604,11 @@ export function controlServer(cfg: Config, runtime: string) {
       // (killing the docker CLI alone leaves the script running); npm's cache goes to /tmp (an app's rootfs is read-only).
       const r = await docker(["exec", "-e", "npm_config_cache=/tmp/.npm", "-e", "npm_config_update_notifier=false", run.name, "timeout", "-k", "10", String(Math.ceil(a.timeoutMs / 1000)), "npm", "run", a.script], { timeoutMs: a.timeoutMs + 20_000, max: 16 * 1024 });
       return json(res, 200, { exitCode: r.timedOut ? null : r.exitCode, timedOut: r.timedOut || r.exitCode === 124, output: Array.from((r.stdout + r.stderr).replaceAll("\0", "")).slice(-16 * 1024).join("") });
+    }
+    if (m === "POST" && sub === "request") {
+      const a = AppRequestBody.parse(JSON.parse((await body(req, APP_REQUEST_MAX)).toString("utf8")));
+      // A caller that gave up while the request waited for a lifecycle step never has it sent.
+      return json(res, 200, await shared(id, () => (req.socket.destroyed ? Promise.reject(new Problem(409, "caller_gone", "the caller stopped waiting")) : appRequest(id, a.gen, a.request))));
     }
     if (m !== "GET" || !sub) throw new Problem(404, "not_found");
     const b = latest(await boxes(id));
