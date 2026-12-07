@@ -101,7 +101,9 @@ async function idmaps(ctx: StepCtx): Promise<{ tasks: Record<string, string>; nu
   // Each carried task's legacy identifier (Paperclip's, or its company prefix and number), as legacy module files named tasks.
   if (!/^[a-z_][a-z0-9_]*$/.test(ctx.src.pcSchema)) throw new Error(`not a schema name: ${ctx.src.pcSchema}`);
   const pc = `"${ctx.src.pcSchema}"`;
-  const ids = Object.keys(tasks).length
+  // The import reads Paperclip's restored dump; an import with no Paperclip tables (no tasks to name) has no identifiers.
+  const dump = (await ctx.owner.pool.query("select to_regclass($1) is not null as has", [`${pc}.issues`])).rows[0]?.has === true;
+  const ids = dump && Object.keys(tasks).length
     ? await ctx.owner.pool.query(`select i.id::text, coalesce(i.identifier, c.issue_prefix || '-' || i.issue_number) as identifier from ${pc}.issues i join ${pc}.companies c on c.id = i.company_id where i.id::text = any($1::text[])`, [Object.keys(tasks)])
     : { rows: [] };
   const identifiers = Object.fromEntries(ids.rows.flatMap((r) => (tasks[String(r.id)] ? [[String(r.identifier), tasks[String(r.id)] ?? ""]] : [])));
