@@ -71,6 +71,8 @@ test("the github module loads, declares its source and fetches through the host"
     },
     request: async (url, o) => {
       seen.push(o.headers);
+      // The merge queue's read: this repo has none.
+      if (url.pathname === "/graphql") return { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ data: { repository: { mergeQueue: null } } })) };
       const r = await gh.http({ url: url.href, method: o.method, headers: o.headers });
       return { status: r.status, headers: r.headers, body: Buffer.from(r.body) };
     },

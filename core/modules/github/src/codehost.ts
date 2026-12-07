@@ -3,6 +3,7 @@ import { z, type HostApi } from "@aidenhq/core-sdk";
 import { errorDetail, HttpError, parse, Refused, request, splitRepo, UNTRUSTED, type GitHub } from "./client.ts";
 import { checksOf, decide, MergeState, UNCHECKED, type Path, type Review } from "./merge-rule.ts";
 import { openMemberComments } from "./member-comments.ts";
+import { reviewCommentId, threads } from "./reads.ts";
 import { publicTerms, signedClean } from "./product.ts";
 import { publicText } from "./scrub.ts";
 import { sweepable, sweepView } from "./sweep.ts";
@@ -62,10 +63,17 @@ const OPEN_MARK = /<!-- (AidenHQ-Open: [0-9a-f]{32}) -->/g;
 const PrFile = z.array(z.looseObject({ filename: z.string(), status: z.string() }));
 // GitHub lists at most 3,000 of a PR's files over REST; a longer list stays cut, which the merge rule reads as unscanned.
 const FILE_PAGES = 30;
+const REVIEW_PAGES = 50;
 /** The merge state, its file list paged in full when GraphQL's first 100 were cut (a skipped image scan reads it). */
 async function mergeStateOf(gh: GitHub, owner: string, name: string, number: number): Promise<MergeState> {
   const state = MergeState.parse(await gh.graphql("merge_state", { owner, name, number }));
   const pr = state.repository?.pullRequest;
+  // A writer's latest opinion past the first hundred: the same query, from its cursor (the rest of the state is read again, and unused).
+  for (let page = 0; page < REVIEW_PAGES && pr?.latestOpinionatedReviews?.pageInfo?.hasNextPage; page++) {
+    const more = MergeState.parse(await gh.graphql("merge_state", { owner, name, number, after: pr.latestOpinionatedReviews.pageInfo.endCursor })).repository?.pullRequest?.latestOpinionatedReviews;
+    if (!more) break;
+    pr.latestOpinionatedReviews = { pageInfo: more.pageInfo ?? { hasNextPage: false }, nodes: [...pr.latestOpinionatedReviews.nodes, ...more.nodes] };
+  }
   if (!pr?.files?.pageInfo.hasNextPage) return state;
   const nodes: { path: string; changeType: string }[] = [];
   let page = 1;
@@ -76,6 +84,17 @@ async function mergeStateOf(gh: GitHub, owner: string, name: string, number: num
   }
   pr.files = { pageInfo: { hasNextPage: page > FILE_PAGES }, nodes };
   return state;
+}
+
+type OpenThread = { id: string; comment: number; path: string; author: string; can_resolve: boolean };
+/** The review threads still open: from the merge state's first hundred, or every page when more follow. */
+async function openThreads(gh: GitHub, owner: string, name: string, number: number, pr: NonNullable<NonNullable<MergeState["repository"]>["pullRequest"]>): Promise<OpenThread[]> {
+  if (pr.reviewThreads?.pageInfo?.hasNextPage) return (await threads({ owner, repo: name, number }, gh)).filter((t) => !t.resolved).map((t) => ({ id: t.id, comment: t.comment, path: t.path, author: t.author, can_resolve: t.canResolve }));
+  return (pr.reviewThreads?.nodes ?? []).flatMap((t) => {
+    const first = t.comments?.nodes[0];
+    const comment = first ? reviewCommentId(first) : null;
+    return t.isResolved || comment === null ? [] : [{ id: t.id, comment, path: t.path ?? "", author: first?.author?.login ?? "", can_resolve: t.viewerCanResolve !== false }];
+  });
 }
 
 const BranchRef = z.looseObject({
@@ -288,7 +307,7 @@ export const codehostReads: Record<string, Read> = {
     },
   ),
   pr_state: read(
-    "A pull request as the merge rule sees it: open, merged or closed, title, author, head commit and branch, draft, from a fork or not (its head repository, and whether maintainers may push to it), labels, whether a review is requested or changes are, the task that opened it (`task`, null for a PR no task opened), GitHub's merge state, its checks by name (newest run each), code review's open important findings and risk tier (null when unknown), and `merge`: what pr_merge would do at its head now (merge, with `via` direct or the merge queue; wait, with `retarget` when the PR it was stacked on merged; fail or done; each with why). With `comments`, also `member_comments`: the members' review threads and conversation comments nobody has answered, and their ids.",
+    "A pull request as the merge rule sees it: open, merged or closed, title, author, head commit and branch, draft, from a fork or not (its head repository, and whether maintainers may push to it), labels, whether a review is requested or changes are, whether a person with write access approved it (`approved`), its review threads still open (`open_threads`: id, `comment` for github_pr_thread_resolve, file, author, `can_resolve`), the task that opened it (`task`, null for a PR no task opened), GitHub's merge state, its checks by name (newest run each), code review's open important findings and risk tier (null when unknown), and `merge`: what pr_merge would do at its head now (merge, with `via` direct or the merge queue; wait, with `retarget` when the PR it was stacked on merged; fail or done; each with why). With `comments`, also `member_comments`: the members' review threads and conversation comments nobody has answered, and their ids.",
     z.object({ repo: repoArg, number, comments: commentsArg.optional() }),
     async (a, { gh, ctx }) => {
       const { owner, name } = splitRepo(a.repo);
@@ -299,6 +318,8 @@ export const codehostReads: Record<string, Read> = {
       const seen = open ? await reviewOf(ctx, `${owner}/${name}`, a.number, pr.headRefOid) : { review: "unchecked" as const, findings: null, tier: null };
       const path = open ? await pathOf(gh, owner, name, state) : { queue: false };
       const comments = a.comments ? await openMemberComments(gh, ctx, owner, name, a.number, a.comments) : undefined;
+      // The review threads still open (a repo may require them resolved to merge): each with the comment github_pr_thread_resolve names.
+      const open_threads = open ? await openThreads(gh, owner, name, a.number, pr) : [];
       const decided = decide(state, pr.headRefOid, Date.now(), seen.review, path);
       // The task that opened it (the code host's own record, written only once GitHub confirmed the open): null for any other PR.
       const opened = (await ctx.db.query("select task_id::text as task from pr_tasks where repo = $1 and number = $2", [`${owner}/${name}`.toLowerCase(), a.number])).rows[0];
@@ -318,6 +339,9 @@ export const codehostReads: Record<string, Read> = {
         labels: (pr.labels?.nodes ?? []).map((l) => l.name),
         merge_state: pr.mergeStateStatus ?? null,
         review_requested: (pr.reviewRequests?.totalCount ?? 0) > 0,
+        // A writer's latest opinionated review is an approval (the reviews GitHub counts, bots and readers apart).
+        approved: (pr.latestOpinionatedReviews?.nodes ?? []).some((r) => r.state === "APPROVED"),
+        open_threads,
         changes_requested: pr.reviewDecision === "CHANGES_REQUESTED" || (pr.latestOpinionatedReviews?.nodes ?? []).some((r) => r.state === "CHANGES_REQUESTED"),
         checks: checksOf(pr),
         open_findings: seen.findings,

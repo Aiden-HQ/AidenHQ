@@ -9,7 +9,7 @@ import type { Store } from "../store/index.ts";
 import type { Executor, ReviewHook, ToolPorts, ToolResult } from "../writes/index.ts";
 import { ADDED_MODULE, addedConnections, type Added } from "./added.ts";
 import { appsAccess, type Apps } from "./apps.ts";
-import type { Apps } from "./app-account.ts";
+import type { AppMints } from "./app-account.ts";
 import { credentialStore, type CredentialStore } from "./credentials.ts";
 import { createExecutor } from "./executor.ts";
 import { hostFns, ownSourceRead, localComputeRead, type Credentials } from "./host-api.ts";
@@ -43,7 +43,7 @@ export { appSchema, appSources, appTokenSecret, mountAppCalls, type AppCaller, t
 export { log as logRole, lockRole, setDefault, setRole } from "./app-roles.ts";
 export { AppIdentity, MyApps, appUrl, appUrls, createGate, gateSecret, gateTable, identityKeys, whoIs, myAppsFor, GATE_HEADER, type Gate, type GateDeps, type GateTable } from "./gate.ts";
 export { connectionDir, credentialStore, type Credential, type CredentialStore } from "./credentials.ts";
-export type { AppIdentity, AppMint, Apps } from "./app-account.ts";
+export type { AppMint, AppMints, GithubAppId } from "./app-account.ts";
 export { planNeed } from "./app-account.ts";
 export { canRefresh, StoredToken } from "./oauth.ts";
 export { hostMatches, type Credentials } from "./host-api.ts";
@@ -77,7 +77,7 @@ export type ModuleHostOpts = {
   sandbox?: Sandbox | { unavailable: string };
   credentials?: Credentials;
   // The install's Apps (the kernel's mints: the code host's own, and the checker's): a connection that declares `app` writes and reads as its identity's App where it covers the target.
-  apps?: Apps;
+  mints?: AppMints;
   // The board's https address, if it has one: where a sign-in's vendor may return (route.ts).
   board?: string;
   net?: NetPolicy;
@@ -587,7 +587,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     vault: o.vault,
     net,
     credentials,
-    ...(o.apps ? { apps: o.apps } : {}),
+    ...(o.mints ? { mints: o.mints } : {}),
     notify,
     callTool,
   })) fns.set(k, f);
@@ -670,8 +670,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   });
   // A tool is callable only while a loaded module of this workspace serves its connection: a module removed or refused
   // since its rows were written serves nothing.
-  const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.apps ? { apps: o.apps } : {}), timeoutOf, ...(o.adapter?.account ? { adapterAccount: o.adapter.account } : {}), ...(o.adapter?.read ? { adapterRead: o.adapter.read } : {}) });
-  const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.apps ? { apps: o.apps } : {}), vault: o.vault, timeoutOf, ...(o.adapter ? { adapter: o.adapter } : {}) });
+  const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.mints ? { mints: o.mints } : {}), timeoutOf, ...(o.adapter?.account ? { adapterAccount: o.adapter.account } : {}), ...(o.adapter?.read ? { adapterRead: o.adapter.read } : {}) });
+  const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.mints ? { mints: o.mints } : {}), vault: o.vault, timeoutOf, ...(o.adapter ? { adapter: o.adapter } : {}) });
   const added = addedConnections({ store, ws: o.ws, vault: o.vault, net, creds, runDir: o.runDir, publish, refreshTools: (connection) => toolHost.refresh({ live: true, connection }), resetSessions: (c) => mcp.reset(c), ...(addedTaken ? { unavailable: addedTaken } : {}) });
   const mine = addedTaken ? undefined : await added.module();
   if (mine && "kind" in mine) console.error(`modhost: the owner's connections can't be served: ${mine.why}`);

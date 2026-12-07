@@ -67,8 +67,10 @@ export const MergeState = z.looseObject({
           reviewDecision: z.string().nullish(),
           reviewRequests: z.looseObject({ totalCount: z.number() }).nullish(),
           mergeCommit: z.looseObject({ oid: z.string(), message: z.string() }).nullish(),
+          // The open threads: the first hundred, and whether more follow (then the full read is made).
+          reviewThreads: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(), nodes: z.array(z.looseObject({ id: z.string(), isResolved: z.boolean(), viewerCanResolve: z.boolean().optional(), path: z.string().nullish(), comments: z.looseObject({ nodes: z.array(z.looseObject({ fullDatabaseId: z.string().nullish(), author: z.looseObject({ login: z.string() }).nullish() })) }).optional() })) }).nullish(),
           labels: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(), nodes: z.array(z.looseObject({ name: z.string() })) }).nullish(),
-          latestOpinionatedReviews: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(), nodes: z.array(z.looseObject({ state: z.string() })) }).nullish(),
+          latestOpinionatedReviews: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean(), endCursor: z.string().nullish() }).optional(), nodes: z.array(z.looseObject({ state: z.string(), author: z.looseObject({ login: z.string() }).nullish() })) }).nullish(),
           files: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }), nodes: z.array(z.looseObject({ path: z.string(), changeType: z.string().nullish() })) }).nullish(),
           commits: z.looseObject({ nodes: z.array(z.looseObject({ commit: z.looseObject({ statusCheckRollup: Rollup }) })) }).nullish(),
           baseRef: z.looseObject({ target: z.looseObject({ statusCheckRollup: Rollup.optional() }).nullish() }).nullish(),

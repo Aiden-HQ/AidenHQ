@@ -142,3 +142,62 @@ test("an organization's single sign-on is one need, told once, cleared by the si
   expect(await row()).toEqual({ status: "connected", lines: null });
   expect(await told()).toHaveLength(1);
 }, 60_000);
+
+// The checker App (the approval-carry module's identity): a second App behind an App-only connection. Reads and writes go as it
+// or are refused; the owner's sign-in is never used, and the install's App is not borrowed.
+const CHECKER = "Bearer checker-token";
+const checkerApp = (o: { installed: Record<string, Record<string, string>>; id?: string; key?: string }) => (api: string) => {
+  const secrets: Record<string, string> = { "secrets/github/github_checker_app_id": o.id ?? "777", "secrets/github/github_checker_app_key": o.key ?? KEY };
+  return githubCodeHost((n) => secrets[n], { api, fetchImpl: fetch, names: { id: "secrets/github/github_checker_app_id", key: "secrets/github/github_checker_app_key", label: "GitHub checker App" } }).app;
+};
+function checkerAnswers(w: GithubWorld, installed: Record<string, Record<string, string>>) {
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    const inst = /^\/repos\/([^/]+\/[^/]+)\/installation$/.exec(p)?.[1];
+    if (inst) return installed[inst] ? { status: 200, body: { id: 7, permissions: installed[inst] } } : { status: 404, body: { message: "Not Found" } };
+    if (p === "/app/installations/7/access_tokens") return { status: 201, body: { token: "checker-token", expires_at: new Date(Date.now() + 3_600_000).toISOString() } };
+    if (r.method !== "GET") return { status: 201, body: { id: 1 } };
+    return { status: 200, body: { state: "open", merged: false, head: { sha: SHA, ref: "f" }, base: { sha: "c".repeat(40), ref: "main" }, title: "t", body: "b", draft: false } };
+  };
+}
+const asChecker = (w: GithubWorld, tool: string, args: unknown) => w.call(tool, args, "github_checker");
+
+test("a checker connection's read goes as the checker App, never as the owner or the install's App", async () => {
+  const installed = { "acme/api": { pull_requests: "read", metadata: "read" } };
+  g = await githubWorld({ app: app({ installed }), checker: checkerApp({ installed }) });
+  checkerAnswers(g, installed);
+  expect(await asChecker(g, "checker_pr", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { head: SHA, base_ref: "main", state: "OPEN" } });
+  expect(g.vendor.seen.find((r) => path(r) === "/repos/acme/api/pulls/7")?.headers.authorization).toBe(CHECKER);
+}, 60_000);
+
+test("a checker connection never falls back to the owner: a repo the App is not on, an App not set up, and a GraphQL request are refused", async () => {
+  const installed = { "acme/api": { pull_requests: "read" } };
+  g = await githubWorld({ checker: checkerApp({ installed }) });
+  checkerAnswers(g, installed);
+  const refused = await asChecker(g, "checker_pr", { repo: "other/web", number: 1 });
+  expect(refused).toMatchObject({ kind: "failed", error: expect.stringContaining("app_required") });
+  expect(g.vendor.seen.filter((r) => path(r).startsWith("/repos/other/web/pulls")).length).toBe(0);
+  await g.close();
+  g = await githubWorld({});
+  checkerAnswers(g, installed);
+  expect(await asChecker(g, "checker_pr", { repo: "acme/api", number: 1 })).toMatchObject({ kind: "failed", error: expect.stringContaining("app_required") });
+  expect(g.vendor.seen.some((r) => r.headers.authorization === OWNER && path(r).startsWith("/repos/acme/api/pulls"))).toBe(false);
+}, 60_000);
+
+test("a checker write binds to the checker App when filed, and a replaced checker App refuses it", async () => {
+  const installed = { "acme/api": { checks: "write", metadata: "read" } };
+  g = await githubWorld({ checker: checkerApp({ installed }) });
+  checkerAnswers(g, installed);
+  const run = { repo: "acme/api", sha: SHA, name: "aidenhq/approval-holds", conclusion: "success", title: "ok", summary: "fine" };
+  expect(await asChecker(g, "checker_check_run", run)).toMatchObject({ kind: "ok" });
+  const sent = mutations(g).at(-1);
+  expect([path(sent!), sent?.headers.authorization]).toEqual(["/repos/acme/api/check-runs", CHECKER]);
+  expect(JSON.parse(sent!.body.toString())).toMatchObject({ name: "aidenhq/approval-holds", head_sha: SHA, status: "completed", conclusion: "success", output: { title: "ok", summary: "fine" } });
+  expect((await g.h.q("select account from core.writes order by created_at desc limit 1"))[0]?.account).toBe("app:777");
+  expect(await asChecker(g, "checker_check_run", { ...run, conclusion: null })).toMatchObject({ kind: "ok" });
+  expect(JSON.parse(mutations(g).at(-1)!.body.toString())).toMatchObject({ status: "in_progress" });
+  // No installation on the repo: refused when filed, nothing sent.
+  const before = mutations(g).length;
+  expect(await asChecker(g, "checker_check_run", { ...run, repo: "acme/web" })).toMatchObject({ kind: "refused", code: "app_required" });
+  expect(mutations(g).length).toBe(before);
+}, 60_000);

@@ -7,7 +7,7 @@ import { z } from "zod";
 import { AgentNotice, append, NOTICE_EVENT, type OwnerNotice } from "../events/index.ts";
 import type { AttemptRef, WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
-import { appNeed, appOf, type Apps } from "./app-account.ts";
+import { appNeed, appOf, type AppMints } from "./app-account.ts";
 import { reportNeed } from "./status.ts";
 import type { ModDb, Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
@@ -33,7 +33,7 @@ type HostDeps = {
   net: NetPolicy;
   credentials: Credentials;
   // The install's Apps: a credentialed read of a connection that declares `app` goes as its identity's App where it covers the read.
-  apps?: Apps;
+  mints?: AppMints;
   // Records the owner notice under the module's key, as the attempt when there is one and as the module itself from a source run (which has no
   // attempt); the notice intake delivers it.
   notify(ref: AttemptRef | undefined, n: { key: string; notice: OwnerNotice; module: string }): Promise<void>;
@@ -189,7 +189,7 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ ur
       // the connection's own sign-in; a broken App fails the read rather than switch identity. A call bound to the App
       // (a write's recheck) reads as the owner where the App can't.
       const need = conn.app && !a.graphql && (method === "GET" || method === "HEAD") ? appNeed(conn, method, url) : undefined;
-      const mint = need ? d.apps?.[need.identity] : undefined;
+      const mint = need ? d.mints?.[need.identity] : undefined;
       let minted: { token: string; app: string } | undefined;
       if (need && mint) minted = await mint.token(need.target, need.permissions).catch((err: unknown) => refuse(`${bound.connection}'s App can't be used: ${err instanceof Error ? err.message : String(err)}`));
       // An App-only connection has no sign-in to fall back on: a read its App can't send is refused.
@@ -345,7 +345,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
       if (bytes && res.status >= 200 && res.status < 300) return { status: res.status, headers: cut.length ? Object.fromEntries(Object.entries(res.headers).map(([k, v]) => [k, clean(v)])) : res.headers, body: "", body_base64: res.body.toString("base64"), ...(r.app ? { app: r.app.id } : {}) };
       const text = res.body.toString("utf8");
       // A refused App token is dropped, so the next read mints a fresh one; this read is never sent again as the owner.
-      if (r.app && (res.status === 401 || res.status === 403)) d.apps?.[r.app.identity]?.forget(r.app.target);
+      if (r.app && (res.status === 401 || res.status === 403)) d.mints?.[r.app.identity]?.forget(r.app.target);
       return { status: res.status, headers: cut.length ? Object.fromEntries(Object.entries(res.headers).map(([k, v]) => [k, clean(v)])) : res.headers, body: clean(text), ...(r.app ? { app: r.app.id } : {}) };
     } finally {
       e.done();

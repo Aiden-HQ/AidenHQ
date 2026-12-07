@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { codeHostFor, githubCodeHost, localCodeHost, type CodeHost, type GatewayDeps, type PublishFacts, type PushScope, type SessionHarness } from "../sandbox/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
-import { fileVault, type Apps } from "../modhost/index.ts";
+import { fileVault, type AppMints } from "../modhost/index.ts";
 import type { Models } from "../models/index.ts";
 
 type Env = Record<string, string | undefined>;
@@ -40,7 +40,7 @@ export type SandboxOpts = {
 };
 
 // The install's GitHub Apps as connections' account `app` (the code host's own, and the checker's): wired whether or not computers run, so writes go as them too.
-export const installApps = (vault: ReturnType<typeof fileVault>): Apps => ({
+export const installApps = (vault: ReturnType<typeof fileVault>): AppMints => ({
   install: githubCodeHost((name) => vault.get(name)).app,
   checker: githubCodeHost((name) => vault.get(name), { names: { id: "secrets/github/github_checker_app_id", key: "secrets/github/github_checker_app_key", label: "GitHub checker App" } }).app,
 });

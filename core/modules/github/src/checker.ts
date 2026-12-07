@@ -15,7 +15,7 @@ const WRITE_LEVELS = new Set(["admin", "maintain", "write"]);
 /** The words on a dismissal, fixed in code. */
 export const DISMISS_MESSAGE = "AidenHQ's approval check can't carry this approval to the current head; a fresh review is needed";
 // Not a branch name GitHub accepts, so a compare naming it finds nothing: the base a PR had before a retarget that happened after the review.
-export const RETARGETED = "(retargeted after the review)";
+const RETARGETED = "(retargeted after the review)";
 
 /** Every page of a list (100 a page), `pick` taking the rows out of a page's body. */
 async function pages(gh: GitHub, path: string, query: Record<string, string | number> = {}, pick: (body: unknown) => unknown[] = list): Promise<unknown[]> {

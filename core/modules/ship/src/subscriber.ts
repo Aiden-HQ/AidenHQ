@@ -12,9 +12,9 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { z } from "@aidenhq/core-sdk";
 import { repairConflict } from "./repair.ts";
-import { ASSIGN, isMember, MERGE, NOTE, readFacts, RERUN, RETARGET, RETITLE, UPDATE_BRANCH, workflowRun, type Facts } from "./codehost.ts";
+import { ASSIGN, carryVerify, carryWhy, DISMISS, isMember, MERGE, NOTE, readFacts, RERUN, RESOLVE_THREAD, RETARGET, RETITLE, UPDATE_BRANCH, workflowRun, type Facts } from "./codehost.ts";
 import { parseEvent, prsOf, type Ev } from "./events.ts";
-import { decide, statusLine, wanted, type Ask, type Book, type Decision, type Fix } from "./round.ts";
+import { decide, statusLine, wantedAll, type Ask, type Book, type Decision, type Fix } from "./round.ts";
 import { effective, type Settings } from "./settings.ts";
 
 export type Query = HostApi["db"]["query"];
@@ -61,6 +61,8 @@ const RowSchema = z.object({
   said: z.string().nullable(),
   held_kind: z.string().nullable(),
   retargeted: z.boolean(),
+  carry_head: z.string().nullable(),
+  held_for: z.string().nullable(),
   regen: z.boolean(),
   head_age: z.number(),
   handed_at: z.string(),
@@ -70,32 +72,36 @@ type Row = z.infer<typeof RowSchema>;
 // definite and must not skip the PR for good, and the code host's merge is bound to the head, so a repeat after a merge does nothing).
 export const MERGE_WAIT = "10 minutes";
 async function adoption(q: Query, repo: string, number: number): Promise<Row | undefined> {
-  const r = (await q(`select state, via, head, generation, wakes, rounds, merge_asked, merge_asks, coalesce(merge_asked_at > now() - interval '${MERGE_WAIT}', false) as merge_recent, fork, can_modify, task, author, said, held_kind, retargeted, regen, (extract(epoch from now() - head_at) * 1000)::float8 as head_age, to_json(at) #>> '{}' as handed_at from adoptions where repo = $1 and number = $2`, [repo, number])).rows[0];
+  const r = (await q(`select state, via, head, generation, wakes, rounds, merge_asked, merge_asks, coalesce(merge_asked_at > now() - interval '${MERGE_WAIT}', false) as merge_recent, fork, can_modify, task, author, said, held_kind, retargeted, carry_head, held_for, regen, (extract(epoch from now() - head_at) * 1000)::float8 as head_age, to_json(at) #>> '{}' as handed_at from adoptions where repo = $1 and number = $2`, [repo, number])).rows[0];
   return r ? RowSchema.parse(r) : undefined;
 }
 
-/** One fix per head, kind and hand-off generation: a new hand-off may ask again. */
-const markerOf = (repo: string, n: number, at: { head: string; generation: number }, fix: Fix) => `ship:fix:${repo.toLowerCase()}#${n}:${at.head}:g${at.generation}:${fix}`;
+/** One task per head and hand-off generation (a new hand-off may ask again): the marker names every fix it covers. */
+const markerPrefix = (repo: string, n: number, at: { head: string; generation: number }) => `ship:fix:${repo.toLowerCase()}#${n}:${at.head}:g${at.generation}:`;
+const markerOf = (repo: string, n: number, at: { head: string; generation: number }, fixes: Fix[]) => `${markerPrefix(repo, n, at)}${fixes.join("+")}`;
 const url = (repo: string, n: number) => `https://github.com/${repo}/pull/${n}`;
 const WORDS: Record<Fix, string> = {
   conflicts: "it conflicts with its base branch: merge the base in and resolve the conflicts",
   ci: "its checks are failing (re-running them did not help): read the failing runs, fix the cause and push",
   review: "members' review comments or code review's findings are unanswered: address each and reply",
+  carry: "the approval check could not carry a person's approval to this head: redo the change made since the approval as small as it can be, keeping only what the approved change and merging need (and no new behaviour), then push",
 };
 
-function fixTask(e: Ev, n: number, at: { head: string; generation: number }, fix: Fix, s: Settings, words?: string): Extract<Effect, { kind: "create_task" }> {
+function fixTask(e: Ev, n: number, at: { head: string; generation: number }, fixes: Fix[], s: Settings, f: Facts, words?: string): Extract<Effect, { kind: "create_task" }> {
   const { head } = at;
   const guard = s.protected.length ? ` Do not change these paths: ${s.protected.join(", ")}.` : "";
   // The repo's generated paths take the base side in a conflict and are made again, not merged by hand.
-  const gen = fix === "conflicts" && s.generated?.globs.length ? ` Generated paths (${s.generated.globs.join(", ")}) take the base side; ${s.generated.ci ? `the ${s.generated.ci} workflow makes them again on the pushed head` : s.generated.command ? `then run \`${s.generated.command}\` to make them again` : "make them again with the repo's generator"}.` : "";
+  const gen = fixes.includes("conflicts") && s.generated?.globs.length ? ` Generated paths (${s.generated.globs.join(", ")}) take the base side; ${s.generated.ci ? `the ${s.generated.ci} workflow makes them again on the pushed head` : s.generated.command ? `then run \`${s.generated.command}\` to make them again` : "make them again with the repo's generator"}.` : "";
+  const parts = fixes.map((x) => (x === "conflicts" ? (words ?? `${WORDS.conflicts}.${gen}`) : `${WORDS[x]}.`));
   return {
     position: e.position,
     kind: "create_task",
     agent: ENGINEER,
-    title: `Ship: fix ${fix} on ${e.repo}#${n}`,
-    // After Ship's own repair, the words say what it left (they name the generated files too).
-    body: `Ship works ${url(e.repo, n)} (head ${head.slice(0, 12)}): ${words ?? `${WORDS[fix]}.${gen}`} Check the branch out and publish to that same branch with code_session; do not open a new PR. Follow your ship skill.${guard}`,
-    markers: [markerOf(e.repo, n, at, fix)],
+    title: `Ship: fix ${fixes.join(" and ")} on ${e.repo}#${n}`,
+    // Everything blocking at this moment is one task, so one push carries it. After Ship's own repair, the words say what it
+    // left (they name the generated files too).
+    body: `Ship works ${url(e.repo, n)} (head ${head.slice(0, 12)}): ${parts.join(" Also, ")}${fixes.includes("review") && f.threads.length ? ` Review threads still open (root comment ids): ${f.threads.map((t) => `${t.comment}${t.path ? ` on ${t.path}` : ""}`).join(", ")}. Reply on each; Ship resolves them after your push.` : ""} Check the branch out and publish to that same branch with code_session; do not open a new PR. Follow your ship skill.${guard}`,
+    markers: [markerOf(e.repo, n, at, fixes)],
   };
 }
 
@@ -105,7 +111,7 @@ async function adopt(q: Query, e: Ev, n: number, via: string, by: string | null,
   const author = pr ? pr.author || null : e.kind === "pull_request.opened" && e.author ? e.author : null;
   await q(
     `insert into adoptions (repo, number, state, via, head, handed_by, author, fork, can_modify, head_repo) values ($1, $2, 'active', $3, $4, $5, $6, $7, $8, $9)
-     on conflict (repo, number) do update set state = 'active', via = excluded.via, handed_by = excluded.handed_by, generation = adoptions.generation + 1, head = excluded.head, regen = false,
+     on conflict (repo, number) do update set state = 'active', via = excluded.via, handed_by = excluded.handed_by, generation = adoptions.generation + 1, head = excluded.head, regen = false, carry_head = null, held_for = null,
        wakes = 0, rounds = 0, merge_asked = null, held_why = null, held_kind = null, at = now(), fork = excluded.fork or adoptions.fork,
        can_modify = excluded.can_modify, head_repo = coalesce(excluded.head_repo, adoptions.head_repo), author = coalesce(excluded.author, adoptions.author)`,
     [e.repo.toLowerCase(), n, via, e.data.head ?? "", by, author, pr?.fork === true, pr?.fork === true && pr.canModify, pr?.fork ? pr.headRepo : null],
@@ -247,7 +253,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
       Boolean(s.generated?.ci) &&
       r.head !== "" &&
       (await q(
-        "select 1 from fixes where repo = $1 and number = $2 and head = $3 and marker like '%:conflicts' union all select 1 from repairs where repo = $1 and number = $2 and head = $3 and phase = 'apply' and plan->>'ci_regenerates' = 'true'",
+        "select 1 from fixes where repo = $1 and number = $2 and head = $3 and (marker like '%:conflicts' or marker like '%:conflicts+%') union all select 1 from repairs where repo = $1 and number = $2 and head = $3 and phase = 'apply' and plan->>'ci_regenerates' = 'true'",
         [repo, n, r.head],
       )).rowCount > 0;
     if (r.fork && r.head !== "" && r.state === "active" && f.state === "open") return hold(q, e, n, r, { kind: "hold", hold: "fork", why: "a new commit came from the fork, so it needs a new hand-off" }, out);
@@ -257,6 +263,11 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   }
   // A fork whose author stopped letting maintainers push: Ship can't work it.
   if (r.fork && !f.canModify && f.state === "open" && r.state === "active") return hold(q, e, n, r, { kind: "hold", hold: "fork", why: "its fork no longer lets maintainers push" }, out);
+  // A PR held for a person's fresh review resumes once an approval lands at the same head and the approval check passes it.
+  if (r.state === "held" && r.held_for === "reapprove" && f.state === "open" && f.approved && f.holds === "pass" && f.head === r.head) {
+    await q("update adoptions set state = 'active', held_for = null, held_kind = null, held_why = null where repo = $1 and number = $2", [repo, n]);
+    r = { ...r, state: "active", held_for: null, held_kind: null };
+  }
   const at = { head: f.head, generation: r.generation };
   // A conflict gets Ship's own repair first (src/repair.ts): no agent and no review. The Engineer gets what it leaves.
   let leftover: string | undefined;
@@ -267,12 +278,20 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     if (rep.kind === "hold") return hold(q, e, n, r, { kind: "hold", hold: "stall", why: rep.why }, out);
     if (rep.kind === "engineer") leftover = rep.why;
     // While the repair runs, a conflicting PR waits for it; once its words went to the Engineer, the round goes on as usual.
-    else if (f.dirty && !(await q("select 1 from fixes where marker = $1", [markerOf(e.repo, n, at, "conflicts")])).rowCount) return [...out, ...(await note(q, e, n, r, { kind: "idle", why: rep.why }))];
+    else if (f.dirty && !(await q("select 1 from fixes where marker like $1", [`${markerPrefix(e.repo, n, at)}conflicts%`])).rowCount) return [...out, ...(await note(q, e, n, r, { kind: "idle", why: rep.why }))];
   }
-  const wantedFix = f.state === "open" ? wanted(s, leftover ? { ...f, dirty: true } : f) : undefined;
-  const fixRow = wantedFix ? (await q("select ended from fixes where marker = $1", [markerOf(e.repo, n, at, wantedFix)])).rows[0] : undefined;
+  // What the approval check says while it fails, and whether a review fix was already asked in this hand-off (its threads are then Ship's to resolve).
+  const carry = f.holds === "fail" ? await carryWhy(ctx, e.repo, n).catch(() => null) : null;
+  const threadsAsked = (await q("select 1 from fixes where repo = $1 and number = $2 and generation = $3 and marker ~ ':(\\w+\\+)*review(\\+\\w+)*$'", [repo, n, r.generation])).rowCount > 0;
+  const carryHead = r.carry_head;
+  const partial = { carry, carryHead, threadsAsked };
+  const wantedFixes = f.state === "open" ? wantedAll(s, leftover ? { ...f, dirty: true } : f, partial) : [];
+  // A task asked at this head for any of what is wanted now: waited for, or ended with nothing pushed (a kind no task covers is asked for).
+  const asked = wantedFixes.length ? (await q("select marker, ended from fixes where repo = $1 and number = $2 and head = $3 and generation = $4 and marker like 'ship:fix:%'", [repo, n, f.head, r.generation])).rows : [];
+  const covering = asked.filter((x) => String(x.marker).slice(markerPrefix(e.repo, n, at).length).split("+").some((k) => wantedFixes.some((w) => w === k)));
+  const fixRow = covering.length ? { ended: covering.every((x) => x.ended === true) } : undefined;
   const asks = (await q("select kind, tries, landed, (extract(epoch from now() - at) * 1000)::float8 as age from asks where repo = $1 and number = $2 and head = $3", [repo, n, f.head])).rows;
-  const ci = (await q("select count(*)::int as n from fixes where repo = $1 and number = $2 and generation = $3 and marker like '%:ci'", [repo, n, r.generation])).rows[0];
+  const ci = (await q("select count(*)::int as n from fixes where repo = $1 and number = $2 and generation = $3 and marker ~ ':(\\w+\\+)*ci(\\+\\w+)*$'", [repo, n, r.generation])).rows[0];
   const book: Book = {
     state: r.state,
     head: f.head,
@@ -285,7 +304,8 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     landed: Object.fromEntries(asks.map((a) => [String(a.kind), a.landed === true])),
     mergeAsks: r.merge_asked === f.head ? r.merge_asks : 0,
     retargeted: r.retargeted,
-    fixAsked: wantedFix && fixRow ? { fix: wantedFix, ended: fixRow.ended === true } : null,
+    fixAsked: fixRow ? { ended: fixRow.ended === true } : null,
+    ...partial,
     fork: r.fork,
     headAgeMs: r.head_age,
     regen: r.regen && s.generated?.ci && f.state === "open" ? { workflow: s.generated.ci, run: await workflowRun(ctx, e.repo, f.head, s.generated.ci), ageMs: r.head_age } : null,
@@ -296,7 +316,21 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     return closeFixes(q, e, repo, n, f.state);
   }
   if (d.kind === "hold") return hold(q, e, n, r, d, out);
+  if (d.kind === "reapprove") {
+    // The retry did not carry the approval: dismiss what could not be carried and ask those reviewers again (the module's one gated
+    // action), and hold for the person's fresh review. A new approval at this head resumes it (above).
+    await q("update adoptions set held_for = 'reapprove' where repo = $1 and number = $2", [repo, n]);
+    return hold(q, e, n, r, { kind: "hold", hold: "stall", why: "the approval check could not carry the earlier approval to this head, so a person's fresh review is asked", quiet: true }, [...out, call(e.position, DISMISS, { repo: e.repo, number: n, head: f.head })]);
+  }
+  if (d.kind === "resolve") {
+    // Once per head: each open thread resolved by its root comment (a thread already resolved is gone from the list).
+    if ((await q("insert into asks (repo, number, head, kind) values ($1, $2, $3, 'resolve') on conflict do nothing returning kind", [repo, n, f.head])).rowCount) for (const comment of d.threads) out.push(call(e.position, RESOLVE_THREAD, { repo: e.repo, number: n, comment }));
+  }
   if (d.kind === "merge") {
+    // The approval check's stored verdict, held to the PR as it stands now, right before the merge or the enqueue is asked: an old
+    // green check that no longer matches (a retarget, a dismissal, a changed setting) sends nothing. A repo the module is off for passes.
+    const verified = await carryVerify(ctx, e.repo, n, f.head).catch((err: unknown) => ({ pass: false, why: `the approval check could not be read: ${err instanceof Error ? err.message : String(err)}` }));
+    if (!verified.pass) return [...out, ...(await note(q, e, n, r, { kind: "idle", why: verified.why }))];
     // The code host's merge, bound to this head: its own merge rule (the gate this verdict came from) is checked again at
     // intent and right before sending, so Ship makes it as a module write with no agent and no review (`tools.gated`).
     await q("update adoptions set merge_asks = case when merge_asked = $3 then merge_asks + 1 else 1 end, merge_asked = $3, merge_asked_at = now() where repo = $1 and number = $2", [repo, n, f.head]);
@@ -308,10 +342,12 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   if (d.kind === "ask" && (await q("insert into asks (repo, number, head, kind) values ($1, $2, $3, $4) on conflict (repo, number, head, kind) do update set at = now(), tries = asks.tries + 1, landed = false where asks.kind in ('retarget', 'title', 'unwedge') returning kind", [repo, n, f.head, d.ask])).rowCount) out.push(askEffect(e, n, f, d));
   if (d.kind === "ask" && d.ask === "retarget") await q("update adoptions set retargeted = true where repo = $1 and number = $2", [repo, n]);
   if (d.kind === "fix") {
-    const task = fixTask(e, n, at, d.fix, s, d.fix === "conflicts" ? leftover : undefined);
+    const task = fixTask(e, n, at, d.fixes, s, f, d.fixes.includes("conflicts") ? leftover : undefined);
     const first = await q("insert into fixes (marker, repo, number, head, generation) values ($1, $2, $3, $4, $5) on conflict do nothing returning marker", [task.markers[0], repo, n, f.head, r.generation]);
     if (first.rowCount) {
       await q("update adoptions set wakes = wakes + 1, rounds = rounds + 1 where repo = $1 and number = $2", [repo, n]);
+      // The one smaller retry of the approval check is asked at this head: a later head that still fails is dismissed.
+      if (d.fixes.includes("carry")) await q("update adoptions set carry_head = $3 where repo = $1 and number = $2", [repo, n, f.head]);
       out.push(task);
     }
   }

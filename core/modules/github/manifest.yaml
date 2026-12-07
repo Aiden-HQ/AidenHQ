@@ -619,7 +619,7 @@ settings:
     host: api.githubcopilot.com
 setup_flows:
   - id: checker-app
-    label: Approval checker App
+    label: Approval checker App (its App ID, then its private key)
     steps:
       - id: github_checker_app_id
         kind: paste

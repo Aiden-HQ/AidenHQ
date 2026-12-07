@@ -28,6 +28,10 @@ The rebuilt core (`core/`) keeps the rule, with the kernel choosing instead of a
   answer the App got says so (`app: <id>` on `http.fetch`), so module code never takes it as news about the owner's
   sign-in.
 
+### The checker App
+
+A second App backs the github module's `github_checker` connection (the approval-carry module's identity). Its manifest `app:` block says `identity: checker` and `only: true`: the kernel mints from the checker App's own id and key (`installApps` in `core/src/runtime/computers.ts`, the pasted secrets `github_checker_app_id` and `github_checker_app_key` of the `checker-app` setup flow), and a read or write the checker App can't send (not installed on the repository, not set up, a GraphQL request, a second repository) is refused (`app_required`), never sent as the owner or as the install's App. A write filed through it is bound to `app:<checker id>` like any App write. Nothing else may read its key.
+
 ### Organizations that refuse the owner's sign-in
 
 An organization whose SAML single sign-on the owner's sign-in hasn't authorized (GitHub's 403 with `X-GitHub-SSO:

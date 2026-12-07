@@ -13,9 +13,9 @@ type Level = "read" | "write";
 // `fresh`: a cached "not covered" is read again (a write about to be filed as the owner).
 export type AppMint = { token(target: string, permissions: Record<string, Level>, o?: { fresh?: boolean }): Promise<{ token: string; app: string } | undefined>; forget(target: string): void };
 /** Which of the install's Apps signs: its code host's own, or the second (the checker's). */
-export type AppIdentity = "install" | "checker";
-export type Apps = Partial<Record<AppIdentity, AppMint>>;
-type AppNeed = { target: string; permissions: Record<string, Level>; identity: AppIdentity };
+export type GithubAppId = "install" | "checker";
+export type AppMints = Partial<Record<GithubAppId, AppMint>>;
+type AppNeed = { target: string; permissions: Record<string, Level>; identity: GithubAppId };
 
 const TARGET = /^(?!\.\.?\/)[A-Za-z0-9_.-]{1,100}\/(?!\.\.?$)[A-Za-z0-9_.-]{1,100}$/;
 const whole = (source: string) => new RegExp(`^(?:${source})$`);

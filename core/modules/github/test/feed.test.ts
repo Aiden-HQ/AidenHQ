@@ -115,6 +115,8 @@ test("the feed's events match the legacy feed's on three reads of one repo", asy
       expect(resync.data).toEqual({ open: expect.arrayContaining([expect.objectContaining({ number: expect.any(Number), author: expect.any(String), draft: expect.any(Boolean) })]) });
       delete resync.data;
     }
+    // Beyond legacy, an edit says what changed (title or base).
+    for (const e of got) if (e.kind === "pull_request.edited" && e.data) delete e.data.changed, delete e.data.base_ref_before;
     expect(got.map(norm)).toEqual((golden[i] ?? []).map(norm));
   }
 });
@@ -129,4 +131,54 @@ test("a feed read is timed by the kernel's now, not the worker's clock, so a rep
   const r = z.object({ page: z.object({ items: z.array(z.object({ at: z.string() })), state: z.object({ set: z.object({ feed: z.object({ gen: z.string() }) }) }) }) }).parse(await sourceOp("github.fetch", { account: "a", scope: "feed:o/r", from: { token: "" }, mode: "live", state: {}, now }, ctx));
   expect(r.page.state.set.feed.gen).toBe(Date.parse(now).toString(36));
   expect(r.page.items.map((i) => i.at)).toEqual([now]);
+});
+
+// Approval carry-forward's feed events: a review dismissal, a retarget, and the merge queue's group commits.
+const review = (id: number, state: string, commit: string, who = "maya") => ({ id, state, commit_id: commit, submitted_at: "2026-12-01T12:00:30Z", user: { login: who }, html_url: `https://github.com/o/r/pull/1#pullrequestreview-${id}` });
+
+test("a review dismissed with a push is announced once, and a retarget is its own event beside a retitle", async () => {
+  const s = setup();
+  s.gh.quietRepo(s.repo, { pulls: [pr(1)] });
+  s.gh.head(s.repo, "b".repeat(40), 1, { reviews: [review(5, "APPROVED", "b".repeat(40))] });
+  s.gh.head(s.repo, "a".repeat(40), 0);
+  await s.scope.pass();
+  // The review is dismissed in the same pass that sees a new head: the head's own reviews are dropped, the repo's record is not.
+  s.clock.now += 60_000;
+  s.gh.quietRepo(s.repo, { pulls: [pr(1, { head: SHA2 })] });
+  s.gh.head(s.repo, SHA2, 1, { reviews: [review(5, "DISMISSED", "b".repeat(40))] });
+  const first = events(await s.scope.pass());
+  expect(first.filter((e) => e.kind === "pull_request_review.dismissed")).toEqual([expect.objectContaining({ id: "review_dismissed:5", data: { number: 1, review_id: 5, reviewer: "maya", head: SHA2 } })]);
+  s.clock.now += 60_000;
+  expect(kinds(await s.scope.pass())).toEqual([]);
+  // Retargeted and retitled together: two events, the base change naming where it came from.
+  s.clock.now += 60_000;
+  const moved = { ...pr(1, { head: SHA2, title: "new title" }), base: { sha: "c".repeat(40), ref: "release" } };
+  s.gh.quietRepo(s.repo, { pulls: [moved] });
+  const edits = events(await s.scope.pass()).filter((e) => e.kind === "pull_request.edited");
+  expect(edits.map((e) => e.data)).toEqual([expect.objectContaining({ changed: "title" }), expect.objectContaining({ changed: "base", base_ref_before: "main", base_ref: "release" })]);
+});
+
+test("merge queue: a group commit is announced once with every entry up to it, a rebuild closes the old one, and a long queue is read whole", async () => {
+  const s = setup();
+  s.gh.quietRepo(s.repo, { pulls: [] });
+  s.gh.head(s.repo, "a".repeat(40), 0);
+  const entry = (i: number) => ({ position: i, headCommit: { oid: i.toString(16).padStart(40, "0") }, pullRequest: { number: 100 + i, headRefOid: (i + 1000).toString(16).padStart(40, "0") } });
+  let entries = Array.from({ length: 130 }, (_, i) => entry(i + 1));
+  s.gh.gql("merge_queue", (v) => {
+    const from = v.after ? Number(v.after) : 0;
+    const nodes = entries.slice(from, from + 100);
+    return { data: { repository: { mergeQueue: { entries: { pageInfo: { hasNextPage: from + 100 < entries.length, endCursor: String(from + 100) }, nodes } } } } };
+  });
+  const baseline = events(await s.scope.pass()).filter((e) => e.kind.startsWith("merge_group"));
+  expect(baseline).toHaveLength(130);
+  expect(baseline[129]).toMatchObject({ id: `merge_group:${"82".padStart(40, "0")}`, data: { base_ref: "main" } });
+  expect((baseline[129]?.data as { prs: unknown[] }).prs).toHaveLength(130);
+  // Nothing new: nothing said. A rebuild (new commits for the same PRs) closes the old commits and announces the new.
+  s.clock.now += 30_000;
+  expect(events(await s.scope.pass()).filter((e) => e.kind.startsWith("merge_group"))).toEqual([]);
+  entries = [{ ...entry(1), headCommit: { oid: "f".repeat(40) } }];
+  s.clock.now += 30_000;
+  const rebuilt = events(await s.scope.pass()).filter((e) => e.kind.startsWith("merge_group"));
+  expect(rebuilt.filter((e) => e.kind === "merge_group.checks_requested").map((e) => e.id)).toEqual([`merge_group:${"f".repeat(40)}`]);
+  expect(rebuilt.filter((e) => e.kind === "merge_group.closed")).toHaveLength(130);
 });
