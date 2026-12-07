@@ -47,13 +47,20 @@ function keyStore(write?: string | null): Promise<string | null> {
 }
 const keyHere = () => keyStore().catch(() => null);
 
+// One enrolment at a time across this browser's tabs: each one revokes the key before it, so two at once could leave the
+// older key stored.
+const oneAtATime = <T>(fn: () => Promise<T>): Promise<T> => (navigator.locks ? navigator.locks.request("aidenhq.push-key", fn) : fn());
+
 /** Enrolls this subscription and keeps the device key the worker decides with. */
-async function enroll(sub: PushSubscription, label: string): Promise<string> {
-  const { id, key } = await pushApi.add(sub.toJSON(), label);
-  await keyStore(key);
-  rememberHere(id);
-  return id;
-}
+const enroll = (sub: PushSubscription, label: string): Promise<string> =>
+  oneAtATime(async () => {
+    const { id, key } = await pushApi.add(sub.toJSON(), label);
+    rememberHere(id);
+    // ignore: the device is enrolled and gets notifications; without its stored key they come without the buttons, and
+    // the next Board start gives it one (keepDeviceKey)
+    await keyStore(key).catch(() => {});
+    return id;
+  });
 
 /**
  * The owner's Board opened here: a device enrolled in this browser that holds no key (enrolled before device keys, or its
@@ -65,8 +72,14 @@ export async function keepDeviceKey(): Promise<void> {
   if (!here || !pushSupported() || (await keyHere())) return;
   const sub = await (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription();
   if (!sub) return;
-  const listed = (await pushApi.list()).devices.find((d) => d.id === here);
-  if (listed) await enroll(sub, listed.label || deviceLabel());
+  await oneAtATime(async () => {
+    // Another tab may have given it a key meanwhile.
+    if (await keyHere()) return;
+    const listed = (await pushApi.list()).devices.find((d) => d.id === here);
+    if (!listed) return;
+    const { key } = await pushApi.add(sub.toJSON(), listed.label || deviceLabel(), listed.id);
+    await keyStore(key);
+  });
 }
 
 /** What this browser is called in the device list. */

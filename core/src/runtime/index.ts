@@ -397,7 +397,7 @@ export async function startCore(
       },
       moduleOf: (connection) => [...(host?.registry.modules.values() ?? [])].find((m) => Object.hasOwn(m.manifest.connections ?? {}, connection))?.name ?? channels().find((c) => c.connection === connection)?.module,
       setting: (key) => view.get(ws, key),
-      phoneDecides: (tx, connection) => phoneDecides(tx, ws, connection),
+      phoneDecides: (tx, call) => phoneDecides(tx, ws, call, settings.catalog(ws)),
       systemWrite: (w, call) => wr.systemWrite(w, call),
       systemResume: (w, call) => wr.systemResume(w, call),
       now: base.now,

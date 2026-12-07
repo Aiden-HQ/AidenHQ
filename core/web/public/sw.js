@@ -27,6 +27,10 @@ const deviceKey = () =>
       resolve(null);
     }
   });
+const BUTTONS = [
+  { action: "approve", title: "Approve" },
+  { action: "reject", title: "Reject" },
+];
 const decisionOf = (p) => (p && typeof p.id === "string" && typeof p.digest === "string" ? { id: p.id, digest: p.digest } : null);
 
 self.addEventListener("install", () => self.skipWaiting());
@@ -41,7 +45,8 @@ self.addEventListener("push", (event) => {
   const decision = decisionOf(p.decision);
   event.waitUntil(
     (async () => {
-      const actions = decision && Array.isArray(p.actions) && p.actions.length && (self.Notification?.maxActions ?? 0) >= 2 && (await deviceKey()) ? p.actions : [];
+      // The buttons are the worker's own: a push names only the decision, never what a button says or does.
+      const actions = decision && (self.Notification?.maxActions ?? 0) >= 2 && (await deviceKey()) ? BUTTONS : [];
       await self.registration.showNotification(p.title || "AidenHQ", {
         body: p.body || "",
         tag: p.tag,
@@ -91,7 +96,8 @@ self.addEventListener("notificationclick", (event) => {
           method: "POST",
           credentials: "omit",
           headers: { "content-type": "application/json", "x-aidenhq-device": key },
-          body: JSON.stringify({ digest: d.digest, decision: event.action }),
+          // The text it was made under: the kernel decides only beneath its own words for this decision.
+          body: JSON.stringify({ digest: d.digest, decision: event.action, shown: n.body }),
         }).then(
           (r) => r.ok,
           () => false,

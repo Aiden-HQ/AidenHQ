@@ -4,7 +4,6 @@ import { validZone } from "../schedule/index.ts";
 import type { Limits } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { Catalog, ModuleFacts } from "./catalog.ts";
-import { CORE_SETTINGS } from "./core-settings.ts";
 import { AUTONOMY, whenActive, type Autonomy } from "./decide.ts";
 import { CORE_CONNECTION } from "./executor.ts";
 
@@ -144,14 +143,17 @@ export async function summonsOn(tx: { query(sql: string, params?: unknown[]): Pr
 }
 
 /**
- * May a phone's Approve or Reject decide a write on this connection (`push_decide`, read from its row in the caller's
- * transaction: it gates authority)? all; standard: everything but the core's own changes (settings, modules, agents);
- * none, or a value it doesn't know: nothing.
+ * May a phone's Approve or Reject decide this write (`push_decide`, read from its row in the caller's transaction: it gates
+ * authority)? all; standard: everything but a change to settings, modules or agents (the core's own tools, and any tool a
+ * setting names as its writer); none, or a value it doesn't know: nothing.
  */
-export async function phoneDecides(tx: Tx, ws: WorkspaceId, connection: string): Promise<boolean> {
+export async function phoneDecides(tx: Tx, ws: WorkspaceId, call: { connection: string; tool: string }, catalog: Catalog): Promise<boolean> {
   const { rows } = await tx.query("select value from core.settings where workspace_id = $1 and key = 'push_decide'", [ws]);
-  const v: unknown = rows[0] ? rows[0].value : CORE_SETTINGS.push_decide?.default;
-  return v === "all" || (v === "standard" && connection !== CORE_CONNECTION);
+  const v: unknown = rows[0] ? rows[0].value : catalog.decl("push_decide")?.decl.default;
+  if (v === "all") return true;
+  if (v !== "standard") return false;
+  const writes = catalog.all().some(([, d]) => (d.decl.writers ?? []).includes(`${call.connection}.${call.tool}`));
+  return call.connection !== CORE_CONNECTION && !writes;
 }
 
 /** The agent signature template, live. */

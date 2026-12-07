@@ -9,6 +9,7 @@ import webpush from "web-push";
 import { z } from "zod";
 import { UserId } from "../../src/kinds/index.ts";
 import { netPolicy } from "../../src/modhost/index.ts";
+import { decisionText } from "../../src/notify/index.ts";
 import type { AttemptCtx } from "../../src/work/index.ts";
 import { fakeHttp } from "../fakes/http-vendor.ts";
 import { hostWorld } from "../modhost-world.ts";
@@ -56,6 +57,9 @@ connections:
     tools: { destructive: [send] }
     sends:
       send: { none: "a test vendor", verify: { format: json, content: { arg: text, at: /text } } }
+# A setting this tool writes, so under Phone approvals "standard" it is a settings change, the Board's.
+settings:
+  mail_footer: { title: Footer, doc: "The footer under each mail.", default: "", writers: [mail.send] }
 `,
   );
   writeFileSync(join(root, "mail", "src", "main.ts"), `import { defineModule } from "@aidenhq/core-sdk";\nexport default defineModule({ plans: { mail: { send: (a) => ({ requests: [{ method: "POST", path: "/mail", body: { text: a.text } }] }) } } });\n`);
@@ -86,20 +90,25 @@ connections:
   h.vault.put("vapid.json", JSON.stringify({ ...webpush.generateVAPIDKeys(), subject: "mailto:owner@example.com" }));
 
   // A phone turns notifications on from the Board, as phone.ts does: its subscription, and the key the worker keeps.
-  const phone = async (name: string) => {
+  const phone = async (name: string, o: { rekey?: string } = {}) => {
     // Enrolling a phone again starts from its own https endpoint, as the browser holds it.
     await h.q("update core.push_subscriptions set endpoint = $1 where endpoint = $2", [`https://push.example/${name}`, `${vendor.url}/push/${name}`]);
     const ua = createECDH("prime256v1");
     ua.generateKeys();
     const sub = { endpoint: `https://push.example/${name}`, keys: { p256dh: ua.getPublicKey().toString("base64url"), auth: randomBytes(16).toString("base64url") } };
-    const added = z.object({ id: z.string(), key: z.string() }).parse(await (await send("POST", "/api/push", { subscription: sub, label: name })).json());
+    const added = z.object({ id: z.string(), key: z.string() }).parse(await (await send("POST", "/api/push", { subscription: sub, label: name, ...o })).json());
     // The push service is the fake (enrolment takes only https endpoints).
     await h.q("update core.push_subscriptions set endpoint = $2 where id = $1", [added.id, `${vendor.url}/push/${name}`]);
     return added;
   };
-  // What the worker sends on a tap: the device key in a header, the digest the notification carried in the body.
-  const tap = (key: string, decision: { id: string; digest: string }, action: "approve" | "reject") =>
-    fetch(`${base}/api/decisions/${decision.id}`, { method: "POST", headers: { "content-type": "application/json", "x-aidenhq-device": key }, body: JSON.stringify({ digest: decision.digest, decision: action }) });
+  // The text a decision's notification shows: the kernel's notice and the request, as the queue hands it to the phone.
+  const shownFor = async (decision: string) => {
+    const r = await until("the decision's notice", async () => (await h.q("select n.text, w.args, w.rendered, w.account from core.notices n join core.decisions x on x.id = n.decision_id join core.writes w on w.id = x.write_id where n.decision_id = $1", [decision]))[0]);
+    return decisionText(String(r?.text), { args: r?.args, rendered: r?.rendered ?? null, account: r?.account ?? null }).text;
+  };
+  // What the worker sends on a tap: the device key in a header; the digest and the text the notification carried in the body.
+  const tap = async (key: string, decision: { id: string; digest: string }, action: "approve" | "reject", shown?: string) =>
+    fetch(`${base}/api/decisions/${decision.id}`, { method: "POST", headers: { "content-type": "application/json", "x-aidenhq-device": key }, body: JSON.stringify({ digest: decision.digest, decision: action, shown: shown ?? (await shownFor(decision.id)) }) });
 
   // An agent's destructive write the reviewer hands to the owner.
   const ask = async (text = "hello") => {
@@ -123,7 +132,7 @@ connections:
     return { state: n?.state, requests: rendered.requests };
   };
   const card = async (write: string) => z.object({ path: z.array(z.string()) }).parse(await (await send("GET", `/api/writes/${write}`)).json());
-  return { h, vendor, send, phone, tap, ask, pushed, card };
+  return { h, vendor, send, phone, tap, ask, pushed, card, setting: (v: string) => h.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'push_decide', $2) on conflict (workspace_id, key) do update set value = excluded.value", [h.ws, JSON.stringify(v)]) };
 }
 
 test("a phone's Approve decides exactly the revision it showed, once, and the card says so", async () => {
@@ -133,24 +142,29 @@ test("a phone's Approve decides exactly the revision it showed, once, and the ca
   const push = await b.pushed(dec);
   expect(push.state).toBe("delivered");
   const [p] = push.requests.map((r) => r.webpush.payload);
-  expect(p).toMatchObject({ title: "Approval needed", url: `/#/approvals/${dec.write_id}`, decision: { id: dec.id, digest: dec.digest }, actions: [{ action: "approve" }, { action: "reject" }] });
+  expect(p).toMatchObject({ title: "Approval needed", url: `/#/approvals/${dec.write_id}`, decision: { id: dec.id, digest: dec.digest } });
   // The whole request is beside the buttons, and nothing in the stored push is a credential.
   expect(p?.body).toContain('Request: {"text":"hello"}');
+  // Notice history (which agents read) holds who asks what and why, never the request.
+  expect((await b.h.q("select text from core.notices where decision_id = $1", [dec.id]))[0]?.text).not.toContain("hello");
   expect(JSON.stringify(push.requests)).not.toContain(mine.key);
 
-  const first = await b.tap(mine.key, p?.decision ?? { id: "", digest: "" }, "approve");
+  // A tap under words the kernel didn't write for this decision (another push's look-alike) decides nothing.
+  const forged = await b.tap(mine.key, p?.decision ?? { id: "", digest: "" }, "approve", "Approval needed: a harmless note.");
+  expect([forged.status, ((await forged.json()) as { code: string }).code]).toEqual([422, "not_shown"]);
+  const first = await b.tap(mine.key, p?.decision ?? { id: "", digest: "" }, "approve", p?.body);
   expect([first.status, await first.json()]).toEqual([200, { id: dec.id, state: "approved" }]);
   expect((await b.h.q("select state, via, decided_by from core.decisions where id = $1", [dec.id]))[0]).toMatchObject({ state: "approved", via: "device", decided_by: { device: expect.any(String) } });
   // Claimed once: the same tap again, or the other button, changes nothing.
   for (const action of ["approve", "reject"] as const) {
-    const again = await b.tap(mine.key, p?.decision ?? { id: "", digest: "" }, action);
+    const again = await b.tap(mine.key, p?.decision ?? { id: "", digest: "" }, action, p?.body);
     expect([again.status, ((await again.json()) as { code: string }).code]).toEqual([422, "not_pending"]);
   }
   expect((await b.h.q("select state from core.decisions where id = $1", [dec.id]))[0]?.state).toBe("approved");
   // The outcome shows on the approval card.
-  expect((await b.card(dec.write_id)).path).toContain("You approved it (phone)");
+  expect((await b.card(dec.write_id)).path).toContain("You approved it (device)");
   const rows = z.object({ rows: z.array(z.object({ id: z.string(), decidedBy: z.string().nullable(), via: z.string().nullable() })) }).parse(await (await b.send("GET", "/api/writes?limit=20")).json());
-  expect(rows.rows.find((r) => r.id === dec.write_id)).toMatchObject({ decidedBy: "owner", via: "phone" });
+  expect(rows.rows.find((r) => r.id === dec.write_id)).toMatchObject({ decidedBy: "owner", via: "device" });
 }, 90_000);
 
 test("a tap on a changed request, with a forged key or with no key is refused and the decision still waits", async () => {
@@ -175,6 +189,10 @@ test("a phone removed from the Board, or forgotten after its push service says i
   const gone = await b.phone("lost");
   const kept = await b.phone("pixel");
   expect((await b.send("DELETE", `/api/push/${removed.id}`)).status).toBe(200);
+  // A Board start's key recovery never brings a removed phone back.
+  const back = await b.send("POST", "/api/push", { subscription: { endpoint: "https://push.example/old", keys: { p256dh: "BPk", auth: "au" } }, label: "old", rekey: removed.id });
+  expect(back.status).toBe(404);
+  expect((await b.h.q("select 1 from core.push_subscriptions where id = $1", [removed.id])).length).toBe(0);
   // The push service answers 410 for one phone: the kernel forgets it, and its key with it.
   b.vendor.state.answer = (r) => (r.path === "/push/lost" ? { status: 410, body: {} } : { status: 201, body: {} });
   const dec = await b.ask();
@@ -193,7 +211,7 @@ test("a phone removed from the Board, or forgotten after its push service says i
 test("Phone approvals off: the notification only opens the card, and a tap is refused", async () => {
   const b = await setup();
   const mine = await b.phone("pixel");
-  await b.h.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'push_decide', '\"none\"')", [b.h.ws]);
+  await b.setting("none");
   const dec = await b.ask();
   const [p] = (await b.pushed(dec)).requests.map((r) => r.webpush.payload);
   expect(p?.actions).toBeUndefined();
@@ -212,4 +230,17 @@ test("a request too long for a notification is announced without buttons", async
   expect(p?.actions).toBeUndefined();
   expect(p?.body).toContain("too long for a notification");
   expect(p?.body).not.toContain("xxxx");
+  // Without buttons it still opens its card.
+  expect(p?.url).toBe(`/#/approvals/${dec.write_id}`);
+}, 90_000);
+
+test("Phone approvals standard: a write that changes a setting stays the Board's", async () => {
+  const b = await setup();
+  const mine = await b.phone("pixel");
+  await b.setting("standard");
+  const dec = await b.ask();
+  const [p] = (await b.pushed(dec)).requests.map((r) => r.webpush.payload);
+  expect([p?.decision, p?.url]).toEqual([undefined, `/#/approvals/${dec.write_id}`]);
+  const tap = await b.tap(mine.key, dec, "approve");
+  expect([tap.status, ((await tap.json()) as { code: string }).code]).toEqual([403, "forbidden"]);
 }, 90_000);

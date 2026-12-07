@@ -22,7 +22,10 @@ export const McpClients = z.object({ clients: z.array(McpClient) });
 export const BackupCodesInput = z.object({ password: z.string().max(1024) });
 export const BackupCodes = z.object({ codes: z.array(z.string()) });
 // `stale`: a reject clearing a stale or duplicate decision, which never counts as the owner's veto.
-export const DeviceDecision = z.object({ digest: z.string(), decision: z.enum(["approve", "reject"]), reason: z.string().max(2000).optional(), stale: z.boolean().optional() });
+export const DecisionDecide = z.object({ digest: z.string(), decision: z.enum(["approve", "reject"]), reason: z.string().max(2000).optional(), stale: z.boolean().optional() });
+// A paired device's decision. A push device's tap also names the notification text it was made under, which must be the
+// kernel's own for that decision.
+export const DeviceDecision = DecisionDecide.extend({ shown: z.string().max(8_000).optional() });
 export const Decided = z.object({ id: z.string(), state: z.enum(["approved", "rejected"]) });
 export const ConsentInput = z.object({ accept: z.boolean(), oauth_query: z.string() });
 // Enrolment: an account's first authenticator, before its first sign-in. Refused once one is confirmed.
@@ -215,7 +218,6 @@ export const TaskClose = z.object({ as: z.enum(["done", "cancelled"]).default("d
 export const TaskAttach = z.object({ name: z.string().min(1).max(200), mime: z.string().min(1).max(100), data: z.string() });
 export const TaskRecurring = z.object({ cron: z.string().min(1).max(100), tz: z.string().min(1).max(60) });
 export const WriteResolve = z.object({ outcome: z.enum(["delivered", "failed"]) });
-export const DecisionDecide = DeviceDecision;
 export const ScheduleRun = z.object({ request: z.uuid() });
 // `request` is made once per send and resent on a retry: a repeat returns the message already posted.
 export const ChatMessage = z.object({ body: z.string().trim().min(1).max(20_000), request: z.uuid().optional() });
@@ -575,7 +577,8 @@ const PushSubscription = z.object({
   endpoint: z.url({ protocol: /^https$/ }).max(2048),
   keys: z.object({ p256dh: z.string().min(1).max(200), auth: z.string().min(1).max(100) }),
 });
-export const PushAdd = z.object({ subscription: PushSubscription, label: PushLabel });
+// `rekey`: a listed device of this browser takes a new key; it never enrolls a device removed meanwhile.
+export const PushAdd = z.object({ subscription: PushSubscription, label: PushLabel, rekey: z.string().optional() });
 export const PushRename = z.object({ label: PushLabel });
 export const NotifyTestInput = z.object({ transport: z.string().min(1).max(100) });
 export const PushList = z.object({ key: z.string(), devices: z.array(PushDevice) });

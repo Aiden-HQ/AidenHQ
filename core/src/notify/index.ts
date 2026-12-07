@@ -37,7 +37,7 @@ type Deps = {
   systemWrite: SystemWrite;
   systemResume: SystemResume;
   // May a phone's Approve and Reject decide a write on this connection (the owner's Phone approvals setting)?
-  phoneDecides(tx: Tx, connection: string): Promise<boolean>;
+  phoneDecides(tx: Tx, call: { connection: string; tool: string }): Promise<boolean>;
   now?: () => Date;
   backstopMs?: number;
   // How long a claimed notice is held before another pass may take it up (one that died mid-delivery).
@@ -64,7 +64,22 @@ const DEFAULT_CHANNELS = ["slack", "channel-telegram", "channel-push", "whatsapp
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const Row = z.object({ id: z.string(), kind: z.enum(NOTICE_KINDS), prefer: z.string().nullable(), text: z.string(), task_id: z.string().nullable(), questions: z.array(z.string()).nullable(), channels: z.array(z.string()), channel: z.string().nullable(), at: z.number(), attempts: z.number(), decision_id: z.string().nullable() });
-const Pending = z.object({ write_id: z.string(), digest: z.string(), connection: z.string() });
+const Viewed = z.object({ write_id: z.string(), digest: z.string(), open: z.boolean(), connection: z.string(), tool: z.string(), args: z.unknown(), rendered: z.unknown(), account: z.string().nullable() });
+
+// Approve and Reject go only beside the whole request: its text must fit one phone notification (as a JSON string).
+const WHOLE_BYTES = 2_400;
+/**
+ * A decision notice's text on a channel: the kernel's summary and the request whole (the arguments, the account, and the
+ * exact request the vendor gets when it differs: all of what the digest covers), or a pointer to the Board when it won't
+ * fit one notification (`whole: false`, so no buttons). A phone's tap is checked against this same text.
+ */
+export function decisionText(summary: string, w: { args: unknown; rendered: unknown; account: string | null }): { text: string; whole: boolean } {
+  const on = w.account && w.account !== "default" ? ` (account ${w.account})` : "";
+  const sent = w.rendered === null || w.rendered === undefined ? "" : `\nSent as: ${JSON.stringify(w.rendered)}`;
+  const whole = `${summary}\nRequest${on}: ${JSON.stringify(w.args) ?? "null"}${sent}`;
+  return Buffer.byteLength(JSON.stringify(whole)) <= WHOLE_BYTES ? { text: whole, whole: true } : { text: `${summary}\nThe request is too long for a notification: open it on the Board to read it and decide.`, whole: false };
+}
+
 const Cursor = z.coerce.bigint();
 
 /** The order to try: the channel the owner last wrote from, then the owner's channel setting, among the connected
@@ -206,18 +221,21 @@ export function createNotices(d: Deps) {
     });
   }
 
-  // The decision a notice announces, while the owner can still make it from a notification: its id, its write (the card's
-  // address) and the digest a tap is bound to. Decided, expired or withheld by the owner's Phone approvals setting: none.
-  async function answerable(id: string | null): Promise<{ id: string; write: string; digest: string } | undefined> {
+  // A decision notice as a channel gets it: the request read in whole (or a pointer to the Board), the card's address, and,
+  // while the owner can still make it from a notification and Phone approvals cover it, the id and digest a tap binds to.
+  async function decisionView(id: string | null, summary: string): Promise<{ text: string; decision: { write: string; id?: string; digest?: string } } | undefined> {
     if (!id) return undefined;
     return d.store.tx(async (tx) => {
       const { rows } = await tx.query(
-        `select x.write_id, x.digest, w.connection from core.decisions x join core.writes w on w.workspace_id = x.workspace_id and w.id = x.write_id
-         where x.workspace_id = $1 and x.id = $2 and x.state = 'pending' and x.expires_at > now()`,
+        `select x.write_id, x.digest, x.state = 'pending' and x.expires_at > now() as open, w.connection, w.tool, w.args, w.rendered, w.account from core.decisions x
+         join core.writes w on w.workspace_id = x.workspace_id and w.id = x.write_id where x.workspace_id = $1 and x.id = $2`,
         [d.ws, id],
       );
-      const p = Pending.safeParse(rows[0]);
-      return p.success && (await d.phoneDecides(tx, p.data.connection)) ? { id, write: p.data.write_id, digest: p.data.digest } : undefined;
+      const r = Viewed.safeParse(rows[0]);
+      if (!r.success) return undefined;
+      const view = decisionText(summary, r.data);
+      const answerable = view.whole && r.data.open && (await d.phoneDecides(tx, r.data));
+      return { text: view.text, decision: { write: r.data.write_id, ...(answerable ? { id, digest: r.data.digest } : {}) } };
     });
   }
 
@@ -245,8 +263,8 @@ export function createNotices(d: Deps) {
         // A channel that is off or not connected now is passed over on this round.
         if (!c?.up) continue;
         await d.store.pool.query("update core.notices set at = $3, channel = $4 where workspace_id = $1 and id = $2", [d.ws, n.id, i, module]);
-        const decision = await answerable(n.decision_id);
-        const args = { kind: n.kind, text: n.text, ...(n.task_id ? { task: n.task_id } : {}), ...(n.questions ? { questions: n.questions } : {}), ...(decision ? { decision } : {}) };
+        const view = await decisionView(n.decision_id, n.text);
+        const args = { kind: n.kind, text: view?.text ?? n.text, ...(n.task_id ? { task: n.task_id } : {}), ...(n.questions ? { questions: n.questions } : {}), ...(view ? { decision: view.decision } : {}) };
         r = await d.systemWrite(d.ws, { connection: c.connection, tool: c.tool, args, run, name: "send", claim });
       }
       const write = (await d.store.pool.query("select id from core.writes where workspace_id = $1 and origin->>'run' = $2", [d.ws, run])).rows[0]?.id ?? null;

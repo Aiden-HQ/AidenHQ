@@ -148,28 +148,22 @@ export const appEffectKey = (app: string, request: string) => sha256(`app:${app}
 const event = (tx: Tx, ws: WorkspaceId, kind: string, id: string, actor: Actor, task: TaskId | null, body: unknown = {}) =>
   append(tx, ws, { source: "core", sourceId: `${kind}:${id}`, kind, actor, ...(task ? { taskId: task } : {}), body });
 
-// What the owner reads when a decision opens, on every channel. Approve and Reject go only beside the whole request: one
-// too long for a phone's notification (WHOLE_BYTES as a JSON string) is announced without it and names no decision, so a
-// channel can only open the card.
-const WHOLE_BYTES = 2_400;
-const Announced = z.object({ reason: z.string().nullable(), expires_at: z.date(), connection: z.string(), tool: z.string(), args: z.unknown(), name: z.string().nullable() });
+// Every decision the owner is asked for is announced, once per opening. The notice holds only who asks what and why (agents
+// read notice history); the notice queue adds the request itself, and the buttons, when it hands the notice to a channel.
+const Announced = z.object({ reason: z.string().nullable(), expires_at: z.date(), connection: z.string(), tool: z.string(), name: z.string().nullable() });
 async function announce(tx: Tx, ws: WorkspaceId, o: { decision: string; actor: Actor; task: TaskId }): Promise<void> {
-  const { decision, actor, task } = o;
   const { rows } = await tx.query(
-    `select d.reason, d.expires_at, w.connection, w.tool, w.args, g.name from core.decisions d
+    `select d.reason, d.expires_at, w.connection, w.tool, g.name from core.decisions d
      join core.writes w on w.workspace_id = d.workspace_id and w.id = d.write_id
      left join core.agents g on g.workspace_id = w.workspace_id and g.id = w.agent_id
      where d.workspace_id = $1 and d.id = $2`,
-    [ws, decision],
+    [ws, o.decision],
   );
   const r = Announced.parse(rows[0]);
-  const asks = `${r.name ?? "An agent"} wants to ${r.tool} on ${r.connection}.${r.reason ? `\nWhy it needs you: ${r.reason.slice(0, 1_000)}` : ""}`;
-  const whole = `${asks}\nRequest: ${JSON.stringify(r.args) ?? "null"}`;
-  const fits = Buffer.byteLength(JSON.stringify(whole)) <= WHOLE_BYTES;
-  // Once per opening: a carried approval that lapsed opens the same decision again, with a new deadline.
-  const key = `decision:${decision}:${r.expires_at.toISOString()}`;
-  const text = fits ? whole : `${asks}\nThe request is too long for a notification: open it on the Board to read it and decide.`;
-  await recordNotice(tx, ws, { source: "core", key, actor, task, notice: { kind: "decision", text, dedupe_key: key, ...(fits ? { decision } : {}) } });
+  const text = `${r.name ?? "An agent"} wants to ${r.tool} on ${r.connection}.${r.reason ? `\nWhy it needs you: ${r.reason.slice(0, 1_000)}` : ""}`;
+  // A carried approval that lapsed opens the same decision again, with a new deadline: a new notice.
+  const key = `decision:${o.decision}:${r.expires_at.toISOString()}`;
+  await recordNotice(tx, ws, { source: "core", key, actor: o.actor, task: o.task, notice: { kind: "decision", text, dedupe_key: key, decision: o.decision } });
 }
 
 // Every transaction here that touches a task's attempt, decision or write locks the task first, the order assign and close
