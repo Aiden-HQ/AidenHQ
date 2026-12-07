@@ -281,18 +281,6 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
   // a person, exactly as a failed repair does, and clear its own in-flight state so nothing waits on it again. This runs before
   // the branch-write guard: an open repair record there reads as "still writing" and would otherwise return "nothing" every pass.
   const stalled = async (): Promise<"acted" | undefined> => {
-    // Only a repair the PR still needs is timed. The branch's own conflict is the test, not the decision: review changes can be
-    // requested while it is still dirty, when the gate says fix_review instead of repair. A confirmed clean read drops the timer,
-    // but first looks the filing's write up so a record it became is still read against the generated-file workflow.
-    if (!f.dirty) {
-      const file = a!.repairFile;
-      if (file?.head === pr.head) {
-        const found = s.generated?.ci ? await findFiling(file) : undefined;
-        a = { ...a!, repairFile: undefined, ...(found ? { repairDone: { head: file.head, record: found, filedAt: file.at } } : {}) };
-        d.state.put(a);
-      }
-      return undefined;
-    }
     const minutes = Math.round(REPAIR_WAIT_MS / 60_000);
     let why: string | undefined;
     const repair = a!.repair;
@@ -305,6 +293,18 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
         catch (e) { d.log("repair record unread", { pr: pr.url, err: (e instanceof Error ? e.message : String(e)).slice(0, 200) }); }
         if (UNFINISHED.includes(state)) why = `its record stayed ${state}`;
       }
+    }
+    // A filing is timed only while the PR still needs the repair: it has no record whose state would show a live repair, and
+    // one left from before the base moved is not a repair to give up on (a failed gate read of a clean branch included). A
+    // record is timed whatever the gate says: its own state is the truth, and a clean read that hid a stuck job would wait forever.
+    if (!f.dirty) {
+      const file = a!.repairFile;
+      if (file?.head === pr.head) {
+        const found = s.generated?.ci ? await findFiling(file) : undefined;
+        a = { ...a!, repairFile: undefined, ...(found ? { repairDone: { head: file.head, record: found, filedAt: file.at } } : {}) };
+        d.state.put(a);
+      }
+      if (!why) return undefined;
     }
     if (!why && a!.repairFile && a!.repairFile.head === pr.head && Date.now() - Date.parse(a!.repairFile.at) >= REPAIR_WAIT_MS) {
       // The write may have landed even though its filing never answered: adopt it as the record rather than hold a live repair.

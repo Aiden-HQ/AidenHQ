@@ -175,6 +175,15 @@ test("a conflict repair record still open past the bound holds the PR loudly, ev
   assert.equal(w.state.get("a/b", 7)!.repairFile, undefined);
   // A repo whose CI regenerates generated files keeps the record: its late push must still be read against that workflow.
   assert.equal(w.state.get("a/b", 7)!.repairDone, undefined, "no generated-file workflow here");
+
+  // The gate read the branch as clean while the record still says claimed (a stale or failed merge-state read): the record's own
+  // state is the truth, so the PR is held rather than waiting on it forever.
+  const c = world();
+  c.deps.kernel = withRaw({ call: async (_m: string, path: string) => (path === "/v1/writes/r1" ? { id: "r1", state: "claimed" } : path.startsWith("/v1/work?task=") ? { records: [] } : {}) });
+  c.state.put({ ...c.state.get("a/b", 7)!, repair: { head: H1, record: "r1", filedAt: new Date(Date.now() - 6 * MIN).toISOString() } } as any);
+  assert.equal(await round(c.deps, c.pr(), { do: "merge" }, { dirty: false }), "acted");
+  assert.equal(c.state.get("a/b", 7)!.hold?.kind, "stalled");
+  assert.match(c.sent.at(-1)!.body, /made no progress for 5 minutes/);
 });
 
 test("a repair filing that never returned a record holds the PR after the bound instead of retrying silently", async () => {
