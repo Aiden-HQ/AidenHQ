@@ -385,11 +385,15 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
         // refused, and paging him about a task he already closed is wrong). The kernel refuses it at the write anyway, and dispatch
         // swallows that refusal below. Only the batch summary is still said, and that wakes the parent, never the child.
         const closed = CLOSED.has(String(task0.status));
+        // A `done` this job closed itself (its own `task_finish`, cp.ts marks the job before the close lands) still takes its reply:
+        // that reply is the answer the run was finishing toward, the one the owner wrote for. A notice, and a `done` closed by
+        // anyone else (or a `cancelled`), is still nothing to say on it.
+        const ownReply = task0.status === "done" && v.selfFinished === true && o?.kind === "reply";
         // A session its machinery ended (SIGTERM: a stop or a box replaced) that isn't resumed (its task is parked, blocked or closed) did not fail: nothing is posted for it (report still reads its outcome for a blocked task).
         // A reply carries the last turn's routing (its start, the comments it read), so the relay answers the words it did: for a
         // session and a run a comment steered into one, `o` is the final's own words.
         const turn = o?.kind === "reply" ? v.progress?.finalTurn : undefined;
-        if (o && !closed && !interrupted(v)) await kernel.post(v.id, { ...o, ...(typeof turn?.start === "number" ? { turn_start: turn.start } : {}), ...(turn?.reads?.length ? { turn_reads: turn.reads } : {}) });
+        if (o && (!closed || ownReply) && !interrupted(v)) await kernel.post(v.id, { ...o, ...(typeof turn?.start === "number" ? { turn_start: turn.start } : {}), ...(turn?.reads?.length ? { turn_reads: turn.reads } : {}) });
         const task = task0;
         if (closed) await batch(task, v);
         else { const said = interrupted(v) ? undefined : o; await report(task, v, said?.kind === "notice" ? said.body : undefined, said?.body); }   // a machinery stop is never a blocked task's reason
