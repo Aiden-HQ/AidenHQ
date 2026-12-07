@@ -193,16 +193,18 @@ export async function evaluate(ctx: HostApi, repo: string, number: number, posit
 
 /** Stores the verdict under its binding. A changed verdict owes its check run; a change from the PR's last verdict also re-checks the merge groups it is in. */
 async function store(ctx: HostApi, repo: string, number: number, head: string, binding: string, set: RepoSetting, v: Verdict, covers: Cover[], position: string): Promise<CallEffect[]> {
-  const same = (await ctx.db.query("select conclusion, title, summary from verdicts where repo = $1 and number = $2 and binding = $3", [repo, number, binding])).rows[0];
-  const latest = (await ctx.db.query("select head, conclusion, reason from verdicts where repo = $1 and number = $2 order by at desc limit 1", [repo, number])).rows[0];
+  // What GitHub shows on this head is the last verdict posted for it, whatever binding it had: a PR that returns to an earlier binding posts again.
+  const latest = (await ctx.db.query("select head, conclusion, reason, title, summary from verdicts where repo = $1 and number = $2 order by at desc limit 1", [repo, number])).rows[0];
+  const shown = latest?.head === head ? latest : undefined;
   await ctx.db.query(
     `insert into verdicts (repo, number, head, binding, mode, conclusion, reason, title, uncovered, covers, summary) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
      on conflict (repo, number, binding) do update set mode = excluded.mode, conclusion = excluded.conclusion, reason = excluded.reason, title = excluded.title, uncovered = excluded.uncovered, covers = excluded.covers, summary = excluded.summary, at = now()`,
     [repo, number, head, binding, set.mode, v.conclusion, v.reason, v.title, `{${v.uncovered.join(",")}}`, JSON.stringify(covers), v.summary],
   );
   const effects: CallEffect[] = [];
-  if (!same || same.conclusion !== v.conclusion || same.title !== v.title || same.summary !== v.summary) effects.push(checkRun(position, set.mode, repo, head, v));
-  if (!same || !latest || latest.head !== head || latest.conclusion !== v.conclusion || latest.reason !== v.reason) effects.push(...(await groupChecks(ctx, repo, number, position)));
+  const posted = shown && shown.conclusion === v.conclusion && shown.title === v.title && shown.summary === v.summary;
+  if (!posted) effects.push(checkRun(position, set.mode, repo, head, v));
+  if (!posted || !latest || latest.conclusion !== v.conclusion || latest.reason !== v.reason) effects.push(...(await groupChecks(ctx, repo, number, position)));
   return effects;
 }
 
@@ -251,15 +253,15 @@ export async function groupClosed(ctx: HostApi, head: string): Promise<void> {
   await ctx.db.query("update groups set active = false where group_sha = $1", [head]);
 }
 
-/** A later review by an approver, recorded beside the ratings of that approver's approvals (observe mode's tuning record): the first thing they did next. */
-export async function outcome(ctx: HostApi, repo: string, number: number, reviewer: string, state: string): Promise<void> {
+/** A later review by an approver, recorded beside the ratings of that approver's approvals (observe mode's tuning record): the first thing they did about the head they were rating. */
+export async function outcome(ctx: HostApi, repo: string, number: number, reviewer: string, state: string, head: string): Promise<void> {
   const next = state === "APPROVED" ? "re-approved" : state === "CHANGES_REQUESTED" ? "changes_requested" : "";
   if (!next) return;
   await ctx.db.query(
-    `insert into outcomes (rating_id, next_state, by) select r.id, $4, lower($3) from ratings r where r.repo = $1 and r.number = $2 and r.state in ('running', 'done')
+    `insert into outcomes (rating_id, next_state, by) select r.id, $4, lower($3) from ratings r where r.repo = $1 and r.number = $2 and r.head = $5 and r.state in ('running', 'done')
        and exists (select 1 from baseline b where b.repo = r.repo and b.number = r.number and b.commit = r.approved and lower(b.reviewer) = lower($3))
      on conflict do nothing`,
-    [repo, number, reviewer, next],
+    [repo, number, reviewer, next, head],
   );
 }
 

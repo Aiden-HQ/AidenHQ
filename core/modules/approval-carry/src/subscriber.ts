@@ -67,7 +67,7 @@ async function github(ctx: HostApi, e: Ev, repo: string): Promise<CallEffect[]> 
   const n = num(e);
   // A title edit changes no binding; only a retarget does.
   if (!PR_KINDS.has(e.kind) || n === undefined || e.body.data?.changed === "title") return [];
-  if (e.kind === "pull_request_review.submitted") await outcome(ctx, repo, n, text(e.body.author), text(e.body.data?.state));
+  if (e.kind === "pull_request_review.submitted") await outcome(ctx, repo, n, text(e.body.author), text(e.body.data?.state), text(e.body.data?.head));
   return evaluate(ctx, repo, n, e.position);
 }
 

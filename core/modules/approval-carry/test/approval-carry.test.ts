@@ -282,3 +282,13 @@ test("a PR text over the kernel's input cap is cut to fit, keeping every commit 
   expect(parsed.body).toContain("[cut:");
   expect(contextFile({ number: 7, title: "t", body: "short", commits: [], threads: [] })).toContain('"short"');
 });
+
+test("a PR that returns to an earlier binding posts that verdict again", async () => {
+  const x = await open("enforce", A);
+  expect(await push(x, A)).toEqual([check("success", A)]);
+  await x.pr({ head: A, base_ref: "release" });
+  await x.compare({ [`release>${A}`]: { status: "ahead", merge_base: M } });
+  expect(await x.github("pull_request.edited", { number: 7, changed: "base", base_ref: "release" })).toEqual([check("failure", A)]);
+  await x.pr({ head: A, base_ref: "main" });
+  expect(await x.github("pull_request.edited", { number: 7, changed: "base", base_ref: "main" })).toEqual([check("success", A)]);
+});
