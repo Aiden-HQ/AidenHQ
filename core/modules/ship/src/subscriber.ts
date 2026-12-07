@@ -14,7 +14,7 @@ import { z } from "@aidenhq/core-sdk";
 import { repairConflict } from "./repair.ts";
 import { ASSIGN, carryVerify, carryWhy, DISMISS, isMember, MERGE, NOTE, readFacts, RERUN, RESOLVE_THREAD, RETARGET, RETITLE, UPDATE_BRANCH, workflowRun, type Facts } from "./codehost.ts";
 import { parseEvent, prsOf, type Ev } from "./events.ts";
-import { decide, statusLine, wantedAll, type Ask, type Book, type Decision, type Fix } from "./round.ts";
+import { decide, HELD, PAUSED, statusLine, wantedAll, type Ask, type Book, type Decision, type Fix } from "./round.ts";
 import { effective, type Settings } from "./settings.ts";
 
 export type Query = HostApi["db"]["query"];
@@ -399,7 +399,9 @@ function askEffect(e: Ev, n: number, f: Facts, d: Extract<Decision, { kind: "ask
  *  here, so an unchanged status posts nothing, and nothing is ever edited); a fleet PR only a hold. */
 async function note(q: Query, e: Ev, n: number, r: Row, d: Decision | { kind: "stopped" }): Promise<Effect[]> {
   if (!member(r) && d.kind !== "hold") return [];
-  const line = statusLine(d) ?? (r.said === null && member(r) ? statusLine({ kind: "adopted" }) : undefined);
+  // The hand-off line once, and again only when Ship works a PR it had said was held or paused.
+  const resumed = r.said === null || r.said === PAUSED || r.said.startsWith(HELD);
+  const line = statusLine(d) ?? (resumed && member(r) ? statusLine({ kind: "adopted" }) : undefined);
   if (!line || line === r.said) return [];
   await q("update adoptions set said = $3 where repo = $1 and number = $2", [e.repo.toLowerCase(), n, line]);
   return [call(e.position, NOTE, { repo: e.repo, number: n, marker: STATUS_MARKER, body: line })];

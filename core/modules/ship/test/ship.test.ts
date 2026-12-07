@@ -106,6 +106,16 @@ test("a member's PR gets a status note at hand-off and a new one only when Ship'
   const again = await feed(h, event("check_run.completed", { head: "h3", prs: [40] }));
   expect(without(again, "pr_note")).toEqual([merge(40, "h3")]);
   expect(calls(again, "pr_note")).toEqual([]);
+  // Paused, then resumed into a fix round: the note says Ship works it again, once.
+  await h.facts({ head: "h3", labels: ["ship:stop"] });
+  const stopping = [...(await feed(h, event("pull_request.labeled", { number: 40, label: "ship:stop", actor: "maya" }))), ...(await feed(h, event("check_run.completed", { head: "h3", prs: [40] })))];
+  expect(calls(stopping, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("paused") })]);
+  await h.facts({ head: "h4", labels: [], checks: { state: "red", failing: 1 } });
+  const unpaused = await feed(h, event("pull_request.unlabeled", { number: 40, label: "ship:stop" }));
+  await pastGrace(h);
+  const resumed = [...unpaused, ...(await feed(h, event("check_run.completed", { head: "h4", prs: [40] })))];
+  expect(calls(resumed, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("taking this pull request to merge") })]);
+  expect(calls(await feed(h, event("check_run.completed", { head: "h4", prs: [40] })), "pr_note")).toEqual([]);
   // A new hand-off is acknowledged again, once.
   await h.facts({ head: "h3", checks: { state: "pending", failing: 0 } });
   const rehanded = await feed(h, event("issue_comment.created", { number: 40, pr: true }, { author: "maya", text: "/ship" }));
