@@ -27,3 +27,21 @@ export async function storeLines(dir: string, days: readonly string[], marks: re
     }
   }
 }
+
+/**
+ * Recorded events in delivery batches: the feed hands a subscriber what arrived together, and a module judges a batch as one
+ * (a head a later event of the batch replaces is never reviewed). The capture keeps no batch boundaries, so events within
+ * `gapMs` of a batch's first one are taken as one batch.
+ */
+export function batches<T extends { at: number }>(events: readonly T[], gapMs = 2_000): T[][] {
+  const out: T[][] = [];
+  for (const e of events) {
+    const last = out.at(-1);
+    if (last && e.at - (last[0]?.at ?? e.at) <= gapMs) last.push(e);
+    else out.push([e]);
+  }
+  return out;
+}
+
+/** A share, or null when nothing was compared (never a perfect score on no evidence). */
+export const share = (agree: number, of: number): number | null => (of ? agree / of : null);

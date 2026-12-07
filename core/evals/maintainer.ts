@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { maintainerWorld } from "../modules/maintainer/test/world.ts";
 import { STORE_DIR } from "./run.ts";
-import { storeLines, windowDays } from "./store-lines.ts";
+import { batches, share, storeLines, windowDays } from "./store-lines.ts";
 
 // The Maintainer's own decisions on recorded traffic, with no model call: the window's recorded GitHub issue events are delivered
 // in order to the real maintainer module (its test world), and the tasks it files (a fix, a build, a triage, a decision, by
@@ -12,9 +12,12 @@ import { storeLines, windowDays } from "./store-lines.ts";
 //
 //   bun run evals/maintainer.ts --from 2026-12-06 --to 2026-12-07 [--repos a/b,c/d] [--dump <detail.json>]
 //
-// Trust is not recorded: a label counts as a trusted collaborator's (legacy filed the fleet's own labels too), and a decision
-// comment counts when its author is a member (`author_kind: owner`). The maintained repos default to legacy's list, every
-// repo on the defaults (fixes on, triage `new`, agent-fix). Counts only on stdout.
+// Trust is not recorded: a label the issue carries counts as a trusted collaborator's (legacy filed the fleet's own labels too),
+// and a decision comment counts when its author is a member (`author_kind: owner`). An issue's labels are tracked from the
+// window's own events (a label added before the window is unknown and taken as absent). A legacy task counts only when its first
+// run is in the window, after an event of its issue (an older task resuming is out of scope). The triage cap's day is the
+// replay's clock, not the events'. The maintained repos default to legacy's list, every repo on the defaults (fixes on, triage
+// `new`, agent-fix). Counts only on stdout.
 
 const KINDS = new Set(["issues.opened", "issues.labeled", "issues.unlabeled", "issues.closed", "issues.reopened", "issue_comment.created"]);
 const REPOS = ["aiden-hq/aidenhq", "aiden-hq/aidenhq-distro", "0xpolygon/omsx", "0xpolygon/bpn-api"];
@@ -34,17 +37,17 @@ const kindOf = (title: string) => {
 };
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
-type Ev = { at: number; position: string; kind: string; body: Record<string, unknown>; member: boolean; ref: string };
+type Ev = { at: number; position: string; kind: string; body: Record<string, unknown>; member: boolean; ref: string; label?: string; labels: string[]; comment: number };
 
-// The stand-in answers trust from a file the replay rewrites before each event.
-const github = (repos: string[], trustFile: string) => `import { readFileSync } from "node:fs";
+// The stand-in answers from a file the replay rewrites before each batch: each issue's labels now, and each comment's trust.
+const github = (repos: string[], stateFile: string) => `import { readFileSync } from "node:fs";
 const repos = ${JSON.stringify(repos.map((repo) => ({ repo, fixes: true, triage: "new", features: false, fix_label: "agent-fix", triage_cap_per_author_day: 5 })))};
-const member = () => JSON.parse(readFileSync(${JSON.stringify(trustFile)}, "utf8")).member;
+const state = () => JSON.parse(readFileSync(${JSON.stringify(stateFile)}, "utf8"));
 export default {
   tools: { github: {
     github_maintained_repos: () => ({ set: repos, repos, defaults: {} }),
-    github_label_events: (a) => ({ repo: a.repo, number: a.number, events: [{ label: a.label, action: "labeled", trusted: true }] }),
-    github_decision_comment: () => ({ trusted: member() }),
+    github_label_events: (a) => ({ repo: a.repo, number: a.number, events: (state().labels[String(a.repo).toLowerCase() + "#" + a.number] ?? []).includes(a.label) ? [{ label: a.label, action: "labeled", trusted: true }] : [] }),
+    github_decision_comment: (a) => ({ trusted: state().members.includes(a.comment) }),
   } },
   hooks: { validate: () => ({ ok: true }) },
 };`;
@@ -54,30 +57,43 @@ async function maintainerEval(o: { from: string; to: string; repos?: string[]; l
   const events: Ev[] = [];
   const legacy = new Map<string, number>();
   await storeLines(STORE_DIR, windowDays(o.from, o.to), ['"flow":"source_event"', '"agent":"maintainer"'], (day, r) => {
-    if (day < o.from || day > o.to || !isMap(r.input)) return;
+    // Jobs are read from the day before too, so a task first run before the window is known as such.
+    if (day > o.to || !isMap(r.input)) return;
     const i = r.input;
-    if (r.flow === "source_event" && typeof i.kind === "string" && KINDS.has(i.kind) && isMap(i.body) && repos.has(String(i.resource).toLowerCase())) {
+    if (r.flow === "source_event" && day >= o.from && typeof i.kind === "string" && KINDS.has(i.kind) && isMap(i.body) && repos.has(String(i.resource).toLowerCase())) {
       const d = isMap(i.body.data) ? i.body.data : {};
       if (typeof d.number !== "number") return;
-      events.push({ at: Number(r.at), position: String(i.seq), kind: i.kind, body: i.body, member: d.author_kind === "owner", ref: `${String(i.resource).toLowerCase()}#${d.number}` });
+      const labels = [...(Array.isArray(i.body.labels) ? i.body.labels : []), ...(Array.isArray(d.labels) ? d.labels : [])].map(String);
+      events.push({ at: Number(r.at), position: String(i.seq), kind: i.kind, body: i.body, member: d.author_kind === "owner", ref: `${String(i.resource).toLowerCase()}#${d.number}`, ...(typeof d.label === "string" ? { label: d.label } : {}), labels, comment: Number(/^comment:(\d+)$/.exec(String(i.body.id ?? ""))?.[1] ?? 0) });
     } else if (r.flow === "job" && i.agent === "maintainer" && typeof i.prompt === "string") {
       const k = kindOf(/^Title: (.*)$/m.exec(i.prompt)?.[1] ?? "");
       if (k) legacy.set(k, Math.min(legacy.get(k) ?? Infinity, Number(r.at)));
     }
   });
   events.sort((a, b) => a.at - b.at || Number(a.position) - Number(b.position));
+  if (!events.length) throw new Error("no issue event in the window on a maintained repo: nothing to compare");
   const refs = new Set(events.map((e) => e.ref));
+  const firstEvent = new Map<string, number>();
+  for (const e of events) if (!firstEvent.has(e.ref)) firstEvent.set(e.ref, e.at);
   const dir = mkdtempSync(join(tmpdir(), "ahq-maint-eval-"));
-  const trust = join(dir, "trust.json");
-  writeFileSync(trust, JSON.stringify({ member: false }));
-  const h = await maintainerWorld(github([...repos], trust));
+  const stateFile = join(dir, "state.json");
+  const labels: Record<string, string[]> = {};
+  const h = await maintainerWorld(github([...repos], stateFile));
   o.log?.(`delivering ${events.length} issue events on ${refs.size} issues`);
   const filed = new Set<string>();
   try {
-    for (const e of events) {
-      writeFileSync(trust, JSON.stringify({ member: e.member }));
-      const r = await h.host.workers.invoke("maintainer", "subscriber:maintainer.on_github", { events: [{ position: e.position, kind: e.kind, body: e.body }] }, 60_000, {});
-      if (!("ok" in r)) throw new Error(`delivery ${e.position}: ${r.why}`);
+    for (const batch of batches(events)) {
+      // The issue's labels as of the batch: what it opened with and every label change up to it.
+      for (const e of batch) {
+        const now = new Set(labels[e.ref] ?? []);
+        for (const l of e.labels) now.add(l);
+        if (e.kind === "issues.labeled" && e.label) now.add(e.label);
+        if (e.kind === "issues.unlabeled" && e.label) now.delete(e.label);
+        labels[e.ref] = [...now];
+      }
+      writeFileSync(stateFile, JSON.stringify({ labels, members: batch.filter((e) => e.member && e.comment).map((e) => e.comment) }));
+      const r = await h.host.workers.invoke("maintainer", "subscriber:maintainer.on_github", { events: batch.map((e) => ({ position: e.position, kind: e.kind, body: e.body })) }, 60_000, {});
+      if (!("ok" in r)) throw new Error(`delivery ${batch[0]?.position}: ${r.why}`);
       for (const x of Array.isArray(r.value) ? r.value : []) {
         const k = isMap(x) && typeof x.title === "string" ? kindOf(x.title) : undefined;
         if (k) filed.add(k);
@@ -87,7 +103,7 @@ async function maintainerEval(o: { from: string; to: string; repos?: string[]; l
     await h.close();
   }
   // Only legacy tasks on an issue with an event in the window are comparable (an older task's trigger is not replayed).
-  const was = new Set([...legacy.keys()].filter((k) => refs.has(k.split(" ")[1] ?? "")));
+  const was = new Set([...legacy.entries()].filter(([k, at]) => at >= (firstEvent.get(k.split(" ")[1] ?? "") ?? Infinity)).map(([k]) => k));
   const both = [...filed].filter((k) => was.has(k));
   const coreOnly = [...filed].filter((k) => !was.has(k));
   const legacyOnly = [...was].filter((k) => !filed.has(k));
@@ -97,7 +113,7 @@ async function maintainerEval(o: { from: string; to: string; repos?: string[]; l
     window: { from: o.from, to: o.to },
     events: events.length,
     issues: refs.size,
-    tasks: { legacy: was.size, core: filed.size, agree: both.length, core_only: coreOnly.length, legacy_only: legacyOnly.length, agreement: was.size + filed.size ? (2 * both.length) / (was.size + filed.size) : 1 },
+    tasks: { legacy: was.size, core: filed.size, agree: both.length, core_only: coreOnly.length, legacy_only: legacyOnly.length, agreement: share(2 * both.length, was.size + filed.size) },
     by_kind: { agree: byKind(both), core_only: byKind(coreOnly), legacy_only: byKind(legacyOnly) },
   };
   return { report, detail: { coreOnly, legacyOnly } };

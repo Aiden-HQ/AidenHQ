@@ -5,7 +5,7 @@ import { parseArgs } from "node:util";
 import { z } from "zod";
 import { reviewWorld } from "../modules/code-review/test/world.ts";
 import { STORE_DIR } from "./run.ts";
-import { storeLines, windowDays } from "./store-lines.ts";
+import { batches, share, storeLines, windowDays } from "./store-lines.ts";
 
 // Code review's own decisions on recorded traffic, with no model call: the window's recorded GitHub pull request events are
 // delivered in order to the real code-review module (its test world), each head answered with the files the store recorded for
@@ -16,7 +16,10 @@ import { storeLines, windowDays } from "./store-lines.ts";
 //   bun run evals/code-review.ts --from 2026-12-06 --to 2026-12-07 --settings <code_review.json> [--out <report.json>]
 //
 // Only PRs opened inside the window are scored: an older PR's earlier reviews are not in the window, so its opening review
-// would be owed again. A head the store recorded no files for is classified on the PR's nearest recorded head (`approx_files`). Counts only in the report; `--dump` writes the per-head pairs (no text) where you say.
+// would be owed again. A head the store recorded no files for is classified on the PR's nearest recorded head (`approx_files`);
+// `runs_exact_files` scores only the PRs with none of those. Events are delivered in batches (`batches`). Not replayed: a push
+// whose diff equals the reviewed head's carries that review forward in production; it needs the patches and a finished,
+// posted review, which the capture does not hold, so here such a head is reviewed again. Counts only in the report; `--dump` writes the per-head pairs (no text) where you say.
 
 const KINDS = new Set(["pull_request.opened", "pull_request.ready_for_review", "pull_request.reopened", "pull_request.synchronize", "pull_request.edited", "pull_request.converted_to_draft", "pull_request.closed"]);
 
@@ -71,6 +74,7 @@ async function codeReviewEval(o: { from: string; to: string; settings: { code_re
   o.log?.(`read ${events.length} events, ${legacy.length} legacy reviews`);
   const opened = new Set(events.filter((e) => e.kind === "pull_request.opened" && (!o.prs || o.prs.includes(e.body.data.number))).map((e) => `${e.body.resource.toLowerCase()}#${e.body.data.number}`));
   const scored = events.filter((e) => opened.has(`${e.body.resource.toLowerCase()}#${e.body.data.number}`));
+  if (!scored.length) throw new Error("no pull request opened in the window on a watched repo: nothing to compare");
 
   const dir = mkdtempSync(join(tmpdir(), "ahq-cr-eval-"));
   const path = join(dir, "files.json");
@@ -81,19 +85,25 @@ async function codeReviewEval(o: { from: string; to: string; settings: { code_re
   const tierAt = new Map<string, string>();
   const noFiles = new Set<string>();
   try {
-    for (const e of scored) {
-      const pr = `${e.body.resource.toLowerCase()}#${e.body.data.number}`;
-      const byHead = files.get(pr);
-      // The PR's nearest recorded head: its newest one recorded before this event, else its first one after.
-      const mine = byHead?.get(e.body.data.head) ?? nearest(byHead, scored, e);
-      if (!byHead?.has(e.body.data.head)) noFiles.add(`${pr}@${e.body.data.head}`);
-      writeFileSync(path, JSON.stringify({ [pr]: mine ?? [] }));
-      const r = await h.host.workers.invoke("code-review", "subscriber:code-review.on_pull_request", { events: [{ position: e.position, kind: e.kind, body: e.body }] }, 60_000, {});
-      if (!("ok" in r)) throw new Error(`delivery ${e.position}: ${r.why}`);
+    for (const batch of batches(scored)) {
+      // Each PR's files at the head its last event in the batch names: the head the module reads (earlier ones are overtaken).
+      const answer: Record<string, File[]> = {};
+      for (const e of batch) {
+        const pr = `${e.body.resource.toLowerCase()}#${e.body.data.number}`;
+        const byHead = files.get(pr);
+        // The PR's nearest recorded head: its newest one recorded before this event, else its first one after.
+        answer[pr] = byHead?.get(e.body.data.head) ?? nearest(byHead, scored, e) ?? [];
+        if (!byHead?.has(e.body.data.head)) noFiles.add(`${pr}@${e.body.data.head}`);
+      }
+      writeFileSync(path, JSON.stringify(answer));
+      const r = await h.host.workers.invoke("code-review", "subscriber:code-review.on_pull_request", { events: batch.map((e) => ({ position: e.position, kind: e.kind, body: e.body })) }, 60_000, {});
+      if (!("ok" in r)) throw new Error(`delivery ${batch[0]?.position}: ${r.why}`);
       // The started reviews' checks never run here, so their envelopes would hold spend until the install limit refuses every read.
       await h.core.store.pool.query("update core.spend set reserved_usd = 0 where status = 'reserved'");
-      const row = (await h.db.owner.pool.query(`select tier, tier_head from "mod_code-review".prs where repo = $1 and number = $2`, [e.body.resource.toLowerCase(), e.body.data.number])).rows[0];
-      if (row?.tier_head === e.body.data.head && typeof row.tier === "string") tierAt.set(`${pr}@${e.body.data.head}`, row.tier);
+      for (const e of batch) {
+        const row = (await h.db.owner.pool.query(`select tier, tier_head from "mod_code-review".prs where repo = $1 and number = $2`, [e.body.resource.toLowerCase(), e.body.data.number])).rows[0];
+        if (row?.tier_head === e.body.data.head && typeof row.tier === "string") tierAt.set(`${e.body.resource.toLowerCase()}#${e.body.data.number}@${e.body.data.head}`, row.tier);
+      }
     }
     const runs = (await h.db.owner.pool.query(`select repo, number, head, moment, engine, model, effort from "mod_code-review".runs where kind = 'auto'`)).rows.map((r) => ({ repo: String(r.repo), number: Number(r.number), head: String(r.head), engine: String(r.engine), model: String(r.model), effort: String(r.effort), moment: String(r.moment) }));
     const key = (x: { repo: string; number: number; head: string; engine: string; model: string; effort: string }) => `${x.repo}#${x.number}@${x.head} ${x.engine}/${x.model}/${x.effort}`;
@@ -109,6 +119,10 @@ async function codeReviewEval(o: { from: string; to: string; settings: { code_re
       return t && l.tier ? [{ at, legacy: l.tier, core: t, approx: noFiles.has(at) }] : [];
     });
     const sameTier = tiers.filter((t) => t.legacy === t.core).length;
+    // Run agreement on the PRs every head of which had its own recorded files: a substitute diff can pick other reviewers.
+    const approxPrs = new Set([...noFiles].map((x) => x.split("@")[0]));
+    const exactPr = (k: string) => !approxPrs.has(k.split("@")[0]);
+    const xWas = [...was].filter(exactPr), xNow = [...now].filter(exactPr), xBoth = both.filter(exactPr);
     const exact = tiers.filter((t) => !t.approx);
     const exactSame = exact.filter((t) => t.legacy === t.core).length;
     const report = {
@@ -118,8 +132,10 @@ async function codeReviewEval(o: { from: string; to: string; settings: { code_re
       events: scored.length,
       heads: new Set(scored.map((e) => `${e.body.resource}#${e.body.data.number}@${e.body.data.head}`)).size,
       approx_files: noFiles.size,
-      runs: { legacy: was.size, core: now.size, agree: both.length, core_only: coreOnly.length, legacy_only: legacyOnly.length, agreement: was.size + now.size ? (2 * both.length) / (was.size + now.size) : 1 },
-      tiers: { compared: tiers.length, agree: sameTier, rate: tiers.length ? sameTier / tiers.length : 1, exact_files: exact.length, exact_agree: exactSame },
+      runs: { legacy: was.size, core: now.size, agree: both.length, core_only: coreOnly.length, legacy_only: legacyOnly.length, agreement: share(2 * both.length, was.size + now.size) },
+      // The PRs whose every head had recorded files: the score to trust. The rest classify some heads on another head's diff.
+      runs_exact_files: { prs: opened.size - approxPrs.size, legacy: xWas.length, core: xNow.length, agree: xBoth.length, agreement: share(2 * xBoth.length, xWas.length + xNow.length) },
+      tiers: { compared: tiers.length, agree: sameTier, rate: share(sameTier, tiers.length), exact_files: exact.length, exact_agree: exactSame },
     };
     return { report, detail: { coreOnly, legacyOnly, tierDiffs: tiers.filter((t) => t.legacy !== t.core), approxFiles: [...noFiles], runs: runs.map((r) => `${key(r)} ${r.moment}`), legacy: legacy.filter(inScope).map((l) => `${key(l)} ${l.tier}`) } };
   } finally {
