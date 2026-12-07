@@ -129,8 +129,8 @@ export default {
       name: "no-circular",
       severity: "error",
       comment: "Break the cycle: move the shared part into a third module both import, or pass it in as a parameter. [R:code.module-entries]",
-      // The web's own component cycles are the copied legacy code's, judged by its own lint.
-      from: { pathNot: "^core/web/" },
+      // The web's own component cycles and the ui-review engine's are the copied legacy code's, judged by its own lint.
+      from: { pathNot: "^core/(web|image/ui-review)/" },
       to: { circular: true },
     },
     {

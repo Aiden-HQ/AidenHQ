@@ -12,7 +12,7 @@ import { resultText } from "../../src/loop/index.ts";
 import { AgentId, AttemptId, SandboxId, TaskId, WorkspaceId, type AttemptRef } from "../../src/kinds/index.ts";
 import { ZDR_ROUTING, type CatalogModel } from "../../src/models/index.ts";
 import { reserveEnvelope } from "../../src/policy/index.ts";
-import { boxAppSessions } from "../../src/runtime/app-sessions.ts";
+import { boxAppSessions } from "../../src/runtime/index.ts";
 import { codeHostFor, gitCache, githubCodeHost, localCodeHost, readTools, repoScope, sandboxRoutes, type CodeHost } from "../../src/sandbox/index.ts";
 import type { ToolCall } from "../../src/writes/index.ts";
 import { fakeServer, type Reply } from "../fake-openrouter.ts";
