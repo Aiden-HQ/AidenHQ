@@ -162,8 +162,11 @@ describe("the legacy archive", () => {
     expect(tasks).toHaveLength(1);
     expect(tasks[0]).toMatchObject({ key: "chief-of-staff" });
     const body = String(tasks[0]?.body);
-    expect(body).toContain("`legacy-archive/local-modules/relay/data`");
-    expect(body).toContain("module relay");
+    expect(body).toContain("`legacy-archive/data/modules/vendor`");
+    expect(body).toContain("module vendor");
+    // A local module is the owner's own: the product issue counts it, without its name.
+    expect(body).toContain("1 item(s) of local modules under `legacy-archive/local-modules/`");
+    expect(body).not.toContain("relay");
     expect(body).toContain(`Legacy product sha: ${LEGACY_SHA}`);
     expect(body).toContain("github_product_issue");
     // Paths, sizes and modules only: nothing of what the stores hold.

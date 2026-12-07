@@ -96,7 +96,8 @@ const archivedLine = (a: Item) => `${a.size} bytes${a.tables ? ` (tables ${a.tab
 
 /**
  * The tail step: each archived item listed in the import report (kind `archive`), and one task for the chief of staff to report
- * them as a product bug its handbook's way, keyed so a repeated stage files it once. Paths, sizes, modules and the legacy sha only.
+ * them as a product bug its handbook's way, keyed so a repeated stage files it once. Paths, sizes, modules and the legacy sha only; a local
+ * module's items only as a count.
  */
 export async function archiveTail(ctx: StepCtx): Promise<Counts> {
   const items = ctx.archived ?? [];
@@ -108,7 +109,12 @@ export async function archiveTail(ctx: StepCtx): Promise<Counts> {
   if (!ctx.work) return counts;
   const work = ctx.work;
   const sha = legacyRelease(ctx.src.root).sha;
-  const lines = items.slice(0, MAX_LISTED).map((a) => `- \`${LEGACY_ARCHIVE}/${a.path}\`: ${human(a.size)}${a.tables ? `, tables ${a.tables.map((t) => `\`${t}\``).join(", ")} of \`${a.from}\`` : ""}${a.module ? `, module ${a.module}` : ", no module"}`);
+  // A local module is the owner's own: the product issue counts its items, never its name or paths (the import report keeps them).
+  const localPrefix = `${relative(LEGACY_ARCHIVE, LOCAL_ARCHIVE)}/`;
+  const local = items.filter((a) => a.path.startsWith(localPrefix));
+  const shown = items.filter((a) => !a.path.startsWith(localPrefix));
+  const localLine = local.length ? [`- ${local.length} item(s) of local modules under \`${LOCAL_ARCHIVE}/\`, ${human(local.reduce((n, a) => n + a.size, 0))} in all (names in the import report)`] : [];
+  const lines = shown.slice(0, MAX_LISTED).map((a) => `- \`${LEGACY_ARCHIVE}/${a.path}\`: ${human(a.size)}${a.tables ? `, tables ${a.tables.map((t) => `\`${t}\``).join(", ")} of \`${a.from}\`` : ""}${a.module ? `, module ${a.module}` : ", no module"}`);
   const body = [
     "The move to the new core found legacy data that no official module owns, so the import did not carry it. Each item was copied untouched into the AidenHQ data folder's `legacy-archive/` and is kept there; a module's legacy import can read it from there later.",
     "",
@@ -117,7 +123,8 @@ export async function archiveTail(ctx: StepCtx): Promise<Counts> {
     `Legacy product sha: ${sha || "unknown"}`,
     "",
     ...lines,
-    ...(items.length > MAX_LISTED ? [`…and ${items.length - MAX_LISTED} more in the import report.`] : []),
+    ...(shown.length > MAX_LISTED ? [`…and ${shown.length - MAX_LISTED} more in the import report.`] : []),
+    ...localLine,
   ].join("\n");
   await ctx.store.tx(async (tx) => {
     const { rows } = await tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled", [ctx.ws, CHIEF]);
