@@ -2,12 +2,11 @@
 // connection's own read tools (the module's own connection), never HubSpot's API. One scope per object type (activities: per type), plus `reference`
 // (owners, pipelines and stages) and `owner_emails`. Records modified since the cursor are upserted by HubSpot id, a search page a fetch. HubSpot sends
 // no delete signal and returns no associations. No LLM: ingest is code.
-import { readOwn, readSetting, readTool, USERS, type FetchFrom, type HostApi, type Item, type Json, type Page, type ScopeDecl, type SourceDecl, type SourceImpl, type Table, z } from "@aidenhq/core-sdk";
+import { readOwn, readSetting, readTool, USERS, z, HOUR_MS, type FetchFrom, type HostApi, type Item, type Json, type Page, type ScopeDecl, type SourceDecl, type SourceImpl, type Table } from "@aidenhq/core-sdk";
 import { ACTIVITY_TYPES, activityRow, companyRow, contactRow, dealRow, isoOf, OBJECTS, ownersArgs, parseOwners, parsePipelines, parseSearch, SEARCH_LIMIT, searchArgs, SETTING_OBJECTS, tieArgs, toolJson, type CrmRecord, type Search } from "./map.ts";
 
 const CONNECTION = "hubspot";
-const HOUR = 3_600_000;
-const OVERLAP_MS = 2 * HOUR;
+const OVERLAP_MS = 2 * HOUR_MS;
 const EVERY_MS = 15 * 60_000;
 const HISTORY_DAYS = 365;
 const FEATURES = ["apps-platform"];

@@ -1,3 +1,4 @@
+import { str } from "@aidenhq/core-sdk";
 // How Intake settles one item in code, in this order (a port of the legacy service's rules.ts):
 //   0. Intake's own events are left alone.
 //   1. Owner rules.
@@ -81,7 +82,6 @@ const LABEL = "aiden";
 const lastPart = (id: string) => id.slice(id.lastIndexOf(":") + 1);
 /** A marker as the task store accepts it. */
 export const safe = (s: string) => s.replace(/[^\w.:/@#-]/g, "-").slice(0, 200);
-const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
 const list = (v: unknown) => (Array.isArray(v) ? v.map(String) : typeof v === "string" ? [v] : []);
 const sourceOf = (ctx: Pick<Ctx, "sources">, connection: string) => {
   const s = ctx.sources.find((x) => x.connection === connection);

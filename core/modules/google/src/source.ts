@@ -1,4 +1,4 @@
-import { CursorInvalid, RateLimited, z, type FetchFrom, type HostApi, type Item, type Json, type Row, type ScopeDecl, type SourceDecl, type Page, type SourceEvent, type StartResult } from "@aidenhq/core-sdk";
+import { CursorInvalid, RateLimited, z, DAY_MS, type FetchFrom, type HostApi, type Item, type Json, type Row, type ScopeDecl, type SourceDecl, type Page, type SourceEvent, type StartResult } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
 import { client, GoogleApiError, GOOGLE, type Api, type Google } from "./client.ts";
 import { parseItip } from "./itip.ts";
@@ -24,7 +24,6 @@ const LIST_PAGES = 50;
 const SEED_MAX = 1000;
 const HIDDEN = new Set(["DRAFT", "SPAM", "TRASH"]);
 const ICS_MAX = 200_000;
-const DAY = 86_400_000;
 const FOLDER = "application/vnd.google-apps.folder";
 const RELIST_EVERY_MS = 15 * 60_000;
 const RELIST_WINDOW_MS = 2 * 3_600_000;
@@ -408,7 +407,7 @@ function docsFns(g: Google, { now }: Deps) {
           // events for the gap cannot be recovered), and the first page says so.
           const page = from.repair.page;
           // The window is fixed by the repair's start, so every page of one listing carries the same query.
-          const r = await modifiedSince(iso(Date.parse(from.repair.since) - 30 * DAY), page);
+          const r = await modifiedSince(iso(Date.parse(from.repair.since) - 30 * DAY_MS), page);
           const next = r.next === undefined ? { kind: "token" as const, token: from.token } : { kind: "token" as const, token: from.token, repair: { since: from.repair.since, page: r.next } };
           return { items: r.items, next, done: r.next === undefined, ...(page === undefined ? { lost: { from: from.repair.since, to: iso(now().getTime()) } } : {}), ...(learned ? { state: { set: patch } } : {}) };
         }

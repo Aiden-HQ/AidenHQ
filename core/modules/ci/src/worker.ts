@@ -1,4 +1,4 @@
-import { defineModule, type HostApi } from "@aidenhq/core-sdk";
+import { defineModule, text, type HostApi } from "@aidenhq/core-sdk";
 import { changes, desiredOrgs, type Recorded } from "./plan.ts";
 
 // The ci module's worker: the runner plan (read) and the subscriber that keeps the registrations in step with the
@@ -8,7 +8,6 @@ const GITHUB = "github";
 const TOOL = "runner_registration_token";
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
-const text = (v: unknown): string => (typeof v === "string" ? v : "");
 
 async function setting(ctx: HostApi, key: string): Promise<unknown> {
   return ctx.host("settings.get", { key });

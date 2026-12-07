@@ -1,6 +1,6 @@
 // The adapter's normalized updates (adapter/src/updates.ts) as the source reads them, and the rows and events each one becomes. Which chats are
 // stored, and which messages wake triage, is decided here from the `telegram_muted` setting; the adapter decided only what needs TDLib.
-import { capText, type Item, type Row, z } from "@aidenhq/core-sdk";
+import { capText, z, clipTruncated, type Item, type Row } from "@aidenhq/core-sdk";
 
 const Chat = z.object({ id: z.string(), type: z.enum(["dm", "group", "channel"]), title: z.string(), muted: z.boolean(), folders: z.array(z.string()), archived: z.boolean() });
 const Media = z.object({ kind: z.string(), size: z.number().optional(), file_name: z.string().optional() }).nullable();
@@ -27,7 +27,6 @@ const content = (text: string | null, media: z.infer<typeof Media>): Row => {
   return { text: t.text, text_truncated: t.truncated, media_kind: media?.kind ?? null, media: m };
 };
 const chatRow = (c: ChatFacts): Row => ({ chat_id: c.id, type: c.type, title: c.title, muted: c.muted, folders: c.folders, archived: c.archived, member_count: null });
-const clip = (s: string, n: number) => ({ text: s.slice(0, n), ...(s.length > n ? { truncated: true } : {}) });
 
 /** What one update becomes. `at` is the time of an update that carries none: the pass's own. */
 export function items(u: Update, o: { muted: Muted; at: string }): Item[] {
@@ -53,7 +52,7 @@ export function items(u: Update, o: { muted: Muted; at: string }): Item[] {
       return [chat, {
         at: u.at, table: "message", row,
         ...(event ? { events: [{
-          resource: c.id, id: `${c.id}:${u.message_id}`, kind: "message", author: u.sender_id, ...clip(shown, 2000), bot: u.bot, from_owner: u.from_owner, labels,
+          resource: c.id, id: `${c.id}:${u.message_id}`, kind: "message", author: u.sender_id, ...clipTruncated(shown, 2000), bot: u.bot, from_owner: u.from_owner, labels,
           data: { chat_type: c.type, ...(c.title ? { resource_name: c.title.slice(0, 120) } : {}), mentions_me: u.mentions_me, replies_to_me: u.replies_to_me, outgoing: u.outgoing, ...(thread ? { thread } : {}) },
         }] } : {}),
       }];
@@ -61,7 +60,7 @@ export function items(u: Update, o: { muted: Muted; at: string }): Item[] {
     case "edit": {
       // The queue's seq names this very edit: A -> B -> A is three events, and a redelivery of one is the same event.
       const text = u.text ?? "";
-      const event = { resource: u.chat.id, id: `${u.chat.id}:${u.message_id}:edit:${u.seq}`, kind: "message", object: `${u.chat.id}:${u.message_id}`, revision: String(u.seq), ...clip(text, 2000) };
+      const event = { resource: u.chat.id, id: `${u.chat.id}:${u.message_id}:edit:${u.seq}`, kind: "message", object: `${u.chat.id}:${u.message_id}`, revision: String(u.seq), ...clipTruncated(text, 2000) };
       return [{ at: o.at, table: "message", row: { ...key(u.message_id), ...content(u.text, u.media) }, events: [event] }];
     }
     case "edited":
