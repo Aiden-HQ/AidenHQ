@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { expect, it } from "bun:test";
 import { createEngine } from "../src/deploy.js";
-import { kubeObjects, kubeRuntime } from "../src/kube-runtime.js";
+import { kubeObjects, kubeRuntime, NoPod } from "../src/kube-runtime.js";
 import type { Kube, KubeObject } from "../src/kube.js";
 import { parseApp } from "../src/registry.js";
 import { openStore } from "../src/store.js";
@@ -203,4 +203,26 @@ it("labels every pod of an app without Internet", () => {
   const label = (internet: boolean) => kubeObjects(parseApp({ name: "demo", repo: "example-org/demo", owner: "a", description: "d", internet }), { services: { web: { image: "x", restart: "always" } } } as any, "v1", { cilium: true, instance: "acme", claim: "data", root: "/aidenhq", appsData: "/aidenhq/data/apps", namespace: "acme" }).objects.find((x) => x.kind === "Deployment")!.spec.template.metadata.labels["aidenhq.ai/app-no-internet"];
   expect(label(false)).toBe("1");
   expect(label(true)).toBeUndefined();
+});
+
+// A hosted app whose Deployment has no running pod (its pod exited, was evicted, or is in CrashLoopBackOff) must read as the
+// app's containers down: `containers()` returns the exited container so a probe raises `exited`, not an empty list (which a
+// probe would read as healthy) nor a throw (which would read as a platform fault). Its address lookup names NoPod.
+it("a Deployment with no running pod reads as its container exited, not no containers", async () => {
+  const kube: Kube = {
+    namespace: "acme",
+    async request(method: string, path: string): Promise<any> {
+      if (method === "GET" && /\/pods\?/.test(path)) return { status: 200, json: { items: [] } }; // its pod is gone
+      if (method === "GET" && /\/deployments\/app-demo$/.test(path)) return { status: 200, json: { spec: { template: { metadata: { labels: { "aidenhq.ai/app-sha": "v1" } } } } } };
+      return { status: 200, json: {} };
+    },
+    apply: async (o) => o,
+    remove: async () => {},
+    exec: async () => ({ code: 0, out: "", stdout: "" }),
+    log: async () => "",
+  };
+  const rt = kubeRuntime({ kube, instance: "acme", claim: "data", root: "/aidenhq", appsData: "/aidenhq/data/apps", sleep: async () => {} });
+  const app = parseApp({ name: "demo", repo: "example-org/demo", owner: "a", description: "d", port: 8080 });
+  expect(await rt.containers(app)).toEqual([{ Service: "app", State: "exited", ExitCode: 0 }]);
+  await expect(rt.address(app)).rejects.toBeInstanceOf(NoPod);
 });

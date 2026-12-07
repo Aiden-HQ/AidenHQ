@@ -58,12 +58,15 @@ export function identityKeys(vault: Vault): string {
 // https only, as legacy: a front door's keys and issuer over plain http could be swapped on the way. The setting is checked
 // against it when saved (settings/kinds.ts), so a value here that doesn't parse is never the owner's.
 export const AppIdentity = z.object({ header: z.string().regex(/^[a-z0-9-]+$/), issuer: z.url({ protocol: /^https$/ }), jwks_url: z.url({ protocol: /^https$/ }), auth_method: z.string().min(1).optional() });
+/** The My apps host (setting my_apps): a lowercase DNS name as legacy's compile checked, and its audience under Access or the front door. */
+export const MyApps = z.object({ host: z.string().regex(/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/), aud: z.string().min(1).optional() }).strict();
 type Host = { app: string; origin: string; aud?: string; door?: true };
 export type GateTable = {
   login: "password" | "access" | "header-jwt";
   signin: string;
   access?: { issuer: string; certs_url: string };
   identity?: z.infer<typeof AppIdentity>;
+  my_apps?: z.infer<typeof MyApps>;
   hosts: Record<string, Host>;
   apps: Record<string, { address: string | null }>;
 };
@@ -87,6 +90,8 @@ export async function gateTable(d: GateDeps): Promise<GateTable> {
   const login = z.enum(["password", "access", "header-jwt"]).catch("password").parse(d.setting("app_login"));
   const team = z.string().regex(/^[a-z0-9-]+\.cloudflareaccess\.com$/).optional().catch(undefined).parse(d.setting("access_team"));
   const identity = AppIdentity.optional().catch(undefined).parse(d.setting("app_identity"));
+  // A host the setting names is My apps' only while no app is shared at it (the same host never means two things).
+  const mine = MyApps.optional().catch(undefined).parse(d.setting("my_apps"));
   const { rows } = await d.store.pool.query(
     `select a.name, a.decl->>'expose' = 'true' as expose, a.address, x.host, x.aud
        from core.apps a
@@ -107,13 +112,15 @@ export async function gateTable(d: GateDeps): Promise<GateTable> {
     if (r.host || !r.expose || !d.appOrigin) continue;
     const origin = d.appOrigin.replace("{app}", r.name);
     const host = new URL(origin).hostname;
-    if (!Object.hasOwn(hosts, host)) hosts[host] = { app: r.name, origin, door: true };
+    // Nor the My apps host: an app's own page must never run on the origin that lists every app and role.
+    if (!Object.hasOwn(hosts, host) && host !== mine?.host) hosts[host] = { app: r.name, origin, door: true };
   }
   return {
     login,
     signin: d.signin(),
     ...(team ? { access: { issuer: `https://${team}`, certs_url: `https://${team}/cdn-cgi/access/certs` } } : {}),
     ...(identity ? { identity } : {}),
+    ...(mine && !Object.hasOwn(hosts, mine.host) ? { my_apps: mine } : {}),
     hosts,
     apps,
   };
@@ -146,6 +153,18 @@ export async function whoIs(d: GateDeps, q: { host: string; email?: string; sess
   const t = await gateTable(d);
   const site = Object.hasOwn(t.hosts, q.host) ? t.hosts[q.host] : undefined;
   if (!site) return { status: 403, why: "forbidden: no app is shared at this host" };
+  const v = await visitorOf(d, q, site.door === true);
+  if ("status" in v) return v;
+  const { user, email, name } = v;
+  if (user?.role === "owner") return { email, name, role: "admin", app: site.app };
+  const role = (await rolesOf(d, email, [site.app])).get(site.app) ?? "blocked";
+  if (role === "blocked") return { status: 403, why: "forbidden: this app isn't shared with you" };
+  return { email, name, role, app: site.app };
+}
+
+type Visitor = { user: z.infer<typeof UserRow> | undefined; email: string; name: string };
+/** Who a session (bound to its host) or a verified email names; a disabled account and, at a door, anyone but the owner, is refused. */
+async function visitorOf(d: GateDeps, q: { host: string; email?: string; session?: string }, door: boolean): Promise<Visitor | { status: 401 | 403; why: string }> {
   let user: z.infer<typeof UserRow> | undefined;
   let email: string;
   if (q.session !== undefined) {
@@ -163,18 +182,40 @@ export async function whoIs(d: GateDeps, q: { host: string; email?: string; sess
     user = rows[0] ? UserRow.parse(rows[0]) : undefined;
   }
   if (user && !user.live) return { status: 403, why: "forbidden: this account is disabled" };
-  if (site.door && user?.role !== "owner") return { status: 403, why: "forbidden: this app opens only for its owner until it is shared" };
-  if (q.session !== undefined && !user) return { status: 401, why: "sign in again" };
-  const name = user?.name ?? "";
-  if (user?.role === "owner") return { email, name, role: "admin", app: site.app };
+  if (door && user?.role !== "owner") return { status: 403, why: "forbidden: this app opens only for its owner until it is shared" };
+  return { user, email, name: user?.name ?? "" };
+}
+
+/** `email`'s role on each of `apps`: its assignment, the app's default, else blocked (a role that isn't a role name is blocked too). */
+async function rolesOf(d: GateDeps, email: string, apps: string[]): Promise<Map<string, string>> {
   const { rows } = await d.store.pool.query(
-    `select coalesce((select role from core.app_roles where workspace_id = $1 and app = $2 and email = $3),
-                     (select default_role from core.app_access where workspace_id = $1 and app = $2), 'blocked') as role`,
-    [d.ws, site.app, email],
+    `select a.app, coalesce(r.role, a.default_role, 'blocked') as role
+       from core.app_access a left join core.app_roles r on r.workspace_id = a.workspace_id and r.app = a.app and r.email = $3
+      where a.workspace_id = $1 and a.app = any($2::text[])`,
+    [d.ws, apps, email],
   );
-  const role = z.string().parse(rows[0]?.role);
-  if (role === "blocked" || !ROLE.test(role)) return { status: 403, why: "forbidden: this app isn't shared with you" };
-  return { email, name, role, app: site.app };
+  const roles = new Map<string, string>();
+  for (const r of z.array(z.object({ app: z.string(), role: z.string() })).parse(rows)) roles.set(r.app, ROLE.test(r.role) ? r.role : "blocked");
+  return roles;
+}
+
+/**
+ * The My apps page's list for a visitor on the My apps host (setting my_apps), named as `whoIs` names one on an app's host: a
+ * session bound to this host, or an email the front door verified. Every app shared at a host of its own that the visitor isn't
+ * blocked from, with their role (the owner is admin of all), by app name. Doors are the owner's own and never listed.
+ */
+export async function myAppsFor(d: GateDeps, q: { host: string; email?: string; session?: string }): Promise<{ email: string; name: string; apps: { host: string; app: string; role: string }[] } | { status: 401 | 403; why: string }> {
+  const t = await gateTable(d);
+  if (!t.my_apps || t.my_apps.host !== q.host) return { status: 403, why: "forbidden: this host lists no apps" };
+  const v = await visitorOf(d, q, false);
+  if ("status" in v) return v;
+  const shared = Object.entries(t.hosts).filter(([, h]) => !h.door).map(([host, h]) => ({ host, app: h.app }));
+  const roles = v.user?.role === "owner" ? undefined : await rolesOf(d, v.email, shared.map((a) => a.app));
+  const apps = shared
+    .map((a) => ({ ...a, role: roles ? (roles.get(a.app) ?? "blocked") : "admin" }))
+    .filter((a) => a.role !== "blocked")
+    .sort((x, y) => x.app.localeCompare(y.app));
+  return { email: v.email, name: v.name, apps };
 }
 
 // ---- App sessions (the owner's own Claude) ----
@@ -271,6 +312,13 @@ export function createGate(d: GateDeps) {
         const w = await whoIs(d, { host: q.host, ...(q.email !== undefined ? { email: q.email } : {}), ...(q.session !== undefined ? { session: q.session } : {}) });
         return "status" in w ? json(w.status, { why: w.why }) : json(200, w);
       });
+      http.route("POST", "/v1/gate/mine", async (req) => {
+        if (!isGate(req)) return hidden();
+        const q = await bodyOf(req, z.object({ host: z.string(), email: z.string().optional(), session: z.string().optional() }));
+        if (!q || (q.email === undefined) === (q.session === undefined)) return json(400, { why: "send host and one of email or session" });
+        const w = await myAppsFor(d, { host: q.host, ...(q.email !== undefined ? { email: q.email } : {}), ...(q.session !== undefined ? { session: q.session } : {}) });
+        return "status" in w ? json(w.status, { why: w.why }) : json(200, w);
+      });
       http.route("POST", "/v1/gate/handoff", async (req) => {
         if (!isGate(req)) return hidden();
         const q = await bodyOf(req, z.object({ code: z.string().max(512), host: z.string(), state: z.string().regex(STATE) }));
@@ -321,7 +369,8 @@ export function createGate(d: GateDeps) {
           target = undefined;
         }
         const t = await gateTable(d);
-        const site = target && Object.hasOwn(t.hosts, target.hostname) ? t.hosts[target.hostname] : undefined;
+        // An app's host, or the My apps host: a sign-in there is handed over the same way.
+        const site = target && Object.hasOwn(t.hosts, target.hostname) ? t.hosts[target.hostname] : target && t.my_apps?.host === target.hostname ? { origin: `https://${t.my_apps.host}` } : undefined;
         if (!target || !site || site.origin !== target.origin || target.pathname !== "/" || !STATE.test(state)) return new Response("bad request\n", { status: 400 });
         const s = await d.session(req.headers.get("cookie") ?? "");
         if (!s || s.workspace !== d.ws) {

@@ -19,9 +19,15 @@ export async function healthTick(p: Platform, log: Log, now: () => number = Date
       // A deploy that got nothing running (a failed first deploy, or one whose build never ran and had nothing to fall back
       // on) was stopped, so there is nothing to probe; anything with a good deploy behind it is probed.
       if (last && ((last.status !== "failed" && last.status !== "build_failed") || p.store.goodDeploys(app.name).length) && !p.engine.locked(app) && now() - last.at >= app.health.grace_sec * 1000) {
-        if ((await p.probe(app)).ok) {
+        const probed = await p.probe(app);
+        if (probed.ok) {
           streaks.delete(app.name);
           p.store.closeIncident(app.name, ["unhealthy", "exited"]); // healthy again; a deploy_failed or rolled_back incident waits for a fixed deploy
+        } else if (probed.fault) {
+          // The probe couldn't run (the platform's Docker client is broken): a platform fault, not this app's. It opens no
+          // incident, leaves an existing one as it is, and starts or extends no rollback streak (a fault is not app-side
+          // evidence). The app reads unknown in status until a probe runs again.
+          streaks.delete(app.name);
         } else {
           // The webhook and incident carry only short text generated here, never app output (logs stay behind app_logs).
           // App-side evidence: a container down (exited, restarting), or its health answering an HTTP error. A probe that failed
