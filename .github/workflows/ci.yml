@@ -133,11 +133,11 @@ jobs:
   # suite. Runs PR code with no token or secret, like `suites`. Two tiers. A pull request (and a merge train) runs the fast tier:
   # every test file whose measured time in core/test/timings.json is 3 s or less (the one list of what is slow; refresh it with
   # `cd core && bun run test --update-timings --timings test/timings.json`), in four legs. A push to main and the nightly run
-  # (ref main) run everything: the same files in three legs, the restart tests, and the bench. Test files of a leg run four at a
+  # (ref main) run everything, whatever the push changed (a break the PR tier skipped can't hide behind a later unrelated green): the same files in three legs, the restart tests, and the bench. Test files of a leg run four at a
   # time, each on its own database cloned from the migrated template (core/test/harness.ts). The aggregate waits on every leg.
   core-pg:
     needs: checks
-    if: contains(needs.checks.outputs.suites, '"name":"core"')
+    if: github.ref == 'refs/heads/main' || contains(needs.checks.outputs.suites, '"name":"core"')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
@@ -199,7 +199,7 @@ jobs:
   # test fails, never skips, on Linux without nft or sudo.
   core-sandbox:
     needs: checks
-    if: contains(needs.checks.outputs.suites, '"name":"core/sandbox"') && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     permissions:
@@ -229,7 +229,7 @@ jobs:
   # the `core/image` suite. Runs PR code with no token or secret, like `suites`. It fails, never skips, without AppArmor.
   core-image:
     needs: checks
-    if: contains(needs.checks.outputs.suites, '"name":"core/image"') && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -442,7 +442,13 @@ jobs:
           # read:packages, for other orgs' ghcr images (GITHUB_TOKEN can't read them); sent to the Packages API only
           PACKAGES_READ_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN }}
         run: |
-          base=$(bash .github/ci/base.sh)
+          # the diff base, resolved here (never by a script from the tested tree: this step holds tokens), as .github/ci/base.sh does
+          case "$GITHUB_REF" in
+            refs/heads/merge-train/*) base=$(git rev-parse origin/main) ;;
+            refs/heads/main) base="${PUSH_BEFORE:-}" ;;
+            *) base=$(git rev-parse HEAD^1) ;;
+          esac
+          if [ -z "$base" ] || [[ "$base" =~ ^0+$ ]] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then base=; fi
           # a merge train compares with its merge base (main may have moved on since it branched), as does a push with no usable before
           case "$GITHUB_REF" in refs/heads/merge-train/*) base= ;; esac
           [ -n "$base" ] || base=$(git merge-base origin/main "$HEAD_SHA" 2>/dev/null || git rev-parse "$HEAD_SHA~1")
