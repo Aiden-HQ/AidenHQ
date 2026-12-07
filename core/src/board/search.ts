@@ -6,6 +6,7 @@ import { read } from "../events/index.ts";
 import { TaskId, WorkspaceId, type Refusal } from "../kinds/index.ts";
 import type { KeyedStatus } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
+import { stripHidden } from "../loop/index.ts";
 import { serialPass } from "../work/index.ts";
 import { modelCall, ModelError, Turn, type Models, type Receipt, type TurnRequest } from "../models/index.ts";
 import { releaseUnstarted, stampGeneration } from "../policy/index.ts";
@@ -127,11 +128,11 @@ async function loadDocInput(tx: Tx, ws: WorkspaceId, task: TaskId): Promise<{ in
     labels: r.labels,
     project: r.project,
     agent: r.agent,
-    description: r.body,
-    comments: comments.rows.map((c) => z.string().parse(c.body)),
+    description: stripHidden(r.body),
+    comments: comments.rows.map((c) => stripHidden(z.string().parse(c.body))),
     links,
     paths,
-    final: z.string().nullish().parse(final.rows[0]?.text) ?? "",
+    final: stripHidden(z.string().nullish().parse(final.rows[0]?.text) ?? ""),
   };
   return { input, status: r.status };
 }
@@ -173,6 +174,8 @@ const baseHash = (d: DocInput) => createHash("sha256").update(buildDoc(d, null))
 export type Embedded = { vectors: number[][]; receipt: Receipt };
 export type SearchPorts = {
   model: string;
+  /** False while a model call cannot be paid for or reached (the kernel is held, no embedding key is saved): nothing is reserved or sent, and no row is marked failed. */
+  ready?: (what: "embed" | "summary") => boolean;
   /** Absent: no provider serves embeddings, so every row stays keyword-only. */
   embed?: (texts: string[], x: { effectKey: string; signal?: AbortSignal }) => Promise<Embedded>;
   /** Short summaries and tags the task's text gets (setting `search_summaries`, off by default); absent, none are written. */
@@ -234,6 +237,7 @@ function summaryOf(answer: string): { summary: string; tags: string[] } {
 // its document and its embedding. A failed or refused try leaves the row as it was and tries again after a backoff. A row
 // the pass has not seen yet (no base hash: it was indexed before summaries existed) is read here and counts as unsummarised.
 async function summaryPass(store: Store, s: NonNullable<SearchPorts["summaries"]>, p: SearchPorts, ws: WorkspaceId): Promise<"refused" | undefined> {
+  if (p.ready?.("summary") === false) return;
   if (!s.on()) {
     // Turned off: every row still holding a summary is rebuilt without it.
     const { rows } = await store.pool.query("select task_id from core.task_search where workspace_id = $1 and summary is not null limit $2", [ws, BATCH]);
@@ -325,7 +329,7 @@ async function rehashPass(store: Store, p: SearchPorts, ws: WorkspaceId, swept: 
 
 async function embedPass(store: Store, p: SearchPorts, ws: WorkspaceId, swept: Map<WorkspaceId, string | null>): Promise<"refused" | undefined> {
   const embed = p.embed;
-  if (!embed) return;
+  if (!embed || p.ready?.("embed") === false) return;
   await rehashPass(store, p, ws, swept);
   const { rows } = await store.pool.query(
     "select task_id, content_hash, doc, embed_tries from core.task_search where workspace_id = $1 and embed_hash is distinct from content_hash and (embed_after is null or embed_after <= now()) order by updated_at limit $2",
@@ -397,11 +401,14 @@ export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs
         // A renamed agent: every task it holds carries the new name.
         const renamed = rows.filter((e) => e.kind === "settings.changed").flatMap((e) => Changed.safeParse(e.body).data?.subjects ?? []).flatMap((k) => AGENT_NAME.exec(k)?.[1] ?? []);
         if (renamed.length) for (const r of (await tx.query("select id from core.tasks where workspace_id = $1 and assignee_agent_id = any($2::uuid[])", [ws, renamed])).rows) tasks.add(TaskId.parse(r.id));
+        // A task no event ever named (the cutover's imported history emits none) has no row yet: it is indexed here, a batch at a time.
+        const unindexed = await tx.query("select t.id from core.tasks t where t.workspace_id = $1 and not exists (select 1 from core.task_search s where s.workspace_id = t.workspace_id and s.task_id = t.id) limit $2", [ws, BATCH]);
+        for (const r of unindexed.rows) tasks.add(TaskId.parse(r.id));
         for (const t of tasks) await indexTask(tx, ws, t, p.model, p.summaries?.on() === true);
         const last = rows.at(-1)?.position;
         const to = last !== undefined && last > prunedThrough ? last : gap ? prunedThrough : last;
         if (to !== undefined) await tx.query("update core.task_search_cursor set position = $2 where workspace_id = $1", [ws, to.toString()]);
-        return rows.length === BATCH;
+        return rows.length === BATCH || unindexed.rowCount === BATCH;
       });
     }
   };
@@ -411,37 +418,47 @@ export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs
       await indexWorkspace(ws);
     }
     embeds.kick();
+    summaries.kick();
   };
-  // Embedding waits on a vendor, so it runs beside the event reader: a slow provider never holds up keyword indexing.
   let summaryCool = 0;
+  // Embedding waits on a vendor, so it runs beside the event reader: a slow provider never holds up keyword indexing.
   const embed = async () => {
     const wss = (await store.pool.query("select id from core.workspaces")).rows.map((r) => WorkspaceId.parse(r.id));
+    for (const ws of wss) if (Date.now() >= coolUntil && (await embedPass(store, p, ws, swept)) === "refused") coolUntil = Date.now() + REFUSED_COOLDOWN_MS;
+  };
+  // Summaries are their own worker: a chat model that is slow or down never delays an embedding. A summarised row is
+  // embedded again with its summary.
+  const summarizeAll = async () => {
+    const s = p.summaries;
+    if (!s) return;
+    const wss = (await store.pool.query("select id from core.workspaces")).rows.map((r) => WorkspaceId.parse(r.id));
     for (const ws of wss) {
-      // Summaries first, so a summarised row is embedded once with its summary; the optional chat model never stops the embedder.
-      if (p.summaries && Date.now() >= summaryCool) {
-        try {
-          if ((await summaryPass(store, p.summaries, p, ws)) === "refused") summaryCool = Date.now() + REFUSED_COOLDOWN_MS;
-        } catch (e) {
-          console.error("search: summary pass failed", String(e instanceof Error ? e.message : e).slice(0, 200));
-          summaryCool = Date.now() + REFUSED_COOLDOWN_MS;
-        }
+      if (Date.now() < summaryCool) continue;
+      try {
+        if ((await summaryPass(store, s, p, ws)) === "refused") summaryCool = Date.now() + REFUSED_COOLDOWN_MS;
+      } catch (e) {
+        console.error("search: summary pass failed", String(e instanceof Error ? e.message : e).slice(0, 200));
+        summaryCool = Date.now() + REFUSED_COOLDOWN_MS;
       }
-      if (Date.now() >= coolUntil && (await embedPass(store, p, ws, swept)) === "refused") coolUntil = Date.now() + REFUSED_COOLDOWN_MS;
     }
+    embeds.kick();
   };
   const backstopMs = o.backstopMs ?? 5000;
   const embeds = serialPass("search-embed", embed, backstopMs);
+  const summaries = serialPass("search-summary", summarizeAll, backstopMs);
   const loop = serialPass("search", pass, backstopMs);
   const listening = store.listen("events", { notify: loop.kick, reconnected: loop.kick });
   return {
-    // Index every pending event, then embed what changed.
+    // Index every pending event, then summarise and embed what changed.
     async pass() {
       await loop.run();
+      await summaries.run();
       await embeds.run();
     },
     async close() {
       await (await listening).close();
       await loop.close();
+      await summaries.close();
       await embeds.close();
     },
   };
@@ -492,7 +509,7 @@ export async function search(tx: Tx, ws: WorkspaceId, q: string, o: { limit: num
 // The query's own embedding, billed under `embed:q:<request id>` (a retried request never pays twice). Null when no
 // provider embeds, the spend limit refuses, or the call fails: the query then runs on keywords only.
 export async function queryVector(store: Store, p: SearchPorts, ws: WorkspaceId, q: string, requestId: string): Promise<number[] | null> {
-  if (!p.embed || !q.trim()) return null;
+  if (!p.embed || p.ready?.("embed") === false || !q.trim()) return null;
   const text = q.slice(0, 2000);
   const key = `embed:q:${requestId}`;
   const held = await store.tx((tx) => p.billing.reserveKeyed(tx, ws, { key, component: "search", estimateUsd: estimateUsd(text) }));

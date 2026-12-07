@@ -1,5 +1,5 @@
 export { contextStep, readContext, type ContextDeps } from "./context.ts";
-export { cap, fence, FENCE_CLOSE, FENCE_OPEN } from "./fence.ts";
+export { cap, fence, FENCE_CLOSE, FENCE_OPEN, stripHidden } from "./fence.ts";
 export { loadPrompts, PROMPT_IDS, PROMPTS_DIR } from "./prompts.ts";
 export type { PromptId, Prompts } from "./prompts.ts";
 export { applies, PromptApplies, render, ToolView, type AgentView, type Context, type Facts, type Item, type Line } from "./render.ts";

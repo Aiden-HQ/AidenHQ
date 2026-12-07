@@ -68,7 +68,7 @@ export type BoardOpts = {
   // Agents › Modules and the Library: where fetched modules land and how git fetches them.
   library?: { root: string; fetch: FetchOpts };
   // Task search's embeddings (`models.embed`; absent, search is keyword-only) and, with `models`, its summaries (setting `search_summaries`).
-  search?: { model?: string; embed?: SearchPorts["embed"]; models?: Models };
+  search?: { model?: string; embed?: SearchPorts["embed"]; models?: Models; ready?: SearchPorts["ready"] };
   // The models' catalog (`models.catalog`) for the role picker; absent, its route refuses `not_wired`.
   models?: ModelsPort;
   pingMs?: number;
@@ -261,6 +261,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
   const search: SearchPorts = {
     model: o.search?.model ?? EMBEDDING_MODEL,
     ...(o.search?.embed ? { embed: o.search.embed } : {}),
+    ...(o.search?.ready ? { ready: o.search.ready } : {}),
     ...(o.search?.models ? { summaries: { on: () => p.view.get(o.ws, "search_summaries") === "on", models: o.search.models } } : {}),
     billing: p.billing,
   };

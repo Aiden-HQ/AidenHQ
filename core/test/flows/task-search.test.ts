@@ -45,12 +45,12 @@ function fakeEmbeddings() {
   return { url: `http://127.0.0.1:${server.port}`, requests, state };
 }
 
-async function setup(o: { limits?: { dayUsd: number; monthUsd: number }; embeddings?: boolean; summaries?: SearchPorts["summaries"] } = {}) {
+async function setup(o: { limits?: { dayUsd: number; monthUsd: number }; embeddings?: boolean; summaries?: SearchPorts["summaries"]; ready?: SearchPorts["ready"] } = {}) {
   const fake = fakeEmbeddings();
   w = await world(o.limits ? { limits: o.limits } : {});
   const models = createModels({ providers: [createOpenRouter({ secret: { secret: () => "sk-test" }, upstream: fake.url })], active: () => undefined, log: () => undefined });
   closers.push(() => models.close());
-  const ports: SearchPorts = { model: EMBEDDING_MODEL, billing: w.core.billing, ...(o.embeddings === false ? {} : { embed: (texts, x) => models.embed(texts, x) }), ...(o.summaries ? { summaries: o.summaries } : {}) };
+  const ports: SearchPorts = { model: EMBEDDING_MODEL, billing: w.core.billing, ...(o.embeddings === false ? {} : { embed: (texts, x) => models.embed(texts, x) }), ...(o.summaries ? { summaries: o.summaries } : {}), ...(o.ready ? { ready: o.ready } : {}) };
   const indexer = startSearchIndexer(w.core.store, ports, { backstopMs: 3_600_000 });
   closers.push(() => indexer.close());
   const task = (title: string, body = "") => w.tx((x) => createTask(x, { title, body, assignee: { user: w.ownerId }, by: w.owner, authority: "owner" }));
@@ -362,4 +362,32 @@ test("a row indexed before summaries existed is summarised once they are on, and
   await s.indexer.pass();
   expect((await w.q("select summary_tries from core.task_search where task_id = $1", [t]))[0]).toEqual({ summary_tries: 1 });
   expect(Number((await w.q("select coalesce(sum(cost_usd), 0) as c from core.spend where component = 'search' and cost_usd >= 0.5"))[0].c)).toBeGreaterThanOrEqual(0.5);
+});
+
+test("a task no event named is indexed, and hidden text never reaches the index or a model", async () => {
+  const state = { on: true, fail: false };
+  const m = summarizer(state);
+  const s = await setup({ summaries: m.summaries });
+  const t = await s.task("Quarterly invoice run", "Pay the suppliers.\n<!-- aidenhq-secret: hunter2 -->");
+  await s.indexer.pass();
+  await w.q("delete from core.task_search where task_id = $1", [t]);
+  await s.indexer.pass();
+  expect((await s.find("suppliers")).rows.map((x) => x.id)).toEqual([t]);
+  expect((await s.find("hunter2")).rows).toEqual([]);
+  expect(m.asked.join()).not.toContain("hunter2");
+  // (The query the test typed is embedded too: only the task documents count.)
+  expect(s.fake.requests.flatMap((q) => q.input).filter((x) => x.startsWith("T-1 ")).join()).not.toContain("hunter2");
+});
+
+test("while the embedder is not ready nothing is reserved, sent or marked failed", async () => {
+  let ready = false;
+  const s = await setup({ ready: () => ready });
+  const t = await s.task("Invoice reconciliation");
+  await s.indexer.pass();
+  expect(s.fake.requests).toHaveLength(0);
+  expect((await w.q("select embed_tries from core.task_search where task_id = $1", [t]))[0]).toEqual({ embed_tries: 0 });
+  expect((await w.q("select count(*)::int as n from core.spend where component = 'search'"))[0].n).toBe(0);
+  ready = true;
+  await s.indexer.pass();
+  expect(s.fake.requests).toHaveLength(1);
 });

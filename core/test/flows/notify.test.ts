@@ -65,13 +65,14 @@ function realModules(root: string, base: string, host: string) {
   }
 }
 
-async function world(o: { modules?: string[]; http?: boolean; review?: boolean; origin?: string } = {}) {
+async function world(o: { modules?: string[]; http?: boolean; review?: boolean; origin?: string; extra?: string[] } = {}) {
   vendor = await fakeHttp();
   const host = `127.0.0.1:${vendor.port}`;
   const root = mkdtempSync(join(tmpdir(), "ahq-notify-"));
   realModules(root, vendor.url, host);
   for (const m of ["ch-a", "ch-b"]) channelModule(root, m, vendor.url);
   channelModule(root, "ch-s", vendor.url, true);
+  for (const m of o.extra ?? []) channelModule(root, m, vendor.url);
   const x = await hostWorld({
     dirs: { official: root },
     livenessMs: 10_000,
@@ -363,4 +364,13 @@ test("a task's notices go first to the channel the owner's words on it came in t
   expect([await chats(opened), await chats(noted)]).toEqual(["/ch-b", "/ch-b"]);
   // Work handed out from that chat by the owner follows it; another agent's sub-task and a task of nobody's keep the owner's last channel.
   expect([await chats(handed), await chats(stranger), await chats()]).toEqual(["/ch-b", "/ch-a", "/ch-a"]);
+}, 60_000);
+
+test("an owner comment a legacy channel labelled still answers on that channel", async () => {
+  const { x } = await world({ extra: ["channel-telegram"], modules: ["ch-a", "channel-telegram"] });
+  const task = await x.task(await x.agent("chat"));
+  await x.q("insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, $3, 'owner', '[telegram] ping me here')", [x.ws, task, JSON.stringify({ kind: "user", user: x.ownerId })]);
+  await notice(x, { kind: "alert", text: "Done." }, task);
+  await pass(x);
+  expect(paths()).toEqual(["/channel-telegram"]);
 }, 60_000);
