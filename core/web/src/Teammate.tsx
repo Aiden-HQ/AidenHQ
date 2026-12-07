@@ -70,6 +70,7 @@ function Mate({ a, roster, chat, text, go, onSignIn, toast, mobile }: { a: Roste
       <div className="mate-grid">
         <ChatCard key={text ?? ""} a={a} chat={chat} text={text} go={go} onSignIn={onSignIn} toast={toast} mobile={mobile} />
         <aside className="mate-side" aria-label={`About ${a.name}`}>
+          <ChatsCard a={a} current={chat} />
           {card?.sample && (
             <SectionCard title={`What ${a.name} does`}>
               <p className="mate-p">{card.sample}</p>
@@ -80,7 +81,6 @@ function Mate({ a, roster, chat, text, go, onSignIn, toast, mobile }: { a: Roste
           </SectionCard>
           <TeammateReach name={a.name} />
           <RecentWork page={page} error={pageError} name={a.name} />
-          <ChatsCard a={a} current={chat} />
           {staff.length > 0 && (
             <Card>
               <Disclosure summary={`Team behind ${a.name} (${staff.length})`}>

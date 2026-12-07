@@ -198,7 +198,7 @@ export function Conversation({ agent, task, mobile, mates, go, onSignIn, toast, 
         <span className="conv-name" title={thread?.title}>{thread ? shortTitle(thread.title) : agent.name}</span>
         <span className="conv-title">{agent.name}{thread?.chat?.settled && <Tag tone="neutral">Settled</Tag>}</span>
       </span>
-      {thread?.chat && (
+      {thread?.chat && !thread.asideOf && (
         <button className="btn" disabled={settling} onClick={() => void settle(!thread.chat!.settled)} title={thread.chat.settled ? "Back to the active chats" : "Out of the active chats until something is said on it"}>
           {thread.chat.settled ? "Bring back" : "Settle"}
         </button>
