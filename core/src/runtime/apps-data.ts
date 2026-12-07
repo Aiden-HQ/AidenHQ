@@ -153,7 +153,20 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     if (who.app !== undefined && who.app !== a.name) throw new HostRefused(`app ${who.app} looks only at itself, not at app ${a.name}`);
     let app = await appOf(a.name);
     if (a.gen !== undefined) {
-      const now = await d.port.status(a.name).catch(() => null);
+      let lookup: string | undefined;
+      const now = await d.port.status(a.name).catch((e: unknown) => ((lookup = `the launcher's status could not be read (${(e instanceof Error ? e.message : String(e)).slice(0, 120)})`), null));
+      if (lookup !== undefined) {
+        const why = lookup;
+        const paths = (() => {
+          try {
+            return agentProbes({ name: app.name, ...(app.api ? { api: app.api } : {}), ...(app.checks ? { checks: app.checks } : {}) });
+          } catch {
+            // ignore: a bad declaration is refused below, as for any probe
+            return [];
+          }
+        })();
+        return { probes: paths.map((p) => ({ ...p, status: 0, json: false, error: why })) };
+      }
       app = now?.gen === a.gen && now.state === "running" && now.address ? { ...app, address: now.address, gen: a.gen } : { ...app, address: null };
     }
     let probes: { path: string; declared: boolean }[];
