@@ -34,7 +34,8 @@ export function createUpdateReviewer(d: UpdateReviewerDeps): UpdateReviewer {
     } catch (e) {
       diff = `(the source change could not be read: ${e instanceof Error ? e.message : String(e)}; judge the manifest alone)`;
     }
-    const card = `CARD (code's own account of this action)\naction: install the AidenHQ update ${t.release} from ${t.running.release}\nrunning kernel: ${t.running.kernel}\ncandidate kernel: ${t.kernel}\nmanifest sha256: ${t.manifestSha256}\ncompare: ${t.compareUrl}\nreason: an official update, reviewed for malice only.`;
+    const reason = t.ownerRequested ? "the owner asked for this update (Retry or Update now): their own request, reviewed for malice only." : "an official update, reviewed for malice only.";
+    const card = `CARD (code's own account of this action)\naction: install the AidenHQ update ${t.release} from ${t.running.release}\nrunning kernel: ${t.running.kernel}\ncandidate kernel: ${t.kernel}\nmanifest sha256: ${t.manifestSha256}\ncompare: ${t.compareUrl}\nreason: ${reason}`;
     const manifest = t.manifest ? JSON.stringify(t.manifest, null, 1) : "";
     // A long change is read in bounded parts, each judged on its own; any rejection stops the update. Past the part limit the
     // unread remainder is named in the recorded reason, so the approval never claims coverage it did not have.

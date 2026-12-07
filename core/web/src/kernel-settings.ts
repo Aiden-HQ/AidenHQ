@@ -16,6 +16,10 @@ export const settingsApi = {
   save: (changes: Change[], page?: string) => kernel.post<Saved>("/api/settings", { changes, ...(page ? { page } : {}) }),
   undo: (revision: string) => kernel.post<Saved>("/api/settings/undo", { revision }),
   revisions: (subject?: string, limit = 30) => kernel.get<Of<typeof C.Revisions>>("/api/settings/revisions", { subject, limit }),
+  /** The update the reviewer refused (Settings › Updates' Retry), or null when nothing was refused. */
+  refusedUpdate: () => kernel.get<Of<typeof C.RefusedUpdate>>("/api/settings/updates/refused"),
+  /** Retry that refused update: the loop re-runs it through the review as the owner's own request. */
+  retryUpdate: () => kernel.post<Of<typeof C.UpdateRetry>>("/api/settings/updates/retry", {}),
   /** A module's on/off is its `module` setting: the route keeps the pinned source with it. */
   toggleModule: (name: string, on: boolean, base?: number) => kernel.post<Saved>(path`/api/modules/${name}`, { on, ...(base === undefined ? {} : { base }) } satisfies In<typeof C.ModuleToggle>),
 };

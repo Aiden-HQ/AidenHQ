@@ -7,7 +7,7 @@
 import { execFile } from "node:child_process";
 import { sha256 } from "./http.ts";
 import YAML from "yaml";
-import { readDigest, productPin, bumpTitle, type Read, type Source } from "./apply.ts";
+import { readDigest, productPin, bumpTitle, type Generation, type Read, type Source } from "./apply.ts";
 import { strayFiles } from "../sdk/src/instance-paths.ts";
 import { applyCard, repoKey } from "./kinds.ts";
 import { authorityLines, diffAll, forkChanges, grantOverrides, inputChanges, marketplaceChanges, moduleInputs, skillLines, withGrantOverrides, type ModuleDiff, type ModuleInput } from "../../scripts/compiler/authority.ts";
@@ -425,6 +425,8 @@ export function createApplyPlanner(h: {
   sides?(c: Read): Promise<Sides>;
   /** The settings only the owner grants (a setting declaring `writers: [owner]`, from the module catalog). */
   ownerSettings?(): string[];
+  /** The host's apply generations (apply.ts `Generation`): a commit already on main whose newest generation was `refused` is applied again. */
+  generations?(): Generation[];
 }) {
   /**
    * Whether this is the updater's own release move, to exactly the instance.yaml its verification of that release writes.
@@ -440,9 +442,11 @@ export function createApplyPlanner(h: {
     return verified === headText;
   }
   return async function plan({ args, requester, task, workspace }: { args: unknown; requester?: Requester; task?: string; workspace?: string }): Promise<ApplyPlan> {
-    const a = (args ?? {}) as { repo?: unknown; branch?: unknown; sha?: unknown; reapply?: unknown };
+    const a = (args ?? {}) as { repo?: unknown; branch?: unknown; sha?: unknown; reapply?: unknown; retry?: unknown }; // as: the kernel parses a write's args against its kind's schema before the planner sees them
     const reapply = a.reapply === true;
     if (reapply && (requester?.kind !== UPDATER.kind || requester.name !== UPDATER.name)) throw new Refused("reapply is only the updater's same-pin move");
+    // The retry of a refused generation is code's own fact, set only by the planner below: a requester's `retry` never makes an empty commit applyable.
+    if (a.retry === true) throw new Refused("retry is set by the planner when a commit already on main was last applied by a refused generation");
     if (typeof a.repo !== "string" || typeof a.branch !== "string" || typeof a.sha !== "string") throw new Refused("name the commit to apply: {repo, branch, sha}");
     // The configured instance repo, never the requester's spelling of it: what is read and landed.
     const repo = h.instanceRepo();
@@ -451,8 +455,12 @@ export function createApplyPlanner(h: {
     // A job's commit is read from its task's workspace (the job's own, never the requester's words); a module's from the code host's copy.
     const src: Source = { repo, branch: a.branch, sha: a.sha, ...(workspace ? { workspace } : {}) };
     const c = await h.read(src);
-    // The updater's same-pin re-apply is an empty commit on the instance's main by design; any other empty commit is refused.
-    if (!c.files.length && !reapply) throw new Refused("the commit changes nothing against the instance's main");
+    // The updater's same-pin re-apply is an empty commit on the instance's main by design; so is a retry of a commit already on main
+    // when the host's newest generation is that commit's, refused (nothing was switched, so it is applied again). Any other empty
+    // commit is refused, and a failed generation stays held until main moves, as ops/apply-config-work.sh holds it.
+    const newest = h.generations?.().filter((g) => !g.revert_of).at(-1);
+    const retry = !c.files.length && !reapply && c.base === a.sha && newest?.instance === a.sha && newest.health === "refused";
+    if (!c.files.length && !reapply && !retry) throw new Refused("the commit changes nothing against the instance's main");
     const stray = strayFiles(c.files);
     if (stray.length) throw new Refused(`it changes files outside the instance config and its modules (${stray.join(", ")}). Only instance.yaml, owner/profile.md, agents/<key>.md, agents/<key>/AGENTS.md (a handbook fork) and a local module's files modules/<name>/… (no hidden files but .dockerignore, no node_modules or dist) can be applied; product code and official module handbooks change only upstream, as a product issue`);
     // The owner's profile is the owner's own save or Aiden's (fleet-admin): never another agent's apply, however filed.
@@ -507,7 +515,7 @@ export function createApplyPlanner(h: {
     const held = bump ? [] : ownerHeld(baseI, headI, h.ownerSettings?.() ?? [], sides);
     const authority = [...modules, ...skills, ...held];
     const release = standingRelease(parse(baseI), parse(headI), releaseVerified, Boolean(bump && bump.back));
-    const full = { repo, branch: a.branch, sha: a.sha, files: c.files, ...(authority.length ? { authority } : {}), ...(release ? { release } : {}), ...(reapply ? { reapply: true } : {}) };
+    const full = { repo, branch: a.branch, sha: a.sha, files: c.files, ...(authority.length ? { authority } : {}), ...(release ? { release } : {}), ...(reapply ? { reapply: true } : {}), ...(retry ? { retry: true } : {}) };
     const commits = bump ? productCommits(bump, h.productRepo) : "";
     const details = [notes, shown, commits, reviewerFacts(full, official), st.remote, enabledText].filter(Boolean).join("\n\n");
     // The card shows a lockfile as one line; the reviewer reads the same details with the whole diff, last, so code's facts
@@ -570,13 +578,15 @@ const hostProduct = (repo: string): ProductGit => ({
 });
 
 /** The planner on this host: the code host's read and the product checkout. */
-export function hostPlanner({ repo, productRepo, instanceRepo, read, verifyRelease, notes, sides, preflight, ownerSettings }: {
+export function hostPlanner({ repo, productRepo, instanceRepo, read, verifyRelease, notes, sides, preflight, ownerSettings, generations }: {
   repo: string; productRepo?: string; instanceRepo: () => string | undefined; read: (s: Source) => Promise<Read>;
   verifyRelease: (baseText: string, name: string, sha: string) => Promise<string | null>;
   notes?: (sha: string, requester: Requester | undefined, task: string | undefined) => string | undefined;
   sides?: (c: Read) => Promise<Sides>;
   preflight?: (o: { product: string; pin: string; instance: string; instanceYaml: string }) => Promise<{ ok: boolean; error?: string }>;
   ownerSettings?: () => string[];
+  /** The host's generations (apply.ts `generations`): the newest one of the commit decides whether an empty re-apply is a retry. */
+  generations?: () => Generation[];
 }): ApplyPlanner {
-  return createApplyPlanner({ instanceRepo, read, notes, sides, preflight, ownerSettings, productRepo, product: hostProduct(repo), modules: (b, h) => moduleTierState(b, h, repo), verifyRelease });
+  return createApplyPlanner({ instanceRepo, read, notes, sides, preflight, ownerSettings, productRepo, product: hostProduct(repo), modules: (b, h) => moduleTierState(b, h, repo), verifyRelease, ...(generations ? { generations } : {}) });
 }

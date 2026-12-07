@@ -94,6 +94,12 @@ test("update refusals are kept by manifest digest in the database", async () => 
     await r.add(target, "again");
     expect(await r.has(target.manifestSha256)).toBe(true);
     expect((await db.owner.pool.query("select reason from core.update_refusals")).rows).toEqual([{ reason: "posts the vault" }]);
+    // The newest refusal carries its own target (release, kernel and manifest), so Retry re-runs exactly it; clearing it
+    // settles the refusal once the owner's retry starts.
+    expect(await r.latest()).toMatchObject({ release: target.release, manifestSha256: target.manifestSha256, kernel: target.kernel, reason: "posts the vault" });
+    await r.clear?.(target.manifestSha256);
+    expect(await r.has(target.manifestSha256)).toBe(false);
+    expect(await r.latest()).toBeUndefined();
   } finally {
     await db.drop();
   }

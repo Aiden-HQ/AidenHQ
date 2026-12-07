@@ -592,6 +592,10 @@ export type SettingsSaved = z.infer<typeof SettingsSaved>;
 export const SettingsUndo = z.object({ revision: z.uuid() });
 export const RevisionsQuery = z.object({ subject: z.string().optional(), limit: z.coerce.number().int().min(1).max(200).default(30) });
 export const Revisions = z.object({ revisions: z.array(RevisionRow) });
+/** The update the reviewer refused, as Settings › Updates offers Retry: the exact release, why, and when. */
+export const RefusedUpdate = z.object({ release: z.string(), reason: z.string(), at: At }).nullable();
+export type RefusedUpdate = z.infer<typeof RefusedUpdate>;
+export const UpdateRetry = z.object({ said: z.string() });
 
 // --- Phones and desktops that get notifications ---
 export const PushDevice = z.object({ id: z.string(), label: z.string(), created: z.string(), last_ok: z.string().nullable() });

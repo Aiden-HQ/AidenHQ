@@ -205,6 +205,31 @@ test("a same-pin re-apply is an empty commit only the updater's flag allows", as
   const p = await planner({ args: { ...BUMP, reapply: true }, requester: UPDATER });
   assert.deepEqual([p.args.reapply, p.args.files], [true, []]);
   assert.match(p.card.sentence, /Re-apply the pin already on main/);
+  // A requester's own `retry` is never code's fact: it doesn't make an empty commit applyable.
+  await assert.rejects(planner({ args: { ...BUMP, retry: true } }), /retry is set by the planner/);
+});
+
+test("a commit already on the instance's main is applied again when its newest generation was refused, never when it failed", async () => {
+  const texts = { base: { "instance.yaml": yaml(OLD) }, head: { "instance.yaml": yaml(OLD) } };
+  // The commit is its own base: it is on the instance's main, and its diff against main is empty.
+  const gens = (...health: string[]) => () => health.map((h, i) => ({ n: i + 1, instance: COMMIT, health: h }));
+  const planner = (generations?: () => { n: number; instance?: string; health?: string }[]) =>
+    createApplyPlanner({
+      instanceRepo: () => "acme/aidenhq-instance",
+      read: async () => ({ files: [], texts, diff: "", base: COMMIT, main: COMMIT }),
+      product: { onMain: async () => true, isAncestor: async () => true, log: async () => "" }, modules: () => ({}),
+      ...(generations ? { generations } : {}),
+    });
+  const p = await planner(gens("good", "refused"))({ args: BUMP });
+  assert.deepEqual([p.args.retry, p.args.files], [true, []]);
+  // A failed generation stays held until main moves: nothing is switched on a retry, and the host reverts a failed apply.
+  await assert.rejects(planner(gens("refused", "failed"))({ args: BUMP }), /changes nothing against the instance's main/);
+  await assert.rejects(planner(gens("refused", "pending"))({ args: BUMP }), /changes nothing against the instance's main/);
+  await assert.rejects(planner(gens("good"))({ args: BUMP }), /changes nothing against the instance's main/);
+  await assert.rejects(planner()({ args: BUMP }), /changes nothing against the instance's main/);
+  // A refused generation of another commit says nothing about this one.
+  const other = () => [{ n: 1, instance: OLD, health: "refused" }];
+  await assert.rejects(planner(other)({ args: BUMP }), /changes nothing against the instance's main/);
 });
 
 test("a change the rules refuse is refused at filing, saying why", async () => {

@@ -55,7 +55,7 @@ test("saving auto_update off through the revision API pushes the host config onc
   await until("the revision to settle", async () => (await w?.q("select host_state from core.revisions where id = $1", [applied[0]?.revision]))?.[0]?.host_state === "applied" || undefined);
 }, 30_000);
 
-function loop(p: ReturnType<typeof pair>, o: { auto?: boolean; now?: string; verdict?: "approve" | "reject"; filed?: boolean } = {}, shared = new Set<string>()) {
+function loop(p: ReturnType<typeof pair>, o: { auto?: boolean; now?: string; verdict?: "approve" | "reject"; filed?: boolean; refused?: { release: string; manifestSha256: string; kernel: string } } = {}, shared = new Set<string>()) {
   const told: string[] = [];
   const reviewed: UpdateTarget[] = [];
   const seen = shared;
@@ -65,7 +65,12 @@ function loop(p: ReturnType<typeof pair>, o: { auto?: boolean; now?: string; ver
     review: async (t) => (reviewed.push(t), o.verdict === "reject" ? { decision: "reject", reason: "posts the vault" } : { decision: "approve", reason: "clean" }),
     owner: { once: async (id, text) => void told.push(`${id}|${text}`) },
     host: { alert: async (id, text) => (told.push(`host:${id}|${text}`), o.filed ?? true) },
-    refusals: { has: async (sha) => seen.has(sha), add: async (t) => void seen.add(t.manifestSha256) },
+    refusals: {
+      has: async (sha) => seen.has(sha),
+      add: async (t) => void seen.add(t.manifestSha256),
+      latest: async () => (o.refused ? { ...o.refused, reason: "posts the vault", at: new Date("2026-12-06T03:00:00Z") } : undefined),
+      clear: async (sha) => void seen.delete(sha),
+    },
     autoUpdate: () => o.auto ?? true,
     timezone: () => "Asia/Dubai",
     now: () => clock.t,
@@ -140,7 +145,7 @@ test("auto-update turned off while the review runs: nothing is started", async (
     review: async () => ((auto = false), { decision: "approve", reason: "clean" }),
     owner: { once: async () => {} },
     host: { alert: async () => true },
-    refusals: { has: async () => false, add: async () => {} },
+    refusals: { has: async () => false, add: async () => {}, latest: async () => undefined },
     autoUpdate: () => auto,
     timezone: () => "Asia/Dubai",
     now: () => new Date("2026-12-07T03:00:00+04:00"),
@@ -168,8 +173,13 @@ test("a manual release is never run by the loop", async () => {
   const started: string[] = [];
   const p = pair({ updateStarted: started, available: { release: TARGET.release, kernel: TARGET.kernel, manifest_sha256: SHA, upgrade: "manual", notes: [], manifest: { release: TARGET.release } } });
   const x = loop(p);
-  expect(await x.l.updateNow()).toContain("needs the installer");
+  // The hourly check never runs it; Update now is the owner's own request, so the review reads it and the updater starts it.
+  await x.l.tick();
   expect([started.length, x.reviewed.length]).toEqual([0, 0]);
+  expect(await x.l.updateNow()).toBe(`updating to ${TARGET.release}`);
+  await p.api.idle();
+  expect(x.reviewed[0]?.ownerRequested).toBe(true);
+  expect(started).toEqual([TARGET.release]);
 });
 
 test("the client reads the updater's refusal of an update it does not start", async () => {
@@ -179,6 +189,35 @@ test("the client reads the updater's refusal of an update it does not start", as
   expect(r).toEqual({ refused: "no such release" });
 });
 
+test("Retry re-runs the refused update itself through the review as the owner's own request, whatever the hour and with auto-updates off", async () => {
+  const started: string[] = [];
+  const p = pair({ updateStarted: started, available: { release: "core-2099.1.1", kernel: "d".repeat(40), manifest_sha256: "d".repeat(64), upgrade: "auto", notes: [], manifest: { release: "core-2099.1.1" } } });
+  const refused = { release: TARGET.release, manifestSha256: SHA, kernel: TARGET.kernel };
+  // Outside the night window with auto-update off: the hourly path would do nothing, and the refusal is remembered.
+  const seen = new Set([SHA]);
+  const x = loop(p, { auto: false, now: "2026-12-07T14:00:00+04:00", refused }, seen);
+  await x.l.tick();
+  expect([x.reviewed.length, started.length]).toEqual([0, 0]);
+  expect(await x.l.retryRefused()).toBe(`updating to ${TARGET.release}`);
+  await p.api.idle();
+  // The refused release and manifest, not the newest available one, and the review is told the owner asked for it.
+  expect(started).toEqual([TARGET.release]);
+  expect(x.reviewed).toHaveLength(1);
+  expect(x.reviewed[0]).toMatchObject({ release: TARGET.release, manifestSha256: SHA, kernel: TARGET.kernel, ownerRequested: true });
+  // The retry settled the refusal: Settings offers no Retry for a release the updater started.
+  expect(seen.has(SHA)).toBe(false);
+  // Retry still goes through the review: a malice verdict refuses it again.
+  const again = new Set([SHA]);
+  const y = loop(pair({ updateStarted: [] }), { verdict: "reject", auto: false, refused }, again);
+  expect(await y.l.retryRefused()).toContain("was refused");
+  expect(y.reviewed[0]?.ownerRequested).toBe(true);
+  expect(again.has(SHA)).toBe(true);
+  // Nothing refused: Retry says so and reviews nothing.
+  const z = loop(pair());
+  expect(await z.l.retryRefused()).toBe("nothing was refused");
+  expect(z.reviewed).toEqual([]);
+});
+
 test("a refusal survives a kernel restart: the release is not reviewed, let alone installed, by a new process", async () => {
   const started: string[] = [];
   const p = pair({ updateStarted: started });
@@ -186,10 +225,16 @@ test("a refusal survives a kernel restart: the release is not reviewed, let alon
   const first = loop(p, { verdict: "reject" }, notices);
   await first.l.tick();
   expect(first.told).toHaveLength(1);
-  // A new process: its in-memory refusals are gone, the owner notice is not. Even an approving reviewer is not asked.
+  // A new process: its in-memory refusals are gone, the durable one is not. The hourly check still refuses it (only the
+  // owner's own Update now or Retry re-runs it); an approving reviewer is not asked.
   const second = loop(p, { verdict: "approve" }, notices);
-  expect(await second.l.updateNow()).toContain("was refused by the review");
+  await second.l.tick();
   expect([second.reviewed.length, started.length]).toEqual([0, 0]);
+  // Update now is the owner's own request: it re-runs the refused release, through the review.
+  expect(await second.l.updateNow()).toBe(`updating to ${TARGET.release}`);
+  await p.api.idle();
+  expect(second.reviewed[0]).toMatchObject({ release: TARGET.release, ownerRequested: true });
+  expect(started).toEqual([TARGET.release]);
 });
 
 test("the review is given the verified manifest", async () => {

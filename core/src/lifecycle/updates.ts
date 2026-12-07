@@ -54,15 +54,28 @@ export function updateRefusals(store: Store, ws: WorkspaceId): Refusals {
       return (await store.pool.query("select 1 from core.update_refusals where workspace_id = $1 and manifest_sha256 = $2", [ws, sha])).rowCount === 1;
     },
     async add(t, reason) {
-      await store.pool.query("insert into core.update_refusals (workspace_id, manifest_sha256, release, reason) values ($1, $2, $3, $4) on conflict do nothing", [ws, t.manifestSha256, t.release, reason.slice(0, 2_000)]);
+      // The refused update's own target is kept, so the owner's Retry re-runs exactly it: a newer release never stands in for it.
+      await store.pool.query(
+        "insert into core.update_refusals (workspace_id, manifest_sha256, release, kernel, manifest, reason) values ($1, $2, $3, $4, $5, $6) on conflict do nothing",
+        [ws, t.manifestSha256, t.release, t.kernel, t.manifest === undefined ? null : JSON.stringify(t.manifest), reason.slice(0, 2_000)],
+      );
+    },
+    async clear(sha) {
+      await store.pool.query("delete from core.update_refusals where workspace_id = $1 and manifest_sha256 = $2", [ws, sha]);
+    },
+    async latest() {
+      const { rows } = await store.pool.query("select release, manifest_sha256, kernel, manifest, reason, at from core.update_refusals where workspace_id = $1 and kernel is not null order by at desc limit 1", [ws]);
+      const r = rows[0];
+      if (!r) return undefined;
+      return { release: String(r.release), manifestSha256: String(r.manifest_sha256), kernel: String(r.kernel), ...(r.manifest ? { manifest: r.manifest as Record<string, unknown> } : {}), reason: String(r.reason), at: new Date(r.at) }; // as: jsonb is the manifest the updater verified, kept whole
     },
   };
 }
 
 type Deps = { store: Store; ws: WorkspaceId; models: Models; billing: Pick<Billing, "reserveKeyed" | "settleKeyed">; view: SettingsView; client: FullClient; now?(): Date };
 
-/** Starts the poll that delivers the updater's alerts and checks for updates; returns the loop (`updateNow`) and its stop. */
-export function startUpdates(d: Deps) {
+/** The loop's deps: the reviewer (a billed checker call), the owner notices and the durable refusals. */
+function loopDeps(d: Deps) {
   const prompts = loadPrompts(PROMPTS_DIR);
   // One id per process: a restart buys its own call rather than finding a reservation whose answer was lost. A refusal itself is
   // remembered by its owner notice.
@@ -84,7 +97,7 @@ export function startUpdates(d: Deps) {
     return turn.text;
   };
   const review = createUpdateReviewer({ instructions: prompts.reviewer.text, ask, diff: (t: UpdateTarget) => githubDiff(t) });
-  const loop = createUpdateLoop({
+  return {
     client: d.client,
     review,
     owner: ownerNotice(d.store, d.ws),
@@ -93,6 +106,33 @@ export function startUpdates(d: Deps) {
     autoUpdate: () => d.view.get(d.ws, "auto_update") !== false && d.view.get(d.ws, "auto_update") !== "off",
     timezone: () => String(d.view.get(d.ws, "timezone") ?? "UTC"),
     now: d.now ?? (() => new Date()),
-  });
+  };
+}
+
+/** Starts the poll that delivers the updater's alerts and checks for updates; returns the loop (`updateNow`, `retryRefused`) and its stop. */
+export function startUpdates(d: Deps) {
+  const loop = createUpdateLoop(loopDeps(d));
   return { loop, ...startUpdateLoop(loop) };
+}
+
+/**
+ * The owner's Retry on a refused update (Settings › Updates and the refusal's notice): re-runs the exact release and manifest
+ * the reviewer refused through the review again, as the owner's own request, whatever the hour and with auto-updates off.
+ */
+export function retryRefusedUpdate(d: Deps): () => Promise<string> {
+  return () => createUpdateLoop(loopDeps(d)).retryRefused();
+}
+
+/** The update loop's owner entry points for the Board: Update now, Retry, and the refusal Retry offers. */
+export function ownerUpdates(d: Deps): { updateNow(): Promise<string>; retryRefused(): Promise<string>; refused(): Promise<{ release: string; reason: string; at: Date } | undefined> } {
+  return {
+    updateNow: () => createUpdateLoop(loopDeps(d)).updateNow(),
+    retryRefused: retryRefusedUpdate(d),
+    refused: () => refusedUpdate(d),
+  };
+}
+
+/** The newest refused update, for the Settings page's Retry control: the release and why it was refused, or nothing. */
+export function refusedUpdate(d: Pick<Deps, "store" | "ws">): Promise<{ release: string; reason: string; at: Date } | undefined> {
+  return updateRefusals(d.store, d.ws).latest().then((r) => (r ? { release: r.release, reason: r.reason, at: r.at } : undefined));
 }
