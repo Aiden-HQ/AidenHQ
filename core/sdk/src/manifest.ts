@@ -478,7 +478,11 @@ const App = z
 
 // Keys a later phase owns: accepted typed-loose until its owner replaces each with a strict schema.
 const Later = z.union([z.record(z.string(), z.unknown()), z.array(z.unknown()), z.string(), z.number(), z.boolean()]).optional();
-const laterShape = { pages: Later, teammate: Later, subscribes: Later, summon: Later, provides: Later };
+const laterShape = { pages: Later, teammate: Later, subscribes: Later, summon: Later };
+// What a module answers for the kernel (product-only): `publish_facts` is the op `codehost:facts`, who owns a branch's open
+// PRs; `review_gate` is the op `review:gate`, code review's verdict on a PR's head; `fleet_ops` makes the module's one agent
+// the fleet's settler (the questions and failures nobody nearer answers, and the monitoring alerts).
+const Provides = z.array(z.enum(["publish_facts", "review_gate", "fleet_ops"])).min(1);
 // Keys the module ports (phase 3b) carry until their owners (the code host, the service placement, Flow) replace them.
 const portShape = { checks: Later, journeys: Later, codehost: Later, isolation: Later };
 const LATER_KEYS = Object.keys({ ...laterShape, ...portShape });
@@ -498,6 +502,7 @@ export const Manifest = z.strictObject({
   events: z.strictObject({ kinds: z.array(text) }).optional(),
   calls: Calls.optional(),
   migrations: z.boolean().optional(),
+  provides: Provides.optional(),
   // The cutover (phase 8): the legacy files this module's `legacy_import` op reads, relative to the legacy root.
   legacy_import: z.strictObject({ files: z.array(text).min(1) }).optional(),
   worker: z.strictObject({ entry: text }).optional(),

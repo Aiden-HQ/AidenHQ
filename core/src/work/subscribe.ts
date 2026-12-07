@@ -37,7 +37,8 @@ export const Effect = z.discriminatedUnion("kind", [
   // Without `task`, the standing task of the agent's event routine `routine` (`<module>.<routine>`), or of its one event
   // subscription when it names none.
   z.strictObject({ kind: z.literal("enqueue"), position, agent: z.string().min(1), task: TaskId.optional(), routine: z.string().min(1).optional(), body: z.unknown() }),
-  z.strictObject({ kind: z.literal("create_task"), position, agent: z.string().min(1), title: z.string().min(1).max(500), body: z.string().max(100_000).optional(), markers: z.array(z.string().min(1).max(500)).max(20).optional() }),
+  // `prefer: "fleet_ops"`: the agent of the module providing fleet_ops (the settler) while one is on, else `agent`.
+  z.strictObject({ kind: z.literal("create_task"), position, agent: z.string().min(1), prefer: z.literal("fleet_ops").optional(), title: z.string().min(1).max(500), body: z.string().max(100_000).optional(), markers: z.array(z.string().min(1).max(500)).max(20).optional() }),
   z.strictObject({ kind: z.literal("comment"), position, task: TaskId, body: z.string().min(1).max(100_000) }),
   // The owner's own reply from a source (a Slack tap), authored as the event's attested owner: refused unless that event
   // carries owner authority. With `wait`, it answers only that wait while the task still waits on it; without, it never
@@ -569,7 +570,8 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         break;
       }
       case "create_task": {
-        const agent = await agentByKey(w, e.agent);
+        const settler = e.prefer === "fleet_ops" ? (await w.tx.query("select id from core.agents where workspace_id = $1 and settler and enabled", [w.ws])).rows[0] : undefined;
+        const agent = settler ? AgentId.parse(settler.id) : await agentByKey(w, e.agent);
         if (!agent) {
           await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: no agent ${e.agent}`, position: BigInt(e.position) });
           break;

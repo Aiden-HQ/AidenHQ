@@ -13,14 +13,19 @@ const Row = z.object({
   parent_agent: AgentId.nullable(),
   parent_enabled: z.boolean().nullable(),
   settler: AgentId.nullable(),
+  chat: z.boolean(),
 });
 
-// Whoever asked for the task: the agent of an open parent that made it; the settler when that requester is gone; the
-// owner when the owner asked, or as the last resort.
+// Whoever asked for the task: the agent of an open parent that made it; the settler (the agent of the module providing
+// `fleet_ops`) when that requester is gone or nobody asked (a schedule's or the system's task); the owner when the owner or
+// a connector asked, on an agent's chat, and as the last resort. The settler's own tasks and those of the agent it reports
+// to (the one that brings the owner their calls) go to the owner.
 export async function requesterOf(w: W, task: TaskId): Promise<Route> {
   const { rows } = await w.tx.query(
     `select t.created_by, t.parent_id, p.status as parent_status, p.assignee_agent_id as parent_agent, a.enabled as parent_enabled,
-            (select id from core.agents where workspace_id = t.workspace_id and settler and enabled) as settler
+            (select id from core.agents where workspace_id = t.workspace_id and settler and enabled and id is distinct from t.assignee_agent_id
+              and reports_to is distinct from t.assignee_agent_id) as settler,
+            exists (select 1 from core.agents c where c.workspace_id = t.workspace_id and c.chat_task = t.id) as chat
      from core.tasks t
      left join core.tasks p on p.workspace_id = t.workspace_id and p.id = t.parent_id
      left join core.agents a on a.workspace_id = t.workspace_id and a.id = p.assignee_agent_id
@@ -28,11 +33,11 @@ export async function requesterOf(w: W, task: TaskId): Promise<Route> {
     [w.ws, task],
   );
   const r = Row.parse(rows[0]);
-  if (r.created_by.kind !== "agent") return { kind: "owner", fallthrough: false };
+  if (r.chat || r.created_by.kind === "user" || r.created_by.kind === "connector") return { kind: "owner", fallthrough: false };
   const parentLive = r.parent_status === "open" || r.parent_status === "waiting_owner";
-  if (r.parent_id && parentLive && r.parent_agent && r.parent_enabled) return { kind: "agent", agent: r.parent_agent, task: r.parent_id };
+  if (r.created_by.kind === "agent" && r.parent_id && parentLive && r.parent_agent && r.parent_enabled) return { kind: "agent", agent: r.parent_agent, task: r.parent_id };
   if (r.settler) return { kind: "settler", agent: r.settler };
-  return { kind: "owner", fallthrough: true };
+  return { kind: "owner", fallthrough: r.created_by.kind === "agent" };
 }
 
 // Tells the requester once per key: the requesting agent gets keyed input, the settler its own keyed task. The owner gets

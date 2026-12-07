@@ -166,6 +166,14 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
   }
   // An agent this revision no longer declares stops; it keeps its key, so no other module takes its history.
   await tx.query("update core.agents set enabled = false where workspace_id = $1 and module = $2 and not (key = any($3))", [ws, m.name, keys]);
+  // `provides: [fleet_ops]`: the module's one agent is the fleet's settler (work/requester.ts); one module provides it.
+  const settles = man.provides?.includes("fleet_ops") === true;
+  if (settles && keys.length !== 1) refuse(`provides fleet_ops makes the module's one agent the settler: module ${m.name} declares ${keys.length} agents`);
+  if (settles) {
+    const other = await tx.query("select key, module from core.agents where workspace_id = $1 and settler and enabled and module is distinct from $2", [ws, m.name]);
+    if (other.rows[0]) refuse(`fleet_ops is already provided by ${other.rows[0].module ? `module ${String(other.rows[0].module)}` : `agent ${String(other.rows[0].key)}`}: turn it off first`);
+  }
+  await tx.query("update core.agents set settler = (key = any($3)) where workspace_id = $1 and module = $2", [ws, m.name, settles ? keys : []]);
 
   // (3) Prompts, (4) labels, (5) contributions.
   await tx.query("delete from core.module_prompts where workspace_id = $1 and module = $2", [ws, m.name]);

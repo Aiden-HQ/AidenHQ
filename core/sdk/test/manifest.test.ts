@@ -131,7 +131,7 @@ describe("manifest", () => {
       ["returns: trusted", { connections: { demo: conn({ returns: "trusted" }) } }],
       ["channel", { connections: { demo: conn({ channel: { send: "post" } }) } }],
       ["attests: true", { connections: { demo: conn({ attests: true }) } }],
-      ["provides", { provides: { gate: {} } }],
+      ["provides", { provides: ["fleet_ops"] }],
       ["prompts", { prompts: [{ id: "p", text: "Be brief.", when: { fields: { module: "other" } } }] }],
       ["default_grants", { default_grants: [{ id: "g", tools: ["demo.list"] }] }],
     ];

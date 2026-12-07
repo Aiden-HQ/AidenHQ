@@ -91,6 +91,9 @@ const Expired = z.object({ expired: z.literal(true) }).strict();
 const SNAPSHOT = `select n.sender, n.authority, n.body, wi.to_rev from core.work_items wi
   join core.inputs n on n.workspace_id = wi.workspace_id and n.agent_id = wi.agent_id and n.task_id = wi.task_id and n.revision > wi.from_rev and n.revision <= wi.to_rev`;
 
+// The number people and the core tools name a task by: a question or failure input carries it beside the id.
+const numberOf = async (w: W, task: TaskId): Promise<number> => Number((await w.tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]?.number);
+
 // Every transaction that touches an attempt locks its task first, the order assign and close use, so they never deadlock.
 const lockTask = (tx: Tx, ref: { ws: string; task: string }) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [ref.ws, ref.task]);
 
@@ -127,7 +130,7 @@ export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed
   await emit(w, `attempt.${state}`, { actor, task: ref.task, body: { why }, sourceId: `attempt.${state}:${ref.attempt}:${ref.fence}` });
   if (before.rows[0]?.live_run === ref.attempt) {
     const item = z.string().parse((await w.tx.query("select work_item from core.attempts where workspace_id = $1 and id = $2", [w.ws, ref.attempt])).rows[0]?.work_item);
-    const body = { kind: "child.failed", child: ref.task, why };
+    const body = { kind: "child.failed", child: ref.task, number: await numberOf(w, ref.task), why };
     await tellRequester(w, ref.task, { key: `failed:${ref.attempt}`, item, title: "A delegated task failed", body, notice: { kind: "alert", text: `A task failed: ${String(why).slice(0, 1000)}` }, by: actor, authority: ref.authority, noticeDirectOwner: true });
   }
   // A5/P4 runs only after the engine's last retry, so the failure reply is posted once per failed attempt.
@@ -267,8 +270,14 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
           assign: async (name, task, to) =>
             void (await local(`assign:${name}`, async (w) => {
               const k = key(`assign:${name}`);
-              const mine = await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and (id = $3 or parent_id = $3)", [w.ws, task, i.task]);
-              if (!mine.rowCount) throw new Error("an attempt reassigns only its own task or a task under it");
+              // The settler (the agent of the module providing fleet_ops) moves any open agent task: it settles stuck work.
+              const mine = await w.tx.query(
+                `select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and (t.id = $3 or t.parent_id = $3
+                   or (t.status not in ('done', 'cancelled') and t.assignee_agent_id is not null and exists (select 1 from core.agents a where a.workspace_id = t.workspace_id and a.id = $4 and a.settler and a.enabled)))
+                 for no key update of t`,
+                [w.ws, task, i.task, i.agent],
+              );
+              if (!mine.rowCount) throw new Error("an attempt reassigns only its own task or a task under it, unless it is the settler's");
               if ((await claimEffect(w, k.key, k.item, "assign")).fresh) {
                 await assign(w, task, { to: { agent: to }, by: actor, authority: ref.authority });
                 await recordEffect(w, k.key, task);
@@ -337,7 +346,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
                 let rec: z.infer<typeof AskRecord>;
                 if (claim.fresh) {
                   const asked = await comment(w, i.task, { body: question, by: actor });
-                  const body = { kind: "child.needs", child: i.task, question };
+                  const body = { kind: "child.needs", child: i.task, number: await numberOf(w, i.task), question };
                   const requester = await tellRequester(w, i.task, { key: wait, item: i.item, title: `Answer a question: ${question.slice(0, 80)}`, body, notice: { kind: "decision", text: question.slice(0, 4000) }, by: actor, authority: ref.authority, noticeDirectOwner: false });
                   rec = { requester, expiresAt: new Date(w.now().getTime() + replyExpiryMs).toISOString() };
                   await recordEffect(w, k.key, asked, rec);

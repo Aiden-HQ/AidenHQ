@@ -68,6 +68,7 @@ agents:
         - ship_configure
       core?:
         - change_settings
+        - record_decision
     max_parallel: 2
     teammate:
       job: Chief of staff

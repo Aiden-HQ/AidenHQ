@@ -14,7 +14,7 @@ import { parse, type ParseTurn } from "./parse.ts";
 import type { Item, ToolView } from "./render.ts";
 import type { CodeSession } from "../sandbox/index.ts";
 import type { StreamBus } from "./stream.ts";
-import { billingPorts, refOf, runCore, sideCall, type BilledCall, type Status, type ToolEnv } from "./tools.ts";
+import { billingPorts, isLocalCore, refOf, runCore, sideCall, type BilledCall, type Status, type ToolEnv } from "./tools.ts";
 
 // The loop body: the work item's persisted context, then model turns and their tool calls until a final. Every model
 // call is a step (`m<i>`, `fix<k>`), every tool call too (`t<i>.<j>`), so a rerun replays them and buys nothing twice;
@@ -218,7 +218,7 @@ export function createBody(d: BodyDeps): AttemptBody {
               const name = `t${label.replace(/^m/, "")}.${j}`;
               let output: string;
               if (c.kind === "reject") output = `error: ${c.why}: ${c.detail}`;
-              else if (c.tool.connection === "core") {
+              else if (c.tool.connection === "core" && isLocalCore(c.tool.tool)) {
                 const r = await beating(a, d.heartbeatMs, d.log, () => runCore(env, name, c.tool.tool, c.args));
                 if (r.close) {
                   close = r.close;

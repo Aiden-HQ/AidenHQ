@@ -53,6 +53,8 @@ const INVENTORY: Record<string, Row> = {
   security: row("Task 8", "3b"),
   ci: row("Task 8", "3b"),
   monitoring: row("Task 8", "3b"),
+  // Reversed from retired by the owner (2026-12-07): the Steward stays an agent.
+  "fleet-steward": row("owner 2026-12-07", "3b"),
   "server-manager": row("Task 8", "3b"),
   "apps-platform": row("Task 9", "3b"),
   voice: row("Task 10", "3b"),
@@ -84,7 +86,6 @@ const INVENTORY: Record<string, Row> = {
   "engine-claude": row("phase 6", "owned:6"),
   dispatch: row("roadmap", "retired"),
   "chat-lane": row("roadmap", "retired"),
-  "fleet-steward": row("roadmap", "retired"),
   "owner-channel": row("roadmap", "retired"),
   "engine-opencode": row("owner decision 1", "retired"),
   sessions: row("owner decision 1", "retired"),
@@ -139,11 +140,13 @@ const LANDED = new Set<string>([
   "voice",
   // Task 11
   "library-hub",
+  // owner 2026-12-07
+  "fleet-steward",
 ]);
 const pending = (m: string): boolean => !LANDED.has(m);
 
 /** The phase 9 deletion list's module folders: every retired row is on it. */
-const PHASE_9_FOLDERS = new Set(["engine-opencode", "sessions", "dispatch", "chat-lane", "fleet-steward", "owner-channel", "warehouse"]);
+const PHASE_9_FOLDERS = new Set(["engine-opencode", "sessions", "dispatch", "chat-lane", "owner-channel", "warehouse"]);
 
 const product = join(import.meta.dir, "../../..");
 const folders = (dir: string): string[] =>
