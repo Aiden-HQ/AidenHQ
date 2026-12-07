@@ -310,12 +310,17 @@ test("aidenhq setup-link starts over for an owner who never enrolled, and leaves
 
 test("the key the owner pastes is checked and reported once saved; a recovery that pastes no key checks none", async () => {
   const kept: number[] = [];
-  w = await setup({ keyKept: async () => void kept.push(w?.puts.length ?? -1) });
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  w = await setup({ keyKept: async () => (kept.push(w?.puts.length ?? -1), held) });
   const token = await w.link();
   await w.account(token);
   const t = await w.totp(token);
+  // The answer and the session come while the model check is still pending.
   const done = await w.finish(token, await code(String(t.body.uri)));
   expect(done.status).toBe(200);
+  expect(done.cookie).toContain("better-auth.");
+  release();
   // The key was in the vault before it was checked (the check runs after the answer).
   await until("the key check runs", async () => (kept.length ? true : undefined));
   expect(kept).toEqual([1]);

@@ -629,7 +629,7 @@ function TodayCard({ today }: { today: NonNullable<Home["today"]> }) {
   return (
     <SectionCard title="Today" meta={`${today.events.length} event${today.events.length === 1 ? "" : "s"}`} flush>
       <DigestList
-        items={today.events.map((e) => ({ id: e.id, face: <span className="home-time">{e.all_day ? "All day" : timeIn(today.timezone, new Date(e.start))}</span>, text: e.title, ...(e.url ? { external: e.url } : {}), ...(e.prep ? { link: { label: "Prep ready", href: `#/t/${e.prep}` } } : {}) }))}
+        items={today.events.map((e) => ({ id: e.id, face: <span className="home-time">{e.all_day ? "All day" : timeIn(undefined, new Date(e.start))}</span>, text: e.title, ...(e.url ? { external: e.url } : {}), ...(e.prep ? { link: { label: "Prep ready", href: `#/t/${e.prep}` } } : {}) }))}
         limit={today.events.length}
       />
     </SectionCard>
