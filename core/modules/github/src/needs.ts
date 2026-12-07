@@ -60,9 +60,9 @@ const remember = (connection: string, v: unknown) => {
 
 /** Raises the need an answer names, or clears its organization's needs when the sign-in got through. Never fails the call it reports. */
 export async function noteAnswer(ctx: HostApi, path: string, r: Answer): Promise<void> {
-  const connection = ctx.call.bound?.connection;
-  if (!connection) return;
   try {
+    const connection = ctx.call.bound?.connection;
+    if (!connection) return;
     const need = needOf(path, r);
     if (need) {
       remember(connection, await ctx.host("connection.need", need));
