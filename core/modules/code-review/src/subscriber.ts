@@ -6,6 +6,7 @@ import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange
 import { label, readConfig, tierOf, type Combo, type TierCfg, type Entry, type Moment } from "./config.ts";
 import { capped } from "./rubric.ts";
 import { readSetting } from "./settings.ts";
+import { isCall, statusCall, type CallEffect } from "./status.ts";
 import { pushRounds, runId, type Tx } from "./state.ts";
 
 const AGENT = "reviewer-manager";
@@ -73,7 +74,7 @@ async function owed(tx: Tx, cfg: TierCfg, p: Pr, moment: Moment): Promise<{ comb
   return [...opening, ...push];
 }
 
-async function onEvent(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivered): Promise<Effect[]> {
+async function queue(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivered): Promise<Effect[]> {
   const p = prOf(e.body, e.kind);
   if (!p || !entry) return [];
   await tx.query(
@@ -109,16 +110,26 @@ async function onEvent(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delive
   return out;
 }
 
-const asEffect = (x: unknown): Effect[] =>
+const asEffect = (x: unknown): (Effect | CallEffect)[] =>
+  isCall(x) ? [x] : asWork(x);
+const asWork = (x: unknown): Effect[] =>
   isMap(x) && x.kind === "create_task" && typeof x.position === "string" && typeof x.agent === "string" && typeof x.title === "string" && typeof x.body === "string" && Array.isArray(x.markers)
     ? [{ position: x.position, kind: "create_task", agent: x.agent, title: x.title, body: x.body, markers: x.markers.filter((m): m is string => typeof m === "string") }]
     : [];
 
-export async function onPullRequest(input: unknown, ctx: HostApi): Promise<Effect[]> {
+/** The PR's rows, its owed reviews as work, and its head's status (pending while a review is to come). */
+async function onEvent(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivered): Promise<(Effect | CallEffect)[]> {
+  const work = await queue(ctx, tx, entry, e);
+  const p = prOf(e.body, e.kind);
+  const status = p?.open ? await statusCall(tx, entry, p, e.position) : [];
+  return [...work, ...status];
+}
+
+export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effect | CallEffect)[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered).filter((e) => KINDS.has(e.kind)) : [];
   const cfg = readConfig(await readSetting(ctx, "code_review"));
   return ctx.db.tx(async (tx) => {
-    const out: Effect[] = [];
+    const out: (Effect | CallEffect)[] = [];
     for (const e of events) {
       const prior = (await tx.query("select effects from deliveries where position = $1", [e.position])).rows[0];
       if (prior) {

@@ -64,7 +64,9 @@ connections:
         - github_decision_comment
         - github_repo_tree
         - github_repo_file
-      write: []
+      write:
+        # A commit status (code review's aidenhq/review): reversible, set again by the next verdict.
+        - github_commit_status
       destructive:
         - github_issue_comment
         - github_issue_create
@@ -151,6 +153,15 @@ connections:
           only: { body: [query, variables] }
           fixed:
             /query: "mutation($thread: ID!) { resolveReviewThread(input: { threadId: $thread }) { thread { id isResolved } } }"
+      github_commit_status:
+        none: sets a commit status (a state and a short description, no message to anyone)
+        verify:
+          format: json
+          routes:
+            - POST /repos/[^/]+/[^/]+/statuses/[0-9a-f]{40}
+          only: { body: [state, context, description] }
+          allowed:
+            /state: [pending, success, failure, error]
       github_rerun_failed:
         none: re-runs a failed CI job; it carries no text
         verify:

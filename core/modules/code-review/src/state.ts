@@ -98,3 +98,9 @@ export async function settlePost(tx: Tx, run: string, state: "posted" | "refused
   const r = await tx.query("update runs set posted = $2, why = coalesce($3, why) where id = $1 and status = 'done' and posted = 'pending'", [run, state, why?.slice(0, 500) ?? null]);
   if (!r.rowCount) throw new Error(`review run ${run} has no post waiting`);
 }
+
+/** The repo, PR number and head a run reviews (undefined for an unknown run). */
+export async function runHead(tx: Tx, run: string): Promise<(Ref & { head: string }) | undefined> {
+  const r = (await tx.query("select repo, number, head from runs where id = $1", [run])).rows[0];
+  return r ? { repo: text(r.repo), number: num(r.number), head: text(r.head) } : undefined;
+}

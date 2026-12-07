@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import type { HostWorld } from "../../../test/modhost-world.ts";
+import { until } from "../../../test/until.ts";
 import { reviewWorld, type ReviewWorld } from "./world.ts";
 
 let h: ReviewWorld | undefined;
@@ -33,7 +34,10 @@ let pos = 100;
 const event = (kind: string, head: string, over: Record<string, unknown> = {}) => ({
   position: String(pos++), kind, body: { resource: REPO, author: "dev", data: { number: 7, head, base_ref: "main", author_kind: "owner", draft: false, fork: false, ...over } },
 });
-const deliver = (x: HostWorld, ...events: ReturnType<typeof event>[]) => op(x, "subscriber:code-review.on_pull_request", { events }) as Promise<{ markers: string[]; title: string; agent: string }[]>;
+type Effects = { kind: string; markers: string[]; title: string; agent: string; tool: string; args: { sha: string; context: string; state: string; description: string } }[];
+const deliverAll = (x: HostWorld, ...events: ReturnType<typeof event>[]) => op(x, "subscriber:code-review.on_pull_request", { events }) as Promise<Effects>;
+// The work a delivery files; its head's status call is the other effect.
+const deliver = async (x: HostWorld, ...events: ReturnType<typeof event>[]) => (await deliverAll(x, ...events)).filter((e) => e.kind === "create_task");
 const gate = async (x: HostWorld, head: string) => (await tool(x, "code_review_gate", { repo: REPO, number: 7, head })) as { ok: { verdict: string; reasons: { code: string }[]; requires_review: boolean } };
 const finish = async (x: HostWorld, run: string, findings: unknown[]) => {
   await tool(x, "code_review_record", { run, result: { findings } });
@@ -126,4 +130,31 @@ test("the head's tier comes from the PR's changed files, and a refused read fail
   // The default rules make a change to .github/ sensitive: the sensitive tier's opening combo (Codex review, Sol) is queued.
   expect(await rows(h, `select tier from ${T}.prs`)).toEqual([{ tier: "sensitive" }]);
   expect(await rows(h, `select engine from ${T}.runs`)).toEqual([{ engine: "codex-native" }]);
+});
+
+test("each head's aidenhq/review status is set when its verdict changes, and only then", async () => {
+  h = await reviewWorld({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const opened = await deliverAll(h, event("pull_request.opened", A));
+  const run = opened.find((e) => e.kind === "create_task")!.markers[0]!.replace("review:", "");
+  // The head's review is queued: its status is pending, asked for once with the delivery.
+  const status = opened.filter((e) => e.kind === "call");
+  expect(status).toHaveLength(1);
+  expect(status[0]).toMatchObject({ tool: "github_commit_status", args: { sha: A, context: "aidenhq/review", state: "pending", description: "code review is running" } });
+  // A state change announces the head, and the module's own subscriber turns it into the next status (through the event log).
+  const last = async (state: string) => until(`status ${state}`, async () => (await rows(h!, `select state, description from ${T}.statuses`)).find((r) => r.state === state));
+  expect(await tool(h, "code_review_record", { run, result: { findings: [imp("f1")] } })).toMatchObject({ ok: { filed: 1 } });
+  expect(await tool(h, "code_review_posted", { run, state: "posted" })).toMatchObject({ ok: { state: "posted" } });
+  expect(await last("failure")).toEqual({ state: "failure", description: "1 important finding open" });
+  expect(await tool(h, "code_review_resolve", { repo: REPO, number: 7, id: "f1", word: "fixed", reason: "moved the check before the write" })).toEqual({ ok: { resolved: "f1" } });
+  expect(await last("success")).toEqual({ state: "success", description: "code review passed" });
+  // A tier no combo gates still answers the repo's required check: success, as not required.
+  await h.close();
+  const advisory = { repos: [{ repo: REPO, by_tier: { standard: { on_open: [{ engine: "codex", model: "m/x", effort: "low" }], on_push: [] } } }] };
+  h = await reviewWorld({ code_review: advisory }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  expect((await deliverAll(h, event("pull_request.opened", A))).filter((e) => e.kind === "call").map((e) => e.args.state)).toEqual(["success"]);
+  // A repo none of whose tiers has a mandatory combo is not gated: its heads carry no status.
+  await h.close();
+  const none = { repos: [{ repo: REPO, preset: "light", by_tier: { trivial: { on_open: [] }, standard: { on_open: [] }, sensitive: { on_open: [], on_push: [], push_rounds: 0 } } }] };
+  h = await reviewWorld({ code_review: none }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  expect((await deliverAll(h, event("pull_request.opened", A))).filter((e) => e.kind === "call")).toEqual([]);
 });

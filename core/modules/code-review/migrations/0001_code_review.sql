@@ -66,3 +66,12 @@ create table deliveries (
   position text primary key,
   effects jsonb not null
 );
+
+-- The last aidenhq/review status asked for on a head: a status is written only when the verdict changes.
+create table statuses (
+  repo text not null,
+  head text not null,
+  state text not null,
+  description text not null,
+  primary key (repo, head)
+);

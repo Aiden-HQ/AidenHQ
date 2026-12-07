@@ -61,9 +61,11 @@ const short = (sha: string) => sha.slice(0, 7);
 export function verdict(f: Facts): Verdict {
   const wait = (reasons: Reason[], requires_review = true): Verdict => ({ verdict: "wait", reasons, requires_review, ...(f.tier ? { tier: f.tier.name } : {}), open_important: f.open.length });
   if (!f.watched) return wait([{ code: "config", text: "this repo isn't watched by code review", unblock: "watch it in settings.code_review" }], false);
-  if (f.seen === undefined) return wait([{ code: "not_started", text: "code review hasn't seen this pull request yet", unblock: "it starts by itself within a minute or two" }]);
-  if (f.seen !== f.head) return wait([{ code: "moved", text: `code review sees the pull request at ${short(f.seen)}, not ${short(f.head)}: the newer head is being reviewed`, unblock: "it resumes by itself once the head is reviewed" }]);
-  if (!f.tier) return wait([{ code: "not_started", text: `classifying: the risk tier of ${short(f.head)} isn't read yet`, unblock: "it resumes by itself within a minute or two" }]);
+  // Until the head is seen and classified nothing is known of it: these answers carry no tier.
+  const bare = (r: Reason[]): Verdict => ({ verdict: "wait", reasons: r, requires_review: true, open_important: f.open.length });
+  if (f.seen === undefined) return bare([{ code: "not_started", text: "code review hasn't seen this pull request yet", unblock: "it starts by itself within a minute or two" }]);
+  if (f.seen !== f.head) return bare([{ code: "moved", text: `code review sees the pull request at ${short(f.seen)}, not ${short(f.head)}: the newer head is being reviewed`, unblock: "it resumes by itself once the head is reviewed" }]);
+  if (!f.tier) return bare([{ code: "not_started", text: `classifying: the risk tier of ${short(f.head)} isn't read yet`, unblock: "it resumes by itself within a minute or two" }]);
   const { cfg } = f.tier;
   const reasons: Reason[] = [];
   const findings = () => reasons.push({
@@ -90,4 +92,23 @@ export function verdict(f: Facts): Verdict {
   }
   if (f.open.length) findings();
   return reasons.length ? wait(reasons) : { verdict: "pass", reasons: [], requires_review: true, tier: f.tier.name, open_important: 0 };
+}
+
+/** The reasons that fail the head's status: each needs an action before it can merge. The others wait (pending). */
+const FAILING = new Set(["failed", "not_posted", "spend_limit", "not_reviewed"]);
+export type Status = { state: "pending" | "success" | "failure"; description: string };
+
+/**
+ * The head's `aidenhq/review` commit status, from its verdict: success once it passes, failure with what is open or what cannot
+ * run, pending while a review is still to come. Undefined while nothing is known (unwatched, not seen, tier unread): nothing is
+ * written for a head that is not final.
+ */
+export function statusOf(v: Verdict): Status | undefined {
+  if (v.verdict === "pass") return { state: "success", description: v.requires_review ? "code review passed" : "code review not required for this change" };
+  const codes = v.reasons.map((r) => r.code);
+  if (codes.some((c) => c === "config" || c === "moved") || (!v.tier && codes.includes("not_started"))) return undefined;
+  if (codes.includes("findings")) return { state: "failure", description: `${v.open_important} important finding${v.open_important === 1 ? "" : "s"} open` };
+  const failing = v.reasons.find((r) => FAILING.has(r.code));
+  if (failing) return { state: "failure", description: failing.text.slice(0, 140) };
+  return { state: "pending", description: "code review is running" };
 }

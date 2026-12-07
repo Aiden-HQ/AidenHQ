@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readConfig, PRESETS } from "../src/config.ts";
 import { answerOf, wordOf } from "../src/findings.ts";
-import { verdict, type Facts, type Run } from "../src/rubric.ts";
+import { statusOf, verdict, type Facts, type Run } from "../src/rubric.ts";
 
 const HEAD = "a".repeat(40);
 const entry = readConfig({ repos: [{ repo: "acme/app" }] }).repos[0]!;
@@ -72,4 +72,18 @@ test("an answer needs a word and a reason that says something", () => {
   expect(answerOf("looks fixed to me")).toBeUndefined();
   expect(answerOf("<!-- aidenhq-review --> fixed: our own post")).toBeUndefined();
   expect(wordOf("WONT FIX")).toBe("won't fix");
+});
+
+test("the commit status says pass, what is open, what cannot run, or that a review is to come", () => {
+  const of = (f: Facts) => statusOf(verdict(f));
+  expect(of(facts())).toEqual({ state: "success", description: "code review passed" });
+  expect(of(facts({ tier: { name: "skip", cfg: entry.tiers.skip }, runs: [] }))).toEqual({ state: "success", description: "code review not required for this change" });
+  expect(of(facts({ open: [{ id: "f", title: "bug", path: "a.ts", line: 1 }, { id: "g", title: "bug", path: "a.ts", line: 2 }] }))).toEqual({ state: "failure", description: "2 important findings open" });
+  expect(of(facts({ runs: [run({ status: "failed", posted: null, why: "no finder finished" })] }))).toMatchObject({ state: "failure", description: expect.stringContaining("failed past its retries") });
+  expect(of(facts({ runs: [run({ status: "running", posted: null })] }))).toEqual({ state: "pending", description: "code review is running" });
+  // Nothing is known about an unwatched repo, a head the module has not seen, a moved head or a tier still being read.
+  expect(of(facts({ watched: false }))).toBeUndefined();
+  expect(of(facts({ seen: undefined }))).toBeUndefined();
+  expect(of(facts({ seen: "b".repeat(40) }))).toBeUndefined();
+  expect(of(facts({ tier: undefined }))).toBeUndefined();
 });

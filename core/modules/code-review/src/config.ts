@@ -80,6 +80,8 @@ export const tierOf = (e: Entry, name: string): { name: Tier; cfg: TierCfg } | u
   const t = TIERS.find((x) => x === name);
   return t ? { name: t, cfg: e.tiers[t] } : undefined;
 };
+/** Whether any tier of the repo has a mandatory combo: the repo's merges wait on code review, so its heads carry the status. */
+export const gatesAny = (e: Entry) => TIERS.some((t) => gated(e.tiers[t]));
 export const label = (c: Pick<Combo, "engine" | "model" | "effort">) => `${c.engine} · ${c.model} · ${c.effort}`;
 export const sameCombo = (a: Pick<Combo, "engine" | "model" | "effort">, b: Pick<Combo, "engine" | "model" | "effort">) => a.engine === b.engine && a.model === b.model && a.effort === b.effort;
 

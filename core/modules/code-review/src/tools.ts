@@ -5,7 +5,8 @@ import { ENGINES, readConfig, type Entry } from "./config.ts";
 import { answer, dismiss, FINDING_ID, SLUG } from "./findings.ts";
 import { verdict } from "./rubric.ts";
 import { readSetting } from "./settings.ts";
-import { factsFor, failRun, recordReview, settlePost } from "./state.ts";
+import { announce, headOf } from "./status.ts";
+import { factsFor, failRun, recordReview, runHead, settlePost } from "./state.ts";
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const text = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -53,21 +54,37 @@ export const codeReviewRecord = async (a: unknown, ctx: HostApi) => {
   const run = isMap(a) ? text(a.run) : "";
   if (!run) throw new Error("give the run id");
   const failed = isMap(a) && typeof a.failed === "string" ? a.failed : undefined;
-  if (failed !== undefined) return ctx.db.tx(async (tx) => (await failRun(tx, run, failed), { failed: run }));
-  return ctx.db.tx((tx) => recordReview(tx, run, isMap(a) ? a.result : undefined));
+  const out = failed !== undefined ? await ctx.db.tx(async (tx) => (await failRun(tx, run, failed), { failed: run })) : await ctx.db.tx((tx) => recordReview(tx, run, isMap(a) ? a.result : undefined));
+  await changed(ctx, run, failed !== undefined ? "failed" : "done");
+  return out;
 };
+
+/** A run's state changed: its head's status may too. */
+async function changed(ctx: HostApi, run: string, change: string): Promise<void> {
+  const at = await ctx.db.tx((tx) => runHead(tx, run));
+  if (at && at.number > 0) await announce(ctx, at, `${run}:${change}`);
+}
 
 export const codeReviewPosted = async (a: unknown, ctx: HostApi) => {
   const run = isMap(a) ? text(a.run) : "";
   const state = isMap(a) && a.state === "refused" ? "refused" : "posted";
-  return ctx.db.tx(async (tx) => (await settlePost(tx, run, state, isMap(a) ? text(a.why) || undefined : undefined), { run, state }));
+  const out = await ctx.db.tx(async (tx) => (await settlePost(tx, run, state, isMap(a) ? text(a.why) || undefined : undefined), { run, state }));
+  await changed(ctx, run, state);
+  return out;
 };
+
+/** A finding's outcome changed: the PR's current head's status may too. */
+async function answered(ctx: HostApi, at: { repo: string; number: number; id: string }): Promise<void> {
+  const head = await ctx.db.tx((tx) => headOf(tx, at));
+  if (head) await announce(ctx, { repo: at.repo, number: at.number, head }, `finding:${at.id}`);
+}
 
 /** An agent's answer to an open finding, stored with no GitHub write. */
 export const codeReviewResolve = async (a: unknown, ctx: HostApi) => {
   const at = { ...ref(a), id: findingId(a) };
   const ok = await ctx.db.tx((tx) => answer(tx, at, { word: isMap(a) ? text(a.word) : "", reason: isMap(a) ? text(a.reason) : "" }, by(ctx)));
   if (!ok) throw new Error(`finding ${at.id} isn't open on ${at.repo}#${at.number}`);
+  await answered(ctx, at);
   return { resolved: at.id };
 };
 
@@ -75,5 +92,6 @@ export const codeReviewDismiss = async (a: unknown, ctx: HostApi) => {
   const at = { ...ref(a), id: findingId(a) };
   const ok = await ctx.db.tx((tx) => dismiss(tx, at, isMap(a) ? text(a.reason) : "", by(ctx)));
   if (!ok) throw new Error(`finding ${at.id} isn't open on ${at.repo}#${at.number}`);
+  await answered(ctx, at);
   return { dismissed: at.id };
 };

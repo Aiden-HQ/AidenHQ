@@ -67,8 +67,17 @@ worker:
 # The subscriber reads a PR's changed files as the PR reviewer, to classify the head's tier.
 calls:
   as: reviewer-manager
-  github: [github_pr_files]
+  github: [github_pr_files, github_commit_status]
+# The module's own event: a head's verdict may have changed, so its aidenhq/review commit status is set again (src/status.ts).
+events:
+  kinds:
+    - code_review.head_changed
 subscribes:
+  code_review:
+    handler: on_head_changed
+    filter:
+      kind:
+        - code_review.head_changed
   github:
     handler: on_pull_request
     filter:
@@ -163,6 +172,7 @@ agents:
         - code_review_audit
       github:
         - github_pr_files
+        - github_commit_status
         - github_pr_threads
         - github_pr_review
         - github_issue_comment
