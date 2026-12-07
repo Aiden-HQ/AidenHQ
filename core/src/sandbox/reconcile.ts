@@ -320,7 +320,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
         [r.workspace_id, r.id, r.gen, JSON.stringify(result), why, receipt ? JSON.stringify(receipt) : null],
       );
       const plan = r.kind === "session" && r.provider === "claude" ? SessionResult.safeParse(result).data : undefined;
-      if (r.envelope && plan?.costUsd) await recordPlanCost(tx, { ws: r.workspace_id, id: r.envelope }, plan.costUsd, SessionSpec.safeParse(r.spec).data?.model ?? "claude");
+      if (r.envelope && plan?.costUsd) await recordPlanCost(tx, { ws: r.workspace_id, id: r.envelope }, await planCost(tx, r, plan.costUsd), SessionSpec.safeParse(r.spec).data?.model ?? "claude");
       if (r.envelope) await closeEnvelope(tx, { ws: r.workspace_id, id: r.envelope }, d.trueUp ? { trueUp: d.trueUp } : {});
       if (r.kind === "build") {
         // The repo image is ready only when the launcher loaded and tagged it; anything else is failed, with why.
@@ -342,10 +342,21 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       return true;
     });
     // Claude Code's own error text for a refused login (models' `claudeErrorKind`), on a plan session.
-    const error = SessionResult.safeParse(result).data?.harnessError;
+    const ended = SessionResult.safeParse(result).data;
+    const error = ended?.exit === "harness_failed" ? ended.harnessError : undefined;
     if (moved && r.kind === "session" && r.provider === "claude" && error && claudeErrorKind(error) === "auth") {
       await d.planSignedOut?.(r.workspace_id, r.queued_at.getTime()).catch((e: unknown) => console.error("sandbox: recording the Claude sign-out failed", e instanceof Error ? e.message : e));
     }
+  }
+
+  // What a plan run cost beyond what was already billed. Claude Code reports a resumed conversation's running total, so a
+  // continuation's earlier session's reported total comes off; a box can't claim more than the budget it was given.
+  async function planCost(tx: Tx, r: Row, total: number): Promise<number> {
+    const spec = SessionSpec.safeParse(r.spec).data;
+    const from = spec?.resumeFrom && spec.resumeFrom.sandbox !== r.id ? spec.resumeFrom.sandbox : undefined;
+    const prev = from ? (await tx.query("select result from core.sandboxes where workspace_id = $1 and id = $2", [r.workspace_id, from])).rows[0]?.result : undefined;
+    const before = SessionResult.safeParse(prev).data?.costUsd ?? 0;
+    return Math.min(Math.max(0, total - before), spec?.plan?.budgetUsd ?? 0);
   }
 
   // Only a run the launcher saw end has a receipt; a lost run, or one the kernel stopped before it ended, has none (a fail

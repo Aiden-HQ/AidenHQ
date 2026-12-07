@@ -1,9 +1,10 @@
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SessionSpec } from "../../launcher/protocol.ts";
 import { claude, claudeArgv, claudeEnv } from "../../image/runner/harness-claude.ts";
+import { loadSession, redact } from "../../image/runner/harness.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "claude-harness-"));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
@@ -97,4 +98,17 @@ for (const l of [{ type: "system", subtype: "init", session_id: "s1" }, { type: 
   const got = JSON.parse(readFileSync(report, "utf8"));
   expect(got).toMatchObject({ config: login, base: null });
   expect(got.argv.join(" ")).toContain("--max-budget-usd 5");
+});
+
+test("a restored session id is read only from a small regular file, and the runner's text never keeps an OAuth token", () => {
+  const dir = join(tmp, "resume");
+  mkdirSync(dir);
+  const secret = join(tmp, "creds.json");
+  writeFileSync(secret, "sk-ant-oat01-secret");
+  symlinkSync(secret, join(dir, "aidenhq-session"));
+  expect(loadSession(dir)).toBeNull();
+  rmSync(join(dir, "aidenhq-session"));
+  writeFileSync(join(dir, "aidenhq-session"), "3f2c1a9e-0b1d-4c5e-9f00-123456789abc\n");
+  expect(loadSession(dir)).toBe("3f2c1a9e-0b1d-4c5e-9f00-123456789abc");
+  expect(redact('{"accessToken":"sk-ant-oat01-AbC_d-9","refreshToken":"sk-ant-ort01-xYz"}')).toBe('{"accessToken":"[redacted]","refreshToken":"[redacted]"}');
 });

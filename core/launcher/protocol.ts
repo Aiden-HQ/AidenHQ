@@ -77,6 +77,7 @@ export const SessionSpec = z
     plan: z.object({ budgetUsd: z.number().positive() }).strict().optional(),
   })
   .strict()
+  .refine((s) => !s.plan || s.harness === "claude", { message: "only a Claude Code session runs on the Claude plan", path: ["plan"] })
   .refine((s) => [...s.declared].sort().join() === declaredEvidence(s.computer).sort().join(), {
     message: "declared must be every evidence name computer.yaml declares",
     path: ["declared"],

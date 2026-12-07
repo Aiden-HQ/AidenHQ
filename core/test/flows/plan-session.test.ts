@@ -143,3 +143,35 @@ test("a plan session isn't continued once the owner turns the plan off", async (
   expect(got[0]).toMatchObject({ kind: "refused", code: "provider_changed" });
   expect(await x.q("select 1 from core.sandboxes where task_id = $1", [r.task_id])).toHaveLength(1);
 });
+
+test("a continuation bills only what its resumed conversation added, within the session's budget", async () => {
+  const { x, results, provider, launch } = await setup();
+  await provider("claude");
+  const row = await launch("eng");
+  const [r] = await x.q("select agent_id, task_id, wait from core.sandboxes where id = $1", [row.id]);
+  // The first box ends having reported $1.00 and saved checkpoint 2.
+  results.set(row.id, { ...failed("You've hit your session limit", 1), exit: "stopped", checkpoint: 2 });
+  await until("the first session collected", async () => (await x.q("select state from core.sandboxes where id = $1", [row.id]))[0]?.state === "collected" || undefined, 30_000);
+  await x.settled(r.task_id);
+  expect((await x.q("select cost_usd::float8 as cost from core.spend where parent_id = $1", [row.envelope])).map((s) => s.cost)).toEqual([1]);
+  x.bodies.set(r.agent_id, async (c: AttemptCtx) => {
+    await x.core.sandbox?.code?.run(c, "again", { repo: "local/demo", branch: "agent/t/eng", prompt: "p", continue: row.id });
+    return {};
+  });
+  await x.tx((t) => comment(t, r.task_id, { body: "go on", by: x.owner }));
+  const next = await until("the continuation's row", async () => (await x.q("select id, spec, envelope::text as envelope from core.sandboxes where task_id = $1 and id <> $2", [r.task_id, row.id]))[0]);
+  expect(next.spec.resumeFrom).toEqual({ sandbox: row.id, checkpoint: 2 });
+  // Claude Code reports the resumed conversation's running total: $1.60, of which $0.60 is new.
+  results.set(next.id, { ...failed("You've hit your session limit", 1.6), exit: "stopped", checkpoint: 3 });
+  await until("the continuation billed", async () => (await x.q("select cost_usd::float8 as cost from core.spend where parent_id = $1", [next.envelope]))[0]);
+  expect((await x.q("select cost_usd::float8 as cost from core.spend where parent_id = $1", [next.envelope])).map((s) => Math.round(s.cost * 100) / 100)).toEqual([0.6]);
+});
+
+test("a box can't bill a plan session past its budget", async () => {
+  const { x, results, provider, launch } = await setup();
+  await provider("claude");
+  const row = await launch("eng");
+  results.set(row.id, failed("You've hit your session limit", 900));
+  await until("the session billed", async () => (await x.q("select cost_usd::float8 as cost from core.spend where parent_id = $1", [row.envelope]))[0]);
+  expect((await x.q("select cost_usd::float8 as cost from core.spend where parent_id = $1", [row.envelope])).map((s) => s.cost)).toEqual([5]);
+});

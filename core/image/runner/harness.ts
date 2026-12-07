@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SessionSpec } from "../../launcher/protocol.ts";
 import { killGroup } from "./proc.ts";
@@ -22,7 +22,21 @@ export type Harness = { name: "codex" | "claude"; run(spec: SessionSpec, o: Harn
 // An adapter writes the session id here the moment it knows it, so it travels in the checkpoint's harness.tar.
 const SESSION_FILE = "aidenhq-session";
 export const saveSession = (stateDir: string, id: string) => writeFileSync(join(stateDir, SESSION_FILE), id);
-export const loadSession = (stateDir: string): string | null => (existsSync(join(stateDir, SESSION_FILE)) ? readFileSync(join(stateDir, SESSION_FILE), "utf8").trim() || null : null);
+// Restored from a checkpoint the box wrote: only a small regular file (never a link, which on the plan could reach the login)
+// holding a session id.
+const SESSION_ID = /^[A-Za-z0-9._:-]{1,200}$/;
+export function loadSession(stateDir: string): string | null {
+  const f = join(stateDir, SESSION_FILE);
+  const st = existsSync(f) ? lstatSync(f) : undefined;
+  if (!st?.isFile() || st.size > 1024) return null;
+  const id = readFileSync(f, "utf8").trim();
+  return SESSION_ID.test(id) ? id : null;
+}
+
+// Anthropic's OAuth access and refresh tokens: a plan session's login is in reach of its shell, so any text the runner keeps
+// (logs, progress, the result) has them taken out.
+const OAUTH_TOKEN = /sk-ant-o[a-z]t\d{2}-[A-Za-z0-9_-]+/g;
+export const redact = (s: string) => s.replace(OAUTH_TOKEN, "[redacted]");
 
 export const isHarness = (x: unknown): x is Harness => typeof x === "object" && x !== null && "run" in x && typeof x.run === "function" && "name" in x;
 

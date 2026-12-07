@@ -8,7 +8,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { SessionResult, SessionSpec, setupDecl } from "../../launcher/protocol.ts";
 import { checkpointer, restore } from "./checkpoint.ts";
 import { gatherEvidence } from "./evidence.ts";
-import { CONTINUE, installSkills, isHarness, loadSession, runHarness, type Harness, type HarnessResult } from "./harness.ts";
+import { CONTINUE, installSkills, isHarness, loadSession, redact, runHarness, type Harness, type HarnessResult } from "./harness.ts";
 import { claude } from "./harness-claude.ts";
 import { codex } from "./harness-codex.ts";
 import { ensureIdentity, seedHome } from "./home.ts";
@@ -43,12 +43,12 @@ async function loadHarness(spec: SessionSpec, module: string | undefined): Promi
   throw new Failed(`${module} does not default-export a harness`);
 }
 
-const progress = (line: string) => appendFileSync(join(OUT, "progress.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), line })}\n`);
-const bash = (cmd: string, o: { cwd: string; log: string; timeoutMs?: number }) => run(["bash", "-lc", cmd], { cwd: o.cwd, onData: (s) => appendFileSync(join(OUT, o.log), s), ...(o.timeoutMs === undefined ? {} : { timeoutMs: o.timeoutMs }) });
+const progress = (line: string) => appendFileSync(join(OUT, "progress.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), line: redact(line) })}\n`);
+const bash = (cmd: string, o: { cwd: string; log: string; timeoutMs?: number }) => run(["bash", "-lc", cmd], { cwd: o.cwd, onData: (s) => appendFileSync(join(OUT, o.log), redact(s)), ...(o.timeoutMs === undefined ? {} : { timeoutMs: o.timeoutMs }) });
 
 function writeResult(r: SessionResult) {
   const file = join(OUT, "result.json");
-  writeFileSync(`${file}.tmp`, JSON.stringify(SessionResult.parse(r)));
+  writeFileSync(`${file}.tmp`, redact(JSON.stringify(SessionResult.parse(r))));
   renameSync(`${file}.tmp`, file);
 }
 
@@ -215,7 +215,7 @@ async function main() {
     const logFile = join(OUT, "harness.log");
     harness = await runHarness(await loadHarness(spec, env.AIDENHQ_HARNESS_MODULE), spec, {
       workdir: REPO, stateDir: STATE, resume, prompt, deadline: new Date(deadline.getTime() - margin), token, abort: abort.signal, progress,
-      log: (chunk) => appendFileSync(logFile, chunk),
+      log: (chunk) => appendFileSync(logFile, redact(chunk)),
     });
   } catch (e) {
     why = e instanceof Error ? e.message : String(e);
