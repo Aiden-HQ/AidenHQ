@@ -1,5 +1,5 @@
 // The device cache (web/src/cache.ts) never paints an entry an older board wrote: the Tasks page reads cards with a `lane`,
-// which a schema-2 `board` entry lacks.
+// which an older `board` entry lacks, so the stored blob carries the schema and the account.
 import { afterEach, expect, it } from "bun:test";
 import { adoptStoredAccount, clearCache, peek } from "../src/cache";
 
@@ -8,11 +8,25 @@ afterEach(() => {
   localStorage.clear();
 });
 
-it("drops a board entry written in the old shape and keeps one in the current shape", () => {
+const stored = (buster: string) =>
+  JSON.stringify({
+    timestamp: 1,
+    buster,
+    clientState: {
+      mutations: [],
+      queries: [{ queryKey: ["home"], queryHash: '["home"]', state: { data: { ok: true }, dataUpdateCount: 1, dataUpdatedAt: 1, error: null, errorUpdateCount: 0, errorUpdatedAt: 0, fetchFailureCount: 0, fetchFailureReason: null, fetchMeta: null, isInvalidated: false, status: "success", fetchStatus: "idle" } }],
+    },
+  });
+
+it("drops entries written in an old shape or for another account, and keeps the current one", () => {
   localStorage.setItem("aidenhq.cache.account", "u1");
-  localStorage.setItem("aidenhq.cache.board", JSON.stringify({ account: "u1", at: 1, data: { work: [{ id: "t1" }] }, schema: 2 }));
-  localStorage.setItem("aidenhq.cache.home", JSON.stringify({ account: "u1", at: 1, data: { ok: true }, schema: 3 }));
+  localStorage.setItem("aidenhq.cache.data", stored("3:u1"));
   adoptStoredAccount();
-  expect(peek("board")).toBeUndefined();
+  expect(peek("home")).toBeUndefined();
+  localStorage.setItem("aidenhq.cache.data", stored("4:u2"));
+  adoptStoredAccount();
+  expect(peek("home")).toBeUndefined();
+  localStorage.setItem("aidenhq.cache.data", stored("4:u1"));
+  adoptStoredAccount();
   expect(peek("home")?.data).toEqual({ ok: true });
 });

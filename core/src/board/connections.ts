@@ -16,7 +16,7 @@ import { NoInput, route, type Ctx, type Route } from "./route.ts";
 export const PROVIDER_CONNECTIONS: readonly ProviderId[] = ["openrouter", "chatgpt", "claude"];
 const isProvider = (id: string): id is ProviderId => PROVIDER_CONNECTIONS.some((p) => p === id);
 
-export type SigninRoute = { via: "callback" | "loopback" | "none"; origin?: string; why: string };
+type SigninRoute = { via: "callback" | "loopback" | "none"; origin?: string; why: string };
 /** A module's declared sign-in, as phase 3a's registry holds it, with its `Route` for the current exposure. */
 /** `groups`: the optional scope groups a Connect may ask for besides the always-asked scopes (`on`: the picker starts it ticked). */
 export type ScopeGroup = { id: string; label: string; scopes: string[]; on: boolean };
@@ -45,7 +45,7 @@ export type ConnectionDecl = {
 import type { Organisation } from "../settings/index.ts";
 export type { Organisation };
 /** Phase 3a's registry as the Connections door reads it: each connection's declaration, and the organisations' shared apps. */
-export type ConnectionsPort = { decls(ws: WorkspaceId): ConnectionDecl[]; organisations?(ws: WorkspaceId): Organisation[] };
+type ConnectionsPort = { decls(ws: WorkspaceId): ConnectionDecl[]; organisations?(ws: WorkspaceId): Organisation[] };
 /** Setup flows through 3a's `Workers.invoke(setup:<flow>.<step>)`. */
 export type SetupPort = {
   flows(ws: WorkspaceId, module: string): z.infer<typeof ConnectionSetupFlows>["flows"] | undefined;
@@ -54,7 +54,7 @@ export type SetupPort = {
 };
 /** A module's declared secret, written through 3a's credential store; a stored value is never read back. */
 /** An empty `value` clears the secret. */
-export type SecretSavePort = {
+type SecretSavePort = {
   save(ws: WorkspaceId, module: string, secret: string, value: string): Promise<{ ok: true } | Refusal>;
 };
 export type ProviderSignin = {
@@ -197,7 +197,7 @@ export async function setupGuide(
   return { module, ...(redirect ? { redirect } : {}), flows: f.map((w) => ({ ...w, steps: w.steps.map((x) => (x.text ? { ...x, text: fill(x.text) } : x)) })) };
 }
 
-export type ConnectionDeps = {
+type ConnectionDeps = {
   store: Store;
   settings: Pick<Settings, "read" | "checkSecret" | "ownerSave">;
   /** 3a's sign-in for the module host's workspace; absent (no module host), a module connection refuses `not_wired`. */

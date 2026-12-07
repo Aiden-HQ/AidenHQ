@@ -9,7 +9,7 @@ import { HostRefused, type HostFn, type LiveCall } from "./workers.ts";
 // from their own account (Telegram's `/start <code>`), and the connection's module redeems it with the identity that sent
 // it. The kernel keeps the owner's identity per connection; the module reads it to say which messages are the owner's.
 
-export const PAIR_CODE_MS = 15 * 60_000;
+const PAIR_CODE_MS = 15 * 60_000;
 const hash = (code: string) => createHash("sha256").update(code).digest("hex");
 
 export type Pairing = {
