@@ -340,24 +340,24 @@ test("runner counts with no ci_runners setting in the new core are listed, never
 });
 
 test("the instance repo, the product repo and the agents org carry from legacy's .env and instance.yaml, and the kernel's computers read them as settings", async () => {
-  const x = await open({ env: "AIDENHQ_INSTANCE_REPO=aidenhq-alpha/aidenhq-instance\nAIDENHQ_PRODUCT_REPO=Aiden-HQ/AidenHQ\n", modulesFacts: [moduleFacts("github", { settings: { github_fleet_org: { title: "Fleet org", default: "" }, github_product_repo: { title: "Product repo" } } })], instance: "settings:\n  github_fleet_org: aidenhq-alpha\n" });
+  const x = await open({ env: "AIDENHQ_INSTANCE_REPO=acme-agents/instance\nAIDENHQ_PRODUCT_REPO=acme/product\n", modulesFacts: [moduleFacts("github", { settings: { github_fleet_org: { title: "Fleet org", default: "" }, github_product_repo: { title: "Product repo" } } })], instance: "settings:\n  github_fleet_org: acme-agents\n" });
   const report = await x.run();
-  expect(await x.w.value("instance_repo")).toBe("aidenhq-alpha/aidenhq-instance");
-  expect(await x.w.value("github_product_repo")).toBe("Aiden-HQ/AidenHQ");
+  expect(await x.w.value("instance_repo")).toBe("acme-agents/instance");
+  expect(await x.w.value("github_product_repo")).toBe("acme/product");
   const get = (k: string) => x.w.core.view.get(x.w.ws, k);
-  await until("the view holds the carried repos", async () => get("instance_repo") === "aidenhq-alpha/aidenhq-instance" && get("github_product_repo") === "Aiden-HQ/AidenHQ" && get("github_fleet_org") === "aidenhq-alpha");
+  await until("the view holds the carried repos", async () => get("instance_repo") === "acme-agents/instance" && get("github_product_repo") === "acme/product" && get("github_fleet_org") === "acme-agents");
   // What runKernel hands the computers: the pin, the push scope and the module proposals all call the same `instanceRepo`.
   const dir = mkdtempSync(join(tmpdir(), "cutover-repos-"));
   const sb = computersOpts({ AIDENHQ_COMPUTER_IMAGE: "img", AIDENHQ_LAUNCHER_URL: "http://127.0.0.1:1", AIDENHQ_LAUNCHER_BOX_URL: "http://10.231.10.1:8200", AIDENHQ_LAUNCHER_KEY_FILE: join(dir, "key") }, { vault: fileVault(join(dir, "vault")), models: { catalog: () => "cold" } as never, dataDir: dir, ...repoSettings(get) });
-  expect(sb?.publish?.instanceRepo()).toBe("aidenhq-alpha/aidenhq-instance");
-  expect(sb?.publish?.productRepo()).toBe("Aiden-HQ/AidenHQ");
-  expect(sb?.scope.agentsOrgs()).toEqual(["aidenhq-alpha"]);
-  expect([sb?.scope.listed("aidenhq-alpha/aidenhq-instance"), sb?.scope.listed("aidenhq-alpha/app")]).toEqual([false, true]);
+  expect(sb?.publish?.instanceRepo()).toBe("acme-agents/instance");
+  expect(sb?.publish?.productRepo()).toBe("acme/product");
+  expect(sb?.scope.agentsOrgs()).toEqual(["acme-agents"]);
+  expect([sb?.scope.listed("acme-agents/instance"), sb?.scope.listed("acme-agents/app")]).toEqual([false, true]);
   expect(report.listed.filter((l) => ["instance_repo", "github_product_repo", "github_fleet_org"].includes(l.ref))).toEqual([]);
 });
 
 test("instance.yaml's product_repo wins over .env's, and a repo name the setting refuses is listed, not carried", async () => {
-  const x = await open({ env: "AIDENHQ_INSTANCE_REPO=not a repo\nAIDENHQ_PRODUCT_REPO=Aiden-HQ/Env\n", modulesFacts: [moduleFacts("github", { settings: { github_product_repo: { title: "Product repo" } } })], instance: "settings:\n  product_repo: acme/product\n" });
+  const x = await open({ env: "AIDENHQ_INSTANCE_REPO=not a repo\nAIDENHQ_PRODUCT_REPO=acme/env\n", modulesFacts: [moduleFacts("github", { settings: { github_product_repo: { title: "Product repo" } } })], instance: "settings:\n  product_repo: acme/product\n" });
   const report = await x.run();
   expect(await x.w.value("github_product_repo")).toBe("acme/product");
   expect(await x.w.value("instance_repo")).toBe("");
