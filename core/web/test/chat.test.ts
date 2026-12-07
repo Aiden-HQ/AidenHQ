@@ -1,11 +1,11 @@
-// The chat on the Board contract (web/src/ChatPane.tsx, AskAiden.tsx): one continuous chat per agent on its chat task,
+// The chat on the Board contract (web/src/ChatPane.tsx, AskAiden.tsx): an agent's chats, each a task, the channel chat first,
 // live reply text from the task's stream replaced by the journaled comment, @teammate hand-offs, someone else's words
-// fenced, and earlier chats read only.
+// fenced, and the chat list with New chat, Settle and Bring back.
 import { afterEach, describe, expect, it } from "bun:test";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { openAsk, resetAskForTest } from "../src/AskAiden";
-import { EarlierChat } from "../src/ChatPane";
+import { Conversation } from "../src/ChatPane";
 import { clearCache } from "../src/cache";
 import { resetEventsForTest } from "../src/events";
 import { answer, home, key, mountApp, settle, unmountApp } from "./app-fixture";
@@ -22,6 +22,8 @@ const thread = (o: Record<string, unknown> = {}) => ({
   comments: [], files: [], parentRef: null, children: [], waiting: null, decisions: [], attempts: [], mergedInto: null, ...o,
 });
 const agent = (key: string, name: string) => ({ id: `id-${key}`, key, name, model: "m", reportsTo: null, state: "idle", running: 0, queued: 0, workingSince: null, maxParallel: 1, schedules: [], lastRunAt: null, lastRunStatus: null, hasChat: true });
+const chatRow = (id: string, title: string, o: Record<string, unknown> = {}) => ({ task: { id, identifier: `WOR-${id.length}`, title }, open: true, settled: false, current: false, updatedAt: "2026-12-01T08:00:00Z", ...o });
+const chats = (current: string | null, earlier: unknown[] = []) => ({ current, currentRow: current ? chatRow(current, "Chat with Aiden", { current: true }) : null, earlier });
 const agents = { roster: [agent("chief-of-staff", "Aiden"), agent("max", "Max")], attention: { failed: [], idle: [], behind: [] } };
 
 class FakeSource {
@@ -53,11 +55,12 @@ function routes(state: { thread: unknown }, extra: (path: string, method: string
     const own = extra(path, method, body);
     if (own !== undefined) return own;
     if (path === "/api/agents") return answer(agents);
-    if (path === "/api/agents/chief-of-staff/chats") return answer({ current: "t-chat", earlier: [{ task: { id: "t-old", identifier: "WOR-0", title: "Planning the quarter" }, open: false, updatedAt: "2026-12-01T08:00:00Z" }] });
-    if (path === "/api/agents/max/chats") return answer({ current: "t-max", earlier: [] });
+    if (path === "/api/agents/chief-of-staff/chats") return answer(chats("t-chat", [chatRow("t-old", "Planning the quarter", { open: false })]));
+    if (path === "/api/agents/max/chats") return answer({ current: "t-max", currentRow: chatRow("t-max", "Chat with Max", { current: true }), earlier: [] });
     if (path === "/api/tasks/t-chat") return answer(state.thread);
     if (path === "/api/tasks/t-max") return answer(thread({ id: "t-max", identifier: "WOR-2", title: "Chat with Max", comments: [comment("m1", "me", "hi Max")] }));
     if (/^\/api\/agents\/[^/]+\/chat$/.test(path) && method === "POST") return answer({ task: "t-chat", comment: "c9" });
+    if (/^\/api\/tasks\/[^/]+\/comments$/.test(path) && method === "POST") return answer({ task: "t-chat", comment: "c9" });
     return undefined;
   };
 }
@@ -94,18 +97,20 @@ describe("Ask Aiden", () => {
     expect(document.activeElement?.getAttribute("aria-controls")).toBe("ask-aiden");
   });
 
-  it("posts a message to the agent's chat and lists earlier chats read only", async () => {
+  it("posts a message to the chat and lists the agent's chats, settled ones folded away", async () => {
     const state = { thread: thread({ comments: [comment("c1", "me", "What needs me today?")] }) };
     const { el, sent } = await open(state);
     expect(el.querySelector("#ask-aiden .msg.owner")?.textContent).toContain("What needs me today?");
     await type(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "Thanks");
     await enter(el.querySelector("#ask-aiden textarea")!);
     await settle();
-    expect(sent.find((s) => s.path === "/api/agents/chief-of-staff/chat" && s.method === "POST")?.body).toEqual({ body: "Thanks", request: expect.stringMatching(UUID) });
-    await act(async () => el.querySelector<HTMLButtonElement>('#ask-aiden [aria-label="Earlier chats"]')!.click());
-    const row = el.querySelector<HTMLAnchorElement>("#ask-aiden .ask-row")!;
-    expect(row.getAttribute("href")).toBe("#/agents/t/chief-of-staff/c/t-old");
-    expect(row.textContent).toContain("Planning the quarter");
+    expect(sent.find((s) => s.path === "/api/tasks/t-chat/comments" && s.method === "POST")?.body).toEqual({ body: "Thanks", request: expect.stringMatching(UUID) });
+    await act(async () => el.querySelector<HTMLButtonElement>('#ask-aiden [aria-label="Chats"]')!.click());
+    const rows = [...el.querySelectorAll<HTMLAnchorElement>("#ask-aiden .ask-row")];
+    expect(rows.map((r) => r.getAttribute("href"))).toEqual(["#/agents/t/chief-of-staff/c/t-chat", "#/agents/t/chief-of-staff/c/t-old"]);
+    // The finished chat is under Settled, not in the active list.
+    expect(el.querySelector("#ask-aiden .ui-disc-btn")?.textContent).toContain("Settled (1)");
+    expect(el.querySelector("#ask-aiden .ask-history > ul.ask-list")?.textContent).not.toContain("Planning the quarter");
   });
 
   it("hands '@Max …' to Max's chat and shows it", async () => {
@@ -114,7 +119,7 @@ describe("Ask Aiden", () => {
     await enter(el.querySelector("#ask-aiden textarea")!);
     await settle();
     expect(sent.find((s) => s.path === "/api/agents/max/chat" && s.method === "POST")?.body).toEqual({ body: "look at #821", request: expect.stringMatching(UUID) });
-    expect(sent.some((s) => s.path === "/api/agents/chief-of-staff/chat" && s.method === "POST")).toBe(false);
+    expect(sent.some((s) => s.path === "/api/tasks/t-chat/comments" && s.method === "POST")).toBe(false);
     expect(el.querySelector("#ask-aiden")?.textContent).toContain("hi Max");
   });
 
@@ -129,14 +134,14 @@ describe("Ask Aiden", () => {
     await settle();
     const calls = sent.filter((s) => s.method === "POST").map((s) => s.path);
     expect(calls.indexOf("/api/tasks/t-chat/attachments")).toBeGreaterThanOrEqual(0);
-    expect(calls.indexOf("/api/tasks/t-chat/attachments")).toBeLessThan(calls.indexOf("/api/agents/chief-of-staff/chat"));
+    expect(calls.indexOf("/api/tasks/t-chat/attachments")).toBeLessThan(calls.indexOf("/api/tasks/t-chat/comments"));
     expect(sent.find((s) => s.path === "/api/tasks/t-chat/attachments")?.body).toMatchObject({ name: "build.log", mime: "text/plain", data: btoa("log") });
   });
 });
 
 describe("sending", () => {
   it("keeps the words in the saved draft when the send fails, even after the chat was switched away from", async () => {
-    const { el } = await open({ thread: thread() }, (path, method) => (path === "/api/agents/chief-of-staff/chat" && method === "POST" ? answer({ code: "boom", why: "down" }, 500) : undefined));
+    const { el } = await open({ thread: thread() }, (path, method) => (path === "/api/tasks/t-chat/comments" && method === "POST" ? answer({ code: "boom", why: "down" }, 500) : undefined));
     await type(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "do not lose me");
     await enter(el.querySelector("#ask-aiden textarea")!);
     await settle();
@@ -157,10 +162,10 @@ describe("sending", () => {
 });
 
 describe("sending exactly once", () => {
-  const chatPosts = (sent: { path: string; method: string; body: unknown }[]) => sent.filter((s) => s.path === "/api/agents/chief-of-staff/chat" && s.method === "POST").map((s) => s.body as { body: string; request: string });
+  const chatPosts = (sent: { path: string; method: string; body: unknown }[]) => sent.filter((s) => s.path === "/api/tasks/t-chat/comments" && s.method === "POST").map((s) => s.body as { body: string; request: string });
   it("resends one request id when the same words are sent again after a failure, and makes a new one for the next message", async () => {
     let calls = 0;
-    const { el, sent } = await open({ thread: thread() }, (path, method) => (path === "/api/agents/chief-of-staff/chat" && method === "POST" && ++calls === 1 ? answer({ code: "boom", why: "down" }, 500) : undefined));
+    const { el, sent } = await open({ thread: thread() }, (path, method) => (path === "/api/tasks/t-chat/comments" && method === "POST" && ++calls === 1 ? answer({ code: "boom", why: "down" }, 500) : undefined));
     const box = () => el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!;
     await type(box(), "pay the invoice");
     await enter(box());
@@ -336,7 +341,7 @@ describe("a chat that doesn't exist yet", () => {
     stubGlobal("EventSource", FakeSource);
     const { el, sent } = await mountApp("#/", (path, method) => {
       if (path === "/api/agents") return answer(freshAgents);
-      if (path === "/api/agents/chief-of-staff/chats") return answer({ current: state.made ? "t-chat" : null, earlier: [] });
+      if (path === "/api/agents/chief-of-staff/chats") return answer(chats(state.made ? "t-chat" : null));
       if (path === "/api/agents/chief-of-staff/chat" && method === "POST") return (state.made = true, answer({ task: "t-chat", comment: "c1" }));
       if (path === "/api/tasks/t-chat") return answer(state.thread);
       return undefined;
@@ -359,7 +364,7 @@ describe("a chat that doesn't exist yet", () => {
     stubGlobal("EventSource", FakeSource);
     const { el } = await mountApp("#/", (path) => {
       if (path === "/api/agents") return answer(freshAgents);
-      if (path === "/api/agents/chief-of-staff/chats") return gate.then(() => answer({ current: null, earlier: [] }));
+      if (path === "/api/agents/chief-of-staff/chats") return gate.then(() => answer(chats(null)));
       return undefined;
     });
     await act(async () => openAsk({ text: "Draft the board update" }));
@@ -372,27 +377,83 @@ describe("a chat that doesn't exist yet", () => {
 
   it("appends a prefilled message (a module's) to Aiden's unsent draft, never over it", async () => {
     localStorage.setItem("draft:first:chief-of-staff", "my own words");
-    const { el } = await mountApp("#/", routes({ thread: thread() }, (path) => (path === "/api/agents/chief-of-staff/chats" ? answer({ current: null, earlier: [] }) : undefined)));
+    const { el } = await mountApp("#/", routes({ thread: thread() }, (path) => (path === "/api/agents/chief-of-staff/chats" ? answer(chats(null)) : undefined)));
     await act(async () => openAsk({ text: "From the module" }));
     await settle();
     expect(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")?.value).toBe("my own words\n\nFrom the module");
   });
 });
 
-describe("earlier chats", () => {
-  it("opens read only: the thread, no composer and no live stream", async () => {
+describe("several chats", () => {
+  const panel = (el: Element) => el.querySelector("#ask-aiden")!;
+
+  it("starts a new chat beside the others from the list, and shows its thread", async () => {
+    const made = { id: "t-new", identifier: "WOR-9", title: "Where is the offsite?", comments: [comment("n1", "me", "Where is the offsite?")] };
+    const state = { thread: thread() };
+    const { el, sent } = await open(state, (path, method) => {
+      if (path === "/api/chats" && method === "POST") return answer({ identifier: "WOR-9", task: "t-new", comment: "n1" });
+      if (path === "/api/tasks/t-new") return answer(thread(made));
+      return undefined;
+    });
+    await act(async () => panel(el).querySelector<HTMLButtonElement>('[aria-label="Chats"]')!.click());
+    await act(async () => [...panel(el).querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "New chat")!.click());
+    await settle();
+    const box = panel(el).querySelector<HTMLTextAreaElement>("textarea")!;
+    await type(box, "Where is the offsite?");
+    await enter(box);
+    await settle();
+    expect(sent.find((s) => s.path === "/api/chats")?.body).toEqual({ agent: "chief-of-staff", text: "Where is the offsite?" });
+    // The new chat is open in the panel; the channel chat's thread is not touched.
+    expect(panel(el).textContent).toContain("Where is the offsite?");
+    expect(sent.some((s) => s.path === "/api/agents/chief-of-staff/chat")).toBe(false);
+    // A message in it goes to that chat, by its own id.
+    await type(panel(el).querySelector<HTMLTextAreaElement>("textarea")!, "and the date?");
+    await enter(panel(el).querySelector("textarea")!);
+    await settle();
+    expect(sent.find((s) => s.path === "/api/tasks/t-new/comments")?.body).toEqual({ body: "and the date?", request: expect.stringMatching(UUID) });
+  });
+
+  it("opens another chat from the list with its composer, and settles and brings it back", async () => {
+    const old = { id: "t-old", identifier: "WOR-0", title: "Planning the quarter", comments: [comment("c1", "me", "plan Q1"), comment("c2", "agent", "Here is a plan.")], chat: { agent: { key: "chief-of-staff", name: "Aiden" }, settled: false } };
+    const state = { thread: thread(), settled: false };
+    const { el, sent } = await open(state, (path, method) => {
+      if (path === "/api/tasks/t-old") return answer(thread({ ...old, chat: { ...old.chat, settled: state.settled } }));
+      if (path === "/api/chats/t-old/settle" && method === "POST") return (state.settled = !state.settled, answer({ settled: state.settled }));
+      return undefined;
+    });
+    await act(async () => panel(el).querySelector<HTMLButtonElement>('[aria-label="Chats"]')!.click());
+    await act(async () => panel(el).querySelector<HTMLAnchorElement>('a[href$="/c/t-old"]')!.click());
+    await settle();
+    expect(panel(el).textContent).toContain("Here is a plan.");
+    expect(panel(el).querySelector("textarea")).not.toBeNull();
+    const button = (name: string) => [...panel(el).querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === name);
+    await act(async () => button("Settle")!.click());
+    await settle();
+    expect(sent.find((s) => s.path === "/api/chats/t-old/settle")?.body).toEqual({ settled: true });
+    expect(panel(el).textContent).toContain("Settled");
+    await act(async () => button("Bring back")!.click());
+    await settle();
+    expect(sent.filter((s) => s.path === "/api/chats/t-old/settle").map((s) => s.body)).toEqual([{ settled: true }, { settled: false }]);
+    expect(button("Settle")).not.toBeUndefined();
+  });
+
+  it("says why a busy chat can't be settled", async () => {
     stubGlobal("EventSource", FakeSource);
-    stubGlobal("fetch", async (path: string) => (path === "/api/tasks/t-old" ? answer(thread({ id: "t-old", identifier: "WOR-0", title: "Planning the quarter", comments: [comment("c1", "me", "plan Q1"), comment("c2", "agent", "Here is a plan.")] })) : answer(agents)));
+    const told: string[] = [];
+    stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (path === "/api/tasks/t-old") return answer(thread({ id: "t-old", title: "Planning", chat: { agent: { key: "chief-of-staff", name: "Aiden" }, settled: false } }));
+      if (path === "/api/chats/t-old/settle" && init?.method === "POST") return new Response(JSON.stringify({ code: "chat_busy", why: "this chat isn't finished: its agent is working or waiting on you" }), { status: 409, headers: { "content-type": "application/json" } });
+      return answer(agents);
+    });
     const el = document.createElement("div");
     document.body.append(el);
     root = createRoot(el);
-    const props = { agent: { key: "chief-of-staff", name: "Aiden" }, mobile: false, mates: [], go: () => {}, onSignIn: () => {}, toast: () => {} };
-    await act(async () => root!.render(createElement(EarlierChat, { task: "t-old", ...props })));
+    const props = { agent: { key: "chief-of-staff", name: "Aiden" }, mobile: false, mates: [], go: () => {}, onSignIn: () => {}, toast: (t: string) => void told.push(t) };
+    await act(async () => root!.render(createElement(Conversation, { task: "t-old", ...props })));
     await settle();
-    expect(el.textContent).toContain("Here is a plan.");
-    expect(el.querySelector("textarea")).toBeNull();
-    expect(el.textContent).toContain("read only");
-    expect(FakeSource.all.some((s) => s.url.endsWith("/stream"))).toBe(false);
+    await act(async () => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Settle")!.click());
+    await settle();
+    expect(told.join(" ")).toContain("isn't finished");
     unstubAllGlobals();
   });
 });

@@ -1,6 +1,7 @@
-// The chat pane: a conversation with one agent. Each agent has one continuous chat, a task (`chat_task`) whose comments are
-// the thread; a message is a comment from the owner and the reply streams in as it is written, then the journaled reply
-// replaces it. Earlier chats open read-only. Shown on a teammate's page (Teammate.tsx) and in Ask Aiden (AskAiden.tsx).
+// The chat pane: a conversation with one agent. A chat is a task whose comments are the thread; an agent has many, and its
+// channel chat is `chat_task`. A message is a comment from the owner and the reply streams in as it is written, then the
+// journaled reply replaces it. A chat is settled out of the active list and comes back when anything is said on it. Shown on a
+// teammate's page (Teammate.tsx), in Ask Aiden (AskAiden.tsx) and as a task's side chat (Drawer.tsx).
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnswerForm } from "./AnswerForm";
 import { ApprovalCard } from "./ApprovalCard";
@@ -40,11 +41,8 @@ const Speaker = ({ name, size, mates }: { name: string; size: number; mates: Mat
 
 type Chat = { agent: { key: string; name: string }; mobile: boolean; mates: Mate[]; go: (h: string) => void; onSignIn: () => void; toast: Toast; /** Ask Aiden: the header drops the agent's face. */ compact?: boolean; /** A message the caller takes instead (Ask Aiden: "@Max …" goes to Max's chat); true when it did. */ intercept?: (text: string, files: File[]) => Promise<boolean>; /** Words to put in the composer once (a bumped `n` seeds again), and example asks for the empty chat. */ seed?: { text: string; n: number }; /** Called with the seed's `n` once a composer started from it. */ onSeeded?: (n: number) => void; starters?: string[]; /** The empty chat's words. */ empty?: React.ReactNode };
 
-/**
- * One chat task's thread. `live`: it takes messages (the agent's current chat); an earlier chat is read-only, with no
- * composer and no live text. `bare`: no header.
- */
-export function Conversation({ agent, task, live, mobile, mates, go, onSignIn, toast, compact, intercept, seed, onSeeded, starters, empty }: Chat & { task: string; live: boolean }) {
+/** One chat's thread, with its composer, live reply text and the Settle / Bring back button. */
+export function Conversation({ agent, task, mobile, mates, go, onSignIn, toast, compact, intercept, seed, onSeeded, starters, empty }: Chat & { task: string }) {
   const query = useQuery(threadQuery(task), onSignIn);
   const thread = query.data ?? null;
   const load = query.reload;
@@ -64,7 +62,7 @@ export function Conversation({ agent, task, live, mobile, mates, go, onSignIn, t
   const repliesNow = useRef(replies);
   repliesNow.current = replies;
   useEffect(() => {
-    if (!live || typeof EventSource === "undefined") return;
+    if (typeof EventSource === "undefined") return;
     const es = new EventSource(streamPath(task));
     es.addEventListener("delta", (e) => {
       try {
@@ -86,7 +84,7 @@ export function Conversation({ agent, task, live, mobile, mates, go, onSignIn, t
       void Promise.resolve(load()).finally(() => setStream((s) => (attempt && s && s.attempt !== attempt ? s : null)));
     });
     return () => es.close();
-  }, [live, task, load]);
+  }, [task, load]);
   useEffect(() => void (stream && replies > startedAt.current && setStream(null)), [replies, stream]);
 
   const requests = useRef(sendRequests());
@@ -97,7 +95,7 @@ export function Conversation({ agent, task, live, mobile, mates, go, onSignIn, t
     (stick.current = true), setAtEnd(true);
     try {
       for (const f of files) await chatApi.attach(task, f);
-      if (text.trim()) await chatApi.send(agent.key, text, requests.current.idFor(text));
+      if (text.trim()) await chatApi.say(task, text, requests.current.idFor(text));
       requests.current.landed();
       await Promise.resolve(load());
     } catch (e) {
@@ -114,6 +112,20 @@ export function Conversation({ agent, task, live, mobile, mates, go, onSignIn, t
     return chatApi.answer(task, text, wait).then(() => load(), (e) => (e instanceof StaleAnswer && void load(), Promise.reject(e)));
   };
   const retry = () => chatApi.retry(task).then(() => load(), (e: Error) => toast(`Couldn't retry: ${e.message}`));
+  // Settle only at rest: the kernel says so when the agent is working or waits on the owner, and that is shown as it is said.
+  const [settling, setSettling] = useState(false);
+  const settle = async (settled: boolean) => {
+    setSettling(true);
+    try {
+      await chatApi.settle(task, settled);
+      await Promise.resolve(load());
+    } catch (e) {
+      if (e instanceof SignInRequired) onSignIn();
+      else toast(`Couldn't ${settled ? "settle" : "bring back"} this chat: ${(e as Error).message}`);
+    } finally {
+      setSettling(false);
+    }
+  };
   // Stops the run in progress; the refusal (a delivery still unsettled) is said as it is.
   const stop = async () => {
     try {
@@ -172,11 +184,11 @@ export function Conversation({ agent, task, live, mobile, mates, go, onSignIn, t
         return (
           <div key={"type" in l ? l.key : l.id} className="conv-item">
             {sep && <div className="day-sep">{dayLabel(at)}</div>}
-            {"type" in l ? <NoteFold lines={l.items} from={l.at} until={l.until} prefix={prefix} /> : <LineView l={l} mates={mates} prefix={prefix} notRight={live ? notRight : undefined} />}
+            {"type" in l ? <NoteFold lines={l.items} from={l.at} until={l.until} prefix={prefix} /> : <LineView l={l} mates={mates} prefix={prefix} notRight={notRight} />}
           </div>
         );
       }),
-    [lines, mates, prefix, live, notRight],
+    [lines, mates, prefix, notRight],
   );
 
   const head = (
@@ -184,8 +196,13 @@ export function Conversation({ agent, task, live, mobile, mates, go, onSignIn, t
       {!compact && <Speaker name={agent.name} size={32} mates={mates} />}
       <span className="conv-who">
         <span className="conv-name" title={thread?.title}>{thread ? shortTitle(thread.title) : agent.name}</span>
-        <span className="conv-title">{live ? agent.name : `${agent.name} · an earlier chat`}</span>
+        <span className="conv-title">{agent.name}{thread?.chat?.settled && <Tag tone="neutral">Settled</Tag>}</span>
       </span>
+      {thread?.chat && (
+        <button className="btn" disabled={settling} onClick={() => void settle(!thread.chat!.settled)} title={thread.chat.settled ? "Back to the active chats" : "Out of the active chats until something is said on it"}>
+          {thread.chat.settled ? "Bring back" : "Settle"}
+        </button>
+      )}
       {thread && (
         <button className={`btn details-btn${sheet ? " on" : ""}`} aria-expanded={sheet} onClick={() => setSheet(!sheet)} title="State, delegated work and files">
           {sheet ? "Hide details" : "Details"}
@@ -240,7 +257,7 @@ export function Conversation({ agent, task, live, mobile, mates, go, onSignIn, t
                 {thread.decisions.map((d) => <ApprovalCard key={d.id} d={d} open={(id) => go(`#/t/${id}`)} inline hold={hold} />)}
               </ul>
             )}
-            {live && state === "asking" && lastAgent && <AnswerForm key={thread.waiting?.since} questions={[{ question: "Your reply", options: [] }]} askedAbove onAnswer={answer} />}
+            {state === "asking" && lastAgent && <AnswerForm key={thread.waiting?.since} questions={[{ question: "Your reply", options: [] }]} askedAbove onAnswer={answer} />}
             {sending.map((p) => (
               <div key={p.id} className="msg owner pending sending">
                 <div className="bubble">{p.text || p.files.join(", ")}</div>
@@ -256,14 +273,8 @@ export function Conversation({ agent, task, live, mobile, mates, go, onSignIn, t
           </div>
         </div>
         {!atEnd && <button className="jump-end" onClick={toEnd} aria-label="Jump to the latest message">↓</button>}
-        {live ? (
-          <>
-            <LiveRow state={state} name={agent.name} since={thread.attempts[0]?.startedAt} why={thread.attempts[0]?.why} streaming={!!stream?.text} retry={retry} stop={stop} decisions={thread.decisions.length} />
-            <Composer key={seed?.n ?? 0} initialText={seed?.text} onSeeded={seed ? () => onSeeded?.(seed.n) : undefined} starters={starters} placeholder={`Message ${agent.name}`} draftKey={`draft:${task}`} mobile={mobile} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={!mobile} onSend={send} dropZone />
-          </>
-        ) : (
-          <div className="live-row muted">An earlier chat, read only. <a href={`#/agents/t/${agent.key}`}>Back to the current chat</a></div>
-        )}
+        <LiveRow state={state} name={agent.name} since={thread.attempts[0]?.startedAt} why={thread.attempts[0]?.why} streaming={!!stream?.text} retry={retry} stop={stop} decisions={thread.decisions.length} />
+        <Composer key={seed?.n ?? 0} initialText={seed?.text} onSeeded={seed ? () => onSeeded?.(seed.n) : undefined} starters={starters} placeholder={`Message ${agent.name}`} draftKey={`draft:${task}`} mobile={mobile} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={!mobile} onSend={send} dropZone />
       </section>
       {!mobile && sheet && (
         <aside className="ws-panel" aria-label="Details">
@@ -290,7 +301,7 @@ export function AgentChat({ agent, ...rest }: Chat) {
   // The chat task is made by the first message (the kernel's POST /api/agents/:key/chat): until then `current` is null.
   const [made, setMade] = useState<string | null>(null);
   const current = chats.data?.current ?? made;
-  if (current) return <Conversation key={current} agent={agent} task={current} live {...rest} />;
+  if (current) return <Conversation key={current} agent={agent} task={current} {...rest} />;
   return (
     <div className="chatpane">
       <section className="ws-main conv">
@@ -333,8 +344,30 @@ function FirstMessage({ agent, mobile, mates, onSignIn, intercept, seed, onSeede
   );
 }
 
-/** A closed chat, read only (`#/agents/<key>/c/<chat>`). */
-export const EarlierChat = (p: Omit<Chat, "intercept" | "seed" | "starters" | "compact" | "empty"> & { task: string }) => <Conversation key={p.task} live={false} {...p} />;
+/** A chat with no messages yet (`#/agents/<key>/c/new`): the composer alone. Its first message makes the chat, beside the agent's others. */
+export function NewChat({ agent, mobile, mates, onSignIn, started }: Pick<Chat, "agent" | "mobile" | "mates" | "onSignIn"> & { started: (task: string) => void }) {
+  const send = async (text: string, files: File[]) => {
+    if (!text.trim()) return;
+    try {
+      // Files attach to the chat task, which the first message makes: the box takes words only until a chat exists.
+      if (files.length) throw new Error("Send a message first; files can go with the next one.");
+      started((await chatApi.start(agent.key, text)).task);
+    } catch (e) {
+      if (e instanceof SignInRequired) onSignIn();
+      throw e;
+    }
+  };
+  return (
+    <div className="chatpane">
+      <section className="ws-main conv">
+        <div className="conv-scroll">
+          <div className="conv-inner"><p className="conv-empty muted">A new chat with {agent.name}. Your first message starts it; your other chats stay as they are.</p></div>
+        </div>
+        <Composer key={agent.key} placeholder={`Message ${agent.name}`} draftKey={`draft:new:${agent.key}`} mobile={mobile} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={!mobile} onSend={send} />
+      </section>
+    </div>
+  );
+}
 
 // ------------------------------------------------------------------ lines
 

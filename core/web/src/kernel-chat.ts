@@ -1,11 +1,13 @@
-// The chat's calls on the kernel's Board API (core/src/board/routes.ts). Each agent has one continuous chat: a task
-// (`chat_task`) whose comments are the conversation. Ids in paths are task ids (uuids), never identifiers.
+// The chat's calls on the kernel's Board API (core/src/board/routes.ts). A chat is a task that names its agent, whose comments
+// are the conversation; an agent has as many as the owner starts, and `chat_task` is the one channels land in. Ids in paths
+// are task ids (uuids), never identifiers.
 import { kernel, path, type C, type Of } from "./kernel";
 import { answerTask } from "./kernel-tasks";
 
 export type Chats = Of<typeof C.Chats>;
 export type ChatRow = Of<typeof C.ChatRow>;
 export type Thread = Of<typeof C.IssueView>;
+export type SideChat = Of<typeof C.SideChat>;
 export type CommentView = Of<typeof C.CommentView>;
 export type RosterAgent = Of<typeof C.RosterAgent>;
 export type DecisionRow = Of<typeof C.DecisionRow>;
@@ -39,11 +41,19 @@ export function sendRequests() {
 export const chatApi = {
   /** The roster: who the composer offers for @-mentions (`hasChat`) and their faces. */
   agents: () => kernel.get<Of<typeof C.Agents>>("/api/agents"),
-  /** An agent's chat task (`current`) and its earlier chats, newest first. */
+  /** An agent's chats: the channel chat (`current`, `currentRow`) and every other one in `earlier`, active before settled, newest first. */
   chats: (agent: string) => kernel.get<Chats>(path`/api/agents/${agent}/chats`),
   /** The conversation: the task's comments. */
   thread: (task: string) => kernel.get<Thread>(path`/api/tasks/${task}`),
-  /** A message from the owner to the agent's chat. `request` is made once per send and resent on a retry: a repeat returns the message already posted. */
+  /** A message from the owner to one chat. `request` is made once per send and resent on a retry: a repeat returns the message already posted. */
+  say: (task: string, body: string, request: string) => kernel.post<Of<typeof C.Posted>>(path`/api/tasks/${task}/comments`, { body, request }),
+  /** The first message of a new chat with the agent (made beside its others). */
+  start: (agent: string, text: string) => kernel.post<Of<typeof C.NewChatOut>>("/api/chats", { agent, text }),
+  /** Out of the active list once the chat is at rest (refused while it works), or back. Anything said on it brings it back by itself. */
+  settle: (task: string, settled: boolean) => kernel.post<Of<typeof C.ChatSettled>>(path`/api/chats/${task}/settle`, { settled }),
+  /** A question about a task, in its side chat (made by the first one): nothing is posted on the task and its agent is not woken. */
+  ask: (task: string, text: string) => kernel.post<SideChat>(path`/api/tasks/${task}/aside`, { text }),
+  /** A message from the owner to the agent's channel chat (made by the first one): where an @-handoff lands. `request` as for `say`. */
   send: (agent: string, body: string, request: string) => kernel.post<Of<typeof C.Posted>>(path`/api/agents/${agent}/chat`, { body, request }),
   /** Ends the run in progress; refused (`delivery_pending`) while it waits on a delivery, so an unknown send is never hidden. */
   stop: (task: string) => kernel.post<Of<typeof C.Stopped>>(path`/api/tasks/${task}/stop`),

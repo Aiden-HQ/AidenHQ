@@ -73,7 +73,7 @@ function Page({ view, toast }: { view: TasksTab | "task"; toast: (t: string, a?:
   const t = useTasks(toast, () => {});
   if (!t.board) return null;
   // "task": the task page (#/t/<id>) on the first card.
-  return view === "task" ? createElement(TaskPage, { refId: uuid(1), t, onClose: () => {}, toast, mobile: false }) : createElement(TasksPage, { t, mobile: false, toast, view });
+  return view === "task" ? createElement(TaskPage, { refId: uuid(1), t, onClose: () => {}, onSignIn: () => {}, toast, mobile: false }) : createElement(TasksPage, { t, mobile: false, toast, view });
 }
 
 /** Mounts Tasks on a view against a stub kernel; `route` answers first (return undefined to fall through). */
@@ -365,7 +365,7 @@ describe("Later", () => {
 
 describe("the task drawer", () => {
   const issue = (over: object = {}) => ({
-    ...card(1, "Triage the inbox"), description: "", bucket: "triage", lane: null, files: [], parentRef: null, children: [], waiting: null, decisions: [], attempts: [], mergedInto: null,
+    ...card(1, "Triage the inbox"), description: "", bucket: "triage", lane: null, files: [], parentRef: null, children: [], waiting: null, decisions: [], attempts: [], mergedInto: null, chat: null, aside: null, asideOf: null,
     comments: [{ id: "c1", body: "See https://example.com/a/path\n\n1. one\n2. two", kind: "comment", author: { kind: "agent", name: "Iris" }, untrusted: true, createdAt: "2026-12-06T00:00:00Z" }, { id: "c2", body: "Moved to Today", kind: "notice", author: { kind: "system", name: "Board" }, untrusted: false, createdAt: "2026-12-06T01:00:00Z" }],
     ...over,
   });
@@ -401,6 +401,38 @@ describe("the task drawer", () => {
     await settle();
     expect(posts(sent)).toContainEqual({ path: `/api/tasks/${uuid(1)}/comments`, body: { body: "one\ntwo" } });
     expect(box.style.height).toBe("");
+  });
+
+  it("asks about the task in its side chat: the question goes to the aside route, not the task's thread, and the chat then shows beside it", async () => {
+    const chat = uuid(50);
+    const state: { aside: object | null } = { aside: null };
+    const thread = { ...issue({ id: chat, identifier: "WOR-50", title: "About WOR-1: Triage the inbox" }), assignee: "chief-of-staff", assigneeName: "Aiden", chat: { agent: { key: "chief-of-staff", name: "Aiden" }, settled: false }, asideOf: { id: uuid(1), identifier: "WOR-1", title: "Triage the inbox" }, comments: [{ id: "q1", body: "why is it stuck?", kind: "comment", author: { kind: "me", name: "You" }, untrusted: false, createdAt: "2026-12-07T08:00:00Z" }] };
+    const { sent } = await mount("task", (path, method) => {
+      if (method === "GET" && path === `/api/tasks/${uuid(1)}`) return answer(issue({ chat: null, asideOf: null, aside: state.aside }));
+      if (method === "GET" && path === `/api/tasks/${chat}`) return answer(thread);
+      if (method === "POST" && path === `/api/tasks/${uuid(1)}/aside`) return (state.aside = { id: chat, identifier: "WOR-50", title: thread.title }, answer({ task: chat, identifier: "WOR-50", comment: "q1" }));
+      return undefined;
+    });
+    const side = document.querySelector(".side-chat")!;
+    expect(side.textContent).toContain("isn't woken");
+    await click([...side.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Ask")));
+    const box = side.querySelector<HTMLTextAreaElement>("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "why is it stuck?");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => void box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+    await settle();
+    expect(posts(sent)).toContainEqual({ path: `/api/tasks/${uuid(1)}/aside`, body: { text: "why is it stuck?" } });
+    // Nothing went to the task's own comments, and the side chat now shows its thread.
+    expect(posts(sent).some((p) => p.path === `/api/tasks/${uuid(1)}/comments`)).toBe(false);
+    expect(document.querySelector(".side-chat")?.textContent).toContain("why is it stuck?");
+  });
+
+  it("says on a side chat's own page which task it is about, and offers no side chat of its own", async () => {
+    await mount("task", (path, method) => (method === "GET" && path === `/api/tasks/${uuid(1)}` ? answer(issue({ asideOf: { id: uuid(7), identifier: "WOR-7", title: "Ship the report" }, aside: null })) : undefined));
+    expect(document.querySelector(".tk-dwait a")?.getAttribute("href")).toBe(`#/t/${uuid(7)}`);
+    expect(document.querySelector(".side-chat")).toBeNull();
   });
 
   it("keeps a sub-task's title when the add fails, and clears it once one is added", async () => {
