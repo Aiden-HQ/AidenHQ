@@ -10,6 +10,8 @@ regexes = [
   '''^ghp_abcdefghij1234$''',
   '''^mgmt-SECRET-123$''',
   '''^0123456789abcdef0123456789abcdef$''',
+  '''^sk-or-test-key-0123456789$''',
+  '''^sk-or-revoked-0123456789$''',
   '''^abcdef0123456789$''',
   '''^AIDENHQ_MCP_B64$''',
   '''^cursor-0123456789abcdef$''',
