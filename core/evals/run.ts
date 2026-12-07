@@ -8,7 +8,7 @@ import { z } from "zod";
 import { fence, loadPrompts, loadSkills, PROMPTS_DIR, type SkillIndex } from "../src/loop/index.ts";
 import { createModels, createOpenRouter, ROLES, type Models, type Provider } from "../src/models/index.ts";
 import { action, effectful, writes } from "./tool-map.ts";
-import { AGENTS, buildCases, coreUsed, readStore, vocabulary, type EvalCase, type Store, type Workload } from "./cases.ts";
+import { agentOf, buildCases, coreUsed, readStore, vocabulary, type EvalCase, type Store, type Workload } from "./cases.ts";
 import { baselineOf, costOf, count, textFree, type Report } from "./report.ts";
 import { closedOnEvidence, MIN_DAYS, intakeReferences, outcomes, scoreAiden, scoreIntake, toJudge, type ItemRef, type JudgeVerdict } from "./score.ts";
 import { agentGrants, connectionTools, defaultGrants, moduleNames, moduleTools, shippedAgent, shippedPrompts, type ModuleTool } from "./schemas.ts";
@@ -244,7 +244,7 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
   const modulesDir = o.modulesDir ?? MODULES_DIR;
   const skills = o.skills ?? loadSkills(readdirSync(modulesDir).filter((m) => existsSync(join(modulesDir, m, "skills"))).map((m) => ({ module: m, dir: join(modulesDir, m) })));
   const databases = evalDatabases(o.adminUrl);
-  const agent = AGENTS[o.workload];
+  const agent = agentOf(o.workload);
   const declared = o.declared ?? (await moduleTools(modulesDir));
   const grants = agentGrants(modulesDir, agent);
   const coreGrant = grants?.get("core");
@@ -376,7 +376,7 @@ if (import.meta.main) {
     options: { workload: { type: "string" }, from: { type: "string" }, to: { type: "string" }, model: { type: "string" }, limit: { type: "string" }, concurrency: { type: "string" }, coverage: { type: "boolean" }, dump: { type: "string" }, instance: { type: "string" } },
   });
   const workload = values.workload;
-  if (workload !== "intake" && workload !== "aiden") throw new Error("--workload intake|aiden");
+  if (!workload) throw new Error("--workload intake|aiden|<agent key>");
   if (!values.from || !values.to) throw new Error("--from YYYY-MM-DD --to YYYY-MM-DD");
   if (process.argv.includes("--coverage")) {
     console.log(JSON.stringify(await coverageOnly({ workload, from: values.from, to: values.to })));
