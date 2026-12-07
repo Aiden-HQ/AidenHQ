@@ -499,9 +499,10 @@ test("the owner's Claude reads the sources it builds on, and reports its build a
   // The sources and their views, a source's views, then a view's columns and a few of its newest rows, cut small.
   expect(((await look({})) as { sources: { source: string; views: string[] }[] }).sources).toContainEqual({ source: "test", views: ["messages"] });
   expect(await look({ source: "test" })).toEqual({ source: "src_test", views: ["messages"] });
-  const sample = (await look({ source: "src_test", view: "messages", limit: 5 })) as { view: string; columns: string[]; rows: unknown[][]; truncated: boolean };
+  const sample = (await look({ source: "src_test", view: "messages", limit: 5 })) as { view: string; columns: string[]; types: string[]; rows: unknown[][]; truncated: boolean };
   expect(sample.view).toBe("src_test.messages");
   expect(sample.columns).toEqual(["channel_id", "ts", "user_id", "text", "deleted", "baseline", "seq"]);
+  expect(sample.types).toEqual(["text", "text", "text", "text", "boolean", "boolean", "bigint"]);
   // Newest first, the history too, a long field clipped; each row a list in the columns' order.
   const text = sample.rows.map((r) => String(r[3]));
   expect(text.map((t) => t.slice(0, 3))).toEqual(["xxx", "fir", "old"]);

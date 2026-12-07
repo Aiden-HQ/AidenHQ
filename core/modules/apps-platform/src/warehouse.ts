@@ -242,7 +242,7 @@ const SampleArgs = z.strictObject({ source: Ident.optional(), view: Ident.option
 
 /**
  * What the owner's Claude builds against: with no source, the readable sources and their views' names; with a view too, its
- * columns and a few of its newest real rows (history included), capped small (rows, field length, total bytes). Read as the
+ * columns with their SQL types and a few of its newest real rows (history included), capped small (rows, field length, total bytes). Read as the
  * agents' reader login, so it sees exactly what an app's agents see. Each row is a list in the columns' order (a column's name
  * is the source's words too): untrusted data.
  */
@@ -253,8 +253,9 @@ export async function sourceSample(input: unknown, ctx: HostApi): Promise<unknow
     return { sources: rows.map((r) => ({ source: String(r.s).replace(/^src_/, ""), views: z.array(z.string()).parse(r.v) })) };
   }
   const schema = a.source.startsWith("src_") ? a.source : `src_${a.source}`;
-  const cols = await read(ctx, `SELECT table_name AS v, array_agg(column_name::text ORDER BY ordinal_position) AS c FROM information_schema.columns WHERE table_schema = $1 AND column_name <> 'tsv' GROUP BY table_name ORDER BY table_name`, [schema]);
+  const cols = await read(ctx, `SELECT table_name AS v, array_agg(column_name::text ORDER BY ordinal_position) AS c, array_agg(data_type::text ORDER BY ordinal_position) AS t FROM information_schema.columns WHERE table_schema = $1 AND column_name <> 'tsv' GROUP BY table_name ORDER BY table_name`, [schema]);
   const views = new Map(cols.map((r) => [String(r.v), z.array(z.string()).parse(r.c)]));
+  const types = new Map(cols.map((r) => [String(r.v), z.array(z.string()).parse(r.t)]));
   if (!a.view) {
     if (!views.size) throw new Error(`no readable source ${schema}: call source_sample with no source for the list`);
     return { source: schema, views: [...views.keys()] };
@@ -289,5 +290,6 @@ export async function sourceSample(input: unknown, ctx: HostApi): Promise<unknow
     bytes += size;
     rows.push(out);
   }
-  return { view: `${schema}.${a.view}`, columns, rows, truncated };
+  // Each column's SQL type beside its name: a sampled value shows as text whatever it is.
+  return { view: `${schema}.${a.view}`, columns, types: types.get(a.view) ?? [], rows, truncated };
 }
