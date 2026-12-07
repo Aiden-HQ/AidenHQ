@@ -149,6 +149,24 @@ export const appEffectKey = (app: string, request: string) => sha256(`app:${app}
 const event = (tx: Tx, ws: WorkspaceId, kind: string, id: string, actor: Actor, task: TaskId | null, body: unknown = {}) =>
   append(tx, ws, { source: "core", sourceId: `${kind}:${id}`, kind, actor, ...(task ? { taskId: task } : {}), body });
 
+// Every decision the owner is asked for is announced, once per opening. The notice holds only who asks for what (agents read
+// notice history); the notice queue adds the reviewer's reason, the request and the buttons when it hands it to a channel.
+const Announced = z.object({ expires_at: z.date(), connection: z.string(), tool: z.string(), name: z.string().nullable() });
+async function announce(tx: Tx, ws: WorkspaceId, o: { decision: string; actor: Actor; task: TaskId }): Promise<void> {
+  const { rows } = await tx.query(
+    `select d.expires_at, w.connection, w.tool, g.name from core.decisions d
+     join core.writes w on w.workspace_id = d.workspace_id and w.id = d.write_id
+     left join core.agents g on g.workspace_id = w.workspace_id and g.id = w.agent_id
+     where d.workspace_id = $1 and d.id = $2`,
+    [ws, o.decision],
+  );
+  const r = Announced.parse(rows[0]);
+  const text = `${r.name ?? "An agent"} wants to ${r.tool} on ${r.connection}.`;
+  // A carried approval that lapsed opens the same decision again, with a new deadline: a new notice.
+  const key = `decision:${o.decision}:${r.expires_at.toISOString()}`;
+  await recordNotice(tx, ws, { source: "core", key, actor: o.actor, task: o.task, notice: { kind: "decision", text, dedupe_key: key, decision: o.decision } });
+}
+
 // Every transaction here that touches a task's attempt, decision or write locks the task first, the order assign and close
 // take, so an owner's decision racing a reassignment waits instead of deadlocking.
 const lockTask = (tx: Tx, ws: WorkspaceId, task: TaskId) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [ws, task]);
@@ -447,6 +465,7 @@ export function createWrites(d: WriteDeps) {
       await move(tx, a.ws, w, { kind: "escalate" }, agent);
       if (!detach) await d.taskWaits.wait(tx, a.ws, a.task, { kind: "decision", run: a.runId, wait, decision });
       await event(tx, a.ws, "decision.opened", decision, agent, task, { write: w.id, reason });
+      await announce(tx, a.ws, { decision, actor: agent, task });
       return decision;
     }
 
@@ -585,6 +604,7 @@ export function createWrites(d: WriteDeps) {
                 await move(tx, a.ws, w, { kind: "escalate" }, agent);
                 const dec = z.object({ id: z.string(), origin_key: z.string() }).parse(asked.rows[0]);
                 await d.taskWaits.hold(tx, a.ws, a.task, { kind: "decision", wait: waitName(dec.origin_key, "decision", dec.id), decision: dec.id, write: id });
+                await announce(tx, a.ws, { decision: dec.id, actor: agent, task: a.task });
                 return refuse("expired", "the approval carried from before the cutover expired: the owner is asked again");
               }
             }
@@ -629,6 +649,7 @@ export function createWrites(d: WriteDeps) {
               await move(tx, a.ws, w, { kind: "escalate" }, agent);
               await d.taskWaits.hold(tx, a.ws, a.task, { kind: "decision", wait: waitName(a.origKey, "decision", decision), decision, write: WriteId.parse(id) });
               await event(tx, a.ws, "decision.opened", decision, agent, a.task, { write: id, reason: said.reason });
+              await announce(tx, a.ws, { decision, actor: agent, task: a.task });
               return refuse("awaiting_owner", said.reason);
             }),
           );

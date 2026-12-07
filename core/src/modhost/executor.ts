@@ -15,7 +15,7 @@ import { pointerGet, pushRequest, Rendered, targetOf, type PlanRequest } from ".
 import type { LoadedModule, Registry } from "./registry.ts";
 import { ownerOnly } from "./setup.ts";
 import { capped, mcpText } from "./tools.ts";
-import type { Workers } from "./workers.ts";
+import { OWNER_CALL, type Workers } from "./workers.ts";
 
 // The one signed write executor: [R:core.one-executor].
 
@@ -188,18 +188,18 @@ export function createExecutor(d: Deps): Executor {
     const c = r.claimant;
     return c ? { ws: d.ws, agent: AgentId.parse(c.agent), task: TaskId.parse(c.task), attempt: AttemptId.parse(c.attempt), fence: c.fence, authority: c.authority } : undefined;
   };
-  const callOpts = (r: Row) => {
+  const callOpts = (r: Row, m: LoadedModule) => {
     const ref = refOf(r);
-    // A module's own write outside an attempt acts as the agent it was filed for.
+    // A module's own write outside an attempt acts as the agent it was filed for; the owner's own press (a module page) as the owner.
     const filed = ModuleOrigin.safeParse(r.origin);
-    const by = filed.success ? { module: filed.data.module, agent: filed.data.agent, ...(filed.data.app ? { app: filed.data.app } : {}) } : undefined;
+    const by = filed.success ? { module: filed.data.module, agent: filed.data.agent, ...(filed.data.app ? { app: filed.data.app } : {}) } : r.origin?.kind === "owner" ? { module: m.name, agent: OWNER_CALL } : undefined;
     return { ...(ref ? { ref } : by ? { by } : {}), bound: { connection: r.connection, account: r.account ?? "default" } };
   };
 
   // A tool that declares `recheck`: its `hook:args` again, with the stored arguments, right before the first request. A
   // refusal, a failure or any change sends nothing; it only ever vetoes, so what is sent stays what was decided.
   async function recheck(r: Row, m: LoadedModule): Promise<string | undefined> {
-    const out = await d.workers.invoke(m.name, "hook:args", { connection: r.connection, tool: r.tool, args: r.args, ...(r.account ? { account: r.account } : {}), recheck: true }, d.timeoutOf(r.connection), callOpts(r));
+    const out = await d.workers.invoke(m.name, "hook:args", { connection: r.connection, tool: r.tool, args: r.args, ...(r.account ? { account: r.account } : {}), recheck: true }, d.timeoutOf(r.connection), callOpts(r, m));
     if (!("ok" in out)) return `the last check before sending could not run, so nothing was sent: ${out.why}`;
     if (isMap(out.value) && typeof out.value.refuse === "string") return `no longer allowed, so nothing was sent: ${out.value.refuse}`;
     if (isMap(out.value) && "args" in out.value && !isDeepStrictEqual(out.value.args, r.args)) return "what this write does changed since it was decided, so nothing was sent: ask for it again";
@@ -210,14 +210,14 @@ export function createExecutor(d: Deps): Executor {
   // which may be a self-task resuming it) so it can record what the vendor made (a PR's number). Awaited; a failure is
   // logged and changes nothing about the delivery.
   async function delivered(r: Row, m: LoadedModule, result: unknown): Promise<void> {
-    const out = await d.workers.invoke(m.name, "hook:delivered", { connection: r.connection, tool: r.tool, args: r.args, result, task: r.task_id }, d.timeoutOf(r.connection), callOpts(r));
+    const out = await d.workers.invoke(m.name, "hook:delivered", { connection: r.connection, tool: r.tool, args: r.args, result, task: r.task_id }, d.timeoutOf(r.connection), callOpts(r, m));
     if (!("ok" in out) && out.error !== "no_handler") console.error(`executor: ${r.connection}.${r.tool}'s hook:delivered failed: ${out.why}`);
   }
 
   async function answered(r: Row, answer: { status: number; headers: Record<string, string>; body: string; path: string }): Promise<void> {
     const m = d.registry.ownerOf(r.connection);
     if (!m?.bundle) return;
-    const out = await d.workers.invoke(m.name, "hook:answered", { connection: r.connection, tool: r.tool, ...answer }, d.timeoutOf(r.connection), callOpts(r));
+    const out = await d.workers.invoke(m.name, "hook:answered", { connection: r.connection, tool: r.tool, ...answer }, d.timeoutOf(r.connection), callOpts(r, m));
     if (!("ok" in out) && out.error !== "no_handler") console.error(`executor: ${r.connection}.${r.tool}'s hook:answered failed: ${out.why}`);
   }
 
@@ -225,7 +225,7 @@ export function createExecutor(d: Deps): Executor {
     const done = await receipt(r.effect_key);
     if (done) return { outcome: "delivered", result: capped(done.result, r) };
     const out = await d.workers.invoke(m.name, `tool:${r.connection}.${r.tool}`, r.args, d.timeoutOf(r.connection), {
-      ...callOpts(r),
+      ...callOpts(r, m),
       execute: { effectKey: r.effect_key },
     });
     if (!("ok" in out)) {

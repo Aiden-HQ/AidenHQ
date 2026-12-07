@@ -8,6 +8,8 @@ export { DEVICE_HEADER, SECURITY_HEADERS, serveBoard, type Gate } from "./http.t
 export { boardListen, buildIdOf, mountBoard, type BoardMountDeps } from "./serve.ts";
 export { buildDoc, indexTask, queryVector, search, searchTasks, startSearchIndexer, type Embedded, type SearchPorts, type SearchRow } from "./search.ts";
 export { AgentPage, Agents, ModuleContents, Scorecard, SearchResult, Teammates, type WhyHit } from "./contract.ts";
+export { appsOwnerTools, type AppsToolsDeps } from "./apps-tools.ts";
+export { appAccessRoutes, type AppAccessDeps } from "./app-access.ts";
 export { pushRoutes, type PushDeps } from "./push.ts";
 export { reachRoutes, type ReachDeps } from "./reach.ts";
 export { allowedKeysOf, declaredPages, pageRoutes, type PageDecl, type PagesDeps, type PagesPort, type SecretMapDecl, type SecretsPort } from "./pages.ts";

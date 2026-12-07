@@ -4,7 +4,10 @@ title: Apps platform
 description: Builds, runs and updates the small apps your agents make for you. Always on.
 apps_host: true
 migrations: true
-worker: { entry: src/main.ts }
+worker: { entry: src/worker.ts }
+# The accounts database's app tables, the platform's own store and every SQLite file of an app's volume.
+legacy_import:
+  files: [data/kernel/auth/auth.db, data/apps-mcp/apps-mcp.sqlite, data/apps/]
 connections:
   apps:
     transport: { kind: worker }
@@ -73,3 +76,17 @@ routines:
     concurrency: skip_if_active
     wake: live
     event: { connection: apps, resource: "*", kind: app.request }
+prompts:
+  - id: definitions
+    file: prompts/definitions.md
+    when:
+      tools: [apps.warehouse_query]
+# The Apps page (the Board's React page core/web/src/modules/apps-platform): it calls these tools, and shares an app through
+# the Board's own /api/apps/:app/access routes. Its view is native, so no `view:` is served.
+pages:
+  apps:
+    title: Apps
+    icon: apps
+    order: 10
+    connection: apps
+    tools: [app_list, app_status, app_logs, app_deploy, app_restart, app_rollback]

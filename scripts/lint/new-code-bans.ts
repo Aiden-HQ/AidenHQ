@@ -37,8 +37,8 @@ const verbatimSkill = (f: string) => {
   }
 };
 // A box program ported from the legacy module (the code-review recipe, the reviewer eval's pass rule and case padding) keeps its
-// legacy lint level until phase 9 deletes the legacy copy; the only edits are the optional-property types core's tsconfig needs.
-const legacyBox = (f: string) => /^core\/modules\/code-review\/recipe\//.test(f) || /^core\/modules\/ai-reviewer\/recipe\/(case-pad|pass-rule)\.ts$/.test(f);
+// legacy lint level until phase 9 deletes the legacy copy (the app starter is the same kit as the legacy one, under its own lint config); the only edits are the optional-property types core's tsconfig needs.
+const legacyBox = (f: string) => /^core\/modules\/(code-review\/recipe|apps-platform\/starter)\//.test(f) || /^core\/modules\/ai-reviewer\/recipe\/(case-pad|pass-rule)\.ts$/.test(f);
 const judged = (f: string) => source(f) && !/(\.test\.tsx?$|(^|\/)(test|fixtures)\/)/.test(f) && !verbatimSkill(f) && !legacyBox(f);
 
 // Fixed prefixes and no external diff or colour: the user's git config must not change the format parsed below.

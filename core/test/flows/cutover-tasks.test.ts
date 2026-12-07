@@ -141,6 +141,14 @@ describe("cutover tasks", () => {
     expect(await s.w.q("select 1 from core.task_markers where task_id = $1", [task.id])).toHaveLength(1);
   });
 
+  test("a legacy app task keeps the marker the apps platform's import finds it by", async () => {
+    const s = await setup();
+    await issue(s, { n: 10, status: "backlog", agent: s.pc.eng, description: "App: dash\n\n<!-- source:app-task:dash -->" });
+    await run(s);
+    const task = await taskByNumber(s, 10);
+    expect((await s.w.q("select marker from core.task_markers where task_id = $1", [task.id])).map((r) => r.marker)).toEqual(["app-task:dash"]);
+  });
+
   test("import is idempotent", async () => {
     const s = await setup();
     const t = await issue(s, { n: 3, status: "todo", agent: s.pc.eng });

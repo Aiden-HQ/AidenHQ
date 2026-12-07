@@ -226,6 +226,14 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     default: "send",
     values: ["send", "mute"],
   },
+  push_decide: {
+    title: "Phone approvals",
+    doc: "What Approve and Reject on a phone notification may decide: all; standard (everything but changes to settings, modules and agents); none (the notification only opens the card). A paired device deciding any other way is held to it too.",
+    default: "all",
+    values: ["all", "standard", "none"],
+    // Which decisions a phone may make without the Board: the owner's.
+    writers: ["owner"],
+  },
   model_picks: {
     title: "Model picks",
     doc: "Per-provider model overrides: a map keyed by provider, each with optional default, checker, advisor and chat.",

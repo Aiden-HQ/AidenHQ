@@ -210,7 +210,8 @@ test("expired approval is refused at decide", async () => {
   expect(await decide(dec.id, { digest: dec.digest, decision: "approve" })).toMatchObject({ code: "expired" });
   expect((await decisionOf(task)).state).toBe("expired");
   expect((await writes(task))[0].state).toBe("cancelled");
-  expect(await w.events("notice.owner")).toHaveLength(1);
+  // The decision's opening notice, then one expiry alert.
+  expect((await w.events("notice.owner")).map((e) => e.body.kind)).toEqual(["decision", "alert"]);
   await done(task);
   expect(results).toEqual([{ kind: "refused", code: "expired", why: expect.any(String) }]);
   expect(v.calls).toHaveLength(0);
@@ -328,7 +329,8 @@ test("an approval landing before the wait is registered is honoured", async () =
   expect(steps).not.toContain("drop:expire");
   expect(await w.q("select state from core.decisions where task_id = $1", [task])).toEqual([{ state: "approved" }]);
   expect((await writes(task)).map((r) => r.state)).toEqual(["delivered"]);
-  expect(await w.events("notice.owner")).toHaveLength(0);
+  // Only the decision's opening notice: no expiry alert.
+  expect((await w.events("notice.owner")).map((e) => e.body.kind)).toEqual(["decision"]);
   expect(v.calls).toHaveLength(1);
 });
 

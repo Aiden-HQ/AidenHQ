@@ -33,6 +33,7 @@ async function setup(o: { vault?: boolean } = {}) {
     secret: (n) => `${n}-test-secret-0123456789abcdef0123456789`,
     routes: pushRoutes({
       store: x.core.store,
+      devices: x.core.identity,
       ...(o.vault === false ? {} : { vault: { get: (n) => files.get(n), put: (n, v) => void files.set(n, v) } }),
       notices: { test: async (m) => (tested.push(m), m === "slack" ? { sent: true } : { sent: false, off: true, reason: "it isn't connected yet" }) },
     }),

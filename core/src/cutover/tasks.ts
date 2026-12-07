@@ -125,6 +125,8 @@ const Chatted = z.object({ issue_id: z.string() });
 const lastActivity = (issue: Issue, comments: { at: Date }[]) => new Date(Math.max(issue.updated_at.getTime(), ...comments.map((c) => c.at.getTime())));
 
 const MEETING_ACTION = /<!-- (?:merged-)?source:meeting:(\S+?):action:([0-9a-f]+) -->/g;
+/** The task `ensureLogTasks` filed for an app: the apps platform's import finds it by the marker `app-task:<name>`. */
+const APP_TASK = /<!-- source:app-task:(\S+?) -->/g;
 
 /** Paperclip issues with their threads and attachments → `core.tasks` through `work.importHistory`, numbers kept. */
 async function importTasks(ctx: StepCtx): Promise<Counts> {
@@ -284,6 +286,8 @@ async function importTasks(ctx: StepCtx): Promise<Counts> {
     // A meeting action filed by legacy carries `<!-- source:meeting:<event>:action:<key> -->` (`merged-source:` on a survivor of a merge); Meetings now marks it `meeting:<event>:<key>`.
     for (const m of (issue.description ?? "").matchAll(MEETING_ACTION))
       await tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [ws, `meeting:${m[1]}:${m[2]}`, task]);
+    for (const m of (issue.description ?? "").matchAll(APP_TASK))
+      await tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [ws, `app-task:${m[1]}`, task]);
     // This runs once per task, inside the task's own idmap upsert, so its comments and attachments are new here too.
     await mapAll(tx, ws, KIND.comment, legacy, refs);
     await mapAll(tx, ws, KIND.attachment, files.map((a) => a.id), refs);
