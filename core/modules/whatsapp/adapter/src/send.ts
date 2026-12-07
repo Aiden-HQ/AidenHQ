@@ -135,10 +135,14 @@ export function sender(d: { wa: () => WaClient | undefined; store: Store; aliase
             const quoted = action === "reply" ? a.reply_to_message_id : undefined;
             const quotedSender = quoted ? stored(chat, quoted)?.sender : undefined;
             d.agentSends?.add(`${chat}:${mid}`);
-            await wa.call("send", { chat, id: mid, text: rendered, ...(quoted ? { quoted, ...(quotedSender ? { quoted_sender: quotedSender } : {}) } : {}) });
-            // Kept now, so the message can be read, edited or deleted at once; wa's own echo of it changes nothing (insert or ignore).
-            q.chat.run(chat, kindOf(chat));
-            q.own.run(chat, mid, d.me()?.jid ? canon(d.me()!.jid) : null, now(), rendered ?? null, quoted ?? null);
+            try {
+              await wa.call("send", { chat, id: mid, text: rendered, ...(quoted ? { quoted, ...(quotedSender ? { quoted_sender: quotedSender } : {}) } : {}) });
+              // Kept now, so the message can be read, edited or deleted at once; wa's own echo of it changes nothing (insert or ignore).
+              q.chat.run(chat, kindOf(chat));
+              q.own.run(chat, mid, d.me()?.jid ? canon(d.me()!.jid) : null, now(), rendered ?? null, quoted ?? null);
+            } finally {
+              d.agentSends?.delete(`${chat}:${mid}`);
+            }
             return { outcome: "delivered", result: { message_id: mid } };
           }
         }

@@ -45,7 +45,9 @@ test("an agent's own send, a message without text and a muted channel under `tag
     expect(events).not.toContain("7:15");
     expect(events).not.toContain("8:11");
     expect((await w.rows("message")).map((r) => r.message_id)).toContain("15");
+    // The delete of a message in a chat the policy skips finds nothing held, so it leaves no stub row and no event.
     expect((await w.rows("message")).map((r) => r.message_id)).not.toContain("13");
+    expect(events).not.toContain("9:13:deleted");
   }), 120_000);
 
 test("with telegram_muted = all, a muted channel is stored and its messages are posted", () =>

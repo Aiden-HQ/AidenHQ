@@ -32,6 +32,7 @@ export const scenario: Fact[] = [
   { phase: "live", u: { kind: "edited", chat: DM, message_id: "10", at: at(7 * MIN) } },
   { phase: "live", u: { kind: "reaction", chat: DM, message_id: "10", reactions: [{ reaction: "👍", count: 1, mine: false }] } },
   { phase: "live", u: { kind: "delete", chat: GROUP, message_ids: ["11"] } },
+  { phase: "live", u: { kind: "delete", chat: CHANNEL, message_ids: ["13"] } },
   { phase: "live", u: { kind: "chat", chat: { ...DM, title: "Sam Example (renamed)" } } },
   { phase: "live", u: { kind: "user", user_id: "20", handle: "sam", display_name: "Sam Example", is_bot: false } },
 ];

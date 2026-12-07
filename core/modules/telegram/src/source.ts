@@ -1,8 +1,8 @@
 // src_telegram: the owner's own Telegram account, read through the adapter's `telegram_updates` feed (a token cursor: the last seq the kernel
 // committed, which the adapter also takes as the acknowledgement) and, for the first backfill, its `telegram_history` walk (the position travels in
 // the history cursor's page). Reads touch no read state. Session notices (a sign-out Telegram made) are raised first on every read.
-import { feedPage, RateLimited, raiseNotices, readSetting, readTool, toolObject, USERS, z, type Cursor, type HostApi, type Item, type Page, type SourceDecl, type SourceImpl, type Table } from "@aidenhq/core-sdk";
-import { items, Update, type Muted } from "./map.ts";
+import { feedPage, RateLimited, raiseNotices, readOwn, readSetting, readTool, toolObject, USERS, z, type Cursor, type HostApi, type Item, type Page, type SourceDecl, type SourceImpl, type Table } from "@aidenhq/core-sdk";
+import { items, stores, Update, type Muted } from "./map.ts";
 
 const CONNECTION = "telegram_account";
 const FEATURE = ["intake"];
@@ -42,6 +42,8 @@ export const decl: SourceDecl = {
       comment: "Edits (entity message, field text: old_value is the previous revision), deletes (field deleted) and reaction changes (entity reaction, field reactions.<emoji>) of Telegram messages, and chat title and mute changes, with observed_at. entity_id is <chat_id>/<message_id>.",
     },
   ],
+  // The messages of a chat the policy now skips that the warehouse holds: a delete reaches those, and only those.
+  reads: { held: "SELECT message_id FROM src_telegram.message WHERE workspace_id = $1 AND chat_id = $2 AND message_id = ANY($3::text[])" },
   cursor: "token",
   overlapMs: 0,
   historyDays: 30,
@@ -53,9 +55,15 @@ const HistoryAnswer = z.object({ updates: z.array(z.unknown()), next_page: z.str
 const setting = async (ctx: HostApi): Promise<Muted> => z.enum(["tagged", "all"]).catch("tagged").parse(await readSetting(ctx, "telegram_muted"));
 
 // One page's items: a chat's row only once per page, as the updates of one chat come in runs.
-function mapAll(raw: unknown[], o: { muted: Muted; at: string }): Item[] {
+async function mapAll(ctx: HostApi, raw: unknown[], o: { muted: Muted; at: string }): Promise<Item[]> {
   const sent = new Map<string, string>();
-  return raw.flatMap((r) => items(Update.parse(r), o)).filter((i) => {
+  const updates = await Promise.all(raw.map(async (r) => {
+    const u = Update.parse(r);
+    if (u.kind !== "delete" || stores(u.chat, o.muted)) return u;
+    const held = new Set((await readOwn(ctx, "held", [u.chat.id, u.message_ids])).map((x) => String(x.message_id)));
+    return { ...u, message_ids: u.message_ids.filter((id) => held.has(id)) };
+  }));
+  return updates.flatMap((u) => items(u, o)).filter((i) => {
     if (i.table !== "chat") return true;
     const was = sent.get(String(i.row?.chat_id));
     sent.set(String(i.row?.chat_id), JSON.stringify(i.row));
@@ -83,11 +91,11 @@ export function telegram(now: () => Date = () => new Date()): SourceImpl {
         const h = HistoryAnswer.parse(toolObject("telegram_history", await readTool(ctx, CONNECTION, "telegram_history", { since: from.since, until: from.until, ...(from.page === undefined ? {} : { page: from.page }) })));
         if (h.rate_limited_ms !== undefined) throw new RateLimited("Telegram asked the account to wait", h.rate_limited_ms);
         const done = h.next_page === undefined;
-        return { items: mapAll(h.updates, { muted, at }), done, ...(done ? {} : { next: { kind: "token", token: "0", page: h.next_page } }), ...(h.pause_ms ? { retryAfterMs: h.pause_ms } : {}) };
+        return { items: await mapAll(ctx, h.updates, { muted, at }), done, ...(done ? {} : { next: { kind: "token", token: "0", page: h.next_page } }), ...(h.pause_ms ? { retryAfterMs: h.pause_ms } : {}) };
       }
       if (!("token" in from)) throw new Error("a live walk reads from a token");
       const f = await feedPage(ctx, CONNECTION, "telegram_updates", from.token);
-      return { items: mapAll(f.updates, { muted, at }), done: !f.full, next: { kind: "token", token: f.next } };
+      return { items: await mapAll(ctx, f.updates, { muted, at }), done: !f.full, next: { kind: "token", token: f.next } };
     },
   };
 }

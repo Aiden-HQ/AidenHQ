@@ -55,7 +55,8 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
     }
     const who = (o.me() ?? me)!;
     // Another account than the last one: nothing of it stays, neither what ingest remembers nor what the source has not read yet.
-    if (store.getKv("account") !== String(who.user_id)) store.tx(() => (store.db.exec("delete from msg; delete from updates"), store.setKv("account", String(who.user_id))));
+    const had = store.getKv("account");
+    if (had !== String(who.user_id)) store.tx(() => (had && store.db.exec("delete from msg; delete from updates"), store.setKv("account", String(who.user_id))));
     return who;
   }
 
