@@ -250,6 +250,31 @@ it("a secondary-limit 403 pauses the queue (reads keep working), then retries th
   await access.rest("GET", "/repos/acme/api");
 });
 
+it("a GraphQL rate limit at HTTP 200 is a typed need, and its Retry-After holds the identity's next calls", async () => {
+  let clock = 1_000_000;
+  const sent: { at: number; path: string }[] = [];
+  let refused = false;
+  const access = createAccess({
+    auth: auth(), now: () => clock, sleep: async (ms) => void (clock += ms),
+    fetchImpl: async (u, init) => {
+      sent.push({ at: clock, path: new URL(String(u)).pathname });
+      if (!refused) {
+        refused = true;
+        return answer(200, { errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }] }, { "retry-after": "10" });
+      }
+      return answer(200, { data: { ok: true } });
+    },
+  });
+  const start = clock;
+  const err = await access.graphql("query", { org: "acme" }, { background: true }).catch((e) => e);
+  expect(err).toBeInstanceOf(GitHubNeed);
+  expect(err.need).toMatchObject({ cause: "rate_limited", until: new Date(start + 10_000).toISOString() });
+  // The next read of the same identity waits out the window rather than going at once.
+  const body = await access.graphql("query", { org: "acme" }, { background: true });
+  expect(body.data).toEqual({ ok: true });
+  expect(sent[1]!.at).toBeGreaterThanOrEqual(start + 10_000);
+});
+
 it("a background write still sleeps out the reserve instead of failing", async () => {
   let clock = 1_000_000;
   const reset = Math.floor(clock / 1000) + 60;

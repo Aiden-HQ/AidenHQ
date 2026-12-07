@@ -700,16 +700,19 @@ test("a reply attaches the files its module staged for it, once; a say is a repl
     await stage("watcher", "message:1:0", "mine");
     // Another module's file under the same key is never this module's to attach.
     await stage("other", "message:2:0", "theirs");
+    // A check input the module uploaded stays its check's: a reply naming it attaches and deletes nothing.
+    const input = `check-input:${"a".repeat(64)}`;
+    await stage("watcher", input, "context");
     const sub = await s.sub();
     s.ref.handle = async (events) =>
       events.flatMap((e) => [
         { kind: "say", position: e.position, text: `heard ${String((e.body as { text: string }).text)}` },
-        { kind: "reply", position: e.position, task, body: "the photo", files: ["message:1:0", "message:2:0"] },
+        { kind: "reply", position: e.position, task, body: "the photo", files: ["message:1:0", "message:2:0", input] },
       ]);
     await s.post({ id: "p1", text: "one", owner: true });
     await drained(s, sub);
     expect(await s.w.q("select name, convert_from(bytes, 'UTF8') as text from core.attachments where task_id = $1", [task])).toEqual([{ name: "message:1:0.jpg", text: "mine" }]);
-    expect(await s.w.q("select module from core.staged_files")).toEqual([{ module: "other" }]);
+    expect(await s.w.q("select module, key from core.staged_files order by module")).toEqual([{ module: "other", key: "message:2:0" }, { module: "watcher", key: input }]);
     // The other module's key isn't this module's file: the owner hears that a file didn't come through.
     expect((await s.w.q("select body->>'text' as text from events.log where kind = 'notice.owner' order by position")).map((r) => r.text)).toEqual([expect.stringContaining("expired before it reached its task"), "heard one"]);
     // The line names the task the event's reply landed on, so a reply to it threads back there.
