@@ -1,6 +1,7 @@
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
+import { fitListingPage } from "../src/mcp/tools.js";
 import { sha256 } from "../src/util/ids.js";
 import { Vault } from "../src/vault/vault.js";
 import { makeEnv, writeAt } from "./helpers.js";
@@ -58,5 +59,24 @@ describe("vault listing", () => {
 
     const vault = new Vault(env.cfg.vault);
     expect(vault.list().entries.map((e) => e.path)).toEqual(["Projects/Kept.md"]);
+  });
+});
+
+describe("listing page budget", () => {
+  const entry = (path: string): { path: string; mtime: string; size: number } => ({ path, mtime: "2026-11-20T00:00:00.000Z", size: 12 });
+
+  it("trims a page of wide names under the token budget even when its character count fits", () => {
+    const entries = Array.from({ length: 100 }, (_, i) => entry(`Projects/会議メモ-${String(i).padStart(3, "0")}-長い日本語のノート名.md`));
+    const page = fitListingPage(entries, false);
+    const text = JSON.stringify(page, null, 2);
+    expect(text.length).toBeLessThanOrEqual(7000);
+    expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(7800);
+    expect(page.entries.length).toBeGreaterThan(0);
+    expect(page.next).toBe(page.entries[page.entries.length - 1]!.path);
+  });
+
+  it("keeps a small ASCII page whole", () => {
+    const entries = [entry("Meetings/A.md"), entry("Projects/B.md")];
+    expect(fitListingPage(entries, false)).toEqual({ entries });
   });
 });

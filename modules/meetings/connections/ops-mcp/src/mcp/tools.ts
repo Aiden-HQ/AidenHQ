@@ -34,6 +34,31 @@ function fail(err: unknown, log: Logger, tool: string) {
   return { isError: true, content: [{ type: "text" as const, text: JSON.stringify({ error: message, code: err instanceof UserFacingError ? err.code : "internal" }) }] };
 }
 
+type VaultEntry = ReturnType<Vault["list"]>["entries"][number];
+
+/** A reply's own bounds (modules/AGENTS.md: under about 8,000 characters; Codex keeps about 3k tokens and drops the middle). */
+const LISTING_CHAR_BUDGET = 7000;
+/** At most 3 UTF-8 bytes per token, the densest common case (CJK text), so bytes/3 bounds tokens without a tokenizer. */
+const LISTING_BYTE_BUDGET = 7800;
+
+/**
+ * Trim a vault listing page until its rendered form fits both the character and the token budget.
+ * `more` says the vault holds entries after this page; the last kept path is the next cursor.
+ */
+export function fitListingPage(entries: VaultEntry[], more: boolean): { entries: VaultEntry[]; next?: string } {
+  const page = (list: VaultEntry[]) => {
+    const next = more || list.length < entries.length ? list[list.length - 1]?.path : undefined;
+    return next ? { entries: list, next } : { entries: list };
+  };
+  const fits = (list: VaultEntry[]) => {
+    const text = JSON.stringify(page(list), null, 2);
+    return text.length <= LISTING_CHAR_BUDGET && Buffer.byteLength(text, "utf8") <= LISTING_BYTE_BUDGET;
+  };
+  let kept = entries;
+  while (kept.length > 1 && !fits(kept)) kept = kept.slice(0, -1);
+  return page(kept);
+}
+
 export function buildServer(deps: ToolDeps): McpServer {
   const server = new McpServer({ name: "ops-mcp", version: "0.1.0" }, { instructions: SERVER_INSTRUCTIONS });
   const { meetings, vault, knowledge, voice, log } = deps;
@@ -190,14 +215,7 @@ export function buildServer(deps: ToolDeps): McpServer {
     },
     wrap("obsidian_list", (a: { since?: string; prefix?: string; after?: string; hash: boolean; limit: number }) => {
       const { entries, more } = vault.list(a);
-      const page = (list: typeof entries) => {
-        const next = more || list.length < entries.length ? list[list.length - 1]?.path : undefined;
-        return next ? { entries: list, next } : { entries: list };
-      };
-      let kept = entries;
-      // The engine cuts a reply over ~8k characters without saying so, so a page measures its rendered form.
-      while (kept.length > 1 && JSON.stringify(page(kept), null, 2).length > 7000) kept = kept.slice(0, -1);
-      return page(kept);
+      return fitListingPage(entries, more);
     }),
   );
 
