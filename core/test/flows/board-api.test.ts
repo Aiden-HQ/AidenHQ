@@ -579,6 +579,7 @@ test("every route's output parses with its contract", async () => {
     ["/api/why", { input: { q: "x" } }],
     ["/api/settings", { input: { scope: "core" } }],
     ["/api/settings/revisions", {}],
+    ["/api/settings/updates/refused", {}],
     ["/api/search", { input: { q: "note" } }],
     ["/api/home/needs", { input: {} }],
     ["/api/models", {}],

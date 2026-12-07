@@ -211,8 +211,9 @@ export async function publishModule(store: Store, ws: WorkspaceId, m: LoadedModu
   }
 }
 
-// `core` (settings, settings/executor.ts) and `code` (the coding tools, sandbox/session.ts) are served by the core.
-const BUILT_IN_CONNECTIONS = new Set(["core", "code"]);
+// `core` (settings, settings/executor.ts), `code` (the coding tools, sandbox/session.ts) and `web` (search and page reads,
+// loop/web.ts) are served by the core.
+const BUILT_IN_CONNECTIONS = new Set(["core", "code", "web"]);
 
 // Revisions of one workspace publish one at a time: each seeds every module agent's grants.
 export const lockDeclarations = (tx: Tx, ws: WorkspaceId) => tx.query("select pg_advisory_xact_lock(hashtext('core.declarations:' || $1))", [ws]);

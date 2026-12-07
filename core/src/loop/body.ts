@@ -16,10 +16,11 @@ import { cap, fence } from "./fence.ts";
 import { parse, type ParseTurn } from "./parse.ts";
 import { suspends, type Item, type ToolView } from "./render.ts";
 import type { CodeSession } from "../sandbox/index.ts";
-import type { AppRequestPort, SetupGuidePort } from "./core-kit.ts";
+import type { AppRequestPort, PageFetch, SetupGuidePort } from "./core-kit.ts";
 import type { StreamBus } from "./stream.ts";
 import { billedTurn } from "./billing.ts";
 import { coreToolOf, refOf, runCore, sideCall, type BilledCall, type Status, type ToolEnv } from "./tools.ts";
+import { runWeb, WEB } from "./web.ts";
 
 // The loop body: the work item's persisted context, then model turns and their tool calls until a final. Every model
 // call is a step (`m<i>`, `fix<k>`), every tool call too (`t<i>.<j>`), so a rerun replays them and buys nothing twice;
@@ -49,6 +50,7 @@ type BodyDeps = ContextDeps & {
   // Files the owner's access request for an app in the apps platform, when one is loaded.
   appRequest?: AppRequestPort;
   setupGuide?: SetupGuidePort;
+  fetchPage?: PageFetch;
 };
 
 const AgentRow = z.object({ chat: z.boolean(), models: z.unknown(), skills: z.array(z.string()), standing: z.boolean() });
@@ -154,6 +156,7 @@ export function createBody(d: BodyDeps): AttemptBody {
         ...(d.isolated ? { isolated: d.isolated } : {}),
         ...(d.appRequest ? { appRequest: d.appRequest } : {}),
         ...(d.setupGuide ? { setupGuide: d.setupGuide } : {}),
+        ...(d.fetchPage ? { fetchPage: d.fetchPage } : {}),
         counters: { created: 0 },
       };
 
@@ -232,6 +235,11 @@ export function createBody(d: BodyDeps): AttemptBody {
                 moved = !r.error;
                 if (r.images) seen.push(...r.images);
                 output = c.tool.fenced && !r.error ? fence(cap(r.text, TOOL_RESULT_MAX), `core.${c.tool.tool}`) : r.text;
+              } else if (c.tool.connection === WEB) {
+                const r = await beating(a, d.heartbeatMs, d.log, () => runWeb(env, name, c.tool.tool, c.args));
+                moved = !r.error;
+                // An error can carry what the remote side said too, so it is fenced like the answer.
+                output = fence(cap(r.text, TOOL_RESULT_MAX), `${WEB}.${c.tool.tool}`);
               } else if (suspends(c.tool) && d.code) {
                 const code = d.code;
                 // A session waits up to hours on its box; the chat never waits [R:core.no-chat-suspension].

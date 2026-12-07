@@ -20,8 +20,9 @@ export type ReadTools = {
   call(ref: AttemptRef, connection: string, tool: string, args: unknown): Promise<ToolResult>;
 };
 
-// The connections a box never reaches: the agent's own core tools and the coding tool itself.
-const CORE = ["core", "code"];
+// The connections a box never reaches: the agent's own core tools, the coding tool itself and the loop's web tools (a box
+// has its own browser).
+const CORE = ["core", "code", "web"];
 const Row = z.object({ connection: z.string(), tool: z.string(), description: z.string().nullable(), input_schema: z.unknown(), fenced: z.boolean() });
 const lockTask = (tx: Tx, ref: AttemptRef) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [ref.ws, ref.task]);
 

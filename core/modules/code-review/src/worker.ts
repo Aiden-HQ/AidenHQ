@@ -1,6 +1,7 @@
 import { defineModule } from "@aidenhq/core-sdk";
 import { audit } from "./audit.ts";
 import { configure } from "./configure.ts";
+import legacyImport from "./legacy-import.ts";
 import { overview } from "./overview.ts";
 import page from "./page.html" with { type: "text" };
 import { codeReviewAvailable, codeReviewCatalog, codeReviewCombos, codeReviewConfig, codeReviewDismiss, codeReviewFindings, codeReviewGate, codeReviewResolve, gate } from "./tools.ts";
@@ -24,6 +25,7 @@ export default defineModule({
     },
   },
   ops: {
+    legacy_import: legacyImport,
     // The merge rule's one read: has the review gate passed for this repo, PR and head.
     review: (rest, input, ctx) => {
       if (rest !== "gate") throw new Error(`code-review has no review op ${rest}`);

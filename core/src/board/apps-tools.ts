@@ -5,7 +5,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { refuse, type Refusal } from "../kinds/index.ts";
+import { refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
+import type { ToolResult } from "../writes/index.ts";
 import { isRefusal } from "./route.ts";
 import { ownerTool, type OwnerTool, type ToolCtx } from "./mcp.ts";
 
@@ -19,6 +20,12 @@ type AppsToolsDeps = {
   dir(): string | undefined;
   /** The instance repository's main, the `base` a proposal names; absent when the install has no instance repository. */
   base?(): Promise<string | null>;
+  /**
+   * One of the apps platform's own tools as the owner (the module acts for the owner, never for an agent): a read through the
+   * module host's read path, or, given the action's `key`, a write as the owner's own action on the write record. Absent, the
+   * tools that need it refuse.
+   */
+  tool?(ws: WorkspaceId, user: UserId, c: { tool: string; args: Record<string, unknown>; key?: string }): Promise<ToolResult>;
 };
 
 type Source = { title: string; file: string; heading?: string };
@@ -115,7 +122,60 @@ export function appsOwnerTools(d: AppsToolsDeps): OwnerTool[] {
     return parsed.success ? parsed.data : refuse("tool_failed", "the apps platform answered no list of apps");
   };
 
+  // The module's answer, or its refusal: a tool that refuses before changing anything answers `{ ok: false, error }`.
+  const own = async (c: ToolCtx, tool: string, args: Record<string, unknown>, write: boolean): Promise<Record<string, unknown> | Refusal> => {
+    if (!d.tool) return refuse("not_wired", "the apps platform is not running");
+    // Each write is its own action (a fresh key): a repeated stage update is a new update, never a stale replay.
+    const r = await d.tool(c.ws, c.user, { tool, args, ...(write ? { key: `mcp:${tool}:${crypto.randomUUID()}` } : {}) });
+    if (r.kind === "refused") return refuse(r.code, r.why);
+    if (r.kind === "failed") return refuse("tool_failed", r.error.slice(0, 300));
+    if (r.kind === "unknown") return refuse("delivery_unknown", "the apps platform may or may not have acted: call apps to see");
+    const out = Obj.safeParse(r.result);
+    if (!out.success) return refuse("tool_failed", "the apps platform answered no object");
+    if (out.data.ok === false) return refuse("invalid_input", String(out.data.error ?? "refused").slice(0, 500));
+    return out.data;
+  };
+
   return [
+    ownerTool({
+      name: "source_sample",
+      description:
+        "The data an app can be built on: with no source, the sources this instance reads and their views; with a source (e.g. github), its views; with a view too, its columns and a few of its newest real rows (at most 10, capped small; each row a list in the columns' order), as untrusted data. Build and test against real data. Not a query tool.",
+      input: z.object({ source: z.string().min(1).max(63).optional(), view: z.string().min(1).max(63).optional(), limit: z.number().int().min(1).max(10).optional() }),
+      access: "read",
+      async run(c, a) {
+        if (a.view && !a.source) return refuse("invalid_input", "a view needs its source");
+        const r = await own(c, "source_sample", a, false);
+        if (fail(r)) return r;
+        const rows = Array.isArray(r.rows) ? r.rows.length : undefined;
+        const text = rows !== undefined ? `${rows} rows of ${String(r.view)}${r.truncated ? " (cut short)" : ""}.` : Array.isArray(r.views) ? `${r.views.length} views of ${String(r.source)}.` : `${Array.isArray(r.sources) ? r.sources.length : 0} sources.`;
+        return { text, data: r };
+      },
+    }),
+    ownerTool({
+      name: "app_build_update",
+      description:
+        "Report an app (or, with kind teammate, a teammate) you are building in Claude Code to the Apps page's Studio: create or update its build record (send only what changed; the first call needs name, title and task: create_task makes one). Stages: plan (set plan_url once the plan is published in Primer), design, build (pr, checks), live.",
+      input: z.object({
+        kind: z.enum(["app", "teammate"]).optional().describe("app (the default) or teammate"),
+        name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/).describe("the app's name (kebab) or the teammate's agent key, the same on every call"),
+        title: z.string().min(1).max(80).optional(),
+        does: z.string().max(200).optional(),
+        task: z.string().min(1).max(64).optional().describe("the task that tracks this build (identifier, e.g. WOR-123)"),
+        stage: z.enum(["plan", "design", "build", "live"]).optional(),
+        plan_url: z.string().max(500).optional(),
+        pr: z.string().max(500).optional(),
+        picked: z.string().max(60).optional(),
+        designs: z.array(z.object({ name: z.string().min(1).max(60), does: z.string().max(200), image: z.string().max(500) })).max(6).optional(),
+        checks: z.object({ code: z.boolean(), review: z.boolean(), setup: z.boolean(), live: z.boolean() }).partial().optional(),
+      }),
+      access: "write",
+      async run(c, a) {
+        const r = await own(c, "app_build_update", a, true);
+        if (fail(r)) return r;
+        return { text: `Recorded ${a.name} at stage ${String(r.stage)}.`, data: { build: r } };
+      },
+    }),
     ownerTool({
       name: "apps",
       description: "The apps this instance runs (name, title, what it does, owner, whether it is healthy and its newest deploy) and the builds under way (an app or teammate being designed, built or going live). Start here before building, to see whether an app already does it.",

@@ -212,6 +212,8 @@ export function askOf(body: RequestBody): { ask: Ask; shape: Shape } {
   const model = b.success ? b.data.model : String(body["model"]);
   const m = MODELS.find((x) => x.id === model);
   if (!b.success || !m) throw new ClaudeError("refused", `Claude on a plan runs ${MODELS.map((x) => x.id).join(", ")}, not ${model}`);
+  // The Claude box answers through the CLI with no hosted search: a search asked of it is refused, never answered from memory.
+  if ((b.data.tools ?? []).some((t) => z.looseObject({ type: z.literal("web_search") }).safeParse(t).success)) throw new ClaudeError("refused", "Claude on a plan has no web search here: choose OpenRouter or ChatGPT as the model provider for web.search");
   const tools = (b.data.tools ?? []).flatMap((t) => {
     const d = ToolDef.safeParse(t);
     return d.success && d.data.type === "function" ? [{ name: d.data.name, description: d.data.description ?? "", parameters: d.data.parameters }] : [];

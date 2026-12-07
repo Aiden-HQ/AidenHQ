@@ -127,8 +127,9 @@ it("migrates a pre-workspace store to the primary, keeps two workspaces apart, i
   expect((await q(`SELECT scope FROM src_slack.scope ORDER BY scope`)).map((r) => r.scope)).toEqual(["T1:channel:C1", "T1:channel:C1:from", "T1:legacy-team", "T1:reconcile", "T1:reconcile-cycle", "T1:users", "T2:channel:C1", "T2:channel:C1:from", "T2:reconcile", "T2:reconcile-cycle", "T2:users"]);
   expect(await q(`SELECT team_id, channel_id FROM src_slack.channel ORDER BY team_id`)).toEqual([{ team_id: "T1", channel_id: "C1" }, { team_id: "T2", channel_id: "C1" }]);
   expect(await q(`SELECT team_id, user_id FROM src_slack.users ORDER BY team_id`)).toEqual([{ team_id: "T1", user_id: "U1" }, { team_id: "T2", user_id: "U1" }]);
-  // Each workspace its own pass record: the failing one is recorded and logged, the others are not failed by it.
-  expect(await q(`SELECT scope, error IS NOT NULL AS failed FROM src_meta.ingest_run ORDER BY scope`)).toEqual([
+  // Each workspace its own pass record: the failing one is recorded and logged, the others are not failed by it. The SDK also
+  // writes a `status = 'running'` start row before each pass; like every reader, this looks at the finish rows only.
+  expect(await q(`SELECT scope, error IS NOT NULL AS failed FROM src_meta.ingest_run WHERE status IS DISTINCT FROM 'running' ORDER BY scope`)).toEqual([
     { scope: "gap-sync", failed: false }, { scope: "gap-sync:T2", failed: false }, { scope: "gap-sync:T3", failed: true },
   ]);
   expect(logs).toEqual(["src_slack gap sync failed for this workspace"]);

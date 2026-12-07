@@ -423,6 +423,9 @@ const Agent = z.strictObject({
   skills: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*\.[a-z0-9][a-z0-9-]*$/, "a skill id is <module>.<skill>")).optional(),
   connections: Grants.optional(),
   max_parallel: z.number().int().min(1).max(10).optional(),
+  // Every agent may search and read the web (web.search, web.fetch) unless this says `disabled`: an agent that reads
+  // untrusted outside text and private data keeps the web off, so nothing it read can send data out by a query or a URL.
+  web_search: z.literal("disabled").optional(),
   enabled: z.boolean().optional(),
   // Phase 5's teammate card.
   teammate: z.record(z.string(), z.unknown()).optional(),

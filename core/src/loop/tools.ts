@@ -6,7 +6,7 @@ import { Actor, AgentId, TaskId, UserId, type AttemptRef, type WorkspaceId } fro
 import { forget, note, view as memoryView } from "../memory/index.ts";
 import { NOTICE_CURSOR, NOTIFY_LIMIT, notifyBrake, recentNotices } from "../notify/index.ts";
 import { ModelError, type Role, type TurnRequest } from "../models/index.ts";
-import { holds } from "../policy/index.ts";
+import { holds, TASK_USD } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { agentReview, fleetStatus, PRIORITIES, type AttemptCtx } from "../work/index.ts";
 import { toolView } from "./context.ts";
@@ -477,19 +477,43 @@ const standingTask = async (store: Store, ws: string, id: TaskId) =>
 const numberOf = async (store: Store, ws: string, id: TaskId) =>
   z.coerce.number().parse((await store.tx((tx) => tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ws, id]))).rows[0]?.number);
 
-/** A paid side call (the advisor, fan-out, the chat's promise check) in its own step: a failure is journaled as such. */
-export async function sideCall(e: Pick<ToolEnv, "a" | "store" | "models" | "billedCall" | "taskSince">, step: string, role: Role, instructions: string, text: string): Promise<{ text: string } | { failed: string }> {
+/**
+ * A paid side call (the advisor, fan-out, the chat's promise check, the web search) in its own step: a failure is
+ * journaled as such. `web`: the provider's hosted search runs in the call; its fee is reserved beside the tokens, and the
+ * answer comes back with the links it cites.
+ */
+export async function sideCall(e: Pick<ToolEnv, "a" | "store" | "models" | "billedCall" | "taskSince">, step: string, role: Role, instructions: string, text: string, o: { web?: boolean } = {}): Promise<{ text: string; searched?: boolean | undefined } | { failed: string }> {
   const { a } = e;
   const out = await a.step(step, async () => {
     const pick = e.models.resolve(`role:${role}`);
-    const req: TurnRequest = { model: pick.model, effort: pick.effort, instructions, input: [{ role: "user", content: text }], tools: [], affinity: a.agent, maxOutput: 0 };
+    const req: TurnRequest = { model: pick.model, effort: pick.effort, instructions, input: [{ role: "user", content: text }], tools: [], affinity: a.agent, maxOutput: 0, ...(o.web ? { web: true } : {}) };
+    const est = e.models.estimateUsd(req, TASK_USD);
     // Only the provider's failure is this call's own: policy, billing and storage failures end the step as usual.
-    const turn = await billedTurn(e, refOf(a), step, req, { taskSince: e.taskSince });
+    const turn = await billedTurn(e, refOf(a), step, req, { taskSince: e.taskSince, estimate: { usd: est.usd + (o.web ? WEB_SEARCH_RESERVE_USD : 0), maxOutput: est.maxOutput } });
     if (turn instanceof ModelError) return { failed: turn.message.slice(0, 300) };
     // A cut-off or tool-calling answer is not an answer.
-    return turn.kind === "final" ? { text: turn.text } : { failed: turn.kind === "incomplete" ? `the answer was cut off (${turn.reason})` : "the answer was not plain text" };
+    return turn.kind === "final" ? (o.web ? { text: withSources(turn.text, turn.output), searched: searchRan(turn.output) } : { text: turn.text }) : { failed: turn.kind === "incomplete" ? `the answer was cut off (${turn.reason})` : "the answer was not plain text" };
   });
-  return z.union([z.object({ text: z.string() }), z.object({ failed: z.string() })]).parse(out);
+  return z.union([z.object({ text: z.string(), searched: z.boolean().optional() }), z.object({ failed: z.string() })]).parse(out);
+}
+
+// What one hosted search may cost beyond its tokens (OpenRouter's Exa: about $0.007 a search, at most two a call, and the
+// results' text as input), held with the call's reservation and settled at the real cost.
+const WEB_SEARCH_RESERVE_USD = 0.05;
+const Cited = z.looseObject({ type: z.literal("message"), content: z.array(z.looseObject({ annotations: z.array(z.looseObject({ type: z.string(), url: z.string().optional(), title: z.string().optional() })).optional() })) });
+// Evidence the hosted search ran: a completed search call in the output, or a page it cited.
+const searchRan = (output: Record<string, unknown>[]) =>
+  output.some((i) => i["type"] === "web_search_call" && i["status"] === "completed") || output.some((i) => Cited.safeParse(i).data?.content.some((p) => p.annotations?.some((n) => n.type === "url_citation" && Boolean(n.url))) === true);
+/** The answer, then each page its search cited (the Responses `url_citation` annotations) that the text doesn't already link. */
+function withSources(text: string, output: Record<string, unknown>[]): string {
+  const seen = new Map<string, string>();
+  for (const item of output) {
+    const m = Cited.safeParse(item);
+    if (!m.success) continue;
+    for (const part of m.data.content) for (const n of part.annotations ?? []) if (n.type === "url_citation" && n.url && !seen.has(n.url)) seen.set(n.url, n.title ?? "");
+  }
+  const extra = [...seen].filter(([url]) => !text.includes(url));
+  return extra.length ? `${text}\n\nSources:\n${extra.map(([url, title]) => `- ${title ? `${title}: ` : ""}${url}`).join("\n")}` : text;
 }
 
 const agentTask = async (store: Store, ws: string, task: TaskId) =>
