@@ -64,7 +64,7 @@
 .tn-ask:hover { background: color-mix(in srgb, var(--accent) 16%, var(--accent-soft)); }
 .tn-ask:active { transform: scale(0.98); }
 .tn-ask:focus-visible { outline: none; box-shadow: var(--ring); }
-.tn-ask .ui-kbd { border-color: color-mix(in srgb, var(--accent) 30%, transparent); background: transparent; box-shadow: none; color: inherit; opacity: 0.75; }
+.tn-ask .ui-kbd { border-color: color-mix(in srgb, var(--accent) 30%, transparent); background: transparent; box-shadow: none; color: inherit; }
 .tn-ask.on { background: var(--accent); color: var(--accent-text); }
 .tn-item .tn-spend { margin-left: 2px; font-size: var(--text-xs); color: var(--faint); font-variant-numeric: tabular-nums; }
 .tn-item .tn-spend.over { color: var(--bad-text); }
