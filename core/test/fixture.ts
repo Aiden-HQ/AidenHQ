@@ -39,6 +39,7 @@ export type WorldOpts = {
   probeKey?: string;
   consumer?: Parameters<typeof startCore>[1]["consumer"];
   board?: Omit<BoardOpts, "ws">;
+  apps?: Parameters<typeof startCore>[1]["apps"];
   // A held core: nothing claims, schedules or delivers until `whenOpen` resolves (the cutover's pre-reopen state).
   reopen?: { whenOpen(): Promise<void>; isOpen(): boolean };
   sandbox?: Parameters<typeof startCore>[1]["sandbox"];
@@ -91,6 +92,7 @@ export async function world(o: WorldOpts = {}) {
     ...(o.probeKey ? { probeKey: o.probeKey } : {}),
     ...(o.consumer ? { consumer: o.consumer } : {}),
     ...(o.board ? { board: { ...o.board, ws } } : {}),
+    ...(o.apps ? { apps: o.apps } : {}),
     ...(o.reopen ? { reopen: o.reopen } : {}),
     ...(o.sandbox ? { sandbox: o.sandbox } : {}),
     ...(o.trueUp ? { trueUp: o.trueUp } : {}),
