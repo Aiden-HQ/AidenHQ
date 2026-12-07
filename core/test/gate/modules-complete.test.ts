@@ -53,6 +53,8 @@ const INVENTORY: Record<string, Row> = {
   security: row("Task 8", "3b"),
   ci: row("Task 8", "3b"),
   monitoring: row("Task 8", "3b"),
+  // Reversed from retired by the owner (2026-12-07): the Steward stays an agent.
+  "fleet-steward": row("owner 2026-12-07", "3b"),
   "server-manager": row("Task 8", "3b"),
   "apps-platform": row("Task 9", "3b"),
   voice: row("Task 10", "3b"),
@@ -79,12 +81,11 @@ const INVENTORY: Record<string, Row> = {
   "models-openrouter": row("phase 2", "owned:2"),
   "models-chatgpt": row("phase 2", "owned:2"),
   "models-claude": row("phase 2", "owned:2"),
-  tasks: row("phase 2", "owned:2"),
+  tasks: row("phase 2", "owned:2", "3b"),
   "engine-codex": row("phase 6", "owned:6"),
   "engine-claude": row("phase 6", "owned:6"),
   dispatch: row("roadmap", "retired"),
   "chat-lane": row("roadmap", "retired"),
-  "fleet-steward": row("roadmap", "retired"),
   "owner-channel": row("roadmap", "retired"),
   "engine-opencode": row("owner decision 1", "retired"),
   sessions: row("owner decision 1", "retired"),
@@ -92,10 +93,14 @@ const INVENTORY: Record<string, Row> = {
 };
 
 /** Modules with no legacy folder: new official modules the plan adds. */
-const NEW_MODULES: Record<string, Row> = { "library-hub": row("Tasks 11 and 12", "3b") };
+const NEW_MODULES: Record<string, Row> = { "library-hub": row("Tasks 11 and 12", "3b"), "doc-summaries": row("Task 11", "owned:3a") };
 
 /** The 3b rows whose port has landed: each is checked for a manifest that loads. A port adds its module here in the PR that adds its manifest; at phase 3b's exit every 3b row is here. */
 const LANDED = new Set<string>([
+  // Task 3
+  "intake",
+  // phase 2
+  "tasks",
   // Task 2
   "chief-of-staff",
   "open-loops",
@@ -120,15 +125,37 @@ const LANDED = new Set<string>([
   "standup-draft",
   "topic-watch",
   "weekly-review",
+  // Task 4
+  "aria",
+  "meetings",
+  // Task 5
+  "codehost-local",
+  // Task 6
+  "ai-reviewer",
+  "code-review",
+  // Task 8
+  "security",
+  "ci",
+  "monitoring",
+  "server-manager",
   // Task 10
   "voice",
   // Task 11
   "library-hub",
+  // Task 7
+  "ship",
+  "maintainer",
+  "grading",
+  "design",
+  // Task 9 (the run path; its other tools land in later PRs)
+  "apps-platform",
+  // owner 2026-12-07
+  "fleet-steward",
 ]);
 const pending = (m: string): boolean => !LANDED.has(m);
 
 /** The phase 9 deletion list's module folders: every retired row is on it. */
-const PHASE_9_FOLDERS = new Set(["engine-opencode", "sessions", "dispatch", "chat-lane", "fleet-steward", "owner-channel", "warehouse"]);
+const PHASE_9_FOLDERS = new Set(["engine-opencode", "sessions", "dispatch", "chat-lane", "owner-channel", "warehouse"]);
 
 const product = join(import.meta.dir, "../../..");
 const folders = (dir: string): string[] =>
@@ -214,7 +241,8 @@ describe("phase 3b completeness gate", () => {
   test("dev fleet is on by default and server-manager is not", () => {
     const parsed: unknown = JSON.parse(readFileSync(join(product, "core/modules/defaults.json"), "utf8"));
     const bundle = typeof parsed === "object" && parsed !== null && "bundle" in parsed && Array.isArray(parsed.bundle) ? parsed.bundle.map(String) : [];
-    for (const m of ["code-review", "ship", "maintainer", "grading", "security", "library-hub"]) expect(bundle).toContain(m);
+    for (const m of ["code-review", "codehost-local", "security", "library-hub", "ship", "maintainer", "grading", "design"]) expect(bundle).toContain(m);
+    for (const m of bundle) expect(existsSync(manifestOf(m))).toBe(true);
     expect(bundle).not.toContain("server-manager");
     for (const m of ["ci", "monitoring", "voice"]) expect(bundle).not.toContain(m);
     for (const m of bundle) {

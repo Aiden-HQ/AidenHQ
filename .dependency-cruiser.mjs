@@ -39,7 +39,7 @@ export default {
       severity: "error",
       comment: "The loop's render, parse, decide and fence are pure: move the I/O to the loop's shell and pass its result in. [R:core.functional-core]",
       from: { path: "^core/src/loop/(?:render|parse|decide|fence)\\.ts$" },
-      to: { pathNot: ["^core/src/kinds/index\\.ts$", "^core/src/loop/(?:render|parse|decide|fence)\\.ts$", "node_modules/zod/", "^zod$"] },
+      to: { pathNot: ["^core/src/kinds/index\\.ts$", "^core/src/loop/(?:render|parse|decide|fence)\\.ts$", "^core/sdk/src/fence\\.ts$", "^@aidenhq/core-sdk/fence$", "node_modules/zod/", "^zod$"] },
     },
     {
       name: "core-standalone",
@@ -51,9 +51,9 @@ export default {
     {
       name: "updater-standalone",
       severity: "error",
-      comment: "core/src/updater is the host updater, compiled on its own: it imports only zod, core/src/kinds, its own files and runtime built-ins. Take anything else through the Host port. [R:code.module-entries]",
+      comment: "core/src/updater is the host updater, compiled on its own: it imports only zod, core/src/kinds, its own files, the launcher's computers-network script (embedded as text) and runtime built-ins. Take anything else through the Host port. [R:code.module-entries]",
       from: { path: "^core/src/updater/" },
-      to: { dependencyTypesNot: ["core"], pathNot: ["^core/src/updater/", "^core/src/kinds/index\\.ts$", "node_modules/zod/", "^zod$", "^bun:ffi$"] },
+      to: { dependencyTypesNot: ["core"], pathNot: ["^core/src/updater/", "^core/src/kinds/index\\.ts$", "^core/launcher/computer-net\\.sh$", "node_modules/zod/", "^zod$", "^bun:ffi$"] },
     },
     {
       name: "sdk-standalone",
@@ -75,6 +75,20 @@ export default {
       comment: "core/src/proc supervises processes and imports no other core module: pass what it needs in its spec. [R:code.module-entries]",
       from: { path: "^core/src/proc/" },
       to: { path: "^core/src/(?!proc/)" },
+    },
+    {
+      name: "web-contract-only",
+      severity: "error",
+      comment: "core/web imports nothing from core/src except the Board contract: add the shape to core/src/board/contract.ts.",
+      from: { path: "^core/web/" },
+      to: { path: "^core/src/", pathNot: "^core/src/board/contract\\.ts$" },
+    },
+    {
+      name: "web-contract-type-only",
+      severity: "error",
+      comment: "core/web imports the Board contract as types only, so no server code reaches the browser bundle: use `import type`.",
+      from: { path: "^core/web/" },
+      to: { path: "^core/src/board/contract\\.ts$", dependencyTypesNot: ["type-only"] },
     },
     {
       name: "writes-without-modhost",
@@ -100,9 +114,9 @@ export default {
     {
       name: "sandbox-launcher-protocol-only",
       severity: "error",
-      comment: "The kernel reaches the launcher only over its HTTP API: import core/launcher/protocol.ts, never another launcher file. [R:core.sandbox-one-record]",
+      comment: "The kernel reaches the launcher only over its HTTP API: import core/launcher/protocol.ts, never another launcher file (the updater alone embeds computer-net.sh as text, to run it on the host). [R:core.sandbox-one-record]",
       from: { path: "^core/src/" },
-      to: { path: "^core/launcher/", pathNot: "^core/launcher/protocol\\.ts$" },
+      to: { path: "^core/launcher/", pathNot: "^core/launcher/(protocol\\.ts|computer-net\\.sh)$" },
     },
     {
       name: "sandbox-above",
@@ -115,7 +129,8 @@ export default {
       name: "no-circular",
       severity: "error",
       comment: "Break the cycle: move the shared part into a third module both import, or pass it in as a parameter. [R:code.module-entries]",
-      from: {},
+      // The web's own component cycles and the ui-review engine's are the copied legacy code's, judged by its own lint.
+      from: { pathNot: "^core/(web|image/ui-review)/" },
       to: { circular: true },
     },
     {
@@ -137,8 +152,6 @@ export default {
     parser: "swc",
     tsPreCompilationDeps: true,
     doNotFollow: { path: "node_modules" },
-    // core/web is the Board web copied once (core/web/PORTED.txt): its own lint and the web-contract rule judge it, not these module rules.
-    exclude: { path: "^core/web/" },
     enhancedResolveOptions: { extensions: [".ts", ".tsx", ".js", ".mjs", ".json"] },
   },
 }

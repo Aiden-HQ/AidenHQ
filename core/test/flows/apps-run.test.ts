@@ -1,0 +1,444 @@
+import { afterEach, expect, test } from "bun:test";
+import { cpSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parseManifest } from "@aidenhq/core-sdk";
+import { z } from "zod";
+import type { AppPort, AppSpec, AppStatus } from "../../launcher/protocol.ts";
+import { appTokenSecret, identityKeys } from "../../src/modhost/index.ts";
+import { retireApps, type AppImages } from "../../src/runtime/index.ts";
+import { until } from "../until.ts";
+import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
+
+// Phase 3b Task 9, the run path: the real apps-platform module deploys, restarts and rolls back a local module's app on
+// the deploy port, with its spec assembled by the kernel from the app's declaration and the vault.
+
+const MODULES = join(import.meta.dir, "../../modules");
+const RUN = join(fixtures, "apps-run");
+const digest = (n: number) => `example.test/dash@sha256:${String(n).repeat(64).slice(0, 64)}`;
+
+// The deploy port: records each start; an image in `bad` never answers healthy, one in `refused` is refused at start
+// (the running generation stays, its container restarted at a new address), one in `lost` starts but its answer is lost.
+function fakePort() {
+  const starts: { name: string; gen: number; spec: AppSpec }[] = [];
+  const stops: [string, number][] = [];
+  const bad = new Set<string>();
+  const refused = new Set<string>();
+  const lost = new Set<string>();
+  const now = new Map<string, AppStatus>();
+  // The launcher itself cannot answer a status read (Docker is down).
+  const down = { on: false };
+  const port: AppPort = {
+    async start(name, gen, spec) {
+      const cur = now.get(name);
+      if (cur && cur.gen > gen) throw new Error(`app ${name} is at generation ${cur.gen}`);
+      if (refused.has(spec.image)) {
+        if (cur) now.set(name, { ...cur, address: `10.232.0.9:${spec.port}` });
+        throw new Error(`docker refused ${spec.image}`);
+      }
+      starts.push({ name, gen, spec });
+      const s: AppStatus = { gen, state: "running", healthy: !bad.has(spec.image), restarts: 0, exitCode: null, oom: false, address: `10.232.0.2:${spec.port}`, startedAt: new Date().toISOString() };
+      now.set(name, s);
+      if (lost.has(spec.image)) throw new Error("the launcher's answer was lost");
+      return s;
+    },
+    async stop(name, gen) {
+      stops.push([name, gen]);
+    },
+    async status(name) {
+      if (down.on) throw new Error("Cannot connect to the Docker daemon at unix:///var/run/docker.sock");
+      return now.get(name) ?? null;
+    },
+    async logs(name) {
+      return `${name} log`;
+    },
+  };
+  return { port, starts, stops, bad, refused, lost, now, down };
+}
+
+let h: HostWorld | undefined;
+afterEach(async () => {
+  await h?.close();
+  h = undefined;
+}, 30_000);
+
+async function runWorld(o: { launcher?: boolean } = {}) {
+  const official = mkdtempSync(join(tmpdir(), "ahq-apps-run-"));
+  cpSync(join(RUN, "official"), official, { recursive: true });
+  cpSync(join(MODULES, "apps-platform"), join(official, "apps-platform"), { recursive: true });
+  const fake = fakePort();
+  let built = 0;
+  const images: AppImages = {
+    async image(app, sha) {
+      built++;
+      return { image: digest(built), sha: sha ?? "a".repeat(40) };
+    },
+  };
+  const w = await hostWorld({ livenessMs: 5_000, dirs: { official, local: join(RUN, "local") }, ...(o.launcher === false ? {} : { apps: { port: fake.port, images, toolsUrl: "http://gate:3130/apps/v1" } }) });
+  const refused = [...w.host.registry.refused.entries()];
+  if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
+  w.vault.put("apps/dash/DASH_SALT", "salt-value");
+  let n = 0;
+  // The app builder's own write, through its grants, the write record and the executor, as any module write.
+  const write = async (tool: string, args: Record<string, unknown>, as = { module: "apps-platform", agent: "app-maintainer" }) => {
+    const r = await w.core.writes.moduleWrite(w.ws, { ...as, authority: "external", key: `t${n++}`, connection: "apps", tool, args });
+    if (r.kind !== "ok") throw new Error(`${tool}: ${JSON.stringify(r)}`);
+    return r.result;
+  };
+  const read = async (tool: string, args: Record<string, unknown>, as = { module: "apps-platform", agent: "app-maintainer" }) => {
+    const r = await w.host.readAs(as, { connection: "apps", tool, args }, "external");
+    if (r.kind !== "ok") throw new Error(`${tool}: ${JSON.stringify(r)}`);
+    return r.result;
+  };
+  return { ...w, fake, write, read };
+}
+
+test("an app declared by a local module deploys with the spec the kernel assembles", async () => {
+  const a = await runWorld();
+  h = a;
+  expect(await a.write("app_deploy", { name: "dash" })).toEqual({ ok: true, app: "dash", gen: 1, image: digest(1) });
+  const [first] = a.fake.starts;
+  if (!first) throw new Error("nothing started");
+  const login = await a.host.apps.login("dash");
+  const db = String((await a.q("select current_database() as d"))[0]?.d);
+  expect(first).toEqual({
+    name: "dash",
+    gen: 1,
+    spec: {
+      image: digest(1),
+      // The container side of health.url, not the host port.
+      port: 8080,
+      health: "/api/health?deep=1",
+      limits: { memoryMb: 1024, cpus: 2, pids: 300 },
+      stateful: true,
+      startBy: expect.any(Number),
+      env: { AIDENHQ_APP: "dash", AIDENHQ_TOOLS_URL: "http://gate:3130/apps/v1" },
+      secrets: {
+        DASH_SALT: "salt-value",
+        DATABASE_URL: `postgres://${login}:${encodeURIComponent(a.host.apps.password("dash"))}@postgres:5432/${db}`,
+        AIDENHQ_APP_TOKEN: a.vault.vault.get(appTokenSecret("dash")) ?? "",
+        // The gate's and the platform's public keys: the app verifies X-AidenHQ-Identity with them.
+        AIDENHQ_IDENTITY_KEYS: identityKeys(a.vault.vault),
+      },
+    },
+  });
+  expect(first.spec.secrets.AIDENHQ_APP_TOKEN).toStartWith("ahqa_");
+  // The gate reaches the generation that proved healthy.
+  expect(await a.q("select address, gen from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ address: "10.232.0.2:8080", gen: 1 }]);
+  expect(await a.events("app.deployed")).toHaveLength(1);
+  expect(await a.read("app_status", { name: "dash" })).toMatchObject({ name: "dash", status: { gen: 1, healthy: true }, deploys: [{ gen: 1, image: digest(1), kind: "deploy", state: "healthy" }] });
+  expect(await a.read("app_list", {})).toMatchObject([{ name: "dash", module: "dash", owner: "dash-bot", status: { gen: 1 } }, { name: "pad", owner: "pad-bot", status: null }]);
+  expect(await a.read("app_logs", { name: "dash" })).toEqual({ log: "dash log" });
+
+  // A restart is the same image at the next generation, with a fresh credential: the old one stops working once the new
+  // generation is healthy.
+  const before = a.vault.vault.get(appTokenSecret("dash"));
+  expect(await a.write("app_restart", { name: "dash" })).toEqual({ ok: true, app: "dash", gen: 2 });
+  expect(a.fake.starts[1]?.spec.image).toBe(digest(1));
+  expect(a.fake.starts[1]?.spec.secrets.AIDENHQ_APP_TOKEN).not.toBe(before);
+  expect(await a.host.apps.caller(undefined, before ?? "")).toBeUndefined();
+}, 60_000);
+
+test("a deploy that never answers healthy rolls back to the last healthy image, and rollback runs the one before", async () => {
+  const a = await runWorld();
+  h = a;
+  await a.write("app_deploy", { name: "dash" });
+  await a.write("app_deploy", { name: "dash" });
+  a.fake.bad.add(digest(3));
+  const r = await a.write("app_deploy", { name: "dash", grace_sec: 1 });
+  expect(r).toMatchObject({ ok: false, gen: 3, rolled_back: { gen: 4, to: 2, healthy: true } });
+  expect(a.fake.starts.map((s) => [s.gen, s.spec.image])).toEqual([[1, digest(1)], [2, digest(2)], [3, digest(3)], [4, digest(2)]]);
+  expect(await a.q("select address, gen from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ address: "10.232.0.2:8080", gen: 4 }]);
+  // The healthy rollback raised no incident.
+  expect(await a.events("app.incident")).toHaveLength(0);
+  expect(await a.write("app_rollback", { name: "dash" })).toEqual({ ok: true, app: "dash", gen: 5, image: digest(1) });
+  // A pinned image deploys as given; one that fails with nothing healthy before it raises an incident.
+  a.fake.bad.add(digest(1));
+  a.fake.bad.add(digest(2));
+  const pinned = `example.test/dash@sha256:${"f".repeat(64)}`;
+  a.fake.bad.add(pinned);
+  expect(await a.write("app_deploy", { name: "dash", image: pinned, grace_sec: 1 })).toMatchObject({ ok: false, rolled_back: { healthy: false } });
+  expect(await a.events("app.incident")).toHaveLength(1);
+}, 60_000);
+
+test("a failed generation keeps the serving credential and route, and a second operation on the same app is busy", async () => {
+  const a = await runWorld();
+  h = a;
+  await a.write("app_deploy", { name: "dash" });
+  const serving = a.vault.vault.get(appTokenSecret("dash")) ?? "";
+  a.fake.bad.add(digest(2));
+  a.fake.refused.add(digest(1));
+  expect(await a.write("app_deploy", { name: "dash", grace_sec: 1 })).toMatchObject({ ok: false, gen: 2, rolled_back: { gen: 3, healthy: false } });
+  // Generation 2 replaced generation 1, so gen 1's credential went with it; the failed generation's and the refused
+  // rollback's do not answer either, and the failed generation (the last one that started) was stopped.
+  expect(await a.host.apps.caller(undefined, serving)).toBeUndefined();
+  expect(await a.host.apps.caller(undefined, a.vault.vault.get(appTokenSecret("dash")) ?? "")).toBeUndefined();
+  expect(await a.host.apps.caller(undefined, a.fake.starts[1]?.spec.secrets.AIDENHQ_APP_TOKEN ?? "")).toBeUndefined();
+  expect(a.fake.stops).toEqual([["dash", 2]]);
+  expect(await a.q("select address from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ address: null }]);
+  // A replacement the launcher refuses leaves the serving generation running, routed at the address it restarted on.
+  a.fake.refused.clear();
+  a.fake.bad.clear();
+  await a.write("app_deploy", { name: "dash", image: digest(1) });
+  const routed = await a.q("select address, gen from core.apps where workspace_id = $1 and name = 'dash'", [a.ws]);
+  expect(routed).toEqual([{ address: "10.232.0.2:8080", gen: 4 }]);
+  const gen4 = a.vault.vault.get(appTokenSecret("dash")) ?? "";
+  a.fake.refused.add(digest(5));
+  // A start that never ran replaced nothing: no rollback, no incident.
+  const incidents = (await a.events("app.incident")).length;
+  expect(await a.write("app_deploy", { name: "dash", image: digest(5) })).toEqual({ ok: false, app: "dash", gen: 5, detail: `docker refused ${digest(5)}` });
+  expect(await a.events("app.incident")).toHaveLength(incidents);
+  expect(await a.q("select address, gen from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ address: "10.232.0.9:8080", gen: 4 }]);
+  expect(await a.host.apps.caller(undefined, gen4)).toMatchObject({ app: "dash" });
+  // A start whose answer was lost after the cutover is judged and routed like any other.
+  a.fake.refused.clear();
+  a.fake.lost.add(digest(6));
+  expect(await a.write("app_deploy", { name: "dash", image: digest(6) })).toEqual({ ok: true, app: "dash", gen: 6, image: digest(6) });
+  expect(await a.q("select gen from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ gen: 6 }]);
+  expect(await a.host.apps.caller(undefined, gen4)).toBeUndefined();
+  expect(a.fake.stops).toEqual([["dash", 2]]);
+  // An operation already running on the app (its claim is fresh) turns the next one away before anything starts.
+  await a.db.owner.pool.query("insert into \"mod_apps-platform\".ops (app) values ('dash')");
+  const starts = a.fake.starts.length;
+  expect(await a.write("app_restart", { name: "dash" })).toMatchObject({ ok: false, busy: true });
+  expect(a.fake.starts).toHaveLength(starts);
+}, 60_000);
+
+test("a missing secret or a disabled app starts nothing, a switched-off app stops, and only the apps platform runs apps", async () => {
+  const a = await runWorld();
+  h = a;
+  a.vault.vault.remove("apps/dash/DASH_SALT");
+  expect(await a.write("app_deploy", { name: "dash" })).toMatchObject({ ok: false, detail: expect.stringContaining("secret DASH_SALT is not set") });
+  expect(a.fake.starts).toEqual([]);
+  a.vault.put("apps/dash/DASH_SALT", "salt-value");
+  await a.db.owner.pool.query("update core.modules set enabled = false where workspace_id = $1 and name = 'dash'", [a.ws]);
+  expect(await a.write("app_deploy", { name: "dash" })).toMatchObject({ ok: false, detail: expect.stringContaining("no enabled app dash") });
+  expect(a.fake.starts).toEqual([]);
+  // A running app whose module is switched off is stopped and leaves the gate (its data kept).
+  await a.db.owner.pool.query("update core.modules set enabled = true where workspace_id = $1 and name = 'dash'", [a.ws]);
+  await a.write("app_deploy", { name: "dash" });
+  await a.db.owner.pool.query("update core.modules set enabled = false where workspace_id = $1 and name = 'dash'", [a.ws]);
+  await retireApps({ ws: a.ws, store: a.db.owner, port: a.fake.port });
+  // Generation 1 was the refused start above (it never ran, so nothing stopped it).
+  expect(a.fake.stops).toEqual([["dash", 2]]);
+  expect(await a.q("select address from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ address: null }]);
+  // apps_host is product-only.
+  const r = parseManifest({ protocol: 2, name: "m", title: "M", description: "A module.", apps_host: true }, "local");
+  expect(r.ok ? [] : r.errors).toEqual(["apps_host: true is on the product-only list (PRODUCT_ONLY): only an official module may declare it, so remove it"]);
+}, 60_000);
+
+test("an agent acts only on the apps it owns, an app only on itself", async () => {
+  const a = await runWorld();
+  h = a;
+  const dashBot = { module: "dash", agent: "dash-bot" };
+  // No health path: proven by staying up through its grace (shortened here).
+  expect(await a.write("app_deploy", { name: "pad", grace_sec: 1 })).toMatchObject({ ok: true, app: "pad" });
+  const starts = a.fake.starts.length;
+  // dash-bot holds app_restart and app_status, but pad is pad-bot's.
+  expect(await a.write("app_restart", { name: "pad" }, dashBot)).toMatchObject({ ok: false, detail: expect.stringContaining("only app pad's owner (pad-bot)") });
+  await expect(a.read("app_status", { name: "pad" }, dashBot)).rejects.toThrow("only app pad's owner (pad-bot)");
+  expect(await a.read("app_status", { name: "dash" }, dashBot)).toMatchObject({ name: "dash" });
+  // Each caller lists the apps it may act on.
+  expect(await a.read("app_list", {}, dashBot)).toMatchObject([{ name: "dash" }]);
+  // A write filed for an app (an app's own call) acts on that app alone.
+  const asApp = await a.core.writes.moduleWrite(a.ws, { ...dashBot, authority: "external", key: "app-call", connection: "apps", tool: "app_restart", args: { name: "pad" }, app: { name: "dash", live: async () => undefined } });
+  expect(asApp).toMatchObject({ kind: "ok", result: { ok: false, detail: expect.stringContaining("app dash acts only on itself") } });
+  expect(a.fake.starts).toHaveLength(starts);
+}, 60_000);
+
+test("an install with no deploy port answers a deploy without starting anything", async () => {
+  const a = await runWorld({ launcher: false });
+  h = a;
+  expect(await a.write("app_deploy", { name: "dash", image: digest(1) })).toMatchObject({ ok: false, app: "dash", detail: expect.stringContaining("apps.status") });
+  expect(a.fake.starts).toEqual([]);
+}, 60_000);
+
+test("the owner's own page lists, reads and deploys every app, never as an agent, and a member's key reaches nothing", async () => {
+  const a = await runWorld();
+  h = a;
+  // The Board's page route: a read through the host's owner path, a write as the owner's own press (record, executor, receipt).
+  const press = (tool: string, args: Record<string, unknown>, key: string) => a.core.writes.ownerWrite(a.ws, { connection: "apps", tool, args, user: a.ownerId, key });
+  const deployed = await press("app_deploy", { name: "dash" }, "press-1");
+  expect(deployed).toMatchObject({ kind: "ok", result: { ok: true, app: "dash", gen: 1 } });
+  // The same press again answers the recorded outcome and starts nothing.
+  expect(await press("app_deploy", { name: "dash" }, "press-1")).toEqual(deployed);
+  expect(a.fake.starts).toHaveLength(1);
+  const listed = await a.host.readOwner({ connection: "apps", tool: "app_list", args: {} });
+  // Each row carries what the module declares for the page's Details (calls here), and no address while nothing shares or exposes it.
+  expect(listed).toMatchObject({ kind: "ok", result: [{ name: "dash", owner: "dash-bot", description: expect.any(String), calls: { apps: ["app_list"] }, status: { gen: 1 } }, { name: "pad", owner: "pad-bot", status: null }] });
+  if (listed.kind !== "ok" || !Array.isArray(listed.result)) throw new Error("no list");
+  expect(listed.result.map((r: { url?: string }) => r.url)).toEqual([undefined, undefined]);
+  expect(await a.host.readOwner({ connection: "apps", tool: "app_status", args: { name: "pad" } })).toMatchObject({ kind: "ok", result: { name: "pad", status: null } });
+  expect(await a.host.readOwner({ connection: "apps", tool: "app_logs", args: { name: "dash" } })).toMatchObject({ kind: "ok", result: { log: "dash log" } });
+  expect(await press("app_restart", { name: "dash" }, "press-2")).toMatchObject({ kind: "ok", result: { ok: true, gen: 2 } });
+  // An agent still acts only on what it owns: the owner's reach is not an agent's.
+  await expect(a.read("app_status", { name: "pad" }, { module: "dash", agent: "dash-bot" })).rejects.toThrow("only app pad's owner (pad-bot)");
+}, 60_000);
+
+// The periodic health tick (apps-platform `health`): an outage of a running app opens one incident, a healthy look closes it, and a
+// look that could not be made (the launcher or Docker is down) is the platform's fault, never an unhealthy app.
+test("the health tick opens one incident per outage, closes it when the app answers again, and treats a failed look as the platform's fault", async () => {
+  const a = await runWorld();
+  h = a;
+  await a.write("app_deploy", { name: "dash" });
+  // The tick's subscriber answers the calls it owes; the kernel runs each as the module's own write, as here.
+  const tick = async () => {
+    const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: String(++n), kind: "apps-platform.tick", body: { name: "health" } }] }, 30_000);
+    if (!("ok" in r)) throw new Error(JSON.stringify(r));
+    const owed = z.array(z.object({ kind: z.literal("call"), tool: z.string(), args: z.record(z.string(), z.unknown()) })).parse(r.value);
+    expect(owed.every((c) => typeof c.args.gen === "number")).toBe(true);
+    for (const c of owed) await a.write(c.tool, c.args);
+    return owed;
+  };
+  let n = 0;
+  const incidents = async () => (await a.db.owner.pool.query('select kind, closed_at is not null as closed from "mod_apps-platform".incidents order by id')).rows;
+  const ago = (minutes: number) => a.db.owner.pool.query(`update "mod_apps-platform".deploys set at = now() - interval '${minutes} minutes'`);
+  const status = () => a.fake.now.get("dash") ?? (() => { throw new Error("dash is not running"); })();
+  const set = (change: Partial<AppStatus>) => a.fake.now.set("dash", { ...status(), ...change });
+  // Inside its grace the app is not judged.
+  set({ healthy: false });
+  await tick();
+  expect(await incidents()).toEqual([]);
+  await ago(10);
+  set({ healthy: true });
+  await tick();
+  expect(await incidents()).toEqual([]);
+  // Running but not answering: one incident, and a second look joins it instead of opening another.
+  set({ healthy: false });
+  await tick();
+  await tick();
+  expect(await incidents()).toEqual([{ kind: "unhealthy", closed: false }]);
+  expect(await a.events("app.incident")).toHaveLength(1);
+  // The event reaches the consumer and starts the app builder's incident routine (not just an appended event).
+  const routineTask = await until("the app-incident routine to start a task", async () => (await a.q("select t.id from core.tasks t join core.agents g on g.id = t.assignee_agent_id where g.key = 'app-maintainer' and t.title ilike '%incident%'"))[0]);
+  expect(routineTask).toBeDefined();
+  // The container went down meanwhile: still the same incident.
+  set({ state: "exited", exitCode: 1 });
+  await tick();
+  expect(await a.events("app.incident")).toHaveLength(1);
+  // A look that could not be made opens nothing and closes nothing.
+  a.fake.down.on = true;
+  await tick();
+  expect(await incidents()).toEqual([{ kind: "unhealthy", closed: false }]);
+  a.fake.down.on = false;
+  // It answers again: the incident closes; a later outage is a new one.
+  set({ state: "running", healthy: true, exitCode: null });
+  await tick();
+  expect(await incidents()).toEqual([{ kind: "unhealthy", closed: true }]);
+  set({ state: "exited", healthy: false });
+  await tick();
+  expect(await incidents()).toEqual([{ kind: "unhealthy", closed: true }, { kind: "exited", closed: false }]);
+  expect(await a.events("app.incident")).toHaveLength(2);
+  // A healthy deploy is the fix: it closes whatever incident is open.
+  set({ state: "running", healthy: true });
+  await a.write("app_deploy", { name: "dash" });
+  expect((await incidents()).map((i) => i.closed)).toEqual([true, true]);
+  // A container that is gone altogether is an outage too (the launcher answered: nothing runs).
+  await ago(10);
+  a.fake.now.delete("dash");
+  await tick();
+  expect((await incidents()).at(-1)).toEqual({ kind: "exited", closed: false });
+  expect(await a.events("app.incident")).toHaveLength(3);
+}, 60_000);
+
+test("an outage seen before a redeploy, or one whose event was never published, is handled as the app now stands", async () => {
+  const a = await runWorld();
+  h = a;
+  await a.write("app_deploy", { name: "dash" });
+  await a.db.owner.pool.query("update \"mod_apps-platform\".deploys set at = now() - interval '10 minutes'");
+  const incidents = async () => (await a.db.owner.pool.query('select kind, published, closed_at is not null as closed from "mod_apps-platform".incidents order by id')).rows;
+  // The write the tick queued for generation 1 runs after the app was redeployed (generation 2): that look is stale, nothing opens.
+  await a.write("app_deploy", { name: "dash" });
+  expect(await a.write("app_incident", { app: "dash", kind: "unhealthy", detail: "health check failing", gen: 1 })).toEqual({ opened: false });
+  expect(await incidents()).toEqual([]);
+  // A deploy claim that is fresh keeps the app out of the look; one that is long stale does not.
+  await a.db.owner.pool.query("insert into \"mod_apps-platform\".ops (app, since) values ('dash', now())");
+  expect(await a.write("app_incident", { app: "dash", kind: "unhealthy", detail: "x", gen: 2 })).toEqual({ opened: false });
+  await a.db.owner.pool.query("update \"mod_apps-platform\".ops set since = now() - interval '1 hour'");
+  expect(await a.write("app_incident", { app: "dash", kind: "unhealthy", detail: "health check failing", gen: 2 })).toEqual({ opened: true });
+  expect(await incidents()).toEqual([{ kind: "unhealthy", published: true, closed: false }]);
+  // An incident row whose event was never appended is published by the next look, once, under the same event id.
+  await a.db.owner.pool.query("update \"mod_apps-platform\".incidents set published = false");
+  expect(await a.write("app_incident", { app: "dash", kind: "unhealthy", detail: "again", gen: 2 })).toEqual({ opened: false });
+  expect(await a.events("app.incident")).toHaveLength(1);
+  expect(await incidents()).toEqual([{ kind: "unhealthy", published: true, closed: false }]);
+  // A restart that proves healthy ends a failed deploy's incident, so the next outage wakes the maintainer again.
+  await a.db.owner.pool.query("update \"mod_apps-platform\".incidents set kind = 'deploy_failed'");
+  await a.write("app_restart", { name: "dash" });
+  await a.db.owner.pool.query("update \"mod_apps-platform\".deploys set at = now() - interval '10 minutes'");
+  const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: "90", kind: "apps-platform.tick", body: { name: "health" } }] }, 30_000);
+  expect("ok" in r && r.value).toEqual([]);
+  expect((await incidents()).map((i) => i.closed)).toEqual([true]);
+}, 60_000);
+
+test("a platform fault with no incident open opens none: every app reads unknown", async () => {
+  const a = await runWorld();
+  h = a;
+  await a.write("app_deploy", { name: "dash" });
+  await a.db.owner.pool.query("update \"mod_apps-platform\".deploys set at = now() - interval '10 minutes'");
+  a.fake.down.on = true;
+  for (let i = 1; i <= 2; i++) {
+    const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: String(i), kind: "apps-platform.tick", body: { name: "health" } }] }, 30_000);
+    expect("ok" in r && r.value).toEqual([]);
+  }
+  expect((await a.db.owner.pool.query('select 1 from "mod_apps-platform".incidents')).rowCount).toBe(0);
+  expect(await a.events("app.incident")).toHaveLength(0);
+}, 60_000);
+
+test("a health tick delivered again answers with the calls it first owed, not a list shrunk by what already ran", async () => {
+  const a = await runWorld();
+  h = a;
+  await a.write("app_deploy", { name: "dash" });
+  await a.db.owner.pool.query("update \"mod_apps-platform\".deploys set at = now() - interval '10 minutes'");
+  const dash = a.fake.now.get("dash");
+  if (!dash) throw new Error("dash is not running");
+  a.fake.now.set("dash", { ...dash, healthy: false });
+  const raw = () => a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: "7", kind: "apps-platform.tick", body: { name: "health" } }] }, 30_000);
+  const first = await raw();
+  if (!("ok" in first)) throw new Error(JSON.stringify(first));
+  const owed = z.array(z.object({ tool: z.string(), args: z.record(z.string(), z.unknown()) })).parse(first.value);
+  expect(owed).toHaveLength(1);
+  for (const c of owed) await a.write(c.tool, c.args);
+  // Its incident is open and published now, which would leave a fresh look with nothing to say.
+  const second = await raw();
+  expect("ok" in second && second.value).toEqual(first.value);
+}, 60_000);
+
+test("an app with no health path is judged by staying up: restarted between two looks is a crash loop, and the incident shows on app_list", async () => {
+  const a = await runWorld();
+  h = a;
+  await a.write("app_deploy", { name: "pad", grace_sec: 1 });
+  await a.db.owner.pool.query("update \"mod_apps-platform\".deploys set at = now() - interval '10 minutes'");
+  let n = 0;
+  const tick = async () => {
+    const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: String(++n), kind: "apps-platform.tick", body: { name: "health" } }] }, 30_000);
+    if (!("ok" in r)) throw new Error(JSON.stringify(r));
+    for (const c of z.array(z.object({ tool: z.string(), args: z.record(z.string(), z.unknown()) })).parse(r.value)) await a.write(c.tool, c.args);
+  };
+  const pad = () => a.fake.now.get("pad") ?? (() => { throw new Error("pad is not running"); })();
+  await tick();
+  expect(await a.events("app.incident")).toHaveLength(0);
+  a.fake.now.set("pad", { ...pad(), restarts: pad().restarts + 3 });
+  await tick();
+  expect(await a.events("app.incident")).toHaveLength(1);
+  const listed = z.array(z.object({ name: z.string(), incident: z.object({ kind: z.string() }).optional() }).loose()).parse(await a.read("app_list", {}));
+  expect(listed.find((x) => x.name === "pad")?.incident?.kind).toBe("unhealthy");
+  expect(listed.find((x) => x.name === "dash")?.incident).toBeUndefined();
+  // No further restarts: the next look finds it steady, and the incident closes.
+  await tick();
+  expect((await a.db.owner.pool.query('select closed_at is not null as closed from "mod_apps-platform".incidents')).rows).toEqual([{ closed: true }]);
+}, 60_000);
+
+test("after a refused deploy the generation still in service is the one judged", async () => {
+  const a = await runWorld();
+  h = a;
+  await a.write("app_deploy", { name: "dash" });
+  const serving = a.fake.now.get("dash");
+  if (!serving) throw new Error("dash is not running");
+  // Generation 2 is recorded failed (its image never started) while generation 1 keeps serving.
+  await a.db.owner.pool.query("insert into \"mod_apps-platform\".deploys (app, gen, image, kind, state) values ('dash', 2, 'x', 'deploy', 'failed')");
+  await a.db.owner.pool.query("update \"mod_apps-platform\".deploys set at = now() - interval '10 minutes'");
+  a.fake.now.set("dash", { ...serving, healthy: false });
+  const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: "5", kind: "apps-platform.tick", body: { name: "health" } }] }, 30_000);
+  expect("ok" in r && Array.isArray(r.value) ? r.value.length : -1).toBe(1);
+}, 60_000);

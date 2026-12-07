@@ -1,0 +1,113 @@
+// Loads the real code-review module beside stand-ins for the modules it names, the owner's saved `code_review` setting, and a github stand-in whose `github_pr_files` answers from a file the test writes.
+import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { z } from "zod";
+import { bindCheckFns } from "../../../src/runtime/index.ts";
+import { checkResult, resultHash, runCheck, signReceipt, verifyReceipt, type CodeHost } from "../../../src/sandbox/index.ts";
+import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
+import { append } from "../../../src/events/index.ts";
+import { until } from "../../../test/until.ts";
+
+const here = new URL("..", import.meta.url).pathname;
+
+const STUBS: Record<string, { manifest: string; main?: string; skills?: string[]; agent?: string }> = {
+  "chief-of-staff": { manifest: "agents:\n  chief-of-staff: { name: Aiden }", agent: "chief-of-staff" },
+  tasks: { manifest: "", skills: ["delegate-work"] },
+  apps: { manifest: "connections:\n  apps:\n    transport: { kind: worker }\n    tools: { read: [app_view] }\nworker: { entry: src/main.ts }" },
+  github: {
+    manifest: `connections:
+  github:
+    transport: { kind: worker }
+    tools:
+      read: [github_pr_files, github_pr_threads, github_issue_read]
+      write: [github_pr_review, github_pr_line_comment, github_issue_comment, github_commit_status]
+    sends:
+      github_pr_review: { none: "a stand-in with no effect" }
+      github_pr_line_comment: { none: "a stand-in with no effect" }
+      github_issue_comment: { none: "a stand-in with no effect" }
+      github_commit_status: { none: "a stand-in with no effect" }
+worker: { entry: src/main.ts }`,
+    main: `export default { tools: { github: {
+  github_pr_files: () => (__FILES__),
+  github_pr_threads: () => ({}), github_issue_read: () => ({}), github_pr_review: () => ({}), github_pr_line_comment: () => ({}), github_issue_comment: () => ({}), github_commit_status: () => ({}),
+} } };`,
+  },
+};
+
+export type ReviewWorld = HostWorld;
+
+type FileStat = { filename: string; additions: number; deletions: number; patch?: string };
+
+/** `files`: what the github stand-in answers for every PR (the module reads them to classify the head). */
+export async function reviewWorld(settings: Record<string, unknown>, files: FileStat[] = []): Promise<ReviewWorld> {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-code-review-"));
+  cpSync(here, join(dir, "code-review"), { recursive: true, filter: (p) => !p.includes("/test") });
+  for (const [name, s] of Object.entries(STUBS)) {
+    mkdirSync(join(dir, name, "src"), { recursive: true });
+    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
+    writeFileSync(join(dir, name, "src", "main.ts"), (s.main ?? "export default { tools: {} };\n").replace("__FILES__", JSON.stringify({ files })));
+    if (s.agent) {
+      mkdirSync(join(dir, name, "agents", s.agent), { recursive: true });
+      writeFileSync(join(dir, name, "agents", s.agent, "AGENTS.md"), "A stand-in agent.\n");
+    }
+    for (const skill of s.skills ?? []) {
+      mkdirSync(join(dir, name, "skills", skill), { recursive: true });
+      writeFileSync(join(dir, name, "skills", skill, "SKILL.md"), `---\nname: ${skill}\ndescription: A stand-in skill.\n---\nStand-in.\n`);
+    }
+  }
+  const h = await hostWorld({ dirs: { official: dir }, livenessMs: 30_000 });
+  const refused = h.host.registry.refused.get("code-review");
+  if (refused || h.host.registry.refused.size || !h.host.registry.modules.has("code-review")) throw new Error(`code-review did not load: ${refused ?? "absent"}; ${JSON.stringify([...h.host.registry.refused])}`);
+  // The owner's save is the real settings path: the module reads its setting through `settings.read`.
+  const current = (await h.core.settings.read(h.ws, [{ kind: "setting", key: "code_review" }]))[0];
+  const saved = await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject: { kind: "setting", key: "code_review" }, value: settings.code_review ?? { repos: [] }, base: current?.rev ?? 0 }], "board");
+  if ("code" in saved) throw new Error(`could not save code_review: ${saved.code}`);
+  // The Board registers `page` with its page routes; this world has no Board.
+  h.host.registerOpNamespace("page", z.string().regex(/^[a-z][a-z0-9-]{0,30}$/));
+  // The kernel's real check host functions and check rows, with no launcher: a test ends a check as the reconciler would (finishCheck).
+  const store = h.core.store, limits = h.core.settings.limits;
+  const reach: CodeHost = { reach: async () => true, defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => r, openPulls: async () => [] };
+  bindCheckFns(h.host, { store, ws: h.ws, codeHost: reach, listed: () => true, checks: { run: (b) => runCheck(store, b, { limits }), result: checkResult, verify: (r, b) => verifyReceipt(SIGNER, r, b), kept: async () => undefined } });
+  return h;
+}
+
+const SIGNER = "receipt-signer-for-tests";
+const seen = new WeakMap<HostWorld, Set<string>>();
+
+/** The review runs started as checks since the last call, as the work markers a delivery used to file. */
+export async function newRuns(h: HostWorld): Promise<{ kind: "create_task"; markers: string[] }[]> {
+  const s = seen.get(h) ?? new Set<string>();
+  seen.set(h, s);
+  // Another handler (the head's status subscriber, the gate) may be starting a run this moment: wait for it to have its check.
+  await until("claimed runs to get their checks", async () => (await h.db.owner.pool.query(`select 1 from "mod_code-review".runs where status = 'running' and check_id is null`)).rowCount === 0 || undefined, 20_000);
+  const { rows } = await h.db.owner.pool.query(`select id from "mod_code-review".runs where check_id is not null order by created_at, id`);
+  const fresh = rows.map((r) => String(r.id)).filter((id) => !s.has(id));
+  for (const id of fresh) s.add(id);
+  return fresh.map((id) => ({ kind: "create_task", markers: [`review:${id}`] }));
+}
+
+let position = 900_000;
+/** Ends a run's check as the kernel's reconciler does (the row's record and a receipt signed with the test key, or another key
+ *  when `forged`), then delivers its `check.finished` to the module. Returns what the module filed. */
+export async function finishCheck(h: HostWorld, run: string, review: unknown, o: { verdict?: "pass" | "fail"; forged?: boolean } = {}): Promise<unknown> {
+  const r = (await h.db.owner.pool.query(`select check_id, repo, head from "mod_code-review".runs where id = $1`, [run])).rows[0];
+  if (!r?.check_id) throw new Error(`run ${run} has no check`);
+  const spec = z.object({ recipe: z.object({ hash: z.string() }) }).parse((await h.core.store.pool.query("select spec from core.sandboxes where id = $1", [r.check_id])).rows[0]?.spec);
+  const text = JSON.stringify(review);
+  const receipt = signReceipt(o.forged ? "not-the-kernels-key-0123456789" : SIGNER, {
+    check: String(r.check_id), repo: String(r.repo), head: String(r.head), run: "code-review", judge: null, policy: null, hash: spec.recipe.hash,
+    verdict: o.verdict ?? "pass", ran: true, summary: o.verdict === "fail" ? "no finder finished" : "the code review came out", at: new Date().toISOString(), result: resultHash(text),
+  });
+  await h.core.store.pool.query("update core.sandboxes set state = 'exited', ended_at = now(), result = $2, receipt = $3 where id = $1", [r.check_id, JSON.stringify({ exitCode: 0, timedOut: false, verdict: null, result: text, log: "" }), JSON.stringify(receipt)]);
+  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_check_finished", { events: [{ position: String(position++), kind: "check.finished", body: { sandbox: r.check_id, verdict: receipt.verdict } }] }, 20_000, {});
+  if (!("ok" in res)) throw new Error(res.why);
+  return res.value;
+}
+
+/** The kernel's `call.outcome` for a run's review post (what it sends the module once the post was delivered, failed or refused): appended to the log as the kernel does, so the live subscription settles the run and sets the head's status. */
+export async function postOutcome(h: HostWorld, run: string, outcome: "delivered" | "failed" | "refused" | "unknown" = "delivered", why?: string): Promise<void> {
+  const body = { position: "0", ref: run, connection: "github", tool: "github_pr_review", outcome, ...(why ? { why } : {}) };
+  await h.tx((w) => append(w.tx, w.ws, { source: "code-review", sourceId: `sub:test:${run}:call.outcome`, kind: "call.outcome", actor: { kind: "system" }, body }));
+  await until("the run's post to be settled", async () => (await h.db.owner.pool.query(`select 1 from "mod_code-review".runs where id = $1 and posted <> 'pending'`, [run])).rowCount === 1 || undefined, 20_000);
+}

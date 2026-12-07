@@ -10,14 +10,16 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   owner_email: {
     title: "Board sign-in email",
     doc: "The owner's board account (the only one setup creates, ops/setup.sh).",
-    writers: ["owner"],
+    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
+    authority: true,
     required: true,
   },
   timezone: {
     title: "Timezone",
     doc: "The instance's timezone (schedules and the owner's day).",
-    // It sets the spend day's midnight, so an agent's change is the owner's.
-    writers: ["owner"],
+    type: "timezone",
+    // It sets the spend day's midnight, so the AI reviewer reads an agent's change.
+    authority: true,
     required: true,
     apply: "host",
   },
@@ -109,6 +111,54 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     install: true,
     apply: "host",
   },
+  app_login: {
+    title: "App sign-in",
+    doc: "How people other than the owner sign in to a shared app (its host on the Board's apps page): password = an AidenHQ account, handed over from the board's sign-in; access = Cloudflare Access (access_team, and each host's audience tag); header-jwt = a front door's signed identity header (app_identity, and each host's audience). The owner opens every app, and an app's door, by the board's sign-in.",
+    default: "password",
+    values: ["password", "access", "header-jwt"],
+    writers: ["owner"],
+  },
+  access_team: {
+    title: "Cloudflare Access team",
+    doc: "app_login access, or a password host with an audience tag: the Access team domain (<team>.cloudflareaccess.com) whose signed tokens the gate checks.",
+    pattern: "^[a-z0-9-]+\\.cloudflareaccess\\.com$",
+    writers: ["owner"],
+  },
+  app_identity: {
+    title: "Front door identity",
+    doc: "app_login header-jwt: the front door's signed identity header, as { header, issuer, jwks_url, auth_method? } (ES256 tokens for each host's audience; auth_method, when set, must match the token's).",
+    type: "object",
+    when: { app_login: "header-jwt" },
+    writers: ["owner"],
+  },
+  my_apps: {
+    title: "My apps",
+    doc: "The shared host that lists the apps a signed-in person can open, as { host, aud? } (host: a lowercase DNS name, such as aidenhq-apps.app.example.com; aud: its audience under Cloudflare Access or the front door, needed with app_login access or header-jwt). Signing in is the same as on an app's host. Unset: no My apps page.",
+    type: "object",
+    writers: ["owner"],
+    apply: "host",
+  },
+  app_previews: {
+    title: "Pull request previews",
+    doc: "Each open pull request into a shared app's deploy branch (its code in a repository of the agents org, from the same repository) also runs, at its head, at https://pr-<n>.<the app's host> with exactly the app's access: its own empty database, placeholder secrets, no calls; the newest 3 per app, removed when the PR closes. The repository must be one the change feed watches (github_repos). The PR gets one comment with the address, edited as it changes. Nothing waits on a preview. Exposure cloudflare: the tunnel routes *.<host> of each shared app; give that name a DNS record (and, with Cloudflare Access, add it to the app's Access application).",
+    type: "boolean",
+    default: false,
+    writers: ["owner"],
+    apply: "host",
+  },
+  test_user: {
+    title: "Test user",
+    doc: "The one non-owner identity app_page_canary signs in as, and the shared apps it may open, as { email, apps } (email: an address no account has, e.g. canary@aidenhq.test; apps: shared apps by name). Only an agent granted app_page_canary, on its own open task, signs it in, for 15 minutes, at one of these apps, through the gate's test door alone: it is a member of that app, never an admin, never on the Board. Unset: the canary is off.",
+    type: "object",
+    writers: ["owner"],
+  },
+  app_front: {
+    title: "Front door address",
+    doc: "app_login header-jwt: where the front door reaches the apps gate, as <tailnet IPv4>:<port> (such as 100.64.0.1:8445). The server listens there, on its tailnet address only, in every exposure mode; the front door sends each shared host's name and its signed identity header (app_identity). Unset: no front door listener.",
+    pattern: "^100\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}:\\d{4,5}$",
+    writers: ["owner"],
+    apply: "host",
+  },
   computers_max: {
     title: "Computers for agent jobs",
     doc: "How many computers agent jobs run at once, 1 to 64: the kernel's job admission reads it (config/computers.json max). Unset: the host's RAM in GB divided by 1.5, within 4 to 64 (8 GB: 5, 16 GB: 10, 32 GB: 21, 64 GB: 42), worked out when the config is compiled.",
@@ -133,7 +183,8 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     doc: "Release installs only (instance.yaml release: from the official distro repo): on, a newer release is verified and installed at night (02:00-05:00, settings.timezone), and rolled back if its health check fails; off, the owner is only told and installs it with Update now (Settings > Instance). An instance that pins product by hand never updates itself. docs/design/release-updates.md.",
     default: "on",
     values: ["on", "off"],
-    writers: ["owner"],
+    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
+    authority: true,
     apply: "host",
   },
   spend_day_usd: {
@@ -175,22 +226,62 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     title: "Dead-man check URL",
     doc: "A https:// address the host pings while healthy, so an outside monitor can alert when it stops.",
     type: "url",
-    writers: ["owner"],
+    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
+    authority: true,
     apply: "host",
+  },
+  organisation: {
+    title: "Organisation",
+    doc: "The organisation whose shared sign-in apps the connections use (an organisation id from the marketplace); empty = your own apps.",
+    default: "",
+    // The AI reviewer reads an agent's change; every change swaps the sign-in clients' secrets (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
+    authority: true,
   },
   model_provider: {
     title: "Model provider",
     doc: "Which provider runs the agents: openrouter, chatgpt or claude.",
     default: "openrouter",
     values: ["openrouter", "chatgpt", "claude"],
-    writers: ["owner"],
+    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
+    authority: true,
+  },
+  channels: {
+    title: "Message channels",
+    doc: "The channel modules a notice to the owner tries, in order: the first connected one that delivers it gets it, and the one the owner last wrote from goes first. Unconnected ones are skipped; a silent channel (one that never rings, like WhatsApp on the owner's own account) goes last for decisions and alerts.",
+    default: ["slack", "channel-telegram", "channel-push", "whatsapp"],
+    pattern: "^[a-z][a-z0-9-]{0,62}$",
+    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
+    authority: true,
+  },
+  notify_fyi: {
+    title: "FYI messages",
+    doc: "info notices (news to read later, fyi): send = in the 9:00 digest with done results; mute = not sent (the agents' notify_recent still lists them). Decisions, alerts and reports are never muted.",
+    default: "send",
+    values: ["send", "mute"],
+  },
+  teams: {
+    title: "Agent teams",
+    doc: "Teams of agents: each `<name>: { template: <module>.<agent>, members: { <key>: { name, repos?, model?, reasoning_effort?, max_parallel?, handbook?, title?, description? } }, defaults?, routing?: { weights: { repo, continuity, load } } }`. Every member is an agent copied from the template; work given to the template goes to the member whose repos match, then the one that worked on the same parent or repo lately, then the least loaded.",
+    type: "object",
+    default: {},
+    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
+    authority: true,
+  },
+  push_decide: {
+    title: "Phone approvals",
+    doc: "What Approve and Reject on a phone notification may decide: all; standard (everything but changes to settings, modules and agents); none (the notification only opens the card). A paired device deciding any other way is held to it too.",
+    default: "all",
+    values: ["all", "standard", "none"],
+    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
+    authority: true,
   },
   model_picks: {
     title: "Model picks",
     doc: "Per-provider model overrides: a map keyed by provider, each with optional default, checker, advisor and chat.",
     type: "object",
     default: {},
-    writers: ["owner"],
+    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
+    authority: true,
   },
 };
 

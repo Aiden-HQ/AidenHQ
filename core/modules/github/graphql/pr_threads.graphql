@@ -1,0 +1,13 @@
+# The review threads of one pull request past the first twenty of pr_window, twenty at a time (a thread's comments beyond
+# ten stay unread: pr_thread.comment_count says how many there are).
+query PrThreads($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 20, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { id isResolved isOutdated path resolvedBy { login } comments(first: 10) { totalCount nodes { id createdAt path author { login __typename } replyTo { id } pullRequestReview { id } } } }
+      }
+    }
+  }
+  rateLimit { cost remaining }
+}

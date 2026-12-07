@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { advance, discovered, stageOf, suggestLines, type Gh } from "./actions.ts";
 import type { Discovered } from "./discover.ts";
-import { fileTask, recordTask, tasksOf, type Kept, type PrView } from "./handoff.ts";
+import { fileTask, nextSeq, recordTask, tasksOf, type Kept, type PrView } from "./handoff.ts";
 import { queueNext, type QueueFacts, type QueueNext, type Queued } from "./queue.ts";
 import { HOLD, UPDATED, renderReport, say, waitFacts, type Facts } from "./report.ts";
 import { staleApproval, type Judged, type Risk } from "./safe.ts";
@@ -43,12 +43,18 @@ export interface RoundDeps {
   updateBranch(repo: string, number: number, head: string): Promise<void>;
   assign(repo: string, number: number, logins: string[]): Promise<void>;
   unassign(repo: string, number: number, logins: string[]): Promise<void>;
-  comment(repo: string, number: number, body: string, id?: number): Promise<number>;
+  comment(repo: string, number: number, body: string, seq: number): Promise<number>;
   log(msg: string, f?: Record<string, unknown>): void;
   gh?: Gh;
 }
 
 const OPEN = ["review", "owner", "approved", "claimed", "done"];
+
+/** A repair record that hasn't written the branch yet: an approval wait or a job still running. `done` is the one that finished. */
+const UNFINISHED = ["review", "owner", "approved", "claimed"];
+
+/** How long a filed repair may sit with its record unfinished, or a filing may return no record, before the PR is held for a person. A repair normally finishes in seconds; the box's own job limit is the outer bound, not this. */
+const REPAIR_WAIT_MS = 5 * 60_000;
 
 /** `raw` files a write: the refusal is read whole (its `rule`), which `call`'s error drops. */
 export type Kernel = { call(method: string, path: string, body?: unknown): Promise<any>; raw(method: string, path: string, body?: unknown): Promise<{ status: number; json: any }> };
@@ -147,13 +153,16 @@ export function repairPlan(s: ShipSettings, d?: Discovered) {
 }
 
 /** The adoption's branch writes on its tasks, of its generation: whether a push or repair is still being written, and GitHub's reason for refusing its last fix at `head` (a write the code host reported as `ship-refused:`; `partial`: it left the branch part-way). */
-async function branchWrites(kernel: RoundDeps["kernel"], tasks: string[], generation: number, pr: PrView): Promise<{ writing: boolean; refused?: { why: string; partial: boolean } }> {
-  type Row = { kind?: string; state?: string; ok?: boolean | null; args?: { generation?: number; expected?: string; repo?: string; number?: number; pr?: { repo?: string; number?: number } } | null; outcome_text?: string | null };
+async function branchWrites(kernel: RoundDeps["kernel"], tasks: string[], generation: number, pr: PrView): Promise<{ writing: boolean; repair?: string; refused?: { why: string; partial: boolean } }> {
+  type Row = { id?: string; kind?: string; state?: string; ok?: boolean | null; args?: { generation?: number; expected?: string; repo?: string; number?: number; pr?: { repo?: string; number?: number } } | null; outcome_text?: string | null };
   const head = pr.head;
   // This PR's writes only (a task may hold several PRs, each from generation 1): a push names it in `pr`, a repair directly.
   const mine = (r: Row) => { const p = r.args?.pr ?? r.args; return String(p?.repo ?? "").toLowerCase() === pr.repo.toLowerCase() && Number(p?.number) === pr.number; };
   const rows = (await Promise.all(tasks.map((t) => kernel.call("GET", `/v1/work?task=${encodeURIComponent(t)}`)))).flatMap((w) => (w?.records ?? []) as Row[])
     .filter((r) => (r.kind === "github.push" || r.kind === "github.repair") && r.args?.generation === generation && mine(r));
+  // A repair at this head still in hand is its record, which is how a lost filing's write is found again (its answer never named one).
+  const pending = rows.find((r) => r.kind === "github.repair" && (r.state === "approved" || r.state === "claimed") && r.args?.head === pr.head);
+  if (pending?.id) return { writing: true, repair: pending.id };
   if (rows.some((r) => r.state === "approved" || r.state === "claimed")) return { writing: true };
   const text = rows.map((r) => String(r.outcome_text ?? "")).find((t, i) => rows[i]!.ok === false && /^ship-refused: /.test(t)
     && ((rows[i]!.kind === "github.push" && rows[i]!.args?.expected === head) || t.includes(`\`${head}\``)));
@@ -261,12 +270,68 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
     return "acted" as const;
   };
 
+  /** A lost filing's write, read back from the task's work list: its answer never named a record, but the write is there. */
+  const findFiling = async (file: { head: string; at: string }): Promise<string | undefined> => {
+    const writers = [a!.task, a!.holder].filter((t): t is string => Boolean(t));
+    if (!writers.length) return undefined;
+    try { return (await branchWrites(d.kernel, writers, a!.generation, { ...pr, head: file.head })).repair; }
+    catch (e) { d.log("lost filing unread", { pr: pr.url, err: String(e instanceof Error ? e.message : e).slice(0, 200) }); return undefined; }
+  };
+  // A repair record unfinished, or a filing that never returned a record, past REPAIR_WAIT_MS made no progress: hold the PR for
+  // a person, exactly as a failed repair does, and clear its own in-flight state so nothing waits on it again. This runs before
+  // the branch-write guard: an open repair record there reads as "still writing" and would otherwise return "nothing" every pass.
+  const stalled = async (): Promise<"acted" | undefined> => {
+    const minutes = Math.round(REPAIR_WAIT_MS / 60_000);
+    let why: string | undefined;
+    const repair = a!.repair;
+    if (repair?.head === pr.head) {
+      if (!repair.filedAt) { a = { ...a!, repair: { ...repair, filedAt: new Date().toISOString() } }; d.state.put(a); }
+      else if (Date.now() - Date.parse(repair.filedAt) >= REPAIR_WAIT_MS) {
+        // A record that finished is the normal path, whatever its age: only one still counting as being written has stalled.
+        let state = "unknown";
+        try { state = String((await current(d.kernel, repair.record)).r.state); }
+        catch (e) { d.log("repair record unread", { pr: pr.url, err: (e instanceof Error ? e.message : String(e)).slice(0, 200) }); }
+        if (UNFINISHED.includes(state)) why = `its record stayed ${state}`;
+      }
+    }
+    // A filing is timed only while the PR still needs the repair: it has no record whose state would show a live repair, and
+    // one left from before the base moved is not a repair to give up on (a failed gate read of a clean branch included). A
+    // record is timed whatever the gate says: its own state is the truth, and a clean read that hid a stuck job would wait forever.
+    if (!f.dirty) {
+      const file = a!.repairFile;
+      if (file?.head === pr.head) {
+        const found = s.generated?.ci ? await findFiling(file) : undefined;
+        a = { ...a!, repairFile: undefined, ...(found ? { repairDone: { head: file.head, record: found, filedAt: file.at } } : {}) };
+        d.state.put(a);
+      }
+      if (!why) return undefined;
+    }
+    if (!why && a!.repairFile && a!.repairFile.head === pr.head && Date.now() - Date.parse(a!.repairFile.at) >= REPAIR_WAIT_MS) {
+      // The write may have landed even though its filing never answered: adopt it as the record rather than hold a live repair.
+      const found = await findFiling(a!.repairFile);
+      if (found) { a = { ...a!, repair: { head: a!.repairFile.head, record: found, filedAt: a!.repairFile.at }, repairFile: undefined }; d.state.put(a); return "nothing"; }
+      why = "its filing returned no record";
+    }
+    if (!why) return undefined;
+    // Under `generated.ci` the record may still land a push after this hold (a slow job, a queued check): keep it in `repairDone`
+    // so a new head it makes is read against the generated-file workflow below, not taken for ordinary code. Elsewhere nothing needs it.
+    a = { ...a!, repair: undefined, repairFile: undefined, ...(repair && s.generated?.ci ? { repairDone: repair } : {}), did: [...(a!.did ?? []), `ship's repair made no progress at \`${pr.head.slice(0, 12)}\``] };
+    return hold(`ship's repair made no progress (${why}) for ${minutes} minutes`, HOLD.repairStalled(minutes));
+  };
+  const stalledFirst = await stalled();
+  if (stalledFirst) return stalledFirst;
+
   // The adoption's own branch writes, read on a head's first round and while a wake at it is out. A push or repair still being written moves the branch more than once, so nothing is decided on its in-between heads. A fix GitHub refused (a repository rule) holds the PR with GitHub's reason, as a refused enqueue does. A failed read decides nothing this pass.
   const writers = [a.task, a.holder].filter((t): t is string => Boolean(t));
   if (writers.length && (c.wakes > 0 || !String(c.lastRound ?? "").startsWith(pr.head))) {
-    let w: { writing: boolean; refused?: { why: string; partial: boolean } };
+    let w: { writing: boolean; repair?: string; refused?: { why: string; partial: boolean } };
     try { w = await branchWrites(d.kernel, writers, a.generation, pr); }
     catch (e) { d.log("branch writes unread", { pr: pr.url, err: String((e as Error).message).slice(0, 200) }); return "nothing"; }
+    // A lost filing's repair turns up here by its write: that is its record, so a hold keeps it for the generated-file wait.
+    if (w.repair && a!.repairFile?.head === pr.head && !a!.repair) {
+      a = { ...a!, repair: { head: pr.head, record: w.repair, filedAt: a!.repairFile.at }, repairFile: undefined };
+      d.state.put(a);
+    }
     if (w.writing) return "nothing";
     if (w.refused) return hold(`GitHub refused the push of ship's fix: ${w.refused.why}`, w.refused.partial ? HOLD.pushPartial : HOLD.pushRefused(w.refused.why));
   }
@@ -311,16 +376,24 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
   const mergeish = ["approve", "enqueue", "merge"].includes(v.do);
   if ((mergeish || v.do === "wait") && s.generated?.ci) {
     const workflow = s.generated.ci;
-    if (a.repair && a.repair.checked !== pr.head && a.ciRegen?.head !== pr.head) {
+    // A repair record kept after its hold (`repairDone`) is read the same way: its push may still be the head under this round,
+    // and a head it made of generated files waits for the repo's workflow exactly as a completed repair's would.
+    const kept = a.repair ?? a.repairDone;
+    if (kept && kept.checked !== pr.head && a.ciRegen?.head !== pr.head) {
       const made = await d.kernel.call("GET", `/v1/objects?ref=${encodeURIComponent(`github:${(pr.headRepo ?? pr.repo).toLowerCase()}@${pr.head}`)}`);
       // The repair may have been filed again by the kernel (a stale close): its re-filing is the one that made the head.
-      if (made?.ours) { const { id } = await current(d.kernel, a.repair.record); if (id !== a.repair.record) a = { ...a, repair: { ...a.repair, record: id } }; }
-      const mine = !!made?.ours && String(made.record) === a.repair.record;
-      const rec = mine ? await d.kernel.call("GET", `/v1/writes/${a.repair.record}`) : undefined;
+      const record = made?.ours ? (await current(d.kernel, kept.record)).id : kept.record;
+      const mine = !!made?.ours && String(made.record) === record;
+      const rec = mine ? await d.kernel.call("GET", `/v1/writes/${record}`) : undefined;
       // The Engineer's answer to the conflict wake is its first fleet head after it; later fleet heads are ordinary fixes.
-      const answer = !mine && !!made?.ours && !!a.repair.woke && !a.repair.answered;
+      const answer = !mine && !!made?.ours && !!kept.woke && !kept.answered;
       const took = mine ? rec?.state === "done" && /took the base side of \d+ generated file/.test(String(rec.outcome?.text ?? "")) : answer;
-      a = { ...a, repair: { ...a.repair, checked: pr.head, ...(answer ? { answered: true } : {}) }, ...(took ? { ciRegen: { head: pr.head, at: new Date().toISOString() } } : {}) };
+      const checked = { ...kept, record, checked: pr.head, ...(answer ? { answered: true } : {}) };
+      a = { ...a, ...(a.repair ? { repair: checked } : { repairDone: checked }), ...(took ? { ciRegen: { head: pr.head, at: new Date().toISOString() } } : {}) };
+      d.state.put(a);
+    } else if (a.repairDone) {
+      // Read at this head already (its `checked` is this head): nothing more the record can say about it.
+      a = { ...a, repairDone: undefined };
       d.state.put(a);
     }
     if (a.ciRegen?.head === pr.head) {
@@ -414,7 +487,8 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
         if (a!.repair?.head === pr.head) {
           const { id, r } = await current(d.kernel, a!.repair.record);
           if (id !== a!.repair.record) { a = { ...a!, repair: { ...a!.repair, record: id } }; d.state.put(a); }
-          if (OPEN.includes(String(r.state))) return "nothing";
+          // Past the bound a still-unfinished record was held above; under it the repair is still running, so nothing moves.
+          if (UNFINISHED.includes(String(r.state))) return "nothing";
           const text = String(r.outcome?.text ?? r.reason ?? "");
           if (r.state === "done" || /^ship-head-moved/.test(text)) return "nothing";
           // Stale with no re-filing (the kernel's own was refused): filed again below against the PR as read now.
@@ -452,9 +526,16 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
         const holder = a!.task || a!.holder ? undefined : await recordTask(d.kernel, pr, a!);
         if (holder) a = { ...a!, holder };
         const r = await fileWrite(d.kernel, { kind: "github.repair", task: a!.task ?? a!.holder, args: { repo: pr.repo, number: pr.number, head: pr.head, generation: a!.generation, base: pr.base, plan: repairPlan(s, f.discovered), ...(retry ? { attempt: 2 } : {}) } });
-        if ("wait" in r) { c.rounds--; return "nothing"; } // a wait spends no round
+        // A wait spends no round, but it is still a filing in flight: a lost answer that never becomes a record holds the PR
+        // after the same bound, rather than being retried silently for a day.
+        if ("wait" in r) {
+          c.rounds--;
+          if (a!.repairFile?.head !== pr.head) { a = { ...a!, repairFile: { head: pr.head, at: new Date().toISOString() } }; d.state.put(a); }
+          return "nothing";
+        }
         if ("refused" in r) return hold(`ship's repair couldn't be filed: ${r.refused}`, HOLD.repair);
-        a = { ...a!, repair: { head: pr.head, record: r.id, ...(retry ? { retried: true } : {}) }, did: [...(a!.did ?? []), `ran the repair (merge \`${pr.base}\`, regenerate) at \`${pr.head.slice(0, 12)}\``] };
+        const filedAt = new Date().toISOString();
+        a = { ...a!, repair: { head: pr.head, record: r.id, filedAt, ...(retry ? { retried: true } : {}) }, repairFile: undefined, did: [...(a!.did ?? []), `ran the repair (merge \`${pr.base}\`, regenerate) at \`${pr.head.slice(0, 12)}\``] };
         return "acted";
       }
       case "fix_ci": {
@@ -651,28 +732,35 @@ export async function tell(d: Pick<RoundDeps, "kernel" | "log">, a: Kept, pr: Pr
 
 const wakeKey = (identity: string) => `ship.${createHash("sha256").update(identity).digest("hex").slice(0, 32)}`;
 
-/** Says what a person must act on, or acknowledges a member's hand-off, in the PR's one comment (edited in place; the code host finds it by marker, so a lost id never makes a second). Answers the adoption with the comment's id in it so a later save can't drop it. A task's PR gets one only for what a person must do; a PR nobody must act on gets none unless its hand-off was explicit. A comment that exists is kept true. */
+/** Says what a person must act on, or acknowledges a member's hand-off, in a new comment on the PR each time the status changes (never an edit; an unchanged status posts nothing; a lost answer is found again by the sequence marker, so a retry never makes a second). Answers the adoption with the comment's id and count in it so a later save can't drop them. A task's PR gets one only for what a person must do; a PR nobody must act on gets none unless its hand-off was explicit. */
 export async function report(d: RoundDeps, a: Kept, pr: PrView, f: Facts): Promise<Kept> {
   const s = say(f);
   // A task's PR is its task's to hear about (a wake); a comment only for what a person must do. Any other PR shows its status as it
   // changes, waits included, so nobody reads a quiet PR as stuck (a merge is never the first news).
   if (a.owner?.kind === "task" && !a.report && !s.act) return a;
   const text = a.report || s.act || f.kind !== "merged" ? s.text : undefined;
+  // The acknowledgement is said once, at hand-off: a later round with nothing of its own to say leaves the last status standing (a retry of an acknowledgement that failed is not one).
+  const ackAgain = f.kind === "active" && f.text === undefined && !!a.report && !a.reportStale && !a.pending;
   const { reportStale: stale, ...kept } = a;
-  if (!text || (a.report && a.said === text)) {
+  if (!text || ackAgain || (a.report && a.said === text)) {
     if (stale) d.state.put(kept);
     return stale ? kept : a;
   }
   try {
-    const id = await d.comment(pr.repo, pr.number, renderReport(text), a.report);
-    const next = { ...kept, report: id, said: text };
+    const seq = nextSeq(a, text);
+    // What the last comment says is unknown from here until the post is saved: a stop in between never lets a return to the earlier words be skipped as already said.
+    const { said: _s, ...unsaid } = kept;
+    d.state.put({ ...unsaid, pending: { seq, text } });
+    const id = await d.comment(pr.repo, pr.number, renderReport(text, seq), seq);
+    const { pending: _p, ...clean } = kept;
+    const next = { ...clean, report: id, posts: seq, said: text };
     d.state.put(next);
     return next;
   } catch (e) {
     d.log("report failed", { pr: pr.url, err: String((e as Error).message).slice(0, 200) });
     // What the comment says is unknown now (the write may have landed): the next write is never skipped as already said.
     const { said: _, ...unsure } = a;
-    const next = { ...unsure, reportStale: { head: pr.head, facts: f } };
+    const next = { ...unsure, pending: { seq: nextSeq(a, text), text }, reportStale: { head: pr.head, facts: f } };
     d.state.put(next);
     return next;
   }

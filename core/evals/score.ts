@@ -55,9 +55,11 @@ export function intakeReferences(cases: readonly EvalCase[], outcomes: Store["ou
       const window = outcomes.filter((o) => o.day >= c.day);
       let reference: Label = d.outcome;
       let corrected = false;
+      // Every key the item matched: an owner rule on any of them corrects it.
+      const keys = d.keys ?? (d.key ? [d.key] : []);
       for (const o of window) {
         const rule = RuleRec.safeParse(o.o);
-        if (rule.success && rule.data.origin === "owner" && d.key && rule.data.key === d.key && after(ms(o.o.at), o.day)) {
+        if (rule.success && rule.data.origin === "owner" && rule.data.key && keys.includes(rule.data.key) && after(ms(o.o.at), o.day)) {
           const to = ruleLabel(rule.data.action);
           if (to) {
             corrected = to !== d.outcome || corrected;
@@ -107,7 +109,7 @@ export function closedOnEvidence(outcomes: Store["outcomes"], agent: string): Se
 const Decide = z.object({ decisions: z.array(z.looseObject({ item: z.string(), outcome: z.string(), agent: z.string().optional(), task: z.union([z.string(), z.number()]).optional() })) });
 type NewDecision = { outcome: string; agent?: string; task?: number };
 
-/** The new loop's decision per item, from the `intake.intake_decide` writes it made (a later one wins). */
+/** The new loop's decision per item, from the `intake.intake_decide` writes it made: the first stands, as Intake keeps it (a retry is `already`). */
 function decisionsOf(run: CaseRun): Map<string, NewDecision> {
   const out = new Map<string, NewDecision>();
   for (const w of run.writes) {
@@ -116,7 +118,7 @@ function decisionsOf(run: CaseRun): Map<string, NewDecision> {
     if (!p.success) continue;
     for (const d of p.data.decisions) {
       const task = Number(String(d.task ?? "").replace(/^#/, ""));
-      out.set(d.item, { outcome: d.outcome, ...(d.agent ? { agent: d.agent } : {}), ...(Number.isFinite(task) && task > 0 ? { task } : {}) });
+      if (!out.has(d.item)) out.set(d.item, { outcome: d.outcome, ...(d.agent ? { agent: d.agent } : {}), ...(Number.isFinite(task) && task > 0 ? { task } : {}) });
     }
   }
   return out;
@@ -246,7 +248,7 @@ export function scoreIntake(o: {
   return { ...s, verdict: failed.length ? "fail" : small ? "insufficient" : "pass", failed: small ? [...failed, "size"] : failed };
 }
 
-export type JudgeVerdict = { winner: "new" | "today" | "tie" };
+export type JudgeVerdict = { winner: "new" | "today" | "tie"; reason?: string };
 export type AidenScore = Verdict & { runs: number; wins: number; ties: number; losses: number; share: number; delegation: { today: number; matched: number; rate: number } };
 
 export function scoreAiden(o: { cases: readonly EvalCase[]; runs: readonly AidenReplay[]; verdicts: ReadonlyMap<string, JudgeVerdict>; coverage: number; days: number }): AidenScore {

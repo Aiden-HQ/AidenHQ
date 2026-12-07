@@ -1,7 +1,7 @@
 import { createParser } from "eventsource-parser";
 import { z } from "zod";
 import { GENERATION, OPENROUTER, ZDR_ROUTING, type CatalogModel } from "../models/index.ts";
-import { chargeChild, releaseChild, settleChild, stampChild, type Limits, type SpendRef, type TrueUp } from "../policy/index.ts";
+import { chargeChild, releaseChild, settleChild, stampChild, type LimitsOf, type SpendRef, type TrueUp } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 
 // A box's harness calls, passed through to OpenRouter with ZDR forced and billed as children of the session's spend
@@ -11,7 +11,7 @@ import type { Store } from "../store/index.ts";
 export type ModelRoute = "responses" | "chat/completions" | "messages";
 export type GatewayDeps = {
   store: Store;
-  limits(): Limits;
+  limits: LimitsOf;
   // OpenRouter's list price for a model: `cold` before the list loads (the dear default is reserved), `unlisted` for
   // one the loaded list lacks.
   price(model: string): CatalogModel | "cold" | "unlisted";
@@ -143,8 +143,9 @@ function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>
   return { body, usd: (Math.ceil(Buffer.byteLength(raw) / 3) * p.in + out * p.out) / 1e6 };
 }
 
-// `env` is the session's envelope and `models` its allowed list, both from the sandbox's own record.
-export async function forwardModel(call: { env: SpendRef; models: readonly string[]; route: ModelRoute; req: Request }, d: GatewayDeps): Promise<Response> {
+// `env` is the session's envelope and `models` its allowed list, both from the sandbox's own record; null (a model check):
+// any model the install's list prices.
+export async function forwardModel(call: { env: SpendRef; models: readonly string[] | null; route: ModelRoute; req: Request }, d: GatewayDeps): Promise<Response> {
   const { env, models, route, req } = call;
   const raw = await req.text();
   let parsed: unknown;
@@ -156,7 +157,7 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   const head = Body.safeParse(parsed);
   if (!head.success || !isMap(parsed)) return error(400, "bad_request", "the body names no model");
   const model = head.data.model;
-  if (!models.includes(model)) return error(400, "model_not_allowed", `this session may not call ${model}`);
+  if (models && !models.includes(model)) return error(400, "model_not_allowed", `this session may not call ${model}`);
   const listed = d.price(model);
   if (listed === "unlisted") return error(400, "model_not_allowed", `OpenRouter lists no model ${model}`);
   // Before the list loads there is no known output ceiling to send: the harness retries shortly.
@@ -166,7 +167,7 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   const { body, usd } = prepared;
   const sse = body["stream"] === true;
 
-  const child = await chargeChild(d.store, env, usd, model, d.limits());
+  const child = await chargeChild(d.store, env, usd, model, d.limits);
   if ("kind" in child) return error(child.code === "envelope_closed" ? 409 : 402, child.code, child.why);
   const c: SpendRef = { ws: env.ws, id: child.id };
   const key = d.openrouterKey();

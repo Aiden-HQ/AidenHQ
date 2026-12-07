@@ -1,0 +1,152 @@
+import { DeclResult, Envelope, opParts } from "@aidenhq/core-sdk";
+import { z } from "zod";
+import type { WorkspaceId } from "../kinds/index.ts";
+import { registerLegacyImport } from "../cutover/index.ts";
+import { HostRefused, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
+import { applySchema, connectAccount, push, sourceReader, type LoadedSource, type PushDeps, type SchemaDeps, type SourceCalls, type SourcesDeps, type SourceWebhook } from "../sources/index.ts";
+
+// The source runner's binding to module workers: the `source` and `subscriber` op namespaces, `SourceCalls` on
+// `Workers.invoke`, each module's declarations read through its `decl` op, and the `sources.*` host functions.
+
+const SOURCE_OPS = ["decl", "scopes", "start", "fetch", "webhook", "listen", "summon_check"] as const;
+const DECL_MS = 60_000;
+const LEASE_MS = 60_000;
+const RENEW_MS = 20_000;
+
+// The one place a `LoadedSource` is built: the module, its manifest entry and the declaration the kernel applied.
+export function loadedSource(
+  module: string,
+  entry: { connection: string; webhook?: SourceWebhook | undefined; reads?: string[] | undefined; summon?: { react?: string | undefined; by_entry?: Record<string, string> | undefined } | undefined },
+  decl: LoadedSource["decl"],
+  listen: boolean,
+): LoadedSource {
+  return { module, connection: entry.connection, decl, listen, reads: entry.reads ?? [], ...(entry.webhook ? { webhook: entry.webhook } : {}), ...(entry.summon ? { summon: entry.summon } : {}) };
+}
+
+export function registerSourceOps(host: ModuleHost): void {
+  host.registerOpNamespace("source", z.string().regex(new RegExp(`^[a-z][a-z0-9_]{0,39}\\.(${SOURCE_OPS.join("|")})$`)));
+  registerLegacyImport(host);
+  host.registerOpNamespace("subscriber", z.string().regex(/^[a-z0-9][a-z0-9_-]*\.[a-z0-9][a-z0-9_-]*$/));
+}
+
+const ok = (what: string, r: Awaited<ReturnType<ModuleHost["workers"]["invoke"]>>): unknown => {
+  if ("ok" in r) return r.value;
+  throw new Error(`${what}: ${r.error}: ${r.why}`);
+};
+
+// The kernel's `now` goes with every `start` and `fetch`: a module times "now" by it, never by its own clock, so a replay at another
+// time sends the requests its tape holds.
+export function workerSourceCalls(host: ModuleHost): SourceCalls {
+  const call = async (src: LoadedSource, op: (typeof SOURCE_OPS)[number], input: unknown, deadlineMs: number, account?: string) =>
+    ok(`source ${src.decl.name}.${op}`, await host.workers.invoke(src.module, `source:${src.decl.name}.${op}`, input, deadlineMs, account === undefined ? {} : { bound: { connection: src.connection, account } }));
+  return {
+    scopes: (src, account, ms) => call(src, "scopes", { account }, ms, account),
+    start: (src, account, scope, since, ms, now) => call(src, "start", { account, scope, since: since === "now" ? "now" : since.toISOString(), now: now.toISOString() }, ms, account),
+    fetch: (src, account, scope, from, mode, state, ms, now) => call(src, "fetch", { account, scope, from, mode, state, now: now.toISOString() }, ms, account),
+    // A webhook names its account in its answer, so the call is bound to none.
+    webhook: (src, envelope, ms) => call(src, "webhook", { envelope }, ms),
+    summonCheck: (src, account, input, ms) => call(src, "summon_check", { account, ...input }, ms, account),
+    listen: async (src, account, o) =>
+      ok(
+        `source ${src.decl.name}.listen`,
+        await host.workers.invoke(src.module, `source:${src.decl.name}.listen`, { account, position: o.position }, LEASE_MS, {
+          bound: { connection: src.connection, account },
+          renew: { everyMs: RENEW_MS, extendMs: LEASE_MS, holds: o.holds },
+          signal: o.signal,
+        }),
+      ),
+  };
+}
+
+// Every source a loaded module declares, read through its `decl` op (untrusted: `applySchema` validates it) and applied.
+// A module whose declaration is refused is logged and left out; the rest load.
+export async function hostSources(host: ModuleHost, schema: SchemaDeps, ws: WorkspaceId, only?: string[]): Promise<LoadedSource[]> {
+  const out: LoadedSource[] = [];
+  for (const m of host.registry.modules.values()) {
+    if (only && !only.includes(m.name)) continue;
+    for (const [name, entry] of Object.entries(m.manifest.sources ?? {})) {
+      try {
+        const r = DeclResult.parse(ok(`source ${name}.decl`, await host.workers.invoke(m.name, `source:${name}.decl`, {}, DECL_MS)));
+        // Checked before any schema exists, so a module gets one only for a source its manifest declares.
+        if (!z.object({ name: z.literal(name) }).safeParse(r.decl).success) throw new Error(`the declaration does not name source ${name}`);
+        const decl = await applySchema(schema, ws, m.name, r.decl);
+        out.push(loadedSource(m.name, entry, decl, r.listen));
+      } catch (err) {
+        console.error(`sources: module ${m.name} source ${name} not loaded`, err instanceof Error ? err.message : String(err));
+      }
+    }
+  }
+  return out;
+}
+
+// The one account of a source the module serves from its own worker connection (its product state, no vendor sign-in).
+const BUILTIN_ACCOUNT = "local";
+
+// A source whose connection is the module's own worker connection has nothing to sign in to: it is connected under
+// `local` when its module loads, once. A row already there (connected, or disconnected by the owner) is left as it is.
+export async function connectBuiltinSources(host: ModuleHost, d: SourcesDeps, ws: WorkspaceId, only: LoadedSource[] = d.loaded()): Promise<void> {
+  for (const src of only) {
+    const kind = host.registry.modules.get(src.module)?.manifest.connections?.[src.connection]?.transport.kind;
+    if (kind !== "worker") continue;
+    const held = await d.store.pool.query("select 1 from core.source_accounts where workspace_id = $1 and source = $2 and account = $3", [ws, src.decl.name, BUILTIN_ACCOUNT]);
+    if (held.rowCount) continue;
+    // One source failing (a worker that times out listing its scopes) never stops the kernel starting; the periodic scope reconcile retries it.
+    const r = await connectAccount(d, ws, src.decl.name, BUILTIN_ACCOUNT).catch((err: unknown) => ({ why: err instanceof Error ? err.message : String(err) }));
+    if (r) console.error(`sources: built-in source ${src.decl.name} not connected`, r.why);
+  }
+}
+
+const Read = z.strictObject({ name: z.string().min(1), params: z.array(z.unknown()).default([]) });
+const Approve = z.strictObject({ account: z.string().min(1), resources: z.array(z.string().min(1)) });
+
+// The source a live call runs for: its op is `source:<name>.<op>` and the source is its own module's.
+function callerSource(call: LiveCall, source: (name: string) => LoadedSource | undefined): { src: LoadedSource; op: string } {
+  const p = opParts(call.op);
+  const dot = p?.ns === "source" ? p.rest.lastIndexOf(".") : -1;
+  const src = p && dot > 0 ? source(p.rest.slice(0, dot)) : undefined;
+  if (!p || !src || src.module !== call.module.name) throw new HostRefused("only a source's own invocation may call sources.*");
+  return { src, op: p.rest.slice(dot + 1) };
+}
+
+// `sources.push` (the ack: it answers only after the commit), `sources.read` and `sources.approve`. The source and
+// account come from the kernel's record of the call, never from the worker's arguments.
+export function bindSourceHostFns(host: ModuleHost, d: PushDeps & { ws: WorkspaceId; holder: string; reader: ReturnType<typeof sourceReader> }): void {
+  const declared = (m: LoadedModule) => Object.keys(m.manifest.sources ?? {}).length > 0;
+  host.registerHostFn(
+    "sources.push",
+    Envelope,
+    async (call, envelope) => {
+      const { src, op } = callerSource(call, d.source);
+      if (op !== "listen" || !call.bound) throw new HostRefused("sources.push runs only inside a source's listen");
+      return push(d, d.ws, { source: src.decl.name, account: call.bound.account }, envelope, { via: "listen", holder: d.holder, alive: () => !call.ended });
+    },
+    declared,
+  );
+  host.registerHostFn(
+    "sources.read",
+    Read,
+    async (call, args) => {
+      const { src } = callerSource(call, d.source);
+      const a = Read.parse(args);
+      const r = await d.reader.read(d.ws, { module: call.module.name }, src.decl, a.name, a.params, Math.max(1, call.deadline - Date.now()));
+      if ("refused" in r) throw new HostRefused(r.refused);
+      return r;
+    },
+    declared,
+  );
+  host.registerHostFn(
+    "sources.approve",
+    Approve,
+    async (call, args) => {
+      const { src } = callerSource(call, d.source);
+      const a = Approve.parse(args);
+      // Only the account the invocation is bound to, never one the worker names.
+      const bound = call.bound?.account;
+      if (!bound || bound !== a.account) throw new HostRefused("sources.approve sets only the account this call is bound to");
+      const r = await d.store.pool.query("update core.source_accounts set approved = $4 where workspace_id = $1 and source = $2 and account = $3", [d.ws, src.decl.name, bound, a.resources]);
+      if (r.rowCount !== 1) throw new HostRefused(`source ${src.decl.name} has no account ${a.account}`);
+      return { approved: a.resources.length };
+    },
+    declared,
+  );
+}

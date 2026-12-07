@@ -1,0 +1,34 @@
+{
+  "title": "intake.sources: how Intake names a source's items: the prefix of the task markers it files for them, the label the owner reads (Email, Slack) and whether a chat-like source has channels a rule can name. A source with no entry gets its connection name as prefix and label, and channels.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "connection",
+    "prefix",
+    "label"
+  ],
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "connection": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,40}$"
+    },
+    "prefix": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,30}$",
+      "description": "task markers are <prefix>:<conversation>"
+    },
+    "label": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40,
+      "description": "what the owner reads for this source (Email, Slack)"
+    },
+    "channels": {
+      "type": "boolean",
+      "description": "its resources are channels or chats a rule can name (default true); false for a mailbox"
+    }
+  }
+}

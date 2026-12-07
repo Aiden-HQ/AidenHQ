@@ -1,0 +1,162 @@
+import { z } from "zod";
+import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { parseManifest } from "@aidenhq/core-sdk";
+import { literalCredential, secretIn } from "../sources/index.ts";
+import type { Store } from "../store/index.ts";
+import type { CodeHost } from "./codehost.ts";
+import type { GitCache } from "./git.ts";
+
+// `code.propose_module`: the one write onto the instance repo outside apply. A bounded module proposal (legacy
+// `kernel/src/module-proposal.ts` `checkProposal`, the module half) becomes one commit whose parent is the proposal's
+// `base` and whose every path lies under `modules/<name>/`; it lands only while the instance's main is still at `base`.
+// The commit is deterministic, so `prepare` binds its sha (`expected`) into the write before anything is sent, and
+// `status` proves delivery by finding it in the instance's history.
+
+const LIMITS = { files: 200, file: 400_000, total: 800_000, plan: 8_000, path: 300 };
+// The local-module name the fetcher accepts (modhost/fetch.ts), within legacy's 41 characters.
+const NAME = /^[a-z][a-z0-9-]{0,40}$/;
+const SHA = /^[0-9a-f]{40}$/;
+// A module file `modules/<name>/<path>` an apply may land: plain segments, no hidden file (but a last `.dockerignore`), no
+// `node_modules` or `dist` (legacy `MODULE_FILE`, kernel/sdk/src/instance-paths.ts).
+const MODULE_FILE = /^modules\/[a-z0-9][a-z0-9-]{0,62}\/(?:(?!(?:node_modules|dist)\/)[A-Za-z0-9_][A-Za-z0-9._@+-]*\/)*(?:(?!(?:node_modules|dist)$)[A-Za-z0-9_][A-Za-z0-9._@+-]*|\.dockerignore)$/;
+// Text only: no NUL or other control characters but tab, newline and carriage return.
+const TEXT = /^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*$/;
+const PLAN_FILE = "PLAN.md";
+const MANIFEST = "manifest.yaml";
+const WHO = { name: "AidenHQ", email: "aidenhq@users.noreply.github.com" };
+
+export const ProposeArgs = z.object({ name: z.string(), base: z.string(), files: z.record(z.string(), z.string()), plan: z.string() }).strict();
+export const ProposePrepared = z.object({ name: z.string(), base: z.string(), files: z.record(z.string(), z.string()), plan: z.string(), repo: z.string(), branch: z.string(), expected: z.string() }).strict();
+export type ProposePrepared = z.infer<typeof ProposePrepared>;
+type ProposeDeps = { store: Store; git: GitCache; codeHost: CodeHost; instanceRepo(): string | undefined };
+
+// The manifest fields that name a vault secret (in the SDK's grammar for one) or an OAuth endpoint, by path; `*` is any map
+// key or list item.
+const NAMES_AT = ["connections.*.transport.auth.secret", "connections.*.transport.auth.secret_map", "connections.*.transport.auth.path_token", "connections.*.transport.auth.oauth.client.id_secret", "connections.*.transport.auth.oauth.client.secret_secret", "sources.*.webhook.verify.secret", "setup_flows.*.steps.*.secret", "contributes.*.*.secret_map", "pages.*.secret_maps.*.secret"].map((p) => p.split("."));
+const ENDPOINT_AT = "connections.*.transport.auth.oauth.endpoints.token".split(".");
+const SECRET_NAME = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/;
+const ENDPOINT = /^https:\/\/[^\s@?#]+$/;
+const at = (path: string[], pattern: string[]) => path.length === pattern.length && pattern.every((seg, i) => seg === "*" || seg === path[i]);
+
+// One walk of a parsed manifest, along every path (an alias can put one node in several places) within a node budget:
+// the names its reference fields hold, each in its field's grammar, and its `secrets:` keys (`declared`); and whether a
+// credential-named field elsewhere holds a literal (`literal`: a block scalar the text scan reads past).
+function walkManifest(v: unknown, path: string[] = [], out = { declared: new Set<string>(), literal: false, left: 50_000 }): typeof out {
+  if (!v || typeof v !== "object") return out;
+  for (const [k, x] of Object.entries(v)) {
+    if (--out.left < 0) return out;
+    const here = [...path, Array.isArray(v) ? "*" : k];
+    if (here.length === 2 && here[0] === "secrets") out.declared.add(k);
+    if (typeof x === "string" || typeof x === "number") {
+      const text = String(x);
+      const named = NAMES_AT.some((p) => at(here, p)) ? SECRET_NAME.test(text) : at(here, ENDPOINT_AT) && ENDPOINT.test(text);
+      if (named) out.declared.add(text);
+      // One word, as an unquoted assignment's value is: prose under a credential name holds no credential.
+      else if (!/\s/.test(text.trim()) && literalCredential(k, text.trim())) out.literal = true;
+    } else walkManifest(x, here, out);
+  }
+  return out;
+}
+
+/** Legacy's checks on a module proposal, in its words; undefined when it may be filed. */
+export function proposalRefusal(p: z.infer<typeof ProposeArgs>): Refusal | undefined {
+  if (!NAME.test(p.name)) return refuse("bad_proposal", "name: a lowercase letter, then lowercase letters, digits and hyphens, at most 41 characters");
+  if (!SHA.test(p.base)) return refuse("bad_proposal", "base: the 40-character commit build_guide named as the instance's main");
+  if (!p.plan.trim() || p.plan.length > LIMITS.plan || !TEXT.test(p.plan)) return refuse("bad_proposal", `plan: one page of text, at most ${LIMITS.plan} characters`);
+  if (secretIn(p.plan)) return refuse("bad_proposal", "plan: holds what looks like a credential: the plan is written into the module and shown on the card");
+  const paths = Object.keys(p.files);
+  if (!paths.length || paths.length > LIMITS.files) return refuse("bad_proposal", `files: one to ${LIMITS.files} files`);
+  // Size first, so every scan runs on bounded text, and the names scanned before any refusal quotes one.
+  if (paths.some((rel) => rel.length > LIMITS.path)) return refuse("bad_proposal", `files: a file name over ${LIMITS.path} characters`);
+  if (secretIn(paths.join("\n"))) return refuse("bad_proposal", "files: a file name holds what looks like a credential");
+  let total = 0;
+  for (const rel of paths) {
+    const text = p.files[rel] ?? "";
+    if (rel.includes("\\") || rel.startsWith("/") || !MODULE_FILE.test(`modules/${p.name}/${rel}`)) return refuse("bad_proposal", `${rel}: not a file of a module (a relative path of plain names; no hidden file, node_modules or dist)`);
+    if (!TEXT.test(text)) return refuse("bad_proposal", `${rel}: text only (a binary file can't be proposed)`);
+    if (text.length > LIMITS.file) return refuse("bad_proposal", `${rel}: over ${LIMITS.file} characters`);
+    total += text.length;
+  }
+  if (total > LIMITS.total) return refuse("bad_proposal", `files: ${total} characters in all, over ${LIMITS.total}`);
+  if (PLAN_FILE in p.files) return refuse("bad_proposal", `${PLAN_FILE}: the plan is written there; send it as plan`);
+  const yaml = p.files[MANIFEST];
+  if (typeof yaml !== "string") return refuse("bad_proposal", "files: a module has a manifest.yaml");
+  let raw: unknown;
+  try {
+    raw = Bun.YAML.parse(yaml);
+  } catch (e) {
+    // Its message can quote the manifest.
+    return refuse("bad_proposal", secretIn(yaml) ? "manifest.yaml: not YAML" : `manifest.yaml: not YAML (${e instanceof Error ? e.message.slice(0, 200) : String(e)})`);
+  }
+  const { declared, literal, left } = walkManifest(raw);
+  if (left < 0) return refuse("bad_proposal", "manifest.yaml: too many nodes (aliases included)");
+  if (literal) return refuse("bad_proposal", "manifest.yaml: holds what looks like a credential. Keep secrets out of code: the module declares a secret by name and the owner sets its value on the board");
+  for (const rel of paths) if (secretIn(p.files[rel] ?? "", rel === MANIFEST ? { declared } : {})) return refuse("bad_proposal", `${rel}: holds what looks like a credential. Keep secrets out of code: the module declares a secret by name and the owner sets its value on the board`);
+  // A module the core loads: its protocol 2 manifest, named as its folder.
+  const m = parseManifest(raw, "local");
+  if (!m.ok) return refuse("bad_proposal", `manifest.yaml: ${m.errors.join("; ").slice(0, 500)}`);
+  if (m.manifest.name !== p.name) return refuse("bad_proposal", `manifest.yaml names ${m.manifest.name}, not ${p.name}`);
+  return undefined;
+}
+
+export function proposeModule(d: ProposeDeps) {
+  const dir = (name: string) => `modules/${name}`;
+
+  // The commit the proposal makes, built in the cache and checked: parent `base`, every changed path under the module.
+  // Refused while the instance's main is not at `base`.
+  async function build(ws: WorkspaceId, p: { name: string; base: string; files: Record<string, string>; plan: string }): Promise<Omit<ProposePrepared, "name" | "base" | "files" | "plan"> | Refusal> {
+    const taken = await d.store.pool.query("select tier from core.modules where workspace_id = $1 and name = $2 and tier <> 'local'", [ws, p.name]);
+    const tier = taken.rows[0]?.tier;
+    if (tier === "official") return refuse("official_module", `${p.name} is an official module: a change to it is a pull request on the product repo`);
+    if (tier) return refuse("name_taken", `${p.name} is a ${String(tier)} module here: name the proposal something else`);
+    const repo = d.instanceRepo();
+    if (!repo || !(await d.codeHost.reach(repo))) return refuse("no_instance_repo", "this install has no instance repository the kernel can reach");
+    const { defaultBranch: branch } = await d.git.fetch(repo, p.base);
+    if (!(await d.git.has(repo, p.base))) return refuse("base_moved", `${p.base.slice(0, 12)} is not a commit of the instance repository: download the kit again`);
+    const expected = await d.git.commitFolder(repo, p.base, dir(p.name), { ...p.files, [PLAN_FILE]: p.plan }, `feat(modules): ${p.name}\n\nProposed module ${p.name}.\n`, WHO);
+    const tip = await d.git.resolve(repo, `refs/heads/${branch}`);
+    // This very proposal already on main (a retry after a lost answer) is still this write; any other proposal needs
+    // main at its base.
+    const landed = tip !== undefined && (tip === expected || (await d.git.descends(repo, expected, tip)));
+    if (tip !== p.base && !landed) return refuse("base_moved", `the instance's ${branch} is at ${(tip ?? "nothing").slice(0, 12)}, not ${p.base.slice(0, 12)}: download the kit again and propose on the new base`);
+    const { files } = await d.git.publishes(repo, expected, [p.base], 0);
+    const stray = files.find((f) => !f.startsWith(`${dir(p.name)}/`));
+    if (stray) return refuse("outside_module", `${stray.slice(0, 120)} is outside ${dir(p.name)}/`);
+    return { repo, branch, expected };
+  }
+
+  return {
+    async prepare(ws: WorkspaceId, raw: unknown): Promise<{ args: ProposePrepared } | Refusal> {
+      const args = ProposeArgs.safeParse(raw);
+      if (!args.success) return refuse("bad_args", "pass { name, base, files, plan }");
+      const bad = proposalRefusal(args.data);
+      if (bad) return bad;
+      try {
+        const b = await build(ws, args.data);
+        return "kind" in b ? b : { args: { ...args.data, ...b } };
+      } catch (e) {
+        return refuse("proposal_unavailable", `the proposal could not be checked, so nothing was written: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}`);
+      }
+    },
+    // Rebuilt and rechecked right before sending: the same commit, the main still at `base`, nothing outside the module.
+    async ready(ws: WorkspaceId, p: ProposePrepared): Promise<{ already: boolean } | Refusal> {
+      const bad = proposalRefusal(p);
+      if (bad) return bad;
+      if (p.repo !== d.instanceRepo()) return refuse("no_instance_repo", "the instance repository changed since the proposal");
+      const { defaultBranch } = await d.git.fetch(p.repo, p.base);
+      if (defaultBranch !== p.branch) return refuse("base_moved", "the instance's default branch changed since the proposal");
+      // The commit already in the main's history (a retry after a lost answer): delivered, nothing sent again.
+      if (await this.landed(p)) return { already: true };
+      const b = await build(ws, p);
+      if ("kind" in b) return b;
+      if (b.repo !== p.repo || b.branch !== p.branch || b.expected !== p.expected) return refuse("changed", "the proposal no longer builds the commit it was filed with, on the branch it was filed for");
+      return { already: false };
+    },
+    // Delivered when the instance's main holds the expected commit, at its tip or anywhere in its history.
+    async landed(p: ProposePrepared): Promise<boolean> {
+      await d.git.fetch(p.repo);
+      const tip = await d.git.resolve(p.repo, `refs/heads/${p.branch}`);
+      return tip !== undefined && (tip === p.expected || (await d.git.descends(p.repo, p.expected, tip)));
+    },
+  };
+}

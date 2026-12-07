@@ -1,15 +1,17 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import { fence, loadPrompts, loadSkills, PROMPTS_DIR, type SkillIndex } from "../src/loop/index.ts";
 import { createModels, createOpenRouter, ROLES, type Models, type Provider } from "../src/models/index.ts";
-import { action, effectful } from "./tool-map.ts";
-import { AGENTS, buildCases, readStore, vocabulary, type EvalCase, type Store, type Workload } from "./cases.ts";
+import { action, effectful, writes } from "./tool-map.ts";
+import { AGENTS, buildCases, coreUsed, readStore, vocabulary, type EvalCase, type Store, type Workload } from "./cases.ts";
 import { baselineOf, costOf, count, textFree, type Report } from "./report.ts";
 import { closedOnEvidence, MIN_DAYS, intakeReferences, outcomes, scoreAiden, scoreIntake, toJudge, type ItemRef, type JudgeVerdict } from "./score.ts";
+import { agentGrants, connectionTools, defaultGrants, moduleNames, moduleTools, shippedAgent, shippedPrompts, type ModuleTool } from "./schemas.ts";
 import { evalDatabases, replayAiden, replayIntake, type AidenReplay, type CaseRun, type OpenTask } from "./tape.ts";
 
 // The recorded-task eval: `bun run eval --workload intake|aiden --from YYYY-MM-DD --to YYYY-MM-DD [--model <id|role>,…]
@@ -20,7 +22,8 @@ export const STORE_DIR = join(homedir(), "Development/Aiden/.private/core-rebuil
 export const ADMIN_URL = process.env["DATABASE_URL"] ?? "postgres://postgres:postgres@127.0.0.1:54318/postgres";
 const PAIRWISE = readFileSync(join(import.meta.dirname, "prompts/pairwise.md"), "utf8");
 const PAIRWISE_REV = createHash("sha256").update(PAIRWISE).digest("hex").slice(0, 12);
-const SKILL_ROOTS = join(import.meta.dirname, "../../modules");
+// The modules as they ship: their agents' handbooks, skills, prompts and grants are what the replay runs.
+const MODULES_DIR = join(import.meta.dirname, "../modules");
 
 type EvalOptions = {
   workload: Workload;
@@ -37,6 +40,14 @@ type EvalOptions = {
   upstream?: string;
   cacheDir: string;
   skills?: SkillIndex;
+  // The modules whose agents, grants and prompts run; default: the core's own (`core/modules`).
+  modulesDir?: string;
+  // The instance repo's checkout: its `agents/<key>.md` rules are added to the shipped handbook, as the module host adds them.
+  instanceDir?: string;
+  // The modules' tool declarations; default: every worker under `modules/`.
+  declared?: ReadonlyMap<string, ModuleTool>;
+  // Each model's per-case results as they stand when its run ends (`--dump`); they hold text and never go in a report.
+  onDetail?: (detail: { model: string; runs: readonly CaseRun[]; extra: Record<string, unknown> }) => void;
   // Runs below the minimum of recorded days (the flow test's tiny store); the verdict still says `insufficient`.
   allowSmall?: boolean;
   log?: (msg: string, fields?: Record<string, unknown>) => void;
@@ -86,7 +97,7 @@ export async function evalModels(o: Pick<EvalOptions, "key" | "upstream" | "cach
   return models;
 }
 
-async function pool<T, R>(items: readonly T[], n: number, fn: (t: T) => Promise<R>): Promise<R[]> {
+export async function pool<T, R>(items: readonly T[], n: number, fn: (t: T) => Promise<R>): Promise<R[]> {
   const out: R[] = [];
   // One iterator shared by the workers: each takes the next item when it is free.
   const it = items.entries();
@@ -98,7 +109,7 @@ async function pool<T, R>(items: readonly T[], n: number, fn: (t: T) => Promise<
   return out;
 }
 
-/** The blind pairwise judge on the checker role: `new` and `today` go in as A and B in an order fixed by the case id. */
+/** The blind pairwise judge on the checker role: `new` and `today` go in as A and B in an order fixed by the case id. Its reason is kept for the dump. */
 async function judge(models: Models, j: { id: string; work: string; today: string; now: string; hint?: string | undefined }): Promise<JudgeVerdict | undefined> {
   const { id, work, today, now, hint } = j;
   const pick = models.resolve("role:checker");
@@ -115,7 +126,7 @@ async function judge(models: Models, j: { id: string; work: string; today: strin
     const said = JudgeOut.safeParse(parseJSON(r.value.text.trim().replace(/^```(?:json)?\s*|\s*```$/g, "")));
     if (!said.success) continue;
     const w = said.data.winner;
-    return { winner: w === "tie" ? "tie" : (w === "A") !== flip ? "today" : "new" };
+    return { winner: w === "tie" ? "tie" : (w === "A") !== flip ? "today" : "new", reason: said.data.reason };
   }
   return undefined;
 }
@@ -128,9 +139,54 @@ const parseJSON = (s: string): unknown => {
   }
 };
 
-// "Did" holds only what took effect (recorded writes, delegated tasks; today's tape); "Asked" the calls as requested.
-const outcomeText = (final: string | undefined, did: readonly string[], asked?: readonly string[]) =>
-  [`Said: ${final ?? "(nothing)"}`, `Did: ${did.join("; ") || "(nothing)"}`, ...(asked ? [`Asked for (each may have been refused or failed): ${asked.join("; ") || "(nothing)"}`] : [])].join("\n");
+// "Did" holds only what took effect (recorded writes, delegated tasks; today's tape); "Asked" the calls as requested;
+// "Could not read" the reads the replay had no answer for (`not_recorded`), which the judge treats as the environment's limit.
+const outcomeText = (final: string | undefined, did: readonly string[], asked?: readonly string[], unread?: readonly string[]) =>
+  [
+    `Said: ${final ?? "(nothing)"}`,
+    `Did: ${did.join("; ") || "(nothing)"}`,
+    ...(asked ? [`Asked for (each may have been refused or failed): ${asked.join("; ") || "(nothing)"}`] : []),
+    ...(unread?.length ? [`Could not read (not_recorded): ${[...new Set(unread)].join("; ")}`] : []),
+  ].join("\n");
+
+/** The work as the judge reads it: the task, its conversation, then what started this run, in the core's terms. */
+const workText = (c: EvalCase) =>
+  [
+    `Task: ${c.task.title}\n${c.task.body}`,
+    ...c.task.comments.map((l) => `${l.label}: ${l.text}`),
+    ...(c.trigger.kind === "schedule" ? [`A scheduled run (${c.trigger.name}) handed over this task.`] : c.trigger.kind === "module" ? ["A module filed this task for the agent."] : []),
+    ...c.inputs.map((n) =>
+      n.kind === "owner" ? `${c.ownerName}: ${n.text ?? ""}` : n.kind === "reminder" ? `The agent's own reminder came due: ${n.text ?? ""}` : n.kind === "notice" ? `A module's notice on the task: ${n.text ?? ""}` : n.kind === "unblocked" ? "What this task was blocked on has closed." : `Request: ${n.text ?? ""}`,
+    ),
+  ].join("\n\n");
+
+/**
+ * The tools the agent holds as its module ships it, as the module loader expands them: a listed tool by name; `read` the
+ * connection's unnamed read tools, `write` those and its write tools, by the manifest's access tags (named and destructive
+ * ones only by name). A connection whose manifest tags no tools (a passed-through MCP server) expands over the tools seen
+ * on it, by verb. A tool counts only where the install has it: its connection was called in a recording, or a loaded
+ * module's worker declares it. Recorded argument shapes give a schema where no module declares one. With no module
+ * defining the agent, every tool it was seen to call.
+ */
+export function offered(o: { grants: ReturnType<typeof agentGrants>; defaults: readonly string[]; own: ReadonlyMap<string, unknown[]>; seen: ReadonlyMap<string, unknown[]>; declared: ReadonlyMap<string, ModuleTool>; tagged: ReadonlyMap<string, readonly { tool: string; access: string; named: boolean }[]> }): Map<string, unknown[]> {
+  const { grants, defaults, own, seen, declared, tagged } = o;
+  if (!grants) return new Map(own);
+  const connected = new Set([...seen.keys()].map((n) => n.slice(0, n.indexOf("."))));
+  const installed = (name: string) => connected.has(name.slice(0, name.indexOf("."))) || declared.has(name);
+  const out = new Map<string, unknown[]>();
+  const add = (name: string) => {
+    if (installed(name)) out.set(name, seen.get(name) ?? []);
+  };
+  for (const name of defaults) add(name);
+  for (const [conn, g] of grants) {
+    if (conn === "core") continue;
+    const tags = tagged.get(conn);
+    const all = tags ? tags.map((t) => t.tool) : [...seen.keys()].filter((n) => n.startsWith(`${conn}.`)).map((n) => n.slice(conn.length + 1));
+    const pick = Array.isArray(g) ? g : tags ? tags.filter((t) => !t.named && (t.access === "read" || (g === "write" && t.access === "write"))).map((t) => t.tool) : all.filter((t) => g === "write" || !writes(t));
+    for (const t of pick) add(`${conn}.${t}`);
+  }
+  return out;
+}
 
 function defaultFiles(dir: string, from: string, to: string): { day: string; path: string }[] {
   const shift = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
@@ -158,6 +214,19 @@ function openAtStart(s: Store, from: string): OpenTask[] {
   return [...open.values()];
 }
 
+/** How many eligible jobs of a window have a tape the new core can serve, and why the rest are not: no model call, no database. */
+async function coverageOnly(o: Pick<EvalOptions, "workload" | "from" | "to" | "files">) {
+  const store = await readStore(o.files ?? defaultFiles(STORE_DIR, o.from, o.to));
+  const built = buildCases(store, o.workload, o.from, o.to);
+  return {
+    workload: o.workload,
+    eligible: built.cases.length + built.uncovered.length,
+    covered: built.cases.length,
+    uncovered: count(built.uncovered.map((u) => u.why)),
+    unmapped: count(built.uncovered.flatMap((u) => u.unmapped ?? [])),
+  };
+}
+
 export async function runEval(o: EvalOptions): Promise<Report[]> {
   const log = o.log ?? (() => undefined);
   const files = o.files ?? defaultFiles(STORE_DIR, o.from, o.to);
@@ -172,10 +241,28 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
   const cases = chosen.flatMap((x) => ("c" in x ? [x.c] : []));
   const uncovered = chosen.flatMap((x) => ("u" in x ? [x.u] : []));
   const eligible = cases.length + uncovered.length;
-  const skills = o.skills ?? loadSkills(readdirSync(SKILL_ROOTS).filter((m) => existsSync(join(SKILL_ROOTS, m, "skills"))).map((m) => ({ module: m, dir: join(SKILL_ROOTS, m) })));
+  const modulesDir = o.modulesDir ?? MODULES_DIR;
+  const skills = o.skills ?? loadSkills(readdirSync(modulesDir).filter((m) => existsSync(join(modulesDir, m, "skills"))).map((m) => ({ module: m, dir: join(modulesDir, m) })));
   const databases = evalDatabases(o.adminUrl);
   const agent = AGENTS[o.workload];
-  const deps = { databases, skills, team: [...store.team].sort(), tools: vocabulary(store, agent), log };
+  const declared = o.declared ?? (await moduleTools(modulesDir));
+  const grants = agentGrants(modulesDir, agent);
+  const coreGrant = grants?.get("core");
+  const shipped = shippedAgent(modulesDir, agent, o.instanceDir);
+  const defaults = grants ? defaultGrants(modulesDir, { profile: "crew", key: agent, ...(shipped ? { module: shipped.module } : {}) }) : [];
+  const deps = {
+    databases,
+    skills,
+    declared,
+    // The core tools its module grants; an agent no module defines keeps those its recorded calls map to.
+    core: [...new Set([...(Array.isArray(coreGrant) ? coreGrant : []), ...defaults.flatMap((t) => (t.startsWith("core.") ? [t.slice(5)] : [])), ...(grants ? [] : coreUsed(store, agent))])],
+    reads: store.reads,
+    team: [...store.team].sort(),
+    tools: offered({ grants, defaults: defaults.filter((t) => !t.startsWith("core.")), own: vocabulary(store, agent), seen: store.seen, declared, tagged: connectionTools(modulesDir) }),
+    tasks: store.tasks,
+    ...(shipped ? { shipped, prompts: shippedPrompts(modulesDir), modules: moduleNames(modulesDir) } : {}),
+    log,
+  };
   const prompts = Object.fromEntries([...Object.entries(loadPrompts(PROMPTS_DIR)).map(([k, v]) => [k, v.rev]), ["pairwise", PAIRWISE_REV]]);
 
   return Promise.all(
@@ -185,25 +272,33 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
       try {
         const pick = m1.resolve(choice);
         const model = choice === "role:default" ? undefined : pick;
-        // A case with a tape miss, or one the judge never gave a valid verdict, is not covered.
-        const coverageOf = (missed: readonly CaseRun[], unscored = 0) => {
-          const miss = missed.filter((r) => r.misses.length).length;
-          const covered = cases.length - miss - unscored;
+        // A case counts once, from every replay of it: a failed or unsettled run, or no verdict, leaves it uncovered. A case
+        // whose agent read something the tape never recorded is judged all the same (the read answered `not_recorded`, and the
+        // judge counts that as the environment's limit); `covered_strict` leaves those out.
+        const coverageOf = (all: readonly CaseRun[], unscored: ReadonlySet<string> = new Set()) => {
+          const failed = new Set(all.filter((r) => r.failed).map((r) => r.id));
+          const miss = new Set(all.filter((r) => r.misses.length && !failed.has(r.id)).map((r) => r.id));
+          const covered = cases.length - failed.size - unscored.size;
+          const strict = cases.filter((c) => !failed.has(c.id) && !unscored.has(c.id) && !miss.has(c.id)).length;
           return {
             eligible,
             covered,
             rate: eligible ? covered / eligible : 0,
+            covered_strict: strict,
+            rate_strict: eligible ? strict / eligible : 0,
             uncovered: count(uncovered.map((u) => u.why)),
             unmapped: count(uncovered.flatMap((u) => u.unmapped ?? [])),
-            tape_miss: miss,
-            unscored,
+            tape_miss: miss.size,
+            failed: failed.size,
+            unscored: unscored.size,
           };
         };
         const base = { workload: o.workload, model: pick.model, effort: pick.effort, prompts, baseline: baselineOf(cases) };
         if (o.workload === "intake") {
           const seed = openAtStart(store, o.from);
           const [r1, r2] = await Promise.all([replayIntake({ ...deps, models: m1, ...(model ? { model } : {}) }, cases, seed), replayIntake({ ...deps, models: m2, ...(model ? { model } : {}) }, cases, seed)]);
-          const missed = new Set(r1.runs.filter((r) => r.misses.length).map((r) => r.id));
+          // A batch either replay could not finish has no comparable outcome; one with an unrecorded read is judged as any other.
+          const missed = new Set([...r1.runs, ...r2.runs].filter((r) => r.failed).map((r) => r.id));
           const refs = intakeReferences(
             cases.filter((c) => !missed.has(c.id)),
             store.outcomes,
@@ -212,14 +307,21 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
           const got2 = outcomes(refs.items, r2, agent);
           const refText = new Map(cases.flatMap((c) => (c.inputs[0]?.items ?? []).map((b) => [b.item, JSON.stringify(b.refs)] as const)));
           const judged = new Map<string, boolean>();
+          const reasons = new Map<string, JudgeVerdict>();
           let unscoredItems = 0;
+          // The reads the deciding batch could not answer go with its decision, as on Aiden's side.
+          const unread = new Map(r1.runs.map((r) => [r.id, r.misses]));
           await pool(toJudge(refs.items, got1), o.concurrency ?? 4, async (it: ItemRef) => {
-            const v = await judge(m1, { id: it.item, work: `One incoming item to triage:\n${refText.get(it.item) ?? ""}`, today: `Decision: ${it.reference}`, now: `Decision: ${got1.get(it.item) ?? "missing"}` });
+            const misses = [...new Set(unread.get(it.run) ?? [])];
+            const now = [`Decision: ${got1.get(it.item) ?? "missing"}`, ...(misses.length ? [`Could not read (not_recorded): ${misses.join("; ")}`] : [])].join("\n");
+            const v = await judge(m1, { id: it.item, work: `One incoming item to triage:\n${refText.get(it.item) ?? ""}`, today: `Decision: ${it.reference}`, now });
             // A verdict the judge never gave counts as a miss, and is reported as unscored.
             if (!v) unscoredItems++;
+            else reasons.set(it.item, v);
             judged.set(it.item, v !== undefined && v.winner !== "today");
           });
-          const coverage = { ...coverageOf(r1.runs), unscored: unscoredItems };
+          const coverage = { ...coverageOf([...r1.runs, ...r2.runs]), unscored: unscoredItems };
+          o.onDetail?.({ model: pick.model, runs: r1.runs, extra: { decisions: Object.fromEntries(got1), judged: Object.fromEntries(judged), verdicts: Object.fromEntries(reasons), tasks: r1.tasks, alerts: r1.alerts } });
           // Days that contribute scored items, not days merely read.
           const days = new Set(refs.items.map((i) => i.day)).size;
           const score = scoreIntake({ items: refs.items, run1: got1, run2: got2, judged, state: r1, closed: closedOnEvidence(store.outcomes, agent), coverage: coverage.rate, days });
@@ -228,26 +330,39 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
         const runs = await pool(cases, o.concurrency ?? 4, (c: EvalCase) => replayAiden({ ...deps, models: m1, ...(model ? { model } : {}) }, c));
         const verdicts = new Map<string, JudgeVerdict>();
         const byId = new Map(cases.map((c) => [c.id, c]));
+        // What the judge read, per case, for the dump: the verdict and its reason beside both outcomes as given.
+        const seen = new Map<string, { work: string; today: string; now: string; today_final: string; new_final: string }>();
         await pool(
-          runs.filter((r) => !r.misses.length),
+          runs.filter((r) => !r.failed),
           o.concurrency ?? 4,
           async (r: AidenReplay) => {
             const c = byId.get(r.id);
             if (c?.reference.kind !== "aiden") return;
-            const work = [`Task: ${c.task.title}\n${c.task.body}`, ...c.task.comments.map((l) => `${l.label}: ${l.text}`), ...c.inputs.map((n) => `${n.kind === "owner" ? c.ownerName : "Request"}: ${n.text ?? ""}`)].join("\n\n");
+            const work = workText(c);
             const now = outcomeText(
               r.final,
               [...r.writes.map((w) => action(`${w.connection}.${w.tool}`, w.args)), ...r.effects],
               r.actions.filter((a) => effectful(a.split(" ")[0] ?? "", {})),
+              r.misses,
             );
             const today = outcomeText(c.reference.final, c.reference.actions, c.reference.asked);
+            seen.set(r.id, { work, today, now, today_final: c.reference.final, new_final: r.final ?? "" });
             const v = await judge(m1, { id: r.id, work, today, now, hint: c.reference.nextOwnerComment });
             if (v) verdicts.set(r.id, v);
           },
         );
-        const coverage = { ...coverageOf(runs, runs.filter((r) => !r.misses.length && !verdicts.has(r.id)).length) };
+        const coverage = { ...coverageOf(runs, new Set(runs.filter((r) => !r.failed && !verdicts.has(r.id)).map((r) => r.id))) };
+        o.onDetail?.({
+          model: pick.model,
+          runs,
+          extra: {
+            verdicts: Object.fromEntries([...seen].map(([id, t]) => [id, { ...verdicts.get(id), ...t, tape_miss: (runs.find((r) => r.id === id)?.misses.length ?? 0) > 0 }])),
+            cases: Object.fromEntries(cases.map((c) => [c.id, { trigger: c.trigger, dropped: c.dropped, refs: c.refs.length, profile: c.profile !== undefined }])),
+            shipped: shipped ? { module: shipped.module, skills: shipped.skills, instance_rules: Boolean(o.instanceDir) } : null,
+          },
+        });
         const days = new Set(cases.filter((c) => verdicts.has(c.id)).map((c) => c.day)).size;
-        return { ...base, window: { from: o.from, to: o.to, days }, coverage, cost: costOf(runs), score: scoreAiden({ cases, runs, verdicts, coverage: coverage.rate, days }) };
+        return { ...base, window: { from: o.from, to: o.to, days }, coverage, cost: costOf(runs), score: scoreAiden({ cases, runs: runs.filter((r) => !r.failed), verdicts, coverage: coverage.rate, days }) };
       } finally {
         m1.close();
         m2.close();
@@ -258,23 +373,40 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
 
 if (import.meta.main) {
   const { values } = parseArgs({
-    options: { workload: { type: "string" }, from: { type: "string" }, to: { type: "string" }, model: { type: "string" }, limit: { type: "string" }, concurrency: { type: "string" } },
+    options: { workload: { type: "string" }, from: { type: "string" }, to: { type: "string" }, model: { type: "string" }, limit: { type: "string" }, concurrency: { type: "string" }, coverage: { type: "boolean" }, dump: { type: "string" }, instance: { type: "string" } },
   });
   const workload = values.workload;
   if (workload !== "intake" && workload !== "aiden") throw new Error("--workload intake|aiden");
   if (!values.from || !values.to) throw new Error("--from YYYY-MM-DD --to YYYY-MM-DD");
+  if (process.argv.includes("--coverage")) {
+    console.log(JSON.stringify(await coverageOnly({ workload, from: values.from, to: values.to })));
+    process.exit(0);
+  }
   const key = evalKey(process.env["OPENROUTER_EVAL_KEY_FILE"]);
+  // `--dump <path>`: every case's result, text included, written only there and never inside the repository.
+  const parent = values.dump ? dirname(resolve(values.dump)) : undefined;
+  const dump = values.dump && parent && existsSync(parent) ? join(realpathSync(parent), basename(values.dump)) : undefined;
+  // Never inside any Git worktree (the instance checkout holds baselines that get committed).
+  const inGit = (dir: string) => spawnSync("git", ["-C", dir, "rev-parse", "--show-toplevel"], { stdio: "ignore" }).status === 0;
+  if (values.dump && (!dump || existsSync(dump) || inGit(dirname(dump)))) throw new Error("--dump must name a new file in an existing folder outside any Git worktree");
+  const details: unknown[] = [];
   const reports = await runEval({
+    ...(dump ? { onDetail: (d: unknown) => details.push(d) } : {}),
     workload,
     from: values.from,
     to: values.to,
     ...(values.model ? { models: values.model.split(",") } : {}),
     ...(values.limit ? { limit: Number(values.limit) } : {}),
     ...(values.concurrency ? { concurrency: Number(values.concurrency) } : {}),
+    ...(values.instance ? { instanceDir: values.instance } : {}),
     adminUrl: ADMIN_URL,
     key,
     cacheDir: join(STORE_DIR, "eval-cache"),
   });
+  if (dump) {
+    // A new private file: an existing one is never truncated.
+    writeFileSync(dump, JSON.stringify({ workload, from: values.from, to: values.to, details }), { mode: 0o600, flag: "wx" });
+  }
   for (const r of reports) {
     if (!textFree(r)) throw new Error("the report carries text: refusing to print it");
     const name = [new Date().toISOString().slice(0, 10), r.workload, r.window.from, r.window.to, r.model, r.effort || "none"].join("-").replace(/[^a-z0-9.-]/gi, "_");

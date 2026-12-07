@@ -18,10 +18,18 @@ export async function healthTick(p: Platform, log: Log, now: () => number = Date
     try {
       // A deploy that got nothing running (a failed first deploy, or one whose build never ran and had nothing to fall back
       // on) was stopped, so there is nothing to probe; anything with a good deploy behind it is probed.
-      if (last && ((last.status !== "failed" && last.status !== "build_failed") || p.store.goodDeploys(app.name).length) && !p.engine.locked(app) && now() - last.at >= app.health.grace_sec * 1000) {
-        if ((await p.probe(app)).ok) {
+      // A gate fault that stopped the app (fail closed: nothing verified to restore) is not an outage to probe: its `unknown`
+      // row has no running commit, so a probe would read the intentional stop as the app's own failure.
+      if (last && !(last.status === "unknown" && !p.store.running(app.name)) && ((last.status !== "failed" && last.status !== "build_failed") || p.store.goodDeploys(app.name).length) && !p.engine.locked(app) && now() - last.at >= app.health.grace_sec * 1000) {
+        const probed = await p.probe(app);
+        if (probed.ok) {
           streaks.delete(app.name);
           p.store.closeIncident(app.name, ["unhealthy", "exited"]); // healthy again; a deploy_failed or rolled_back incident waits for a fixed deploy
+        } else if (probed.fault) {
+          // The probe couldn't run (the platform's Docker client is broken): a platform fault, not this app's. It opens no
+          // incident, leaves an existing one as it is, and starts or extends no rollback streak (a fault is not app-side
+          // evidence). The app reads unknown in status until a probe runs again.
+          streaks.delete(app.name);
         } else {
           // The webhook and incident carry only short text generated here, never app output (logs stay behind app_logs).
           // App-side evidence: a container down (exited, restarting), or its health answering an HTTP error. A probe that failed
@@ -94,6 +102,14 @@ async function watchRollback(p: Platform, app: App, last: Deploy, s: Streak, now
     await p.raise(app.name, "unhealthy", `${what}; rollback to ${r.sha.slice(0, 8)} could not be built, so ${last.sha.slice(0, 8)} still runs`);
     return true;
   }
+  // The platform couldn't verify the rollback target: the engine stopped it (fail closed), so nothing verified is running
+  // and this was no rollback. The history and the incident say that, rather than naming a target it restored.
+  if (r.status === "unknown") {
+    p.store.markRolledBack(last.id, `${s.why} on ${s.count} probes; its rollback to ${r.sha.slice(0, 8)} could not be verified (the platform's probe couldn't run)${r.stopped ? `; ${r.stopped}` : " and was stopped"}`);
+    p.store.closeIncident(app.name, ["unhealthy", "exited"]); // the outage incident its first failures opened: this one says more
+    await p.raise(app.name, "unhealthy", `${what}; no rollback was verified: the platform's probe couldn't run for ${r.sha.slice(0, 8)}${r.stopped ? `, and ${r.stopped}` : ", so it was stopped"}; nothing verified is running`);
+    return true;
+  }
   p.store.markRolledBack(last.id, `${s.why} on ${s.count} probes; rolled back by the post-deploy watch to ${r.sha.slice(0, 8)}`);
   p.store.closeIncident(app.name, ["unhealthy", "exited"]); // the outage incident its first failures opened: this one says more
   if (r.status === "build_failed") await p.raise(app.name, "unhealthy", `${what}; rollback to ${r.sha.slice(0, 8)} could not start (${r.stopped})`);
@@ -150,7 +166,7 @@ export async function reconcileTick(p: Platform, log: Log): Promise<void> {
           p.store.closeIncident(app.name);
           await p.raise(app.name, "deploy_failed", detail);
         }
-      } else if (r.status !== "healthy") await p.raise(app.name, "deploy_failed", `deploy of ${head.slice(0, 8)} ${r.status}${r.previous ? `, rolled back to ${r.previous.slice(0, 8)}` : ""}${why}; ${NOTE}`);
+      } else if (r.status !== "healthy" && r.status !== "unknown") await p.raise(app.name, "deploy_failed", `deploy of ${head.slice(0, 8)} ${r.status}${r.previous ? `, rolled back to ${r.previous.slice(0, 8)}` : ""}${why}; ${NOTE}`);
     } catch (err) {
       // Nothing started (fetch, checkout, policy, secrets): retried next tick, not recorded as a deploy, paged once per commit.
       p.errors.set(app.name, String((err as Error).message ?? err).slice(0, 300));
@@ -192,6 +208,12 @@ export async function reconcileTick(p: Platform, log: Log): Promise<void> {
       const r = await p.engine.redeploy(app, { sha, by: "reconcile" });
       if (r.status === "healthy") {
         if (p.store.openIncident(app.name)?.detail.startsWith(SAME_COMMIT)) p.store.closeIncident(app.name);
+        continue;
+      }
+      // The platform couldn't run the gate: not the app's failure, so no incident for the fault itself. A teardown that failed
+      // still pages, since the unverified container may remain reachable on the shared network behind the withheld edge.
+      if (r.status === "unknown") {
+        if (r.stopped) await p.raise(app.name, "deploy_failed", `${what}: the platform fault stopped it, but ${r.stopped}; routes stay withheld`);
         continue;
       }
       detail = `${what} ${r.status}${r.checks && failed(r.checks).length ? `: ${summary(r.checks)}` : ""}; its routes stay withheld until a deploy is healthy`;

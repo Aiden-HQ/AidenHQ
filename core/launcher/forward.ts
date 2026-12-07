@@ -8,10 +8,18 @@ const ROUTES: [string, RegExp][] = [
   ["GET", /^\/api\/v1\/models$/],
   ["*", /^\/mcp$/],
   ["GET", /^\/git\/[\w.-]+\/[\w.-]+\/bundle$/],
+  ["POST", /^\/git-token$/],
   ["GET", /^\/input$/],
   ["POST", /^\/input\/ack$/],
+  ["POST", /^\/v1\/jobtools\/module\/[a-z0-9][a-z0-9_-]{0,63}\/[a-z0-9][a-z0-9-]{0,39}$/],
 ];
 const PASS = ["authorization", "content-type", "accept", "anthropic-version", "anthropic-beta", "mcp-session-id", "mcp-protocol-version", "last-event-id"];
+
+// A box's browser at an app it holds a session for (the kernel's runtime/app-sessions.ts): the app is served at the root of
+// <app>.app-session.localhost (the box's Chrome maps it to this listener), read-only. Every end-to-end header goes on, the
+// browser's cookies included, but nothing AidenHQ-named; the kernel checks the session's own cookie on every request.
+const APP_HOST = /^([a-z][a-z0-9-]{1,30})\.app-session\.localhost(?::\d{1,5})?$/;
+const APP_DROP = new Set(["connection", "keep-alive", "proxy-connection", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade", "host", "authorization", "content-length"]);
 
 const HELD_MAX = 256 * 1024 * 1024;
 // A kernel restart: the old listener closed, the next not yet bound.
@@ -27,9 +35,27 @@ export function boxServer({ kernelUrl, key, waitMs = WAIT_MS, retryMs = 1000, he
     res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify({ error: { code: status, type, message } }));
   };
 
+  const appSession = (req: http.IncomingMessage, res: http.ServerResponse, app: string, url: URL) => {
+    req.resume();
+    if (req.method !== "GET" && req.method !== "HEAD") return void res.writeHead(405, { allow: "GET, HEAD", "content-type": "text/plain" }).end("read-only: this session may only GET and HEAD\n");
+    const headers: Record<string, string | string[]> = {};
+    for (const [k, v] of Object.entries(req.headers)) if (v !== undefined && !APP_DROP.has(k) && !k.startsWith("x-aidenhq-") && k !== LAUNCHER_HEADER) headers[k] = v;
+    headers[LAUNCHER_HEADER] = key;
+    const up = http.request({ host: target.hostname, port: target.port, path: `/sandbox/app-session/${app}${url.pathname}${url.search}`, method: req.method, headers }, (ur) => {
+      res.writeHead(ur.statusCode ?? 502, ur.headers);
+      ur.pipe(res);
+      ur.on("error", () => res.destroy());
+    });
+    res.on("close", () => up.destroy());
+    up.on("error", (e) => fail(res, 502, "kernel_unreachable", `the kernel is unreachable (${e.message})`));
+    up.end();
+  };
+
   return http.createServer((req, res) => {
     const url = URL.parse(req.url ?? "/", "http://box");
     if (!url) return fail(res, 400, "bad_request", "malformed request target");
+    const app = APP_HOST.exec(String(req.headers.host ?? "").toLowerCase())?.[1];
+    if (app) return appSession(req, res, app, url);
     if (!ROUTES.some(([m, p]) => (m === "*" || m === req.method) && p.test(url.pathname))) return fail(res, 404, "not_found", "no such route");
     const headers: Record<string, string> = Object.fromEntries(PASS.flatMap((h) => (typeof req.headers[h] === "string" ? [[h, req.headers[h]]] : [])));
     headers[LAUNCHER_HEADER] = key;
@@ -72,8 +98,10 @@ export function boxServer({ kernelUrl, key, waitMs = WAIT_MS, retryMs = 1000, he
         );
         up.on("error", (e: NodeJS.ErrnoException) => {
           if (hungUp) return;
-          // Nothing reached the kernel on a refused connection, so resending is safe.
-          if (e.code === "ECONNREFUSED" && Date.now() < giveUpAt) return void setTimeout(send, retryMs);
+          // Nothing reached the kernel on a refused connection, so resending is safe; a read (GET) cut before its answer
+          // began (the kernel died mid-request) is resent too, since reading twice changes nothing.
+          const again = e.code === "ECONNREFUSED" || (req.method === "GET" && !res.headersSent && (e.code === "ECONNRESET" || e.code === "EPIPE"));
+          if (again && Date.now() < giveUpAt) return void setTimeout(send, retryMs);
           fail(res, 502, "kernel_unreachable", `the kernel is unreachable (${e.message})`);
         });
         up.end(body);

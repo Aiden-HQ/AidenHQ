@@ -1,0 +1,146 @@
+# Ported from modules/ship/module.yaml (phase 3b Task 7). The legacy service's polling loop, outbox, state file and HTTP
+# surface are gone: the subscriber returns keyed effects applied with its checkpoint, state is in mod_ship, and the Engineer
+# takes each fix as code_session work. Merges and PR facts are the code host's tools (src/codehost.ts).
+protocol: 2
+name: ship
+title: Ship
+description: "Takes each pull request on the repositories you add from open to merged: fixes red checks and review findings, re-runs CI, merges once checks pass and nudges or closes quiet contributor PRs."
+license: MIT
+requires:
+  - github
+  - code-review
+  - engineering
+  - board
+connections:
+  ship:
+    transport: { kind: worker }
+    returns: untrusted
+    tools:
+      read: [ship_config, ship_status]
+      write: [ship_configure]
+    sends:
+      ship_configure: { none: "changes Ship's own settings; nothing leaves the workspace" }
+settings:
+  # The per-repo ship settings: { defaults: cautious | full | { preset, ...fields }, repos: { owner/name: cautious | full |
+  # { preset?, enabled, handoff: none|label|all, rebase: conflict|behind, generated: { globs, command } or { globs, ci: <workflow
+  # file> }, fix: [conflicts, ci, review], protected: [globs], ignore_authors: [logins], stop_label, dependabot: off|failing|all,
+  # quiet_pr_days: null | days, caps: { wakes_per_head, ci_rounds, rounds }, by_tier:
+  # { skip|trivial|standard|sensitive: { merge: off|ready } }, unwatched: { merge: off|ready } } } }. `repos` is Ship's own list
+  # (adding one is the owner's); the fleet's own repos (ship_fleet) are Ship's without an entry. Agents change it with
+  # ship_configure, and only tighten: a change that loosens anything is the owner's own save.
+  ship:
+    title: Ship settings per repo
+    type: object
+    writers: [owner, ship.ship_configure]
+    default:
+      defaults: cautious
+      repos: {}
+  # The kill switch: true stops every adoption, push and merge; PRs resume where they were. Its own setting so an older repo
+  # change can't undo it.
+  ship_paused:
+    title: Ship paused
+    default: false
+    writers: [owner, ship.ship_configure]
+  # The fleet's own repos, `org/*` or `owner/name`: Ship works them with no entry of its own (the agents org and the product repo).
+  ship_fleet:
+    title: Fleet repos Ship works
+    type: array
+    default: []
+    writers: [owner]
+# The push gate asks every module providing this for who owns a PR's branch (op codehost:facts).
+provides: [publish_facts]
+migrations: true
+legacy_import:
+  files: [data/modules/ship/ship/state.json]
+worker: { entry: src/worker.ts }
+# The board's page: per-repo settings, the kill switch and the PRs on hold. `ship` and `ship_paused` are edited here alone (the
+# page only proposes: the owner's Save applies it, and a loosening is the owner's own save).
+pages:
+  ship:
+    title: Ship
+    icon: rocket
+    order: 10
+    connection: ship
+    view: ui://ship/page
+    tools: [ship_config, ship_configure, ship_status]
+    settings: [ship, ship_paused]
+# Ship's own calls outside an attempt. The merge, the conflict repair and its upkeep writes are the code host's gated writes
+# (`tools.gated`): each is bound to the head Ship names and checked at intent and again right before sending, so they go with
+# no agent and no review (src/repair.ts for the repair).
+calls:
+  as: ship
+  paused_by: ship_paused
+  github: [pr_state, repo_permission, workflow_run, pr_merge, pr_repair_plan, pr_apply_repair, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, pr_close, branch_sweep, branch_delete, pr_resolve_thread]
+  # The approval check's own tools. Ship never requires the module: with it off or absent, Ship works unchanged.
+  approval_carry: [approval_carry_dismiss, approval_carry_verify, approval_carry_status]
+agents:
+  ship:
+    name: Sam
+    title: Talks about and sets up how your pull requests ship.
+    description: "Ship's teammate: answers the owner about a PR's merge state, holds and the release queue, changes Ship's per-repo settings when the owner asks (one reviewed settings change; a loosening is the owner's own save)."
+    reports_to: chief-of-staff
+    skills: []
+    connections:
+      ship: [ship_config, ship_status, ship_configure]
+      github: [github_issue_read, pr_close, pr_state, repo_permission, workflow_run, pr_merge, pr_repair_plan, pr_apply_repair, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, branch_sweep, branch_delete, pr_resolve_thread]
+      approval_carry?: [approval_carry_dismiss, approval_carry_verify, approval_carry_status]
+      apps?: [app_view, web_view]
+    teammate:
+      job: Release manager
+      sample: Invoices export v2 merged at 06:10.
+      controls: [ship, ci?]
+      face: { hair: short, accessory: cap, body: none, skin: 4, hair_color: 4, palette: 4 }
+    effort: high
+# Ship's clock, with no agent and no review: the PRs waiting on time (a merge to ask again, a re-run past its grace, a
+# wedged run) and, once a day, the quiet-PR nudges and closes and the branch sweep (src/duties.ts).
+ticks:
+  minute:
+    schedule: "* * * * *"
+subscribes:
+  # The core's own task events: a fix task's id is learned from its marker (the push gate's `filedOn`).
+  # A fix task that ended rounds its PR again (its fix may have pushed nothing); so does Ship's repair check ending.
+  core:
+    handler: on_task
+    filter:
+      kind: [task.created, task.done, task.cancelled, check.finished]
+  github:
+    handler: on_github
+    filter:
+      kind:
+        - pull_request.opened
+        - pull_request.synchronize
+        - pull_request.ready_for_review
+        - pull_request.converted_to_draft
+        - pull_request.edited
+        - pull_request.closed
+        - pull_request.reopened
+        - pull_request.labeled
+        - pull_request.unlabeled
+        - pull_request_review.submitted
+        - pull_request_review_comment.created
+        - issue_comment.created
+        - check_run.completed
+        - status
+        - push
+        - github.resync
+        # The code host's own merge, close or retarget, said at once.
+        - codehost.pr_changed
+      resource: "*"
+  # Ship's own events: its tick (`ticks:` above), and the kernel's word on one of its writes that did not deliver.
+  ship:
+    handler: on_ship
+    filter:
+      kind: [ship.tick, call.outcome]
+# The deterministic repair, no model and no credential: the PR's head merged with its base, generated paths and conflicted
+# lockfiles regenerated (recipe/repair.ts; src/repair.ts starts it and reads what it kept with checks.kept). base: the base
+# tip; merge_base: the head's merge base with it; base_ref: its name; plan: { globs, commands }; attempt: 2 is the one retry
+# of a run that didn't finish.
+checks:
+  ship-repair:
+    recipe: recipe
+    argv: [node, /aidenhq-judge/repair.ts]
+    timeout_min: 30
+    title: ship's repair
+    spec: { base: sha, merge_base: merge_base, base_ref: text, plan: json, attempt: int }
+    result: true
+    keep: true

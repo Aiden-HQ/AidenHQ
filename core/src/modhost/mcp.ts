@@ -5,6 +5,7 @@ import { createParser } from "eventsource-parser";
 import { z } from "zod";
 import type { Credentials } from "./host-api.ts";
 import type { NetPolicy } from "./netpolicy.ts";
+import { redactText, redactValue, secretsOf } from "./redact.ts";
 import { hasSettingRef } from "./registry.ts";
 
 // The kernel's one MCP client: the SDK's `Client` over Streamable HTTP, one session per (connection, account), created
@@ -23,13 +24,34 @@ export type McpOutcome =
   | { kind: "session_ended" }
   | { kind: "not_sent"; why: string }
   | { kind: "lost"; why: string };
-type McpTarget = { url: string; headers: Record<string, string>; credential: boolean; timeoutMs: number };
+function redactOutcome(r: McpOutcome, secrets: readonly string[]): McpOutcome {
+  switch (r.kind) {
+    case "ok":
+      return { kind: "ok", result: redactValue(r.result, secrets) };
+    case "rpc_error":
+      return { ...r, message: redactText(r.message, secrets) };
+    case "http":
+      return { ...r, body: redactText(r.body, secrets) };
+    case "not_sent":
+    case "lost":
+      return { ...r, why: redactText(r.why, secrets) };
+    case "too_big":
+    case "session_ended":
+      return r;
+    default: {
+      const never: never = r;
+      return never;
+    }
+  }
+}
+// `own`: the address is one of the connection's own module's services (`ownServiceUrl`): plain http on its module network.
+type McpTarget = { url: string; headers: Record<string, string>; credential: boolean; timeoutMs: number; own?: boolean };
 export type Mcp = {
   // `write`: a lost request is never sent again; a read is retried once on a new session.
   // `timeoutMs` and `signal` bound the whole request (a caller's own deadline); the connection's timeout otherwise.
   request(connection: string, account: string, method: string, params: unknown, o: { write: boolean; timeoutMs?: number; signal?: AbortSignal }): Promise<McpOutcome>;
-  // Drops every session, so the next request starts a new one.
-  reset(): void;
+  // Drops every session (or one connection's), so the next request starts a new one.
+  reset(connection?: string): void;
 };
 
 // A reply over this is the vendor's answer all the same; the caller says so instead of passing it on.
@@ -126,6 +148,7 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
           timeoutMs: Math.max(1, w.deadline - Date.now()),
           maxBytes: MAX_REPLY,
           signal: ctrl.signal,
+          ...(t.own ? { own: true } : {}),
           onConnect: () => {
             if (mine) w.sent = true;
           },
@@ -154,7 +177,7 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
         .then(
           () => {
             if (mine) {
-              if (!ok(status)) w.http = { status, body: raw.slice(0, 2000) };
+              if (!ok(status)) w.http = { status, body: raw };
               else if (!sse) see(raw);
               if (ok(status) && !w.reply) w.unanswered("the server answered without a reply to the request");
             }
@@ -218,7 +241,7 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
       if (!URL.canParse(target.url) || hasSettingRef(target.url) || Object.values(target.headers).some(hasSettingRef)) return { kind: "not_sent", why: `${connection} has a setting still to fill in: set it in Settings → Connections` };
       if (target.credential) {
         // A credential goes only over https (tests' net policy may allow plain http).
-        if (new URL(target.url).protocol !== "https:" && !d.net.allowHttp) return { kind: "not_sent", why: `${connection}'s server is not https, so its credential is not sent` };
+        if (new URL(target.url).protocol !== "https:" && !d.net.allowHttp && !target.own) return { kind: "not_sent", why: `${connection}'s server is not https, so its credential is not sent` };
         // The lookup (a refresh, perhaps) is held to the call's deadline and end like the exchange itself.
         const h = await bounded(
           d.credentials.headers({ connection, account }).catch((err: unknown) => {
@@ -261,7 +284,8 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
           const opening = (async () => {
             const a = await attempt(undefined, (w) => open(target, w));
             if (a.value) return a.value;
-            throw a.error instanceof Error ? a.error : new Error(String(a.error));
+            // Every caller waiting on this session reads the error: hidden of the credential the opening sent, not theirs.
+            throw new Error(redactText(errText(a.error), secretsOf(a.w.auth)));
           })();
           s = opening;
           sessions.set(key, opening);
@@ -306,11 +330,21 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
       let r = await once();
       // A read is asked again once on a new session. A write never is: it may already have acted.
       if (!o.write && (r.kind === "session_ended" || r.kind === "lost")) r = await once();
-      return r;
+      // A vendor that echoes the credential never hands it back, whatever it answered: redacted here, once, with the
+      // headers this call sent, so a credential rotated during the call is still the one hidden.
+      try {
+        return redactOutcome(r, secretsOf(auth));
+      } catch {
+        // Nested past what can be walked: the answer can't be shown safely, and a write's outcome is not known.
+        return { kind: "lost", why: "the server's reply is nested too deeply to read" };
+      }
     },
-    reset: () => {
-      for (const s of sessions.values()) void s.then((v) => v.client.close()).catch(() => undefined);
-      sessions.clear();
+    reset: (connection) => {
+      for (const [k, s] of sessions) {
+        if (connection !== undefined && !k.startsWith(`${connection}\0`)) continue;
+        void s.then((v) => v.client.close()).catch(() => undefined);
+        sessions.delete(k);
+      }
     },
   };
 }

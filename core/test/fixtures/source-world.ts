@@ -1,0 +1,217 @@
+import type { HostApi, HttpRequest, HttpResponse, SourceImpl } from "@aidenhq/core-sdk";
+import { CallId, sourceOps } from "@aidenhq/core-sdk";
+import { z } from "zod";
+import type { WorkspaceId } from "../../src/kinds/index.ts";
+import { openTape, sourceReader, validateDecl, withTape, type SourceCalls, type ToolRead } from "../../src/sources/index.ts";
+import { world, type World } from "../fixture.ts";
+import { memVault } from "../sources-fixture.ts";
+import { until } from "../until.ts";
+
+// A ported source driven through the real runner: its scopes, start and fetch run as module code does (`sourceOps`),
+// against a scripted vendor behind the module's own tool reads, with a pinned clock the test moves.
+
+export type Vendor = (tool: string, args: Record<string, unknown>) => unknown;
+export type Request = { tool: string; args: Record<string, unknown> };
+
+// The module's `http.fetch` over a recorded tape (the kernel's request seam wrapped by the tape, so replay keys are the ones a
+// recording makes): an unrecorded request fails naming it, and nothing leaves the process.
+export function tapedHttp(path: string): (req: HttpRequest) => Promise<HttpResponse> {
+  const net = withTape(
+    async () => {
+      throw new Error("a tape test makes no live call");
+    },
+    openTape({ replay: path }),
+  );
+  return async (req) => {
+    const r = await net(new URL(req.url), { method: req.method ?? "GET", headers: req.headers ?? {} });
+    return { status: r.status, headers: r.headers, body: r.body.toString("utf8") };
+  };
+}
+
+// A stream a source's listen opened: its request, and a way to deliver a frame as the kernel would.
+export type Stream = { req: { url: string; headers?: Record<string, string> | undefined }; send(frame: unknown): void };
+
+const unavailable = (what: string) => async (): Promise<never> => {
+  throw new Error(`${what} is not available to a source in a test`);
+};
+
+export async function sourceWorld(o: {
+  module: string;
+  connection: string;
+  impl: (now: () => Date) => SourceImpl;
+  vendor?: Vendor;
+  // The connection's whole answer to each tool read (`tools.call`), in place of `vendor`'s: a vendor tape, recording or replaying.
+  tools?: ToolRead;
+  // A source that reads vendor REST through the module's `http.fetch` (a recorded tape), not through its connection's tools.
+  http?: (req: HttpRequest) => Promise<HttpResponse>;
+  at: Date;
+  // The clock starts at `at` and moves only when the test moves it, so requests that carry times match a tape.
+  pin?: boolean;
+  // The source's summon declaration (`{}` for a source with no reaction), as its manifest has it.
+  summon?: { react?: string | undefined };
+  // The connection whose events carry the owner's attestation (`from_owner`, `to_agent`, `entry`), as its manifest's `attests`.
+  attests?: string;
+  features?: string[];
+  bulk?: boolean;
+  // How long a pass may take to settle (a live vendor's recording needs longer than a scripted one).
+  settleMs?: number;
+  // The module's settings as the install holds them.
+  settings?: Record<string, string>;
+}) {
+  const vault = memVault();
+  const settleMs = o.settleMs ?? 60_000;
+  const ref: { read?: ReturnType<typeof sourceReader>; ws?: WorkspaceId; w?: World } = {};
+  const requests: Request[] = [];
+  // What the source asked the host to tell the owner (`ctx.notify`), by key.
+  const notices: { text: string; key: string; kind?: "alert" | "info" }[] = [];
+  const now = () => new Date(ref.w?.clock.frozenAt ?? Date.now() + (ref.w?.clock.offsetMs ?? 0));
+  const streams: Stream[] = [];
+  // The clock moves by the injected offset, or (pinned) by the frozen time.
+  const bump = (ms: number) => {
+    if (ref.w?.clock.frozenAt !== undefined) ref.w.clock.frozenAt += ms;
+    else if (ref.w) ref.w.clock.offsetMs += ms;
+  };
+  const impl = o.impl(now);
+  const ops = sourceOps({ [impl.decl.name]: impl });
+  const ctx: HostApi = {
+    call: { id: CallId.parse("test"), signal: new AbortController().signal, deadline: () => Date.now() + 60_000 },
+    db: { query: unavailable("db.query"), tx: unavailable("db.tx") },
+    events: { append: unavailable("events.append") },
+    http: { fetch: o.http ?? unavailable("http.fetch") },
+    stream: { open: unavailable("stream.open"), send: unavailable("stream.send"), close: unavailable("stream.close") },
+    secret: { header: unavailable("secret.header"), sign: unavailable("secret.sign") },
+    notify: async (text, n) => void notices.push({ text, ...n }),
+    services: { call: unavailable("services.call") },
+    tools: {
+      async call(connection, tool, args) {
+        if (connection !== o.connection) return { kind: "refused", why: `${connection} is not this source's connection` };
+        const a = typeof args === "object" && args !== null ? Object.fromEntries(Object.entries(args)) : {};
+        requests.push({ tool, args: a });
+        if (process.env.TRACE && requests.length < 80) console.error(requests.length, tool, JSON.stringify(a).slice(0, 160));
+        if (o.tools) return o.tools(connection, tool, a);
+        try {
+          return { kind: "ok", result: (o.vendor ?? unavailable("a vendor tool"))(tool, a) };
+        } catch (err) {
+          return { kind: "failed", error: err instanceof Error ? err.message : String(err) };
+        }
+      },
+    },
+    async host(fn, args) {
+      if (fn === "settings.read") return Object.fromEntries(z.object({ keys: z.array(z.string()) }).parse(args).keys.flatMap((k) => (o.settings && k in o.settings ? [[k, { value: o.settings[k], rev: 0 }]] : [])));
+      if (fn !== "sources.read" || !ref.read || !ref.ws) throw new Error(`host function ${fn} is not available in a test`);
+      const a = typeof args === "object" && args !== null ? Object.fromEntries(Object.entries(args)) : {};
+      const r = await ref.read.read(ref.ws, { module: o.module }, validateDecl(impl.decl), String(a.name), Array.isArray(a.params) ? a.params : [], 30_000);
+      if ("refused" in r) throw new Error(r.refused);
+      // As a worker receives it: over the wire, so a time is its ISO text.
+      return JSON.parse(JSON.stringify(r));
+    },
+  };
+  const run = async (op: string, input: unknown) => ops(`${impl.decl.name}.${op}`, input, ctx);
+  const calls: SourceCalls = {
+    scopes: (_s, account) => run("scopes", { account }),
+    start: (_s, account, scope, since) => run("start", { account, scope, since: since === "now" ? "now" : since.toISOString() }),
+    fetch: (_s, account, scope, from, mode, state) => run("fetch", { account, scope, from, mode, state }),
+    summonCheck: unavailable("summonCheck"),
+    webhook: (_s, envelope) => run("webhook", { envelope }),
+    // A held connection: the streams it opens are recorded for the test to feed, and `sources.push` is the runner's own push.
+    listen: async (src, account, l) =>
+      ops(`${impl.decl.name}.listen`, { account, position: l.position }, {
+        ...ctx,
+        call: { ...ctx.call, signal: l.signal },
+        stream: {
+          async open(req, onFrame) {
+            streams.push({ req: { url: req.url, headers: req.headers }, send: onFrame });
+          },
+          async send() {
+            throw new Error("an SSE stream takes no frames back");
+          },
+          async close() {},
+        },
+        async host(fn, args) {
+          const api = ref.w?.core.sources;
+          if (fn !== "sources.push" || !api || !ref.w) return ctx.host(fn, args);
+          return api.push(ref.w.ws, { source: src.decl.name, account }, args, { via: "listen", holder: api.holder });
+        },
+      }),
+  };
+  const w = await world({
+    attests: (c) => c === o.attests,
+    sources: {
+      loaded: [{ module: o.module, connection: o.connection, decl: impl.decl, listen: impl.listen !== undefined, reads: [], ...(o.summon ? { summon: o.summon } : {}) }],
+      calls,
+      vault,
+    },
+    sourceNeeds: { bulkIngest: async () => o.bulk ?? false, enabled: async () => ({ features: o.features ?? ["intake", "apps-platform"], appSources: [] }) },
+  });
+  ref.w = w;
+  if (o.pin) w.clock.frozenAt = o.at.getTime();
+  else w.clock.offsetMs = o.at.getTime() - Date.now();
+  ref.ws = w.ws;
+  ref.read = sourceReader({ databaseUrl: w.db.url, store: w.db.store, vault });
+  await w.db.owner.tx(async (tx) => {
+    await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, $2, 'official', 'd', 'loaded')", [w.ws, o.module]);
+    await tx.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, $2, $3, '{}', 'connected')", [w.ws, o.connection, o.module]);
+  });
+  const api = w.core.sources;
+  if (!api) throw new Error("the sources runner is not wired");
+  const scopes = () => w.q("select scope, state, live_run, next_at, polled_at, last_error from core.source_scopes order by scope");
+  // Every scope started, none running, none due: the pass that was owed has run.
+  const settle = (o: { failures?: boolean } = {}) =>
+    until("every scope idle", async () => {
+      const rows = await scopes();
+      const t = now().getTime();
+      // A failed pass backs off; the test skips the wait.
+      if (o.failures && rows.some((s) => s.last_error !== null && s.live_run === null)) return rows;
+      const failed = rows.find((s) => s.last_error !== null && s.live_run === null && s.next_at !== null && new Date(String(s.next_at)).getTime() > t);
+      if (failed) bump(new Date(String(failed.next_at)).getTime() - t + 1000);
+      return !failed && rows.length > 0 && rows.every((s) => s.live_run === null && s.state !== "starting" && (s.state === "retired" || (s.polled_at !== null && (s.next_at === null || new Date(String(s.next_at)).getTime() > t)))) && rows;
+    }, settleMs);
+  return {
+    w,
+    requests,
+    impl,
+    // The invocation context a test can call the source with directly.
+    ctx,
+    streams,
+    api: w.core.sources,
+    // The lease keeper's pass: it starts a `listen` for each live account.
+    keep: () => api.keep(),
+    notices,
+    now,
+    connection: o.connection,
+    connect: () => api.connect(w.ws, impl.decl.name, "acct"),
+    settle,
+    scopes,
+    // `failures`: a scope that failed counts as done (its backoff is not skipped), for a test of the failure itself.
+    async advance(ms: number, o: { failures?: boolean } = {}) {
+      bump(ms);
+      await Bun.sleep(50);
+      await settle(o);
+    },
+    // The vendor columns of a table (never the host's), typed as a golden file writes them.
+    async rows(table: string) {
+      const t = impl.decl.tables.find((x) => x.name === table);
+      if (!t) throw new Error(`no table ${table}`);
+      const pick = Object.entries(t.cols).map(([c, type]) => (type === "date" ? `to_char(${c}, 'YYYY-MM-DD') as ${c}` : type === "numeric" || type === "bigint" ? `${c}::float8 as ${c}` : c));
+      const got = await w.q(`select ${pick.join(", ")} from src_${impl.decl.name}.${table} order by ${t.key.join(", ")}`);
+      return got.map((r) => Object.fromEntries(Object.entries(r).map(([c, v]) => [c, v instanceof Date ? v.toISOString() : v])));
+    },
+    // The events the connection appended, named by the source's own id (and revision), as the legacy log named them.
+    events: () => w.q("select body->>'id' || coalesce(':' || (body->>'revision'), '') as source_id, kind from events.log where source = $1 order by position", [o.connection]),
+    // Tables and views of the source's schema with their columns and types, minus the host's `workspace_id`.
+    async relations(): Promise<Record<string, { kind: string; cols: string[] }>> {
+      const rows = await w.q(
+        `select r.relname as rel, r.relkind as kind, a.attname as col, format_type(a.atttypid, a.atttypmod) as type
+         from pg_class r join pg_attribute a on a.attrelid = r.oid
+         where r.relnamespace = $1::regnamespace and r.relkind in ('r', 'v') and a.attnum > 0 and not a.attisdropped and a.attname <> 'workspace_id' order by r.relname, a.attnum`,
+        [`src_${impl.decl.name}`],
+      );
+      const out: Record<string, { kind: string; cols: string[] }> = {};
+      for (const r of rows) (out[String(r.rel)] ??= { kind: r.kind === "v" ? "view" : "table", cols: [] }).cols.push(`${String(r.col)} ${String(r.type)}`);
+      return out;
+    },
+    dispositions: () => w.q("select outcome, why, detail from core.dispositions order by at"),
+    close: () => w.close(),
+  };
+}
+export type SourceWorld = Awaited<ReturnType<typeof sourceWorld>>;

@@ -154,6 +154,24 @@ describe("PR previews", () => {
     expect(s.store.previews()).toEqual([]);
   });
 
+  // A gate the platform couldn't run is not the head's failure: its row stays `unknown`, and the next tick retries the same
+  // head once the probe recovers (a `failed` row for this head is never retried and would hide the preview until a new push).
+  it("a preview whose identity gate couldn't run is retried instead of settled as failed", async () => {
+    const s = setup();
+    let faulted = true;
+    s.d.engine = { ...s.engine, preview: async (a, head) => faulted
+      ? { sha: head, ok: false, why: "the identity gate couldn't be checked (Docker unreachable)", fault: "Docker unreachable" }
+      : { sha: head, ok: true } };
+    s.setOpen([pr(5)]);
+    await previewTick(s.d);
+    expect(s.store.previews()).toEqual([expect.objectContaining({ pr: 5, status: "unknown", reason: "the identity gate couldn't be checked (Docker unreachable)" })]);
+    expect(s.comments.find((c) => c.pr === 5)?.body).toContain("Docker unreachable");
+    // Same head, probe recovered: the preview is deployed again rather than left settled.
+    faulted = false;
+    await previewTick(s.d);
+    expect(s.store.previews()).toEqual([expect.objectContaining({ pr: 5, status: "healthy", reason: null })]);
+  });
+
   it("a healthy preview carries no reason, and a row written before the reason column still reads and is updated", async () => {
     const s = setup();
     s.setOpen([pr(6)]);

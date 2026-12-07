@@ -63,6 +63,15 @@ All writers share one `SourceStore` (a byte-identical copy lives in each connect
   A position that pages through one large scan is not that checkpoint: it may move forward with id dedupe, but the
   position a later pass resumes from still keeps the overlap.
 - **Text caps.** Long text is cut to about 4 KB with a `*_truncated` flag and a URL for the rest.
+- **Authorization backoff.** A scope whose pass the vendor refuses for authorization only (a sign-in that expired or was
+  revoked, an org's SAML SSO, an OAuth app the org restricts, a GitHub App not installed) cannot recover by polling: after
+  three such refusals in a row with no successful pass between, the scope stops running at its normal cadence and
+  shows one `needs_authorization` state carrying the provider's own words and the connect/authorize page (the provider's
+  page when it names one, else the board's Connect dialog for the connection). It then retries on a backoff, `30 minutes`
+  doubling per refusal to a day. A transient or non-auth failure (a timeout, a 5xx, a 429) neither starts nor deepens it;
+  one successful pass, a reconnect or an explicit reset returns the scope to its normal cadence at once. The github source
+  reports the refusal as a typed need from its fetch (the kernel fills in the connect link); every other source keeps the
+  failed-pass behaviour until it reports the same.
 - **An absent warehouse.** `SourceStore` treats a connection-level failure (the name does not resolve, or the port refuses) as
   the warehouse not being deployed yet, not a failed pass: the first one warns once and the store backs off for a minute, so a
   feed's polls neither attempt a connection nor log a failure until then; one probe after each minute retries, so the writer
@@ -98,8 +107,11 @@ All writers share one `SourceStore` (a byte-identical copy lives in each connect
   failing that pass.
   A writer records on every pass the counters it measured (`SourceStore.run`'s `pass.total`/`pass.fetched`; HubSpot first)
   and whether the pass ran from the scope's start to its end (`pass.finished`); a pass that stopped early (budget, a resume
-  inside a bulk edit) still records its counters with `finished` false. The Fleet Steward flags a scope whose last two
-  finished passes both fetched fewer.
+  inside a bulk edit) still records its counters with `finished` false. A cut pass also records why in the row's `detail`
+  (`pass.detail`, the first cut path's own words: the rate reserve, a refused batch, an unrecorded page failure, its time
+  budget), so the cause is readable without the writer's logs; a finished pass carries none. The Fleet Steward flags a scope
+  whose last two finished passes both fetched fewer, and its key's reason names the scope's current state: the latest pass's
+  time and cut reason (fenced, as any ingest text is) and when its last finished pass ran.
 
 ## Reading
 

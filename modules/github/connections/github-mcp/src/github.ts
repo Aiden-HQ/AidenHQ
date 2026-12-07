@@ -64,7 +64,7 @@ const BODY_FIELDS: { path: RegExp; method: Method; fields: string[] }[] = [
   { method: "PATCH", path: /\/issues\/comments\/[0-9]+$/, fields: ["body"] },
   { method: "PUT", path: /\/pulls\/[0-9]+\/reviews\/[0-9]+$/, fields: ["body"] },
   { method: "POST", path: /\/comments\/[0-9]+\/replies$/, fields: ["body"] },
-  { method: "POST", path: /\/pulls\/[0-9]+\/comments$/, fields: ["commit_id", "path", "subject_type", "body"] },
+  { method: "POST", path: /\/pulls\/[0-9]+\/comments$/, fields: ["commit_id", "path", "subject_type", "line", "side", "start_line", "start_side", "body"] },
   { method: "POST", path: /\/statuses\/[0-9a-f]{40}$/, fields: ["state", "context", "description", "target_url"] },
 ];
 const STATUS = "aidenhq/review";
@@ -94,6 +94,8 @@ export function reviewCommentId(c: { fullDatabaseId?: string | null }): number |
   return Number.isSafeInteger(id) && id > 0 ? id : null;
 }
 
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
+
 export function guard(method: string, path: string, body?: unknown): void {
   if (!ROUTES.some((r) => r.method === method && r.path.test(path))) throw new GitHubRefused(`refused a GitHub request that isn't allowed: ${method} ${path}`);
   if (path === "/graphql" && !GRAPHQL_DOCS.has(String((body as { query?: unknown } | undefined)?.query))) throw new GitHubRefused("refused a GraphQL request that isn't one of the fixed documents");
@@ -101,8 +103,15 @@ export function guard(method: string, path: string, body?: unknown): void {
   if (limit && Object.keys((body as object | undefined) ?? {}).some((k) => !limit.fields.includes(k))) throw new GitHubRefused(`refused a GitHub request with fields that aren't allowed: ${method} ${path}`);
   // A comment review only: an approval (or a change request) as the owner would count as the owner's own review.
   if (method === "POST" && /\/reviews$/.test(path) && (body as { event?: unknown } | undefined)?.event !== "COMMENT") throw new GitHubRefused("refused a review that isn't a comment: agents post COMMENT reviews only");
-  // A standalone review comment is a file comment only (code review's thread for a finding on a file without diff lines).
-  if (method === "POST" && /\/pulls\/[0-9]+\/comments$/.test(path) && (body as { subject_type?: unknown } | undefined)?.subject_type !== "file") throw new GitHubRefused("refused a pull request comment that isn't a file comment");
+  // A standalone review comment is a file comment (code review's thread for a finding on a file without diff lines) or one line comment posted on its own (a refused anchor falls back into the review body).
+  if (method === "POST" && /\/pulls\/[0-9]+\/comments$/.test(path)) {
+    const c = isRecord(body) ? body : {};
+    if (c.subject_type === "file") {
+      if (["line", "side", "start_line", "start_side"].some((k) => k in c)) throw new GitHubRefused("refused a file comment that carries line fields");
+    } else if (c.subject_type !== undefined || !Number.isInteger(c.line) || c.side !== "RIGHT" || (c.start_line !== undefined && !Number.isInteger(c.start_line))) {
+      throw new GitHubRefused("refused a pull request comment that isn't a file comment or a RIGHT-side line comment");
+    }
+  }
   if (method === "POST" && /\/statuses\//.test(path) && (body as { context?: unknown } | undefined)?.context !== STATUS) throw new GitHubRefused(`refused a commit status that isn't ${STATUS}`);
   // Inline comments are advice: only on a plain comment review, each with only the fields of a line comment.
   const comments = (body as { comments?: unknown } | undefined)?.comments;

@@ -7,32 +7,36 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "check": "bun run typecheck",
-    "test": "bun test ./test/flows/ ./test/updater/",
+    "test": "bun test --timeout 30000 ./test/flows/ ./test/updater/ ./modules/ ./test/schedule.test.ts",
     "db": "docker compose -f compose.dev.yaml up -d --wait",
     "dev:board": "bun scripts/dev-board.ts",
     "test:restart": "bun test --timeout 120000 ./test/restart/",
-    "test:sdk": "bun test ./sdk/test/",
+    "test:sdk": "bun test --timeout 30000 ./sdk/test/",
     "image": "bun image/build.ts",
     "launcher": "bun launcher/main.ts",
     "test:sandbox": "bun test --timeout 180000 ./test/sandbox/",
-    "test:modules": "bun test ./scripts/ ./test/gate/",
+    "test:modules": "bun test --timeout 30000 ./scripts/ ./test/gate/",
+    "build:image": "docker build -f Dockerfile -t aidenhq:dev ..",
+    "test:image": "bun test --timeout 900000 ./test/image/",
     "bench": "bun test ./test/bench/",
     "eval": "bun run evals/run.ts",
     "parity": "bun run evals/parity.ts"
   },
   "dependencies": {
     "@aidenhq/core-sdk": "workspace:*",
-    "@better-auth/cimd": "1.7.28",
-    "@better-auth/oauth-provider": "1.7.28",
+    "@better-auth/cimd": "1.7.29",
+    "@better-auth/oauth-provider": "1.7.29",
     "@modelcontextprotocol/sdk": "1.32.2",
     "absurd-sdk": "0.5.1",
-    "better-auth": "1.7.28",
+    "better-auth": "1.7.29",
     "croner": "11.0.1",
     "eventsource-parser": "3.1.1",
+    "graphql": "17.1.0",
     "openid-client": "6.9.1",
     "pg": "8.23.1",
     "postal-mime": "4.2.1",
     "web-push": "3.6.7",
+    "ws": "8.23.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
@@ -40,10 +44,14 @@
     "@types/bun": "1.4.5",
     "@types/pg": "8.23.1",
     "@types/web-push": "3.6.4",
+    "@types/ws": "8.18.2",
+    "playwright-core": "1.65.1",
     "typescript": "7.0.2",
     "yaml": "2.9.1"
   },
   "workspaces": [
-    "sdk"
+    "sdk",
+    "modules/*/adapter",
+    "modules/apps-platform/gate"
   ]
 }

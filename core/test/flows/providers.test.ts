@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { ModelError, ROLES, createChatGPT, createClaude, createModels, createOpenRouter, type Models, type Provider, type TurnRequest } from "../../src/models/index.ts";
 import { fakeBox, success } from "../fake-claude-box.ts";
 import { fakeServer, listed } from "../fake-openrouter.ts";
+import { until } from "../until.ts";
 
 const CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
 const b64 = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
@@ -61,7 +62,7 @@ function world(o: { active?: string; token?: () => unknown; expiresAt?: number; 
   const providers: Provider[] = [
     createOpenRouter({ secret: { secret: () => "sk-test" }, upstream: or.url }),
     createChatGPT({ store, log: () => undefined, now: Date.now, apiBase: codex.url, issuer: codex.url }),
-    createClaude({ spawn: box.spawn, startBox: async () => undefined, log: () => undefined, now: Date.now }),
+    createClaude({ spawn: box.spawn, log: () => undefined, now: Date.now }),
   ];
   const models = createModels({ providers, active: () => (active ? { provider: active } : undefined), log: () => undefined });
   stop.push(async () => {
@@ -139,6 +140,36 @@ describe("models: ChatGPT and Claude providers", () => {
     expect(q.log).toEqual([]);
   });
 
+  test("an agent computer's gateway prices on OpenRouter while Claude runs the agents", async () => {
+    const w = world({ active: "claude" });
+    await w.models.refresh();
+    w.models.catalog("openrouter");
+    const or = await until("OpenRouter's list", async () => {
+      const c = w.models.catalog("openrouter");
+      return c === "cold" ? undefined : c;
+    });
+    expect(or.provider).toBe("openrouter");
+    expect(or.models.map((m) => m.id)).toContain("~deepseek/deepseek-flash-latest");
+    const own = w.models.catalog();
+    expect(own === "cold" ? own : own.provider).toBe("claude");
+  });
+
+  test("OpenRouter's list stays fresh while Claude is chosen", async () => {
+    const list = { data: [listed("~deepseek/deepseek-flash-latest")] };
+    const or = fakeServer({ models: list });
+    const models = createModels({ providers: [createOpenRouter({ secret: { secret: () => "sk-test" }, upstream: or.url }), createClaude({ spawn: fakeBox([]).spawn, log: () => undefined, now: Date.now })], active: () => ({ provider: "claude" }), log: () => undefined, refreshMs: 50 });
+    stop.push(async () => {
+      models.close();
+      await or.stop();
+    });
+    await until("OpenRouter's list", async () => models.catalog("openrouter") !== "cold" || undefined);
+    list.data.push(listed("~new/model"));
+    await until("the model OpenRouter added", async () => {
+      const c = models.catalog("openrouter");
+      return (c !== "cold" && c.models.some((m) => m.id === "~new/model")) || undefined;
+    });
+  });
+
   test("unset provider is OpenRouter", async () => {
     const w = world();
     await w.models.turn(req("~deepseek/deepseek-flash-latest", "high"), ports().x);
@@ -163,13 +194,6 @@ describe("models: ChatGPT and Claude providers", () => {
     expect(w.models.resolve("role:advisor").model).toBe("gpt-6.2-sol");
     w.store.v.set("chatgpt_tokens", tokens({ account: "acct-2", sub: "user-2", expiresAt: Date.now() + 3_600_000 }));
     expect(w.models.resolve("role:advisor").model).toBe("gpt-6-luna");
-  });
-
-  test("each provider declares its data terms", () => {
-    const w = world();
-    const terms = Object.fromEntries(w.providers.map((p) => [p.id, p.terms]));
-    expect(terms["openrouter"]).toMatch(/zero data retention on every call/i);
-    for (const id of ["chatgpt", "claude"]) expect(terms[id]).toMatch(/own plan/i);
   });
 });
 

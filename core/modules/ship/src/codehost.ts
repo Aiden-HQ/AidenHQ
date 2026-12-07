@@ -1,0 +1,204 @@
+// The only place Ship names the code host's tools (the github module's code host):
+//   facts    `github.pr_state({ repo, number, comments? })`: one PR's merge-relevant state at its current head, with the code
+//            host's own merge verdict (`merge`: merge, wait (maybe with `retarget`), fail or done), code review's open
+//            findings and tier, and with `comments` the members' review threads and comments nobody answered.
+//   writes   Ship's own module calls: the gated, head-bound `pr_merge`, `pr_update_branch`, `pr_rerun`, `pr_close` and
+//            `branch_delete` (each checked again right before sending), and the reversible `pr_retarget`, `pr_update`
+//            (a title), `pr_note` (the status note) and `pr_assign`.
+//   member   `github.repo_permission({ repo, login })`: whether a login holds write access, for a hand-off.
+//   regen    `github.workflow_run({ repo, head, workflow })`: the newest run of the workflow that makes generated paths again.
+import { z, type HostApi } from "@aidenhq/core-sdk";
+
+export const AGENT = "ship";
+const STATE = { connection: "github", tool: "pr_state" } as const;
+const githubTool = <T extends string>(t: T) => ({ connection: "github", tool: t }) as const;
+export const MERGE = githubTool("pr_merge");
+export const CLOSE = githubTool("pr_close");
+export const RETARGET = githubTool("pr_retarget");
+export const UPDATE_BRANCH = githubTool("pr_update_branch");
+export const RERUN = githubTool("pr_rerun");
+export const RETITLE = githubTool("pr_update");
+export const NOTE = githubTool("pr_note");
+export const ASSIGN = githubTool("pr_assign");
+/** Resolves a review thread by its root comment: reversible, carries no text. */
+export const RESOLVE_THREAD = githubTool("pr_resolve_thread");
+const approvalCarry = <T extends string>(t: T) => ({ connection: "approval_carry", tool: t }) as const;
+/** The approval check's own tools (the approval-carry module, which Ship never requires): the one gated action, and the two reads. */
+export const DISMISS = approvalCarry("approval_carry_dismiss");
+const VERIFY = approvalCarry("approval_carry_verify");
+const CARRY_STATUS = approvalCarry("approval_carry_status");
+/** The required check approval-carry posts; its observe twin (`… (observe)`) is neutral and never read as a result. */
+export const HOLDS = "aidenhq/approval-holds";
+const SWEEP = githubTool("branch_sweep");
+export const DELETE_BRANCH = githubTool("branch_delete");
+const PERMISSION = githubTool("repo_permission");
+const WORKFLOW_RUN = githubTool("workflow_run");
+
+const TIERS = ["skip", "trivial", "standard", "sensitive"] as const;
+const State = z.object({
+  state: z.enum(["OPEN", "MERGED", "CLOSED"]),
+  head: z.string().min(1),
+  head_ref: z.string().nullish().transform((v) => v ?? ""),
+  title: z.string().nullish().transform((v) => v ?? ""),
+  author: z.string().nullish().transform((v) => v ?? ""),
+  draft: z.boolean().default(false),
+  fork: z.boolean().default(false),
+  head_repo: z.string().nullish().transform((v) => v ?? null),
+  can_modify: z.boolean().default(false),
+  labels: z.array(z.string()).default([]),
+  merge_state: z.string().nullish().transform((v) => v ?? ""),
+  review_requested: z.boolean().default(false),
+  changes_requested: z.boolean().default(false),
+  // The task that opened the PR (the code host's pr_tasks record), when an agent's task did: a fleet task PR.
+  task: z.string().nullable().default(null),
+  checks: z.array(z.object({ name: z.string(), status: z.string() })).default([]),
+  open_findings: z.number().int().min(0).nullish().transform((v) => v ?? 0),
+  tier: z.enum(TIERS).nullish().transform((v) => v ?? null).catch(null),
+  member_comments: z.number().int().min(0).default(0),
+  // A person with write access approved (a writer's latest opinionated review), and the review threads still open.
+  approved: z.boolean().default(false),
+  open_threads: z.array(z.object({ id: z.string(), comment: z.number().int(), path: z.string().default(""), author: z.string().default(""), can_resolve: z.boolean().default(true) })).default([]),
+  merge: z.object({ do: z.enum(["merge", "wait", "fail", "done"]), why: z.string().optional(), retarget: z.string().optional(), via: z.string().optional() }).loose(),
+});
+
+/** What Ship reads of a PR: the code host's state, reduced to the facts the rounds judge. */
+export type Facts = {
+  state: "open" | "closed" | "merged";
+  head: string;
+  headRef: string;
+  title: string;
+  author: string;
+  draft: boolean;
+  /** The head lives in another repository; `canModify`: its author lets maintainers push there. */
+  fork: boolean;
+  headRepo: string | null;
+  canModify: boolean;
+  labels: string[];
+  /** The task that opened the PR: set for a fleet task PR, which Ship adopts when it opens. */
+  task: string | null;
+  /** The code host's verdict at the head is `merge`: checks, review and receipts all pass. */
+  ready: boolean;
+  /** Its merge, when the verdict is `merge`, goes through the branch's merge queue. */
+  viaQueue: boolean;
+  /** The stacked PR's parent merged: move it onto this branch. */
+  retarget: string | null;
+  /** GitHub cannot merge it as it stands: a conflict with the base. */
+  dirty: boolean;
+  /** GitHub says the branch must take its base first (a branch that requires up-to-date PRs). */
+  behind: boolean;
+  /** A review is asked of someone, and a reviewer's latest verdict asks for changes. */
+  reviewRequested: boolean;
+  changesRequested: boolean;
+  checks: { state: "green" | "red" | "pending"; failing: string[] };
+  tier: (typeof TIERS)[number] | null;
+  open_findings: number;
+  member_comments: number;
+  /** A person with write access approved: no optional update is made after it (each push cancels an approval a repo may count). */
+  approved: boolean;
+  /** The review threads still open, each by the root comment `pr_resolve_thread` names. */
+  threads: { id: string; comment: number; path: string; author: string; canResolve: boolean }[];
+  /** The required approval check at the head: passing, failing, still running, or not posted (approval-carry is off here). */
+  holds: "pass" | "fail" | "pending" | "absent";
+};
+
+const FAILED = new Set(["failure", "error", "cancelled", "timed_out", "action_required", "startup_failure"]);
+const DONE = new Set(["success", "neutral", "skipped"]);
+
+function factsOf(s: z.infer<typeof State>): Facts {
+  // The approval check is not CI work: it is judged apart (`holds`), so a red one is never a re-run or a CI fix.
+  const own = s.checks.filter((c) => c.name !== HOLDS);
+  const holds = s.checks.find((c) => c.name === HOLDS);
+  const failing = own.filter((c) => FAILED.has(c.status.toLowerCase())).map((c) => c.name);
+  const pending = own.some((c) => !FAILED.has(c.status.toLowerCase()) && !DONE.has(c.status.toLowerCase()));
+  return {
+    state: s.state === "OPEN" ? "open" : s.state === "MERGED" ? "merged" : "closed",
+    head: s.head,
+    headRef: s.head_ref,
+    title: s.title,
+    author: s.author,
+    draft: s.draft,
+    fork: s.fork,
+    headRepo: s.head_repo,
+    canModify: s.can_modify,
+    labels: s.labels,
+    task: s.task,
+    ready: s.merge.do === "merge",
+    viaQueue: s.merge.do === "merge" && s.merge.via === "queue",
+    retarget: s.merge.do === "wait" && s.merge.retarget ? s.merge.retarget : null,
+    dirty: s.merge_state.toUpperCase() === "DIRTY",
+    behind: s.merge_state.toUpperCase() === "BEHIND",
+    reviewRequested: s.review_requested,
+    changesRequested: s.changes_requested,
+    checks: { state: failing.length ? "red" : pending ? "pending" : "green", failing },
+    tier: s.tier,
+    open_findings: s.open_findings,
+    member_comments: s.member_comments,
+    approved: s.approved,
+    // Open threads are Ship's work only where the approval check is on (a person's approval stays in force, so the threads are what
+    // is left to a person): elsewhere Ship works as it always has.
+    threads: !holds ? [] : s.open_threads.map((t) => ({ id: t.id, comment: t.comment, path: t.path, author: t.author, canResolve: t.can_resolve })),
+    holds: !holds ? "absent" : FAILED.has(holds.status.toLowerCase()) ? "fail" : DONE.has(holds.status.toLowerCase()) ? "pass" : "pending",
+  };
+}
+
+const Answer = z.discriminatedUnion("kind", [z.object({ kind: z.literal("ok"), result: z.unknown() }), z.object({ kind: z.literal("refused"), code: z.string(), why: z.string() }), z.object({ kind: z.literal("failed"), error: z.string() }), z.object({ kind: z.literal("unknown") })]);
+
+/** A read through the module's granted calls: the answer's value, or a loud failure naming why (the batch is retried). */
+async function read(ctx: HostApi, connection: string, tool: string, args: unknown): Promise<unknown> {
+  const a = Answer.parse(await ctx.tools.call(connection, tool, args));
+  if (a.kind === "ok") return a.result;
+  throw new Error(`${connection} ${tool}: ${a.kind === "refused" ? `${a.code}: ${a.why}` : a.kind === "failed" ? a.error : "no answer"}`);
+}
+
+
+/** Members' comments since the hand-off: `since`, the PR author's own and the repo's ignored logins left out. */
+export type Comments = { since: string; author?: string; ignore: string[] };
+
+export async function readFacts(ctx: HostApi, repo: string, number: number, comments?: Comments): Promise<Facts> {
+  const args = { repo, number, ...(comments ? { comments: { since: comments.since, ...(comments.author ? { author: comments.author } : {}), ...(comments.ignore.length ? { ignore: comments.ignore } : {}) } } : {}) };
+  return factsOf(State.parse(await read(ctx, STATE.connection, STATE.tool, args)));
+}
+
+/** A branch-sweep page: the branches the code host says may go, each at the tip to delete it from. */
+export async function sweepPage(ctx: HostApi, repo: string, after?: string): Promise<{ branches: { branch: string; tip: string }[]; next?: string }> {
+  const r = z.object({ branches: z.array(z.object({ branch: z.string(), tip: z.string() }).loose()), next: z.string().optional() }).parse(await read(ctx, SWEEP.connection, SWEEP.tool, { repo, ...(after ? { after } : {}) }));
+  return { branches: r.branches.map((b) => ({ branch: b.branch, tip: b.tip })), ...(r.next ? { next: r.next } : {}) };
+}
+
+/** Whether `login` may hand a PR to Ship: write access or more in the repository, never a bot. */
+export async function isMember(ctx: HostApi, repo: string, login: string): Promise<boolean> {
+  if (!login || login.endsWith("[bot]")) return false;
+  return z.object({ member: z.boolean() }).loose().parse(await read(ctx, PERMISSION.connection, PERMISSION.tool, { repo, login })).member;
+}
+
+/** The newest run of one workflow at a head: done (succeeded), failed (ended any other way), running, or none yet. */
+export async function workflowRun(ctx: HostApi, repo: string, head: string, workflow: string): Promise<"done" | "failed" | "running" | "none"> {
+  const r = z.object({ run: z.object({ status: z.string(), conclusion: z.string().nullable().optional() }).loose().nullable() }).loose().parse(await read(ctx, WORKFLOW_RUN.connection, WORKFLOW_RUN.tool, { repo, head, workflow }));
+  if (!r.run) return "none";
+  if (r.run.status !== "completed") return "running";
+  return r.run.conclusion === "success" ? "done" : "failed";
+}
+
+/** The approval check's verdict reason for a failing head, as Ship reads it. `null`: nothing to act on (judging, or no verdict). */
+export async function carryWhy(ctx: HostApi, repo: string, number: number, head: string): Promise<"outage" | "person" | "substantive" | null> {
+  const r = z.object({ reason: z.string().optional(), head: z.string().optional() }).loose().parse(await read(ctx, CARRY_STATUS.connection, CARRY_STATUS.tool, { repo, number }));
+  // The newest verdict is for another head: it says nothing of this one yet.
+  if (r.head !== undefined && r.head !== head) return null;
+  if (r.reason === "substantive") return "substantive";
+  if (r.reason === "missing_approval" || r.reason === "changes_requested") return "person";
+  return r.reason === "outage" ? "outage" : null;
+}
+
+/**
+ * Right before a merge or an enqueue: the approval check's stored verdict held to the PR as it stands now. The module says pass
+ * for a repo it is off or observing for; one that is not installed passes only where no check is on the head (`absentOk`); any other
+ * answer that can't be had, a refusal included, does not.
+ */
+export async function carryVerify(ctx: HostApi, repo: string, number: number, head: string, o: { absentOk: boolean }): Promise<{ pass: boolean; why: string }> {
+  const a = Answer.parse(await ctx.tools.call(VERIFY.connection, VERIFY.tool, { repo, number, head }));
+  // No approval check on this head and no module serving the tool (or none granted to Ship): Ship works without it. Where the check
+  // is on the head, a refusal is not a pass.
+  if (o.absentOk && a.kind === "refused" && (a.code === "unavailable" || a.code === "not_granted")) return { pass: true, why: "approval carry-forward is not installed" };
+  if (a.kind !== "ok") return { pass: false, why: `the approval check could not be read: ${a.kind === "refused" ? a.why : a.kind === "failed" ? a.error : "no answer"}` };
+  return z.object({ pass: z.boolean(), why: z.string() }).parse(a.result);
+}

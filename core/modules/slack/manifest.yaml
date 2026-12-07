@@ -7,8 +7,15 @@ replaces:
   - channel-slack
 requires:
   - board
+worker:
+  entry: src/main.ts
+migrations: true
+# The legacy slack-live store's bindings, channel notes and owed events (src/legacy-import.ts); its pairing is the core's.
+legacy_import:
+  files: [data/modules/slack/slack-live/slack-live.sqlite]
 connections:
   slack:
+    title: Slack (your account)
     transport:
       kind: mcp
       url: https://mcp.slack.com/mcp
@@ -43,20 +50,29 @@ connections:
               - lists:read
               - reactions:read
             optional:
-              write:
+              post:
                 - chat:write
-                - reactions:write
-                - channels:write
-                - groups:write
                 - im:write
                 - mpim:write
+              react:
+                - reactions:write
+              channels:
+                - channels:write
+                - groups:write
+              files:
                 - files:write
                 - canvases:write
                 - lists:write
+            labels:
+              post: Post and reply as you, in channels and direct messages (add its scopes to your Slack app first)
+              react: Add reactions as you (add its scope to your Slack app first)
+              channels: Create and change channels as you (add its scopes to your Slack app first)
+              files: Upload files, write canvases and lists as you (add its scopes to your Slack app first)
           resource: false
           endpoints:
             authorize: https://slack.com/oauth/v2_user/authorize
             token: https://slack.com/api/oauth.v2.user.access
+            revoke: https://slack.com/api/auth.revoke
           scope_separator: ","
           token_in: authed_user
     guide: "Slack directly: a full thread or channel history, exact messages and their timestamps, the newest messages Glean hasn't indexed yet, in every connected workspace (`workspace` picks one; searches name each result's). Search Glean first to find where to look."
@@ -127,6 +143,9 @@ connections:
         none: finishes a file upload the owner's account started; it carries no message text
     attests: true
     accounts: many
+    # The source reads the Web API (slack.com) with the same sign-in the MCP url (mcp.slack.com) uses.
+    hosts:
+      - slack.com
   slack_live:
     transport:
       kind: worker
@@ -142,7 +161,95 @@ connections:
     sends:
       channel_memory:
         none: the agent's own note about its channel, kept in the module's own storage; it reaches no one
+  # The owner's own sign-in reacting on a message (the summons' 👀 on the owner's own chats: `cc <agent>` in a channel or a DM the
+  # bot is not in). It borrows the sign-in of `slack`; the optional write scope `reactions:write` is what lets it act.
+  slack_user:
+    transport:
+      kind: http
+      base: https://slack.com/api
+      auth:
+        credential: slack
+    accounts: many
+    delivered: '"ok"\s*:\s*true|"error"\s*:\s*"already_reacted"'
+    no_effect:
+      - status: [200]
+        error: '^(?=[\s\S]*"ok"\s*:\s*false)[\s\S]*"error"\s*:\s*"(channel_not_found|not_in_channel|is_archived|message_not_found|invalid_auth|not_authed|account_inactive|token_revoked|token_expired|missing_scope|no_permission|not_allowed_token_type)"'
+        doc: https://docs.slack.dev/reference/methods/reactions.add/#errors
+    tools:
+      read: []
+      write:
+        - add_reaction
+      destructive: []
+    sends:
+      add_reaction:
+        none: an emoji reaction carries no message text
+        verify:
+          format: json
+          routes:
+            - POST /api/reactions\.add
+          only:
+            body: [channel, timestamp, name]
+  # The agents' own Slack apps (setting `slack_agent_apps`, tokens in the secret of the same name): each app's bot reacts and posts as
+  # itself. The account of a write is the agent's entry of the map, pinned by the module's hook:args from the caller (never from an
+  # argument) and proven again right before the send (recheck), so a replaced token never sends as a bot that was not proven.
+  slack_app:
+    transport:
+      kind: http
+      base: https://slack.com/api
+      auth:
+        header: authorization
+        prefix: "Bearer "
+        secret_map: slack_agent_apps
+        field: bot_token
+    accounts: many
+    delivered: '"ok"\s*:\s*true|"error"\s*:\s*"already_reacted"'
+    no_effect:
+      - status: [200]
+        error: '^(?=[\s\S]*"ok"\s*:\s*false)[\s\S]*"error"\s*:\s*"(channel_not_found|not_in_channel|is_archived|msg_too_long|no_text|invalid_blocks|restricted_action|invalid_auth|not_authed|account_inactive|token_revoked|token_expired|missing_scope|user_not_found|cannot_dm_bot|message_not_found|not_allowed_token_type)"'
+        doc: https://docs.slack.dev/reference/methods/chat.postMessage/#errors
+    tools:
+      read: []
+      write:
+        - add_reaction
+      destructive:
+        - post
+    sends:
+      add_reaction:
+        none: an emoji reaction carries no message text
+        recheck: true
+        verify:
+          format: json
+          routes:
+            - POST /api/reactions\.add
+          only:
+            body: [channel, timestamp, name]
+      post:
+        signs: text
+        recheck: true
+        listed:
+          arg: channel
+          setting: slack_post_channels
+        verify:
+          format: json
+          recipient:
+            arg: channel
+            at: /channel
+          content:
+            arg: text
+            at: /text
+          fixed:
+            /unfurl_links: false
+          routes:
+            - POST /api/chat\.postMessage
+          via:
+            route: POST /api/conversations\.open
+            at: /users
+            answer: /channel/id
+          only:
+            body: [channel, text, unfurl_links, thread_ts]
   slack_bot:
+    title: Slack (Aiden's bot)
+    why: Lets Aiden post and take messages in Slack as its own bot; paste the bot and app tokens to turn it on.
     transport:
       kind: http
       base: https://slack.com/api
@@ -150,24 +257,160 @@ connections:
         header: authorization
         secret: slack_live_bot_token
         prefix: "Bearer "
+    # Slack answers every call with 200: `"ok": true` is the only proof it acted, and only the documented refusals
+    # below changed nothing (an `internal_error` may have posted). A reaction that is already there is the reaction done.
+    delivered: '"ok"\s*:\s*true|"error"\s*:\s*"already_reacted"'
+    no_effect:
+      - status: [200]
+        error: '^(?=[\s\S]*"ok"\s*:\s*false)[\s\S]*"error"\s*:\s*"(channel_not_found|not_in_channel|is_archived|msg_too_long|no_text|invalid_blocks|restricted_action|invalid_auth|not_authed|account_inactive|token_revoked|token_expired|missing_scope|user_not_found|cannot_dm_bot)"'
+        doc: https://docs.slack.dev/reference/methods/chat.postMessage/#errors
     tools:
       read: []
       write:
-        - slack_post
         - send_notice
-      destructive: []
+        # The summons' 👀 (`sources.slack.summon.react`): a reversible acknowledgement, sent by the kernel as a receipt.
+        - add_reaction
+      # Every agent post is read by the AI reviewer before it goes, as today.
+      destructive:
+        - slack_post
       app:
         - slack_post
     sends:
       slack_post:
         signs: text
+        listed:
+          arg: channel
+          setting: slack_post_channels
+        verify:
+          format: json
+          recipient:
+            arg: channel
+            at: /channel
+          content:
+            arg: text
+            at: /text
+          fixed:
+            /unfurl_links: false
+          routes:
+            - POST /api/chat\.postMessage
+          via:
+            route: POST /api/conversations\.open
+            at: /users
+            answer: /channel/id
+          only:
+            body: [channel, text, unfurl_links, thread_ts]
+      add_reaction:
+        none: an emoji reaction carries no message text
+        verify:
+          format: json
+          routes:
+            - POST /api/reactions\.add
+          only:
+            body: [channel, timestamp, name]
       send_notice:
         none: notices to the owner's own command channel
+        verify:
+          format: json
+          fixed:
+            /unfurl_links: false
+            /unfurl_media: false
+          routes:
+            - POST /api/chat\.postMessage
     channel:
       send: send_notice
+  # The owner's App Configuration Token (pasted in the setup flow): only the owner's own setup action uses it.
+  slack_config:
+    title: Slack (app setup)
+    why: Lets Aiden create Slack apps for you; paste your Slack app configuration token to turn it on.
+    transport:
+      kind: http
+      base: https://slack.com/api
+      auth:
+        header: authorization
+        secret: slack_config_token
+        prefix: "Bearer "
+    delivered: '"ok"\s*:\s*true'
+    no_effect:
+      - status: [200]
+        error: '^(?=[\s\S]*"ok"\s*:\s*false)[\s\S]*"error"\s*:\s*"(invalid_manifest|invalid_auth|not_authed|token_revoked|token_expired|missing_scope)"'
+        doc: https://docs.slack.dev/reference/methods/apps.manifest.create/#errors
+    tools:
+      read: []
+      write:
+        - create_app
+        - update_app
+      destructive: []
+    sends:
+      update_app:
+        none: brings the owner's own Slack app up to the shipped manifest; it messages no one
+        keep: [ok, app_id]
+        verify:
+          format: json
+          routes:
+            - POST /api/apps\.manifest\.update
+          only:
+            body: [app_id, manifest]
+      create_app:
+        none: creates the owner's own Slack app from the shipped manifest; it messages no one
+        # The answer also carries the new app's secrets: only these fields are recorded.
+        keep: [ok, app_id, oauth_authorize_url]
+        verify:
+          format: json
+          routes:
+            - POST /api/apps\.manifest\.create
+          only:
+            body: [manifest]
+# The owner's button presses and the kernel's outcome of each press's reply (src/owner.ts). The Slack source logs
+# `slack.action` on the attesting `slack` connection.
+subscribes:
+  slack:
+    handler: owner_input
+    filter: { kind: [slack.action, reply.outcome, slack.pair] }
+# The Web API, and a press's own response_url (the edit of the pressed message).
+# Socket Mode's wss address is a one-label subdomain of slack.com (wss-primary, wss-backup).
+http:
+  hosts: [hooks.slack.com, slack.com, "*.slack.com"]
+  read_posts:
+    # Opens a Socket Mode connection with the app-level token: the answer is the single-use wss address.
+    - host: slack.com
+      path: /api/apps.connections.open
+    # Reads an app's own manifest for the owner's update, so the settings they chose stay.
+    - host: slack.com
+      path: /api/apps.manifest.export
+sources:
+  slack:
+    connection: slack
+    reads:
+      - slack_read_channel
+      - slack_read_thread
+    # A message to the bot, a mention of an agent or the owner's `cc <agent>` is a summons: 👀 is reacted on the message, and the
+    # conversation is checked first (`summon_check`). The reaction is a tool of another connection of this module (the router's
+    # call passes its own arguments, which Slack's MCP tools do not take): the owner's own chats are reacted to as the owner,
+    # a conversation that came in through the instance's bot by the bot (it may be one the owner is not in).
+    summon:
+      react: slack_user.add_reaction
+      by_entry:
+        "slack:bot": slack_bot.add_reaction
+        # An agent's own app: its bot reacts (the app is named by the entry).
+        "slack:app:*": slack_app.add_reaction
+    webhook:
+      path: /slack/events
+      verify:
+        scheme: slack-v0
+        header: x-slack-signature
+        secret: slack_signing_secret
+      challenge: slack-url-verification
 settings:
+  slack_agent_apps:
+    title: Agents with their own Slack app
+    doc: One entry per agent that has its own Slack app, { agent }; its app and bot tokens are on the Slack page.
+    type: array
+    entry: agent
+    editable: true
+    default: []
   slack_events:
     title: Slack events
+    doc: "How live Slack events (messages, button presses, slash commands) reach AidenHQ. socket (the default): Socket Mode, a connection AidenHQ opens to Slack with the app-level token, so this instance needs no public address. http: Slack posts signed events to the Events API request URL, https://<your public address>/slack/events. Without either, Slack is still read by the history sync every 15 minutes."
     default: socket
     values:
       - socket
@@ -190,23 +433,70 @@ setup_flows:
   - id: slack
     label: Slack
     steps:
+      - id: slack_config_token
+        kind: paste
+        secret: slack_config_token
+        title: Make your Slack app
+        text: |
+          1. Open [Slack's app page](https://api.slack.com/apps) and sign in to your workspace if it asks.
+          2. Scroll past your list of apps to **Your App Configuration Tokens** and press **Generate Token**.
+          3. Pick your workspace and press **Generate**, then **Copy** the **Access Token** (it starts xoxe.xoxp-) and paste it into the **Slack config token** box.
+
+          It lasts 12 hours. AidenHQ uses it to make your app.
       - id: create_app
         kind: action
-        op: setup:slack.create_app
+        op: setup:slack_config.create_app
+        args:
+          part: basic
       - id: slack_client_id
         kind: paste
         secret: slack_client_id
       - id: pair
         kind: wait
+        title: Allow the app
+        text: |
+          Press **Connect** on the Slack connection (Settings, Connections): Slack asks you to allow the app, and a workspace admin may need to approve it. Connect asks for what you tick: reading what you can see is always on. To let agents act as you too, add the **User Token Scopes** you want under **OAuth & Permissions** in your Slack app (`chat:write`, `reactions:write`, `channels:write`, `groups:write`, `im:write`, `mpim:write`, `files:write`, `canvases:write`, `lists:write`; every one an agent writes goes through the write gates), then use **Change access** on the Slack connection (Settings, Connections) and tick them.
+  - id: slack-app-update
+    label: Update the Slack app
+    steps:
+      - id: update_app
+        kind: action
+        op: setup:slack_config.update_app
   - id: slack-bot
     label: Aiden's Slack bot
     steps:
       - id: slack_live_bot_token
         kind: paste
         secret: slack_live_bot_token
+        title: Bot token
+        text: |
+          1. {#install} Open your app from [Slack's app page](https://api.slack.com/apps), go to **Install App**, press **Install to Workspace** (or **Reinstall**), then **Allow**. A workspace admin may need to approve it.
+          2. {#bot} Open **OAuth & Permissions**, copy the **Bot User OAuth Token** (it starts xoxb-) and paste it below.
+      # The app-level token (Basic Information, App-Level Tokens, scope connections:write): Socket Mode's key. Slack has no API
+      # that makes it.
       - id: slack_live_app_token
         kind: paste
         secret: slack_live_app_token
+        title: App-level token
+        text: |
+          {#app} Open **Basic Information**, scroll to **App-Level Tokens**, press **Generate Token and Scopes**, add the scope `connections:write`, press **Generate** and paste the token (it starts xapp-) below. Slack has no API that makes this token, so it is the one copy by hand.
+      - id: pair
+        kind: wait
+        text: |
+          The bot's `@handle` is fixed when the app is first installed: this app is named after this instance, so it won't collide with another AidenHQ bot in the same workspace. Renaming it later changes only the label, not the handle.
+
+          > **Don't turn on token rotation when the bot and the sign-in share one app.** Slack's **Token Rotation** (`oauth_config.token_rotation_enabled` in the app's manifest) rotates every token the app issues, the bot token (`xoxb-`) included. The bot reads its token once and never refreshes it, so after a rotation the bot's posts and replies stop working until you paste the new token here.
+  # The same bot over Slack's Events API (`slack_events: http`): Slack posts to this instance's public address, and the Signing
+  # Secret of the Slack app (Basic Information) is what the webhook route verifies every delivery with.
+  - id: slack-bot-http
+    label: Aiden's Slack bot (public address)
+    steps:
+      - id: slack_live_bot_token
+        kind: paste
+        secret: slack_live_bot_token
+      - id: slack_signing_secret
+        kind: paste
+        secret: slack_signing_secret
       - id: pair
         kind: wait
 prompts:
@@ -215,6 +505,30 @@ prompts:
     when:
       tools:
         - slack_live.slack_channel_context
+pages:
+  slack:
+    title: Slack
+    icon: chat
+    order: 30
+    connection: slack_config
+    tools:
+      - create_app
+      - update_app
+    settings:
+      - slack_agent_apps
+      - slack_post_channels
+    secret_maps:
+      - secret: slack_agent_apps
+        keys_from: slack_agent_apps[].agent
+        fields:
+          - { name: app_token, label: App token, kind: password, maxLength: 400 }
+          - { name: bot_token, label: Bot token, kind: password, maxLength: 400 }
+# An agent with its own Slack app posts as that app with no grant of anyone's to ask for (as legacy): the agents the setting lists hold
+# `slack_app.post`, and the module's hook sends it only as the caller's own proven app.
+default_grants:
+  - id: own-app-post
+    tools: [slack_app.post]
+    listed: { setting: slack_agent_apps, field: agent }
 contributes:
   intake.sources?:
     - connection: slack
@@ -227,7 +541,28 @@ contributes:
       kind: app
       setting: slack_agent_apps
       secret_map: slack_agent_apps
+      status_view: reach_status
 secrets:
+  slack_agent_apps:
+    header: authorization
+    prefix: "Bearer "
+    hosts:
+      - slack.com
+    shape:
+      fields:
+        - name: app_token
+          pattern: ^xapp-[A-Za-z0-9-]{20,300}$
+          maxLength: 400
+        - name: bot_token
+          pattern: ^xoxb-[A-Za-z0-9-]{20,300}$
+          maxLength: 400
+  slack_config_token:
+    header: authorization
+    prefix: "Bearer "
+    hosts:
+      - slack.com
+    shape:
+      pattern: ^xoxe\.xoxp-[A-Za-z0-9-]{20,400}$
   slack_live_bot_token:
     header: authorization
     prefix: "Bearer "
@@ -235,6 +570,7 @@ secrets:
       - slack.com
     shape:
       pattern: ^xoxb-[A-Za-z0-9-]{20,300}$
+  # Socket Mode's app-level token (connections:write): only the listen's `apps.connections.open` uses it.
   slack_live_app_token:
     header: authorization
     prefix: "Bearer "
@@ -242,3 +578,11 @@ secrets:
       - slack.com
     shape:
       pattern: ^xapp-[A-Za-z0-9-]{20,300}$
+  # Only the webhook route's check reads it (src/push.ts); the declaration is what lets the Board save it. It is bound to
+  # Slack's own host like the bot token.
+  slack_signing_secret:
+    header: x-slack-signing-secret
+    hosts:
+      - slack.com
+    shape:
+      pattern: ^[a-f0-9]{32}$

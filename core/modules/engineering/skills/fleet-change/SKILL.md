@@ -14,7 +14,7 @@ A clean-up you spot goes in your report.
 Only these files; a branch touching anything else can't be applied.
 
 - `instance.yaml`: `modules:` ("install X" adds it), `settings:`, `product:` (full sha of a newer product `main` commit),
-  `overrides:` (only `agents.<key>.{model, reasoning_effort, timeout_sec, image, heartbeat, caps}` and
+  `overrides:` (only `agents.<key>.{model, reasoning_effort, timeout_sec, image, caps}` and
   `routines.<key>.{schedules, model}`; a routine's pause and resume are its live controls, never a file; models default to the
   provider's default; `role:default`, `role:checker` or `role:advisor` name its picks), and forks (skill `forks`).
 - Apps: an app is a module's `apps:` entry (fields: `modules/apps-platform/apps-mcp/src/registry.ts` in the product; a new app
@@ -54,7 +54,7 @@ after a later `product:` bump.
 
 ## Access proposals
 
-An agent changes its own handbook, skills and routines itself (`self_change`). What reaches you is the rest of an existing
+An agent changes its own handbook, skills and routines itself. What reaches you is the rest of an existing
 agent's upkeep: a grant, access or a module agent's schedule (marker `coach:<agent>:<slug>`, or an agent's request), and
 product text (a module handbook, skill or shared section); new agents go to the Agent Architect.
 

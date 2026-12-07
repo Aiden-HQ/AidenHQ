@@ -15,11 +15,11 @@ const MODULES = join(import.meta.dir, "../../modules");
 const DECLARED = ["chief-of-staff", "open-loops", "engineering", "agent-builder", "memory", "model-tools", "board", "platform"];
 const RECIPES = [
   "calendar-guard", "end-of-day-wrap", "follow-up-chaser", "inbox-zero", "jira-sprint-pulse", "meeting-prep", "one-on-one-prep", "overdue-tasks-nudge",
-  "pr-digest", "release-notes-draft", "slack-catchup", "stale-pr-nudge", "standup-draft", "topic-watch", "weekly-review",
+  "pr-digest", "release-notes-draft", "slack-catchup", "stale-pr-nudge", "standup-draft", "topic-watch", "weekly-review", "doc-summaries",
 ];
 const PORTED = [...DECLARED, ...RECIPES];
 // The module that will declare each legacy connection; any other connection's module has the connection's name.
-const CONNECTION_MODULE: Record<string, string> = { google_workspace: "google", microsoft_365: "microsoft", telegram_account: "telegram", ops_mcp: "meetings", apps: "apps-platform", code_review: "code-review" };
+const CONNECTION_MODULE: Record<string, string> = { google_workspace: "google", google_docs: "google", microsoft_365: "microsoft", telegram_account: "telegram", ops_mcp: "meetings", apps: "apps-platform", code_review: "code-review" };
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -60,10 +60,12 @@ function standIns(): Map<string, { manifest: Obj; skills: string[] }> {
     if (PORTED.includes(name)) continue;
     const destructive = [...ts].filter((t) => DESTRUCTIVE_NAME.test(t)).sort();
     const read = [...ts].filter((t) => !DESTRUCTIVE_NAME.test(t)).sort();
+    // A module with several connections gets one stand-in holding them all.
+    const prior = out.get(name)?.manifest.connections;
     out.set(name, {
       manifest: {
         protocol: 2, name, title: `${name} stand-in`, description: `Stands in for the ${name} module until it is ported.`,
-        connections: { [c]: { transport: { kind: "mcp", url: `https://${name}.standin.invalid/mcp`, auth: "none" }, tools: { read, destructive }, sends: Object.fromEntries(destructive.map((t) => [t, { none: "a stand-in tool in a test fixture" }])) } },
+        connections: { ...(isObj(prior) ? prior : {}), [c]: { transport: { kind: "mcp", url: `https://${c}.${name}.standin.invalid/mcp`, auth: "none" }, tools: { read, destructive }, sends: Object.fromEntries(destructive.map((t) => [t, { none: "a stand-in tool in a test fixture" }])) } },
       },
       skills: [],
     });
@@ -129,7 +131,7 @@ test("aiden and the researcher load with handbook, skills, prompts and grants", 
   expect(aidenGrants.some((t) => /^(paperclip_tasks|owner_channel|fleet_steward)\./.test(t))).toBe(false);
   expect(await grantsOf("assistant")).toContain("google_workspace.gmail_send");
   // Aiden's settings change is a grant on the core's own tools, held once they are installed.
-  await h.tx((w) => installCoreTools(w.tx, h.ws));
+  await h.tx((w) => installCoreTools(w.tx));
   const cos = h.host.registry.modules.get("chief-of-staff");
   if (!cos) throw new Error("chief-of-staff did not load");
   expect(await h.host.publish(cos)).toEqual({ ok: true });
@@ -149,6 +151,8 @@ test("aiden and the researcher load with handbook, skills, prompts and grants", 
 }, 60_000);
 
 test("daily brief files one task per slot", async () => {
+  // The routine is `skip_if_active`: an earlier test's onboarding brief must be done before a slot files.
+  await h.q("update core.tasks set status = 'done' where title = 'Prepare daily brief' and status <> 'done'");
   const before = (await h.q("select 1 from core.tasks where title = 'Prepare daily brief'")).length;
   const [s] = await h.q("select cron, tz from core.schedules where key = 'chief-of-staff.daily-brief'");
   expect(s).toEqual({ cron: "30 8 * * 1-5", tz: "UTC" });
@@ -156,6 +160,7 @@ test("daily brief files one task per slot", async () => {
   await h.core.pass();
   await h.core.pass();
   expect(await h.q("select 1 from core.tasks where title = 'Prepare daily brief'")).toHaveLength(before + 1);
+  await h.q("update core.tasks set status = 'done' where title = 'Prepare daily brief' and status <> 'done'");
   h.clock.offsetMs = await pastSlot("chief-of-staff.daily-brief");
   await h.core.pass();
   expect(await h.q("select 1 from core.tasks where title = 'Prepare daily brief'")).toHaveLength(before + 2);
@@ -214,7 +219,7 @@ test("a routine body never reads another module's setting", async () => {
 }, 60_000);
 
 test("board points accept their contributors", async () => {
-  // Every board.reads and board.reach entry the legacy modules contribute today, as one module's contributions.
+  // Every board.reach entry the legacy modules contribute today, and a task line as grading declares it, as one module's contributions.
   const legacy = join(import.meta.dir, "../../../modules");
   const contributes: Record<string, (Obj & { id: string })[]> = {};
   for (const m of readdirSync(legacy)) {
@@ -222,13 +227,14 @@ test("board points accept their contributors", async () => {
     if (!existsSync(file)) continue;
     const parsed: unknown = Bun.YAML.parse(readFileSync(file, "utf8"));
     const c = isObj(parsed) && isObj(parsed.contributes) ? parsed.contributes : {};
-    for (const point of ["reads", "reach"]) {
+    for (const point of ["reach"]) {
       const list = c[`board.${point}`];
       (Array.isArray(list) ? list : []).forEach((e, i) => {
         if (isObj(e)) (contributes[`board.${point}`] ??= []).push({ ...e, id: typeof e.id === "string" ? e.id : `${m.replace(/-/g, "_")}_${i}` });
       });
     }
   }
+  contributes["board.task_lines"] = [{ id: "grade", label: "Check", connection: "grading", tool: "grading_line" }];
   expect(Object.values(contributes).flat().length).toBeGreaterThan(0);
   const board = h.host.registry.modules.get("board");
   if (!board) throw new Error("board did not load");
@@ -242,7 +248,7 @@ test("board points accept their contributors", async () => {
 
 test("platform's contract recipe loads and its fork switch-back is the Engineer's", async () => {
   const platform = h.host.registry.modules.get("platform");
-  expect(platform?.later.checks).toMatchObject({ contract: { recipe: "checks", argv: ["bash", "/aidenhq-out/recipe/contract.sh"], timeout_min: 15 } });
+  expect(platform?.manifest.checks).toMatchObject({ contract: { recipe: "checks", argv: ["bash", "/aidenhq-judge/contract.sh"], timeout_min: 15 } });
   expect(existsSync(join(MODULES, "platform/checks/contract.sh"))).toBe(true);
   const [s] = await h.q("select a.key as agent, s.cron, s.paused from core.schedules s join core.agents a on a.id = s.agent_id where s.key = 'platform.fork-switchback'");
   // Paused until the loader evaluates its `when: { forks: true }`: an install with no forks files nothing.

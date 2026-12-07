@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join, relative } from "node:path";
+import { Kind, OperationTypeNode, parse, type DefinitionNode } from "graphql";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -10,8 +11,10 @@ import { buildModule } from "./bundle.ts";
 import type { LoadedModule } from "./module.ts";
 
 export type { LoadedModule } from "./module.ts";
+import { retractApps, writeApps } from "./apps.ts";
 import { loadDeclarations, Refused as DeclRefused, refreshRecipes, retractDeclarations, seedGrants, type DeclOpts } from "./declarations.ts";
 import { GIB, type Sandbox } from "./sandbox.ts";
+import { reportModuleStatus, reportStatus } from "./status.ts";
 
 export type Registry = {
   ws: WorkspaceId;
@@ -21,7 +24,9 @@ export type Registry = {
   attests(connection: string): boolean;
   ownerOf(connection: string): LoadedModule | undefined;
 };
-export type ModuleDirs = { official: string; local?: string; thirdParty?: string[] };
+/** A module folder fetched at its pinned source (fetch.ts `pinnedRoots`), its manifest naming `name`; or why its source can't be had. */
+export type PinnedDir = { name: string; tier: "local" | "third-party" } & ({ dir: string } | { refused: string });
+export type ModuleDirs = { official: string; local?: string; thirdParty?: string[]; pinned?: PinnedDir[] };
 export type Bundles = { lib: string; out: string; sdk: string; builder: string };
 type Refused = { refused: string };
 
@@ -37,9 +42,10 @@ const bySegments = (a: string, b: string): number => {
   for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return (x[i] ?? "") < (y[i] ?? "") ? -1 : 1;
   return x.length - y.length;
 };
-export function treeDigest(files: { path: string; bytes: Buffer }[]): string {
+// `bytes` may be read lazily, so a large folder is hashed one file at a time.
+export function treeDigest(files: { path: string; bytes: Buffer | (() => Buffer) }[]): string {
   const h = createHash("sha256");
-  for (const f of [...files].sort((a, b) => bySegments(a.path, b.path))) h.update(f.path).update("\0").update(f.bytes).update("\0");
+  for (const f of [...files].sort((a, b) => bySegments(a.path, b.path))) h.update(f.path).update("\0").update(typeof f.bytes === "function" ? f.bytes() : f.bytes).update("\0");
   return h.digest("hex");
 }
 
@@ -64,52 +70,17 @@ function digestOf(dir: string): string | Refused {
   return walk(dir) ?? treeDigest(files);
 }
 
-// The top-level definitions of a GraphQL document, read by a lexer that knows strings, block strings and comments the
-// way the vendor's parser does: only query operations and fragments pass.
-function readOnlyQuery(doc: string): boolean {
-  let depth = 0;
-  let i = 0;
-  let expectDefinition = true;
-  while (i < doc.length) {
-    const c = doc.charAt(i);
-    if (c === "#") {
-      while (i < doc.length && doc.charAt(i) !== "\n" && doc.charAt(i) !== "\r") i++;
-    } else if (doc.startsWith('"""', i)) {
-      // A block string ends at the first unescaped triple quote (`\"""` is an escaped one).
-      let end = doc.indexOf('"""', i + 3);
-      while (end > 0 && doc.charAt(end - 1) === "\\") end = doc.indexOf('"""', end + 1);
-      if (end < 0) return false;
-      i = end + 3;
-    } else if (c === '"') {
-      i++;
-      while (i < doc.length && doc.charAt(i) !== '"') {
-        if (doc.charAt(i) === "\\") i++;
-        if (doc.charAt(i) === "\n") return false;
-        i++;
-      }
-      if (i >= doc.length) return false;
-      i++;
-    } else if (c === "{" || c === "(" || c === "[") {
-      if (depth === 0 && c === "{") expectDefinition = false;
-      depth++;
-      i++;
-    } else if (c === "}" || c === ")" || c === "]") {
-      depth--;
-      if (depth < 0) return false;
-      if (depth === 0 && c === "}") expectDefinition = true;
-      i++;
-    } else if (/[_A-Za-z]/.test(c)) {
-      let j = i;
-      while (j < doc.length && /[_0-9A-Za-z]/.test(doc.charAt(j))) j++;
-      const word = doc.slice(i, j);
-      if (depth === 0 && expectDefinition) {
-        if (word !== "query" && word !== "fragment") return false;
-        expectDefinition = false;
-      }
-      i = j;
-    } else i++;
+// Why a GraphQL document is not a read: every top-level definition must be a query operation or a fragment, never a
+// mutation, subscription or type-system definition.
+export function notReadOnly(doc: string): string | undefined {
+  let definitions: readonly DefinitionNode[];
+  try {
+    definitions = parse(doc).definitions;
+  } catch (err) {
+    return `does not parse: ${err instanceof Error ? err.message : String(err)}`;
   }
-  return depth === 0;
+  const read = (d: DefinitionNode) => (d.kind === Kind.OPERATION_DEFINITION && d.operation === OperationTypeNode.QUERY) || d.kind === Kind.FRAGMENT_DEFINITION;
+  return definitions.every(read) ? undefined : "holds a mutation, subscription or type definition: writes go through a plan";
 }
 
 function graphqlOf(dir: string, m: Manifest): Map<string, string> | Refused {
@@ -120,7 +91,8 @@ function graphqlOf(dir: string, m: Manifest): Map<string, string> | Refused {
       const file = join(dir, "graphql", `${name}.graphql`);
       if (!existsSync(file)) return { refused: `graphql document ${name}: add graphql/${name}.graphql` };
       const doc = readFileSync(file, "utf8");
-      if (!readOnlyQuery(doc)) return { refused: `graphql document ${name} holds a mutation or subscription: writes go through a plan` };
+      const why = notReadOnly(doc);
+      if (why) return { refused: `graphql document ${name} ${why}` };
       out.set(name, doc);
     }
   }
@@ -130,9 +102,16 @@ function graphqlOf(dir: string, m: Manifest): Map<string, string> | Refused {
 // Official and local code is built in the kernel; third-party code is built inside its own sandbox (no network, its
 // source read-only, one writable staging folder), so a build-time macro reaches nothing. A bundle is cached under the
 // module's digest and the SDK and builder it was built with; only the kernel writes the cache.
+/** Why module code of this tier may not run under this sandbox, if it may not: the loader's and a live publish's one rule. */
+export function codeRefused(tier: Tier, sandbox: Sandbox | { unavailable: string }): string | undefined {
+  if ("unavailable" in sandbox) return `sandbox unavailable: ${sandbox.unavailable}`;
+  if (tier === "third-party" && !sandbox.untrustedOk) return "third-party module code runs only in the Linux sandbox";
+  return undefined;
+}
+
 async function bundleOf(m: { name: string; tier: Tier; dir: string; digest: string; entry: string }, b: Bundles, sandbox: Sandbox | { unavailable: string }): Promise<string | Refused> {
-  if ("unavailable" in sandbox) return { refused: `sandbox unavailable: ${sandbox.unavailable}` };
-  if (m.tier === "third-party" && !sandbox.untrustedOk) return { refused: "third-party module code runs only in the Linux sandbox" };
+  const refused = codeRefused(m.tier, sandbox);
+  if (refused || "unavailable" in sandbox) return { refused: refused ?? "sandbox unavailable" };
   const key = createHash("sha256").update(m.digest).update(readFileSync(b.sdk)).update(readFileSync(b.builder)).digest("hex").slice(0, 24);
   const out = join(b.out, `${m.name}-${key}.js`);
   if (existsSync(out)) return out;
@@ -185,7 +164,7 @@ async function readModule(dir: string, tier: Tier, b: Bundles, sandbox: Sandbox 
   return typeof bundle === "string" ? { ...base, bundle } : bundle;
 }
 
-function folders(dirs: ModuleDirs): { dir: string; tier: Tier }[] {
+function folders(dirs: ModuleDirs): { dir: string; tier: Tier; pin?: string; refused?: string }[] {
   // Entries are read without following links: a link (even a broken one) is refused on its own, never aborting the rest.
   const children = (root: string | undefined) =>
     root && existsSync(root)
@@ -193,15 +172,20 @@ function folders(dirs: ModuleDirs): { dir: string; tier: Tier }[] {
       : [];
   return [
     ...children(dirs.official).map((dir) => ({ dir, tier: "official" as const })),
+    // A pinned source (or why it can't be had) claims its name before any unpinned folder of the same name.
+    ...(dirs.pinned ?? []).map((p) => ("refused" in p ? { dir: "", tier: p.tier, pin: p.name, refused: p.refused } : { dir: p.dir, tier: p.tier, pin: p.name })),
     ...children(dirs.local).map((dir) => ({ dir, tier: "local" as const })),
     ...(dirs.thirdParty ?? []).map((dir) => ({ dir, tier: "third-party" as const })),
   ];
 }
 
-const transportStatus = (t: Manifest["connections"] extends Record<string, infer C> | undefined ? C : never): "connected" | "needs_connect" => {
-  if (t.transport.kind === "worker") return "connected";
-  if ((t.transport.kind === "mcp" || t.transport.kind === "http") && t.transport.auth === "none") return "connected";
-  return "needs_connect";
+// A worker connection is served by the module's own code: declared without a worker, it stays visibly unavailable.
+const transportStatus = (m: LoadedModule, t: Connection): { status: "connected" | "needs_connect" | "problem"; problem: string | null } => {
+  if (t.transport.kind === "worker") return m.manifest.worker ? { status: "connected", problem: null } : { status: "problem", problem: `module ${m.name} has no worker yet: these tools are not implemented` };
+  if ((t.transport.kind === "mcp" || t.transport.kind === "http") && t.transport.auth === "none") return { status: "connected", problem: null };
+  // A secret map's entries are the accounts, held in the vault already: there is nothing to connect.
+  if ((t.transport.kind === "mcp" || t.transport.kind === "http") && typeof t.transport.auth === "object" && "secret_map" in t.transport.auth) return { status: "connected", problem: null };
+  return { status: "needs_connect", problem: null };
 };
 
 // One transaction per module revision: every check first (a connection, agent, setting, label or contribution another
@@ -226,30 +210,43 @@ export async function publishModule(store: Store, ws: WorkspaceId, m: LoadedModu
   }
 }
 
+// `core` (settings, settings/executor.ts) and `code` (the coding tools, sandbox/session.ts) are served by the core.
+const BUILT_IN_CONNECTIONS = new Set(["core", "code"]);
+
 // Revisions of one workspace publish one at a time: each seeds every module agent's grants.
-const lockDeclarations = (tx: Tx, ws: WorkspaceId) => tx.query("select pg_advisory_xact_lock(hashtext('core.declarations:' || $1))", [ws]);
+export const lockDeclarations = (tx: Tx, ws: WorkspaceId) => tx.query("select pg_advisory_xact_lock(hashtext('core.declarations:' || $1))", [ws]);
 
 function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpts): Promise<{ ok: true } | Refused> {
   return store.tx(async (tx) => {
     await lockDeclarations(tx, ws);
-    const declared = Object.entries(m.manifest.connections ?? {});
+    // In name order, the order `reportModuleStatus` locks a module's rows in.
+    const declared = Object.entries(m.manifest.connections ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
     const names = declared.map(([n]) => n);
+    // The core's own connections (settings changes, the coding tools): no module publishes tools under their names.
+    const builtIn = names.find((n) => BUILT_IN_CONNECTIONS.has(n));
+    if (builtIn) return { refused: `connection ${builtIn} is the core's own` };
     const taken = await tx.query("select name, module from core.connections where workspace_id = $1 and name = any($2) and module <> $3", [ws, names, m.name]);
     if (taken.rows[0]) return { refused: `connection ${String(taken.rows[0].name)} belongs to module ${String(taken.rows[0].module)}` };
     await upsertModule(tx, ws, m.name, { tier: m.tier, digest: m.digest, why: null, later: m.later, services: m.manifest.services ?? {} });
+    if (m.manifest.publish_scope) await tx.query("insert into core.publish_scopes (workspace_id, module, holder_tool) values ($1, $2, $3) on conflict do nothing", [ws, m.name, m.manifest.publish_scope.holder_tool]);
+    // Every row this revision may report on is locked before the first status event takes the event head.
+    await tx.query(`select 1 from core.connections where workspace_id = $1 and name = any($2) order by name collate "C" for update`, [ws, names]);
     for (const [name, c] of declared) {
       // Ownership is the upsert's own condition, so a racing publisher of the same name loses here, not silently.
-      // A problem the loader set (a refusal, hanging) clears with a good revision; an owner's `disabled` stays.
+      // A problem the loader set (a refusal, hanging) clears with a good revision, and one this revision has replaces
+      // the state; an owner's `disabled` stays.
+      const state = transportStatus(m, c);
       const up = await tx.query(
-        `insert into core.connections (workspace_id, name, module, transport, status) values ($1, $2, $3, $4, $5)
-         on conflict (workspace_id, name) do update set transport = excluded.transport,
-           status = case when core.connections.status = 'problem' then excluded.status else core.connections.status end,
-           problem = case when core.connections.status = 'problem' then null else core.connections.problem end
+        `insert into core.connections (workspace_id, name, module, transport, status, problem) values ($1, $2, $3, $4, $5, $6)
+         on conflict (workspace_id, name) do update set transport = excluded.transport
          where core.connections.module = excluded.module
-         returning (xmax = 0) as created`,
-        [ws, name, m.name, JSON.stringify(c.transport), transportStatus(c)],
+         returning (xmax = 0) as created, status`,
+        [ws, name, m.name, JSON.stringify(c.transport), state.status, state.problem],
       );
       if (!up.rowCount) throw new Taken(name);
+      // A problem the loader set (a refusal, hanging) clears with this revision's own status; one this revision has
+      // reports it, and an owner's `disabled` stays (reportStatus keeps it).
+      if (up.rows[0]?.status === "problem" || (state.status === "problem" && up.rows[0]?.created !== true)) await reportStatus(tx, ws, name, state.status === "problem" ? { status: "problem", problem: state.problem ?? "it failed its last check" } : { status: state.status });
       // A connection (re)created here starts ungranted: grants left from a module that gave the name up never carry over.
       if (up.rows[0]?.created === true) {
         await tx.query("delete from core.grants where workspace_id = $1 and connection = $2", [ws, name]);
@@ -262,6 +259,15 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpt
     const stale = await tx.query("delete from core.connections where workspace_id = $1 and module = $2 and not (name = any($3)) returning name", [ws, m.name, names]);
     if (stale.rows.length) await tx.query("delete from core.tools where workspace_id = $1 and connection = any($2)", [ws, stale.rows.map((r) => String(r.name))]);
     await loadDeclarations({ tx, ws, all: new Map([...o.all, [m.name, m]]), admitted: new Map([...o.admitted, [m.name, m]]), settled: o.settled }, m, o);
+    // Its holders granted before the rule was first recorded (later grants are remembered as they are made).
+    if (m.manifest.publish_scope) {
+      await tx.query(
+        "insert into core.publish_scope_holders (workspace_id, holder_tool, agent_id) select workspace_id, connection || '.' || tool, agent_id from core.grants where workspace_id = $1 and connection || '.' || tool = $2 on conflict do nothing",
+        [ws, m.manifest.publish_scope.holder_tool],
+      );
+    }
+    const appTaken = await writeApps(tx, ws, m);
+    if (appTaken) throw new DeclRefused(appTaken);
     return { ok: true };
   });
 }
@@ -290,12 +296,13 @@ async function upsertModule(tx: Tx, ws: WorkspaceId, name: string, r: { tier: Ti
 // A refused module keeps its row with the reason; its connections show the problem (an owner's `disabled` stays) and
 // its tools are retracted, so nothing still recorded reaches a module that no longer runs. A good revision writes them
 // again. The others load on.
-async function refuseModule(store: Store, ws: WorkspaceId, name: string, tier: Tier, why: string, digest = "") {
+export async function refuseModule(store: Store, ws: WorkspaceId, name: string, tier: Tier, why: string, digest = "") {
   await store.tx(async (tx) => {
     await upsertModule(tx, ws, name, { tier, digest, why, later: {}, services: {} });
-    await tx.query("update core.connections set status = 'problem', problem = $3 where workspace_id = $1 and module = $2 and status <> 'disabled'", [ws, name, `module refused: ${why}`.slice(0, 2000)]);
+    await reportModuleStatus(tx, ws, name, { status: "problem", problem: `module refused: ${why}` });
     await tx.query("delete from core.tools t using core.connections c where c.workspace_id = $1 and c.module = $2 and t.workspace_id = c.workspace_id and t.connection = c.name", [ws, name]);
     await retractDeclarations(tx, ws, name);
+    await retractApps(tx, ws, name);
   });
 }
 
@@ -303,7 +310,7 @@ async function refuseModule(store: Store, ws: WorkspaceId, name: string, tier: T
 // connection, a contribution's point), names in order otherwise; a cycle falls back to name order.
 const TIER_RANK: Record<Tier, number> = { official: 0, local: 1, "third-party": 2 };
 
-function publishOrder(mods: LoadedModule[]): LoadedModule[] {
+export function publishOrder(mods: LoadedModule[]): LoadedModule[] {
   const owner = new Map<string, string>();
   for (const m of mods) {
     for (const k of Object.keys(m.manifest.agents ?? {})) owner.set(`agent:${k}`, m.name);
@@ -357,8 +364,12 @@ function withSettings(m: LoadedModule, view: SettingsView): LoadedModule {
   const connections = Object.fromEntries(
     Object.entries(conns).map(([name, c]) => {
       const t = c.transport;
-      if (t.kind === "mcp") return [name, { ...c, transport: { ...t, url: sub(t.url), ...(t.headers ? { headers: Object.fromEntries(Object.entries(t.headers).map(([k, v]) => [k, sub(v)])) } : {}) } }];
-      if (t.kind === "http") return [name, { ...c, transport: { ...t, base: sub(t.base) } }];
+      // A public OAuth client id may be a setting too (GitHub's device client).
+      const auth = t.kind === "mcp" || t.kind === "http" ? t.auth : undefined;
+      const client = typeof auth === "object" && "oauth" in auth ? auth.oauth.client : undefined;
+      const withAuth = client?.id && typeof auth === "object" && "oauth" in auth ? { auth: { oauth: { ...auth.oauth, client: { ...client, id: sub(client.id) } } } } : {};
+      if (t.kind === "mcp") return [name, { ...c, transport: { ...t, url: sub(t.url), ...(t.headers ? { headers: Object.fromEntries(Object.entries(t.headers).map(([k, v]) => [k, sub(v)])) } : {}), ...withAuth } }];
+      if (t.kind === "http") return [name, { ...c, transport: { ...t, base: sub(t.base), ...withAuth } }];
       return [name, c];
     }),
   );
@@ -375,38 +386,100 @@ type LoadOpts = {
 
 // Validates every manifest; one module's failure is its own status row and never stops the others. Every module is
 // read before any publishes, so a declaration may name a module that publishes after it.
+// The kernel's own connections (the model providers) hang off a module row that has no folder: its digest marks it, so
+// the loader never takes it for a module whose folder is gone.
+export const KERNEL_DIGEST = "kernel";
+export async function seedKernelModule(store: Store, ws: WorkspaceId, name: string, connections: readonly string[]): Promise<void> {
+  await store.tx(async (tx) => {
+    await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, $2, 'official', $3, 'loaded') on conflict do nothing", [ws, name, KERNEL_DIGEST]);
+    const mod = await tx.query("select digest from core.modules where workspace_id = $1 and name = $2", [ws, name]);
+    if (mod.rows[0]?.digest !== KERNEL_DIGEST) throw new Error(`modhost: a module named ${name} holds the kernel's own name`);
+    for (const c of connections) {
+      await tx.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, $2, $3, '{\"kind\":\"kernel\"}', 'needs_connect') on conflict do nothing", [ws, c, name]);
+      const own = await tx.query("select module from core.connections where workspace_id = $1 and name = $2", [ws, c]);
+      if (own.rows[0]?.module !== name) throw new Error(`modhost: module ${String(own.rows[0]?.module)} holds the kernel's connection ${c}`);
+    }
+  });
+}
+
+type Folder = ReturnType<typeof folders>[number];
+type ReadOpts = Pick<LoadOpts, "bundles" | "sandbox">;
+// One folder read under the loader's rules: the name it claims, and its module or why it is refused. Reading touches
+// only its own files, so any error there is that module's refusal.
+async function readFolder(f: Folder, o: ReadOpts, kernel: Set<string>): Promise<{ name: string; tier: Tier; digest: string; module?: LoadedModule; why?: string }> {
+  const folder = f.dir.split("/").pop() ?? f.dir;
+  let r: LoadedModule | Refused;
+  try {
+    r = f.refused !== undefined ? { refused: f.refused } : await readModule(f.dir, f.tier, o.bundles, o.sandbox);
+  } catch (err) {
+    r = { refused: err instanceof Error ? err.message : String(err) };
+  }
+  if ("refused" in r) return { name: f.pin ?? folder, tier: f.tier, digest: sha256(f.dir || (f.pin ?? folder)), why: r.refused };
+  const at = { name: r.name, tier: f.tier, digest: r.digest };
+  if (f.pin !== undefined && r.name !== f.pin) return { ...at, why: `manifest name ${r.name} differs from its pin ${f.pin}` };
+  if (f.pin === undefined && r.name !== folder && f.tier !== "third-party") return { ...at, why: `manifest name ${r.name} differs from its folder ${folder}` };
+  if (kernel.has(r.name)) return { ...at, why: `the kernel's own connections use the name ${r.name}` };
+  return { ...at, module: r };
+}
+
+/**
+ * One module read the way a load finds it, for a module turned on while the host runs: the first folder claiming the
+ * name (official, then its pin, then local, then third-party) decides, so a refused pin refuses the module and an
+ * unpinned folder of the same name never stands in for it. Undefined: no folder holds it.
+ */
+export async function readNamed(store: Store, ws: WorkspaceId, dirs: ModuleDirs, name: string, o: ReadOpts) {
+  const kernel = new Set((await store.pool.query("select name from core.modules where workspace_id = $1 and digest = $2", [ws, KERNEL_DIGEST])).rows.map((r) => String(r.name)));
+  for (const f of folders(dirs)) {
+    // An official or local folder claims its folder's name, a pin its own: only a third-party folder must be read.
+    const claims = f.pin ?? (f.tier === "third-party" ? undefined : (f.dir.split("/").pop() ?? f.dir));
+    if (claims !== undefined && claims !== name) continue;
+    const got = await readFolder(f, o, kernel);
+    // The folder that claims the name decides, even when its manifest names another module.
+    if (claims === name) return got.name === name ? got : { ...got, name, why: got.why ?? `its folder holds module ${got.name}` };
+    if (got.name === name) return got;
+  }
+  return undefined;
+}
+
+/** Every module agent's grants and the recipes seeded again against the modules running now: none reach a module that left. */
+export async function settleDeclarations(store: Store, ws: WorkspaceId, modules: Map<string, LoadedModule>, seed: DeclOpts["seed"]): Promise<void> {
+  await store.tx(async (tx) => {
+    await lockDeclarations(tx, ws);
+    const settled = { tx, ws, all: modules, admitted: modules, settled: true };
+    await seedGrants(settled, seed);
+    await refreshRecipes(settled);
+  });
+}
+
+/** A module turned off keeps nothing that reaches it: no tools, schedules, prompts or agents. */
+export async function retractModule(tx: Tx, ws: WorkspaceId, name: string): Promise<void> {
+  await tx.query("delete from core.tools t using core.connections c where c.workspace_id = $1 and c.module = $2 and t.workspace_id = c.workspace_id and t.connection = c.name", [ws, name]);
+  await retractDeclarations(tx, ws, name);
+}
+
 export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDirs, o: LoadOpts): Promise<Registry> {
   const modules = new Map<string, LoadedModule>();
   const refused = new Map<string, string>();
-  // Reading a module touches only its own files, so any error there is that module's refusal; database failures
-  // (publishing, provisioning) still stop the load, and a failed migration is already a refusal.
-  const own = async (f: () => Promise<LoadedModule | Refused>): Promise<LoadedModule | Refused> => {
-    try {
-      return await f();
-    } catch (err) {
-      return { refused: err instanceof Error ? err.message : String(err) };
-    }
-  };
+  const kernel = new Set((await store.pool.query("select name from core.modules where workspace_id = $1 and digest = $2", [ws, KERNEL_DIGEST])).rows.map((r) => String(r.name)));
+  // A module turned off (the settings `module` subject) is not started; its tools are retracted below.
+  const off = new Set((await store.pool.query("select name from core.modules where workspace_id = $1 and not enabled", [ws])).rows.map((r) => String(r.name)));
   const read = new Map<string, LoadedModule>();
   const refuse = async (name: string, tier: Tier, why: string, digest: string) => {
     refused.set(name, why);
     read.delete(name);
-    await refuseModule(store, ws, name, tier, why, digest);
+    // The kernel's row keeps its connections: the refusal is only reported.
+    if (!kernel.has(name)) await refuseModule(store, ws, name, tier, why, digest);
   };
   for (const f of folders(dirs)) {
-    const folder = f.dir.split("/").pop() ?? f.dir;
-    const r = await own(() => readModule(f.dir, f.tier, o.bundles, o.sandbox));
-    const name = "refused" in r ? folder : r.name;
-    let why = "refused" in r ? r.refused : undefined;
-    if (!why && "name" in r && r.name !== folder && f.tier !== "third-party") why = `manifest name ${r.name} differs from its folder ${folder}`;
+    const { name, tier, digest, module, why } = await readFolder(f, o, kernel);
     // A later folder claiming a name already taken, readable or not, is skipped: the first (official before local before
     // third-party) keeps it.
     if (read.has(name) || refused.has(name)) {
       console.error(`modhost: ${f.dir} is not loaded: another module is already named ${name}`);
       continue;
     }
-    if (why) await refuse(name, f.tier, why, "name" in r ? r.digest : sha256(f.dir));
-    else if ("name" in r) read.set(name, r);
+    if (why) await refuse(name, tier, why, digest);
+    else if (module && !off.has(name)) read.set(name, module);
   }
   // A connection or agent key two modules of this load declare goes to the more trusted one (official, then local,
   // then third-party; names in order within a tier), whatever order dependencies publish them in.
@@ -434,8 +507,12 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
     if ("refused" in prep) await refuse(m.name, m.tier, prep.refused, m.digest);
     else modules.set(m.name, m);
   }
+  // Nothing still recorded reaches a module that is off, wherever its folder is: no tools, schedules, prompts or agents.
+  await store.tx(async (tx) => {
+    for (const name of off) await retractModule(tx, ws, name);
+  });
   // A module loaded before whose folder is gone is refused too, so its connections and tools show it.
-  const { rows } = await store.pool.query("select name, tier from core.modules where workspace_id = $1 and state = 'loaded'", [ws]);
+  const { rows } = await store.pool.query("select name, tier from core.modules where workspace_id = $1 and state = 'loaded' and enabled and digest <> $2", [ws, KERNEL_DIGEST]);
   for (const row of rows) {
     const name = String(row.name);
     if (modules.has(name) || refused.has(name)) continue;
@@ -443,12 +520,7 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
     await refuseModule(store, ws, name, TierName.parse(row.tier), "its folder is gone");
   }
   // Grants seeded while a module that later refused was still in the load are retracted here.
-  await store.tx(async (tx) => {
-    await lockDeclarations(tx, ws);
-    const settled = { tx, ws, all: modules, admitted: modules, settled: true };
-    await seedGrants(settled, o.decl.seed);
-    await refreshRecipes(settled);
-  });
+  await settleDeclarations(store, ws, modules, o.decl.seed);
   // Read from the live map, so a published revision's connections are served at once.
   const ownerOf = (c: string) => {
     const m = [...modules.values()].find((x) => x.manifest.connections && Object.hasOwn(x.manifest.connections, c));

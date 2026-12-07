@@ -1,10 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import type { AgentId } from "../../src/kinds/index.ts";
-import { treeDigest, type MarketplaceHeads, type RepoTrees } from "../../src/modhost/index.ts";
+import { fetchLocal, type MarketplaceHeads, type RepoTrees } from "../../src/modhost/index.ts";
 import { gitCache, localCodeHost } from "../../src/sandbox/index.ts";
 import { classify } from "../../src/settings/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
@@ -65,7 +65,7 @@ function instance(extra: Record<string, string> = {}) {
   const sha = work.commit({ ...files, "modules/other/manifest.yaml": readFileSync(join(fixture, "other", "manifest.yaml"), "utf8") }, "notes");
   Bun.spawnSync(["git", "clone", "-q", "--bare", work.dir, join(root, "bare", "instance.git")]);
   const cache = gitCache(join(root, "cache"), localCodeHost(join(root, "bare")));
-  const repos: RepoTrees = { tree: (r, s, d) => cache.tree(r, s, d) };
+  const repos: RepoTrees = { tree: (r, s, d, max) => cache.tree(r, s, d, max) };
   return { root, work, sha, repos, push: () => work.git("push", "-q", join(root, "bare", "instance.git"), "main") };
 }
 type Instance = ReturnType<typeof instance>;
@@ -87,8 +87,9 @@ function localRoot(files: Record<string, string> = {}): string {
 }
 // Pins `notes` at an instance commit with that folder's digest, as phase 5's local fetch saves it.
 async function pin(w: HostWorld, inst: Instance, sha: string, path = "modules/notes") {
-  const entries = (await inst.repos.tree("local/instance", sha, path)) ?? fail(`${path} is not at ${sha}`);
-  const digest = `sha256:${treeDigest(entries.flatMap((e) => (e.bytes ? [{ path: e.path, bytes: e.bytes }] : [])))}`;
+  const scratch = mkdtempSync(join(tmpdir(), "ahq-pin-"));
+  const fetched = await fetchLocal({ cacheDir: join(scratch, "cache"), credentialHelper: "!false" }, join(scratch, "root"), { url: join(inst.root, "bare", "instance.git") }, path.split("/")[1] ?? "", sha).finally(() => rmSync(scratch, { recursive: true, force: true }));
+  const digest = "refused" in fetched ? fail(fetched.refused) : fetched.digest;
   await w.q("update core.modules set source = $2 where workspace_id = $1 and name = 'notes'", [w.ws, JSON.stringify({ repo: "local/instance", path, sha, digest })]);
 }
 
@@ -100,11 +101,13 @@ async function start(o: { repos?: RepoTrees; marketplaces?: MarketplaceHeads; lo
   return w;
 }
 
-const preview = async (w: HostWorld, module: string) => {
-  const r = await w.host.workers.invoke("library-hub", "tool:library_hub.share_preview", { module }, 20_000, { bound: { connection: "library_hub", account: "default" } });
+const preview = async (w: HostWorld, module: string, file?: string) => {
+  const r = await w.host.workers.invoke("library-hub", "tool:library_hub.share_preview", { module, ...(file ? { file } : {}) }, 20_000, { bound: { connection: "library_hub", account: "default" } });
   return "ok" in r ? r.value : fail(`share_preview failed: ${r.why}`);
 };
-const Clean = z.strictObject({ module: z.string(), sha: z.string(), digest: z.string(), files: z.array(z.strictObject({ path: z.string(), text: z.string() })) });
+const Clean = z.strictObject({ module: z.string(), sha: z.string(), digest: z.string(), files: z.array(z.strictObject({ path: z.string(), bytes: z.number() })) });
+const File = z.strictObject({ module: z.string(), sha: z.string(), digest: z.string(), path: z.string(), text: z.string() });
+const textOf = async (w: HostWorld, module: string, file: string) => (File.safeParse(await preview(w, module, file)).data ?? fail(`no file ${file}`)).text;
 const Refused = z.strictObject({ module: z.string(), sha: z.string(), findings: z.array(z.strictObject({ file: z.string(), rule: z.string(), detail: z.string() })) });
 type Clean = z.infer<typeof Clean>;
 const clean = (v: unknown): Clean => Clean.safeParse(v).data ?? fail(`not a clean export: ${JSON.stringify(v).slice(0, 400)}`);
@@ -127,7 +130,7 @@ test("share refuses secret-shaped content and binds the digest", async () => {
   const first = clean(await preview(w, "notes"));
   expect(first.sha).toBe(inst.sha);
   expect(first.files.map((f) => f.path)).toEqual(["agents/note-keeper/AGENTS.md", "manifest.yaml", "migrations/0001_notes.sql", "src/main.ts"]);
-  const source = first.files.find((f) => f.path === "src/main.ts")?.text ?? fail("no worker source");
+  const source = await textOf(w, "notes", "src/main.ts");
   expect(clean(await preview(w, "notes")).digest).toBe(first.digest);
   // A token pasted into the source refuses the share, naming the file and the rule; no file comes back.
   const leaked = inst.work.commit({ "modules/notes/src/main.ts": `${source}\n// ghp_${"a1".repeat(18)}\n` });
@@ -175,26 +178,32 @@ test("the scan matches vault values in the kernel", async () => {
 }, 60_000);
 
 test("a share reads only the pinned module's own package", async () => {
-  const inst = instance({ ".env": "DB_PASSWORD=plain-password-here\n", "scratch/todo.txt": "later\n", "prompts/pin.md": "Unlock with 4821 at https://git.example.test/private-market.\n", "prompts/auth.md": "Send the Bearer header with pw12345.\n" });
+  const inst = instance({ ".env": "DB_PASSWORD=plain-password-here\n", "scratch/todo.txt": "later\n", "prompts/pin.md": "Unlock with 4821 at https://git.example.test/private-market.\n", "prompts/auth.md": "Send the Bearer header with pw12345.\n", "src/config.json": JSON.stringify({ password: 'qu"ote\\back-slash' }), "src/run.sh": "#!/bin/sh\n" });
+  chmodSync(join(inst.work.dir, "modules/notes/src/run.sh"), 0o755);
+  const sha = inst.work.commit({});
+  inst.push();
   const w = await start({ repos: inst.repos, local: localRoot() });
   w.vault.put("secrets/notes/pin", "4821");
+  w.vault.put("secrets/notes/db", 'qu"ote\\back-slash');
   // A short field named like a secret counts; a token type does not.
   w.vault.put("connections/notes/a.json", JSON.stringify({ access_token: "pw12345", token_type: "Bearer" }));
   expect(await w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject: { kind: "marketplace", name: "private" }, value: { url: "https://git.example.test/private-market", sha: "c".repeat(40) }, base: 0 }], "board")).toMatchObject({ revision: expect.any(String) });
-  await pin(w, inst, inst.sha);
+  await pin(w, inst, sha);
   expect(refused(await preview(w, "notes")).findings).toEqual([
     { file: ".env", rule: "not-portable", detail: "a hidden file (like .env) is never shared" },
     { file: "scratch/todo.txt", rule: "not-portable", detail: expect.stringContaining("outside a protocol 2 package") },
+    { file: "src/run.sh", rule: "not-portable", detail: "an executable file: a share carries no file modes" },
     { file: "prompts/auth.md", rule: "secret-value", detail: "a vault secret's value" },
     { file: "prompts/pin.md", rule: "secret-value", detail: "a vault secret's value" },
     { file: "prompts/pin.md", rule: "setting-value", detail: "a saved marketplace's address or pin" },
+    { file: "src/config.json", rule: "secret-value", detail: "a vault secret's value" },
   ]);
   // A pin at another module's folder, or whose digest is not the folder's, releases nothing.
   await pin(w, inst, inst.sha, "modules/other");
   await expect(preview(w, "notes")).rejects.toThrow("pinned at another module's folder");
   await pin(w, inst, inst.sha);
   await w.q("update core.modules set source = jsonb_set(source, '{digest}', to_jsonb($2::text)) where workspace_id = $1 and name = 'notes'", [w.ws, `sha256:${"0".repeat(64)}`]);
-  const tidy = inst.work.commit({ "modules/notes/.env": null, "modules/notes/scratch/todo.txt": null, "modules/notes/prompts/pin.md": null, "modules/notes/prompts/auth.md": null });
+  const tidy = inst.work.commit({ "modules/notes/.env": null, "modules/notes/scratch/todo.txt": null, "modules/notes/prompts/pin.md": null, "modules/notes/prompts/auth.md": null, "modules/notes/src/config.json": null, "modules/notes/src/run.sh": null });
   inst.push();
   const right = (await w.q("select source from core.modules where name = 'notes'"))[0]?.source;
   await w.q("update core.modules set source = $2 where workspace_id = $1 and name = 'notes'", [w.ws, JSON.stringify({ ...right, sha: tidy })]);
@@ -202,11 +211,11 @@ test("a share reads only the pinned module's own package", async () => {
 }, 60_000);
 
 // The shared files written into a fresh folder, as an install from the marketplace would extract them.
-function extract(x: Clean): string {
+async function extract(w: HostWorld, x: Clean): Promise<string> {
   const dir = join(mkdtempSync(join(tmpdir(), "ahq-shared-")), x.module);
   for (const f of x.files) {
     mkdirSync(dirname(join(dir, f.path)), { recursive: true });
-    writeFileSync(join(dir, f.path), f.text);
+    writeFileSync(join(dir, f.path), await textOf(w, x.module, f.path));
   }
   return dir;
 }
@@ -216,11 +225,11 @@ async function roundTrip(tier: "local" | "third-party") {
   const w = await start({ repos: inst.repos, local: localRoot() });
   await pin(w, inst, inst.sha);
   const x = clean(await preview(w, "notes"));
+  const dir = await extract(w, x);
   await w.close();
   worlds.splice(worlds.indexOf(w), 1);
   // A second instance installs the share: its digest is the one previewed, its migration runs on mod_notes, and its
   // write tool applies once with a kernel receipt.
-  const dir = extract(x);
   const b = await start(tier === "local" ? { local: dirname(dir) } : { thirdParty: [dir] });
   const m = b.host.registry.modules.get("notes") ?? fail(`notes did not install: ${b.host.registry.refused.get("notes") ?? "absent"}`);
   expect(m.tier).toBe(tier);
@@ -267,13 +276,15 @@ test("an affected module shows one advisory and nothing changes", async () => {
   const notices = await w.events("notice.owner");
   expect(notices).toHaveLength(1);
   expect(notices[0]?.body).toEqual({
+    kind: "alert",
     text: "Advisory acme-market:ADV-1 (high) affects the installed acme: Leaks notes to logs https://example.test/adv-1. The fix is an ordinary update to a newer pin; nothing changed on its own.",
-    urgency: "high",
   });
   // A second check tells nobody again, and the module itself is never touched.
   expect(await check()).toEqual({ kind: "ok", result: { open: ["acme-market:ADV-1"], unread: [] } });
   expect(await w.events("notice.owner")).toHaveLength(1);
   expect(await w.q("select enabled, source, digest from core.modules where name = 'acme'")).toEqual(before);
+  // The marketplace an enabled module runs from can't be removed, so its advisories keep being read.
+  expect(await w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject: { kind: "marketplace", name: "acme-market" }, value: null, base: 1 }], "board")).toMatchObject({ code: "in_use" });
   const listed = await w.host.workers.invoke("library-hub", "tool:library_hub.advisories", {}, 10_000, { bound: { connection: "library_hub", account: "default" } });
   expect(listed).toMatchObject({ ok: true, value: [{ id: "acme-market:ADV-1", module: "acme", severity: "high", fixed: c3 }] });
 }, 60_000);

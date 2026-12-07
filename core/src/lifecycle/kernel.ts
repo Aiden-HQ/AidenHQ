@@ -1,0 +1,232 @@
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { loadConfig, type Config } from "../config/index.ts";
+import { firstRunRoutes } from "../board/index.ts";
+import { WorkspaceId } from "../kinds/index.ts";
+import { createLoop, loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
+import { adapterClient, detectSandbox, fileVault, isolatedRunner, ownServiceUrl, type Registry } from "../modhost/index.ts";
+import { keyCheck, markSignedOut, providerReadiness, providerSignin } from "../board/index.ts";
+import { activeFromSettings, createChatGPT, createClaude, createModels, createOpenRouter, launcherClaudeBox } from "../models/index.ts";
+import type { SettingsView } from "../settings/index.ts";
+import { computersOpts, installApps, launcherApps, launcherClient, launcherJobs, startCore } from "../runtime/index.ts";
+import { MIGRATION_FILE, migrate, openStore, type Store } from "../store/index.ts";
+import { controlSocket, hostCredentials, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
+import { adapterAt } from "./adapters.ts";
+import { drain } from "./drain.ts";
+import { createLifecycle, mountLifecycle } from "./open.ts";
+import { ownerUpdates, socketClient, startUpdates, UPDATER_SOCKET } from "./updates.ts";
+
+type Env = Record<string, string | undefined>;
+const packaged = new URL("../../migrations/", import.meta.url);
+
+/** The packaged migrations, plus (tests only) the files in `AIDENHQ_MIGRATIONS_EXTRA` merged into one directory. */
+export function migrationsDir(env: Env): URL {
+  const extra = env.AIDENHQ_MIGRATIONS_EXTRA;
+  if (!extra) return packaged;
+  const merged = mkdtempSync(join(tmpdir(), "aidenhq-migrations-"));
+  for (const [from, files] of [[packaged.pathname, readdirSync(packaged)], [extra, readdirSync(extra)]] as const) {
+    for (const f of files.filter((n) => MIGRATION_FILE.test(n))) copyFileSync(join(from, f), join(merged, f));
+  }
+  return new URL(`file://${merged}/`);
+}
+
+/** `aidenhq migrate`: one transaction under the advisory lock, then the install's one workspace row (idempotent). */
+export async function runMigrate(env: Env): Promise<string[]> {
+  const owner = openStore(loadConfig(env), { role: "owner" });
+  try {
+    const { applied } = await migrate(owner, migrationsDir(env));
+    await owner.pool.query("insert into core.workspaces (id) select gen_random_uuid() where not exists (select 1 from core.workspaces)");
+    return applied;
+  } finally {
+    await owner.close();
+  }
+}
+
+// Migrations are the updater's step (dump, then `aidenhq migrate`), never a held kernel's: one still pending here means the
+// updater skipped it, and applying it now would be a migration with no dump behind it.
+async function assertMigrated(cfg: Config, dir: URL) {
+  const owner = openStore(cfg, { role: "owner" });
+  try {
+    const done = await owner.pool.query("select name from core_meta.migrations").then((r) => new Set<string>(r.rows.map((x: { name: string }) => x.name)), () => new Set<string>());
+    const pending = readdirSync(dir).filter((f) => MIGRATION_FILE.test(f) && !done.has(f));
+    if (pending.length) throw new Error(`migrations are pending (${pending.join(", ")}): the updater runs \`aidenhq migrate\` before it starts a kernel`);
+  } finally {
+    await owner.close();
+  }
+}
+
+/** OpenRouter's own answer to a key: only a rejection (401 or 403) refuses it; an unreachable service passes, so an offline install can finish. */
+async function openRouterAccepts(key: string): Promise<boolean> {
+  try {
+    const r = await fetch("https://openrouter.ai/api/v1/key", { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(10_000) });
+    return r.status !== 401 && r.status !== 403;
+  } catch {
+    return true;
+  }
+}
+
+/** `aidenhq kernel`: a held kernel that reports `prepared`, opens when its release has a reopen row, and drains on SIGTERM. */
+export async function runKernel(env: Env): Promise<void> {
+  const release = env.AIDENHQ_RELEASE;
+  if (!release) throw new Error("AIDENHQ_RELEASE names this kernel's release; the updater's compose file sets it");
+  const cfg = loadConfig(env);
+  const dir = migrationsDir(env);
+  await assertMigrated(cfg, dir);
+  const sandbox = detectSandbox();
+  // No worker may run unsandboxed: without a sandbox the kernel never reports prepared.
+  if ("unavailable" in sandbox) throw new Error(sandbox.unavailable);
+  // The development sandbox (macOS) runs official code unsandboxed: the kernel entry accepts only the real one.
+  if (sandbox.sandbox.kind !== "bwrap") throw new Error("the kernel needs the bubblewrap sandbox; the development sandbox is for tests only");
+
+  const vault = fileVault(env.AIDENHQ_SECRETS ?? "/var/lib/aidenhq/secrets");
+  const secret = (name: string) => {
+    const v = vault.get(name);
+    if (v === undefined) throw new Error(`the vault has no secret ${name}`);
+    return v;
+  };
+  const lcStore = openStore(cfg);
+  const owner = openStore(cfg, { role: "owner" });
+  const ws = WorkspaceId.parse((await owner.pool.query("select id from core.workspaces order by created_at limit 1")).rows[0]?.id);
+  await owner.close();
+  const lifecycle = createLifecycle(lcStore, release);
+
+  const openrouter = createOpenRouter({ secret: { secret: (n) => vault.get(n) } });
+  const chatgpt = createChatGPT({ store: { secret: (n) => vault.get(n), saveSecret: (n, v) => (v ? vault.put(n, v) : vault.remove(n)) }, log: (m, f) => console.error(m, f ?? ""), now: Date.now });
+  // Claude on the owner's plan runs in the launcher's claude box, so it is offered only where the launcher runs computers.
+  const launcherUrl = env.AIDENHQ_LAUNCHER_URL;
+  const launcherKey = env.AIDENHQ_LAUNCHER_KEY_FILE;
+  const claudeBox = launcherUrl && launcherKey && env.AIDENHQ_COMPUTER_IMAGE ? launcherClaudeBox({ url: launcherUrl, key: () => readFileSync(launcherKey, "utf8").trim() }) : undefined;
+  const claude = claudeBox ? createClaude({ spawn: claudeBox.spawn, log: (m, f) => console.error(m, f ?? ""), now: Date.now, warm: true }) : undefined;
+  // The owner's provider and picks are live settings, read through the settings view once the core has started it.
+  let view: SettingsView | undefined;
+  const chosen = activeFromSettings((k) => view?.get(ws, k));
+  const models = createModels({
+    providers: [openrouter, chatgpt, ...(claude ? [claude] : [])],
+    active: () => (view ? chosen() : undefined),
+    // OpenRouter is the default and fails loudly at the vendor without its key; a plan provider must be signed in.
+    ready: (id) => (id === "openrouter" ? Promise.resolve(undefined) : providerReadiness(lcStore, ws, { id: id === "chatgpt" ? "chatgpt" : "claude", label: id === "chatgpt" ? "ChatGPT" : "Claude" })),
+    // A revoked or expired plan login reads as needing a reconnect, as a failed Test does; a bad OpenRouter key stays the vendor's to refuse.
+    // A failure from a call that began before the owner's latest sign-in says nothing about the new login.
+    authFailed: (id, startedAt) =>
+      id === "openrouter" ? Promise.resolve() : lcStore.tx((tx) => markSignedOut(tx, ws, id, startedAt)),
+    log: (m, f) => console.error(m, f ?? ""),
+  });
+  // The pasted key the Connections door saves: checked on its own (a provider built around the candidate), then kept.
+  const keyed = openrouter.key;
+  const provider = (store: Store) =>
+    providerSignin({
+      store,
+      credentials: { secret: (n) => vault.get(n), saveSecret: (n, v) => (v ? vault.put(n, v) : vault.remove(n)) },
+      now: () => Date.now(),
+      log: (m, f) => console.error(m, f ?? ""),
+      // A new or removed login: the warm process started on the old one goes.
+      ...(claudeBox ? { claude: { spawn: claudeBox.spawn, changed: () => claude?.close?.() } } : {}),
+      ...(keyed ? { keys: { openrouter: { secret: keyed.secret, check: keyCheck((key) => createOpenRouter({ secret: { secret: (n) => (n === keyed.secret ? key : vault.get(n)) } })) } } } : {}),
+    });
+  const isolated = isolatedRunner();
+  const loop = createLoop({
+    models,
+    prompts: loadPrompts(PROMPTS_DIR),
+    skills: () => new Map(),
+    facts: () => ({ ownerName: "Owner", timezone: env.AIDENHQ_TIMEZONE ?? "UTC", timeFormat: "12h", agentsOrgs: [] }),
+    modules: () => [],
+    attests: () => false,
+    now: () => new Date(),
+    log: (m, f) => console.error(m, f ?? ""),
+    heartbeatMs: 5_000,
+    ...(isolated ? { isolated } : {}),
+  });
+  const runDir = kernelRunDir(env);
+  mkdirSync(runDir, { recursive: true, mode: 0o700 });
+  // The updater's socket (mounted in the release topology): host settings are pushed through it and updates asked of it.
+  // The foreign-runtime adapters (Telegram, WhatsApp): the client signs each write and binds it to the account the adapter is signed
+  // in as. It finds its adapters in the module host's registry, set once the core is up.
+  let started: { registry: Registry | undefined } | undefined;
+  const adapter = adapterClient({ store: lcStore, ws, vault, locate: (c) => adapterAt(started?.registry, c) });
+  // No work starts until the owner's provider is bound and its catalog loaded: a restart never sends a task to a provider the owner didn't choose.
+  let bound!: () => void;
+  const warm = new Promise<void>((r) => (bound = r));
+  const gate = { isOpen: () => lifecycle.isOpen(), whenOpen: () => Promise.all([lifecycle.whenOpen(), warm]).then(() => undefined) };
+  const updater = socketClient(env.AIDENHQ_UPDATER_SOCKET ?? UPDATER_SOCKET);
+  // The launcher runs the declared apps when the updater gives the kernel its address and key; the gate's app door is
+  // where an app reaches the caller route.
+  // Page renders run the computer image as one-shot jobs on the same launcher.
+  const agentsOrgs = () => (env.AIDENHQ_AGENTS_ORGS ?? "").split(",").map((o) => o.trim()).filter(Boolean);
+  const apps = launcherUrl && launcherKey ? { port: launcherApps({ url: launcherUrl, key: readFileSync(launcherKey, "utf8").trim() }), agentsOrgs, toolsUrl: "http://gate:3131/apps/v1", jobs: launcherJobs(launcherClient({ url: launcherUrl, key: () => readFileSync(launcherKey, "utf8").trim() })), ...(env.AIDENHQ_COMPUTER_IMAGE ? { renderImage: env.AIDENHQ_COMPUTER_IMAGE } : {}) } : undefined;
+  const dataDir = env.AIDENHQ_DATA_DIR ?? join(tmpdir(), "aidenhq-data");
+  const computers = computersOpts(env, { vault, models, dataDir, agentsOrgs });
+  // Fetched third-party modules land in `<data>/modules` (its git cache beside it): the Library lists and installs from it and the module host loads each pin from it.
+  const library = { root: join(dataDir, "modules"), fetch: { cacheDir: join(dataDir, "modules-cache") } };
+  // The owner's Update now and Retry go through the same loop the hourly check does (a fresh one per call: it bills its own review).
+  // The loop reads the billing and settings view from the core once it exists; the Board starts inside startCore.
+  let startedCore: Awaited<ReturnType<typeof startCore>> | undefined;
+  const ownerUpdatesNow = () => ownerUpdates({ store: lcStore, ws, models, billing: startedCore!.billing, view: startedCore!.view, client: updater! });
+  const ownerUpdateEntry = updater
+    ? {
+        updateNow: () => ownerUpdatesNow().updateNow(),
+        retryRefused: (manifestSha256?: string) => ownerUpdatesNow().retryRefused(manifestSha256),
+        refused: () => ownerUpdatesNow().refused(),
+      }
+    : undefined;
+  const core = await startCore(cfg, {
+    ...(computers ? { sandbox: computers } : {}),
+    ...(updater ? { updater } : {}),
+    ...(ownerUpdateEntry ? { updates: ownerUpdateEntry } : {}),
+    ...(apps ? { apps } : {}),
+    loop: (x) => loop.build(x),
+    secret,
+    migrations: dir,
+    reopen: gate,
+    appsGate: { ...(env.AIDENHQ_APP_ORIGIN ? { appOrigin: env.AIDENHQ_APP_ORIGIN } : {}), ...(env.AIDENHQ_GATE_URL ? { url: env.AIDENHQ_GATE_URL } : {}) },
+    ...(env.AIDENHQ_PROBE_KEY ? { probeKey: env.AIDENHQ_PROBE_KEY } : {}),
+    // The Board is the listener: its API, the sign-in callbacks, first run and the built web (core/web/dist in the image).
+    board: { ws, library, stream: loop.stream, models, providers: [{ id: "openrouter", label: "OpenRouter", terms: openrouter.terms, key: Boolean(keyed) }, { id: "chatgpt", label: "ChatGPT", terms: chatgpt.terms }, ...(claude ? [{ id: "claude" as const, label: "Claude", terms: claude.terms }] : [])], provider, routes: (p) => firstRunRoutes({ store: p.store, identity: p.identity, ws: p.ws, vault, verifyKey: openRouterAccepts, admit: async (own) => (own !== p.ws ? undefined : (await p.store.tx((tx) => p.settings.login(tx, p.ws))).oidc ? { kind: "refused" as const, code: "oidc_only", why: "this install signs in through its identity provider" } : undefined) }), ...(env.AIDENHQ_BOARD_ORIGIN ? { origin: env.AIDENHQ_BOARD_ORIGIN } : {}), listen: { port: Number(env.AIDENHQ_PORT ?? 3000), hostname: env.AIDENHQ_HOST ?? "0.0.0.0", webDir: env.AIDENHQ_WEB_DIR ?? new URL("../../web/dist", import.meta.url).pathname } },
+    // GitHub writes and repository reads go as the install's App where it covers them (docs/design/github-identity.md).
+    modules: { ws, adapter, mints: installApps(vault), pins: library, ...(env.AIDENHQ_BOARD_ORIGIN?.startsWith("https://") ? { board: env.AIDENHQ_BOARD_ORIGIN } : {}), dirs: { official: env.AIDENHQ_MODULES_DIR ?? new URL("../../modules/", import.meta.url).pathname }, runDir, vault, sandbox: sandbox.sandbox },
+  });
+  startedCore = core;
+  started = { registry: core.modules?.registry };
+  view = core.view;
+  await models.refresh().catch((err: unknown) => console.error("kernel: the model catalog is not reachable yet", err));
+  bound();
+  // A new provider's price list loads now, not at the next hourly refresh.
+  view.onChange((w, keys) => {
+    if (w !== ws) return;
+    if (keys.some((k) => k === "model_provider" || k === "model_picks")) void models.refresh().catch((err: unknown) => console.error("kernel: the model catalog is not reachable", err));
+    // Off Claude, its warm process goes (an open run in the claude box).
+    if (keys.includes("model_provider") && view?.get(ws, "model_provider") !== "claude") claude?.close?.();
+  });
+  if (!core.http) throw new Error("kernel: the listener did not start");
+  mountLifecycle(core.http, lifecycle, { install: ws });
+  // The cutover's control (an import stage, the sign-in check), for `aidenhq` run in this container only.
+  const cutoverOwner = openStore(cfg, { role: "owner" });
+  const host = core.modules;
+  const control = host
+    ? serveCutover(controlSocket(env), {
+        ws, store: core.store, owner: cutoverOwner, settings: core.settings, writes: core.writes, modules: hostImports(host), vault, vaultDir: env.AIDENHQ_SECRETS ?? "/var/lib/aidenhq/secrets",
+        credentials: hostCredentials(host),
+        signin: {
+          check: (c) => host.signin.check(c),
+          serves: (c) => host.registry.ownerOf(c) !== undefined,
+          ownService: (c) => {
+            const m = host.registry.ownerOf(c);
+            const t = m?.manifest.connections?.[c]?.transport;
+            return Boolean(m && t?.kind === "mcp" && ownServiceUrl(m.name, m.manifest.services, t.url));
+          },
+        },
+        work: { engine: core.engine, now: () => new Date(), attests: host.registry.attests }, isOpen: () => lifecycle.isOpen(), now: () => new Date(),
+      })
+    : undefined;
+  lifecycle.markPrepared();
+  console.error(`kernel ${release}: prepared${lifecycle.isOpen() ? ", open" : ", held until reopened"}`);
+  let updates: { stop(): void } | undefined;
+  if (updater) void lifecycle.whenOpen().then(() => void (updates = startUpdates({ store: core.store, ws, models, billing: core.billing, view: core.view, client: updater })));
+  process.on("SIGTERM", () => {
+    updates?.stop();
+    control?.stop();
+    void cutoverOwner.close();
+    models.close();
+    void drain(core).then(() => lifecycle.close()).then(() => process.exit(0));
+  });
+}

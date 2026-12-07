@@ -15,6 +15,7 @@
 //   kernel/sdk/src/checks.ts         how check results are read, in the code host's merge gate (the kernel imports it from the checkout, which has no service install)
 //   kernel/sdk/src/judge.ts          the judges' models and model call, in the reviewer's service
 //   kernel/sdk/src/{responses,provider}.ts  the Responses reader and the provider's words, in the reviewer's service and the code-review recipe
+//   core/modules/code-review/recipe/{responses,provider}.ts  the new core's copies, in the approval judge's recipe folder (a box sees only its own module's folder)
 //   services/shared/review-files.ts  the changed files as the reviewer reads them, in the reviewer module's service
 //   kernel/sdk/src/{types,engine-io,progress,model-text}.ts  the SDK's engine side, in every module with an sdk/ folder
 //   kernel/sdk/src/ingress-capture.ts  the cutover's ingress tap, in each push transport's service
@@ -35,6 +36,8 @@ function sharedCopies(root = repo) {
   const files = {
   // The secret detector: the board masks what the owner types before it posts it (its own build context, so kernel/src is not importable).
   "kernel/src/mask-secrets.ts": ["services/board/src/mask-secrets.ts"],
+  // An agent's routing text rule: compile and the kernel import it by path, the board holds a copy (its build context can't import kernel/src).
+  "kernel/src/agent-text.ts": ["services/board/src/agent-text.ts"],
   // The reviewer's fence stays a copy: its eval runs as a check job from a bare read-only snapshot of the subject commit (no
   // node_modules, no registry), so its service can't import @aidenhq/sdk from npm.
   "kernel/sdk/src/fence.ts": ["modules/ai-reviewer/service/src/aidenhq-sdk/fence.ts"],
@@ -63,10 +66,16 @@ function sharedCopies(root = repo) {
     // A check recipe's folder is flat (compile reads regular files only) and its job runs with no node_modules, so the planner's copies sit beside plan.ts.
     "modules/code-review/recipe/" + f,
   ]])),
+  // The new core's check recipes run from their own folder alone (no imports across modules, no node_modules): the approval judge's
+  // copies of code review's Responses reader and provider words sit beside judge.ts.
+  ...Object.fromEntries(["responses.ts", "provider.ts"].map((f) => [`core/modules/code-review/recipe/${f}`, [`core/modules/approval-carry/recipe/${f}`]])),
   // The cutover's ingress tap, in each push transport (their services pin @aidenhq/sdk from npm, so a copy reaches them in the PR that adds it).
   "kernel/sdk/src/ingress-capture.ts": ["modules/slack/connections/slack-live/src/ingress-capture.ts", "modules/telegram/connections/telegram-live/src/ingress-capture.ts", "modules/channel-telegram/connections/telegram/src/ingress-capture.ts", "modules/whatsapp/connections/whatsapp-live/src/ingress-capture.ts", "modules/primer/connections/primer-mcp/src/ingress-capture.ts"],
   // Where a named_host sign-in returns on a board at an IP: the proxies that check that redirect (the board and the Slack app that lists it import it from the SDK; so does Caddy's site).
   "kernel/sdk/src/vendor/signin-host.ts": ["modules/hubspot/connections/hubspot-mcp/src/signin-host.ts", "modules/slack/connections/slack-mcp/src/signin-host.ts"],
+  // The public product issue's owner-data scrub: the kernel rewrites a legacy report before the reviewer reads it, github-mcp
+  // files it and the core GitHub module files it in the new core, all with one copy so no two can drift apart.
+  "kernel/src/public-issue-scrub.ts": ["modules/github/connections/github-mcp/src/public-issue-scrub.ts", "core/modules/github/src/public-issue-scrub.ts"],
   // The changed files' shaping: the code host's plan shapes them for the reviewer, which (and its eval) reads this copy.
   "services/shared/review-files.ts": ["modules/ai-reviewer/service/src/review-files.ts", "modules/github/service/src/review-files.ts"],
   // The version picker (canonical in the app CI template, with the supply-chain checks): the engineering skill and the code host run the same file.
@@ -74,8 +83,13 @@ function sharedCopies(root = repo) {
   // The engineering rules every agent reads, in the standards skill (agents in other repositories have no product checkout). The only copies of rule text outside docs/conventions-*.md (the design rules write-code cites apply in every repository); the rule-ids check skips them.
   // write-code carries them too: an agent granted write-code only through an instance override still gets the rules it cites.
   ...Object.fromEntries(["code", "design"].map((p) => [`docs/conventions-${p}.md`, ["engineering-standards", "write-code"].map((s) => `modules/engineering/skills/${s}/references/conventions-${p}.md`)])),
+  // A stored login's bounded vocabulary (spellings, unwrapping): the kernel's session check reads it by path, and the sign-in
+  // job's request guard ships in the computer image (its own build context, so it holds a copy).
+  "core/src/text/hidden.ts": ["core/image/ui-review/hidden.ts"],
   // The core's own rules, for agents working on core/ (the standards skill's references).
-  "docs/conventions-core.md": ["modules/engineering/skills/engineering-standards/references/conventions-core.md"],
+  "docs/conventions-core.md": ["modules/engineering/skills/engineering-standards/references/conventions-core.md", "core/modules/engineering/skills/engineering-standards/references/conventions-core.md"],
+  // The host's daily kernel updates: legacy setup installs ops/vm's, the new core's updater carries this copy (embedded in its binary).
+  "ops/vm/kernel-updates.sh": ["core/src/updater/kernel-updates.sh"],
   // opencode's curated plugin set: the computer image installs exactly this list (its build context is the image folder).
   // Its package.json and bun.lock pin the plugins' whole tree: the image runs `bun install --frozen-lockfile` on them.
   "modules/engine-opencode/plugins.json": ["services/computer/image/opencode/plugins.json"],

@@ -1,0 +1,345 @@
+import { afterEach, expect, test } from "bun:test";
+import { z } from "zod";
+import { append } from "../../src/events/index.ts";
+import { AttemptId, TaskId, UserId, type AgentId } from "../../src/kinds/index.ts";
+import { agentReview, close, createTask, fleetStatus, syncModuleSubscriptions, type Delivered } from "../../src/work/index.ts";
+import { isLocalCore } from "../../src/loop/index.ts";
+import { external, world, type World } from "../fixture.ts";
+import { settingsWorld } from "../settings-fixture.ts";
+import { answer, calls, fnCall, inputOf, loopWorld, type LoopWorld } from "../loop-world.ts";
+import { fakeVendor } from "../fixtures/fake-source.ts";
+import { memVault } from "../sources-fixture.ts";
+import { until } from "../until.ts";
+import { channelChat } from "../chat-fixture.ts";
+
+// The fleet's settler (the agent of the module providing fleet_ops, the Fleet Steward): its seams on the core. A stuck task
+// is settled with its reads and writes, a question nobody nearer answers reaches it and is answered from the owner's recorded
+// decisions, and a module's alert files a task for it while one is on, else for the named agent.
+
+let l: LoopWorld | undefined;
+let w: World | undefined;
+afterEach(async () => {
+  await l?.close();
+  await w?.close();
+  l = undefined;
+  w = undefined;
+});
+
+const call = (id: string, name: string, args: unknown) => fnCall(id, name, JSON.stringify(args));
+const outputs = (body: Record<string, unknown> | undefined) => inputOf(body).filter((i) => i["type"] === "function_call_output").map((i) => String(i["output"]));
+const toolNames = (body: Record<string, unknown> | undefined) => (Array.isArray(body?.["tools"]) ? body["tools"].map((t) => String(z.object({ name: z.string() }).parse(t).name)) : []);
+const numberOf = async (x: LoopWorld | World, task: TaskId) => Number((await x.q("select number from core.tasks where id = $1", [task]))[0].number);
+const fromSchedule = (x: LoopWorld, agent: AgentId, title: string) =>
+  x.tx((t) => createTask(t, { title, assignee: { agent }, by: { kind: "schedule", schedule: "routine" }, authority: "owner" }));
+
+test("a stuck task gets settled: the settler reads it in fleet_status and moves it, and only the settler holds that read", async () => {
+  l = await loopWorld();
+  const steward = await l.agent("steward", true);
+  const b = await l.agent("b");
+  const c = await l.agent("c");
+  // b's task ran once and was left open with nothing owed: nobody is moving it.
+  l.replyAs(b, { events: answer("Started.") });
+  const stuck = await l.task(b, { title: "export the report" });
+  await l.settled(stuck);
+  await l.q("update core.tasks set updated_at = now() - interval '3 hours' where id = $1", [stuck]);
+  const n = await numberOf(l, stuck);
+
+  l.replyAs(steward, { events: calls(call("s1", "core__fleet_status", {})) }, { events: calls(call("s2", "core__task_assign", { task: n, to: "c" })) }, { events: answer("Moved it.") });
+  l.replyAs(c, { events: answer("On it.") });
+  const check = await l.task(steward, { title: "Fleet Ops: check" });
+  await l.settled(check);
+  const bodies = l.bodies(steward);
+  // The read is fenced data: the stuck task is in it with its agent.
+  expect(outputs(bodies[1])[0]).toMatch(new RegExp(`"stuck":\\{"items":\\[\\{"number":${n},"title":"export the report","agent":"b"`));
+  expect(outputs(bodies[2]).at(-1)).toBe(`task #${n} reassigned to c`);
+  expect((await l.q("select assignee_agent_id from core.tasks where id = $1", [stuck]))[0].assignee_agent_id).toBe(c);
+  expect(toolNames(bodies[0])).toContain("core__fleet_status");
+
+  // Any other agent is never offered the read, may not call it, and moves only its own tasks.
+  l.replyAs(b, { events: calls(call("b1", "core__fleet_status", {}), call("b2", "core__task_assign", { task: n, to: "b" })) }, { events: answer("Done.") });
+  const other = await l.task(b, { title: "anything" });
+  await l.settled(other);
+  const mine = l.bodies(b).at(-2);
+  expect(toolNames(mine)).not.toContain("core__fleet_status");
+  expect(outputs(l.bodies(b).at(-1))).toEqual([expect.stringContaining("unknown_tool"), expect.stringContaining("not_yours")]);
+}, 30_000);
+
+test("an agent's question on a routine's task is answered by the settler from the owner's recorded decision", async () => {
+  l = await loopWorld();
+  const steward = await l.agent("steward", true);
+  const b = await l.agent("b");
+  await l.q("insert into core.settings (workspace_id, key, value) values ($1, 'owner_profile', $2)", [l.ws, JSON.stringify("## Owner decisions\n- Retries cover 429 and 5xx only (2026-11-22).")]);
+  const asking = await fromSchedule(l, b, "Add a retry to the Slack ingest");
+  const n = await numberOf(l, asking);
+  l.replyAs(b, { events: calls(call("q1", "core__ask", { question: "Widen the retry to every 4xx?" })) }, { events: answer("Kept to 429 and 5xx.") });
+  l.replyAs(
+    steward,
+    { events: calls(call("p1", "core__owner_profile", {})) },
+    { events: calls(call("a1", "core__task_comment", { task: n, body: "Keep 429 and 5xx: the owner decided retries cover only those." })) },
+    { events: answer("Answered.") },
+  );
+  await until("the question settles", async () => (await l?.q("select status from core.tasks where id = $1 and status = 'open'", [asking]))?.length === 1 && (await l?.attempts(asking))?.[0]?.state === "done");
+  // The settler got the question with the asking task's number, read the decision and answered on the asking task.
+  const settle = (await l.q("select id, title from core.tasks where assignee_agent_id = $1", [steward]))[0];
+  expect(settle.title).toStartWith("Answer a question");
+  const needs = (await l.q("select body from core.inputs where task_id = $1 and body->>'kind' = 'child.needs'", [settle.id]))[0].body;
+  expect(needs).toMatchObject({ child: asking, number: n });
+  // The core files it, so the settler works it with its own tools, never inside the asking run's recipe scope.
+  const filed = (await l.q("select t.created_by, t.tools, i.tools as input_tools from core.tasks t join core.inputs i on i.task_id = t.id where t.id = $1 and i.body->>'kind' = 'child.needs'", [settle.id]))[0];
+  expect(filed).toEqual({ created_by: { kind: "system" }, tools: null, input_tools: null });
+  expect(outputs(l.bodies(steward)[1])[0]).toContain("Retries cover 429 and 5xx only");
+  expect(JSON.stringify(inputOf(l.bodies(b).at(-1)))).toContain("the owner decided retries cover only those");
+  expect((await l.events("notice.owner")).length).toBe(0);
+}, 30_000);
+
+test("the settler's own question and its manager's go to the owner", async () => {
+  l = await loopWorld();
+  const chief = await l.agent("chief");
+  const steward = await l.agent("steward", true);
+  await l.q("update core.agents set reports_to = $2 where id = $1", [steward, chief]);
+  for (const agent of [steward, chief]) {
+    l.replyAs(agent, { events: calls(call("q1", "core__ask", { question: "Pay for more seats?" })) });
+    const t = await fromSchedule(l, agent, "a routine run");
+    const waiting = await until("the task waits for the owner", async () => (await l?.q("select waiting_on from core.tasks where id = $1 and status = 'waiting_owner'", [t]))?.[0]);
+    expect(waiting.waiting_on.requester).toEqual({ kind: "owner" });
+  }
+  expect((await l.q("select 1 from core.tasks where title like 'Answer a question%'")).length).toBe(0);
+}, 30_000);
+
+test("work the Steward files for the chief of staff that a decision settles goes back to the Steward and reaches the owner nowhere", async () => {
+  l = await loopWorld();
+  const chief = await l.agent("chief");
+  const steward = await l.agent("steward", true);
+  await l.q("update core.agents set reports_to = $2 where id = $1", [steward, chief]);
+  // Aiden's chat with the owner, then a task the Steward files for it that needs nothing from the owner.
+  l.replyAs(chief, { events: answer("NO_REPLY") });
+  const chat = await l.task(chief, { title: "chat" });
+  await l.settled(chat);
+  await channelChat(l.q, chief, chat);
+  const before = (await l.comments(chat)).length;
+  l.replyAs(steward, { events: calls(call("f1", "core__task_create", { title: "Decide for the owner: #1", body: "The owner's decision already covers it.", assignee: { agent: "chief" } })) }, { events: answer("Filed.") });
+  l.replyAs(chief, { events: calls(call("c1", "core__task_close", { status: "done" })) }, { events: answer("Settled: the owner's decision covers it.") });
+  const run = await l.task(steward, { title: "Fleet Ops: check" });
+  await l.settled(run);
+  const filed = await until("the decision task", async () => (await l?.q("select id from core.tasks where title like 'Decide for the owner%'"))?.[0]?.id);
+  await l.settled(TaskId.parse(filed));
+  expect((await l.q("select status from core.tasks where id = $1", [filed]))[0].status).toBe("done");
+  expect((await l.comments(chat)).length).toBe(before);
+  expect((await l.events("notice.owner")).length).toBe(0);
+  // The one-line answer is the Steward's input on the task it filed from.
+  const back = await until("the answer reaches the Steward", async () => (await l?.q("select body from core.inputs where task_id = $1 and body->>'kind' = 'child.done'", [run]))?.[0]);
+  expect(back.body.reply).toBe("Settled: the owner's decision covers it.");
+}, 30_000);
+
+// A module's subscriber filing an alert task: for the settler while one is on, else for the agent the module names.
+async function alertWorld(settler: boolean) {
+  let effects: (e: Delivered) => unknown[] = () => [];
+  const vendor = fakeVendor({ cursor: "time", overlapMs: 0, pageSize: 10, now: () => new Date() });
+  w = await world({ sources: { loaded: [], calls: vendor.calls, vault: memVault() }, consumer: { subscribers: { handle: async (_m, _h, events) => events.flatMap((e) => effects(e)) }, callsOf: () => ({ tools: {} }) } });
+  const aiden = await w.agent("chief-of-staff");
+  const steward = settler ? await w.agent("fleet-steward", true) : undefined;
+  await w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "monitoring", [{ handler: "on_alert", filter: { connection: "monitoring", resource: "*", kind: ["monitoring.alert"] } }]));
+  effects = (e) => [{ kind: "create_task", position: e.position, agent: "chief-of-staff", prefer: "fleet_ops", title: "Alert (warning): disk filling", body: "Disk is 91% full." }];
+  await w.tx((x) => append(x.tx, x.ws, { source: "monitoring", sourceId: "a1", kind: "monitoring.alert", actor: { kind: "connector", connection: "monitoring", externalId: "", attestedOwner: false }, body: { resource: "DiskFull", connection: "monitoring" } }));
+  return { aiden, steward };
+}
+const alertTask = async () => {
+  for (let i = 0; i < 20; i++) {
+    await w?.core.pass();
+    const t = (await w?.q("select assignee_agent_id from core.tasks where title like 'Alert%'"))?.[0];
+    if (t) return t;
+  }
+  throw new Error("no alert task was filed");
+};
+
+test("an alert files a task for the Fleet Steward", async () => {
+  const { steward } = await alertWorld(true);
+  expect((await alertTask()).assignee_agent_id).toBe(steward);
+}, 30_000);
+
+test("with the Fleet Steward off, the alert goes to Aiden", async () => {
+  const { aiden } = await alertWorld(false);
+  expect((await alertTask()).assignee_agent_id).toBe(aiden);
+}, 30_000);
+
+test("fleet_status names a routine whose schedule stopped, a paused routine, an agent whose last 3 runs failed and a failing source", async () => {
+  w = await world();
+  const b = await w.agent("b");
+  const sched = (key: string, paused: boolean, due: string) =>
+    w?.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key, paused) values ($1, $2, '{\"title\":\"r\"}', '0 * * * *', 'UTC', now() + $3::interval, 'm', $4, $5)", [w.ws, b, due, key, paused]);
+  // Read half an hour on, with the scheduler stopped: the first is 20 minutes overdue, the second only due in 20.
+  await sched("m.late", false, "10 minutes");
+  await sched("m.ontime", false, "50 minutes");
+  await sched("m.held", true, "1 minute");
+  w.bodies.set(b, async () => {
+    throw new Error("the vendor refused the key");
+  });
+  for (const title of ["one", "two", "three"]) {
+    const t = await w.task(b, { title });
+    await until("the run fails", async () => (await w?.q("select 1 from core.attempts where task_id = $1 and state = 'failed'", [t]))?.length === 1);
+  }
+  // Connected sources: one failing its last 3 passes, one that lost its place, one healthy and one failing but disconnected.
+  await w.q("insert into core.source_schemas (workspace_id, source, module, schema) values ($1, 'slack', 'slack', 'src_slack_fleet_test')", [w.ws]);
+  for (const [account, gone] of [["a1", false], ["a2", true]] as const)
+    await w.q("insert into core.source_accounts (workspace_id, source, account, live_since, disconnected_at) values ($1, 'slack', $2, now(), $3)", [w.ws, account, gone ? new Date() : null]);
+  const scope = (account: string, name: string, state: string, fails: number) =>
+    w?.q(
+      `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, fails, last_error)
+       values ($1, 'slack', $2, $3, $4, 'keep', '{}', now(), 0, 60000, $5, $6)`,
+      [w.ws, account, name, state, fails, fails ? "401 invalid_auth" : null],
+    );
+  await scope("a1", "messages", "live", 3);
+  await scope("a1", "channels", "needs_resync", 0);
+  // A history walk backed off while its live read still succeeds: `fails` is 1 (a live page resets it) but `auth` carries the wait.
+  await w.q(
+    `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history, history_days, every_ms, fails, last_error, next_at, auth)
+     values ($1, 'slack', 'a1', 'archive', 'history', 'keep', '{}', now(), '{}', 7, 60000, 1, 'Bad credentials', now() + interval '30 minutes',
+             '{"cause":"expired","message":"Bad credentials","url":"https://board.example/#/settings/connections?connect=slack","fails":3,"walk":"history"}')`,
+    [w.ws],
+  );
+  await scope("a1", "users", "live", 0);
+  await scope("a2", "messages", "live", 5);
+  // A scope under the bound: one refusal, still polling at its cadence, with the streak stored. The settler must not surface
+  // it as a source to reconnect, so it is left out of `failing_sources` even though its `auth` is set.
+  await w.q(
+    `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, fails, last_error, next_at, auth)
+     values ($1, 'slack', 'a1', 'dms', 'live', 'keep', '{}', now(), 0, 60000, 1, 'Bad credentials', now() + interval '1 minute',
+             '{"cause":"expired","message":"Bad credentials","url":"https://board.example/#/settings/connections?connect=slack","fails":1,"walk":"live"}')`,
+    [w.ws],
+  );
+  const s = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date(Date.now() + 30 * 60_000)));
+  expect(s.failing_sources.items.map((f) => `${f.account}/${f.scope} ${f.state} ${f.last_error ?? ""}`.trim())).toEqual(["a1/archive history Bad credentials", "a1/channels needs_resync", "a1/messages live 401 invalid_auth"]);
+  expect(s.failing_sources.items[0]?.auth).toMatchObject({ cause: "expired", url: "https://board.example/#/settings/connections?connect=slack" });
+  expect(s.missed_routines.items.map((r) => r.routine)).toEqual(["m.late"]);
+  expect(s.paused_routines).toEqual({ items: [{ routine: "m.held", agent: "b", schedule: expect.any(String), paused_rev: 0 }], more: false });
+  expect(s.failing_agents).toEqual({ items: [{ name: "b", last_why: expect.stringContaining("the vendor refused the key") }], more: false });
+  // The review read of one agent: its definition, its runs and its memory.
+  const review = await w.tx((x) => agentReview(x.tx, x.ws, "b", async () => "- (2026-12-07, src: #1) a fact"));
+  expect(review).toMatchObject({ key: "b", enabled: true, memory: "- (2026-12-07, src: #1) a fact" });
+  expect(review?.runs.map((r) => r.state)).toEqual(["failed", "failed", "failed"]);
+  expect(await w.tx((x) => agentReview(x.tx, x.ws, "nobody", async () => ""))).toBeUndefined();
+}, 60_000);
+
+test("fleet_status names a scope whose last two finished passes read fewer records than the source held, with its latest pass and the writer's words", async () => {
+  w = await world();
+  const worldNow = w;
+  let n = 0;
+  // One ingest-log row for `scope` finished `hoursAgo` hours back: a finished pass reading `fetched` of `total`, a cut pass (`finished: false`), a failure or a marker.
+  const run = (scope: string, hoursAgo: number, o: { total?: number; fetched?: number; finished?: boolean; error?: string; detail?: string; status?: "gap" | "retired" } = {}) =>
+    worldNow.db.owner.pool.query(
+      `insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, error, status, total, fetched, finished, detail)
+       values ($1, 'github', $2, now() - ($3::numeric * interval '1 hour') - interval '1 minute', now() - ($3::numeric * interval '1 hour'), 0, $4, $5, $6, $7, $8, $9)`,
+      [worldNow.ws, scope, hoursAgo + n++ * 0.001, o.error ?? null, o.status ?? null, o.error ? null : (o.total ?? null), o.error ? null : (o.fetched ?? null), o.status ? null : (o.finished ?? (o.error ? null : true)), o.detail ?? null],
+    );
+  // Both of its last two finished passes were short.
+  await run("o/short", 30, { total: 10, fetched: 8 });
+  await run("o/short", 20, { total: 10, fetched: 9 });
+  // Complete passes, one short pass among them, a single short pass: none is a shortfall over two passes.
+  await run("o/whole", 30, { total: 10, fetched: 10 });
+  await run("o/whole", 20, { total: 10, fetched: 10 });
+  await run("o/mixed", 30, { total: 10, fetched: 8 });
+  await run("o/mixed", 20, { total: 10, fetched: 10 });
+  await run("o/once", 20, { total: 10, fetched: 8 });
+  // An unfinished pass between two short finished ones is not one of the two compared; a gap marker is no pass at all.
+  await run("o/between", 30, { total: 10, fetched: 8 });
+  await run("o/between", 25, { total: 10, fetched: 10, finished: false });
+  await run("o/between", 20, { total: 10, fetched: 8 });
+  await run("o/between", 1, { status: "gap", detail: "feed gap" });
+  // Short twice, and the latest pass ended with more to read (a walk under way): the row says so, with the writer's words when it gave any.
+  await run("o/cut", 30, { total: 558, fetched: 520 });
+  await run("o/cut", 20, { total: 558, fetched: 540 });
+  await run("o/cut", 3, { total: 558, fetched: 558, finished: false, detail: "the rate reserve ended this pass" });
+  // Its latest pass failed: the failure is what it reads as, not a cut.
+  await run("o/failed", 30, { total: 10, fetched: 8 });
+  await run("o/failed", 20, { total: 10, fetched: 8 });
+  await run("o/failed", 3, { error: "credentials were rejected" });
+  // A walk under way for over a week with no finished pass in it and nothing counted: more to read is not a shortfall.
+  await run("o/never", 2, { total: 558, fetched: 558, finished: false, detail: "a releases batch was refused" });
+  // Retired after short passes, and one re-added since whose pass is whole: neither is listed.
+  await run("o/retired", 30, { total: 10, fetched: 8 });
+  await run("o/retired", 20, { total: 10, fetched: 8 });
+  await run("o/retired", 10, { status: "retired" });
+  await run("o/readded", 30, { total: 10, fetched: 8 });
+  await run("o/readded", 20, { total: 10, fetched: 8 });
+  await run("o/readded", 10, { status: "retired" });
+  await run("o/readded", 2, { total: 10, fetched: 10 });
+  // One short pass and one that measured only the total (no fetched count): one measured shortfall is not two.
+  await run("o/unmeasured", 30, { total: 10, fetched: 8 });
+  await run("o/unmeasured", 20, { total: 10 });
+  // Two old shortfalls and a newer finished pass that measured nothing: the last two finished passes are not both short.
+  await run("o/newer", 40, { total: 10, fetched: 8 });
+  await run("o/newer", 30, { total: 10, fetched: 8 });
+  await run("o/newer", 20, {});
+  // A writer that never records completion (no finished marker, no total) is in neither list.
+  await run("o/silent", 3);
+  await worldNow.db.owner.pool.query("update src_meta.ingest_run set finished = null where workspace_id = $1 and scope = 'o/silent'", [worldNow.ws]);
+  const s = await worldNow.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
+  expect(s.incomplete_sources.items.map((r) => r.scope)).toEqual(["o/between", "o/cut", "o/failed", "o/short"]);
+  const by = (scope: string) => s.incomplete_sources.items.find((r) => r.scope === scope);
+  expect(by("o/short")).toMatchObject({ short: true, total: 10, fetched: 9, latest_finished: true, detail: null });
+  expect(by("o/cut")).toMatchObject({ short: true, total: 558, fetched: 540, latest_finished: false, detail: "the rate reserve ended this pass" });
+  expect(by("o/failed")).toMatchObject({ short: true, latest_error: "credentials were rejected" });
+}, 60_000);
+
+test("the settler pauses a failing routine with change_settings from what fleet_status names, and its loop reaches the settings tools", async () => {
+  const sw = await settingsWorld();
+  try {
+    const steward = await sw.agent("steward", true);
+    await sw.grantTools(steward, "core", ["change_settings", "change_authority"]);
+    await sw.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key) values ($1, $2, '{\"title\":\"r\"}', '0 * * * *', 'UTC', now() + interval '1 hour', 'm', 'm.flaky')", [sw.ws, steward]);
+    const s = await sw.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
+    const r = await sw.tx((x) => x.tx.query("select id::text as schedule from core.schedules where key = 'm.flaky'")).then((q) => String(q.rows[0].schedule));
+    const results: unknown[] = [];
+    sw.bodies.set(steward, async (ctx) => (results.push(await ctx.tool("pause", { connection: "core", tool: "change_settings", args: { changes: [{ subject: { kind: "schedule", schedule: r, field: "paused" }, value: true, base: 0 }] } })), {}));
+    const t = await sw.task(steward);
+    await sw.settled(t);
+    expect(results).toEqual([expect.objectContaining({ kind: "ok" })]);
+    expect((await sw.q("select paused from core.schedules where key = 'm.flaky'"))[0].paused).toBe(true);
+    const after = await sw.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
+    expect(after.paused_routines.items).toEqual([{ routine: "m.flaky", agent: "steward", schedule: r, paused_rev: 1 }]);
+    expect(s.paused_routines.items).toEqual([]);
+  } finally {
+    await sw.close();
+  }
+  // On the loop, a granted settings tool goes to the writes executor, not to the loop's own core tools.
+  expect(isLocalCore("change_settings")).toBe(false);
+  expect(isLocalCore("fleet_status")).toBe(true);
+}, 60_000);
+
+test("closing the settler's question task releases the asking task's wait", async () => {
+  l = await loopWorld();
+  const steward = await l.agent("steward", true);
+  const b = await l.agent("b");
+  const asking = await fromSchedule(l, b, "a routine run");
+  let got: unknown;
+  l.replyAs(b, { events: calls(call("q1", "core__ask", { question: "Which repo?" })) }, { events: answer("Carried on.") });
+  l.replyAs(steward, { events: answer("Looking.") });
+  const settle = await until("the question task", async () => (await l?.q("select id from core.tasks where assignee_agent_id = $1", [steward]))?.[0]?.id);
+  await l.settled(TaskId.parse(settle));
+  await l.tx((t) => close(t, TaskId.parse(settle), "cancelled", l?.owner ?? external));
+  await until("the asking task resumes", async () => (await l?.attempts(asking))?.[0]?.state === "done");
+  got = (await l.q("select status from core.tasks where id = $1", [asking]))[0].status;
+  expect(got).toBe("open");
+  expect(JSON.stringify(inputOf(l.bodies(b).at(-1)))).toContain("No answer came before the question expired");
+}, 30_000);
+
+test("the settler moves no task assigned to the owner, even one an agent filed, and pages the owner's stale tasks", async () => {
+  l = await loopWorld();
+  const steward = await l.agent("steward", true);
+  const b = await l.agent("b");
+  const owner = UserId.parse(z.object({ user: z.string() }).parse(l.owner).user);
+  const handed = await l.tx((t) => createTask(t, { title: "run the audit command", assignee: { user: owner }, by: { kind: "agent", agent: b, attempt: AttemptId.parse("x") }, authority: "owner" }));
+  const own = await l.tx((t) => createTask(t, { title: "my own errand", assignee: { user: owner }, by: l?.owner ?? external, authority: "owner" }));
+  await l.q("update core.tasks set updated_at = now() - interval '3 days' where id = any($1)", [[handed, own]]);
+  const [nh, no] = [await numberOf(l, handed), await numberOf(l, own)];
+  l.replyAs(steward, { events: calls(call("a1", "core__task_assign", { task: nh, to: "b" }), call("a2", "core__task_assign", { task: no, to: "b" })) }, { events: answer("Moved.") });
+  l.replyAs(b, { events: answer("On it.") });
+  const run = await l.task(steward, { title: "Fleet Ops: check" });
+  await l.settled(run);
+  expect(outputs(l.bodies(steward)[1])).toEqual([expect.stringContaining("not_yours"), expect.stringContaining("not_yours")]);
+  // The owner's stale tasks page by number: the first page's last number reads on.
+  const first = await l.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
+  expect(first.owner_stale.items.map((t) => t.number)).toEqual([nh, no]);
+  const next = await l.tx((x) => fleetStatus(x.tx, x.ws, new Date(), nh));
+  expect(next.owner_stale.items.map((t) => t.number)).toEqual([no]);
+}, 30_000);

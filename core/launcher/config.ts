@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { z } from "zod";
+import { parseMembers, parsePool } from "./appnet.ts";
 
 const Env = z.object({
   LAUNCHER_LISTEN: z.string().default("127.0.0.1:8201"),
@@ -21,6 +22,19 @@ const Env = z.object({
   LAUNCHER_NET_BRIDGE: z.string().min(1).default("ahq-core-boxes"),
   LAUNCHER_NET_SUBNET: z.string().min(1).default("10.231.10.0/24"),
   LAUNCHER_NET_GATEWAY: z.string().min(1).default("10.231.10.1"),
+  // The containers joined to every app network, as role=container in a fixed order (e.g. gate=<the gate>,postgres=<core
+  // Postgres>); an app reaches each by its role name. Unset: apps get a network of their own and nothing else.
+  LAUNCHER_APP_MEMBERS: z.string().optional(),
+  // Where app networks (/28 each) come from: disjoint from the computers network and Docker's own pools.
+  LAUNCHER_APP_POOL: z.string().default("10.232.0.0/16"),
+  // The install's computer image: the claude box runs it (the kernel never names it). Unset: no claude box.
+  LAUNCHER_CLAUDE_IMAGE: z.string().min(1).optional(),
+  // The claude box's run id (its container is aidenhq-sbx-<id>-g<n>); a test launcher names its own.
+  LAUNCHER_CLAUDE_RUN: z.string().regex(/^[a-z0-9_-]{1,64}$/).default("claude"),
+  // The release's CI runner image (core/modules/ci/runner): the runners run it (the kernel never names it). Unset: no runners.
+  LAUNCHER_CI_RUNNER_IMAGE: z.string().regex(/@sha256:[0-9a-f]{64}$/, "an image pinned by digest").optional(),
+  // The file the updater writes once the CI network's firewall rule is loaded this boot: no runner starts without it.
+  LAUNCHER_CI_FIREWALL: z.string().refine(isAbsolute, "an absolute path").optional(),
 });
 
 const addr = (v: string) => {
@@ -44,6 +58,11 @@ export function loadConfig(env: Record<string, string | undefined>) {
     key,
     kernelUrl: e.KERNEL_URL.replace(/\/$/, ""),
     runtime: e.SANDBOX_RUNTIME,
+    claudeImage: e.LAUNCHER_CLAUDE_IMAGE,
+    claudeRun: e.LAUNCHER_CLAUDE_RUN,
+    ciRunnerImage: e.LAUNCHER_CI_RUNNER_IMAGE,
+    ciFirewall: e.LAUNCHER_CI_FIREWALL,
+    apps: { members: parseMembers(e.LAUNCHER_APP_MEMBERS), pool: parsePool(e.LAUNCHER_APP_POOL) },
     network: { name: e.LAUNCHER_NETWORK, bridge: e.LAUNCHER_NET_BRIDGE, subnet: e.LAUNCHER_NET_SUBNET, gateway: e.LAUNCHER_NET_GATEWAY },
   };
 }

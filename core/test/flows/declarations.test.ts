@@ -1,9 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
-import { cpSync, mkdtempSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { AgentId, TaskId } from "../../src/kinds/index.ts";
-import { writeHome, type LoadedModule, type ModuleDirs, type Seed } from "../../src/modhost/index.ts";
+import { dirname, join } from "node:path";
+import { AgentId, AttemptId, TaskId } from "../../src/kinds/index.ts";
+import { type LoadedModule, type ModuleDirs } from "../../src/modhost/index.ts";
+import { append } from "../../src/events/index.ts";
+import { installCodeTools } from "../../src/sandbox/index.ts";
+import { subjectKey, type Subject } from "../../src/settings/index.ts";
 import { runAfterSetup } from "../../src/work/index.ts";
 import { fixtures, hostWorld, linux, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
@@ -22,7 +25,7 @@ function root(mods: Record<string, string>): string {
   for (const [name, from] of Object.entries(mods)) cpSync(from, join(dir, name), { recursive: true });
   return dir;
 }
-const world = (dirs: Partial<ModuleDirs>, o: { seed?: Seed } = {}) => hostWorld({ dirs: { official: root({}), ...dirs }, ...o });
+const world = (dirs: Partial<ModuleDirs>) => hostWorld({ dirs: { official: root({}), ...dirs } });
 const mod = (x: HostWorld, name: string): LoadedModule => x.host.registry.modules.get(name) ?? fail(`${name} did not load: ${x.host.registry.refused.get(name) ?? "absent"}`);
 // The clock offset that lands `hours` hourly slots after now, at half past, so a pass crosses exactly that many slots.
 // The clock offset that puts the core half an hour past the schedule's stored first slot, plus `later` hours: measured
@@ -88,20 +91,17 @@ test("a local module has every power an official one has", async () => {
   expect(after.schedules[0]).toMatchObject({ ...asOfficial.schedules[0], paused: true });
 }, 60_000);
 
-// A stand-in for phase 5's seedDefault: an owner-saved subject is kept, anything else is written.
-function ownerSaves() {
-  const saved = new Set<string>();
-  const key = (s: Parameters<Seed>[2]) => JSON.stringify(s);
-  const seed: Seed = async (tx, ws, s, value) => (saved.has(key(s)) ? "kept" : writeHome(tx, ws, s, value));
-  return { seed, save: (s: Parameters<Seed>[2]) => saved.add(key(s)) };
+// The owner's own save through settings, the way the Board makes it.
+async function ownerSave(x: HostWorld, subject: Subject, value: unknown) {
+  const rev = Number((await x.q("select rev from core.subject_revs where workspace_id = $1 and subject_key = $2", [x.ws, subjectKey(subject)]))[0]?.rev ?? 0);
+  const r = await x.core.settings.ownerSave(x.ws, x.ownerId, [{ subject, value, base: rev }], "board");
+  if ("kind" in r) throw new Error(r.why);
 }
 
 test("a reload never overwrites a save", async () => {
-  const owner = ownerSaves();
-  h = await world({ local: root({ kit, peer: join(decl, "peer") }) }, { seed: owner.seed });
+  h = await world({ local: root({ kit, peer: join(decl, "peer") }) });
   const kitBot = await agentId(h, "kit-bot");
-  owner.save({ kind: "agent", agent: kitBot, field: "models" });
-  await h.q("update core.agents set models = $1 where id = $2", [JSON.stringify({ openrouter: { model: "owner/pick", effort: "low" } }), kitBot]);
+  await ownerSave(h, { kind: "agent", agent: kitBot, field: "models" }, { openrouter: { model: "owner/pick", effort: "low" } });
   const m = mod(h, "kit");
   const peer = mod(h, "peer");
   const pick = { openrouter: { model: "manifest/new", effort: "high" } };
@@ -112,6 +112,29 @@ test("a reload never overwrites a save", async () => {
   const models = Object.fromEntries((await h.q("select key, models from core.agents where module is not null")).map((r) => [r.key, r.models]));
   expect(models["kit-bot"]).toEqual({ openrouter: { model: "owner/pick", effort: "low" } });
   expect(models["peer-bot"]).toEqual(pick);
+}, 60_000);
+
+test("an instance's title and description override survive a module republish, and reset restores the module's", async () => {
+  h = await world({ local: root({ kit }) });
+  const bot = await agentId(h, "kit-bot");
+  const m = mod(h, "kit");
+  const decl0 = m.manifest.agents?.["kit-bot"] ?? fail("no agent");
+  const text = async () => (await h?.q("select title, description from core.agents where id = $1", [bot]))?.[0];
+  const publish = async (title: string, description: string) => expect(await h?.host.publish({ ...m, manifest: { ...m.manifest, agents: { "kit-bot": { ...decl0, title, description } } } })).toEqual({ ok: true });
+  await publish("Module role", "Module routing text.");
+  expect(await text()).toEqual({ title: "Module role", description: "Module routing text." });
+  const save = (field: "title" | "description", value: unknown) => ownerSave(h as HostWorld, { kind: "agent", agent: bot, field }, value);
+  await save("description", "  Routes the instance's billing mail.  ");
+  await save("title", "Billing triager");
+  expect(await text()).toEqual({ title: "Billing triager", description: "Routes the instance's billing mail." });
+  // A new module revision with new text leaves the overrides alone.
+  await publish("Module role 2", "Module routing text 2.");
+  expect(await text()).toEqual({ title: "Billing triager", description: "Routes the instance's billing mail." });
+  // Refused: blank, several lines, too long.
+  for (const [field, value] of [["description", "two\nlines"], ["title", "x".repeat(201)], ["description", "x".repeat(1001)]] as const) await expect(save(field, value)).rejects.toThrow();
+  // Reset (a null save) restores the module's newest text.
+  for (const field of ["title", "description"] as const) await save(field, null);
+  expect(await text()).toEqual({ title: "Module role 2", description: "Module routing text 2." });
 }, 60_000);
 
 test("needs holds a routine until its connection connects, and after_connect runs once", async () => {
@@ -161,6 +184,7 @@ test("after_setup runs once when Get started finishes, and a third-party routine
 
 test("a recipe run is held to its uses on every route", async () => {
   h = await world({ local: root({ kit, peer: join(decl, "peer"), "kit-recipe": join(decl, "kit-recipe") }) });
+  const x = h;
   const [s] = await h.q("select task_template, needs from core.schedules where key = 'kit-recipe.kit-digest'");
   expect(s?.task_template.tools).toEqual(["core.task_create", "kit.kit_list", "web.search"]);
   expect(s?.needs).toEqual(["kit"]);
@@ -173,7 +197,8 @@ test("a recipe run is held to its uses on every route", async () => {
   let child: TaskId | undefined;
   let other: TaskId | undefined;
   h.bodies.set(bot, async (a) => {
-    if (a.task === other) return {};
+    // The kit's own daily routine is due on the same pass; only the recipe's digest (and what it files) is under test.
+    if (a.task === other || (await x.q("select 1 from core.tasks where id = $1 and title = 'Kit daily note'", [a.task])).length) return {};
     if (child === undefined) {
       results.list = await a.tool("list", { connection: "kit", tool: "kit_list", args: {} });
       results.digest = await note(a);
@@ -182,16 +207,17 @@ test("a recipe run is held to its uses on every route", async () => {
     } else results.child = await note(a);
     return { close: "done" };
   });
-  let otherRuns = 0;
+  // The peer may run more than once before the recipe pokes it; the run that carries the recipe's comment is the recipe's.
   h.bodies.set(peer, async (a) => {
-    results[`other${++otherRuns}`] = await note(a);
+    results[JSON.stringify(a.inputs).includes("look again") ? "other2" : "other1"] = await note(a);
     return {};
   });
-  other = await h.task(peer, { title: "other" });
-  await until("the other task's first run", async () => "other1" in results);
+  // The recipe agent asked for it, so its comment starts the peer's work.
+  other = await h.task(peer, { title: "other", by: { kind: "agent", agent: bot, attempt: AttemptId.parse("earlier") } });
+  await until("the other task's first run", async () => "other1" in results, 30_000);
   h.clock.offsetMs = await pastSlot(h, "kit-recipe.kit-digest");
   await h.core.pass();
-  await until("the digest, its child and the poked task ran", async () => "digest" in results && "child" in results && "other2" in results);
+  await until("the digest, its child and the poked task ran", async () => "digest" in results && "child" in results && "other2" in results, 30_000);
   const refused = { kind: "refused", code: "not_granted" };
   // Unscoped, the peer's call passes the grant check (no executor is wired here, so the write itself fails).
   expect(results.other1).not.toMatchObject(refused);
@@ -209,7 +235,7 @@ test("a recipe run is held to its uses on every route", async () => {
   await h.q("update core.tasks set status = 'open' where workspace_id = $1 and created_by->>'kind' = 'schedule'", [h.ws]);
   const { web_search: _web, ...plain } = recipe.manifest;
   expect(await h.host.publish({ ...recipe, manifest: { ...plain, uses: { kit: ["kit_list"] } } })).toEqual({ ok: true });
-  const open = await h.q("select tools from core.tasks where workspace_id = $1 and created_by->>'kind' = 'schedule'", [h.ws]);
+  const open = await h.q("select tools from core.tasks where workspace_id = $1 and created_by->>'kind' = 'schedule' and title = 'Kit digest'", [h.ws]);
   expect(open.map((t) => t.tools)).toEqual([["kit.kit_list"]]);
 }, 60_000);
 
@@ -221,6 +247,25 @@ test("a paused or unconnected routine files nothing", async () => {
   h.clock.offsetMs = await pastSlot(h, "kit.kit-daily");
   await h.core.pass();
   expect(await h.q("select 1 from core.tasks")).toHaveLength(0);
+}, 60_000);
+
+test("a routine in the install's timezone moves when the timezone changes", async () => {
+  h = await world({ local: root({ kit }) });
+  const x = h;
+  const m = mod(x, "kit");
+  const routine = m.manifest.routines?.["kit-daily"] ?? fail("no routine");
+  expect(await x.host.publish({ ...m, manifest: { ...m.manifest, routines: { "kit-daily": { ...routine, schedules: [{ schedule: "every day at 9:00", timezone: "${settings.timezone}" }] } } } })).toEqual({ ok: true });
+  const slot = async () => (await x.q("select tz, next_at from core.schedules where key = 'kit.kit-daily'"))[0];
+  const before = await slot();
+  expect(before?.tz).toBe("UTC");
+  const rev = Number((await x.q("select rev from core.subject_revs where subject_key = 'setting:timezone'"))[0]?.rev ?? 0);
+  const r = await x.core.settings.ownerSave(x.ws, x.ownerId, [{ subject: { kind: "setting", key: "timezone" }, value: "Asia/Tokyo", base: rev }], "board");
+  if ("kind" in r) throw new Error(r.why);
+  await until("the routine follows the timezone", async () => (await slot())?.tz === "Asia/Tokyo");
+  const after = await slot();
+  // 09:00 in Tokyo is 00:00 UTC, so the next slot moves by nine hours (modulo a day).
+  const diffH = ((new Date(String(before?.next_at)).getTime() - new Date(String(after?.next_at)).getTime()) / 3_600_000 + 48) % 24;
+  expect(diffH).toBe(9);
 }, 60_000);
 
 test("a contribution reaches only its point's module, and a bad one names its contributor", async () => {
@@ -251,14 +296,16 @@ test("a contribution reaches only its point's module, and a bad one names its co
 }, 60_000);
 
 test("a failed reload leaves the previous revision whole", async () => {
-  const owner = ownerSaves();
-  h = await world({ local: root({ kit, peer: join(decl, "peer") }) }, { seed: owner.seed });
+  h = await world({ local: root({ kit, peer: join(decl, "peer") }) });
   const m = mod(h, "kit");
   const before = await rows(h);
   // A new tool on a connection the peer owns: refused, and nothing of it is visible.
   const peerConn = mod(h, "peer").manifest.connections?.peer ?? fail("no peer connection");
   const clash = await h.host.publish({ ...m, manifest: { ...m.manifest, connections: { ...m.manifest.connections, peer: { ...peerConn, tools: { ...peerConn.tools, read: ["peer_read", "kit_extra"] } } } } });
   expect(clash).toEqual({ refused: "connection peer belongs to module peer" });
+  // The core's own coding connection is never a module's.
+  const code = await h.host.publish({ ...m, manifest: { ...m.manifest, connections: { ...m.manifest.connections, code: { ...peerConn, tools: { read: [], write: ["push_reviewed"], destructive: [] } } } } });
+  expect(code).toEqual({ refused: "connection code is the core's own" });
   // A late failure (an agent key the install owns) rolls back every row the revision had written.
   await h.q("insert into core.agents (workspace_id, key, name, model) values ($1, 'hand-made', 'Hand', 'role:default')", [h.ws]);
   const kitBot = m.manifest.agents?.["kit-bot"] ?? fail("no agent");
@@ -267,8 +314,7 @@ test("a failed reload leaves the previous revision whole", async () => {
   expect(await rows(h)).toEqual(before);
   // An owner-paused schedule that stays declared keeps its pause; a dropped routine's schedule goes.
   const [s] = await h.q("select id from core.schedules where key = 'kit.kit-daily'");
-  owner.save({ kind: "schedule", schedule: String(s?.id), field: "paused" });
-  await h.q("update core.schedules set paused = true where key = 'kit.kit-daily'");
+  await ownerSave(h, { kind: "schedule", schedule: String(s?.id), field: "paused" }, true);
   expect(await h.host.publish(m)).toEqual({ ok: true });
   expect((await h.q("select paused from core.schedules where key = 'kit.kit-daily'"))[0]?.paused).toBe(true);
   expect(await h.host.publish({ ...m, manifest: { ...m.manifest, routines: {} } })).toEqual({ ok: true });
@@ -276,22 +322,23 @@ test("a failed reload leaves the previous revision whole", async () => {
 }, 60_000);
 
 test("the untrusted ceiling holds after expansion", async () => {
-  h = await world({ local: root({ kit, peer: join(decl, "peer"), codehost: join(decl, "codehost") }) });
+  h = await world({ local: root({ kit, peer: join(decl, "peer") }) });
+  // The core's own coding tools, as a kernel with computers installs them.
+  const ws = h.ws;
+  await h.db.owner.tx((t) => installCodeTools(t, ws));
   const m = mod(h, "kit");
   const kitBot = m.manifest.agents?.["kit-bot"] ?? fail("no agent");
-  const wide = { ...m, manifest: { ...m.manifest, agents: { "kit-bot": { ...kitBot, connections: { kit: "write" as const, peer: "write" as const, code: ["status", "session", "push"] } } } } };
+  const wide = { ...m, manifest: { ...m.manifest, agents: { "kit-bot": { ...kitBot, connections: { kit: "write" as const, peer: "write" as const, code: ["code_session", "push"] } } } } };
   expect(await h.host.publish(wide)).toEqual({ ok: true });
-  expect(await grantsOf(h, "kit-bot")).toEqual(["code.push", "code.session", "code.status", "kit.kit_list", "kit.kit_note", "kit.kit_points", "peer.peer_points", "peer.peer_read", "peer.peer_write"]);
-  // As a third-party module: writes only on its own connection, reads elsewhere, never the code-host powers.
+  expect(await grantsOf(h, "kit-bot")).toEqual(["code.code_session", "code.push", "kit.kit_list", "kit.kit_note", "kit.kit_points", "peer.peer_points", "peer.peer_read", "peer.peer_write"]);
+  // As a third-party module: writes only on its own connection, reads elsewhere, never the coding tools.
   expect(await h.host.publish({ ...wide, tier: "third-party" })).toEqual({ ok: true });
-  expect(await grantsOf(h, "kit-bot")).toEqual(["code.status", "kit.kit_list", "kit.kit_note", "kit.kit_points", "peer.peer_points", "peer.peer_read"]);
+  expect(await grantsOf(h, "kit-bot")).toEqual(["kit.kit_list", "kit.kit_note", "kit.kit_points", "peer.peer_points", "peer.peer_read"]);
   // A grant the owner saved, on a tool the peer later makes a write, still stays under the ceiling.
-  const owner = ownerSaves();
   await h.close();
-  h = await world({ local: root({ kit, peer: join(decl, "peer") }) }, { seed: owner.seed });
+  h = await world({ local: root({ kit, peer: join(decl, "peer") }) });
   const bot = await agentId(h, "kit-bot");
-  owner.save({ kind: "grant", agent: bot, connection: "peer" });
-  await h.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'peer', 'peer_read')", [h.ws, bot]);
+  await ownerSave(h, { kind: "grant", agent: bot, connection: "peer" }, ["peer_read"]);
   const k = mod(h, "kit");
   const kb = k.manifest.agents?.["kit-bot"] ?? fail("no agent");
   expect(await h.host.publish({ ...k, tier: "third-party", manifest: { ...k.manifest, agents: { "kit-bot": { ...kb, connections: { kit: "write", peer: "read" } } } } })).toEqual({ ok: true });
@@ -311,3 +358,76 @@ test("a skill naming an unreachable tool refuses its agent", async () => {
   expect(r).toEqual({ refused: "agent kit-bot lists skill kit.kit-howto, which calls kit.kit_list: grant kit-bot that tool under connections, or drop the skill" });
   expect(await grantsOf(h, "kit-bot")).toEqual(["kit.kit_list", "kit.kit_note", "kit.kit_points"]);
 }, 60_000);
+
+test("a routine's event block is its agent's subscription, bound to its schedule and retracted with the routine", async () => {
+  const dir = root({ kit });
+  const file = join(dir, "kit", "manifest.yaml");
+  const events = `  kit-events:\n    title: Kit notes arrived\n    agent: kit-bot\n    description: Read the new notes.\n    event: { connection: kit, resource: "*", kind: note }\nprompts:\n`;
+  writeFileSync(file, readFileSync(file, "utf8").replace("prompts:\n", events));
+  h = await world({ local: dir });
+  const x = h;
+  const sched = (await x.q("select id from core.schedules where key = 'kit.kit-events'"))[0]?.id;
+  const [sub] = await x.q("select s.task_id, s.schedule_id, s.filter, a.key from core.subscriptions s join core.agents a on a.id = s.agent_id where s.routine = 'kit.kit-events'");
+  expect(sub).toEqual({ task_id: null, schedule_id: sched, filter: { connection: "kit", resource: "*", kind: ["note"] }, key: "kit-bot" });
+  const post = (id: string, kind: string) => x.tx((w) => append(w.tx, w.ws, { source: "kit", sourceId: id, kind, actor: { kind: "connector", connection: "kit", externalId: "u1", attestedOwner: false }, body: { id, kind, resource: "r1", connection: "kit" } }));
+  await post("n1", "note");
+  await post("o1", "other");
+  const task = await until("the standing task", async () => (await x.q("select task_id from core.subscriptions where routine = 'kit.kit-events'"))[0]?.task_id ?? undefined);
+  await until("the note's run", async () => (await x.q("select 1 from core.attempts where task_id = $1", [task])).length === 1);
+  expect((await x.q("select body from core.inputs where task_id = $1 and key like 'event:%'", [task])).map((r) => r.body.body.id)).toEqual(["n1"]);
+  // A republish keeps the subscription and its standing task.
+  const m = mod(x, "kit");
+  expect(await x.host.publish(m)).toEqual({ ok: true });
+  expect((await x.q("select task_id from core.subscriptions where routine = 'kit.kit-events'"))[0]?.task_id).toBe(task);
+  // A revision without the routine keeps no subscription.
+  const { "kit-events": _gone, ...routines } = m.manifest.routines ?? {};
+  expect(await x.host.publish({ ...m, manifest: { ...m.manifest, routines } })).toEqual({ ok: true });
+  expect(await x.q("select 1 from core.subscriptions where routine = 'kit.kit-events'")).toEqual([]);
+}, 60_000);
+
+test("a subscribes block that stops parsing keeps its subscriptions and their checkpoints, loudly", async () => {
+  const dir = root({ kit });
+  const file = join(dir, "kit", "manifest.yaml");
+  const original = readFileSync(file, "utf8");
+  writeFileSync(file, `${original}subscribes:\n  kit: { handler: on_note, filter: { resource: "*", kind: [note] } }\n  core: { handler: on_task, filter: { resource: "*", kind: [task.done] } }\n`);
+  h = await world({ local: dir });
+  const x = h;
+  const rows = () => x.q("select id, handler, filter, position, state from core.subscriptions where module = 'kit' order by handler");
+  await x.q("update core.subscriptions set position = 42 where module = 'kit'");
+  const before = await rows();
+  expect(before.map((r) => [r.handler, r.filter])).toEqual([
+    ["on_note", { connection: "kit", resource: "*", kind: ["note"] }],
+    ["on_task", { connection: "core", resource: "*", kind: ["task.done"] }],
+  ]);
+  // The next start reads a block with one entry that no longer parses (a filter value of the wrong type) beside a
+  // changed valid one: the whole block is left as it was.
+  writeFileSync(file, `${original}subscribes:\n  kit: { handler: on_note, filter: { resource: 5 } }\n  core: { handler: on_task, filter: { resource: "*", kind: [task.created] } }\n`);
+  const logged: string[] = [];
+  const error = console.error;
+  console.error = (...a: unknown[]) => void logged.push(a.map(String).join(" "));
+  const second = await x.restart().finally(() => (console.error = error));
+  try {
+    expect(await rows()).toEqual(before);
+    expect(logged.some((l) => l.includes("module kit's subscribes block does not parse"))).toBe(true);
+  } finally {
+    await second.close();
+  }
+}, 60_000);
+
+test("a local module's agent_skills reach another module's agent, and go when the module no longer lists them", async () => {
+  const lib = mkdtempSync(join(tmpdir(), "ahq-lib-"));
+  const write = (rel: string, text: string) => {
+    mkdirSync(dirname(join(lib, "library", rel)), { recursive: true });
+    writeFileSync(join(lib, "library", rel), text);
+  };
+  const manifest = (listed: boolean) => `protocol: 2\nname: library\ntitle: Library\ndescription: The agents' own skills.\n${listed ? "agent_skills:\n  kit-bot: [library.owner-taste]\n" : ""}`;
+  write("manifest.yaml", manifest(true));
+  write("skills/owner-taste/SKILL.md", "---\nname: owner-taste\ndescription: What the owner likes.\n---\nPrefer calm colours.\n");
+  h = await hostWorld({ dirs: { official: root({ kit }), local: lib } });
+  expect((await h.q("select skills from core.agents where key = 'kit-bot'"))[0]?.skills).toEqual(["kit.kit-howto", "library.owner-taste"]);
+  // The library drops the entry: the agent's list is its module's own again.
+  write("manifest.yaml", manifest(false));
+  const m = h.host.registry.modules.get("library") ?? fail("library did not load");
+  expect(await h.host.publish({ ...m, manifest: { ...m.manifest, agent_skills: undefined } })).toEqual({ ok: true });
+  expect((await h.q("select skills from core.agents where key = 'kit-bot'"))[0]?.skills).toEqual(["kit.kit-howto"]);
+}, 120_000);

@@ -25,13 +25,21 @@ export type Kind = "health" | "identity" | "render" | "agent";
 /**
  * `verdict` carries what the probe concluded, in a field rather than in the wording of `what`: `open` served a request
  * without a valid identity, `errored` answered every counted request with an error (404/5xx) so nothing shows it checks
- * identity, `unconfirmed` could not be probed at all (a timeout, no answer: a platform fault that proves nothing).
+ * identity, `unconfirmed` could not be probed at all (a timeout, no answer: a platform fault that proves nothing), and
+ * `fault` is a probe the platform itself couldn't run (Docker unreachable, a one-shot helper that didn't start): it says
+ * nothing about the app, so it is never hard and never a pass.
  */
-export interface Finding { hard: boolean; what: string; untrusted_page_text?: string; verdict?: "open" | "errored" | "unconfirmed" }
+export interface Finding { hard: boolean; what: string; untrusted_page_text?: string; verdict?: "open" | "errored" | "unconfirmed" | "fault" }
 /** `probe_ms` and `live`: app_check's own health probe (deploy.ts check) and how long it took; a deploy's health result has neither. */
 export interface ProbeResult {
   probe: Kind; path: string; ok: boolean; findings: Finding[]; probe_ms?: number; live?: boolean;
+  /** The platform couldn't run this probe at all (Docker unreachable, a one-shot helper that didn't start): it proves nothing
+   * about the app, so it is never a hard finding and never a health reading. */
+  fault?: string;
 }
+
+/** A probe the platform itself couldn't run (platform.ts identityCheck): the app is not at fault and nothing is proven. */
+export class PlatformFault extends Error {}
 export interface Declared { render?: string[]; agent?: string[] }
 
 export const MAX_PAGES = 5;
@@ -373,12 +381,14 @@ function strongestRaw(seen: (PortAnswers["raw"] | undefined)[]): PortAnswers["ra
  * as: a process's /proc/<pid>/fd is readable by its own uid, so no ptrace or DAC capability is needed (DAC_READ_SEARCH
  * would re-open open_by_handle_at, a container-escape primitive). A process no scan could read fails the gate.
  */
-export function identityProbeArgs(image: string, id: string, uid: number): string[] {
-  return ["run", "--rm", "-i", "--pull", "never", "--user", `${uid}:${uid}`, "--network", `container:${id}`, "--pid", `container:${id}`, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "128m", image, "node", "-e", IDENTITY_SCRIPT];
+export function identityProbeArgs(image: string, id: string, uid: number, input?: string): string[] {
+  const mount = input ? ["--mount", `type=bind,source=${input},target=${input},readonly`] : [];
+  return ["run", "--rm", ...mount, "--pull", "never", "--user", `${uid}:${uid}`, "--network", `container:${id}`, "--pid", `container:${id}`, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "128m", image, "node", "-e", IDENTITY_SCRIPT, ...(input ? [input] : [])];
 }
 
 export const probeResult = (probe: Kind, path: string, findings: Finding[]): ProbeResult => ({ probe, path, ok: !findings.some((f) => f.hard), findings: findings.slice(0, 10) });
-export const failed = (rs: ProbeResult[]) => rs.filter((r) => !r.ok);
+/** The probes that failed. A `fault` (`ok:false` so a caller can't read it as a pass) is the platform's, not a failure. */
+export const failed = (rs: ProbeResult[]) => rs.filter((r) => !r.ok && !r.fault);
 
 /** Generated text only (no page samples): for deploy records, incidents and the webhook. */
 export function summary(rs: ProbeResult[]): string {

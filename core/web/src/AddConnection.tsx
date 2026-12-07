@@ -1,45 +1,55 @@
-// Settings > Connections > Add connection (#/settings/connections/add): one screen to connect any MCP server or plain web API.
+// Connections > Add connection (#/connections/add): one screen to connect any MCP server or plain web API.
 // What it is, how it signs in, Test, which tools are on and how each is treated, who uses it, Save. Aiden's chat link opens it
-// prefilled (name, kind, url, header, guide); a secret never rides in a link. Docs: docs/design/connections-simple.md.
-import { useEffect, useState } from "react";
-import { SignInRequired, api } from "./api";
-import { ToolsEditor, WhoUses, defaultGrants, type ToolRow } from "./ListedParts";
-import type { AgentChoice, DraftAuth, Grants, ListedConnection, SaveBody, ToolClass } from "./legacy/listed-connections";
+// prefilled (name, kind, url, header, guide); a secret never rides in a link, and one typed here goes to the kernel in the
+// request body of Test or Save, then leaves this page's state. Docs: docs/design/connections-simple.md.
+import { useEffect, useRef, useState } from "react";
+import { HttpStatusError, SignInRequired, type C, type In } from "./kernel";
+import { agentsApi } from "./kernel-agents";
+import { connectionsApi } from "./kernel-connections";
+import { addedApi, saveGrants, type AgentChoice, type Grants, type ToolClass } from "./kernel-added";
+import { ToolsEditor, WhoUses, type ToolRow } from "./ListedParts";
 import { Banner, Button, Disclosure, Field, Input, Segmented, Switch } from "./ui";
 import { Page } from "./settings-ui";
 import "./listed-connections.css";
 
 const NAME = /^[a-z][a-z0-9_]{1,30}$/;
+/** The kernel's own limits (core/src/board/contract.ts): a draft past one is held back here, never cut. */
+const HEADER = /^[A-Za-z][A-Za-z0-9-]{0,63}$/;
+const TEST_PATH = /^\/\S{0,500}$/;
+const URL_MAX = 500;
+const SECRET_MAX = 4096;
 type Kind = "mcp" | "http";
 type Mode = "oauth" | "header" | "none";
+type DraftAuth = In<typeof C.AddedTry>["auth"];
+const message = (e: unknown) => (e instanceof HttpStatusError ? e.body.why : e instanceof Error ? e.message : String(e));
 
 /** The one-line "what it's for" and the pasted docs are one guide: the first line is the purpose. */
 export const guideOf = (purpose: string, docs: string) => [purpose.trim(), docs.trim()].filter(Boolean).join("\n\n");
 
-/** The tools an HTTP connection serves: one read and one write, by method (the kernel's classes decide the rest). */
-const HTTP_TOOLS = [{ name: "get", class: "read" as ToolClass, on: true }, { name: "request", class: "write" as ToolClass, on: true }];
+/** The tools an HTTP connection serves, as the kernel classes them: `get` reads, `request` (any other method) is reviewed. */
+const HTTP_TOOLS = [{ name: "get", class: "read" as ToolClass, on: true }, { name: "request", class: "destructive" as ToolClass, on: true }];
 /** The kernel's guide limit (listed-connections.ts parseDef): longer docs are refused, never dropped. */
 const GUIDE_MAX = 20_000;
 
-/** What the sign-in section of a draft sends: a value only when one was typed (never a stored one back). */
-export function authOf(mode: Mode, f: { header: string; value: string; clientId: string; clientSecret: string }): DraftAuth {
-  if (mode === "header") return { mode, header: f.header.trim() || "Authorization", ...(f.value ? { value: f.value } : {}) };
-  if (mode === "oauth") return { mode, ...(f.clientId.trim() ? { client_id: f.clientId.trim() } : {}), ...(f.clientSecret ? { client_secret: f.clientSecret } : {}) };
+/** What the sign-in section of a draft names: the mode, the header, and whether the owner brings an OAuth client. Never a secret. */
+export function authOf(mode: Mode, f: { header: string; clientId: string }): DraftAuth {
+  if (mode === "header") return { mode, header: f.header.trim() || "Authorization" };
+  if (mode === "oauth") return { mode, ...(f.clientId.trim() ? { client: true } : {}) };
   return { mode };
 }
 
 const hasWrites = (tools: { class: ToolClass; on: boolean }[]) => tools.some((t) => t.on && t.class === "write");
 
-/** Whether "Reads and reviewed writes" is offered: an HTTP API always; an MCP server only once its confirmed tools include a
- * write. An unconfirmed list (`null` in the Add form, `[]` in a saved dialog before sign-in or Refresh) keeps the choice. */
-export const canWriteGrants = (kind: Kind, tools: { class: ToolClass; on: boolean }[] | null) => kind === "http" || tools === null || tools.length === 0 || hasWrites(tools);
+/** Whether "Reads and writes" is offered: an MCP server only once its confirmed tools include a write (an HTTP API has none:
+ * its request tool is granted by name). An unconfirmed list (`null` in the Add form, `[]` in a saved dialog before sign-in or Refresh) keeps the choice. */
+export const canWriteGrants = (kind: Kind, tools: { class: ToolClass; on: boolean }[] | null) => kind !== "http" && (tools === null || tools.length === 0 || hasWrites(tools));
 
 /** Destructive tools an agent may run by name must still exist and be on and destructive. */
 export function cleanGrants(grants: Grants, tools: { name: string; class: ToolClass; on: boolean }[], kind: "mcp" | "http"): Grants {
   const live = new Set(tools.filter((t) => t.on && t.class === "destructive").map((t) => t.name));
-  // A confirmed MCP tool list with no write tool on has nothing to review: "reads and reviewed writes" saves as plain reads.
-  // An HTTP API always has its request tool, and an unconfirmed list (an OAuth server before sign-in) keeps the choice.
-  const writes = kind === "http" || tools.length === 0 || hasWrites(tools);
+  // A confirmed MCP tool list with no write tool on has nothing to write: "reads and writes" saves as plain reads. An HTTP
+  // API's request tool is destructive, so it is granted by name, never by the write choice.
+  const writes = canWriteGrants(kind, tools);
   return Object.fromEntries(Object.entries(grants).map(([id, g]) => {
     const d = (g.destructive ?? []).filter((n) => live.has(n));
     return [id, { access: g.access === "write" && !writes ? "read" as const : g.access, ...(d.length ? { destructive: d } : {}) }] as const;
@@ -48,8 +58,7 @@ export function cleanGrants(grants: Grants, tools: { name: string; class: ToolCl
 
 export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill: URLSearchParams; onDone: (name: string, signIn: boolean) => void; onCancel: () => void; onSignIn: () => void }) {
   const [agents, setAgents] = useState<AgentChoice[]>([]);
-  const [taken, setTaken] = useState<ListedConnection[]>([]);
-  const [ready, setReady] = useState(true);
+  const [taken, setTaken] = useState<string[]>([]);
   const [name, setName] = useState((prefill.get("name") ?? "").toLowerCase());
   const [kind, setKind] = useState<Kind>(prefill.get("kind") === "http" ? "http" : "mcp");
   const [url, setUrl] = useState(prefill.get("url") ?? "");
@@ -64,89 +73,124 @@ export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill
   const [docs, setDocs] = useState(prefill.get("guide") ?? "");
   const [reviewAll, setReviewAll] = useState(false);
   const [tools, setTools] = useState<ToolRow[] | null>(null);
-  const [grants, setGrants] = useState<Grants | null>(null);
+  const [grants, setGrants] = useState<Grants>({});
   const [note, setNote] = useState<{ ok: boolean; text: string; sample?: string; signin?: boolean } | null>(null);
   // Where the shown tools were tested (kind and address): classes from one address don't carry over to another.
   const [testedAt, setTestedAt] = useState("");
+  // What the last successful MCP test was for (address, kind, sign-in and key): a changed credential needs a fresh test.
+  const [testedFor, setTestedFor] = useState("");
   const [busy, setBusy] = useState<"" | "test" | "save">("");
   const [problem, setProblem] = useState("");
+  // The connection is saved but its grants were not: the form is done, and only a way out remains.
+  const [saved, setSaved] = useState(false);
 
   useEffect(() => {
-    api.listedConnections().then(
-      (d) => {
-        setAgents(d.agents);
-        setTaken(d.connections);
-        setReady(d.ready);
-        setGrants((g) => g ?? defaultGrants(d.agents));
+    Promise.all([agentsApi.read(), connectionsApi.list()]).then(
+      ([a, c]) => {
+        setAgents(a.roster.map((r) => ({ id: r.id, name: r.name, ...(r.teammate?.job ? { job: r.teammate.job } : {}) })));
+        setTaken([...c.tiles, ...c.added].map((t) => t.name));
       },
-      (e) => (e instanceof SignInRequired ? onSignIn() : setProblem((e as Error).message)),
+      (e) => (e instanceof SignInRequired ? onSignIn() : setProblem(message(e))),
     );
   }, []);
 
-  const clash = taken.some((c) => c.name === name);
+  const clash = taken.includes(name);
   const nameError = name && !NAME.test(name) ? "Use 2 to 31 lower-case letters, digits and underscores, starting with a letter." : clash ? "A connection with that name exists." : null;
-  const urlOk = /^https?:\/\/[^\s/]+/.test(url.trim());
+  const urlOk = /^https?:\/\/[^\s/]+/.test(url.trim()) && url.trim().length <= URL_MAX;
+  const headerOk = mode !== "header" || HEADER.test(header.trim() || "Authorization");
+  const keyOk = value.length <= SECRET_MAX && clientSecret.length <= SECRET_MAX && clientId.length <= 200;
+  const pathOk = kind !== "http" || TEST_PATH.test(testPath.trim());
   // The docs are one field: over the kernel's limit the save is refused (a silently dropped guide is worse than a refusal).
   const docsOk = kind !== "http" || guideOf(purpose, docs).length <= GUIDE_MAX;
-  const secretOk = mode !== "header" || value.length > 0;
-  const draft = { name, kind, url: url.trim(), auth: authOf(mode, { header, value, clientId, clientSecret }) };
-  const canTest = NAME.test(name) && !clash && urlOk && secretOk && !busy && (kind === "mcp" || testPath.trim().length > 0);
+  const secretOk = (mode !== "header" || (value.length > 0 && headerOk)) && keyOk;
+  const draft = { kind, url: url.trim(), auth: authOf(mode, { header, clientId }), ...(mode === "header" && value ? { value } : {}) };
+  // What a test answered for: an answer for a draft that has changed since is dropped, never shown or kept as tools.
+  const asked = JSON.stringify([kind, draft.url, draft.auth, value, testPath]);
+  const current = useRef(asked);
+  current.current = asked;
+  const canTest = NAME.test(name) && !clash && urlOk && secretOk && !busy && (kind === "mcp" || pathOk);
   // OAuth saves first, then Connect, and the tools come after: nothing to confirm yet.
   const needsTools = kind === "mcp" && mode !== "oauth";
-  const canSave = NAME.test(name) && !clash && urlOk && secretOk && docsOk && !busy && ready && (!needsTools || (tools !== null && tools.some((t) => t.on))) && (kind === "mcp" || purpose.trim().length > 0);
+  const canSave = NAME.test(name) && !clash && urlOk && secretOk && docsOk && !busy && !saved && (kind === "mcp" || pathOk) && (!needsTools || (tools !== null && testedFor === asked && tools.some((t) => t.on))) && (kind === "mcp" || purpose.trim().length > 0);
 
   const test = () => {
     setBusy("test");
     setNote(null);
     setProblem("");
-    api.testConnection({ ...draft, ...(kind === "http" ? { test_path: testPath.trim() } : {}) }).then(
+    const mine = asked;
+    addedApi.try({ ...draft, ...(kind === "http" ? { testPath: testPath.trim() } : {}) }).then(
       (r) => {
+        if (current.current !== mine) return;
+        if (!r.ok) return setNote({ ok: false, text: r.error });
         if (r.signin) return setNote({ ok: true, signin: true, text: "This service asks you to sign in first. Save it, press Connect, and its tools appear for you to confirm." });
-        // A vendor's status and body stay readable on a failure: an expired key (401) reads differently from an unreachable host.
-        if (!r.ok) return setNote({ ok: false, text: r.error ?? (r.status ? `It answered with status ${r.status}.` : "It didn't answer."), ...(r.sample ? { sample: r.sample } : {}) });
         if (kind === "mcp") {
           const found = r.tools ?? [];
-          // A re-test of the same address keeps the choices already made on a tool of the same name; a different address (or
-          // one that sent no schemas to compare) starts each tool at its proposed class, so staging's classes never save for production.
+          // A re-test of the same address keeps the choices already made on a tool of the same name; a different address
+          // starts each tool at its proposed class, so staging's classes never save for production.
           const here = `${kind} ${draft.url}`;
           const keep = testedAt === here;
+          // The owner's switches stay only on a tool the server describes as before; a changed one is proposed afresh.
           setTools(found.map((t) => {
-            const was = keep ? tools?.find((x) => x.name === t.name) : undefined;
-            // The schema goes in the row, so the next test compares real schemas: an unchanged tool keeps the owner's switches.
-            const same = Boolean(was) && JSON.stringify(t.inputSchema ?? { type: "object" }) === JSON.stringify(was!.inputSchema ?? { type: "object" });
-            return { name: t.name, description: t.description, class: t.proposed, on: true, inputSchema: t.inputSchema, ...(was && same ? was : {}) };
+            const seen = `${t.proposed}\n${t.description}`;
+            const was = keep ? tools?.find((x) => x.name === t.name && x.seen === seen) : undefined;
+            return { name: t.name, description: t.description, class: was?.class ?? t.proposed, on: was?.on ?? true, seen };
           }));
           setTestedAt(here);
+          setTestedFor(mine);
           setNote({ ok: true, text: found.length ? `It works: ${found.length} tool${found.length === 1 ? "" : "s"} found.` : "It answered, but lists no tools." });
-        } else setNote({ ok: true, text: `It answered with status ${r.status ?? "OK"}.`, sample: r.sample });
+        } else setNote({ ok: true, text: "It answered.", ...(r.sample ? { sample: r.sample } : {}) });
       },
-      (e) => (e instanceof SignInRequired ? onSignIn() : setNote({ ok: false, text: (e as Error).message })),
+      (e) => (e instanceof SignInRequired ? onSignIn() : current.current === mine && setNote({ ok: false, text: message(e) })),
     ).finally(() => setBusy(""));
   };
 
-  const save = () => {
+  // Saves the connection, then who uses it (its tools exist only once it is saved). A key typed here leaves this page's state
+  // as soon as the kernel has it.
+  const save = async () => {
     setBusy("save");
     setProblem("");
     const list = kind === "http" ? HTTP_TOOLS : (tools ?? []).map(({ name: n, class: c, on }) => ({ name: n, class: c, on }));
-    const body: SaveBody = {
-      ...draft,
-      tools: list,
-      grants: cleanGrants(grants ?? {}, list, kind),
-      ...(kind === "http" ? { guide: guideOf(purpose, docs), review_all: reviewAll } : {}),
-    };
-    api.saveConnection(body).then(
-      () => onDone(name, mode === "oauth"),
-      (e) => (e instanceof SignInRequired ? onSignIn() : setProblem((e as Error).message)),
-    ).finally(() => setBusy(""));
+    try {
+      await addedApi.save({
+        name,
+        kind,
+        url: draft.url,
+        auth: draft.auth,
+        tools: list,
+        ...(kind === "http" ? { guide: guideOf(purpose, docs), reviewAll, testPath: testPath.trim() } : {}),
+        ...(mode === "header" ? { value } : {}),
+        ...(mode === "oauth" && clientId.trim() ? { clientId: clientId.trim(), ...(clientSecret ? { clientSecret } : {}) } : {}),
+      });
+      setValue("");
+      setClientSecret("");
+    } catch (e) {
+      if (e instanceof SignInRequired) onSignIn();
+      else setProblem(message(e));
+      setBusy("");
+      return;
+    }
+    // The connection is in: a failure here leaves it saved, so the owner is sent on with the grants to set from its page.
+    const picked = needsTools || kind === "http" ? cleanGrants(grants, list, kind) : {};
+    try {
+      await saveGrants(name, picked);
+      onDone(name, mode === "oauth");
+    } catch (e) {
+      if (e instanceof SignInRequired) onSignIn();
+      else {
+        setProblem(`${name} is saved, but who uses it wasn't: ${message(e)}. Open it in Connections to choose.`);
+        setSaved(true);
+      }
+    } finally {
+      setBusy("");
+    }
   };
 
-  const why = canSave || busy ? "" : !NAME.test(name) || clash ? "Give it a name first." : !urlOk ? "Add its address first." : !secretOk ? "Add the key or token, or choose another sign-in." : !docsOk ? `The docs are over ${GUIDE_MAX.toLocaleString("en-US")} characters: shorten them.` : needsTools && tools === null ? "Test it first so there are tools to choose from." : needsTools && !tools?.some((t) => t.on) ? "Switch on at least one tool." : kind === "http" && !purpose.trim() ? "Say in one line what it's for." : !ready ? "The kernel isn't ready yet." : "";
-  const destructive = (tools ?? []).filter((t) => t.on && t.class === "destructive").map((t) => t.name);
+  const why = canSave || busy ? "" : !NAME.test(name) || clash ? "Give it a name first." : !urlOk ? "Add its address first." : !secretOk ? "Add the key or token, or choose another sign-in." : !docsOk ? `The docs are over ${GUIDE_MAX.toLocaleString("en-US")} characters: shorten them.` : needsTools && (tools === null || testedFor !== asked) ? "Test it first so there are tools to choose from." : needsTools && !tools?.some((t) => t.on) ? "Switch on at least one tool." : kind === "http" && !purpose.trim() ? "Say in one line what it's for." : !pathOk ? "Give the path to call, starting with /." : "";
+  const destructive = kind === "http" ? [HTTP_TOOLS[1]!.name] : (tools ?? []).filter((t) => t.on && t.class === "destructive").map((t) => t.name);
   return (
     <Page title="Add connection" sub="Connect any MCP server or web API. Agents get its tools on their next job.">
       <div className="lc-form">
-        {!ready && <Banner tone="warn">The kernel isn't ready to keep connections yet. You can fill this in, but saving waits.</Banner>}
-        {problem && <Banner tone="danger">{problem}</Banner>}
+                {problem && <Banner tone="danger">{problem}</Banner>}
 
         <section className="lc-step">
           <h2>What it is</h2>
@@ -166,19 +210,19 @@ export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill
 
         <section className="lc-step">
           <h2>How it signs in</h2>
-          <Segmented label="Sign-in" value={mode} onChange={(m) => { setMode(m); setNote(null); }} options={kind === "http" ? [["header", "Key or token"], ["none", "None"]] : [["oauth", "Sign in with the service"], ["header", "Key or token"], ["none", "None"]]} />
+          <Segmented label="Sign-in" value={mode} onChange={(m) => { setMode(m); setNote(null); setValue(""); setClientSecret(""); }} options={kind === "http" ? [["header", "Key or token"], ["none", "None"]] : [["oauth", "Sign in with the service"], ["header", "Key or token"], ["none", "None"]]} />
           {mode === "oauth" && (
             <Disclosure summary="Bring your own client (only if the service asks for one)">
               <div className="lc-grid">
                 <Field label="Client ID">{(id) => <Input id={id} value={clientId} autoComplete="off" spellCheck={false} onChange={(e) => setClientId(e.target.value)} />}</Field>
-                <Field label="Client secret" help="Kept in the vault; never shown again.">{(id) => <Input id={id} type="password" value={clientSecret} autoComplete="off" onChange={(e) => setClientSecret(e.target.value)} />}</Field>
+                <Field label="Client secret" help="Kept in the vault; never shown again.">{(id) => <Input id={id} type="password" value={clientSecret} autoComplete="off" spellCheck={false} maxLength={SECRET_MAX} onChange={(e) => setClientSecret(e.target.value)} />}</Field>
               </div>
             </Disclosure>
           )}
           {mode === "header" && (
             <div className="lc-grid">
-              <Field label="Header name" help="Usually Authorization.">{(id) => <Input id={id} value={header} spellCheck={false} onChange={(e) => setHeader(e.target.value)} />}</Field>
-              <Field label="Value" help="Include a word like Bearer if the service wants one. Kept in the vault; never shown again.">{(id, d) => <Input id={id} aria-describedby={d} type="password" value={value} autoComplete="off" onChange={(e) => setValue(e.target.value)} />}</Field>
+              <Field label="Header name" help="Usually Authorization." error={headerOk ? null : "Letters, digits and hyphens, starting with a letter."}>{(id) => <Input id={id} value={header} spellCheck={false} maxLength={64} onChange={(e) => setHeader(e.target.value)} aria-invalid={!headerOk} />}</Field>
+              <Field label="Value" help="Include a word like Bearer if the service wants one. Kept in the vault; never shown again.">{(id, d) => <Input id={id} aria-describedby={d} type="password" value={value} autoComplete="off" spellCheck={false} maxLength={SECRET_MAX} onChange={(e) => setValue(e.target.value)} />}</Field>
             </div>
           )}
         </section>
@@ -201,7 +245,7 @@ export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill
         {kind === "mcp" && tools && (
           <section className="lc-step">
             <h2>Tools</h2>
-            <p className="lc-muted">Each tool's proposed treatment comes from what the server says about it. Reads run freely; writes are reviewed first; destructive tools reach only agents you name below.</p>
+            <p className="lc-muted">Each tool's proposed treatment comes from what the server says about it. Reads and writes run freely; destructive tools are reviewed first and reach only the agents you name below.</p>
             <ToolsEditor tools={tools} onChange={setTools} />
           </section>
         )}
@@ -222,12 +266,16 @@ export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill
 
         <section className="lc-step">
           <h2>Who uses it</h2>
-          {grants && <WhoUses agents={agents} grants={grants} onChange={setGrants} destructive={destructive} canWrite={canWriteGrants(kind, tools)} />}
+          {needsTools || kind === "http" ? (
+            <WhoUses agents={agents} grants={grants} onChange={(g) => setGrants(kind === "http" && reviewAll ? Object.fromEntries(Object.entries(g).map(([id, x]) => [id, grants[id] ? x : { ...x, destructive: [HTTP_TOOLS[1]!.name] }])) : g)} destructive={destructive} canWrite={canWriteGrants(kind, tools)} />
+          ) : (
+            <p className="lc-muted">Its tools appear once you have signed in. Then choose who uses it from its page in Connections.</p>
+          )}
         </section>
 
         <div className="lc-actions">
-          <Button variant="primary" onClick={save} disabled={!canSave}>{busy === "save" ? "Saving…" : "Save"}</Button>
-          <Button variant="quiet" onClick={onCancel}>Cancel</Button>
+          <Button variant="primary" onClick={() => void save()} disabled={!canSave}>{busy === "save" ? "Saving…" : "Save"}</Button>
+          <Button variant="quiet" onClick={saved ? () => onDone(name, mode === "oauth") : onCancel}>{saved ? "Done" : "Cancel"}</Button>
           {why && <span className="lc-muted">{why}</span>}
         </div>
       </div>

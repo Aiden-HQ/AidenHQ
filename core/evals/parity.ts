@@ -30,11 +30,11 @@ const WORKLOADS: ParityWorkload[] = [
   { name: "intake", eval: "intake" },
   { name: "aiden", eval: "aiden" },
   { name: "coding", unavailable: "the phase 6 coding harness is not on main" },
-  { name: "review", unavailable: "the new-core review module is not on main" },
+  { name: "review", unavailable: "no recorded review runs yet: phase 8 captures them" },
 ];
 
 type WorkloadResult =
-  | { verdict: "pass" | "fail" | "insufficient"; failed: string[]; coverage: { eligible: number; covered: number; rate: number }; calls_per_case: number; usd_per_case: number; baseline_usd_per_case: number; model: string; effort: string; days: number }
+  | { verdict: "pass" | "fail" | "insufficient"; failed: string[]; coverage: { eligible: number; covered: number; rate: number; rate_strict: number }; calls_per_case: number; usd_per_case: number; baseline_usd_per_case: number; model: string; effort: string; days: number }
   | { verdict: "unavailable" | "error"; why: string };
 type ParityReport = { release: string; manifest_sha256: string; frozen_at: string; window: Window; workloads: Record<string, WorkloadResult> };
 
@@ -74,7 +74,7 @@ function resultOf(r: Report): WorkloadResult {
   return {
     verdict: r.score.verdict,
     failed: r.score.failed,
-    coverage: { eligible: r.coverage.eligible, covered: r.coverage.covered, rate: r.coverage.rate },
+    coverage: { eligible: r.coverage.eligible, covered: r.coverage.covered, rate: r.coverage.rate, rate_strict: r.coverage.rate_strict },
     calls_per_case: r.cost.calls_per_case,
     usd_per_case: r.cost.usd_per_case,
     baseline_usd_per_case: r.baseline.usd_per_case,

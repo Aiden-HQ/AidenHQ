@@ -1,9 +1,11 @@
 import { z } from "zod";
 import { WorkspaceId } from "../kinds/index.ts";
+import { validZone } from "../schedule/index.ts";
 import type { Limits } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { Catalog, ModuleFacts } from "./catalog.ts";
 import { AUTONOMY, whenActive, type Autonomy } from "./decide.ts";
+import { CORE_CONNECTION } from "./executor.ts";
 
 /**
  * Every workspace's setting values, held in memory for kernel readers that may lag a moment (the signature template,
@@ -106,15 +108,6 @@ export async function limitsIn(tx: Tx, ws: WorkspaceId, catalog: Catalog): Promi
   return { dayUsd: r.day, monthUsd: r.month, taskUsd: r.task, ...(tz ? { timezone: tz } : {}) };
 }
 
-function validZone(tz: string): boolean {
-  try {
-    new Intl.DateTimeFormat("en-US", { timeZone: tz });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /** The install's autonomy, read in the caller's transaction (write intent and the claim). */
 export async function autonomyIn(tx: Tx, ws: WorkspaceId, catalog: Catalog): Promise<Autonomy> {
   return z.enum(AUTONOMY).catch("off").parse(await valueIn(tx, ws, "autonomy", catalog));
@@ -141,6 +134,26 @@ export async function loginIn(tx: Tx, ws: WorkspaceId, catalog: Catalog): Promis
   const value = (key: string): unknown => (saved.has(key) ? saved.get(key) : catalog.decl(key)?.decl.default);
   const str = (key: string) => z.string().min(1).optional().catch(undefined).parse(value(key));
   return { oidc: value("login") === "oidc", issuer: str("oidc_issuer"), clientId: str("oidc_client_id"), ownerSubject: str("oidc_owner_subject"), requireMfa: value("oidc_require_mfa") !== false };
+}
+
+/** Whether the owner's summons are on (the setting `summon`, default on), as committed: read inside the caller's transaction, so a save is honoured at once. */
+export async function summonsOn(tx: { query(sql: string, params?: unknown[]): Promise<{ rows: Record<string, unknown>[] }> }, ws: WorkspaceId): Promise<boolean> {
+  const { rows } = await tx.query("select value from core.settings where workspace_id = $1 and key = 'summon'", [ws]);
+  return rows[0]?.value !== "off";
+}
+
+/**
+ * May a phone's Approve or Reject decide this write (`push_decide`, read from its row in the caller's transaction: it gates
+ * authority)? all; standard: everything but a change to settings, modules or agents (the core's own tools, and any tool a
+ * setting names as its writer); none, or a value it doesn't know: nothing.
+ */
+export async function phoneDecides(tx: Tx, ws: WorkspaceId, call: { connection: string; tool: string }, catalog: Catalog): Promise<boolean> {
+  const { rows } = await tx.query("select value from core.settings where workspace_id = $1 and key = 'push_decide'", [ws]);
+  const v: unknown = rows[0] ? rows[0].value : catalog.decl("push_decide")?.decl.default;
+  if (v === "all") return true;
+  if (v !== "standard") return false;
+  const writes = catalog.all().some(([, d]) => (d.decl.writers ?? []).includes(`${call.connection}.${call.tool}`));
+  return call.connection !== CORE_CONNECTION && !writes;
 }
 
 /** The agent signature template, live. */

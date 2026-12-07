@@ -5,10 +5,8 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 
 const ROOT = join(import.meta.dirname, "..", "..");
-// What core/image/Dockerfile COPYs, as repository paths (ui-review stays in the legacy tree until phase 3b ports it).
-const INPUTS = [
-  "core/image", "core/launcher/protocol.ts", "services/computer/image/ui-review",
-];
+// What core/image/Dockerfile COPYs, as repository paths (core/image holds ui-review too).
+const INPUTS = ["core/image", "core/launcher/protocol.ts"];
 
 function files(path: string): string[] {
   if (!statSync(path).isDirectory()) return [path];
@@ -22,4 +20,10 @@ const tag = `aidenhq-computer:${hash.digest("hex").slice(0, 12)}`;
 const started = Date.now();
 const build = Bun.spawn(["docker", "build", "-f", join(ROOT, "core/image/Dockerfile"), "-t", tag, ROOT], { stdout: "inherit", stderr: "inherit" });
 if ((await build.exited) !== 0) process.exit(1);
+// The launcher passes no command, so the built image's default invocation must be the runner (the build checks it resolves).
+const cmd = Bun.spawnSync(["docker", "image", "inspect", "--format", "{{json .Config.Cmd}}", tag]).stdout.toString().trim();
+if (cmd !== '["aidenhq-session"]') {
+  console.error(`${tag} runs ${cmd || "nothing"} by default, not aidenhq-session`);
+  process.exit(1);
+}
 console.log(`${tag} built in ${Math.round((Date.now() - started) / 1000)}s`);

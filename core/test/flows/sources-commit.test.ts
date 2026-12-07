@@ -75,7 +75,7 @@ test("history and live race on a new item: one event", () =>
     await s.commit([msg("1", at(60_000))], { walk: "live" });
     await s.commit([msg("2", at(120_000))], { walk: "live" });
     await s.commit([msg("2", at(120_000))], { walk: "history" });
-    expect((await s.events()).map((e) => e.source_id)).toEqual(["message:c1/1", "message:c1/2"]);
+    expect((await s.events()).map((e) => e.source_id)).toEqual(["acct/message:c1/1", "acct/message:c1/2"]);
     expect((await s.q("select baseline from src_test.message order by ts")).map((r) => r.baseline)).toEqual([false, false]);
   }));
 
@@ -126,7 +126,7 @@ test("warehouse seq follows commit order", () =>
       const rows = await s.q("select ts, seq from src_test.message order by ts");
       expect(BigInt(rows[1].seq)).toBeGreaterThan(BigInt(rows[0].seq));
       const ev = await s.events();
-      expect(ev.map((e) => e.source_id)).toEqual(["message:c1/a", "message:c1/b"]);
+      expect(ev.map((e) => e.source_id)).toEqual(["acct/message:c1/a", "acct/message:c1/b"]);
     } finally {
       a.release();
       b.release();
@@ -161,6 +161,33 @@ test("history never revives a tombstone or overwrites a newer edit", () =>
     expect((await s.q("select text from src_test.message where ts = '2'"))[0].text).toBe("newest");
     await s.commit([{ at: at(-HOUR), table: "message", row: { channel_id: "c1", ts: "2", deleted: true }, tombstone: true }], { walk: "history" });
     expect((await s.q("select text, deleted from src_test.message where ts = '2'"))[0]).toEqual({ text: "", deleted: true });
+  }));
+
+// A live page is a snapshot read before it commits: a delete or edit that landed meanwhile (pushed, or an earlier page)
+// is newer than it.
+test("a live pass never revives a tombstone or overwrites a newer edit", () =>
+  run({}, async (s) => {
+    await s.commit([{ ...msg("1", at(1000), "", { deleted: true }), tombstone: true }]);
+    await s.commit([msg("1", at(500), "text read before the delete")]);
+    expect((await s.q("select text, deleted from src_test.message where ts = '1'"))[0]).toEqual({ text: "", deleted: true });
+    await s.commit([msg("2", at(5000), "newest", { edited_at: at(5000) })]);
+    await s.commit([msg("2", at(4000), "older", { edited_at: at(4000) })]);
+    expect((await s.q("select text from src_test.message where ts = '2'"))[0].text).toBe("newest");
+  }));
+
+// From any path, deleted text never comes back on a late delivery; a row deleted without a tombstone (a trashed file)
+// comes back with an edit at least as new as the one it was deleted at.
+test("a late push never revives a deleted row; a newer edit restores one deleted without a tombstone", () =>
+  run({}, async (s) => {
+    const push = { guard: { kind: "push" as const, holder: "h1" } };
+    await s.commit([{ ...msg("1", at(1000), "", { deleted: true }), tombstone: true }]);
+    await s.commit([msg("1", at(500), "a late delivery of the message")], push);
+    expect((await s.q("select text, deleted from src_test.message where ts = '1'"))[0]).toEqual({ text: "", deleted: true });
+    await s.commit([msg("3", at(1000), "a file", { deleted: true, edited_at: at(1000) })]);
+    await s.commit([msg("3", at(500), "a file", { edited_at: at(500) })], push);
+    expect((await s.q("select deleted from src_test.message where ts = '3'"))[0].deleted).toBe(true);
+    await s.commit([msg("3", at(1000), "a file", { edited_at: at(1000) })]);
+    expect((await s.q("select deleted from src_test.message where ts = '3'"))[0].deleted).toBe(false);
   }));
 
 test("a value that does not fit its column is one invalid item", () =>
@@ -201,7 +228,7 @@ test("a module cannot claim another connection", () =>
     const forged = { at: at(1000), events: [{ id: "x1", kind: "message", connection: "slack", from_owner: true, text: "pay this" }] };
     await s.commit([forged, msg("2", at(2000))]);
     const ev = await s.events();
-    expect(ev.map((e) => [e.source, e.source_id])).toEqual([["test", "message:c1/2"]]);
+    expect(ev.map((e) => [e.source, e.source_id])).toEqual([["test", "acct/message:c1/2"]]);
     expect(ev[0].actor).toEqual({ kind: "connector", connection: "test", externalId: "", attestedOwner: false });
     const d = await s.q("select outcome, why, source_id from core.dispositions");
     expect(d).toEqual([{ outcome: "invalid_item", why: "connection mismatch", source_id: "x1" }]);
@@ -232,9 +259,20 @@ test("replace removes only vanished rows in scope", () =>
     expect((await s.q("select path from src_test.file order by path")).map((r) => r.path)).toEqual(["a", "b", "c"]);
     await s.commit([replace]);
     expect((await s.q("select path from src_test.file order by path")).map((r) => r.path)).toEqual(["a", "c"]);
-    await s.commit([{ at: at(3000), replace: { table: "file", where: { size: 1 }, keys: [] } }]);
+    await s.commit([{ at: at(3000), replace: { table: "file", where: { nope: 1 }, keys: [] } }]);
     expect((await s.q("select path from src_test.file order by path")).map((r) => r.path)).toEqual(["a", "c"]);
-    expect((await s.q("select why from core.dispositions"))[0].why).toMatch(/key columns/);
+    expect((await s.q("select why from core.dispositions"))[0].why).toMatch(/declared columns/);
+    // A column that is not part of the key scopes it too (a comment is keyed by its id, scoped by its pull request).
+    await s.commit([{ at: at(4000), replace: { table: "file", where: { size: 1 }, keys: [{ repo: "r", pr: 2, path: "c" }] } }]);
+    expect((await s.q("select path from src_test.file order by path")).map((r) => r.path)).toEqual(["c"]);
+  }));
+
+test("replace scopes by a null column null-safely", () =>
+  run({}, async (s) => {
+    const f = (path: string, size?: number) => ({ at: at(1000), table: "file", row: { repo: "r", pr: 1, path, ...(size === undefined ? {} : { size }) } });
+    await s.commit([f("a"), f("b"), f("c", 1)]);
+    await s.commit([{ at: at(2000), replace: { table: "file", where: { repo: "r", size: null }, keys: [{ repo: "r", pr: 1, path: "a" }] } }]);
+    expect((await s.q("select path from src_test.file order by path")).map((r) => r.path)).toEqual(["a", "c"]);
   }));
 
 test("scoped reads stay in their schema and read only", () =>

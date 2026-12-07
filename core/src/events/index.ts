@@ -3,7 +3,8 @@ import { Actor, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 
 export { Actor };
-type NewEvent = { source: string; sourceId: string; kind: string; actor: Actor; taskId?: TaskId; body: unknown };
+// `at`: a time the event happened before it was logged (the legacy importer keeps each event's own time).
+type NewEvent = { source: string; sourceId: string; kind: string; actor: Actor; taskId?: TaskId; body: unknown; at?: Date };
 
 const LoggedRow = z.object({
   position: z.coerce.bigint(),
@@ -18,6 +19,42 @@ const LoggedRow = z.object({
 export type Logged = z.infer<typeof LoggedRow>;
 const Head = z.object({ position: z.coerce.bigint(), pruned_through: z.coerce.bigint() });
 
+/**
+ * What an agent, a module or the kernel tells the owner. `decision` needs their call, `alert` something wrong now and
+ * `report` one they scheduled; these go at once. `done` (a finished result) and `info` (news) wait for their digest. `reply`
+ * is an agent's answer on its chat, back to the channel the owner asked on: only the kernel records one (`AgentNotice`).
+ * `dedupe_key`: one notice per key on the same task within 10 minutes (default: the same words about the same task). `questions`: options
+ * the owner may pick from, which a channel may render.
+ */
+/** The one event kind an owner notice is; only `recordNotice` writes it, so module code can never forge one. */
+export const NOTICE_EVENT = "notice.owner";
+export const NOTICE_KINDS = ["decision", "done", "info", "alert", "report", "reply"] as const;
+export const OwnerNotice = z.strictObject({
+  kind: z.enum(NOTICE_KINDS),
+  text: z.string().trim().min(1).max(4_000),
+  dedupe_key: z.string().min(1).max(200).optional(),
+  questions: z.array(z.string().trim().min(1).max(200)).min(1).max(5).optional(),
+  // A `reply`'s connection: the one the owner asked on, whose channel it goes to first.
+  via: z.string().min(1).max(200).optional(),
+  // The pending owner decision the kernel announces (`decision.opened`); only the core's own notices carry one.
+  decision: z.uuid().optional(),
+});
+export type OwnerNotice = z.infer<typeof OwnerNotice>;
+/** What an agent's `notify` or a module's may say: every kind but the kernel's `reply`, and never a decision to answer. */
+export const AgentNotice = OwnerNotice.omit({ via: true, decision: true }).extend({ kind: z.enum(["decision", "done", "info", "alert", "report"]) });
+
+/**
+ * Records an owner notice under its producer's stable key: a retry records nothing new. Returns the notice's id, the
+ * idempotency key its delivery uses, and the notice as recorded, both the same on a retry.
+ */
+export async function recordNotice(tx: Tx, ws: WorkspaceId, n: { source: string; key: string; actor: Actor; task?: TaskId; notice: OwnerNotice }): Promise<{ id: string; notice: OwnerNotice }> {
+  const r = await write(tx, ws, { source: n.source, sourceId: n.key, kind: NOTICE_EVENT, actor: n.actor, ...(n.task ? { taskId: n.task } : {}), body: OwnerNotice.parse(n.notice) });
+  const id = `${n.source}:${n.key}`;
+  if (!("duplicate" in r)) return { id, notice: n.notice };
+  const { rows } = await tx.query("select body from events.log where workspace_id = $1 and source = $2 and source_id = $3", [ws, n.source, n.key]);
+  return { id, notice: OwnerNotice.parse(rows[0]?.body) };
+}
+
 // Locking the head serialises appends per workspace, so positions follow commit order with no gaps a reader could skip.
 export async function lockHead(tx: Tx, ws: WorkspaceId) {
   await tx.query("insert into events.heads (workspace_id) values ($1) on conflict do nothing", [ws]);
@@ -26,30 +63,38 @@ export async function lockHead(tx: Tx, ws: WorkspaceId) {
 }
 
 export async function append(tx: Tx, ws: WorkspaceId, e: NewEvent): Promise<{ position: bigint } | { duplicate: true }> {
+  // An owner notice comes only through `recordNotice`, so a module's event (a source item, a module's own append) can
+  // never tell the owner something.
+  if (e.kind === NOTICE_EVENT) throw new Error(`${NOTICE_EVENT} is written only through recordNotice`);
+  return write(tx, ws, e);
+}
+
+async function write(tx: Tx, ws: WorkspaceId, e: NewEvent): Promise<{ position: bigint } | { duplicate: true }> {
   const head = await lockHead(tx, ws);
   const dup = await tx.query("select 1 from events.log where workspace_id = $1 and source = $2 and source_id = $3", [ws, e.source, e.sourceId]);
   if (dup.rowCount) return { duplicate: true };
   const position = head.position + 1n;
   await tx.query(
-    "insert into events.log (workspace_id, position, source, source_id, kind, actor, task_id, body) values ($1, $2, $3, $4, $5, $6, $7, $8)",
-    [ws, position.toString(), e.source, e.sourceId, e.kind, JSON.stringify(e.actor), e.taskId ?? null, JSON.stringify(e.body ?? null)],
+    "insert into events.log (workspace_id, position, source, source_id, kind, actor, task_id, body, at) values ($1, $2, $3, $4, $5, $6, $7, $8, coalesce($9, now()))",
+    [ws, position.toString(), e.source, e.sourceId, e.kind, JSON.stringify(e.actor), e.taskId ?? null, JSON.stringify(e.body ?? null), e.at ?? null],
   );
   await tx.query("update events.heads set position = $2 where workspace_id = $1", [ws, position.toString()]);
   await tx.query("select pg_notify('events', $1)", [ws]);
   return { position };
 }
 
-export async function read(tx: Tx, ws: WorkspaceId, after: bigint, o: { kinds?: string[]; sources?: string[]; limit: number }): Promise<{ rows: Logged[]; gap: boolean; prunedThrough: bigint }> {
+export async function read(tx: Tx, ws: WorkspaceId, after: bigint, o: { kinds?: string[]; sources?: string[]; limit: number; through?: bigint }): Promise<{ rows: Logged[]; gap: boolean; prunedThrough: bigint }> {
   // One statement, so the page and the prune watermark share a snapshot and a concurrent prune can't hide a gap.
   const { rows } = await tx.query(
     `select h.pruned_through, l.* from (select coalesce((select pruned_through from events.heads where workspace_id = $1), 0) as pruned_through) h
      left join lateral (
        select position, source, source_id as "sourceId", kind, actor, task_id as "taskId", body, at from events.log
        where workspace_id = $1 and position > $2 and ($3::text[] is null or kind = any($3)) and ($4::text[] is null or source = any($4))
+         and ($6::bigint is null or position <= $6)
        order by position limit $5
      ) l on true
      order by l.position`,
-    [ws, after.toString(), o.kinds ?? null, o.sources ?? null, o.limit],
+    [ws, after.toString(), o.kinds ?? null, o.sources ?? null, o.limit, o.through?.toString() ?? null],
   );
   const prunedThrough = Head.shape.pruned_through.parse(rows[0]?.pruned_through ?? 0);
   // On a gap a reader may resume from prunedThrough: everything at or below it is gone.
@@ -70,4 +115,9 @@ export async function prune(store: Store, ws: WorkspaceId, before: Date): Promis
     );
     return z.number().parse(rows[0]?.n);
   });
+}
+
+/** The `host.alert` event (its source id is the alert's, so a repeat is a no-op): what monitoring files a task from. */
+export async function fileHostAlert(store: Store, ws: WorkspaceId, a: { id: string; text: string; severity: "warning" | "critical"; at: Date }): Promise<void> {
+  await store.tx((tx) => append(tx, ws, { source: "core", sourceId: `host.alert:${a.id}`, kind: "host.alert", actor: { kind: "system" }, body: { id: a.id, text: a.text, severity: a.severity, at: a.at.toISOString() } }));
 }

@@ -10,6 +10,9 @@ export type Access = "read" | "write" | "destructive";
 export const DESTRUCTIVE_NAME = /delete|trash|remove|purge/i;
 
 const name = z.string().regex(/^[a-z0-9][a-z0-9_-]*$/, "use lowercase letters, digits, - and _");
+/** The Board's own page names under its agent paths: an agent (teammate) key can't be one. */
+const RESERVED_AGENT_KEYS = new Set(["agents", "all", "library", "costs", "flow", "decisions", "hire", "modules", "m"]);
+
 const text = z.string().min(1);
 const reason = z.string().min(10, "give a reason of at least 10 characters");
 const secretName = z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_-]*$/, "a plain secret name: letters, digits, _ and -");
@@ -24,6 +27,7 @@ const validRegex = (source: string): boolean => {
   }
 };
 const Regex = z.string().refine(validRegex, "not a valid regular expression");
+const AppPermission = z.string().regex(/^[a-z_]{1,40}$/);
 
 // `*.example.com` is the widest wildcard: one leading label, then at least two labels.
 const Host = text.superRefine((h, ctx) => {
@@ -36,20 +40,42 @@ const Host = text.superRefine((h, ctx) => {
 
 const Shape = z.strictObject({
   pattern: Regex.optional(),
-  fields: z.array(z.strictObject({ name: text, pattern: Regex.optional(), maxLength: z.number().int().positive().optional() })).optional(),
+  // `optional`: an entry may leave the field out (a TOTP seed); every other field must be filled in.
+  fields: z.array(z.strictObject({ name: text, pattern: Regex.optional(), maxLength: z.number().int().positive().optional(), optional: z.literal(true).optional() })).optional(),
 });
-const Secret = z.strictObject({ header: text, prefix: z.string().optional(), hosts: z.array(Host).min(1), shape: Shape.optional() });
+// `box`: a map of logins the owner supplied for sites (never a vendor connection's credential), whose entries the module's box
+// op may have the kernel sign in with for a session's box, which gets only the signed-in session (core/src/runtime/box-ops.ts).
+const Secret = z.strictObject({ header: text, prefix: z.string().optional(), hosts: z.array(Host).min(1), shape: Shape.optional(), box: z.literal(true).optional() });
 
 const Auth = z.union([
   z.literal("none"),
   z.strictObject({
     oauth: z.strictObject({
       register: z.enum(["dynamic", "preregistered"]),
-      // Names of the module's own vault secrets, one plain name each (no path).
-      client: z.strictObject({ id_secret: secretName, secret_secret: secretName.optional() }).optional(),
-      scopes: z.strictObject({ always: z.array(z.string()), optional: z.record(z.string(), z.array(z.string())).optional() }),
+      // Names of the module's own vault secrets, one plain name each (no path). A public client (GitHub's device flow)
+      // may ship its id as `id`, a literal or `${settings.x}`; a pasted `id_secret` overrides it.
+      client: z
+        .strictObject({ id_secret: secretName.optional(), id: text.optional(), secret_secret: secretName.optional() })
+        .refine((c) => c.id_secret !== undefined || c.id !== undefined, "give the client's id_secret, its public id, or both")
+        .optional(),
+      // `optional` groups are what the owner picks at Connect (never asked unless picked): `labels` says each in plain words (the id when none), `recommended`
+      // names the ones the picker starts ticked.
+      scopes: z
+        .strictObject({
+          always: z.array(z.string()),
+          optional: z.record(z.string(), z.array(z.string())).optional(),
+          labels: z.record(z.string(), z.string().min(1).max(120)).optional(),
+          recommended: z.array(z.string()).optional(),
+        })
+        .superRefine((s, ctx) => {
+          const groups = Object.keys(s.optional ?? {});
+          for (const k of [...Object.keys(s.labels ?? {}), ...(s.recommended ?? [])]) if (!groups.includes(k)) ctx.addIssue({ code: "custom", message: `${k} is not one of the optional scope groups` });
+        }),
       resource: z.boolean().optional(),
       device: z.boolean().optional(),
+      // The grant belongs to the app it was made with: when the owner pastes another client id, the saved accounts read as
+      // signed out and Connect again signs in with the new app (Microsoft: an Entra app of the owner's own).
+      client_bound: z.literal(true).optional(),
       // A vendor's own sign-in dialect: how its scopes are joined (default a space), extra authorization parameters
       // (Google's `access_type: offline` asks for a refresh token) and where its token answer nests the user's token
       // (Slack's `authed_user`).
@@ -57,13 +83,22 @@ const Auth = z.union([
       authorize_params: z.record(z.string(), z.string()).optional(),
       token_in: z.literal("authed_user").optional(),
       // Fixed endpoints for a vendor that publishes no discovery metadata (GitHub's device flow, Google over http);
-      // without them they are discovered from the MCP address (RFC 9728, then RFC 8414).
-      endpoints: z.strictObject({ authorize: z.url({ protocol: /^https$/ }), token: z.url({ protocol: /^https$/ }), device: z.url({ protocol: /^https$/ }).optional() }).optional(),
+      // without them they are discovered from the MCP address (RFC 9728, then RFC 8414). `revoke` is where disconnect
+      // revokes the grant for a vendor with no RFC 7009 metadata (Slack's auth.revoke); discovery reads the standard one.
+      endpoints: z.strictObject({ authorize: z.url({ protocol: /^https$/ }), token: z.url({ protocol: /^https$/ }), device: z.url({ protocol: /^https$/ }).optional(), revoke: z.url({ protocol: /^https$/ }).optional() }).optional(),
     }),
   }),
-  z.strictObject({ header: text, secret: text, prefix: z.string().optional() }),
-  z.strictObject({ path_token: text }),
-  z.strictObject({ pairing: z.enum(["qr", "phone"]) }),
+  // The prefix ends with a space, so the key is the header's last word and is redacted on its own when a vendor echoes it.
+  z.strictObject({ header: text, secret: text, prefix: z.string().regex(/ $/, "a prefix ends with a space, like \"Bearer \"").optional() }),
+  // One entry of a module's JSON-map secret (`secrets.<name>.shape.fields`), sent as a header: the account names the entry (an
+  // agent's own app, by its key), `field` the value. Nothing is signed in to; a write is a plan the kernel sends with it.
+  z.strictObject({ header: text, secret_map: secretName, field: text, prefix: z.string().regex(/ $/, "a prefix ends with a space, like \"Bearer \"").optional() }),
+  // `reads`: the methods module code may read with the token (`<base>/bot<token>/<method>`, e.g. getUpdates); every other
+  // call is a planned write, since a token API may act on a plain GET. `files`: module code may also download a file the
+  // vendor names (`<base>/file/bot<token>/<file path>`, a GET answered in bytes).
+  z.strictObject({ path_token: text, reads: z.array(z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/)).optional(), files: z.literal(true).optional() }),
+  // Signs in through another connection of the same module and sends its token (GitHub's REST and MCP connections).
+  z.strictObject({ credential: name }),
 ]);
 
 const Transport = z.discriminatedUnion("kind", [
@@ -76,17 +111,57 @@ const Transport = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("worker") }),
 ]);
 
-const Pointer = z.strictObject({ arg: text, at: text });
+// `each`: the value at `at` is a list of objects, read as the list of each one's value at `each` (Graph's
+// `toRecipients: [{ emailAddress: { address } }]` against a list of addresses).
+// `route`: the pointer holds only on requests on this `METHOD /path` pattern (a plan that also posts other requests, such as
+// GitHub's issue then its project board); a given argument must reach at least one such request. `required` (a `member`
+// pointer): every request with a body carries the field, so a plan can't leave out what binds it (a merge's head commit).
+const Pointer = z.strictObject({ arg: text, at: text, each: text.optional(), route: Regex.optional(), required: z.literal(true).optional() });
+// `recipient` lists several pointers for a message with To, Cc and Bcc; `raw` names the JSON body field that carries a
+// `mime` message as base64url; `related` is a multipart/related upload ({ metadata, media } as base64); a `fixed` key
+// `?name` pins a query parameter.
 const Verify = z.strictObject({
-  format: z.enum(["json", "mime", "form", "webpush"]),
-  recipient: Pointer.optional(),
-  content: Pointer.optional(),
+  format: z.enum(["json", "mime", "form", "webpush", "related"]),
+  recipient: z.union([Pointer, z.array(Pointer).min(1)]).optional(),
+  // `clip`: the request carries the argument cut to that many bytes by `clipText` (a webpush payload's size limit).
+  content: Pointer.extend({ clip: z.number().int().min(64).optional() }).optional(),
+  raw: text.optional(),
+  // `METHOD /path` patterns (regular expressions, whole match) each request must fit: a tool reaches only its own routes.
+  // An entry `{ route, when: { arg, in } }` holds only when the argument has one of those values.
+  routes: z.array(z.union([Regex, z.strictObject({ route: Regex, when: z.strictObject({ arg: text, in: z.array(z.union([z.string(), z.number(), z.boolean()])).min(1) }) })])).min(1).optional(),
+  // A recipient the vendor resolves first (Slack's DM with a user): an earlier request on `route` whose body is exactly
+  // `{ <at>: <the recipient argument> }`, and the recipient field of the request after it is a reference to that
+  // request's answer at `answer`. The opening request carries nothing else.
+  via: z.strictObject({ route: Regex, at: text, answer: text }).optional(),
+  // The top-level body fields and query parameters a request may carry at all.
+  only: z.strictObject({ body: z.array(text).optional(), query: z.array(text).optional() }).optional(),
+  // A body value, when present, must equal the argument or be one of its items.
+  member: z.array(Pointer).optional(),
+  // Patterns (regular expressions, whole match) for the values a body field may hold: a scalar or each item of a list.
+  allowed: z.record(z.string(), z.array(Regex)).optional(),
   fixed: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
-});
+  // The pins hold only on requests whose body value at `at` is one of `in`.
+  fixed_when: z.strictObject({ at: text, in: z.array(z.union([z.string(), z.number(), z.boolean()])).min(1) }).optional(),
+}).refine((v) => (v.allowed === undefined && v.member === undefined && v.only?.body === undefined) || ["json", "form", "related"].includes(v.format), { message: "allowed, member and only.body check body fields: they apply to json, form and related requests", path: ["allowed"] })
+  .refine((v) => v.content?.clip === undefined || v.format === "webpush", { message: "content.clip fits a push payload's size limit: it applies to webpush only", path: ["content", "clip"] });
 
 // Exactly one of signs, none, refuse; a flat object keeps the error path on the tool.
+// `recheck`: right before the first request the kernel asks the module's `hook:args` again with the stored arguments; a
+// refusal or any change sends nothing (a merge whose PR changed while it waited for a decision).
 const Send = z
-  .strictObject({ signs: text.optional(), none: z.string().optional(), refuse: z.string().optional(), verify: Verify.optional() })
+  .strictObject({
+    signs: text.optional(),
+    none: z.string().optional(),
+    refuse: z.string().optional(),
+    verify: Verify.optional(),
+    // A fact for the AI reviewer: whether the argument `arg` is in the owner's list setting `setting` (a destination the
+    // owner allowed ahead), so it can weigh it.
+    listed: z.strictObject({ arg: text, setting: text }).optional(),
+    // The top-level fields of the vendor's answer the write keeps as its outcome; the rest (newly issued secrets) is
+    // never stored.
+    keep: z.array(text).min(1).optional(),
+    recheck: z.literal(true).optional(),
+  })
   .superRefine((s, ctx) => {
     const set = (["signs", "none", "refuse"] as const).filter((k) => s[k] !== undefined);
     if (set.length !== 1) ctx.addIssue({ code: "custom", message: "declare exactly one of { signs: <field> }, { none: <why> } or { refuse: <why> }" });
@@ -101,48 +176,101 @@ const Tools = z.strictObject({
   destructive: z.array(ToolName).default([]),
   named: z.array(ToolName).optional(),
   app: z.array(ToolName).optional(),
+  // Read tools that, called with no `account`, run across every connected account (the kernel binds each one).
+  sweep: z.array(ToolName).optional(),
   review: z.record(z.string(), z.union([z.enum(["owner", "none"]), settingsRef])).optional(),
+  // Destructive tools gated in code by their own deterministic check, made again right before sending (product-only;
+  // `sends.<tool>.recheck: true`): a module that lists one under its own `calls` may make it with no agent and no review.
+  gated: z.array(ToolName).optional(),
 });
 
 const Connection = z
   .strictObject({
+    // What the owner sees on the Connections page when the module's own title would repeat (`Slack (your account)`): the
+    // vendor's own words.
+    title: z.string().min(1).max(60).optional(),
+    // One line on what the connection is for while it is not set up.
+    why: z.string().min(1).max(200).optional(),
     transport: Transport,
+    // `compute`: a worker connection whose read tools only compute on what they are given, on this server, and keep
+    // nothing (Voice notes' transcribe). Another official or local module's source may then call them, as itself, from
+    // its `calls`, with no agent grant.
+    compute: z.literal(true).optional(),
     accounts: z.enum(["one", "many"]).default("one"),
     hosts: z.array(Host).optional(),
     instructions: z.string().optional(),
     guide: z.string().optional(),
     lead: z.record(z.string(), z.string()).optional(),
     deny: Regex.optional(),
-    timeout_s: z.number().int().positive().max(180, "timeout_s is at most 180").optional(),
+    timeout_s: z.number().int().positive().max(300, "timeout_s is at most 300").optional(),
     returns: z.enum(["trusted", "untrusted"]).default("untrusted"),
     read_hint: z.enum(["trust", "ignore"]).default("trust"),
     attests: z.boolean().optional(),
     health: z.strictObject({ tool: text, args: z.record(z.string(), z.unknown()).optional() }).optional(),
+    // The install's code-host App as this connection's account `app` (docs/design/github-identity.md): a request whose path
+    // under the base names a `target` (its one capture group, whole match) and a `routes` entry (the first whose `path`
+    // matches whole) goes as the App, with that permission or every one of a list (read for GET and HEAD, else write), where it is installed on
+    // the target and has accepted it. Product-only. `identity`: which of the install's Apps signs (the code host's own, or the
+    // second one `checker`, whose key only an `only` connection reaches); `only`: the connection is the App's alone, so a read
+    // or write the App can't send is refused, never sent as the owner.
+    app: z
+      .strictObject({
+        identity: z.enum(["install", "checker"]).optional(),
+        only: z.literal(true).optional(),
+        target: Regex,
+        routes: z.array(z.strictObject({ path: Regex, permission: z.union([AppPermission, z.array(AppPermission).min(1).max(5)]) })).min(1),
+      })
+      .optional(),
     tools: Tools,
     sends: z.record(z.string(), Send).default({}),
-    channel: z.strictObject({ send: text, silent: z.boolean().optional() }).optional(),
+    // `typing`: the tool that shows the owner an answer is being written (no input), sent when a chat run starts on the
+    // owner's word from this connection. `unpaired`: the tool that tells a chat that isn't the owner's this channel is
+    // private (`{ chat_id }`), sent for each `unpaired` event the connection logs (its module limits how often).
+    channel: z.strictObject({ send: text, silent: z.boolean().optional(), typing: text.optional(), unpaired: text.optional() }).optional(),
+    // A vendor that answers every call with a success status and says in the body whether it acted (Slack's `"ok":
+    // true`): a 2xx answer whose body does not match is not proof of delivery, so it is `unknown` unless a `no_effect`
+    // entry names it.
+    delivered: Regex.optional(),
     // Vendor rejections documented to change nothing (with the vendor's doc link): only these, a 401 or 403, or a
     // JSON-RPC parameter error make a write that reached the vendor `failed`; any other error after sending is `unknown`.
     no_effect: z
       .array(
         z
-          .strictObject({ status: z.array(z.number().int().min(400).max(599)).optional(), error: Regex.optional(), doc: text })
-          .refine((n) => n.status !== undefined || n.error !== undefined, "give a status list, an error pattern or both"),
+          .strictObject({ status: z.array(z.number().int().min(200).max(599)).optional(), error: Regex.optional(), doc: text })
+          .refine((n) => n.status !== undefined || n.error !== undefined, "give a status list, an error pattern or both")
+          // A vendor that answers a refusal with a success status (Slack's `{"ok":false}`) is matched by its body alone.
+          .refine((n) => !n.status?.some((s) => s < 400) || n.error !== undefined, "a success status needs an error pattern for the refusal's body"),
       )
       .optional(),
   })
   .superRefine((c, ctx) => {
-    const { read, write, destructive, named = [], review = {} } = c.tools;
+    if (c.app && c.transport.kind !== "http") ctx.addIssue({ code: "custom", path: ["app"], message: "app signs planned http requests: only an http connection can declare it" });
+    if (c.app?.only && !(c.transport.kind === "http" && c.transport.auth === "none")) ctx.addIssue({ code: "custom", path: ["app", "only"], message: "an App-only connection has no credential of its own: declare auth: none" });
+    for (const [t, send] of Object.entries(c.sends)) {
+      if (send.recheck && c.transport.kind !== "http") ctx.addIssue({ code: "custom", path: ["sends", t, "recheck"], message: "recheck runs before an http plan is sent: only an http connection's tool can declare it" });
+    }
+    const { read, write, destructive, named = [], review = {}, gated = [] } = c.tools;
     const fail = (path: (string | number)[], message: string) => ctx.addIssue({ code: "custom", path, message });
+    for (const t of gated) if (!destructive.includes(t) || c.sends?.[t]?.recheck !== true) fail(["tools", "gated"], `gated tool ${t} must be destructive and declare sends.${t}.recheck: true`);
+    // An agent's call to a gated tool is still reviewed by its `tools.review` rule; only `none` may sit beside the gate.
+    for (const t of gated) if (Object.hasOwn(review, t) && review[t] !== "none") fail(["tools", "gated"], `gated tool ${t} declares a tools.review rule: a gated tool takes only \`none\` (its own check gates a module's call)`);
     const lists = { read, write, destructive };
     const where = new Map<string, string[]>();
     for (const [access, tools] of Object.entries(lists)) for (const t of tools) where.set(t, [...(where.get(t) ?? []), access]);
     for (const [t, accesses] of where) if (accesses.length > 1) fail(["tools"], `tool ${t} is listed under ${accesses.join(" and ")}: keep it in one list`);
     for (const t of named) if (!read.includes(t)) fail(["tools", "named"], `named tool ${t} must be a read tool`);
+    for (const t of c.tools.sweep ?? []) if (!read.includes(t)) fail(["tools", "sweep"], `sweep tool ${t} must be a read tool: a write acts as exactly one account`);
+    if (c.tools.sweep?.length && c.accounts !== "many") fail(["tools", "sweep"], "sweep runs across several accounts: set accounts: many");
     for (const t of Object.keys(review)) if (!destructive.includes(t)) fail(["tools", "review", t], `review applies to destructive tools only, and ${t} is not one: remove it or move the tool to destructive`);
     for (const t of [...read, ...write]) if (DESTRUCTIVE_NAME.test(t)) fail(["tools"], `tool ${t} looks destructive: tag it under tools.destructive`);
     for (const t of [...write, ...destructive]) if (!Object.hasOwn(c.sends, t)) fail(["sends", t], `add sends.${t}: { signs: <field> } or { none: <why> }`);
     for (const t of Object.keys(c.sends)) if (!write.includes(t) && !destructive.includes(t)) fail(["sends", t], `sends.${t} names a tool that is not a write or destructive tool: remove it`);
+    if (c.compute && c.transport.kind !== "worker") fail(["compute"], "compute is for a worker connection: its tools run in the module's own worker");
+    // The kernel sends these on its own, unreviewed: only a plain write tool qualifies.
+    for (const k of ["typing", "unpaired"] as const) {
+      const t = c.channel?.[k];
+      if (t !== undefined && !write.includes(t)) fail(["channel", k], `channel.${k} ${t} must be a write tool`);
+    }
     if (c.health && !read.includes(c.health.tool)) fail(["health", "tool"], `health.tool ${c.health.tool} must be a read tool: the owner's Check runs it`);
   });
 export type Connection = z.infer<typeof Connection>;
@@ -158,7 +286,7 @@ const SettingScalar = z.union([z.string(), z.number(), z.boolean()]);
 export const SettingDecl = z.strictObject({
   title: z.string().min(1),
   doc: z.string().optional(),
-  type: z.enum(["string", "number", "boolean", "url", "object", "array"]).optional(),
+  type: z.enum(["string", "number", "boolean", "url", "timezone", "object", "array"]).optional(),
   default: z.unknown().optional(),
   values: z.array(SettingScalar).optional(),
   pattern: Regex.optional(),
@@ -170,9 +298,13 @@ export const SettingDecl = z.strictObject({
   entry: z.string().optional(),
   editable: z.boolean().optional(),
   writers: z.array(z.string().min(1)).optional(),
+  // An agent's change to it is an authority change: it goes through core.change_authority and the AI reviewer reads it.
+  authority: z.boolean().optional(),
   required: z.boolean().optional(),
   install: z.boolean().optional(),
   apply: z.enum(["live", "host"]).optional(),
+  // Modules that may also read it through settings.read: the change feed reads the repos a feature turns on.
+  read_by: z.array(z.string().min(1)).optional(),
   when: z.record(z.string(), SettingScalar).optional(),
 });
 export type SettingDecl = z.infer<typeof SettingDecl>;
@@ -200,7 +332,7 @@ export function numberProblem(value: unknown, b: NumberBounds): string | null {
 
 // First path segments the kernel's own listener serves (the Board's API, its sign-in and OAuth, the owner MCP, the
 // first run, 3a's `/c/`): a sign-in's callback outside them can never shadow one of their routes.
-const RESERVED_SEGMENTS = new Set(["c", "api", "auth", "oauth2", "mcp", "v1"]);
+const RESERVED_SEGMENTS = new Set(["c", "api", "apps", "auth", "oauth2", "mcp", "v1"]);
 const Signin = z.strictObject({
   id: name,
   label: text,
@@ -213,6 +345,8 @@ const Signin = z.strictObject({
   missing: text,
   stopped: text,
   disconnect: z.boolean().optional(),
+  // An adapter's sign-in that can also link by a code typed in the vendor's app for the owner's number, instead of a QR code.
+  phone: z.boolean().optional(),
 }).superRefine((s, ctx) => {
   const first = (s.callback_path ?? `/${s.id}/callback`).split("/")[1] ?? "";
   if (RESERVED_SEGMENTS.has(first)) ctx.addIssue({ code: "custom", path: [s.callback_path ? "callback_path" : "id"], message: `a callback under /${first}/ would shadow the kernel's own routes: pick another path` });
@@ -221,12 +355,22 @@ const Signin = z.strictObject({
 const SetupFlow = z.strictObject({
   id: name,
   label: text,
-  steps: z.array(z.strictObject({ id: name, kind: z.enum(["paste", "choose", "action", "wait"]), secret: text.optional(), values: z.array(z.string()).optional(), op: text.optional() })).min(1),
+  steps: z.array(z.strictObject({
+    id: name,
+    kind: z.enum(["paste", "choose", "action", "wait"]),
+    // What the Board shows for the step: a heading and markdown instructions (where to click, what to copy). Text is data, never
+    // run: the host fills `{redirect_url}`, `{callback_note}` and `{scopes}` and marks a step's list items `{#id}`.
+    title: text.max(120).optional(),
+    text: z.string().min(1).max(6000).optional(),
+    secret: text.optional(), values: z.array(z.string()).optional(), op: text.optional(), /** An action's fixed arguments; the press's own input adds to them. */ args: z.record(z.string(), z.unknown()).optional() })).min(1),
 });
 
+// `paused_by`: one of the module's own boolean settings; while it is true the kernel refuses the module's own writes, when they
+// are decided and again right before they are sent (a kill switch that holds work already filed).
 const Calls = z.record(z.string(), z.union([z.string(), z.array(z.string())])).superRefine((c, ctx) => {
   for (const [k, v] of Object.entries(c)) {
-    if (k === "as" ? typeof v !== "string" : !Array.isArray(v)) ctx.addIssue({ code: "custom", path: [k], message: k === "as" ? "calls.as is one agent key" : `calls.${k} is a list of tool names` });
+    const one = k === "as" || k === "paused_by";
+    if (one ? typeof v !== "string" : !Array.isArray(v)) ctx.addIssue({ code: "custom", path: [k], message: one ? `calls.${k} is one name` : `calls.${k} is a list of tool names` });
   }
 });
 
@@ -243,7 +387,12 @@ const SourceEntry = z.strictObject({
       challenge: z.literal("slack-url-verification").optional(),
     })
     .optional(),
-  summon: z.strictObject({ react: text }).optional(),
+  // `react`: the write tool that adds the source's own acknowledgement of a summons (Slack's 👀), `<connection>.<tool>` when it is
+  // another connection's of the same module. A source with no such thing
+  // (mail) declares `summon: {}`: its summonses are filed without a reaction.
+  // `by_entry`: the reaction for conversations that came in through a named entry point (Slack's `slack:bot`: the instance's bot
+  // received it, so only the bot can react), in place of `react`.
+  summon: z.strictObject({ react: text.optional(), by_entry: z.record(text, text).optional() }).optional(),
 });
 
 // A module's grant on one connection: `read` (its read tools), `write` (reads and writes) or a list of tools; named and
@@ -295,19 +444,31 @@ const Routine = z.strictObject({
   after_setup: z.boolean().optional(),
   trial: z.boolean().optional(),
   model: text.optional(),
-  // Keys a later phase owns: its concurrency policy, live vs scheduled wake, its run/not-run selector and legacy webhook.
+  // `skip_if_active` and `coalesce_if_active`: a scheduled slot files nothing while an earlier run of the routine is still
+  // running (every slot carries the same task, so coalescing it into the open run is skipping it); `always_enqueue` files it.
+  concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional(),
+  // Keys a later phase owns: live vs scheduled wake, its run/not-run selector and legacy webhook.
   // Accepted typed-loose (the `Later` pattern) so every module ports; each owner replaces its entry with a strict schema.
-  concurrency: z.string().optional(),
   wake: z.string().optional(),
   when: z.record(z.string(), z.unknown()).optional(),
   webhook: z.union([z.boolean(), z.string()]).optional(),
 });
 export type RoutineDecl = z.infer<typeof Routine>;
+// A tick: the scheduler posts `<module>.tick` (body `{ name, slot }`) at each slot, with no agent and no task, for the
+// module's own subscriber (`subscribes: { <module>: { handler, filter: { kind: [<module>.tick] } } }`). One schedule line.
+const Tick = z.strictObject({ schedule: text, timezone: z.union([SettingsRef, text]).optional() });
 
 const Prompt = z
   .strictObject({ id: name, file: text.optional(), text: text.optional(), order: z.enum(["first", "last"]).optional(), ...Selectors })
   .refine((p) => (p.file === undefined) !== (p.text === undefined), "a prompt has exactly one of file or text");
-const DefaultGrant = z.strictObject({ id: name.optional(), tools: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/, "a tool is <connection>.<tool>")).min(1), ...Selectors });
+// `listed`: only the agents a list setting of the install names (entries `{ <field>: <agent key> }`, or bare keys): an agent added to
+// the list holds the grant from that save, one removed loses it.
+const DefaultGrant = z.strictObject({
+  id: name.optional(),
+  tools: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/, "a tool is <connection>.<tool>")).min(1),
+  listed: z.strictObject({ setting: text, field: text }).optional(),
+  ...Selectors,
+});
 const Label = z.strictObject({ name: text, color: z.string().regex(/^#[0-9a-fA-F]{6}$/, "a colour is #rrggbb") });
 const Point = z.strictObject({ schema: z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_./-]*\.json$/, "a point's schema is a .json file in the module") });
 // `<module>.<point>`, with `?` when the contribution is dropped while that module is off. Each entry carries its id.
@@ -317,6 +478,8 @@ const Entry = z.looseObject({ id: name });
 // A module's own foreign-runtime container (decisions.md, 2026-12-06), open to every tier. It never holds a credential:
 // its environment is literals or the module's own settings, its image is pinned by digest, and it states its limits. The
 // kernel places it (official modules through the release's foreign runtimes, others through module_services).
+// Core settings a service may read besides its module's own (the kernel fills them for official modules only).
+export const SERVICE_OWNER_SETTINGS: readonly string[] = ["owner_name", "owner_email"];
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const SECRET_NAME = /(^|_)(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|CREDENTIALS?)(_|$)/i;
 const Service = z.strictObject({
@@ -334,6 +497,8 @@ const Service = z.strictObject({
       }
     })
     .optional(),
+  // The module's settings that must hold for the service to run (`primer_mode: self-host`); otherwise it is not placed.
+  when: z.record(z.string(), z.string()).optional(),
   volume: z.boolean().optional(),
   limits: z.strictObject(
     {
@@ -345,12 +510,137 @@ const Service = z.strictObject({
   ),
 });
 
+// An app the module declares (the apps platform runs it), open to every tier. Ported from the legacy registry entry
+// (apps-mcp registry.ts) less what the compiler or the owner set: its name is also its database schema `app_<name>`.
+const PLAIN_PATH = /^\/[A-Za-z0-9._~/-]*$/;
+const plainPath = (p: string) => PLAIN_PATH.test(p) && !p.includes("//") && !p.split("/").some((s) => s === "." || s === "..");
+const ROUTE_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
+// `METHOD /path` with `{name}` for one whole segment; never a traversal.
+const isRoute = (entry: string) => {
+  const [method = "", path = "", ...rest] = entry.split(" ");
+  return !rest.length && ROUTE_METHODS.has(method) && path.startsWith("/") && path.slice(1).split("/").every((s) => /^(?:[A-Za-z0-9._~-]+|\{[a-z][a-z0-9_]*\})$/.test(s) && s !== "." && s !== "..");
+};
+const Prefix = z.string().refine(plainPath, "a plain absolute path prefix, like /api/agent");
+const CallerPath = z.string().refine((p) => plainPath(p) || isRoute(p), "a plain absolute path prefix, or one exact route as 'METHOD /path' with {name} for one segment");
+const Repo = z.string().regex(/^[\w.-]+\/[\w.-]+$/, "a repository as <owner>/<repo>");
+const APP_NAME = /^[a-z][a-z0-9-]{1,30}$/;
+const App = z
+  .strictObject({
+    name: z.string().regex(APP_NAME, "an app name is 2-31 lowercase letters, digits and -, starting with a letter").refine((n) => !/-pr-\d+$/.test(n), "names ending -pr-<number> are previews'"),
+    title: z.string().min(1).max(80).optional(),
+    description: text,
+    // The agent the app acts as and that answers its Ask: any agent key, this module's or another's.
+    owner: name,
+    // Where its code lives: its own repository (agent-maintained), another repository, or a folder of this module.
+    own_repo: Repo.optional(),
+    repo: Repo.optional(),
+    path: z.string().refine((p) => !p.startsWith("/") && !p.split(/[\\/]/).includes(".."), "a folder relative to the repository or module, without ..").optional(),
+    branch: z.string().min(1).optional(),
+    port: z.number().int().min(1024).max(65535).optional(),
+    expose: z.boolean().optional(),
+    health: z.strictObject({ url: z.url().optional(), grace_sec: z.number().int().positive().optional() }).optional(),
+    database: z.literal("warehouse").optional(),
+    stateful: z.boolean().optional(),
+    secrets: z.array(z.string().regex(/^[A-Z][A-Z0-9_]*$/, "a secret name is env-style (A-Z, 0-9, _)").refine((k) => !k.startsWith("AIDENHQ_"), "AIDENHQ_* names are the platform's")).optional(),
+    // The `src_<source>` sources its own database login reads (USAGE and SELECT on their views, nothing else).
+    sources: z.array(z.string().regex(/^[a-z][a-z0-9_]{0,39}$/, "a source is named as its src_<name> schema, without src_")).optional(),
+    // Connection tools the app's own code calls as its owner agent: connection -> tool names.
+    calls: z.record(name, z.array(ToolName).min(1)).optional(),
+    actions: z
+      .array(z.strictObject({ name: z.string().regex(/^[a-z][a-z0-9_]{1,40}$/, "an action name is 2-41 lowercase letters, digits and _"), inputs: z.array(z.string().regex(/^[a-z][a-z0-9_]{0,40}$/)).default([]), does: z.string().min(1).max(200) }))
+      .optional(),
+    api: z
+      .strictObject({
+        callers: z.array(z.union([name, z.strictObject({ agent: name, paths: z.array(CallerPath).min(1) })])).min(1),
+        paths: z.array(Prefix).min(1),
+        member_paths: z.array(Prefix).optional(),
+        reads: z.array(Prefix).optional(),
+      })
+      .optional(),
+    // app_check's pages to render and agent-API paths to read, instead of the inferred `/` and `<first api path>/schema`; []
+    // turns a kind off. Declared paths are judged strictly.
+    checks: z.strictObject({ render: z.array(Prefix).max(5).optional(), agent: z.array(Prefix).max(5).optional() }).optional(),
+    limits: z.strictObject({ memory: z.string().regex(/^[1-9][0-9]{0,5}[mg]$/, "memory like 512m or 2g"), cpus: z.number().positive().max(64), pids: z.number().int().min(16).max(32768) }).optional(),
+    // Official and local modules only: third-party code is the sandboxed tier.
+    caps: z.array(z.string().regex(/^[A-Z_]+$/, "a capability name like NET_ADMIN")).optional(),
+    isolation: z.enum(["trusted", "untrusted"]).optional(),
+  })
+  .superRefine((a, ctx) => {
+    const fail = (path: string, message: string) => ctx.addIssue({ code: "custom", path: [path], message });
+    if (a.own_repo && a.repo) fail("repo", "give own_repo or repo, not both");
+    if (a.sources?.length && !a.database) fail("sources", "sources are read through the app's own database login: set database: warehouse");
+    if (a.api && !a.health?.url) fail("api", "api needs health.url: its origin is where agents' calls go");
+    if (a.checks?.agent?.length && !a.api) fail("checks", "checks.agent reads the app's agent API: declare api");
+    for (const p of a.checks?.agent ?? []) if (a.api && !a.api.paths.some((r) => p === r || p.startsWith(r.endsWith("/") ? r : `${r}/`))) fail("checks", `checks.agent ${p} isn't under api.paths`);
+    const actions = (a.actions ?? []).map((x) => x.name);
+    if (new Set(actions).size !== actions.length) fail("actions", "action names are unique");
+  });
+
+/** One field of a secret-map entry the owner types on a module page. */
+export const SecretField = z.strictObject({ name: z.string().min(1), label: z.string().min(1), kind: z.enum(["text", "password", "key", "totp"]), maxLength: z.number().int().positive().optional() });
+/** One module page (`pages:`, keyed by page id). A page without `view` serves `ui://<module>/page`; `connection` is one of the module's own. */
+export const PageEntry = z.strictObject({
+  title: text,
+  icon: text,
+  order: z.number(),
+  connection: name,
+  view: z.string().startsWith("ui://").optional(),
+  tools: z.array(text).default([]),
+  settings: z.array(text).optional(),
+  secret_maps: z.array(z.strictObject({ secret: text, keys_from: text, fields: z.array(SecretField) })).optional(),
+});
+export type PageEntry = z.infer<typeof PageEntry>;
+export const PAGE_ID = /^[a-z][a-z0-9-]{0,30}$/;
+const Pages = z.record(z.string().regex(PAGE_ID, "a page id: lowercase letters, digits and -, starting with a letter"), PageEntry);
+
 // Keys a later phase owns: accepted typed-loose until its owner replaces each with a strict schema.
 const Later = z.union([z.record(z.string(), z.unknown()), z.array(z.unknown()), z.string(), z.number(), z.boolean()]).optional();
-const laterShape = { pages: Later, teammate: Later, subscribes: Later, summon: Later, apps: Later, provides: Later };
+const laterShape = { teammate: Later, subscribes: Later, summon: Later };
+// What a module answers for the kernel (product-only): `publish_facts` is the op `codehost:facts`, who owns a branch's open
+// PRs, which the push gate reads; `review_gate` is the op `review:gate`, code review's verdict on a PR's head, which the
+// code host's merge rule reads; `security_prs` is the op `maintained:security_prs`; `fleet_ops` makes the module's one agent
+// the fleet's settler (the questions and failures nobody nearer answers, and the monitoring alerts); `ci_runners` is the op
+// `runners:plan`, the self-hosted CI runners each org asks for, which the kernel's runner reconciler reads.
+const Provides = z.array(z.enum(["publish_facts", "review_gate", "security_prs", "fleet_ops", "ci_runners"])).min(1);
+// Who may publish where, enforced by the kernel over its own tables: work created or held (itself or an ancestor) by an
+// agent granted `holder_tool` publishes only where the install's security fix PRs may go (product-only).
+const PublishScope = z.strictObject({ holder_tool: z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/, "connection.tool") });
 // Keys the module ports (phase 3b) carry until their owners (the code host, the service placement, Flow) replace them.
-const portShape = { checks: Later, journeys: Later, codehost: Later, isolation: Later };
-const LATER_KEYS = Object.keys({ ...laterShape, ...portShape });
+const portShape = { journeys: Later, codehost: Later, isolation: Later };
+const LATER_KEYS = Object.keys({ pages: Pages, ...laterShape, ...portShape });
+
+// How a check's spec field is written (legacy `checkjobs.ts` KINDS): a commit, a repo, a policy hash, a folder in the
+// workspace, a whole number, dollars, short text, a JSON object, an uploaded input's sha256. `merge_base`: a commit the head
+// is compared against, or a branch (its tip read from the code host when the check is laid, so a PR's base is never stale);
+// the kernel lays the merge base of it and the head.
+export const CHECK_SPEC_KINDS = ["sha", "merge_base", "slug", "policy", "dir", "int", "usd", "text", "json", "input"] as const;
+export type CheckSpecKind = (typeof CHECK_SPEC_KINDS)[number];
+// A check recipe the kernel runs in a credential-free box (phase 6's `runCheck`), started through the host function `checks.run`:
+// `recipe` is the module's folder laid read-only at /aidenhq-judge, `argv` the command, `spec` the typed inputs the box reads at
+// $AIDENHQ_SPEC (every field always given, beside the run's own `repo` and `head`). `model`: a model credential for this check alone, billed to its own envelope;
+// `result`: the recipe writes one JSON object to $AIDENHQ_RESULT, whose sha256 the receipt binds; `cwd_from`: the `dir` field
+// naming the folder it runs in; `images` (product-only): the box also reads an SBOM of every running image; `keep`: one file
+// the recipe leaves at /aidenhq-out/keep, served once the run finished to its own module only (`checks.kept`).
+export const CheckRecipe = z.strictObject({
+  recipe: z.string().regex(/^[\w.-]+(\/[\w.-]+)*$/, "a folder inside the module").refine((d) => !d.split("/").includes(".."), "a folder inside the module"),
+  argv: z.array(text).min(1),
+  timeout_min: z.number().int().positive().max(24 * 60),
+  title: text,
+  spec: z.record(z.string().regex(/^[a-z][a-z0-9_]{0,40}$/, "a spec field: lowercase letters, digits and _"), z.enum(CHECK_SPEC_KINDS)).optional(),
+  model: z.literal(true).optional(),
+  result: z.literal(true).optional(),
+  keep: z.literal(true).optional(),
+  cwd_from: z.string().optional(),
+  images: z.literal(true).optional(),
+});
+export type CheckRecipe = z.infer<typeof CheckRecipe>;
+const Checks = z.record(name, CheckRecipe).superRefine((cs, ctx) => {
+  for (const [id, c] of Object.entries(cs)) {
+    if (c.cwd_from !== undefined && c.spec?.[c.cwd_from] !== "dir") ctx.addIssue({ code: "custom", path: [id, "cwd_from"], message: `cwd_from names a dir field of ${id}'s spec` });
+    // spec.json carries the run's own repo and head under these names.
+    for (const f of ["repo", "head"]) if (c.spec?.[f] !== undefined) ctx.addIssue({ code: "custom", path: [id, "spec", f], message: `${f} is the run's own (spec.json carries it): name the field otherwise` });
+  }
+});
 
 export const Manifest = z.strictObject({
   protocol: z.literal(2, { error: "set protocol: 2 (a legacy module.yaml is not a protocol 2 manifest)" }),
@@ -367,13 +657,18 @@ export const Manifest = z.strictObject({
   events: z.strictObject({ kinds: z.array(text) }).optional(),
   calls: Calls.optional(),
   migrations: z.boolean().optional(),
+  // The cutover (phase 8): the legacy files this module's `legacy_import` op reads, relative to the legacy root.
+  legacy_import: z.strictObject({ files: z.array(text).min(1) }).optional(),
   worker: z.strictObject({ entry: text }).optional(),
   license: text.optional(),
   replaces: z.array(name).optional(),
   agents: z.record(name, Agent).optional(),
   routines: z.record(name, Routine).optional(),
+  ticks: z.record(name, Tick).optional(),
   prompts: z.array(Prompt).optional(),
   default_grants: z.array(DefaultGrant).optional(),
+  // Skills this module adds to other agents' lists, by agent key: how a local `library` module's skills reach the agents that use them.
+  agent_skills: z.record(name, z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*\.[a-z0-9][a-z0-9-]*$/, "a skill id is <module>.<skill>"))).optional(),
   labels: z.array(Label).optional(),
   points: z.record(name, Point).optional(),
   contributes: z.record(ContributionKey, z.array(Entry)).optional(),
@@ -388,11 +683,24 @@ export const Manifest = z.strictObject({
   sources: z.record(z.string(), SourceEntry).optional(),
   // The module library's host powers: export an instance module's tree for sharing, and read marketplace advisories.
   hub: z.literal(true).optional(),
+  // The apps platform's host powers: run the declared apps on the launcher (start, stop, status, logs, images).
+  apps_host: z.literal(true).optional(),
   services: z.record(name, Service).optional(),
+  // An official adapter's environment from its module's settings (`NAME: ${settings.<key>}`): the host-apply body carries the values and the updater puts them in the adapter's container (a chat exclusion list).
+  adapter_env: z.record(z.string().regex(ENV_NAME, "an environment name is letters, digits and _"), z.string().regex(/^\$\{settings\.[A-Za-z0-9_.-]+\}$/, "a single ${settings.<key>}")).optional(),
+  apps: z.array(App).optional(),
+  pages: Pages.optional(),
+  provides: Provides.optional(),
+  publish_scope: PublishScope.optional(),
+  checks: Checks.optional(),
+  // The local code host's powers: create repos of org `local` and open and merge their change requests (product-only).
+  local_repos: z.literal(true).optional(),
   ...laterShape,
   ...portShape,
 }).superRefine((m, ctx) => {
   const fail = (path: (string | number)[], message: string) => ctx.addIssue({ code: "custom", path, message });
+  const pausedBy = m.calls?.paused_by;
+  if (typeof pausedBy === "string" && typeof m.settings?.[pausedBy]?.default !== "boolean") fail(["calls", "paused_by"], `${pausedBy} must be one of this module's own settings, with a boolean default`);
   if (m.kind === "recipe") {
     for (const k of ["agents", "connections", "worker"] as const) if (m[k] !== undefined) fail([k], `a recipe has no ${k} of its own: it runs one routine as an existing agent`);
     if (Object.keys(m.routines ?? {}).length !== 1) fail(["routines"], "a recipe has exactly one routine");
@@ -400,7 +708,14 @@ export const Manifest = z.strictObject({
   } else {
     for (const k of ["needs", "uses", "web_search", "group", "sample"] as const) if (m[k] !== undefined) fail([k], `${k} is a recipe's (kind: recipe)`);
   }
-  for (const [key, a] of Object.entries(m.agents ?? {})) if (a.reports_to === key) fail(["agents", key, "reports_to"], "an agent does not report to itself");
+  // A module is one channel in the owner's `channels` order, so it names one connection to deliver through.
+  const channels = Object.entries(m.connections ?? {}).filter(([, c]) => c.channel).map(([n]) => n);
+  if (channels.length > 1) fail(["connections", channels[1] ?? ""], "a module has at most one channel connection");
+  for (const [id, pg] of Object.entries(m.pages ?? {})) if (!Object.hasOwn(m.connections ?? {}, pg.connection)) fail(["pages", id, "connection"], `page ${id} names ${pg.connection}, which is not one of this module's connections`);
+  for (const [key, a] of Object.entries(m.agents ?? {})) {
+    if (a.reports_to === key) fail(["agents", key, "reports_to"], "an agent does not report to itself");
+    if (RESERVED_AGENT_KEYS.has(key)) fail(["agents", key], `an agent key can't be one of the board's page names (${[...RESERVED_AGENT_KEYS].join(", ")})`);
+  }
   const once = (path: string, ids: (string | undefined)[]) => {
     const seen = new Set<string>();
     for (const id of ids) {
@@ -409,13 +724,48 @@ export const Manifest = z.strictObject({
       seen.add(id);
     }
   };
+  for (const [k, v] of Object.entries(m.adapter_env ?? {})) {
+    const key = /^\$\{settings\.(.+)\}$/.exec(v)?.[1] ?? "";
+    if (!m.settings || !Object.hasOwn(m.settings, key)) fail(["adapter_env", k], `${v} names no setting of this module: declare it under settings`);
+  }
   for (const [svc, def] of Object.entries(m.services ?? {})) {
     for (const [k, v] of Object.entries(def.env ?? {})) {
       for (const [, key = ""] of v.matchAll(/\$\{settings\.([A-Za-z0-9_.-]+)\}/g)) {
+        // The owner's name and email are the core's: an official module's service gets them, any other module's an empty value.
+        if (SERVICE_OWNER_SETTINGS.includes(key)) continue;
         if (!m.settings || !Object.hasOwn(m.settings, key)) fail(["services", svc, "env", k], `\${settings.${key}} names no setting of this module: declare it under settings, or write the value`);
       }
     }
+    for (const key of Object.keys(def.when ?? {})) if (!m.settings || !Object.hasOwn(m.settings, key)) fail(["services", svc, "when", key], `${key} names no setting of this module`);
   }
+  for (const [c, def] of Object.entries(m.connections ?? {})) {
+    const t = def.transport;
+    if ((t.kind === "mcp" || t.kind === "http") && typeof t.auth === "object" && "secret_map" in t.auth) {
+      const field = t.auth.field;
+      if (t.kind !== "http") fail(["connections", c, "transport", "auth", "secret_map"], "a secret map's entries are sent by an http connection, whose writes are plans the kernel sends");
+      // The secret goes only where it was declared to: this connection's destination is one of the secret's own hosts.
+      const hosts = m.secrets?.[t.auth.secret_map]?.hosts ?? [];
+      const to = t.kind === "http" && URL.canParse(t.base) ? new URL(t.base) : undefined;
+      // The kernel's own matching of a secret's hosts: a named port must be the one used, a wildcard is one leading label.
+      const matches = (pattern: string) => {
+        const [p = "", port] = pattern.toLowerCase().split(":");
+        if (!to || (port !== undefined && port !== to.port)) return false;
+        const rest = p.slice(1);
+        return p.startsWith("*.") ? to.hostname.endsWith(rest) && !to.hostname.slice(0, -rest.length).includes(".") && to.hostname.length > rest.length : p === to.hostname;
+      };
+      // Every origin the connection may reach is one of the secret's own, not only its base.
+      for (const extra of def.hosts ?? []) if (!hosts.some((h) => h.toLowerCase() === extra.toLowerCase())) fail(["connections", c, "hosts"], `${extra} is not one of the hosts ${t.auth.secret_map} is declared for (${hosts.join(", ")})`);
+      if (!hosts.some(matches)) fail(["connections", c, "transport", "base"], `${t.auth.secret_map} is declared for ${hosts.join(", ")}: this connection's address is none of them`);
+      if (!m.secrets?.[t.auth.secret_map]?.shape?.fields?.some((f) => f.name === field)) fail(["connections", c, "transport", "auth", "secret_map"], `${t.auth.secret_map} is not a map secret of this module with a field ${field}`);
+      if (def.accounts !== "many") fail(["connections", c, "accounts"], "a connection that sends a secret map's entries has one account per entry: set accounts: many");
+    }
+    if ((t.kind !== "mcp" && t.kind !== "http") || typeof t.auth !== "object" || !("credential" in t.auth)) continue;
+    const from = m.connections?.[t.auth.credential]?.transport;
+    // A bearer or header credential, the kinds a request header carries to the borrower's own destination.
+    const lends = from && (from.kind === "mcp" || from.kind === "http") && typeof from.auth === "object" && ("oauth" in from.auth || ("header" in from.auth && !("secret_map" in from.auth)));
+    if (!lends) fail(["connections", c, "transport", "auth", "credential"], `${t.auth.credential} is not another connection of this module with an OAuth sign-in or header key of its own`);
+  }
+  once("apps", (m.apps ?? []).map((a) => a.name));
   once("prompts", (m.prompts ?? []).map((p) => p.id));
   once("labels", (m.labels ?? []).map((l) => l.name));
   once("default_grants", (m.default_grants ?? []).map((g) => g.id));
@@ -424,17 +774,40 @@ export const Manifest = z.strictObject({
     const c = m.connections?.[def.connection];
     if (!c) ctx.addIssue({ code: "custom", path: ["sources", s, "connection"], message: `source ${s} names connection ${def.connection}, which this module does not declare` });
     for (const t of def.reads) if (c && !c.tools.read.includes(t)) ctx.addIssue({ code: "custom", path: ["sources", s, "reads"], message: `${t} is not a read tool of connection ${def.connection}` });
+  }  // One summon policy per connection: the router resolves a message's reaction from its connection, so two sources on one
+  // connection may not declare it differently (a reaction-less one would shadow the other's check).
+  const summoners = new Map<string, string>();
+  for (const [s, def] of Object.entries(m.sources ?? {})) {
+    if (!def.summon) continue;
+    const first = summoners.get(def.connection);
+    if (first !== undefined) fail(["sources", s, "summon"], `sources ${first} and ${s} both declare summon on connection ${def.connection}: declare it on one`);
+    summoners.set(def.connection, s);
+    // `<connection>.<tool>`: a reversible write of another connection of this module (the source's own tool needs no prefix).
+    // A dotted name is always `<connection>.<tool>`: it names a tool that exists, or the module is refused.
+    for (const react of [def.summon.react, ...Object.values(def.summon.by_entry ?? {})]) {
+      const dot = react?.indexOf(".") ?? -1;
+      if (react === undefined || dot <= 0) continue;
+      const other = m.connections?.[react.slice(0, dot)];
+      if (!other?.tools.write.includes(react.slice(dot + 1))) fail(["sources", s, "summon", "react"], `${react} is not a write tool of a connection of this module`);
+    }
   }
+
 });
 export type Manifest = z.infer<typeof Manifest>;
 
 export const PRODUCT_ONLY = [
   "connections.<name>.tools.review: none | owner",
+  "connections.<name>.tools.gated",
   "connections.<name>.returns: trusted",
   "connections.<name>.channel",
   "connections.<name>.attests: true",
+  "connections.<name>.app",
   "provides",
+  "publish_scope",
   "hub: true",
+  "apps_host: true",
+  "local_repos: true",
+  "checks.<name>.images: true",
   "prompts and default_grants entries that reach other modules' agents (open: when.fields.module is the module's own name)",
 ] as const;
 
@@ -445,12 +818,18 @@ function productOnlyUses(m: Manifest): string[] {
   const out: string[] = [];
   for (const [c, def] of Object.entries(m.connections ?? {})) {
     for (const [t, v] of Object.entries(def.tools.review ?? {})) if (v === "none" || v === "owner") out.push(`connections.${c}.tools.review.${t}: ${v}`);
+    if (def.tools.gated?.length) out.push(`connections.${c}.tools.gated`);
     if (def.returns === "trusted") out.push(`connections.${c}.returns: trusted`);
     if (def.channel) out.push(`connections.${c}.channel`);
     if (def.attests === true) out.push(`connections.${c}.attests: true`);
+    if (def.app) out.push(`connections.${c}.app`);
   }
   if (m.provides !== undefined) out.push("provides");
+  if (m.publish_scope !== undefined) out.push("publish_scope");
   if (m.hub) out.push("hub: true");
+  if (m.apps_host) out.push("apps_host: true");
+  if (m.local_repos) out.push("local_repos: true");
+  for (const [id, c] of Object.entries(m.checks ?? {})) if (c.images) out.push(`checks.${id}.images: true`);
   const own = (e: unknown) => isMap(e) && isMap(e.when) && isMap(e.when.fields) && e.when.fields.module === m.name;
   for (const k of ["prompts", "default_grants"] as const) {
     asList(m[k]).forEach((e, i) => {
@@ -466,6 +845,12 @@ function tierErrors(m: Manifest, tier: Tier): string[] {
     for (const use of productOnlyUses(m)) errors.push(`${use} is on the product-only list (PRODUCT_ONLY): only an official module may declare it, so remove it`);
   }
   if (tier === "third-party") {
+    if (m.agent_skills !== undefined) errors.push("agent_skills is not open to third-party modules: a skill steers an agent, so only the owner's own and official modules add them to other agents");
+    for (const a of m.apps ?? []) {
+      for (const k of ["caps", "isolation"] as const) if (a[k] !== undefined) errors.push(`apps.${a.name}.${k} is not open to third-party modules: their code runs in the sandboxed tier, so remove it`);
+      // An app acts as its owner: a third-party app may act only as its own module's agent, never borrow another's grants.
+      if (!m.agents || !Object.hasOwn(m.agents, a.owner)) errors.push(`apps.${a.name}.owner: a third-party app's owner is one of its own module's agents, and ${a.owner} is not: declare it under agents`);
+    }
     for (const [c, def] of Object.entries(m.connections ?? {})) {
       if (def.transport.kind === "adapter") errors.push(`connections.${c}.transport.kind: adapter is not open to third-party modules: use an mcp, http or worker transport`);
     }
@@ -480,7 +865,7 @@ export const KEY_HOMES: Record<string, Home> = {
   connections: { to: "connections" }, secrets: { to: "secrets" }, settings: { to: "settings" }, calls: { to: "calls" },
   license: { to: "license" }, replaces: { to: "replaces" }, points: { to: "points" }, contributes: { to: "contributes" },
   // Owned by Task 7b, phase 4, phase 5 and the apps-platform port; stored in `later`.
-  agents: { to: "agents" }, routines: { to: "routines" }, prompts: { to: "prompts" }, default_grants: { to: "default_grants" },
+  agents: { to: "agents" }, routines: { to: "routines" }, ticks: { to: "ticks" }, prompts: { to: "prompts" }, default_grants: { to: "default_grants" }, agent_skills: { to: "agent_skills" },
   labels: { to: "labels" }, kind: { to: "kind" }, needs: { to: "needs" }, uses: { to: "uses" }, web_search: { to: "web_search" },
   group: { to: "group" }, sample: { to: "sample" }, subscribes: { to: "subscribes" }, summon: { to: "summon" }, apps: { to: "apps" },
   provides: { to: "provides (product-only, feeds a push gate)" },

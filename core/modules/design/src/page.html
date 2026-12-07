@@ -1,0 +1,275 @@
+<!doctype html>
+<!-- The UI testing page: an MCP Apps view (text/html;profile=mcp-app) the design connection serves as ui://design/page.
+     Its own parts only: the shared kit (core/src/board/page-kit.css and .js) is inlined where the markers sit.
+     Calls design_overview, design_runs, design_run and design_image (reads), design_pass_start and design_pass_stop (the owner's own
+     writes) and design_configure, which only proposes the whole apps list: the board files it on the owner's Save.
+     App names, addresses and report text are data written by others: they are set as text, never as markup.
+     Layout rules: modules/AGENTS.md "Settings pages". -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+/*kit:css*/
+  .wrap { width: 100%; max-width: 1360px; display: grid; gap: 14px; }
+  .bar { display: flex; align-items: center; justify-content: space-between; gap: 10px 16px; flex-wrap: wrap; }
+  .bar .intro { flex: 1 1 360px; }
+  .mc { --ctl: 340px; }
+  .mc .top { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px 14px; padding: 14px clamp(14px, 2vw, 20px); background: var(--color-background-secondary, transparent); }
+  .mc.open .top { border-bottom: 1px solid var(--line); }
+  .mc .who { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; min-width: 0; }
+  .mc .name { font-weight: 600; font-size: 14.5px; overflow-wrap: anywhere; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .mc .sum { color: var(--soft); font-size: 13px; overflow-wrap: anywhere; }
+  .mc .acts { display: flex; gap: 8px; flex-wrap: wrap; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--soft); flex: none; }
+  .dot.busy { background: var(--accent); } .dot.done { background: var(--color-text-success, green); } .dot.failed { background: var(--color-text-danger, red); }
+  .sec { padding: 0 clamp(14px, 2vw, 20px); }
+  .sec + .sec { border-top: 1px solid var(--line); }
+  .srow { display: grid; grid-template-columns: minmax(140px, 200px) minmax(0, 1fr) var(--ctl); gap: 6px 24px; align-items: center; padding: 10px 0; border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+  .srow:first-child { border-top: 0; }
+  .st { font-weight: 560; font-size: 13.5px; }
+  .sd { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; color: var(--soft); font-size: 13px; line-height: 1.45; }
+  .ctl { width: var(--ctl); min-width: 0; }
+  .ctl .seg { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); width: 100%; padding: 3px; gap: 3px; border-radius: 8px; }
+  .ctl .seg button { height: 30px; padding: 0 6px; font-size: 13px; border-radius: 6px; overflow: hidden; text-overflow: ellipsis; }
+  .ctl .seg button[aria-checked=true] { --tone: var(--accent); }
+  .ctl input[type=text] { height: 32px; }
+  .usd { display: flex; align-items: center; gap: 8px; color: var(--soft); white-space: nowrap; }
+  .usd input { width: 84px; text-align: right; }
+  .sec.last { padding-bottom: 8px; }
+  .tag.edit { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
+  .run { border-top: 1px solid var(--line); }
+  .run:first-of-type { border-top: 0; }
+  .run > .line { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; gap: 4px 14px; align-items: center; padding: 11px clamp(14px, 2vw, 20px); width: 100%; height: auto; border: 0; border-radius: 0; background: none; box-shadow: none; text-align: left; white-space: normal; }
+  .run > .line:not(:disabled):hover { background: var(--hover); box-shadow: none; }
+  .run .app { font-weight: 560; overflow-wrap: anywhere; }
+  .run .app small { display: block; font-weight: 400; color: var(--soft); font-size: 12.5px; }
+  .run .when, .run .cost { color: var(--soft); font-size: 12.5px; white-space: nowrap; }
+  .detail { display: grid; gap: 10px; padding: 4px clamp(14px, 2vw, 20px) 16px; }
+  .detail p { margin: 0; max-width: 78ch; overflow-wrap: anywhere; }
+  .detail .counts { display: flex; gap: 6px 14px; flex-wrap: wrap; color: var(--soft); }
+  .shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); gap: 10px; }
+  .shot { border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; background: var(--color-background-secondary, transparent); min-height: 90px; display: grid; place-items: center; color: var(--soft); }
+  .shot img { display: block; width: 100%; height: auto; }
+  .problems { padding: 12px clamp(14px, 2vw, 20px); color: var(--color-text-danger, #b00020); }
+  .adder .addf { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)) auto; gap: 8px; align-items: center; padding: 14px clamp(14px, 2vw, 20px) 6px; }
+  .adder .addf input { max-width: none; }
+  .adder .msg { margin: 0; padding: 0 clamp(14px, 2vw, 20px) 14px; min-height: 20px; color: var(--soft); font-size: 13px; }
+  .adder .msg.err { color: var(--color-text-danger, #b00020); }
+  @media (max-width: 1000px) { .mc { --ctl: 100%; } .srow { grid-template-columns: minmax(0, 1fr); gap: 4px; } .ctl { margin-top: 6px; } }
+  @media (max-width: 640px) { .mc .top { grid-template-columns: minmax(0, 1fr); } .run > .line { grid-template-columns: minmax(0, 1fr) auto; } .run .when { grid-column: 1; } .run .cost { grid-column: 2; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="bar"><p class="intro">The UI Reviewer opens each app you list and reports what a person would trip on. A pass runs when you press Run now, or on the schedule you pick. A test account you save under Sign-ins below signs in the passes of an app with a repository (an app added by URL alone is reviewed signed out): the reviewer gets only the signed-in session, never the password.</p>
+    <button type="button" class="primary" id="addbtn" aria-expanded="false" aria-controls="adder" disabled>+ Add app</button></div>
+  <div class="card adder" id="adder" hidden></div>
+  <div id="rows"><div class="card"><div class="empty">Loading the apps…</div></div></div>
+  <div class="note" id="note" role="status"></div>
+</div>
+<script>
+/*kit:js*/
+  let ov = null, runs = [], draft = null, openApp = null, openRun = null;
+  const stopping = new Set();
+  // Passes asked for whose run the module has not claimed yet: followed until the run appears, so Stop shows without a reload.
+  const starting = new Map();
+  const FIELDS = ["name", "url", "repo", "aidenhq_app", "live_mode", "schedule", "day_cap_usd", "spend", "models", "recording"];
+  const DEFAULTS = { aidenhq_app: false, live_mode: "read", schedule: "on-request", day_cap_usd: 5, spend: "standard", recording: false };
+  const SCHED = [["on-request", "On request"], ["after-deploy", "After deploy"], ["always", "Always"]];
+  // `always` is only shown for an app that already has it: nothing runs a pass on that schedule yet, so it is not offered as a choice.
+  const schedFor = (a) => SCHED.filter(([v]) => v !== "always" || a.schedule === "always");
+  const SPEND = [["scan", "Scan"], ["standard", "Standard"], ["thorough", "Thorough"]];
+  const MODE = [["read", "Read only"], ["test-write", "Test data"], ["any", "Anything"]];
+  const STATUS = { running: ["busy", "Running"], done: ["done", "Done"], failed: ["failed", "Failed"], superseded: ["", "Replaced"], stopped: ["", "Stopped"] };
+  const NAME = /^[a-z][a-z0-9-]{1,30}$/;
+  const usd = (n) => `$${Number(n ?? 0).toFixed(2)}`;
+  const list = () => draft ?? ov.apps;
+  const liveOf = (name) => ov.apps.find((a) => a.name === name);
+
+  // The apps as the setting stores them: the app's own fields only, defaults left out, so the saved list stays short.
+  const entry = (a) => {
+    const e = {};
+    for (const k of FIELDS) {
+      const v = a[k];
+      if (v === undefined || v === null || v === "" || (k in DEFAULTS && v === DEFAULTS[k])) continue;
+      if (k === "models") { const m = Object.fromEntries(Object.entries(v).filter(([, x]) => x)); if (Object.keys(m).length) e.models = m; continue; }
+      e[k] = v;
+    }
+    return e;
+  };
+  const dirty = (name) => { if (!draft) return false; const a = draft.find((x) => x.name === name), b = ov.apps.find((x) => x.name === name); return !a || !b || JSON.stringify(entry(a)) !== JSON.stringify(entry(b)); };
+  // The whole list goes in every proposal, so the board's bar holds exactly what the page shows.
+  function propose(next, live) {
+    draft = next;
+    if (!live) soon(redraw);
+    inOrder(async () => { try { proposed(await tool("design_configure", { apps: next.map(entry) })); } catch (e) { say(e.message, true); } });
+  }
+  const edit = (name, patch, live) => propose(list().map((a) => (a.name === name ? { ...a, ...patch } : a)), live);
+
+  const srow = (title, desc, ctl) => h("div", { className: "srow" }, h("div", { className: "st", textContent: title }), h("div", { className: "sd" }, h("span", {}, ...desc)), h("div", { className: "ctl" }, ctl));
+  const seg = (app, key, opts, value, set) => {
+    const byLabel = Object.fromEntries(opts.map(([v, l]) => [l, v])), label = (opts.find(([v]) => v === value) ?? [])[1];
+    return editor({ kind: "seg", label: key, f: `${app}|${key}`, value: label, values: opts.map(([, l]) => l), set: (l) => set(byLabel[l]) });
+  };
+  const status = (s) => { const [tone, word] = STATUS[s] ?? ["", s]; return h("span", { className: "hd" }, h("span", { className: `dot ${tone}` }), word); };
+
+  async function runNow(name) {
+    try { await tool("design_pass_start", { app: name }); starting.set(name, Date.now()); say(`Asked for a pass of ${name}.`); await refresh(); }
+    catch (e) { say(String(e.message).replace(/^Refused:\s*/i, `${name}: `), true); }
+  }
+  async function stop(name) {
+    stopping.add(name); redraw();
+    try { await tool("design_pass_stop", { app: name }); say(`${name} is free for a new pass. A pass that already started may still finish on its own.`); await refresh(); }
+    catch (e) { stopping.delete(name); redraw(); say(e.message, true); }
+  }
+
+  function summary(a) {
+    const l = liveOf(a.name), bits = [];
+    if (l?.active) bits.push(`pass running, started ${ago(l.active.started)}`);
+    else if (starting.has(a.name)) bits.push("pass starting");
+    else if (l?.last) bits.push(`last pass ${(STATUS[l.last.status] ?? ["", l.last.status])[1].toLowerCase()}, ${usd(l.last.cost_usd)}`);
+    else bits.push(l ? "no pass yet" : "saved when you press Save");
+    bits.push(`${(SCHED.find(([v]) => v === (a.schedule ?? "on-request")) ?? [])[1] ?? a.schedule}`.toLowerCase());
+    bits.push(`up to ${usd(a.day_cap_usd ?? 5)} a day`);
+    return bits.join(" · ").replace(/^./, (c) => c.toUpperCase());
+  }
+
+  function body(a) {
+    const n = a.name, own = a.aidenhq_app === true;
+    const cap = h("input", { type: "text", inputMode: "decimal", value: String(a.day_cap_usd ?? 5), ariaLabel: `Daily spend threshold in dollars (${n})`, autocomplete: "off" });
+    cap.dataset.f = `${n}|cap`;
+    const capOk = () => { const x = Number(cap.value.trim().replace(/^\$/, "")); return cap.value.trim() !== "" && Number.isFinite(x) && x >= 0 && x <= 100 ? x : undefined; };
+    const typing = () => { const x = capOk(); if (x !== undefined) edit(n, { day_cap_usd: x }, true); };
+    cap.addEventListener("input", () => later(typing, 200));
+    cap.addEventListener("change", () => { unlater(typing); const x = capOk(); if (x !== undefined) return edit(n, { day_cap_usd: x }); cap.value = String(a.day_cap_usd ?? 5); say("The cap is dollars, from 0 to 100.", true); });
+    return [h("div", { className: "sec last" },
+      srow("Schedule", ["When a pass starts by itself. On request waits for Run now. After deploy runs when the app has a new deploy or its repo gets a push."], seg(n, "schedule", schedFor(a), a.schedule ?? "on-request", (v) => edit(n, { schedule: v }))),
+      srow("Depth", ["Scan reads pages signed out. Standard also clicks through the app and renders the top fixes. Thorough goes further, on the advisor model."], seg(n, "spend", SPEND, a.spend ?? "standard", (v) => edit(n, { spend: v }))),
+      srow("What a pass may do", [own ? "An app on this AidenHQ is always read only." : "Read only loads pages. Test data lets the test account change its own data: deletes, payments, sends and invites stay blocked. Anything allows everything."], own ? h("span", { className: "soft", textContent: "Read only, always" }) : seg(n, "live_mode", MODE, a.live_mode ?? "read", (v) => edit(n, { live_mode: v }))),
+      srow("Daily limit", ["A new pass starts only while the last 24 hours of passes cost less than this. A pass already running may finish above it."], h("label", { className: "usd" }, "$", cap, "a day")),
+      srow("Recording", ["Keeps a video of the clicking pass with the run."], seg(n, "recording", [[false, "Off"], [true, "On"]], a.recording === true, (v) => edit(n, { recording: v }))))];
+  }
+
+  function card(a) {
+    const n = a.name, open = openApp === n, l = liveOf(n), active = l?.active;
+    const tags = [!l ? h("span", { className: "tag edit", textContent: "Added on Save" }) : dirty(n) ? h("span", { className: "tag edit", textContent: "Edited" }) : null];
+    const btn = (text, fn, cls = "") => { const b = h("button", { type: "button", textContent: text, className: cls, ariaLabel: `${text} ${n}` }); b.addEventListener("click", fn); return b; };
+    const run = !l ? null : active ? btn(stopping.has(n) ? "Freeing…" : "Stop", () => stop(n)) : starting.has(n) ? btn("Starting…", () => {}) : btn("Run now", () => runNow(n));
+    if (run && (stopping.has(n) || (!active && starting.has(n)))) run.disabled = true;
+    const acts = [run, open ? btn("Remove", () => { propose(list().filter((x) => x.name !== n)); if (!l) openApp = null; }) : null, btn(open ? "Done" : "Edit", () => { openApp = open ? null : n; redraw(); })].filter(Boolean);
+    const top = h("div", { className: "top" }, h("div", { className: "who" }, h("div", { className: "name" }, h("span", { className: `dot ${active ? "busy" : l?.last?.status === "failed" ? "failed" : l?.last ? "done" : ""}` }), h("span", { textContent: n }), ...tags.filter(Boolean)), h("div", { className: "sum", textContent: a.repo ? `${a.url} · ${a.repo}` : a.url }), h("div", { className: "sum", textContent: summary(a) })), h("div", { className: "acts" }, ...acts));
+    return h("div", { className: `card mc${open ? " open" : ""}` }, top, ...(open ? body(a) : []));
+  }
+
+  // ---- Recent runs: a row each; one opens to its summary and its first screenshots.
+  async function toggleRun(id) {
+    openRun = openRun?.id === id ? null : { id, loading: true };
+    redraw();
+    if (!openRun) return;
+    try { const d = await tool("design_run", { run: id }); if (openRun?.id === id) { openRun = { id, d }; redraw(); } }
+    catch (e) { if (openRun?.id === id) { openRun = { id, error: e.message }; redraw(); } }
+  }
+  // A screenshot comes in slices of 384 KiB (a multiple of 3, so the pieces join as one base64 text): a reply stays under the board's size limit.
+  const SLICE = 393216, MAX_IMAGE = 6 * 1024 * 1024;
+  async function fetchImage(run, name) {
+    let data = "", type = "", size = Infinity;
+    for (let at = 0; at < size; at += SLICE) {
+      const f = await tool("design_image", { run, name, offset: at, length: SLICE });
+      if (typeof f.data !== "string" || typeof f.type !== "string" || typeof f.size !== "number") throw new Error("not an image");
+      if (f.size > MAX_IMAGE) throw new Error("too large");
+      data += f.data; type = f.type; size = f.size;
+    }
+    return { data, type };
+  }
+  // Each screenshot is fetched once: a redraw (a pass being followed) reuses the one in flight or finished.
+  const images = new Map();
+  const imageOf = (run, name) => (images.has(`${run}/${name}`) ? images : images.set(`${run}/${name}`, fetchImage(run, name))).get(`${run}/${name}`);
+  function shot(run, name) {
+    const box = h("div", { className: "shot" }, h("span", { textContent: "Loading…" }));
+    imageOf(run, name).then((f) => box.replaceChildren(h("img", { src: `data:${f.type};base64,${f.data}`, alt: name.replace(/\.\w+$/, "").replace(/[-_]/g, " "), loading: "lazy" })), (e) => (box.firstChild.textContent = e.message === "too large" ? "Too large to show here" : "Not kept"));
+    return box;
+  }
+  function detail(r) {
+    const o = openRun;
+    if (!o || o.id !== r.id) return null;
+    if (o.loading) return h("div", { className: "detail" }, h("span", { className: "soft", textContent: "Loading the run…" }));
+    if (o.error) return h("div", { className: "detail" }, h("span", { className: "problems", textContent: o.error }));
+    const rep = o.d.report && typeof o.d.report === "object" ? o.d.report : {};
+    const n = (k) => (Array.isArray(rep[k]) ? rep[k].length : undefined);
+    const counts = [n("improvements") !== undefined ? `${n("improvements")} improvement${n("improvements") === 1 ? "" : "s"}` : null, n("bugs") !== undefined ? `${n("bugs")} bug${n("bugs") === 1 ? "" : "s"}` : null].filter(Boolean);
+    const images = (o.d.files ?? []).filter((f) => /\.(png|jpe?g|webp)$/i.test(f)).slice(0, 6);
+    return h("div", { className: "detail" },
+      typeof rep.summary === "string" && rep.summary ? h("p", { textContent: rep.summary }) : h("p", { className: "soft", textContent: o.d.report ? "This run's report has no summary." : "This run has no report yet." }),
+      counts.length ? h("div", { className: "counts" }, ...counts.map((c) => h("span", { textContent: c }))) : null,
+      images.length ? h("div", { className: "shots" }, ...images.map((f) => shot(r.id, f))) : null);
+  }
+  function recent() {
+    const rows = runs.map((r) => h("div", { className: "run" },
+      (() => {
+        const b = h("button", { type: "button", className: "line", ariaExpanded: String(openRun?.id === r.id) },
+          h("span", { className: "app" }, r.app ?? "Review", h("small", { textContent: r.target })), status(r.status), h("span", { className: "when", textContent: ago(r.started) }), h("span", { className: "cost", textContent: usd(r.cost_usd) }));
+        b.addEventListener("click", () => toggleRun(r.id));
+        return b;
+      })(), detail(r)));
+    return h("div", { className: "card" }, h("div", { className: "head" }, h("b", { textContent: "Recent runs" }), h("small", { textContent: runs.length ? `Newest ${runs.length}` : "" })),
+      ...(rows.length ? rows : [h("div", { className: "empty", textContent: "No runs yet. Press Run now on an app to start the first pass." })]));
+  }
+
+  function draw() {
+    closeHelp();
+    const apps = list();
+    $("rows").replaceChildren(h("div", { className: "wrap" },
+      ...(apps.length ? apps.map(card) : [h("div", { className: "card" }, h("div", { className: "empty" }, h("b", { textContent: "No apps yet. " }), "Choose + Add app above, then press Run now on it to get the first pass."))]),
+      recent()));
+  }
+  const redraw = () => keepFocus(draw);
+
+  // ---- Add app: name, address and an optional repo under the header; Save applies it.
+  function closeAdder() { $("adder").hidden = true; $("adder").replaceChildren(); $("addbtn").setAttribute("aria-expanded", "false"); }
+  function openAdder() {
+    if (!$("adder").hidden) return $("adder").querySelector("input").focus();
+    const f = (ph, label) => h("input", { type: "text", placeholder: ph, ariaLabel: label, autocomplete: "off", spellcheck: false });
+    const name = f("name (acme)", "App name"), url = f("https://acme.example.com", "App address"), repo = f("owner/repo (optional)", "Repository");
+    const msg = h("p", { className: "msg", role: "status", textContent: "Lists the app with the standard settings, on request. Save in the bar above applies it." });
+    const go = h("button", { type: "button", className: "primary", textContent: "Add" }), cancel = h("button", { type: "button", textContent: "Cancel" });
+    const err = (t) => { msg.textContent = t; msg.className = "msg err"; };
+    const submit = () => {
+      const n = name.value.trim(), u = url.value.trim(), r = repo.value.trim();
+      if (!NAME.test(n)) return err("The name is lowercase letters, digits and -, starting with a letter, 2 to 31 long."), name.focus();
+      if (list().some((a) => a.name === n)) return err(`${n} is already listed: change it below.`), name.focus();
+      if (!/^https?:\/\//.test(u) || !URL.canParse(u)) return err("The address starts with http:// or https://."), url.focus();
+      if (r && !/^[\w.-]+\/[\w.-]+$/.test(r)) return err("The repository is owner/name."), repo.focus();
+      openApp = n; closeAdder(); propose([...list(), { name: n, url: u, ...(r ? { repo: r } : {}) }]);
+    };
+    for (const i of [name, url, repo]) i.addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); else if (e.key === "Escape") closeAdder(); });
+    go.addEventListener("click", submit); cancel.addEventListener("click", closeAdder);
+    $("adder").replaceChildren(h("div", { className: "addf" }, name, url, repo, h("span", { className: "acts", style: "display:flex;gap:8px" }, go, cancel)), msg);
+    $("adder").hidden = false; $("addbtn").setAttribute("aria-expanded", "true"); name.focus();
+  }
+  $("addbtn").addEventListener("click", openAdder);
+
+  async function refresh() {
+    const [o, r] = [await tool("design_overview", {}), await tool("design_runs", { limit: 12 })];
+    ov = o; runs = r.runs ?? [];
+    for (const n of [...stopping]) if (!liveOf(n)?.active) stopping.delete(n);
+    for (const [n, at] of [...starting]) if (liveOf(n)?.active || Date.now() - at > 90_000) starting.delete(n);
+    redraw();
+  }
+  async function load() {
+    try {
+      draft = null;
+      const [o, r] = [await tool("design_overview", {}), await tool("design_runs", { limit: 12 })];
+      ov = o; runs = r.runs ?? [];
+      if (!openApp || !ov.apps.some((a) => a.name === openApp)) openApp = ov.apps[0]?.name ?? null;
+      $("addbtn").disabled = false;
+      draw();
+    } catch (e) { say(e.message, true); }
+  }
+  // A pass under way is followed while the page is open; an edit or an open run is never redrawn under the owner.
+  let ticks = 0;
+  setInterval(() => { ticks++; if (ov && !document.activeElement?.matches?.("input") && (starting.size || (ticks % 3 === 0 && ov.apps.some((a) => a.active)))) refresh().catch(() => {}); }, 3000);
+  start("ui-testing", load);
+</script>
+</body>
+</html>

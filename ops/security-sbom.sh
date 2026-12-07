@@ -40,7 +40,7 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 set -a; [ -f .env ] && . ./.env; set +a
-SYFT="anchore/syft:v1.57.1@sha256:03215d0e98b661d0ecbc8575dbc14d65be1743b5de5df6410aecb7e80f95b060"
+SYFT="anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a"
 out="${AIDENHQ_DATA_DIR:-$PWD/data}/modules/security/sbom"
 # Remove a tree this pass wrote. Tar restores a container's own directory modes, so a read-only dependency tree (a Go
 # module cache, say) leaves directories this user cannot unlink inside; the owner can always chmod its own tree, so a failed
@@ -261,6 +261,8 @@ HOST_EXCLUDES=(
   './home/**' './root/**'
   './proc/**' './sys/**' './dev/**' './run/**' './tmp/**'
   './var/lib/docker/**' './var/lib/containerd/**'
+  # Cached .deb archives were installed once, not now: syft's deb-archive-cataloger would catalogue them as packages.
+  './var/cache/apt/archives/**'
 )
 # The pass's export directory is a sibling of $out, not below it, so excluding $out's own tree does not cover it: when
 # AIDENHQ_DATA_DIR sits on another disk (/srv/aidenhq-data, say) the host scan can reach it, and a staged container root
@@ -610,7 +612,8 @@ for src in "$apps"/*/src; do
   scan "app:$app" "$commit" -v "$real:/src:ro" -- dir:/src --exclude '**/node_modules/**'
 done
 
-# Swap the finished batch in (the scanner reads current/; a scan mid-swap skips a target until next time). A pass where no
+# Swap the finished batch in (the scanner reads current/; a scan that overlaps the swap holds its own handle on every SBOM
+# file it opened, so the delete below frees the room without taking a target the pass has not scanned yet). A pass where no
 # target scanned is not an inventory: swapping it would retire the last good batch for an error-only one, so it keeps the
 # previous batch (as keep_previous does). A target that needed room may already have moved current/ aside; that batch is put
 # back first, so the pass that scanned nothing still leaves the last good batch the scanner read in place.

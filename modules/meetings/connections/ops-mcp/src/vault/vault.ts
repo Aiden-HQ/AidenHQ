@@ -12,6 +12,28 @@ interface NoteSnapshot {
   version: string;
 }
 
+interface VaultEntry {
+  path: string;
+  mtime: string; // ISO 8601 UTC
+  size: number; // bytes
+  hash?: string; // sha256 hex, only when requested
+}
+
+interface ListOptions {
+  /** Only notes whose mtime is at or after this instant (ISO 8601). */
+  since?: string;
+  /** Only notes whose vault-relative path starts with this prefix. */
+  prefix?: string;
+  /** Only notes whose path sorts strictly after this one (paging). */
+  after?: string;
+  /** Include a sha256 of each note's bytes (reads every listed file). */
+  hash?: boolean;
+  limit?: number;
+}
+
+const DEFAULT_LIST_LIMIT = 200;
+const MAX_LIST_LIMIT = 1000;
+
 export interface Heading {
   level: number;
   text: string;
@@ -117,6 +139,57 @@ export class Vault {
     return results;
   }
 
+  /** Read-only listing of every note under the read roots: path, mtime, size, and an opt-in content hash. Sorted by path; page with `after` when `more`. */
+  list(options: ListOptions = {}): { entries: VaultEntry[]; more: boolean } {
+    const limit = options.limit ?? DEFAULT_LIST_LIMIT;
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIST_LIMIT) throw new UserFacingError("Limit out of range", "bad_request");
+    let sinceMs: number | undefined;
+    if (options.since !== undefined) {
+      sinceMs = Date.parse(options.since);
+      if (!Number.isFinite(sinceMs)) throw new UserFacingError("since is not an ISO 8601 instant", "bad_request");
+    }
+    const prefix = options.prefix === undefined ? undefined : normalizePrefix(options.prefix);
+    const after = options.after === undefined ? undefined : options.after.split("\\").join("/");
+    const realRoot = realpathSync(this.cfg.root);
+    const found: { rel: string; abs: string }[] = [];
+    for (const dir of this.cfg.read_roots) {
+      const candidate = join(realRoot, dir);
+      if (!existsSync(candidate)) continue;
+      const absDir = realpathSync(candidate);
+      if (!isWithin(realRoot, absDir)) continue;
+      for (const file of walkMarkdown(absDir)) {
+        if (!isWithin(realRoot, file)) continue;
+        const rel = relative(realRoot, file).split("\\").join("/");
+        if (prefix !== undefined && !rel.startsWith(prefix)) continue;
+        found.push({ rel, abs: file });
+      }
+    }
+    found.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+    const out: VaultEntry[] = [];
+    for (const { rel, abs } of found) {
+      if (out.length > limit) break;
+      if (after !== undefined && rel <= after) continue;
+      let st: ReturnType<typeof statSync>;
+      try {
+        st = statSync(abs);
+      } catch {
+        continue;
+      }
+      if (!st.isFile()) continue;
+      if (sinceMs !== undefined && st.mtimeMs < sinceMs) continue;
+      const entry: VaultEntry = { path: rel, mtime: new Date(st.mtimeMs).toISOString(), size: st.size };
+      if (options.hash) {
+        try {
+          entry.hash = sha256(readFileSync(abs));
+        } catch {
+          continue;
+        }
+      }
+      out.push(entry);
+    }
+    return { entries: out.slice(0, limit), more: out.length > limit };
+  }
+
   createNote(rel: string, content: string): NoteSnapshot {
     const { abs, rel: normalized } = this.resolveWrite(rel);
     mkdirSync(dirname(abs), { recursive: true });
@@ -206,6 +279,13 @@ export class Vault {
     }
   }
 
+}
+
+function normalizePrefix(raw: string): string {
+  const trimmed = raw.split("\\").join("/").replace(/^\/+/, "");
+  const segments = trimmed.split("/").filter((s) => s.length > 0);
+  if (segments.some((s) => s === "." || s === "..")) throw new UserFacingError("Invalid prefix", "bad_request");
+  return segments.length ? `${segments.join("/")}/` : "";
 }
 
 function parseHeadings(content: string): Heading[] {

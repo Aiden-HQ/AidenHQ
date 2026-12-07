@@ -1,0 +1,285 @@
+import { z } from "zod";
+import type { Tx } from "../store/index.ts";
+
+// The fleet read the settler (the agent of the module providing `fleet_ops`) works from: what the core's leases, journal and
+// wait expiry leave for a judgement. Each list names the task or routine and the fact that put it there; nothing here acts.
+// Every list holds at most LIMIT rows, oldest first, and says when it was cut (`more`), so a missing row means recovered only
+// on a list that was not cut.
+
+const HOUR = 3_600_000;
+/** An agent's open task nobody is moving: no live run, nothing owed to it, untouched this long. */
+const STUCK_MS = 2 * HOUR;
+/** Work owed to an agent that the scheduler could start but has not, this long after it came due. */
+const QUEUED_MS = HOUR;
+/** A child waiting on its requesting agent's answer this long. */
+const ASKED_MS = HOUR;
+/** A routine whose next fire is this far overdue: its schedule stopped. */
+const MISSED_MS = 15 * 60_000;
+/** A source scope whose last this many passes failed in a row. */
+const SOURCE_FAILS = 3;
+// A shortfall or a cut is listed while it is this recent (the legacy detector's window).
+const INCOMPLETE_MS = 8 * 24 * HOUR;
+/** The owner's open tasks untouched this long (and not snoozed on Home) are rechecked against their sources. */
+const OWNER_STALE_MS = 48 * HOUR;
+/** The last this many ended runs all failed: an agent or a routine that keeps failing. */
+const FAILS = 3;
+const LIMIT = 20;
+const TITLE = 120;
+
+const Task = z.object({ number: z.coerce.number(), title: z.string(), agent: z.string(), since: z.date() });
+const Queued = Task.extend({ agent_enabled: z.boolean() });
+const Asked = Task.extend({ requester_task: z.coerce.number().nullable() });
+const Owner = z.object({ number: z.coerce.number(), title: z.string(), since: z.date() });
+const Failing = z.object({ name: z.string(), last_why: z.string().nullable() });
+// A routine with what a pause or resume through `change_settings` / `change_authority` names: its schedule's id and the
+// revision of its `paused` field.
+const Routine = z.object({ routine: z.string(), agent: z.string(), schedule: z.string(), paused_rev: z.coerce.number() });
+const Missed = Routine.extend({ next_at: z.date() });
+const FailingRoutine = Routine.extend({ last_why: z.string().nullable() });
+// A connected source that keeps failing, lost its place (`needs_resync`) or waits on the owner to authorize it
+// (`needs_authorization`): what the runner's own cursor repair or authorization backoff left.
+// `auth`: set while a scope waits on the owner to authorize it (the provider's own words and the page that fixes it), so a
+// refused credential is routed with its fix, not just its error. Only once the run of refusals reaches the bound: a single
+// refusal that recovers on its next poll is not an owner action, so it never reaches the settler as a source to reconnect.
+const Source = z.object({
+  source: z.string(), account: z.string(), scope: z.string(), state: z.string(), fails: z.coerce.number(), last_error: z.string().nullable(), polled_at: z.date().nullable(),
+  auth: z.object({ cause: z.string(), message: z.string(), url: z.string().optional(), fails: z.coerce.number() }).nullable(),
+});
+
+// A scope whose passes finish but read fewer records than the source held (its last two finished passes, both measured, `fetched < total`):
+// records are being missed. A pass that ends with more to read is not a cut here (the scope walks on at once), so only the shortfall lists
+// a scope. `latest_*` say what its newest pass was (`detail` is the writer's own words and `latest_error` the failure of one that failed:
+// neither is the core's, so the tool fences them).
+const Incomplete = z.object({
+  source: z.string(),
+  scope: z.string(),
+  short: z.boolean(),
+  total: z.coerce.number().nullable(),
+  fetched: z.coerce.number().nullable(),
+  last_finished_at: z.date().nullable(),
+  latest_at: z.date(),
+  latest_finished: z.boolean().nullable(),
+  detail: z.string().nullable(),
+  latest_error: z.string().nullable(),
+});
+
+// A module that reports its own work failing while it stays up (`module.health`): its words, fenced by the tool.
+const Degraded = z.object({ module: z.string(), detail: z.string(), since: z.date() });
+
+type List<T> = { items: T[]; more: boolean };
+export type FleetStatus = {
+  stuck: List<z.infer<typeof Task>>;
+  queued: List<z.infer<typeof Queued>>;
+  asked: List<z.infer<typeof Asked>>;
+  owner_stale: List<z.infer<typeof Owner>>;
+  failing_agents: List<z.infer<typeof Failing>>;
+  failing_routines: List<z.infer<typeof FailingRoutine>>;
+  missed_routines: List<z.infer<typeof Missed>>;
+  paused_routines: List<z.infer<typeof Routine>>;
+  failing_sources: List<z.infer<typeof Source>>;
+  incomplete_sources: List<z.infer<typeof Incomplete>>;
+  degraded_modules: List<z.infer<typeof Degraded>>;
+};
+
+async function list<T>(tx: Tx, schema: z.ZodType<T>, sql: string, params: unknown[]): Promise<List<T>> {
+  const { rows } = await tx.query(`${sql} limit ${LIMIT + 1}`, params);
+  return { items: rows.slice(0, LIMIT).map((r) => schema.parse(r)), more: rows.length > LIMIT };
+}
+
+const ROUTINE_COLS = `s.key as routine, a.key as agent, s.id::text as schedule,
+  coalesce((select r.rev from core.subject_revs r where r.workspace_id = s.workspace_id and r.subject_key = 'schedule:' || lower(s.id::text) || ':paused'), 0) as paused_rev`;
+
+export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0): Promise<FleetStatus> {
+  const before = (ms: number) => new Date(now.getTime() - ms);
+  const title = `left(t.title, ${TITLE}) as title`;
+  return {
+    stuck: await list(
+      tx,
+      Task,
+      `select t.number, ${title}, a.key as agent, t.updated_at as since from core.tasks t join core.agents a on a.workspace_id = t.workspace_id and a.id = t.assignee_agent_id
+       where t.workspace_id = $1 and t.status = 'open' and a.enabled and t.chat_agent is null and t.updated_at < $2
+         and not exists (select 1 from core.attempts x where x.workspace_id = t.workspace_id and x.task_id = t.id and x.state = 'running')
+         and not exists (select 1 from core.pending p where p.workspace_id = t.workspace_id and p.task_id = t.id and (p.revision > p.acked or p.live_run is not null))
+         and not exists (select 1 from core.wakes k where k.workspace_id = t.workspace_id and k.task_id = t.id and k.due_at > $3)
+         and not exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id and s.task_id = t.id)
+         and not exists (select 1 from core.task_blockers b where b.workspace_id = t.workspace_id and b.task_id = t.id)
+       order by t.updated_at`,
+      [ws, before(STUCK_MS), now],
+    ),
+    // What the scheduler could start (not a failed item waiting for a retry or new input): owed this long and not started.
+    queued: await list(
+      tx,
+      Queued,
+      `select t.number, ${title}, a.key as agent, a.enabled as agent_enabled, p.due_at as since from core.pending p
+       join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id join core.agents a on a.workspace_id = p.workspace_id and a.id = p.agent_id
+       where p.workspace_id = $1 and p.revision > p.acked and p.live_run is null and (p.failed_rev is null or p.revision > p.failed_rev)
+         and p.due_at < $2 and t.status not in ('done', 'cancelled')
+       order by p.due_at`,
+      [ws, before(QUEUED_MS)],
+    ),
+    asked: await list(
+      tx,
+      Asked,
+      `select t.number, ${title}, a.key as agent, t.updated_at as since, r.number as requester_task from core.tasks t
+       join core.agents a on a.workspace_id = t.workspace_id and a.id = t.assignee_agent_id
+       left join core.tasks r on r.workspace_id = t.workspace_id and r.id::text = t.waiting_on->'requester'->>'task'
+       where t.workspace_id = $1 and t.status = 'waiting_owner' and t.waiting_on->>'kind' = 'reply' and t.waiting_on->'requester'->>'kind' = 'agent' and t.updated_at < $2
+       order by t.updated_at`,
+      [ws, before(ASKED_MS)],
+    ),
+    owner_stale: await list(
+      tx,
+      Owner,
+      `select t.number, ${title}, t.updated_at as since from core.tasks t join core.users u on u.workspace_id = t.workspace_id and u.id = t.assignee_user_id
+       where t.workspace_id = $1 and u.role = 'owner' and t.status in ('open', 'waiting_owner') and t.merged_into is null and t.updated_at < $2 and t.number > $3
+         and not exists (select 1 from core.snoozes z where z.workspace_id = t.workspace_id and z.user_id = u.id and z.ref = 'task:' || t.id::text and z.until > $4)
+       order by t.number`,
+      [ws, before(OWNER_STALE_MS), ownerAfter, now],
+    ),
+    // Ended runs only: a superseded or refused run is the core's own doing, never the agent's failure.
+    failing_agents: await list(
+      tx,
+      Failing,
+      `select a.key as name, left((array_agg(x.why order by x.ended_at desc))[1], 300) as last_why from core.agents a
+       join lateral (select state, why, ended_at from core.attempts x where x.workspace_id = a.workspace_id and x.agent_id = a.id and x.state in ('done', 'failed') order by x.ended_at desc limit ${FAILS}) x on true
+       where a.workspace_id = $1 and a.enabled group by a.key having count(*) = ${FAILS} and bool_and(x.state = 'failed') order by a.key`,
+      [ws],
+    ),
+    failing_routines: await list(
+      tx,
+      FailingRoutine,
+      `select ${ROUTINE_COLS}, left((array_agg(x.why order by x.ended_at desc))[1], 300) as last_why from core.schedules s join core.agents a on a.workspace_id = s.workspace_id and a.id = s.agent_id
+       join lateral (select x.state, x.why, x.ended_at from core.attempts x join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id
+                     where x.workspace_id = s.workspace_id and t.schedule_id = s.id and x.state in ('done', 'failed') order by x.ended_at desc limit ${FAILS}) x on true
+       where s.workspace_id = $1 and s.key is not null and not s.paused group by s.workspace_id, s.id, s.key, a.key having count(*) = ${FAILS} and bool_and(x.state = 'failed') order by s.key`,
+      [ws],
+    ),
+    missed_routines: await list(
+      tx,
+      Missed,
+      `select ${ROUTINE_COLS}, s.next_at from core.schedules s join core.agents a on a.workspace_id = s.workspace_id and a.id = s.agent_id
+       where s.workspace_id = $1 and s.key is not null and s.cron is not null and not s.paused and a.enabled and s.next_at < $2 order by s.next_at`,
+      [ws, before(MISSED_MS)],
+    ),
+    paused_routines: await list(
+      tx,
+      Routine,
+      `select ${ROUTINE_COLS} from core.schedules s join core.agents a on a.workspace_id = s.workspace_id and a.id = s.agent_id
+       where s.workspace_id = $1 and s.key is not null and s.paused order by s.key`,
+      [ws],
+    ),
+    failing_sources: await list(
+      tx,
+      Source,
+      `select s.source, s.account, s.scope, s.state, s.fails, left(s.last_error, 300) as last_error, s.polled_at, s.auth from core.source_scopes s
+       join core.source_accounts a on a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account
+       where s.workspace_id = $1 and a.disconnected_at is null
+         and (s.state in ('needs_resync', 'needs_authorization') or coalesce((s.auth->>'fails')::int, 0) >= ${SOURCE_FAILS} or (s.state <> 'retired' and s.fails >= ${SOURCE_FAILS}))
+       order by s.source, s.account, s.scope`,
+      [ws],
+    ),
+    // Passes read from the ingest log: a gap marker is not a pass, a retirement is a cutoff for its scope's history (a re-added scope starts fresh),
+    // and a scope whose newest pass is retired is in no list. Listed while the shortfall is recent.
+    incomplete_sources: await list(
+      tx,
+      Incomplete,
+      `with since as (select source, scope, max(finished_at) as at from src_meta.ingest_run where workspace_id = $1 and status = 'retired' group by source, scope),
+       latest as (select distinct on (i.source, i.scope) i.source, i.scope, i.finished_at as latest_at, i.finished as latest_finished, left(i.detail, 300) as detail, left(i.error, 300) as latest_error
+                  from src_meta.ingest_run i left join since s on s.source = i.source and s.scope = i.scope
+                  where i.workspace_id = $1 and i.status is null and i.finished_at > coalesce(s.at, '-infinity') order by i.source, i.scope, i.finished_at desc),
+       done as (select i.source, i.scope, max(i.finished_at) as last_finished_at from src_meta.ingest_run i left join since s on s.source = i.source and s.scope = i.scope
+                where i.workspace_id = $1 and i.status is null and i.error is null and i.finished is true and i.finished_at > coalesce(s.at, '-infinity') group by i.source, i.scope),
+       counted as (select i.source, i.scope, i.total, i.fetched, i.finished_at, row_number() over (partition by i.source, i.scope order by i.finished_at desc) as n
+                   from src_meta.ingest_run i left join since s on s.source = i.source and s.scope = i.scope
+                   where i.workspace_id = $1 and i.status is null and i.error is null and i.finished is true and i.finished_at > coalesce(s.at, '-infinity')),
+       last as (select source, scope, total, fetched from counted where n = 1),
+       recent as (select source, scope, count(*) = 2 and bool_and(total is not null and fetched is not null and fetched < total) as shortfall, max(finished_at) as last_short_at from counted where n <= 2 group by source, scope),
+       newest as (select distinct on (source, scope) source, scope, status from src_meta.ingest_run where workspace_id = $1 and status is distinct from 'gap' order by source, scope, finished_at desc)
+       select l.source, l.scope, coalesce(r.shortfall, false) as short, n.total, n.fetched, d.last_finished_at, l.latest_at, l.latest_finished, l.detail, l.latest_error
+       from latest l join newest w on w.source = l.source and w.scope = l.scope and w.status is distinct from 'retired'
+       left join last n on n.source = l.source and n.scope = l.scope left join done d on d.source = l.source and d.scope = l.scope left join recent r on r.source = l.source and r.scope = l.scope
+       where r.shortfall is true and r.last_short_at > $2
+       order by l.source, l.scope`,
+      [ws, before(INCOMPLETE_MS)],
+    ),
+    degraded_modules: await list(tx, Degraded, "select h.module, left(h.detail, 300) as detail, h.since from core.module_health h join core.modules m on m.workspace_id = h.workspace_id and m.name = h.module and m.state = 'loaded' and m.enabled where h.workspace_id = $1 order by h.since", [ws]),
+  };
+}
+
+const Profile = z.object({ id: z.string(), key: z.string(), name: z.string(), enabled: z.boolean(), handbook: z.string(), skills: z.array(z.string()), description: z.string() });
+const Run = z.object({ number: z.coerce.number(), state: z.string(), why: z.string().nullable(), ended_at: z.date().nullable() });
+/** The review read stays well inside one tool reply: the handbook and memory are cut, and say so. */
+const HANDBOOK_MAX = 6_000;
+const MEMORY_MAX = 2_000;
+const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n[cut: ${s.length - n} more characters]` : s);
+
+/** One agent as the settler reviews it: its definition, grants, latest runs and memory; undefined for an unknown key. */
+export async function agentReview(tx: Tx, ws: string, key: string, memory: (agent: string) => Promise<string>) {
+  const row = (await tx.query("select id, key, name, enabled, handbook, skills, description from core.agents where workspace_id = $1 and key = $2", [ws, key])).rows[0];
+  if (!row) return undefined;
+  const a = Profile.parse(row);
+  const grants = (await tx.query("select connection || '.' || tool as t from core.grants where workspace_id = $1 and agent_id = $2 order by 1", [ws, a.id])).rows.map((r) => String(r.t));
+  const runs = await tx.query(
+    `select t.number, x.state, left(x.why, 120) as why, x.ended_at from core.attempts x join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id
+     where x.workspace_id = $1 and x.agent_id = $2 order by x.started_at desc limit 20`,
+    [ws, a.id],
+  );
+  return {
+    key: a.key,
+    name: a.name,
+    enabled: a.enabled,
+    description: a.description,
+    handbook: cut(a.handbook, HANDBOOK_MAX),
+    skills: a.skills,
+    grants,
+    runs: runs.rows.map((r) => Run.parse(r)),
+    memory: cut(await memory(a.id), MEMORY_MAX),
+  };
+}
+
+const Cost = z.object({ day: z.string(), agent: z.string(), calls: z.coerce.number(), usd: z.coerce.number(), tokens_in: z.coerce.number(), tokens_out: z.coerce.number() });
+/**
+ * Model spend per agent per day (UTC) over the last `days`, from the spend ledger: calls and settled dollars, newest day
+ * first. A call the provider priced at nothing adds nothing, so tokens and calls are the volume to rely on.
+ */
+export async function fleetCosts(tx: Tx, ws: string, now: Date, days: number) {
+  const since = new Date(now.getTime() - days * 24 * HOUR).toISOString().slice(0, 10);
+  const { rows } = await tx.query(
+    `select s.day::text as day, coalesce(a.key, 'kernel') as agent, count(*) as calls, coalesce(sum(s.cost_usd), 0) as usd,
+            coalesce(sum((s.tokens->>'input')::numeric), 0) as tokens_in, coalesce(sum((s.tokens->>'output')::numeric), 0) as tokens_out
+     from core.spend s left join core.attempts x on x.workspace_id = s.workspace_id and x.id = s.attempt_id left join core.agents a on a.workspace_id = x.workspace_id and a.id = x.agent_id
+     where s.workspace_id = $1 and s.day >= $2::date and s.status = 'settled'
+     group by s.day, a.key order by s.day desc, usd desc`,
+    [ws, since],
+  );
+  return rows.map((r) => Cost.parse(r));
+}
+
+// Each routine with what a change through change_settings / change_authority names: its schedule and each field's revision.
+const CatalogRoutine = z.object({ routine: z.string(), title: z.string(), schedule: z.string(), cron: z.string().nullable(), tz: z.string().nullable(), paused: z.boolean(), revs: z.record(z.string(), z.coerce.number()) });
+const CatalogAgent = z.object({ id: z.string(), key: z.string(), name: z.string(), description: z.string(), module: z.string().nullable(), reports_to: z.string().nullable(), enabled: z.boolean(), routines: z.array(CatalogRoutine) });
+const CatalogModule = z.object({ name: z.string(), tier: z.string(), state: z.string(), enabled: z.boolean() });
+const CatalogApp = z.object({ name: z.string(), module: z.string(), owner: z.string(), enabled: z.boolean() });
+const CatalogConnection = z.object({ name: z.string(), module: z.string(), status: z.string() });
+export const CATALOG_SECTIONS = ["agents", "modules", "apps", "connections"] as const;
+/** What the fleet can do and who owns what: its agents (with their routines), modules, apps and connections. */
+export async function fleetCatalog(tx: Tx, ws: string) {
+  const agents = await tx.query(
+    `select a.id, a.key, a.name, a.description, a.module, r.key as reports_to, a.enabled,
+            coalesce((select json_agg(json_build_object('routine', s.key, 'title', s.task_template->>'title', 'schedule', s.id, 'cron', s.cron, 'tz', s.tz, 'paused', s.paused,
+              'revs', (select coalesce(json_object_agg(f, coalesce((select r.rev from core.subject_revs r where r.workspace_id = s.workspace_id and r.subject_key = 'schedule:' || lower(s.id::text) || ':' || f), 0)), '{}')
+                       from unnest(array['cron', 'tz', 'paused']) f)) order by s.key)
+              from core.schedules s where s.workspace_id = a.workspace_id and s.agent_id = a.id and s.key is not null), '[]') as routines
+     from core.agents a left join core.agents r on r.workspace_id = a.workspace_id and r.id = a.reports_to where a.workspace_id = $1 order by a.key`,
+    [ws],
+  );
+  const modules = await tx.query("select name, tier, state, enabled from core.modules where workspace_id = $1 order by name", [ws]);
+  const apps = await tx.query("select name, module, owner, enabled from core.apps where workspace_id = $1 order by name", [ws]);
+  const connections = await tx.query("select name, module, status from core.connections where workspace_id = $1 order by name", [ws]);
+  return {
+    agents: agents.rows.map((r) => CatalogAgent.parse(r)),
+    modules: modules.rows.map((r) => CatalogModule.parse(r)),
+    apps: apps.rows.map((r) => CatalogApp.parse(r)),
+    connections: connections.rows.map((r) => CatalogConnection.parse(r)),
+  };
+}

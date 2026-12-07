@@ -1,0 +1,205 @@
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { z } from "zod";
+import { recordNotice } from "../events/index.ts";
+import type { WorkspaceId } from "../kinds/index.ts";
+import type { Settings } from "../settings/index.ts";
+import type { Store } from "../store/index.ts";
+import type { WorkDeps } from "../work/index.ts";
+import type { Writes } from "../writes/index.ts";
+import { connectionDir } from "../modhost/index.ts";
+import { connectionsFor, legacyRelease } from "./check.ts";
+import { readConnections } from "./connections.ts";
+import { AppHost, appsPlan, legacyApps, loadedApps, type AppPlan } from "./apps.ts";
+import { carriedStates, type CarriedState } from "./credentials.ts";
+import { checkRelease } from "./decide.ts";
+import { importLegacy } from "./import.ts";
+import { CI_RUNNERS } from "./settings.ts";
+import { LEGACY_RELEASE } from "./map.ts";
+import type { CredentialsPort, ImportReport, ModuleImports } from "./step.ts";
+
+// The held kernel's cutover control: `aidenhq import --stage …` and `aidenhq signin-check`, run beside the kernel in its own
+// container, ask the kernel process over a Unix socket in its private run directory, because only that process holds the
+// engine, the writes and the module workers an import stage needs. Stages run one at a time, in arrival order: a resumed
+// cutover's repeat of a stage waits for the one still running, then runs again (every stage is idempotent).
+
+const CONTROL_SOCKET = "cutover.sock";
+/** The one folder of the new vault the cutover copies legacy's vault into: the only one a stage ever removes. */
+const LEGACY_VAULT_COPY = "cutover-legacy";
+/** The kernel's run directory (its own default when the release topology names none) and the control socket in it. */
+export const kernelRunDir = (env: Record<string, string | undefined>) => env.AIDENHQ_RUN_DIR ?? join(tmpdir(), "aidenhq-run");
+export const controlSocket = (env: Record<string, string | undefined>) => join(kernelRunDir(env), CONTROL_SOCKET);
+
+export const ImportRequest = z.object({
+  stage: z.enum(["pre", "final", "tail"]),
+  from: z.string().min(1),
+  pcSchema: z.string().default("cutover_pc"),
+  warehouseUrl: z.string().min(1),
+  ddl: z.string().optional(),
+  runnerLogs: z.string().optional(),
+  connections: z.string().optional(),
+  legacyVault: z.string().optional(),
+  owner: z.string().optional(),
+  appHost: AppHost.optional(),
+  // Legacy's CI runners per org (`org:count …`), counted by the cutover verb from the runner units legacy had enabled.
+  ciRunners: z.string().regex(CI_RUNNERS).optional(),
+});
+export type ImportRequest = z.infer<typeof ImportRequest>;
+/** `/apps`: each legacy app of the staged root and what carries into the apps the held kernel loaded. */
+export const AppsRequest = z.object({ from: z.string().min(1), appHost: AppHost.default({ secrets: [], volumes: [] }) });
+
+/** The held kernel's apps plan: the one the tail writes by and the cutover verb copies volumes by. */
+export async function heldAppsPlan(d: Pick<ControlDeps, "ws" | "store">, r: z.infer<typeof AppsRequest>): Promise<AppPlan[]> {
+  return appsPlan(await loadedApps(d.store, d.ws), legacyApps(r.from), r.appHost);
+}
+
+export type ControlDeps = {
+  ws: WorkspaceId;
+  store: Store;
+  owner: Store;
+  settings: Settings;
+  work: WorkDeps;
+  writes: Writes;
+  modules: ModuleImports;
+  vault: { get(name: string): string | undefined; put(name: string, value: string): void };
+  /** The new vault's folder: the copy of legacy's vault the cutover hands the tail lives in it, and only such a copy is removed. */
+  vaultDir: string;
+  /** The legacy release this importer reads (`LEGACY_RELEASE`; a test names its own). */
+  release?: { name?: string; sha: string };
+  isOpen(): boolean;
+  /** The module host's entries that carry legacy's sign-ins and keys, and probe them for verification. */
+  credentials: CredentialsPort;
+  /** A loaded module's connection's live check; `serves` tells it apart from the kernel's own rows (the model providers). */
+  /** `ownService`: the connection's address is its module's own service (self-hosted Primer), which starts once the new core is open. */
+  signin: { check(connection: string): Promise<{ ok: true } | { ok: false; problem: string; fix: string }>; serves(connection: string): boolean; ownService(connection: string): boolean };
+  now(): Date;
+};
+
+/** One import stage as the kernel runs it; the copy of legacy's vault is removed whatever the stage's outcome. */
+export async function runStage(d: ControlDeps, r: ImportRequest): Promise<ImportReport> {
+  // Only a copy inside the new vault is ever removed: never legacy's own vault, whatever the caller names.
+  const copy = r.legacyVault ? resolve(r.legacyVault) : undefined;
+  if (copy && copy !== join(resolve(d.vaultDir), LEGACY_VAULT_COPY)) throw new Error(`--legacy-vault ${r.legacyVault} is not the new vault's ${LEGACY_VAULT_COPY} folder`);
+  try {
+    if (d.isOpen()) throw new Error("the kernel is open: an import runs only while the new core is held");
+    if (r.stage === "tail" && !r.legacyVault) throw new Error("the tail stage needs --legacy-vault");
+    // The staged copy is of the one legacy release this importer reads, checked before anything is written.
+    const release = checkRelease(legacyRelease(r.from), d.release ?? LEGACY_RELEASE);
+    if (release) throw new Error(release.why);
+    const ddl = r.ddl;
+    return await importLegacy(d.store, d.owner, { root: r.from, pcSchema: r.pcSchema, warehouseUrl: r.warehouseUrl }, r.stage, {
+      now: d.now,
+      settings: d.settings,
+      // The DDL of each legacy app schema, dumped by the cutover verb with the legacy warehouse's own pg_dump.
+      dumpSchema: async (_url, schema) => {
+        const file = ddl ? join(ddl, `${schema}.sql`) : undefined;
+        if (!file || !existsSync(file)) throw new Error(`no DDL dump of legacy schema ${schema} was given to the import`);
+        return readFileSync(file, "utf8");
+      },
+      ...(r.owner ? { ownerEmail: r.owner } : {}),
+      work: d.work,
+      writes: d.writes,
+      modules: d.modules,
+      connections: await stageConnections(d, r),
+      ...(r.runnerLogs ? { runnerLogs: r.runnerLogs } : {}),
+      ...(r.legacyVault ? { legacyVault: r.legacyVault } : {}),
+      vault: d.vault,
+      credentials: d.credentials,
+      ...(r.appHost ? { appHost: r.appHost } : {}),
+      ...(r.ciRunners ? { ciRunners: r.ciRunners } : {}),
+    });
+  } finally {
+    if (copy) rmSync(copy, { recursive: true, force: true });
+  }
+}
+
+/** The connections map a stage uses: derived from the loaded manifests, the operator's file (when given) overriding an entry. */
+async function stageConnections(d: ControlDeps, r: ImportRequest) {
+  const { map, missing } = await connectionsFor(r.from, d.credentials.manifests(), r.connections ? readConnections(r.connections) : {});
+  if (missing.length) throw new Error(`no source and account for legacy connection ${missing.map((m) => `${m.connection} (${m.why})`).join(", ")}`);
+  return map;
+}
+
+/** Each carried sign-in as the held kernel holds it, for verification: never refreshed, probed only while its token is good. */
+export async function credentialsCheck(d: Pick<ControlDeps, "ws" | "store" | "vault" | "credentials" | "now">): Promise<CarriedState[]> {
+  return carriedStates({ store: d.store, ws: d.ws, vault: d.vault, port: d.credentials, tokenPath: (c, a) => `${connectionDir(d.ws, c)}/${a}.json`, now: d.now });
+}
+
+const OWN_WAIT_MS = 5 * 60_000;
+/** Every connection's live sign-in check; each failure is marked by the check itself and named to the owner in one notice. */
+export async function signinCheck(d: Pick<ControlDeps, "ws" | "store" | "signin">, o: { ownWaitMs?: number; pollMs?: number } = {}): Promise<{ connection: string; problem: string }[]> {
+  const { rows } = await d.store.pool.query("select name from core.connections where workspace_id = $1 order by name", [d.ws]);
+  const failed: { connection: string; problem: string }[] = [];
+  for (const name of rows.map((r) => String(r.name)).filter((n) => d.signin.serves(n))) {
+    let r = await d.signin.check(name);
+    // A connection to its module's own service is checked once that service has started (the updater places it after open): it is
+    // asked again until it answers or the wait ends, and only then named.
+    for (const end = Date.now() + (o.ownWaitMs ?? OWN_WAIT_MS); !r.ok && d.signin.ownService(name) && Date.now() < end; ) {
+      await Bun.sleep(o.pollMs ?? 10_000);
+      r = await d.signin.check(name);
+    }
+    if (!r.ok) failed.push({ connection: name, problem: r.problem });
+  }
+  if (failed.length)
+    await d.store.tx((tx) =>
+      recordNotice(tx, d.ws, {
+        source: "import",
+        key: "signin-check",
+        actor: { kind: "system" },
+        notice: { kind: "alert", text: `After the move to the new core, ${failed.length === 1 ? "one connection needs" : `${failed.length} connections need`} connecting again in Settings → Connections: ${failed.map((f) => f.connection).join(", ")}.` },
+      }),
+    );
+  return failed;
+}
+
+const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** Serves the control on `path` (a socket only the kernel's own user reaches). */
+export function serveCutover(path: string, d: ControlDeps): { stop(): void } {
+  rmSync(path, { force: true });
+  let chain: Promise<unknown> = Promise.resolve();
+  const serial = <T>(f: () => Promise<T>): Promise<T> => {
+    const next = chain.then(f, f);
+    chain = next.catch(() => undefined);
+    return next;
+  };
+  // A stage runs for minutes with nothing said on the connection: no idle timeout (Bun applies its 10 s one to a Unix socket
+  // too, though its types offer the option only for TCP).
+  const options = {
+    unix: path,
+    idleTimeout: 0,
+    async fetch(req: Request) {
+      const url = new URL(req.url);
+      if (req.method !== "POST") return json(405, { error: "POST only" });
+      try {
+        if (url.pathname === "/import") {
+          const r = ImportRequest.parse(await req.json());
+          return json(200, { ok: true, report: await serial(() => runStage(d, r)) });
+        }
+        if (url.pathname === "/signin-check") return json(200, { ok: true, failed: await serial(() => signinCheck(d)) });
+        if (url.pathname === "/credentials") return json(200, { ok: true, carried: await serial(() => credentialsCheck(d)) });
+        if (url.pathname === "/apps") {
+          const r = AppsRequest.parse(await req.json());
+          return json(200, { ok: true, apps: await serial(() => heldAppsPlan(d, r)) });
+        }
+        return json(404, { error: "no such control" });
+      } catch (e) {
+        return json(500, { ok: false, error: why(e) });
+      }
+    },
+  };
+  // as: the same options, with the idle timeout Bun reads on a Unix socket though its types omit it.
+  const server = Bun.serve(options as unknown as Parameters<typeof Bun.serve>[0]);
+  return { stop: () => void server.stop(true) };
+}
+
+/** The CLI's side: one control request to the held kernel, waiting as long as the stage takes. */
+export async function askKernel(path: string, control: "/import" | "/signin-check" | "/credentials" | "/apps", body: unknown): Promise<unknown> {
+  // as: Bun's own fetch options (a Unix socket, no timeout), which the DOM type does not name.
+  const res = await fetch(`http://kernel${control}`, { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" }, unix: path, timeout: false } as RequestInit);
+  const out = z.object({ ok: z.boolean().optional(), error: z.string().optional() }).loose().parse(await res.json());
+  if (!res.ok || out.ok !== true) throw new Error(out.error ?? `the kernel answered ${res.status}`);
+  return out;
+}

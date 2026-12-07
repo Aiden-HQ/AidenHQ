@@ -1,0 +1,190 @@
+// Review runs as checks: a queued run is started as the module's `code-review` check (the kernel's `checks.run`, in a
+// credential-free box with a model token of its own), and a finished one is recorded only from the kernel's record of that
+// check, after its receipt verifies against this module's recipe, that head and that result's exact bytes. Nothing an agent
+// says becomes a review. Ported from the legacy state service's runner (`kernelRunner`, `checkSpec`).
+import { createHash } from "node:crypto";
+import { text, type HostApi } from "@aidenhq/core-sdk";
+import { LENSES } from "../recipe/catalog.ts";
+import { readConfig } from "./config.ts";
+import { readSetting } from "./settings.ts";
+import { LINE, postOf } from "./post.ts";
+import { isCall, statusCall, type CallEffect } from "./status.ts";
+import { failRun, recordReview, type Tx } from "./state.ts";
+
+const CHECK = "code-review";
+// A run claimed but never given its check (the worker stopped between the two) is claimed again after this long.
+const STRANDED = "15 minutes";
+const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** The previous findings ride in six json spec fields of at most ~15 KB each (legacy `shards`); one that fits none stays open, counted in `cut`. */
+function shards(findings: unknown[]): Record<string, string> {
+  const out: unknown[][] = Array.from({ length: 6 }, () => []);
+  let at = 0, size = 0, cut = 0;
+  for (const f of findings) {
+    const n = JSON.stringify(f).length + 1;
+    if (size + n > 15_000 && out[at]?.length) {
+      if (at === 5) {
+        cut++;
+        continue;
+      }
+      at++;
+      size = 0;
+    }
+    out[at]?.push(f);
+    size += n;
+  }
+  return Object.fromEntries(out.map((l, i) => [i ? `previous_${"bcdef"[i - 1] ?? ""}` : "previous", JSON.stringify(i ? { findings: l } : { findings: l, cut })]));
+}
+
+type RunRow = { id: string; repo: string; number: number; head: string; kind: string; engine: string; model: string; effort: string; mandatory: boolean; why: string | null; base_sha: string | null; base_ref: string; intent: string };
+
+/** The check's spec (every declared field, each a string of its kind): a PR's change against its base, or a whole tree for an audit. */
+async function specOf(tx: Tx, ctx: HostApi, r: RunRow): Promise<Record<string, string>> {
+  const tree = r.number === 0;
+  // A PR's base is its base branch, read fresh from the code host when the check is laid: a base merged into since the
+  // PR's last event (Ship merging main) still gives the PR's current merge base. The recorded sha serves a PR without one,
+  // or one whose name the feed clipped at 200 characters.
+  const base = tree ? r.head : r.base_ref && r.base_ref.length < 200 ? r.base_ref : r.base_sha;
+  if (!base) throw new Error("the pull request's base is not known yet: its next event records it");
+  const entry = readConfig(await readSetting(ctx, "code_review")).repos.find((x) => x.repo === r.repo);
+  const target = tree && r.why?.startsWith("audit:") ? r.why.slice("audit:".length) : "";
+  const lens = LENSES.find((l) => l === target) ?? "";
+  // The still-open findings of the PR, rechecked by this review.
+  // A gating one (important, from a mandatory review that was posted) is always rechecked.
+  const open = tree
+    ? []
+    : (
+        await tx.query(
+          `select f.id, f.severity, f.path, f.line, f.title, f.why, f.evidence, (f.severity = 'important' and x.mandatory and x.posted = 'posted') as gating
+           from findings f join runs x on x.id = f.run where f.repo = $1 and f.number = $2 and f.outcome is null order by f.id`,
+          [r.repo, r.number],
+        )
+      ).rows;
+  return {
+    base, run: r.id, incremental_from: base, pr: tree ? "" : String(r.number), target: tree ? "tree" : "pr", option: lens ? "" : target, lens,
+    combo: JSON.stringify({ engine: r.engine, model: r.model, effort: r.effort, ignore: entry?.ignore ?? [], max_nits: entry?.max_nits ?? 5, mandatory: r.mandatory }),
+    focus: "", intent: tree ? "" : r.intent.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, " ").slice(0, 2000), threads: "", area: "{}", area_map: "{}", unseen: "{}", ...shards(open),
+  };
+}
+
+type Head = { repo: string; number: number; head: string };
+
+/** The status calls the heads owe now (a subscriber's own effects: a subscriber call appends no events). */
+export async function statusFor(ctx: HostApi, heads: Head[], position: string | undefined): Promise<CallEffect[]> {
+  const prs = heads.filter((x) => x.number > 0);
+  if (!position || !prs.length) return [];
+  const cfg = readConfig(await readSetting(ctx, "code_review"));
+  return ctx.db.tx(async (tx) => (await Promise.all(prs.map((x) => statusCall(tx, cfg.repos.find((r) => r.repo === x.repo), x, position)))).flat());
+}
+
+/** Starts every queued run as its check: claimed first, so two workers never start one twice; a run the kernel refuses fails with
+ *  why, and one whose check already ended (its `check.finished` came before the link, so it found no run) is settled here.
+ *  Returns the heads whose status changed, and the review posts owed at `position` (an event's, when the caller has one). */
+export async function startQueued(ctx: HostApi, position?: string): Promise<{ heads: Head[]; posts: CallEffect[] }> {
+  const claimed = await ctx.db.tx(async (tx) =>
+    (
+      await tx.query(
+        `update runs set status = 'running', started_at = now() where id in (
+           select r.id from runs r where r.check_id is null and (r.status = 'queued' or (r.status = 'running' and r.started_at < now() - interval '${STRANDED}'))
+           order by r.created_at limit 20 for update skip locked)
+         returning id, repo, number, head, kind, engine, model, effort, mandatory, why, (select base_sha from prs p where p.repo = runs.repo and p.number = runs.number) as base_sha,
+           (select base_ref from prs p where p.repo = runs.repo and p.number = runs.number) as base_ref,
+           (select intent from prs p where p.repo = runs.repo and p.number = runs.number) as intent`,
+      )
+    ).rows.map((x): RunRow => ({ id: text(x.id), repo: text(x.repo), number: Number(x.number), head: text(x.head), kind: text(x.kind), engine: text(x.engine), model: text(x.model), effort: text(x.effort), mandatory: x.mandatory === true, why: typeof x.why === "string" ? x.why : null, base_sha: typeof x.base_sha === "string" ? x.base_sha : null, base_ref: text(x.base_ref), intent: typeof x.intent === "string" ? x.intent : "" })),
+  );
+  const heads: Head[] = [], posts: CallEffect[] = [];
+  for (const r of claimed) {
+    let check: { id: string; hash: string };
+    try {
+      const spec = await ctx.db.tx((tx) => specOf(tx, ctx, r));
+      const started = await ctx.host("checks.run", { check: CHECK, repo: r.repo, sha: r.head, spec });
+      if (!isMap(started) || typeof started.id !== "string" || typeof started.hash !== "string") throw new Error("the kernel did not start the check");
+      check = { id: started.id, hash: started.hash };
+      await ctx.db.tx((tx) => tx.query("update runs set check_id = $2, check_hash = $3 where id = $1", [r.id, check.id, check.hash]));
+    } catch (e) {
+      await ctx.db.tx((tx) => failRun(tx, r.id, `the review could not start: ${e instanceof Error ? e.message : String(e)}`));
+      heads.push(r);
+      continue;
+    }
+    const view = await ctx.host("checks.result", { id: check.id });
+    if (isMap(view) && view.state === "exited") {
+      posts.push(...(await settle(ctx, { ...r, check: check.id, hash: check.hash }, position)).filter(() => position !== undefined));
+      heads.push(r);
+    }
+  }
+  return { heads, posts };
+}
+
+/** One finished check: the run's verified result is recorded (or the run fails with why), and a PR's review is posted by one call effect rendered from its findings. */
+async function settle(ctx: HostApi, run: { id: string; repo: string; number: number; head: string; check: string; hash: string }, position = ""): Promise<CallEffect[]> {
+  const view = await ctx.host("checks.result", { id: run.check });
+  const receipt = isMap(view) ? view.receipt : undefined;
+  const result = isMap(view) && isMap(view.result) && typeof view.result.result === "string" ? view.result.result : undefined;
+  // Only a run still waiting on its check fails: one the other path (the event, or the start after a late link) settled stays.
+  const fail = async (why: string) => {
+    await ctx.db.tx((tx) => tx.query("update runs set status = 'failed', why = $2, ended_at = now() where id = $1 and status = 'running'", [run.id, why.slice(0, 500)]));
+    return [];
+  };
+  if (!isMap(receipt)) return fail("the review check ended with no receipt");
+  if (receipt.verdict !== "pass" || result === undefined) return fail(`the review check failed: ${text(receipt.summary).slice(0, 300)}`);
+  const binding = { repo: run.repo, head: run.head, run: CHECK, hash: run.hash, result: createHash("sha256").update(result).digest("hex") };
+  const v = await ctx.host("checks.verify", { receipt, binding, id: run.check });
+  if (!isMap(v) || v.ok !== true) return fail(`the review's receipt is refused: ${isMap(v) ? text(v.why) : "no answer"}`);
+  let review: unknown;
+  try {
+    review = JSON.parse(result);
+  } catch {
+    return fail("the review's result is not JSON");
+  }
+  if (!isMap(review) || !Array.isArray(review.findings)) return fail("the review's result has no findings list");
+  const done = await ctx.db.tx(async (tx) => {
+    // A result that finishes after the PR moved on files its findings but closes none: a newer head may have brought one back.
+    const current = run.number === 0 || (await tx.query("select head from prs where repo = $1 and number = $2", [run.repo, run.number])).rows[0]?.head === run.head;
+    await recordReview(tx, run.id, review, { closes: current });
+    await tx.query("update runs set receipt = $2 where id = $1", [run.id, JSON.stringify(receipt)]);
+    // A review that withheld important findings did not finish (recordReview fails it): there is nothing to post.
+    return (await tx.query("select status from runs where id = $1", [run.id])).rows[0]?.status === "done";
+  });
+  return done ? owedPost(ctx, run.id, position) : [];
+}
+
+/** The run's one post, owed to the first event that settles it (the claim); a later event, or a start with no event, owes none. */
+async function owedPost(ctx: HostApi, run: string, position: string): Promise<CallEffect[]> {
+  if (!position) return [];
+  const claim = await ctx.db.tx(async (tx) => (await tx.query("update runs set post_position = coalesce(post_position, $2) where id = $1 returning post_position", [run, position])).rows[0]?.post_position);
+  return claim === position ? postOf(ctx, run, position) : [];
+}
+
+/** `check.finished` (the kernel's, a trigger only): each of this module's runs whose check it names is settled from the kernel's record. */
+export async function onCheckFinished(input: unknown, ctx: HostApi): Promise<CallEffect[]> {
+  const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isMap) : [];
+  const out: CallEffect[] = [];
+  for (const e of events) {
+    const position = text(e.position);
+    const check = isMap(e.body) ? text(e.body.sandbox) : "";
+    if (!position || !check) continue;
+    const prior = await ctx.db.tx(async (tx) => (await tx.query("select effects from deliveries where position = $1", [position])).rows[0]);
+    if (prior) {
+      // A replay returns what the first delivery did, but never a post whose outcome is already recorded (no second review).
+      for (const x of Array.isArray(prior.effects) ? prior.effects.filter(isCall) : []) {
+        const run = x.ref?.split(LINE)[0];
+        const settled = (x.tool === "github_pr_review" || x.tool === "github_pr_line_comment") && run !== undefined && (await ctx.db.tx(async (tx) => (await tx.query("select 1 from runs where id = $1 and posted = 'pending'", [run])).rowCount === 0));
+        if (!settled) out.push(x);
+      }
+      continue;
+    }
+    const r = await ctx.db.tx(async (tx) => (await tx.query("select id, repo, number, head, check_hash, status, posted, receipt from runs where check_id = $1", [check])).rows[0]);
+    const run = r ? { id: text(r.id), repo: text(r.repo), number: Number(r.number), head: text(r.head), check, hash: text(r.check_hash) } : undefined;
+    // A run already settled from this check (a delivery replayed after its record) only owes its post again.
+    const posts = !run ? [] : r?.status === "running" ? await settle(ctx, run, position) : r?.status === "done" && r.posted === "pending" && r.receipt ? await owedPost(ctx, run.id, position) : [];
+    // The head's status follows what the run came to.
+    const mine = [...posts, ...(run ? await statusFor(ctx, [run], position) : [])];
+    await ctx.db.tx((tx) => tx.query("insert into deliveries (position, effects) values ($1, $2) on conflict do nothing", [position, JSON.stringify(mine)]));
+    out.push(...mine);
+  }
+  const last = events.at(-1) ? text(events.at(-1)?.position) || undefined : undefined;
+  const started = await startQueued(ctx, last);
+  out.push(...started.posts, ...(await statusFor(ctx, started.heads, last)));
+  return out;
+}

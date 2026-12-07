@@ -96,6 +96,12 @@ connections:
         none: changes work in the owner's Linear tracker, where its history shows the change; it is not a message to a person
       delete_status_update:
         none: changes work in the owner's Linear tracker, where its history shows the change; it is not a message to a person
+# The warehouse source: its code reads the connection's own read tools, and an agent holding one of `reads` may read its events.
+legacy_import:
+  files: [data/modules/linear/linear-sync/linear-sync.sqlite]
+worker: { entry: src/worker.ts }
+sources:
+  linear: { connection: linear, reads: [get_issue, list_comments] }
 signins:
   - id: linear
     label: Linear

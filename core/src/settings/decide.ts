@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { numberProblem, SettingDecl } from "../../sdk/src/manifest.ts";
-import { AgentId, refuse, type Refusal } from "../kinds/index.ts";
+import { AgentId, MarketplacePin, PIN_URL, refuse, validZone, type Refusal } from "../kinds/index.ts";
 
 // The pure half of settings: value rules, subjects, the authority table, the autonomy gate and undo planning. Setting
 // declarations are the SDK's `SettingDecl`, so a third-party manifest validates with no core import.
@@ -24,7 +24,7 @@ const hostMatches = (host: string, pattern: string) => {
 };
 
 /** Why `value` can't be this URL setting, or null (ported from kernel/sdk/src/url-setting.ts). Empty means not set. */
-function urlProblem(value: unknown, host?: string): string | null {
+export function urlProblem(value: unknown, host?: string): string | null {
   if (value === "" || value == null) return null;
   if (typeof value !== "string") return "a URL is text";
   if (value.length > 500) return "at most 500 characters";
@@ -48,6 +48,7 @@ function urlProblem(value: unknown, host?: string): string | null {
 }
 
 /** The declared type, or the one `default` (or a number range) implies; otherwise one line of text. */
+
 export function typeOf(d: SettingDecl): NonNullable<SettingDecl["type"]> {
   if (d.type) return d.type;
   if (Array.isArray(d.default)) return "array";
@@ -120,6 +121,7 @@ export function validateValue(key: string, d: SettingDecl, v: unknown): Refusal 
   if (type === "boolean" && typeof v !== "boolean") return bad("true or false");
   if (type === "string" && typeof v !== "string") return bad("text");
   if (d.values && each.some((x) => !d.values?.includes(Scalar.parse(x)))) return bad(`one of ${d.values.join(", ")}`);
+  if (type === "timezone" && (typeof v !== "string" || !validZone(v))) return bad("an IANA time zone, such as Asia/Dubai");
   if (type === "url") {
     const p = urlProblem(v, d.host);
     if (p) return bad(p);
@@ -141,7 +143,7 @@ export const whenActive = (d: SettingDecl, valueOf: (key: string) => unknown): b
 
 export const SecretShape = z.strictObject({
   pattern: z.string().optional(),
-  fields: z.array(z.strictObject({ name: z.string().min(1), pattern: z.string().optional(), maxLength: z.number().int().positive().optional() })).optional(),
+  fields: z.array(z.strictObject({ name: z.string().min(1), pattern: z.string().optional(), maxLength: z.number().int().positive().optional(), optional: z.literal(true).optional() })).optional(),
 });
 export type SecretShape = z.infer<typeof SecretShape>;
 
@@ -159,6 +161,7 @@ export function shapeProblem(name: string, shape: SecretShape | undefined, value
   if (extra !== undefined) return bad(extra.slice(0, 40), "isn't a field of this secret");
   for (const f of shape.fields) {
     const v = value[f.name];
+    if (v === undefined && f.optional) continue;
     if (typeof v !== "string" || !v) return bad(f.name, "is empty");
     if (f.maxLength !== undefined && v.length > f.maxLength) return bad(f.name, `is longer than ${f.maxLength} characters`);
     if (f.pattern && !new RegExp(f.pattern).test(v)) return bad(f.name, "doesn't have the expected format");
@@ -168,7 +171,7 @@ export function shapeProblem(name: string, shape: SecretShape | undefined, value
 
 // ---- Subjects: what one change names.
 
-const AGENT_FIELDS = ["name", "models", "enabled", "handbook", "rules", "max_parallel"] as const;
+const AGENT_FIELDS = ["name", "models", "enabled", "handbook", "rules", "max_parallel", "title", "description"] as const;
 const SCHEDULE_FIELDS = ["cron", "tz", "paused"] as const;
 export const Subject = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("setting"), key: z.string().regex(SETTING_KEY) }),
@@ -202,7 +205,6 @@ export function subjectKey(s: Subject): string {
   }
 }
 
-const Marketplace = z.strictObject({ marketplace: z.string().min(1).max(200), sha: z.string().regex(/^[0-9a-f]{40}$/) });
 const LocalPin = z.strictObject({
   repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
   path: z.string().regex(/^modules\/[a-z0-9][a-z0-9_-]{0,62}$/),
@@ -212,7 +214,7 @@ const LocalPin = z.strictObject({
 /** A marketplace the owner saved: its repository and the commit its listings are read at; null removes it. */
 export const MarketplaceValue = z
   .strictObject({
-    url: z.string().max(300).regex(/^https:\/\/\S/, "an address starting https://").superRefine((u, c) => {
+    url: z.string().max(300).regex(/^https:\/\/\S/, "an address starting https://").regex(PIN_URL, "an address the Library can read: letters, digits and . _ - / ~ in its path").superRefine((u, c) => {
       const bad = urlProblem(u);
       if (bad) c.addIssue({ code: "custom", message: bad });
     }),
@@ -220,7 +222,7 @@ export const MarketplaceValue = z
   })
   .nullable();
 /** A module's on/off and, for a third-party or local module, the pinned source it runs. */
-export const ModuleValue = z.strictObject({ on: z.boolean(), source: z.union([Marketplace, LocalPin]).optional() });
+export const ModuleValue = z.strictObject({ on: z.boolean(), source: z.union([MarketplacePin, LocalPin]).optional() });
 export type ModuleValue = z.infer<typeof ModuleValue>;
 export type Tier = "official" | "local" | "third-party";
 
@@ -255,7 +257,7 @@ export function classify(c: ClassifyInput, actor: { owner: boolean }): Rating | 
       const writers = c.decl?.writers ?? [];
       const tools = writers.filter((w) => w !== "owner");
       if (tools.length) return refuse("writer_tool", `${s.key} changes only through ${tools.join(" or ")}`);
-      return writers.includes("owner") ? "owner_only" : "plain";
+      return writers.includes("owner") ? "owner_only" : c.decl?.authority ? "authority" : "plain";
     }
     case "agent":
       if (s.field === "enabled") return c.before === false && c.after === true ? "authority" : "plain";
@@ -263,7 +265,8 @@ export function classify(c: ClassifyInput, actor: { owner: boolean }): Rating | 
       return "plain";
     case "grant": {
       const before = new Set(Tools.catch([]).parse(c.before));
-      return Tools.catch([]).parse(c.after).some((t) => !before.has(t)) ? "owner_only" : "plain";
+      // Added tools are the AI reviewer's to judge; a third-party agent's ceiling (`ceilingOf`) stays the hard limit.
+      return Tools.catch([]).parse(c.after).some((t) => !before.has(t)) ? "authority" : "plain";
     }
     case "schedule":
       return s.field === "paused" && c.before === true && c.after === false ? "authority" : "plain";
@@ -274,8 +277,8 @@ export function classify(c: ClassifyInput, actor: { owner: boolean }): Rating | 
       if (!b.on && a.on) r = higher(r, c.tier === "third-party" ? "owner_only" : "authority");
       if (b.on && !a.on && c.dropsSafeguard) r = higher(r, "owner_only");
       if (!sameJson(b.source, a.source)) {
-        const thirdPartyNewSha = c.tier === "third-party" && b.source?.sha !== a.source?.sha;
-        r = higher(r, thirdPartyNewSha ? "owner_only" : "authority");
+        // Third-party code at any other repository, folder or commit is new code: the owner's.
+        r = higher(r, c.tier === "third-party" ? "owner_only" : "authority");
       }
       return r;
     }

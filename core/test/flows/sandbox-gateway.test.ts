@@ -12,6 +12,7 @@ import { resultText } from "../../src/loop/index.ts";
 import { AgentId, AttemptId, SandboxId, TaskId, WorkspaceId, type AttemptRef } from "../../src/kinds/index.ts";
 import { ZDR_ROUTING, type CatalogModel } from "../../src/models/index.ts";
 import { reserveEnvelope } from "../../src/policy/index.ts";
+import { boxAppSessions } from "../../src/runtime/index.ts";
 import { codeHostFor, gitCache, githubCodeHost, localCodeHost, readTools, repoScope, sandboxRoutes, type CodeHost } from "../../src/sandbox/index.ts";
 import type { ToolCall } from "../../src/writes/index.ts";
 import { fakeServer, type Reply } from "../fake-openrouter.ts";
@@ -112,6 +113,12 @@ async function world(o: { spec?: Partial<SessionSpec>; codeHost?: CodeHost; list
   const codeHost = o.codeHost ?? codeHostFor({ local });
   let woken = 0;
   const reads: { ref: AttemptRef; c: ToolCall }[] = [];
+  const asked: { ref: AttemptRef; module: string; op: string; body: unknown; session: unknown }[] = [];
+  const keys = new Map<string, string>();
+  // The gate (the only one that reaches an app's network) as the relay sees it: set by a test, else unreachable.
+  const gate = { url: "http://127.0.0.1:9" };
+  const clock = { skew: 0 };
+  const sessions = boxAppSessions({ now: () => Date.now() + clock.skew, gateSecret: () => "gate-secret", store: db.store, vault: { get: (k) => keys.get(k), put: (k, v) => void keys.set(k, v) }, limits: async () => limits, origin: (app) => `http://${app}.app-session.localhost:8200`, get gateUrl() { return gate.url; } });
   const http: Http = startHttp({ port: 0 });
   cleanup.push(() => http.stop());
   for (const r of sandboxRoutes(db.store, {
@@ -124,6 +131,13 @@ async function world(o: { spec?: Partial<SessionSpec>; codeHost?: CodeHost; list
     tools: readTools(db.store, { read: async (r, c) => (reads.push({ ref: r, c }), { kind: "ok", result: (await o.reads?.(r, c)) ?? { ok: c.tool } }) }, () => limits),
     gateway: { limits: () => limits, price: (m) => (m === MODEL ? PRICE : "unlisted"), openrouterKey: () => "or-key", upstream: o.upstream ?? or.url, trueUp: async () => 0.25 },
     wake: () => void woken++,
+    appRelay: sessions.relay,
+    boxOp: async (ref, module, op, body, session) => {
+      asked.push({ ref, module, op, body, session });
+      // A mark that lands while the module answers.
+      if (op === "mark") await db.owner.tx((tx) => tx.query("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [ref.ws, ref.task]));
+      return { status: 200, body: { ok: op } };
+    },
   }))
     http.route(r.method, r.pattern, r.handler, r);
   const token = id.mintSandboxToken(sbx, 1);
@@ -138,7 +152,7 @@ async function world(o: { spec?: Partial<SessionSpec>; codeHost?: CodeHost; list
     cleanup.push(() => client.close());
     return client;
   };
-  return { db, ws, dir, sbx, id, ref, env: env.id, spec, or, http, token, headers, post, children, mcp, reads, local, woken: () => woken, ...ids };
+  return { db, ws, dir, sbx, id, ref, env: env.id, spec, or, http, token, headers, post, children, mcp, reads, asked, sessions, gate, clock, keys, local, woken: () => woken, ...ids };
 }
 
 const sse = (...events: Record<string, unknown>[]): Reply => ({ events });
@@ -305,6 +319,7 @@ test("stale or foreign tokens get nothing", async () => {
     ["GET", "/api/v1/models"],
     ["POST", "/mcp"],
     ["GET", "/git/acme/app/bundle"],
+    ["POST", "/git-token"],
   ];
   const call = (method: string, path: string, h: Record<string, string>) =>
     fetch(`${w.http.url}/sandbox${path}`, { method, headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...h }, ...(method === "POST" ? { body: JSON.stringify({ model: MODEL }) } : {}) });
@@ -348,7 +363,7 @@ test("bundles serve only the session's repos", async () => {
   const shas = await makeRepo(join(dir, "acme", "app.git"), 3);
   await makeRepo(join(dir, "acme", "lib.git"), 1);
   await makeRepo(join(dir, "acme", "secret.git"), 1);
-  const fake: CodeHost = { reach: async () => true, defaultBranch: async () => "main", token: async () => ({ token: "t0k", expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => join(dir, `${r}.git`) };
+  const fake: CodeHost = { reach: async () => true, defaultBranch: async () => "main", token: async () => ({ token: "t0k", expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => join(dir, `${r}.git`), openPulls: async () => [] };
   const w = await world({ spec: { base: shas[0] ?? "", also: ["acme/lib"] }, codeHost: codeHostFor({ local: localCodeHost(dir), github: fake }) });
   const get = (path: string) => fetch(`${w.http.url}/sandbox/git/${path}`, { headers: w.headers() });
   expect((await get("acme/secret/bundle")).status).toBe(403);
@@ -402,7 +417,7 @@ test("scope and provenance hold at use", async () => {
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   const shas = await makeRepo(join(dir, "acme", "app.git"), 1);
   await makeRepo(join(dir, "other", "lib.git"), 1);
-  const fake: CodeHost = { reach: async () => true, defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => join(dir, `${r}.git`) };
+  const fake: CodeHost = { reach: async () => true, defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => join(dir, `${r}.git`), openPulls: async () => [] };
   const codeHost = codeHostFor({ local: localCodeHost(dir), github: fake });
   const listed = (repo: string) => repo.startsWith("acme/");
   // The App covers it, but it is outside the legacy scope.
@@ -425,6 +440,43 @@ test("scope and provenance hold at use", async () => {
   expect(r.isError).toBe(true);
   expect(JSON.stringify(r.content)).toContain("unknown tool");
   expect(w.reads).toHaveLength(0);
+});
+
+test("a box's git token is a read token on one reachable repo, for a trusted session", async () => {
+  const asked: [string, string][] = [];
+  const fake: CodeHost = {
+    reach: async () => true,
+    defaultBranch: async () => "main",
+    token: async (repo, access) => (asked.push([repo, access]), repo === "acme/broken" ? Promise.reject(new Error("the GitHub App is not installed")) : { token: `ghs_${repo.replace("/", "_")}`, expiresAt: new Date("2030-01-01T00:00:00Z") }),
+    remote: (r) => r,
+    openPulls: async () => [],
+  };
+  const codeHost = codeHostFor({ local: localCodeHost(mkdtempSync(join(tmpdir(), "p6b-gt-"))), github: fake });
+  const w = await world({ codeHost, listed: (repo) => repo.startsWith("acme/") || repo.startsWith("local/") });
+  const ask = (repo: unknown, h: Record<string, string> = w.headers()) => w.post("/git-token", { repo }, h);
+
+  // Any repo in the legacy scope, not only the session's own, narrowed to one repository and to reading.
+  const ok = await ask("acme/other");
+  expect(ok.status).toBe(200);
+  expect(ok.headers.get("cache-control")).toBe("no-store");
+  expect(await ok.json()).toEqual({ token: "ghs_acme_other", expiresAt: "2030-01-01T00:00:00.000Z" });
+  expect(asked).toEqual([["acme/other", "pulls"]]);
+
+  // Outside the scope, malformed, local (no GitHub), a mint the App cannot make, and no sandbox token: no token, and the code host is not asked.
+  expect((await ask("evil/repo")).status).toBe(403);
+  expect((await ask("../etc")).status).toBe(400);
+  expect((await ask(42)).status).toBe(400);
+  expect((await ask("local/demo")).status).toBe(404);
+  const broken = await ask("acme/broken");
+  expect(broken.status).toBe(502);
+  expect(await broken.text()).not.toContain("installed");
+  expect((await ask("acme/app", { [LAUNCHER_HEADER]: LAUNCHER_KEY })).status).toBe(401);
+  expect(asked).toEqual([["acme/other", "pulls"], ["acme/broken", "pulls"]]);
+
+  // A session that holds code from outside its repository gets none, at once.
+  await w.db.owner.tx((tx) => tx.query("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [w.ws, w.task]));
+  expect((await ask("acme/other")).status).toBe(403);
+  expect(asked).toHaveLength(2);
 });
 
 test("a mark that lands during a read withholds its result", async () => {
@@ -497,6 +549,12 @@ test("the App's token is narrowed to one repo and cached", async () => {
     if (url.pathname === "/repos/acme/app/installation") return Response.json({ id: 7 });
     if (url.pathname === "/repos/acme/none/installation") return Response.json({}, { status: 404 });
     if (url.pathname === "/app/installations/7/access_tokens") return Response.json({ token: `ghs_${calls.length}`, expires_at: new Date(Date.now() + 3_600_000).toISOString() }, { status: 201 });
+    if (url.pathname === "/graphql") {
+      const ref = (JSON.parse(String(init?.body)) as { variables: { ref: string } }).variables.ref;
+      if (ref === "refs/heads/broken") return Response.json({ data: null, errors: [{ message: "x" }] });
+      if (ref === "refs/heads/hidden") return Response.json({ data: { repository: null } });
+      return Response.json({ data: { repository: { ref: ref === "refs/heads/topic" ? { associatedPullRequests: { nodes: [{ number: 12, baseRepository: { nameWithOwner: "upstream/app" } }] } } : null } } });
+    }
     return Response.json({}, { status: 500 });
   };
   const gh = githubCodeHost((n) => (n === "github-app/app_id" ? "123" : n === "github-app/key.pem" ? pem : undefined), { fetchImpl: Object.assign(fetchImpl, { preconnect: () => {} }), api: "https://api.test" });
@@ -513,4 +571,126 @@ test("the App's token is narrowed to one repo and cached", async () => {
   expect(JSON.parse(Buffer.from(p ?? "", "base64url").toString())).toMatchObject({ iss: "123" });
   expect(createVerify("RSA-SHA256").update(`${h}.${p}`).verify(publicKey, s ?? "", "base64url")).toBe(true);
   await expect(gh.token("../x", "read")).rejects.toThrow("not a repository");
+  // A branch's open PRs come from its head-ref association, into any repo of the network; an unreadable answer throws.
+  expect(await gh.openPulls("acme/app", "topic")).toEqual([{ number: 12, repo: "upstream/app" }]);
+  expect(await gh.openPulls("acme/app", "fresh")).toEqual([]);
+  await expect(gh.openPulls("acme/app", "broken")).rejects.toThrow("could not list");
+  await expect(gh.openPulls("acme/app", "hidden")).rejects.toThrow("could not be checked");
+});
+
+test("a box op asks as the attempt that holds the session, never for an untrusted or ended one", async () => {
+  const w = await world();
+  const r = await w.post("/v1/jobtools/module/design/login", { app: "acme", agent: "someone-else", task: "another-task" });
+  expect(r.status).toBe(200);
+  expect(r.headers.get("cache-control")).toBe("no-store");
+  // The caller is the kernel's record of the attempt, whatever the body names.
+  // The session's own record goes with it: its box, its repo, and whether it started at its default branch's head.
+  expect(w.asked).toEqual([{ ref: w.ref, module: "design", op: "login", body: { app: "acme", agent: "someone-else", task: "another-task" }, session: { sandbox: w.sbx, gen: 1, repo: "acme/app", defaultBase: true } }]);
+  expect((await w.post("/v1/jobtools/module/Design/login", {})).status).toBe(404);
+  // Without the launcher's key, with another token, untrusted, or once the work item has no live attempt: nothing is asked.
+  expect((await w.post("/v1/jobtools/module/design/login", {}, { authorization: `Bearer ${w.token}` })).status).toBe(403);
+  expect((await w.post("/v1/jobtools/module/design/login", {}, w.headers(w.id.mintSandboxToken(w.sbx, 2)))).status).toBe(401);
+  await w.db.owner.tx((tx) => tx.query("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [w.ws, w.task]));
+  expect((await w.post("/v1/jobtools/module/design/login", {})).status).toBe(403);
+  await w.db.owner.tx((tx) => tx.query("delete from core.code_untrusted"));
+  await w.db.owner.tx((tx) => tx.query("update core.sandboxes set state = 'exited'"));
+  expect((await w.post("/v1/jobtools/module/design/login", {})).status).toBe(401);
+  expect(w.asked).toHaveLength(1);
+  // A session marked untrusted while the module answered gets nothing of the answer.
+  await w.db.owner.tx((tx) => tx.query("update core.sandboxes set state = 'running'"));
+  const marked = await w.post("/v1/jobtools/module/design/mark", {});
+  expect(marked.status).toBe(403);
+  expect(await marked.text()).toBe("forbidden");
+});
+
+test("a box's app session browses its app read-only through the gate, as the attempt's agent, while every check holds", async () => {
+  const w = await world();
+  // A stand-in gate: it asks the kernel about the session's token on every request, as the real one does (/v1/gate/app-session).
+  const seen: { method: string; url: string; host: string | null; token: string | null; cookie: string | null; identity?: string }[] = [];
+  const gate = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: async (req) => {
+      if (req.headers.get("x-aidenhq-gate") !== "gate-secret") return new Response("unauthorized", { status: 401 });
+      const token = req.headers.get("x-aidenhq-app-session");
+      const host = req.headers.get("host");
+      const s = token && host ? await w.sessions.check(token, host.replace(/\.app-session\.internal$/, "")) : undefined;
+      seen.push({ method: req.method, url: new URL(req.url).pathname + new URL(req.url).search, host, token, cookie: req.headers.get("cookie"), ...(s ? { identity: s.identity } : {}) });
+      if (!s) return new Response("unauthorized", { status: 401 });
+      const h = new Headers({ "content-type": "text/html", "x-aidenhq-identity": s.identity });
+      h.append("set-cookie", "theme=dark; Path=/");
+      h.append("set-cookie", "aidenhq-app-session=forged; Path=/");
+      return new Response("<h1>roadmap</h1>", { headers: h });
+    },
+  });
+  w.gate.url = `http://127.0.0.1:${gate.port}`;
+  try {
+    let recheck = true;
+    let rechecks = 0;
+    const allowed = async () => (rechecks++, recheck);
+    await w.db.owner.tx(async (tx) => {
+      await tx.query("insert into core.modules (workspace_id, name, tier, digest, state, enabled) values ($1, 'apps-platform', 'official', 'd', 'loaded', true)", [w.ws]);
+      await tx.query("insert into core.apps (workspace_id, name, module, owner, decl, address) values ($1, 'roadmap', 'apps-platform', 'a', '{}', '10.232.0.2:8080')", [w.ws]);
+      await tx.query("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'code', 'code_session', 'write'), ($1, 'apps', 'app_view', 'read')", [w.ws]);
+      await tx.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'code', 'code_session'), ($1, $2, 'apps', 'app_view')", [w.ws, w.agent]);
+    });
+    const q = w.db.store.pool.query.bind(w.db.store.pool);
+    const m = await w.sessions.mint(q, w.ref, { sandbox: w.sbx, gen: 1 }, "roadmap", allowed);
+    if (!("cookie" in m)) throw new Error(m.refused);
+    expect(m.cookie.name).toBe("aidenhq-app-session");
+    expect(await w.sessions.mint(q, w.ref, { sandbox: w.sbx, gen: 1 }, "nope", allowed)).toEqual({ refused: "no enabled app nope" });
+    const get = (path: string, h: Record<string, string> = {}, method = "GET") =>
+      fetch(`${w.http.url}/sandbox/app-session/${path}`, { method, headers: { [LAUNCHER_HEADER]: LAUNCHER_KEY, cookie: `theme=light; aidenhq-app-session=${m.cookie.value}; better-auth.session_token=board`, "x-aidenhq-app-session": "forged", ...h } });
+
+    const r = await get("roadmap/plans?week=2");
+    expect(r.status).toBe(200);
+    expect(await r.text()).toBe("<h1>roadmap</h1>");
+    // The app's own cookie comes back; neither a cookie named like an AidenHQ credential nor the identity header ever does.
+    expect(r.headers.getSetCookie()).toEqual(["theme=dark; Path=/"]);
+    expect(r.headers.get("x-aidenhq-identity")).toBeNull();
+    // Never cached: each load meets the per-request check.
+    expect(r.headers.get("cache-control")).toBe("no-store");
+    expect(seen[0]).toMatchObject({ method: "GET", url: "/plans?week=2", host: "roadmap.app-session.internal", token: m.cookie.value, cookie: "theme=light" });
+    // The kernel's own read-only member identity, as the attempt's agent: the box never holds it.
+    const claims = JSON.parse(Buffer.from((seen[0]?.identity ?? "").split(".")[1] ?? "", "base64url").toString());
+    expect(claims).toMatchObject({ iss: "aidenhq-apps", aud: "roadmap", sub: "agent:a", role: "member", methods: ["GET", "HEAD"] });
+    expect(await w.sessions.check(m.cookie.value, "roadmap")).toMatchObject({ origin: "http://roadmap.app-session.localhost:8200" });
+    expect((await get("roadmap", {}, "HEAD")).status).toBe(200);
+
+    // Only the launcher sends it; a write, another app's host, or no session is refused before the gate sees anything.
+    const n = seen.length;
+    expect((await fetch(`${w.http.url}/sandbox/app-session/roadmap/`, { headers: { cookie: `aidenhq-app-session=${m.cookie.value}` } })).status).toBe(403);
+    expect(await w.sessions.relay(new Request("http://k/x", { method: "POST", headers: { cookie: `aidenhq-app-session=${m.cookie.value}` } }), "roadmap", "x")).toHaveProperty("status", 405);
+    const other = await get("notes/");
+    expect([other.status, await other.text()]).toEqual([401, "sign in first\n"]);
+    const none = await get("roadmap/", { cookie: `aidenhq-app-session=ahqb_${"A".repeat(43)}` });
+    expect([none.status, await none.text()]).toEqual([401, "sign in first\n"]);
+    expect(seen).toHaveLength(n);
+
+    // Each way a session ends signs it out for good: the attempt's app_view grant revoked, the module's word withdrawn, the
+    // session marked untrusted, the box's work item held by another attempt.
+    const ends: [string, () => Promise<unknown>, () => Promise<unknown>][] = [
+      ["grant", () => w.db.owner.tx((tx) => tx.query("delete from core.grants where tool = 'app_view'")), () => w.db.owner.tx((tx) => tx.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'apps', 'app_view')", [w.ws, w.agent]))],
+      ["module", async () => ((recheck = false), w.db.owner.tx((tx) => tx.query("select 1"))), async () => (recheck = true)],
+      ["untrusted", () => w.db.owner.tx((tx) => tx.query("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [w.ws, w.task])), () => w.db.owner.tx((tx) => tx.query("delete from core.code_untrusted"))],
+    ];
+    for (const [why, end, undo] of ends) {
+      // The module is asked again only after half a minute: a session minted just now is asked again at once when it ends.
+      const s = await w.sessions.mint(q, w.ref, { sandbox: w.sbx, gen: 1 }, "roadmap", why === "module" ? async () => false : allowed);
+      if (!("cookie" in s)) throw new Error(s.refused);
+      expect([why, (await get("roadmap/", { cookie: `aidenhq-app-session=${s.cookie.value}` })).status]).toEqual([why, 200]);
+      await end();
+      if (why === "module") {
+        expect(await w.sessions.check(s.cookie.value, "roadmap")).toBeDefined(); // within its half minute
+        w.clock.skew += 31_000;
+      }
+      expect([why, (await get("roadmap/", { cookie: `aidenhq-app-session=${s.cookie.value}` })).status]).toEqual([why, 401]);
+      await undo();
+      expect([why, (await get("roadmap/", { cookie: `aidenhq-app-session=${s.cookie.value}` })).status]).toEqual([why, 401]);
+    }
+    await w.db.owner.tx((tx) => tx.query("update core.sandboxes set state = 'exited'"));
+    expect((await get("roadmap/")).status).toBe(401);
+  } finally {
+    await gate.stop(true);
+  }
 });

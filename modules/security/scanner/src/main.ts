@@ -10,6 +10,7 @@ import YAML from "yaml";
 import { auditorClient, auditorPass } from "./auditor.js";
 import { DDL, readSbomBatch, type Batch } from "./scan.js";
 import { runSecurityPass } from "./pass.js";
+import { grypeScan } from "./grype.js";
 import { drainLoop, kernelEvents } from "@aidenhq/sdk/event-send";
 import { SourceStore } from "@aidenhq/sdk/source-store";
 import { serveStatus, type LastPass } from "./mcp.js";
@@ -33,13 +34,18 @@ const GRYPE_ENV = { ...process.env, GRYPE_DB_AUTO_UPDATE: "false", GRYPE_CHECK_F
 for (const k of ["GRYPE_DB_CACHE_DIR", "TMPDIR"]) if (process.env[k]) mkdirSync(process.env[k]!, { recursive: true });
 
 async function readBatch(): Promise<Batch> {
-  // One generation read through one handle (readSbomBatch): the host swaps current/ between passes.
+  // One generation read through handles readSbomBatch pins (its directory and each SBOM file): the host swaps current/ and deletes the replaced batch between passes.
   return readSbomBatch(SBOM);
 }
 
+// No -q: grype's own errors go to stderr only while logging is on, and the failure message is built from them; the report still goes to stdout.
+const execGrype = async (sbomFile: string, timeoutMs: number): Promise<string> => {
+  const { stdout } = await run("grype", [`sbom:${sbomFile}`, "-o", "json"], { env: GRYPE_ENV, timeout: timeoutMs, maxBuffer: 512 * 1024 * 1024 });
+  return stdout;
+};
+
 async function grype(sbomFile: string, timeoutMs = 45 * 60_000): Promise<unknown> {
-  const { stdout } = await run("grype", [`sbom:${sbomFile}`, "-o", "json", "-q"], { env: GRYPE_ENV, timeout: Math.min(timeoutMs, 45 * 60_000), maxBuffer: 512 * 1024 * 1024 });
-  return JSON.parse(stdout);
+  return grypeScan(sbomFile, Math.min(timeoutMs, 45 * 60_000), execGrype);
 }
 
 /** Only the instance's own agents-org repos go to the auditor: its token can read every team's reports. */

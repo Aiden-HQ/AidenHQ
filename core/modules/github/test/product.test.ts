@@ -1,0 +1,147 @@
+import { expect, test } from "bun:test";
+import { carriesFingerprint, normaliseFingerprint, productWrites } from "../src/product.ts";
+import type { Ctx } from "../src/tool.ts";
+
+// The product-issue report's own rules, without a host: the fingerprint as it is filed and the text the reviewer sees
+// (fingerprint normalised, this instance's names and hosts rewritten out, the privacy check run on the scrubbed result).
+
+const issue = productWrites.github_product_issue!;
+
+function ctxOf(o: { repo?: string; terms?: string[]; name?: string; email?: string; ref?: boolean } = {}): Ctx {
+  const settings: Record<string, { value: unknown }> = {
+    github_product_repo: { value: o.repo ?? "upstream-org/product" },
+    github_owner_terms: { value: o.terms ?? [] },
+    ...(o.name ? { owner_name: { value: o.name } } : {}),
+    ...(o.email ? { owner_email: { value: o.email } } : {}),
+  };
+  const ctx = {
+    call: { id: "c1", signal: new AbortController().signal, deadline: () => Date.now() + 10_000, ...(o.ref === false ? {} : { ref: { ws: "ws-1", agent: "agent-1" } }) },
+    db: { query: async () => ({ rows: [{ salt: "a".repeat(64) }], rowCount: 1 }), tx: async (f: (q: unknown) => unknown) => f({ query: async () => ({ rows: [] }) }) },
+    host: async (fn: string) => (fn === "settings.read" ? settings : {}),
+  };
+  return { gh: {} as never, ctx: ctx as never };
+}
+
+const EVIDENCE = { module: "kernel", version: "abc1234", reproduction: "1. run it", log: "boom" };
+
+test("the fingerprint is lowercased and hyphenated before it is filed, and a hyphenated slug is left as it is", () => {
+  expect(normaliseFingerprint("product-bug:Runner Rebase Asks")).toBe("product-bug:runner-rebase-asks");
+  expect(normaliseFingerprint("product-bug:runner_rebase_asks")).toBe("product-bug:runner-rebase-asks");
+  expect(normaliseFingerprint("product-bug:Runner_Rebase")).toBe("product-bug:runner-rebase");
+  expect(normaliseFingerprint("  Product Bug: runner  rebase  asks! ")).toBe("product-bug:runner-rebase-asks");
+  // Already a lowercase hyphen slug: the same string, so it dedupes to the issue that form opened.
+  expect(normaliseFingerprint("product-bug:runner--rebase-asks")).toBe("product-bug:runner--rebase-asks");
+  expect(normaliseFingerprint("product-bug:--runner-rebase-asks--")).toBe("product-bug:runner-rebase-asks");
+  // Nothing to file under is refused, never filed as an empty or unanchored slug.
+  for (const bad of ["product-bug:", "product-bug:!!", "product-bug:ab"]) expect(() => normaliseFingerprint(bad)).toThrow(/product-bug:<slug>/);
+});
+
+test("a fingerprint the old schema accepted keeps its exact form, trailing hyphen included", () => {
+  // `product-bug:runner-rebase-` was valid before this change: trimming its final hyphen would make status miss the issue it
+  // opened and a follow-up open a duplicate.
+  expect(normaliseFingerprint("product-bug:runner-rebase-")).toBe("product-bug:runner-rebase-");
+  expect(normaliseFingerprint("product-bug:telegram-typing-indicator")).toBe("product-bug:telegram-typing-indicator");
+  // A form the old schema did not accept still normalises (its ends are trimmed), and the fleet's own spelling still files.
+  expect(normaliseFingerprint("product-bug:Runner Rebase")).toBe("product-bug:runner-rebase");
+  expect(normaliseFingerprint("product-bug:--runner-rebase--")).toBe("product-bug:runner-rebase");
+});
+
+test("long fingerprints that normalise close together stay distinct", () => {
+  const long = (tail: string) => `product-bug:${"x".repeat(100)}${tail}`;
+  const a = normaliseFingerprint(long("a"));
+  const b = normaliseFingerprint(long("b"));
+  expect(a).not.toBe(b);
+  expect(a).toMatch(/^product-bug:[a-z0-9][a-z0-9-]{2,79}$/);
+  expect(normaliseFingerprint("product-bug:telegram-typing")).not.toBe(normaliseFingerprint("product-bug:telegram-typing-indicator"));
+});
+
+test("the args hook files the normalised fingerprint and scrubs this instance's names and hosts out of the report", async () => {
+  const args = await issue.args!(
+    { fingerprint: "product-bug:Runner Rebase Asks", title: "Boot loop on Alpha", body: "Seen on acme-internal.example after update.", evidence: { ...EVIDENCE, reproduction: "1. repro on acme-internal.example", log: "GET https://acme-internal.example/health failed" } },
+    ctxOf({ terms: ["acme-internal.example"], name: "Alpha" }),
+    false,
+  );
+  expect(args.fingerprint).toBe("product-bug:runner-rebase-asks");
+  expect(args.title).toBe("Boot loop on [redacted]");
+  const body = String(args.body);
+  expect(body).toContain("[redacted] after update.");
+  expect(body).toContain("1. repro on [redacted]");
+  expect(body).toContain("GET https://[redacted]/health failed");
+  expect(`${String(args.title)}\n${body}`).not.toMatch(/acme-internal|Alpha/);
+  expect(body.endsWith("product-bug:runner-rebase-asks")).toBe(true);
+});
+
+test("a module whose slug is this instance's own name gets a schema-valid stand-in, not a prose marker", async () => {
+  const args = (await issue.args!({ fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "It restarts.", evidence: { ...EVIDENCE, module: "dispatch" } }, ctxOf({ terms: ["dispatch"] }), false)) as { evidence: { module: string } };
+  expect(args.evidence.module).toMatch(/^[a-z][a-z0-9-]{0,63}$/);
+  expect(args.evidence.module).not.toBe("dispatch");
+  // A module that is not an owner term is left as it is.
+  const kept = (await issue.args!({ fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "It restarts.", evidence: { ...EVIDENCE, module: "kernel" } }, ctxOf({ terms: ["dispatch"] }), false)) as { evidence: { module: string } };
+  expect(kept.evidence.module).toBe("kernel");
+});
+
+test("a rewrite that grows a field keeps it within its posting limit, so plan() does not refuse the approved call", async () => {
+  // A log right at the 8,000 limit grows when `Ada` (one owner term) becomes `[redacted]`: the args hook cuts it back.
+  const log = `${"x".repeat(7_990)} Ada`;
+  const args = (await issue.args!({ fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "It restarts.", evidence: { ...EVIDENCE, log } }, ctxOf({ terms: ["Ada"] }), false)) as { evidence: { log: string } };
+  expect(args.evidence.log.length).toBeLessThanOrEqual(8_000);
+  expect(args.evidence.log).not.toMatch(/Ada/);
+  // And plan() re-parses it without refusing: a near-limit log with an owner term still opens the issue.
+  const gh = { get: async () => ({ items: [] }) } as never;
+  const plan = await issue.plan(args, { gh, ctx: ctxOf({ terms: ["Ada"] }).ctx });
+  const [req] = (plan as { requests: { body: { body: string } }[] }).requests;
+  expect(String(req?.body.body)).toContain("It restarts.");
+});
+
+test("the posted report (signed after the hook) still carries its normalised fingerprint as the tool's marker", async () => {
+  const args = await issue.args!({ fingerprint: "product-bug:Runner Rebase Asks", title: "Boot loop", body: "Seen on acme-internal.example.", evidence: EVIDENCE }, ctxOf({ terms: ["acme-internal.example"] }), false);
+  // The kernel signs the body after the hook, so the signature closes it and the fingerprint sits just before it.
+  const posted = `${String(args.body)}\n\nSent by assistant from [AidenHQ](https://aidenhq.ai)`;
+  expect(carriesFingerprint(posted, "product-bug:runner-rebase-asks")).toBe(true);
+  expect(carriesFingerprint(posted, "product-bug:runner-rebase")).toBe(false);
+});
+
+test("the returned arguments carry no raw evidence, so the reviewer never sees a value the scrub rewrote", async () => {
+  // What the reviewer reads is the returned arguments: the original evidence (a token, a private host) must not survive there.
+  const args = await issue.args!({ fingerprint: "product-bug:boot-loop", title: "Boot loop", body: `key ${"gh" + "p_" + "x".repeat(36)} on acme-internal.example`, evidence: { ...EVIDENCE, log: "GET https://acme-internal.example/health" } }, ctxOf({ terms: ["acme-internal.example"] }), false);
+  expect(String(args.body)).toContain("key [redacted] on [redacted]");
+  expect(JSON.stringify(args)).not.toMatch(/acme-internal|ghp_/);
+});
+
+test("the plan opens the issue with the scrubbed title and body and the normalised fingerprint as its marker", async () => {
+  const args = await issue.args!(
+    { fingerprint: "product-bug:Runner_Rebase asks", title: "Boot loop on Alpha", body: "Seen on acme-internal.example.", evidence: EVIDENCE },
+    ctxOf({ terms: ["acme-internal.example"], name: "Alpha" }),
+    false,
+  );
+  // Nothing is filed yet, so the dedupe search finds none and the plan opens an issue.
+  const gh = { get: async () => ({ items: [] }) } as never;
+  const plan = await issue.plan(args, { gh, ctx: ctxOf({ terms: ["acme-internal.example"], name: "Alpha" }).ctx });
+  const [req] = (plan as { requests: { method: string; path: string; body: { title: string; body: string } }[] }).requests;
+  expect(req?.method).toBe("POST");
+  expect(req?.path).toBe("/repos/upstream-org/product/issues");
+  expect(req?.body.title).toBe("Boot loop on [redacted]");
+  expect(req?.body.body.startsWith("Seen on [redacted].\n\n**Module:** kernel@abc1234")).toBe(true);
+  expect(req?.body.body).toContain("\n\nproduct-bug:runner-rebase-asks");
+});
+
+test("a private key in the report cannot swallow the origin and the fingerprint marker", async () => {
+  // A key written so the rewrite misses it runs to the end of the text it is given; the report's own text is scrubbed
+  // first, so the origin and the marker survive and a later report dedupes here.
+  const key = "-----BEGIN RSA\u200bPRIVATE KEY-----\nMIIE";
+  const body = `${key}\n\nSent by assistant`;
+  await expect(issue.args!({ fingerprint: "product-bug:boot-loop", title: "Boot loop", body, evidence: EVIDENCE }, ctxOf(), false)).rejects.toThrow(/private key/);
+});
+
+test("the raw fingerprint is privacy-checked too, so an address it holds is not hidden by normalisation", async () => {
+  await expect(issue.args!({ fingerprint: "product-bug:192.168.1.10-unreachable", title: "Boot loop", body: "The kernel restarts.", evidence: EVIDENCE }, ctxOf(), false)).rejects.toThrow(/IP address/);
+});
+
+test("the privacy check still refuses, after scrubbing, content the rewrite cannot reach", async () => {
+  // A private key written with a zero-width space inside its header is not matched by the rewrite, so it still refuses.
+  const key = "-----BEGIN RSA\u200bPRIVATE KEY-----\nMIIE\n-----END RSA\u200bPRIVATE KEY-----";
+  await expect(issue.args!({ fingerprint: "product-bug:boot-loop", title: "Boot loop", body: key, evidence: EVIDENCE }, ctxOf(), false)).rejects.toThrow(/private key/);
+  // A plain credential is rewritten, not refused, and a name or host with it.
+  const out = await issue.args!({ fingerprint: "product-bug:boot-loop", title: "Boot loop", body: `key ${"gh" + "p_" + "x".repeat(36)} on acme-internal.example`, evidence: EVIDENCE }, ctxOf({ terms: ["acme-internal.example"] }), false);
+  expect(out.body).toContain("key [redacted] on [redacted]");
+});

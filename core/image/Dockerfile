@@ -1,10 +1,13 @@
 # The computer image: every sandbox runs it (sessions, checks, builds, the claude box). Built from the repository root by
 # `bun run image` (core/image/build.ts); runs under gVisor or runc, one container per run, as the launcher's uid. No login, key or
-# token is ever baked in or mounted: the box's one credential is its sandbox token. Repos arrive as kernel bundles; there is no gh.
+# token is ever baked in or mounted: the box's one credential is its sandbox token. Repos arrive as kernel bundles; `gh` reads with a per-call, repo-narrowed read token the kernel hands only its own child process (bin/gh).
 # Layer order: slow, stable layers first; the runner and configs last.
 # Pins: every FROM by digest; every download checksummed; every package at least 7 days old (versions as of 2026-11-30).
 FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS node
 RUN npm install -g npm@12.2.3 && npm --version | grep -qx 12.2.3
+# syft and grype at the pins legacy's SBOM timer and scanner used: a check run's inventory (bin/aidenhq-sbom) and its CVE match.
+FROM anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a AS syft
+FROM anchore/grype:v0.122.1@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c AS grype
 
 FROM debian:sid-slim@sha256:221cb1673dc474811ff69c5d40750ad1c7043b45df553072709a58328b6a156e
 LABEL aidenhq.keep=true
@@ -48,10 +51,10 @@ COPY --from=oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0
 RUN ln -s bun /usr/local/bin/bunx && bunx --version | grep -qx 1.4.5
 # Chrome for Testing, checksummed: ui-review's and the runner's screenshot evidence.
 RUN case "$(dpkg --print-architecture)" in \
-      amd64) cft=linux64 sum=59e3b43f8b3aaa292238fbdcfb36a93127debd53e212510dcdc2cc8812b4b57e ;; \
-      arm64) cft=linux-arm64 sum=91669b5de79af808d498037dd974e4b09461776a1b5240b3bb656abd17e5d3ab ;; \
+      amd64) cft=linux64 sum=6cd5523dce2a8fe69e1578f36602afcee2ddda3d89ca8030abe25d60929353f7 ;; \
+      arm64) cft=linux-arm64 sum=18368baabebfa6cef247752a0c2778f431ed03c3940f64befea8b8fe2cee6d10 ;; \
     esac \
- && curl -fsSLo /tmp/chrome.zip "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.88/$cft/chrome-$cft.zip" \
+ && curl -fsSLo /tmp/chrome.zip "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.107/$cft/chrome-$cft.zip" \
  && echo "$sum  /tmp/chrome.zip" | sha256sum -c - \
  && unzip -q /tmp/chrome.zip -d /tmp && mv "/tmp/chrome-$cft" /opt/chrome && rm /tmp/chrome.zip \
  && chmod -R a+rX /opt/chrome && /opt/chrome/chrome --version
@@ -76,6 +79,15 @@ RUN case "$(dpkg --print-architecture)" in \
  && mkdir -p /usr/share/licenses/mailpit && tar -xzf /tmp/mailpit.tgz -C /tmp mailpit LICENSE \
  && mv /tmp/mailpit /usr/local/bin/mailpit && mv /tmp/LICENSE /usr/share/licenses/mailpit/LICENSE && rm /tmp/mailpit.tgz \
  && chmod 755 /usr/local/bin/mailpit && mailpit version | grep -q 'v1\.34\.0'
+# gh 2.105.0 (the checksummed release .deb), for reading: bin/gh (/usr/local/bin/gh) hands it a read token per call (/usr/local/bin/gh comes before /usr/bin/gh on every PATH). No login, config or token is stored.
+RUN case "$(dpkg --print-architecture)" in \
+      amd64) sum=1dac939af3e84fb3861927c984b357531341be9403b889e4aa86e8822145a09d ;; \
+      arm64) sum=d17e9b089ce0356679c9fa1898f3a7d38dccf943d529acaa94c24e8a4584e0ae ;; \
+    esac \
+ && curl -fsSLo /tmp/gh.deb "https://github.com/cli/cli/releases/download/v2.105.0/gh_2.105.0_linux_$(dpkg --print-architecture).deb" \
+ && echo "$sum  /tmp/gh.deb" | sha256sum -c - \
+ && apt-get update && apt-get install -y --no-install-recommends /tmp/gh.deb && rm -f /tmp/gh.deb && rm -rf /var/lib/apt/lists/* \
+ && /usr/bin/gh --version | grep -q 2.105.0
 # rustup-init 1.29.3 (checksummed) installs the pinned toolchain into /opt/rust; CARGO_HOME stays under the user's HOME.
 ENV RUSTUP_HOME=/opt/rust/rustup
 RUN case "$(dpkg --print-architecture)" in \
@@ -87,6 +99,8 @@ RUN case "$(dpkg --print-architecture)" in \
  && chmod +x /tmp/rustup-init && CARGO_HOME=/opt/rust/cargo /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain 1.91.0 && rm /tmp/rustup-init \
  && chmod -R a+rX /opt/rust && /opt/rust/cargo/bin/rustc --version
 ENV PATH=/opt/rust/cargo/bin:$PATH
+COPY --from=syft /syft /usr/local/bin/syft
+COPY --from=grype /grype /usr/local/bin/grype
 # gitleaks 8.30.1, built with the image's Go from the module with its vulnerable dependencies lifted (core/image/gitleaks/go.mod); a check run's secret scan. Non-zero on a finding, zero on a clean tree.
 COPY core/image/gitleaks/go.mod core/image/gitleaks/go.sum /opt/gitleaks/
 RUN cd /opt/gitleaks \
@@ -129,11 +143,45 @@ RUN npm i -g --allow-scripts=pnpm pnpm@12.25.0 typescript@7.1.0-beta \
 RUN npm i -g @openai/codex@0.166.0 && npm cache clean --force \
  && ln -s "$(find "$(npm root -g)/@openai/codex" -path '*/vendor/*/bin/codex' -type f | head -n1)" /usr/local/bin/apply_patch \
  && cd /tmp && printf 'a\n' > p.txt && printf '*** Begin Patch\n*** Update File: p.txt\n@@\n-a\n+b\n*** End Patch\n' | apply_patch >/dev/null && grep -qx b p.txt && rm p.txt
+# deepsec 2.3.16 (2026-11-19, the `latest` tag; the code review module's deepsec engine, core/modules/code-review/recipe/deepsec.ts): npm's tarball, install scripts off. It pins pi-coding-agent 1.5.0, which pins
+# cross-spawn 7.0.6 (critical GHSA-ghv9-86vm-4v8m, highs GHSA-m6qr-m48x-3xhh/GHSA-w3gc-668g-rf8f) and minimatch 11.0.3 (high
+# GHSA-cf2h-pxjq-68xw), so checked-in lockfiles replace those copies: deepsec-deps/ (cross-spawn 7.1.1, minimatch 11.0.9
+# with its locked brace-expansion 5.1.0 and dependencies), copied over the installed ones and asserted. It also brings two nested zod copies below the fix for GHSA-mrhx-c7xc-m3w5:
+# @vercel/sandbox 1.10.2 pins zod 3.24.4 and @vercel/cli-config 0.3.1 pins 4.1.11, and deepsec accepts no @vercel/sandbox that
+# pins a fixed zod. zod 4.6.7 replaces both copies from a checked-in lockfile (deepsec-zod/); each copy is replaced and asserted.
+# deepsec's own node_modules/tar stays 7.5.24: no deepsec release postdates tar 8.0.2 and its cli.mjs inlines tar (no installed
+# JS requires the package), so the installed copy is unreferenced but still recorded.
+COPY core/image/deepsec-zod /opt/deepsec-zod
+COPY core/image/deepsec-deps /opt/deepsec-deps
+RUN npm i -g --ignore-scripts deepsec@2.3.16 && npm cache clean --force \
+    && (cd /opt/deepsec-zod && bun install --frozen-lockfile --ignore-scripts) \
+    && for p in @vercel/sandbox @vercel/cli-config; do \
+         d="$(npm root -g)/deepsec/node_modules/$p/node_modules" && rm -rf "$d/zod" && cp -a /opt/deepsec-zod/node_modules/zod "$d/zod" \
+           && node -p "JSON.parse(require('fs').readFileSync('$d/zod/package.json','utf8')).version" | grep -qx 4.6.7 \
+           || { echo "zod: $p is not 4.6.7" >&2; exit 1; }; \
+       done \
+    && (cd /opt/deepsec-deps && bun install --frozen-lockfile --ignore-scripts) \
+    && R="$(npm root -g)/deepsec/node_modules" && M="$R/@earendil-works/pi-coding-agent/node_modules/minimatch" \
+    && rm -rf "$R/cross-spawn" && cp -a /opt/deepsec-deps/node_modules/cross-spawn "$R/cross-spawn" \
+    && rm -rf "$M" && cp -a /opt/deepsec-deps/node_modules/minimatch "$M" \
+    && for d in brace-expansion balanced-match @isaacs/nonrecursive-glob-match; do \
+         mkdir -p "$M/node_modules/$(dirname "$d")" && cp -a "/opt/deepsec-deps/node_modules/$d" "$M/node_modules/$d"; \
+       done \
+    && jq -r .version "$R/cross-spawn/package.json" | grep -qx 7.1.1 \
+    && jq -r .version "$M/package.json" | grep -qx 11.0.9 \
+    && jq -r .version "$M/node_modules/brace-expansion/package.json" | grep -qx 5.1.0 \
+    && jq -r .version "$M/node_modules/balanced-match/package.json" | grep -qx 4.0.4 \
+    && jq -r .version "$M/node_modules/@isaacs/nonrecursive-glob-match/package.json" | grep -qx 1.1.0 \
+    && jq -r .version "$R/tar/package.json" | grep -qx 7.5.24 \
+    && rm -rf /opt/deepsec-zod/node_modules /opt/deepsec-deps/node_modules && deepsec --version
 # Claude Code 2.1.330 (published 2026-11-20, dependencies as of 2026-11-21): the Claude harness and the claude box, where it runs
 # signed in with the owner's plan. The claude box needs no entry of its own: the launcher runs `claude` from this image.
 ENV DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 RUN npm i -g --before=2026-11-21 @anthropic-ai/claude-code@2.1.330 && npm cache clean --force \
  && (cd "$(npm root -g)/@anthropic-ai/claude-code" && node install.cjs) && claude --version | grep -q '^2\.1\.330 '
+# The flags that keep an @path's file out of a model call still work on this version (claude-check.ts).
+COPY core/image/claude-check.ts /tmp/claude-check.ts
+RUN bun /tmp/claude-check.ts && rm /tmp/claude-check.ts
 # Login shells (Codex runs `bash -lc`) reset PATH: put the box's own folders back.
 RUN { echo 'case ":$PATH:" in *:/opt/aidenhq/bin:*) ;; *) PATH="/opt/aidenhq/bin:/opt/rust/cargo/bin:/usr/lib/postgresql/18/bin:$PATH" ;; esac'; \
       echo 'case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$PATH:$HOME/.local/bin:$HOME/.bun/bin:$HOME/go/bin" ;; esac'; } > /etc/profile.d/aidenhq-path.sh
@@ -143,15 +191,20 @@ RUN mkdir -p /opt/aidenhq/bin && for c in chromium google-chrome; do printf '#!/
 RUN mkdir -p /workspace && chmod 1777 /workspace
 WORKDIR /workspace
 # ---- Lockfile installs (only each manifest, lockfile and bunfig, so a source change re-runs none) ----
-# ui-review stays in the legacy tree: phase 3b ports it with the UI testing module, and this COPY moves then.
-COPY services/computer/image/ui-review/package.json services/computer/image/ui-review/bun.lock services/computer/image/ui-review/bunfig.toml /opt/aidenhq/ui-review/
+# ui-review: the UI review engine (core/image/ui-review; its job tools are the design module's box ops).
+COPY core/image/ui-review/package.json core/image/ui-review/bun.lock core/image/ui-review/bunfig.toml /opt/aidenhq/ui-review/
 RUN cd /opt/aidenhq/ui-review && bun install --frozen-lockfile --ignore-scripts && bun pm cache rm
 # The runner's one dependency, zod: /opt/aidenhq mirrors core/ (image/runner, launcher/protocol.ts), so the runner's imports resolve unchanged.
 COPY core/image/runtime/package.json core/image/runtime/bun.lock core/image/runtime/bunfig.toml /opt/aidenhq/
 RUN cd /opt/aidenhq && bun install --frozen-lockfile --ignore-scripts && bun pm cache rm
 # ---- The files that change often ----
-COPY services/computer/image/ui-review /opt/aidenhq/ui-review
+COPY core/image/ui-review /opt/aidenhq/ui-review
 COPY --chmod=755 core/image/bin/sleep core/image/bin/aidenhq-browse /opt/aidenhq/bin/
+COPY --chmod=755 core/image/bin/gh /usr/local/bin/gh
+# On the image's own PATH: a check's entrypoint resolves there, not through a login shell.
+COPY --chmod=755 core/image/bin/aidenhq-sbom /usr/local/bin/aidenhq-sbom
+# The product's supply-chain checks, run by a local change's check (codehost-local `checks/tests.sh`) from copies the change can't edit.
+COPY modules/ci/template/.github/supply-chain/npm-age.ts modules/ci/template/.github/supply-chain/pins.ts modules/ci/template/.github/supply-chain/best-version.ts /opt/aidenhq/supply-chain/
 COPY core/launcher/protocol.ts /opt/aidenhq/launcher/protocol.ts
 COPY core/image/runner /opt/aidenhq/image/runner
 COPY core/image/preamble.md /opt/aidenhq/image/preamble.md
@@ -169,7 +222,7 @@ COPY core/image/home/pnpm-config.yaml /etc/aidenhq/home/.config/pnpm/config.yaml
 COPY core/image/home/pnpm-rc /etc/aidenhq/home/.config/pnpm/rc
 RUN chmod -R a+rX /etc/aidenhq /etc/uv /etc/pip.conf /opt/aidenhq
 # The checks, writing nothing: the tools exist and Chrome launches.
-RUN export PATH="/opt/aidenhq/bin:$PATH" && for c in git jq yq rg fdfind psql sqlite3 curl ffmpeg convert shellcheck xxd node bun pnpm python3 uv go cargo make tmux ttyd gitleaks codex claude agent-browser chromium ui-review initdb; do \
+RUN export PATH="/opt/aidenhq/bin:$PATH" && for c in git jq yq rg fdfind psql sqlite3 curl ffmpeg convert shellcheck xxd node bun pnpm python3 uv go cargo make tmux ttyd gitleaks syft grype aidenhq-sbom codex claude deepsec gh agent-browser chromium ui-review initdb aidenhq-session; do \
       command -v "$c" >/dev/null || { echo "$c isn't installed" >&2; exit 1; }; \
     done \
  && node -e 'require("/opt/aidenhq/ui-review/node_modules/playwright-core").chromium.launch({ executablePath: process.env.AGENT_BROWSER_EXECUTABLE_PATH }).then((b) => b.close())' \

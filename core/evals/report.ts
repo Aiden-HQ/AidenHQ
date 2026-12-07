@@ -9,7 +9,7 @@ export type Report = {
   model: string;
   effort: string;
   prompts: Record<string, string>;
-  coverage: { eligible: number; covered: number; rate: number; uncovered: Record<string, number>; unmapped: Record<string, number>; tape_miss: number; /** Aiden: runs without a valid verdict (uncovered); Intake: items without one (scored as misses). */ unscored: number };
+  coverage: { eligible: number; covered: number; rate: number; /** Without the cases whose agent read something the tape never recorded. */ covered_strict: number; rate_strict: number; uncovered: Record<string, number>; unmapped: Record<string, number>; tape_miss: number; /** Replays whose attempt failed or never settled: uncovered, never judged. */ failed: number; /** Aiden: runs without a valid verdict (uncovered); Intake: items without one (scored as misses). */ unscored: number };
   cost: { calls_per_case: number; usd_per_case: number; cached_share: number; fix_share: number; failed: number };
   baseline: { calls_per_case: number; usd_per_case: number; cached_share: number };
   score: IntakeScore | AidenScore;

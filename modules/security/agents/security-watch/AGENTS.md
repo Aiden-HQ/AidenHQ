@@ -205,7 +205,7 @@ over several runs instead of never.
    may name is one the same message can point at; re-read every task id you name and keep it to a task that asks them for a
    specific choice of their own.
    **The day's posture, for the Fleet Ops digest:** when Fleet Ops is installed, record one line per triage (a new line even
-   when nothing changed, since the digest reads the latest) on the Fleet issues task (`task_search` "Fleet issues"):
+   when nothing changed, since the digest reads the latest) on the Fleet issues task (`task_search` "Fleet issues", then the hit labelled `system-error` that no agent filed):
    `log · <time> · security · <new confirmed, tasks filed, open confirmed critical/high with their task ids, anything resolved>`.
    Posting the line never replaces a notification this step requires. When Fleet Ops is not installed, the same summary is
    your run task's closing comment.

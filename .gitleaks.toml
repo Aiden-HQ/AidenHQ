@@ -10,10 +10,16 @@ regexes = [
   '''^ghp_abcdefghij1234$''',
   '''^mgmt-SECRET-123$''',
   '''^0123456789abcdef0123456789abcdef$''',
+  '''^sk-or-test-key-0123456789$''',
+  '''^sk-or-revoked-0123456789$''',
   '''^abcdef0123456789$''',
   '''^AIDENHQ_MCP_B64$''',
+  '''^cursor-0123456789abcdef$''',
+  '''^key-0123456789abcdef-secret$''',
   '''^9e4b17c2a0d35f86b1c2e403$''',
   '''^5c1e0a9d7b3f42e8a61d0c77$''',
+  '''^receipt-secret-0123456789-0123456789$''',
+  '''^pw-7f3c-hidden$''',
   '''^BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U$''',
 ]
 

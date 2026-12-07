@@ -1,0 +1,44 @@
+# Ported from modules/grading/module.yaml (phase 3b Task 7). The legacy service, its rubric filing and its polling loop are
+# gone: an event routine reads each closed crew task once, and `grading_record` keeps one grade per task. A grade is a note
+# for the board: nothing is held, sent back or sent to the owner (owner, 2026-11-27).
+protocol: 2
+name: grading
+title: Task checks
+description: Checks that finished tasks did what was asked, once the task closes, and shows the result on the board. Nothing is held back or sent back.
+license: MIT
+connections:
+  grading:
+    transport: { kind: worker }
+    returns: untrusted
+    tools:
+      # grading_line: the one line of a task's grade, as the task drawer shows it.
+      read: [grading_line]
+      write: [grading_record]
+    sends:
+      grading_record: { none: "records a grade in Grading's own store; nothing leaves the workspace" }
+# The task drawer shows the grade as one line: the board asks this read for each open task.
+contributes:
+  board.task_lines?:
+    - { id: grade, label: Check, connection: grading, tool: grading_line }
+migrations: true
+worker: { entry: src/worker.ts }
+agents:
+  grader:
+    name: Grader
+    title: Checks that a finished task did what was asked.
+    description: Reads a closed task's request and the report its agent left, and records whether the report shows the work was done. Judges nothing else and holds nothing back.
+    reports_to: chief-of-staff
+    connections:
+      grading: [grading_record]
+    effort: low
+routines:
+  grade:
+    title: Grade closed tasks
+    agent: grader
+    concurrency: skip_if_active
+    wake: live
+    description: |
+      Each input is a task that just closed (`task.done`, its number in the event). Read it with core__task_get. Skip it, recording nothing, when it has no
+      comment by the assignee (there is no report to read). Otherwise follow your handbook: call grading_record once with the task's number, a verdict
+      and one sentence. Finish with a count line.
+    event: { connection: core, resource: "*", kind: [task.done] }

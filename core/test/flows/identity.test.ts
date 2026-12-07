@@ -34,7 +34,7 @@ test("TOTP matches the RFC 6238 SHA-1 vector at t=59", async () => {
 test("owner signs in with password and TOTP", async () => {
   const { db, ws, id } = await setup();
   try {
-    const user = await id.signUpOwner(ws, owner);
+    const user = await id.signUp(ws, owner);
     if (typeof user !== "string") throw new Error(user.why);
     const enrolled = await id.enrollTotp(owner);
     if (!("uri" in enrolled)) throw new Error(enrolled.why);
@@ -46,7 +46,7 @@ test("owner signs in with password and TOTP", async () => {
     if (!("cookie" in first)) throw new Error(first.why);
     // The confirming code just used cannot open a second session.
     expect(await id.signIn({ ...owner, totp: code })).toMatchObject({ kind: "refused" });
-    expect(await id.session(first.cookie)).toEqual({ user, workspace: ws, role: "owner" });
+    expect(await id.session(first.cookie)).toMatchObject({ user, workspace: ws, role: "owner" });
 
     // Re-enrolling a confirmed authenticator is refused exactly like a wrong password.
     expect(await id.enrollTotp(owner)).toEqual(await id.enrollTotp({ ...owner, password: "wrong password!" }));
@@ -66,7 +66,7 @@ test("owner signs in with password and TOTP", async () => {
 test("a user without a confirmed authenticator gets no session", async () => {
   const { db, ws, id } = await setup();
   try {
-    await id.signUpOwner(ws, owner);
+    await id.signUp(ws, owner);
     expect(await id.signIn({ ...owner, totp: "123456" })).toMatchObject({ kind: "refused" });
     const sessions = await db.owner.tx((tx) => tx.query(`select count(*)::int as n from auth.session`));
     expect(sessions.rows[0].n).toBe(0);
@@ -78,10 +78,10 @@ test("a user without a confirmed authenticator gets no session", async () => {
 test("one owner per workspace", async () => {
   const { db, ws, id } = await setup();
   try {
-    expect(await id.signUpOwner(ws, { ...owner, email: "not-an-email" })).toMatchObject({ kind: "refused", code: "invalid_email" });
-    expect(await id.signUpOwner(ws, { ...owner, password: "x".repeat(129) })).toMatchObject({ kind: "refused", code: "weak_password" });
-    await id.signUpOwner(ws, owner);
-    expect(await id.signUpOwner(ws, { ...owner, email: "second@example.com" })).toMatchObject({ kind: "refused", code: "owner_exists" });
+    expect(await id.signUp(ws, { ...owner, email: "not-an-email" })).toMatchObject({ kind: "refused", code: "invalid_email" });
+    expect(await id.signUp(ws, { ...owner, password: "x".repeat(129) })).toMatchObject({ kind: "refused", code: "weak_password" });
+    await id.signUp(ws, owner);
+    expect(await id.signUp(ws, { ...owner, email: "second@example.com" })).toMatchObject({ kind: "refused", code: "owner_exists" });
   } finally {
     await db.drop();
   }
@@ -90,7 +90,7 @@ test("one owner per workspace", async () => {
 test("password guesses are limited", async () => {
   const { db, ws, id } = await setup();
   try {
-    await id.signUpOwner(ws, owner);
+    await id.signUp(ws, owner);
     for (let i = 0; i < 10; i++) expect(await id.signIn({ ...owner, password: `wrong password ${i}`, totp: "000000" })).toMatchObject({ code: "invalid_credentials" });
     // Locked: even the right password is refused, in the same words as a wrong one.
     expect(await id.enrollTotp(owner)).toMatchObject({ kind: "refused", code: "invalid_credentials" });
@@ -102,7 +102,7 @@ test("password guesses are limited", async () => {
 test("a paired device decides only while paired", async () => {
   const { db, ws, id } = await setup();
   try {
-    const user = await id.signUpOwner(ws, owner);
+    const user = await id.signUp(ws, owner);
     if (typeof user !== "string") throw new Error(user.why);
     const code = await id.pairCode({ user, workspace: ws, role: "owner" });
     const paired = await id.pairDevice(code, "phone");

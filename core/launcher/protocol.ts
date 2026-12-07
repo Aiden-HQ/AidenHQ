@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 
 // The one contract shared by the kernel, the launcher and the in-box runner. Every body that crosses a process boundary
@@ -32,6 +33,10 @@ export const ComputerYaml = z
   .strict();
 export type ComputerYaml = z.infer<typeof ComputerYaml>;
 
+// The setup marker's declaration hash (`<commit> <hash>` in /workspace/.aidenhq-setup): a prebuilt repo image writes it and
+// the runner reads it, so setup reruns only when the setup command or its cache-key list changed.
+export const setupDecl = (c: ComputerYaml) => createHash("sha1").update(JSON.stringify([c.setup, c.cache_key ?? null])).digest("hex");
+
 // Every evidence name the declaration has. The caller never narrows it.
 export const declaredEvidence = (c: ComputerYaml): EvidenceName[] => {
   const e = c.evidence ?? {};
@@ -41,6 +46,14 @@ export const declaredEvidence = (c: ComputerYaml): EvidenceName[] => {
 const sha = z.string().regex(/^[0-9a-f]{40}$/, "a full commit sha");
 
 // `session.json`, written by the launcher into the run's out folder and read by the runner.
+// Anthropic's OAuth access and refresh tokens: a plan session's login is in reach of its shell, so any text kept from a box
+// (logs, progress, the result) has them taken out, in the box and again at the kernel.
+const OAUTH_TOKEN = /sk-ant-o[a-z]t\d{2}-[A-Za-z0-9_-]+/g;
+export const redactTokens = (s: string) => s.replace(OAUTH_TOKEN, "[redacted]");
+
+/** Where a plan session's box sees the claude box's login folder (legacy engine-claude's mount point). */
+export const PLAN_LOGIN = "/claude-login";
+
 export const SessionSpec = z
   .object({
     sandbox: RunId,
@@ -64,13 +77,143 @@ export const SessionSpec = z
     deadlineAt: z.iso.datetime(),
     resumeFrom: z.object({ sandbox: RunId, checkpoint: z.number().int().nonnegative() }).strict().optional(),
     kernelUrl: z.url(),
+    // On the owner's Claude plan (the owner chose Claude as the model provider): the launcher mounts the plan login and the
+    // unmodified CLI calls Anthropic itself, held to this budget (legacy engine-claude's --max-budget-usd).
+    // `billedUsd`: what Claude Code had already reported for the conversation a continuation resumes (its total runs on).
+    plan: z.object({ budgetUsd: z.number().positive(), billedUsd: z.number().nonnegative().optional() }).strict().optional(),
   })
   .strict()
+  .refine((s) => !s.plan || s.harness === "claude", { message: "only a Claude Code session runs on the Claude plan", path: ["plan"] })
   .refine((s) => [...s.declared].sort().join() === declaredEvidence(s.computer).sort().join(), {
     message: "declared must be every evidence name computer.yaml declares",
     path: ["declared"],
   });
 export type SessionSpec = z.infer<typeof SessionSpec>;
+
+// A long-running app (the apps platform's, or any caller's). Its run id is `appRunId(name)`; a deploy, a redeploy, a secret
+// rotation and a rollback are each a new generation, and a rollback is the previous image digest at the next generation.
+const AppName = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/, "an app name is 1-40 of [a-z0-9-]");
+export const appRunId = (name: string) => `app-${AppName.parse(name)}`;
+// A registry digest (`name@sha256:…`) or a local image id (`sha256:…`, what a `build` run loads): content, never a moving tag.
+const PinnedImage = z.string().regex(/^(?:[a-z0-9][a-z0-9._/:-]*@)?sha256:[0-9a-f]{64}$/, "an image pinned by digest");
+const EnvName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/, "an environment or secret name");
+export const AppSpec = z
+  .object({
+    image: PinnedImage,
+    // The port the app listens on inside its container, and the path on it that answers 2xx when the app is healthy.
+    port: z.number().int().min(1).max(65535),
+    health: z.string().regex(/^\/[\x21-\x7e]*$/, "a path starting with /"),
+    limits: Limits,
+    // A volume of the app's own at /data, kept across generations and stops; only `remove` deletes it. A new volume takes the
+    // image's /data owner and mode, so an image that runs as another user makes /data its own.
+    stateful: z.boolean(),
+    // Plain settings (visible to anyone who can inspect the container): never a secret.
+    env: z.record(EnvName, z.string()),
+    // The app's own secrets, AIDENHQ_APP_TOKEN included, read by the caller from the vault: each is the file /run/secrets/<NAME>.
+    secrets: z.record(EnvName, z.string()),
+    // The latest time (epoch ms) this generation may replace the running one. An image pull that ends later is refused
+    // (`too_late`): the image is kept, the running generation untouched, and the next start is quick.
+    startBy: z.number().int().positive().optional(),
+  })
+  .strict();
+export type AppSpec = z.infer<typeof AppSpec>;
+
+export const AppStatus = z
+  .object({
+    gen: z.number().int().positive(),
+    state: z.enum(["running", "exited", "missing"]),
+    // Running, and its health path answered 2xx just now.
+    healthy: z.boolean(),
+    // How often the restart policy restarted this generation: a climbing count is a crash loop.
+    restarts: z.number().int().nonnegative(),
+    exitCode: z.number().int().nullable(),
+    oom: z.boolean(),
+    // `ip:port` on the app's own network, where the gate reaches it; a new generation gets a new address.
+    address: z.string().nullable(),
+    startedAt: z.string().nullable(),
+  })
+  .strict();
+export type AppStatus = z.infer<typeof AppStatus>;
+
+// The deploy port the apps platform runs apps through: the launcher implements it on a host (`launcherApps`), a hosted
+// deployer the same. An app reaches the launcher's members (LAUNCHER_APP_MEMBERS: the gate, Postgres) by role name.
+export type AppPort = {
+  // Idempotent per generation; a higher generation replaces the running one.
+  start(name: string, gen: number, spec: AppSpec): Promise<AppStatus>;
+  // Stops every generation up to `gen`, keeping its data; `remove` also deletes the container, network, secrets and data.
+  stop(name: string, gen: number, o?: { remove?: boolean }): Promise<void>;
+  status(name: string): Promise<AppStatus | null>;
+  logs(name: string): Promise<string>;
+  // `npm run <script>` once inside the running generation `gen`, killed at `timeoutMs`; argv only, no shell. A deployer that
+  // cannot run commands in an app leaves it out.
+  run?(name: string, gen: number, script: string, timeoutMs: number): Promise<AppRun>;
+  // One HTTP request to the running generation `gen`, sent by the deployer from where the app's own network is reached, to the
+  // address it inspects itself (never one the caller names). A deployer that cannot reach an app leaves it out.
+  request?(name: string, gen: number, req: AppRequest, o?: { timeoutMs?: number }): Promise<AppResponse>;
+};
+// What the kernel sends an app (`app_query`, `app_api`, app_check's schema probe) and what comes back, its body capped.
+export const APP_REQUEST_TIMEOUT_MS = 30_000;
+export const APP_BODY_CAP = 50_000;
+// The launcher's limit on one request's JSON envelope, in bytes; the kernel refuses a larger one before sending.
+export const APP_REQUEST_MAX = 4 * 1024 * 1024;
+export const AppRequest = z
+  .object({
+    method: z.enum(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]),
+    // A plain path with its query, always under the app's own origin.
+    path: z.string().regex(/^\/(?!\/)[\x21-\x7e]*$/, "a path starting with a single /").max(2000),
+    headers: z.record(z.string().regex(/^[a-z0-9-]{1,64}$/), z.string().max(8192)).refine((h) => Object.keys(h).length <= 8, "at most 8 headers"),
+    body: z.string().max(1024 * 1024).optional(),
+  })
+  .strict();
+export type AppRequest = z.infer<typeof AppRequest>;
+export const AppResponse = z.object({ status: z.number().int(), headers: z.record(z.string(), z.union([z.string(), z.array(z.string())])), body: z.string(), cut: z.literal(true).optional(), interrupted: z.literal(true).optional() }).strict();
+// `cut`: the body reached APP_BODY_CAP; `interrupted`: the app stopped sending partway (what arrived is the body).
+export type AppResponse = z.infer<typeof AppResponse>;
+/** The deployer refused the request before sending it (another generation runs, a bad path): the app never saw it. */
+export class AppRequestRefused extends Error {}
+export const AppRun = z.object({ exitCode: z.number().int().nullable(), timedOut: z.boolean(), output: z.string() }).strict();
+export type AppRun = z.infer<typeof AppRun>;
+
+// A one-shot program (a module's, such as the apps platform's page renderer) with no workspace and no credential of the box's
+// own. Its input is one file the caller wrote (it may carry a short-lived credential: never argv, env or a label), its answer
+// one file it writes (/aidenhq-in/input.json and /aidenhq-out/result.json). It runs non-root on a read-only root, on the boxes network (the public Internet:
+// computer-net.sh keeps it off the host, the LAN and the tailnet) or as a peer on one app's own network, which must exist.
+export const JOB_INPUT_MAX = 256 * 1024;
+export const JobSpec = z
+  .object({
+    kind: z.literal("job"),
+    image: z.string().min(1),
+    command: z.array(z.string()).min(1).max(16),
+    input: z.string().max(JOB_INPUT_MAX),
+    timeoutMs: z.number().int().positive().max(10 * 60_000),
+    // `canary`: app_page_canary's browser, on a network of its own whose one other member is the gate's test door.
+    network: z.union([z.literal("boxes"), z.object({ app: AppName }).strict(), z.object({ canary: AppName }).strict()]),
+  })
+  .strict();
+export type JobSpec = z.infer<typeof JobSpec>;
+
+// A self-hosted GitHub Actions runner (the ci module's): one fresh container per job from the launcher's own runner image
+// (LAUNCHER_CI_RUNNER_IMAGE, the release's), on the CI network, that registers ephemerally with `token` and runs one job.
+// `token` is the org's one-hour registration token: it reaches the container only as a file copied in before it starts,
+// which the entrypoint deletes before registering, never as argv, env, a label or a mount. `config` names the rest of the
+// spec (the kernel's fingerprint), so a runner started under an older plan is found and replaced while idle.
+export const RUNNER_PREFIX = "ci-";
+export const RunnerOrg = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/, "a GitHub org");
+export const RunnerSpec = z
+  .object({
+    kind: z.literal("runner"),
+    org: RunnerOrg,
+    // The runner group it joins; absent only for the fleet org's (its Default group): the kernel decides.
+    group: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,79}$/).optional(),
+    // The job-started hook's allow list: `owner/*` or `owner/name`.
+    allowed: z.array(z.string().regex(/^[A-Za-z0-9._-]{1,100}\/(\*|[A-Za-z0-9._-]{1,100})$/)).min(1).max(200),
+    token: z.string().regex(/^[A-Za-z0-9_.-]{10,200}$/, "a registration token"),
+    config: z.string().regex(/^[0-9a-f]{16,64}$/),
+  })
+  .strict();
+export type RunnerSpec = z.infer<typeof RunnerSpec>;
+/** A runner's run id: `ci-<org lower-cased>-<slot>`, inside RunId's 64 characters for any org name GitHub allows. */
+export const runnerRunId = (org: string, slot: number) => RunId.parse(`${RUNNER_PREFIX}${RunnerOrg.parse(org).toLowerCase()}-${slot}`);
 
 export const LaunchSpec = z.discriminatedUnion("kind", [
   z
@@ -92,10 +235,23 @@ export const LaunchSpec = z.discriminatedUnion("kind", [
       judge: z.string().min(1).optional(),
       timeoutMs: z.number().int().positive(),
       readOnly: z.boolean(),
+      // What the workspace is a snapshot of, for the recipe (AIDENHQ_REPO, AIDENHQ_HEAD).
+      repo: z.string().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/).optional(),
+      head: sha.optional(),
+      // An SBOM of every image a running container uses, and of this check's own, read-only at /aidenhq-images.
+      images: z.literal(true).optional(),
+      // A model check's sandbox token: its only credential, which opens the box listener's model routes and nothing else.
+      token: z.string().min(1).optional(),
+      // The folder inside the workspace the recipe runs in.
+      cwd: z.string().regex(/^(?!.*(^|\/)\.\.(\/|$))[\w.-]+(\/[\w.-]+)*$/, "a folder inside the workspace").optional(),
     })
     .strict(),
-  z.object({ kind: z.literal("build"), builder: z.string().min(1), tag: z.string().min(1), timeoutMs: z.number().int().positive() }).strict(),
+  // `base`: an image of the launcher's Docker the Dockerfile builds `FROM base` (laid as an OCI layout: a build box reaches no registry).
+  z.object({ kind: z.literal("build"), builder: z.string().min(1), tag: z.string().min(1), timeoutMs: z.number().int().positive(), base: z.string().min(1).optional() }).strict(),
   z.object({ kind: z.literal("claude"), image: z.string().min(1), limits: Limits }).strict(),
+  AppSpec.extend({ kind: z.literal("app") }).strict(),
+  JobSpec,
+  RunnerSpec,
 ]);
 export type LaunchSpec = z.infer<typeof LaunchSpec>;
 
@@ -112,6 +268,8 @@ export const RunView = z
     hasResult: z.boolean(),
     startedAt: z.string().nullable(),
     finishedAt: z.string().nullable(),
+    // A runner's `config` (RunnerSpec): what it was started with, so the kernel replaces one started under an older plan.
+    config: z.string().nullable().optional(),
   })
   .strict();
 export type RunView = z.infer<typeof RunView>;
@@ -144,14 +302,25 @@ export const SessionResult = z
     harnessSession: z.string().nullable(),
     steered: z.array(z.string()),
     why: z.string().optional(),
+    // A plan session's cost as Claude Code reports it (an API-equivalent estimate the plan pays).
+    costUsd: z.number().nonnegative().optional(),
+    // The harness's own error text when its run failed (Claude Code's result error, never model output), for the kernel to read
+    // a refused plan login from.
+    harnessError: z.string().max(4000).optional(),
   })
   .strict();
 export type SessionResult = z.infer<typeof SessionResult>;
 
+// `verdict` and `result` are the exact text of the check's `verdict.json` and `result.json` (null: not there), so the kernel
+// judges and hashes what the box wrote; a file there but unreadable (a link, too large) is "", which never parses.
 export const CheckResult = z
-  .object({ exitCode: z.number().int().nullable(), timedOut: z.boolean(), verdict: z.unknown().nullable(), result: z.unknown().nullable(), log: z.string() })
+  .object({ exitCode: z.number().int().nullable(), timedOut: z.boolean(), verdict: z.string().nullable(), result: z.string().nullable(), log: z.string() })
   .strict();
 export type CheckResult = z.infer<typeof CheckResult>;
+
+// A job's completion record; its answer is the file it wrote (`files/result.json`), read with a cap of the caller's.
+export const JobResult = z.object({ exitCode: z.number().int().nullable(), timedOut: z.boolean(), log: z.string() }).strict();
+export type JobResult = z.infer<typeof JobResult>;
 
 export const BuildResult = z.object({ exitCode: z.number().int().nullable(), tag: z.string().nullable(), log: z.string() }).strict();
 export type BuildResult = z.infer<typeof BuildResult>;
@@ -173,11 +342,64 @@ export type RunResult = z.infer<typeof RunResult>;
 export const Hint = z.object({ id: RunId, gen: z.number().int().positive(), exitCode: z.number().int().nullable() }).strict();
 export type Hint = z.infer<typeof Hint>;
 
+// Every prebuilt repo image's tag starts here: such an image is local only, never pulled.
+export const REPO_IMAGE = "aidenhq-repo/";
+
+// Rootless BuildKit, the build kind's builder (legacy services/computer/builder.ts's pin).
+export const BUILDKIT_IMAGE = "docker.io/moby/buildkit:v0.35.1-rootless@sha256:7d02292556e66feea6d2d89b7ec143503b57e4f59a4efc6b7ece8547e4d3e5be";
+
+// The pinned syft the launcher inventories a check's images with (legacy's SBOM pin): the box sees SBOMs, never layers.
+export const SYFT_IMAGE = "anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a";
+
 // The largest request a box may send through the launcher to the kernel (a model call's whole conversation).
 export const BOX_BODY_MAX = 32 * 1024 * 1024;
+// The most a run's context upload may be: the launcher refuses more, and the kernel never sends a check's that is.
+export const CONTEXT_MAX = 2 * 1024 ** 3;
 
 // Header names on the box route: the launcher's key proves the request came through the launcher.
 export const LAUNCHER_HEADER = "x-aidenhq-launcher";
 // Label names: the launcher's only memory.
 export const LABEL = { sandbox: "aidenhq.sandbox", gen: "aidenhq.gen", kind: "aidenhq.kind" } as const;
 export const containerName = (id: string, gen: number) => `aidenhq-sbx-${id}-g${gen}`;
+
+// ---- The claude box (core/launcher/claude-box.ts): one standing box of the launcher's own, where the unmodified `claude` binary is
+// signed in with the owner's plan login. The kernel asks for one of these runs; the launcher builds every argument itself. ----
+
+/** Claude Code's model aliases on a plan. Never Haiku: it can't drive the envelope. */
+export const CLAUDE_MODELS = ["sonnet", "opus", "fable"] as const;
+/** The most output any of them gives in one call. */
+export const CLAUDE_OUTPUT_MAX = 32_000;
+const Effort = z.enum(["low", "medium", "high", "xhigh", "max"]);
+
+export const ClaudeRun = z.discriminatedUnion("op", [
+  // One `claude -p` reading one stream-json message: `tools` asks for the function-call envelope as its answer.
+  z.object({ op: z.literal("call"), model: z.enum(CLAUDE_MODELS), effort: Effort.optional(), tools: z.boolean(), maxOutput: z.number().int().min(1).max(CLAUDE_OUTPUT_MAX) }).strict(),
+  z.object({ op: z.literal("login") }).strict(),
+  z.object({ op: z.literal("status") }).strict(),
+  z.object({ op: z.literal("logout") }).strict(),
+]);
+export type ClaudeRun = z.infer<typeof ClaudeRun>;
+
+/** The run as the exec route's query. */
+export const claudeQuery = (r: ClaudeRun) => new URLSearchParams(Object.entries(r).map(([k, v]) => [k, String(v)])).toString();
+
+// What the kernel may write to a run's stdin: a call's one user message (text and images only, never a control message of
+// Claude Code's stream), or a login's one pasted code. The launcher writes it on itself, then closes stdin.
+const ImageSource = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("base64"), media_type: z.enum(["image/png", "image/jpeg", "image/gif", "image/webp"]), data: z.string().regex(/^[A-Za-z0-9+/=]+$/) }).strict(),
+  z.object({ type: z.literal("url"), url: z.string().regex(/^https:\/\/\S+$/) }).strict(),
+]);
+const Block = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("text"), text: z.string() }).strict(),
+  z.object({ type: z.literal("image"), source: ImageSource }).strict(),
+]);
+export const UserMessage = z.object({ type: z.literal("user"), message: z.object({ role: z.literal("user"), content: z.array(Block).min(1) }).strict() }).strict();
+export const LOGIN_CODE = /^[A-Za-z0-9_.~#-]{8,2048}$/;
+/** The one line a run's stdin may carry, at most this long (a call's images included). */
+export const STDIN_MAX = 64 * 1024 * 1024;
+
+// The exec route's stream from the launcher: frames of [type u8][length u32 BE][payload], the exit frame last. To it, the
+// kernel sends the stdin line.
+export const FRAME = { stdout: 1, stderr: 2, exit: 3 } as const;
+export const EXEC_UPGRADE = "aidenhq-claude";
+export const ExitFrame = z.object({ code: z.number().int().nullable() }).strict();

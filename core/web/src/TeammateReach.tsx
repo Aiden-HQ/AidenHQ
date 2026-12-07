@@ -1,36 +1,40 @@
-// A teammate page's "How to reach" card: every way people get to it, each with its real state. Two fixed rows (your own
-// chats; the instance's Slack bot, once it is connected) and one per way a channel module declares (board.reach: its own app,
-// an email address), read from src/reach.ts. Nothing here names a module.
-import { reachQuery, QUERIES, useQuery } from "./queries";
+// A teammate page's "How to reach" card: every way people get to it, each with its state. Your own chats are always on; the ways a
+// channel module offers (its own Slack app, an email address) come from the kernel with the module's own word on each: connected,
+// waiting for its tokens, or what is wrong with them.
+import type { CSSProperties } from "react";
 import { Icon, type IconName } from "./ui/icons";
-import { SectionCard, StatusDot, LinkButton, type StatusTone } from "./ui";
-import { SkeletonLines } from "./Skeleton";
-import type { ReachRow } from "./types";
+import { SectionCard, StatusDot, type StatusTone } from "./ui";
+import { reachQuery, useQuery } from "./queries";
 
-interface Line { id: string; icon: IconName; tone: number; title: string; detail: string; state: { tone: StatusTone; word: string }; action?: { href: string; label: string } }
+interface Line { id: string; icon: IconName; tone: number; title: string; detail: string; state: { tone: StatusTone; word: string }; fix?: string }
 
-const STATE: Record<ReachRow["state"], { tone: StatusTone; word: string }> = { on: { tone: "ok", word: "On" }, needs: { tone: "needs", word: "Needs tokens" }, off: { tone: "idle", word: "Off" } };
-const ICON: Record<ReachRow["kind"], [IconName, number]> = { app: ["apps", 1], address: ["mail", 4] };
+// `on` is working, `needs` is set up but waiting or broken, `off` is not set up.
+const STATE: Record<"on" | "needs" | "off", { tone: StatusTone; word: string }> = {
+  on: { tone: "ok", word: "On" },
+  needs: { tone: "needs", word: "Needs you" },
+  off: { tone: "idle", word: "Not set up" },
+};
 
-export function TeammateReach({ agentKey, name, onSignIn }: { agentKey: string; name: string; onSignIn: () => void }) {
-  const q = useQuery(reachQuery(agentKey), onSignIn);
-  const modules = useQuery(QUERIES.modules, onSignIn).data?.modules;
-  const data = q.data;
-  if (!data) return <SectionCard title={`How to reach ${name}`}>{q.error ? <p className="mate-p">Couldn't load this: {q.error}</p> : <SkeletonLines lines={3} />}</SectionCard>;
-  const href = (m: ReachRow["manage"]) => (m.page ? `#/team/m/${m.page}` : `#/team/modules/${modules?.find((x) => x.name === m.module && !x.browse)?.id ?? m.module}/settings`);
+export function TeammateReach({ agent, name }: { agent: string; name: string }) {
+  const reach = useQuery(reachQuery(agent));
   const lines: Line[] = [
-    { id: "chats", icon: "chat", tone: 0, title: "Your chats", detail: `Write “cc ${name}” in a chat${data.address ? ", or cc its address in an email" : ""}.`, state: { tone: "ok", word: "Always on" } },
-    ...(data.bot ? [{ id: "bot", icon: "agents" as const, tone: 6, title: "AidenHQ bot", detail: `Anyone can DM or @mention the Slack bot and name ${name}; it answers under ${name}'s name.`, state: { tone: "ok" as const, word: "On" } }] : []),
-    ...data.rows.map((r): Line => {
-      const [icon, tone] = ICON[r.kind];
-      return { id: r.id, icon, tone: r.state === "off" ? 7 : tone, title: r.label, detail: r.detail, state: STATE[r.state], action: { href: href(r.manage), label: r.state === "off" ? "Set up" : r.kind === "address" ? "Edit" : "Manage" } };
-    }),
+    { id: "chats", icon: "chat", tone: 0, title: "Your chats", detail: `Write “cc ${name}” in a chat.`, state: { tone: "ok", word: "Always on" } },
+    ...(reach.data?.rows ?? []).map((r): Line => ({
+      id: r.id,
+      icon: r.kind === "app" ? "apps" : "chat",
+      tone: 7,
+      title: r.label,
+      detail: r.detail,
+      state: STATE[r.state],
+      // Where to set it up or put it right.
+      ...(r.state !== "on" ? { fix: `#/agents/modules/${r.manage.module}` } : {}),
+    })),
   ];
   return (
     <SectionCard title={`How to reach ${name}`}>
       <ul className="reach">
         {lines.map((l) => (
-          <li key={l.id} className="reach-row" style={{ "--tone-bg": `var(--tone-${l.tone}-bg)`, "--tone-fg": `var(--tone-${l.tone}-fg)` } as React.CSSProperties}>
+          <li key={l.id} className="reach-row" style={{ "--tone-bg": `var(--tone-${l.tone}-bg)`, "--tone-fg": `var(--tone-${l.tone}-fg)` } as CSSProperties}>
             <span className="reach-ico" aria-hidden><Icon name={l.icon} size={16} /></span>
             <span className="reach-body">
               <span className="reach-top">
@@ -38,10 +42,11 @@ export function TeammateReach({ agentKey, name, onSignIn }: { agentKey: string; 
                 <StatusDot tone={l.state.tone}>{l.state.word}</StatusDot>
               </span>
               <span className={`reach-detail${l.state.tone === "idle" ? " off" : ""}`}>{l.detail}</span>
+              {l.fix && <a href={l.fix}>{l.state.tone === "needs" ? "Put it right" : "Set up"}</a>}
             </span>
-            {l.action && <LinkButton size="sm" href={l.action.href}>{l.action.label}</LinkButton>}
           </li>
         ))}
+        {reach.error && <li className="reach-row"><span className="reach-body"><span className="reach-detail off">Its other ways couldn't be read just now.</span></span></li>}
       </ul>
     </SectionCard>
   );

@@ -1,0 +1,198 @@
+// `aidenhq`, the release image's entry point (ENTRYPOINT in core/Dockerfile). The updater runs these entries beside or instead of
+// the kernel; the kernel itself is `aidenhq kernel`.
+//   kernel                      the kernel: held until its release's reopen row exists, drains on SIGTERM
+//   migrate                     apply the packaged migrations in one transaction (and make the install's workspace row)
+//   schema --packaged           print how many migrations this image packages (no database)
+//   prepared                    exit 0 when the held kernel passed its gate (asks the listener)
+//   open --release <r>          insert core_meta.reopened for <r> (idempotent) and wake the held kernel
+//   ready                       exit 0 when the kernel is open and ready
+//   sandbox-args official [-- <cmd...>]   print, as JSON, the bwrap argv the bundled worker's sandbox builds for <cmd>
+//   provision [--gate] [--generate f,..] [--empty f,..] [--shared f,..] [--identity-keys] [<adapter>...]   create the vault files a container mounts (adapter bearers, the send key, the gate's secret and key, module services' keys)
+//   setup-link [--hash h] [--email e] [--name n]   a one-time /setup?token= path (--hash stores the caller's own token hash instead)
+//   reset <email>               end the account's sessions, clear its authenticator, print a setup link bound to its email
+//   verify --from <legacy root> [--pc-schema s] [--warehouse-url u]   check the imported core against the frozen legacy stores
+//                               (the warehouse URL defaults to AIDENHQ_LEGACY_WAREHOUSE_URL); prints the report JSON,
+//                               writes it to cutover.report, exits 0 only when every check passes
+//   import --check --from <legacy root> [--connections <file>] [--owner e]   the importer's verdict on a legacy install, read only
+//   import --stage-copy --from <legacy root> --to <dir> [--runner-logs <dir> --logs-to <dir>] [--notes-from <notes vault>]   copy what the import reads
+//                               (run as legacy's own user)
+//   import --stage pre|final|tail --from <staged root> [--pc-schema s] [--ddl d] [--runner-logs d] [--connections f] [--ci-runners "org:n …"]
+//          [--owner e] [--legacy-vault d]   one import stage, run by the held kernel (asked over its cutover socket)
+//   import --connections-plan --from <legacy root>   what carries of each connection (read only; names from AIDENHQ_LEGACY_CONNECTIONS), as JSON
+//   import --apps [--held] --from <legacy root>   each legacy app and what carries into it, as JSON (read only: the release's
+//                               own manifests, or with --held the held kernel's loaded apps; the host's facts in AIDENHQ_LEGACY_APP_HOST)
+//   import --report --post      the import report to the owner channel, once
+//   accounts --live             every imported source account live (the cutover's commit point)
+//   signin-check                each connection's live sign-in check, run by the kernel; failures are named to the owner
+//   (the legacy warehouse URL of `import` and `verify` is AIDENHQ_LEGACY_WAREHOUSE_URL, never argv)
+//   launcher                    the sandbox launcher (the compose service `launcher`)
+import { loadConfig } from "../src/config/index.ts";
+import { migrationsDir, packagedSchema, probeReady, recordOpen, runKernel, runMigrate, runProvision, runReset, runSetupLink } from "../src/lifecycle/index.ts";
+import { accountsLive, appHostOf, appsPlan, askKernel, bundledManifests, connectionHostOf, connectionsPlan, AppsAnswer, legacyApps, manifestApps, planLine, CarriedStates, checkLegacy, controlSocket, ImportRequest, modulesDir, postReport, readConnections, stageCopy, verifyImport, writeVerifyReport } from "../src/cutover/index.ts";
+import { bwrapSandbox, fileVault } from "../src/modhost/index.ts";
+import { openStore } from "../src/store/index.ts";
+
+const [cmd, ...args] = process.argv.slice(2);
+const usage = "usage: aidenhq kernel | migrate | schema --packaged | prepared | open --release <r> | ready | provision | sandbox-args official [-- <cmd...>] | setup-link [--hash h] [--email e] [--name n] | reset <email> | verify --from <legacy root> [--pc-schema s] [--warehouse-url u] | import (--check | --apps | --connections-plan | --stage-copy | --stage <s> | --report --post) … | accounts --live | signin-check | launcher";
+const flag = (name: string) => {
+  const at = args.indexOf(name);
+  return at >= 0 ? args[at + 1] : undefined;
+};
+const listener = () => `http://127.0.0.1:${process.env.AIDENHQ_PORT ?? "3000"}`;
+
+switch (cmd) {
+  case "kernel":
+    await runKernel(process.env);
+    break;
+  case "migrate": {
+    const applied = await runMigrate(process.env);
+    console.log(applied.length ? `applied ${applied.join(", ")}` : "no migrations to apply");
+    break;
+  }
+  case "schema":
+    if (!args.includes("--packaged")) throw new Error(usage);
+    console.log(packagedSchema(migrationsDir(process.env)));
+    break;
+  case "prepared":
+  case "ready":
+    process.exit((await probeReady(listener(), cmd)) ? 0 : 1);
+    break;
+  case "open": {
+    const release = flag("--release");
+    if (!release) throw new Error(usage);
+    const owner = openStore(loadConfig(process.env), { role: "owner" });
+    try {
+      await recordOpen(owner, release);
+    } finally {
+      await owner.close();
+    }
+    console.log(`opened ${release}`);
+    break;
+  }
+  case "sandbox-args": {
+    if (args[0] !== "official") throw new Error(usage);
+    const rest = args.slice(args.indexOf("--") + 1);
+    const run = args.includes("--") ? rest : ["/bun", "--version"];
+    const bun = { from: process.execPath, to: "/bun" };
+    console.log(JSON.stringify(bwrapSandbox().spawnArgs({ env: {}, argv: run, ro: [bun], rw: [], memoryBytes: 2 * 1024 ** 3 }).argv));
+    break;
+  }
+  case "setup-link": {
+    const value = (name: string) => {
+      if (!args.includes(name)) return undefined;
+      const v = flag(name);
+      if (!v || v.startsWith("--")) throw new Error(`${name} needs a value`);
+      return v;
+    };
+    const hash = value("--hash");
+    const email = value("--email");
+    const name = value("--name");
+    const out = await runSetupLink(process.env, { ...(hash ? { hash } : {}), ...(email ? { email } : {}), ...(name ? { name } : {}) });
+    console.log(out);
+    break;
+  }
+  case "reset": {
+    const who = args[0];
+    if (!who) throw new Error(usage);
+    console.log(await runReset(process.env, who));
+    break;
+  }
+  case "provision": {
+    // `--generate a,b` and `--empty a,b` take a value; every other bare word is an adapter spec.
+    const valued = new Set(["--generate", "--empty", "--shared"]);
+    const list = (f: string) => (args[args.indexOf(f) + 1] ?? "").split(",").filter(Boolean);
+    const adapters = args.filter((a, i) => !a.startsWith("--") && !valued.has(args[i - 1] ?? ""));
+    const made = runProvision(process.env, { gate: args.includes("--gate"), adapters, generate: args.includes("--generate") ? list("--generate") : [], empty: args.includes("--empty") ? list("--empty") : [], shared: args.includes("--shared") ? list("--shared") : [], identityKeys: args.includes("--identity-keys") });
+    console.log(made.length ? `provisioned ${made.join(", ")}` : "nothing to provision");
+    break;
+  }
+  case "verify": {
+    const root = flag("--from");
+    const warehouseUrl = flag("--warehouse-url") ?? process.env.AIDENHQ_LEGACY_WAREHOUSE_URL;
+    if (!root || !warehouseUrl) throw new Error(`verify needs --from and a warehouse URL (--warehouse-url or AIDENHQ_LEGACY_WAREHOUSE_URL)\n${usage}`);
+    const owner = openStore(loadConfig(process.env), { role: "owner" });
+    try {
+      // The carried sign-ins are checked by the held kernel, which holds the module host they are bound through.
+      const carried = async () => CarriedStates.parse(await askKernel(controlSocket(process.env), "/credentials", {})).carried;
+      const report = await verifyImport(owner, { root, pcSchema: flag("--pc-schema") ?? "cutover_pc", warehouseUrl }, { vault: fileVault(process.env.AIDENHQ_SECRETS ?? "/var/lib/aidenhq/secrets"), carried });
+      await writeVerifyReport(owner, report);
+      console.log(JSON.stringify(report));
+      process.exitCode = report.ok ? 0 : 1;
+    } finally {
+      await owner.close();
+    }
+    break;
+  }
+  case "import": {
+    const from = flag("--from");
+    const warehouseUrl = process.env.AIDENHQ_LEGACY_WAREHOUSE_URL;
+    if (args.includes("--report")) {
+      if (!args.includes("--post")) throw new Error(usage);
+      const owner = openStore(loadConfig(process.env), { role: "owner" });
+      try {
+        console.log(await postReport(owner));
+      } finally {
+        await owner.close();
+      }
+    } else if (args.includes("--apps")) {
+      if (!from) throw new Error(`import --apps needs --from\n${usage}`);
+      // `--held`: the held kernel's own apps (the ones the tail writes to); else the release's own manifests (the dry run).
+      const plans = args.includes("--held")
+        ? AppsAnswer.parse(await askKernel(controlSocket(process.env), "/apps", { from, appHost: appHostOf(process.env) })).apps
+        : appsPlan(manifestApps(bundledManifests(modulesDir(process.env)).manifests.values()), legacyApps(from), appHostOf(process.env));
+      console.log(JSON.stringify({ apps: plans.map((p) => ({ ...p, line: planLine(p) })) }));
+    } else if (args.includes("--connections-plan")) {
+      if (!from) throw new Error(`import --connections-plan needs --from\n${usage}`);
+      console.log(JSON.stringify({ connections: connectionsPlan(bundledManifests(modulesDir(process.env)).manifests, connectionHostOf(process.env)) }));
+    } else if (args.includes("--check")) {
+      const connections = flag("--connections");
+      if (!from || !warehouseUrl) throw new Error(`import --check needs --from and AIDENHQ_LEGACY_WAREHOUSE_URL\n${usage}`);
+      const owner = flag("--owner");
+      const bundled = bundledManifests(modulesDir(process.env));
+      const problems = [
+        ...bundled.refused.map((r) => `manifest: ${r}`),
+        ...(await checkLegacy({ root: from, pcSchema: "cutover_pc", warehouseUrl }, { manifests: bundled.manifests, now: new Date(), ...(connections ? { connections: readConnections(connections) } : {}), ...(owner ? { owner } : {}) })),
+      ];
+      for (const p of problems) console.error(p);
+      console.log(JSON.stringify({ ok: problems.length === 0, problems }));
+      process.exitCode = problems.length ? 1 : 0;
+    } else if (args.includes("--stage-copy")) {
+      const to = flag("--to");
+      if (!from || !to) throw new Error(usage);
+      const logsFrom = flag("--runner-logs");
+      const logsTo = flag("--logs-to");
+      const notesFrom = flag("--notes-from");
+      console.log(JSON.stringify(await stageCopy({ from, to, now: new Date(), ...(logsFrom && logsTo ? { logsFrom, logsTo } : {}), ...(notesFrom ? { notesFrom } : {}) })));
+    } else {
+      if (!warehouseUrl) throw new Error(`import needs AIDENHQ_LEGACY_WAREHOUSE_URL\n${usage}`);
+      const opt = (name: string) => flag(name);
+      const req = ImportRequest.parse({
+        stage: flag("--stage"), from, warehouseUrl, pcSchema: opt("--pc-schema") ?? "cutover_pc",
+        ddl: opt("--ddl"), runnerLogs: opt("--runner-logs"), connections: opt("--connections"), legacyVault: opt("--legacy-vault"), owner: opt("--owner"), ciRunners: opt("--ci-runners"),
+        appHost: appHostOf(process.env),
+      });
+      const out = await askKernel(controlSocket(process.env), "/import", req);
+      console.log(JSON.stringify(out));
+    }
+    break;
+  }
+  case "accounts": {
+    if (!args.includes("--live")) throw new Error(usage);
+    const owner = openStore(loadConfig(process.env), { role: "owner" });
+    try {
+      console.log(`${await accountsLive(owner)} accounts live`);
+    } finally {
+      await owner.close();
+    }
+    break;
+  }
+  case "signin-check":
+    console.log(JSON.stringify(await askKernel(controlSocket(process.env), "/signin-check", {})));
+    break;
+  case "launcher":
+    await import("../launcher/main.ts");
+    break;
+  default:
+    console.error(usage);
+    process.exit(2);
+}

@@ -39,6 +39,8 @@ export const MUTATIONS = {
   UPDATE_REFS: `mutation($input: UpdateRefsInput!) { updateRefs(input: $input) { clientMutationId } }`,
   /** target: the PR `id` */
   DEQUEUE: `mutation($id: ID!) { dequeuePullRequest(input: { id: $id }) { mergeQueueEntry { state } } }`,
+  /** target: input.pullRequestId (the queue entry is bound to input.expectedHeadOid; an App can't use the async merge REST API for the queue) */
+  ENQUEUE: `mutation($input: EnqueuePullRequestInput!) { enqueuePullRequest(input: $input) { mergeQueueEntry { id } } }`,
   /** target: the org project `project` */
   ADD_PROJECT_ITEM: `mutation($project: ID!, $content: ID!) { addProjectV2ItemById(input: { projectId: $project, contentId: $content }) { item { id } } }`,
   /** target: the org project `project` */
@@ -381,6 +383,18 @@ export function createAccess(o: {
   /** The need a refusal means, or undefined when it's just an answer. For another identity (`app`) only rate limits are needs: its 401/403s are its own errors, never the owner's sign-in to fix. */
   function classify(p: Pace, path: string, res: Response, body: any, app: boolean): Need | undefined {
     if (res.status === 401 && !app) return { cause: "expired" };
+    // A GraphQL answer carries its refusal at HTTP 200 inside `errors`: a rate limit there is REST's 429, and its window
+    // (Retry-After, the reset while the quota is out, else a minute) holds this identity's next calls, the reconciliation
+    // read after a refused mutation included.
+    if (path === "/graphql" && res.status < 300 && Array.isArray(body?.errors) && body.errors.some((e: { type?: unknown; message?: unknown }) => e?.type === "RATE_LIMITED" || /rate limit/i.test(String(e?.message ?? "")))) {
+      const retry = Number(res.headers.get("retry-after"));
+      const reset = Number(res.headers.get("x-ratelimit-reset")) * 1000;
+      const until = Number.isFinite(retry) && retry > 0 ? now() + retry * 1000
+        : res.headers.get("x-ratelimit-remaining") === "0" && Number.isFinite(reset) && reset > now() ? reset
+        : now() + SECONDARY_BASE_MS;
+      p.blockedUntil = Math.max(p.blockedUntil, until);
+      return { cause: "rate_limited", until: new Date(until).toISOString() };
+    }
     // One org's SAML SSO can block its search alone, while every other org answers: the org is the one GitHub's message names.
     const saml = !app && res.status === 422 && path.startsWith("/search/issues") ? SAML_SEARCH.exec(refusalText(body)) : null;
     if (saml) {
@@ -669,8 +683,8 @@ export function createAccess(o: {
     if (createsContent(method, path, body)) for (const fn of writeListeners) { try { fn(method, path, res.status, parsed); } catch { /* ignore: a listener never breaks the write */ } }
     // A read GitHub's edge refused (a 502/504 with no body to read) is sent again a bounded number of times. A read creates nothing,
     // so a second attempt is safe; a write may already have landed, so it is never retried here. The wait doubles from the base,
-    // with jitter, and never passes the cap; an attempt that cannot see its own timeout through inside the caller's deadline is
-    // refused instead of sleeping past it.
+    // with jitter, and never passes the cap; when that wait cannot fit the caller's soft deadline but no rate-limit wait stands in
+    // front of it, the retry is sent at once instead. The caller's hard deadline (withReadDeadline) still refuses it in `attempt`.
     if (read && REQUEST_FAILURE.has(res.status) && failures < READ_ATTEMPTS - 1) {
       const backoff = Math.min(READ_BACKOFF_CAP_MS, READ_BACKOFF_BASE_MS * 2 ** failures);
       const wait = Math.round(backoff / 2 + (Math.random() * backoff) / 2);
@@ -691,6 +705,11 @@ export function createAccess(o: {
           o.log?.("github read answered a request-level failure during another sign-in; not retried", { method, path: path.split("?")[0], status: res.status, attempt: failures + 1, attempts: READ_ATTEMPTS });
           throw new GitHubSignInChanged(`the GitHub sign-in changed before retrying GitHub GraphQL answered ${res.status}`);
         }
+        return attempt(p, method, path, body, resource, background, accept, deadline, as, retried, etag, caller, signedInAt, failures + 1);
+      } else if (admissionUntil(p, resource, background, tier) <= now()) {
+        // The backoff cannot fit, but nothing needs to be waited out first: one more attempt now still counts against the
+        // attempt budget, and `attempt` refuses it if the caller's hard deadline (withReadDeadline) has passed.
+        o.log?.("github read answered a request-level failure; trying again without backoff", { method, path: path.split("?")[0], status: res.status, attempt: failures + 2, attempts: READ_ATTEMPTS });
         return attempt(p, method, path, body, resource, background, accept, deadline, as, retried, etag, caller, signedInAt, failures + 1);
       } else {
         o.log?.("github read answered a request-level failure; no retry fits the deadline", { method, path: path.split("?")[0], status: res.status, attempt: failures + 1, attempts: READ_ATTEMPTS });

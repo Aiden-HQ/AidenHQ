@@ -57,6 +57,99 @@ it("the short list compares only finished passes: an unfinished pass between two
   expect(out.short.map((r) => r.scope).sort()).toEqual(["org:between", "org:plain"]);
 });
 
+it("a short scope's row carries its latest pass and cut reason and its last finished pass", async () => {
+  const { run, deps } = await setup();
+  // Two finished short passes, then a cut pass that names its reason: the scope is still short, and the row says what its
+  // current state is rather than only the counts from the finished passes.
+  await run("org:cut", 30, { total: 558, fetched: 520, finished: true });
+  await run("org:cut", 20, { total: 558, fetched: 540, finished: true });
+  await run("org:cut", 3, { total: 558, fetched: 558, finished: false, detail: "the rate reserve ended this pass" });
+  // Its twin with a gap marker after the cut pass: a gap is not a pass, so the cut pass is still the latest one.
+  await run("org:gapped", 30, { total: 10, fetched: 8 });
+  await run("org:gapped", 20, { total: 10, fetched: 8 });
+  await run("org:gapped", 3, { total: 10, fetched: 8, finished: false, detail: "a releases/deployments batch was refused" });
+  await run("org:gapped", 1, { status: "gap", detail: "feed gap" });
+
+  const out = await scopeIssues(deps);
+  const cut = out.short.find((r) => r.scope === "org:cut")!;
+  expect(cut).toMatchObject({ source: "github", scope: "org:cut", total: 558, fetched: 540 });
+  expect(cut.latest_finished).toBe(false);
+  expect(cut.detail).toBe("the rate reserve ended this pass");
+  // The latest pass is the cut one, 3 hours ago; the last finished one is the short pass 20 hours ago.
+  const hours = (d: unknown) => Math.round((Date.now() - new Date(d as Date).getTime()) / H);
+  expect(hours(cut.latest_at)).toBe(3);
+  expect(hours(cut.last_finished_at)).toBe(20);
+  const gapped = out.short.find((r) => r.scope === "org:gapped")!;
+  expect(gapped).toMatchObject({ latest_finished: false, detail: "a releases/deployments batch was refused" });
+  expect(hours(gapped.latest_at)).toBe(3);
+  // A failed latest pass carries its error, not a cut detail: the Steward reports the failure it was.
+  await run("org:failed", 30, { total: 10, fetched: 8 });
+  await run("org:failed", 20, { total: 10, fetched: 8 });
+  await run("org:failed", 3, { error: "credentials were rejected", finished: false });
+  const failed = (await scopeIssues(deps)).short.find((r) => r.scope === "org:failed")!;
+  expect(failed).toMatchObject({ latest_finished: false, latest_error: "credentials were rejected" });
+  expect(hours(failed.latest_at)).toBe(3);
+  // A finished pass that reported no total is not counted in the two, but it still finished: the last finished time is its own.
+  await run("org:late", 30, { total: 10, fetched: 8 });
+  await run("org:late", 20, { total: 10, fetched: 8 });
+  await run("org:late", 3, { finished: true });
+  const late = (await scopeIssues(deps)).short.find((r) => r.scope === "org:late")!;
+  expect(late).toMatchObject({ total: 10, fetched: 8, latest_finished: true, detail: null });
+  expect(hours(late.last_finished_at)).toBe(3);
+});
+
+it("a scope whose passes keep being cut stays listed after its counted shortfall ages out, and a fresh shortfall lists it at once", async () => {
+  const { run, deps } = await setup();
+  // Two finished short passes ten days ago opened the key; since then every pass is cut before finishing. Their age keeps
+  // them out of the listing window's two-pass test, but the cut rows keep the scope listed and still quote the counts: the
+  // shortfall was real and is the only evidence of the records being missed.
+  await run("org:cut", 240, { total: 558, fetched: 520, finished: true });
+  await run("org:cut", 230, { total: 558, fetched: 540, finished: true });
+  await run("org:cut", 3, { total: 558, fetched: 558, finished: false, detail: "the rate reserve ended this pass" });
+  // A scope whose only counted finished pass was complete and is 10 days old: cut rows since still list it, and `short`
+  // stays false so the key does not call a complete pass a shortfall.
+  await run("org:whole", 240, { total: 558, fetched: 558, finished: true });
+  await run("org:whole", 3, { total: 558, fetched: 558, finished: false, detail: "the rate reserve ended this pass" });
+  // A scope cut within eight days with no finished pass at all: fresh cut rows alone list it, with no counts to quote.
+  await run("org:never", 2, { total: 558, fetched: 558, finished: false, detail: "a releases/deployments batch was refused" });
+
+  const out = await scopeIssues(deps);
+  const cut = out.short.find((r) => r.scope === "org:cut")!;
+  expect(cut).toMatchObject({ total: 558, fetched: 540, short: true, latest_finished: false, detail: "the rate reserve ended this pass" });
+  // The counted passes are 10 days back; the latest pass is the cut one three hours ago.
+  const hours = (d: unknown) => Math.round((Date.now() - new Date(d as Date).getTime()) / H);
+  expect(hours(cut.latest_at)).toBe(3);
+  expect(hours(cut.last_finished_at)).toBe(230);
+  const whole = out.short.find((r) => r.scope === "org:whole")!;
+  // The newest counted pass it has is complete: counts are returned but flagged not short, so the Steward quotes no shortfall.
+  expect(whole).toMatchObject({ total: 558, fetched: 558, short: false, latest_finished: false, detail: "the rate reserve ended this pass" });
+  expect(hours(whole.latest_at)).toBe(3);
+  const never = out.short.find((r) => r.scope === "org:never")!;
+  expect(never).toMatchObject({ total: null, fetched: null, short: false, latest_finished: false, detail: "a releases/deployments batch was refused", last_finished_at: null });
+  expect(hours(never.latest_at)).toBe(2);
+});
+
+it("the 8-day cut clause covers only scopes whose writer has ever reported completion", async () => {
+  const { run, deps } = await setup();
+  // A writer that never records completion: every pass is unfinished and reports no total. Its data still flows, so the
+  // latest pass is not a cut and the scope is not listed (the old code listed every such scope as cut).
+  await run("org:silent", 30, { finished: false });
+  await run("org:silent", 2, { finished: false });
+  // A writer that reported a total once, then stopped finishing: it is cut, and the clause still lists it.
+  await run("org:reported", 240, { total: 10, fetched: 9 });
+  await run("org:reported", 3, { finished: false });
+
+  const out = await scopeIssues(deps);
+  expect(out.short.map((r) => r.scope)).toEqual(["org:reported"]);
+  expect(out.short[0]).toMatchObject({ reports_completion: true, latest_finished: false });
+
+  // A writer that reported `finished = true` once (no total) is completion-reporting too: recent cut rows still list it.
+  await run("org:finished", 240, { finished: true });
+  await run("org:finished", 3, { finished: false });
+  const finished = (await scopeIssues(deps)).short.find((r) => r.scope === "org:finished")!;
+  expect(finished).toMatchObject({ reports_completion: true, latest_finished: false });
+});
+
 it("a re-added scope starts fresh: failures and short passes from before its retirement never reopen its key", async () => {
   const { run, deps } = await setup();
   // Failed for days, retired, then re-added minutes ago and its first pass failed: not yet 24 hours of failures.

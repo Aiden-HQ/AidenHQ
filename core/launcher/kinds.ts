@@ -1,8 +1,10 @@
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { EXTRA } from "./docker.ts";
-import { containerName, LABEL, type LaunchSpec, type Limits } from "./protocol.ts";
+import { canaryNetwork } from "./appnet.ts";
+import { appRunId, containerName, LABEL, PLAN_LOGIN, type LaunchSpec, type Limits } from "./protocol.ts";
 
-export type Ctx = { state: string; runtime: string; network: string; boxUrl: string; user: string; now: number; envFile?: string };
+export type Ctx = { state: string; runtime: string; network: string; boxUrl: string; user: string; now: number; envFile?: string; hosts?: string[]; baseDigest?: string };
 
 export const runDir = (state: string, id: string) => join(state, "runs", id);
 // One out folder per generation, made fresh by the launcher: a later generation never sees an earlier one's files.
@@ -11,9 +13,27 @@ export const outDir = (state: string, id: string, gen: number) => join(outRoot(s
 export const inDir = (state: string, id: string) => join(runDir(state, id), "in");
 export const loginDir = (state: string) => join(state, "claude-login");
 
+// An app's secrets, one folder per generation, kept while it runs (its restart policy restarts it with them). The run's
+// `app` folder is 0700, so only the launcher and the box see them.
+export const secretsDir = (state: string, id: string, gen: number) => join(runDir(state, id), "app", `g${gen}`, "secrets");
+// An app's own network and volume, named from its run id so every generation shares them (appnet.ts makes the network).
+export const appNetwork = (id: string) => `aidenhq-${id}`;
+export const appVolume = (id: string) => `aidenhq-${id}-data`;
+// A check's staged images, beside its context (an upload replaces `in/`) and removed with its containers.
+export const imagesDir = (state: string, id: string) => join(runDir(state, id), "images");
+// A build's base as an OCI layout (`docker save`), beside its context, and the digest of the manifest to build from.
+export const baseDir = (state: string, id: string) => join(runDir(state, id), "base");
+// That a build's image is in Docker: the launcher's own record, outside every folder a box mounts.
+export const loadedMarker = (state: string, id: string, gen: number) => join(runDir(state, id), "loaded", `g${gen}`);
+
 // Checks and builds carry no limits of their own on the wire.
 const FIXED: Limits = { memoryMb: 6144, cpus: 2, pids: 1024 };
 const BUILD_USER = "1000:1000";
+// A job runs as nobody, small: it is one program, never a workspace.
+const JOB_USER = "65534:65534";
+const JOB_LIMITS: Limits = { memoryMb: 1024, cpus: 1, pids: 512 };
+// How long after its deadline a finished or killed job's container and folder are kept (the caller reads its answer first).
+export const JOB_KEEP_MS = 10 * 60_000;
 const JUDGE = /^[a-z0-9][a-z0-9._-]*$/;
 const BUILDER = /@sha256:[0-9a-f]{64}$/;
 // No comma: the tag is one `--output` option of buildctl.
@@ -23,19 +43,26 @@ export class Refused extends Error {}
 
 const limits = (l: Limits) => ["--memory", `${l.memoryMb}m`, "--memory-swap", `${l.memoryMb}m`, "--cpus", String(l.cpus), "--pids-limit", String(l.pids)];
 
+function planLogin(state: string): string {
+  const dir = loginDir(state);
+  if (!existsSync(join(dir, ".credentials.json"))) throw new Refused("claude_signed_out: Claude isn't signed in on this server");
+  return dir;
+}
+
 // Secrets go in a 0600 env file the launcher deletes once docker has read it, never on the command line.
-export const sessionSecrets = (token: string): Record<string, string> => ({ AIDENHQ_SANDBOX_TOKEN: token, OPENROUTER_API_KEY: token });
+// `AIDENHQ_RUN_TOKEN`: the name the computer image's toolkits (`ui-review`'s job tools) read the same token by.
+export const sessionSecrets = (token: string): Record<string, string> => ({ AIDENHQ_SANDBOX_TOKEN: token, OPENROUTER_API_KEY: token, AIDENHQ_RUN_TOKEN: token });
 
 // The `docker run` line for one run, ported from legacy dockerRunArgs, jobMounts, checkMounts, buildRunArgs and claudeBoxArgs.
 export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): string[] {
   const out = outDir(c.state, id, gen), inn = inDir(c.state, id), resolv = `${join(c.state, "resolv.conf")}:/etc/resolv.conf:ro`;
   const labels = (extra: Record<string, string> = {}) =>
     Object.entries({ [LABEL.sandbox]: id, [LABEL.gen]: String(gen), [LABEL.kind]: spec.kind, ...extra }).flatMap(([k, v]) => ["--label", `${k}=${v}`]);
-  const head = (l: Limits, o: { user?: string; shm?: boolean; hardened?: boolean; extra?: Record<string, string> } = {}) => [
-    "run", "-d", "--name", containerName(id, gen), `--runtime=${c.runtime}`, "--init", "--network", c.network, ...limits(l),
+  const head = (l: Limits, o: { user?: string | null; network?: string; shm?: boolean; hardened?: boolean; extra?: Record<string, string> } = {}) => [
+    "run", "-d", "--name", containerName(id, gen), `--runtime=${c.runtime}`, "--init", "--network", o.network ?? c.network, ...limits(l),
     ...(o.shm === false ? [] : ["--shm-size", "1g"]),
     ...(o.hardened === false ? [] : ["--security-opt", "no-new-privileges"]),
-    "--user", o.user ?? c.user, ...labels(o.extra),
+    ...(o.user === null ? [] : ["--user", o.user ?? c.user]), ...labels(o.extra),
   ];
   const v = (...m: string[]) => m.flatMap((x) => ["-v", x]);
 
@@ -43,9 +70,14 @@ export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): stri
     const env = {
       AIDENHQ_GATEWAY_URL: c.boxUrl, OPENROUTER_BASE_URL: `${c.boxUrl}/api/v1`, HOME: "/workspace/.aidenhq/home", GIT_TERMINAL_PROMPT: "0",
     };
+    // A session on the owner's Claude plan gets the claude box's login folder, read-write: the unmodified CLI refreshes the
+    // login by replacing the file in place (rotating its refresh token), which a read-only or single-file mount would break,
+    // signing the claude box out (legacy claudeLoginMount). Only such a session; never before a sign-in (Docker would make the
+    // folder as root). [R:core.box-no-credentials]
+    const plan = spec.sessionJson.plan ? [`${planLogin(c.state)}:${PLAN_LOGIN}`] : [];
     return [
       ...head(spec.limits), ...(c.envFile ? ["--env-file", c.envFile] : []), ...Object.entries(env).flatMap(([k, x]) => ["-e", `${k}=${x}`]), "-w", "/workspace",
-      ...v(resolv, `${out}:/aidenhq-out`, `${inn}:/aidenhq-in:ro`, ...(spec.volume ? [`${spec.volume}:/workspace`] : [])),
+      ...v(resolv, `${out}:/aidenhq-out`, `${inn}:/aidenhq-in:ro`, ...(spec.volume ? [`${spec.volume}:/workspace`] : []), ...plan),
       spec.image,
     ];
   }
@@ -54,9 +86,14 @@ export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): stri
     if (spec.judge !== undefined && !JUDGE.test(spec.judge)) throw new Refused(`judge "${spec.judge}" is not a folder name`);
     if (spec.judge === "ws") throw new Refused("judge ws is the workspace");
     const [cmd, ...rest] = spec.command;
+    // The recipe's spec and result files (legacy checkEnv); a model check's token is in the env file, never on the command line.
+    const env = { HOME: "/aidenhq-out/home", AIDENHQ_SPEC: "/aidenhq-out/spec.json", AIDENHQ_RESULT: "/aidenhq-out/result.json", ...(spec.token ? { OPENROUTER_BASE_URL: `${c.boxUrl}/api/v1` } : {}) };
     return [
-      ...head(FIXED, { extra: { [EXTRA.deadline]: String(c.now + spec.timeoutMs) } }), "-e", "HOME=/aidenhq-out/home", "-w", "/workspace",
-      ...v(resolv, `${join(inn, "ws")}:/workspace${spec.readOnly ? ":ro" : ""}`, `${out}:/aidenhq-out`, ...(spec.judge ? [`${join(inn, spec.judge)}:/aidenhq-judge:ro`] : [])),
+      ...head(FIXED, { extra: { [EXTRA.deadline]: String(c.now + spec.timeoutMs) } }), ...(spec.token && c.envFile ? ["--env-file", c.envFile] : []),
+      ...Object.entries(env).flatMap(([k, x]) => ["-e", `${k}=${x}`]), "-w", spec.cwd ? `/workspace/${spec.cwd}` : "/workspace",
+      ...(spec.repo ? ["-e", `AIDENHQ_REPO=${spec.repo}`] : []), ...(spec.head ? ["-e", `AIDENHQ_HEAD=${spec.head}`] : []),
+      ...v(resolv, `${join(inn, "ws")}:/workspace${spec.readOnly ? ":ro" : ""}`, `${out}:/aidenhq-out`, ...(spec.judge ? [`${join(inn, spec.judge)}:/aidenhq-judge:ro`] : []),
+        ...(spec.images ? [`${imagesDir(c.state, id)}:/aidenhq-images:ro`] : [])),
       "--entrypoint", cmd ?? "", spec.image, ...rest,
     ];
   }
@@ -67,12 +104,50 @@ export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): stri
     // Rootless BuildKit needs SETUID/SETGID for newuidmap, so no-new-privileges stays off; no shm, socket or secret.
     return [
       ...head(FIXED, { user: BUILD_USER, shm: false, hardened: false, extra: { [EXTRA.deadline]: String(c.now + spec.timeoutMs), [EXTRA.tag]: spec.tag } }),
-      "--cap-drop", "ALL", "--cap-add", "SETUID", "--cap-add", "SETGID", ...v(resolv, `${inn}:/ctx:ro`, `${out}:/out`),
+      "--cap-drop", "ALL", "--cap-add", "SETUID", "--cap-add", "SETGID",
+      // Under runc (development and CI; installs run gVisor) rootless BuildKit needs its own user namespace, which Docker's
+      // default seccomp and AppArmor profiles refuse, and a /proc of its own, which masked paths refuse.
+      ...(c.runtime === "runc" ? ["--security-opt", "seccomp=unconfined", "--security-opt", "apparmor=unconfined", "--security-opt", "systempaths=unconfined"] : []),
+      ...v(resolv, `${inn}:/ctx:ro`, `${out}:/out`, ...(spec.base ? [`${baseDir(c.state, id)}:/base:ro`] : [])),
       "--entrypoint", "buildctl-daemonless.sh", spec.builder,
       "build", "--frontend", "dockerfile.v0", "--local", "context=/ctx", "--local", "dockerfile=/ctx",
+      ...(spec.base && c.baseDigest ? ["--oci-layout", "base=/base", "--opt", `context:base=oci-layout://base@${c.baseDigest}`] : []),
       "--output", `type=docker,name=${spec.tag},dest=/out/image.tar`, "--metadata-file", "/out/meta.json",
     ];
   }
+
+  if (spec.kind === "app") {
+    // The image's own user, no capability, its own network and nothing else of the host but its secrets and volume. The
+    // network's members (the gate, Postgres) are named by `hosts`.
+    return [
+      ...head(spec.limits, { user: null, network: appNetwork(id), shm: false, extra: { [EXTRA.port]: String(spec.port), [EXTRA.health]: spec.health } }), "--restart", "unless-stopped", "--cap-drop", "ALL",
+      // The local driver rotates by default, so an app that runs for months never fills the disk with its logs.
+      "--log-driver", "local",
+      ...(c.hosts ?? []).flatMap((h) => ["--add-host", h]),
+      ...Object.entries(spec.env).flatMap(([k, x]) => ["-e", `${k}=${x}`]),
+      ...v(resolv, `${secretsDir(c.state, id, gen)}:/run/secrets:ro`, ...(spec.stateful ? [`${appVolume(id)}:/data`] : [])),
+      spec.image,
+    ];
+  }
+
+  if (spec.kind === "job") {
+    // Nothing of the host but its input (read-only) and its out folder: no secret, socket or workspace; a read-only root
+    // with a small /tmp; no capability, as nobody. A canary's job runs on its own internal network, where `hosts` names the
+    // gate, with a resolver that answers nothing: no name it looks up ever leaves the box.
+    const [cmd, ...rest] = spec.command;
+    const canary = spec.network !== "boxes" && "canary" in spec.network;
+    const network = spec.network === "boxes" ? c.network : "canary" in spec.network ? canaryNetwork(id) : appNetwork(appRunId(spec.network.app));
+    return [
+      ...head(JOB_LIMITS, { user: JOB_USER, network, extra: { [EXTRA.deadline]: String(c.now + spec.timeoutMs) } }),
+      "--cap-drop", "ALL", "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "-e", "HOME=/tmp", "-w", "/tmp",
+      ...(canary ? (c.hosts ?? []).flatMap((h) => ["--add-host", h]) : []),
+      ...v(canary ? `${join(c.state, "resolv-none.conf")}:/etc/resolv.conf:ro` : resolv, `${inn}:/aidenhq-in:ro`, `${out}:/aidenhq-out`),
+      "--entrypoint", cmd ?? "", spec.image, ...rest,
+    ];
+  }
+
+  // A runner is made with `docker create` and its start file copied in before it starts (runner.ts), never `docker run`.
+  if (spec.kind === "runner") throw new Refused("a runner is started by startRunner");
 
   // claude: the one kind that holds the owner's login, a standing box the kernel's adapter runs `claude` in.
   return [

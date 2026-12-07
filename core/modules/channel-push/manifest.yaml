@@ -6,26 +6,27 @@ description: Notifications on your phone and desktop, with one-tap Approve and R
 license: MIT
 requires:
   - board
-settings:
-  push_decide:
-    title: Phone approvals
-    writers:
-      - owner
-    default: all
-    values:
-      - all
-      - standard
-      - none
+# Phone approvals (`push_decide`) are the core's setting: the kernel holds the taps to it.
 setup_flows:
   - id: phone-app
     label: Phone app
     steps:
       - id: pair
         kind: wait
+        title: Turn on notifications
+        text: |
+          1. Open the board on your phone.
+          2. Add it to your Home Screen (iPhone: Share, then Add to Home Screen; Android: the install prompt).
+          3. Open it from the Home Screen, go to Settings, **Phone app**, and press **Turn on notifications**.
+worker:
+  entry: src/main.ts
 connections:
   push:
+    # Each push goes to the subscription's own endpoint; the base is never used.
     transport:
-      kind: worker
+      kind: http
+      base: https://push.invalid
+      auth: none
     tools:
       read: []
       write:
@@ -34,6 +35,12 @@ connections:
     sends:
       send_notice:
         none: notices to the owner's own phone and desktop
+        verify:
+          format: webpush
+          content:
+            arg: text
+            at: /payload/body
+            clip: 2400
     channel:
       send: send_notice
       silent: false

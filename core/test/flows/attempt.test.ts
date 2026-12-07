@@ -59,13 +59,14 @@ test("owner reply resumes the same attempt; nobody else's words do", async () =>
     if (intruder) {
       await say(task, "not you", intruder);
       await Bun.sleep(150);
-      expect([name, await status(task), (await w.pending(a, task)).revision]).toEqual([name, "waiting_owner", String(BigInt(before) + 1n)]);
+      // The input of a connector (or the owner's own comment elsewhere) is owed; an agent that did not ask for the task starts nothing.
+      expect([name, await status(task), (await w.pending(a, task)).revision]).toEqual([name, "waiting_owner", String(BigInt(before) + (intruder.kind === "agent" ? 0n : 1n))]);
     }
     await say(task, `answer ${name}`);
-    await w.settled(task, intruder ? 2 : 1);
+    await w.settled(task, intruder && intruder.kind !== "agent" ? 2 : 1);
     const runs = await w.attempts(task);
     expect([name, runs[0]?.state, await w.marks(`pre:${task}`)]).toEqual([name, "done", 1]);
-    if (!intruder) expect((await w.pending(a, task)).revision).toBe(before);
+    if (!intruder || intruder.kind === "agent") expect((await w.pending(a, task)).revision).toBe(before);
   }
   const attesting = await w.task(a, { title: "attesting" });
   await waiting(attesting);
@@ -448,6 +449,50 @@ test("missed schedule slots fire once", async () => {
   expect((await w.q("select 1 from core.tasks where title = 'daily'")).length).toBe(5);
   expect((await w.q("select 1 from core.tasks t join core.schedules s on s.id = t.schedule_id where t.title = 'daily'")).length).toBe(5);
   expect(new Date((await w.q("select last_slot from core.schedules"))[0].last_slot).getTime()).toBe(minute);
+});
+
+test("skip_if_active: an overlapping slot is skipped and recorded, a slot after the run ends files", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const gate = latch();
+  const entered = latch();
+  w.bodies.set(a, async () => {
+    entered.resolve();
+    await gate.promise;
+    return {};
+  });
+  const minute = Math.floor(Date.now() / 60_000) * 60_000;
+  // A routine's cron lines are separate schedule rows (`#2`): a run from one line holds back the others.
+  for (const [key, from] of [["t.daily", minute - 60_000], ["t.daily#2", minute]] as const) {
+    await w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key) values ($1, $2, '{\"title\": \"daily\", \"concurrency\": \"skip_if_active\"}', '* * * * *', 'UTC', $3, 't', $4)", [w.ws, a, new Date(from), key]);
+  }
+  let at = new Date(minute);
+  const s = startScheduler(w.core.store, { engine: w.core.engine, now: () => at, attests: () => false });
+  await s.pass();
+  const titles = async () => (await w.q("select id from core.tasks where title = 'daily'")).map((r) => r.id as TaskId);
+  // Three slots were due: the first filed, the others found it running.
+  expect(await titles()).toHaveLength(1);
+  expect(await w.events("schedule.skipped")).toHaveLength(2);
+  await entered.promise;
+  at = new Date(minute + 60_000);
+  await s.pass();
+  expect(await titles()).toHaveLength(1);
+  expect(await w.events("schedule.skipped")).toHaveLength(4);
+  const second = latch();
+  w.bodies.set(a, async () => {
+    await second.promise;
+    return {};
+  });
+  gate.resolve();
+  const [first] = await titles();
+  await w.settled(first as TaskId);
+  at = new Date(minute + 120_000);
+  await s.pass();
+  second.resolve();
+  await s.close();
+  // Both lines are due again: one files, the other sees it running.
+  expect(await titles()).toHaveLength(2);
+  expect(await w.events("schedule.skipped")).toHaveLength(5);
 });
 
 test("retention prunes metadata, never domain rows", async () => {

@@ -1,0 +1,58 @@
+// The adapter's normalized updates (adapter/src/updates.ts) as the source reads them, and the rows and events each one becomes. Which messages wake
+// triage is a fixed rule here: a muted group only when it tags or replies to the owner; DMs and the owner's own words always.
+import { capText, z, clipTruncated, type Item, type Row } from "@aidenhq/core-sdk";
+
+const Chat = z.object({ jid: z.string(), type: z.enum(["dm", "group"]), name: z.string().nullable(), muted: z.boolean(), archived: z.boolean(), member_count: z.number().int().nullable() });
+const seq = { seq: z.number().int() };
+export const Update = z.discriminatedUnion("kind", [
+  z.object({ ...seq, kind: z.literal("message"), chat: Chat, message_id: z.string(), at: z.iso.datetime({ offset: true }), sender: z.string().nullable(), sender_name: z.string().nullable(), outgoing: z.boolean(), from_owner: z.boolean(), text: z.string().nullable(), media_kind: z.string().nullable(), reply_to_message_id: z.string().nullable(), thread_root_id: z.string().nullable(), mentions_me: z.boolean(), replies_to_me: z.boolean(), history: z.boolean(), agent_sent: z.boolean().default(false) }),
+  z.object({ ...seq, kind: z.literal("edit"), chat: Chat, message_id: z.string(), text: z.string().nullable(), at: z.iso.datetime({ offset: true }) }),
+  z.object({ ...seq, kind: z.literal("revoke"), chat: Chat, message_id: z.string(), lids: z.array(z.string()) }),
+  z.object({ ...seq, kind: z.literal("reaction"), chat: Chat, message_id: z.string(), reactor: z.string(), emoji: z.string() }),
+  z.object({ ...seq, kind: z.literal("chat"), chat: Chat }),
+  z.object({ ...seq, kind: z.literal("user"), jid: z.string(), name: z.string().nullable(), push_name: z.string().nullable() }),
+]);
+export type Update = z.infer<typeof Update>;
+type ChatFacts = z.infer<typeof Chat>;
+
+const chatRow = (c: ChatFacts): Row => ({ chat_jid: c.jid, type: c.type, name: c.name, muted: c.muted, archived: c.archived, member_count: c.member_count });
+
+/** What one update becomes. `at` is the time of an update that carries none: the pass's own. */
+export function items(u: Update, o: { at: string }): Item[] {
+  if (u.kind === "user") return [{ at: o.at, table: "users", row: { user_id: u.jid, handle: u.jid.endsWith("@s.whatsapp.net") ? (u.jid.split("@")[0] ?? null) : null, display_name: u.name || u.push_name || null, email: null, is_bot: false } }];
+  const c = u.chat;
+  const chat: Item = { at: o.at, table: "chat", row: chatRow(c) };
+  const key = (id: string, chat_jid = c.jid): Row => ({ chat_jid, message_id: id });
+  switch (u.kind) {
+    case "chat":
+      return [chat];
+    case "message": {
+      const t = capText(u.text);
+      const kind = u.media_kind ?? "message";
+      // A message with no text or caption is stored, never an event; a history message never wakes anyone (the host also keeps anything older than the connect as baseline).
+      const event = !u.history && !u.agent_sent && u.text !== null && (c.type === "dm" || u.outgoing || !c.muted || u.mentions_me || u.replies_to_me);
+      const labels = [c.type, ...(c.muted ? ["muted"] : []), ...(u.mentions_me ? ["mentions_me"] : []), ...(u.replies_to_me ? ["replies_to_me"] : []), ...(u.outgoing ? ["outgoing"] : [])];
+      // The sender is a person in the warehouse too, under the name the account knows them by.
+      const person: Item[] = !u.outgoing && u.sender ? items({ seq: u.seq, kind: "user", jid: u.sender, name: u.sender_name, push_name: null }, o) : [];
+      return [chat, ...person, {
+        at: u.at, table: "message",
+        row: { ...key(u.message_id), sender_jid: u.sender, outgoing: u.outgoing, sent_at: u.at, text: t.text, text_truncated: t.truncated, reply_to_message_id: u.reply_to_message_id, thread_root_id: u.thread_root_id, mentions_me: u.mentions_me, replies_to_me: u.replies_to_me, media_kind: u.media_kind, edited_at: null, deleted: false },
+        ...(event ? { events: [{
+          resource: c.jid, id: `${c.jid}:${u.message_id}`, kind: "message", ...(u.sender ? { author: u.sender } : {}), ...clipTruncated(u.text ?? `[${kind}]`, 2000), from_owner: u.from_owner, labels,
+          data: { chat_type: c.type, ...(c.name ? { resource_name: c.name.slice(0, 120) } : {}), mentions_me: u.mentions_me, replies_to_me: u.replies_to_me, outgoing: u.outgoing, ...(u.thread_root_id ? { thread: u.thread_root_id } : {}) },
+        }] } : {}),
+      }];
+    }
+    case "edit": {
+      const t = capText(u.text);
+      // The edit's own timestamp is its revision: a redelivered edit is the same event, a later one another.
+      const event = { resource: c.jid, id: `${c.jid}:${u.message_id}:edit:${Date.parse(u.at) / 1000}`, kind: "message", object: `${c.jid}:${u.message_id}`, revision: String(Date.parse(u.at) / 1000), ...clipTruncated(u.text ?? "", 2000) };
+      return [{ at: o.at, table: "message", row: { ...key(u.message_id), text: t.text, text_truncated: t.truncated, edited_at: u.at }, events: [event] }];
+    }
+    case "revoke":
+      // The message under every address the chat went by: rows written under a LID before the pair was known are blanked too.
+      return [c.jid, ...u.lids].map((jid) => ({ at: o.at, table: "message", row: { ...key(u.message_id, jid), text_truncated: false, deleted: true }, tombstone: true as const, ...(jid === c.jid ? { events: [{ resource: c.jid, id: `${c.jid}:${u.message_id}:deleted`, kind: "message", object: `${c.jid}:${u.message_id}`, deleted: true }] } : {}) }));
+    case "reaction":
+      return [{ at: o.at, table: "reaction", row: { ...key(u.message_id), reactor: u.reactor, emoji: u.emoji } }];
+  }
+}

@@ -4,26 +4,33 @@ import { LABEL } from "./protocol.ts";
 
 export type Result = { exitCode: number | null; timedOut: boolean; stdout: string; stderr: string };
 
-export function exec(cmd: string, args: string[], o: { timeoutMs?: number } = {}): Promise<Result> {
+// `max` keeps only the last bytes of each stream, for output a box controls (its logs).
+// `stdin`: an open descriptor the command reads as its input.
+export function exec(cmd: string, args: string[], o: { timeoutMs?: number; max?: number; stdin?: number } = {}): Promise<Result> {
   return new Promise((resolve) => {
-    const c = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const c = spawn(cmd, args, { stdio: [o.stdin ?? "ignore", "pipe", "pipe"] });
     let stdout = "", stderr = "", timedOut = false;
     const t = setTimeout(() => ((timedOut = true), c.kill("SIGKILL")), o.timeoutMs ?? 60_000);
-    c.stdout.on("data", (d) => (stdout += d));
-    c.stderr.on("data", (d) => (stderr += d));
+    const keep = (s: string) => (o.max !== undefined && s.length > o.max ? s.slice(-o.max) : s);
+    c.stdout?.on("data", (d) => (stdout = keep(stdout + d)));
+    c.stderr?.on("data", (d) => (stderr = keep(stderr + d)));
     c.on("error", (e) => (clearTimeout(t), resolve({ exitCode: 1, timedOut: false, stdout, stderr: e.message })));
     c.on("close", (code) => (clearTimeout(t), resolve({ exitCode: timedOut ? null : code, timedOut, stdout, stderr })));
   });
 }
 
-export const docker = (args: string[], o: { timeoutMs?: number } = {}) => exec("docker", args, o);
+export const docker = (args: string[], o: { timeoutMs?: number; max?: number; stdin?: number } = {}) => exec("docker", args, o);
 
 // The label names the launcher adds beside protocol.ts's: when a check or build must be killed, and what a build tags.
-export const EXTRA = { deadline: "aidenhq.deadline", tag: "aidenhq.tag" } as const;
+// `app` marks an app's own network (appnet.ts); `port` and `health` are where an app's health is probed.
+// `config` and `image` are a runner's: the plan it was started under and the runner image it runs.
+export const EXTRA = { deadline: "aidenhq.deadline", tag: "aidenhq.tag", app: "aidenhq.app", port: "aidenhq.port", health: "aidenhq.health", canary: "aidenhq.canary", config: "aidenhq.config", image: "aidenhq.image" } as const;
 
 const Inspect = z.array(
   z.object({
+    Id: z.string(),
     Name: z.string(),
+    RestartCount: z.number(),
     Config: z.object({ Labels: z.record(z.string(), z.string()).nullable() }),
     State: z.object({ Status: z.string(), ExitCode: z.number(), OOMKilled: z.boolean(), StartedAt: z.string(), FinishedAt: z.string() }),
   }),
@@ -31,14 +38,19 @@ const Inspect = z.array(
 
 export type Box = {
   name: string;
+  // Docker's own id: a name a later container may take again, this never.
+  cid: string;
   id: string;
   gen: number;
   kind: string;
   deadline: number | null;
   tag: string | null;
+  config: string | null;
+  image: string | null;
   state: "running" | "created" | "exited";
   exitCode: number | null;
   oom: boolean;
+  restarts: number;
   startedAt: string | null;
   finishedAt: string | null;
 };
@@ -53,6 +65,9 @@ export async function boxes(sandbox?: string): Promise<Box[]> {
   if (!list.length) return [];
   // A container removed between the two calls leaves the rest of the answer intact.
   const r = await docker(["inspect", ...list]);
+  // A container removed between the two calls fails the inspect but leaves the rest of the answer; no answer at all
+  // (the daemon gone) is a failure, never "no boxes".
+  if (r.exitCode !== 0 && !r.stdout.trim().startsWith("[")) throw new Error(`docker inspect failed: ${r.stderr.trim()}`);
   const rows = Inspect.parse(JSON.parse(r.stdout || "[]"));
   return rows.flatMap((x) => {
     const l = x.Config.Labels ?? {};
@@ -64,14 +79,18 @@ export async function boxes(sandbox?: string): Promise<Box[]> {
     return [
       {
         name: x.Name.replace(/^\//, ""),
+        cid: x.Id,
         id,
         gen,
         kind: l[LABEL.kind] ?? "",
         deadline: l[EXTRA.deadline] ? Number(l[EXTRA.deadline]) : null,
         tag: l[EXTRA.tag] ?? null,
+        config: l[EXTRA.config] ?? null,
+        image: l[EXTRA.image] ?? null,
         state: created ? "created" : running ? "running" : "exited",
         exitCode: running || created ? null : x.State.ExitCode,
         oom: x.State.OOMKilled,
+        restarts: x.RestartCount,
         startedAt: stamp(x.State.StartedAt),
         finishedAt: running || created ? null : stamp(x.State.FinishedAt),
       } satisfies Box,
@@ -80,3 +99,4 @@ export async function boxes(sandbox?: string): Promise<Box[]> {
 }
 
 export const removeBox = (name: string) => docker(["rm", "-f", "-v", name], { timeoutMs: 30_000 });
+

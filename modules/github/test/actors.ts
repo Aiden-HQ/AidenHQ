@@ -1,6 +1,6 @@
 // The chooser (github-mcp client.ts actorFor) over a test's fake access: the owner everywhere, or the App where `app.on(repo, op)`
 // says it is installed and permitted. Each actor's calls go through the fake's own rest, marked with whose they are (`as`).
-const DOCS: Record<string, string> = { CREATE_COMMIT: "mutation createCommitOnBranch", UPDATE_REFS: "mutation updateRefs", DEQUEUE: "mutation dequeuePullRequest" };
+const DOCS: Record<string, string> = { CREATE_COMMIT: "mutation createCommitOnBranch", UPDATE_REFS: "mutation updateRefs", DEQUEUE: "mutation dequeuePullRequest", ENQUEUE: "mutation enqueuePullRequest" };
 
 type Rest = (method: string, path: string, body?: any, o?: any) => Promise<{ status: number; body: any; headers: Headers }>;
 export function withActors<A extends { rest: Rest; identity: () => Promise<{ login: string; name: string; email: string }>; token: () => Promise<string> }>(access: A, app?: { on: (repo: string, op: string) => boolean; rest: Rest; botId?: number; login?: string; tokens?: string[] }) {

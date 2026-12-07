@@ -1,0 +1,317 @@
+// The rendered compose file (plan p7 Task 3): the one topology a release runs. It holds only image digests, exposure ports and the
+// paths below, never a setting (spec 4.7); rendering twice with the same input is byte-identical. The body is JSON, which is valid
+// YAML, so the output has one stable shape and the updater needs no YAML library.
+import { z } from "zod";
+import type { CoreManifest } from "./decide.ts";
+import { isModuleServices, moduleNetwork, renderModuleServices, vaultFiles } from "./module-services.ts";
+
+export type Paths = { opt: string; data: string; secrets: string; dumps: string; run: string };
+export const Paths: Paths = {
+  opt: "/opt/aidenhq",
+  data: "/var/lib/aidenhq",
+  secrets: "/var/lib/aidenhq/secrets",
+  dumps: "/var/lib/aidenhq/dumps",
+  run: "/run/aidenhq",
+};
+
+/** How the install is reached. `ip` of a tailscale mode is this host's tailnet address, where 443 is published. */
+export type Exposure =
+  | { mode: "local"; lan: false }
+  /** The LAN variant publishes the board on this host's own LAN address as well as loopback (sign-ins there finish by paste-back). */
+  | { mode: "local"; lan: true; ip: string }
+  | { mode: "public"; ip: string }
+  | { mode: "tailscale"; name: string; ip: string }
+  /** `hosts`: the app hostnames the tunnel also routes to the gate, wherever their zone (the domain's own are the wildcard's). */
+  | { mode: "cloudflare"; domain: string; hosts?: string[] | undefined };
+
+/** Where a front door (a hosting platform that signs people in and passes a signed identity header) reaches the gate. */
+export type Front = { address: string; port: number };
+
+export const HEADER = "# written by aidenhq-updater; edits are replaced\n";
+export const PROJECT = "aidenhq";
+/** The compose network the migrator and `open` run on (project name, then the network's). */
+export const INTERNAL_NETWORK = `${PROJECT}_internal`;
+/** The user the images run as; the vault view and every volume belong to it. */
+export const UID = 10001;
+const BOARD_PORT = 3121;
+const APPS_PORT = 3130;
+const KERNEL_PORT = 3000;
+// The computers network's gateway: where the launcher binds its box listener (core/launcher/computer-net.sh's host-network route).
+const BOX_GATEWAY = "10.231.10.1";
+// The launcher's control listener: on the computers network's gateway address, where the kernel container reaches it and computer-net.sh's
+// rule (one allowed port, 8200) keeps every box out.
+const LAUNCHER_CONTROL_PORT = 8201;
+
+/** The release's CI runner image key: the core release builds it from core/modules/ci/runner. */
+const CI_RUNNER_IMAGE = "ci-runner";
+export const RESERVED = new Set(["postgres", "kernel", "caddy", "cloudflared", "launcher", "gate", "front"]);
+// The apps gate: its visitor door is Caddy's upstream (3130), its app door (3131) is reached over the app networks.
+const GATE_CONTAINER = `${PROJECT}-gate-1`;
+const POSTGRES_CONTAINER = `${PROJECT}-postgres-1`;
+const APP_POOL = "10.232.0.0/16";
+/** The origin the Board is reached at in this mode: what its cookies, its CSRF check and an https-only sign-in must name. */
+export function originOf(e: Exposure): string {
+  switch (e.mode) {
+    case "local":
+      // The LAN variant is browsed at the LAN address, so that is the origin its CSRF check and cookies name.
+      return e.lan ? `http://${e.ip}:${BOARD_PORT}` : `http://localhost:${BOARD_PORT}`;
+    case "public":
+      return `https://${e.ip}`;
+    case "tailscale":
+      return `https://${e.name}`;
+    case "cloudflare":
+      return `https://board.${e.domain}`;
+  }
+}
+
+/** The origin template the kernel names app doors by (`{app}` is the app's name), or none where a mode has no doors (tailscale). */
+export function appOriginOf(e: Exposure): string | undefined {
+  switch (e.mode) {
+    case "local":
+      return `http://{app}.localhost:3130`;
+    case "public":
+      return `https://{app}.${e.ip.replaceAll(".", "-")}.sslip.io`;
+    case "cloudflare":
+      return `https://{app}.${e.domain}`;
+    case "tailscale":
+      return undefined;
+  }
+}
+
+type Service = Record<string, unknown>;
+const log = { driver: "json-file", options: { "max-size": "10m", "max-file": "3" } };
+
+// A foreign-runtime module's compose fragment (voice, a TDLib session): the only module code the updater runs. It joins only the
+// internal network, asks for no privilege, and keeps its state in Docker named volumes (`<volume>:<absolute path in the container>`):
+// a named volume has no host path a module could redirect with a symlink, unlike a bind mount.
+const Foreign = z.strictObject({
+  image: z.string(),
+  // A foreign-runtime adapter (Telegram, WhatsApp): `adapter` is the kernel's transport service name (its bearer file is named after
+  // it) and `secrets` the vault files it reads. The updater, never the fragment, sets its environment and mounts only those files.
+  // `legacy`: where the legacy install kept this adapter's session (`dir` under its data directory, the `copy` entries inside it), which a
+  // cutover carries into the adapter's `/data` so the owner pairs nothing again (cutover-core `carryAdapters`).
+  adapter: z.strictObject({
+    service: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
+    secrets: z.array(z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/)).default([]),
+    generated: z.array(z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/)).default([]),
+    // The variables the module's `adapter_env` may set in the container (its settings' values, pushed by the kernel): nothing else is taken from the push.
+    env: z.array(z.string().regex(/^[A-Z][A-Z0-9_]*$/)).default([]),
+    legacy: z.strictObject({ dir: z.string().regex(/^[a-z0-9][a-z0-9_-]*(\/[a-z0-9][a-z0-9_-]*)*$/), copy: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*$/)).min(1) }).optional(),
+  }).optional(),
+  service: z.strictObject({
+    command: z.array(z.string()).optional(),
+    volumes: z.array(z.string()).optional(),
+  }),
+});
+/** The adapters a release ships, by module: what the cutover carries from legacy and the compose service it lands in. */
+export function adaptersOf(m: CoreManifest): { module: string; image: string; service: string; secrets: string[]; generated: string[]; env: string[]; legacy?: { dir: string; copy: string[] } | undefined }[] {
+  const out: ReturnType<typeof adaptersOf> = [];
+  for (const [module, raw] of Object.entries(m.foreign).sort(([a], [b]) => a.localeCompare(b))) {
+    const f = Foreign.safeParse(raw);
+    if (f.success && f.data.adapter) out.push({ module, image: f.data.image, ...f.data.adapter });
+  }
+  return out;
+}
+/** The named volume compose creates for an adapter module's `/data`. */
+export const adapterVolume = (module: string) => `${PROJECT}_${module}-data`;
+const VOLUME = /^([a-z][a-z0-9-]{0,40}):(\/[A-Za-z0-9._/-]*)(:ro)?$/;
+
+/** Where the kernel's vault holds a secret the owner pastes for a module (`writeSecret`): the adapter's mount of it. */
+const pastedPath = (module: string, secret: string) => `secrets/${module}/${secret}`;
+
+/** What `aidenhq provision` must create before `up`: the gate's files (a release with a gate image) and each enabled adapter's service. */
+export function provisionPlan(m: CoreManifest, foreignEnabled: string[]): { gate: boolean; adapters: string[]; generated: string[]; empty: string[]; shared: string[]; identity: boolean } {
+  // `service:pasted,pasted:generated,generated`: the pasted ones are the adapter's credential files (created empty until the owner pastes them), the generated ones keys it needs and the owner never types (a TDLib key).
+  const adapters: string[] = [];
+  for (const name of foreignEnabled) {
+    const f = Foreign.safeParse(m.foreign[name]);
+    // The pasted ones are the vault's `secrets/<module>/<name>` (where the board's paste writes them), the generated ones flat.
+    if (f.success && f.data.adapter) adapters.push(`${f.data.adapter.service}:${f.data.adapter.secrets.map((s) => pastedPath(name, s)).join(",")}:${f.data.adapter.generated.join(",")}`);
+  }
+  // A module's own services: the vault files they read that are made rather than pasted (random keys, or empty until a later step
+  // fills them), and the gate's public keys when one of them reads those.
+  const generated = new Set<string>();
+  const empty = new Set<string>();
+  const shared = new Set<string>();
+  for (const name of foreignEnabled.filter((n) => isModuleServices(m.foreign[n]))) {
+    const files = vaultFiles(m, name);
+    for (const f of files.generated) generated.add(f);
+    for (const f of files.empty) empty.add(f);
+    for (const f of files.shared) shared.add(f);
+  }
+  // The gate's public keys are made from its private key (and the gate's own files with them), never generated or left empty.
+  const identity = shared.delete("identity/keys.json");
+  generated.delete("identity/keys.json");
+  empty.delete("identity/keys.json");
+  return { gate: Boolean(m.images.gate) || identity, adapters: adapters.sort(), generated: [...generated].sort(), empty: [...empty].sort(), shared: [...shared].sort(), identity };
+}
+
+function foreignService(m: CoreManifest, name: string, paths: Paths, workspace: string | undefined, pushed: Record<string, string> = {}): { service: Service; volumes: string[] } {
+  const f = Foreign.safeParse(m.foreign[name]);
+  if (!f.success) throw new Error(`foreign module ${name} has no valid service in ${m.release}: ${f.error.issues[0]?.message ?? "unknown shape"}`);
+  const image = m.images[f.data.image];
+  if (!image) throw new Error(`foreign module ${name} names image ${f.data.image}, which ${m.release} does not pin`);
+  const named: string[] = [];
+  const volumes = (f.data.service.volumes ?? []).map((v) => {
+    const parsed = VOLUME.exec(v);
+    if (!parsed || parsed[2]?.split("/").some((c) => c === ".." || c === ".")) throw new Error(`foreign module ${name} mounts ${v}: only a named volume (<name>:<absolute path>) is allowed, never a host path`);
+    const volume = `${name}-${parsed[1]}`;
+    named.push(volume);
+    return `${volume}:${parsed[2]}${parsed[3] ?? ""}`;
+  });
+  const a = f.data.adapter;
+  // An adapter's own credentials are named for its module; the kernel's private send key and every other credential are not mountable.
+  for (const secret of [...(a?.secrets ?? []), ...(a?.generated ?? [])]) if (!secret.startsWith(`${name}_`)) throw new Error(`adapter module ${name} asks for ${secret}: an adapter may mount only files named ${name}_*`);
+  if (a && !workspace) throw new Error(`adapter module ${name} needs the install's workspace id, which the database does not have yet`);
+  // The adapter's files: its own bearer and the kernel's public send key (made by `aidenhq provision` before `up`), plus the secrets
+  // its manifest names, each a single read-only file; the vault's other files never reach it.
+  // Each pasted secret is mounted from where the kernel writes it (`secrets/<module>/<name>`), under its own name.
+  const files: [string, string][] = a ? [[`adapter_${a.service}_key`, `adapter_${a.service}_key`], ["send_auth_key.pub", "send_auth_key.pub"], ...a.secrets.map((x): [string, string] => [pastedPath(name, x), x]), ...a.generated.map((x): [string, string] => [x, x])] : [];
+  if (a) {
+    for (const [from, as] of files) volumes.push(`${paths.secrets}/${from}:/run/secrets/${as}:ro`);
+    volumes.push(`${name}-data:/data`);
+    named.push(`${name}-data`);
+  }
+  const settled = Object.fromEntries((a?.env ?? []).map((k) => [k, pushed[k] ?? ""]));
+  const adapter = a ? { environment: { ...settled, WORKSPACE: workspace, SERVICE: a.service, SECRETS_DIR: "/run/secrets", DATA_DIR: "/data" } } : {};
+  return {
+    service: { image, ...f.data.service, ...(volumes.length ? { volumes } : {}), ...adapter, restart: "unless-stopped", networks: a ? { internal: { aliases: [a.service] } } : ["internal"], logging: log },
+    volumes: named,
+  };
+}
+
+function caddy(m: CoreManifest, e: Exposure, paths: Paths): Service {
+  const loop = (port: number) => `127.0.0.1:${port}:${port}`;
+  const ports = [loop(BOARD_PORT), loop(APPS_PORT)];
+  if (e.mode === "local" && e.lan) ports.splice(1, 0, `${e.ip}:${BOARD_PORT}:${BOARD_PORT}`);
+  if (e.mode === "public") ports.push("443:443");
+  if (e.mode === "tailscale") ports.push(`${e.ip}:443:443`);
+  const volumes = [`${paths.opt}/Caddyfile:/etc/caddy/Caddyfile:ro`, `${paths.data}/caddy:/data`];
+  if (e.mode === "tailscale") volumes.push("/var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock");
+  return { image: m.images.caddy, restart: "unless-stopped", depends_on: ["kernel"], ports, volumes, networks: ["internal"], logging: log };
+}
+
+/** The compose file for one release and one exposure. `foreignEnabled` and `foreignEnv` are what the kernel's `PUT /config` lists (for a module's own services, `foreignEnv` holds its settings' values by key). */
+export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boolean; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; workspace?: string; front?: Front }, paths: Paths = Paths): string {
+  const services: Record<string, Service> = {
+    postgres: {
+      image: m.images.postgres,
+      restart: "unless-stopped",
+      env_file: [`${paths.opt}/postgres.env`],
+      volumes: [`${paths.data}/postgres:/var/lib/postgresql`],
+      healthcheck: { test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"'], interval: "2s", timeout: "3s", retries: 30 },
+      networks: ["internal"],
+      logging: log,
+    },
+    kernel: {
+      image: m.images.aidenhq,
+      command: ["kernel"],
+      restart: "unless-stopped",
+      stop_grace_period: "30s",
+      user: `${UID}:${UID}`,
+      depends_on: { postgres: { condition: "service_healthy" } },
+      env_file: [`${paths.opt}/kernel.env`],
+      environment: { AIDENHQ_RELEASE: m.release, AIDENHQ_SECRETS: paths.secrets, AIDENHQ_RUN_DIR: "/run/kernel", AIDENHQ_PORT: String(KERNEL_PORT), AIDENHQ_HOST: "0.0.0.0", AIDENHQ_BOARD_ORIGIN: originOf(e), AIDENHQ_DATA_DIR: `${paths.data}/kernel`, ...(appOriginOf(e) ? { AIDENHQ_APP_ORIGIN: appOriginOf(e) } : {}), ...(o.launcher && m.images.computer ? { AIDENHQ_COMPUTER_IMAGE: m.images.computer, AIDENHQ_LAUNCHER_URL: `http://${BOX_GATEWAY}:${LAUNCHER_CONTROL_PORT}`, AIDENHQ_LAUNCHER_BOX_URL: `http://${BOX_GATEWAY}:8200`, AIDENHQ_LAUNCHER_KEY_FILE: "/run/launcher/key" } : {}) },
+      // The vault view and the updater's socket directory are the kernel process's alone: the worker's sandbox binds neither.
+      volumes: [`${paths.secrets}:${paths.secrets}`, `${paths.run}/updater:${paths.run}/updater`, `${paths.data}/kernel:${paths.data}/kernel`, ...(o.launcher && m.images.computer ? [`${paths.data}/launcher/key:/run/launcher/key:ro`] : [])],
+      tmpfs: ["/run/kernel:uid=10001,gid=10001,mode=0700"],
+      // What bubblewrap needs to build a worker's namespaces and a fresh /proc under Docker: a profile that allows `userns`, `mount`
+      // and `pivot_root`, a seccomp profile that allows the namespace and mount calls, and an unmasked /proc. No added capability.
+      security_opt: ["apparmor=aidenhq-kernel", `seccomp=${paths.opt}/kernel-seccomp.json`, "systempaths=unconfined"],
+      networks: ["internal"],
+      logging: log,
+    },
+    caddy: caddy(m, e, paths),
+  };
+  // The apps gate is its own official container: no privilege, no Docker socket, no volume; its two secrets are single read-only
+  // files from the vault (made by `aidenhq provision` before `up`). A release that ships no gate image has no apps.
+  if (m.images.gate) {
+    services.gate = {
+      image: m.images.gate,
+      restart: "unless-stopped",
+      user: `${UID}:${UID}`,
+      depends_on: ["kernel"],
+      environment: { GATE_KERNEL_URL: `http://kernel:${KERNEL_PORT}`, GATE_POOL: APP_POOL, GATE_SECRET_FILE: "/run/secrets/gate_secret", GATE_KEY_FILE: "/run/secrets/gate_key" },
+      volumes: [`${paths.secrets}/gate/secret:/run/secrets/gate_secret:ro`, `${paths.secrets}/identity/gate.pem:/run/secrets/gate_key:ro`],
+      networks: ["internal"],
+      logging: log,
+    };
+  }
+  // A front door (app_front) reaches the gate on the tailnet address it names, in every mode, through its own Caddy on the host's
+  // network (caddy.ts renderFrontCaddy): an address it can't bind stops only that Caddy, which restarts until it can.
+  if (o.front) {
+    services.front = {
+      image: m.images.caddy,
+      restart: "unless-stopped",
+      depends_on: ["caddy"],
+      network_mode: "host",
+      // The address it binds is in its own file: named here too, so compose recreates it whenever that changes.
+      labels: { "aidenhq.front": `${o.front.address}:${o.front.port}` },
+      volumes: [`${paths.opt}/Caddyfile.front:/etc/caddy/Caddyfile:ro`],
+      logging: log,
+    };
+  }
+  if (e.mode === "cloudflare") {
+    services.cloudflared = {
+      image: m.images.cloudflared,
+      command: ["tunnel", "--no-autoupdate", "--config", "/etc/cloudflared/config.yml", "run"],
+      restart: "unless-stopped",
+      depends_on: ["caddy"],
+      volumes: [`${paths.opt}/cloudflared:/etc/cloudflared:ro`],
+      networks: ["internal"],
+      logging: log,
+    };
+  }
+  if (o.launcher) {
+    // The only service that mounts the Docker socket. It runs on the host network and binds its box listener on the computers
+    // network's gateway address (computer-net.sh's one allow); its control listener stays on loopback.
+    services.launcher = {
+      image: m.images.aidenhq,
+      command: ["launcher"],
+      restart: "unless-stopped",
+      stop_grace_period: "30s",
+      network_mode: "host",
+      user: "0:0",
+      environment: {
+        LAUNCHER_LISTEN: `${BOX_GATEWAY}:${LAUNCHER_CONTROL_PORT}`,
+        LAUNCHER_BOX_LISTEN: `${BOX_GATEWAY}:8200`,
+        LAUNCHER_STATE: `${paths.data}/launcher`,
+        LAUNCHER_KEY_FILE: `${paths.data}/launcher/key`,
+        KERNEL_URL: `http://127.0.0.1:${BOARD_PORT}`,
+        // The apps' networks join the gate and Postgres by container name; the pool is the one the gate also reads.
+        LAUNCHER_APP_MEMBERS: `gate=${GATE_CONTAINER},postgres=${POSTGRES_CONTAINER}`,
+        LAUNCHER_APP_POOL: APP_POOL,
+        ...(m.images.computer ? { LAUNCHER_CLAUDE_IMAGE: m.images.computer } : {}),
+        // The CI runners' image (core/modules/ci/runner): the launcher runs it on the CI network computer-net.sh makes.
+        ...(m.images[CI_RUNNER_IMAGE] ? { LAUNCHER_CI_RUNNER_IMAGE: m.images[CI_RUNNER_IMAGE], LAUNCHER_CI_FIREWALL: `${paths.run}/firewall/ci` } : {}),
+      },
+      // The CI firewall's marker (host.ts networkUp), read-only: a runner starts only while the rule is in place this boot.
+      volumes: ["/var/run/docker.sock:/var/run/docker.sock", `${paths.data}/launcher:${paths.data}/launcher`, ...(m.images[CI_RUNNER_IMAGE] ? [`${paths.run}/firewall:${paths.run}/firewall:ro`] : [])],
+      logging: log,
+    };
+  }
+  const named: Record<string, Record<string, never>> = {};
+  const networks: Record<string, Record<string, never>> = { internal: {} };
+  for (const name of [...(o.foreignEnabled ?? [])].sort()) {
+    if (name in services || RESERVED.has(name)) throw new Error(`foreign module ${name} would replace the release's own service ${name}`);
+    if (isModuleServices(m.foreign[name])) {
+      const r = renderModuleServices(m, name, o.foreignEnv?.[name] ?? {}, paths, log);
+      for (const [k, svc] of Object.entries(r.services)) {
+        if (k in services || RESERVED.has(k)) throw new Error(`foreign module ${name}'s service ${k} would replace the release's own service ${k}`);
+        services[k] = svc;
+      }
+      for (const v of r.volumes) named[v] = {};
+      continue;
+    }
+    const f = foreignService(m, name, paths, o.workspace, o.foreignEnv?.[name]);
+    services[name] = f.service;
+    for (const v of f.volumes) named[v] = {};
+  }
+  // The kernel is on every module network the release defines, used or not, so switching a module on or off never recreates it:
+  // there a module's services answer, and only there, to the address `services.call` derives.
+  const moduleNets = Object.keys(m.foreign).filter((n) => isModuleServices(m.foreign[n])).sort().map(moduleNetwork);
+  for (const n of moduleNets) networks[n] = {};
+  if (moduleNets.length) services.kernel = { ...services.kernel, networks: ["internal", ...moduleNets] };
+  const doc = { name: PROJECT, services, networks, ...(Object.keys(named).length ? { volumes: named } : {}) };
+  return `${HEADER}${JSON.stringify(doc, null, 2)}\n`;
+}

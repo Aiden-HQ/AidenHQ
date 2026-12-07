@@ -7,10 +7,12 @@ import {
   ModelError,
   type AgentModels,
   type CatalogModel,
+  type Classified,
   type Log,
   type ModelPick,
   type Picks,
   type Provider,
+  type ProviderId,
   type Receipt,
   type Role,
   type Tokens,
@@ -19,9 +21,12 @@ import {
 } from "./types.ts";
 
 export { buildRequest } from "./request.ts";
-export { createOpenRouter, IGNORED_UPSTREAMS, OPENROUTER, OPENROUTER_PICKS, ZDR_ROUTING } from "./providers/openrouter.ts";
+export { createOpenRouter, IGNORED_UPSTREAMS, OPENROUTER, OPENROUTER_KEY, OPENROUTER_PICKS, ZDR_ROUTING } from "./providers/openrouter.ts";
 export { createChatGPT } from "./providers/chatgpt.ts";
-export { createClaude, CLAUDE_PICKS, startClaudeBox } from "./providers/claude.ts";
+export { CLIENT_ID as CHATGPT_CLIENT_ID, TOKENS as CHATGPT_TOKENS, read as readChatgptTokens, tokenSet as chatgptTokenSet, usable as chatgptUsable, TokenSet as ChatgptTokenSet } from "./providers/chatgpt-tokens.ts";
+export { createClaude, CLAUDE_PICKS, kindOf as claudeErrorKind, type BoxProcess } from "./providers/claude.ts";
+export { launcherClaudeBox } from "./providers/claude-box.ts";
+export { activeFromSettings } from "./live.ts";
 export { MAX_OUTPUT, MIN_OUTPUT } from "./prices.ts";
 export { GENERATION } from "./stream.ts";
 export { AgentModels, ModelError, ModelErrorKind, ROLES, Turn } from "./types.ts";
@@ -66,6 +71,8 @@ type TurnPorts = {
   onText?(d: string): void;
 };
 
+// About 2,000 tokens at the estimate's three bytes a token.
+const IMAGE_EST_BYTES = 6_000;
 export type Models = {
   turn(r: TurnRequest, x: TurnPorts): Promise<{ value: Turn; receipt: Receipt }>;
   estimateUsd(r: TurnRequest, room: number): { usd: number; maxOutput: number };
@@ -77,6 +84,9 @@ export type Models = {
   resolveAgent(models: AgentModels, role: Role): ModelPick;
   /** Loads the active provider's price list now (start-up and tests). */
   refresh(): Promise<void>;
+  /** The active provider's models with their prices, for the role picker, or the named provider's (an agent computer's
+   * gateway prices on OpenRouter whatever runs the agents); `cold` until its list has loaded. */
+  catalog(provider?: ProviderId): { provider: string; models: CatalogModel[] } | "cold";
   close(): void;
 };
 
@@ -98,8 +108,12 @@ export function modelCall(
 
 type ModelsOptions = {
   providers: Provider[];
-  /** The install's one active provider (a setting from phase 5); unset is OpenRouter with its own picks. */
+  /** The install's chosen provider and picks, read on every call; undefined is OpenRouter with its own picks. */
   active(): { provider: string; picks?: Partial<Picks> } | undefined;
+  /** Why a provider can't take a call now (the Board's own reading of its connection); undefined when it can. */
+  ready?(provider: string): Promise<string | undefined>;
+  /** The provider answered that its sign-in is no good (a revoked or expired login): record it so `ready` refuses the next call. */
+  authFailed?(provider: string, startedAt: number): Promise<void>;
   log: Log;
   streamIdleMs?: number;
   refreshMs?: number;
@@ -146,12 +160,34 @@ export function createModels(o: ModelsOptions): Models {
     return (t.input * m.in + t.cached * m.cachedIn + t.output * m.out) / 1e6;
   };
 
-  void current().prices.refresh();
-  const timer = setInterval(() => void current().prices.refresh(), o.refreshMs ?? REFRESH_MS);
+  // The chosen provider may be uninstalled or malformed: that fails the calls, never the timer. OpenRouter's list is kept
+  // fresh too, whichever provider is chosen: agent computers' gateway prices on it.
+  const refreshActive = async () => {
+    try {
+      const active = current().prices, or = caches.get("openrouter");
+      await Promise.all([active.refresh(), ...(or && or !== active ? [or.refresh()] : [])]);
+    } catch (e) {
+      o.log("model catalog refresh failed", { err: String(e instanceof Error ? e.message : e).slice(0, 200) });
+    }
+  };
+  void refreshActive();
+  const timer = setInterval(() => void refreshActive(), o.refreshMs ?? REFRESH_MS);
   timer.unref();
 
+  // A failed record never hides the call's own error.
+  const authError = async (id: string, startedAt: number, c: Classified) => {
+    if (c.kind === "auth") await o.authFailed?.(id, startedAt).catch((e: unknown) => o.log("recording a provider sign-in failure failed", { err: String(e instanceof Error ? e.message : e).slice(0, 200) }));
+    return new ModelError(c.kind, c.message, c.resetAt);
+  };
+
   async function turn(r: TurnRequest, x: TurnPorts): Promise<{ value: Turn; receipt: Receipt }> {
+    const startedAt = Date.now();
     const { p, prices } = current();
+    const why = await o.ready?.(p.id);
+    if (why) {
+      await x.release();
+      throw new ModelError("auth", why, undefined, true);
+    }
     const { body, affinity } = buildRequest(r);
     const idleMs = p.idleMs ?? o.streamIdleMs ?? STREAM_IDLE_MS;
     const idle = new AbortController();
@@ -182,8 +218,7 @@ export function createModels(o: ModelsOptions): Models {
         const bodyGen = gen ? undefined : envelopeId(text);
         if (bodyGen) await x.stamp(bodyGen);
         if (!gen && !bodyGen) await x.release();
-        const c = p.classify(res.status, text);
-        throw new ModelError(c.kind, c.message, c.resetAt);
+        throw await authError(p.id, startedAt, p.classify(res.status, text));
       }
       if (!res.body) throw new ModelError("transient", "the model call answered without a body");
       let streamGen: string | undefined;
@@ -207,8 +242,7 @@ export function createModels(o: ModelsOptions): Models {
       if (idle.signal.aborted && !x.signal.aborted) throw new ModelError("transient", "the model's stream went quiet");
       if (x.signal.aborted) throw e;
       if (e instanceof StreamFailure) {
-        const c = p.classify(200, e.data);
-        throw new ModelError(c.kind, c.message, c.resetAt);
+        throw await authError(p.id, startedAt, p.classify(200, e.data));
       }
       if (e instanceof StreamCut) throw new ModelError("transient", e.message);
       throw new ModelError("transient", `the model call failed: ${String(e instanceof Error ? e.message : e).slice(0, 300)}`);
@@ -222,7 +256,8 @@ export function createModels(o: ModelsOptions): Models {
     estimateUsd(r, room) {
       const { p, prices } = current();
       const price = priceOf(prices, r.model);
-      const raw = JSON.stringify({ instructions: r.instructions, input: r.input, tools: r.tools });
+      // An attached image is billed as the vendor's image tokens, not as its base64 text.
+      const raw = JSON.stringify({ instructions: r.instructions, input: r.input, tools: r.tools }, (k, v) => (k === "image_url" && typeof v === "string" && v.startsWith("data:") ? "x".repeat(IMAGE_EST_BYTES) : v));
       const inUsd = (Math.ceil(Buffer.byteLength(raw) / 3) * price.in) / 1e6;
       const perOut = price.out / 1e6;
       const ceiling = r.maxOutput > 0 ? Math.min(r.maxOutput, price.output) : price.output;
@@ -290,6 +325,13 @@ export function createModels(o: ModelsOptions): Models {
     },
     async refresh() {
       await current().prices.refresh();
+    },
+    catalog(provider) {
+      const id = provider ?? current().p.id;
+      const prices = caches.get(id);
+      if (!prices) throw new ModelError("refused", `no model provider ${id} is installed`);
+      const list = prices.list();
+      return list === "cold" ? "cold" : { provider: id, models: list };
     },
     close() {
       clearInterval(timer);

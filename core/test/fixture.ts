@@ -16,7 +16,7 @@ export const owner = (user: UserId): Actor => ({ kind: "user", user });
 export const external: Actor = { kind: "connector", connection: "slack", externalId: "U1", attestedOwner: false };
 
 // A running core on a fresh database: one workspace, an owner, scripted bodies per agent, a movable clock.
-type WorldOpts = {
+export type WorldOpts = {
   attests?: (c: string) => boolean;
   replyExpiryMs?: number;
   attempts?: number;
@@ -28,19 +28,32 @@ type WorldOpts = {
   gate?: SendGate;
   settings?: SettingsPorts;
   updater?: UpdaterClient;
+  hostStartup?: boolean;
   failedReply?: (tx: Tx, ref: AttemptRef) => Promise<string | undefined>;
   // The agent loop instead of scripted bodies.
   loop?: (x: { store: Store; billing: Billing }) => { body: AttemptBody; failedReply?: (tx: Tx, ref: AttemptRef) => Promise<string | undefined>; review?: ReviewHook };
   leaseSeconds?: number;
   modules?: Omit<ModuleHostOpts, "ws">;
   sources?: Omit<NonNullable<Parameters<typeof startCore>[1]["sources"]>, "ws">;
+  sourceNeeds?: Parameters<typeof startCore>[1]["sourceNeeds"];
   http?: { port: number };
+  probeKey?: string;
+  consumer?: Parameters<typeof startCore>[1]["consumer"];
   board?: Omit<BoardOpts, "ws">;
+  apps?: Parameters<typeof startCore>[1]["apps"];
+  // A held core: nothing claims, schedules or delivers until `whenOpen` resolves (the cutover's pre-reopen state).
+  reopen?: { whenOpen(): Promise<void>; isOpen(): boolean };
+  sandbox?: Parameters<typeof startCore>[1]["sandbox"];
+  trueUp?: (gen: string) => Promise<number | undefined>;
+  // A restart: the core starts again on an earlier world's database and workspace (after that world's `stop()`).
+  restart?: { db: Awaited<ReturnType<typeof withDb>>; ws: WorkspaceId; ownerId: UserId };
 };
 export async function world(o: WorldOpts = {}) {
-  const db = await withDb();
-  const ws = WorkspaceId.parse(randomUUID());
-  const clock = { offsetMs: 0 };
+  const db = o.restart?.db ?? (await withDb());
+  const ws = o.restart?.ws ?? WorkspaceId.parse(randomUUID());
+  // `frozenAt`, when set, stops the clock there (a tape replay's requests carry the time they were recorded at).
+  const clock: { offsetMs: number; frozenAt?: number } = { offsetMs: 0 };
+  const now = () => new Date(clock.frozenAt ?? Date.now() + clock.offsetMs);
   const bodies = new Map<string, AttemptBody>();
   const calls = new Map<string, number>();
   const body: AttemptBody = async (a) => {
@@ -48,14 +61,16 @@ export async function world(o: WorldOpts = {}) {
     const b = bodies.get(a.agent);
     return b ? b(a) : {};
   };
-  await db.owner.tx(async (tx) => {
-    await tx.query("insert into core.workspaces (id) values ($1)", [ws]);
-    await tx.query("create table public.marks (name text primary key, n int not null); grant all on public.marks to aidenhq_app");
-  });
+  if (!o.restart) {
+    await db.owner.tx(async (tx) => {
+      await tx.query("insert into core.workspaces (id) values ($1)", [ws]);
+      await tx.query("create table public.marks (name text primary key, n int not null); grant all on public.marks to aidenhq_app");
+    });
+  }
   const core = await startCore(loadConfig({ DATABASE_URL: db.url }), {
     body,
     secret: () => "test-secret-0123456789-0123456789-0123456789",
-    now: () => new Date(Date.now() + clock.offsetMs),
+    now,
     attests: o.attests ?? ((c) => c === "attesting"),
     leaseSeconds: o.leaseSeconds ?? 30,
     ...(o.loop ? { loop: o.loop } : {}),
@@ -64,7 +79,7 @@ export async function world(o: WorldOpts = {}) {
     // Absent, the settings rows decide (their declared defaults until a save).
     ...(o.limits ? { limits: () => o.limits ?? { dayUsd: 100, monthUsd: 1000 } } : {}),
     ...(o.settings ? { settings: o.settings } : {}),
-    ...(o.updater ? { updater: o.updater } : {}),
+    ...(o.updater ? { updater: o.updater, hostStartup: o.hostStartup ?? false } : {}),
     ...(o.gate ? { gate: o.gate } : {}),
     ...(o.failedReply ? { failedReply: o.failedReply } : {}),
     ...(o.executor ? { executor: o.executor } : {}),
@@ -73,13 +88,20 @@ export async function world(o: WorldOpts = {}) {
     ...(o.systemTools ? { systemTools: o.systemTools } : {}),
     ...(o.modules ? { modules: { ...o.modules, ws } } : {}),
     ...(o.sources ? { sources: { ...o.sources, ws } } : {}),
+    ...(o.sourceNeeds ? { sourceNeeds: o.sourceNeeds } : {}),
     ...(o.http ? { http: o.http } : {}),
+    ...(o.probeKey ? { probeKey: o.probeKey } : {}),
+    ...(o.consumer ? { consumer: o.consumer } : {}),
     ...(o.board ? { board: { ...o.board, ws } } : {}),
+    ...(o.apps ? { apps: o.apps } : {}),
+    ...(o.reopen ? { reopen: o.reopen } : {}),
+    ...(o.sandbox ? { sandbox: o.sandbox } : {}),
+    ...(o.trueUp ? { trueUp: o.trueUp } : {}),
   });
   const tx = <T>(fn: (w: W) => Promise<T>) =>
-    core.store.tx((t: Tx) => fn({ tx: t, ws, engine: core.engine, now: () => new Date(Date.now() + clock.offsetMs), attests: o.attests ?? ((c) => c === "attesting") }));
+    core.store.tx((t: Tx) => fn({ tx: t, ws, engine: core.engine, now, attests: o.attests ?? ((c) => c === "attesting") }));
   const q = async (sql: string, params: unknown[] = []) => (await core.store.pool.query(sql, params)).rows;
-  const user: UserId = (await db.owner.tx((t) => t.query("insert into core.users (workspace_id, email, name, role) values ($1, 'o@x.test', 'Owner', 'owner') returning id", [ws]))).rows[0].id;
+  const user: UserId = o.restart?.ownerId ?? (await db.owner.tx((t) => t.query("insert into core.users (workspace_id, email, name, role) values ($1, 'o@x.test', 'Owner', 'owner') returning id", [ws]))).rows[0].id;
   return {
     ws,
     db,
@@ -92,8 +114,8 @@ export async function world(o: WorldOpts = {}) {
     owner: owner(user),
     ownerId: user,
     agent: (key: string, settler = false, module?: string) => tx((w) => createAgent(w, { key, name: key, model: "test", settler, ...(module ? { module } : {}) })),
-    task: (agent: AgentId, b: { title?: string; by?: Actor; authority?: Authority; parent?: TaskId } = {}) =>
-      tx((w) => createTask(w, { title: b.title ?? "t", assignee: { agent }, by: b.by ?? owner(user), authority: b.authority ?? "owner", ...(b.parent ? { parent: b.parent } : {}) })),
+    task: (agent: AgentId, b: { title?: string; body?: string; by?: Actor; authority?: Authority; parent?: TaskId } = {}) =>
+      tx((w) => createTask(w, { title: b.title ?? "t", body: b.body ?? "Do the work.", assignee: { agent }, by: b.by ?? owner(user), authority: b.authority ?? "owner", ...(b.parent ? { parent: b.parent } : {}) })),
     mark: (name: string) => core.store.pool.query("insert into public.marks values ($1, 1) on conflict (name) do update set n = marks.n + 1", [name]),
     marks: async (name: string): Promise<number> => (await q("select n from public.marks where name = $1", [name]))[0]?.n ?? 0,
     attempts: (task: TaskId) => q("select id, agent_id, state, spawn_key, handled, authority, why from core.attempts where task_id = $1 order by started_at", [task]),
@@ -104,6 +126,8 @@ export async function world(o: WorldOpts = {}) {
       return (await q("select checkpoint_name from absurd.c_runs where task_id = $1 order by updated_at", [run])).map((r) => r.checkpoint_name);
     },
     settled: (task: TaskId, n = 1) => until(`${n} finished attempt(s)`, async () => (await q("select 1 from core.attempts where task_id = $1 and state <> 'running'", [task])).length >= n && true),
+    // Stops the core and keeps the database, for a `restart`.
+    stop: () => core.close(),
     async close() {
       await core.close();
       await db.drop();

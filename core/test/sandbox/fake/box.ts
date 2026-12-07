@@ -1,5 +1,5 @@
 // A scriptable fake box for the launcher tests. It reads /aidenhq-out/session.json and runs the `;`-separated steps of its
-// `prompt`: progress, checkpoint, model, connect=host:port,.., listen=port, symlink, linkresult=path, resumed, term, sleep=seconds, result. Steps run in order;
+// `prompt`: progress, checkpoint, model, messages, env, connect=host:port,.., listen=port, symlink, linkresult=path, resumed, term, sleep=seconds, result. Steps run in order;
 // a prompt without `result` exits without one. The default is `progress;checkpoint;result`.
 import { appendFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as httpServer } from "node:http";
@@ -32,6 +32,17 @@ const steps: Record<string, (arg: string) => Promise<void> | void> = {
     });
     writeFileSync(`${out}/model.json`, JSON.stringify({ status: r.status, body: await r.text() }));
   },
+  // A Claude Code harness's call, as harness-claude.ts makes it: ANTHROPIC_BASE_URL is the spec's `${kernelUrl}/api`, the box's token the bearer.
+  messages: async () => {
+    const r = await fetch(`${spec.kernelUrl}/api/v1/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "anthropic-version": "2023-06-01", authorization: `Bearer ${process.env.AIDENHQ_SANDBOX_TOKEN}` },
+      body: JSON.stringify({ model: spec.model, max_tokens: 16, messages: [{ role: "user", content: "hi" }] }),
+    });
+    writeFileSync(`${out}/messages.json`, JSON.stringify({ status: r.status }));
+  },
+  // Everything in the box's environment, as a harness's Bash would see it.
+  env: () => writeFileSync(`${out}/env.json`, JSON.stringify(process.env)),
   connect: async (arg) => {
     const found: Record<string, boolean> = {};
     for (const t of arg.split(",")) found[t] = await tryConnect(t);

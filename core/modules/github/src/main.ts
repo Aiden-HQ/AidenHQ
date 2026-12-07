@@ -1,0 +1,107 @@
+import { defineModule, z, type HostApi, type ModuleDef } from "@aidenhq/core-sdk";
+import { checkerReads, checkerWrites } from "./checker.ts";
+import { client, GITHUB, Refused, type Api } from "./client.ts";
+import { codehostReads, codehostWrites, proveWrite, publishFacts, recordDelivered } from "./codehost.ts";
+import { maintainerReads, maintainerWrites, securityPrRepos, validateRepos } from "./maintainer.ts";
+import { noteAnswer } from "./needs.ts";
+import { rates as shared, type Rates } from "./rate.ts";
+import { linkReads, productReads, productWrites } from "./product.ts";
+import { reads as coreReads } from "./reads.ts";
+import { proveRepair, repairReads, repairWrites } from "./repair.ts";
+import { statusWrites } from "./status.ts";
+import type { Ctx, Read, Write } from "./tool.ts";
+import { sourceOp } from "./source-op.ts";
+import { upkeepReads, upkeepWrites } from "./upkeep.ts";
+import { onWait, waitReads } from "./waits.ts";
+import { writes as coreWrites } from "./writes.ts";
+
+// The github module's code: every tool of the `github` connection. A read runs here with the connection's credential; a
+// write is a plan (the requests the kernel checks against the signed arguments and then sends itself). github_official is
+// GitHub's own MCP server and needs no code here.
+
+export const CONNECTION = "github";
+const CHECKER = "github_checker";
+const LINK = "github_report_link";
+
+// `rates`: the worker's one record of GitHub's budgets, shared with the source (a test passes its own).
+export function github(api: Api, rates: Rates = shared): ModuleDef {
+  const reads: Record<string, Read> = { ...coreReads, ...productReads, ...maintainerReads, ...codehostReads, ...upkeepReads, ...repairReads, ...waitReads };
+  const writes: Record<string, Write> = { ...coreWrites, ...productWrites, ...maintainerWrites, ...statusWrites, ...codehostWrites, ...upkeepWrites, ...repairWrites };
+  const ctxOf = (ctx: HostApi): Ctx => ({ gh: client(ctx, api, rates), ctx });
+  // A refusal is the agent's to read; GitHub's own errors pass through with their status in the words.
+  const words = async <T>(f: () => Promise<T>): Promise<T> => {
+    try {
+      return await f();
+    } catch (err) {
+      if (err instanceof Refused) throw new Error(err.message);
+      throw err;
+    }
+  };
+  const describe = (t: { description: string; input: z.ZodType }) => ({ description: t.description, input_schema: z.toJSONSchema(t.input, { io: "input", unrepresentable: "any" }) });
+  return defineModule({
+    tools: {
+      [CONNECTION]: Object.fromEntries(Object.entries(reads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(input, ctxOf(ctx)))])),
+      [LINK]: Object.fromEntries(Object.entries(linkReads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(input, ctxOf(ctx)))])),
+      [CHECKER]: Object.fromEntries(Object.entries(checkerReads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(input, ctxOf(ctx)))])),
+    },
+    plans: {
+      [CONNECTION]: Object.fromEntries(Object.entries(writes).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(input, ctxOf(ctx)))])),
+      [CHECKER]: Object.fromEntries(Object.entries(checkerWrites).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(input, ctxOf(ctx)))])),
+    },
+    ops: {
+      // The security-PRs push gate's reader: the repos whose Maintainer entry sets `security_prs` (a malformed list throws, so the gate fails closed).
+      maintained: async (rest, _input, ctx) => (rest === "security_prs" ? securityPrRepos(ctx) : Promise.reject(new Error(`github has no op maintained:${rest}`))),
+      // The github source (source-op.ts): decl, scopes, start, fetch.
+      source: sourceOp,
+      // `subscriber:github.on_wait`: the feed's closes and default-branch pushes end the waits `github_wait` armed (waits.ts).
+      subscriber: (rest, input, ctx) => {
+        if (rest !== "github.on_wait" && rest !== "on_wait") throw new Error(`github has no subscriber ${rest}`);
+        return onWait(input, ctx);
+      },
+      codehost: (rest, input, ctx) => {
+        if (rest !== "facts") throw new Error(`github answers no codehost:${rest}`);
+        return publishFacts(input, ctx);
+      },
+    },
+    hooks: {
+      validate: async (input) => validateRepos(input),
+      tools: () => ({
+        [CONNECTION]: Object.fromEntries([...Object.entries(reads), ...Object.entries(writes)].map(([name, t]) => [name, describe(t)])),
+        [LINK]: Object.fromEntries(Object.entries(linkReads).map(([name, t]) => [name, describe(t)])),
+        [CHECKER]: Object.fromEntries([...Object.entries(checkerReads), ...Object.entries(checkerWrites)].map(([name, t]) => [name, describe(t)])),
+      }),
+      // A write whose answer was lost: only a merge can be proved, by its own mark in the merge commit.
+      status: async (input, ctx) => {
+        const c = z.object({ connection: z.string(), tool: z.string(), args: z.unknown() }).safeParse(input);
+        if (!c.success || c.data.connection !== CONNECTION) return { state: "unknown" };
+        return c.data.tool === "pr_apply_repair" ? proveRepair(c.data.args, ctxOf(ctx)) : proveWrite(c.data.tool, c.data.args, ctxOf(ctx));
+      },
+      // A write GitHub confirmed: a PR it opened is recorded with its number.
+      delivered: async (input, ctx) => {
+        const c = z.object({ connection: z.string(), tool: z.string(), args: z.unknown(), result: z.unknown(), task: z.string().nullable() }).safeParse(input);
+        if (c.success && c.data.connection === CONNECTION) await recordDelivered(c.data.tool, c.data.args, c.data.result, c.data.task, ctx);
+        return {};
+      },
+      // GitHub's answer to a write sent with the sign-in: an organization's single sign-on or app restriction is a need the
+      // owner is told, and a success clears it.
+      answered: async (input, ctx) => {
+        const c = z.object({ connection: z.string(), status: z.number(), headers: z.record(z.string(), z.string()), body: z.string(), path: z.string() }).safeParse(input);
+        if (c.success && c.data.connection === CONNECTION) await noteAnswer(ctx, c.data.path, c.data);
+        return {};
+      },
+      args: async (input, ctx) => {
+        const c = z.object({ connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()), recheck: z.boolean().optional() }).safeParse(input);
+        const fill = !c.success ? undefined : c.data.connection === CONNECTION ? writes[c.data.tool]?.args : c.data.connection === CHECKER ? checkerWrites[c.data.tool]?.args : undefined;
+        if (!c.success || !fill) return {};
+        try {
+          return { args: await fill(c.data.args, ctxOf(ctx), c.data.recheck === true) };
+        } catch (err) {
+          if (err instanceof Refused) return { refuse: err.message };
+          throw err;
+        }
+      },
+    },
+  });
+}
+
+export default github(GITHUB);

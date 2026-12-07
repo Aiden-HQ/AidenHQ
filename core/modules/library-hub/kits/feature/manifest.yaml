@@ -29,7 +29,7 @@ prompts:
 labels:
   - { name: kit-note, color: "#2563eb" }
 pages:
-  home: { title: Kit }
+  home: { title: Kit, icon: chat, order: 1, connection: kit }
 points:
   notes: { schema: points/notes.json }
 contributes:

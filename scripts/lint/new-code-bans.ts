@@ -19,7 +19,7 @@ const git = (...args: string[]) => {
 };
 // oxlint's own rules carry no id in their text.
 const RULE_OF: Record<string, string> = { "typescript(no-explicit-any)": "code.no-any", "typescript(ban-ts-comment)": "code.no-suppressions" };
-// core/web is the Board web copied once from services/board/web (core/web/PORTED.txt): it has its own lint config and is exempt here
+// core/web is the Board web, ported from services/board/web: it has its own lint config and is exempt here
 // until phase 5 ports it onto the Board contract (its last PR removes this line).
 const source = (f: string) => /\.tsx?$/.test(f) && !/(^|\/)(node_modules|vendor|dist)\//.test(f) && !f.startsWith("core/web/");
 // A skill script the port codemod copied byte for byte from the legacy module (core/modules/<m>/skills/... and
@@ -36,7 +36,10 @@ const verbatimSkill = (f: string) => {
     return false;
   }
 };
-const judged = (f: string) => source(f) && !/(\.test\.tsx?$|(^|\/)(test|fixtures)\/)/.test(f) && !verbatimSkill(f);
+// A box program ported from the legacy module (the code-review recipe, the reviewer eval's pass rule and case padding, the ui-review engine) keeps its
+// legacy lint level until phase 9 deletes the legacy copy (the app starter is the same kit as the legacy one, under its own lint config); the only edits are the optional-property types core's tsconfig needs, and the ui-review engine's job tools moving onto the design module's box ops.
+const legacyBox = (f: string) => /^core\/modules\/(code-review\/recipe|apps-platform\/starter)\//.test(f) || /^core\/modules\/approval-carry\/recipe\/(responses|provider)\.ts$/.test(f) || /^core\/modules\/ai-reviewer\/recipe\/(case-pad|pass-rule)\.ts$/.test(f) || f.startsWith("core/image/ui-review/");
+const judged = (f: string) => source(f) && !/(\.test\.tsx?$|(^|\/)(test|fixtures)\/)/.test(f) && !verbatimSkill(f) && !legacyBox(f);
 
 // Fixed prefixes and no external diff or colour: the user's git config must not change the format parsed below.
 const DIFF = ["--src-prefix=a/", "--dst-prefix=b/", "--no-ext-diff", "--no-color", "-U0", "--diff-filter=ACMR"];
@@ -115,7 +118,7 @@ check("new code adds no any, unmarked as, ts directive or lint suppression", () 
     const found: string[] = [];
     if (copies.size) {
       const run = spawnSync(join(cwd, "node_modules/.bin/oxlint"), ["--disable-nested-config", "-c", join(cwd, "lint/new-code.oxlintrc.json"), "-f", "json", ...copies.keys()], { cwd, encoding: "utf8", maxBuffer: 1 << 28 });
-      if (!run.stdout) throw new Error(`oxlint did not run (${run.stderr.trim() || run.error?.message}): run bun install at the repo root`);
+      if (!run.stdout) throw new Error(`oxlint did not run (${run.stderr?.trim() || run.error?.message}): run bun install at the repo root`);
       for (const d of JSON.parse(run.stdout).diagnostics) {
         const f = copies.get(d.filename.startsWith("/") ? d.filename : join(cwd, d.filename));
         if (!f) continue;

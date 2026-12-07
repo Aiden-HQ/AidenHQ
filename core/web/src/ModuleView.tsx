@@ -1,13 +1,14 @@
 // A module's Fleet page (board.pages): the module's own view (an MCP Apps resource) in a sandboxed frame, and this host's half of
 // the MCP Apps bridge (modelcontextprotocol/ext-apps, 2026-01-26) over postMessage. The frame is an opaque origin with no network
 // (the board serves it with a sandbox CSP), so everything it does goes through here: its tool calls go to the board's
-// /api/pages/<page>/call (the kernel lets through only the tools its page declares), and a setting it proposes is saved only by
+// /api/pages/<page>/tools/<tool> (the kernel lets through only the tools its page declares), and a setting it proposes is saved only by
 // the owner's own click on the bar below the frame. Docs: docs/design/board-ui.md "Modules".
-import { useCallback, useEffect, useRef, useState } from "react";
-import { api, SignInRequired } from "./api";
-import type { PageRow } from "./types";
-import { IN_FLIGHT } from "./settings-ui";
-import type { FiledChange } from "./types";
+import { useEffect, useRef, useState } from "react";
+import { HttpStatusError, SignInRequired } from "./kernel";
+import { agentsApi, takesChat } from "./kernel-agents";
+import { modulesApi, type PageRow } from "./kernel-modules";
+import { settingsApi } from "./kernel-settings";
+import { SavedReceipt, useLiveSave } from "./live-save";
 import { SecretMaps } from "./SecretMaps";
 import { Button, Page, PageHeader } from "./ui";
 import { onThemeChange, resolvedTheme } from "./ui/theme";
@@ -16,7 +17,23 @@ import "./modules.css";
 
 const PROTOCOL = "2026-01-26";
 type Msg = { jsonrpc?: string; id?: string | number; method?: string; params?: Record<string, any> };
-type Proposal = { changes: { kind: string; key: string; value: unknown }[] };
+type Proposal = { changes: { key: string; value: unknown }[] };
+/** A tool's proposed settings change as the bar shows it: the settings it names and the values it wants. */
+const proposalOf = (items: unknown[]): Proposal["changes"] =>
+  items.flatMap((x) => (typeof x === "object" && x !== null && "key" in x && typeof x.key === "string" ? [{ key: x.key, value: "value" in x ? x.value : null }] : []));
+const plain = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v, null, 2));
+/** What the kernel's page route answers (the tool's structured answer, or its text) as the MCP CallToolResult the frame's kit reads. */
+const ENVELOPE_KEYS = new Set(["content", "structuredContent", "isError", "_meta"]);
+const PART_TYPES = new Set(["text", "image", "audio", "resource", "resource_link"]);
+/** An upstream MCP CallToolResult: MCP part types in `content`, a structured answer or an error flag, and no other keys. A tool's own data with a `content` field is not one. */
+const isEnvelope = (v: unknown): boolean =>
+  typeof v === "object" && v !== null && !Array.isArray(v) && "content" in v && Array.isArray(v.content)
+  && v.content.every((c) => typeof c === "object" && c !== null && PART_TYPES.has(String((c as { type?: unknown }).type)))
+  && ("structuredContent" in v || "isError" in v || v.content.length > 0) && Object.keys(v).every((k) => ENVELOPE_KEYS.has(k));
+const callResult = (v: unknown) =>
+  isEnvelope(v)
+    ? v
+    : { content: [{ type: "text", text: plain(v) }], ...(typeof v === "object" && v !== null && !Array.isArray(v) ? { structuredContent: v } : {}) };
 
 /** The MCP Apps style variables a page uses, from the board's tokens (ui/tokens.css) as written: light-dark() values resolve in
  *  the frame by the `theme` the view sets as its color-scheme. */
@@ -83,23 +100,28 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(480);
   const [proposal, setProposal] = useState<Proposal | null>(null);
+  const proposalRef = useRef(proposal);
+  proposalRef.current = proposal;
   // The view's tool calls still on their way, and the newest proposal one of them brought: Save waits for the first and sends the second,
   // so a Save pressed right after the last keystroke carries it.
   const inflight = useRef(new Set<Promise<unknown>>());
   const newest = useRef<Proposal | null | undefined>(undefined);
   const calls = useRef(0);
   const proposedSeq = useRef(0);
-  // Each tool's newest refused call, by name, recorded as it lands inside the call Save awaits. If a write tool's landed after the
+  // Each tool's newest refused call, by name, recorded as it lands inside the call Save awaits. If a refusal landed after the
   // newest accepted proposal, Save must not file that earlier one (the page's latest edit was refused), so flush is no proof the
-  // draft is whole. The class comes from the page's own declaration (`write_tools`, scripts/modules.ts modulePages): a write's
-  // refusal is a refused draft even on its first call, and a read's failure (a run's detail while the module restarts) never blocks
-  // an unrelated Save. A page compiled before write_tools existed knows no class, so any refusal there blocks: a stale save is worse.
+  // draft is whole.
   const refused = useRef(new Map<string, number>());
+  // The tools that have proposed a settings change: only their refusals stop a Save (a failed read elsewhere on the page doesn't).
+  const proposers = useRef(new Set<string>());
   // The view's question round-trips (ui/flush): numbered apart from the calls, answered by the frame's own message listener.
   // `flushable`: this frame said at ui/initialize that its kit answers ui/flush. An older page kit says nothing, and keeps Save's
   // old path (no request, no wait); a page that said yes but doesn't answer leaves the draft unsaved rather than saving a stale one.
   const asking = useRef(0);
   const flushable = useRef(false);
+  // The setting revisions the page showed: read when the frame starts, so a Save is made on them and the kernel refuses it (stale_base,
+  // "Changed elsewhere") if another tab changed a setting since, instead of overwriting that change with one read at Save time.
+  const basis = useRef<Promise<Map<string, number>> | undefined>(undefined);
   // A page that keeps its place in the address (appCapabilities.navigate) is told of a route change in place; any other page starts over from it.
   const navigable = useRef(false);
   const subNow = useRef(sub);
@@ -108,36 +130,29 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
   const bar = useRef<HTMLDivElement>(null);
   const [saving, setSaving] = useState(false);
   const [said, setSaid] = useState("");
-  // A page proposes from the settings as applied, so a proposal built while another change to the same settings is still under way
-  // (filed from any page, a refresh ago, or a Save whose answer was lost) would overwrite it. The filed changes are the one truth:
-  // Save waits while one touching the proposal's settings is in flight, and when it lands the page starts over from the live settings.
-  const [changes, setChanges] = useState<FiledChange[]>([]);
-  const changesNow = useRef(changes);
-  changesNow.current = changes;
-  const latest = useRef(0);
-  // Only the newest request's answer counts: an older read must not undo what a newer one showed.
-  const refresh = useCallback(() => { const n = ++latest.current; return api.settingsChanges().then((r) => void (n === latest.current && setChanges(r.changes)), () => {}); }, []);
+  // After an Undo the page starts over from the live settings (and their revisions); a proposal still on the bar (a save that
+  // failed or is finishing) keeps the page as it is, and a successful save restarts it below.
+  const saver = useLiveSave(() => void (newest.current === undefined && !proposalRef.current && setAttempt((a) => a + 1)), onSignIn);
+  // The bar names each setting by its title.
+  const [titles, setTitles] = useState<Record<string, string>>({});
+  const module = page?.module;
   useEffect(() => {
-    void refresh();
-    const t = setInterval(() => document.visibilityState === "visible" && void refresh(), 3_000);
-    return () => clearInterval(t);
-  }, [refresh]);
-  const keys = new Set(proposal?.changes.map((c) => c.key));
-  const blocking = changes.find((c) => IN_FLIGHT.includes(c.stage) && c.items.some((i) => "key" in i && keys.has(i.key)));
-  // Every change this page has had to wait for, or saved: the page starts over once one of them is applied.
-  const watched = useRef(new Set<string>());
+    if (module) void settingsApi.read(module, id).then((r) => setTitles(Object.fromEntries(r.rows.flatMap((x) => (x.subject.kind === "setting" && x.decl ? [[x.subject.key, x.decl.title]] : [])))), () => {});
+  }, [module]);
+  // Saved from the bar, the page starts over from the live settings (a save is live at once; Undo is on the receipt).
   const [attempt, setAttempt] = useState(0);
   const [broken, setBroken] = useState("");
   const loads = useRef(0);
   const started = useRef(false);
   const id = page?.id;
   const roster = useRef<Promise<Record<string, string>> | undefined>(undefined);
-  const names = () => (roster.current ??= Promise.race([api.roster().then((r) => Object.fromEntries(r.roster.filter((a) => a.key && a.teammate).map((a) => [a.key!, a.name])), () => ({})), new Promise<Record<string, string>>((ok) => setTimeout(() => ok({}), 1500))]));
+  const names = () => (roster.current ??= Promise.race([agentsApi.read().then((r) => Object.fromEntries(r.roster.filter(takesChat).map((a) => [a.key, a.name])), () => ({})), new Promise<Record<string, string>>((ok) => setTimeout(() => ok({}), 1500))]));
   useEffect(() => {
     loads.current = 0;
     started.current = false;
     flushable.current = false;
     navigable.current = false;
+    basis.current = undefined;
   }, [id, attempt]);
   useEffect(() => {
     subNow.current = sub;
@@ -185,6 +200,11 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
         started.current = true;
         flushable.current = (m.params as { appCapabilities?: { flush?: unknown } } | undefined)?.appCapabilities?.flush === true;
         navigable.current = (m.params as { appCapabilities?: { navigate?: unknown } } | undefined)?.appCapabilities?.navigate === true;
+        if (module && !basis.current) {
+          const read = settingsApi.read(module, id).then((r) => new Map(r.rows.flatMap((x) => (x.subject.kind === "setting" ? [[x.subject.key, x.rev] as const] : []))));
+          read.catch(() => {});
+          basis.current = read;
+        }
         // `teammates`: each teammate's key and current name (an owner may rename one), for a view that speaks of its own.
         const teammates = await names();
         if (!live || e.source !== frame.current?.contentWindow || loads.current > 1) return;
@@ -203,7 +223,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
       if (m.method === "ui/navigate") {
         const route = m.params?.route;
         if (!navigable.current || typeof route !== "string" || !/^[\w./-]{0,220}$/.test(route) || route.includes("..")) return answer(m, { error: { code: -32602, message: "a route is path segments" } });
-        const to = `#/team/m/${id}${route ? `/${route}` : ""}`;
+        const to = `#/agents/m/${id}${route ? `/${route}` : ""}`;
         if (window.location.hash !== to) window.location.hash = to;
         return answer(m, { result: {} });
       }
@@ -218,10 +238,8 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
         const content = m.params?.content;
         const text = Array.isArray(content) ? (content as { type?: string; text?: unknown }[]).find((c) => c?.type === "text")?.text : undefined;
         if (typeof text !== "string" || !text.trim()) return answer(m, { error: { code: -32602, message: "a message has text" } });
-        // An unsent message already in Ask Aiden stays: the view's text goes after it.
-        let prior = "";
-        try { prior = localStorage.getItem("draft:ask") ?? ""; } catch { /* ignore: no storage: nothing to keep */ }
-        openAsk({ text: (prior.trim() ? `${prior.trimEnd()}\n\n${text}` : text).slice(0, 4000) });
+        // Aiden's composer appends it to the unsent draft it already holds (AskAiden's seed).
+        openAsk({ text: text.slice(0, 4000) });
         return answer(m, { result: {} });
       }
       if (m.method !== "tools/call") return; // ui/notifications/initialized needs nothing; anything else isn't offered
@@ -230,42 +248,37 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
       const seq = ++calls.current;
       const name = String(m.params?.name ?? "");
       const work = (async () => {
-        const res = (await api.viewCall(id!, name, m.params?.arguments).catch((err: Error) => {
+        // A refusal (a declared-tools check, a module that failed) reads as the JSON-RPC error the frame expects.
+        let res: { result?: unknown; proposal?: unknown[]; error?: { code?: number; message?: string } };
+        try {
+          res = await modulesApi.tool(id!, name, m.params?.arguments ?? {}, `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`);
+        } catch (err) {
           if (err instanceof SignInRequired) onSignIn();
-          return { error: { code: -32000, message: err.message } };
-        })) as { result?: unknown; error?: { code?: number; message?: string } };
-        // A settings change the tool proposed: shown on the bar below, saved only by the owner's click (/save checks it). A newer
-        // call that failed clears a proposal its own tool made, so the bar never holds values the draft on screen has left behind.
-        const changes = (res.result as { structuredContent?: { _aidenhq?: { settings_change?: unknown } } } | undefined)?.structuredContent?._aidenhq?.settings_change;
-        // A refusal comes either as a JSON-RPC error or, from the module itself, as a result with isError. Record it here, inside the
+          res = { error: { code: -32000, message: err instanceof HttpStatusError ? err.body.why : (err as Error).message } };
+        }
+        // A settings change the tool proposed: shown on the bar below, saved only by the owner's click. A newer call that failed
+        // clears a proposal its own tool made, so the bar never holds values the draft on screen has left behind.
+        const changes = res.proposal;
+        // A refusal comes either as an error or, from the module itself, as a result with isError. Record it here, inside the
         // promise Save awaits, so Save can't check the old sequence before the refusal lands.
         const failed = !!res.error || !!(res.result as { isError?: unknown } | undefined)?.isError;
         if (failed && (refused.current.get(name) ?? 0) < seq) refused.current.set(name, seq);
+        if (Array.isArray(changes)) proposers.current.add(name);
         if (live && Array.isArray(changes) && seq > proposedSeq.current) {
           proposedSeq.current = seq;
           // An explicit empty proposal (every edit put back) clears the bar.
-          if (changes.length) { newest.current = { changes: changes as Proposal["changes"] }; setProposal(newest.current); setSaid(""); } else { newest.current = null; setProposal(null); }
+          const list = proposalOf(changes);
+          if (list.length) { newest.current = { changes: list }; setProposal(newest.current); setSaid(""); } else { newest.current = null; setProposal(null); }
         }
         return res;
       })();
       inflight.current.add(work);
       const r = await work.finally(() => inflight.current.delete(work));
-      if (live && loads.current <= 1) answer(m, r.error ? { error: { code: r.error.code ?? -32000, message: String(r.error.message ?? "failed") } } : { result: r.result });
+      if (live && loads.current <= 1) answer(m, r.error ? { error: { code: r.error.code ?? -32000, message: String(r.error.message ?? "failed") } } : { result: callResult(r.result) });
     }
     window.addEventListener("message", onMessage);
     return () => (live = false, window.removeEventListener("message", onMessage), dark.removeEventListener("change", restyle), unTheme(), box?.removeEventListener("scroll", moved), window.removeEventListener("scroll", moved), window.removeEventListener("resize", moved), window.visualViewport?.removeEventListener("resize", moved), window.visualViewport?.removeEventListener("scroll", moved), cancelAnimationFrame(queued));
   }, [id, onSignIn, attempt]);
-
-  useEffect(() => {
-    for (const c of changes) if (IN_FLIGHT.includes(c.stage) && c.items.some((i) => "key" in i && keys.has(i.key))) watched.current.add(c.identifier);
-    for (const id of watched.current) {
-      const f = changes.find((c) => c.identifier === id);
-      if (!f || IN_FLIGHT.includes(f.stage)) continue;
-      watched.current.delete(id);
-      if (f.stage === "applied") return watched.current.clear(), setSaid(`${id} is live; the page starts over from it.`), newest.current = undefined, setProposal(null), setAttempt((a) => a + 1);
-      setSaid(`${id} was not applied (${f.stage})${f.detail ? `: ${f.detail}` : ""}.`);
-    }
-  }, [changes, proposal]);
 
   // A proposal that arrives is the next thing to do (Save): bring its bar into view, whatever the page was scrolled to.
   const proposing = proposal !== null;
@@ -294,27 +307,26 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
   async function save() {
     if (!proposal) return;
     setSaving(true);
+    setSaid("");
     try {
       if (flushable.current && !(await flushView())) return setSaid("Not saved: the page didn't finish preparing its draft. Try Save again.");
       await Promise.allSettled(inflight.current);
-      const writes = page?.write_tools;
-      if ([...refused.current].some(([name, seq]) => seq > proposedSeq.current && (!writes || writes.includes(name)))) return setSaid("Not saved: the page's latest change was refused. Fix it and press Save again.");
+      if ([...refused.current].some(([tool, seq]) => proposers.current.has(tool) && seq > proposedSeq.current)) return setSaid("Not saved: the page's latest change was refused. Fix it and press Save again.");
       const latestProposal = newest.current === undefined ? proposal : newest.current;
       if (!latestProposal) return;
-      // The flush may have added settings the button was not enabled for: check the filed changes again against the proposal as sent.
-      const sent = new Set(latestProposal.changes.map((c) => c.key));
-      const filed = await api.settingsChanges().then((x) => x.changes, () => changesNow.current);
-      const busy = filed.find((c) => IN_FLIGHT.includes(c.stage) && c.items.some((i) => "key" in i && sent.has(i.key)));
-      if (busy) return setSaid(`Not saved: ${busy.identifier} changes the same settings and is still applying. Press Save once it is decided.`);
-      // A newer proposal arrived during that read: it was not the one checked.
-      if ((newest.current === undefined ? proposal : newest.current) !== latestProposal) return setSaid("Not saved: the page changed its proposal while checking. Press Save again.");
-      const r = await api.viewSave(page!.id, latestProposal.changes);
-      watched.current.add(r.identifier);
-      setSaid(`Saved as ${r.identifier}: the change applies in a moment.`);
+      // Each key on the revision the page showed it at (read when it started); only the proposal's own keys are sent (the kernel limits them to this page's).
+      const rows = await (basis.current ??= settingsApi.read(page!.module, page!.id).then((r) => new Map(r.rows.flatMap((x) => (x.subject.kind === "setting" ? [[x.subject.key, x.rev] as const] : [])))));
+      const changes = latestProposal.changes.map((c) => ({ subject: { kind: "setting" as const, key: c.key }, value: c.value, base: rows.get(c.key) ?? 0 }));
+      // A newer proposal arrived during that read: it was not the one sent.
+      if ((newest.current === undefined ? proposal : newest.current) !== latestProposal) return setSaid("Not saved: the page changed its proposal while saving. Press Save again.");
+      if (await saver.save(changes, page!.id)) {
+        newest.current = undefined;
+        setProposal(null);
+        setAttempt((a) => a + 1);
+      }
     } catch (e) {
       setSaid(`Not saved: ${(e as Error).message}`);
     } finally {
-      await refresh(); // even a lost answer may have filed it: the lock then follows it
       setSaving(false);
     }
   }
@@ -325,27 +337,28 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
         <div className="mv-proposal" role="region" aria-label="Proposed change" ref={bar}>
           <div className="mv-proposal-text">
             <b>Save this change to {page.module}'s settings?</b>
-            {blocking && <p className="mv-said">{blocking.identifier} changes the same settings and is {blocking.stage === "waiting" ? "waiting for approval" : "being applied"}: Save unlocks once it is decided, and it starts the page over from the result.</p>}
             {proposal.changes.map((c) => (
-              <pre key={c.key}>
-                {c.key} = {JSON.stringify(c.value, null, 2)}
-              </pre>
+              <div key={c.key} className="mv-change">
+                <span>{titles[c.key] ?? c.key}</span>
+                <pre>{plain(c.value)}</pre>
+              </div>
             ))}
           </div>
           <div className="mv-proposal-actions">
             <Button variant="quiet" onClick={() => ((newest.current = undefined, setProposal(null)), setAttempt((a) => a + 1))} /* a discarded edit must not linger in the page: it starts over from what is saved */ disabled={saving}>Discard</Button>
-            <Button variant="primary" onClick={() => void save()} disabled={saving || !!blocking}>{saving ? "Saving…" : blocking ? "Applying…" : "Save"}</Button>
+            <Button variant="primary" onClick={() => void save()} disabled={saving}>{saving ? "Saving…" : "Save"}</Button>
           </div>
         </div>
       )}
       {said && <p className="mv-said" role="status">{said}</p>}
+      <SavedReceipt live={saver} />
       {broken ? (
         <div className="mv-broken" role="alert">
           <p>{broken}</p>
           <Button onClick={() => (setBroken(""), setAttempt((a) => a + 1))}>Try again</Button>
         </div>
       ) : (
-        <iframe ref={frame} className="mv-frame" key={`${page.id}-${attempt}`} title={page.title} src={`/api/pages/${page.id}/frame`} sandbox="allow-scripts allow-forms" style={{ height }} onLoad={loaded} />
+        <iframe ref={frame} className="mv-frame" key={`${page.id}-${attempt}`} title={page.title} inert={saving} src={`/api/pages/${page.id}/frame`} sandbox="allow-scripts allow-forms" style={{ height }} onLoad={loaded} />
       )}
       {/* The page's sign-in keys (board.pages secret_maps), the board's own panel: values go to the vault from here, never through the frame. */}
       <SecretMaps page={page.id} reload={attempt} onSignIn={onSignIn} />

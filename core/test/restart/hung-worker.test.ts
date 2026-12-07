@@ -41,14 +41,15 @@ test("hung worker is killed and the kernel keeps serving", async () => {
   const caller = await w.agent("caller");
   const writer = await w.agent("writer");
   await w.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'hang', 'spin'), ($1, $3, 'hvendor', 'post')", [w.ws, caller, writer]);
+  // The worker answers before anything is timed: its start (and the queue its first calls wait in) is not the deadline.
+  expect(await probe(w, [])).toEqual({ ok: true, value: [] });
   const firstPid = w.host.workers.pid("official");
   const oldToken = w.host.workers.token("official") ?? "";
-  let spun: { result: ToolResult; ms: number } | undefined;
+  let spun: { result: ToolResult; pid: number | undefined } | undefined;
   let wrote: ToolResult | undefined;
   w.bodies.set(caller, async (a) => {
-    const started = Date.now();
     const result = await a.tool("spin", { connection: "hang", tool: "spin", args: {} });
-    spun = { result, ms: Date.now() - started };
+    spun = { result, pid: w.host.workers.pid("official") };
     return {};
   });
   w.bodies.set(writer, async (a) => {
@@ -71,7 +72,8 @@ test("hung worker is killed and the kernel keeps serving", async () => {
     expect([wrote?.kind, v.calls.length, w.host.workers.pid("official")]).toEqual(["ok", 1, firstPid]);
     await until("the hanging call to time out", async () => spun, 6_000);
     expect(spun?.result).toMatchObject({ kind: "failed", error: expect.stringContaining("deadline") });
-    expect(spun?.ms).toBeLessThan(2_500);
+    // The call's own deadline ended it while the hung worker was still the registered one: the watchdog came after.
+    expect(spun?.pid).toBe(firstPid);
     // Replaced within the call's deadline (2 s) plus two liveness periods (3 s each).
     await until("a new worker", async () => w.host.workers.pid("official") !== firstPid && w.host.workers.pid("official") !== undefined, 8_000);
     expect(Date.now() - startedAt).toBeLessThan(8_000);
@@ -85,6 +87,8 @@ test("hung worker is killed and the kernel keeps serving", async () => {
   }
   // Two more hangs within five minutes: the module's connection shows the problem.
   for (let i = 0; i < 2; i++) {
+    // The replacement answers first, so the spin runs instead of timing out in the queue of a worker still starting.
+    expect(await probe(w, [])).toEqual({ ok: true, value: [] });
     const pid = w.host.workers.pid("official");
     expect(await w.host.workers.invoke("hang", "tool:hang.spin", {}, 1_000)).toMatchObject({ error: "timeout" });
     await until("the worker to be replaced", async () => w.host.workers.pid("official") !== pid && w.host.workers.pid("official") !== undefined, 8_000);

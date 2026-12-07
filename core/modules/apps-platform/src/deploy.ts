@@ -1,0 +1,322 @@
+import { CLAIM_STALE_S, close } from "./incidents.ts";
+import type { HostApi } from "@aidenhq/core-sdk";
+import { LIVE_KEPT_MS } from "./builds.ts";
+import { summary } from "./checks.ts";
+import { checkApp, NoRenderer } from "./render.ts";
+
+// Deploy, restart and rollback (ported from apps-mcp deploy.ts): each is a new generation on the kernel's deploy port.
+// One operation per app runs at a time. A generation that never proves healthy within the app's grace is rolled back to
+// the last healthy image; when nothing healthy can be restored, the failed generation is stopped and an incident raised.
+// The kernel assembles every spec from the app's declaration, so this code names only an app, a generation and an image.
+
+type Status = { gen: number; state: string; healthy: boolean; restarts: number; exitCode: number | null; oom: boolean };
+type Deploy = { gen: number; image: string; sha: string | null; kind: string; state: string; detail: string | null; at: string };
+type Kind = "deploy" | "restart" | "rollback";
+// `full`: a hard finding of any post-deploy check fails the generation (a deploy). `identity`: health decides and only the
+// identity gate acts (a rollback target, whose pages may predate a newer check). `none`: health alone (a restart).
+type Checks = "full" | "identity" | "none";
+type Gen = { image: string; sha: string | null; kind: Kind; checks: Checks; shorter?: number | undefined; endsAt: number; reserveS: number };
+// `hold`: a rollback target the identity gate refused: it answered without the platform's sign-in (or only with errors), so it is
+// stopped and never a target again. A probe that could not run refuses nothing: the target is routed and recorded "not checked".
+type Outcome = { gen: number; image: string; healthy: boolean; started: boolean; detail?: string; hold?: "unsafe" };
+
+const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const num = (v: unknown): number => (typeof v === "number" ? v : Number(v));
+const strOrNull = (v: unknown): string | null => (typeof v === "string" ? v : null);
+const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
+const POLL_MS = 2_000;
+// One operation's budget inside its 180 s tool call. A generation must cut over, and finish its health wait, early enough
+// to leave `reserveS`: RESERVE_S for a rollback after it, CLEANUP_S to route or stop it (a stop may take 30 s) and record
+// the outcome. A slow pull eats into the first wait; deploys that build or pull large images belong in their own step.
+const BUDGET_MS = 170_000;
+const RESERVE_S = 90;
+const CLEANUP_S = 35;
+// The kernel's start may run this long past its cutover deadline (the launcher's stop and run).
+const CUTOVER_S = 45;
+// The post-deploy checks take what the call has left above the rollback reserve, at most CHECK_MAX_S (the longest a page check
+// runs); under CHECK_MIN_S they are not started and the record says so.
+const CHECK_MAX_S = 75;
+const CHECK_MIN_S = 20;
+
+function statusOf(v: unknown): Status | null {
+  if (!isMap(v)) return null;
+  return { gen: num(v.gen), state: String(v.state), healthy: v.healthy === true, restarts: num(v.restarts ?? 0), exitCode: typeof v.exitCode === "number" ? v.exitCode : null, oom: v.oom === true };
+}
+function nameOf(input: unknown): string {
+  const name = isMap(input) ? input.name : undefined;
+  if (typeof name !== "string" || !name) throw new Error("pass { name }: the app's name, as app_list shows it");
+  return name;
+}
+// A caller may shorten the wait (never lengthen it past the app's own grace).
+const shorterGrace = (input: unknown) => {
+  const g = isMap(input) ? input.grace_sec : undefined;
+  return typeof g === "number" && g > 0 ? g : undefined;
+};
+const status = async (ctx: HostApi, name: string) => statusOf(await ctx.host("apps.status", { name }));
+const rowOf = (r: Record<string, unknown>): Deploy => ({ gen: num(r.gen), image: String(r.image), sha: strOrNull(r.sha), kind: String(r.kind), state: String(r.state), detail: strOrNull(r.detail), at: String(r.at) });
+const COLS = "gen, image, sha, kind, state, detail, at::text as at";
+
+async function history(ctx: HostApi, name: string): Promise<Deploy[]> {
+  const { rows } = await ctx.db.query(`select ${COLS} from deploys where app = $1 order by gen desc limit 10`, [name]);
+  return rows.map(rowOf);
+}
+// The newest healthy generation below `before`, and (given `not`) with another image.
+async function healthy(ctx: HostApi, name: string, before?: number, not?: string): Promise<Deploy | undefined> {
+  const { rows } = await ctx.db.query(
+    `select ${COLS} from deploys where app = $1 and state = 'healthy' and ($2::int is null or gen < $2) and ($3::text is null or image <> $3)
+     order by gen desc limit 1`,
+    [name, before ?? null, not ?? null],
+  );
+  return rows[0] ? rowOf(rows[0]) : undefined;
+}
+
+export async function list(ctx: HostApi): Promise<unknown> {
+  const apps = await ctx.host("apps.list", {});
+  if (!Array.isArray(apps)) throw new Error("apps.list answered no list");
+  // The Studio's build records ride along: on the app they build, and as their own entry (`build_only: true`) while nothing is deployed yet (or for
+  // a new teammate). A finished build drops out a week after its last update.
+  const { rows } = await ctx.db.query("select key, body from builds where stage <> 'live' or updated_at > $1", [Date.now() - LIVE_KEPT_MS]);
+  const builds = new Map(rows.filter((r) => isMap(r.body)).map((r) => [String(r.key), r.body]));
+  const listed = await Promise.all(
+    apps.filter(isMap).map(async (a) => {
+      const name = String(a.name);
+      const build = builds.get(name);
+      builds.delete(name);
+      const open = (await ctx.db.query("select kind, detail, opened_at::text as at from incidents where app = $1 and closed_at is null", [name])).rows[0];
+      return { ...a, status: await status(ctx, name), last: (await history(ctx, name))[0] ?? null, ...(open ? { incident: { kind: String(open.kind), detail: String(open.detail), at: String(open.at) } } : {}), ...(build ? { build } : {}) };
+    }),
+  );
+  return [...listed, ...[...builds.values()].map((build) => ({ name: isMap(build) ? build.name : "", status: null, last: null, build_only: true, build }))];
+}
+
+export async function show(input: unknown, ctx: HostApi): Promise<unknown> {
+  const name = nameOf(input);
+  // Its open PRs' previews: reviewers may open them; nothing depends on them.
+  const now = await status(ctx, name);
+  const live = await ctx.host("apps.previews", {});
+  const previews = (isMap(live) && Array.isArray(live.previews) ? live.previews : []).flatMap((p) => (isMap(p) && p.app === name ? [{ pr: p.pr, sha: p.sha, state: p.state, ...(p.url ? { url: p.url } : {}), ...(p.reason ? { reason: p.reason } : {}) }] : []));
+  return { name, status: now, deploys: await history(ctx, name), ...(previews.length ? { previews } : {}) };
+}
+
+export async function logs(input: unknown, ctx: HostApi): Promise<unknown> {
+  return ctx.host("apps.logs", { name: nameOf(input) });
+}
+
+// Starts `image` as the app's next generation and waits for it to prove itself: recorded either way, routed when healthy.
+async function run(ctx: HostApi, name: string, { image, sha, kind, checks, shorter, endsAt, reserveS }: Gen): Promise<Outcome> {
+  const { rows } = await ctx.db.query("select coalesce(max(gen), 0) + 1 as gen from deploys where app = $1", [name]);
+  let running: Status | null;
+  try {
+    running = await status(ctx, name);
+  } catch (err) {
+    return { gen: num(rows[0]?.gen ?? 1), image, healthy: false, started: false, detail: message(err) };
+  }
+  // The running generation may be ahead of this table (a start whose record was lost): never reuse a generation.
+  const gen = Math.max(num(rows[0]?.gen ?? 1), (running?.gen ?? 0) + 1);
+  await ctx.db.query("insert into deploys (app, gen, image, sha, kind, state) values ($1, $2, $3, $4, $5, 'starting')", [name, gen, image, sha, kind]);
+  const fail = async (detail: string, started = true, hold?: Outcome["hold"]): Promise<Outcome> => {
+    await ctx.db.query("update deploys set state = 'failed', detail = $3 where app = $1 and gen = $2", [name, gen, detail.slice(0, 2000)]);
+    return { gen, image, healthy: false, started, detail, ...(hold ? { hold } : {}) };
+  };
+  let started: unknown;
+  try {
+    started = await ctx.host("apps.start", { name, gen, image, cutover_by: endsAt - (reserveS + CUTOVER_S + 1) * 1000 });
+  } catch (err) {
+    return fail(message(err), false);
+  }
+  if (!isMap(started) || !statusOf(started)) return fail("the launcher answered no status");
+  const liveness = started.liveness === true;
+  const first = statusOf(started);
+  const left = Math.floor((endsAt - Date.now()) / 1000);
+  const graceS = Math.max(Math.min(num(started.grace_sec) || 60, shorter ?? Infinity, left - reserveS), 1);
+  const deadline = Date.now() + graceS * 1000;
+  // Judged by its health path, or (no health.url) by staying up, without a restart, through the whole grace.
+  const proven = (s: Status | null) => s?.gen === gen && (liveness ? s.state === "running" && s.restarts === first?.restarts && Date.now() >= deadline : s.healthy);
+  const crashing = (s: Status | null) => s?.gen === gen && s.state === "exited" && s.restarts > 3;
+  let s = statusOf(started);
+  while (!proven(s) && !crashing(s) && Date.now() < deadline) {
+    await Bun.sleep(Math.min(POLL_MS, Math.max(deadline - Date.now(), 0) + 10));
+    // ignore: a status read that fails mid-wait counts as not yet proven; the deadline decides.
+    s = await status(ctx, name).catch(() => null);
+  }
+  if (!proven(s)) return fail(`not healthy after ${graceS}s (${s ? `${s.state}, restarts ${s.restarts}${s.oom ? ", out of memory" : ""}${s.exitCode !== null ? `, exit ${s.exitCode}` : ""}` : "no container"})`);
+  // Checked before it takes the public route (the renderer and the agent probe reach the candidate directly): an app that answers
+  // without sign-in is never publicly routed. A generation the checks refuse is recorded failed, never healthy, so it is never a
+  // rollback target.
+  const verdict = checks === "none" ? undefined : await postCheck(ctx, name, gen, checks, endsAt - reserveS * 1000);
+  if (verdict && !verdict.ok) {
+    // An image found open serves no more, however it came back: every healthy record of it goes, so neither the recovery after a
+    // failed deploy nor a later restart picks it up unprobed.
+    if (verdict.unsafe) {
+      await ctx.db.query("update deploys set state = 'failed', detail = $3 where app = $1 and image = $2 and state = 'healthy'", [name, image, "answers without the platform's sign-in"]);
+      // A deploy found open stops now, not when the rollback's image has been pulled and cuts over. A rollback target found open is stopped by `retire`.
+      if (checks === "full") await ctx.host("apps.stop", { name, gen }).catch((err: unknown) => console.error(`apps: stopping ${name} generation ${gen} failed after its identity check failed`, err));
+    }
+    return fail(verdict.why, true, verdict.hold);
+  }
+  try {
+    await ctx.host("apps.route", { name, gen, restarts: s?.restarts ?? 0 });
+  } catch (err) {
+    return fail(`healthy, but not routed: ${message(err)}`);
+  }
+  await ctx.db.query("update deploys set state = 'healthy', detail = $3 where app = $1 and gen = $2", [name, gen, verdict?.note ?? null]);
+  return { gen, image, healthy: true, started: true };
+}
+
+// `unsafe`: the identity gate found it answering without the platform's sign-in (or only with errors): its image is never a target again.
+type Verdict = { ok: true; note: string } | { ok: false; why: string; unsafe?: true; hold?: "unsafe" };
+
+// The light post-deploy checks on the candidate generation, before it is routed (app_check's: identity gate, front page, agent API; ported from
+// apps-mcp's verify). One attempt. Record text is generated (`summary`), never the page's or the app's own words.
+async function postCheck(ctx: HostApi, name: string, gen: number, mode: "full" | "identity", until: number): Promise<Verdict> {
+  const seconds = Math.min(CHECK_MAX_S, Math.floor((until - Date.now()) / 1000) - 5);
+  if (seconds < CHECK_MIN_S) return { ok: true, note: "checks not run: no time left in this call" };
+  let result: Awaited<ReturnType<typeof checkApp>>;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    // One deadline over the queue for a renderer slot, the job and the agent probes: the call must keep its rollback reserve.
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`the checks did not finish within ${seconds}s`)), seconds * 1000 + 3000);
+    });
+    result = await Promise.race([checkApp(ctx, name, seconds, mode === "identity", Date.now() + seconds * 1000, gen), late]);
+  } catch (err) {
+    // An install with no renderer has nothing to probe with; any other failure is a probe that could not run, which fails closed.
+    if (err instanceof NoRenderer) return { ok: true, note: `checks not run: ${err.message}` };
+    const why = `couldn't confirm the app refuses requests without the platform's sign-in (${message(err).slice(0, 160)})`;
+    return mode === "identity" ? { ok: true, note: `not checked: ${why}` } : { ok: false, why };
+  } finally {
+    clearTimeout(timer);
+  }
+  const note = summary(result.checks);
+  const hard = result.checks.find((c) => c.probe === "identity")?.findings.filter((f) => f.hard) ?? [];
+  const open = hard.some((f) => f.verdict === "open" || f.verdict === "errored");
+  // Health decides a rollback target as it does a deploy: one that stopped answering between the route and the check is not healthy.
+  if (mode === "identity" && !open && result.checks.some((c) => c.probe === "health" && !c.ok)) return { ok: false, why: note };
+  if (mode === "full") return result.checks.some((c) => !c.ok) ? { ok: false, why: note, ...(open ? { unsafe: true as const } : {}) } : { ok: true, note };
+  if (open) return { ok: false, why: `${note}; stopped: it answers without the platform's sign-in, or its identity could not be confirmed`, unsafe: true, hold: "unsafe" };
+  return { ok: true, note: hard.length ? `${note}; not checked: the identity probe could not run` : note };
+}
+
+// A failed generation goes back to the last healthy image. When that fails too, or there is none, the last generation
+// (if it started) is stopped, its data kept, and an incident raised. A generation that never started replaced nothing:
+// the running one still serves, so there is nothing to recover.
+async function recover(ctx: HostApi, name: string, failed: Outcome, o: { shorter?: number | undefined; endsAt: number }): Promise<unknown> {
+  if (!failed.started) return { ok: false, app: name, gen: failed.gen, detail: failed.detail };
+  // A rollback the identity gate refused (answers without sign-in) is not rolled back again: it is stopped.
+  if (failed.hold) {
+    const stopped = await retire(ctx, name, failed);
+    await incident(ctx, name, failed.gen, "rollback_failed", `${failed.detail ?? ""}${stopped}`);
+    return { ok: false, app: name, gen: failed.gen, detail: failed.detail };
+  }
+  const good = await healthy(ctx, name, failed.gen);
+  // Too little of the call left to judge a rollback: the failed generation stops and the incident says so.
+  const time = (o.endsAt - Date.now()) / 1000 >= CLEANUP_S + CUTOVER_S + 5;
+  const back = good && time ? await run(ctx, name, { image: good.image, sha: good.sha, kind: "rollback", checks: "identity", ...o, reserveS: CLEANUP_S }) : undefined;
+  // The automatic rollback proved healthy: the app serves the last good image again, so an incident open from before is over.
+  if (back?.healthy) await close(ctx, name);
+  if (!back?.healthy) {
+    // The last generation that started: a rollback the launcher refused leaves the failed one in place.
+    const last = back?.started ? back : failed;
+    const stopped = await retire(ctx, name, last);
+    await incident(ctx, name, last.gen, back ? "rollback_failed" : "deploy_failed", `${back?.detail ?? failed.detail ?? ""}${good && !time ? " (no time left to roll back: run app_restart, which starts the last healthy image)" : ""}${stopped}`);
+  }
+  return { ok: false, app: name, gen: failed.gen, detail: failed.detail, rolled_back: back ? { gen: back.gen, to: good?.gen, healthy: back.healthy } : null };
+}
+
+// Stops a generation that must not keep serving (`apps.stop` withdraws its route first, so a container that will not stop is still not
+// routed). Answers the note for the incident when
+// stopping failed.
+async function retire(ctx: HostApi, name: string, g: Outcome): Promise<string> {
+  if (!g.started) return "";
+  try {
+    await ctx.host("apps.stop", { name, gen: g.gen });
+    return "";
+  } catch (err) {
+    return ` (stopping generation ${g.gen} failed: ${message(err)})`;
+  }
+}
+// The app's open incident (one at a time: the health tick's outage joins it), then the event every failed deploy sends; published only once the
+// event is in the log, so a worker that stopped in between leaves it for the next health look to say.
+async function incident(ctx: HostApi, name: string, gen: number, kind: string, detail: string): Promise<void> {
+  await ctx.db.query("insert into incidents (app, kind, detail, published) values ($1, $2, $3, false) on conflict (app) where closed_at is null do update set kind = excluded.kind, detail = excluded.detail, published = false", [name, kind, detail.slice(0, 200)]);
+  await ctx.events.append({ kind: "app.incident", sourceId: `incident:${name}:${gen}`, body: { app: name, kind, detail } });
+  await ctx.db.query("update incidents set published = true where app = $1 and closed_at is null", [name]);
+}
+
+// One deploy, restart or rollback per app at a time: a second caller is told the app is busy.
+async function exclusive(ctx: HostApi, name: string, op: (endsAt: number) => Promise<unknown>): Promise<unknown> {
+  const endsAt = Date.now() + BUDGET_MS;
+  // An unknown or switched-off app, or no deploy port on this install: refused before anything starts, an answer and
+  // never an unknown write.
+  try {
+    await ctx.host("apps.status", { name });
+  } catch (err) {
+    return { ok: false, app: name, detail: message(err) };
+  }
+  const { rows } = await ctx.db.query(
+    "insert into ops (app) values ($1) on conflict (app) do update set since = now() where ops.since < now() - make_interval(secs => $2) returning app",
+    [name, CLAIM_STALE_S],
+  );
+  if (!rows[0]) return { ok: false, app: name, busy: true, detail: `another deploy, restart or rollback of ${name} is running: read app_status, then try again` };
+  try {
+    return await op(endsAt);
+  } finally {
+    await ctx.db.query("delete from ops where app = $1", [name]);
+  }
+}
+
+export async function deploy(input: unknown, ctx: HostApi): Promise<unknown> {
+  const name = nameOf(input);
+  const given = isMap(input) ? input.image : undefined;
+  const sha = isMap(input) && typeof input.sha === "string" ? input.sha : undefined;
+  if (given !== undefined && typeof given !== "string") throw new Error("image is a digest-pinned image reference");
+  const shorter = shorterGrace(input);
+  return exclusive(ctx, name, async (endsAt) => {
+    let image = given;
+    let commit = sha ?? null;
+    if (image === undefined) {
+      try {
+        const answer = await ctx.host("apps.image", { name, ...(sha ? { sha } : {}) });
+        if (!isMap(answer) || typeof answer.image !== "string") return { ok: false, app: name, detail: "apps.image answered no image" };
+        image = answer.image;
+        commit = strOrNull(answer.sha);
+      } catch (err) {
+        // Nothing started: an answer, never an unknown write.
+        return { ok: false, app: name, detail: message(err) };
+      }
+    }
+    const r = await run(ctx, name, { image, sha: commit, kind: "deploy", checks: "full", shorter, endsAt, reserveS: RESERVE_S });
+    if (!r.healthy) return recover(ctx, name, r, { shorter, endsAt });
+    // A deploy that proves healthy is the fix an open incident waits for.
+    await close(ctx, name);
+    await ctx.events.append({ kind: "app.deployed", sourceId: `deployed:${name}:${r.gen}`, body: { app: name, gen: r.gen, image, sha: commit } });
+    return { ok: true, app: name, gen: r.gen, image };
+  });
+}
+
+export async function restart(input: unknown, ctx: HostApi): Promise<unknown> {
+  const name = nameOf(input);
+  const shorter = shorterGrace(input);
+  return exclusive(ctx, name, async (endsAt) => {
+    const current = await healthy(ctx, name);
+    if (!current) return { ok: false, app: name, detail: `app ${name} has no healthy generation to restart: deploy it` };
+    const r = await run(ctx, name, { image: current.image, sha: current.sha, kind: "restart", checks: "none", shorter, endsAt, reserveS: RESERVE_S });
+    if (!r.healthy) return recover(ctx, name, r, { shorter, endsAt });
+    await close(ctx, name);
+    return { ok: true, app: name, gen: r.gen };
+  });
+}
+
+export async function rollback(input: unknown, ctx: HostApi): Promise<unknown> {
+  const name = nameOf(input);
+  const shorter = shorterGrace(input);
+  return exclusive(ctx, name, async (endsAt) => {
+    const current = await healthy(ctx, name);
+    const before = current ? await healthy(ctx, name, current.gen, current.image) : undefined;
+    if (!before) return { ok: false, app: name, detail: `app ${name} has no earlier healthy image to roll back to` };
+    const r = await run(ctx, name, { image: before.image, sha: before.sha, kind: "rollback", checks: "identity", shorter, endsAt, reserveS: RESERVE_S });
+    if (!r.healthy) return recover(ctx, name, r, { shorter, endsAt });
+    await close(ctx, name);
+    return { ok: true, app: name, gen: r.gen, image: before.image };
+  });
+}

@@ -1,0 +1,632 @@
+import { createHash } from "node:crypto";
+import { z, type HostApi } from "@aidenhq/core-sdk";
+import { errorDetail, HttpError, parse, Refused, request, splitRepo, UNTRUSTED, type GitHub } from "./client.ts";
+import { checksOf, decide, MergeState, UNCHECKED, type Path, type Review } from "./merge-rule.ts";
+import { openMemberComments } from "./member-comments.ts";
+import { reviewCommentId, threads } from "./reads.ts";
+import { MUTATIONS } from "./writes.ts";
+import { publicTerms, signedClean } from "./product.ts";
+import { publicText } from "./scrub.ts";
+import { sweepable, sweepView } from "./sweep.ts";
+import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
+
+// The code host's pull request writes on the github connection, ported from the legacy github service's PR, merge, close
+// and branch kinds. Each is a plan the kernel checks against the manifest's `verify` and sends with the connection's
+// credential. A PR opens only from a branch the task may publish (the kernel's `codehost.publish_check`), and records its
+// task, so a later push onto it is verified (`codehost:facts`). A merge is decided by the merge rule (merge-rule.ts) at
+// intent and bound to that head; its commit message carries this write's own mark, the one thing that proves a lost
+// answer delivered (`status`).
+
+const SHA = /^[0-9a-f]{40}$/;
+const MARK = /^AidenHQ-Merge: [0-9a-f-]{36}$/;
+const repoArg = z.string().min(3).max(201).describe("owner/repo");
+const number = z.number().int().min(1).max(9_999_999_999);
+// A branch name GitHub takes: no spaces, no `..`, no leading `-` or `/`.
+const branchArg = z.string().min(1).max(255).regex(/^(?!-|\/)(?!.*\.\.)[^\s~^:?*[\\]+$/, "a branch name");
+
+const Ok = z.object({ ok: z.literal(true) });
+// What code review says beside its verdict: its important findings still open and the head's risk tier, when it knows them.
+const Facts = { open_important: z.number().int().min(0).optional(), tier: z.string().optional() };
+const Verdict = z.union([z.object({ none: z.literal(true) }), z.object({ verdict: z.literal("pass"), ...Facts }), z.object({ verdict: z.literal("wait"), reasons: z.array(z.object({ text: z.string() })), ...Facts })]);
+type ReviewView = { review: Review; findings: number | null; tier: string | null };
+
+/** Code review's verdict on the head, through the kernel; an answer out of shape refuses rather than passes. */
+async function reviewOf(ctx: HostApi, repo: string, number: number, head: string): Promise<ReviewView> {
+  const v = Verdict.safeParse(await ctx.host("codehost.review_gate", { repo, number, head }));
+  if (!v.success) throw new Refused(`code review's verdict on ${repo}#${number} could not be read: nothing was merged`);
+  // No code review module answers (turned off, or failed to load): no verdict, so nothing merges.
+  if ("none" in v.data) return { review: { verdict: "wait", reasons: ["no code review module is on to give its verdict, and merging needs one"] }, findings: null, tier: null };
+  const facts = { findings: v.data.open_important ?? null, tier: v.data.tier ?? null };
+  return v.data.verdict === "pass" ? { review: { verdict: "pass" }, ...facts } : { review: { verdict: "wait", reasons: v.data.reasons.map((r) => r.text) }, ...facts };
+}
+const HostRefusal = z.object({ kind: z.literal("refused"), why: z.string() });
+
+/** The kernel's verdict on the call's own task changing `repo` (opening a PR from `branch`, when given): refused with its words, or nothing. */
+export async function publishable(ctx: HostApi, repo: string, branch?: string): Promise<void> {
+  const r = await ctx.host("codehost.publish_check", { repo, ...(branch === undefined ? {} : { branch }) });
+  const no = HostRefusal.safeParse(r);
+  if (no.success) throw new Refused(no.data.why);
+  if (!Ok.safeParse(r).success) throw new Refused(`the publish check for ${repo} gave no answer: nothing was sent`);
+}
+
+/** One mark per task and PR head: a replayed step gets the same arguments back, and no other actor's merge carries it. */
+function markOf(task: string, repo: string, number: number, head: string): string {
+  const h = createHash("sha256").update(`${task}:${repo.toLowerCase()}#${number}@${head}`).digest("hex");
+  return `AidenHQ-Merge: ${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
+}
+
+// An open's mark: plain hex, which the product repo's scrub passes (a uuid shape is owner data there).
+function openMark(task: string, repo: string, a: { head: string; base: string; title: string }): string {
+  return `AidenHQ-Open: ${createHash("sha256").update(JSON.stringify([task, repo.toLowerCase(), a.head, a.base, a.title])).digest("hex").slice(0, 32)}`;
+}
+const OPEN_MARK = /<!-- (AidenHQ-Open: [0-9a-f]{32}) -->/g;
+
+const PrFile = z.array(z.looseObject({ filename: z.string(), status: z.string() }));
+// GitHub lists at most 3,000 of a PR's files over REST; a longer list stays cut, which the merge rule reads as unscanned.
+const FILE_PAGES = 30;
+const REVIEW_PAGES = 50;
+/** The merge state, its file list paged in full when GraphQL's first 100 were cut (a skipped image scan reads it). */
+async function mergeStateOf(gh: GitHub, owner: string, name: string, number: number): Promise<MergeState> {
+  const state = MergeState.parse(await gh.graphql("merge_state", { owner, name, number }));
+  const pr = state.repository?.pullRequest;
+  // A writer's latest opinion past the first hundred: the same query, from its cursor (the rest of the state is read again, and unused).
+  for (let page = 0; page < REVIEW_PAGES && pr?.latestOpinionatedReviews?.pageInfo?.hasNextPage; page++) {
+    const more = MergeState.parse(await gh.graphql("merge_state", { owner, name, number, after: pr.latestOpinionatedReviews.pageInfo.endCursor })).repository?.pullRequest?.latestOpinionatedReviews;
+    if (!more) break;
+    pr.latestOpinionatedReviews = { pageInfo: more.pageInfo ?? { hasNextPage: false }, nodes: [...pr.latestOpinionatedReviews.nodes, ...more.nodes] };
+  }
+  if (!pr?.files?.pageInfo.hasNextPage) return state;
+  const nodes: { path: string; changeType: string }[] = [];
+  let page = 1;
+  for (; page <= FILE_PAGES; page++) {
+    const got = PrFile.parse(await gh.get(`/repos/${owner}/${name}/pulls/${number}/files`, { per_page: 100, page }));
+    nodes.push(...got.map((f) => ({ path: f.filename, changeType: f.status === "removed" ? "DELETED" : f.status.toUpperCase() })));
+    if (got.length < 100) break;
+  }
+  pr.files = { pageInfo: { hasNextPage: page > FILE_PAGES }, nodes };
+  return state;
+}
+
+type OpenThread = { id: string; comment: number; path: string; author: string; can_resolve: boolean };
+/** The review threads still open: from the merge state's first hundred, or every page when more follow. */
+async function openThreads(gh: GitHub, owner: string, name: string, number: number, pr: NonNullable<NonNullable<MergeState["repository"]>["pullRequest"]>): Promise<OpenThread[]> {
+  if (pr.reviewThreads?.pageInfo?.hasNextPage) return (await threads({ owner, repo: name, number }, gh)).filter((t) => !t.resolved).map((t) => ({ id: t.id, comment: t.comment, path: t.path, author: t.author, can_resolve: t.canResolve }));
+  return (pr.reviewThreads?.nodes ?? []).flatMap((t) => {
+    const first = t.comments?.nodes[0];
+    const comment = first ? reviewCommentId(first) : null;
+    return t.isResolved || comment === null ? [] : [{ id: t.id, comment, path: t.path ?? "", author: first?.author?.login ?? "", can_resolve: t.viewerCanResolve !== false }];
+  });
+}
+
+const BranchRef = z.looseObject({
+  repository: z.looseObject({
+    id: z.string().optional(),
+    ref: z
+      .looseObject({
+        target: z.looseObject({ oid: z.string() }),
+        associatedPullRequests: z.looseObject({ nodes: z.array(z.looseObject({ number: z.number(), url: z.string(), body: z.string(), baseRepository: z.looseObject({ nameWithOwner: z.string() }) })) }),
+        closed: z.looseObject({ nodes: z.array(z.looseObject({ headRefOid: z.string(), baseRepository: z.looseObject({ nameWithOwner: z.string() }).nullable() })) }).optional(),
+      })
+      .nullable(),
+  }).nullable(),
+});
+/** A branch's tip and its first open PR into any repository of the fork network; undefined when the branch doesn't exist. */
+async function branchRef(gh: GitHub, owner: string, name: string, branch: string) {
+  const d = BranchRef.parse(await gh.graphql("branch_prs", { owner, name, ref: `refs/heads/${branch}` }));
+  if (!d.repository) throw new Refused(`${owner}/${name} not found`);
+  return d.repository.ref ? { ...d.repository.ref, repoId: d.repository.id } : undefined;
+}
+
+const Parent = z.looseObject({
+  repository: z.looseObject({
+    nameWithOwner: z.string(),
+    ref: z.looseObject({ target: z.looseObject({ oid: z.string() }), associatedPullRequests: z.looseObject({ nodes: z.array(z.looseObject({ number: z.number(), state: z.string(), baseRefName: z.string(), headRefOid: z.string(), baseRepository: z.looseObject({ nameWithOwner: z.string() }).nullable() })) }) }).nullable(),
+  }).nullable(),
+});
+
+/** How an open PR merges (merge-rule.ts `Path`): its base branch's merge queue, or, on another branch, the PR it is stacked on. */
+async function pathOf(gh: GitHub, owner: string, name: string, s: MergeState): Promise<Path> {
+  const pr = s.repository?.pullRequest;
+  const def = s.repository?.defaultBranchRef?.name;
+  if (!pr || pr.state !== "OPEN" || !def) return { queue: false };
+  if (pr.baseRefName !== def) {
+    const r = Parent.parse(await gh.graphql("pr_parent", { owner, name, ref: `refs/heads/${pr.baseRefName}` })).repository;
+    // Only this repository's PRs from the base branch: a number elsewhere in the fork network is someone else's PR.
+    const here = (r?.ref?.associatedPullRequests.nodes ?? []).filter((p) => p.baseRepository?.nameWithOwner.toLowerCase() === r?.nameWithOwner.toLowerCase());
+    const open = here.find((p) => p.state === "OPEN");
+    // Only a parent merged into the default branch at the base branch's tip moves the child: a branch moved or reused since
+    // that merge holds work the default branch doesn't have.
+    const merged = here.find((p) => p.state === "MERGED" && p.baseRefName === def && p.headRefOid === r?.ref?.target.oid);
+    return { queue: false, parent: open ? { kind: "open", number: open.number } : merged ? { kind: "merged", number: merged.number } : { kind: "none" } };
+  }
+  return { queue: !!s.repository?.mergeQueue };
+}
+
+/** Whether an open PR uses `branch` as its base in this repo: deleting it would close the PRs stacked on it. (One from it,
+ *  into any repository of the fork network, is `branchRef`'s.) */
+async function baseInUse(gh: GitHub, owner: string, name: string, branch: string): Promise<boolean> {
+  return z.array(z.unknown()).parse(await gh.get(`/repos/${owner}/${name}/pulls`, { state: "open", per_page: 1, base: branch })).length > 0;
+}
+
+const NoteRow = z.looseObject({ body: z.string().nullish(), created_at: z.string(), user: z.looseObject({ login: z.string() }).nullish(), performed_via_github_app: z.looseObject({ id: z.number() }).nullish() });
+const NOTE_PAGES = 10;
+/** Whether this connection posted a note opening with `<!-- marker -->` on the PR between `since` and `by`: as its sign-in, or as the App when the read went as it. */
+async function remindedBetween(gh: GitHub, owner: string, name: string, n: number, r: { marker: string; since: string; by: string }): Promise<boolean> {
+  const mark = `<!-- ${r.marker} -->`;
+  const [from, to] = [Date.parse(r.since), Date.parse(r.by)];
+  let me: string | undefined;
+  for (let page = 1; page <= NOTE_PAGES; page++) {
+    const path = `/repos/${owner}/${name}/issues/${n}/comments`;
+    const got = await gh.raw(path, { since: r.since, per_page: 100, page });
+    if (got.status >= 300) throw new HttpError(got.status, `GitHub ${got.status} for GET ${path}: ${errorDetail(parse(got.body))}`);
+    const rows = z.array(NoteRow).parse(parse(got.body));
+    for (const c of rows.filter((x) => (x.body ?? "").startsWith(mark) && Date.parse(x.created_at) >= from && Date.parse(x.created_at) <= to)) {
+      if (got.app !== undefined && String(c.performed_via_github_app?.id ?? "") === got.app) return true;
+      me ??= z.looseObject({ login: z.string() }).parse(await gh.get("/user")).login.toLowerCase();
+      if (c.user?.login.toLowerCase() === me) return true;
+    }
+    if (rows.length < 100) return false;
+  }
+  return false;
+}
+
+const QuietPull = z.looseObject({ state: z.string(), user: z.looseObject({ login: z.string() }).nullish(), head: z.looseObject({ sha: z.string() }) });
+const AuthorComment = z.array(z.looseObject({ user: z.looseObject({ login: z.string() }).nullish(), created_at: z.string() }));
+/** Refused unless the PR is still open at `head` and its author wrote no comment after `since`. */
+async function stillQuiet(gh: GitHub, owner: string, name: string, n: number, head: string, since: string): Promise<void> {
+  const pr = QuietPull.parse(await gh.get(`/repos/${owner}/${name}/pulls/${n}`));
+  if (pr.state !== "open") throw new Refused(`${owner}/${name}#${n} is ${pr.state}: nothing to close`);
+  if (pr.head.sha !== head) throw new Refused(`${owner}/${name}#${n} has new commits since the close was decided: it stays open`);
+  const author = (pr.user?.login ?? "").toLowerCase();
+  const at = Date.parse(since);
+  for (let page = 1; page <= 10; page++) {
+    const got = AuthorComment.parse(await gh.get(`/repos/${owner}/${name}/issues/${n}/comments`, { since, per_page: 100, page }));
+    if (got.some((c) => c.user?.login.toLowerCase() === author && Date.parse(c.created_at) > at)) throw new Refused(`${owner}/${name}#${n}'s author wrote since the close was decided: it stays open`);
+    if (got.length < 100) break;
+    if (page === 10) throw new Refused(`${owner}/${name}#${n} has too many comments to check: it stays open`);
+  }
+  // A reply on a review thread is the author's activity too.
+  for (let page = 1; page <= 10; page++) {
+    const got = AuthorComment.parse(await gh.get(`/repos/${owner}/${name}/pulls/${n}/comments`, { since, per_page: 100, page }));
+    if (got.some((c) => c.user?.login.toLowerCase() === author && Date.parse(c.created_at) > at)) throw new Refused(`${owner}/${name}#${n}'s author replied on a review thread since the close was decided: it stays open`);
+    if (got.length < 100) return;
+  }
+  throw new Refused(`${owner}/${name}#${n} has too many review comments to check: it stays open`);
+}
+
+async function defaultBranch(gh: GitHub, owner: string, name: string): Promise<string> {
+  return (await gh.get<{ default_branch: string }>(`/repos/${owner}/${name}`)).default_branch;
+}
+
+/** The product repo's public text (a PR's title and description) is scrubbed of owner data, as issues and comments there are. */
+async function cleanText<T extends { title?: string | undefined; body?: string | undefined }>(ctx: HostApi, repo: string, a: T): Promise<T> {
+  const p = await publicTerms(ctx);
+  if (p.repo !== repo.toLowerCase()) return a;
+  return { ...a, ...(a.title === undefined ? {} : { title: publicText(a.title, p.terms, "pull request title") }), ...(a.body === undefined ? {} : { body: publicText(a.body, p.terms, "pull request") }) };
+}
+async function checkText(ctx: HostApi, repo: string, a: { title?: string | undefined; body?: string | undefined }): Promise<void> {
+  const p = await publicTerms(ctx);
+  if (p.repo !== repo.toLowerCase()) return;
+  if (a.body !== undefined) signedClean(a.body, p.terms, "pull request");
+  if (a.title !== undefined && publicText(a.title, p.terms, "pull request title") !== a.title) throw new Refused("the pull request title carries owner data: it was not sent");
+}
+
+const openInput = z.object({
+  repo: repoArg,
+  head: branchArg.describe("The branch the PR publishes, in the same repository: agent/<task number>/<topic>"),
+  base: branchArg.optional().describe("The branch it merges into; the repository's default branch when left out"),
+  title: z.string().min(1).max(256),
+  // Under GitHub's 65,536 with room for the open's mark and the signature, which the plan's parse counts.
+  body: z.string().min(1).max(65_000),
+  draft: z.boolean().optional(),
+});
+const updateInput = z.object({
+  repo: repoArg,
+  number,
+  title: z.string().min(1).max(256).optional(),
+  body: z.string().min(1).max(60_000).optional().describe("The PR's whole new description: it replaces the old one"),
+  base: branchArg.optional(),
+  if_title: z.string().max(1024).optional().describe("The title the change was decided on: nothing is sent once the PR's title differs"),
+});
+const mergeInput = z.object({
+  repo: repoArg,
+  number,
+  head: z.string().regex(SHA).describe("The head commit the merge is for (40 hex): it merges only while the PR is still at it"),
+  method: z.enum(["squash", "merge", "rebase"]).optional().describe("Set by the code host from what the repository allows"),
+  mark: z.string().regex(MARK).optional().describe("Set by the code host"),
+  pr_id: z.string().min(1).max(100).optional().describe("Set by the code host when the branch's merge queue is the way in"),
+  ask: z.string().min(1).max(100).optional().describe("A module's own name for this ask (its event position): its merge's mark is its own"),
+  stack: z.literal("merge_queue").optional().describe("Ask again after GitHub refused the queue entry because the PR is part of a stack: it goes in through GitHub's async merge API, as the owner's sign-in"),
+});
+const closeInput = z.object({
+  repo: repoArg,
+  number,
+  head: z.string().regex(SHA).optional().describe("The head the close was decided at: nothing is closed once the PR moved past it (a module's own close names it)"),
+  quiet_since: z.string().datetime({ offset: true }).optional().describe("The author's last activity the close was decided on: nothing is closed once they commented since (a module's own close names it)"),
+  reminded: z
+    .object({ marker: z.string().regex(/^aidenhq-[a-z][a-z-]{0,40}$/), by: z.string().datetime({ offset: true }) })
+    .optional()
+    .describe("The reminder the close follows: this connection's own note opening with the marker, posted after `quiet_since` and at or before `by` (a module's own close names it)"),
+});
+const retargetInput = z.object({ repo: repoArg, number, base: branchArg.optional().describe("Set by the code host: the repository's default branch") });
+const commentsArg = z.object({
+  since: z.string().datetime({ offset: true }).describe("Count conversation comments written after this time (when the PR was handed over)"),
+  author: z.string().max(100).optional().describe("A login whose own conversation comments are not counted (the PR's author)"),
+  ignore: z.array(z.string().max(100)).max(50).optional().describe("Logins whose comments neither ask nor answer"),
+});
+const branchInput = z.object({
+  repo: repoArg,
+  branch: branchArg,
+  tip: z.string().regex(SHA).optional().describe("The commit the branch must still be at (branch_sweep's `tip`): it is deleted only from there"),
+  ref: z.string().optional().describe("Set by the code host"),
+  repo_id: z.string().optional().describe("Set by the code host"),
+});
+// The compare-and-delete: GitHub deletes the ref only while it is still at `beforeOid`.
+// One ref, from scalar variables: the request can name no other ref than the one checked.
+const UPDATE_REFS = 'mutation($repo: ID!, $ref: GitRefname!, $before: GitObjectID!) { updateRefs(input: { repositoryId: $repo, refUpdates: [{ name: $ref, beforeOid: $before, afterOid: "0000000000000000000000000000000000000000" }] }) { clientMutationId } }';
+
+// Entering the merge queue at one head: GitHub refuses it once the PR moved past `expectedHeadOid`.
+const ENQUEUE = "mutation($pr: ID!, $head: GitObjectID!) { enqueuePullRequest(input: { pullRequestId: $pr, expectedHeadOid: $head }) { mergeQueueEntry { id } } }";
+
+const SWEEP_BYTES = 8_000;
+
+const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(\[bot\])?$/;
+const Permission = z.looseObject({ permission: z.string(), role_name: z.string().optional() });
+
+export const codehostReads: Record<string, Read> = {
+  repo_permission: read(
+    "What one GitHub login may do in a repository: `permission` (admin, write, read or none) and `member` (true for write access or more), from the repository's own collaborator record.",
+    z.object({ repo: repoArg, login: z.string().regex(LOGIN) }),
+    async (a, { gh }) => {
+      const { owner, name } = splitRepo(a.repo);
+      try {
+        const p = Permission.parse(await gh.get(`/repos/${owner}/${name}/collaborators/${encodeURIComponent(a.login)}/permission`));
+        return { permission: p.permission, role: p.role_name ?? null, member: p.permission === "admin" || p.permission === "write" };
+      } catch (err) {
+        // GitHub answers a login that is no collaborator with 404: no access, not an error.
+        if (err instanceof HttpError && err.status === 404) return { permission: "none", role: null, member: false };
+        throw err;
+      }
+    },
+  ),
+  branch_sweep: read(
+    "The branches of a repository the sweep may delete, a page at a time by name (ask again with `after: next` for the rest): each a closed or merged pull request's head branch still at that PR's head, in this repository, not the default branch, used by no open pull request, in a repository that deletes head branches on merge. Delete each with branch_delete at its `tip`.",
+    z.object({ repo: repoArg, after: z.string().max(255).optional().describe("The `next` of the previous page") }),
+    async (a, { gh }) => {
+      const { owner, name } = splitRepo(a.repo);
+      const all = sweepable(await sweepView(gh, owner, name))
+        .filter((b) => a.after === undefined || b.branch > a.after)
+        .sort((x, y) => (x.branch < y.branch ? -1 : x.branch > y.branch ? 1 : 0));
+      // As many as fit the reply budget, so the cursor is never cut off.
+      const page: typeof all = [];
+      let size = 0;
+      for (const b of all) {
+        size += JSON.stringify(b).length + 1;
+        if (size > SWEEP_BYTES) break;
+        page.push(b);
+      }
+      return { branches: page, ...(page.length < all.length ? { next: page.at(-1)?.branch } : {}) };
+    },
+  ),
+  pr_state: read(
+    "A pull request as the merge rule sees it: open, merged or closed, title, author, head commit and branch, draft, from a fork or not (its head repository, and whether maintainers may push to it), labels, whether a review is requested or changes are, whether a person with write access approved it (`approved`), its review threads still open (`open_threads`: id, `comment` for pr_resolve_thread, file, author, `can_resolve`), the task that opened it (`task`, null for a PR no task opened), GitHub's merge state, its checks by name (newest run each), code review's open important findings and risk tier (null when unknown), and `merge`: what pr_merge would do at its head now (merge, with `via` direct or the merge queue; wait, with `retarget` when the PR it was stacked on merged; fail or done; each with why). With `comments`, also `member_comments`: the members' review threads and conversation comments nobody has answered, and their ids.",
+    z.object({ repo: repoArg, number, comments: commentsArg.optional() }),
+    async (a, { gh, ctx }) => {
+      const { owner, name } = splitRepo(a.repo);
+      const state = await mergeStateOf(gh, owner, name, a.number);
+      const pr = state.repository?.pullRequest;
+      if (!pr) throw new Refused(`${owner}/${name}#${a.number} not found`);
+      const open = pr.state === "OPEN";
+      const seen = open ? await reviewOf(ctx, `${owner}/${name}`, a.number, pr.headRefOid) : { review: "unchecked" as const, findings: null, tier: null };
+      const path = open ? await pathOf(gh, owner, name, state) : { queue: false };
+      const comments = a.comments ? await openMemberComments(gh, ctx, owner, name, a.number, a.comments) : undefined;
+      // The review threads still open (a repo may require them resolved to merge): each with the comment github_pr_thread_resolve names.
+      const open_threads = open ? await openThreads(gh, owner, name, a.number, pr) : [];
+      const decided = decide(state, pr.headRefOid, Date.now(), seen.review, path);
+      // The task that opened it (the code host's own record, written only once GitHub confirmed the open): null for any other PR.
+      const opened = (await ctx.db.query("select task_id::text as task from pr_tasks where repo = $1 and number = $2", [`${owner}/${name}`.toLowerCase(), a.number])).rows[0];
+      return {
+        untrusted: UNTRUSTED,
+        task: typeof opened?.task === "string" ? opened.task : null,
+        state: pr.state,
+        head: pr.headRefOid,
+        head_ref: pr.headRefName ?? null,
+        base_ref: pr.baseRefName,
+        title: pr.title ?? null,
+        author: pr.author?.login ?? null,
+        draft: pr.isDraft ?? false,
+        fork: pr.isCrossRepository ?? false,
+        head_repo: pr.headRepository?.nameWithOwner ?? null,
+        can_modify: pr.maintainerCanModify ?? false,
+        labels: (pr.labels?.nodes ?? []).map((l) => l.name),
+        merge_state: pr.mergeStateStatus ?? null,
+        review_requested: (pr.reviewRequests?.totalCount ?? 0) > 0,
+        // A writer's latest opinionated review is an approval (the reviews GitHub counts, bots and readers apart).
+        approved: (pr.latestOpinionatedReviews?.nodes ?? []).some((r) => r.state === "APPROVED"),
+        open_threads,
+        changes_requested: pr.reviewDecision === "CHANGES_REQUESTED" || (pr.latestOpinionatedReviews?.nodes ?? []).some((r) => r.state === "CHANGES_REQUESTED"),
+        checks: checksOf(pr),
+        open_findings: seen.findings,
+        tier: seen.tier,
+        ...(comments ? { member_comments: comments.length, open_comments: comments.slice(0, 50) } : {}),
+        merge: decided,
+      };
+    },
+  ),
+};
+
+export const codehostWrites: Record<string, Write> = {
+  pr_open: write(
+    "Open a pull request, signed by you, from a branch of the same repository (agent/<task number>/<topic>, already pushed with code.push) into its default branch, or `base`. Returns GitHub's PR (number, html_url). Once GitHub confirms it, this task is the PR's owner, so later pushes onto the branch land.",
+    openInput,
+    async (a, { ctx }) => {
+      const { owner, name } = splitRepo(a.repo);
+      await checkText(ctx, `${owner}/${name}`, a);
+      return { requests: [request("POST", `/repos/${owner}/${name}/pulls`, { title: a.title, head: a.head, base: a.base, body: a.body, ...(a.draft === undefined ? {} : { draft: a.draft }) })] };
+    },
+    async (a, { gh, ctx }, recheck) => {
+      const { owner, name } = splitRepo(a.repo);
+      const repo = `${owner}/${name}`;
+      // Right before sending, only what can change while it waited: the repo's scope (the branch, base and signed text
+      // were settled at intent, and the sender may be a chat's self-task, not the task whose namespace it is).
+      await publishable(ctx, repo, recheck ? undefined : a.head);
+      const base = a.base ?? (await defaultBranch(gh, owner, name));
+      if (base === a.head) throw new Refused(`\`${a.head}\` is the PR's own base: publish a branch and open the PR from it`);
+      // The task owns the branch's PR only if it opens the first: an open one, into any repository of the fork network,
+      // is someone's to verify, never this task's.
+      const open = (await branchRef(gh, owner, name, a.head))?.associatedPullRequests.nodes[0];
+      if (open) throw new Refused(`#${open.number} (${open.baseRepository.nameWithOwner}) is already open from \`${a.head}\`: push to it, or open from a new branch`);
+      if (recheck) return a;
+      // The open's own mark, in a comment GitHub doesn't render: how a lost answer is proved this write's PR.
+      const clean = await cleanText(ctx, repo, a);
+      return { ...clean, body: `${clean.body}\n\n<!-- ${openMark(ctx.call.ref?.task ?? "module", repo, { head: a.head, base, title: clean.title })} -->`, repo, base };
+    },
+  ),
+  pr_update: write(
+    "Change the title, description (signed by you) or base branch of a pull request this task opened.",
+    updateInput,
+    async (a, { ctx }) => {
+      const { owner, name } = splitRepo(a.repo);
+      if (a.title === undefined && a.body === undefined && a.base === undefined) throw new Refused("give a title, body or base to change");
+      await checkText(ctx, `${owner}/${name}`, a);
+      return { requests: [request("PATCH", `/repos/${owner}/${name}/pulls/${a.number}`, { ...(a.title === undefined ? {} : { title: a.title }), ...(a.body === undefined ? {} : { body: a.body }), ...(a.base === undefined ? {} : { base: a.base }) })] };
+    },
+    async (a, { gh, ctx }, recheck) => {
+      const { owner, name } = splitRepo(a.repo);
+      const repo = `${owner}/${name}`;
+      await publishable(ctx, repo);
+      // A change decided on the PR's title (a module's own title fix) waits on nobody's edit: once a person changed it, it stays.
+      if (a.if_title !== undefined) {
+        const now = z.looseObject({ title: z.string() }).parse(await gh.get(`/repos/${owner}/${name}/pulls/${a.number}`)).title;
+        if (now !== a.if_title) throw new Refused(`${repo}#${a.number}'s title changed since this edit was decided: nothing was sent`);
+      }
+      // Right before sending the scope and the title are asked again: ownership and text were settled at intent.
+      if (recheck) return a;
+      // A task changes only a PR it opened (recorded when GitHub confirmed it), never someone else's.
+      const task = ctx.call.ref?.task;
+      if (task) {
+        const { rows } = await ctx.db.query("select 1 from pr_tasks where repo = $1 and number = $2 and task_id::text = $3", [repo.toLowerCase(), a.number, task]);
+        if (!rows.length) throw new Refused(`${repo}#${a.number} isn't a pull request this task opened: comment on it instead`);
+      }
+      return { ...(await cleanText(ctx, repo, a)), repo };
+    },
+  ),
+  pr_merge: write(
+    "Merge a pull request at the head you name, once it is ready: open on the default branch, still at that head, every check on the head green, code review's verdict passing it, and GitHub able to merge it. On a branch whose rules require the merge queue, it enters the queue at that head instead (GitHub merges it once the queue's checks pass). If it isn't ready the call is refused with why (`wait: …` comes right by itself, so ask again later; `fail: …` needs a fix). Nothing here updates, rebases or re-runs a PR.",
+    mergeInput,
+    async (a) => {
+      const { owner, name } = splitRepo(a.repo);
+      // The queue is entered through GitHub's `enqueuePullRequest`, bound to the head (`expectedHeadOid`); its commit is the
+      // queue's, so it carries no mark. GitHub refuses an App on its async merge API, and GraphQL goes as the owner's sign-in.
+      if (a.pr_id) return { requests: [request("POST", "/graphql", { query: ENQUEUE, variables: { pr: a.pr_id, head: a.head } })] };
+      // A PR GitHub counts part of a stack is queued only through its async merge API (`merge_action: merge_queue`, bound to the head,
+      // no bypass). The App is refused there, so that route is not one of the App's (manifest `app.routes`): the owner's sign-in sends it.
+      // A 202 is GitHub accepting the request, not a merge: the PR's own state says when it is in the queue.
+      if (a.stack && a.method && !a.mark) return { requests: [request("PUT", `/repos/${owner}/${name}/pulls/${a.number}/merge-async`, { sha: a.head, merge_action: a.stack })] };
+      if (!a.method || !a.mark) throw new Refused("the merge was not checked: ask for it again");
+      return { requests: [request("PUT", `/repos/${owner}/${name}/pulls/${a.number}/merge`, { sha: a.head, merge_method: a.method, commit_message: a.mark })] };
+    },
+    async (a, { gh, ctx }, recheck) => {
+      const { owner, name } = splitRepo(a.repo);
+      await publishable(ctx, `${owner}/${name}`);
+      const state = await mergeStateOf(gh, owner, name, a.number);
+      const path = await pathOf(gh, owner, name, state);
+      // GitHub's side first: a PR that can't merge anyway says why without asking code review.
+      const pre = decide(state, a.head, Date.now(), "unchecked", path);
+      const d = pre.do === "wait" && pre.why === UNCHECKED ? decide(state, a.head, Date.now(), (await reviewOf(ctx, `${owner}/${name}`, a.number, a.head)).review, path) : pre;
+      if (d.do !== "merge") throw new Refused(`${d.do === "done" ? "done" : d.do}: ${owner}/${name}#${a.number} ${d.why}`);
+      const { mark: kept, pr_id: _id, ...rest } = a;
+      // A stack ask is for entering the queue: a branch whose queue rule went away since is not a reason to merge directly.
+      if (a.stack && d.via !== "queue") throw new Refused(`${owner}/${name}#${a.number} no longer goes through a merge queue: nothing was queued`);
+      if (d.via === "queue") {
+        // Once in, the PR's own state says so (`isInMergeQueue`), so it is never asked again while queued.
+        const id = state.repository?.pullRequest?.id;
+        if (!id) throw new Refused(`${owner}/${name}#${a.number}'s id could not be read: nothing was queued`);
+        return { ...rest, repo: `${owner}/${name}`, method: d.method, ...(a.stack ? {} : { pr_id: id }) };
+      }
+      // The mark is how a lost answer is proved this task's merge, never another actor's. The recheck before sending keeps
+      // the decided mark, whoever sends it (a chat's self-task resuming the owner's decision).
+      // A module's own merge has no task: its `ask` makes each write's mark its own (a retry at the same head is another
+      // write, never proved by this one's merge) and the same on a replay of that write.
+      if (!ctx.call.ref?.task && !a.ask) throw new Refused("a module's own merge names its ask (its event position), so its mark is its own");
+      const mark = recheck && kept ? kept : markOf(ctx.call.ref?.task ?? `module:${a.ask}`, `${owner}/${name}`, a.number, a.head);
+      return { ...rest, repo: `${owner}/${name}`, method: d.method, mark };
+    },
+  ),
+  pr_retarget: write(
+    "Move a stacked pull request onto the repository's default branch once the pull request it stood on merged there (pr_state's `merge.retarget`). Its head stays; bring the default branch into it before it merges.",
+    retargetInput,
+    async (a) => {
+      const { owner, name } = splitRepo(a.repo);
+      if (!a.base) throw new Refused("the retarget was not checked: ask for it again");
+      return { requests: [request("PATCH", `/repos/${owner}/${name}/pulls/${a.number}`, { base: a.base })] };
+    },
+    async (a, { gh, ctx }) => {
+      const { owner, name } = splitRepo(a.repo);
+      await publishable(ctx, `${owner}/${name}`);
+      const state = await mergeStateOf(gh, owner, name, a.number);
+      const pr = state.repository?.pullRequest;
+      if (!pr) throw new Refused(`${owner}/${name}#${a.number} not found`);
+      if (pr.baseRefName === state.repository?.defaultBranchRef?.name) throw new Refused(`${owner}/${name}#${a.number} has nothing to retarget: it is on the default branch`);
+      // Asked at intent and again right before sending: only a PR whose parent merged into the default branch moves.
+      const d = decide(state, pr.headRefOid, Date.now(), "unchecked", await pathOf(gh, owner, name, state));
+      if (d.do !== "wait" || !d.retarget) throw new Refused(`${owner}/${name}#${a.number} has nothing to retarget: ${d.do === "merge" ? "it is on the default branch" : d.why}`);
+      return { ...a, repo: `${owner}/${name}`, base: d.retarget };
+    },
+  ),
+  pr_resolve_thread: write(
+    "Resolve a pull request's review thread by its root comment (pr_state's `open_threads`): a repo may require resolved threads to merge. Reversible, no text; refused where the token can't resolve it.",
+    z.object({ repo: repoArg, number, comment: z.number().int().min(1) }),
+    async (a, { gh }) => {
+      const { owner, name } = splitRepo(a.repo);
+      const thread = (await threads({ owner, repo: name, number: a.number }, gh)).find((t) => t.comment === a.comment);
+      if (!thread) throw new Refused(`no review thread with the root comment ${a.comment} on ${owner}/${name}#${a.number}`);
+      if (thread.resolved) throw new Refused(`the thread of comment ${a.comment} is already resolved`);
+      if (!thread.canResolve) throw new Refused(`the thread of comment ${a.comment} is one this token can't resolve: a person resolves it`);
+      return { requests: [request("POST", "/graphql", { query: MUTATIONS.resolve, variables: { thread: thread.id } })] };
+    },
+  ),
+  pr_close: write(
+    "Close a pull request without merging it. Its branch stays.",
+    closeInput,
+    async (a) => {
+      const { owner, name } = splitRepo(a.repo);
+      return { requests: [request("PATCH", `/repos/${owner}/${name}/pulls/${a.number}`, { state: "closed" })] };
+    },
+    async (a, { gh, ctx }) => {
+      const { owner, name } = splitRepo(a.repo);
+      await publishable(ctx, `${owner}/${name}`);
+      // A module's own close (a quiet PR's) has no task to answer for it: it is bound to the head and the author's quiet
+      // spell it was decided on, checked at intent and again right before sending.
+      if (!ctx.call.ref?.task && (!a.head || !a.quiet_since || !a.reminded)) throw new Refused("a module's own close names the head, the author's last activity and the reminder it was decided on");
+      if (a.reminded && !a.quiet_since) throw new Refused("a close bound to a reminder names the author's last activity (quiet_since) it follows");
+      if (a.reminded && a.quiet_since && !(await remindedBetween(gh, owner, name, a.number, { ...a.reminded, since: a.quiet_since })))
+        throw new Refused(`${owner}/${name}#${a.number} has no reminder of ours posted since the author's last activity and old enough: it stays open`);
+      if (a.head && a.quiet_since) await stillQuiet(gh, owner, name, a.number, a.head, a.quiet_since);
+      return { ...a, repo: `${owner}/${name}` };
+    },
+  ),
+  branch_delete: write(
+    "Delete a branch of a repository whose pull request merged or closed at its tip, never its default branch, at the tip you name (branch_sweep's `tip`; the branch's current tip when left out): GitHub deletes it only while it is still there, so a later push keeps it. Do it once its PR merged or closed.",
+    branchInput,
+    async (a) => {
+      if (!a.tip || !a.ref || !a.repo_id) throw new Refused("the deletion was not checked: ask for it again");
+      return { requests: [request("POST", "/graphql", { query: UPDATE_REFS, variables: { repo: a.repo_id, ref: a.ref, before: a.tip } })] };
+    },
+    async (a, { gh, ctx }) => {
+      const { owner, name } = splitRepo(a.repo);
+      await publishable(ctx, `${owner}/${name}`);
+      if ((await defaultBranch(gh, owner, name)) === a.branch) throw new Refused(`\`${a.branch}\` is ${owner}/${name}'s default branch: it is never deleted`);
+      const ref = await branchRef(gh, owner, name, a.branch);
+      if (!ref?.repoId) throw new Refused(`${owner}/${name} has no branch \`${a.branch}\``);
+      // Bound to the tip it was decided on: a branch that moved (new work on it) is not deleted.
+      const tip = a.tip ?? ref.target.oid;
+      if (ref.target.oid !== tip) throw new Refused(`\`${a.branch}\` is at \`${ref.target.oid.slice(0, 12)}\`, not \`${tip.slice(0, 12)}\`: it moved, so it is not deleted`);
+      // Only a closed or merged PR's head of this repository: its commits stay at refs/pull/<n>/head, so nothing is lost.
+      const repoName = `${owner}/${name}`.toLowerCase();
+      if (!(ref.closed?.nodes ?? []).some((p) => p.headRefOid === tip && p.baseRepository?.nameWithOwner.toLowerCase() === repoName)) throw new Refused(`\`${a.branch}\` at \`${tip.slice(0, 12)}\` is no closed or merged pull request's head here: its commits would be lost, so it is not deleted`);
+      const from = ref.associatedPullRequests.nodes[0];
+      if (from) throw new Refused(`#${from.number} (${from.baseRepository.nameWithOwner}) is open from \`${a.branch}\`: it is not deleted`);
+      if (await baseInUse(gh, owner, name, a.branch)) throw new Refused(`an open pull request is based on \`${a.branch}\`: it is not deleted`);
+      return { ...a, repo: `${owner}/${name}`, tip, ref: `refs/heads/${a.branch}`, repo_id: ref.repoId };
+    },
+  ),
+};
+
+const PullState = z.looseObject({ state: z.string(), merged: z.boolean(), merge_commit_sha: z.string().nullish(), head: z.looseObject({ sha: z.string() }) });
+const Commit = z.looseObject({ sha: z.string(), commit: z.looseObject({ message: z.string() }) });
+export type Proof = { state: "delivered"; result: unknown } | { state: "failed" | "unknown" };
+
+/**
+ * What a write whose answer was lost did (`hook:status`).
+ * - An open: the PR open from its branch into its repository whose body carries this write's own mark.
+ * - A merge: the PR merged at its head with this write's own mark in its merge commit.
+ * Anything else (not there yet, merged by anyone else, a commit that can't be read) is unknown.
+ */
+export async function proveWrite(tool: string, args: unknown, c: Ctx): Promise<Proof> {
+  if (tool === "pr_open") {
+    const a = Opened.safeParse(args);
+    // The mark appended last is this write's, whatever an earlier description copied in carries.
+    const mark = [...(a.data?.body.matchAll(OPEN_MARK) ?? [])].at(-1)?.[1];
+    if (!a.success || !mark) return { state: "unknown" };
+    const { owner, name } = splitRepo(a.data.repo);
+    const pr = (await branchRef(c.gh, owner, name, a.data.head))?.associatedPullRequests.nodes[0];
+    const ours = pr && pr.baseRepository.nameWithOwner.toLowerCase() === `${owner}/${name}`.toLowerCase() && pr.body.includes(mark);
+    return ours ? { state: "delivered", result: { number: pr.number, html_url: pr.url } } : { state: "unknown" };
+  }
+  if (tool !== "pr_merge") return { state: "unknown" };
+  const a = mergeInput.safeParse(args);
+  if (!a.success || !a.data.mark) return { state: "unknown" };
+  const { owner, name } = splitRepo(a.data.repo);
+  const pr = PullState.parse(await c.gh.get(`/repos/${owner}/${name}/pulls/${a.data.number}`));
+  // Unmerged proves nothing: the merge may still be landing.
+  if (!pr.merged || !pr.merge_commit_sha || pr.head.sha !== a.data.head) return { state: "unknown" };
+  let commit: z.infer<typeof Commit>;
+  try {
+    commit = Commit.parse(await c.gh.get(`/repos/${owner}/${name}/commits/${pr.merge_commit_sha}`));
+  } catch (e) {
+    if (e instanceof HttpError) return { state: "unknown" };
+    throw e;
+  }
+  const ours = commit.commit.message.split("\n").some((line) => line.trim() === a.data.mark);
+  if (!ours) return { state: "unknown" };
+  // Proved here, so the delivered hook never runs for it: the merge is said now, under the same id.
+  const result = { merged: true, sha: commit.sha };
+  // Saying it can't unprove it: a failed announcement leaves the merge to the feed's next poll.
+  await announce(tool, args, result, c.ctx).catch((e: unknown) => console.error(`github: the proved merge of ${a.data.repo}#${a.data.number} was not announced: ${String(e)}`));
+  return { state: "delivered", result };
+}
+
+const Opened = z.object({ repo: z.string(), head: z.string(), body: z.string() });
+const Merged = z.looseObject({ sha: z.string(), merged: z.literal(true) });
+const Changed = z.object({ repo: z.string(), number: z.number().int(), head: z.string().optional(), base: z.string().optional() });
+const PR_CHANGED = "codehost.pr_changed";
+
+/**
+ * The fleet's own PR changes, said at once (`codehost.pr_changed`), so a subscriber re-rounds without waiting for the change
+ * feed's next poll, which then announces the change in its own shape. Its own kind, so no feed subscriber reads a partial PR
+ * record as the PR's state. A queue entry is not a merge: nothing is said until GitHub merges it.
+ */
+async function announce(tool: string, args: unknown, result: unknown, ctx: HostApi): Promise<void> {
+  const a = Changed.safeParse(args);
+  if (!a.success) return;
+  const repo = a.data.repo.toLowerCase();
+  const n = a.data.number;
+  const merge = tool === "pr_merge" ? Merged.safeParse(result) : undefined;
+  const change =
+    merge?.success ? { change: "merged", head: a.data.head, merge_sha: merge.data.sha, key: merge.data.sha }
+    : tool === "pr_close" ? { change: "closed", key: ctx.call.effectKey ?? ctx.call.id }
+    : tool === "pr_retarget" ? { change: "retargeted", base_ref: a.data.base, key: ctx.call.effectKey ?? ctx.call.id }
+    : undefined;
+  if (!change) return;
+  const { key, ...data } = change;
+  // `parent`: the task that opened the PR, when one did, so its journey joins that task's.
+  const { rows } = await ctx.db.query("select task_id::text as task from pr_tasks where repo = $1 and number = $2", [repo, n]);
+  const parent = typeof rows[0]?.task === "string" ? rows[0].task : null;
+  const id = `${repo}#${n}:${data.change}:${key}`;
+  await ctx.events.append({ kind: PR_CHANGED, sourceId: id, body: { resource: repo, id, kind: PR_CHANGED, url: `https://github.com/${repo}/pull/${n}`, data: { number: n, subject: `pr:${repo}#${n}`, parent, ...data } } });
+}
+const Created = z.looseObject({ number: z.number().int().positive() });
+
+/** `hook:delivered`: a PR GitHub confirmed opening is recorded with its number and the task that opened it (the write's own,
+ *  never the attempt that happened to send it, such as a chat's self-task resuming an owner's decision). */
+export async function recordDelivered(tool: string, args: unknown, result: unknown, task: string | null, ctx: HostApi): Promise<void> {
+  await announce(tool, args, result, ctx);
+  if (tool !== "pr_open") return;
+  const a = Opened.safeParse(args);
+  const pr = Created.safeParse(result);
+  if (!a.success || !pr.success || !task) return;
+  await ctx.db.query("insert into pr_tasks (repo, number, branch, task_id) values ($1, $2, $3, $4) on conflict (repo, number) do nothing", [a.data.repo.toLowerCase(), pr.data.number, a.data.head, task]);
+}
+
+/**
+ * `codehost:facts`: a branch is this task's to push onto only while every open PR on it (`open`, as the kernel read them,
+ * each with the repository it targets) is one this task opened in this repository. Anything else is the kernel's floor.
+ */
+export async function publishFacts(input: unknown, ctx: HostApi): Promise<{ adopted?: true }> {
+  const q = z.object({ repo: z.string(), branch: z.string(), task: z.string(), open: z.array(z.object({ number: z.number().int(), repo: z.string() })) }).parse(input);
+  if (!q.open.length || q.open.some((p) => p.repo.toLowerCase() !== q.repo.toLowerCase())) return {};
+  const numbers = q.open.map((p) => p.number);
+  const { rows } = await ctx.db.query("select number from pr_tasks where repo = $1 and branch = $2 and task_id::text = $3 and number = any($4::int[])", [q.repo.toLowerCase(), q.branch, q.task, numbers]);
+  return rows.length === numbers.length ? { adopted: true } : {};
+}

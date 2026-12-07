@@ -1,0 +1,229 @@
+// The legacy store map (plan "Legacy store mapping"): what every table of every legacy SQLite store becomes. The census
+// diffs the stores it finds against this table, so a store or table this file does not name stops the cutover by name.
+// Kept as data; the importer's shells read it, `decide.ts` holds the mappings that branch.
+
+/**
+ * The one legacy release the importer reads (Decision 11): the product sha our instance runs at cutover (an install pinned by
+ * sha records no release name, so `name` is optional). The `core-*` candidate that cuts our instance over names it when it is
+ * cut (release-core's `legacy_sha`, baked into the image as AIDENHQ_LEGACY_SHA); an image cut without one refuses every import.
+ */
+export const LEGACY_RELEASE: { name?: string; sha: string } = { sha: /^[0-9a-f]{40}$/.test(process.env.AIDENHQ_LEGACY_SHA ?? "") ? (process.env.AIDENHQ_LEGACY_SHA ?? "") : "" };
+
+/**
+ * Legacy vault files the new core reads under a known name (legacy file → new vault name), copied by the tail stage. Only a
+ * secret whose new shape is the same raw value is here; every other legacy secret is listed by name and connected again.
+ */
+export const VAULT_NAMES: Record<string, string> = {
+  openrouter_key: "openrouter_key",
+  // The GitHub App legacy's admin page made into the github module's vault dir: the new core's mint reads it at the root.
+  "modules/github/github-app/app_id": "github-app/app_id",
+  "modules/github/github-app/key.pem": "github-app/key.pem",
+};
+
+/** Who carries a legacy table across: a core import stage, a module's `legacy_import` (Task 7), or nobody, with why. */
+export type Fate =
+  | { fate: "import"; into: Into }
+  | { fate: "module"; module: string }
+  | { fate: "dropped"; why: string }
+  | { fate: "retired"; why: string };
+export type Into =
+  | "identity"
+  | "tasks"
+  | "projects"
+  | "markers"
+  | "memory"
+  | "spend"
+  | "settings"
+  | "board"
+  | "events"
+  | "cursors"
+  | "routing"
+  | "obligations"
+  | "writes";
+
+const imp = (into: Into): Fate => ({ fate: "import", into });
+const mod = (module: string): Fate => ({ fate: "module", module });
+const drop = (why: string): Fate => ({ fate: "dropped", why });
+const HISTORY = drop("run history (spec 11.3)");
+const CACHE = drop("derived or cached state the new core rebuilds");
+const REMINTED = drop("credentials are re-minted by the new core");
+const allOf = (names: string[], f: Fate): Record<string, Fate> => Object.fromEntries(names.map((n) => [n, f]));
+
+/** Every SQLite store, by path under the legacy root, and the fate of each of its tables. */
+export const STORES: Record<string, Record<string, Fate>> = {
+  "data/kernel/kernel.db": {
+    ...allOf(
+      ["applies", "caps", "checks", "escalations", "filed", "job_migrations", "job_refusals", "job_untrusted", "jobtool_reviews", "jobtools", "pc_writes", "provenance", "provenance_intents", "provenance_ops", "provenance_windows", "reply_latency", "runs", "summon_sends", "swept", "task_facts_seen", "task_filers", "task_notices", "update_notices", "unblocking"],
+      HISTORY,
+    ),
+    ...allOf(
+      ["answer_claims", "board_routines", "channel_noticed", "channel_noticed_content", "chat_reopen", "cost_rollup", "cost_state", "dispatch_since", "kernel_once", "kernel_pids", "lane_owner_posts", "model_cooldown", "notify_brake", "ops_audit", "ops_pauses", "ops_state", "owner_lines", "project_backfilled", "project_pending", "wake_cursor", "wake_dispatchers", "wake_first", "wake_tasks"],
+      CACHE,
+    ),
+    ...allOf(["app_tokens", "channel_tokens", "ci_tokens"], REMINTED),
+    owner_secrets: drop("secrets move by the cutover verb's vault map (Task 9)"),
+    ...allOf(["connection_revisions", "connection_schemas", "connection_state", "connection_waits", "listed_connections"], drop("connections re-register from module manifests; credentials move by the vault map (Task 9)")),
+    ...allOf(["advisories", "advisory_notices"], drop("marketplace advisories are fetched again by the ported feature")),
+    routing_experiments: { fate: "retired", why: "the routing tuner is retired (2026-12-06)" },
+    channel_kv: drop("the old channel layer's own bookkeeping (offsets, last-seen markers); the new channels keep theirs"),
+    // A message still queued is owed to the owner: carried as an owner notice (importObligations).
+    channel_outbox: imp("obligations"),
+    team_routes: { fate: "retired", why: "routing reads load and continuity from the tasks themselves; the routing tuner that read it is retired (2026-12-06)" },
+    calls: imp("spend"),
+    spend_day: imp("spend"),
+    spend_task: imp("spend"),
+    project_repos: imp("projects"),
+    project_tasks: drop("a task's project is read from Paperclip"),
+    facts: imp("tasks"),
+    fleet_pauses: imp("settings"),
+    event_scopes: imp("cursors"),
+    ...allOf(["summons", "summon_lines"], imp("routing")),
+    summon_events: drop("which events a summons consumed: its claim carries the positions it holds"),
+    ...allOf(["records", "write_objects"], imp("writes")),
+    ...allOf(["wakes", "jobs", "wait_parks", "wait_holds", "owner_notify"], imp("obligations")),
+  },
+  "data/kernel/events.db": { events: imp("events"), meta: imp("events"), readers: imp("cursors"), ranges: drop("a reader redelivers from its acked position; a range only says how far a run had read"), dispatches: HISTORY, seen: CACHE },
+  "data/kernel/auth/auth.db": {
+    ...allOf(["user", "account", "twoFactor"], imp("identity")),
+    // No legacy session reaches the new core (Review Focus 8): the owner signs in once with the same password and TOTP.
+    ...allOf(["session", "handoff_session", "ui_session", "test_session", "test_account", "test_audit", "setup_token", "verification", "totp_spent"], drop("sessions and sign-in scratch are not carried; the owner signs in once")),
+    ...allOf(["oauthAccessToken", "oauthClient", "oauthClientAssertion", "oauthClientResource", "oauthConsent", "oauthRefreshToken", "oauthResource"], drop("MCP OAuth clients connect again to the new core's OAuth provider")),
+    ...allOf(["app_access_log", "app_defaults", "app_requests", "app_roles"], mod("apps-platform")),
+  },
+  "data/board/board.sqlite": {
+    ...allOf(["home_seen", "home_snoozes", "placements", "seen"], imp("board")),
+    // A settled chat carries as the chat's `settled_at` (tasks step); a settled task is a closed one already.
+    settled: imp("tasks"),
+    scheduled_moves: imp("obligations"),
+    views: { fate: "retired", why: "saved boards are dropped (2026-12-06)" },
+    ...allOf(["grades", "grade_resubmits"], mod("grading")),
+    ...allOf(["approval_batches", "approvals", "authored", "repeats", "stale_mentions"], CACHE),
+    // Of its keys only `organisation` (the chosen organisation, whose shared clients the vault holds) is carried, as the `organisation` setting.
+    meta: imp("settings"),
+  },
+  "data/modules/chat-lane/lane/lane.sqlite": { lane_owed: imp("obligations"), lane_wakes: imp("obligations"), lane_turns: HISTORY, kv: CACHE },
+  "data/modules/owner-channel/slack-live/lane.sqlite": { lane_owed: imp("obligations"), lane_wakes: imp("obligations"), lane_turns: HISTORY, lane_messages: HISTORY },
+  "data/modules/intake/intake/intake.db": {
+    // Core carries the open ones as task markers; Intake keeps its own copy of the table (its readers use it).
+    markers: mod("intake"),
+    ...allOf(["batches", "counts", "decisions", "effects", "meta", "outbox", "pending", "processed", "proposals", "replies", "rules"], mod("intake")),
+  },
+  // `kv` holds the notifier's bookkeeping and its unread digest entries: those are carried as notices (importObligations), the rest dropped.
+  "data/modules/owner-channel/notify/notify.sqlite": { told: HISTORY, kv: imp("obligations"), waiting: imp("obligations") },
+  "data/modules/dispatch/dispatch/dispatch.sqlite": allOf(["delivered", "escalated", "greeted", "seen", "stopped", "summarized", "turns"], mod("dispatch")),
+  // The Slack module's whole store: the owner's pairing is read by the core's own step (`pairings`) too, and the module
+  // carries the command DM it was made in.
+  "data/modules/slack/slack-live/slack-live.sqlite": allOf(["events", "kv", "notify_sent", "outbox", "pair_codes", "pair_events", "pair_owner", "pair_wrong", "thread", "urgent_dms"], mod("slack")),
+  "data/modules/owner-channel/slack-live/slack-live.sqlite": {
+    events: drop("the old Slack bot's inbound queue; its events were forwarded to the kernel's event log, which the cutover carries"),
+    kv: drop("the old bot's socket and offset bookkeeping; the new source starts its own"),
+    notify_sent: drop("a ledger of notices already sent per task; the core's notice queue keeps its own"),
+    thread: drop("maps a Slack message to the old chat's issue; the chat is the core's tasks now"),
+    urgent_dms: drop("when an urgent DM was last posted per thread, a rate guard that ages out"),
+  },
+  "data/modules/channel-telegram/telegram/telegram.sqlite": allOf(["events", "kv", "notify_sent", "pair_code", "thread", "urgent_dms"], mod("channel-telegram")),
+  "data/modules/telegram/telegram-live/telegram-live.sqlite": allOf(
+    ["agent_pending", "agent_sent", "backfill", "checkpoint", "ingested", "kv", "message_edits", "msg_root", "outbox", "send_log", "summoned_chats", "writes"],
+    mod("telegram"),
+  ),
+  "data/modules/whatsapp/whatsapp-live/whatsapp-live.sqlite": allOf(
+    ["agent_sent", "alias", "card_msg", "chat", "contact", "ingested", "kv", "message", "msg_thread", "outbox", "send_log", "summoned_chats", "writes"],
+    mod("whatsapp"),
+  ),
+  "data/modules/code-review/reviews/code-review.sqlite": allOf(
+    ["area_seen", "askers", "batches", "comments", "covered", "cursors", "cutoffs", "dispositions", "due", "findings", "judges", "prs", "replies", "reviews", "runs", "seen", "setups", "statuses"],
+    mod("code-review"),
+  ),
+  "data/modules/grading/grades/grades.sqlite": allOf(["grade_resubmits", "rubrics"], mod("grading")),
+  "data/modules/meetings/ops-mcp/state.sqlite": allOf(
+    ["_health", "drive_registrations", "external_tasks", "match_decisions", "meeting_sources", "meeting_targets", "meetings", "processing_runs", "routing_memory", "schema_version", "sources", "sync_cursors"],
+    mod("meetings"),
+  ),
+  // Devices are carried by the pairings step: `core.push_subscriptions` is the core's, a module cannot write it.
+  "data/modules/channel-push/push/push.sqlite": { device: imp("identity") },
+  "data/modules/warehouse/search/search.db": allOf(["search_dirty", "search_meta"], CACHE),
+  "data/modules/design/evidence/design.sqlite": allOf(["deploys", "issues", "runs"], mod("design")),
+  "data/modules/notion/notion-sync/notion-sync.sqlite": { outbox: mod("notion") },
+  "data/modules/linear/linear-sync/linear-sync.sqlite": { outbox: mod("linear") },
+  "data/apps-mcp/apps-mcp.sqlite": allOf(["builds", "deploys", "incidents", "ports", "previews", "running", "shots", "withheld"], mod("apps-platform")),
+  "data/modules/sessions/sessions/sessions.db": allOf(["meta", "watches"], { fate: "retired", why: "the Sessions module is retired (2026-12-06)" }),
+};
+
+/**
+ * Module state kept in a JSON file rather than a SQLite store (`state.json` of a legacy service), by path under the legacy
+ * root. A module that owns one declares it in `legacy_import.files` like a store.
+ */
+export const JSON_STATE: Record<string, Fate> = {
+  "data/modules/aria/aria/state.json": mod("aria"),
+  "data/modules/maintainer/maintainer/state.json": mod("maintainer"),
+  "data/modules/ship/ship/state.json": mod("ship"),
+  "data/modules/fleet-steward/steward/state.json": mod("fleet-steward"),
+  // Written by the stage-copy, never by legacy: the notes the owner edited by hand in the notes vault (core/src/cutover/copy.ts).
+  "data/modules/meetings/notes/state.json": mod("meetings"),
+};
+
+/**
+ * Whole stores no table-level row names: Paperclip's runtime homes (Paperclip is read from its dump, Decision 5), app
+ * volumes (the cutover verb copies them), Grafana's own database and the scanner's cache.
+ */
+export const STORE_PREFIXES: { prefix: string; fate: Fate }[] = [
+  { prefix: "data/paperclip/", fate: drop("Paperclip's runtime homes; Paperclip itself is read from its dump") },
+  // A kube install's app volumes: the cutover verb copies each into its app's new one (cutover/apps.ts). Any other store under
+  // `data/apps/` is unclassified, so the census stops on it by name.
+  { prefix: "data/apps/.volumes/", fate: drop("app volumes: the cutover verb copies each into its app's new volume") },
+  { prefix: "data/apps/.platform/", fate: drop("the platform's checkouts of each app's repository: the new core builds from the repository") },
+  { prefix: "data/modules/monitoring/", fate: mod("monitoring") },
+  { prefix: "data/modules/security/cache/", fate: drop("the vulnerability database is fetched again") },
+];
+
+/** Legacy record requester kinds (`records.requester.kind`); a kind not named here fails the census (Decision 6). */
+export const REQUESTER_KINDS = ["run", "module", "runner", "kernel", "app"] as const;
+
+/** Legacy event release values (`events.release`): `""` an original, `reoffer` a released copy (Task 5). */
+export const EVENT_RELEASES = ["", "reoffer"] as const;
+
+/** Legacy event-log reader names: a module subscriber (`module:<m>:<selector>`) or an event routine (`routine:<key>`). */
+export const READER = /^(?:module:(?<module>[a-z0-9-]+):.+|routine:(?<routine>[a-z0-9_-]+))$/;
+
+/** Schemas of the legacy warehouse and who carries them (Task 4): `src_*` and `src_meta` by the reconciliation, `app_*` with their data. */
+export const WAREHOUSE_SCHEMAS = /^(?:src_[a-z0-9_]+|app_[a-z0-9_]+)$/;
+export const WAREHOUSE_IGNORED = ["public"] as const;
+
+/**
+ * Legacy `connection.tool` names whose new manifests renamed them; a grant on a tool neither name finds is listed and
+ * dropped (Task 4, "imported grants never widen").
+ */
+export const TOOL_RENAMES: Record<string, string> = {};
+
+/**
+ * Modules whose legacy state the map names but whose `legacy_import` their port has not landed yet: the census reports each
+ * such store as a named stop and the import lists it instead of failing. The cutover does not run until every one is ported.
+ */
+export const OWED_BY_PORT: Record<string, string> = {
+};
+
+/** The text a census stop names a module's un-imported store by. */
+export const importStop = (module: string): string => `legacy_import:${module}${OWED_BY_PORT[module] ? `: owed by ${OWED_BY_PORT[module]}` : ""}`;
+
+/**
+ * The reasons a row-for-row import step (identity, agents, tasks, events, routing, readers, scopes, warehouse) may drop a
+ * legacy row. Each is a decision; verification fails any other, so a new reason is reviewed here first.
+ */
+export const DROP_REASONS: readonly string[] = ["archived company", "not carried", "backfill", "outside approved scope", "no_table"];
+
+/** The modules a legacy store's tables go to: per module the tables it owns, or `all` for a store a module owns whole. */
+export function moduleOwners(store: string): { module: string; tables: string[] | "all" }[] {
+  const tables = STORES[store];
+  if (tables) {
+    const by = new Map<string, string[]>();
+    for (const [table, fate] of Object.entries(tables)) if (fate.fate === "module") by.set(fate.module, [...(by.get(fate.module) ?? []), table]);
+    return [...by].map(([module, t]) => ({ module, tables: t }));
+  }
+  const json = JSON_STATE[store];
+  if (json) return json.fate === "module" ? [{ module: json.module, tables: "all" }] : [];
+  const whole = STORE_PREFIXES.find((p) => store.startsWith(p.prefix))?.fate;
+  return whole?.fate === "module" ? [{ module: whole.module, tables: "all" }] : [];
+}
+
+/** Whether a module's declared legacy files cover a store: the exact path, or a directory entry (`dir/`) for stores named by the install. */
+export const declares = (files: readonly string[] | undefined, store: string): boolean => (files ?? []).some((f) => f === store || (f.endsWith("/") && store.startsWith(f)));

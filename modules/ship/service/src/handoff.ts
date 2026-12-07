@@ -28,8 +28,11 @@ export type Kept = Adoption & {
   hold: (Adoption["hold"] & { at?: string }) | null;
   /** The logins ship assigned on a hold: a later trusted trigger unassigns exactly these. Assignees never stop ship. */
   assigned?: string[];
-  /** The report comment's id (edited in place), and the words it carries now (a same text is never written again). */
+  /** The latest report comment's id, how many report comments Ship has posted (the next one's sequence is one more), and the words of the last one (a same text is never posted again; every status change is a new comment). */
   report?: number;
+  posts?: number;
+  /** A report whose post failed: its sequence and words. The write may have landed, so that sequence is never used for other words; the same words retry it. */
+  pending?: { seq: number; text: string };
   said?: string;
   /** The head and facts of a report that failed to post or edit: the next pass at that head posts it again (the code host finds a comment a lost answer made). */
   reportStale?: { head: string; facts: import("./report.ts").Facts };
@@ -39,7 +42,13 @@ export type Kept = Adoption & {
   /** A quiet task that holds the adoption's records (a merge, a repair, a fork's review summary) while no Engineer task exists:
    * the kernel files a reviewed write only on a task. It wakes nobody. */
   holder?: string;
-  repair?: { head: string; record: string; woke?: boolean; retried?: boolean; /** The head this repair's outcome was read at, and whether the Engineer's push answered its wake (rounds.ts ciRegen). */ checked?: string; answered?: boolean };
+  repair?: { head: string; record: string; woke?: boolean; retried?: boolean; /** When the record was filed at this head: a record still unfinished after REPAIR_WAIT_MS holds the PR (rounds.ts). */ filedAt?: string; /** The head this repair's outcome was read at, and whether the Engineer's push answered its wake (rounds.ts ciRegen). */ checked?: string; answered?: boolean };
+  /** A conflict repair filing that returned no record (its answer was lost), or one whose record is not read yet: when it began at
+   * this head, so a filing that never turns into a record holds the PR after REPAIR_WAIT_MS rather than retrying silently (rounds.ts). */
+  repairFile?: { head: string; at: string };
+  /** The record of a repair held for making no progress: kept so a head its late push makes is still read against the repo's
+   * generated-file workflow (`generated.ci`), never taken for ordinary code (rounds.ts). */
+  repairDone?: Kept["repair"];
   /** A head ship's repair made that took the base side of generated paths the repo's CI regenerates (`generated.ci`), and when ship
    * saw it: it merges only once that workflow's newest run on it succeeded, and holds after 30 minutes without that. */
   ciRegen?: { head: string; at: string };
@@ -163,11 +172,14 @@ export async function intake(d: HandoffDeps, pr: PrView, task?: string, bump?: b
   return undefined;
 }
 
+/** A report's sequence: the failed post's own when the words are the same (it may have landed), else one past every sequence used or possibly used. */
+export const nextSeq = (a: Pick<Kept, "posts" | "pending">, text: string) => a.pending?.text === text ? a.pending.seq : Math.max(a.posts ?? 0, a.pending?.seq ?? 0) + 1;
+
 async function adopt(d: HandoffDeps, pr: PrView, was: Kept | undefined, trigger: Kept["trigger"], late = false): Promise<Kept> {
   const generation = (was?.generation ?? 0) + 1;
   for (const t of was ? tasksOf(was) : []) await closeTask(d, t, `${pr.url} was handed over again (generation ${generation}).`);
   if (was?.assigned?.length) await d.unassign(pr.repo, pr.number, was.assigned).catch((e) => d.log("unassign failed", { pr: pr.url, err: String((e as Error).message).slice(0, 200) }));
-  const a: Kept = { repo: pr.repo, number: pr.number, generation, trigger, owner: { kind: "member", login: trigger.actor }, hold: null, ...(pr.fork ? { fork: true as const } : {}), ...(was?.report ? { report: was.report } : {}), ...(was?.approve && !was.approve.why ? { approve: was.approve } : {}), did: [] };
+  const a: Kept = { repo: pr.repo, number: pr.number, generation, trigger, owner: { kind: "member", login: trigger.actor }, hold: null, ...(pr.fork ? { fork: true as const } : {}), ...(was?.report ? { report: was.report } : {}), ...(was?.posts ? { posts: was.posts } : {}), ...(was?.pending ? { pending: was.pending } : {}), ...(was?.report && was.said ? { said: was.said } : {}), ...(was?.approve && !was.approve.why ? { approve: was.approve } : {}), did: [] };
   if (late) {
     const held: Kept = { ...a, hold: { kind: "stopped", reason: HEAD_UNSEEN, at: new Date().toISOString() }, reportStale: { head: pr.head, facts: { kind: "hold", text: HEAD_UNSEEN } } };
     d.state.put(held);
@@ -185,14 +197,20 @@ async function adopt(d: HandoffDeps, pr: PrView, was: Kept | undefined, trigger:
 
 /** A member's hand-off is answered the moment it is adopted, with the PR's one report comment: nobody waits on a round to learn Ship saw it. A failed post is kept as a stale report for the next pass. */
 async function acknowledge(d: HandoffDeps, pr: PrView, a: Kept): Promise<Kept> {
+  if (a.report && a.said === ACK) return a;
   try {
-    const id = await d.comment(pr.repo, pr.number, renderReport(ACK), a.report);
-    const next: Kept = { ...a, report: id, said: ACK };
+    const seq = nextSeq(a, ACK);
+    // The sequence is kept before the post: a stop between the post and the save never lets other words take it.
+    const { said: _s, ...unsaid } = a;
+    d.state.put({ ...unsaid, pending: { seq, text: ACK } });
+    const id = await d.comment(pr.repo, pr.number, renderReport(ACK, seq), seq);
+    const { pending: _p, ...clean } = a;
+    const next: Kept = { ...clean, report: id, posts: seq, said: ACK };
     d.state.put(next);
     return next;
   } catch (e) {
     d.log("hand-off acknowledgement failed; posted again next pass", { pr: pr.url, err: String((e as Error).message).slice(0, 200) });
-    const next: Kept = { ...a, reportStale: { head: pr.head, facts: { kind: "active" } } };
+    const next: Kept = { ...a, pending: { seq: nextSeq(a, ACK), text: ACK }, reportStale: { head: pr.head, facts: { kind: "active" } } };
     d.state.put(next);
     return next;
   }

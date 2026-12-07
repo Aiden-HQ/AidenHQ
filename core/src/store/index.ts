@@ -130,36 +130,41 @@ export async function loginPool(databaseUrl: string, user: string, password: str
 
 const MIGRATE_LOCK = 7_204_118_001;
 
-// Forward-only: files `NNNN_name.sql` apply in order. One run holds one advisory lock and one transaction, so a second
-// runner waits and then finds everything applied, and a failed file leaves nothing half-applied.
+/** A migration file: the legacy `NNNN_name.sql` (frozen at 0096) or `YYYYMMDDHHMM_name.sql`, a UTC timestamp. Both sort by full
+ * file name, the numbered ones first. */
+export const MIGRATION_FILE = /^(\d{4}|\d{12})_.+\.sql$/;
+
+// Order and edit refusal [R:core.migration-order]. One run holds one advisory lock and one transaction, so a second
+// runner waits and then finds everything applied, and a failed file leaves nothing half-applied. The ledger is keyed by file
+// name (it was by number: an install's old `id` column is dropped on its first run here).
 export async function migrate(store: Store, dir: URL): Promise<{ applied: string[] }> {
-  const files = (await readdir(dir)).filter((f) => /^\d{4}_.+\.sql$/.test(f)).sort();
+  const files = (await readdir(dir)).filter((f) => MIGRATION_FILE.test(f)).sort();
   return store.tx(async (tx) => {
     await tx.query("select pg_advisory_xact_lock($1)", [MIGRATE_LOCK]);
     await tx.query("create schema if not exists core_meta");
     await tx.query(
-      "create table if not exists core_meta.migrations (id int primary key, name text not null, sha256 text not null, applied_at timestamptz not null default now())",
+      "create table if not exists core_meta.migrations (name text primary key, sha256 text not null, applied_at timestamptz not null default now())",
     );
-    const rows = await tx.query<{ id: number; sha256: string }>("select id, sha256 from core_meta.migrations");
-    const done = new Map(rows.rows.map((r) => [r.id, r.sha256]));
-    const highest = Math.max(0, ...done.keys());
-    const ids = new Set(files.map((f) => Number(f.slice(0, 4))));
-    if (ids.size !== files.length) throw new Error("two migration files share a number");
-    for (const id of done.keys()) if (!ids.has(id)) throw new Error(`applied migration ${String(id).padStart(4, "0")} has no file`);
-    const pending: { id: number; name: string; sql: string; sha256: string }[] = [];
+    // The old `id` column stays, nullable, so a rollback to a kernel that reads it still starts.
+    await tx.query(
+      "do $$ begin if exists (select 1 from pg_index i join pg_attribute a on a.attrelid = i.indrelid and a.attnum = any(i.indkey) where i.indrelid = 'core_meta.migrations'::regclass and i.indisprimary and a.attname = 'id') then alter table core_meta.migrations drop constraint migrations_pkey, alter column id drop not null, add primary key (name); end if; end $$",
+    );
+    const rows = await tx.query<{ name: string; sha256: string }>("select name, sha256 from core_meta.migrations");
+    const done = new Map(rows.rows.map((r) => [r.name, r.sha256]));
+    const names = new Set(files);
+    for (const name of done.keys()) if (!names.has(name)) throw new Error(`applied migration ${name} has no file`);
+    const pending: { name: string; sql: string; sha256: string }[] = [];
     for (const name of files) {
-      const id = Number(name.slice(0, 4));
       const sql = await readFile(new URL(name, dir), "utf8");
       const sha256 = createHash("sha256").update(sql).digest("hex");
-      const was = done.get(id);
+      const was = done.get(name);
       if (/^\s*(begin|commit|rollback)\s*;/im.test(sql)) throw new Error(`${name} controls its own transaction; the runner owns it`);
-      if (was === undefined && id < highest) throw new Error(`${name} is older than the newest applied migration`);
       if (was !== undefined && was !== sha256) throw new Error(`${name} was edited after it was applied`);
-      if (was === undefined) pending.push({ id, name, sql, sha256 });
+      if (was === undefined) pending.push({ name, sql, sha256 });
     }
     for (const m of pending) {
       await tx.query(m.sql);
-      await tx.query("insert into core_meta.migrations (id, name, sha256) values ($1, $2, $3)", [m.id, m.name, m.sha256]);
+      await tx.query("insert into core_meta.migrations (name, sha256) values ($1, $2)", [m.name, m.sha256]);
     }
     return { applied: pending.map((m) => m.name) };
   });

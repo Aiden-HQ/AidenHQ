@@ -1,15 +1,28 @@
 import { z } from "zod";
 import { createOidc, type Identity, type OidcSettings } from "../identity/index.ts";
-import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
-import type { LoginPolicy } from "../settings/index.ts";
+import { refuse, UserId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { decisionText } from "../notify/index.ts";
+import { catalogOf, phoneDecides, type Catalog, type LoginPolicy } from "../settings/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { Writes } from "../writes/index.ts";
 import {
   BackupCodes,
   BackupCodesInput,
+  ConsentClient,
+  ConsentClientQuery,
   ConsentInput,
   Decided,
   DeviceDecision,
+  Enrolled,
+  EnrollInput,
+  Invite,
+  InviteAccept,
+  InviteCreate,
+  PasswordChange,
+  People,
+  PersonAdd,
+  PersonAdded,
+  PersonChange,
   McpClients,
   Sessions,
   SessionView,
@@ -17,7 +30,7 @@ import {
   SignInOptions,
   Ok,
 } from "./contract.ts";
-import { refused } from "./http.ts";
+import { refused, sameOrigin } from "./http.ts";
 import { NoInput, route, type AnyRoute, type RawRoute } from "./route.ts";
 
 export type AuthDeps = {
@@ -28,9 +41,13 @@ export type AuthDeps = {
   origin(): string;
   // Live settings (the coordinator binds `SettingsView.get`): `login` and `oidc_*` are read on every request.
   settingOf(ws: WorkspaceId, key: string): unknown;
+  // The declared settings (their writer tools), for the Phone approvals check; absent, the core's alone.
+  catalog?(ws: WorkspaceId): Catalog;
   // The same policy from its rows (`settings.login`), read again where a session is issued.
   login(tx: Tx, ws: WorkspaceId): Promise<LoginPolicy>;
   secret(name: string): string;
+  // The running web build's id (`buildIdOf` the web directory); absent, "".
+  build?: string;
   // openid-client request options (tests only: the fake issuer speaks http).
   oidcExecute?: Parameters<typeof createOidc>[0]["execute"];
 };
@@ -39,13 +56,15 @@ const SESSION_S = 30 * 86_400;
 const OIDC_ONLY = { ...refuse("oidc_only", "this install signs in with its OIDC provider only"), status: 403 };
 // The routes `login: oidc` closes: every way in that needs a password, an authenticator or the first-run token
 // (first run, TOTP enrolment included, is phase 7's `/v1/firstrun/*`).
-const PASSWORD_DOORS = new Set(["POST /api/sign-in", "POST /api/backup-codes"]);
+const PASSWORD_DOORS = new Set(["POST /api/sign-in", "POST /api/sign-in/enroll", "POST /api/backup-codes", "POST /api/password", "POST /api/invites/accept"]);
 // The provider returns here, or to a shared relay that forwards `code` and `state` here (docs/design/access.md).
 const OIDC_CALLBACK = "/auth/oidc/callback";
 const Str = z.string().min(1);
+const Shown = z.object({ args: z.unknown(), rendered: z.unknown(), account: z.string().nullable(), reason: z.string().nullable(), text: z.string() });
+const Known = z.object({ connection: z.string(), tool: z.string(), pending: z.boolean(), push: z.boolean() });
 
 // Cookie-header pairs from Better Auth as the browser keeps them; `Secure` is added by the gate over https.
-const setCookies = (pairs: string, maxAge = SESSION_S) =>
+export const setCookies = (pairs: string, maxAge = SESSION_S) =>
   pairs.split("; ").filter((p) => p.includes("=")).map((p) => `${p}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}`);
 const cleared = (cookie: string) =>
   cookie.split(";").map((c) => c.trim().split("=")[0] ?? "").filter((n) => n.startsWith("better-auth.")).map((n) => `${n}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`);
@@ -125,10 +144,122 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       },
     },
     {
+      // A new account's first authenticator (a member the owner added): the answer's otpauth URI goes into an
+      // authenticator app, and the first sign-in with its code confirms it. Refused once one is confirmed, and limited as
+      // sign-in is.
+      method: "POST",
+      path: "/api/sign-in/enroll",
+      auth: "none",
+      raw: async (req, { ws }) => {
+        const b = await bodyOf(req, EnrollInput);
+        if (!b) return bad();
+        // An account of another workspace answers like a wrong password; the committed login policy is read again.
+        const r = await d.identity.enrollTotp(b, async (own) => (own !== ws ? refuse("invalid_credentials", "the email, password or code is wrong") : (await d.store.tx((tx) => d.login(tx, ws))).oidc ? OIDC_ONLY : undefined));
+        if (!("kind" in r)) return answer(200, Enrolled.parse(r));
+        return answer(r.code === OIDC_ONLY.code ? OIDC_ONLY.status : r.code === "rate_limited" ? 429 : 401, { code: r.code, why: r.why }, [], r.code === "rate_limited" ? { "retry-after": "1" } : {});
+      },
+    },
+    {
+      // The committed policy is read again, as for backup codes: a switch to OIDC closes this at once.
+      method: "POST",
+      path: "/api/password",
+      auth: "session",
+      raw: async (req, { ws, user }) => {
+        const b = await bodyOf(req, PasswordChange);
+        if (!b || !user) return bad();
+        if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return answer(OIDC_ONLY.status, { code: OIDC_ONLY.code, why: OIDC_ONLY.why });
+        const r = await d.identity.changePassword(req.headers.get("cookie") ?? "", user, b);
+        // A wrong current password is 422, not 401: the web reads every 401 as signed out.
+        if ("kind" in r) return r.code === "weak_password" ? answer(400, { code: r.code, why: r.why }) : answer(422, { error: "wrong_password", code: "wrong_password", why: r.why });
+        return answer(200, { ok: true }, setCookies(r.cookie));
+      },
+    },
+    route({
+      method: "GET",
+      path: "/api/people",
+      auth: "session",
+      input: NoInput,
+      output: People,
+      handle: async ({ ws, user }) => {
+        if (!user) return refuse("not_owner", "sign in");
+        const { rows } = await d.store.pool.query("select id, email, name, role, disabled_at is not null as disabled from core.users where workspace_id = $1 order by role desc, created_at", [ws]);
+        return { people: rows };
+      },
+    }),
+    route({
+      method: "POST",
+      path: "/api/people",
+      auth: "session",
+      input: PersonAdd,
+      output: PersonAdded,
+      // The board's session is the owner's (the gate admits no other role), so only the owner adds people.
+      handle: async ({ ws, user, input }) => {
+        if (!user) return refuse("not_owner", "sign in");
+        // A member signs in with a password and an authenticator, which `login: oidc` closes.
+        if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
+        const id = await d.identity.signUp(ws, input, "member");
+        return typeof id === "string" ? { id } : id;
+      },
+    }),
+    route({
+      method: "POST",
+      path: "/api/people/:id",
+      auth: "session",
+      input: PersonChange,
+      output: Ok,
+      // Owner only. A disabled account holds no session, device or pairing; the workspace's one owner can't be disabled.
+      // (There is no role change: the workspace has exactly one owner, and handing that over needs its own design.)
+      handle: async ({ ws, user, params, input }) => {
+        if (!user) return refuse("not_owner", "sign in");
+        const id = z.uuid().safeParse(params.id);
+        if (!id.success) return refuse("not_found", "no such person");
+        return d.store.tx(async (tx) => {
+          // The gate checked the caller before this transaction: lock and check again.
+          if (!(await tx.query("select 1 from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null for update", [ws, user])).rowCount) return refuse("not_owner", "sign in as the owner");
+          const { rows } = await tx.query("select role from core.users where workspace_id = $1 and id = $2 for update", [ws, id.data]);
+          if (!rows[0]) return refuse("not_found", "no such person");
+          if (rows[0].role === "owner") return refuse("forbidden", "the owner can't be disabled");
+          await tx.query("update core.users set disabled_at = case when $3 then coalesce(disabled_at, now()) end, updated_at = now() where workspace_id = $1 and id = $2", [ws, id.data, input.disabled]);
+          // Disabling ends what the account held, so re-enabling brings none of it back: a fresh sign-in or pairing.
+          if (input.disabled) await d.identity.revokeAll(tx, ws, UserId.parse(id.data));
+          return { ok: true as const };
+        });
+      },
+    }),
+    route({
+      method: "POST",
+      path: "/api/invites",
+      auth: "session",
+      input: InviteCreate,
+      output: Invite,
+      handle: async ({ ws, user, input }) => {
+        if (!user) return refuse("not_owner", "sign in");
+        if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
+        const r = await d.identity.invite(ws, input.email);
+        return "kind" in r ? r : { link: `${d.origin()}/#/invite/${r.code}`, expires: r.expires };
+      },
+    }),
+    route({
+      // The invited person's own page posts here, with no session: the signed code carries the workspace and the address.
+      method: "POST",
+      path: "/api/invites/accept",
+      auth: "none",
+      input: InviteAccept,
+      output: PersonAdded,
+      handle: async ({ ws, input }) => {
+        if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
+        const id = await d.identity.acceptInvite(ws, input.code, input);
+        return typeof id === "string" ? { id } : id;
+      },
+    }),
+    {
+      // Any signed-in person ends their own session here, a member too (the session gate admits only the owner), with the
+      // same check the gate makes on a mutation that it came from the board's own page.
       method: "POST",
       path: "/api/sign-out",
-      auth: "session",
+      auth: "none",
       raw: async (req) => {
+        if (!sameOrigin(req, d.origin())) return answer(403, { code: "cross_site", why: "this request didn't come from the board's own page" });
         const cookie = req.headers.get("cookie") ?? "";
         await d.identity.signOut(cookie);
         return answer(200, { ok: true }, cleared(cookie));
@@ -143,7 +274,7 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       handle: async ({ ws, user }) => {
         const { rows } = await d.store.pool.query("select name, role from core.users where id = $1", [user]);
         // Every session the core holds is ready: TOTP confirmed at sign-in, or the OIDC provider's second factor.
-        return { user, name: rows[0]?.name, role: rows[0]?.role, ready: true, login: oidcMode(ws) ? "oidc" : "password" };
+        return { user, name: rows[0]?.name, role: rows[0]?.role, ready: true, login: oidcMode(ws) ? "oidc" : "password", build: d.build ?? "" };
       },
     }),
     route({
@@ -152,7 +283,7 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       auth: "session",
       input: NoInput,
       output: Sessions,
-      handle: async ({ user }) => (user ? { sessions: await d.identity.sessions(user) } : refuse("not_owner", "sign in")),
+      handle: async ({ user, req }) => (user ? { sessions: await d.identity.sessions(user, req.headers.get("cookie") ?? "") } : refuse("not_owner", "sign in")),
     }),
     route({
       method: "DELETE",
@@ -193,11 +324,37 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       auth: "device",
       input: DeviceDecision,
       output: Decided,
+      // A paired device's decision (a phone's Approve or Reject tap): held to the owner's Phone approvals setting, then
+      // decided as that device on the digest it carried.
       handle: async ({ ws, device, params, input }) =>
         !z.uuid().safeParse(params.id).success
           ? refuse("not_found", "no such decision")
           : device
-          ? d.store.tx((tx) => d.writes.decide(tx, ws, params.id ?? "", { digest: input.digest, decision: input.decision, by: { device }, via: "device", ...(input.reason ? { reason: input.reason } : {}) }))
+          ? d.store.tx(async (tx) => {
+              const id = params.id ?? "";
+              const known = await tx.query(
+                `select w.connection, w.tool, x.state = 'pending' as pending, exists (select 1 from core.push_subscriptions p where p.workspace_id = x.workspace_id and p.device_id = $3) as push
+                 from core.decisions x join core.writes w on w.workspace_id = x.workspace_id and w.id = x.write_id where x.workspace_id = $1 and x.id = $2`,
+                [ws, id, device],
+              );
+              const call = Known.safeParse(known.rows[0]);
+              if (!call.success) return refuse("not_found", "no such decision");
+              // A push device's key decides only beneath the kernel's own words for this decision, never a look-alike another
+              // push drew; its notice text and the request as `decisionText` composes them.
+              // (A decided one is refused by the decision itself: the write may have changed as it was sent.)
+              if (call.data.push && call.data.pending) {
+                const { rows } = await tx.query(
+                  `select w.args, w.rendered, w.account, n.text,
+                   (select e.body->>'reason' from events.log e where e.workspace_id = x.workspace_id and e.source = 'core' and e.source_id = 'decision.opened:' || x.id::text) as reason from core.decisions x join core.writes w on w.workspace_id = x.workspace_id and w.id = x.write_id
+                   join core.notices n on n.workspace_id = x.workspace_id and n.decision_id = x.id where x.workspace_id = $1 and x.id = $2`,
+                  [ws, id],
+                );
+                const seen = rows.map((r) => Shown.parse(r)).some((r) => { const v = decisionText(r.text, r); return v.whole && v.text === input.shown; });
+                if (!seen) return refuse("not_shown", "this tap wasn't made on the decision's own notification: decide it on the Board");
+              }
+              if (!(await phoneDecides(tx, ws, call.data, d.catalog?.(ws) ?? catalogOf([]).catalog))) return refuse("forbidden", "Phone approvals don't cover this decision: decide it on the Board");
+              return d.writes.decide(tx, ws, id, { digest: input.digest, decision: input.decision, by: { device }, via: "device", ...(input.reason ? { reason: input.reason } : {}), ...(input.stale ? { stale: true } : {}) });
+            })
           : refuse("not_owner", "a paired device decides here"),
     }),
 
@@ -241,6 +398,15 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
         return oauth(req, "/oauth2/authorize");
       },
     },
+    route({
+      // The consent page resolves the client's registered name here: the signed authorize query carries only its id.
+      method: "GET",
+      path: "/api/consent-client",
+      auth: "session",
+      input: ConsentClientQuery,
+      output: ConsentClient,
+      handle: async ({ user, input }) => (user ? { name: await d.identity.clientName(input.client_id) } : refuse("not_owner", "sign in")),
+    }),
     {
       // The web's consent page (`#/consent`) posts the signed authorize query back with the owner's answer.
       method: "POST",

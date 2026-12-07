@@ -1,13 +1,18 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { type AddressInfo, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { loadConfig } from "../../launcher/config.ts";
-import { Hint, LAUNCHER_HEADER, PutRun, RunResult, RunView } from "../../launcher/protocol.ts";
+import { type AppSpec, Hint, LAUNCHER_HEADER, PutRun, RunResult, RunView } from "../../launcher/protocol.ts";
+import { sweepJobs } from "../../launcher/api.ts";
+import { inDir, outDir } from "../../launcher/kinds.ts";
+import { launcherApps, launcherClient, launcherJobs } from "../../src/sandbox/index.ts";
+import { type ClaudeRun, UserMessage } from "../../launcher/protocol.ts";
+import { createClaude, createModels, launcherClaudeBox } from "../../src/models/index.ts";
 import { until } from "../until.ts";
 
 // Real Docker, runc, the fake box (test/sandbox/fake), the launcher as its own process and a stub kernel. Everything this file
@@ -26,6 +31,9 @@ const NET = linux
   ? { bridge: "ahq-core-boxes", subnet: "10.231.10.0/24", gateway: "10.231.10.1" }
   : { bridge: `ahqt${RUN.slice(1, 7)}`, subnet: `10.231.${octet}.0/24`, gateway: `10.231.${octet}.1` };
 const GATEWAY = NET.gateway;
+// The app networks' members: a gate stand-in and a Postgres stand-in, both on a "core" network of their own.
+const CORE_NET = `ahq-core-${RUN}`, GATE = `${RUN}-gate`, PG = `${RUN}-pg`;
+const POOL = `10.${240 + Math.floor(Math.random() * 10)}.0.0/16`;
 
 const boundPort = (a: string | AddressInfo | null) => (a && typeof a === "object" ? a.port : 0);
 const freePort = () =>
@@ -68,8 +76,22 @@ const kernel = stubKernel();
 const state = mkdtempSync(join(tmpdir(), "ahq-launcher-"));
 let kernelPort = 0, controlPort = 0, boxPort = 0, hostIp = "", proc: ReturnType<typeof Bun.spawn> | undefined;
 
+// The launcher's `docker`, with one seam: while the HOLD file exists a `docker save` waits (and says so in HOLD.held), so a
+// test can act on the launcher in the middle of a staging job.
+const HOLD = join(state, "hold");
+const shim = join(state, "bin");
+// This run's own claude box, never another launcher's.
+const CLAUDE_ID = `${RUN}claude`;
+// The image the launcher runs the claude box on (the install's computer image in a release).
+let claudeImage = IMAGE;
+// Vendor keys in the launcher's own environment, which no box may get.
+const VENDOR = `vendor-key-${RUN}`;
 const env = () => ({
   ...process.env,
+  ANTHROPIC_API_KEY: VENDOR,
+  CLAUDE_CODE_OAUTH_TOKEN: VENDOR,
+  OPENROUTER_API_KEY: VENDOR,
+  PATH: `${shim}:${process.env.PATH ?? ""}`,
   LAUNCHER_STATE: state,
   LAUNCHER_KEY_FILE: join(state, "key"),
   KERNEL_URL: `http://127.0.0.1:${kernelPort}`,
@@ -79,6 +101,10 @@ const env = () => ({
   LAUNCHER_NET_SUBNET: NET.subnet,
   LAUNCHER_NET_GATEWAY: NET.gateway,
   SANDBOX_RUNTIME: "runc",
+  LAUNCHER_APP_MEMBERS: `gate=${GATE},postgres=${PG}`,
+  LAUNCHER_APP_POOL: POOL,
+  LAUNCHER_CLAUDE_IMAGE: claudeImage,
+  LAUNCHER_CLAUDE_RUN: CLAUDE_ID,
   ...(linux ? {} : { LAUNCHER_BOX_LISTEN: `0.0.0.0:${boxPort}`, LAUNCHER_BOX_URL: `http://${hostIp}:${boxPort}` }),
 });
 
@@ -118,6 +144,20 @@ const session = (id: string, prompt: string, gen = 1, resumeFrom?: { sandbox: st
 const check = (command: string[], o: { readOnly: boolean; timeoutMs?: number }) =>
   PutRun.parse({ gen: 1, spec: { kind: "check", image: IMAGE, command, timeoutMs: o.timeoutMs ?? 60_000, readOnly: o.readOnly } });
 
+// The fake app as two images (a deploy and its rollback), each run by its local image id: content, never a tag.
+const appImages: string[] = [];
+const appImage = (v: number, user = "1000") => {
+  const tag = `aidenhq-sandbox-fake-app:${RUN}-${v}`;
+  execFileSync("docker", ["build", "-q", "-t", tag, "-"], { input: `FROM ${IMAGE}\nLABEL v=${v}\nUSER ${user}\nCMD ["bun", "/app.ts"]\n` });
+  appImages.push(tag);
+  return sh("docker", ["inspect", "-f", "{{.Id}}", tag]).trim();
+};
+const apps = () => launcherApps({ url: `http://127.0.0.1:${controlPort}`, key: KEY });
+const appSpec = (image: string, o: Partial<AppSpec> = {}): AppSpec => ({
+  image, port: 8080, health: "/health", limits: { memoryMb: 256, cpus: 1, pids: 256 }, stateful: false, env: {}, secrets: { AIDENHQ_APP_TOKEN: "ahqa_test", API_KEY: "k1" }, ...o,
+});
+const appContainer = (name: string, gen: number) => `aidenhq-sbx-app-${name}-g${gen}`;
+
 const names = () => sh("docker", ["ps", "-a", "--format", "{{.Names}}", "--filter", `name=aidenhq-sbx-${RUN}`]).split("\n").filter(Boolean).sort();
 const exited = (id: string) => until(`${id} to exit`, async () => ((await view(id))?.state === "exited" ? await view(id) : undefined), 60_000);
 const tarOf = (dir: string) => {
@@ -127,6 +167,8 @@ const tarOf = (dir: string) => {
 };
 
 beforeAll(async () => {
+  mkdirSync(shim);
+  writeFileSync(join(shim, "docker"), `#!/bin/sh\nif [ "$1" = save ] && [ -e "${HOLD}" ]; then : > "${HOLD}.held"; while [ -e "${HOLD}" ]; do sleep 0.1; done; fi\nexec ${sh("which", ["docker"]).trim()} "$@"\n`, { mode: 0o755 });
   [kernelPort, controlPort, boxPort] = [await freePort(), await freePort(), await freePort()];
   writeFileSync(join(state, "key"), KEY);
   if (linux) sh("sudo", ["-n", "bash", join(core, "launcher/computer-net.sh")]);
@@ -134,6 +176,10 @@ beforeAll(async () => {
   sh("docker", ["build", "-q", "-t", IMAGE, join(core, "test/sandbox/fake")]);
   // Boxes resolve through public resolvers, so the VM's host name is dialled by address.
   if (!linux) hostIp = sh("docker", ["run", "--rm", "--entrypoint", "getent", IMAGE, "hosts", "host.docker.internal"]).split(/\s+/)[0] ?? "";
+  sh("docker", ["network", "create", CORE_NET]);
+  // Stand-ins that accept TCP: the gate on 7000, Postgres on 5432.
+  for (const [name, port] of [[GATE, 7000], [PG, 5432]] as const)
+    sh("docker", ["run", "-d", "--name", name, "--network", CORE_NET, "--entrypoint", "bun", IMAGE, "-e", `require("node:net").createServer((s) => s.end()).listen(${port}, "0.0.0.0")`]);
   await kernel.start(kernelPort);
   await startLauncher();
 }, 240_000);
@@ -141,7 +187,17 @@ beforeAll(async () => {
 afterAll(async () => {
   proc?.kill();
   await kernel.stop();
-  for (const n of names()) sh("docker", ["rm", "-f", "-v", n]);
+  for (const n of [...names(), ...sh("docker", ["ps", "-aq", "--filter", `name=aidenhq-sbx-app-${RUN}`]).split("\n").filter(Boolean)]) sh("docker", ["rm", "-f", "-v", n]);
+  for (const n of sh("docker", ["network", "ls", "-q", "--filter", "label=aidenhq.app"]).split("\n").concat(sh("docker", ["network", "ls", "-q", "--filter", "label=aidenhq.canary"]).split("\n")).filter(Boolean)) {
+    if (!sh("docker", ["network", "inspect", "-f", "{{.Name}}", n]).includes(RUN)) continue;
+    for (const c of [GATE, PG]) spawnSync("docker", ["network", "disconnect", "-f", n, c]);
+    spawnSync("docker", ["network", "rm", n]);
+  }
+  sh("docker", ["rm", "-f", GATE, PG]);
+  sh("docker", ["network", "rm", CORE_NET]);
+  for (const v of sh("docker", ["volume", "ls", "-q", "--filter", `name=${RUN}`]).split("\n").filter(Boolean)) sh("docker", ["volume", "rm", "-f", v]);
+  for (const n of sh("docker", ["ps", "-aq", "--filter", `name=aidenhq-sbx-${CLAUDE_ID}-g`]).split("\n").filter(Boolean)) sh("docker", ["rm", "-f", n]);
+  for (const i of appImages) spawnSync("docker", ["rmi", "-f", i]);
   sh("docker", ["rmi", "-f", IMAGE]);
   if (!linux) sh("docker", ["network", "rm", NETWORK]);
   rmSync(state, { recursive: true, force: true });
@@ -175,6 +231,15 @@ test("a container that never started is not running, and the same generation rec
   expect(await view(id)).toMatchObject({ state: "missing", exitCode: null });
   expect(RunView.parse(await (await put(id, session(id, "result"))).json())).toMatchObject({ gen: 1 });
   expect(await exited(id)).toMatchObject({ exitCode: 0, hasResult: true });
+  // Docker removes the exited container behind the launcher's back: its generation's result still answers.
+  sh("docker", ["rm", "-f", `aidenhq-sbx-${id}-g1`]);
+  expect((await resultOf(id)).result).toBeNull();
+  expect(RunResult.parse(await (await api(`/runs/${id}/result?gen=1`)).json()).result).toMatchObject({ exit: "done" });
+  expect(RunResult.parse(await (await api(`/runs/${id}/result?gen=2`)).json()).result).toBeNull();
+  // A newer generation's container never answers for an older generation.
+  await put(id, session(id, "sleep=60", 2));
+  expect(RunResult.parse(await (await api(`/runs/${id}/result?gen=1`)).json()).result).toMatchObject({ exit: "done" });
+  await api(`/runs/${id}?gen=2&purge=1`, { method: "DELETE" });
 });
 
 test("launcher restart forgets nothing it needs", async () => {
@@ -219,6 +284,86 @@ test("forwarder holds through a kernel restart", async () => {
   expect(calls).toHaveLength(1);
   expect(calls[0]?.headers.authorization).toBe(`Bearer token-${id}`);
   expect(await (await file(id, "model.json")).json()).toMatchObject({ status: 200 });
+}, 120_000);
+
+// [R:core.box-no-credentials] for the Claude harness: the owner's plan login lives in the launcher's claude-login folder, which
+// only the claude box mounts. A session box running the claude harness, and a model check, see their sandbox token and nothing of
+// the login, the launcher's key or a vendor key in the launcher's environment: not in their environment, not in any mount. The harness's calls go to the kernel with that token.
+test("a claude-harness session and a model check hold no credential but their own sandbox token", async () => {
+  const canary = `plan-login-canary-${RUN}`;
+  const login = join(state, "claude-login");
+  mkdirSync(login, { recursive: true, mode: 0o700 });
+  writeFileSync(join(login, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: canary, refreshToken: canary } }));
+  // Each mount is exactly the one the launcher means, and nothing in it holds the login or the launcher's key.
+  const mounts = (id: string, want: Record<string, string>) => {
+    const got = sh("docker", ["inspect", "-f", "{{range .Mounts}}{{.Destination}}|{{.Source}}\n{{end}}", `aidenhq-sbx-${id}-g1`]).split("\n").filter(Boolean).map((l) => l.split("|") as [string, string]);
+    expect(Object.fromEntries(got.map(([d, src]) => [d, realpathSync(src)]))).toEqual(Object.fromEntries(Object.entries(want).map(([d, src]) => [d, realpathSync(src)])));
+    for (const src of Object.values(want)) {
+      const files = statSync(src).isDirectory() ? readdirSync(src, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => join(f.parentPath, f.name)) : [src];
+      for (const f of files) expect(readFileSync(f, "utf8")).not.toMatch(new RegExp(`${canary}|${KEY}`));
+    }
+  };
+  const clean = (env: Record<string, string>, id: string) => {
+    expect(env["AIDENHQ_SANDBOX_TOKEN"]).toBe(`token-${id}`); // the scan sees the one credential the box has
+    for (const [k, x] of Object.entries(env)) {
+      expect(`${k}=${x}`).not.toContain(canary);
+      expect(`${k}=${x}`).not.toContain(KEY);
+      expect(`${k}=${x}`).not.toContain(VENDOR);
+      if (/KEY|TOKEN|SECRET/.test(k)) expect([k, x]).toEqual([k, `token-${id}`]);
+    }
+  };
+  const resolv = join(state, "resolv.conf");
+
+  const id = `${RUN}cred`;
+  const before = kernel.seen.length;
+  const run = session(id, "env;messages;sleep=60");
+  if (run.spec.kind !== "session") throw new Error("not a session");
+  await put(id, { ...run, spec: { ...run.spec, sessionJson: { ...run.spec.sessionJson, harness: "claude", kernelUrl: loadConfig(env()).boxUrl } } });
+  await until("the session's messages call", async () => (await file(id, "messages.json")).status === 200 || undefined, 60_000);
+  clean(await (await file(id, "env.json")).json(), id);
+  mounts(id, { "/etc/resolv.conf": resolv, "/aidenhq-out": outDir(state, id, 1), "/aidenhq-in": inDir(state, id) });
+  const calls = kernel.seen.slice(before).filter((x) => x.url === "/sandbox/api/v1/messages");
+  expect(calls.map((x) => x.headers.authorization)).toEqual([`Bearer token-${id}`]);
+
+  const cid = `${RUN}credc`;
+  const ctx = mkdtempSync(join(tmpdir(), "ahq-ctx-"));
+  mkdirSync(join(ctx, "ws"));
+  mkdirSync(join(ctx, "recipe"));
+  writeFileSync(join(ctx, "recipe", "recipe.ts"), "// the recipe");
+  expect((await api(`/runs/${cid}/context`, { method: "PUT", body: tarOf(ctx) })).status).toBe(200);
+  const probe = `require("node:fs").writeFileSync("/aidenhq-out/env.json", JSON.stringify(process.env)); setTimeout(() => {}, 60000)`;
+  expect((await put(cid, PutRun.parse({ gen: 1, spec: { kind: "check", image: IMAGE, command: ["bun", "-e", probe], timeoutMs: 120_000, readOnly: true, judge: "recipe", token: `token-${cid}` } }))).status).toBe(200);
+  await until("the check's env", async () => (await file(cid, "env.json")).status === 200 || undefined, 60_000);
+  clean(await (await file(cid, "env.json")).json(), cid);
+  mounts(cid, { "/etc/resolv.conf": resolv, "/aidenhq-out": outDir(state, cid, 1), "/workspace": join(inDir(state, cid), "ws"), "/aidenhq-judge": join(inDir(state, cid), "recipe") });
+  rmSync(ctx, { recursive: true, force: true });
+  rmSync(join(login, ".credentials.json"));
+}, 180_000);
+
+// [R:core.box-no-credentials]'s one exception: a session on the owner's Claude plan mounts the claude box's login folder at
+// /claude-login, read-write, so the unmodified CLI refreshes the login where the claude box keeps it. Only such a session, and
+// only once someone has signed in (the test above: a session without a plan mounts nothing of it).
+test("a plan session mounts the plan login read-write, and none is mounted before a sign-in", async () => {
+  const login = join(state, "claude-login");
+  mkdirSync(login, { recursive: true, mode: 0o700 });
+  rmSync(join(login, ".credentials.json"), { force: true });
+  const planned = (id: string) => {
+    const run = session(id, "env;sleep=60");
+    if (run.spec.kind !== "session") throw new Error("not a session");
+    return { ...run, spec: { ...run.spec, sessionJson: { ...run.spec.sessionJson, harness: "claude", model: "sonnet", plan: { budgetUsd: 5 } } } };
+  };
+  const none = await put(`${RUN}plan0`, planned(`${RUN}plan0`));
+  expect(none.status).toBe(400);
+  expect(await none.text()).toContain("claude_signed_out");
+  expect(existsSync(join(login, ".credentials.json"))).toBe(false);
+
+  writeFileSync(join(login, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "a", refreshToken: "r" } }), { mode: 0o600 });
+  const id = `${RUN}plan`;
+  expect((await put(id, planned(id))).status).toBe(200);
+  await until("the plan session's env", async () => (await file(id, "env.json")).status === 200 || undefined, 60_000);
+  const got = sh("docker", ["inspect", "-f", '{{range .Mounts}}{{if eq .Destination "/claude-login"}}{{.Source}}|{{.RW}}{{end}}{{end}}', `aidenhq-sbx-${id}-g1`]).trim().split("|");
+  expect([realpathSync(got[0] ?? ""), got[1]]).toEqual([realpathSync(login), "true"]);
+  rmSync(join(login, ".credentials.json"));
 }, 120_000);
 
 test("files never escape the run folder", async () => {
@@ -308,18 +453,43 @@ test("a check writes its verdict", async () => {
   const ctx = mkdtempSync(join(tmpdir(), "ahq-ctx-"));
   mkdirSync(join(ctx, "ws"));
   writeFileSync(join(ctx, "ws", "verdict.in"), '{"pass":true}');
+  writeFileSync(join(ctx, "ws", "result.in"), '\uFEFF{"ok":true}');
   expect((await api(`/runs/${id}/context`, { method: "PUT", body: tarOf(ctx) })).status).toBe(200);
-  const script = "cp /workspace/verdict.in /aidenhq-out/verdict.json && ! touch /workspace/new";
+  const script = "cp /workspace/verdict.in /aidenhq-out/verdict.json && cp /workspace/result.in /aidenhq-out/result.json && ! touch /workspace/new";
   expect((await put(id, check(["sh", "-c", script], { readOnly: true }))).status).toBe(200);
   expect(await exited(id)).toMatchObject({ exitCode: 0, hasResult: true });
   const r = await resultOf(id);
-  expect(r.result).toMatchObject({ exitCode: 0, timedOut: false, verdict: { pass: true } });
+  expect(r.result).toMatchObject({ exitCode: 0, timedOut: false, verdict: '{"pass":true}', result: '\uFEFF{"ok":true}' });
   expect(await (await file(id, "verdict.json")).json()).toEqual({ pass: true });
   rmSync(ctx, { recursive: true, force: true });
 });
 
+test("removing a run stops its staging job: nothing is published and no temp folder is left", async () => {
+  const id = `${RUN}s`;
+  const build = PutRun.parse({ gen: 1, spec: { kind: "build", builder: "unused", tag: `t-${RUN}`, timeoutMs: 60_000, base: IMAGE } });
+  const [base, next] = ["base", "base.next"].map((d) => join(state, "runs", id, d));
+  writeFileSync(HOLD, "");
+  // The first launch starts staging the base and answers busy; the job stops at its `docker save`.
+  expect((await put(id, build)).status).toBe(503);
+  await until("the job reaches docker save", async () => existsSync(`${HOLD}.held`));
+  expect((await api(`/runs/${id}?gen=1&remove=1`, { method: "DELETE" })).status).toBe(200);
+  // Released after the removal, the job ends without publishing and takes its temp folder with it.
+  rmSync(HOLD);
+  await until("the job ends", async () => !existsSync(next as string));
+  expect(existsSync(base as string)).toBe(false);
+  await api(`/runs/${id}?gen=1&purge=1`, { method: "DELETE" });
+}, 60_000);
+
 test("a check past its time limit is killed, and a context with a link is refused", async () => {
   const id = `${RUN}k`;
+  // A check runs only on a snapshot it was sent: without one it is refused, never run on an empty tree.
+  const bare = await api(`/runs/${RUN}n`, { method: "PUT", body: JSON.stringify(check(["true"], { readOnly: true })) });
+  expect(bare.status).toBe(409);
+  // An empty snapshot here.
+  const snap = mkdtempSync(join(tmpdir(), "ahq-snap-"));
+  mkdirSync(join(snap, "ws"));
+  expect((await api(`/runs/${id}/context`, { method: "PUT", body: tarOf(snap) })).status).toBe(200);
+  rmSync(snap, { recursive: true, force: true });
   await put(id, check(["sleep", "600"], { readOnly: true, timeoutMs: 1000 }));
   await exited(id);
   expect((await resultOf(id)).result).toMatchObject({ timedOut: true, exitCode: null });
@@ -328,4 +498,315 @@ test("a check past its time limit is killed, and a context with a link is refuse
   const refused = await api(`/runs/${id}/context`, { method: "PUT", body: tarOf(ctx) });
   expect(refused.status).toBe(400);
   rmSync(ctx, { recursive: true, force: true });
+});
+
+const appLog = (name: string, want: string) => until(`${name}'s log to show ${want}`, async () => ((await apps().logs(name)).includes(want) || undefined), 60_000);
+
+test("an app restarts after a crash, keeps its data across generations and rolls back to an earlier image", async () => {
+  const name = `${RUN}x`, a = appImage(1), b = appImage(2), port = apps();
+  const first = await port.start(name, 1, appSpec(a, { stateful: true, env: { CRASH_ONCE: "1", GREETING: "hi" } }));
+  expect(first.gen).toBe(1);
+  // The first boot exits; the restart policy brings it back with its secrets and volume.
+  await appLog(name, "boot=2 secrets=AIDENHQ_APP_TOKEN,API_KEY key=k1 greeting=hi");
+  const up = await until("the app to be running again", async () => {
+    const s = await port.status(name);
+    return s?.state === "running" && s.restarts >= 1 ? s : undefined;
+  });
+  expect(up.address).toMatch(/^10\.\d+\.\d+\.\d+:8080$/);
+  // The host reaches an app's address only on Linux (a Docker VM's bridge is not routable from the Mac).
+  if (linux) expect(await until("the app to be healthy", async () => (await port.status(name))?.healthy || undefined)).toBe(true);
+  // Secrets are files: never in the container's configuration.
+  expect(sh("docker", ["inspect", appContainer(name, 1)])).not.toContain("ahqa_test");
+  // A redeploy with a rotated secret, then a rollback to the first image: each a new generation on the same volume.
+  await port.start(name, 2, appSpec(b, { stateful: true, secrets: { AIDENHQ_APP_TOKEN: "ahqa_test", API_KEY: "k2" } }));
+  await appLog(name, "boot=3 secrets=AIDENHQ_APP_TOKEN,API_KEY key=k2");
+  expect(spawnSync("docker", ["inspect", appContainer(name, 1)]).status).not.toBe(0);
+  await port.start(name, 3, appSpec(a, { stateful: true }));
+  await appLog(name, "boot=4");
+  expect(sh("docker", ["inspect", "-f", "{{.Image}}", appContainer(name, 3)]).trim()).toBe(a);
+  // Apps are not sandboxes: never listed with them, and their restarts wake no one.
+  expect((await runs()).some((r) => r.id === `app-${name}`)).toBe(false);
+  expect(kernel.seen.some((x) => x.url === "/sandbox/hint" && x.body.includes(name))).toBe(false);
+  // Stop keeps the data; remove deletes the container, network, secrets and data.
+  await port.stop(name, 3);
+  expect(await port.status(name)).toMatchObject({ gen: 3, state: "exited", healthy: false });
+  expect(sh("docker", ["volume", "ls", "-q", "--filter", `name=aidenhq-app-${name}-data`]).trim()).not.toBe("");
+  await port.stop(name, 3, { remove: true });
+  expect(await port.status(name)).toBeNull();
+  expect(sh("docker", ["volume", "ls", "-q", "--filter", `name=aidenhq-app-${name}-data`]).trim()).toBe("");
+  expect(spawnSync("docker", ["network", "inspect", `aidenhq-app-${name}`]).status).not.toBe(0);
+  expect(spawnSync("ls", [join(state, "runs", `app-${name}`)]).status).not.toBe(0);
+}, 180_000);
+
+test("an app reaches its gate and Postgres by name and nothing else, and the gate reaches it", async () => {
+  const other = `${RUN}y`, name = `${RUN}w`, image = appImage(3), port = apps();
+  const o = await port.start(other, 1, appSpec(image));
+  const pgCore = sh("docker", ["inspect", "-f", `{{(index .NetworkSettings.Networks "${CORE_NET}").IPAddress}}`, PG]).trim();
+  // On Linux, computer-net.sh's rule also keeps the app off a host listener and the LAN.
+  const decoy = createServer((x) => x.end()).listen(0, "0.0.0.0");
+  await until("the decoy to listen", async () => decoy.listening || undefined);
+  const offHost = linux ? [`${GATEWAY}:${boundPort(decoy.address())}`, "10.0.0.1:80", "192.168.1.1:80"] : [];
+  const targets = ["postgres:5432", "gate:7000", `${pgCore}:5432`, o.address ?? "", ...offHost];
+  await port.start(name, 1, appSpec(image, { env: { PROBE: targets.join(",") } }));
+  await appLog(name, "connect ");
+  decoy.close();
+  const line = (await port.logs(name)).split("\n").find((l) => l.startsWith("connect ")) ?? "";
+  expect(JSON.parse(line.slice(8))).toEqual(Object.fromEntries(targets.map((t, i) => [t, i < 2])));
+  const address = (await until("an address", async () => (await port.status(name))?.address ?? undefined)) ?? "";
+  const fromGate = () => sh("docker", ["exec", GATE, "bun", "-e", `console.log((await fetch("http://${address}/health")).status)`]).trim();
+  expect(fromGate()).toBe("200");
+  // A gate recreated by an apply loses its networks; the launcher's sweep joins it again at the same address.
+  const net = `aidenhq-app-${name}`, gateIp = () => spawnSync("docker", ["inspect", "-f", `{{with index .NetworkSettings.Networks "${net}"}}{{.IPAddress}}{{end}}`, GATE], { encoding: "utf8" }).stdout.trim();
+  const before = gateIp();
+  sh("docker", ["network", "disconnect", "-f", net, GATE]);
+  expect(await until("the gate to rejoin", async () => gateIp() || undefined, 30_000)).toBe(before);
+  expect(fromGate()).toBe("200");
+  await port.stop(name, 1, { remove: true });
+  await port.stop(other, 1, { remove: true });
+}, 180_000);
+
+test("the kernel's request reaches the running generation at the address the launcher inspects, and no other", async () => {
+  const name = `${RUN}r`, port = apps();
+  await port.start(name, 1, appSpec(appImage(6)));
+  await appLog(name, "app up");
+  const send = port.request;
+  if (!send) throw new Error("the launcher port sends no requests");
+  // Another generation than the running one is refused before anything is sent.
+  expect(send(name, 2, { method: "GET", path: "/echo", headers: {} })).rejects.toThrow("not_running");
+  expect(send(name, 1, { method: "GET", path: "//evil.example/x", headers: {} })).rejects.toThrow("400");
+  // The host reaches an app's address only on Linux (a Docker VM's bridge is not routable from the Mac).
+  if (linux) {
+    const r = await send(name, 1, { method: "POST", path: "/echo?x=1", headers: { "x-aidenhq-identity": "tok", "content-type": "application/json" }, body: '{"a":1}' });
+    expect(r).toMatchObject({ status: 201, headers: { "set-cookie": ["a=1", "b=2"] } });
+    expect(JSON.parse(r.body)).toEqual({ method: "POST", url: "/echo?x=1", identity: "tok", body: '{"a":1}' });
+    const big = await send(name, 1, { method: "GET", path: "/big", headers: {} });
+    expect(big.body.length).toBe(50_000);
+    expect(big.cut).toBe(true);
+  }
+  await port.stop(name, 1, { remove: true });
+}, 180_000);
+
+test("a replacement that does not start leaves the running generation serving", async () => {
+  const name = `${RUN}u`, port = apps();
+  await port.start(name, 1, appSpec(appImage(4)));
+  await appLog(name, "app up");
+  // The image exists, but its user does not: Docker refuses to start it. (A replacement that starts and then crashes is
+  // the caller's to roll back, by its health.)
+  expect(port.start(name, 2, appSpec(appImage(5, "nosuchuser")))).rejects.toThrow("docker_run_failed");
+  expect(await until("generation 1 to run again", async () => {
+    const st = await port.status(name);
+    return st?.state === "running" ? st : undefined;
+  })).toMatchObject({ gen: 1 });
+  await port.stop(name, 2, { remove: true });
+  expect(await port.status(name)).toBeNull();
+}, 180_000);
+
+test("an app image must be pinned by digest", async () => {
+  const id = `app-${RUN}v`;
+  const r = await put(id, { gen: 1, spec: { kind: "app", ...appSpec(IMAGE) } });
+  expect(r.status).toBe(400);
+  expect(await r.text()).toContain("pinned by digest");
+  expect(await apps().status(`${RUN}v`)).toBeNull();
+});
+
+// A job: one program on the fake image, its input a file, its answer a file, run as nobody on a read-only root.
+const jobs = () => launcherJobs(launcherClient({ url: `http://127.0.0.1:${controlPort}`, key: () => KEY }), { pollMs: 200 });
+const JOB_PROBE = `const fs = require("node:fs");
+const input = JSON.parse(fs.readFileSync("/aidenhq-in/input.json", "utf8"));
+const fails = (f) => { try { f(); return false; } catch { return true; } };
+const reach = input.url ? await fetch(input.url).then((r) => r.status, () => 0) : null;
+fs.writeFileSync("/tmp/t", "x");
+fs.writeFileSync("/aidenhq-out/result.json", JSON.stringify({ got: input.a, uid: process.getuid(), rootReadOnly: fails(() => fs.writeFileSync("/etc/x", "")), inputReadOnly: fails(() => fs.writeFileSync("/aidenhq-in/y", "")), reach }));`;
+
+test("a job reads its input and writes its answer as nobody on a read-only root, and is gone after", async () => {
+  const before = new Set(names());
+  const r = await jobs().run({ image: IMAGE, command: ["bun", "-e", JOB_PROBE], input: JSON.stringify({ a: "b" }), timeoutMs: 60_000, network: "boxes", resultMax: 64 * 1024 });
+  expect(r).toMatchObject({ exitCode: 0, timedOut: false });
+  expect(JSON.parse(r.output ?? "null")).toEqual({ got: "b", uid: 65534, rootReadOnly: true, inputReadOnly: true, reach: null });
+  // Purged by the caller: no container and no folder left.
+  expect(names().filter((n) => !before.has(n))).toEqual([]);
+  // An answer larger than the caller's cap is no answer.
+  const big = await jobs().run({ image: IMAGE, command: ["bun", "-e", `require("node:fs").writeFileSync("/aidenhq-out/result.json", "x".repeat(5000))`], input: "{}", timeoutMs: 60_000, network: "boxes", resultMax: 1000 });
+  expect(big.output).toBeNull();
+}, 120_000);
+
+test("a job joins a running app's network and reaches it; an app with no network refuses it", async () => {
+  const name = `${RUN}k`, port = apps();
+  await port.start(name, 1, appSpec(appImage(6)));
+  const address = (await until("an address", async () => (await port.status(name))?.address ?? undefined)) ?? "";
+  await appLog(name, "app up");
+  const r = await jobs().run({ image: IMAGE, command: ["bun", "-e", JOB_PROBE], input: JSON.stringify({ url: `http://${address}/health` }), timeoutMs: 60_000, network: { app: name }, resultMax: 64 * 1024 });
+  expect(JSON.parse(r.output ?? "null")).toMatchObject({ reach: 200 });
+  // Hardened like any box: no capability, no new privileges, a read-only root.
+  const id = `${RUN}jh`;
+  expect((await put(id, { gen: 1, spec: { kind: "job", image: IMAGE, command: ["sleep", "30"], input: "{}", timeoutMs: 60_000, network: { app: name } } })).status).toBe(200);
+  const hc = JSON.parse(sh("docker", ["inspect", "-f", "{{json .HostConfig}}", `aidenhq-sbx-${id}-g1`]));
+  expect([hc.ReadonlyRootfs, hc.CapDrop, hc.SecurityOpt, hc.NetworkMode, hc.Privileged]).toEqual([true, ["ALL"], ["no-new-privileges"], `aidenhq-app-${name}`, false]);
+  await api(`/runs/${id}?gen=1&purge=1`, { method: "DELETE" });
+  await port.stop(name, 1, { remove: true });
+  const gone = await put(`${RUN}jn`, { gen: 1, spec: { kind: "job", image: IMAGE, command: ["true"], input: "{}", timeoutMs: 60_000, network: { app: name } } });
+  expect(gone.status).toBe(409);
+  expect(await gone.text()).toContain("no_app_network");
+}, 180_000);
+
+// app_page_canary's browser: its own internal network from the canary range, the gate its one other member.
+const CANARY_PROBE = `const net = require("node:net"), fs = require("node:fs"), dns = require("node:dns").promises;
+const input = JSON.parse(fs.readFileSync("/aidenhq-in/input.json", "utf8"));
+const tcp = (t) => new Promise((ok) => { const i = t.lastIndexOf(":"); const s = net.connect({ host: t.slice(0, i), port: Number(t.slice(i + 1)), timeout: 3000 }); s.on("connect", () => { s.destroy(); ok(true); }); s.on("error", () => ok(false)); s.on("timeout", () => { s.destroy(); ok(false); }); });
+const reach = {};
+for (const t of input.targets) reach[t] = await tcp(t);
+const gate = await dns.lookup("gate", { family: 4 }).then((a) => a.address, () => "");
+const lookup = await dns.lookup("example.com").then(() => true, () => false);
+fs.writeFileSync("/aidenhq-out/result.json", JSON.stringify({ reach, gate, lookup, resolv: fs.readFileSync("/etc/resolv.conf", "utf8").trim() }));`;
+
+test("a canary's job reaches the gate on its own internal network and nothing else, and the network goes with it", async () => {
+  const name = `${RUN}c`, port = apps();
+  await port.start(name, 1, appSpec(appImage(7)));
+  const address = (await until("an address", async () => (await port.status(name))?.address ?? undefined)) ?? "";
+  const pgCore = sh("docker", ["inspect", "-f", `{{(index .NetworkSettings.Networks "${CORE_NET}").IPAddress}}`, PG]).trim();
+  const pgApp = sh("docker", ["inspect", "-f", `{{(index .NetworkSettings.Networks "aidenhq-app-${name}").IPAddress}}`, PG]).trim();
+  const targets = ["gate:7000", `${address}`, `${pgApp}:5432`, `${pgCore}:5432`, "1.1.1.1:443", "8.8.8.8:53"];
+  const r = await jobs().run({ image: IMAGE, command: ["bun", "-e", CANARY_PROBE], input: JSON.stringify({ targets }), timeoutMs: 60_000, network: { canary: name }, resultMax: 64 * 1024 });
+  const out = JSON.parse(r.output ?? "null");
+  expect(out.reach).toEqual(Object.fromEntries(targets.map((t, i) => [t, i === 0])));
+  // The gate is the canary range's .2 (the pool's top /20), no name leaves the box, and the resolver answers nothing.
+  expect(Number(String(out.gate).split(".")[2])).toBeGreaterThanOrEqual(240);
+  expect(String(out.gate).split(".")[3]).toBe("2");
+  expect(out.lookup).toBe(false);
+  expect(out.resolv).toBe("nameserver 127.0.0.1");
+  // Purged with its job: no canary network is left, and the gate stays on the app's own.
+  expect(sh("docker", ["network", "ls", "-q", "--filter", "label=aidenhq.canary"]).trim()).toBe("");
+  expect(sh("docker", ["inspect", "-f", `{{with index .NetworkSettings.Networks "aidenhq-app-${name}"}}ok{{end}}`, GATE]).trim()).toBe("ok");
+  // An app that isn't running has no network to sit beside.
+  await port.stop(name, 1, { remove: true });
+  const gone = await put(`${RUN}cn`, { gen: 1, spec: { kind: "job", image: IMAGE, command: ["true"], input: "{}", timeoutMs: 60_000, network: { canary: name } } });
+  expect(gone.status).toBe(409);
+}, 180_000);
+
+test("the sweep removes a job long past its deadline and keeps a fresh one", async () => {
+  const box = (id: string, deadline: number) => ({ name: `aidenhq-sbx-${id}-g1`, cid: id, id, gen: 1, kind: "job", deadline, tag: null, state: "exited" as const, exitCode: 0, oom: false, restarts: 0, startedAt: null, finishedAt: null, config: null, image: null });
+  const old = `${RUN}js`, fresh = `${RUN}jf`;
+  for (const id of [old, fresh]) mkdirSync(join(state, "runs", id, "in"), { recursive: true });
+  await sweepJobs(state, [box(old, Date.now() - 11 * 60_000), box(fresh, Date.now() - 60_000)], Date.now());
+  expect([existsSync(join(state, "runs", old)), existsSync(join(state, "runs", fresh))]).toEqual([false, true]);
+  rmSync(join(state, "runs", fresh), { recursive: true, force: true });
+});
+
+// ---- The claude box: the kernel's own client and provider against the real launcher, with the fake `claude` (fake/claude.ts) ----
+
+const claudeClient = (key = KEY) => launcherClaudeBox({ url: `http://127.0.0.1:${controlPort}`, key: () => key });
+const runClaude = (run: ClaudeRun, stdin?: string, key = KEY) =>
+  new Promise<{ code: number | null; out: string; err: string }>((ok) => {
+    const p = claudeClient(key).spawn(run);
+    let out = "", err = "";
+    p.stdout.on("data", (d: Buffer) => void (out += d.toString()));
+    p.stderr.on("data", (d: Buffer) => void (err += d.toString()));
+    p.on("close", (code) => ok({ code, out, err }));
+    p.stdin.end(stdin);
+  });
+const claudeBoxes = () => sh("docker", ["ps", "--format", "{{.Names}} {{.Image}} {{.Label \"aidenhq.kind\"}}", "--filter", `name=aidenhq-sbx-${CLAUDE_ID}-g`]).split("\n").filter(Boolean);
+// What the fake `claude -p` was run with, from its answer's text.
+const Said = z.object({ argv: z.array(z.string()), stdin: z.string(), max: z.string().nullable(), attachments: z.string().nullable(), home: z.string().nullable() });
+const said = (out: string) => Said.parse(JSON.parse(z.object({ result: z.string() }).parse(out.split("\n").filter(Boolean).map((l) => JSON.parse(l)).find((l) => l.type === "result")).result));
+const upgrade = (path: string, key = KEY) =>
+  new Promise<number>((ok, fail) => {
+    const r = http.request({ host: "127.0.0.1", port: controlPort, path, headers: { authorization: `Bearer ${key}`, connection: "Upgrade", upgrade: "aidenhq-claude" } });
+    r.on("upgrade", (res, sock) => (sock.destroy(), ok(res.statusCode ?? 0)));
+    r.on("response", (res) => (res.resume(), ok(res.statusCode ?? 0)));
+    r.on("error", fail);
+    r.end();
+  });
+
+test("the Claude provider runs in the claude box the launcher starts, with the launcher's own arguments", async () => {
+  const models = createModels({ providers: [createClaude({ spawn: claudeClient().spawn, log: () => undefined, now: Date.now })], active: () => ({ provider: "claude" }), log: () => undefined });
+  try {
+    const x = { signal: new AbortController().signal, effectKey: "k", stamp: async () => undefined, release: async () => undefined };
+    const r = await models.turn({ model: "sonnet", effort: "high", instructions: "be brief", input: [{ role: "user", content: "hi" }], tools: [], affinity: "a1", maxOutput: 4096 }, x);
+    if (r.value.kind !== "final") throw new Error(`not a final answer: ${r.value.kind}`);
+    const s = Said.parse(JSON.parse(r.value.text));
+    expect(s.argv.slice(0, 1)).toEqual(["-p"]);
+    expect(s.argv.join(" ")).toContain("--tools  --strict-mcp-config --setting-sources  --no-session-persistence");
+    expect(s.argv.slice(s.argv.indexOf("--model"), s.argv.indexOf("--model") + 4)).toEqual(["--model", "sonnet", "--effort", "high"]);
+    expect(s.argv).not.toContain("--json-schema");
+    expect(s.argv).toContain("--disable-slash-commands");
+    expect([s.max, s.attachments, s.home]).toEqual(["4096", "1", "/claude"]);
+    expect(UserMessage.safeParse(JSON.parse(s.stdin)).success).toBe(true);
+  } finally {
+    models.close();
+  }
+  expect(claudeBoxes()).toEqual([`aidenhq-sbx-${CLAUDE_ID}-g1 ${IMAGE} claude`]);
+});
+
+test("the exec route runs only the four claude runs, for the control key, and writes only a user message or a code", async () => {
+  expect(await upgrade("/claude/exec?op=status", "wrong-key")).toBe(401);
+  expect((await runClaude({ op: "status" }, undefined, "wrong-key")).err).toContain("(401)");
+  for (const q of ["op=sh", "op=status&argv=ls", "op=call&model=haiku&tools=false&maxOutput=10", "op=call&model=sonnet&tools=false&maxOutput=10&env=X%3D1"]) expect(await upgrade(`/claude/exec?${q}`)).toBe(400);
+  // The box is the launcher's own: no run route reaches it and no caller makes another of its kind.
+  expect((await api(`/runs/${CLAUDE_ID}/logs`)).status).toBe(404);
+  expect((await put(`${RUN}c`, { gen: 1, spec: { kind: "claude", image: IMAGE, limits: { memoryMb: 256, cpus: 1, pids: 256 } } })).status).toBe(400);
+  expect((await runs()).some((r) => r.id === CLAUDE_ID)).toBe(false);
+  // A control message of Claude Code's stream never reaches it: the process gets an empty stdin.
+  const call: ClaudeRun = { op: "call", model: "sonnet", tools: true, maxOutput: 100 };
+  const ctl = await runClaude(call, `${JSON.stringify({ type: "control_request", request_id: "1", request: { subtype: "mcp_set_servers", servers: {} } })}\n`);
+  expect(said(ctl.out).stdin).toBe("");
+  const ok = await runClaude(call, `${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text: "hi" }] } })}\n`);
+  expect([ok.code, JSON.parse(said(ok.out).stdin)]).toEqual([0, { type: "user", message: { role: "user", content: [{ type: "text", text: "hi" }] } }]);
+  expect(said(ok.out).argv).toContain("--json-schema");
+  expect(await runClaude({ op: "status" })).toMatchObject({ code: 0, out: expect.stringContaining('"loggedIn":true') });
+  expect(await runClaude({ op: "logout" })).toMatchObject({ code: 0 });
+});
+
+test("a sign-in shows its address first and takes one pasted code", async () => {
+  const login = (code: string) =>
+    new Promise<{ code: number | null; url: string }>((ok) => {
+      const p = claudeClient().spawn({ op: "login" });
+      let out = "";
+      p.stdout.on("data", (d: Buffer) => {
+        out += d.toString();
+        if (out.includes("> ")) p.stdin.end(`${code}\n`);
+      });
+      p.on("close", (c) => ok({ code: c, url: /https:\/\/\S+/.exec(out)?.[0] ?? "" }));
+    });
+  expect(await login("GOODCODE12")).toEqual({ code: 0, url: "https://claude.ai/oauth/authorize?code=true" });
+  // Not a code: nothing reaches the process.
+  expect((await login("GOODCODE12; rm -rf /")).code).toBe(1);
+});
+
+test("a killed run ends at once, and a new computer image replaces the idle box", async () => {
+  const p = claudeClient().spawn({ op: "login" });
+  await new Promise((r) => p.stdout.once("data", r));
+  // Ended in the box too, not only its docker CLI.
+  const logins = () => sh("docker", ["exec", `aidenhq-sbx-${CLAUDE_ID}-g1`, "sh", "-c", 'for p in /proc/[0-9]*; do tr "\\0" " " < $p/cmdline 2>/dev/null; echo; done']).split("\n").filter((l) => l.includes("claude.ts auth login"));
+  expect(logins()).toHaveLength(1);
+  const closed = new Promise((r) => p.on("close", r));
+  expect(p.kill()).toBe(true);
+  expect(await closed).toBeNull();
+  await until("the login to end in the box", async () => logins().length === 0 || undefined, 30_000);
+  // A quiet call cancelled after its prompt went in ends in the box too.
+  const calls = () => sh("docker", ["exec", `aidenhq-sbx-${CLAUDE_ID}-g1`, "sh", "-c", 'for p in /proc/[0-9]*; do tr "\\0" " " < $p/cmdline 2>/dev/null; echo; done']).split("\n").filter((l) => l.includes("claude.ts -p"));
+  const q = claudeClient().spawn({ op: "call", model: "sonnet", tools: false, maxOutput: 100 });
+  q.stdin.end(`${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text: "WAIT" }] } })}\n`);
+  await until("the quiet call to run", async () => calls().length === 1 || undefined, 30_000);
+  expect(q.kill()).toBe(true);
+  await until("the quiet call to end in the box", async () => calls().length === 0 || undefined, 30_000);
+  // A cancel the moment the run starts, before its pid file can exist, still ends it in the box.
+  const early = claudeClient().spawn({ op: "call", model: "sonnet", tools: false, maxOutput: 100 });
+  early.stdin.end(`${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text: "WAIT" }] } })}\n`);
+  early.on("spawn", () => early.kill());
+  await new Promise((r) => early.on("close", r));
+  await Bun.sleep(3000);
+  await until("the early-cancelled call to end in the box", async () => calls().length === 0 || undefined, 30_000);
+  const next = `aidenhq-sandbox-fake-app:${RUN}-claude`;
+  execFileSync("docker", ["build", "-q", "-t", next, "-"], { input: `FROM ${IMAGE}\nLABEL v=claude\n` });
+  appImages.push(next);
+  proc?.kill();
+  proc = undefined;
+  claudeImage = next;
+  try {
+    await startLauncher();
+    expect((await runClaude({ op: "status" })).code).toBe(0);
+    expect(claudeBoxes()).toEqual([`aidenhq-sbx-${CLAUDE_ID}-g2 ${next} claude`]);
+  } finally {
+    claudeImage = IMAGE;
+  }
 });

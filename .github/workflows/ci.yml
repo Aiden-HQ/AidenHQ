@@ -5,11 +5,7 @@
 # suites its change touches (the map is read from the tested tree: agents are trusted), and so does a push to main (the diff
 # of what it replaced) and a merge train (the diff from main); a diff that can't be computed runs every suite. The slow
 # end-to-end ones (areas.json `main: true`: the SDK twin) run only on pushes to main.
-# Jobs run on GitHub-hosted runners (this repository is public, so it costs nothing, but the free plan runs ~20 jobs at
-# once). The heavy jobs (packages, board) overflow to our self-hosted runners (modules/ci, labels self-hosted +
-# aidenhq) only when hosted capacity is saturated (checks' `runner` step), the repository variable CI_SELF_HOSTED is
-# 'true' (docs/operations.md) and the run is a push to main or a same-repo pull request. Fork PRs stay hosted, and the
-# runners' job-started hook refuses any job that is not a push or same-repo PR of a repo they serve.
+# Every job runs on GitHub-hosted runners (the organization's Team plan runs 60 at once).
 # The AI reviewer's exit test (modules/ai-reviewer/scripts/reviewer-eval.ts) runs here, in the `reviewer-eval` job, on a
 # same-repo PR or a push to main that touches REVIEWER_CODE (modules/github/service/src/evalgate.ts); nobody runs it by hand.
 name: ci
@@ -18,6 +14,9 @@ on:
   pull_request:
     # edited: a retarget changes what CI must test (the base), so it re-runs in full. The PR title is the `title` workflow's.
     types: [opened, synchronize, reopened, edited]
+  # The nightly full run (its ref is main, so it runs every test tier); a red one opens or updates an issue (`nightly-alert`).
+  schedule:
+    - cron: "17 2 * * *"
   push:
     # merge-train/<n>: the merge queue's trains (modules/github merge-gate.ts), main plus the PRs it tests together,
     # made in one push at the finished commit (they are built on merge-build/<n>, which runs nothing).
@@ -41,8 +40,7 @@ jobs:
     name: ${{ matrix.label }}
     needs: checks
     if: needs.checks.outputs.suites != '[]'
-    # The heavy jobs overflow to our own runners (checks' `runner` step); a fork PR and the modules shards stay hosted.
-    runs-on: ${{ matrix.heavy && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && fromJSON(needs.checks.outputs.runner) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 8
     # This job runs the suites, so it runs PR code (`bun install`; dependency lifecycle scripts never run): read-only, no secret, and
     # no `checks: write`.
@@ -76,13 +74,13 @@ jobs:
       # The Go build and module caches (the WhatsApp bridge's `go test` compiles a pure-Go SQLite: ~60 s cold), saved by pushes to main
       # only, like the Bun cache; a shard without that suite skips both steps.
       - id: go
-        if: contains(toJSON(matrix.entries), '/whatsapp-live/wa')
+        if: contains(toJSON(matrix.entries), '/whatsapp-live/wa') || contains(toJSON(matrix.entries), '/whatsapp/adapter/wa')
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-${{ runner.os }}-${{ hashFiles('modules/whatsapp/connections/whatsapp-live/wa/go.sum', 'modules/whatsapp/connections/whatsapp-live/wa/go.mod') }}
+          key: go-${{ runner.os }}-${{ hashFiles('modules/whatsapp/connections/whatsapp-live/wa/go.sum', 'modules/whatsapp/connections/whatsapp-live/wa/go.mod', 'core/modules/whatsapp/adapter/wa/go.sum', 'core/modules/whatsapp/adapter/wa/go.mod') }}
       - name: Git identity (the tests make commits)
         run: git config --global user.name ci && git config --global user.email ci@example.com
       # kernel/contract.lock.json against the PR's base lock (scripts/lean/contract-lock.ts): a stable entry is never
@@ -129,15 +127,23 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-${{ runner.os }}-${{ hashFiles('modules/whatsapp/connections/whatsapp-live/wa/go.sum', 'modules/whatsapp/connections/whatsapp-live/wa/go.mod') }}
+          key: go-${{ runner.os }}-${{ hashFiles('modules/whatsapp/connections/whatsapp-live/wa/go.sum', 'modules/whatsapp/connections/whatsapp-live/wa/go.mod', 'core/modules/whatsapp/adapter/wa/go.sum', 'core/modules/whatsapp/adapter/wa/go.mod') }}
 
   # core's flow tests on real Postgres 18 (core/compose.dev.yaml, the one image pin), only when the plan selected the `core`
-  # suite. Runs PR code with no token or secret, like `suites`.
+  # suite. Runs PR code with no token or secret, like `suites`. Two tiers. A pull request (and a merge train) runs the fast tier:
+  # every test file whose measured time in core/test/timings.json is 3 s or less (the one list of what is slow; refresh it with
+  # `cd core && bun run test --update-timings --timings test/timings.json`), in four legs. A push to main and the nightly run
+  # (ref main) run everything, whatever the push changed (a break the PR tier skipped can't hide behind a later unrelated green): the same files in three legs, the restart tests, and the bench. Test files of a leg run four at a
+  # time, each on its own database cloned from the migrated template (core/test/harness.ts). The aggregate waits on every leg.
   core-pg:
     needs: checks
-    if: contains(needs.checks.outputs.suites, '"name":"core"')
+    if: github.ref == 'refs/heads/main' || contains(needs.checks.outputs.suites, '"name":"core"')
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: ${{ fromJSON(github.ref == 'refs/heads/main' && '["all-1/3","all-2/3","all-3/3","restart","bench"]' || '["fast-1/4","fast-2/4","fast-3/4","fast-4/4"]') }}
     permissions:
       contents: read
     steps:
@@ -148,28 +154,69 @@ jobs:
         uses: ./.github/actions/bun
         with:
           cache: core-pg
-      - run: docker compose -f core/compose.dev.yaml up -d --wait
-      # The module sandbox tests fail, never skip, on Linux without bubblewrap. Hosted Ubuntu restricts unprivileged user
-      # namespaces through AppArmor, so bwrap gets a profile that lets it create them.
-      - run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends bubblewrap
-          printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap
-          sudo apparmor_parser -r /etc/apparmor.d/bwrap
-      - run: cd core && bun install --frozen-lockfile --ignore-scripts && bun run test && bun run test:restart && bun run bench
+      # Setup runs side by side: Postgres pulls and starts while bubblewrap installs and the packages install, then the
+      # step waits for its health check. The module sandbox tests fail, never skip, on Linux without bubblewrap. Hosted
+      # Ubuntu restricts unprivileged user namespaces through AppArmor, so bwrap gets a profile that lets it create them.
+      - name: Postgres, bubblewrap, packages
         env:
+          LEG: ${{ matrix.leg }}
+        run: |
+          docker compose -f core/compose.dev.yaml up -d &
+          pg=$!
+          (
+            sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends bubblewrap poppler-utils
+            printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap
+            sudo apparmor_parser -r /etc/apparmor.d/bwrap
+          ) > "$RUNNER_TEMP/apt.log" 2>&1 &
+          apt=$!
+          (cd core && bun install --frozen-lockfile --ignore-scripts && { [[ "$LEG" != all-* ]] || (cd web && bun install --frozen-lockfile --ignore-scripts); }) &
+          inst=$!
+          wait $pg && wait $inst || exit 1
+          wait $apt || { cat "$RUNNER_TEMP/apt.log"; exit 1; }
+          docker compose -f core/compose.dev.yaml up -d --wait
+      # The phase 5 gate (core/test/flows/phase5-gate.test.ts, slow tier) builds core/web and drives it in Chromium; on CI a
+      # missing browser fails it. Only the legs that run the slow tier install it.
+      - id: pw
+        if: startsWith(matrix.leg, 'all-')
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('core/bun.lock') }}
+      - if: startsWith(matrix.leg, 'all-')
+        run: cd core && bunx playwright-core install chromium-headless-shell
+      - run: |
+          cd core
+          # the fast tier: package.json's `test` files (found, as bun would) minus those timings.json measures over 3 s
+          fast() {
+            jq -r '.files | to_entries[] | select(.value > 3000) | "./" + .key' test/timings.json | sort > "$RUNNER_TEMP/slow"
+            find ./test/flows ./test/updater ./modules -name '*.test.ts' -not -path '*/node_modules/*' | sort | grep -vxFf "$RUNNER_TEMP/slow"
+          }
+          case "$LEG" in
+            fast-*) bun test --parallel=4 --timeout 30000 --timings test/timings.json --shard="${LEG#fast-}" $(fast) ;;
+            all-*) bun run test --parallel=4 --timings test/timings.json --shard="${LEG#all-}" ;;
+            restart) bun run test:restart --parallel=4 ;;
+            bench) bun run bench ;;
+          esac
+        env:
+          LEG: ${{ matrix.leg }}
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:54318/postgres
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bun.outputs.cache-hit != 'true'
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.leg == 'all-1/3' && steps.bun.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.bun/install/cache
           key: ${{ steps.bun.outputs.key }}
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.leg == 'all-1/3' && steps.pw.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('core/bun.lock') }}
 
   # The sandbox launcher's tests on real Docker (runc) and the host firewall (core/launcher/computer-net.sh, applied with sudo),
   # only when the plan selected the `core/sandbox` suite. Runs PR code with no token or secret, like `suites`. The network
   # test fails, never skips, on Linux without nft or sudo.
   core-sandbox:
     needs: checks
-    if: contains(needs.checks.outputs.suites, '"name":"core/sandbox"')
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     permissions:
@@ -185,6 +232,8 @@ jobs:
       - run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends nftables
           sudo bash core/launcher/computer-net.sh
+      # code_session end to end runs the kernel too, on the core-pg job's Postgres.
+      - run: docker compose -f core/compose.dev.yaml up -d --wait
       - run: cd core && bun install --frozen-lockfile --ignore-scripts && bun run test:sandbox
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bun.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -192,8 +241,44 @@ jobs:
           path: ~/.bun/install/cache
           key: ${{ steps.bun.outputs.key }}
 
-  # The plan the jobs below wait for, kept to fast steps (~10-15 s): the suites to test, the images to scan and where the
-  # heavy jobs run. Which images this change could alter: each Dockerfile it changes, or whose directory gets a changed
+  # The release image's worker boundary (core/test/image): builds core/Dockerfile, loads the kernel's AppArmor and seccomp profiles and
+  # runs the compose topology on real Docker, as root like the updater (it writes /etc/apparmor.d). Only when the plan selected
+  # the `core/image` suite. Runs PR code with no token or secret, like `suites`. It fails, never skips, without AppArmor.
+  core-image:
+    needs: checks
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The image is built here, with buildx's GitHub Actions layer cache (written by pushes to main, read by pull requests), and
+      # the test uses it (AIDENHQ_TEST_IMAGE) instead of building it again: a cache hit is seconds, not a minute.
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: core/Dockerfile
+          tags: aidenhq-boundary:test
+          load: true
+          cache-from: type=gha
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,mode=max' || '' }}
+      - id: bun
+        uses: ./.github/actions/bun
+        with:
+          cache: core-image
+      - run: cd core && bun install --frozen-lockfile --ignore-scripts
+      - run: cd core && sudo env "PATH=$PATH" AIDENHQ_TEST_IMAGE=aidenhq-boundary:test bun test --timeout 900000 ./test/image/
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bun.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ steps.bun.outputs.key }}
+
+  # The plan the jobs below wait for, kept to fast steps (~10-15 s): the suites to test and the images to scan. Which images this change could alter: each Dockerfile it changes, or whose directory gets a changed
   # dependency manifest or lockfile. Every one is listed, whatever its FROM: a FROM that can't be resolved fails the
   # scan, never skips it.
   checks:
@@ -201,13 +286,11 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      actions: read # how busy hosted runners are
     outputs:
       dockerfiles: ${{ steps.find.outputs.dockerfiles }}
       services: ${{ steps.find.outputs.services }}
       contexts: ${{ steps.find.outputs.contexts }}
       suites: ${{ steps.tests.outputs.suites }}
-      runner: ${{ steps.runner.outputs.runner }}
       eval: ${{ steps.eval.outputs.eval }}
       eval_key: ${{ steps.eval.outputs.eval_key }}
     env:
@@ -248,18 +331,6 @@ jobs:
           echo "Suites to test: $(jq -r '.tests | map(.name) | join(" ")' <<< "$out")"
           # the jobs' shards, by the suites' measured times (select.ts plan)
           echo "suites=$(jq -c .shards <<< "$out")" >> "$GITHUB_OUTPUT"
-          echo "heavy=$(jq -r .heavy <<< "$out")" >> "$GITHUB_OUTPUT"
-
-      # Where the heavy jobs (the packages shards and board) run: .github/ci/runner.sh.
-      - id: runner
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          RUN_ID: ${{ github.run_id }}
-          ENABLED: ${{ vars.CI_SELF_HOSTED == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event.pull_request.head.repo.full_name == github.repository) }}
-          RUNNERS: ${{ vars.CI_SELF_HOSTED_RUNNERS || '1' }}
-          HEAVY: ${{ steps.tests.outputs.heavy }}
-        run: bash .github/ci/runner.sh
 
       # Whether the change touches the AI reviewer's code (REVIEWER_CODE in evalgate.ts, the one list), read from the PR's
       # base (main for a merge train) so a PR can't take itself off it; a push to main reads its own.
@@ -294,26 +365,48 @@ jobs:
       - id: find
         run: bash .github/ci/find-images.sh
 
-  # The monitoring rules (promtool, in a docker image), beside the test jobs: the pull takes longer than most suites.
-  promtool:
-    needs: checks
+  # The 7-day rule (lockfile entries, images, actions, apt packages and global installs this change adds or alters must be
+  # 7+ days old, unless an owner-approved security exception in .github/supply-chain-exceptions.yaml (read from the head)
+  # covers them, and every one is pinned: modules/ci/template/.github/supply-chain/pins.ts), the secret scan, the SDK version
+  # bump and the monitoring rules (promtool). Beside the plan, never before the tests: only ci-required waits for it.
+  policy:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
+      packages: read # ghcr.io images are dated by the GitHub Packages API
+    env:
+      PUSH_BEFORE: ${{ github.event.before }}
+      HEAD_SHA: ${{ github.sha }}
     steps:
-      # Depth 2: a pull request's merge commit and both its parents (HEAD^1 is main now).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
-      # A merge train's base is main (the other refs need no fetch: a pull request has HEAD^1 and a push to main uses its own tree).
-      - name: Fetch main
-        if: startsWith(github.ref, 'refs/heads/merge-train/')
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.x
+      # Secret scan over the commits a PR or push adds (this job already has the full history). The pinned gitleaks binary
+      # (checksummed; release more than 7 days old), no action wrapper, so no licence key and it works on forks. Fake secrets in
+      # tests are allowlisted by exact value in .gitleaks.toml, read from the base so a PR cannot allowlist its own findings.
+      - name: Secret scan (gitleaks)
+        if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') }}
         env:
-          GH_TOKEN: ${{ github.token }}
+          GITLEAKS_VERSION: 8.30.1 # released 2026-03-21
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb # gitleaks_8.30.1_linux_x64.tar.gz
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          git -c "http.extraheader=Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
+          curl -sSfL -o "$RUNNER_TEMP/gl.tgz" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gl.tgz" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/gl.tgz" -C "$RUNNER_TEMP" gitleaks
+          base="${PR_BASE:-$PUSH_BEFORE}"
+          # a new branch (all-zero before) or a force push (before no longer exists) scans default branch..head
+          if [ -z "$base" ] || [ "$base" = 0000000000000000000000000000000000000000 ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            base="origin/${DEFAULT_BRANCH}"
+          fi
+          git show "${base}:.gitleaks.toml" > "$RUNNER_TEMP/gl.toml" 2>/dev/null || printf '[extend]\nuseDefault = true\n' > "$RUNNER_TEMP/gl.toml"
+          "$RUNNER_TEMP/gitleaks" git --redact --exit-code 1 --config "$RUNNER_TEMP/gl.toml" --log-opts "${base}..${HEAD_SHA}" .
       # The monitoring rules, checked with the image modules/monitoring/prometheus/Dockerfile pins. The checker comes from the
       # commit the change is based on -- the PR's base, main for a merge train, or main's own tree on a push to main -- never
       # the head, like the suite map and the eval gate below: this step runs code from the image, so a PR able to choose the
@@ -321,11 +414,10 @@ jobs:
       # change to the Dockerfile still runs on main's push with its own image. `test rules` also runs `check rules`
       # internally; both are run so a malformed rule file fails with promtool's own message before a test does. A pull request
       # that leaves modules/monitoring/prometheus alone skips all three steps (a push to main or a merge train always checks them).
-      # They are a job of their own, not a test suite: only a job with the base commit can read the image from it, while the suites' jobs
-      # run PR code on a shallow checkout. They are not in `checks` because every test job waits for that, and the docker pull (~15 s) would
-      # delay them; no PR code runs here, so the rules are checked on a clean checkout.
+      # Folded into `policy` (no PR code runs here, the history is already checked out): one runner start fewer.
       - name: promtool image
         id: promtool
+        if: ${{ !cancelled() }}
         run: |
           # a merge train is a push of main plus the PRs: its base is main, never an earlier train commit
           [ "$GITHUB_EVENT_NAME" = pull_request ] && PR_BASE=$(git rev-parse HEAD^1)
@@ -348,37 +440,17 @@ jobs:
           echo "promtool from ${image}"
           echo "image=$image" >> "$GITHUB_OUTPUT"
       - name: promtool check rules
-        if: steps.promtool.outputs.image != ''
+        if: ${{ !cancelled() && steps.promtool.outputs.image != '' }}
         env:
           IMAGE: ${{ steps.promtool.outputs.image }}
         run: docker run --rm --entrypoint /bin/promtool -v "$PWD/modules/monitoring/prometheus:/rules:ro" -w /rules "$IMAGE" check rules rules.yml
       - name: promtool test rules
-        if: steps.promtool.outputs.image != ''
+        if: ${{ !cancelled() && steps.promtool.outputs.image != '' }}
         env:
           IMAGE: ${{ steps.promtool.outputs.image }}
         run: docker run --rm --entrypoint /bin/promtool -v "$PWD/modules/monitoring/prometheus:/rules:ro" -w /rules "$IMAGE" test rules rules.test.yml
-
-  # The 7-day rule (lockfile entries, images, actions, apt packages and global installs this change adds or alters must be
-  # 7+ days old, unless an owner-approved security exception in .github/supply-chain-exceptions.yaml (read from the head)
-  # covers them, and every one is pinned: modules/ci/template/.github/supply-chain/pins.ts). Beside the plan, never before
-  # the tests: only ci-required waits for it.
-  policy:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      packages: read # ghcr.io images are dated by the GitHub Packages API
-    env:
-      PUSH_BEFORE: ${{ github.event.before }}
-      HEAD_SHA: ${{ github.sha }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24.x
+      # The steps below run `.github/ci/base.sh` and the SDK check from the tested tree, so they come after the ones that need a clean
+      # checkout (the secret scan and promtool).
       # Both checks have no dependencies: nothing is installed before the lockfiles are vetted.
       - name: Age check (lockfiles) and pins (images, actions, apt, global installs)
         if: ${{ !cancelled() }}
@@ -387,7 +459,13 @@ jobs:
           # read:packages, for other orgs' ghcr images (GITHUB_TOKEN can't read them); sent to the Packages API only
           PACKAGES_READ_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN }}
         run: |
-          base=$(bash .github/ci/base.sh)
+          # the diff base, resolved here (never by a script from the tested tree: this step holds tokens), as .github/ci/base.sh does
+          case "$GITHUB_REF" in
+            refs/heads/merge-train/*) base=$(git rev-parse origin/main) ;;
+            refs/heads/main) base="${PUSH_BEFORE:-}" ;;
+            *) base=$(git rev-parse HEAD^1) ;;
+          esac
+          if [ -z "$base" ] || [[ "$base" =~ ^0+$ ]] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then base=; fi
           # a merge train compares with its merge base (main may have moved on since it branched), as does a push with no usable before
           case "$GITHUB_REF" in refs/heads/merge-train/*) base= ;; esac
           [ -n "$base" ] || base=$(git merge-base origin/main "$HEAD_SHA" 2>/dev/null || git rev-parse "$HEAD_SHA~1")
@@ -551,15 +629,18 @@ jobs:
           path: .eval-state
           key: reviewer-eval-${{ needs.checks.outputs.eval_key }}
 
-  # The one result a merge waits for: every job above passed (promtool, suites and reviewer-eval may be skipped:
+  # The one result a merge waits for: every job above passed (suites and reviewer-eval may be skipped:
   # the change doesn't touch them). image-scan fails only when it couldn't scan (its findings exit 0). Jobs that
   # need another appear only once it finishes, so without this a PR can look all green for a moment before its tests
   # exist; the code host treats this check as required once the base branch has it (modules/github/service/src/merge-gate.ts withGate).
   ci-required:
+    # The nightly run posts `nightly-required`, never `ci-required`: the release judge trusts the newest `ci-required` on a sha,
+    # and the nightly skips checks a push runs (reviewer-eval) and has no push range for the secret scan.
+    name: ${{ github.event_name == 'schedule' && 'nightly-required' || 'ci-required' }}
     # No check from a run that judged nothing: a cancelled run's jobs are `cancelled`, not failed, and its aggregate would turn
     # that into a red check on the head. A run with a failed job is not cancelled and still posts `failure`.
     if: ${{ !cancelled() }}
-    needs: [checks, policy, promtool, suites, core-pg, core-sandbox, reviewer-eval, image-scan]
+    needs: [checks, policy, suites, core-pg, core-sandbox, core-image, reviewer-eval, image-scan]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -588,10 +669,29 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          echo "$RESULTS" | jq -e '(.checks.result == "success") and (.policy.result == "success") and ([.promtool, .suites, .["core-pg"], .["core-sandbox"], .["reviewer-eval"], .["image-scan"]] | all(.result | IN("success", "skipped")))' >/dev/null
+          echo "$RESULTS" | jq -e '(.checks.result == "success") and (.policy.result == "success") and ([.suites, .["core-pg"], .["core-sandbox"], .["core-image"], .["reviewer-eval"], .["image-scan"]] | all(.result | IN("success", "skipped")))' >/dev/null
       # A fork's PR gets no eval key, so its reviewer-eval is skipped: one that changes the reviewer's code fails here until
       # the maintainer pushes its branch to this repo, where the eval runs.
       - if: needs.checks.outputs.eval == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
         run: |
           echo "::error::this fork PR changes the AI reviewer's code (REVIEWER_CODE): push its branch to this repo so reviewer-eval runs"
           exit 1
+
+  # A red nightly (or any red full run of main) is loud: one open issue labelled nightly-ci collects the failures.
+  nightly-alert:
+    if: ${{ always() && github.event_name == 'schedule' && needs.ci-required.result == 'failure' }}
+    needs: [ci-required]  # on a schedule, the job named `nightly-required`
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh label create nightly-ci -R "$REPO" --color B60205 2>/dev/null || true
+          n=$(gh issue list -R "$REPO" --state open --label nightly-ci --json number --jq '.[0].number // empty')
+          if [ -n "$n" ]; then gh issue comment "$n" -R "$REPO" --body "Failed again: $RUN_URL"
+          else gh issue create -R "$REPO" -t "Nightly CI failed" -l nightly-ci --body "The nightly full CI run failed: $RUN_URL"; fi

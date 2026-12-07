@@ -49,7 +49,7 @@ const AGENT_KEEP = ["name", "title", "description", "model", "models", "reports_
 const AGENT_DROPPED: Record<string, string> = {
   department: "display grouping: the Board derives teams from reports_to",
   timeout_sec: "run limits are the scheduler's lease deadline (phase 1), not an agent key",
-  heartbeat: "wakes follow events and schedules (phase 2): declare a routine if the agent must wake on a timer",
+  heartbeat: "a heartbeat is a routine: declare `<key>-check-in` every 4 hours with concurrency skip_if_active",
   graded: "grading is the grading module's event routine on task.closed",
   brief: "the done report is graded by the grading module's event routine on task.closed",
   computer: "an agent computer is launched from the repo's .aidenhq/computer.yaml (phase 6)",
@@ -231,8 +231,8 @@ function mapConnection(name: string, c: Obj, ctx: Ctx, signinFor: Obj | undefine
   if (c.model_as_caller !== undefined) f.note([...at, "model_as_caller"], "model_as_caller is retired with the phase 1 trust model", "nothing to do");
   const timeout = typeof c.tool_timeout_sec === "number" ? c.tool_timeout_sec : undefined;
   if (timeout !== undefined) {
-    conn.timeout_s = Math.min(timeout, 180);
-    if (timeout > 180) f.note([...at, "tool_timeout_sec"], `${timeout} s is over the 180 s limit: written as 180`, "split the long call into steps, or poll it from the tool");
+    conn.timeout_s = Math.min(timeout, 300);
+    if (timeout > 300) f.note([...at, "tool_timeout_sec"], `${timeout} s is over the 300 s limit: written as 300`, "split the long call into steps, or poll it from the tool");
   }
   const probes = entries(c.health_probes);
   const first = probes[0];
@@ -371,7 +371,7 @@ const CORE_GRANTED: Record<string, string> = { change_settings: "change_settings
 // `uses.core` would let the run close other tasks.
 const CORE_IMPLIED = new Set(["task_finish"]);
 // Connections of retired modules (the roadmap's phase 9 list): nothing serves them on the new core.
-const RETIRED_CONNECTIONS: Record<string, string> = { fleet_steward: "the Fleet Steward is retired (roadmap)", chat_lane: "the chat lane is retired (phase 2)" };
+const RETIRED_CONNECTIONS: Record<string, string> = { fleet_steward: "the Fleet Steward's service is retired: its agent reads the core's own state (owner, 2026-12-07)", chat_lane: "the chat lane is retired (phase 2)" };
 
 /** A selector's tool `<connection>.<tool>` with a built-in connection names the core tool, or a step for a person. */
 const coreToolRef = (t: string): string => {
@@ -392,7 +392,7 @@ function selector(sel: unknown, at: (string | number)[], f: Findings): unknown {
 
 // Names a legacy `requires` may hold that nothing on the new core is: retired modules and the legacy provider capabilities.
 const GONE_REQUIRES: Record<string, string> = {
-  "owner-channel": "the owner channel is core notify now (phase 2)", "fleet-steward": "the Fleet Steward is retired (roadmap)", dispatch: "dispatch is retired (roadmap)",
+  "owner-channel": "the owner channel is core notify now (phase 2)", dispatch: "dispatch is retired (roadmap)",
   "chat-lane": "the chat lane is retired (phase 2)", sessions: "Sessions are retired (owner decision 1)", "engine-opencode": "opencode is retired (owner decision 1)",
   warehouse: "the warehouse is the one Postgres now (spec 11.5)", engine: "a provider capability: there is one executor, code_session (phase 6)", codehost: "a provider capability: the code host is core (phase 6)",
 };
@@ -512,7 +512,20 @@ function mapContributes(L: Obj, conns: Obj, moduleName: string, f: Findings, out
       out.signins = mapSignins(items, conns, moduleName, f);
     } else if (key === "board.setup_flows") out.setup_flows = mapSetupFlows(items, f);
     else if (key === "board.pages") {
-      out.pages = Object.fromEntries(items.flatMap((p, i) => (isObj(p) ? [[str(p.id) ?? `page-${i}`, Object.fromEntries(Object.entries(p).filter(([k]) => k !== "id"))]] : [])));
+      out.pages = Object.fromEntries(
+        items.flatMap((p, i) => {
+          if (!isObj(p)) return [];
+          const id = str(p.id) ?? `page-${i}`;
+          const entry: Obj = { ...Object.fromEntries(Object.entries(p).filter(([k]) => k !== "id")) };
+          // A page the manifest schema accepts names its icon and its place in the sidebar.
+          for (const [k, v] of [["icon", "list"], ["order", (i + 1) * 10]] as const) {
+            if (entry[k] !== undefined) continue;
+            entry[k] = v;
+            f.note(["contributes", key, i], `page ${id} had no ${k}: ${String(v)} is its ${k}`, `set the page's ${k} in pages.${id}`);
+          }
+          return [[id, entry]];
+        }),
+      );
     } else if (key === "warehouse.sources") {
       f.note(["contributes", key], "a warehouse source is declared as a source now (phase 4)", `declare ${items.map((s) => (isObj(s) ? str(s.schema) : undefined)).filter(Boolean).join(", ")} under sources: with its tables and scopes`);
     } else {
@@ -589,9 +602,16 @@ function mapChecks(L: Obj, f: Findings, out: Obj, assets: string[]): void {
     for (const [id, job] of Object.entries(L.check_jobs)) {
       if (!isObj(job)) continue;
       f.closed(["check_jobs", id], job, new Set([...CHECK_JOB_KEYS, "dir"]));
-      const dir = str(job.dir);
-      checks[id] = { ...(dir === undefined ? {} : { recipe: dir }), ...pick(job, CHECK_JOB_KEYS) };
-      if (dir !== undefined) assets.push(dir);
+      // `judged` (the reviewer eval's legacy layout) and `declares` have no new-core home: the eval is a recipe folder with a typed spec.
+      for (const k of ["judged", "declares"] as const) if (job[k] !== undefined) f.note(["check_jobs", id, k], `${k} is retired: a check is a recipe folder and a typed spec`, "lay the files the check needs in its recipe folder and name its inputs under spec");
+      const dir = str(job.dir) ?? todo(`the folder (inside the module) that holds ${id}'s recipe`);
+      // The recipe's folder is laid read-only at /aidenhq-judge in the new core's check box (legacy copied it to /aidenhq-out/recipe).
+      const argv = Array.isArray(job.argv) ? job.argv.map((a) => (typeof a === "string" ? a.replace(/^\/aidenhq-out\/recipe\//, "/aidenhq-judge/") : a)) : job.argv;
+      // spec.json carries the run's own repo and head: a legacy field of either name is dropped (the run's value stood in it anyway).
+      const spec = isObj(job.spec) ? Object.fromEntries(Object.entries(job.spec).filter(([k]) => k !== "repo" && k !== "head")) : job.spec;
+      if (isObj(job.spec) && ("repo" in job.spec || "head" in job.spec)) f.note(["check_jobs", id, "spec"], "repo and head are the run's own in spec.json: the spec fields of those names are dropped", "read the run's repo and head from spec.json");
+      checks[id] = { recipe: dir, ...pick(job, CHECK_JOB_KEYS.filter((k) => k !== "judged" && k !== "declares")), ...(argv === undefined ? {} : { argv }), ...(spec === undefined ? {} : { spec }) };
+      if (!dir.startsWith(PORT_TODO)) assets.push(dir);
     }
     out.checks = checks;
   }
@@ -616,13 +636,44 @@ function mapSubscribes(L: Obj, f: Findings, out: Obj): void {
   out.subscribes = subs;
 }
 
+// Registry keys the platform now derives (an app's networks) or that were owner settings, not a module's.
+const APP_DROPPED: Record<string, string> = {
+  connects: "the platform puts an app on its own network: a database or source reaches it through its declared database and sources",
+  compose: "an app runs from its image on the launcher's app kind, not a compose file",
+  host: "apps run on this server",
+  internet: "an app's outbound network is the launcher's",
+  auto_deploy: "deploys follow the app's own repository",
+  access: "people's roles are the gate's",
+  share: "sharing is the owner's gate setting, not a module's",
+  panel: "the Board's nav is the owner's",
+  feedback_by: "feedback wakes the owner agent's routine",
+};
+
+function mapApp(a: Obj, at: (string | number)[], f: Findings): Obj {
+  const out: Obj = {};
+  for (const [k, v] of Object.entries(a)) {
+    const why = APP_DROPPED[k];
+    if (why) f.note([...at, k], `${k} is dropped: ${why}`, "nothing to do");
+    else if (k === "untrusted") out.isolation = v === true ? "untrusted" : "trusted";
+    else if (typeof v === "string" && v.includes("${settings.")) out[k] = todo(`${k} names a setting (${v}): write the value, or move the app to a module that knows it`);
+    else out[k] = v;
+  }
+  return out;
+}
+
 function mapMisc(L: Obj, f: Findings, out: Obj): void {
-  for (const k of ["journeys", "codehost", "isolation", "summon", "provides", "apps", "kind", "needs", "uses", "web_search", "group", "sample", "labels", "points", "default_grants", "calls"]) {
+  // Legacy roles (`codehost`, `engine`) have no protocol 2 counterpart: protocol 2 `provides` is written by hand.
+  if (L.provides !== undefined) f.note(["provides"], `provides ${JSON.stringify(L.provides)} is a legacy role: protocol 2 provides only publish_facts, review_gate and fleet_ops`, "declare provides by hand on the module that answers it");
+  for (const k of ["journeys", "codehost", "isolation", "summon", "apps", "kind", "needs", "uses", "web_search", "group", "sample", "labels", "points", "default_grants", "calls"]) {
     if (k === "uses" && isObj(L.uses)) out.uses = coreUses(L.uses, f);
     else if (L[k] !== undefined) out[k] = k === "default_grants" ? list(L[k]).map((g, i) => (isObj(g) ? { ...g, ...(g.when === undefined ? {} : { when: selector(g.when, ["default_grants", i, "when"], f) }), ...(g.unless === undefined ? {} : { unless: selector(g.unless, ["default_grants", i, "unless"], f) }) } : g)) : L[k];
   }
   if (L.journeys !== undefined) f.note(["journeys"], "journeys correlate by subject, head and parent fields now", "add the head and parent field names each journey reads (code host task)");
-  if (L.apps !== undefined) f.note(["apps"], "apps are carried as declared; their code folder moves with the apps platform port", "port the app folder with the apps platform");
+  if (L.apps !== undefined) {
+    f.note(["apps"], "apps are carried as declared; their code folder moves with the apps platform port", "port the app folder with the apps platform");
+    // A malformed list is kept as written, so the schema names it.
+    out.apps = Array.isArray(L.apps) ? L.apps.map((a: unknown, i) => (isObj(a) ? mapApp(a, ["apps", i], f) : a)) : L.apps;
+  }
   for (const k of ["facts", "stages"]) if (L[k] !== undefined) f.note([k], `${k} are retired: Flow's Stages tab is gone`, "journeys carry the grouping");
   if (L.writes !== undefined) f.note(["writes"], `write kinds ${Object.keys(isObj(L.writes) ? L.writes : {}).join(", ")} are retired with the approval-card trust model`, "every write tool declares sends; an AI review covers destructive ones");
   if (L.providers !== undefined && isObj(L.providers)) {

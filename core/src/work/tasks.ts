@@ -1,12 +1,16 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { NEVER, nextSlot } from "../schedule/index.ts";
 import { z } from "zod";
 import type { Engine } from "../engine/index.ts";
-import { append, lockHead } from "../events/index.ts";
-import { AgentId, Authority, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input } from "../kinds/index.ts";
+import { append, lockHead, recordNotice } from "../events/index.ts";
+import { Actor as ActorSchema, AgentId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input, type Refusal } from "../kinds/index.ts";
 import { authorityOf, isOwnerPrincipal, scopeOf } from "../policy/index.ts";
+import { maskSecrets } from "../text/index.ts";
 import type { Tx } from "../store/index.ts";
 import type { TaskWaits } from "../writes/index.ts";
-import { pendingStep, taskStep, type Assignee, type PendingEvent, type PendingState, type TaskEffect, type TaskEvent, type TaskState, type WaitOn } from "./decide.ts";
+import { routeTo } from "./teams.ts";
+import { pendingStep, taskStep, type Assignee, type PendingEvent, type PendingState, type Requester, type TaskEffect, type TaskEvent, type TaskState, type WaitOn } from "./decide.ts";
+import { requesterOf } from "./requester.ts";
 
 export const ATTEMPT_CONTRACT = 1;
 export type WorkDeps = {
@@ -15,6 +19,8 @@ export type WorkDeps = {
   attests(connection: string): boolean;
   // A6/P4's reply after the engine's last retry (the loop answers a chat task); absent or undefined, nothing is posted.
   failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined>;
+  // A task's page on the Board (its number), for a notice that points there; absent, notices say "on the Board".
+  taskLink?(number: number): string;
 };
 export type W = WorkDeps & { tx: Tx; ws: WorkspaceId };
 export const AttemptInput = z.object({ ws: WorkspaceId, agent: AgentId, task: TaskId, item: z.string() });
@@ -36,7 +42,7 @@ const PendingRow = z.object({
 });
 export const RequesterRow = z.discriminatedUnion("kind", [z.object({ kind: z.literal("agent"), agent: AgentId, task: TaskId }), z.object({ kind: z.literal("owner") })]);
 const WaitOnRow = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("reply"), run: z.string(), wait: z.string(), requester: RequesterRow }),
+  z.object({ kind: z.literal("reply"), run: z.string().optional(), wait: z.string(), requester: RequesterRow }),
   z.object({ kind: z.literal("decision"), run: z.string().optional(), wait: z.string(), decision: z.string(), write: WriteId.optional() }),
   z.object({ kind: z.literal("delivery"), run: z.string().optional(), wait: z.string(), write: WriteId }),
 ]);
@@ -46,9 +52,10 @@ const TaskRow = z.object({
   assignee_user_id: UserId.nullable(),
   waiting_on: WaitOnRow.nullable(),
   live_run: z.string().nullable(),
+  parked: z.boolean(),
 });
 
-export async function emit(w: W, kind: string, o: { actor?: Actor; task?: TaskId; body?: unknown; sourceId?: string } = {}) {
+export async function emit(w: Pick<W, "tx" | "ws">, kind: string, o: { actor?: Actor; task?: TaskId; body?: unknown; sourceId?: string } = {}) {
   await append(w.tx, w.ws, {
     source: "core",
     sourceId: o.sourceId ?? `${kind}:${randomUUID()}`,
@@ -60,7 +67,7 @@ export async function emit(w: W, kind: string, o: { actor?: Actor; task?: TaskId
 }
 
 // Claims a local step's effect key; on a rerun returns the recorded reference instead, so the step acts once.
-export async function claimEffect(w: W, key: string, item: string, kind: string): Promise<{ fresh: true } | { fresh: false; ref: string; result: unknown }> {
+export async function claimEffect(w: Pick<W, "tx" | "ws">, key: string, item: string, kind: string): Promise<{ fresh: true } | { fresh: false; ref: string; result: unknown }> {
   const ins = await w.tx.query(
     "insert into core.effects (workspace_id, effect_key, work_item, kind) values ($1, $2, $3, $4) on conflict do nothing",
     [w.ws, key, item, kind],
@@ -69,8 +76,21 @@ export async function claimEffect(w: W, key: string, item: string, kind: string)
   const { rows } = await w.tx.query("select ref_id, result from core.effects where workspace_id = $1 and effect_key = $2", [w.ws, key]);
   return { fresh: false, ref: z.string().parse(rows[0]?.ref_id), result: rows[0]?.result };
 }
-export const recordEffect = (w: W, key: string, ref: string, result: unknown = null) =>
+/** True the first time `key` is claimed: an act that may happen once, whatever run asks. */
+export const claimOnce = async (w: Pick<W, "tx" | "ws">, key: string, item: string, kind: string) =>
+  ((await w.tx.query("insert into core.effects (workspace_id, effect_key, work_item, kind) values ($1, $2, $3, $4) on conflict do nothing", [w.ws, key, item, kind])).rowCount ?? 0) > 0;
+export const recordEffect = (w: Pick<W, "tx" | "ws">, key: string, ref: string, result: unknown = null) =>
   w.tx.query("update core.effects set ref_id = $3, result = $4 where workspace_id = $1 and effect_key = $2", [w.ws, key, ref, JSON.stringify(result)]);
+
+// Files attached to a task once per effect key (`attach` for each): a replay returns the ids the first call stored.
+export async function attachOnce(w: Pick<W, "tx" | "ws">, task: TaskId, files: { name: string; mime: string; bytes: Uint8Array }[], o: { key: string; item: string; by: Actor }): Promise<string[]> {
+  const claim = await claimEffect(w, o.key, o.item, "attach");
+  if (!claim.fresh) return z.array(z.string()).parse(claim.result);
+  const ids: string[] = [];
+  for (const f of files) ids.push(await attach(w, task, { name: f.name, mime: f.mime, bytes: Buffer.from(f.bytes), by: o.by }));
+  await recordEffect(w, o.key, task, ids);
+  return ids;
+}
 
 async function loadPending(w: W, agent: AgentId, task: TaskId): Promise<PendingState> {
   // One lock order everywhere: the event head, then the pending row, because most pending transitions emit an event.
@@ -86,8 +106,8 @@ async function loadPending(w: W, agent: AgentId, task: TaskId): Promise<PendingS
   // run parked on a reply, decision, delivery or timer is sleeping and holds none, as a waiting job held none before.
   // Every spawn transition holds the event head (above), so this count and the spawn it allows are serialised.
   const cap = await w.tx.query(
-    `select (select count(*) from core.pending p join absurd.t_runs r on r.task_id::text = p.live_run
-             where p.workspace_id = $1 and p.agent_id = $2 and p.task_id <> $3 and r.state in ('pending', 'running'))
+    `select (select count(*) from core.pending p join core.engine_runs r on r.run = p.live_run
+             where p.workspace_id = $1 and p.agent_id = $2 and p.task_id <> $3 and r.holds_slot)
             >= (select max_parallel from core.agents where workspace_id = $1 and id = $2) as at_cap`,
     [w.ws, agent, task],
   );
@@ -114,7 +134,7 @@ export async function applyPending(w: W, row: { agent: AgentId; task: TaskId }, 
       const input = { ws: w.ws, agent, task, item: fx.item };
       liveRun = await w.engine.spawn(w.tx, { kind: "attempt", key: fx.key, input, contract: ATTEMPT_CONTRACT, origKey: fx.origKey });
     } else if (fx.kind === "event") {
-      await emit(w, fx.event, { task, body: { agent }, ...(o.actor ? { actor: o.actor } : {}) });
+      await emit(w, fx.event, { task, body: { agent, ...fx.body }, ...(o.actor ? { actor: o.actor } : {}) });
     } else {
       const never: never = fx;
       return never;
@@ -141,10 +161,14 @@ export async function applyPending(w: W, row: { agent: AgentId; task: TaskId }, 
 }
 
 // P1: records independent input (owed once per key) and spawns the attempt in this transaction when the row is eligible.
-export async function enqueue(w: W, b: { agent: AgentId; task: TaskId; due?: Date; key?: string; input: Input; comment?: string }): Promise<{ revision: bigint; spawn?: string }> {
+// `tools`: a recipe scope the input carries (an event routine's), intersected with the sender's own run scope.
+// `hold`: the input is owed but no attempt spawns until the caller applies `due` (a batch decides its spawn once).
+export async function enqueue(w: W, b: { agent: AgentId; task: TaskId; due?: Date; key?: string; input: Input; comment?: string; tools?: string[]; hold?: boolean }): Promise<{ revision: bigint; spawn?: string }> {
   const p = await loadPending(w, b.agent, b.task);
   // Work a scoped run starts (a comment, `child.done`, a question, an assignment) wakes its reader inside the same scope.
-  const tools = await scopeOfActor(w, b.input.sender);
+  const actorScope = await scopeOfActor(w, b.input.sender);
+  const given = b.tools;
+  const tools = given && actorScope ? given.filter((t) => actorScope.includes(t)) : (given ?? actorScope);
   const ins = await w.tx.query(
     `insert into core.inputs (workspace_id, agent_id, task_id, revision, key, sender, authority, body, comment_id, tools) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
      on conflict (workspace_id, agent_id, task_id, key) do nothing`,
@@ -152,24 +176,26 @@ export async function enqueue(w: W, b: { agent: AgentId; task: TaskId; due?: Dat
   );
   if (!ins.rowCount) return { revision: p.revision };
   const now = w.now();
-  const next = await applyPending(w, { agent: b.agent, task: b.task }, { kind: "enqueue", due: b.due ?? now, now }, { loaded: p });
+  const next = await applyPending(w, { agent: b.agent, task: b.task }, { kind: "enqueue", due: b.due ?? now, now, ...(b.hold ? { hold: true } : {}) }, { loaded: p });
   return next.liveRun && next.liveRun !== p.liveRun ? { revision: next.revision, spawn: next.liveRun } : { revision: next.revision };
 }
 
 async function loadTask(w: W, task: TaskId): Promise<TaskState> {
   const { rows } = await w.tx.query(
-    `select t.status, t.assignee_agent_id, t.assignee_user_id, t.waiting_on, p.live_run
+    `select t.status, t.assignee_agent_id, t.assignee_user_id, t.waiting_on, p.live_run,
+            exists (select 1 from core.team_routes r where r.workspace_id = t.workspace_id and r.task_id = t.id and r.blocked) as parked
      from core.tasks t left join core.pending p on p.workspace_id = t.workspace_id and p.task_id = t.id and p.agent_id = t.assignee_agent_id
      where t.workspace_id = $1 and t.id = $2 for no key update of t`,
     [w.ws, task],
   );
   const r = TaskRow.parse(rows[0]);
   const assignee: Assignee = r.assignee_agent_id ? { agent: r.assignee_agent_id } : { user: UserId.parse(r.assignee_user_id) };
-  return { status: r.status, assignee, waiting: r.waiting_on, run: r.live_run };
+  return { status: r.status, assignee, waiting: r.waiting_on, run: r.live_run, ...(r.parked ? { parked: true } : {}) };
 }
 
 // Applies one task row under the task lock, with every effect in the caller's transaction.
-export async function applyTask(w: W, task: TaskId, e: TaskEvent, actor?: Actor): Promise<TaskState> {
+// `due` defers the input an effect owes (a summons files its lines together, due after its debounce).
+export async function applyTask(w: W, task: TaskId, e: TaskEvent, actor?: Actor, due?: Date, hold?: boolean): Promise<TaskState> {
   const loaded = await loadTask(w, task);
   // Children are locked before any effect takes the event head, the order a child's own transitions use.
   if (e.kind === "assign" || e.kind === "close") await expireQuestions(w, task);
@@ -182,16 +208,16 @@ export async function applyTask(w: W, task: TaskId, e: TaskEvent, actor?: Actor)
      where workspace_id = $1 and id = $2`,
     [w.ws, task, state.status, state.waiting ? JSON.stringify(state.waiting) : null, "agent" in state.assignee ? state.assignee.agent : null, "user" in state.assignee ? state.assignee.user : null],
   );
-  for (const fx of effects) await applyTaskEffect(w, task, fx, actor);
+  for (const fx of effects) await applyTaskEffect(w, task, fx, actor, due, hold);
   return state;
 }
 
-// Locks the children waiting on a question to `parent`: a transaction that may close `parent` takes these before the
-// event head, the order a child's own transitions use.
+// Locks the tasks waiting on a question to `parent` (its children, or the tasks whose question the settler took on `parent`):
+// a transaction that may close `parent` takes these before the event head, the order a child's own transitions use.
 export const lockQuestions = (w: W, parent: TaskId) =>
   w.tx.query(
     `select id, waiting_on->>'wait' as wait from core.tasks
-     where workspace_id = $1 and parent_id = $2::uuid and waiting_on->>'kind' = 'reply' and waiting_on->'requester'->>'task' = $2::uuid::text
+     where workspace_id = $1 and waiting_on->>'kind' = 'reply' and waiting_on->'requester'->>'task' = $2::uuid::text
      order by id for no key update`,
     [w.ws, parent],
   );
@@ -218,11 +244,22 @@ export async function resumeWait(w: Pick<W, "tx" | "ws" | "engine">, wait: strin
   return put.rowCount ? "resumed" : "already";
 }
 
-async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor) {
+async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor, due?: Date, hold?: boolean) {
   switch (fx.kind) {
     case "enqueue":
-      await enqueue(w, { agent: fx.agent, task, input: fx.input, ...(fx.comment ? { comment: fx.comment } : {}) });
+      await enqueue(w, { agent: fx.agent, task, input: fx.input, ...(fx.comment ? { comment: fx.comment } : {}), ...(due ? { due } : {}), ...(hold ? { hold } : {}) });
       return;
+    case "redirect": {
+      const { rows } = await w.tx.query(
+        `select t.number, ca.name as asker from core.tasks t
+         left join core.agents ca on ca.workspace_id = t.workspace_id and t.created_by->>'kind' = 'agent' and ca.id::text = t.created_by->>'agent'
+         where t.workspace_id = $1 and t.id = $2`,
+        [w.ws, task],
+      );
+      const r = z.object({ number: z.coerce.number(), asker: z.string().nullable() }).parse(rows[0]);
+      await notice(w, task, { body: redirectNote(r.number, r.asker), by: { kind: "system" }, effectKey: `redirect:${task}:${fx.agent}` });
+      return;
+    }
     case "signal":
       await resumeWait(w, fx.wait, fx.payload);
       return;
@@ -232,9 +269,24 @@ async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor
     case "retire_pending":
       await applyPending(w, { agent: fx.agent, task }, { kind: "retire" });
       return;
-    case "event":
-      await emit(w, fx.event, { task, ...(actor ? { actor } : {}) });
+    case "notice":
+      await recordNotice(w.tx, w.ws, { source: "core", key: `${task}:${fx.key}`, actor: actor ?? { kind: "system" }, task, notice: fx.notice });
       return;
+    case "event": {
+      // A task's end and a reassignment name its number too, for subscribers that track tasks by the number people see;
+      // a reassignment also names its new assignee (an agent's key, or the owner) and the task's markers.
+      const end = fx.event === "task.done" || fx.event === "task.cancelled";
+      if (!end && fx.event !== "task.assigned") return void (await emit(w, fx.event, { task, ...(actor ? { actor } : {}) }));
+      const { rows } = await w.tx.query(
+        `select t.number, a.key as agent, array(select m.marker from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id order by m.marker) as markers
+         from core.tasks t left join core.agents a on a.workspace_id = t.workspace_id and a.id = t.assignee_agent_id where t.workspace_id = $1 and t.id = $2`,
+        [w.ws, task],
+      );
+      const row = z.object({ number: z.coerce.number(), agent: z.string().nullable(), markers: z.array(z.string()) }).parse(rows[0]);
+      const body = end ? { number: row.number } : { number: row.number, to: row.agent ?? "owner", markers: row.markers };
+      await emit(w, fx.event, { task, ...(actor ? { actor } : {}), body });
+      return;
+    }
     default: {
       const never: never = fx;
       return never;
@@ -245,8 +297,13 @@ async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor
 const isWaitName = (w: string): w is `${string}:${string}` => w.includes(":");
 
 // A7: whether or not the run has started, it is cancelled with its open decisions and parked writes.
-async function supersede(w: W, run: string) {
-  await w.tx.query("update core.attempts set state = 'superseded', waiting = null, ended_at = $3, why = 'reassigned or closed' where workspace_id = $1 and id = $2 and state = 'running'", [w.ws, run, w.now()]);
+async function supersede(w: W, run: string, why = "reassigned or closed") {
+  await w.tx.query("update core.attempts set state = 'superseded', waiting = null, ended_at = $3, why = $4 where workspace_id = $1 and id = $2 and state = 'running'", [w.ws, run, w.now(), why]);
+  await cancelRun(w, run);
+}
+
+/** Cancels a run's engine task, its pending decisions and its parked writes (a supersede, the owner's Stop). */
+export async function cancelRun(w: W, run: string) {
   await w.engine.cancel(w.tx, run);
   await w.tx.query(
     "update core.decisions d set state = 'cancelled' from core.writes x where d.workspace_id = $1 and x.workspace_id = $1 and x.id = d.write_id and x.attempt_id = $2 and d.state = 'pending' and x.wait_task is null",
@@ -256,9 +313,57 @@ async function supersede(w: W, run: string) {
   await w.tx.query("update core.writes set state = 'cancelled', updated_at = now() where workspace_id = $1 and attempt_id = $2 and state = 'awaiting_decision' and wait_task is null", [w.ws, run]);
 }
 
+/**
+ * The owner stops the task's live run: it ends as superseded (A7, with its open decisions and parked writes), its wait on
+ * the owner goes with it, and the input it was handling is acked. Input that arrived during the run stays owed and runs
+ * next; with none, nothing runs until new input (the owner's next word).
+ * Its in-flight spend settles the way every superseded run's does. False when nothing was running; refused while the
+ * run waits on a delivery.
+ */
+export async function stop(w: W, task: TaskId, by: Actor): Promise<boolean | Refusal> {
+  const t = await loadTask(w, task);
+  const agent = agentOf(t.assignee);
+  if (!agent) return false;
+  // The run is read again under the pending row's lock (after the event head, the usual order): an engine replacement
+  // moves `live_run` under that lock, so the run stopped is the one that owns the row now.
+  await lockHead(w.tx, w.ws);
+  const held = await w.tx.query("select live_run from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3 for no key update", [w.ws, agent, task]);
+  const run = z.string().nullable().catch(null).parse(held.rows[0]?.live_run);
+  if (!run) return false;
+  // A delivery the run waits on is the owner's to resolve first: stopping would hide a send whose outcome is unknown.
+  if (t.waiting?.kind === "delivery") return refuse("delivery_pending", "resolve the delivery this task waits on first");
+  await supersede(w, run, "stopped by the owner");
+  // Its question to the owner goes with it (a decision's card is cancelled with the run).
+  await w.tx.query(
+    // A wait an engine replacement left naming the predecessor run is the stopped run's too: no live run can answer it.
+    `update core.tasks set waiting_on = null, status = case when status = 'waiting_owner' then 'open' else status end, updated_at = now()
+     where workspace_id = $1 and id = $2 and waiting_on->>'kind' in ('reply', 'decision') and waiting_on ? 'run'
+       and (waiting_on->>'run' = $3 or not exists (select 1 from core.attempts a where a.workspace_id = $1 and a.id = waiting_on->>'run' and a.state = 'running'))`,
+    [w.ws, task, run],
+  );
+  await applyPending(w, { agent, task }, { kind: "stopped", run, now: w.now() });
+  await emit(w, "attempt.stopped", { actor: by, task, body: { agent }, sourceId: `attempt.stopped:${run}` });
+  return true;
+}
+const agentOf = (a: Assignee): AgentId | undefined => ("agent" in a ? a.agent : undefined);
+
+/** "Not right": the owner's word on the task (which wakes its agent, or reopens it) and a correction the evals read, tied to the reply it corrects. */
+export async function correct(w: W, task: TaskId, b0: { text: string; reply?: string; user: UserId }): Promise<string | Refusal> {
+  const b = { ...b0, text: maskSecrets(b0.text) };
+  if (b.reply) {
+    const r = await w.tx.query("select 1 from core.comments where workspace_id = $1 and id = $2 and task_id = $3 and author->>'kind' = 'agent'", [w.ws, b.reply, task]);
+    if (!r.rowCount) return refuse("not_found", "no such agent reply on this task");
+  }
+  const by: Actor = { kind: "user", user: b.user };
+  const id = await comment(w, task, { body: `Not right: ${b.text}`, by });
+  await w.tx.query("insert into core.corrections (workspace_id, task_id, reply_id, comment_id, body, by_user) values ($1, $2, $3, $4, $5, $6)", [w.ws, task, b.reply ?? null, id, b.text, b.user]);
+  return id;
+}
+
 // `due` delays the assignee's first input (a reminder); `markers` let a source conversation find the task later; `tools`
 // is a recipe scope (`<connection>.<tool>`), inherited from a scoped agent run when absent.
-export type NewTask = { title: string; body?: string; assignee: Assignee; parent?: TaskId; project?: string; due?: Date; markers?: string[]; tools?: string[] };
+// `needsRequest`: the Board or an agent's tool made it, so one with no body starts nothing and its asker is told (`greetEmpty`).
+export type NewTask = { title: string; body?: string; assignee: Assignee; parent?: TaskId; project?: string; due?: Date; markers?: string[]; tools?: string[]; needsRequest?: boolean };
 
 // The recipe scope of the run an agent acts in: work it starts (a task, a comment's input) is narrowed the same way.
 async function scopeOfActor(w: W, by: Actor): Promise<string[] | null> {
@@ -266,6 +371,25 @@ async function scopeOfActor(w: W, by: Actor): Promise<string[] | null> {
   const { rows } = await w.tx.query("select work_item from core.attempts where workspace_id = $1 and id = $2", [w.ws, by.attempt]);
   const item = z.string().optional().parse(rows[0]?.work_item);
   return item ? scopeOf(w.tx, w.ws, item) : null;
+}
+
+// An enabled agent's chat task, made the first time the owner writes to it: the Board's chat and a channel's both land
+// there. A disabled agent has none to write to.
+export async function chatTask(w: W, agent: AgentId, by: Actor): Promise<TaskId | undefined> {
+  // Only the first message locks the agent's row (to make one chat); later ones take only the task's lock, as runs do.
+  const row = (lock: string) => w.tx.query(`select name, chat_task from core.agents where workspace_id = $1 and id = $2 and enabled ${lock}`, [w.ws, agent]);
+  let { rows } = await row("");
+  if (rows[0] && !rows[0].chat_task) {
+    // The event head first, as every pending transition takes it. The row is locked without its key, so an attempt's insert (a foreign key share on it) never waits on this lock.
+    await lockHead(w.tx, w.ws);
+    ({ rows } = await row("for no key update"));
+  }
+  if (!rows[0]) return undefined;
+  const current = TaskId.nullable().catch(null).parse(rows[0].chat_task ?? null);
+  if (current) return current;
+  const task = await createTask(w, { title: `Chat with ${z.string().parse(rows[0].name)}`, assignee: { agent }, by, authority: await authorityFor(w, by), hold: true, chat: agent });
+  await w.tx.query("update core.agents set chat_task = $3 where workspace_id = $1 and id = $2", [w.ws, agent, task]);
+  return task;
 }
 
 export async function createTask(
@@ -277,6 +401,17 @@ export async function createTask(
     input?: { key?: string; body: unknown };
     // Created already waiting on the owner, with no input for its assignee: nothing runs until the wait ends.
     waiting?: WaitOn;
+    // Its first input is owed but runs with the next input that spawns (a routine's standing task waits for events).
+    hold?: boolean;
+    // A chat with this agent (an owner chat: never a task), and the task a side chat is about (work/chats.ts).
+    chat?: AgentId;
+    asideOf?: TaskId;
+    // No first input at all: the assignee is woken by the first comment or assignment that follows (a thread made for a message
+    // that may still be refused must owe nothing meanwhile).
+    quiet?: boolean;
+    // Work delegated to an agent (a task filed for it, a routine's run): one given to a team's address goes to a member.
+    // Self-tasks, chats and conversations stay with the agent they name.
+    route?: boolean;
   },
 ): Promise<TaskId> {
   if (b.effect) {
@@ -284,34 +419,48 @@ export async function createTask(
     if (!c.fresh) return TaskId.parse(c.ref);
   }
   const tools = b.tools ?? (await scopeOfActor(w, b.by));
+  // The owner's own typed words are masked; an agent's or a schedule's task text is not the owner's.
+  const owned = b.authority === "owner" && (b.by.kind === "user" || b.by.kind === "connector");
+  if (owned) b = { ...b, title: maskSecrets(b.title), ...(b.body === undefined ? {} : { body: maskSecrets(b.body) }) };
+  const routed = b.route && "agent" in b.assignee && !(b.by.kind === "agent" && b.by.agent === b.assignee.agent) ? await routeTo(w.tx, w.ws, b.assignee.agent, { title: b.title, body: b.body ?? "", parent: b.parent ?? null }) : undefined;
+  const assignee: Assignee = routed ? { agent: routed.agent } : b.assignee;
   await w.tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [w.ws]);
   const { rows } = await w.tx.query(
-    `insert into core.tasks (workspace_id, number, title, body, project_id, parent_id, assignee_agent_id, assignee_user_id, created_by, created_authority, status, waiting_on, tools)
+    `insert into core.tasks (workspace_id, number, title, body, project_id, parent_id, assignee_agent_id, assignee_user_id, created_by, created_authority, status, waiting_on, tools, chat_agent, aside_of)
      values ($1, (select coalesce(max(number), 0) + 1 from core.tasks where workspace_id = $1), $2, $3,
-             (select id from core.projects where workspace_id = $1 and name = $4), $5, $6, $7, $8, $9, $10, $11, $12)
-     returning id`,
+             (select id from core.projects where workspace_id = $1 and name = $4), $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+     returning id, number`,
     [
       w.ws,
       b.title,
       b.body ?? "",
       b.project ?? null,
       b.parent ?? null,
-      "agent" in b.assignee ? b.assignee.agent : null,
-      "user" in b.assignee ? b.assignee.user : null,
+      "agent" in assignee ? assignee.agent : null,
+      "user" in assignee ? assignee.user : null,
       JSON.stringify(b.by),
       b.authority,
       b.waiting ? "waiting_owner" : "open",
       b.waiting ? JSON.stringify(b.waiting) : null,
       tools,
+      b.chat ?? null,
+      b.asideOf ?? null,
     ],
   );
   const id = TaskId.parse(rows[0]?.id);
   for (const m of new Set(b.markers ?? [])) await w.tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [w.ws, m, id]);
-  await emit(w, "task.created", { actor: b.by, task: id });
+  // The number people see and the markers a source conversation finds the task by, for subscribers that map them.
+  await emit(w, "task.created", { actor: b.by, task: id, body: { number: z.coerce.number().parse(rows[0]?.number), markers: [...new Set(b.markers ?? [])] } });
+  if (routed?.decision) await notice(w, id, { body: routed.decision, by: b.by, effectKey: `routed:${id}` });
+  if ((routed?.placed || routed?.blocked) && "agent" in assignee) await w.tx.query("insert into core.team_routes (workspace_id, task_id, member, blocked) values ($1, $2, $3, $4)", [w.ws, id, assignee.agent, routed.blocked === true]);
+  // No member can take it: it stays on the address, quiet, and whoever asked is told (legacy parked it blocked).
+  if (routed?.blocked) await tellBlocked(w, id, routed.decision ?? "");
   if (b.waiting) await emit(w, "task.waiting_owner", { actor: b.by, task: id });
-  else if ("agent" in b.assignee) {
+  else if ("agent" in assignee && !b.quiet && !routed?.blocked) {
     const input = { sender: b.by, authority: b.authority, body: b.input?.body ?? { kind: "assigned" } };
-    await enqueue(w, { agent: b.assignee.agent, task: id, ...(b.input?.key ? { key: b.input.key } : {}), ...(b.due ? { due: b.due } : {}), input });
+    // A person's or an agent's task with no request in it starts nothing; its asker is told once (greetEmpty).
+    const greeted = b.needsRequest === true && !b.input && !b.hold && !b.chat && (await greetEmpty(w, id));
+    if (!greeted) await enqueue(w, { agent: assignee.agent, task: id, ...(b.input?.key ? { key: b.input.key } : {}), ...(b.due ? { due: b.due } : {}), ...(b.hold ? { hold: true } : {}), input });
   }
   if (b.effect) await recordEffect(w, b.effect.key, id);
   return id;
@@ -332,7 +481,7 @@ export async function authorityFor(w: W, actor: Actor): Promise<Authority> {
 }
 
 // A comment's authority comes from its verified author, never from its caller.
-export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; effect?: { key: string; item: string } }): Promise<string> {
+export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; effect?: { key: string; item: string }; due?: Date; hold?: boolean }): Promise<string> {
   if (b.effect) {
     const c = await claimEffect(w, b.effect.key, b.effect.item, "comment");
     if (!c.fresh) return c.ref;
@@ -340,42 +489,89 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
   // The task lock comes before the event head's, the order every attempt transaction takes.
   await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
   const authority = await authorityFor(w, b.by);
-  const { rows } = await w.tx.query(
-    "insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, $3, $4, $5) returning id",
-    [w.ws, task, JSON.stringify(b.by), authority, b.body],
-  );
-  const id = z.string().parse(rows[0]?.id);
-  await emit(w, "comment.added", { actor: b.by, task, body: { comment: id }, sourceId: `comment:${id}` });
   const role = b.by.kind === "user" ? await userRole(w, b.by.user) : undefined;
   const ownerPrincipal = isOwnerPrincipal(b.by, { userRole: () => role, attests: w.attests });
+  // A key the owner types or pastes never becomes task or model content.
+  const body = ownerPrincipal ? maskSecrets(b.body) : b.body;
+  const { rows } = await w.tx.query(
+    "insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, $3, $4, $5) returning id",
+    [w.ws, task, JSON.stringify(b.by), authority, body],
+  );
+  const id = z.string().parse(rows[0]?.id);
+  // Anything said on a settled chat brings it back to the active list.
+  await w.tx.query("update core.tasks set settled_at = null where workspace_id = $1 and id = $2 and settled_at is not null", [w.ws, task]);
+  await emit(w, "comment.added", { actor: b.by, task, body: { comment: id }, sourceId: `comment:${id}` });
   const fromTask = b.by.kind === "agent" ? await attemptTask(w, b.by.attempt) : undefined;
-  await applyTask(w, task, { kind: "comment", id, from: b.by, ...(fromTask ? { fromTask } : {}), authority, ownerPrincipal, body: b.body }, b.by);
+  const starts = b.by.kind !== "agent" || (await startsWork(w, task, b.by.agent));
+  // Only a routine's run (a check-in) wakes its own agent's other tasks: a run a comment woke never does, so nothing loops.
+  const scheduled = fromTask && fromTask !== task ? (await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and created_by->>'kind' = 'schedule'", [w.ws, fromTask])).rowCount === 1 : false;
+  // The work it wakes keeps the authority it was asked with: a check-in lends it none.
+  const resumed = scheduled ? z.object({ created_authority: Authority }).parse((await w.tx.query("select created_authority from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]).created_authority : undefined;
+  await applyTask(w, task, { kind: "comment", id, from: b.by, ...(fromTask ? { fromTask } : {}), ...(scheduled ? { fromRoutine: true } : {}), authority: resumed === "external" ? "external" : authority, ownerPrincipal, body, ...(starts ? {} : { starts: false }) }, b.by, b.due, b.hold);
   if (b.effect) await recordEffect(w, b.effect.key, id);
   return id;
 }
 
 /**
- * A reminder self-task: assigned to `agent` under `parent`, due at `due`, with its own pending row so nothing on the
- * parent (owner chat) runs it early. Its run reports the note on the parent and closes itself. Once per `key`. With
- * `check`, it is a stalled-work check on that task (marker `check:<task>`), which closes unrun once the task is closed.
+ * A stalled-work check: a self-task assigned to `agent` under `parent`, due at `due`, with its own pending row so nothing
+ * on the parent (owner chat) runs it early, marked `check:<task>` so it closes unrun once that task is closed. Once per
+ * `key`.
  */
-export const REMIND_BODY =
-  "This is a reminder you set for yourself. Post what it says on the task this is part of with core__report, then close this task with core__task_close and end with exactly NO_REPLY.";
 export function remind(
   w: W,
-  o: { agent: AgentId; parent: TaskId; due: Date; note: string; key: string; item?: string; body?: string; check?: TaskId; by?: Actor; authority?: Authority },
+  o: { agent: AgentId; parent: TaskId; due: Date; note: string; key: string; item?: string; body: string; check: TaskId; by?: Actor; authority?: Authority },
 ): Promise<TaskId> {
   return createTask(w, {
     title: o.note.slice(0, 200),
-    body: o.body ?? `${REMIND_BODY}\n\nThe reminder: ${o.note}`,
+    body: o.body,
     assignee: { agent: o.agent },
     parent: o.parent,
     due: o.due,
-    ...(o.check ? { markers: [`check:${o.check}`] } : {}),
+    markers: [`check:${o.check}`],
     by: o.by ?? { kind: "system" },
     authority: o.authority ?? "owner",
     effect: { key: o.key, item: o.item ?? o.key },
   });
+}
+
+/**
+ * A timed wake (`core__remind_at`): at `due` the agent runs again on `task`, the note its run's input, from the sender
+ * and with the authority that set it. Once per `key`. The scheduler's `fireWakes` delivers it.
+ */
+export async function wake(w: W, o: { agent: AgentId; task: TaskId; due: Date; note: string; key: string; sender: Actor; authority: Authority }): Promise<void> {
+  const tools = await scopeOfActor(w, o.sender);
+  await w.tx.query(
+    `insert into core.wakes (workspace_id, key, agent_id, task_id, due_at, sender, authority, note, tools, chat)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, exists (select 1 from core.agents where workspace_id = $1 and id = $3 and chat_task = $4))
+     on conflict (workspace_id, key) do nothing`,
+    [w.ws, o.key, o.agent, o.task, o.due, JSON.stringify(o.sender), o.authority, o.note, tools],
+  );
+}
+
+const WakeRow = z.object({ key: z.string(), agent_id: AgentId, task_id: TaskId, sender: z.unknown(), authority: Authority, note: z.string(), tools: z.array(z.string()).nullable(), chat: z.boolean() });
+
+/**
+ * One wake due by `now`, delivered once: input on its task while the task is open and still its agent's, else dropped.
+ * One wake per transaction, so the task lock is never taken after another task's enqueue holds the event head.
+ */
+export async function fireWake(w: W, key: string, now: Date): Promise<void> {
+  // Claimed without waiting: a second scheduler holding it moves on.
+  const { rows } = await w.tx.query(
+    "delete from core.wakes where workspace_id = $1 and key in (select key from core.wakes where workspace_id = $1 and key = $2 and due_at <= $3 for update skip locked) returning *",
+    [w.ws, key, now],
+  );
+  for (const r of rows.map((x) => WakeRow.parse(x))) {
+    // A wake set on the chat goes to the agent's chat as it is now (a rollover may have replaced the task).
+    const chat = r.chat ? TaskId.nullable().parse((await w.tx.query("select chat_task from core.agents where workspace_id = $1 and id = $2", [w.ws, r.agent_id])).rows[0]?.chat_task ?? null) : null;
+    const task = chat ?? r.task_id;
+    // The task lock first (the order every task transition takes), so a close or reassignment can't slip in between.
+    const open = await w.tx.query("select assignee_agent_id, status from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
+    const t = open.rows[0];
+    if (!t || t.assignee_agent_id !== r.agent_id || t.status === "done" || t.status === "cancelled") continue;
+    const sender = ActorSchema.parse(r.sender);
+    // The wake keeps the scope it was set with; `null` narrows nothing, so it is left out and the sender's scope applies.
+    await enqueue(w, { agent: r.agent_id, task, key: `wake:${r.key}`, ...(r.tools ? { tools: r.tools } : {}), input: { sender, authority: r.authority, body: { kind: "reminder", note: r.note } } });
+  }
 }
 
 async function attemptTask(w: W, attempt: string) {
@@ -388,12 +584,78 @@ async function userRole(w: W, user: UserId) {
   return z.enum(["owner", "member"]).optional().parse(rows[0]?.role);
 }
 
-export const assign = (w: W, task: TaskId, b: { to: Assignee; by: Actor; authority: Authority }) => applyTask(w, task, { kind: "assign", ...b }, b.by);
+export const reopen = (w: W, task: TaskId, b: { by: Actor; authority: Authority }) => applyTask(w, task, { kind: "reopen", ...b }, b.by);
+/**
+ * `withNote`: a note follows in the same transaction (the Board's reassignment), so the assignment's input is held for it: the note is
+ * the request. `needsRequest`: an entry point handed it over, so an empty task is greeted (its asker told) and the input held until
+ * someone writes the request, which runs with it. The greeting comes before the assignment's own locks (task number, then event head).
+ */
+export async function assign(w: W, task: TaskId, b: { to: Assignee; by: Actor; authority: Authority; withNote?: boolean; needsRequest?: boolean }) {
+  const event = (to: Assignee, quiet?: true) => ({ kind: "assign" as const, to, by: b.by, authority: b.authority, ...(quiet ? { quiet } : {}) });
+  let hold = b.withNote ? true : undefined;
+  if (!hold && b.needsRequest && "agent" in b.to && (await greetEmpty(w, task))) hold = true;
+  // A reassignment ends the router's placement (or its parking); routing to a team's address makes a new one. The routing locks
+  // come before the route row's, the order the rebalance takes them in.
+  // The task's own lock first: its route and its assignee change under one lock, so a concurrent assignment never leaves a stale route.
+  await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
+  const ended = () => w.tx.query("delete from core.team_routes where workspace_id = $1 and task_id = $2", [w.ws, task]);
+  if (!("agent" in b.to)) {
+    await ended();
+    return applyTask(w, task, event(b.to), b.by, undefined, hold);
+  }
+  // Work given to a team's address goes to one of its members.
+  const t = z.object({ title: z.string(), body: z.string(), parent_id: TaskId.nullable(), chat: z.boolean() }).parse((await w.tx.query("select title, body, parent_id, chat_agent is not null as chat from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]);
+  // A chat stays with the agent it is with.
+  if (t.chat) {
+    await ended();
+    return applyTask(w, task, event(b.to), b.by, undefined, hold);
+  }
+  const routed = await routeTo(w.tx, w.ws, b.to.agent, { title: t.title, body: t.body, parent: t.parent_id, task });
+  await ended();
+  const out = await applyTask(w, task, event({ agent: routed.agent }, routed.blocked ? true : undefined), b.by, undefined, hold);
+  if (routed.decision) await notice(w, task, { body: routed.decision, by: b.by, effectKey: `routed:${task}:${routed.agent}` });
+  if (routed.placed || routed.blocked) await w.tx.query("insert into core.team_routes (workspace_id, task_id, member, blocked) values ($1, $2, $3, $4)", [w.ws, task, routed.agent, routed.blocked === true]);
+  if (routed.blocked) await tellBlocked(w, task, routed.decision ?? "");
+  return out;
+}
+
+/** A task no team member can take: the requester hears it once (the agent that asked, else the settler or the owner), as legacy told its delegator. */
+async function tellBlocked(w: W, task: TaskId, record: string): Promise<void> {
+  const { rows } = await w.tx.query("select number, title from core.tasks where workspace_id = $1 and id = $2", [w.ws, task]);
+  const number = z.coerce.number().parse(rows[0]?.number);
+  const why = record.split("\n")[0]?.replace(/\*\*/g, "") ?? "No member can take this task.";
+  const text = `Task #${number} is blocked: ${why.replace(/^Blocked: /, "")} Enable a member, or give it to someone else.`;
+  await tellRequester(w, task, { key: `team-blocked:${task}`, item: "", title: `Team has no member for task #${number}`, body: { kind: "child.blocked", child: task, number, why: text }, notice: { kind: "alert", text }, by: { kind: "system" }, authority: "external", noticeDirectOwner: true });
+}
 // Closes a task and supersedes its live run (A7). With `effect`, a rerun of the same step changes nothing.
 export async function close(w: W, task: TaskId, as: "done" | "cancelled", by: Actor, effect?: { key: string; item: string }): Promise<void> {
   if (effect && !(await claimEffect(w, effect.key, effect.item, "close")).fresh) return;
   await applyTask(w, task, { kind: "close", as }, by);
+  await releaseBlocked(w, task, by);
   if (effect) await recordEffect(w, effect.key, task);
+}
+
+/**
+ * The close of `closed`: its own waits go, and every task it blocked whose last blocker it was runs again (its agent gets
+ * an `unblocked` input). Called inside close's transaction, so a close and the wake it owes commit together.
+ */
+async function releaseBlocked(w: W, closed: TaskId, by: Actor): Promise<void> {
+  // Its own waits go with it; the tasks it blocked are taken one by one, each woken once its last blocker is closed.
+  await w.tx.query("delete from core.task_blockers where workspace_id = $1 and task_id = $2", [w.ws, closed]);
+  const freed = await w.tx.query("delete from core.task_blockers where workspace_id = $1 and blocker_id = $2 returning task_id, authority, since", [w.ws, closed]);
+  if (!freed.rowCount) return;
+  const number = z.coerce.number().parse((await w.tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [w.ws, closed])).rows[0]?.number);
+  for (const f of freed.rows.map((r) => z.object({ task_id: TaskId, authority: Authority, since: z.date() }).parse(r)).sort((a, b) => a.task_id.localeCompare(b.task_id))) {
+    const { rows } = await w.tx.query(
+      `select t.assignee_agent_id, t.status, exists (select 1 from core.task_blockers b where b.workspace_id = t.workspace_id and b.task_id = t.id) as still
+       from core.tasks t where t.workspace_id = $1 and t.id = $2`,
+      [w.ws, f.task_id],
+    );
+    const t = z.object({ assignee_agent_id: AgentId.nullable(), status: z.string(), still: z.boolean() }).parse(rows[0]);
+    if (t.still || !t.assignee_agent_id || t.status === "done" || t.status === "cancelled") continue;
+    // The wake carries the authority of the run that parked the task, and is keyed to this block, so a later one wakes again.
+    await enqueue(w, { agent: t.assignee_agent_id, task: f.task_id, key: `unblocked:${f.task_id}:${closed}:${f.since.toISOString()}`, input: { sender: by, authority: f.authority, body: { kind: "unblocked", last: number } } });
+  }
 }
 
 // A labelled agent line that wakes no one: it never goes through the task reducer (which could enqueue the assignee,
@@ -409,6 +671,52 @@ export async function notice(w: W, task: TaskId, b: { body: string; by: Actor; e
   return true;
 }
 export const waitOn = (w: W, task: TaskId, on: WaitOn) => applyTask(w, task, { kind: "wait", on });
+
+// Whose agent comments start work (the legacy dispatcher's asker rule): the task's own assignee (its words are its output), the agent
+// that asked for the task, and a fleet overseer: the settler, or the lead nobody manages that others report to. Any other agent's
+// comment starts nothing (`redirectNote` tells it whom to ask).
+export async function startsWork(w: Pick<W, "tx" | "ws">, task: TaskId, agent: AgentId): Promise<boolean> {
+  const { rows } = await w.tx.query(
+    `select coalesce(t.assignee_agent_id::text = $3::text, false) or (t.created_by->>'kind' = 'agent' and t.created_by->>'agent' = $3::text)
+         or exists (select 1 from core.agents a where a.workspace_id = t.workspace_id and a.id::text = $3::text and a.enabled
+              and (a.settler or (a.reports_to is null and exists (select 1 from core.agents r where r.workspace_id = a.workspace_id and r.reports_to = a.id)))) as ok
+     from core.tasks t where t.workspace_id = $1 and t.id = $2`,
+    [w.ws, task, agent],
+  );
+  return z.boolean().parse(rows[0]?.ok);
+}
+
+export const redirectNote = (number: number, asker: string | null) =>
+  `Not read as a request: only ${asker ? `${asker} (who asked for it)` : "the owner"} or a fleet overseer start work on #${number}. Ask ${asker ? "them" : "the owner"} to pass it on if it should change the work.`;
+
+const HIDDEN = /<!--[\s\S]*?-->/g;
+
+/**
+ * A task whose agent was handed it by an entry point with no request (no description, and nothing said on it since: the first word anyone
+ * writes there is the request) starts nothing: the owner's task gets one "what would you like me to do" note, and an agent's
+ * task tells its asker once. Answers whether it greeted. Chats, schedules and modules' tasks are not people's or agents' own.
+ */
+async function greetEmpty(w: W, task: TaskId): Promise<boolean> {
+  const { rows } = await w.tx.query(
+    `select t.number, t.title, t.body, t.created_by from core.tasks t
+     where t.workspace_id = $1 and t.id = $2 and t.chat_agent is null and t.created_by->>'kind' in ('user', 'agent')
+       and not exists (select 1 from core.comments c where c.workspace_id = t.workspace_id and c.task_id = t.id and c.kind = 'comment')`,
+    [w.ws, task],
+  );
+  const t = z.object({ number: z.coerce.number(), title: z.string(), body: z.string(), created_by: ActorSchema }).optional().parse(rows[0]);
+  if (!t || t.body.replace(HIDDEN, "").trim()) return false;
+  const key = `greet:${task}`;
+  if (!(await claimEffect(w, key, key, "greeting")).fresh) return true;
+  const text = `**#${t.number} has no request:** "${t.title}" reached its agent with an empty description, so nothing has started. Write what to do as a comment on #${t.number}, or cancel it.`;
+  const route = t.created_by.kind === "agent" ? await requesterOf(w, task, { told: true }) : undefined;
+  // An agent's task tells the agent (or the settler) that asked; the owner's, and one nobody can be told of, is noted where it stands.
+  if (route && route.kind !== "owner") {
+    // Sent as the agent that made the task, so the follow-up keeps the recipe scope of the run that made it.
+    await tellRequester(w, task, { key, item: key, title: `#${t.number} has no request: ${t.title}`.slice(0, 200), body: { kind: "no_request", child: task, number: t.number, text }, notice: { kind: "decision", text }, by: t.created_by, authority: await authorityFor(w, t.created_by), noticeDirectOwner: false });
+  } else await notice(w, task, { body: t.created_by.kind === "agent" ? text : "Ready. What would you like me to do? (Or write it in the task description.)", by: { kind: "system" }, effectKey: `${key}:note`, item: key });
+  await recordEffect(w, key, task);
+  return true;
+}
 
 // The write record's view of the task lifecycle: a decision or delivery wait is A2 on the run and a task wait; its end is A3.
 export function taskWaits(deps: WorkDeps): TaskWaits {
@@ -448,14 +756,162 @@ const Ended = z.object({ outcome: z.enum(["delivered", "failed"]).optional(), de
 export const retry = (w: W, agent: AgentId, task: TaskId, by: Actor) => applyPending(w, { agent, task }, { kind: "retry", now: w.now() }, { actor: by });
 
 // `module`: the module whose agent this is, given only by the kernel installing that module's agents (its `calls.as`).
-export async function createAgent(w: W, b: { key: string; name: string; model: string; reportsTo?: AgentId; settler?: boolean; module?: string }): Promise<AgentId> {
+// `enabled: false` creates an agent that never runs: the importer's retired legacy agent, kept so its history keeps its assignee.
+export async function createAgent(w: Pick<W, "tx" | "ws">, b: { key: string; name: string; model: string; reportsTo?: AgentId; settler?: boolean; module?: string; enabled?: boolean }): Promise<AgentId> {
   const { rows } = await w.tx.query(
-    "insert into core.agents (workspace_id, key, name, model, reports_to, settler, module) values ($1, $2, $3, $4, $5, $6, $7) returning id",
-    [w.ws, b.key, b.name, b.model, b.reportsTo ?? null, b.settler ?? false, b.module ?? null],
+    "insert into core.agents (workspace_id, key, name, model, reports_to, settler, module, enabled) values ($1, $2, $3, $4, $5, $6, $7, $8) returning id",
+    [w.ws, b.key, b.name, b.model, b.reportsTo ?? null, b.settler ?? false, b.module ?? null, b.enabled ?? true],
   );
   return AgentId.parse(rows[0]?.id);
 }
 
 export async function grant(w: W, agent: AgentId, connection: string, tool: string) {
   await w.tx.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, $4) on conflict do nothing", [w.ws, agent, connection, tool]);
+}
+
+export type HistoricalAttachment = { ref: string; name: string; mime: string; bytes: Uint8Array; sha256: string };
+export type HistoricalComment = { ref: string; body: string; by: Actor; authority: Authority; at: Date; attachments?: HistoricalAttachment[] };
+/** One finished or standing legacy task as history (E8-5). A legacy owner wait arrives as `waiting_owner` with its question. */
+export type HistoricalTask = {
+  number: number;
+  title: string;
+  body: string;
+  parent?: TaskId;
+  project?: string;
+  assignee: Assignee;
+  createdBy: Actor;
+  createdAuthority: Authority;
+  createdAt: Date;
+  updatedAt: Date;
+  comments: HistoricalComment[];
+  attachments?: HistoricalAttachment[];
+  // An owner chat with this agent, and when the owner settled it.
+  chat?: AgentId;
+  settledAt?: Date;
+} & ({ status: "open" | "done" | "cancelled" } | { status: "waiting_owner"; waitingOn: { kind: "reply"; requester: Actor; question: string; at: Date } });
+
+/**
+ * Inserts a legacy task with its number, status, author, times, thread and attachments, as history: no event, input,
+ * pending row or spawn, and no task transition, so nothing here wakes an agent, reopens a task or supersedes a run. A
+ * legacy owner wait becomes a run-less reply wait on the owner (E8-6) and its question the asker's comment, as a live ask
+ * posts it. Returns the new ids of the task and of every comment and attachment by the caller's `ref`.
+ */
+export async function importHistory(tx: Tx, ws: WorkspaceId, h: HistoricalTask): Promise<{ task: TaskId; refs: Record<string, string> }> {
+  const waiting: WaitOn | null = h.status === "waiting_owner" ? { kind: "reply", wait: `import:reply:${h.number}`, requester: { kind: "owner" } } : null;
+  await tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [ws]);
+  const { rows } = await tx.query(
+    `insert into core.tasks (workspace_id, number, title, body, project_id, parent_id, assignee_agent_id, assignee_user_id, created_by, created_authority, status, waiting_on, created_at, updated_at, chat_agent, settled_at)
+     values ($1, $2, $3, $4, (select id from core.projects where workspace_id = $1 and name = $5), $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+     returning id`,
+    [
+      ws,
+      h.number,
+      h.title,
+      h.body,
+      h.project ?? null,
+      h.parent ?? null,
+      "agent" in h.assignee ? h.assignee.agent : null,
+      "user" in h.assignee ? h.assignee.user : null,
+      JSON.stringify(h.createdBy),
+      h.createdAuthority,
+      h.status,
+      waiting ? JSON.stringify(waiting) : null,
+      h.createdAt,
+      h.updatedAt,
+      h.chat ?? null,
+      h.chat ? (h.settledAt ?? null) : null,
+    ],
+  );
+  const task = TaskId.parse(rows[0]?.id);
+  const refs: Record<string, string> = {};
+  const put = async (a: HistoricalAttachment, comment: string | null) => {
+    const { rows } = await tx.query(
+      "insert into core.attachments (workspace_id, task_id, comment_id, name, mime, bytes, sha256) values ($1, $2, $3, $4, $5, $6, $7) returning id",
+      [ws, task, comment, a.name, a.mime, Buffer.from(a.bytes), a.sha256],
+    );
+    refs[a.ref] = z.string().parse(rows[0]?.id);
+  };
+  for (const a of h.attachments ?? []) await put(a, null);
+  const question: HistoricalComment[] = h.status === "waiting_owner" ? [{ ref: `question:${h.number}`, body: h.waitingOn.question, by: h.waitingOn.requester, authority: "external", at: h.waitingOn.at }] : [];
+  // One insert for the whole thread, ids made here so each comment's attachments can name it.
+  const thread = [...h.comments, ...question].map((c) => ({ ...c, id: randomUUID() }));
+  await tx.query(
+    `insert into core.comments (workspace_id, task_id, id, author, authority, body, at)
+     select $1, $2, * from unnest($3::uuid[], $4::jsonb[], $5::text[], $6::text[], $7::timestamptz[])`,
+    [ws, task, thread.map((c) => c.id), thread.map((c) => JSON.stringify(c.by)), thread.map((c) => c.authority), thread.map((c) => c.body), thread.map((c) => c.at)],
+  );
+  for (const c of thread) {
+    refs[c.ref] = c.id;
+    for (const a of c.attachments ?? []) await put(a, c.id);
+  }
+  return { task, refs };
+}
+
+// A file on a task, kept in Postgres (at most 25 MB, the column's check).
+export async function attach(w: Pick<W, "tx" | "ws">, task: TaskId, b: { name: string; mime: string; bytes: Buffer; by: Actor }): Promise<string> {
+  const { rows } = await w.tx.query(
+    "insert into core.attachments (workspace_id, task_id, name, mime, bytes, sha256) values ($1, $2, $3, $4, $5, $6) returning id",
+    [w.ws, task, b.name, b.mime, b.bytes, createHash("sha256").update(b.bytes).digest("hex")],
+  );
+  const id = z.string().parse(rows[0]?.id);
+  await emit(w, "attachment.added", { actor: b.by, task, body: { attachment: id }, sourceId: `attachment:${id}` });
+  return id;
+}
+
+// A recurring task: the schedule files its agent (the task's own, or `agent` for an owner's task an agent runs) a copy of
+// the template (with the task's tools and the authority it was made with) on its cron, and the task points at it. The
+// first slot is found the way the scheduler finds each next one.
+export async function recur(w: W, task: TaskId, b: { cron: string; tz: string; by: Actor; agent?: AgentId }): Promise<string | Refusal> {
+  const { rows } = await w.tx.query("select number, title, body, assignee_agent_id, schedule_id, tools, created_authority from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
+  const t = z.object({ number: z.coerce.number(), title: z.string(), body: z.string(), assignee_agent_id: AgentId.nullable(), schedule_id: z.string().nullable(), tools: z.array(z.string()).nullable(), created_authority: Authority }).parse(rows[0]);
+  const agent = b.agent ?? t.assignee_agent_id;
+  if (!agent) throw new Error("recur: only a task an agent runs repeats");
+  if (t.schedule_id) return t.schedule_id;
+  const next = nextSlot(b.cron, b.tz, w.now());
+  if (next.getTime() === NEVER.getTime()) return refuse("invalid", "that schedule never runs");
+  // Each run names its definition, whose later comments change what the runs do.
+  const template = { title: t.title, body: `Definition: task #${t.number}.\n\n${t.body}`, authority: t.created_authority, ...(t.tools ? { tools: t.tools } : {}) };
+  const made = await w.tx.query("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at) values ($1, $2, $3, $4, $5, $6) returning id", [w.ws, agent, JSON.stringify(template), b.cron, b.tz, next]);
+  const id = z.string().parse(made.rows[0]?.id);
+  await w.tx.query("update core.tasks set schedule_id = $3 where workspace_id = $1 and id = $2", [w.ws, task, id]);
+  await emit(w, "task.recurring", { actor: b.by, task, body: { schedule: id } });
+  return id;
+}
+
+// Tells the requester once per key: the requesting agent gets keyed input, the settler its own keyed task. The owner gets
+// a notice when it is the last resort, or when it asked directly and the caller says so (a failure, not a question); a
+// failure an agent requester handles never pages the owner.
+export async function tellRequester(
+  w: W,
+  task: TaskId,
+  // `notice`: what the owner reads when the notice reaches them (the `notice.owner` body's kind and text).
+  o: { key: string; item: string; title: string; body: Record<string, unknown>; notice: { kind: "decision" | "alert"; text: string }; by: Actor; authority: Authority; noticeDirectOwner: boolean },
+): Promise<Requester> {
+  const r = await requesterOf(w, task, { told: true });
+  const input = { sender: o.by, authority: o.authority, body: o.body };
+  switch (r.kind) {
+    case "agent":
+      await enqueue(w, { agent: r.agent, task: r.task, key: o.key, input });
+      return r;
+    case "settler": {
+      // Filed by the core, not by the run it tells about: the settler works it with its own tools, never inside that run's
+      // recipe scope.
+      const settle = await createTask(w, {
+        title: o.title,
+        assignee: { agent: r.agent },
+        by: { kind: "system" },
+        authority: o.authority,
+        effect: { key: `settle:${task}:${o.key}`, item: o.item },
+        input: { key: o.key, body: o.body },
+      });
+      return { kind: "agent", agent: r.agent, task: settle };
+    }
+    case "owner":
+      if (o.noticeDirectOwner || r.fallthrough) await recordNotice(w.tx, w.ws, { source: "core", key: `requester:${o.key}`, actor: o.by, task, notice: o.notice });
+      return { kind: "owner" };
+    default: {
+      const never: never = r;
+      return never;
+    }
+  }
 }

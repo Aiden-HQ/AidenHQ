@@ -1,16 +1,19 @@
 import type { Models } from "../models/index.ts";
 import type { Store } from "../store/index.ts";
 import type { AttemptBody } from "../work/index.ts";
+import type { CodeSession } from "../sandbox/index.ts";
 import type { ReviewHook } from "../writes/index.ts";
 import { createBody, startOfDay } from "./body.ts";
 import { ACK_AFTER_MS, failedReply } from "./chat.ts";
 import type { ContextDeps } from "./context.ts";
 import { createReviewer } from "./review.ts";
+import type { IsolatedRun } from "./pdf.ts";
 import { createStream, type StreamBus } from "./stream.ts";
+import type { AppRequestPort, SetupGuidePort } from "./core-kit.ts";
 import { coreTools, type BilledCall } from "./tools.ts";
 
 // What the context reads from the module host, when the core runs one: the loaded modules and their skills.
-export type HostPorts = Pick<ContextDeps, "modules" | "skills">;
+export type HostPorts = Pick<ContextDeps, "modules" | "skills"> & { appRequest?: AppRequestPort; setupGuide?: SetupGuidePort };
 
 export type LoopDeps = Omit<ContextDeps, "coreTools"> & {
   models: Models;
@@ -18,22 +21,23 @@ export type LoopDeps = Omit<ContextDeps, "coreTools"> & {
   heartbeatMs: number;
   ackAfterMs?: number;
   pauseMs?: number;
-  maxModelCalls?: number;
   stream?: StreamBus;
+  // Where untrusted attachments are parsed (the module host's sandbox); without it a PDF reads as having no text.
+  isolated?: IsolatedRun;
 };
 
 /** One loop for every non-coding agent and owner chat; `build` binds it to the core's store and billing, and to the
  * module host's modules and skills when the core runs one. */
 export function createLoop(d: LoopDeps): {
   stream: StreamBus;
-  build(x: { store: Store; billing: { billedCall: BilledCall }; host?: HostPorts }): { body: AttemptBody; review: ReviewHook; failedReply: typeof failedReply };
+  build(x: { store: Store; billing: { billedCall: BilledCall }; host?: HostPorts; code?: CodeSession }): { body: AttemptBody; review: ReviewHook; failedReply: typeof failedReply };
 } {
   const stream = d.stream ?? createStream(d.log);
   const tools = coreTools();
   return {
     stream,
-    build: ({ store, billing, host }) => ({
-      body: createBody({ ...d, ...host, coreTools: () => tools, store, billedCall: billing.billedCall, stream, ackAfterMs: d.ackAfterMs ?? ACK_AFTER_MS }),
+    build: ({ store, billing, host, code }) => ({
+      body: createBody({ ...d, ...host, coreTools: () => tools, store, billedCall: billing.billedCall, stream, ackAfterMs: d.ackAfterMs ?? ACK_AFTER_MS, ...(code ? { code } : {}) }),
       // The reviewer of destructive writes, billed and replayed like the loop's own calls.
       review: createReviewer({ store, models: d.models, prompts: d.prompts, billedCall: billing.billedCall, dayStart: (now) => startOfDay(now, d.facts().timezone), now: d.now }),
       failedReply,

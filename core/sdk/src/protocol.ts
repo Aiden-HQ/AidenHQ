@@ -26,7 +26,13 @@ const name = z.string().regex(/^[a-z0-9][a-z0-9_-]*$/);
 export const ToolName = z.string().regex(/^\S+$/, "a tool name has no whitespace");
 // `tool:` and `plan:` name a connection and its tool.
 const connectionTool = z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/);
-export const HOOKS = ["tools", "args", "result", "health", "status", "validate"] as const;
+// `status`: an http write whose answer was lost, asked of its module with the stored arguments and the connection's
+// credential, answers { state: "delivered", result? } only from its own mark at the vendor, else failed or unknown.
+// `delivered`: an http write the vendor confirmed, with its result, for the module to record what it made.
+// `answered`: the vendor's answer to each request of an http write sent with the connection's own sign-in (an error's body,
+// headers redacted), for the module to raise or clear a need it names (one organization's single sign-on); it changes
+// nothing about the write.
+export const HOOKS = ["tools", "args", "result", "health", "status", "validate", "delivered", "answered"] as const;
 export type HookName = (typeof HOOKS)[number];
 
 // The op namespaces every worker speaks; later phases add theirs through the module host's `registerOpNamespace`.
@@ -66,7 +72,7 @@ export const KernelRequest = z.discriminatedUnion("method", [
 export const KernelNotice = z.discriminatedUnion("method", [
   z.object({ jsonrpc: v, method: z.literal("renew"), params: z.object({ call: CallId, deadline: z.number().int().positive() }) }),
   z.object({ jsonrpc: v, method: z.literal("cancel"), params: z.object({ call: CallId }) }),
-  z.object({ jsonrpc: v, method: z.literal("data"), params: z.object({ call: CallId, frame: z.unknown() }) }),
+  z.object({ jsonrpc: v, method: z.literal("data"), params: z.object({ call: CallId, frame: z.unknown(), stream: z.string().optional() }) }),
 ]);
 
 // Worker -> kernel: a host call, made with the worker's capability token on behalf of one live call.
@@ -74,7 +80,7 @@ export const HostCall = z.object({ cap: z.string().min(1).max(512), call: CallId
 export type HostCall = z.infer<typeof HostCall>;
 export const WorkerRequest = z.object({ jsonrpc: v, id, method: z.literal("host"), params: HostCall });
 
-export const RpcError = z.object({ code: z.number().int(), message: z.string(), data: z.unknown().optional() });
+const RpcError = z.object({ code: z.number().int(), message: z.string(), data: z.unknown().optional() });
 export const Response = z.union([
   z.object({ jsonrpc: v, id, result: z.unknown() }).strict(),
   z.object({ jsonrpc: v, id, error: RpcError }).strict(),

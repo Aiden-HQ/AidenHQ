@@ -5,11 +5,13 @@ import { pingParent } from "../../src/engine/index.ts";
 import { UserId, WorkspaceId } from "../../src/kinds/index.ts";
 import { adapterClient, fileVault } from "../../src/modhost/index.ts";
 import { startCore } from "../../src/runtime/index.ts";
+import { codeHostFor, localCodeHost } from "../../src/sandbox/index.ts";
 import type { AttemptBody } from "../../src/work/index.ts";
+import { createLifecycle, drain, migrationsDir, mountLifecycle } from "../../src/lifecycle/index.ts";
 import { createLoop, createReviewer, createStream, loadPrompts, PROMPTS_DIR, type StreamBus } from "../../src/loop/index.ts";
 import { createModels, createOpenRouter } from "../../src/models/index.ts";
 import { openStore } from "../../src/store/index.ts";
-import { DEFAULT_SIGNATURE, type Executor, type ReviewHook, type ToolPorts } from "../../src/writes/index.ts";
+import type { Executor, ReviewHook, ToolPorts } from "../../src/writes/index.ts";
 import { inStep } from "./latch.ts";
 
 // A worker process for the restart gate, started only through `startCore`. The scripted body picks its script from the
@@ -30,8 +32,26 @@ const env = z
     VAULT_DIR: z.string().default(""),
     WS: z.string().default(""),
     OPENROUTER_URL: z.string().default(""),
+    // Set, the core starts as a kernel of this release: held until `aidenhq open --release` records its row, with the
+    // lifecycle routes and a webhook door on HTTP_PORT.
+    AIDENHQ_RELEASE: z.string().default(""),
+    HTTP_PORT: z.coerce.number().default(0),
+    DRAIN_MS: z.coerce.number().default(20_000),
     // Every task runs on the real agent loop against OPENROUTER_URL instead of the scripted bodies.
     LOOP: z.enum(["", "1"]).default(""),
+    // Set, the core runs agent computers on the launcher at this URL (the sandbox gate), its listener on HTTP_PORT; `code
+    // <name>` tasks run the sessions listed under that name in public.test_code.
+    SANDBOX_LAUNCHER: z.string().default(""),
+    SANDBOX_KEY: z.string().default(""),
+    SANDBOX_BOX_URL: z.string().default(""),
+    SANDBOX_IMAGE: z.string().default(""),
+    SANDBOX_REPOS: z.string().default(""),
+    SANDBOX_DATA: z.string().default(""),
+    SANDBOX_UPSTREAM: z.string().default(""),
+    SANDBOX_MODEL: z.string().default(""),
+    SANDBOX_BACKSTOP_MS: z.coerce.number().default(300),
+    // Set, the owner's notices run with two channels on connection `t` (modules t and t2, tools send and send_b).
+    NOTICES: z.enum(["", "1"]).default(""),
   })
   .parse(process.env);
 const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 4 });
@@ -49,7 +69,6 @@ const adapter = env.ADAPTER_URL
       ws: WorkspaceId.parse(env.WS),
       vault: fileVault(env.VAULT_DIR),
       locate: (c) => (c === "t" ? { service: "fake", url: env.ADAPTER_URL } : undefined),
-      signature: () => DEFAULT_SIGNATURE,
     })
   : undefined;
 const viaAdapter = (a: NonNullable<typeof adapter>): Executor => ({
@@ -133,13 +152,32 @@ const scripts: Record<string, AttemptBody> = {
         Bun.sleepSync(env.BLOCK_MS);
       }
       if (env.ASYNC_MS) {
-        for (let t = 0; t < env.ASYNC_MS; t += 1000) {
-          await Bun.sleep(1000);
+        // A heartbeat several times per lease, so a loaded machine's late timer never lets the claim lapse.
+        for (let t = 0; t < env.ASYNC_MS; t += 250) {
+          await Bun.sleep(250);
           await a.heartbeat();
         }
       }
     });
     await a.createTask("after", { title: "after the block", assignee: { user: UserId.parse(process.env.OWNER) } });
+    return {};
+  },
+  // The sessions listed under the task's second word, in order, each pushed when it asks; every result is kept by name.
+  async code(a) {
+    const { rows } = await pool.query("select c.calls::text as calls, t.number from core.tasks t join public.test_code c on c.name = split_part(t.title, ' ', 2) where t.id = $1", [a.task]);
+    // `{n}`: the task's number, so each session's branch is in its task's namespace (agent/<n>/...).
+    const raw = rows[0] ? String(rows[0].calls).replaceAll("{n}", String(rows[0].number)) : "[]";
+    const calls = z.array(z.object({ name: z.string(), args: z.record(z.string(), z.unknown()), push: z.boolean().optional() })).parse(JSON.parse(raw));
+    const code = core.sandbox?.code;
+    if (!code) throw new Error("no sandbox wired");
+    for (const c of calls) {
+      const r = await code.run(a, c.name, c.args);
+      await pool.query("insert into public.test_results (task, name, result) values ($1, $2, $3) on conflict (task, name) do update set result = $3", [a.task, c.name, JSON.stringify(r)]);
+      if (c.push && "session" in r) {
+        const p = await a.tool(`push:${c.name}`, { connection: "code", tool: "push", args: { session: r.session } });
+        await pool.query("insert into public.test_results (task, name, result) values ($1, $2, $3) on conflict (task, name) do update set result = $3", [a.task, `push:${c.name}`, JSON.stringify(p)]);
+      }
+    }
     return {};
   },
   async intake(a) {
@@ -193,7 +231,23 @@ const loop =
       })
     : undefined;
 
+const sandbox = env.SANDBOX_LAUNCHER
+  ? {
+      launcher: { url: env.SANDBOX_LAUNCHER, key: () => env.SANDBOX_KEY, boxUrl: env.SANDBOX_BOX_URL },
+      codeHost: codeHostFor({ local: localCodeHost(env.SANDBOX_REPOS) }),
+      dataDir: env.SANDBOX_DATA,
+      scope: { listed: (repo: string) => repo.startsWith("local/"), agentsOrgs: () => [] },
+      publish: { instanceRepo: () => undefined, productRepo: () => undefined, platform: () => false, securityPrs: () => undefined },
+      price: (m: string) => (m === env.SANDBOX_MODEL ? { id: m, in: 1, cachedIn: 0.1, out: 2, output: 8192 } : ("unlisted" as const)),
+      openrouterKey: () => "or-key",
+      ...(env.SANDBOX_UPSTREAM ? { upstream: env.SANDBOX_UPSTREAM } : {}),
+      image: () => env.SANDBOX_IMAGE,
+      backstopMs: env.SANDBOX_BACKSTOP_MS,
+    }
+  : undefined;
+
 const stopPing = pingParent();
+const lifecycle = env.AIDENHQ_RELEASE ? createLifecycle(openStore(loadConfig({ DATABASE_URL: env.DATABASE_URL })), env.AIDENHQ_RELEASE, { backstopMs: 200 }) : undefined;
 const core = await startCore(loadConfig({ DATABASE_URL: env.DATABASE_URL }), {
   body,
   ...(loop ? { loop: (x: Parameters<typeof loop.build>[0]) => loop.build(x) } : {}),
@@ -203,6 +257,9 @@ const core = await startCore(loadConfig({ DATABASE_URL: env.DATABASE_URL }), {
   retry: { attempts: 20, baseSeconds: 0 },
   limits: () => ({ dayUsd: 100, monthUsd: 1000 }),
   executor,
+  ...(env.NOTICES
+    ? { notices: { ws: WorkspaceId.parse(env.WS), leaseMs: 500, channels: [{ module: "t", connection: "t", tool: "send", silent: false }, { module: "t2", connection: "t", tool: "send_b", silent: false }] } }
+    : {}),
   // The `judge` tool's reviewer pays for its own call through `billedCall`, then waits at a latch before its step ends;
   // the `vet` tool gets the real reviewer against OPENROUTER_URL, with the same latch after it settles.
   async review(r) {
@@ -223,10 +280,19 @@ const core = await startCore(loadConfig({ DATABASE_URL: env.DATABASE_URL }), {
   tools,
   decisionExpiry: env.DECISION_EXPIRY,
   deliveryExpiry: env.DELIVERY_EXPIRY,
+  ...(lifecycle ? { reopen: lifecycle, http: { port: env.HTTP_PORT }, migrations: migrationsDir(process.env) } : {}),
+  ...(sandbox ? { sandbox, http: { port: env.HTTP_PORT } } : {}),
 });
+if (lifecycle && core.http) {
+  mountLifecycle(core.http, lifecycle);
+  core.http.route("POST", "/webhook", () => Response.json({ ok: true }));
+  lifecycle.markPrepared();
+}
 process.on("SIGTERM", () => {
   stopPing();
   models?.close();
-  void core.close().then(() => pool.end()).then(() => process.exit(0));
+  // A drain leaves a step held at a latch where it is: it resumes from the journal, so the pool is not awaited.
+  if (lifecycle) void drain(core, env.DRAIN_MS).then(() => lifecycle.close()).then(() => process.exit(0));
+  else void core.close().then(() => pool.end()).then(() => process.exit(0));
 });
 await pool.query("insert into public.test_markers (name) values ($1)", [`ready:${env.WORKER}:${process.pid}`]);

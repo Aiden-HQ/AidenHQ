@@ -2,8 +2,10 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { append } from "../events/index.ts";
 import { Actor, Authority, refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { syncTeams } from "../modhost/index.ts";
 import type { Tx } from "../store/index.ts";
 import { catalogOf, type Catalog } from "./catalog.ts";
+import { CORE_SETTINGS } from "./core-settings.ts";
 import { planUndo, Subject, subjectKey, ModuleValue, type JournalChange } from "./decide.ts";
 import { kindOf, type KindCtx, type SettingsPorts } from "./kinds.ts";
 
@@ -15,7 +17,8 @@ export type Saved = { revision: string; rev: Record<string, number> };
 export type SaveInput = { changes: Change[]; by: Actor; authority: Authority; via: Via; effectKey?: string };
 
 // The settings the updater applies: a revision touching one (or a foreign-runtime module) waits for the host.
-export const HOST_KEYS = ["exposure", "domain", "board_hostname", "deadman_url", "auto_update", "timezone"] as const;
+// The settings pushed to the updater: exactly those the core declares `apply: host`.
+export const HOST_KEYS = Object.entries(CORE_SETTINGS).filter(([, d]) => d.apply === "host").map(([k]) => k);
 
 const Rev = z.object({ rev: z.number(), overridden: z.boolean(), seeded: z.unknown() });
 type Locked = z.infer<typeof Rev>;
@@ -25,6 +28,10 @@ export const ctxOf = (ws: WorkspaceId, ports: SettingsPorts, now: Date): KindCtx
 // Every subject's counter, locked in sorted key order so two saves never deadlock. The rev-0 placeholder is the one
 // write allowed before a refusal: an un-overridden rev 0 means exactly what no row means.
 async function lockAll(tx: Tx, ws: WorkspaceId, keys: string[]): Promise<Map<string, Locked>> {
+  // A module publish holds the declarations lock while it writes agent, grant, schedule and module rows, then seeds their
+  // counters: a save of those kinds takes the same lock first, so the two never lock a row and a counter in opposite orders.
+  // A teams save writes member agents and grants too (syncTeams).
+  if (keys.some((k) => !k.startsWith("setting:") || k === "setting:teams")) await tx.query("select pg_advisory_xact_lock(hashtext('core.declarations:' || $1))", [ws]);
   const out = new Map<string, Locked>();
   for (const key of [...keys].sort()) {
     await tx.query("insert into core.subject_revs (workspace_id, subject_key) values ($1, $2) on conflict do nothing", [ws, key]);
@@ -93,7 +100,7 @@ async function stale(tx: Tx, ws: WorkspaceId, c: Change, locked: Locked, ctx: Ki
 
 /** A subject the updater applies: one of its settings, or a module that runs a foreign-runtime service. */
 export function hostSubject(s: Subject, ws: WorkspaceId, ports: SettingsPorts): boolean {
-  if (s.kind === "setting") return HOST_KEYS.some((k) => k === s.key) || ports.modules(ws).some((m) => m.foreign && m.tier !== "official" && (m.serviceSettings ?? []).includes(s.key));
+  if (s.kind === "setting") return HOST_KEYS.some((k) => k === s.key) || ports.modules(ws).some((m) => (m.foreign && (m.serviceSettings ?? []).includes(s.key)) || (m.foreign && m.tier === "official" && Object.values(m.adapterEnv ?? {}).some((v) => v === `\${settings.${s.key}}`)));
   if (s.kind === "module") {
     const name = s.module;
     return ports.modules(ws).some((m) => m.name === name && m.foreign);
@@ -125,14 +132,16 @@ export async function save(tx: Tx, ws: WorkspaceId, b: SaveInput, ctx: KindCtx, 
   };
   for (const c of changes) if (lockOf(c).rev !== c.base) return stale(tx, ws, c, lockOf(c), ctx);
   const plan: { c: Change; key: string; before: { value: unknown; inherited: boolean }; store: { value: unknown } }[] = [];
-  for (const c of changes) {
+  // The organisation switch writes the vault, outside this transaction: its check runs after every other check has passed.
+  const lastCheck = (c: Change) => (c.subject.kind === "setting" && c.subject.key === "organisation" ? 1 : 0);
+  for (const c of [...changes].sort((a, b) => lastCheck(a) - lastCheck(b))) {
     const key = subjectKey(c.subject);
     const before = await current(tx, ws, c.subject, lockOf(c), ctx);
     if (!before) return { ...refuse("not_found", `there is no ${key.replace(/:/g, " ")}`), subject: key };
     const store = stored(c.subject, c.value, lockOf(c));
     if (!store) return { ...refuse("no_default", `${key} has no default to reset to: save a value instead`), subject: key };
     const kind = kindOf(c.subject);
-    if (store.value !== null || kind.stored === "home") {
+    if (store.value !== null || kind.stored === "home" || c.subject.kind === "setting") {
       const bad = await kind.check?.(tx, ws, c.subject, store.value, ctx);
       if (bad) return { ...bad, subject: key };
     }
@@ -168,6 +177,9 @@ export async function save(tx: Tx, ws: WorkspaceId, b: SaveInput, ctx: KindCtx, 
   // After the home rows and before the event head: the order a claim takes them (grants, then autonomy, then the head),
   // so a claim either commits first or waits and reads the new value (index.ts `autonomy`).
   if (plan.some((p) => p.key === "setting:autonomy")) await tx.query("select pg_advisory_xact_lock(hashtext('core.autonomy:' || $1))", [ws]);
+  // The team members the `teams` setting lists are agents: written now, so a saved team routes its next task.
+  // A template's handbook or grants changing reaches its members in the same save.
+  if (plan.some((p) => p.key === "setting:teams" || p.key.startsWith("agent:") || p.key.startsWith("grant:"))) await syncTeams(tx, ws, seedDefault);
   await append(tx, ws, { source: "core", sourceId: `settings.changed:${revision}`, kind: "settings.changed", actor: b.by, body: { revision, subjects: plan.map((p) => p.key) } });
   // The module host starts or stops a module, or loads its new source, from this event.
   for (const p of plan) {
@@ -242,15 +254,38 @@ export async function read(tx: Tx, ws: WorkspaceId, subjects: Subject[] | undefi
 const RevisionRow = z.object({ id: z.string(), seq: z.coerce.number(), by: Actor, via: z.string(), undoes: z.string().nullable(), host_state: z.string().nullable(), at: z.date(), changes: z.array(z.object({ subject_key: z.string(), before: z.unknown(), after: z.unknown() })) });
 type RevisionRow = z.infer<typeof RevisionRow>;
 
-/** The newest revisions, optionally of one subject, for the Board's history and Undo. */
-export async function revisions(tx: Tx, ws: WorkspaceId, o: { subject?: string; limit: number }): Promise<RevisionRow[]> {
+/** The newest revisions, optionally of one subject or of any of `subjects`, for the Board's history and Undo. */
+export async function revisions(tx: Tx, ws: WorkspaceId, o: { subject?: string; subjects?: string[]; limit: number }): Promise<RevisionRow[]> {
   const { rows } = await tx.query(
     `select r.id, r.seq, r.by, r.via, r.undoes, r.host_state, r.at,
             (select json_agg(json_build_object('subject_key', c.subject_key, 'before', c.before, 'after', c.after)) from core.revision_changes c where c.workspace_id = r.workspace_id and c.revision_id = r.id) as changes
      from core.revisions r where r.workspace_id = $1
        and ($2::text is null or exists (select 1 from core.revision_changes c where c.workspace_id = r.workspace_id and c.revision_id = r.id and c.subject_key = $2))
+       and ($4::text[] is null or exists (select 1 from core.revision_changes c where c.workspace_id = r.workspace_id and c.revision_id = r.id and c.subject_key = any($4)))
      order by r.seq desc limit $3`,
-    [ws, o.subject ?? null, Math.min(Math.max(o.limit, 1), 200)],
+    [ws, o.subject ?? null, Math.min(Math.max(o.limit, 1), 200), o.subjects ?? null],
   );
   return rows.map((r) => RevisionRow.parse(r));
+}
+
+/**
+ * Each subject's host apply state: that of the newest revision that changed it (or of the failed one it undid), with a
+ * failure's reason. `waiting_updater`
+ * is a pending state while no updater has ever settled a revision here (none wired, or none has answered yet).
+ */
+export async function hostStates(tx: Tx, ws: WorkspaceId, subjects: string[]): Promise<Map<string, { state: string | null; detail: string | null }>> {
+  const { rows } = await tx.query(
+    // A failed apply's automatic undo is the newest revision, so the failure and its reason come from what it undid.
+    `select distinct on (c.subject_key) c.subject_key,
+       case when u.host_state = 'failed' then 'failed' else r.host_state end as host_state,
+       case when u.host_state = 'failed' then u.host_detail else r.host_detail end as host_detail,
+       exists (select 1 from core.revisions x where x.workspace_id = $1 and x.host_state in ('applied', 'failed')) as acked
+     from core.revision_changes c
+     join core.revisions r on r.workspace_id = c.workspace_id and r.id = c.revision_id
+     left join core.revisions u on u.workspace_id = r.workspace_id and u.id = r.undoes
+     where c.workspace_id = $1 and c.subject_key = any($2) order by c.subject_key, r.seq desc`,
+    [ws, subjects],
+  );
+  const Row = z.object({ subject_key: z.string(), host_state: z.string().nullable(), host_detail: z.string().nullable(), acked: z.boolean() });
+  return new Map(rows.map((x) => Row.parse(x)).map((r) => [r.subject_key, { state: r.host_state === "pending" && !r.acked ? "waiting_updater" : r.host_state, detail: r.host_detail }]));
 }

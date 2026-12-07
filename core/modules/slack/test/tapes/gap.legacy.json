@@ -1,0 +1,332 @@
+{
+  "writes": [
+    {
+      "table": "users",
+      "row": {
+        "team_id": "T1",
+        "user_id": "UOWNER",
+        "handle": "owner",
+        "display_name": "olive",
+        "email": "olive@acme.test",
+        "is_bot": false,
+        "tz": "Asia/Dubai",
+        "tz_offset": 14400,
+        "title": "CTO",
+        "deleted": false
+      },
+      "baseline": true
+    },
+    {
+      "table": "users",
+      "row": {
+        "team_id": "T1",
+        "user_id": "U2",
+        "handle": "uma",
+        "display_name": "Uma Two",
+        "email": null,
+        "is_bot": false,
+        "tz": null,
+        "tz_offset": null,
+        "title": null,
+        "deleted": false
+      },
+      "baseline": true
+    },
+    {
+      "table": "users",
+      "row": {
+        "team_id": "T1",
+        "user_id": "B9",
+        "handle": "deploybot",
+        "display_name": "Deploy Bot",
+        "email": null,
+        "is_bot": true,
+        "tz": null,
+        "tz_offset": null,
+        "title": null,
+        "deleted": true
+      },
+      "baseline": true
+    },
+    {
+      "table": "channel",
+      "row": {
+        "team_id": "T1",
+        "channel_id": "D1",
+        "name": "U2",
+        "channel_type": "im"
+      },
+      "baseline": false
+    },
+    {
+      "table": "channel",
+      "row": {
+        "team_id": "T1",
+        "channel_id": "C1",
+        "name": "general",
+        "channel_type": "public"
+      },
+      "baseline": false
+    },
+    {
+      "table": "message",
+      "row": {
+        "team_id": "T1",
+        "channel_id": "D1",
+        "ts": "1701000300.000100",
+        "channel_type": "im",
+        "user_id": "U2",
+        "bot_id": null,
+        "subtype": null,
+        "text": "hello owner",
+        "text_truncated": false,
+        "thread_ts": "1701000300.000100",
+        "source_ts": "2023-11-26T12:05:00.000Z",
+        "edited_at": null,
+        "deleted": false,
+        "permalink": "https://acme.slack.com/archives/D1/p1701000300000100"
+      },
+      "baseline": false
+    },
+    {
+      "table": "message",
+      "row": {
+        "team_id": "T1",
+        "channel_id": "D1",
+        "ts": "1701000200.000100",
+        "channel_type": "im",
+        "user_id": "UOWNER",
+        "bot_id": null,
+        "subtype": null,
+        "text": "my answer",
+        "text_truncated": false,
+        "thread_ts": null,
+        "source_ts": "2023-11-26T12:03:20.000Z",
+        "edited_at": null,
+        "deleted": false,
+        "permalink": "https://acme.slack.com/archives/D1/p1701000200000100"
+      },
+      "baseline": false
+    },
+    {
+      "table": "message",
+      "row": {
+        "team_id": "T1",
+        "channel_id": "D1",
+        "ts": "1701000100.000100",
+        "channel_type": "im",
+        "user_id": "U2",
+        "bot_id": null,
+        "subtype": null,
+        "text": "first words",
+        "text_truncated": false,
+        "thread_ts": null,
+        "source_ts": "2023-11-26T12:01:40.000Z",
+        "edited_at": "2023-11-26T12:02:00.000Z",
+        "deleted": false,
+        "permalink": "https://acme.slack.com/archives/D1/p1701000100000100"
+      },
+      "baseline": false
+    },
+    {
+      "table": "message",
+      "row": {
+        "team_id": "T1",
+        "channel_id": "D1",
+        "ts": "1701000300.000100",
+        "channel_type": "im",
+        "user_id": "U2",
+        "bot_id": null,
+        "subtype": null,
+        "text": "hello owner",
+        "text_truncated": false,
+        "thread_ts": "1701000300.000100",
+        "source_ts": "2023-11-26T12:05:00.000Z",
+        "edited_at": null,
+        "deleted": false,
+        "permalink": "https://acme.slack.com/archives/D1/p1701000300000100"
+      },
+      "baseline": false
+    },
+    {
+      "table": "message",
+      "row": {
+        "team_id": "T1",
+        "channel_id": "D1",
+        "ts": "1701000350.000100",
+        "channel_type": "im",
+        "user_id": "UOWNER",
+        "bot_id": null,
+        "subtype": null,
+        "text": "thread answer",
+        "text_truncated": false,
+        "thread_ts": "1701000300.000100",
+        "source_ts": "2023-11-26T12:05:50.000Z",
+        "edited_at": null,
+        "deleted": false,
+        "permalink": "https://acme.slack.com/archives/D1/p1701000350000100"
+      },
+      "baseline": false
+    },
+    {
+      "table": "message",
+      "row": {
+        "team_id": "T1",
+        "channel_id": "C1",
+        "ts": "1701000400.000100",
+        "channel_type": "public",
+        "user_id": "U3",
+        "bot_id": null,
+        "subtype": null,
+        "text": "<@UOWNER> can you look at this?",
+        "text_truncated": false,
+        "thread_ts": null,
+        "source_ts": "2023-11-26T12:06:40.000Z",
+        "edited_at": null,
+        "deleted": false,
+        "permalink": "https://acme.slack.com/archives/C1/p1701000400000100"
+      },
+      "baseline": false
+    },
+    {
+      "table": "message",
+      "row": {
+        "team_id": "T1",
+        "channel_id": "C1",
+        "ts": "1701000250.000100",
+        "channel_type": "public",
+        "user_id": null,
+        "bot_id": "B9",
+        "subtype": "bot_message",
+        "text": "Deploy\nv1.2 released",
+        "text_truncated": false,
+        "thread_ts": null,
+        "source_ts": "2023-11-26T12:04:10.000Z",
+        "edited_at": null,
+        "deleted": false,
+        "permalink": "https://acme.slack.com/archives/C1/p1701000250000100"
+      },
+      "baseline": false
+    },
+    {
+      "table": "message",
+      "row": {
+        "team_id": "T1",
+        "channel_id": "C1",
+        "ts": "1701000060.000100",
+        "channel_type": "public",
+        "user_id": "U2",
+        "bot_id": null,
+        "subtype": null,
+        "text": "plain chatter",
+        "text_truncated": false,
+        "thread_ts": null,
+        "source_ts": "2023-11-26T12:01:00.000Z",
+        "edited_at": null,
+        "deleted": false,
+        "permalink": "https://acme.slack.com/archives/C1/p1701000060000100"
+      },
+      "baseline": false
+    }
+  ],
+  "events": [
+    {
+      "connection": "slack",
+      "resource": "D1",
+      "id": "D1:1701000300.000100",
+      "kind": "message",
+      "author": "U2",
+      "text": "hello owner",
+      "bot": false,
+      "url": "https://slack.com/archives/D1/p1701000300000100",
+      "from_owner": false,
+      "data": {
+        "catch_up": true
+      }
+    },
+    {
+      "connection": "slack",
+      "resource": "D1",
+      "id": "D1:1701000200.000100",
+      "kind": "message",
+      "author": "UOWNER",
+      "text": "my answer",
+      "bot": false,
+      "url": "https://slack.com/archives/D1/p1701000200000100",
+      "from_owner": true,
+      "data": {
+        "catch_up": true
+      }
+    },
+    {
+      "connection": "slack",
+      "resource": "D1",
+      "id": "D1:1701000100.000100",
+      "kind": "message",
+      "author": "U2",
+      "text": "first words",
+      "bot": false,
+      "url": "https://slack.com/archives/D1/p1701000100000100",
+      "from_owner": false,
+      "data": {
+        "catch_up": true
+      }
+    },
+    {
+      "connection": "slack",
+      "resource": "D1",
+      "id": "D1:1701000300.000100",
+      "kind": "message",
+      "author": "U2",
+      "text": "hello owner",
+      "bot": false,
+      "url": "https://slack.com/archives/D1/p1701000300000100",
+      "from_owner": false,
+      "data": {
+        "catch_up": true
+      }
+    },
+    {
+      "connection": "slack",
+      "resource": "D1",
+      "id": "D1:1701000350.000100",
+      "kind": "message",
+      "author": "UOWNER",
+      "text": "thread answer",
+      "bot": false,
+      "url": "https://slack.com/archives/D1/p1701000350000100",
+      "thread": "1701000300.000100",
+      "from_owner": true,
+      "data": {
+        "catch_up": true
+      }
+    },
+    {
+      "connection": "slack",
+      "resource": "C1",
+      "id": "C1:1701000400.000100",
+      "kind": "message",
+      "author": "U3",
+      "text": "<@UOWNER> can you look at this?",
+      "bot": false,
+      "url": "https://slack.com/archives/C1/p1701000400000100",
+      "thread": "1701000400.000100",
+      "from_owner": false,
+      "data": {
+        "catch_up": true
+      }
+    },
+    {
+      "connection": "slack",
+      "resource": "C1",
+      "id": "C1:1701000060.000100",
+      "kind": "message",
+      "author": "U2",
+      "text": "plain chatter",
+      "bot": false,
+      "url": "https://slack.com/archives/C1/p1701000060000100",
+      "thread": "1701000060.000100",
+      "from_owner": false
+    }
+  ]
+}

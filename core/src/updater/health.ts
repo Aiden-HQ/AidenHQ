@@ -1,0 +1,113 @@
+// The host health loop (plan p7 Task 5), one `tick` per minute with its own due times: disk every 15 minutes (a prune, then an alert
+// if still low), `/live` watched continuously (an alert after 5 minutes down; Docker's restart policy does the restarting) and,
+// when the owner gave a dead-man URL, a GET every 5 minutes while `/ready` is ok. It works while the kernel is down.
+import { z } from "zod";
+import { RESERVED } from "./compose.ts";
+import { publicIPv4Problem } from "./exposure.ts";
+import type { StateStore } from "./state.ts";
+
+const DISK_MS = 15 * 60_000;
+const LIVE_DOWN_MS = 5 * 60_000;
+const DEADMAN_MS = 5 * 60_000;
+const SERVICE_DOWN_MS = 5 * 60_000;
+
+export type HealthDeps = {
+  store: StateStore;
+  now(): number;
+  disk(): Promise<{ free: number; reserve: number }>;
+  /** Frees unused images and build cache outside the running and previous releases. */
+  prune(): Promise<void>;
+  live(): Promise<boolean>;
+  ready(): Promise<boolean>;
+  deadman(): Promise<string | null>;
+  ping(url: string): Promise<void>;
+  /** The release's containers (the kernel's own is `live`'s): `core` marks the core's, as the module services are not. */
+  services?(): Promise<{ name: string; running: boolean; core: boolean }[]>;
+};
+
+export function createHealth(d: HealthDeps) {
+  let diskAt = Number.NEGATIVE_INFINITY;
+  let deadmanAt = Number.NEGATIVE_INFINITY;
+  let downSince: number | null = null;
+  const stopped = new Map<string, number>();
+  const told = new Set<string>();
+  // One alert per episode: the id carries the episode's start, so a long outage tells once and a later one tells again.
+  const once = async (id: string, text: string) => {
+    if (told.has(id)) return;
+    told.add(id);
+    await d.store.alert(id, text);
+  };
+  const mb = (n: number) => `${Math.round(n / 1e6)} MB`;
+  return {
+    async tick(): Promise<void> {
+      const t = d.now();
+      if (t - diskAt >= DISK_MS) {
+        diskAt = t;
+        let disk = await d.disk();
+        if (disk.free < disk.reserve) {
+          await d.prune();
+          disk = await d.disk();
+          if (disk.free < disk.reserve) await once(`disk:${new Date(t).toISOString().slice(0, 13)}`, `The disk is nearly full: ${mb(disk.free)} free, ${mb(disk.reserve)} needed for the next update. Free some space or grow the disk.`);
+        }
+      }
+      if (await d.live()) downSince = null;
+      else {
+        downSince ??= t;
+        if (t - downSince >= LIVE_DOWN_MS) await once(`live:${downSince}`, "The kernel has not answered for 5 minutes. Docker is restarting it; if it stays down, check `docker compose logs kernel`.");
+      }
+      // A service stopped for 5 minutes is told once per episode (`service:<name>:<since>`: the kernel files it for the fleet's
+      // operator, a core service as critical). A listing that fails changes nothing: an unknown state is not a stopped one.
+      const list = await d.services?.().catch(() => undefined);
+      if (list) {
+        for (const name of [...stopped.keys()]) if (!list.some((x) => x.name === name && !x.running)) stopped.delete(name);
+        for (const x of list) {
+          if (x.running || x.name === "kernel") continue;
+          const since = stopped.get(x.name) ?? t;
+          stopped.set(x.name, since);
+          if (t - since >= SERVICE_DOWN_MS) await once(`service:${x.core ? "core" : "module"}:${x.name}:${since}`, `The ${x.name} service has been stopped for over 5 minutes. Docker restarts it unless it was stopped on purpose; check \`docker compose logs ${x.name}\`.`);
+        }
+      }
+      const url = await d.deadman();
+      if (url && t - deadmanAt >= DEADMAN_MS && (await d.ready())) {
+        deadmanAt = t;
+        // ignore: a dead-man ping that fails is itself the signal, noticed by the service that expects it
+        await d.ping(url).catch(() => undefined);
+      }
+    },
+  };
+}
+
+/** Runs `tick` every `ms`; a tick that throws is logged and the loop goes on. */
+export function startHealth(tick: () => Promise<void>, ms = 60_000): { stop(): void } {
+  const timer = setInterval(() => void tick().catch((e: unknown) => console.error("updater health tick failed", e)), ms);
+  return { stop: () => clearInterval(timer) };
+}
+
+/** The dead-man ping: the URL's name is resolved first and every address must be a public unicast IPv4, so a name pointed at an
+ * internal service is refused; redirects are never followed. (A name that changes its answer between this lookup and the connect
+ * is not caught: the URL is the owner's own setting, and only https reaches here.) */
+export function publicPing(d: { lookup(host: string): Promise<string[]>; get(url: string, init: { redirect: "manual"; signal: AbortSignal }): Promise<unknown> }): (url: string) => Promise<void> {
+  return async (url) => {
+    const u = new URL(url);
+    if (u.protocol !== "https:") throw new Error("the dead-man URL must be https");
+    const addresses = await d.lookup(u.hostname);
+    if (!addresses.length) throw new Error(`${u.hostname} does not resolve`);
+    for (const a of addresses) {
+      const problem = publicIPv4Problem(a);
+      if (problem) throw new Error(`${u.hostname} resolves to ${problem}`);
+    }
+    await d.get(url, { redirect: "manual", signal: AbortSignal.timeout(10_000) });
+  };
+}
+
+const PsRow = z.object({ Service: z.string(), State: z.string() });
+/**
+ * The services in `docker compose ps --all --format json` (one JSON array, or one object per line, as the Docker version writes
+ * it), and each `configured` service (`docker compose config --services`) that has no container at all, which is a stopped one too.
+ */
+export function composeServices(out: string, configured: string[] = []): { name: string; running: boolean; core: boolean }[] {
+  const text = out.trim();
+  const rows = z.array(PsRow.loose()).parse(text.startsWith("[") ? JSON.parse(text) : text ? text.split("\n").map((l) => JSON.parse(l)) : []);
+  const listed = rows.map((r) => ({ name: r.Service, running: r.State === "running", core: RESERVED.has(r.Service) }));
+  return [...listed, ...configured.filter((n) => !rows.some((r) => r.Service === n)).map((name) => ({ name, running: false, core: RESERVED.has(name) }))];
+}

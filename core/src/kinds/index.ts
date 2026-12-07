@@ -29,6 +29,8 @@ export const Input = z.object({ sender: Actor, authority: Authority, body: z.unk
 export type Input = z.infer<typeof Input>;
 
 export type Refusal = { kind: "refused"; code: string; why: string };
+/** The most text of one tool result a model is handed (the loop cuts beyond it); a merged sweep budgets within it. */
+export const TOOL_RESULT_MAX = 16_000;
 export const refuse = (code: string, why: string): Refusal => ({ kind: "refused", code, why });
 
 export type AttemptRef = { ws: WorkspaceId; agent: AgentId; task: TaskId; attempt: AttemptId; fence: number; authority: Authority };
@@ -40,9 +42,9 @@ export type SourceKey = { source: string; connection: string; account: string; s
 export const SandboxId = z.string().regex(/^[a-z0-9_-]{1,64}$/).brand<"SandboxId">();
 export type SandboxId = z.infer<typeof SandboxId>;
 
-// One entry of a repository folder at a commit: its path inside the folder, its git mode, and its bytes when it is a
-// regular file (sandbox `gitCache.tree`, read by the module host's share export).
-export type TreeEntry = { path: string; mode: string; bytes?: Buffer };
+// One entry of a repository folder at a commit: its path inside the folder, its git mode, and, for a regular file, its
+// size and its bytes (left out when the folder is over the read's bound). Sandbox `gitCache.tree`, read by the share export.
+export type TreeEntry = { path: string; mode: string; size?: number; bytes?: Buffer };
 
 // A local or third-party module's foreign-runtime container, as the kernel hands it to the updater in the host-apply
 // body's `module_services` (phase 3b Task 10; official modules' containers stay the release's `foreign`). Closed on
@@ -74,6 +76,30 @@ const fnv64 = (text: string): string => {
  */
 export const serviceName = (module: string, service: string) => `aidenhq-${`${module}-${service}`.slice(0, 30)}-${fnv64(`${module}\0${service}`)}`;
 
+// The updater's settings contract (`PUT /config` and its answer), shared by the kernel and the standalone updater. The
+// kernel sends one revision's host values; the updater answers for exactly that revision.
+export const HostConfig = z.strictObject({
+  revision: z.string().min(1),
+  auto_update: z.enum(["on", "off"]).nullable(),
+  timezone: z.string().nullable(),
+  exposure: z.enum(["public", "tailscale", "cloudflare", "local", "gateway"]).nullable(),
+  domain: z.string().optional(),
+  board_hostname: z.string().optional(),
+  app_front: z.string().optional(),
+  // Every hostname an enabled app, or My apps, is shared at: the Cloudflare tunnel routes each, whatever its zone.
+  app_hosts: z.array(z.string()).optional(),
+  deadman_url: z.string().optional(),
+  // Official modules' foreign runtimes on (the release's `foreign`), by module name.
+  foreign_enabled: z.array(z.string()),
+  // The environment each enabled official adapter gets from its module's settings (`adapter_env`), by module then variable name.
+  foreign_env: z.record(z.string(), z.record(z.string(), z.string())).default({}),
+  // Local and third-party modules' own containers, placed by the updater (phase 3b Task 10).
+  module_services: z.array(ModuleServiceSpec),
+});
+export type HostConfig = z.infer<typeof HostConfig>;
+export const HostResult = z.strictObject({ revision: z.string().min(1), state: z.enum(["applied", "failed"]), detail: z.string().optional() });
+export type HostResult = z.infer<typeof HostResult>;
+
 /**
  * The runtime a module's service gets on a host (owner decision, decisions.md 2026-12-06): a third-party service needs
  * gVisor (runsc) and stays off without it, with the fix; a trusted local one uses runsc when the host has it, else runc.
@@ -83,3 +109,61 @@ export function placement(spec: Pick<ModuleServiceSpec, "tier">, host: { runsc: 
   if (spec.tier === "third-party") return { disabled: "install gVisor (runsc) to run this module's service; see the install guide" };
   return { runtime: "runc" };
 }
+
+// A third-party module's pin: the repository and folder its marketplace resolved at install, approved with the sha, so
+// a later fetch never asks the marketplace again.
+/** A git repository a module source may name: https, or an absolute local path (the owner's own only). */
+export const PIN_URL = /^(?:https:\/\/[\w.-]+(?::\d+)?\/[\w./~-]+|\/[\w./-]+)$/;
+const pinPath = (p: string) => p === "" || p.split("/").every((x) => /^[\w.-]+$/.test(x) && x !== "." && x !== "..");
+export const MarketplacePin = z.strictObject({
+  marketplace: z.string().min(1).max(200),
+  url: z.string().max(300).regex(PIN_URL, "an https URL or an absolute local path"),
+  path: z.string().max(300).refine(pinPath, "a relative folder inside the repository"),
+  sha: z.string().regex(/^[0-9a-f]{40}$/),
+});
+export type MarketplacePin = z.infer<typeof MarketplacePin>;
+
+/** Whether `tz` is a named IANA zone (Asia/Dubai, UTC), never a numeric offset: Postgres reads offsets with the opposite sign to Intl. */
+export function validZone(tz: string): boolean {
+  if (!/^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+)*$/.test(tz)) return false;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** A tool's name as a model calls it: `<connection>__<tool>`, 1-64 of a-z, A-Z, 0-9, _ and -. */
+export const TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/;
+export const modelToolName = (connection: string, tool: string) => `${connection}__${tool}`;
+
+// One converted validator per distinct schema text, so a schema is compiled once however often its tool is called.
+const validators = new Map<string, z.ZodType | { unreadable: string }>();
+/** The validator for a tool's JSON input schema, or why it cannot be read. The loop and the module host share it. */
+export function inputValidator(schema: Record<string, unknown>): z.ZodType | { unreadable: string } {
+  const key = JSON.stringify(schema);
+  let v = validators.get(key);
+  if (v === undefined) {
+    try {
+      v = z.fromJSONSchema(schema);
+    } catch (err) {
+      v = { unreadable: `its input schema cannot be read (${err instanceof Error ? err.message.slice(0, 200) : "unreadable"})` };
+    }
+    validators.set(key, v);
+  }
+  return v;
+}
+
+/** Why a catalog tool can't be offered to a model, if it can't: its model name, or an input schema it has but can't be read. */
+export function toolUnavailable(connection: string, tool: string, schema: unknown): string | undefined {
+  const name = modelToolName(connection, tool);
+  if (!TOOL_NAME.test(name)) return `tool ${tool}: its model name ${name} is not 1-64 of a-z, A-Z, 0-9, _ and -`;
+  if (typeof schema !== "object" || schema === null || Array.isArray(schema)) return undefined;
+  const v = inputValidator(Object.fromEntries(Object.entries(schema)));
+  return "unreadable" in v ? `tool ${tool}: ${v.unreadable}` : undefined;
+}
+
+/** The staged-file key (under the asking module) a check's uploaded input is kept under: its sha256, which an `input` spec field names. */
+export const CHECK_INPUT_PREFIX = "check-input:";
+export const checkInputKey = (sha256: string) => `${CHECK_INPUT_PREFIX}${sha256}`;

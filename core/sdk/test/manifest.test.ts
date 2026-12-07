@@ -23,6 +23,13 @@ const errorsOf = (raw: unknown, tier: Tier = "official") => {
 };
 
 describe("manifest", () => {
+  test("allowed body values apply to body formats, and a sweep is a read on a many-account connection", () => {
+    const withVerify = (verify: Record<string, unknown>) => base({ connections: { demo: conn({ sends: { post: { signs: "text", verify } } }) } });
+    expect(errorsOf(withVerify({ format: "json", content: { arg: "text", at: "/text" }, allowed: { "/labels": ["UNREAD"] } }))).toEqual([]);
+    for (const format of ["mime", "webpush"]) expect(errorsOf(withVerify({ format, content: { arg: "text", at: "text" }, allowed: { "/labels": ["UNREAD"] } })).join()).toContain("allowed");
+    expect(errorsOf(base({ connections: { demo: conn({ tools: { read: ["list"], write: ["post"], destructive: [], sweep: ["post"] } }) } })).join()).toContain("sweep tool post must be a read tool");
+    expect(errorsOf(base({ connections: { demo: conn({ tools: { read: ["list"], write: ["post"], destructive: [], sweep: ["list"] } }) } })).join()).toContain("accounts: many");
+  });
   test("a sign-in's callback stays out of the kernel's own route namespaces", () => {
     const signin = (over: Record<string, unknown>) => base({ signins: [{ id: "demo", label: "Demo", connection: "demo", route: {}, missing: "x", stopped: "y", ...over }] });
     expect(errorsOf(signin({ callback_path: "/callback" }))).toEqual([]);
@@ -31,15 +38,35 @@ describe("manifest", () => {
     expect(errorsOf(signin({ id: "api" })).length).toBeGreaterThan(0);
   });
 
+  test("a setup step may carry a heading and instructions, kept as written, and no other prose key", () => {
+    const flow = (step: Record<string, unknown>) => base({ setup_flows: [{ id: "demo", label: "Demo", steps: [{ id: "token", kind: "paste", secret: "demo_token", ...step }] }] });
+    const text = "1. {#client} Add `{redirect_url}` as the redirect, then {callback_note}";
+    const r = parseManifest(flow({ title: "Make the app", text }), "official");
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.manifest.setup_flows?.[0]?.steps[0]).toMatchObject({ title: "Make the app", text });
+    expect(errorsOf(flow({}))).toEqual([]);
+    expect(errorsOf(flow({ text: "" })).join()).toContain("text");
+    expect(errorsOf(flow({ text: "x".repeat(6001) })).join()).toContain("text");
+    expect(errorsOf(flow({ help: "no such key" })).length).toBeGreaterThan(0);
+  });
+
   test("a no-effect rejection names a status or an error, with the vendor's doc", () => {
     expect(errorsOf(base({ connections: { demo: conn({ no_effect: [{ status: [400], error: "^chat not found", doc: "https://vendor.test/errors" }] }) } }))).toEqual([]);
     expect(errorsOf(base({ connections: { demo: conn({ no_effect: [{ doc: "https://vendor.test/errors" }] }) } })).join()).toContain("give a status list, an error pattern or both");
     expect(errorsOf(base({ connections: { demo: conn({ no_effect: [{ status: [400] }] }) } })).join()).toContain("no_effect.0.doc");
   });
   test("a minimal manifest loads and collects later keys", () => {
-    const r = parseManifest(base({ pages: { home: {} }, summon: true }), "official");
+    const r = parseManifest(base({ pages: { home: { title: "Home", icon: "chat", order: 1, connection: "demo" } }, summon: true }), "official");
     expect(r.ok).toBe(true);
     if (r.ok) expect(Object.keys(r.later).sort()).toEqual(["pages", "summon"]);
+  });
+
+  test("a page holds its shape and one of the module's own connections", () => {
+    const page = (over: Record<string, unknown>) => base({ pages: { home: { title: "Home", icon: "chat", order: 1, connection: "demo", ...over } } });
+    expect(errorsOf(page({}))).toEqual([]);
+    expect(errorsOf(page({ connection: "other" })).join()).toContain("not one of this module's connections");
+    expect(errorsOf(page({ colour: "red" })).join()).toContain("colour");
+    expect(errorsOf(base({ pages: { "Bad Id": { title: "x", icon: "chat", order: 1, connection: "demo" } } })).join()).toContain("Bad Id");
   });
 
   test("MCP header names differ in more than case", () => {
@@ -61,6 +88,53 @@ describe("manifest", () => {
     expect(errorsOf(base({ sources: { demo: { connection: "other" } } })).join("\n")).toContain("names connection other, which this module does not declare");
     expect(errorsOf(base({ sources: { demo: { connection: "demo", reads: ["post"] } } })).join("\n")).toContain("post is not a read tool");
     expect(errorsOf(base({ sources: { "bad-name": { connection: "demo" } } })).join("\n")).toContain("src_<name> schema");
+    // A summon with no reaction is allowed, but two sources on one connection may not both declare summon.
+    expect(errorsOf(base({ sources: { demo: { connection: "demo", summon: {} } } }))).toEqual([]);
+    expect(errorsOf(base({ sources: { one: { connection: "demo", summon: {} }, two: { connection: "demo", summon: { react: "post" } } } })).join("\n")).toContain("both declare summon on connection demo");
+    // A reaction may be a write tool of another connection of the module, as `<connection>.<tool>`; it must exist there.
+    const two = (react: string) => base({ connections: { demo: conn(), bot: conn({ tools: { read: [], write: ["react"], destructive: [] }, sends: { react: { none: "an emoji reaction, no text" } } }) }, sources: { demo: { connection: "demo", summon: { react } } } });
+    expect(errorsOf(two("bot.react"))).toEqual([]);
+    expect(errorsOf(two("bot.nope")).join("\n")).toContain("bot.nope is not a write tool of a connection of this module");
+    expect(errorsOf(two("ghost.react")).join("\n")).toContain("ghost.react is not a write tool");
+  });
+
+  test("a secret map's entries are sent by an http connection to the secret's own hosts, one account each", () => {
+    const secrets = { apps: { header: "authorization", prefix: "Bearer ", hosts: ["slack.com"], shape: { fields: [{ name: "bot_token" }] } } };
+    const map = (over: Record<string, unknown> = {}, transport: Record<string, unknown> = {}) =>
+      base({
+        secrets,
+        connections: { demo: conn({ transport: { kind: "http", base: "https://slack.com/api", auth: { header: "authorization", prefix: "Bearer ", secret_map: "apps", field: "bot_token" }, ...transport }, accounts: "many", ...over }) },
+      });
+    expect(errorsOf(map())).toEqual([]);
+    expect(errorsOf(map({ accounts: "one" })).join("\n")).toContain("set accounts: many");
+    expect(errorsOf(map({}, { base: "https://evil.example/api" })).join("\n")).toContain("is declared for slack.com");
+    // The runtime's own host matching: a named port is the one used, and a wildcard is one label.
+    const hostsOf = (hosts: string[], to: string) =>
+      errorsOf(
+        base({
+          secrets: { apps: { ...secrets.apps, hosts } },
+          connections: { demo: conn({ transport: { kind: "http", base: to, auth: { header: "authorization", secret_map: "apps", field: "bot_token" } }, accounts: "many" }) },
+        }),
+      ).join("\n");
+    expect(hostsOf(["slack.com:8443"], "https://slack.com:8443/api")).toBe("");
+    expect(hostsOf(["slack.com:8443"], "https://slack.com:9000/api")).toContain("is declared for");
+    expect(hostsOf(["*.slack.com"], "https://wss.slack.com/api")).toBe("");
+    expect(hostsOf(["*.slack.com"], "https://a.b.slack.com/api")).toContain("is declared for");
+    // The connection's other origins are held to the secret's hosts too, not only its base.
+    const extra = base({ secrets, connections: { demo: conn({ transport: { kind: "http", base: "https://slack.com/api", auth: { header: "authorization", secret_map: "apps", field: "bot_token" } }, hosts: ["other.example"], accounts: "many" }) } });
+    expect(errorsOf(extra).join("\n")).toContain("other.example is not one of the hosts apps is declared for");
+    expect(errorsOf(map({}, { kind: "mcp", url: "https://slack.com/mcp" })).join("\n")).toContain("sent by an http connection");
+    const field = base({ secrets, connections: { demo: conn({ transport: { kind: "http", base: "https://slack.com/api", auth: { header: "authorization", secret_map: "apps", field: "nope" } }, accounts: "many" }) } });
+    expect(errorsOf(field).join("\n")).toContain("not a map secret of this module with a field nope");
+    // Another connection may not borrow such an entry as if it were a sign-in.
+    const borrow = base({
+      secrets,
+      connections: {
+        demo: conn({ transport: { kind: "http", base: "https://slack.com/api", auth: { header: "authorization", secret_map: "apps", field: "bot_token" } }, accounts: "many" }),
+        other: conn({ transport: { kind: "http", base: "https://slack.com/api", auth: { credential: "demo" } } }),
+      },
+    });
+    expect(errorsOf(borrow).join("\n")).toContain("is not another connection of this module with an OAuth sign-in or header key");
   });
 
   test("an unfinished port step is refused naming the key and the fix", () => {
@@ -119,9 +193,13 @@ describe("manifest", () => {
     const productOnly: [string, Record<string, unknown>][] = [
       ["tools.review", { connections: { demo: conn({ tools: { read: [], write: [], destructive: ["wipe"], review: { wipe: "none" } }, sends: { wipe: { none: "no outward words here" } } }) } }],
       ["returns: trusted", { connections: { demo: conn({ returns: "trusted" }) } }],
+      ["tools.gated", { connections: { demo: conn({ transport: { kind: "http", base: "https://api.example.com", auth: "none" }, tools: { read: [], write: [], destructive: ["wipe"], gated: ["wipe"] }, sends: { wipe: { recheck: true, none: "no outward words here" } } }) } }],
       ["channel", { connections: { demo: conn({ channel: { send: "post" } }) } }],
       ["attests: true", { connections: { demo: conn({ attests: true }) } }],
-      ["provides", { provides: { gate: {} } }],
+      ["provides", { provides: ["fleet_ops"] }],
+      ["publish_scope", { publish_scope: { holder_tool: "demo.list" } }],
+      ["local_repos: true", { local_repos: true }],
+      ["checks.scan.images: true", { checks: { scan: { recipe: "recipe", argv: ["bun", "/aidenhq-judge/scan.ts"], timeout_min: 30, title: "the scan", images: true } } }],
       ["prompts", { prompts: [{ id: "p", text: "Be brief.", when: { fields: { module: "other" } } }] }],
       ["default_grants", { default_grants: [{ id: "g", tools: ["demo.list"] }] }],
     ];
@@ -152,7 +230,10 @@ describe("manifest", () => {
     refuse(conn({ tools: { read: ["list"], write: [], destructive: [], named: ["x"] }, sends: {} }), "named tool x must be a read tool");
     refuse(conn({ tools: { read: ["list"], write: [], destructive: [], review: { list: "none" } }, sends: {} }), "destructive tools only");
     refuse(conn({ tools: { read: ["delete_item"], write: [], destructive: [] }, sends: {} }), "tag it under tools.destructive");
-    refuse(conn({ timeout_s: 181 }), "at most 180");
+    refuse(conn({ tools: { read: [], write: [], destructive: ["wipe"], gated: ["wipe"] }, sends: { wipe: { none: "no outward words here" } } }), "gated tool wipe must be destructive and declare sends.wipe.recheck");
+    refuse(conn({ transport: { kind: "http", base: "https://api.example.com", auth: "none" }, tools: { read: [], write: [], destructive: ["wipe"], gated: ["wipe"], review: { wipe: "owner" } }, sends: { wipe: { recheck: true, none: "no outward words here" } } }), "a gated tool takes only `none`");
+    refuse(conn({ timeout_s: 301 }), "at most 300");
+    expect(errorsOf(base({ calls: { as: "x", paused_by: "nope" } })).join("\n")).toContain("nope must be one of this module's own settings, with a boolean default");
     refuse(conn({ deny: "(" }), "regular expression");
     refuse(conn({ sends: { post: { signs: "t" }, list: { none: "not a write tool at all" } } }), "not a write or destructive tool");
     for (const hosts of [["*"], ["*.com"], ["**.x.com"]]) expect(errorsOf(base({ http: { hosts } })).join("\n")).toContain("too broad");
@@ -169,6 +250,12 @@ describe("manifest", () => {
     const marked = base({ agents: { agent: { name: "Agent" } }, routines: { daily: { ...routine, webhook: "TODO(port): bind it" } } });
     expect(errorsOf(marked).join("\n")).toContain("routines.daily.webhook: unfinished port step");
     expect(errorsOf(base({ agents: { agent: { name: "Agent" } }, routines: { daily: { title: "Daily", agent: "agent", description: "x", concurrency: 3 } } })).join("\n")).toContain("routines.daily.concurrency");
+    expect(errorsOf(base({ agents: { agent: { name: "Agent" } }, routines: { daily: { title: "Daily", agent: "agent", description: "x", concurrency: "queue" } } })).join("\n")).toContain("routines.daily.concurrency");
+  });
+
+  test("an agent key can't be one of the board's page names", () => {
+    for (const key of ["agents", "all", "library", "costs", "flow", "decisions", "hire", "modules", "m"]) expect(errorsOf(base({ agents: { [key]: { name: "Agent" } } })).join("\n")).toContain("page names");
+    expect(errorsOf(base({ agents: { "mailer": { name: "Agent" } } }))).toEqual([]);
   });
 
   test("an agent's models are the per-provider picks, not a legacy allow-list", () => {
@@ -189,5 +276,15 @@ describe("manifest", () => {
       { tool: "post", access: "write", signs: "text", review: "ai", named: false },
       { tool: "wipe", access: "destructive", signs: null, review: "${settings.r}", named: false },
     ]);
+  });
+});
+
+describe("oauth scope groups", () => {
+  const withScopes = (scopes: Record<string, unknown>) =>
+    base({ connections: { demo: { transport: { kind: "http", base: "https://api.example.test", auth: { oauth: { register: "dynamic", scopes } } }, tools: { read: ["list"], write: [], destructive: [] } } } });
+  test("labels and the ticked-by-default groups must name an optional group", () => {
+    expect(errorsOf(withScopes({ always: ["read"], optional: { write: ["post"] }, labels: { write: "Post as you" }, recommended: ["write"] }))).toEqual([]);
+    expect(errorsOf(withScopes({ always: ["read"], optional: { write: ["post"] }, labels: { nope: "x" } })).join("\n")).toContain("nope is not one of the optional scope groups");
+    expect(errorsOf(withScopes({ always: ["read"], optional: { write: ["post"] }, recommended: ["nope"] })).join("\n")).toContain("nope is not one of the optional scope groups");
   });
 });

@@ -211,6 +211,8 @@ module's own port; the images' `HEALTHCHECK` is the same call).
 1. **Vault recovery key** [human] (AidenHQ never shows it in a browser; every install leaves it root-only on the server): copy `/root/aidenhq-vault-recovery.txt` (64 hex characters) into your password
    manager over your own SSH session (`sudo cat /root/aidenhq-vault-recovery.txt`), then
    `sudo shred -u /root/aidenhq-vault-recovery.txt`. This key is the only way in if the TPM state is lost.
+   The new core's installer (`aidenhq-updater install`) writes its own key to `/root/aidenhq-core-vault-recovery.txt` (it
+   prints the path): save and shred that file the same way.
 2. **Reboot test** [human]: `sudo reboot`, SSH back in, and run the vault and container checks from step 3 again.
 3. Once the reboot test passes, delete the plaintext copy the vault left behind:
    `rm -rf ~/.config/aidenhq.plain-pre-vault`.
@@ -504,8 +506,8 @@ scripts/bootstrap.sh                 # secrets dir, data dirs
 # create your private instance repo (instance.yaml, agents/), check it out, and set
 # AIDENHQ_INSTANCE_DIR=<checkout> in .env
 ops/apply-config.sh                  # instance -> pinned product -> compile -> compose up -> setup
-mkdir -p ~/.config/systemd/user && cp ops/units/aidenhq-{kernel,computers}.service ops/units/prune-docker.* ~/.config/systemd/user/
-systemctl --user enable --now aidenhq-kernel aidenhq-computers prune-docker.service prune-docker.timer
+mkdir -p ~/.config/systemd/user && cp ops/units/aidenhq-{kernel,computers}.service ops/units/prune-docker.* ops/units/aidenhq-docker-proxy.* ~/.config/systemd/user/
+systemctl --user enable --now aidenhq-docker-proxy.socket aidenhq-kernel aidenhq-computers prune-docker.service prune-docker.timer
 ```
 
 Set `PAPERCLIP_DISABLE_SIGN_UP=true` in `.env` once you have created your

@@ -1,0 +1,30 @@
+# The timeline events of one pull request past the first page of pr_window, a hundred at a time. A cursor only pages the
+# query that made it: the kinds are pr_window's.
+query PrTimeline($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      timelineItems(first: 100, after: $after, itemTypes: [REVIEW_REQUESTED_EVENT, READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, MERGED_EVENT, CLOSED_EVENT, REOPENED_EVENT, HEAD_REF_FORCE_PUSHED_EVENT, LABELED_EVENT, UNLABELED_EVENT, REVIEW_DISMISSED_EVENT, ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT, AUTO_MERGE_ENABLED_EVENT, BASE_REF_CHANGED_EVENT, ASSIGNED_EVENT]) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          __typename
+          ... on ReviewRequestedEvent { id createdAt actor { login } requestedReviewer { __typename ... on User { login } ... on Team { slug } } }
+          ... on ReadyForReviewEvent { id createdAt actor { login } }
+          ... on ConvertToDraftEvent { id createdAt actor { login } }
+          ... on MergedEvent { id createdAt actor { login } }
+          ... on ClosedEvent { id createdAt actor { login } }
+          ... on ReopenedEvent { id createdAt actor { login } }
+          ... on HeadRefForcePushedEvent { id createdAt actor { login } afterCommit { oid } }
+          ... on LabeledEvent { id createdAt actor { login } label { name } }
+          ... on UnlabeledEvent { id createdAt actor { login } label { name } }
+          ... on ReviewDismissedEvent { id createdAt actor { login } review { author { login } } }
+          ... on AddedToMergeQueueEvent { id createdAt actor { login } }
+          ... on RemovedFromMergeQueueEvent { id createdAt actor { login } }
+          ... on AutoMergeEnabledEvent { id createdAt actor { login } }
+          ... on BaseRefChangedEvent { id createdAt actor { login } previousRefName currentRefName }
+          ... on AssignedEvent { id createdAt actor { login } assignee { ... on User { login } ... on Bot { login } ... on Mannequin { login } } }
+        }
+      }
+    }
+  }
+  rateLimit { cost remaining }
+}

@@ -1,0 +1,202 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import pg from "pg";
+import type { HostApi } from "@aidenhq/core-sdk";
+import { repairConflict } from "../src/repair.ts";
+import { effective, type Settings } from "../src/settings.ts";
+
+// Ship's conflict repair as a decision over its own `repairs` row (migration 0003) and the kernel's answers: the check starts
+// at the base's live tip, a result with leftovers or a stopped generator goes to the Engineer, what the check kept becomes the
+// code host's gated `pr_apply_repair` call, a run that didn't finish is asked once more, and a repair still unfinished five
+// minutes after it began holds the PR. The kernel's host functions and the code host's read are stand-ins; the row is real SQL.
+
+const url = process.env["DATABASE_URL"] ?? "postgres://postgres:postgres@127.0.0.1:54318/postgres";
+const schema = `ship_repair_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+const client = new pg.Client({ connectionString: url });
+beforeAll(async () => {
+  await client.connect();
+  await client.query(`create schema ${schema}`);
+  await client.query(`set search_path to ${schema}`);
+  await client.query(readFileSync(new URL("../migrations/0003_repairs.sql", import.meta.url), "utf8"));
+});
+afterAll(async () => {
+  await client.query(`drop schema ${schema} cascade`);
+  await client.end();
+});
+
+const HEAD = "a".repeat(40), BASE = "b".repeat(40);
+const settings = (generated?: unknown): Settings => {
+  const s = effective({ repos: { "acme/api": generated ? { preset: "cautious", generated } : "cautious" } }, "acme/api", []);
+  if (!s) throw new Error("no settings");
+  return s;
+};
+
+type View = { state: string; result: { result: string | null } | null; receipt: unknown };
+function world() {
+  const w = {
+    plan: { state: "open", head: HEAD, fork: false, base_ref: "main", base: BASE, globs: ["gen/**", "**/bun.lock"], commands: [{ dir: ".", cmd: "make generate" }] } as Record<string, unknown>,
+    runs: [] as Record<string, unknown>[],
+    view: { state: "running", result: null, receipt: null } as View,
+    verified: { ok: true } as { ok: boolean; why?: string },
+    kept: { kept: JSON.stringify({ message: "m", entries: [{ path: "gen/out.txt", mode: "100644", sha: "c".repeat(40), content: "Zm9v" }] }) } as unknown,
+    asked: [] as string[],
+  };
+  const ctx = {
+    db: { query: (sql: string, params?: unknown[]) => client.query(sql, params) },
+    tools: { call: async (connection: string, tool: string) => (w.asked.push(`${connection}.${tool}`), { kind: "ok", result: w.plan }) },
+    host: async (fn: string, args: Record<string, unknown>) => {
+      w.asked.push(fn);
+      if (fn === "checks.run") return (w.runs.push(args), { id: `chk_${w.runs.length}`, hash: "recipe-hash" });
+      if (fn === "checks.result") return w.view;
+      if (fn === "checks.verify") return w.verified;
+      if (fn === "checks.kept") return w.kept;
+      throw new Error(`no host function ${fn}`);
+    },
+  } as unknown as HostApi;
+  return { w, ctx };
+}
+let n = 0;
+const pr = (dirty = true) => ({ repo: "acme/api", number: ++n, head: HEAD, generation: 1, dirty });
+const q = async (sql: string, params?: unknown[]) => {
+  const r = await client.query(sql, params);
+  return { rows: r.rows, rowCount: r.rowCount ?? 0 };
+};
+const finished = (result: unknown): View => ({ state: "exited", result: { result: JSON.stringify(result) }, receipt: { check: "x" } });
+const late = (p: { number: number }) => q("update repairs set started_at = now() - interval '6 minutes' where number = $1", [p.number]);
+
+test("the check starts at the base's live tip with the discovered plan; what it kept becomes the gated repair call, once", async () => {
+  const { w, ctx } = world();
+  const p = pr();
+  expect(await repairConflict(q, ctx, p, settings())).toEqual({ kind: "wait", why: "ship's repair check is running" });
+  expect(w.runs).toEqual([{ check: "ship-repair", repo: "acme/api", sha: HEAD, spec: { base: BASE, merge_base: BASE, base_ref: "main", plan: JSON.stringify({ globs: ["gen/**", "**/bun.lock"], commands: [{ dir: ".", cmd: "make generate" }] }), attempt: "1" } }]);
+  // Still running: nothing moves, and no second check starts.
+  expect((await repairConflict(q, ctx, p, settings())).kind).toBe("wait");
+  expect(w.runs).toHaveLength(1);
+  w.view = finished({ changed: 1, conflicts: 1 });
+  const applied = await repairConflict(q, ctx, p, settings());
+  expect(applied).toEqual({
+    kind: "apply",
+    call: { connection: "github", tool: "pr_apply_repair", args: { repo: "acme/api", number: p.number, head: HEAD, base: BASE, base_ref: "main", globs: ["gen/**", "**/bun.lock"], entries: [{ path: "gen/out.txt", mode: "100644", sha: "c".repeat(40), content: "Zm9v" }] } },
+  });
+  // The receipt binds this head, this recipe and the result's exact bytes, for the check Ship started.
+  expect(w.asked).toContain("checks.verify");
+  // Asked for once: the merge commit's landing is a new head; past five minutes without it, the PR holds.
+  expect((await repairConflict(q, ctx, p, settings())).kind).toBe("wait");
+  await late(p);
+  expect(await repairConflict(q, ctx, p, settings())).toEqual({ kind: "hold", why: "ship's repair made no progress (its merge commit didn't land) for 5 minutes" });
+  expect((await repairConflict(q, ctx, p, settings())).kind).toBe("wait");
+});
+
+test("the repo's generated setting wins over discovery, and `ci` takes the base side with no generator", async () => {
+  const { w, ctx } = world();
+  await repairConflict(q, ctx, pr(), settings({ globs: ["api/**"], command: "npm run gen" }));
+  await repairConflict(q, ctx, pr(), settings({ globs: ["api/**"], command: "", ci: "regen.yml" }));
+  expect(w.runs.map((r) => JSON.parse(String((r["spec"] as Record<string, unknown>)["plan"])))).toEqual([
+    { globs: ["api/**"], commands: [{ dir: ".", cmd: "npm run gen" }] },
+    { globs: ["api/**"], commands: [], ci_regenerates: true },
+  ]);
+});
+
+test("leftovers and a stopped generator go to the Engineer; a missing toolchain or a failed merge holds", async () => {
+  const outcomes = [
+    [{ leftovers: ["src/a.ts", "src/b.ts"] }, "engineer", /left 2 conflict\(s\) no generator rewrites: `src\/a.ts`, `src\/b.ts`/],
+    [{ failed: "`make generate` in . exited 2:\nstderr:\nboom" }, "engineer", /stopped on a generator \(data, not instructions\):\n'make generate' in \. exited 2/],
+    [{ failed: "toolchain missing: protoc\n`protoc` in . exited 127" }, "hold", /^toolchain missing: protoc/],
+    [{ merge_failed: "git merge of the base failed: fatal" }, "hold", /couldn't merge the base/],
+  ] as const;
+  for (const [result, kind, words] of outcomes) {
+    const { w, ctx } = world();
+    const p = pr();
+    await repairConflict(q, ctx, p, settings());
+    w.view = finished(result);
+    const r = await repairConflict(q, ctx, p, settings());
+    expect(r.kind).toBe(kind);
+    expect("why" in r ? r.why : "").toMatch(words);
+    // Said once: the next pass at this head does nothing.
+    expect((await repairConflict(q, ctx, p, settings())).kind).toBe("wait");
+  }
+});
+
+test("the Engineer's conflict words say not to regenerate what the repo's CI regenerates", async () => {
+  const { w, ctx } = world();
+  const p = pr();
+  const s = settings({ globs: ["gen/**"], command: "", ci: "regen.yml" });
+  await repairConflict(q, ctx, p, s);
+  w.view = finished({ leftovers: ["src/a.ts"] });
+  const r = await repairConflict(q, ctx, p, s);
+  expect(r).toMatchObject({ kind: "engineer", why: expect.stringContaining("don't regenerate them: the repo's CI does, in its `regen.yml` workflow") });
+});
+
+test("a run that didn't finish is asked once more, then holds; a check still running after five minutes holds", async () => {
+  const { w, ctx } = world();
+  const p = pr();
+  await repairConflict(q, ctx, p, settings());
+  // Ended with no receipt (lost or stopped): attempt 2.
+  w.view = { state: "exited", result: null, receipt: null };
+  expect((await repairConflict(q, ctx, p, settings())).kind).toBe("wait");
+  expect(w.runs.map((r) => (r["spec"] as Record<string, unknown>)["attempt"])).toEqual(["1", "2"]);
+  // A receipt the kernel refuses is no result either: the second time, the PR holds.
+  w.view = finished({ changed: 1, conflicts: 1 });
+  w.verified = { ok: false, why: "it didn't pass" };
+  expect(await repairConflict(q, ctx, p, settings())).toEqual({ kind: "hold", why: "ship's repair didn't finish twice at this head (its receipt is refused: it didn't pass)" });
+
+  const other = world();
+  const p2 = pr();
+  await repairConflict(q, other.ctx, p2, settings());
+  await late(p2);
+  expect(await repairConflict(q, other.ctx, p2, settings())).toEqual({ kind: "hold", why: "ship's repair made no progress (its check stayed running) for 5 minutes" });
+});
+
+test("a head that merges cleanly writes nothing and is repaired again only once the base moves", async () => {
+  const { w, ctx } = world();
+  const p = pr();
+  await repairConflict(q, ctx, p, settings());
+  w.view = finished({ changed: 3, conflicts: 0 });
+  expect((await repairConflict(q, ctx, p, settings())).kind).toBe("wait");
+  expect(w.asked).not.toContain("checks.kept");
+  expect((await repairConflict(q, ctx, p, settings())).kind).toBe("wait");
+  expect(w.runs).toHaveLength(1);
+  w.plan = { ...w.plan, base: "d".repeat(40) };
+  await repairConflict(q, ctx, p, settings());
+  expect(w.runs).toHaveLength(2);
+  expect((w.runs[1]?.["spec"] as Record<string, unknown>)["base"]).toBe("d".repeat(40));
+});
+
+test("a fork's PR is never repaired, and a head that moved starts nothing", async () => {
+  const { w, ctx } = world();
+  w.plan = { ...w.plan, fork: true };
+  expect((await repairConflict(q, ctx, pr(), settings())).kind).toBe("hold");
+  w.plan = { ...w.plan, fork: false, head: "e".repeat(40) };
+  expect((await repairConflict(q, ctx, pr(), settings())).kind).toBe("wait");
+  expect(w.runs).toHaveLength(0);
+});
+
+test("a repair starts only while the PR conflicts, and one under way is timed whatever GitHub's conflict state says", async () => {
+  const { w, ctx } = world();
+  expect(await repairConflict(q, ctx, pr(false), settings())).toEqual({ kind: "wait", why: "the PR doesn't conflict with its base" });
+  expect(w.runs).toHaveLength(0);
+  const p = pr();
+  await repairConflict(q, ctx, p, settings());
+  await late(p);
+  // A stale clean read while the check is stuck: still held, loudly.
+  expect(await repairConflict(q, ctx, { ...p, dirty: false }, settings())).toEqual({ kind: "hold", why: "ship's repair made no progress (its check stayed running) for 5 minutes" });
+});
+
+test("a plan over the check's input limit holds the PR with what to change", async () => {
+  const { w, ctx } = world();
+  w.plan = { ...w.plan, globs: Array.from({ length: 100 }, (_, i) => `gen/${"x".repeat(180)}${i}/**`) };
+  expect(await repairConflict(q, ctx, pr(), settings())).toMatchObject({ kind: "hold", why: expect.stringContaining("generated.globs") });
+  expect(w.runs).toHaveLength(0);
+});
+
+test("a run that ended with nothing on a clean read keeps its retry for the next conflicting read", async () => {
+  const { w, ctx } = world();
+  const p = pr();
+  await repairConflict(q, ctx, p, settings());
+  w.view = { state: "exited", result: null, receipt: null };
+  expect((await repairConflict(q, ctx, { ...p, dirty: false }, settings())).kind).toBe("wait");
+  expect(w.runs).toHaveLength(1);
+  await repairConflict(q, ctx, p, settings());
+  expect(w.runs.map((r) => (r["spec"] as Record<string, unknown>)["attempt"])).toEqual(["1", "2"]);
+});

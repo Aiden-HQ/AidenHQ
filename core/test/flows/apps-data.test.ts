@@ -1,0 +1,517 @@
+import { afterEach, expect, test } from "bun:test";
+import { createPublicKey, verify } from "node:crypto";
+import { cpSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { AppRequestRefused, type AppPort, type AppSpec, type AppStatus } from "../../launcher/protocol.ts";
+import { GATE_HEADER, appTokenSecret, gateSecret, identityKeys } from "../../src/modhost/index.ts";
+import type { AppImages } from "../../src/runtime/index.ts";
+import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
+import { memVault, testDecl } from "../sources-fixture.ts";
+
+// Phase 3b Task 9, the apps platform's data tools: an app's own API (`app_query` reads, `app_api` callers), the warehouse reads
+// and each agent's own cursor, the in-app requests and each viewer's own thread, people roles, one-off scripts, the Studio's
+// build records and the librarian's identity decisions. Real module, real Postgres; the launcher and the app's own server are
+// faked at their ports.
+
+const MODULES = join(import.meta.dir, "../../modules");
+const OFFICIAL = join(fixtures, "apps-run/official");
+const LOCAL = join(fixtures, "apps-data/local");
+const noCalls = { scopes: async () => [], start: async () => ({}), fetch: async () => ({}), summonCheck: async () => "ok", webhook: async () => ({}), listen: async () => ({}) };
+
+type Sent = { url: string; method: string; headers: Record<string, string>; body?: string; gen: number };
+const usersDecl = (name: string) => ({
+  name,
+  tables: [{ name: "user", key: ["user_id"], cols: { user_id: "text", email: "text", display_name: "text", handle: "text", is_bot: "boolean" }, tracked: [] }],
+  views: [{ name: "users", select: `SELECT user_id, email, display_name, handle, is_bot, baseline, seq FROM src_${name}.user`, comment: "Users." }],
+  reads: {},
+  cursor: "time" as const,
+  overlapMs: 0,
+  historyDays: 1,
+  everyMs: 60_000,
+});
+
+let h: HostWorld | undefined;
+afterEach(async () => {
+  await h?.close();
+  h = undefined;
+}, 30_000);
+
+async function dataWorld(o: { run?: boolean } = {}) {
+  const official = mkdtempSync(join(tmpdir(), "ahq-apps-data-"));
+  cpSync(OFFICIAL, official, { recursive: true });
+  cpSync(join(MODULES, "apps-platform"), join(official, "apps-platform"), { recursive: true });
+  const sent: Sent[] = [];
+  const answer = { status: 200, headers: { "content-type": "application/json", "set-cookie": "sid=secret", "x-app": "1" } as Record<string, string | string[]>, body: JSON.stringify({ items: [{ id: 1 }] }) };
+  const ran: { name: string; gen: number; script: string; timeoutMs: number }[] = [];
+  const status: AppStatus = { gen: 3, state: "running", healthy: true, restarts: 0, exitCode: null, oom: false, address: "10.232.0.5:8090", startedAt: new Date().toISOString() };
+  const port: AppPort = {
+    start: async (_n: string, gen: number, _s: AppSpec) => ({ ...status, gen }),
+    stop: async () => undefined,
+    status: async () => status,
+    logs: async () => "",
+    // The launcher sends to the address it inspects; the routed address stands in for it here.
+    request: async (_n, gen, r) => {
+      if (r.path.startsWith("/api/agent/gone")) throw new AppRequestRefused("app run app-tracker is not running generation 3");
+      sent.push({ url: `http://10.232.0.5:8080${r.path}`, method: r.method, headers: r.headers, ...(r.body !== undefined ? { body: r.body } : {}), gen });
+      return { ...answer };
+    },
+    ...(o.run === false ? {} : { run: async (name, gen, script, timeoutMs) => (ran.push({ name, gen, script, timeoutMs }), { exitCode: 0, timedOut: false, output: `ran ${script}` }) }),
+  };
+  const images: AppImages = { image: async () => ({ image: `example.test/x@sha256:${"a".repeat(64)}`, sha: "a".repeat(40) }) };
+  const sourceVault = memVault();
+  const w = await hostWorld({
+    http: true,
+    livenessMs: 20_000,
+    dirs: { official, local: LOCAL },
+    apps: { port, images, toolsUrl: "http://gate:3130/apps/v1" },
+    sources: { loaded: [{ module: "tracker", connection: "apps", decl: testDecl() }, { module: "tracker", connection: "apps", decl: usersDecl("slack") }, { module: "tracker", connection: "apps", decl: usersDecl("github") }], calls: noCalls, vault: sourceVault },
+  });
+  const refused = [...w.host.registry.refused.entries()];
+  if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
+  const http = w.core.http;
+  if (!http) throw new Error("no listener");
+  await w.q("update core.apps set address = '10.232.0.5:8080', gen = 3 where workspace_id = $1 and name = 'tracker'", [w.ws]);
+  let n = 0;
+  const as = (agent: string, module = "tracker") => ({ module, agent });
+  const read = async (tool: string, args: Record<string, unknown>, by = as("reader-bot")) => {
+    const r = await w.host.readAs(by, { connection: "apps", tool, args }, "external");
+    if (r.kind !== "ok") throw new Error(`${tool}: ${r.kind === "refused" ? `${r.code}: ${r.why}` : JSON.stringify(r)}`);
+    return r.result;
+  };
+  const write = async (tool: string, args: Record<string, unknown>, by = as("tracker-bot")) => {
+    const r = await w.core.writes.moduleWrite(w.ws, { ...by, authority: "external", key: `t${n++}`, connection: "apps", tool, args });
+    if (r.kind !== "ok") throw new Error(`${tool}: ${r.kind === "refused" ? `${r.code}: ${r.why}` : JSON.stringify(r)}`);
+    return r.result;
+  };
+  // The write's own failure text (a tool that refuses is a failed write, not an exception).
+  const fails = async (f: () => Promise<unknown>) => {
+    try {
+      await f();
+    } catch (e) {
+      return e instanceof Error ? e.message : String(e);
+    }
+    return undefined;
+  };
+  // A tool's own logic as an agent's attempt would reach it, without the policy gates in front (a destructive write is reviewed in an attempt).
+  const direct = (tool: string, args: Record<string, unknown>, by: { module: string; agent: string }) =>
+    w.host.workers.invoke("apps-platform", `tool:apps.${tool}`, args, 60_000, { by, bound: { connection: "apps", account: "default" } });
+  const gate = (path: string, body: unknown, key = gateSecret(w.vault.vault)) =>
+    fetch(`${http.url}${path}`, { method: "POST", headers: { "content-type": "application/json", [GATE_HEADER]: key }, body: JSON.stringify(body) }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => undefined) }));
+  const share = (host = "tracker.team.example.com", defaultRole = "member") => w.q("insert into core.app_access (workspace_id, app, host, default_role) values ($1, 'tracker', $2, $3) on conflict (workspace_id, app) do update set host = excluded.host", [w.ws, host, defaultRole]);
+  const agentId = async (key: string) => String((await w.q("select id from core.agents where workspace_id = $1 and key = $2", [w.ws, key]))[0]?.id);
+  const mod = (sql: string, params: unknown[] = []) => w.db.owner.pool.query(sql.replaceAll("<m>", '"mod_apps-platform"'), params).then((r) => r.rows);
+  return { ...w, sent, answer, ran, port, as, read, write, direct, fails, gate, share, agentId, mod, status };
+}
+type DataWorld = Awaited<ReturnType<typeof dataWorld>>;
+
+const claims = (r: Sent) => JSON.parse(Buffer.from((r.headers["x-aidenhq-identity"] ?? "").split(".")[1] ?? "", "base64url").toString());
+const signedByApps = (a: DataWorld, token: string) => {
+  const keys: { keys: { iss: string; kid: string; x: string; kty: "OKP"; crv: "Ed25519" }[] } = JSON.parse(identityKeys(a.vault.vault));
+  const k = keys.keys.find((x) => x.iss === "aidenhq-apps");
+  if (!k) throw new Error("no apps key");
+  const [head = "", body = "", sig = ""] = token.split(".");
+  return JSON.parse(Buffer.from(head, "base64url").toString()).kid === k.kid && verify(null, Buffer.from(`${head}.${body}`), createPublicKey({ key: { kty: k.kty, crv: k.crv, x: k.x }, format: "jwk" }), Buffer.from(sig, "base64url"));
+};
+
+test("app_query reads api.reads for any granted agent; app_api only for declared callers", async () => {
+  const a = await dataWorld();
+  h = a;
+  // A reader that is neither the owner nor a caller reads under api.reads, as a read-only identity named for it.
+  const text = String(await a.read("app_query", { name: "tracker", path: "/api/read/items?status=open" }));
+  expect(text).toStartWith("tracker GET /api/read/items?status=open -> 200\n<untrusted source=\"tracker app data\">");
+  expect(a.sent.map((r) => `${r.method} ${r.url}`)).toEqual(["GET http://10.232.0.5:8080/api/read/items?status=open"]);
+  const first = a.sent[0];
+  if (!first) throw new Error("nothing sent");
+  // To the routed generation, which the launcher checks is the one running.
+  expect(first.gen).toBe(3);
+  expect(claims(first)).toMatchObject({ iss: "aidenhq-apps", aud: "tracker", sub: "agent:reader-bot", kind: "agent", role: "member", methods: ["GET"], path: "/api/read/items" });
+  expect(signedByApps(a, first.headers["x-aidenhq-identity"] ?? "")).toBe(true);
+  // Never outside the read prefixes, never a traversal, never an app that serves none, nor one that isn't running.
+  for (const path of ["/api/agent/x", "/api/reader", "/api/read/../agent", "api/read"]) expect(await a.fails(() => a.read("app_query", { name: "tracker", path }))).toBeDefined();
+  expect(await a.fails(() => a.read("app_query", { name: "tracker", path: "/api/agent/x" }))).toContain("isn't under tracker's read paths (/api/read)");
+  expect(await a.fails(() => a.read("app_query", { name: "ledger", path: "/api/read" }))).toContain("serves no read API");
+  await a.q("update core.apps set address = null where workspace_id = $1 and name = 'tracker'", [a.ws]);
+  expect(await a.fails(() => a.read("app_query", { name: "tracker", path: "/api/read/items" }))).toContain("isn't running");
+  await a.q("update core.apps set address = '10.232.0.5:8080', gen = 3 where workspace_id = $1 and name = 'tracker'", [a.ws]);
+  expect(a.sent).toHaveLength(1);
+
+  // A request the launcher refused before sending is a refusal, never a write of unknown outcome.
+  expect(await a.write("app_api", { name: "tracker", method: "POST", path: "/api/agent/gone", body: {} })).toMatchObject({ ok: false, error: expect.stringContaining("not sent") });
+
+  // A long answer is paged and fenced; the token and the app's session headers never reach the agent.
+  a.answer.body = "x".repeat(9000);
+  const page = String(await a.read("app_query", { name: "tracker", path: "/api/read/big" }));
+  expect(page).toContain("more: cursor 8000");
+  expect(String(await a.read("app_query", { name: "tracker", path: "/api/read/big", cursor: 8000 }))).not.toContain("more: cursor");
+
+  // app_api is for the declared callers: the reader is not one, the owner is (a plain caller, under api.paths).
+  expect(await a.write("app_api", { name: "tracker", method: "POST", path: "/api/agent/items", body: { t: 1 } }, a.as("reader-bot"))).toMatchObject({ ok: false, error: expect.stringContaining("may not call tracker's API (callers: tracker-bot, scoped-bot)") });
+  a.answer.body = JSON.stringify({ ok: true });
+  const done = await a.write("app_api", { name: "tracker", method: "POST", path: "/api/agent/items", body: { t: 1 } });
+  expect(done).toMatchObject({ status: 200, headers: { "content-type": "application/json", "x-app": "1" }, body: { ok: true } });
+  expect(JSON.stringify(done)).not.toContain("sid=secret");
+  const post = a.sent.at(-1);
+  if (!post) throw new Error("nothing sent");
+  expect(post).toMatchObject({ method: "POST", url: "http://10.232.0.5:8080/api/agent/items", body: JSON.stringify({ t: 1 }) });
+  expect(claims(post)).toMatchObject({ sub: "agent:tracker-bot", role: "admin", methods: ["POST"], path: "/api/agent/items" });
+  expect(JSON.stringify(done)).not.toContain(post.headers["x-aidenhq-identity"] ?? "no token");
+  expect(await a.write("app_api", { name: "tracker", method: "POST", path: "/api/public/x" })).toMatchObject({ ok: false, error: expect.stringContaining("isn't under tracker's agent API paths") });
+  // An object caller keeps to its one route; as member a plain caller reaches the app's member paths.
+  const scoped = a.as("scoped-bot");
+  await a.write("app_api", { name: "tracker", method: "POST", path: "/api/agent/items/7/close" }, scoped);
+  expect(await a.write("app_api", { name: "tracker", method: "GET", path: "/api/agent/items/7/close" }, scoped)).toMatchObject({ ok: false, error: expect.stringContaining("caller's own paths") });
+  expect(await a.write("app_api", { name: "tracker", method: "POST", path: "/api/agent/items" }, scoped)).toMatchObject({ ok: false, error: expect.stringContaining("caller's own paths") });
+  await a.write("app_api", { name: "tracker", method: "POST", path: "/api/public/vote", role: "member" });
+  expect(claims(a.sent.at(-1) ?? first)).toMatchObject({ role: "member", path: "/api/public/vote" });
+  // An app that is not declared, or is switched off, is no app.
+  expect(await a.write("app_api", { name: "nope", method: "GET", path: "/x" })).toMatchObject({ ok: false, error: expect.stringContaining("no enabled app nope") });
+}, 120_000);
+
+test("an app reaches no apps tool through its calls: the apps connection opens none to apps", async () => {
+  const a = await dataWorld();
+  h = a;
+  // tracker declares calls: apps: [warehouse_query]; its credential is live, and the tool is refused before anything runs.
+  const token = a.vault.vault.get(appTokenSecret("tracker")) ?? "";
+  expect(token).toStartWith("ahqa_");
+  const res = await fetch(`${a.core.http?.url}/apps/v1/c/apps/mcp`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json", [GATE_HEADER]: gateSecret(a.vault.vault) },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "warehouse_query", arguments: { sql: "select 1" } } }),
+  });
+  const body: { error?: { message: string }; result?: unknown } = await res.json();
+  expect(body.error?.message).toContain("does not let apps call warehouse_query");
+  expect(body.result).toBeUndefined();
+}, 120_000);
+
+const message = (a: DataWorld, channel: string, ts: string, text: string, baseline = false) =>
+  a.db.owner.pool.query("insert into src_test.message (workspace_id, channel_id, ts, user_id, text, baseline, deleted) values ($1, $2, $3, 'U1', $4, $5, false)", [a.ws, channel, ts, text, baseline]);
+
+test("the warehouse reads as the agents' reader, and each agent keeps its own cursor", async () => {
+  const a = await dataWorld();
+  h = a;
+  await message(a, "C1", "1", "old backfill", true);
+  await message(a, "C1", "2", "first");
+  await message(a, "C2", "3", "second");
+  // warehouse_query: the views granted to agents, read-only; the tables behind them and everything else are refused.
+  const q = (sql: string, extra: Record<string, unknown> = {}) => a.read("app_query" === sql ? "app_query" : "warehouse_query", { sql, ...extra });
+  expect(await q("select channel_id, text from src_test.messages where not baseline order by seq")).toEqual({ rows: [{ channel_id: "C1", text: "first" }, { channel_id: "C2", text: "second" }], truncated: false });
+  for (const bad of ["select * from src_test.message", "select * from core.apps", "select * from core.app_tokens", "delete from src_test.message", "select 1; select 2"]) expect(await a.fails(() => q(bad))).toBeDefined();
+  expect(await a.fails(() => q("select * from src_test.message"))).toContain("permission denied");
+  expect(await a.fails(() => q("select * from core.apps"))).toContain("permission denied");
+  // A page holds whole rows; `more` reads on.
+  const page = (await q("select seq, text from src_test.messages order by seq", { limit: 2 })) as { rows: unknown[]; more?: string };
+  expect(page.rows).toHaveLength(2);
+  expect(page.more).toContain("call again with cursor 2");
+  expect(((await q("select seq, text from src_test.messages order by seq", { limit: 2, cursor: 2 })) as { rows: unknown[] }).rows).toHaveLength(1);
+
+  // source_new: oldest first, baseline rows left out; the cursor is the agent's own and moves only on its own ack.
+  const reader = a.as("reader-bot");
+  const owner = a.as("tracker-bot");
+  const first = (await a.read("source_new", { view: "src_test.messages" }, reader)) as { rows: { text: string }[]; cursor: string; more: boolean };
+  expect(first.rows.map((r) => r.text)).toEqual(["first", "second"]);
+  expect(first.more).toBe(false);
+  expect(await a.write("source_ack", { view: "src_test.messages", cursor: first.cursor }, reader)).toEqual({ view: "src_test.messages", cursor: first.cursor });
+  expect(((await a.read("source_new", { view: "src_test.messages" }, reader)) as { rows: unknown[] }).rows).toEqual([]);
+  await message(a, "C1", "4", "third");
+  expect(((await a.read("source_new", { view: "src_test.messages" }, reader)) as { rows: { text: string }[] }).rows.map((r) => r.text)).toEqual(["third"]);
+  // Another agent still starts at the beginning: acking moved only the reader's own cursor.
+  expect(((await a.read("source_new", { view: "src_test.messages" }, owner)) as { rows: unknown[] }).rows).toHaveLength(3);
+  expect(await a.mod("select agent, view, filter_key from <m>.cursors order by agent")).toEqual([{ agent: "reader-bot", view: "src_test.messages", filter_key: "" }]);
+  // include_baseline reads the backfill too; a limit pages with `more`.
+  expect(((await a.read("source_new", { view: "src_test.messages", include_baseline: true, limit: 2 }, owner)) as { rows: unknown[]; more: boolean }).more).toBe(true);
+
+  // A filtered read keeps its own cursor and only real scope values; an unknown one names the nearest.
+  const c1 = (await a.read("source_new", { view: "src_test.messages", channels: ["C1"] }, owner)) as { rows: { text: string }[]; cursor: string };
+  expect(c1.rows.map((r) => r.text)).toEqual(["first", "third"]);
+  expect(c1.cursor).toMatch(/^\d+\.[0-9a-f]{16}$/);
+  await a.write("source_ack", { view: "src_test.messages", cursor: c1.cursor }, owner);
+  expect(await a.fails(() => a.read("source_new", { view: "src_test.messages", channels: ["C9"] }, owner))).toContain("nothing ingested for C9");
+  expect(await a.fails(() => a.read("source_new", { view: "src_test.messages", q: "words" }, owner))).toContain("no full-text column");
+  expect(await a.fails(() => a.read("source_new", { view: "src_test.nope" }, owner))).toContain("unknown view src_test.nope");
+  // A page stays within what the model keeps of a tool result, even for one huge row, and its cursor is the last row returned.
+  await message(a, "C3", "5", "x".repeat(19_000));
+  for (const ts of ["6", "7", "8"]) await message(a, "C3", ts, "y".repeat(19_000));
+  await message(a, "C3", "9", "tail");
+  const big = (await a.read("source_new", { view: "src_test.messages", channels: ["C3"], limit: 1 }, reader)) as { rows: unknown[]; cursor: string; more: boolean };
+  expect(JSON.stringify(big).length).toBeLessThan(16_000);
+  expect(big.rows).toHaveLength(1);
+  expect(big.more).toBe(true);
+  expect(big.cursor).toMatch(/^\d+\.[0-9a-f]{16}$/);
+  const both = (await a.read("source_new", { view: "src_test.messages", channels: ["C3"] }, reader)) as { rows: unknown[]; more: boolean };
+  expect(JSON.stringify(both).length).toBeLessThan(16_000);
+  expect(both.rows).toHaveLength(3);
+  expect(both.more).toBe(true);
+  // An ack past the newest row, or one that is no cursor, is refused and moves nothing.
+  expect(await a.write("source_ack", { view: "src_test.messages", cursor: "999999999" }, owner)).toMatchObject({ ok: false, error: expect.stringContaining("past the newest row") });
+  expect(await a.write("source_ack", { view: "src_test.messages", cursor: "later" }, owner)).toMatchObject({ ok: false, error: expect.stringContaining("must be the cursor source_new returned") });
+  expect(await a.mod("select count(*)::int as n from <m>.cursors where agent = 'tracker-bot'")).toEqual([{ n: 1 }]);
+}, 120_000);
+
+test("two viewers' asks never share history, and a reply reaches only its own viewer", async () => {
+  const a = await dataWorld();
+  h = a;
+  await a.share();
+  const host = "tracker.team.example.com";
+  const ask = (email: string, text: string, extra: Record<string, unknown> = {}) => a.gate("/v1/gate/app-request/new", { host, email, text, ...extra });
+  // Two first messages at once still make one durable app task.
+  const [one, two] = await Promise.all([ask("a@x.test", "How do I close an item?"), ask("b@x.test", "Where is my data?")]);
+  const idA: string = one.body.id;
+  expect(one).toEqual({ status: 200, body: { id: idA, status: "open" } });
+  expect(idA).toMatch(/^req_[0-9a-f]{12}$/);
+  const idB: string = two.body.id;
+  expect((await ask("A@X.test", "And reopen one?")).status).toBe(200);
+
+  // One durable app task, one child per viewer (the email lower-cased), each assigned to the owning agent.
+  const owner = await a.agentId("tracker-bot");
+  const tasks = await a.q("select t.id, t.title, t.parent_id, t.assignee_agent_id, t.created_authority, (select array_agg(marker order by marker) from core.task_markers m where m.task_id = t.id) as markers from core.tasks t where t.workspace_id = $1 order by t.number", [a.ws]);
+  expect(tasks.map((t) => t.markers).sort()).toEqual([["app-ask:tracker:a@x.test"], ["app-ask:tracker:b@x.test"], ["app:tracker"]]);
+  const app = tasks.find((t) => t.markers[0] === "app:tracker");
+  const ta = tasks.find((t) => t.markers[0] === "app-ask:tracker:a@x.test");
+  const tb = tasks.find((t) => t.markers[0] === "app-ask:tracker:b@x.test");
+  expect([ta?.parent_id, tb?.parent_id]).toEqual([app?.id, app?.id]);
+  expect(tasks.every((t) => t.assignee_agent_id === owner && t.created_authority === "external")).toBe(true);
+  const comments = (task: unknown) => a.q("select author, authority, body from core.comments where task_id = $1 order by at", [task]);
+  const ca = await comments(ta?.id);
+  const cb = await comments(tb?.id);
+  expect([ca.length, cb.length]).toEqual([2, 1]);
+  // The viewer's words are an outside party's: an external connector, never the owner's, and never in the other thread.
+  expect(ca.every((c) => c.authority === "external" && c.author.kind === "connector" && c.author.externalId === "a@x.test" && c.author.attestedOwner === false)).toBe(true);
+  expect(JSON.stringify(ca)).toContain("How do I close an item?");
+  expect(JSON.stringify(ca)).not.toContain("Where is my data?");
+  expect(JSON.stringify(cb)).not.toContain("close an item");
+  expect(JSON.stringify(cb)).toContain(idB);
+  // The comment reaches the owning agent as pending work in that task only: the threads are made quiet, so the app's own task owes nothing.
+  expect(await a.q("select task_id from core.inputs where agent_id = $1 and authority = 'external' group by task_id order by task_id", [owner])).toHaveLength(2);
+
+  // Each viewer reads only their own items.
+  const view = (path: string, email: string, id?: string) => a.gate(`/v1/gate/app-request/${path}`, { host, email, ...(id ? { id } : {}) });
+  expect(await view("one", "a@x.test", idA)).toMatchObject({ status: 200, body: { id: idA, kind: "ask", status: "open", reply: null } });
+  expect((await view("one", "a@x.test", idB)).status).toBe(404);
+  expect((await view("one", "b@x.test", idA)).status).toBe(404);
+  expect(((await view("mine", "a@x.test")).body.requests as unknown[]).length).toBe(2);
+  expect(((await view("mine", "b@x.test")).body.requests as { id: string }[]).map((r) => r.id)).toEqual([idB]);
+
+  // The owner agent answers from the viewer's own thread (its attempt's task) and from nowhere else.
+  const reply = (id: string, task: unknown, status = "answered", text = "Use the Close button.") =>
+    a.host.workers.invoke("apps-platform", "tool:apps.app_request_reply", { name: "tracker", id, status, reply: text }, 60_000, {
+      ref: { ws: a.ws, agent: owner, task: String(task), attempt: "attempt", fence: 1, authority: "external" } as never,
+      bound: { connection: "apps", account: "default" },
+    });
+  const wrong = await reply(idA, tb?.id);
+  expect(wrong).toMatchObject({ ok: true, value: { ok: false, error: expect.stringContaining("belongs to one person's thread") } });
+  expect(await a.write("app_request_reply", { name: "tracker", id: idA, status: "answered", reply: "from nowhere" })).toMatchObject({ ok: false });
+  expect(await reply(idA, ta?.id)).toMatchObject({ ok: true, value: { id: idA, status: "answered" } });
+  expect(await view("one", "a@x.test", idA)).toMatchObject({ body: { status: "answered", reply: "Use the Close button." } });
+  expect(await view("one", "b@x.test", idA)).toMatchObject({ status: 404 });
+  expect(await view("one", "b@x.test", idB)).toMatchObject({ body: { status: "open", reply: null } });
+
+  // A declared action takes the same path, with its inputs; one the app does not declare, or with inputs it does not take, is refused.
+  const act = await ask("b@x.test", "", { kind: undefined, action: "close_item", inputs: { id: "7" } });
+  expect(act.status).toBe(200);
+  expect((await comments(tb?.id)).at(-1)?.body).toContain("close_item");
+  expect((await ask("b@x.test", "", { action: "drop_all", inputs: {} })).status).toBe(400);
+  expect((await ask("b@x.test", "", { action: "close_item", inputs: { id: "7", extra: "x" } })).status).toBe(400);
+  expect((await ask("b@x.test", "", { action: "close_item", inputs: {} })).status).toBe(400);
+  expect((await ask("b@x.test", "")).status).toBe(400);
+
+  // A closed thread is not woken by a comment: the next message starts a new one under the same marker.
+  await a.q("update core.tasks set status = 'done' where id = $1", [tb?.id]);
+  expect((await ask("b@x.test", "Anyone there?")).status).toBe(200);
+  const fresh = await a.q("select t.id, t.status from core.tasks t join core.task_markers m on m.task_id = t.id where m.marker = 'app-ask:tracker:b@x.test' order by t.number");
+  expect(fresh.map((t) => t.status)).toEqual(["done", "open"]);
+  expect(JSON.stringify(await comments(fresh[1]?.id))).toContain("Anyone there?");
+  // A person over the hourly limit is turned away before any request or comment is made, so nobody is woken (a held, empty thread may stand).
+  await a.mod("insert into <m>.requests (id, app, kind, email, text) select 'req_' || lpad(to_hex(g), 12, '0'), 'tracker', 'ask', 'spam@x.test', 'x' from generate_series(1, 20) g");
+  const commentsBefore = (await a.q("select 1 from core.comments")).length;
+  expect(await ask("spam@x.test", "one more")).toMatchObject({ status: 429 });
+  expect((await a.q("select 1 from core.comments")).length).toBe(commentsBefore);
+  expect(await a.mod("select count(*)::int as n from <m>.requests where email = 'spam@x.test'")).toEqual([{ n: 20 }]);
+  // That refused person's thread stands empty and owes the owner nothing.
+  expect(await a.q("select i.task_id from core.inputs i join core.task_markers m on m.task_id = i.task_id where m.marker = 'app-ask:tracker:spam@x.test'")).toEqual([]);
+  // A comment that cannot be posted takes its request back: nobody was told, and a retry does not leave a second one.
+  const before = await a.mod("select count(*)::int as n from <m>.requests where email = 'b@x.test'");
+  await a.q("update core.agents set enabled = false where workspace_id = $1 and key = 'tracker-bot'", [a.ws]);
+  expect((await ask("b@x.test", "while the owner is away")).status).toBe(503);
+  expect(await a.mod("select count(*)::int as n from <m>.requests where email = 'b@x.test'")).toEqual(before);
+  await a.q("update core.agents set enabled = true where workspace_id = $1 and key = 'tracker-bot'", [a.ws]);
+  // After the app moves to another owning agent, a returning viewer's message goes to a thread of the new owner.
+  await a.q("update core.apps set owner = 'reader-bot' where workspace_id = $1 and name = 'tracker'", [a.ws]);
+  expect((await ask("a@x.test", "now who answers?")).status).toBe(200);
+  const moved = await a.q("select t.id, t.assignee_agent_id from core.tasks t join core.task_markers m on m.task_id = t.id where m.marker = 'app-ask:tracker:a@x.test' order by t.number desc limit 1");
+  expect(moved[0]?.assignee_agent_id).toBe(await a.agentId("reader-bot"));
+  expect(JSON.stringify(await comments(moved[0]?.id))).toContain("now who answers?");
+  await a.q("update core.apps set owner = 'tracker-bot' where workspace_id = $1 and name = 'tracker'", [a.ws]);
+  // The kernel's own entry points are no agent's tools: nothing grants or lists them.
+  for (const tool of ["request_new", "request_one", "request_mine"]) expect(await a.fails(() => a.read(tool, { app: "tracker", email: "a@x.test" }, a.as("tracker-bot")))).toContain("not_granted");
+  // The gate's secret and its verified identity decide: nothing without it, nobody blocked.
+  expect((await a.gate("/v1/gate/app-request/new", { host, email: "a@x.test", text: "hi" }, "wrong")).status).toBe(404);
+  await a.q("update core.app_access set default_role = 'blocked' where workspace_id = $1 and app = 'tracker'", [a.ws]);
+  expect((await ask("c@x.test", "let me in")).status).toBe(403);
+  expect((await a.gate("/v1/gate/app-request/new", { host: "other.example.com", email: "a@x.test", text: "hi" })).status).toBe(403);
+}, 120_000);
+
+test("access requests and feedback reach the app builder, and roles change only for an admin's request", async () => {
+  const a = await dataWorld();
+  h = a;
+  await a.share();
+  await a.q("insert into core.app_roles (workspace_id, app, email, role) values ($1, 'tracker', 'boss@x.test', 'admin')", [a.ws]);
+  const host = "tracker.team.example.com";
+  const send = (email: string, body: Record<string, unknown>) => a.gate("/v1/gate/app-request/new", { host, email, ...body });
+  const boss = await send("boss@x.test", { kind: "access", text: "Please make dev@x.test a member", context: "{}" });
+  const dev = await send("dev@x.test", { kind: "access", text: "Please make me an admin" });
+  await send("dev@x.test", { kind: "feedback" });
+  expect(await a.events("app.request")).toHaveLength(2);
+  expect(await a.events("app.feedback")).toHaveLength(1);
+  // A routine can subscribe to one app's requests: the event's resource is the app.
+  expect((await a.events("app.feedback"))[0]?.body).toMatchObject({ resource: "tracker" });
+  // The app builder's routine is the event's subscriber (the incident routine's sibling).
+  expect(await a.q("select routine from core.subscriptions where routine in ('apps-platform.app-request', 'apps-platform.app-incident') order by routine")).toEqual([{ routine: "apps-platform.app-incident" }, { routine: "apps-platform.app-request" }]);
+
+  // The app builder (a platform agent) and the owner list them, fenced; an agent that is neither is refused.
+  const listed = String(await a.read("app_requests", {}, a.as("app-maintainer", "apps-platform")));
+  expect(listed).toContain(`request ${boss.body.id} · access · app tracker · from boss@x.test`);
+  expect(listed).toContain('<untrusted source="in-app request">');
+  expect(String(await a.read("app_requests", { name: "tracker" }, a.as("tracker-bot")))).toContain(dev.body.id);
+  expect(await a.fails(() => a.read("app_requests", { name: "tracker" }, a.as("reader-bot")))).toContain("only the app's owner or the app builder");
+  expect(String(await a.read("app_requests", {}, a.as("reader-bot")))).toBe("No open requests.");
+
+  // A role changes for the request that asked, and only when that request's requester is an admin now.
+  const set = (request_id: string, email: string, role: string | null) => a.write("app_role_set", { name: "tracker", request_id, email, role });
+  expect(await set(dev.body.id, "dev@x.test", "admin")).toMatchObject({ ok: false, error: expect.stringContaining("dev@x.test is not an admin of tracker now") });
+  // The change is bound to the request's words: another person or a higher role than it asked for is refused.
+  expect(await set(boss.body.id, "other@x.test", "member")).toMatchObject({ ok: false, error: expect.stringContaining("doesn't name other@x.test") });
+  expect(await set(boss.body.id, "dev@x.test", "admin")).toMatchObject({ ok: false, error: expect.stringContaining("doesn't ask for the role admin") });
+  expect(await a.q("select 1 from core.app_roles where app = 'tracker' and email in ('other@x.test')")).toEqual([]);
+  expect(await set(boss.body.id, "dev@x.test", "member")).toEqual({ app: "tracker", email: "dev@x.test", role: "member", was: null });
+  expect(await a.q("select role from core.app_roles where app = 'tracker' and email = 'dev@x.test'")).toEqual([{ role: "member" }]);
+  // The Access page's change log has it: the agent changed it for the admin who asked, on that request.
+  expect(await a.q("select subject, before, after, by, asked_by, request_id from core.app_access_log where app = 'tracker' order by id")).toEqual([{ subject: "dev@x.test", before: null, after: "member", by: "agent:tracker-bot", asked_by: "boss@x.test", request_id: boss.body.id }]);
+  // An admin who is disabled afterwards authorises nothing, though their role row stays.
+  await a.q("insert into core.users (workspace_id, email, name, role) values ($1, 'ghost@x.test', 'Ghost', 'member')", [a.ws]);
+  await a.q("insert into core.app_roles (workspace_id, app, email, role) values ($1, 'tracker', 'ghost@x.test', 'admin')", [a.ws]);
+  const ghost = await send("ghost@x.test", { kind: "access", text: "Make dev@x.test a member" });
+  await a.q("update core.users set disabled_at = now() where workspace_id = $1 and email = 'ghost@x.test'", [a.ws]);
+  expect(await set(ghost.body.id, "dev@x.test", "member")).toMatchObject({ ok: false, error: expect.stringContaining("ghost@x.test is not an admin of tracker now") });
+  expect(await set("req_000000000000", "dev@x.test", "member")).toMatchObject({ ok: false, error: expect.stringContaining("no access request") });
+  const roles = (await a.read("app_roles", { name: "tracker" }, a.as("tracker-bot"))) as { default_role: string; roles: { email: string; role: string }[]; changes: { email: string; role: string | null; requested_by: string }[] };
+  expect(roles.default_role).toBe("member");
+  expect(roles.roles).toEqual([{ email: "boss@x.test", role: "admin" }, { email: "dev@x.test", role: "member" }, { email: "ghost@x.test", role: "admin" }]);
+  expect(roles.changes).toMatchObject([{ email: "dev@x.test", role: "member", requested_by: "boss@x.test" }]);
+  expect(await set(boss.body.id, "dev@x.test", null)).toMatchObject({ role: null, was: "member" });
+  expect((await a.q("select 1 from core.app_roles where app = 'tracker' and email = 'dev@x.test'")).length).toBe(0);
+  // Only the app's owner or the app builder reads or changes its roles; an app that is not shared has none.
+  expect(await a.fails(() => a.read("app_roles", { name: "tracker" }, a.as("reader-bot")))).toContain("only tracker-bot (its owner)");
+  expect(await a.fails(() => a.read("app_roles", { name: "ledger" }, a.as("app-maintainer", "apps-platform")))).toContain("isn't a shared app");
+  // The owner's own words, filed by the kernel as an admin's access request: no intake limit, the id fixed by the message, and the
+  // app builder's app_role_set works on it (the owner is an admin of every app).
+  const ownerAsk = { id: "req_0123456789ab", app: "tracker", email: "o@x.test", text: "tracker: make dev@x.test an admin" };
+  const filed = () => a.host.workers.invoke("apps-platform", "tool:apps.request_owner", ownerAsk, 60_000, { bound: { connection: "apps", account: "default" } });
+  expect(await filed()).toMatchObject({ value: { id: ownerAsk.id } });
+  expect(await filed()).toMatchObject({ value: { id: ownerAsk.id } });
+  expect(await a.mod("select kind, role, email, status from <m>.requests where id = $1", [ownerAsk.id])).toEqual([{ kind: "access", role: "admin", email: "o@x.test", status: "open" }]);
+  expect(await a.events("app.request")).toHaveLength(4);
+  expect(await a.host.workers.invoke("apps-platform", "tool:apps.request_owner", { ...ownerAsk, app: "ledger" }, 60_000, { bound: { connection: "apps", account: "default" } })).toMatchObject({ error: expect.anything() });
+  expect(await set(ownerAsk.id, "dev@x.test", "admin")).toEqual({ app: "tracker", email: "dev@x.test", role: "admin", was: null });
+  // An owner's reply to an access request closes it for the list.
+  expect(await a.write("app_request_reply", { name: "tracker", id: boss.body.id, status: "done", reply: "dev@x.test is a member now" })).toEqual({ id: boss.body.id, status: "done" });
+  expect(String(await a.read("app_requests", { name: "tracker" }, a.as("tracker-bot")))).not.toContain(boss.body.id);
+}, 120_000);
+
+test("a one-off script is a destructive write, and runs in the running container for the app's owner alone", async () => {
+  const a = await dataWorld();
+  h = a;
+  const run = (args: Record<string, unknown>, by = a.as("ledger-bot")) => a.direct("app_run_request", { name: "ledger", reason: "seed the demo rows", task: "WOR-1", ...args }, by);
+  expect(await run({ script: "seed:demo" })).toMatchObject({ ok: true, value: { ok: true, app: "ledger", script: "seed:demo", exitCode: 0, output: "ran seed:demo" } });
+  expect(a.ran).toEqual([{ name: "ledger", gen: 3, script: "seed:demo", timeoutMs: 150_000 }]);
+  // Only the owner: another agent, the apps platform's own app builder, and a bad script name are refused before anything runs.
+  expect(await run({ script: "seed:demo" }, a.as("reader-bot"))).toMatchObject({ value: { ok: false, error: expect.stringContaining("only ledger's owner (ledger-bot)") } });
+  expect(await run({ script: "seed:demo" }, a.as("app-maintainer", "apps-platform"))).toMatchObject({ value: { ok: false, error: expect.stringContaining("only ledger's owner (ledger-bot)") } });
+  for (const script of ["rm -rf /", "--flag", "a;b", "Seed", ""]) expect(await run({ script })).toMatchObject({ ok: true, value: { ok: false, error: expect.stringContaining("script") } });
+  expect(a.ran).toHaveLength(1);
+  // An app's own call acts on itself alone and never runs scripts.
+  expect(await a.direct("app_run_request", { name: "ledger", script: "seed", reason: "x", task: "WOR-1" }, { module: "tracker", agent: "ledger-bot", app: "ledger" } as never)).toMatchObject({ value: { ok: false } });
+  // The policy gate: a destructive write is made in an attempt, where the AI reviewer decides it first.
+  expect(await a.q("select access from core.tools where workspace_id = $1 and connection = 'apps' and tool = 'app_run_request'", [a.ws])).toEqual([{ access: "destructive" }]);
+  const gated = await a.core.writes.moduleWrite(a.ws, { ...a.as("ledger-bot"), authority: "external", key: "gate", connection: "apps", tool: "app_run_request", args: { name: "ledger", script: "seed", reason: "x", task: "WOR-1" } });
+  expect(gated).toMatchObject({ kind: "refused", code: "needs_review" });
+  expect(a.ran).toHaveLength(1);
+}, 120_000);
+
+test("a deploy port that cannot run commands answers plainly", async () => {
+  const a = await dataWorld({ run: false });
+  h = a;
+  expect(await a.direct("app_run_request", { name: "ledger", script: "seed", reason: "x", task: "WOR-1" }, a.as("ledger-bot"))).toMatchObject({ value: { ok: false, error: expect.stringContaining("cannot run commands inside an app yet") } });
+}, 120_000);
+
+test("the Studio's build records merge, keep one builder and one active build per name, and are written by their own", async () => {
+  const a = await dataWorld();
+  h = a;
+  const as = (agent: string, module = "apps-platform") => a.as(agent, module);
+  const upd = (args: Record<string, unknown>, by = as("app-maintainer")) => a.write("app_build_update", args, by) as Promise<Record<string, unknown>>;
+  const start = { name: "velocity", title: "Velocity tracker", task: "WOR-7", builder: "fleet" };
+  expect(await upd(start)).toMatchObject({ stage: "plan", kind: "app" });
+  await upd({ name: "velocity", plan_url: "https://primer.example/d/1" });
+  const designs = [{ name: "Board", does: "Columns by stage", image: "a.png" }, { name: "List", does: "One dense list", image: "b.png" }];
+  await upd({ name: "velocity", stage: "design", designs, design_task: "WOR-8" });
+  await upd({ name: "velocity", picked: "List" });
+  await upd({ name: "velocity", stage: "build", pr: "https://github.com/acme/velocity/pull/1", checks: { code: true } });
+  expect(await upd({ name: "velocity", checks: { review: true } })).toMatchObject({ name: "velocity", title: "Velocity tracker", task: "WOR-7", stage: "build", picked: "List", checks: { code: true, review: true, setup: false, live: false } });
+  expect(await upd({ ...start, builder: "claude" })).toMatchObject({ ok: false, error: expect.stringContaining("one builder per app") });
+  expect(await upd({ name: "velocity", picked: "Nope" })).toMatchObject({ ok: false, error: expect.stringContaining("not one of the designs") });
+  expect(await upd({ ...start, task: "WOR-99" })).toMatchObject({ ok: false, error: expect.stringContaining("one active build per app") });
+  expect(await upd({ name: "fresh", title: "Fresh" })).toMatchObject({ ok: false, error: expect.stringContaining("task is required") });
+  // Who writes: the app builder, the UI designer and the app's own owner; a teammate's record only the Agent Architect.
+  expect(await upd({ name: "tracker", title: "Tracker", task: "WOR-3", builder: "fleet" }, a.as("tracker-bot"))).toMatchObject({ stage: "plan" });
+  expect(await upd({ name: "ledger", title: "Ledger", task: "WOR-4", builder: "fleet" }, a.as("tracker-bot"))).toMatchObject({ ok: false, error: expect.stringContaining("can't change ledger's build record") });
+  expect(await upd({ kind: "teammate", name: "scout", title: "Scout", task: "WOR-5", builder: "fleet" })).toMatchObject({ ok: false, error: expect.stringContaining("the Agent Architect writes a teammate's") });
+  expect(await upd({ kind: "teammate", name: "scout", title: "Scout", task: "WOR-5", builder: "fleet" }, a.as("architect"))).toMatchObject({ kind: "teammate", stage: "plan" });
+  // A finished build is history once a week has passed; a request for the same app under another task then starts a fresh record.
+  await upd({ name: "velocity", stage: "live" });
+  await a.mod("update <m>.builds set body = jsonb_set(body, '{updated_at}', to_jsonb(updated_at - 8 * 24 * 3600 * 1000)), updated_at = updated_at - 8 * 24 * 3600 * 1000 where key = 'velocity'");
+  expect(await upd({ ...start, task: "WOR-9", builder: "claude" })).toMatchObject({ stage: "plan", builder: "claude", task: "WOR-9" });
+  expect(await a.mod("select body->>'pr' as pr from <m>.builds where key = 'velocity'")).toEqual([{ pr: null }]);
+  // The records reach the listing the Apps page and Studio read: on a deployed app, and as their own entry before anything deploys.
+  const listed = (await a.read("app_list", {}, as("app-maintainer"))) as { name: string; status: unknown; build?: { stage: string } }[];
+  expect(listed.find((x) => x.name === "tracker")).toMatchObject({ build: { stage: "plan" } });
+  expect(listed.find((x) => x.name === "velocity")).toMatchObject({ status: null, build: { stage: "plan" } });
+  expect(listed.find((x) => x.name === "scout")).toMatchObject({ build: { stage: "plan" } });
+}, 120_000);
+
+test("the librarian confirms or rejects only a proposed link whose email every source still shows", async () => {
+  const a = await dataWorld();
+  h = a;
+  const lib = a.as("librarian-bot");
+  const user = (source: string, id: string, email: string) => a.db.owner.pool.query(`insert into src_${source}."user" (workspace_id, user_id, email, display_name, handle, is_bot) values ($1, $2, $3, 'N', 'h', false) on conflict (workspace_id, user_id) do update set email = excluded.email`, [a.ws, id, email]);
+  await user("slack", "U1", "e@x.test");
+  await user("github", "g1", "e@x.test");
+  await user("slack", "U2", "e@x.test");
+  const person = (await a.mod("insert into <m>.person (display_name, email) values ('E', 'e@x.test') returning person_id"))[0]?.person_id;
+  const link = (source: string, id: string, email: string) => a.mod("insert into <m>.person_identity (source, source_user_id, person_id, confidence, status, evidence, email) values ($1, $2, $3, 1.0, 'proposed', 'exact email match', $4)", [source, id, person, email]);
+  await link("slack", "U1", "e@x.test");
+  await link("github", "g1", "e@x.test");
+  const decide = (source: string, id: string, decision: string) => a.write("person_identity_decide", { source, source_user_id: id, decision, reason: "same email on both sources" }, lib);
+
+  // Agents read who is who through the warehouse, unqualified.
+  expect(await a.read("warehouse_query", { sql: "select source, source_user_id, status from people_identities order by source" }, lib)).toMatchObject({ rows: [{ source: "github", status: "proposed" }, { source: "slack", status: "proposed" }] });
+  // A source that now shows another email for a linked user stops the confirm.
+  await user("github", "g1", "other@x.test");
+  expect(await decide("slack", "U1", "confirm")).toMatchObject({ ok: false, error: expect.stringContaining("github now shows email other@x.test for g1") });
+  await user("github", "g1", "e@x.test");
+  expect(await decide("slack", "U1", "confirm")).toEqual({ source: "slack", source_user_id: "U1", status: "approved", decided_by: "librarian-bot" });
+  expect(await decide("slack", "U1", "confirm")).toMatchObject({ ok: false, error: expect.stringContaining("already approved") });
+  // An approved link is rechecked too: when its source now shows another email, a sibling's confirm stops.
+  await user("slack", "U1", "moved@x.test");
+  expect(await decide("github", "g1", "confirm")).toMatchObject({ ok: false, error: expect.stringContaining("slack now shows email moved@x.test for U1") });
+  await user("slack", "U1", "e@x.test");
+  // One person, one account per source: a second slack account stays proposed.
+  await link("slack", "U2", "e@x.test");
+  expect(await decide("slack", "U2", "confirm")).toMatchObject({ ok: false, error: expect.stringContaining("already has slack/U1 approved") });
+  expect(await decide("slack", "U2", "reject")).toMatchObject({ status: "rejected" });
+  expect(await decide("slack", "none", "reject")).toMatchObject({ ok: false, error: expect.stringContaining("no identity link") });
+  expect(await a.mod("select source_user_id, status, decided_by, decision_reason from <m>.person_identity order by source, source_user_id")).toEqual([
+    { source_user_id: "g1", status: "proposed", decided_by: null, decision_reason: null },
+    { source_user_id: "U1", status: "approved", decided_by: "librarian-bot", decision_reason: "same email on both sources" },
+    { source_user_id: "U2", status: "rejected", decided_by: "librarian-bot", decision_reason: "same email on both sources" },
+  ]);
+}, 120_000);

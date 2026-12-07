@@ -187,8 +187,9 @@ export function parseTargets(text: string, dir: string, path = (f: string) => jo
 
 /**
  * One batch generation, read through a single handle on its directory: the index, the completeness marker and every SBOM file come from the generation
- * current/ named when this opened it. The writer swaps current/ between passes (old one to prev/), so re-opening per file could read one generation's
- * target list beside another's SBOMs. The handle keeps the generation reachable after the swap; a file the writer removed mid-read fails the read.
+ * current/ named when this opened it. The writer swaps current/ between passes (old one to prev/) and then deletes prev/, so re-opening per file could read
+ * one generation's target list beside another's SBOMs, and a rename alone would still lose the files to the unlink. Each SBOM file is opened here too and
+ * handed out as its own /proc/<pid>/fd/<n> path, so the pass reads the generation it opened even after the writer removes it; all handles close with the batch.
  * With no batch at all, targets are empty (the caller reports the missing batch).
  */
 export function readSbomBatch(dir: string): Batch {
@@ -198,6 +199,31 @@ export function readSbomBatch(dir: string): Batch {
   } catch {
     return { finishedAt: null, targets: [] };
   }
+  const pinned = new Map<string, number>();
+  const close = () => {
+    for (const f of pinned.values()) {
+      try {
+        closeSync(f);
+      } catch {
+        // ignore: a handle closed by a failed open is not an error
+      }
+    }
+    closeSync(fd);
+  };
+  // Each SBOM file gets its own handle while the directory handle still names this generation: the writer's swap only renames, but its reclaim and the
+  // end-of-pass swap unlink the tree, and a path through the directory would then hit ENOENT for every later target of the pass.
+  const pinFile = (name: string): string => {
+    const have = pinned.get(name);
+    if (have !== undefined) return fdPath(have);
+    let f: number;
+    try {
+      f = openSync(viaDir(fd, name), "r");
+    } catch {
+      return viaDir(fd, name); // already removed: the read fails the way it did before, as a missing SBOM
+    }
+    pinned.set(name, f);
+    return fdPath(f);
+  };
   let index: string | null;
   let finishedAt: Date | null;
   let imagesComplete: boolean;
@@ -206,15 +232,15 @@ export function readSbomBatch(dir: string): Batch {
     finishedAt = statAt(fd, "targets.tsv")?.mtime ?? null;
     imagesComplete = existsAt(fd, "images.complete");
   } catch (err) {
-    closeSync(fd);
+    close();
     throw err;
   }
   if (index == null) {
-    closeSync(fd);
+    close();
     return { finishedAt: null, targets: [] };
   }
-  // Opened while the handle is open, so these name the generation the index came from; scanPass closes it once the pass is done.
-  return { finishedAt, targets: parseTargets(index, dir, (f) => viaDir(fd, f)), imagesComplete, close: () => closeSync(fd) };
+  // Opened while the handles are open, so these name the generation the index came from; scanPass closes them once the pass is done.
+  return { finishedAt, targets: parseTargets(index, dir, pinFile), imagesComplete, close };
 }
 
 function closeBatch(batch: Batch): void {
@@ -226,6 +252,7 @@ function closeBatch(batch: Batch): void {
 }
 
 const viaDir = (fd: number, name: string) => `/proc/${process.pid}/fd/${fd}/${name}`;
+const fdPath = (fd: number) => `/proc/${process.pid}/fd/${fd}`;
 function readAt(fd: number, name: string): string | null {
   try {
     return readFileSync(viaDir(fd, name), "utf8");
@@ -286,11 +313,22 @@ function failureReason(msg: string): string {
   if (msg.includes(ABSENT)) return ABSENT;
   // "host could not inventory <target>: <why>" and "grype on <target>: <why>" repeat the target the count already names.
   const why = /^(?:host could not inventory|grype on) \S+: (.+)$/s.exec(msg)?.[1] ?? msg;
+  // A grype failure leads with the attempt, exit status and SBOM size, which differ per target; the cause after them is what groups.
+  // With no stderr there is no cause after them, so the exit status itself is the group.
+  const parts = why.split(" · ");
+  const grypeFacts = /^attempt \d+\/2$/.test(parts[0] ?? "") && /^SBOM /.test(parts[2] ?? "");
+  const cause = grypeFacts
+    ? parts.slice(3).filter((p) => !/^retry skipped: /.test(p)).join(" · ").replace(/^stderr: /, "") || parts[1]!
+    : why;
   // Node puts "Command failed: <argv>" first and the tool's own diagnostic after it; group on that, not the per-target argv.
-  const lines = why.split("\n").map((l) => l.trim()).filter(Boolean);
+  const lines = cause.split("\n").map((l) => l.trim()).filter(Boolean);
   // A quiet failure (a timeout with no stderr) leaves only the argv line: group on the cause, never the SBOM path.
   const diagnostic = lines.find((l) => !/^Command failed:/.test(l)) ?? "the command failed";
-  return capText(diagnostic, 100).text ?? "";
+  // A grype stderr tail is trimmed from the front to fit its facts, so the same cause at two SBOM sizes starts at a different
+  // offset: group on its end, which is the part every tail keeps whole, before the 100-byte display cap.
+  if (!grypeFacts) return capText(diagnostic, 100).text ?? "";
+  const clean = diagnostic.replace(/\u0000/g, "");
+  return clean.length > 100 ? clean.slice(-100) : clean;
 }
 
 /** The pass row's failure text: how many targets failed and why, the distinct reasons grouped and truncated. */

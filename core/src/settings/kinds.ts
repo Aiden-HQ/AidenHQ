@@ -1,14 +1,23 @@
-import { Cron } from "croner";
+import { nextSlot, validCron, validZone } from "../schedule/index.ts";
 import { z } from "zod";
 import { refuse, type AgentId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { AppIdentity, MyApps, TestUser } from "../modhost/index.ts";
 import { AgentModels } from "../models/index.ts";
 import type { Tx } from "../store/index.ts";
+import { agentTextProblem, type AgentTextField } from "../text/index.ts";
+import { resumeRoutineSubscriptions, teamsProblems } from "../work/index.ts";
 import type { Catalog, ModuleFacts } from "./catalog.ts";
 import { MarketplaceValue, ModuleValue, validateValue, type Subject } from "./decide.ts";
 
 /** The ports settings reads through: phase 3a's registry and its third-party grant ceiling. */
+/** An organisation that runs shared sign-in apps (a marketplace's `organisations`): each client is a module secret's public value. */
+export type Organisation = { id: string; name: string; domains: string[]; clients: { module: string; secret: string; value: string }[] };
 export type SettingsPorts = {
   modules(ws: WorkspaceId): ModuleFacts[];
+  // The organisations' shared sign-in apps, and the all-or-nothing write of their values over the owner's own (`unset`
+  // gives the owner's own back). Every change to `organisation` runs `switchOrganisation` through these, whatever path saved it.
+  organisations?(ws: WorkspaceId): Organisation[];
+  shareSecrets?(set: { module: string; secret: string; value: string }[], unset: { module: string; secret: string }[]): Promise<{ ok: true } | Refusal>;
   // The tools of `tools` (`<connection>.<tool>`) the agent may hold: a third-party module's agent keeps fewer (3a `ceilingOf`).
   ceilingOf(tx: Tx, ws: WorkspaceId, agent: AgentId, tools: string[]): Promise<string[]>;
   // The module's own check (`hook:validate`): setting values, or a secret's name and operation, never its value.
@@ -52,6 +61,28 @@ const setting: SubjectKind = {
     const row = await one(tx, "select value from core.settings where workspace_id = $1 and key = $2", [ws, s.key]);
     return row ? { value: row.value } : { value: ctx.catalog.decl(s.key)?.decl.default ?? null };
   },
+  async check(tx, ws, s, after, ctx) {
+    if (s.kind === "setting" && s.key === "teams") return teamsProblem(tx, ws, after);
+    if (s.kind === "setting" && s.key === "app_identity" && after !== null) {
+      const r = AppIdentity.safeParse(after);
+      if (!r.success) return refuse("invalid", `app_identity must be { header, issuer, jwks_url, auth_method? }: a lowercase header name and https issuer and jwks_url (${r.error.issues[0]?.path.join(".") || "value"}: ${r.error.issues[0]?.message ?? "invalid"})`);
+    }
+    if (s.kind === "setting" && s.key === "my_apps" && after !== null) {
+      const r = MyApps.safeParse(after);
+      if (!r.success) return refuse("invalid", `my_apps must be { host, aud? }: a lowercase DNS name and, when set, a non-empty audience (${r.error.issues[0]?.path.join(".") || "value"}: ${r.error.issues[0]?.message ?? "invalid"})`);
+    }
+    if (s.kind === "setting" && s.key === "test_user" && after !== null) {
+      const r = TestUser.safeParse(after);
+      if (!r.success) return refuse("invalid", `test_user must be { email, apps }: an email address and a non-empty list of app names, each once (${r.error.issues[0]?.path.join(".") || "value"}: ${r.error.issues[0]?.message ?? "invalid"})`);
+      // The test user is never a real person: not the owner, not any account.
+      if (await one(tx, "select 1 from core.users where workspace_id = $1 and lower(email) = $2", [ws, r.data.email])) return refuse("invalid", "test_user's email is an account's: give the test user an address no account has (e.g. canary@aidenhq.test)");
+    }
+    if (s.kind === "setting" && s.key === "organisation") return switchOrganisation(tx, ws, after, ctx);
+    // A plan provider that isn't signed in can't run the agents: choosing it is refused.
+    if (s.kind !== "setting" || s.key !== "model_provider" || (after !== "chatgpt" && after !== "claude")) return undefined;
+    const row = await one(tx, "select status from core.connections where workspace_id = $1 and name = $2", [ws, after]);
+    return row?.status === "connected" ? undefined : refuse("not_connected", `sign in to ${after === "chatgpt" ? "ChatGPT" : "Claude"} first: it isn't connected`);
+  },
   async write(tx, ws, s, v) {
     if (s.kind !== "setting") return;
     if (v === null) await tx.query("delete from core.settings where workspace_id = $1 and key = $2", [ws, s.key]);
@@ -59,6 +90,62 @@ const setting: SubjectKind = {
   },
 };
 
+/**
+ * The one organisation switch: the new organisation's shared apps become the sign-in clients, all or nothing over the
+ * owner's own values (kept aside), and the previous organisation's values it doesn't replace give way to the owner's own
+ * again. The previous one is the value saved now, so every change (the Board's step, a settings save, an owner card, an
+ * undo, a reset) runs it here, under the setting's lock and before the value is written. Only the catalogue's values
+ * reach the vault, never anything from the request but the id.
+ */
+async function switchOrganisation(tx: Tx, ws: WorkspaceId, after: unknown, ctx: KindCtx): Promise<Refusal | undefined> {
+  const next = typeof after === "string" ? after : "";
+  const cur = (await one(tx, "select value from core.settings where workspace_id = $1 and key = 'organisation'", [ws]))?.value;
+  const was = typeof cur === "string" ? cur : "";
+  const orgs = ctx.ports.organisations?.(ws) ?? [];
+  const org = next === "" ? undefined : orgs.find((o) => o.id === next);
+  if (next !== "" && !org) return refuse("not_found", `no organisation ${next}`);
+  const prev = was === next ? undefined : orgs.find((o) => o.id === was);
+  const set = org?.clients ?? [];
+  const unset = (prev?.clients ?? []).filter((c) => !set.some((n) => n.module === c.module && n.secret === c.secret)).map((c) => ({ module: c.module, secret: c.secret }));
+  if (!set.length && !unset.length) return undefined;
+  if (!ctx.ports.shareSecrets) return refuse("not_wired", "secret storage is not wired here");
+  const r = await ctx.ports.shareSecrets(set, unset);
+  return "kind" in r ? r : undefined;
+}
+
+// Each team well formed, its template a module agent that is no other team's, its member keys new or already its members
+// (or plain, disabled agents an import left, which the team adopts).
+async function teamsProblem(tx: Tx, ws: WorkspaceId, after: unknown): Promise<Refusal | undefined> {
+  if (after === null || after === undefined) return undefined;
+  const problems = teamsProblems(after);
+  if (problems.length) return refuse("invalid", problems.join("; "));
+  const teams = z.record(z.string(), z.unknown()).parse(after);
+  const Shape = z.object({ template: z.string(), members: z.record(z.string(), z.unknown()) });
+  const seen = new Map<string, string>();
+  for (const [name, raw] of Object.entries(teams)) {
+    const t = Shape.parse(raw);
+    const [module = "", key = ""] = t.template.split(".");
+    if (seen.has(t.template)) return refuse("invalid", `teams.${name}.template: ${t.template} is already team ${seen.get(t.template)}'s`);
+    seen.set(t.template, name);
+    if (!(await one(tx, "select 1 from core.agents where workspace_id = $1 and key = $2 and module = $3 and template is null", [ws, key, module]))) return refuse("invalid", `teams.${name}.template: ${t.template} isn't a module agent`);
+    for (const k of Object.keys(t.members)) {
+      const row = await one(tx, "select module, template, enabled from core.agents where workspace_id = $1 and key = $2", [ws, k]);
+      const ok = !row || (row.module === null && row.template === null && row.enabled === false) || (row.module === module && row.template === key);
+      if (!ok) return refuse("invalid", `teams.${name}.members.${k}: the key is already another agent's`);
+    }
+  }
+  return undefined;
+}
+
+const agentText = (field: AgentTextField) =>
+  z
+    .string()
+    .superRefine((v, c) => {
+      // Blank is accepted so Undo can restore the empty text an agent made by hand started with; the Board's editor never sends it.
+      const why = v.trim() ? agentTextProblem(field, v) : null;
+      if (why) c.addIssue({ code: "custom", message: why });
+    })
+    .transform((v) => v.trim());
 const AGENT_SCHEMA = {
   name: z.string().trim().min(1).max(80),
   models: AgentModels,
@@ -66,10 +153,13 @@ const AGENT_SCHEMA = {
   handbook: z.string().max(120_000),
   rules: z.string().max(20_000).nullable(),
   max_parallel: z.number().int().min(1).max(10),
+  // How the agent is described (and routed to): the module's text unless the instance overrides it; a reset restores the module's.
+  title: agentText("title"),
+  description: agentText("description"),
 };
 const AGENT_BLANK: Partial<Record<keyof typeof AGENT_SCHEMA, { value: unknown }>> = { models: { value: {} }, handbook: { value: "" }, rules: { value: null }, max_parallel: { value: 1 } };
 // Column names are fixed here, never taken from input: the field enum above is the only way in.
-const AGENT_COLUMN: Record<keyof typeof AGENT_SCHEMA, string> = { name: "name", models: "models", enabled: "enabled", handbook: "handbook", rules: "rules", max_parallel: "max_parallel" };
+const AGENT_COLUMN: Record<keyof typeof AGENT_SCHEMA, string> = { name: "name", models: "models", enabled: "enabled", handbook: "handbook", rules: "rules", max_parallel: "max_parallel", title: "title", description: "description" };
 
 const agent: SubjectKind = {
   stored: "home",
@@ -127,36 +217,19 @@ const grant: SubjectKind = {
   },
 };
 
-const validCron = (c: string) => {
-  try {
-    new Cron(c, { paused: true });
-    return true;
-  } catch {
-    return false;
-  }
-};
-// A routine runs at most every 15 minutes, as a declared one does (schedule.ts).
-const MIN_GAP_MS = 15 * 60_000;
-const oftenEnough = (c: string) => {
-  // Thousands of upcoming runs cover month ends and midnights, where an irregular pattern bunches up.
-  const runs = new Cron(c, { paused: true }).nextRuns(3000);
-  return runs.every((r, i) => i === 0 || r.getTime() - (runs[i - 1]?.getTime() ?? 0) >= MIN_GAP_MS);
-};
-const validTz = (tz: string) => {
-  try {
-    new Intl.DateTimeFormat("en-US", { timeZone: tz });
-    return true;
-  } catch {
-    return false;
-  }
-};
 const SCHEDULE_SCHEMA = {
-  cron: z.string().max(200).refine(validCron, "not a cron expression").refine((c) => !validCron(c) || oftenEnough(c), "runs more often than every 15 minutes"),
-  tz: z.string().max(64).refine(validTz, "not a time zone"),
+  cron: z.string().max(200).refine(validCron, "not a cron expression"),
+  tz: z.string().max(64).refine(validZone, "not a time zone"),
   paused: z.boolean(),
 };
+/** Why a cron or time zone can't be a schedule's (the rules a save of the schedule subject applies), or undefined. */
+export const scheduleProblem = (field: "cron" | "tz", value: string): string | undefined => {
+  const r = SCHEDULE_SCHEMA[field].safeParse(value);
+  return r.success ? undefined : r.error.issues.map((i) => i.message).join("; ");
+};
 const SCHEDULE_COLUMN: Record<keyof typeof SCHEDULE_SCHEMA, string> = { cron: "cron", tz: "tz", paused: "paused" };
-const ScheduleRow = z.object({ cron: z.string(), tz: z.string(), paused: z.boolean() });
+// A one-off routine has no cron and no zone: resuming it changes nothing about when it runs.
+const ScheduleRow = z.object({ cron: z.string().nullable(), tz: z.string().nullable(), paused: z.boolean() });
 
 const schedule: SubjectKind = {
   stored: "home",
@@ -167,6 +240,14 @@ const schedule: SubjectKind = {
     const row = await one(tx, `select ${SCHEDULE_COLUMN[s.field]} as v from core.schedules where workspace_id = $1 and id = $2`, [ws, s.schedule]);
     return row ? { value: row.v } : undefined;
   },
+  // A cron needs a zone and a zone a cron: a one-off or event routine (neither) is given a time only in its manifest.
+  async check(tx, ws, s) {
+    if (s.kind !== "schedule" || s.field === "paused") return undefined;
+    const row = await one(tx, "select cron, tz, paused from core.schedules where workspace_id = $1 and id = $2", [ws, s.schedule]);
+    if (!row) return undefined;
+    const r = ScheduleRow.parse(row);
+    return (s.field === "cron" ? r.tz : r.cron) === null ? refuse("invalid", "this routine runs only when started or on its events: it has no time to change") : undefined;
+  },
   async write(tx, ws, s, v) {
     if (s.kind !== "schedule") return;
     await tx.query(`update core.schedules set ${SCHEDULE_COLUMN[s.field]} = $3 where workspace_id = $1 and id = $2`, [ws, s.schedule, v]);
@@ -174,11 +255,22 @@ const schedule: SubjectKind = {
   // A new cron or zone, or a resumed schedule, runs from now: the next slot is recomputed here and missed ones are not owed.
   async effect(tx, ws, s, before, after, ctx) {
     if (s.kind !== "schedule" || (s.field === "paused" && !(before === true && after === false))) return;
+    if (s.field === "paused") await resumeRoutineSubscriptions(tx, ws, s.schedule);
     const r = ScheduleRow.parse(await one(tx, "select cron, tz, paused from core.schedules where workspace_id = $1 and id = $2", [ws, s.schedule]));
-    const next = new Cron(r.cron, { timezone: r.tz, paused: true }).nextRun(ctx.now) ?? new Date(8.64e15);
+    // Resuming a routine with no cron line (an event routine, one-off runs) has no slot to move.
+    if (s.field === "paused" && r.cron === null) return;
+    const next = nextSlot(r.cron, r.tz, ctx.now);
     await tx.query("update core.schedules set next_at = $3, last_slot = null where workspace_id = $1 and id = $2", [ws, s.schedule, next]);
   },
 };
+
+const Tier = z.enum(["official", "local", "third-party"]);
+/** A module's tier as its `core.modules` row records it (phase 3a's table), for a module the registry hasn't loaded. */
+export async function rowTier(tx: Tx, ws: WorkspaceId, name: string) {
+  if (!(await one(tx, "select to_regclass('core.modules') is not null as ok", []))?.ok) return undefined;
+  const t = Tier.safeParse((await one(tx, "select tier from core.modules where workspace_id = $1 and name = $2", [ws, name]))?.tier);
+  return t.success ? t.data : undefined;
+}
 
 const module: SubjectKind = {
   stored: "home",
@@ -190,11 +282,12 @@ const module: SubjectKind = {
     return row ? { value: ModuleValue.parse({ on: row.enabled, ...(row.source ? { source: row.source } : {}) }) } : undefined;
   },
   // The source form follows the tier: a marketplace pin for third-party code, an instance-repo pin for a local module.
-  async check(_tx, ws, s, after, ctx) {
+  async check(tx, ws, s, after, ctx) {
     if (s.kind !== "module") return undefined;
     const v = ModuleValue.parse(after);
     if (!v.on && !v.source) return undefined;
-    const tier = ctx.ports.modules(ws).find((m) => m.name === s.module)?.tier;
+    // A module installed but not yet loaded is known only by its row.
+    const tier = ctx.ports.modules(ws).find((m) => m.name === s.module)?.tier ?? (await rowTier(tx, ws, s.module));
     if (!v.source) return tier === "third-party" ? refuse("invalid", `${s.module} is third-party: it runs only at a pinned marketplace source`) : undefined;
     const want = tier === "third-party" ? "marketplace" : tier === "local" ? "repo" : undefined;
     if (!want || !(want in v.source)) return refuse("invalid", `${s.module} is ${tier ?? "unknown"}: its source is ${want === "marketplace" ? "{ marketplace, sha }" : want === "repo" ? "{ repo, path, sha, digest }" : "not pinned"}`);
@@ -204,6 +297,8 @@ const module: SubjectKind = {
     if (s.kind !== "module") return;
     const m = ModuleValue.parse(v);
     await tx.query("update core.modules set enabled = $3, source = $4 where workspace_id = $1 and name = $2", [ws, s.module, m.on, m.source ? JSON.stringify(m.source) : null]);
+    // Switching a module off retires its apps' caller credentials at once; switched on, each app gets a fresh one.
+    if (!m.on) await tx.query("delete from core.app_tokens t using core.apps a where a.workspace_id = $1 and a.module = $2 and t.workspace_id = a.workspace_id and t.app = a.name", [ws, s.module]);
   },
 };
 
@@ -211,6 +306,12 @@ const marketplace: SubjectKind = {
   stored: "home",
   blank: () => ({ value: null }),
   schema: () => MarketplaceValue,
+  // A marketplace an enabled module runs from stays saved, so its advisories keep being read.
+  async check(tx, ws, s, after) {
+    if (s.kind !== "marketplace" || after !== null) return undefined;
+    const used = await one(tx, "select name from core.modules where workspace_id = $1 and enabled and source->>'marketplace' = $2 limit 1", [ws, s.name]);
+    return used ? refuse("in_use", `${String(used.name)} runs from ${s.name}: turn it off before removing the marketplace`) : undefined;
+  },
   async read(tx, ws, s) {
     if (s.kind !== "marketplace") return undefined;
     const row = await one(tx, "select url, sha from core.marketplaces where workspace_id = $1 and name = $2", [ws, s.name]);

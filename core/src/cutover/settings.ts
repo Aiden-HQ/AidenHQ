@@ -1,0 +1,436 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { nextSlot } from "../schedule/index.ts";
+import pg from "pg";
+import { z } from "zod";
+import { AgentId } from "../kinds/index.ts";
+import { HOST_KEYS, type Change, type Settings } from "../settings/index.ts";
+import type { Subject } from "../settings/index.ts";
+import { listed } from "./idmap.ts";
+import { withSqlite } from "./legacy.ts";
+import { TOOL_RENAMES } from "./map.ts";
+import type { Counts, StepCtx } from "./step.ts";
+
+// Plan Decision 8: only what differs from the new manifests' defaults is saved (`via: "import"`). Saving every value
+// would mark every subject `overridden`, and no later manifest change would ever reach it again. Everything dropped or
+// refused is listed in the import report, so an owner setting never disappears quietly.
+
+const BY = { kind: "system" } as const;
+const empty = (): Counts => ({ legacy: 0, imported: 0, dropped: {} });
+const dropped = (c: Counts, why: string) => void (c.dropped[why] = (c.dropped[why] ?? 0) + 1);
+
+/** Saves `value` for one subject when it differs from what the new core holds now; returns whether a revision was written. */
+export async function saveIfDiffers(ctx: StepCtx, subject: Subject, value: unknown): Promise<"saved" | "same" | { refused: string } | { missing: true }> {
+  const s = ctx.settings;
+  const [cur] = await s.read(ctx.ws, [subject]);
+  if (!cur) return { missing: true };
+  if (isDeepStrictEqual(cur.value, value)) return "same";
+  const change: Change = { subject, value, base: cur.rev };
+  const saved = await s.save(ctx.ws, { changes: [change], by: BY, authority: "owner", via: "import" });
+  return "kind" in saved ? { refused: saved.why } : "saved";
+}
+
+// ---- legacy files
+
+const ModulesJson = z.array(z.object({ name: z.string(), enabled: z.boolean() }));
+const Instance = z.object({ settings: z.record(z.string(), z.unknown()).optional(), apps: z.record(z.string(), z.unknown()).optional(), teams: z.record(z.string(), z.unknown()).nullish(), overrides: z.object({ agents: z.record(z.string(), z.record(z.string(), z.unknown()).nullish()).nullish() }).loose().nullish() });
+export const GrantsJson = z.object({
+  agents: z.record(z.string(), z.object({ key: z.string(), tools: z.record(z.string(), z.array(z.string())).default({}) })).default({}),
+  routine_keys: z.record(z.string(), z.string()).default({}),
+});
+/** The connections legacy had: the compiled config's `mcp_servers` and every connection a legacy agent held tools on. */
+export function legacyConnections(root: string, legacy: z.infer<typeof GrantsJson>): Set<string> {
+  const file = join(root, "config/paperclip.yaml");
+  const installed = z.object({ mcp_servers: z.record(z.string(), z.unknown()).optional() }).parse(existsSync(file) ? Bun.YAML.parse(readFileSync(file, "utf8")) : {});
+  return new Set([...Object.keys(installed.mcp_servers ?? {}), ...Object.values(legacy.agents).flatMap((g) => Object.keys(g.tools))]);
+}
+/** The `ci_runners` value the cutover verb passes: space-separated `org:count` (the verb's own check is the same). */
+export const CI_RUNNERS = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}:[1-9][0-9]{0,2}( [A-Za-z0-9][A-Za-z0-9-]{0,38}:[1-9][0-9]{0,2})*$/;
+/** Legacy settings whose default the new core changed: an install that never set one ran legacy's default, which is carried. */
+export const LEGACY_DEFAULTS: Record<string, unknown> = { primer_mode: "self-host" };
+/** Legacy settings the new core declares under another name: the product repo is the github module's own (legacy's `@product`
+ * runner grant and the product-bug destination alike). */
+const SETTING_RENAMES: Record<string, string> = { product_repo: "github_product_repo" };
+/** Legacy `settings.edge` fields the new core keeps as settings of its own, each as that setting's value. */
+const EDGE_SETTINGS: Record<string, [string, (v: unknown) => unknown]> = {
+  identity: ["app_identity", (v) => v],
+  team_domain: ["access_team", (v) => v],
+  // { host, aud? } in both (legacy's password mode allowed a null aud: none): the host the gate lists My apps on.
+  my_apps: ["my_apps", (v) => (v && typeof v === "object" && !Array.isArray(v) && "aud" in v && v.aud == null ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== "aud")) : v)],
+  // { address, port } in legacy, `<address>:<port>` in the new core (a value that isn't legacy's shape is refused as it is).
+  front: ["app_front", (v) => { const f = z.object({ address: z.string(), port: z.number() }).safeParse(v); return f.success ? `${f.data.address}:${f.data.port}` : v; }],
+  // `true` or absent in legacy (compile refused anything else).
+  previews: ["app_previews", (v) => v === true],
+  // { email, apps } in both: the identity app_page_canary signs in as, and the shared apps it may open.
+  test_user: ["test_user", (v) => v],
+};
+/** Why each other `edge` field is not carried. */
+const EDGE_DROPPED: Record<string, string> = {
+  tunnel_id: "legacy's own Cloudflare tunnel for shared apps: the new core runs a tunnel only in its cloudflare exposure, linked by the owner",
+};
+
+export const readJson = <T>(path: string, schema: z.ZodType<T>): T | undefined => (existsSync(path) ? schema.parse(JSON.parse(readFileSync(path, "utf8"))) : undefined);
+
+/**
+ * The instance checkout the legacy compile read: `AIDENHQ_INSTANCE_DIR` from the legacy root's `.env`, relative to the root
+ * when it is not absolute (a staged copy names its own `instance` folder).
+ */
+export function instanceDir(root: string): string | undefined {
+  const env = join(root, ".env");
+  if (!existsSync(env)) return undefined;
+  const m = /^\s*AIDENHQ_INSTANCE_DIR=(.*)$/m.exec(readFileSync(env, "utf8"));
+  const dir = m?.[1]?.replace(/^["']|["']$/g, "").trim();
+  return dir ? resolve(root, dir) : undefined;
+}
+// ---- teams
+
+export const readInstance = (root: string) => {
+  const dir = instanceDir(root);
+  return dir && existsSync(join(dir, "instance.yaml")) ? Instance.parse(Bun.YAML.parse(readFileSync(join(dir, "instance.yaml"), "utf8")) ?? {}) : undefined;
+};
+
+/**
+ * instance.yaml `teams` as the `teams` setting, before the agents and tasks: saving it writes the members as agents of
+ * their template's module, so the agents step maps each legacy member to its own row and its open tasks keep it.
+ */
+export async function teamsFinal(ctx: StepCtx): Promise<Counts> {
+  const counts = empty();
+  const teams = readInstance(ctx.src.root)?.teams;
+  if (!teams) return counts;
+  counts.legacy = Object.keys(teams).length;
+  // A team whose template no new-core module declares is listed and left out; the rest carry. Legacy's `caps` is gone
+  // (one install spend limit).
+  const value: Record<string, unknown> = {};
+  for (const [name, raw] of Object.entries(teams)) {
+    const t = z.object({ template: z.string() }).loose().safeParse(raw);
+    const [module = "", key = ""] = t.success ? t.data.template.split(".") : [];
+    const found = t.success && (await ctx.owner.pool.query("select 1 from core.agents where workspace_id = $1 and key = $2 and module = $3 and template is null", [ctx.ws, key, module])).rowCount;
+    if (!t.success || !found) {
+      await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, { kind: "team", ref: name, why: "its template is no new-core module agent: not carried" }));
+      dropped(counts, "no_template");
+      continue;
+    }
+    value[name] = Object.fromEntries(Object.entries(t.data).filter(([f]) => f !== "caps"));
+  }
+  if (!Object.keys(value).length) return counts;
+  const r = await saveIfDiffers(ctx, { kind: "setting", key: "teams" }, value);
+  if (r === "saved" || r === "same") counts.imported = Object.keys(value).length;
+  else {
+    const why = "refused" in r ? r.refused : "the core declares no teams setting";
+    await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, { kind: "setting", ref: "teams", why }));
+    dropped(counts, "refused");
+  }
+  return counts;
+}
+
+/**
+ * An instance's own title and description for an agent (`overrides.agents.<key>.title|description`) carry as the same overrides:
+ * the module's text stays the agent's Reset default. After the teams step, so a team member's text lands on its row.
+ */
+export async function agentTextFinal(ctx: StepCtx): Promise<Counts> {
+  const counts = empty();
+  const agents = readInstance(ctx.src.root)?.overrides?.agents ?? {};
+  for (const [key, fields] of Object.entries(agents)) {
+    for (const field of ["title", "description"] as const) {
+      const text = z.string().trim().min(1).safeParse(fields?.[field]);
+      if (!text.success) continue;
+      counts.legacy++;
+      const row = (await ctx.owner.pool.query("select id from core.agents where workspace_id = $1 and key = $2", [ctx.ws, key])).rows[0];
+      const id = AgentId.safeParse(row?.id);
+      const r = id.success ? await saveIfDiffers(ctx, { kind: "agent", agent: id.data, field }, text.data) : { missing: true as const };
+      if (r === "saved" || r === "same") counts.imported++;
+      else {
+        const why = "refused" in r ? r.refused : "the core has no such agent";
+        await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, { kind: "setting", ref: `overrides.agents.${key}.${field}`, why }));
+        dropped(counts, "refused");
+      }
+    }
+  }
+  return counts;
+}
+
+// ---- organisation
+
+const BOARD = "data/board/board.sqlite";
+
+/**
+ * The tail step before the credentials: the organisation legacy's board had chosen becomes the `organisation` setting. Saving it
+ * runs the one switch, which writes the catalogue's shared clients into the vault (setting them aside as there being no own
+ * value yet). The credentials step then carries what legacy's vault held: an organisation's client is the same value (nothing
+ * changes), an own app the owner pasted over it is saved as the owner's own value, as it was in legacy.
+ */
+export async function organisationTail(ctx: StepCtx): Promise<Counts> {
+  const counts = empty();
+  const id = await withSqlite(ctx.src.root, [BOARD], async (dbs) => dbs.get(BOARD)?.rows(z.object({ value: z.string() }), "select value from meta where key = 'organisation'")[0]?.value);
+  if (!id) return counts;
+  counts.legacy = 1;
+  const r = await saveIfDiffers(ctx, { kind: "setting", key: "organisation" }, id);
+  if (r === "saved" || r === "same") counts.imported = 1;
+  else {
+    const why = "refused" in r ? r.refused : "the core declares no organisation setting";
+    await ctx.owner.tx((tx) => listed(tx, ctx.ws, "tail", { kind: "setting", ref: "organisation", why: `${id}: ${why}; choose it again in Settings → Connections` }));
+    dropped(counts, "refused");
+  }
+  return counts;
+}
+
+// ---- module enablement and owner settings
+
+export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
+  const { owner, ws, src } = ctx;
+  const s = ctx.settings;
+  const counts = empty();
+  const issues: { kind: string; ref: string; why: string }[] = [];
+  const list = (kind: string, ref: string, why: string, drop: string) => (issues.push({ kind, ref, why }), dropped(counts, drop));
+
+  const modules = readJson(join(src.root, "config/modules.json"), ModulesJson) ?? [];
+  for (const m of modules) {
+    counts.legacy++;
+    const subject: Subject = { kind: "module", module: m.name };
+    const [cur] = await s.read(ws, [subject]);
+    if (!cur) {
+      if (m.enabled) list("module", m.name, "no module of this name in the new core: not enabled", "no_module");
+      else dropped(counts, "no_module");
+      continue;
+    }
+    const value = z.object({ on: z.boolean() }).loose().parse(cur.value);
+    const r = await saveIfDiffers(ctx, subject, { ...value, on: m.enabled });
+    if (r === "saved") counts.imported++;
+    else if (typeof r === "object" && "refused" in r) list("module", m.name, r.refused, "refused");
+  }
+
+  const dir = instanceDir(src.root);
+  const instance = readInstance(src.root);
+  const catalog = s.catalog(ws);
+  // A legacy default the new core does not share is carried as the value legacy ran (its self-hosted Primer).
+  const legacySettings = { ...LEGACY_DEFAULTS, ...(instance?.settings ?? {}) };
+  for (const [legacyKey, value] of Object.entries(legacySettings)) {
+    if (legacyKey === "edge") continue;
+    const key = SETTING_RENAMES[legacyKey] ?? legacyKey;
+    counts.legacy++;
+    if (HOST_KEYS.some((h) => h === key)) {
+      list("setting", key, "a host setting: the cutover verb carries the host's own configuration", "host");
+      continue;
+    }
+    if (!catalog.decl(key)) {
+      list("setting", key, "no module declares this setting in the new core: not carried", "unknown_key");
+      continue;
+    }
+    const r = await saveIfDiffers(ctx, { kind: "setting", key }, value);
+    if (r === "saved") counts.imported++;
+    else if (typeof r === "object" && "refused" in r) list("setting", key, r.refused, "refused");
+  }
+
+  // The shared apps' front door: legacy kept it in `edge` (scripts/edge.ts), the new core in settings of its own. Legacy's
+  // sign-in for shared apps was Cloudflare Access when `app_login` was unset; the new default is the password.
+  const edge = z.record(z.string(), z.unknown()).catch({}).parse(legacySettings.edge ?? {});
+  const door: [string, unknown][] = [];
+  for (const [from, [to, as]] of Object.entries(EDGE_SETTINGS)) if (edge[from] !== undefined) door.push([to, as(edge[from])]);
+  if (legacySettings.edge !== undefined && legacySettings.app_login === undefined) door.unshift(["app_login", "access"]);
+  for (const [key, value] of door) {
+    counts.legacy++;
+    const r = await saveIfDiffers(ctx, { kind: "setting", key }, value);
+    if (r === "saved") counts.imported++;
+    else if (typeof r === "object" && "refused" in r) list("setting", key, r.refused, "refused");
+  }
+  for (const key of Object.keys(edge).filter((k) => !(k in EDGE_SETTINGS))) {
+    counts.legacy++;
+    list("setting", `edge.${key}`, EDGE_DROPPED[key] ?? "no setting of the new core holds it: not carried", "edge");
+  }
+  // Legacy's CI runners: not an instance setting but the runner units the host had enabled, counted per org by the cutover verb.
+  if (ctx.ciRunners) {
+    counts.legacy++;
+    if (!catalog.decl("ci_runners")) list("setting", "ci_runners", `no module declares ci_runners in the new core: legacy's runners (${ctx.ciRunners}) are not carried`, "unknown_key");
+    else {
+      const r = await saveIfDiffers(ctx, { kind: "setting", key: "ci_runners" }, ctx.ciRunners);
+      if (r === "saved") counts.imported++;
+      else if (typeof r === "object" && "refused" in r) list("setting", "ci_runners", r.refused, "refused");
+    }
+  }
+  // Each app's own state (its share, secrets and volume) is the tail's `apps` step, which lists every app.
+
+  await owner.tx(async (tx) => {
+    for (const i of issues) await listed(tx, ws, "final", i);
+  });
+  return counts;
+}
+
+// ---- grants
+
+const key = (connection: string, tool: string) => `${connection}.${tool}`;
+
+/**
+ * A legacy tool as the new core names it: the rename table first, else the same name when the connection has it. A tool
+ * neither finds is dropped (and listed by the caller).
+ */
+export function renamed(connection: string, tool: string, known: Map<string, Set<string>>): { connection: string; tool: string } | undefined {
+  const to = TOOL_RENAMES[key(connection, tool)];
+  if (to) {
+    const at = to.indexOf(".");
+    const c = to.slice(0, at);
+    const t = to.slice(at + 1);
+    return known.get(c)?.has(t) ? { connection: c, tool: t } : undefined;
+  }
+  return known.get(connection)?.has(tool) ? { connection, tool } : undefined;
+}
+
+export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
+  const { owner, ws, src } = ctx;
+  const counts = empty();
+  const legacy = readJson(join(src.root, "config/grants/grants.json"), GrantsJson);
+  if (!legacy) return counts;
+
+  const { known, agents, held } = await owner.tx(async (tx) => {
+    const tools = new Map<string, Set<string>>();
+    for (const r of (await tx.query("select connection, tool from core.tools where workspace_id = $1", [ws])).rows.map((x) => z.object({ connection: z.string(), tool: z.string() }).parse(x)))
+      tools.set(r.connection, (tools.get(r.connection) ?? new Set()).add(r.tool));
+    const ids = new Map<string, AgentId>();
+    for (const r of (await tx.query("select key, id from core.agents where workspace_id = $1", [ws])).rows.map((x) => z.object({ key: z.string(), id: AgentId }).parse(x))) ids.set(r.key, r.id);
+    const current = new Map<string, Set<string>>();
+    for (const r of (await tx.query("select agent_id, connection, tool from core.grants where workspace_id = $1", [ws])).rows.map((x) => z.object({ agent_id: z.string(), connection: z.string(), tool: z.string() }).parse(x)))
+      current.set(`${r.agent_id}\0${r.connection}`, (current.get(`${r.agent_id}\0${r.connection}`) ?? new Set()).add(r.tool));
+    return { known: tools, agents: ids, held: current };
+  });
+
+  // Plan first, write after: a widening anywhere fails the import before the first save.
+  const plan: { agent: AgentId; connection: string; tools: string[]; key: string }[] = [];
+  const issues: { kind: string; ref: string; why: string }[] = [];
+  const widened: string[] = [];
+  // A connection some legacy agent held tools on: an agent with none of them there had none, so its new grants narrow to
+  // nothing. A connection legacy never had stays as the new manifests give it.
+  // Legacy's installed connections (compiled `mcp_servers`): the compiler drops an agent's empty tool list, so the grants
+  // alone cannot tell a connection with no grants from one legacy never had.
+  const legacyConns = legacyConnections(ctx.src.root, legacy);
+  for (const g of Object.values(legacy.agents)) {
+    const agent = agents.get(g.key);
+    if (!agent) {
+      counts.legacy++;
+      dropped(counts, "no_agent");
+      issues.push({ kind: "grant", ref: g.key, why: "no agent of this key in the new core: its grants are not carried" });
+      continue;
+    }
+    const mine = new Map<string, Set<string>>();
+    for (const [connection, tools] of Object.entries(g.tools)) {
+      for (const tool of tools) {
+        counts.legacy++;
+        const to = renamed(connection, tool, known);
+        if (!to) {
+          dropped(counts, "unknown_tool");
+          issues.push({ kind: "grant", ref: `${g.key}:${key(connection, tool)}`, why: "the new manifests have no such tool: the grant is dropped" });
+          continue;
+        }
+        (mine.get(to.connection) ?? mine.set(to.connection, new Set()).get(to.connection))?.add(to.tool);
+      }
+    }
+    for (const [k] of held) {
+      const [a, connection = ""] = k.split("\0");
+      if (a === agent && legacyConns.has(connection) && !mine.has(connection)) mine.set(connection, new Set());
+    }
+    for (const [connection, tools] of mine) {
+      const has = held.get(`${agent}\0${connection}`) ?? new Set<string>();
+      for (const t of tools) if (!has.has(t)) widened.push(`${g.key} ${key(connection, t)}`);
+      // Only a narrower set differs from the default; an equal one is left to the loader's seed.
+      if (!widened.length && tools.size !== has.size) plan.push({ agent, connection, tools: [...tools].sort(), key: g.key });
+    }
+  }
+  if (widened.length) throw new Error(`the imported grants would widen what the new manifests give: ${widened.join("; ")}`);
+
+  for (const p of plan) {
+    const r = await saveIfDiffers(ctx, { kind: "grant", agent: p.agent, connection: p.connection }, p.tools);
+    if (r === "saved") counts.imported++;
+    else if (typeof r === "object" && "refused" in r) {
+      dropped(counts, "refused");
+      issues.push({ kind: "grant", ref: `${p.key}:${p.connection}`, why: r.refused });
+    }
+  }
+  await owner.tx(async (tx) => {
+    for (const i of issues) await listed(tx, ws, "final", i);
+  });
+  return counts;
+}
+
+// ---- schedules
+
+const PcRoutine = z.object({ id: z.string(), status: z.string(), last_fired: z.date().nullable() });
+// A routine with no cron (an event or after-connect routine) has no slot to carry.
+const SchedRow = z.object({ id: z.uuid(), cron: z.string().nullable(), tz: z.string().nullable() });
+
+/**
+ * The loader seeds `core.schedules`; this carries only what the owner changed (`paused`) and where each routine stood, so a
+ * slot missed in the freeze fires once and a slot legacy already fired does not fire again (Review Focus 3). Owner edits
+ * of a routine's cron in Paperclip's UI never survived an apply, so they are not a source.
+ */
+export async function schedulesFinal(ctx: StepCtx): Promise<Counts> {
+  const { owner, ws, src } = ctx;
+  const counts = empty();
+  const legacy = readJson(join(src.root, "config/grants/grants.json"), GrantsJson);
+  if (!legacy) return counts;
+  const pc = pg.escapeIdentifier(src.pcSchema);
+  const routines = await owner.tx(async (tx) =>
+    (
+      await tx.query(
+        `select r.id::text as id, r.status,
+                (select max(t.last_fired_at) from ${pc}.routine_triggers t where t.routine_id = r.id and t.kind = 'schedule') as last_fired
+         from ${pc}.routines r`,
+      )
+    ).rows.map((x) => PcRoutine.parse(x)),
+  );
+  const issues: { kind: string; ref: string; why: string }[] = [];
+  for (const r of routines) {
+    const routineKey = legacy.routine_keys[r.id];
+    if (!routineKey) continue;
+    counts.legacy++;
+    const sched = await owner.tx(async (tx) => (await tx.query("select id, cron, tz from core.schedules where workspace_id = $1 and key = $2", [ws, routineKey])).rows[0]);
+    if (!sched) {
+      dropped(counts, "no_schedule");
+      issues.push({ kind: "schedule", ref: routineKey, why: "no schedule of this key in the new core: not carried" });
+      continue;
+    }
+    const s = SchedRow.parse(sched);
+    // Only the owner's pause carries: legacy also disabled triggers while a needed connection was missing, which the new
+    // scheduler decides by itself.
+    if (r.status === "paused") {
+      const out = await saveIfDiffers(ctx, { kind: "schedule", schedule: s.id, field: "paused" }, true);
+      if (typeof out === "object" && "refused" in out) issues.push({ kind: "schedule", ref: routineKey, why: out.refused });
+    }
+    if (r.last_fired && s.cron && s.tz) {
+      const next = nextSlot(s.cron, s.tz, r.last_fired);
+      await ctx.store.tx((tx) => tx.query("update core.schedules set last_slot = $3, next_at = $4 where workspace_id = $1 and id = $2", [ws, s.id, r.last_fired, next]));
+    }
+    counts.imported++;
+  }
+  await owner.tx(async (tx) => {
+    for (const i of issues) await listed(tx, ws, "final", i);
+  });
+  return counts;
+}
+
+// ---- agent pauses
+
+const PcPause = z.object({ id: z.string(), status: z.string(), lifecycle_holds: z.array(z.unknown()).nullable() });
+/**
+ * An agent the owner held paused in legacy stays off: Paperclip's lifecycle holds, or a terminated agent (kernel
+ * `agentPaused`), never its runtime `status` alone. Saved as the agent's `enabled` setting, after the agents step mapped it.
+ */
+export async function pausesFinal(ctx: StepCtx): Promise<Counts> {
+  const counts = empty();
+  const pc = pg.escapeIdentifier(ctx.src.pcSchema);
+  const rows = await ctx.owner.tx(async (tx) =>
+    (await tx.query(`select id::text as id, status, lifecycle_holds from ${pc}.agents`)).rows.map((r) => PcPause.parse(r)),
+  );
+  for (const a of rows) {
+    if (a.status !== "terminated" && !(a.lifecycle_holds?.length ?? 0)) continue;
+    counts.legacy++;
+    const agent = await ctx.owner.tx(async (tx) => AgentId.optional().parse((await tx.query("select new_id from cutover.idmap where workspace_id = $1 and kind = 'agent' and legacy_id = $2", [ctx.ws, a.id])).rows[0]?.new_id));
+    if (!agent) {
+      dropped(counts, "no_agent");
+      continue;
+    }
+    const r = await saveIfDiffers(ctx, { kind: "agent", agent, field: "enabled" }, false);
+    // The owner's pause is never dropped quietly: an agent that would run against it stops the cutover by name.
+    if (r !== "saved" && r !== "same") throw new Error(`the legacy pause of agent ${a.id} could not be carried: ${"refused" in r ? r.refused : "no enabled setting"}`);
+    counts.imported++;
+  }
+  return counts;
+}

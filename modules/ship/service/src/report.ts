@@ -1,5 +1,6 @@
-// The report: the one comment on an adopted PR, edited in place, in plain words, written by code. Only for what a person has to do (a hold, hand-back, code owner's or required review, approval, a merge Ship may not make) and the line acknowledging a member's hand-off; once it exists it is kept true, never added to. Nothing internal reaches it (no generation, hash, rule, counter, finding or agent instruction). Posted through the code host's `comment` op, which finds it by MARKER and adds the footer.
-export const MARKER = "<!-- aidenhq-ship -->";
+// The report: a status comment on an adopted PR, a new one each time the status changes (an earlier one is never edited), in plain words, written by code. Only for what a person has to do (a hold, hand-back, code owner's or required review, approval, a merge Ship may not make) and the line acknowledging a member's hand-off; an unchanged status posts nothing. Nothing internal reaches it (no generation, hash, rule, counter, finding or agent instruction). Posted through the code host's `comment` op, which adds the footer.
+/** Each status is its own comment, found again by its sequence number when a lost answer is retried (never an earlier status's comment: those are never edited). */
+export const marker = (seq: number) => `<!-- aidenhq-ship:${seq} -->`;
 
 export const ACK = "Ship has this PR: it will merge the base branch in when needed, fix CI and review comments, and merge when ready.";
 
@@ -46,6 +47,7 @@ export const HOLD = {
   pushPartial: "Only part of Ship's fix for this PR went through, so the branch holds only part of it. A person finishes or reverts it.",
   pushRefused: (why: string) => `Ship's fix for this PR didn't go through (${why.replace(/[\r\n]+/g, " ")}). A person pushes the fix, or changes the rule that refused it.`,
   repair: "Ship couldn't repair this PR on its own. A person needs to resolve it.",
+  repairStalled: (minutes: number) => `Ship's repair made no progress for ${minutes} minutes and gave up. A person takes it from here.`,
   steps: "A step the repo asks Ship to run before merging didn't pass. A person needs to look at it.",
   ciRegen: (check: string) => `Ship resolved a conflict by taking the base side of generated files, and the repo's ${check.replace(/[\r\n`]+/g, " ")} workflow, which regenerates them, didn't pass on that commit. A person checks the generated files.`,
   failed: "Ship's merge or approval for the latest commit was refused or didn't go through. A person decides what happens next.",
@@ -62,8 +64,9 @@ export function waitFacts(why = ""): Facts {
   if (/^waiting for required review/.test(why)) return { kind: "review" };
   if (/^its approval is on an earlier commit/.test(why)) return { kind: "approval" };
   if (/^required check\(s\) never reported/.test(why)) return { kind: "checks" };
-  // Code review's own wait for findings (not its pending classification or an outage: those need no one).
+  // Code review's own wait for findings to fix; any other code review wait (still running, not in yet, an outage) needs no one and reads as checks running.
   if (/^code review: \d+ important finding/.test(why)) return { kind: "findings" };
+  if (/^code review/.test(why)) return { kind: "checks_running" };
   const stacked = /^waiting on #(\d+)/.exec(why)?.[1];
   if (stacked) return { kind: "stacked", text: `Waiting for #${stacked}, the PR below it in the stack, to merge.` };
   if (/^non-default base unsupported/.test(why)) return { kind: "base" };
@@ -72,4 +75,4 @@ export function waitFacts(why = ""): Facts {
   return { kind: "active" };
 }
 
-export const renderReport = (text: string) => `${MARKER}\n**Ship:** ${text}`;
+export const renderReport = (text: string, seq: number) => `${marker(seq)}\n**Ship:** ${text}`;

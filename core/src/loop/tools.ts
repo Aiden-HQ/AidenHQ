@@ -1,56 +1,44 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { append } from "../events/index.ts";
-import { AgentId, TaskId, UserId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
-import { forget, note } from "../memory/index.ts";
+import { AgentNotice, recordNotice } from "../events/index.ts";
+import { Actor, AgentId, TaskId, UserId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
+import { forget, note, view as memoryView } from "../memory/index.ts";
+import { NOTICE_CURSOR, notifyBrake, recentNotices } from "../notify/index.ts";
 import { ModelError, modelCall, Turn, type Models, type Role, type TurnRequest } from "../models/index.ts";
 import { holds, PolicyRefused, releaseUnstarted, stampGeneration, TASK_USD, type BilledOpts } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import type { AttemptCtx } from "../work/index.ts";
+import { agentReview, fleetStatus, PRIORITIES, type AttemptCtx } from "../work/index.ts";
 import { toolView } from "./context.ts";
-import { cap, fence, stripHidden } from "./fence.ts";
+import { cap, fence, head, stripHidden } from "./fence.ts";
 import type { Prompts } from "./prompts.ts";
 import type { Facts, ToolView } from "./render.ts";
-import type { SkillIndex } from "./skills.ts";
+import { error, Num, ok, refOf, stale, taskByNumber, type BilledCall, type CoreResult, type Status, type ToolEnv } from "./core-kit.ts";
+import { GRANTED_TOOLS, SETTLER_TOOLS } from "./core-sets.ts";
+import { isTaskTool, TASK_DESCRIPTIONS, TASK_SCHEMAS, runTaskTool } from "./task-tools.ts";
+
+export { refOf, type BilledCall, type Status, type ToolEnv } from "./core-kit.ts";
 
 // The core tools (connection `core`): tasks, reports, memory, skills, reminders, the advisor and fan-out. Each is a
 // local action keyed by its step name, so a replay acts once; reads are steps too, so a replay sees the same answer.
 
-export const ADVICE_MAX = 5;
+// `notify_recent` pages: at most this many notices, whole, in a reply of at most this many characters.
+const RECENT_PAGE = 50;
+const RECENT_PAGE_CHARS = 12_000;
+const RECENT_ENTRY_CHARS = 6_000;
+// Items per fan-out: bounds the combined reply (this many results of FANOUT_RESULT_MAX), which re-enters the run's context whole.
 export const FANOUT_ITEMS = 25;
-const FANOUT_ITEM_CHARS = 8_000;
+// Fan-out calls at once: the host's model concurrency.
 export const FANOUT_AT_ONCE = 8;
 export const CHECK_AFTER_MS = 30 * 60_000;
-const QUESTION_MAX = 2_000;
-const ADVICE_CONTEXT_MAX = 24_000;
+// What re-enters the run's context: an answer, a fan-out result and a task list are each trimmed so one tool result can't fill the window.
 const ADVICE_MAX_CHARS = 6_000;
 const FANOUT_RESULT_MAX = 2_000;
 const LIST_MAX = 50;
+// `task_attachment` reads a file as text only when its type says it is text, a page of this many characters at a time.
+const TEXT_MIME = /^(text\/|application\/(json|xml|yaml|x-yaml|toml|x-ndjson)\b|[^;]*\+(json|xml)\b)/i;
+const ATTACHMENT_PAGE = 8_000;
 
-export type BilledCall = <T>(ref: AttemptRef, step: string, o: BilledOpts<T>) => Promise<T>;
-export type Status = "done" | "cancelled";
-export type ToolEnv = {
-  a: AttemptCtx;
-  store: Store;
-  models: Models;
-  prompts: Prompts;
-  skills(): SkillIndex;
-  billedCall: BilledCall;
-  facts(): Facts;
-  now(): Date;
-  agentSkills: string[];
-  chat: boolean;
-  standing: boolean;
-  scope: string[] | null;
-  taskSince?: Date;
-  // Rebuilt in the same order on every replay, so they count what the journal holds.
-  counters: { advice: number; created: number };
-};
-// `error` marks the core's own typed error, which is never fenced; anything else a fenced tool returns is.
-type CoreResult = { text: string; error?: true; close?: Status; note?: string };
-
-const Num = z.number().int().positive();
 const Schemas = {
   task_create: z.object({
     title: z.string().min(1).max(200),
@@ -58,69 +46,104 @@ const Schemas = {
     assignee: z.union([z.literal("owner"), z.object({ agent: z.string().min(1) })]),
     project: z.string().optional(),
     markers: z.array(z.string().min(1).max(300)).max(10).optional(),
+    priority: z.enum(PRIORITIES).optional(),
   }),
   task_comment: z.object({ task: Num.optional(), body: z.string().min(1).max(20_000) }),
   report: z.object({ body: z.string().min(1).max(20_000) }),
   team: z.object({}),
-  notify: z.object({ kind: z.enum(["alert", "info"]), text: z.string().min(1).max(4_000) }),
+  notify: z.object(AgentNotice.shape),
+  // `before`: the `more_before` of the previous page.
+  notify_recent: z.object({ before: z.string().regex(NOTICE_CURSOR, "before is the more_before of an earlier page").optional() }),
   task_assign: z.object({ task: Num, to: z.string().min(1) }),
-  ask: z.object({ question: z.string().min(1).max(4_000) }),
-  task_list: z.object({ mine: z.boolean().optional(), due: z.boolean().optional() }),
-  task_get: z.object({ task: Num }),
-  task_search: z.object({ marker: z.string().min(1).max(300) }),
+  // `questions`: choices the owner can answer with one tap (recommended option first); they may always answer in their own words.
+  ask: z.object({
+    question: z.string().min(1).max(4_000),
+    questions: z.array(z.object({ question: z.string().min(1).max(300), options: z.array(z.string().min(1).max(100)).min(1).max(5), multi: z.boolean().optional() })).min(1).max(4).optional(),
+  }),
+  // `done_since`: tasks closed as done since that UTC instant, instead of open ones.
+  task_list: z.object({ mine: z.boolean().optional(), due: z.boolean().optional(), label: z.string().min(1).max(60).optional(), done_since: z.iso.datetime({ offset: true }).optional() }),
+  task_get: z.object({ task: Num.optional() }),
+  task_search: z.object({ marker: z.string().min(1).max(300), closed: z.boolean().optional() }),
+  // `file`: an attachment's name or id from the list this tool returns without it. `from`: where the next page of the list (an index) or of the file's text (a character offset) starts, as the last page said.
+  task_attachment: z.object({ task: Num, file: z.string().min(1).max(300).optional(), from: z.number().int().min(0).optional() }),
   task_close: z.object({ task: Num.optional(), status: z.enum(["done", "cancelled"]), note: z.string().max(4_000).optional() }),
   // A UTC instant with an offset, to the minute or finer, as the facts line shows them (2026-11-28T05:00Z).
   remind_at: z.object({ at: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/).refine((s) => !Number.isNaN(Date.parse(s)), "not a real instant"), note: z.string().min(1).max(1_000) }),
   memory_note: z.object({ fact: z.string().min(1), src: z.string().min(1) }),
   memory_forget: z.object({ fact: z.string().min(1) }),
   skill_read: z.object({ id: z.string().min(1), ref: z.string().optional() }),
-  advisor_ask: z.object({ question: z.string().min(1).max(QUESTION_MAX), context: z.string().max(ADVICE_CONTEXT_MAX).optional() }),
-  fanout_map: z.object({ instruction: z.string().min(1).max(4_000), items: z.array(z.string().max(FANOUT_ITEM_CHARS)).min(1).max(FANOUT_ITEMS) }),
+  advisor_ask: z.object({ question: z.string().min(1), context: z.string().optional() }),
+  fanout_map: z.object({ instruction: z.string().min(1), items: z.array(z.string()).min(1).max(FANOUT_ITEMS) }),
+  owner_profile: z.object({}),
+  fleet_status: z.object({ agent: z.string().min(1).max(100).optional(), owner_after: z.number().int().positive().optional() }),
 } as const;
 type Name = keyof typeof Schemas;
 const isName = (n: string): n is Name => Object.hasOwn(Schemas, n);
+/** A core tool the loop runs itself; the others on connection `core` (the settings tools) are grant-checked writes. */
+export const isLocalCore = (tool: string): boolean => isName(tool) || isTaskTool(tool);
 
 const DESCRIPTIONS: Record<Name, { text: string; access: "read" | "write"; fenced: boolean }> = {
-  task_create: { access: "write", fenced: false, text: "Create a task for an agent (by key, yourself included) or the owner, with a clear title and what done looks like. `markers` (such as source:<conversation>) let a later run find it with task_search." },
-  task_comment: { access: "write", fenced: false, text: "Comment on a task (by number; this task when omitted). The task's agent reads it as new input." },
+  task_create: { access: "write", fenced: false, text: "Create a task for an agent (by key, yourself included) or the owner, with a clear title and what done looks like. `markers` (such as source:<conversation>) let a later run find it with task_search. `priority` (none, low, medium, high, urgent) only when it is known; left out, the task has none." },
+  task_comment: { access: "write", fenced: false, text: "Comment on a task (by number; this task when omitted): its agent reads it as new input. The answer says when it starts no work there (only the task's asker, the owner or a fleet overseer start work). task_get reads a task's comments." },
   report: { access: "write", fenced: false, text: "Report on the task this one is part of (its parent), without waking anyone: how a reminder, check or follow-up delivers its note." },
-  team: { access: "read", fenced: false, text: "The enabled agents, by key and name." },
-  notify: { access: "write", fenced: false, text: "Tell the owner directly: `alert` for something that needs them now, `info` otherwise." },
-  task_assign: { access: "write", fenced: false, text: "Reassign this task, or a task under it, to another agent by key." },
-  ask: { access: "write", fenced: false, text: "Ask whoever decides this task a question, and wait for the answer." },
-  task_list: { access: "read", fenced: true, text: "Open tasks: `mine` for those assigned to you, `due` for your own reminders and checks still to come." },
-  task_get: { access: "read", fenced: true, text: "A task by number: its title, status, body and latest comments." },
-  task_search: { access: "read", fenced: true, text: "Open tasks carrying a marker (such as source:<conversation>), whoever filed them." },
-  task_close: { access: "write", fenced: false, text: "Close a task (by number) as done or cancelled, with an optional note. Without a task it closes this one when your run ends; in a standing chat, your reply ends the turn instead." },
-  remind_at: { access: "write", fenced: false, text: "Set a reminder: at the given UTC instant a run of yours posts the note on this task. The chat stays free meanwhile." },
+  team: { access: "read", fenced: true, text: "The enabled agents, by key and name, each with what it does (as its module describes it)." },
+  notify: {
+    access: "write",
+    fenced: false,
+    text: "Tell the owner directly, on the first of their channels that delivers it. `kind`: `decision` needs their call, `alert` something wrong now, `report` one they scheduled (these go at once); `done` a finished result and `info` news wait for their 9:00 digest. The same words about the same task within 10 minutes go once (`dedupe_key` names that sameness yourself, on the same task). At most 5 notices about one task go until the owner writes there (a decision always goes): batch the rest into one. `questions`: up to 5 options for a decision, the recommended one first.",
+  },
+  notify_recent: { access: "read", fenced: true, text: "What the owner was told in the last 14 days, from any agent or task, and what waits in their next digest: each notice's time, kind, text, task and state, newest first. A long history comes in pages: pass `more_before` back as `before`." },
+  task_assign: { access: "write", fenced: false, text: "Reassign this task, or a task under it, to another agent by key. The fleet's settler may move any open agent task." },
+  ask: { access: "write", fenced: false, text: "Ask whoever decides this task a question, and wait for the answer. Offer `questions` with options (recommended first) when the answer is a choice: the owner taps one." },
+  task_list: { access: "read", fenced: true, text: "Open tasks, newest first: `mine` for those assigned to you, `due` for your own reminders and checks still to come, `label` for those carrying a label. `done_since` (a UTC instant) lists the tasks done since then instead." },
+  task_get: { access: "read", fenced: true, text: "A task by number (this task when omitted): its title, status, the task it is part of, its body and latest comments, each with its id and who wrote it." },
+  task_search: { access: "read", fenced: true, text: "Open tasks carrying a marker (such as source:<conversation>), whoever filed them; `closed: true` includes done and cancelled ones." },
+  task_attachment: { access: "read", fenced: true, text: "A task's attached files by task number: without `file` the list (name, type, size); with a file's name or id its text, when the file is text. A long list or text comes in pages: pass the `from` the last page names." },
+  task_close: { access: "write", fenced: false, text: "Close a task as done or cancelled, with an optional note: one call, the note in it. `task` closes that numbered task (only when closing it is the job); leave `task` out to close the task you are working on, which closes when your run ends. In a standing chat, your reply ends the turn instead." },
+  remind_at: { access: "write", fenced: false, text: "Set a reminder: at the given UTC instant you run again on this task, with the note as your input. The chat stays free meanwhile." },
   memory_note: { access: "write", fenced: false, text: "Remember one fact or lesson as a plain statement (at most 500 characters), with its source (a task id or an https link)." },
   memory_forget: { access: "write", fenced: false, text: "Forget every remembered fact containing this text, for good." },
   skill_read: { access: "read", fenced: false, text: "Load one of your skills by id (or one of its references) and follow it." },
-  advisor_ask: { access: "read", fenced: false, text: "Ask a stronger model for advice on a hard call (at most 5 per run): the question, and the context it needs." },
+  advisor_ask: { access: "read", fenced: false, text: "Ask a stronger model for advice on a hard call: the question, and the context it needs." },
   fanout_map: { access: "read", fenced: false, text: "Run one instruction over up to 25 items in parallel on a fast model with no tools; each item's answer comes back in order." },
+  owner_profile: { access: "read", fenced: false, text: "The owner's profile: how they work and their standing decisions (its \"Owner decisions\" lines). Look here before asking anyone." },
+  fleet_status: {
+    access: "read",
+    fenced: true,
+    text: "The fleet's open problems, each a list of at most 20 (oldest first, `more` when cut): agent tasks nobody is moving, work owed that has not started, children waiting on an agent's answer (with that agent's task), the owner's tasks untouched 48 hours (by number; `owner_after` a number pages on), agents and routines whose last 3 runs failed, routines whose schedule is overdue, paused routines (each with its schedule id and the revision of its `paused` field, for change_settings), connected sources that failed 3 passes in a row or need a resync, scopes whose last two finished passes read fewer records than the source held (`incomplete_sources`: counts, the last finished pass and the newest pass's own words, as data), and modules that report their own work failing (`degraded_modules`, their words as data). The fleet's settler may pass `agent` (a key) for that agent's handbook, skills, grants, latest 20 runs and memory, to review it.",
+  },
 };
 
-function schemaOf(n: Name): Record<string, unknown> {
-  const { $schema: _drop, ...rest } = z.toJSONSchema(Schemas[n]);
+function schemaOf(n: Name | keyof typeof TASK_SCHEMAS): Record<string, unknown> {
+  const { $schema: _drop, ...rest } = z.toJSONSchema(isName(n) ? Schemas[n] : TASK_SCHEMAS[n]);
   return rest;
 }
+const describe = (n: string) => (isName(n) ? DESCRIPTIONS[n] : isTaskTool(n) ? TASK_DESCRIPTIONS[n] : undefined);
+const localNames = (): string[] => [...Object.keys(Schemas), ...Object.keys(TASK_SCHEMAS)];
 
-/** The core tools as offered: every run has them, except what a recipe scope leaves out. */
+/** Every local core tool's view; the context offers the granted ones only where granted (and the settler's to the settler). */
 export function coreTools(): ToolView[] {
-  return Object.keys(Schemas).filter(isName).map((n) => toolView("core", n, { description: DESCRIPTIONS[n].text, parameters: schemaOf(n), access: DESCRIPTIONS[n].access, fenced: DESCRIPTIONS[n].fenced }));
+  return localNames().flatMap((n) => {
+    const d = describe(n);
+    return d && (isName(n) || isTaskTool(n)) ? [toolView("core", n, { description: d.text, parameters: schemaOf(n), access: d.access, fenced: d.fenced })] : [];
+  });
 }
+/** The local core tools every run of an agent is offered (before a recipe scope), by name. */
+export const offeredCore = (settler: boolean): string[] => localNames().filter((n) => !GRANTED_TOOLS.has(n) || (settler && SETTLER_TOOLS.has(n)));
 
-const error = (code: string, why: string): CoreResult => ({ text: `error: ${code}: ${why}`, error: true });
-const ok = (text: string): CoreResult => ({ text });
-
-const TaskRef = z.object({ id: TaskId, number: z.coerce.number(), status: z.string(), parent_id: TaskId.nullable() });
-async function taskByNumber(tx: Tx, ws: string, n: number) {
-  const { rows } = await tx.query("select id, number, status, parent_id from core.tasks where workspace_id = $1 and number = $2", [ws, n]);
-  return rows[0] ? TaskRef.parse(rows[0]) : undefined;
+/** Writes the granted local core tools' rows (idempotent, at each start), so a module grants them like any connection's tools. */
+export async function installLocalTools(tx: Tx): Promise<void> {
+  for (const n of GRANTED_TOOLS) {
+    const d = describe(n);
+    if (!d || !(isName(n) || isTaskTool(n))) throw new Error(`granted core tool ${n} has no definition`);
+    await tx.query(
+      `insert into core.tools (workspace_id, connection, tool, access, needs_owner, description, input_schema, fenced, review)
+       select w.id, 'core', $1, $2, false, $3, $4, $5, 'none' from core.workspaces w
+       on conflict (workspace_id, connection, tool) do update set access = excluded.access, description = excluded.description, input_schema = excluded.input_schema, fenced = excluded.fenced, review = 'none'`,
+      [n, d.access, d.text, JSON.stringify(schemaOf(n)), d.fenced],
+    );
+  }
 }
-export const refOf = (a: AttemptCtx): AttemptRef => ({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, fence: a.fence, authority: a.authority });
-// Thrown inside a local step when the attempt lost its task: the run ends as superseded, and nothing acts.
-const stale = () => new PolicyRefused("stale_authority", "this attempt no longer holds the task");
 
 /**
  * The policy's stamp and release for one paid call. A storage failure there is the core's, not the provider's: it is
@@ -147,7 +170,7 @@ export function billingPorts(store: Store, ws: WorkspaceId) {
 
 const standingTask = async (store: Store, ws: string, id: TaskId) =>
   ((
-    await store.tx((tx) => tx.query("select 1 from core.agents where workspace_id = $1 and chat_task = $2 union all select 1 from core.subscriptions where workspace_id = $1 and task_id = $2", [ws, id]))
+    await store.tx((tx) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and chat_agent is not null union all select 1 from core.subscriptions where workspace_id = $1 and task_id = $2", [ws, id]))
   ).rowCount ?? 0) > 0;
 const numberOf = async (store: Store, ws: string, id: TaskId) =>
   z.coerce.number().parse((await store.tx((tx) => tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ws, id]))).rows[0]?.number);
@@ -179,15 +202,47 @@ export async function sideCall(e: Pick<ToolEnv, "a" | "store" | "models" | "bill
   return z.union([z.object({ text: z.string() }), z.object({ failed: z.string() })]).parse(out);
 }
 
+const agentTask = async (store: Store, ws: string, task: TaskId) =>
+  ((await store.tx((tx) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id is not null", [ws, task]))).rowCount ?? 0) > 0;
+// A fleet read stays whole JSON inside one tool reply: the longest list gives up its last rows (marked `more`) until it fits.
+const FLEET_REPLY_MAX = 14_000;
+function fitted(v: unknown): string {
+  let text = JSON.stringify(v);
+  const lists = z.record(z.string(), z.object({ items: z.array(z.unknown()), more: z.boolean() })).safeParse(v);
+  if (!lists.success) return text;
+  const out = lists.data;
+  while (text.length > FLEET_REPLY_MAX) {
+    const longest = Object.values(out).reduce((a, b) => (b.items.length > a.items.length ? b : a));
+    if (!longest.items.length) break;
+    longest.items.pop();
+    longest.more = true;
+    text = JSON.stringify(out);
+  }
+  return text;
+}
+
+const isSettler = async (store: Store, ws: string, agent: AgentId) =>
+  ((await store.tx((tx) => tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and settler and enabled", [ws, agent]))).rowCount ?? 0) > 0;
+
 async function agentByKey(store: Store, ws: string, key: string) {
   const { rows } = await store.tx((tx) => tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled", [ws, key]));
   return rows[0] ? AgentId.parse(rows[0].id) : undefined;
 }
 
 export async function runCore(e: ToolEnv, name: string, tool: string, raw: unknown): Promise<CoreResult> {
-  if (!isName(tool)) return error("unknown_tool", `no core tool ${tool}`);
   const { a, store } = e;
   const ws = a.ws;
+  if (GRANTED_TOOLS.has(tool)) {
+    const may = await store.tx((tx) =>
+      tx.query(
+        "select 1 from core.grants where workspace_id = $1 and agent_id = $2 and connection = 'core' and tool = $3 union all select 1 from core.agents where workspace_id = $1 and id = $2 and settler and enabled and $4",
+        [ws, a.agent, tool, SETTLER_TOOLS.has(tool)],
+      ),
+    );
+    if (!may.rowCount) return error("not_granted", `${tool} is not one of your tools`);
+  }
+  if (isTaskTool(tool)) return runTaskTool(e, name, tool, raw);
+  if (!isName(tool)) return error("unknown_tool", `no core tool ${tool}`);
   const read = <T>(fn: (tx: Tx) => Promise<T>) => a.step(name, () => store.tx(fn));
   switch (tool) {
     case "task_create": {
@@ -202,7 +257,7 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
         if (!id) return error("unknown_agent", `no enabled agent with key ${p.assignee.agent.slice(0, 60)}; core__team lists them`);
         assignee = { agent: id };
       }
-      const id = await a.createTask(name, { title: p.title, ...(p.body ? { body: p.body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers ? { markers: p.markers } : {}) });
+      const id = await a.createTask(name, { title: p.title, needsRequest: true, ...(p.body ? { body: p.body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers ? { markers: p.markers } : {}), ...(p.priority ? { priority: p.priority } : {}) });
       e.counters.created++;
       const n = await numberOf(store, ws, id);
       // Work filed from the chat gets a check of its own half an hour later; owner messages never run it early.
@@ -213,8 +268,8 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
       const p = Schemas.task_comment.parse(raw);
       const on = p.task === undefined ? a.task : (await store.tx((tx) => taskByNumber(tx, ws, p.task ?? 0)))?.id;
       if (!on) return error("unknown_task", `no task #${p.task}`);
-      await a.comment(name, p.body, on);
-      return ok("commented");
+      const starts = await a.comment(name, p.body, on);
+      return ok(starts ? "commented" : "commented, but it starts no work there: only that task's asker, the owner or a fleet overseer do. Ask them to pass it on if it should change the work.");
     }
     case "report": {
       const p = Schemas.report.parse(raw);
@@ -224,24 +279,47 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
       return ok("reported");
     }
     case "team": {
-      const rows = await read(async (tx) => (await tx.query("select key, name from core.agents where workspace_id = $1 and enabled order by key", [ws])).rows);
-      return ok(z.array(z.object({ key: z.string(), name: z.string() })).parse(rows).map((r) => `- ${r.key}: ${r.name}`).join("\n") || "No agents.");
+      const rows = await read(async (tx) => (await tx.query("select key, name, description from core.agents where workspace_id = $1 and enabled order by key", [ws])).rows);
+      return ok(z.array(z.object({ key: z.string(), name: z.string(), description: z.string() })).parse(rows).map((r) => `- ${r.key}: ${r.name}${r.description ? ` (${r.description})` : ""}`).join("\n") || "No agents.");
     }
     case "notify": {
       const p = Schemas.notify.parse(raw);
-      await a.step(name, () =>
+      // The brake is checked inside the step, so a replay of a notice already recorded is not counted against itself.
+      const held = await a.step(name, () =>
         store.tx(async (tx) => {
           if (!(await holds(tx, refOf(a)))) throw stale();
-          await append(tx, ws, { source: "core", sourceId: a.effectKey(name), kind: "notice.owner", actor: { kind: "agent", agent: a.agent, attempt: a.attempt }, taskId: a.task, body: { kind: p.kind, text: p.text } });
-          return true;
+          const limit = await notifyBrake(tx, ws, { agent: a.agent, task: a.task, kind: p.kind, now: e.now(), timezone: e.facts().timezone, key: { source: "core", id: a.effectKey(name) } });
+          if (limit) return limit;
+          await recordNotice(tx, ws, { source: "core", key: a.effectKey(name), actor: { kind: "agent", agent: a.agent, attempt: a.attempt }, task: a.task, notice: p });
+          return null;
         }),
       );
-      return ok("the owner was told");
+      if (held) return error("notify_limit", held);
+      return ok(p.kind === "done" || p.kind === "info" ? "queued for the owner's next digest" : "queued for the owner's channels");
+    }
+    case "notify_recent": {
+      const p = Schemas.notify_recent.parse(raw);
+      const all = await read((tx) => recentNotices(tx, ws, e.now(), RECENT_PAGE, p.before));
+      // Whole notices up to a reply that stays readable (one notice's text is cut to fit on its own); the rest is the next page.
+      const page: { cursor: string; notice: (typeof all)[number]["notice"] }[] = [];
+      let size = 200;
+      for (const r of all) {
+        let n = r.notice;
+        while (JSON.stringify(n).length > RECENT_ENTRY_CHARS) n = { ...n, text: `${n.text.slice(0, Math.floor(n.text.length / 2))}…` };
+        size += JSON.stringify(n).length + 1;
+        if (page.length && size > RECENT_PAGE_CHARS) break;
+        page.push({ cursor: r.cursor, notice: n });
+      }
+      const last = page.at(-1);
+      const more = last && (page.length < all.length || all.length === RECENT_PAGE);
+      return ok(JSON.stringify({ notices: page.map((x) => x.notice), ...(more ? { more_before: last.cursor } : {}) }));
     }
     case "task_assign": {
       const p = Schemas.task_assign.parse(raw);
       const t = await store.tx((tx) => taskByNumber(tx, ws, p.task));
-      if (!t || (t.id !== a.task && t.parent_id !== a.task)) return error("not_yours", "you can reassign only this task or a task under it");
+      // The settler settles stuck work with its delegator's authority: it may move any open task, not only its own.
+      const settles = t && t.id !== a.task && t.parent_id !== a.task && t.status !== "done" && t.status !== "cancelled" && (await isSettler(store, ws, a.agent)) && (await agentTask(store, ws, t.id));
+      if (!t || (t.id !== a.task && t.parent_id !== a.task && !settles)) return error("not_yours", "you can reassign only this task or a task under it");
       // A chat or a feed belongs to its agent: hand the work over as a task under it instead.
       if (await standingTask(store, ws, t.id)) return error("standing_task", "a chat or a feed stays with its agent; create a task for the other agent instead");
       const to = await agentByKey(store, ws, p.to);
@@ -251,7 +329,9 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
     }
     case "ask": {
       const p = Schemas.ask.parse(raw);
-      const r = await a.ask(name, p.question);
+      // The choices ride on the question as the Board's form marker, kept to one line and unable to close the comment early.
+      const form = p.questions ? `\n<!-- aidenhq-questions:${JSON.stringify(p.questions).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->` : "";
+      const r = await a.ask(name, `${p.question}${form}`);
       return ok(r === "expired" ? "No answer came before the question expired." : `The answer:\n${fence(r.reply, "answer")}`);
     }
     case "task_list": {
@@ -259,13 +339,15 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
       const rows = await read(async (tx) => {
         const due = p.due === true;
         const { rows } = await tx.query(
-          `select t.number, t.title, t.status, pe.due_at from core.tasks t
+          `select t.number, t.title, t.status, least(case when pe.due_at > $5 and pe.revision > pe.acked then pe.due_at end, k.due_at) as due_at from core.tasks t
            left join core.pending pe on pe.workspace_id = t.workspace_id and pe.task_id = t.id and pe.agent_id = t.assignee_agent_id
-           where t.workspace_id = $1 and t.status not in ('done', 'cancelled')
+           left join lateral (select min(due_at) as due_at from core.wakes k where k.workspace_id = t.workspace_id and k.task_id = t.id and k.agent_id = $3 and k.agent_id = t.assignee_agent_id and k.due_at > $5) k on true
+           where t.workspace_id = $1 and (case when $7::timestamptz is null then t.status not in ('done', 'cancelled') else t.status = 'done' and exists (select 1 from events.log l where l.workspace_id = t.workspace_id and l.task_id = t.id and l.kind = 'task.done' and l.at >= $7) end)
              and ($2::boolean is not true or t.assignee_agent_id = $3)
-             and ($4::boolean is not true or (t.assignee_agent_id = $3 and pe.due_at > $5 and pe.revision > pe.acked))
+             and ($4::boolean is not true or (t.assignee_agent_id = $3 and ((pe.due_at > $5 and pe.revision > pe.acked) or k.due_at is not null)))
+             and ($6::text is null or $6 = any(t.labels))
            order by t.number desc limit ${LIST_MAX}`,
-          [ws, p.mine === true || due, a.agent, due, e.now()],
+          [ws, p.mine === true || due, a.agent, due, e.now(), p.label ?? null, p.done_since ?? null],
         );
         return rows.map((r) => ({ number: Number(r.number), title: String(r.title), status: String(r.status), due: r.due_at instanceof Date ? r.due_at.toISOString() : null }));
       });
@@ -274,10 +356,35 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
     case "task_get": {
       const p = Schemas.task_get.parse(raw);
       const out = await read(async (tx) => {
-        const { rows } = await tx.query("select id, number, title, body, status from core.tasks where workspace_id = $1 and number = $2", [ws, p.task]);
+        const { rows } = await tx.query(
+          `select t.id, t.number, t.title, t.body, t.status, t.assignee_agent_id::text as assignee, p.number as parent, s.id as schedule, s.cron, s.tz, s.paused,
+             (select string_agg(split_part(r.subject_key, ':', 3) || ' ' || r.rev, ', ' order by r.subject_key) from core.subject_revs r
+              where r.workspace_id = t.workspace_id and r.subject_key like 'schedule:' || lower(s.id::text) || ':%') as revs
+           from core.tasks t left join core.tasks p on p.workspace_id = t.workspace_id and p.id = t.parent_id
+           left join core.schedules s on s.workspace_id = t.workspace_id and s.id = t.schedule_id
+           where t.workspace_id = $1 and (($2::bigint is null and t.id = $3) or t.number = $2)`,
+          [ws, p.task ?? null, a.task],
+        );
         if (!rows[0]) return null;
-        const c = await tx.query("select body from core.comments where workspace_id = $1 and task_id = $2 order by at desc, id desc limit 10", [ws, rows[0].id]);
-        return { head: `#${rows[0].number} [${rows[0].status}] ${rows[0].title}`, body: cap(stripHidden(String(rows[0].body)), 6_000), comments: c.rows.map((r) => cap(stripHidden(String(r.body)), 1_000)).reverse() };
+        const c = await tx.query(
+          `select c.id, c.author, c.authority, c.body, g.key as agent from core.comments c left join core.agents g on g.workspace_id = c.workspace_id and g.id::text = c.author->>'agent'
+           where c.workspace_id = $1 and c.task_id = $2 order by c.at desc, c.id desc limit 10`,
+          [ws, rows[0].id],
+        );
+        // Who wrote each comment, as the core knows it: the task's assignee, another agent by key, the owner, or the source it came from.
+        const who = (r: Record<string, unknown>) => {
+          const author = z.object({ kind: z.string(), agent: z.string().optional(), connection: z.string().optional() }).parse(r.author);
+          if (author.kind === "agent") return author.agent === rows[0]?.assignee ? "the assignee" : `agent ${String(r.agent ?? "unknown")}`;
+          return r.authority === "owner" && (author.kind === "user" || author.kind === "connector") ? "the owner" : author.kind === "connector" ? `via ${author.connection ?? "?"}` : author.kind;
+        };
+        return {
+          head: `#${rows[0].number} [${rows[0].status}] ${rows[0].title}${rows[0].parent ? ` (part of #${Number(rows[0].parent)})` : ""}${
+            // What a change to its repeat through change_settings names: the schedule, its fields and their revisions (0 when never changed).
+            rows[0].schedule ? `\nRepeats on schedule ${String(rows[0].schedule)}: cron ${String(rows[0].cron)}, tz ${String(rows[0].tz)}, paused ${String(rows[0].paused)}; revisions: ${String(rows[0].revs ?? "none changed yet")}` : ""
+          }`,
+          body: cap(stripHidden(String(rows[0].body)), 6_000),
+          comments: c.rows.map((r) => `[${String(r.id)}] by ${who(r)}:\n${cap(stripHidden(String(r.body)), 1_000)}`).reverse(),
+        };
       });
       const t = z.object({ head: z.string(), body: z.string(), comments: z.array(z.string()) }).nullable().parse(out);
       if (!t) return error("unknown_task", `no task #${p.task}`);
@@ -289,12 +396,57 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
         (
           await tx.query(
             `select t.number, t.title, t.status from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
-             where m.workspace_id = $1 and m.marker = $2 and t.status not in ('done', 'cancelled') order by t.number limit ${LIST_MAX}`,
-            [ws, p.marker],
+             where m.workspace_id = $1 and m.marker = $2 and ($3::boolean or t.status not in ('done', 'cancelled'))
+             order by t.status in ('done', 'cancelled'), case when t.status in ('done', 'cancelled') then -t.number else t.number end limit ${LIST_MAX}`,
+            [ws, p.marker, p.closed === true],
           )
         ).rows.map((r) => `#${Number(r.number)} [${String(r.status)}] ${String(r.title)}`),
       );
-      return ok(z.array(z.string()).parse(rows).join("\n") || "No open task carries that marker.");
+      return ok(z.array(z.string()).parse(rows).join("\n") || (p.closed ? "No task carries that marker." : "No open task carries that marker."));
+    }
+    case "task_attachment": {
+      const p = Schemas.task_attachment.parse(raw);
+      const from = p.from ?? 0;
+      const out = await read(async (tx) => {
+        const t = await taskByNumber(tx, ws, p.task);
+        if (!t) return null;
+        const { rows } = await tx.query("select id, name, mime, octet_length(bytes) as size from core.attachments where workspace_id = $1 and task_id = $2 order by name, id", [ws, t.id]);
+        const files = z.array(z.object({ id: z.string(), name: z.string(), mime: z.string(), size: z.coerce.number() })).parse(rows);
+        if (p.file === undefined) return { files };
+        const hits = files.filter((f) => f.id === p.file || f.name === p.file);
+        const one = hits[0];
+        if (hits.length !== 1 || !one) return { files, unclear: hits.length };
+        if (!TEXT_MIME.test(one.mime)) return { files, binary: true };
+        const bytes = await tx.query("select bytes from core.attachments where workspace_id = $1 and id = $2", [ws, one.id]);
+        const text = stripHidden(Buffer.from(z.instanceof(Uint8Array).parse(bytes.rows[0]?.bytes)).toString("utf8"));
+        // Only the page is journaled with the step; a NUL (a UTF-16 file read as UTF-8) is no text Postgres can keep.
+        if (text.includes("\u0000")) return { files, binary: true };
+        const start = from > 0 && /[\uDC00-\uDFFF]/.test(text.charAt(from)) && /[\uD800-\uDBFF]/.test(text.charAt(from - 1)) ? -1 : from;
+        const body = start < 0 ? "" : head(text.slice(start), ATTACHMENT_PAGE);
+        return { files, page: { start, body, more: start >= 0 && start + body.length < text.length } };
+      });
+      const r = z.object({ files: z.array(z.object({ id: z.string(), name: z.string(), mime: z.string(), size: z.number() })), unclear: z.number().optional(), binary: z.boolean().optional(), page: z.object({ start: z.number(), body: z.string(), more: z.boolean() }).optional() }).nullable().parse(out);
+      if (!r) return error("unknown_task", `no task #${p.task}`);
+      if (p.file === undefined) {
+        // Whole entries up to the reply budget (names are the uploader's and may be long), at least one.
+        const lines: string[] = [];
+        let size = 0;
+        for (const f of r.files.slice(from, from + LIST_MAX)) {
+          const line = `- ${f.name} (${f.mime}, ${f.size} bytes, id ${f.id})`;
+          if (lines.length && size + line.length > ATTACHMENT_PAGE) break;
+          lines.push(line);
+          size += line.length + 1;
+        }
+        const next = from + lines.length;
+        return ok(`${lines.join("\n") || "No attachments."}${next < r.files.length ? `\n…more: call again with from=${next}` : ""}`);
+      }
+      // The reply names no attachment: its name and type are the uploader's words, which only the fenced list carries.
+      if (r.unclear !== undefined) return error("unknown_file", r.unclear === 0 ? "the task has no attachment by that name or id; call without file for the list" : "several attachments carry that name; use an id from the list");
+      if (r.binary) return error("not_text", "that attachment is not text, so it cannot be read here");
+      const pg = r.page;
+      if (!pg) return error("not_text", "that attachment is not text, so it cannot be read here");
+      if (pg.start < 0) return error("bad_offset", "from falls inside a character: use the from the last page named");
+      return ok(`${pg.body}${pg.more ? `\n…more: call again with from=${pg.start + pg.body.length}` : ""}`);
     }
     case "task_close": {
       const p = Schemas.task_close.parse(raw);
@@ -315,8 +467,8 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
     }
     case "remind_at": {
       const p = Schemas.remind_at.parse(raw);
-      const id = await a.remind(name, { due: new Date(p.at), note: p.note });
-      return ok(`reminder set for ${new Date(p.at).toISOString()} (task #${await numberOf(store, ws, id)})`);
+      await a.wake(name, { due: new Date(p.at), note: p.note });
+      return ok(`reminder set for ${new Date(p.at).toISOString()}: you run again on this task then, with the note`);
     }
     case "memory_note": {
       const p = Schemas.memory_note.parse(raw);
@@ -347,10 +499,28 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
     }
     case "advisor_ask": {
       const p = Schemas.advisor_ask.parse(raw);
-      if (e.counters.advice >= ADVICE_MAX) return error("advisor_limit", `at most ${ADVICE_MAX} advisor questions per run`);
-      e.counters.advice++;
       const r = await sideCall(e, `${name}:advice`, "advisor", e.prompts.advisor.text, `${p.question}${p.context ? `\n\n${fence(p.context, "context")}` : ""}`);
       return "failed" in r ? error("advisor_failed", r.failed) : ok(cap(r.text, ADVICE_MAX_CHARS));
+    }
+    case "owner_profile": {
+      const text = await read(async (tx) => z.string().catch("").parse((await tx.query("select value from core.settings where workspace_id = $1 and key = 'owner_profile'", [ws])).rows[0]?.value));
+      return ok(text.trim() || "The owner has recorded no profile or decisions yet.");
+    }
+    case "fleet_status": {
+      const p = Schemas.fleet_status.parse(raw);
+      // One transaction: the attempt still holds its task and its agent is still the settler when the read is taken, and a
+      // replay returns the journaled answer of that same check.
+      const out = await read(async (tx) => {
+        if (!(await holds(tx, refOf(a)))) throw stale();
+        if (p.agent === undefined) return { status: await fleetStatus(tx, ws, e.now(), p.owner_after) };
+        const settler = await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and settler and enabled", [ws, a.agent]);
+        if (!settler.rowCount) return { refused: true };
+        return { agent: (await agentReview(tx, ws, p.agent, (id) => memoryView(tx, ws, AgentId.parse(id)))) ?? null };
+      });
+      const r = z.object({ refused: z.literal(true).optional(), status: z.unknown().optional(), agent: z.unknown().optional() }).parse(out);
+      if (r.refused) return error("not_the_settler", "only the fleet's settler reviews one agent");
+      if (p.agent !== undefined && r.agent === null) return error("unknown_agent", `no agent with key ${p.agent.slice(0, 60)}; core__team lists them`);
+      return ok(fitted(p.agent === undefined ? r.status : r.agent));
     }
     case "fanout_map": {
       const p = Schemas.fanout_map.parse(raw);

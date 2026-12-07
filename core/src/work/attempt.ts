@@ -1,16 +1,19 @@
 import { z } from "zod";
-import { effectKey, handler, isEngineControl, type Handler, type StepCtx } from "../engine/index.ts";
-import { AgentId, AttemptId, Authority, Input, TaskId, type Actor, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
+import { effectKey, handler, isEngineControl, waitName, type Handler, type StepCtx } from "../engine/index.ts";
+import { Actor, AgentId, AttemptId, Authority, Input, TaskId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import { admit, holds, lowest, PolicyRefused, type ModelAttempt, type ModelStep } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
+import { plan, type Priority } from "./board.ts";
 import type { ToolAttempt, ToolStep } from "../writes/index.ts";
-import { requesterOf, tellRequester } from "./requester.ts";
+import { requesterOf } from "./requester.ts";
+import { recordNotice } from "../events/index.ts";
 import {
   applyPending,
   applyTask,
   ATTEMPT_CONTRACT,
   AttemptInput,
   assign,
+  cancelRun,
   claimEffect,
   close,
   comment,
@@ -19,9 +22,12 @@ import {
   enqueue,
   lockQuestions,
   remind,
+  wake,
   notice,
   recordEffect,
   RequesterRow,
+  startsWork,
+  tellRequester,
   waitOn,
   type NewTask,
   type W,
@@ -45,15 +51,23 @@ export type AttemptCtx = {
   heartbeat: StepCtx["heartbeat"];
   model: ModelStep;
   tool: ToolStep;
-  comment(name: string, body: string, on?: TaskId): Promise<void>;
+  /** Answers whether the comment starts work there: an agent that is neither the task's asker nor an overseer starts nothing (it is told whom to ask). */
+  comment(name: string, body: string, on?: TaskId): Promise<boolean>;
   // A keyed agent line that wakes no one, outside the journal: it may run while a step is in flight.
   notice(name: string, body: string, on?: TaskId): Promise<void>;
   // Closes another task (its own closes through the body's `close`, at finish).
   close(name: string, task: TaskId, status: "done" | "cancelled"): Promise<void>;
-  createTask(name: string, b: Omit<NewTask, "parent">): Promise<TaskId>;
+  // `priority`: set in the same transaction through the Board's own `plan`, so the task never shows without it.
+  createTask(name: string, b: Omit<NewTask, "parent"> & { priority?: Priority }): Promise<TaskId>;
   // A self-task under `on` (default this task), due at `due`, that reports the note there and closes itself.
-  remind(name: string, b: { due: Date; note: string; body?: string; on?: TaskId; check?: TaskId }): Promise<TaskId>;
+  remind(name: string, b: { due: Date; note: string; body: string; on?: TaskId; check: TaskId }): Promise<TaskId>;
+  // A timed wake of this task: at `due` its agent runs again on it with the note as input.
+  wake(name: string, b: { due: Date; note: string }): Promise<void>;
   assign(name: string, task: TaskId, to: AgentId): Promise<void>;
+  // One journaled local action in a transaction that still holds this attempt's task: a replay returns its first result.
+  // `by` is who acts and with what authority, and `effect` the step's own effect key, for an op that claims one.
+  // The answer comes back as the journal holds it (unknown): the caller parses it.
+  act(name: string, fn: (w: W, by: { actor: Actor; authority: Authority; effect: { key: string; item: string } }) => Promise<unknown>): Promise<unknown>;
   ask(name: string, question: string): Promise<{ reply: string } | "expired">;
   sleepUntil(name: string, at: Date): Promise<void>;
   // The work item's wait-name prefix: a wait `<origKey>:<kind>:<key>` is found by every retry and successor of the item.
@@ -84,6 +98,9 @@ const EXPIRED = { expired: true };
 const Expired = z.object({ expired: z.literal(true) }).strict();
 const SNAPSHOT = `select n.sender, n.authority, n.body, wi.to_rev from core.work_items wi
   join core.inputs n on n.workspace_id = wi.workspace_id and n.agent_id = wi.agent_id and n.task_id = wi.task_id and n.revision > wi.from_rev and n.revision <= wi.to_rev`;
+
+// The number people and the core tools name a task by: a question or failure input carries it beside the id.
+const numberOf = async (w: W, task: TaskId): Promise<number> => Number((await w.tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]?.number);
 
 // Every transaction that touches an attempt locks its task first, the order assign and close use, so they never deadlock.
 const lockTask = (tx: Tx, ref: { ws: string; task: string }) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [ref.ws, ref.task]);
@@ -121,8 +138,8 @@ export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed
   await emit(w, `attempt.${state}`, { actor, task: ref.task, body: { why }, sourceId: `attempt.${state}:${ref.attempt}:${ref.fence}` });
   if (before.rows[0]?.live_run === ref.attempt) {
     const item = z.string().parse((await w.tx.query("select work_item from core.attempts where workspace_id = $1 and id = $2", [w.ws, ref.attempt])).rows[0]?.work_item);
-    const body = { kind: "child.failed", child: ref.task, why };
-    await tellRequester(w, ref.task, { key: `failed:${ref.attempt}`, item, title: "A delegated task failed", body, by: actor, authority: ref.authority, noticeDirectOwner: true });
+    const body = { kind: "child.failed", child: ref.task, number: await numberOf(w, ref.task), why };
+    await tellRequester(w, ref.task, { key: `failed:${ref.attempt}`, item, title: "A delegated task failed", body, notice: { kind: "alert", text: `A task failed: ${String(why).slice(0, 1000)}` }, by: actor, authority: ref.authority, noticeDirectOwner: true });
   }
   // A5/P4 runs only after the engine's last retry, so the failure reply is posted once per failed attempt.
   const reply = state === "failed" && w.failedReply ? await w.failedReply(w.tx, ref) : undefined;
@@ -132,6 +149,24 @@ export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed
     await comment(w, ref.task, { body: reply, by, effect: { key: effectKey(item, `failed:${ref.attempt}`), item } });
   }
   return outcome;
+}
+
+const Running = z.object({ agent_id: AgentId, task_id: TaskId, fence: z.number(), authority: Authority });
+/** The owner's Stop of one running attempt: it settles as a failed run, the way the scheduler settles an engine kill
+ * (A6, P4), so its item stays retryable; its engine run is cancelled with its pending cards and parked writes. False when
+ * it no longer runs. */
+export async function stopRun(w: W, attempt: string, by: Actor): Promise<boolean> {
+  const task = TaskId.safeParse((await w.tx.query("select task_id from core.attempts where workspace_id = $1 and id = $2", [w.ws, attempt])).rows[0]?.task_id);
+  if (!task.success) return false;
+  // Under the task's lock the attempt's state and fence hold still: what is read here is what `end` transitions.
+  await lockTask(w.tx, { ws: w.ws, task: task.data });
+  const { rows } = await w.tx.query("select agent_id, task_id, fence, authority from core.attempts where workspace_id = $1 and id = $2 and state = 'running'", [w.ws, attempt]);
+  const r = Running.safeParse(rows[0]);
+  if (!r.success) return false;
+  const ref: AttemptRef = { ws: w.ws, agent: r.data.agent_id, task: r.data.task_id, attempt: AttemptId.parse(attempt), fence: r.data.fence, authority: r.data.authority };
+  await end(w, ref, { state: "failed", why: "stopped by the owner", actor: by });
+  await cancelRun(w, attempt);
+  return true;
 }
 
 export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
@@ -207,6 +242,9 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
           ),
         );
         ref.authority = lowest([ref.authority, snap.authority]);
+        // In its own transaction: the event head is never taken after this attempt's row (`stop` takes them the other way).
+        const channel = askedOn(snap.inputs);
+        if (channel) await ctx.step("working", () => tx((w) => chatWorking(w, { agent: i.agent, task: i.task, attempt: ref.attempt }, channel)));
 
         const a: AttemptCtx = {
           ws: i.ws,
@@ -224,24 +262,53 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
           model: deps.model({ ref, item: i.item, step: ctx.step, effectKey: (name) => effectKey(i.item, name) }),
           tool: (name, call) =>
             deps.tool({ ...ref, item: i.item, runId: ctx.runId, origKey: ctx.origKey, agentName: entry.agentName, inputs: snap.inputs, step: ctx.step, waitFor: ctx.waitFor })(name, call),
-          comment: async (name, text, on) =>
-            void (await local(`comment:${name}`, (w) => comment(w, on ?? i.task, { body: text, by: actor, effect: key(`comment:${name}`) }))),
-          createTask: (name, b) =>
-            local(`createTask:${name}`, (w) => createTask(w, { ...b, parent: i.task, by: actor, authority: ref.authority, effect: key(`createTask:${name}`) })),
+          comment: (name, text, on) =>
+            local(`comment:${name}`, async (w) => {
+              const target = on ?? i.task;
+              await comment(w, target, { body: text, by: actor, effect: key(`comment:${name}`) });
+              return startsWork(w, target, i.agent);
+            }),
+          createTask: (name, { priority, ...b }) =>
+            local(`createTask:${name}`, async (w) => {
+              const id = await createTask(w, { ...b, parent: i.task, by: actor, authority: ref.authority, effect: key(`createTask:${name}`), route: true });
+              if (priority) {
+                const r = await plan(w, id, { priority }, actor);
+                if ("code" in r) throw new Error(`task ${id}: ${r.why}`);
+              }
+              return id;
+            }),
           remind: (name, b) =>
             local(`remind:${name}`, (w) =>
-              remind(w, { agent: i.agent, parent: b.on ?? i.task, due: b.due, note: b.note, ...(b.body ? { body: b.body } : {}), ...(b.check ? { check: b.check } : {}), by: actor, authority: ref.authority, key: effectKey(i.item, `remind:${name}`), item: i.item }),
+              remind(w, { agent: i.agent, parent: b.on ?? i.task, due: b.due, note: b.note, body: b.body, check: b.check, by: actor, authority: ref.authority, key: effectKey(i.item, `remind:${name}`), item: i.item }),
             ),
+          wake: (name, b) => local(`wake:${name}`, (w) => wake(w, { agent: i.agent, task: i.task, due: b.due, note: b.note, sender: actor, authority: ref.authority, key: effectKey(i.item, `wake:${name}`) })),
           assign: async (name, task, to) =>
             void (await local(`assign:${name}`, async (w) => {
               const k = key(`assign:${name}`);
-              const mine = await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and (id = $3 or parent_id = $3)", [w.ws, task, i.task]);
-              if (!mine.rowCount) throw new Error("an attempt reassigns only its own task or a task under it");
+              // The settler (the agent of the module providing fleet_ops) moves any open agent task (never one assigned to the owner): it settles stuck work.
+              const mine = await w.tx.query(
+                `select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and (t.id = $3 or t.parent_id = $3
+                   or (t.status not in ('done', 'cancelled') and t.assignee_agent_id is not null and exists (select 1 from core.agents a where a.workspace_id = t.workspace_id and a.id = $4 and a.settler and a.enabled)))
+                 for no key update of t`,
+                [w.ws, task, i.task, i.agent],
+              );
+              if (!mine.rowCount) throw new Error("an attempt reassigns only its own task or a task under it, unless it is the settler's");
               if ((await claimEffect(w, k.key, k.item, "assign")).fresh) {
-                await assign(w, task, { to: { agent: to }, by: actor, authority: ref.authority });
+                await assign(w, task, { to: { agent: to }, by: actor, authority: ref.authority, needsRequest: true });
                 await recordEffect(w, k.key, task);
               }
             })),
+          // The step's effect is claimed and its answer recorded in the transaction that acts, so a re-run after a commit the
+          // journal missed returns the first answer; the ops inside take a key of their own under it.
+          act: (name, fn) =>
+            local(`act:${name}`, async (w) => {
+              const k = key(`act:${name}`);
+              const claim = await claimEffect(w, k.key, k.item, "act");
+              if (!claim.fresh) return claim.result;
+              const out = await fn(w, { actor, authority: ref.authority, effect: { key: `${k.key}:op`, item: k.item } });
+              await recordEffect(w, k.key, "act", out);
+              return out;
+            }),
           async notice(name, text, on) {
             await tx(async (w) => {
               // A superseded attempt posts nothing.
@@ -262,7 +329,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
           ask: (name, question) => ask(name, question),
           origKey: ctx.origKey,
           async waitOn(name, o) {
-            const wait = `${ctx.origKey}:${o.kind}:${name}`;
+            const wait = waitName(ctx.origKey, o.kind, name);
             const stored = (w: W) => w.tx.query("select payload from core.wait_results where workspace_id = $1 and wait = $2", [w.ws, wait]).then((r) => r.rows[0]?.payload);
             await local(`wait:${o.kind}:${name}`, (w) =>
               w.tx.query("update core.attempts set waiting = $3 where workspace_id = $1 and id = $2", [w.ws, ref.attempt, JSON.stringify({ kind: o.kind, name: wait, expires_at: o.expiresAt })]),
@@ -293,7 +360,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
 
         // A2 then the reply wait; the answer lives in core.wait_results, so a retry or successor of the item finds it.
         const ask = async (name: string, question: string): Promise<{ reply: string } | "expired"> => {
-          const wait = `${ctx.origKey}:reply:${name}`;
+          const wait = waitName(ctx.origKey, "reply", name);
           const stored = (w: W) => w.tx.query("select payload from core.wait_results where workspace_id = $1 and wait = $2", [w.ws, wait]).then((r) => (r.rows[0] ? Result.parse(r.rows[0].payload) : undefined));
           const asked = Asked.parse(
             await ctx.step(`ask:${name}`, () =>
@@ -305,8 +372,8 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
                 let rec: z.infer<typeof AskRecord>;
                 if (claim.fresh) {
                   const asked = await comment(w, i.task, { body: question, by: actor });
-                  const body = { kind: "child.needs", child: i.task, question };
-                  const requester = await tellRequester(w, i.task, { key: wait, item: i.item, title: `Answer a question: ${question.slice(0, 80)}`, body, by: actor, authority: ref.authority, noticeDirectOwner: false });
+                  const body = { kind: "child.needs", child: i.task, number: await numberOf(w, i.task), question };
+                  const requester = await tellRequester(w, i.task, { key: wait, item: i.item, title: `Answer a question: ${question.slice(0, 80)}`, body, notice: { kind: "decision", text: question.slice(0, 4000) }, by: actor, authority: ref.authority, noticeDirectOwner: false });
                   rec = { requester, expiresAt: new Date(w.now().getTime() + replyExpiryMs).toISOString() };
                   await recordEffect(w, k.key, asked, rec);
                 } else rec = AskRecord.parse(claim.result);
@@ -352,7 +419,10 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
               [w.ws, ref.attempt, ref.fence, w.now()],
             );
             if (!done.rowCount) return (await superseded(w, ref)) ? { kind: "refused", code: "superseded", why: "a newer run owns this attempt" } : end(w, ref, { state: "refused", why: "stale_authority", actor });
-            if (out.reply) await comment(w, i.task, { body: out.reply, by: actor, effect: key("finish:reply") });
+            if (out.reply) {
+              await comment(w, i.task, { body: out.reply, by: actor, effect: key("finish:reply") });
+              await replyToChannel(w, { agent: i.agent, task: i.task, attempt: ref.attempt, origKey: ctx.origKey }, snap.inputs, out.reply, actor);
+            }
             const next = await applyPending(w, { agent: i.agent, task: i.task }, { kind: "finished", run: ref.attempt, now: w.now() });
             // The requesting agent hears the answer in this same transaction; a child ending NO_REPLY tells nobody.
             const requester = out.reply ? await requesterOf(w, i.task) : undefined;
@@ -414,3 +484,43 @@ const OwnerRow = z.object({
   task_id: TaskId.nullable(),
   holds: z.boolean().nullable(),
 });
+
+// A chat run answering the owner's word from a channel says it started (the kernel's `chat.working`, naming that
+// connection), so the notice queue shows the owner "typing…" there. Once per run.
+function askedOn(inputs: Input[]): string | undefined {
+  const asked = inputs.findLast((n) => n.authority === "owner" && ownerWord(n.sender))?.sender;
+  return asked?.kind === "connector" ? asked.connection : undefined;
+}
+
+async function chatWorking(w: W, r: { agent: AgentId; task: TaskId; attempt: string }, connection: string) {
+  const chat = await w.tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and chat_task = $3", [w.ws, r.agent, r.task]);
+  if (!chat.rowCount) return;
+  await emit(w, "chat.working", { task: r.task, body: { connection }, sourceId: `chat.working:${r.attempt}` });
+}
+
+const NOTICE_MAX = 4_000;
+// An agent's answer on its own chat goes back to the channel the owner asked on: when the owner's last word to this run
+// (an answer to its `ask`, else the last of the inputs it answers, frozen with its item so a retry answers the same) came in
+// through a channel (an attested connection), the answer is a `reply` notice to that connection's channel first, sent at
+// once. A chat the owner keeps on the Board stays there. One notice per run.
+const ownerWord = (a: Actor) => a.kind === "user" || (a.kind === "connector" && a.attestedOwner === true);
+async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: string; origKey: string }, inputs: Input[], reply: string, actor: Actor) {
+  const answered = await w.tx.query("select payload->'sender' as sender from core.wait_results where workspace_id = $1 and starts_with(wait, $2 || ':reply:') and payload ? 'sender' order by at desc limit 1", [w.ws, r.origKey]);
+  const answer = Actor.safeParse(answered.rows[0]?.sender);
+  const asked = answer.success && ownerWord(answer.data) ? answer.data : inputs.findLast((n) => n.authority === "owner" && ownerWord(n.sender))?.sender;
+  if (asked?.kind !== "connector") return;
+  const { rows } = await w.tx.query(
+    "select t.number from core.tasks t join core.agents a on a.workspace_id = t.workspace_id and a.chat_task = t.id where t.workspace_id = $1 and t.id = $2 and a.id = $3",
+    [w.ws, r.task, r.agent],
+  );
+  if (!rows[0]) return;
+  const where = w.taskLink ? w.taskLink(z.coerce.number().parse(rows[0].number)) : "the Board";
+  const more = `\n\n… the rest is on ${where}`;
+  let cut = reply.slice(0, NOTICE_MAX - more.length);
+  // Never half a surrogate pair: the event's JSON would refuse it.
+  if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
+  const text = reply.length > NOTICE_MAX ? `${cut}${more}` : reply;
+  const key = `chat.reply:${r.attempt}`;
+  // Its own dedupe key: two turns answering the same words both reach the owner.
+  await recordNotice(w.tx, w.ws, { source: "core", key, actor, task: r.task, notice: { kind: "reply", text, dedupe_key: key, via: asked.connection } });
+}

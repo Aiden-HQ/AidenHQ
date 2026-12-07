@@ -7,6 +7,9 @@ import type { Json } from "./module.ts";
 
 const Json: z.ZodType<Json> = z.lazy(() => z.union([z.null(), z.boolean(), z.number(), z.string(), z.array(Json), z.record(z.string(), Json)]));
 
+// The one JSON schema modules parse untrusted values with.
+export const JsonSchema = Json;
+
 const iso = z.iso.datetime({ offset: true });
 // Identifiers the kernel puts into generated SQL: lowercase, short, never quoted.
 export const Ident = z.string().regex(/^[a-z_][a-z0-9_]{0,62}$/, "use lowercase letters, digits and _ (at most 63)");
@@ -17,7 +20,7 @@ export const COLUMN_TYPES = ["text", "boolean", "integer", "bigint", "numeric", 
 
 // The columns the kernel adds to every table (and the two tables it adds to every schema): a module may not declare them.
 export const HOST_COLUMNS = ["workspace_id", "baseline", "first_seen_at", "ingested_at", "seq", "tsv"] as const;
-export const HOST_TABLES = ["scope", "change"] as const;
+export const HOST_TABLES = ["change"] as const;
 
 export const Table = z.strictObject({
   name: Ident,
@@ -126,6 +129,9 @@ export const Page = z.strictObject({
   next: Cursor.optional(),
   done: z.boolean(),
   retryAfterMs: z.number().int().min(0).optional(),
+  // Nothing was read from the vendor (the module held its own read back): the page only waits, so it proves nothing about
+  // the vendor, such as an authorization the scope is waiting on.
+  unread: z.literal(true).optional(),
   state: z.strictObject({ set: z.record(z.string(), Json).optional(), del: z.array(z.string()).optional() }).optional(),
   lost: z.strictObject({ from: iso, to: iso }).optional(),
   measured: z.strictObject({ total: z.number().int().min(0).optional(), fetched: z.number().int().min(0).optional() }).optional(),
@@ -139,13 +145,46 @@ export type FetchFrom =
   | { token: string; repair: { since: string; page?: string } }
   | { since: string; until: string; page?: string };
 
-// What a fetch answers across the worker boundary: a page, or one of the two signals the kernel acts on.
+// An authorization refusal only the owner can clear (a sign-in that expired or was revoked, an org's SAML SSO, an OAuth app an
+// org restricts, a GitHub App not installed). `message` is the provider's own words and `url` where the owner fixes it (the
+// SSO or grant page, or the board's connect page). A transient refusal (a timeout, a 5xx, a rate limit) is never this.
+export const AuthNeed = z.strictObject({
+  cause: z.enum(["expired", "forbidden", "sso", "restricted", "app_not_installed"]),
+  message: z.string().min(1).max(1000),
+  url: z.string().min(1).max(1000).optional(),
+});
+export type AuthNeed = z.infer<typeof AuthNeed>;
+
+// What a fetch answers across the worker boundary: a page, or one of the signals the kernel acts on. `needsAuthorization`: the
+// vendor refused for authorization only, so the kernel counts it and backs the scope off instead of retrying every pass.
 export const FetchResult = z.union([
   z.strictObject({ page: Page }),
   z.strictObject({ cursorInvalid: z.literal(true) }),
   z.strictObject({ rateLimited: z.strictObject({ retryAfterMs: z.number().int().min(0).optional() }) }),
+  z.strictObject({ needsAuthorization: AuthNeed }),
 ]);
-export type FetchResult = { page: Page } | { cursorInvalid: true } | { rateLimited: { retryAfterMs?: number } };
+export type FetchResult = { page: Page } | { cursorInvalid: true } | { rateLimited: { retryAfterMs?: number } } | { needsAuthorization: AuthNeed };
 
 export const StartResult = z.union([Cursor, WindowExpired]);
 export type StartResult = Cursor | WindowExpired;
+
+// One pushed delivery, as the kernel hands it to `webhook`: a verified HTTP request or a held connection's frame (Socket
+// Mode pushes the same shape through `sources.push`), so one mapping serves both transports.
+export const Envelope = z.strictObject({
+  type: z.string().min(1),
+  payload: Json,
+  headers: z.record(z.string(), z.string()).optional(),
+});
+export type Envelope = z.infer<typeof Envelope>;
+
+// What `webhook` answers: the account and scope the delivery belongs to (checked by the kernel), its items, and for a
+// held connection the resume point; or a refusal of a payload for an installation this instance does not hold.
+export const WebhookResult = z.union([
+  z.strictObject({ reject: z.literal("foreign_installation") }),
+  z.strictObject({ account: z.string().min(1), scope: z.string().min(1), items: z.array(z.unknown()), position: z.string().optional() }),
+]);
+export type WebhookResult = { reject: "foreign_installation" } | { account: string; scope: string; items: Item[]; position?: string };
+
+// What the `decl` op answers: the source's declaration and whether the module holds a vendor connection (`listen`).
+export const DeclResult = z.strictObject({ decl: z.unknown(), listen: z.boolean().default(false) });
+export type DeclResult = { decl: SourceDecl; listen?: boolean };

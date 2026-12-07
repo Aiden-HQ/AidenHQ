@@ -235,7 +235,7 @@ contributes:
     const m = manifestOf(root, "demo");
     expect(get(m, "connections", "vendor", "transport")).toEqual({ kind: "mcp", url: "https://mcp.vendor.test/mcp", auth: { header: "x-api-key", secret: "vendor_key" } });
     expect(get(m, "connections", "vendor", "deny")).toBe("admin|a\\.b");
-    expect(get(m, "connections", "vendor", "timeout_s")).toBe(180);
+    expect(get(m, "connections", "vendor", "timeout_s")).toBe(300);
     expect(get(m, "connections", "vendor", "sends")).toEqual({ post: { signs: "text" }, quiet: { none: expect.stringContaining(PORT_TODO) }, drop: { none: expect.stringContaining(PORT_TODO) } });
     expect(get(m, "connections", "vendor", "tools", "review")).toEqual({ drop: "none" });
     expect(get(m, "connections", "own", "transport")).toEqual({ kind: "worker" });
@@ -253,10 +253,10 @@ contributes:
     expect(get(m, "routines", "hook", "webhook")).toContain(PORT_TODO);
     expect(get(m, "prompts", 0)).toEqual({ id: "p1", file: "prompts/p1.md", when: { tools: [expect.stringContaining(PORT_TODO)] } });
     expect(get(m, "subscribes", "vendor?")).toEqual({ handler: "on_vendor", filter: { kind: ["vendor.event"], resource: { setting: "repos", path: "repos[].repo" } } });
-    expect(get(m, "checks", "gate")).toEqual({ recipe: "checks", argv: ["bash", "/aidenhq-out/recipe/gate.sh"], timeout_min: 10, title: "the gate" });
+    expect(get(m, "checks", "gate")).toEqual({ recipe: "checks", argv: ["bash", "/aidenhq-judge/gate.sh"], timeout_min: 10, title: "the gate" });
     expect(get(m, "journeys", 0, "name")).toBe("pr");
     expect(get(m, "signins", 0)).toEqual({ id: "vendor", label: "Vendor", connection: "vendor", route: { https_only: true }, secrets: ["vendor_key"], missing: "m", stopped: "s" });
-    expect(get(m, "pages", "demo")).toEqual({ title: "Demo", icon: "rocket", connection: "own", view: "ui://demo/page", tools: ["look"] });
+    expect(get(m, "pages", "demo")).toEqual({ title: "Demo", icon: "rocket", connection: "own", view: "ui://demo/page", tools: ["look"], order: 10 });
     expect(get(m, "contributes", "intake.sources?", 0, "id")).toBe("vendor");
     expect(get(m, "contributes", "warehouse.sources")).toBeUndefined();
     for (const gone of ["facts", "stages", "writes", "roles", "generated_secrets", "optional_secrets"]) expect(get(m, gone)).toBeUndefined();

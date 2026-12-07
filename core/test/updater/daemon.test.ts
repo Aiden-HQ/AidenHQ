@@ -1,0 +1,162 @@
+import { expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, statfsSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { buildCacheCeilingGb, dockerHost, hostSetup, mergeDaemon, Paths, type Exec } from "../../src/updater/index.ts";
+
+const RUNSC = "/usr/bin/runsc";
+const diskBytes = (path: string) => {
+  const f = statfsSync(path);
+  return f.blocks * f.bsize;
+};
+
+test("runsc gets --overlay2=none and every other key survives", () => {
+  const out = JSON.parse(mergeDaemon('{"live-restore": true, "runtimes": {"other": {"path": "/x"}, "runsc": {"path": "/old", "extra": 1}}}', RUNSC));
+  expect(out["live-restore"]).toBe(true);
+  expect(out.runtimes.other).toEqual({ path: "/x" });
+  expect(out.runtimes.runsc).toEqual({ path: RUNSC, extra: 1, runtimeArgs: ["--overlay2=none"] });
+  expect(JSON.parse(mergeDaemon("", RUNSC)).runtimes.runsc.runtimeArgs).toEqual(["--overlay2=none"]);
+});
+
+test("an operator's other runsc arguments survive and a different overlay setting is replaced", () => {
+  const out = JSON.parse(mergeDaemon('{"runtimes": {"runsc": {"runtimeArgs": ["--debug", "--overlay2=root:self"]}}}', RUNSC));
+  expect(out.runtimes.runsc.runtimeArgs).toEqual(["--debug", "--overlay2=none"]);
+  const split = JSON.parse(mergeDaemon('{"runtimes": {"runsc": {"runtimeArgs": ["--overlay2", "root:self", "--debug"]}}}', RUNSC));
+  expect(split.runtimes.runsc.runtimeArgs).toEqual(["--debug", "--overlay2=none"]);
+});
+
+test("a failed reload puts the old file back, so the next call reloads again", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-daemon-"));
+  const daemonFile = join(dir, "daemon.json");
+  writeFileSync(daemonFile, "{}");
+  let fail = true;
+  const exec: Exec = async () => (fail ? { code: 1, out: "", err: "no" } : { code: 0, out: "", err: "" });
+  const host = dockerHost({ paths: { ...Paths, opt: dir }, exec, daemonFile, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  await expect(host.applyDaemonConfig(RUNSC)).rejects.toThrow("reloading docker");
+  expect(readFileSync(daemonFile, "utf8")).toBe("{}");
+  fail = false;
+  expect(await host.applyDaemonConfig(RUNSC)).toBe(true);
+});
+
+test("a converged file is left byte-identical and an array is refused", () => {
+  const once = mergeDaemon("{}", RUNSC);
+  expect(mergeDaemon(once, RUNSC)).toBe(once);
+  expect(() => mergeDaemon("[]", RUNSC)).toThrow("not a JSON object");
+});
+
+test("the host writes the merge, reloads docker once, and does nothing when converged", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-daemon-"));
+  const daemonFile = join(dir, "daemon.json");
+  writeFileSync(daemonFile, '{"log-driver": "local"}');
+  const calls: string[] = [];
+  const exec: Exec = async (argv) => (calls.push(argv.join(" ")), { code: 0, out: "", err: "" });
+  const host = dockerHost({ paths: { ...Paths, opt: dir }, exec, daemonFile, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  expect(await host.applyDaemonConfig(RUNSC)).toBe(true);
+  expect(JSON.parse(readFileSync(daemonFile, "utf8"))).toMatchObject({ "log-driver": "local", runtimes: { runsc: { path: RUNSC, runtimeArgs: ["--overlay2=none"] } } });
+  expect(await host.applyDaemonConfig(RUNSC)).toBe(false);
+  expect(calls).toEqual(["systemctl reload docker"]);
+});
+
+test("networkUp lays the CI runners' network beside the computers': legacy's values, no host port, no app rules", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-net-"));
+  const calls: { argv: string[]; env?: Record<string, string> }[] = [];
+  const exec: Exec = async (argv, o = {}) => (calls.push({ argv, ...(o.env ? { env: o.env } : {}) }), { code: 0, out: "", err: "" });
+  const host = dockerHost({ paths: { ...Paths, opt: dir, run: join(dir, "run") }, exec, daemonFile: join(dir, "daemon.json"), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: true }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  await host.networkUp();
+  expect(calls.map((c) => [c.argv.join(" "), c.env ?? null])).toEqual([
+    [`bash ${join(dir, "computer-net.sh")}`, null],
+    [`bash ${join(dir, "computer-net.sh")}`, { NET: "aidenhq-ci", BRIDGE: "ahq-ci", SUBNET: "10.231.4.0/24", GATEWAY: "10.231.4.1", GATEWAY_PORT: "", APP_BRIDGES: "", TABLE: "aidenhq_ci" }],
+  ]);
+  // The rule is in place this boot: the launcher may start runners.
+  expect(readFileSync(join(dir, "run", "firewall", "ci"), "utf8")).toBe("ok\n");
+  // A CI rule that fails leaves no marker and removes any runner still running, without failing the computers' network.
+  calls.length = 0;
+  const failing = dockerHost({ paths: { ...Paths, opt: dir, run: join(dir, "run") }, exec: async (argv, o = {}) => (calls.push({ argv }), o.env ? { code: 1, out: "", err: "subnet in use" } : argv[1] === "ps" ? { code: 0, out: "abc\n", err: "" } : { code: 0, out: "", err: "" }), daemonFile: join(dir, "daemon.json"), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: true }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  await failing.networkUp();
+  expect(existsSync(join(dir, "run", "firewall", "ci"))).toBe(false);
+  expect(calls.at(-1)?.argv).toEqual(["docker", "rm", "-f", "abc"]);
+});
+
+test("computer-net.sh with the CI values opens no host port and writes no app rule", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-nft-"));
+  writeFileSync(join(dir, "nft"), `#!/bin/sh\ncat > ${dir}/rules\n`, { mode: 0o755 });
+  writeFileSync(join(dir, "docker"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const r = Bun.spawnSync(["bash", join(import.meta.dir, "../../launcher/computer-net.sh")], { env: { ...process.env, PATH: `${dir}:${process.env.PATH ?? ""}`, NET: "aidenhq-ci", BRIDGE: "ahq-ci", SUBNET: "10.231.4.0/24", GATEWAY: "10.231.4.1", GATEWAY_PORT: "", APP_BRIDGES: "", TABLE: "aidenhq_ci" } });
+  expect(r.exitCode).toBe(0);
+  const rules = readFileSync(join(dir, "rules"), "utf8");
+  expect(rules).not.toMatch(/dport/);
+  expect(rules).not.toContain("ahqa");
+  expect(rules).toContain('iifname "ahq-ci" counter drop');
+  expect(rules).toContain('iifname "ahq-ci" ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/3 } counter drop');
+});
+
+test("the build cache ceiling is 15 % of Docker's disk between 20 and 45 GB, and an unreadable disk gives the floor", () => {
+  const GB = 1e9;
+  expect(buildCacheCeilingGb(100 * GB)).toBe(20);
+  expect(buildCacheCeilingGb(200 * GB)).toBe(30);
+  expect(buildCacheCeilingGb(256 * GB)).toBe(38);
+  expect(buildCacheCeilingGb(2000 * GB)).toBe(45);
+  expect(buildCacheCeilingGb(undefined)).toBe(20);
+  expect(buildCacheCeilingGb(Number.NaN)).toBe(20);
+});
+
+test("daemon.json gets the ceiling where it has no builder, replaces only the 5 GB an earlier installer wrote, and keeps an operator's own", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-daemon-caps-"));
+  // No data-root in the file: Docker's default root, or the nearest folder of it that exists.
+  let root = "/var/lib/docker";
+  while (!existsSync(root)) root = dirname(root);
+  const gb = buildCacheCeilingGb(diskBytes(root));
+  const setup = hostSetup({ run: async () => ({ code: 1, out: "", err: "" }), log: () => undefined, roots: { etc: dir, home: dir, run: dir } });
+  const caps = async (before: string | undefined) => {
+    const file = join(dir, `daemon-${Math.random()}.json`);
+    if (before !== undefined) writeFileSync(file, before);
+    await setup.dockerCaps(file);
+    return JSON.parse(readFileSync(file, "utf8"));
+  };
+  expect(await caps(undefined)).toEqual({ "live-restore": true, builder: { gc: { enabled: true, defaultKeepStorage: `${gb}GB` } } });
+  expect((await caps('{"builder":{"gc":{"enabled":true,"defaultKeepStorage":"5GB"}}}')).builder.gc.defaultKeepStorage).toBe(`${gb}GB`);
+  const own = { "live-restore": false, builder: { gc: { enabled: true, defaultKeepStorage: "8GB" } } };
+  expect(await caps(JSON.stringify(own))).toEqual(own);
+});
+
+test("the prune caps the build cache at the ceiling, trying buildx's flag first and the classic builder's after it", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ahq-docker-root-"));
+  const gb = buildCacheCeilingGb(diskBytes(root));
+  for (const buildxKnown of [true, false]) {
+    const seen: string[] = [];
+    const exec: Exec = async (argv) => {
+      seen.push(argv.join(" "));
+      if (argv[1] === "info") return { code: 0, out: `${root}\n`, err: "" };
+      if (argv.includes("--max-used-space") && !buildxKnown) return { code: 1, out: "", err: "unknown flag" };
+      return { code: 0, out: "", err: "" };
+    };
+    const host = dockerHost({ exec, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+    await host.prune([]);
+    const caps = seen.filter((a) => a.startsWith("docker builder prune"));
+    expect(caps).toEqual(buildxKnown ? [`docker builder prune -af --max-used-space ${gb}GB`] : [`docker builder prune -af --max-used-space ${gb}GB`, `docker builder prune -af --keep-storage ${gb}GB`]);
+  }
+});
+
+test("setup reads the cap from the disk of Docker's configured data root", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-daemon-root-"));
+  const elsewhere = mkdtempSync(join(tmpdir(), "ahq-data-root-"));
+  const setup = hostSetup({ run: async () => ({ code: 1, out: "", err: "" }), log: () => undefined, roots: { etc: dir, home: dir, run: dir } });
+  const file = join(dir, "daemon.json");
+  writeFileSync(file, JSON.stringify({ "data-root": join(elsewhere, "docker-not-yet") }));
+  await setup.dockerCaps(file);
+  expect(JSON.parse(readFileSync(file, "utf8")).builder.gc.defaultKeepStorage).toBe(`${buildCacheCeilingGb(diskBytes(elsewhere))}GB`);
+});
+
+test("an update replaces the 5 GB cap an earlier installer wrote, and keeps an operator's own", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-daemon-old-"));
+  const daemonFile = join(dir, "daemon.json");
+  const host = () => dockerHost({ paths: { ...Paths, opt: dir }, exec: async () => ({ code: 0, out: "", err: "" }), daemonFile, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  let root = "/var/lib/docker";
+  while (!existsSync(root)) root = dirname(root);
+  writeFileSync(daemonFile, JSON.stringify({ builder: { gc: { enabled: true, defaultKeepStorage: "5GB" } } }));
+  expect(await host().applyDaemonConfig(RUNSC)).toBe(true);
+  expect(JSON.parse(readFileSync(daemonFile, "utf8")).builder.gc.defaultKeepStorage).toBe(`${buildCacheCeilingGb(diskBytes(root))}GB`);
+  writeFileSync(daemonFile, JSON.stringify({ builder: { gc: { enabled: true, defaultKeepStorage: "8GB" } } }));
+  await host().applyDaemonConfig(RUNSC);
+  expect(JSON.parse(readFileSync(daemonFile, "utf8")).builder.gc.defaultKeepStorage).toBe("8GB");
+});

@@ -5,7 +5,29 @@ title: Google Workspace
 description: Gmail, Calendar, Drive, Docs, Sheets and Slides. Agents read them, draft and send mail, change your calendar and edit documents as you; each change is reviewed first, except labels and read marks.
 requires:
   - board
+worker:
+  entry: src/main.ts
+# Its own schema holds the Docs and Slides summaries (migrations/, read through the `summaries` view).
+migrations: true
+http:
+  hosts:
+    - www.googleapis.com
+  read_posts:
+    - host: www.googleapis.com
+      path: /calendar/v3/freeBusy
 connections:
+  # The Docs and Slides summaries the doc-summaries recipe writes, in the module's own schema.
+  google_docs:
+    transport:
+      kind: worker
+    tools:
+      read:
+        - doc_summaries
+      write:
+        - doc_summary_save
+    sends:
+      doc_summary_save:
+        none: a summary kept in the module's own storage; it reaches no one
   google_workspace:
     transport:
       kind: http
@@ -31,6 +53,7 @@ connections:
           endpoints:
             authorize: https://accounts.google.com/o/oauth2/v2/auth
             token: https://oauth2.googleapis.com/token
+            revoke: https://oauth2.googleapis.com/revoke
           authorize_params:
             access_type: offline
             prompt: consent
@@ -77,6 +100,16 @@ connections:
         - sheets_write
         - slides_write
         - sheets_share
+      sweep:
+        - gmail_search
+        - gmail_read_thread
+        - calendar_find_occurrence
+        - drive_list_recent_files
+        - drive_list_meeting_documents
+        - drive_search_files
+        - drive_read_file
+        - docs_read
+        - sheets_read
       review:
         gmail_send: ${settings.google_send_needs_owner}
         gmail_label: none
@@ -84,44 +117,240 @@ connections:
     sends:
       calendar_create_event:
         signs: description
+        verify:
+          routes:
+          - "POST /calendar/v3/calendars/primary/events"
+          format: json
+          content:
+            arg: description
+            at: /description
       calendar_update_event:
         signs: description
+        verify:
+          routes:
+          - "PATCH /calendar/v3/calendars/primary/events/[^/]+"
+          format: json
+          content:
+            arg: description
+            at: /description
       calendar_delete_event:
         none: cancelling sends Google's standard notice, which carries no text of the agent's
+        verify:
+          routes:
+          - "DELETE /calendar/v3/calendars/primary/events/[^/]+"
+          format: json
       calendar_respond:
         none: accepting or declining an invite carries no message text
+        verify:
+          routes:
+          - "PATCH /calendar/v3/calendars/primary/events/[^/]+"
+          format: json
+          only:
+            body:
+              - attendees
+              - attendeesOmitted
+            query: []
+          member:
+            - arg: response
+              at: /attendees/0/responseStatus
+          allowed:
+            /attendees/1: []
+          fixed:
+            /attendeesOmitted: true
       gmail_draft:
         none: a draft stays in the owner's own Drafts until the owner sends it; it reaches no one
+        verify:
+          routes:
+          - "POST /gmail/v1/users/me/drafts"
+          format: mime
+          raw: /message/raw
+          content:
+            arg: body
+            at: text
+          recipient:
+            - arg: to
+              at: To
+            - arg: cc
+              at: Cc
+            - arg: bcc
+              at: Bcc
       gmail_send:
         signs: body
+        verify:
+          routes:
+          - "POST /gmail/v1/users/me/messages/send"
+          format: mime
+          raw: /raw
+          recipient:
+            - arg: to
+              at: To
+            - arg: cc
+              at: Cc
+            - arg: bcc
+              at: Bcc
+          content:
+            arg: body
+            at: text
       gmail_label:
         none: changes labels or folders only; it sends no message
+        verify:
+          routes:
+          - "POST /gmail/v1/users/me/threads/[^/]+/modify"
+          format: json
+          allowed:
+            /addLabelIds:
+              - Label_[A-Za-z0-9_]+
+            /removeLabelIds:
+              - Label_[A-Za-z0-9_]+
       gmail_mark_read:
         none: changes labels or folders only; it sends no message
+        verify:
+          routes:
+          - "POST /gmail/v1/users/me/messages/batchModify"
+          format: json
+          recipient:
+            arg: message_ids
+            at: /ids
+          allowed:
+            /addLabelIds:
+              - UNREAD
+            /removeLabelIds:
+              - UNREAD
       gmail_archive:
         none: changes labels or folders only; it sends no message
+        verify:
+          routes:
+          - "POST /gmail/v1/users/me/messages/batchModify"
+          format: json
+          recipient:
+            arg: message_ids
+            at: /ids
+          allowed:
+            /addLabelIds: []
+            /removeLabelIds:
+              - INBOX
       gmail_restore_to_inbox:
         none: changes labels or folders only; it sends no message
+        verify:
+          # The write, then a read of the thread's messages' labels (one of them must hold INBOX).
+          routes:
+          - "POST /gmail/v1/users/me/messages/batchModify"
+          - "GET /gmail/v1/users/me/threads/[^/]+"
+          format: json
+          only:
+            query:
+              - format
+          recipient:
+            arg: message_ids
+            at: /ids
+            route: "POST /gmail/v1/users/me/messages/batchModify"
+          allowed:
+            /addLabelIds:
+              - INBOX
+            /removeLabelIds: []
       gmail_trash:
         none: changes labels or folders only; it sends no message
+        verify:
+          routes:
+          - "POST /gmail/v1/users/me/messages/batchModify"
+          - route: "POST /gmail/v1/users/me/messages/batchDelete"
+            when:
+              arg: mode
+              in:
+                - permanent
+          format: json
+          recipient:
+            arg: message_ids
+            at: /ids
+          allowed:
+            /addLabelIds:
+              - TRASH
+            /removeLabelIds:
+              - INBOX
       gmail_untrash:
         none: changes labels or folders only; it sends no message
+        verify:
+          routes:
+          - "POST /gmail/v1/users/me/messages/batchModify"
+          format: json
+          recipient:
+            arg: message_ids
+            at: /ids
+          allowed:
+            /addLabelIds:
+              - INBOX
+            /removeLabelIds:
+              - TRASH
       docs_write:
         none: edits the owner's own document or file; it sends no message to a person
+        verify:
+          routes:
+          - "POST /v1/documents"
+          - "POST /v1/documents/[^/]+:batchUpdate"
+          format: json
       drive_create_file:
         none: edits the owner's own document or file; it sends no message to a person
+        verify:
+          routes:
+          - "POST /upload/drive/v3/files"
+          format: related
+          content:
+            arg: content
+            at: /media
       sheets_write:
         none: edits the owner's own document or file; it sends no message to a person
+        verify:
+          routes:
+          - "POST /v4/spreadsheets"
+          - "PUT /v4/spreadsheets/[^/]+/values/[^/]+"
+          - "POST /v4/spreadsheets/[^/]+/values/[^/]+:append"
+          format: json
       slides_write:
         none: edits the owner's own document or file; it sends no message to a person
+        verify:
+          routes:
+          - "POST /v1/presentations"
+          - "POST /v1/presentations/[^/]+:batchUpdate"
+          format: json
       sheets_share:
         none: grants access; no message field, and the share never mails the person
         verify:
+          routes:
+          - "POST /drive/v3/files/[^/]+/permissions"
+          - "DELETE /drive/v3/files/[^/]+/permissions/[^/]+"
           format: json
+          only:
+            body:
+              - role
+              - type
+              - emailAddress
+              - domain
+          member:
+            - arg: role
+              at: /role
+            - arg: type
+              at: /type
+            - arg: emails
+              at: /emailAddress
+            - arg: domain
+              at: /domain
           fixed:
-            /sendNotificationEmail: false
+            "?sendNotificationEmail": "false"
+          fixed_when:
+            at: /type
+            in:
+              - user
+              - group
     attests: true
     accounts: many
+    no_effect:
+      - status:
+          - 412
+        doc: https://developers.google.com/workspace/calendar/api/guides/version-resources
+      - status:
+          - 409
+        error: The requested identifier already exists
+        doc: https://developers.google.com/workspace/calendar/api/v3/reference/events/insert
     hosts:
       - gmail.googleapis.com
       - docs.googleapis.com
@@ -146,23 +375,78 @@ settings:
     writers:
       - owner
 setup_flows:
-  - id: google
-    label: Google
+  # The three ways to get the OAuth client (an organisation's shared app is picked on the Connections page). A user's own client is a
+  # Web application returning to the board's /google/callback; every way ends in the same two pasted values, then Connect.
+  - id: colleague
+    label: I already have a client
     steps:
-      - id: way
-        kind: choose
-        values:
-          - organisation
-          - colleague
-          - create
-          - personal
-        op: setup:google.way
       - id: google_client_id
         kind: paste
         secret: google_client_id
+        title: Get the client from whoever made it
+        text: |
+          1. {#client} Ask your colleague (or your Workspace admin) for the Google app's **Client ID** and **Client secret**. They find both in the [Google Cloud console, Clients](https://console.cloud.google.com/auth/clients): open the client and copy them. Its type must be **Web application**, with this redirect address listed under **Authorized redirect URIs**: `{redirect_url}`
+          2. {#paste} Paste the **Client ID** below.
       - id: google_client_secret
         kind: paste
         secret: google_client_secret
+        title: Client secret
+        text: Paste the **Client secret** below.
+      - &connect
+        id: connect
+        kind: wait
+        title: Connect Google
+        text: |
+          **What happens next.** Press **Connect** on the Google connection (Settings, Connections). Google opens in a new tab and asks you to allow access. If it says **Google hasn't verified this app** (your own app, so expected), press **Advanced**, then **Go to AidenHQ (unsafe)**. When you have allowed access, {callback_note}
+
+          **If Google shows an error instead:** *access_denied* or *This app is blocked*: [redo the audience step](#/connections/setup/google?step=audience). *redirect_uri_mismatch* or *invalid_client*: [redo the client step](#/connections/setup/google?step=client). *API not enabled*: [redo the enable step](#/connections/setup/google?step=enable).
+  - id: create
+    label: Create one (Google Workspace)
+    steps:
+      - id: google_client_id
+        kind: paste
+        secret: google_client_id
+        title: Make a Google app
+        text: |
+          A Google Workspace address (you@company.com). About 5 minutes in the Google Cloud console.
+
+          1. {#project} [Create a project](https://console.cloud.google.com/projectcreate) named `AidenHQ`, then **Create**.
+          2. {#enable} [Turn on the six APIs](https://console.cloud.google.com/flows/enableapi?apiid=calendar-json.googleapis.com,drive.googleapis.com,gmail.googleapis.com,docs.googleapis.com,sheets.googleapis.com,slides.googleapis.com) Calendar, Drive, Gmail, Docs, Sheets and Slides in one go: check that **AidenHQ** is the project named at the top, then press **Enable**.
+          3. {#audience} Open [Google Auth Platform](https://console.cloud.google.com/auth/overview) and press **Get started**. App name `AidenHQ`, your email as the support email. Audience: **Internal** for a Google Workspace organisation (only your organisation can sign in, Google needs no review, sign-ins never expire; your Workspace admin may need to allow it). A personal Gmail address cannot pick Internal: choose **External**, then once created open [Audience](https://console.cloud.google.com/auth/audience), add your address under **Test users** and press **Publish app** (it keeps sign-in from expiring every 7 days; no verification needed). Your email again as the contact, accept the policy, **Create**.
+          4. {#scopes} On [Data access](https://console.cloud.google.com/auth/scopes) press **Add or remove scopes**, paste these into *Manually add scopes* (one per line), then **Add to table**, **Update**, **Save**:
+             {scopes}
+          5. {#client} Open [Clients](https://console.cloud.google.com/auth/clients/create): type **Web application**, name `AidenHQ`, add this under **Authorized redirect URIs**, then **Create**: `{redirect_url}`
+          6. {#paste} Copy the **Client ID** and **Client secret** it shows. Paste the **Client ID** below.
+      - id: google_client_secret
+        kind: paste
+        secret: google_client_secret
+        title: Client secret
+        text: Paste the **Client secret** from the same dialog below.
+      - *connect
+  - id: personal
+    label: Personal Gmail
+    steps:
+      - id: google_client_id
+        kind: paste
+        secret: google_client_id
+        title: Make a Google app
+        text: |
+          A gmail.com address. One extra step so sign-in does not expire every 7 days.
+
+          1. {#project} [Create a project](https://console.cloud.google.com/projectcreate) named `AidenHQ`, then **Create**.
+          2. {#enable} [Turn on the six APIs](https://console.cloud.google.com/flows/enableapi?apiid=calendar-json.googleapis.com,drive.googleapis.com,gmail.googleapis.com,docs.googleapis.com,sheets.googleapis.com,slides.googleapis.com) Calendar, Drive, Gmail, Docs, Sheets and Slides in one go: check that **AidenHQ** is the project named at the top, then press **Enable**.
+          3. {#consent} Open [Google Auth Platform](https://console.cloud.google.com/auth/overview) and press **Get started**. App name `AidenHQ`, your Gmail address as the support email. Audience: **External**. Your address again as the contact, accept the policy, **Create**.
+          4. {#scopes} On [Data access](https://console.cloud.google.com/auth/scopes) press **Add or remove scopes**, paste these into *Manually add scopes* (one per line), then **Add to table**, **Update**, **Save**:
+             {scopes}
+          5. {#audience} On [Audience](https://console.cloud.google.com/auth/audience) add your Gmail address under **Test users**, then press **Publish app** and confirm. Publishing keeps your sign-in from expiring every 7 days. You do not need to submit the app for verification.
+          6. {#client} Open [Clients](https://console.cloud.google.com/auth/clients/create): type **Web application**, name `AidenHQ`, add this under **Authorized redirect URIs**, then **Create**: `{redirect_url}`
+          7. {#paste} Copy the **Client ID** and **Client secret** it shows. Paste the **Client ID** below.
+      - id: google_client_secret
+        kind: paste
+        secret: google_client_secret
+        title: Client secret
+        text: Paste the **Client secret** from the same dialog below.
+      - *connect
 contributes:
   intake.sources?:
     - connection: google_workspace
@@ -182,10 +466,6 @@ contributes:
       label: Email
       kind: address
       setting: google_agent_addresses
-  board.reads?:
-    - id: calendar_today
-      connection: google_workspace
-      tool: calendar_today
 signins:
   - id: google
     label: Google
@@ -193,3 +473,13 @@ signins:
     route: {}
     missing: The agents can't reach your Google account until it is connected.
     stopped: The agents can't reach your Google account.
+sources:
+  gmail:
+    connection: google_workspace
+    reads:
+      - gmail_read_thread
+    summon: {}
+  docs:
+    connection: google_workspace
+    reads:
+      - drive_read_file

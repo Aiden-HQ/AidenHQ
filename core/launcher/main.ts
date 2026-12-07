@@ -3,10 +3,12 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { z } from "zod";
-import { controlServer } from "./api.ts";
+import { controlServer, sweepJobs } from "./api.ts";
 import { loadConfig, type Config } from "./config.ts";
 import { boxes, docker } from "./docker.ts";
 import { boxServer } from "./forward.ts";
+import { joinMembers } from "./appnet.ts";
+import { retireOldRunners, scrubStartFiles } from "./runner.ts";
 import { Hint, LABEL, LAUNCHER_HEADER } from "./protocol.ts";
 
 const SWEEP_MS = 5000;
@@ -45,6 +47,8 @@ function followExits(cfg: Config, stopped: () => boolean) {
     const p = spawn("docker", ["events", "--filter", `label=${LABEL.sandbox}`, "--filter", "event=die", "--format", "{{json .}}"], { stdio: ["ignore", "pipe", "ignore"] });
     createInterface({ input: p.stdout }).on("line", (line) => {
       const a = Event.safeParse(JSON.parse(line)).data?.Actor.Attributes;
+      // An app's restart policy brings it back, a job's caller waits on it itself and the next claude run starts its box: the kernel keeps no record of these to wake.
+      if (a?.[LABEL.kind] === "app" || a?.[LABEL.kind] === "job" || a?.[LABEL.kind] === "claude") return;
       const hint = Hint.safeParse({ id: a?.[LABEL.sandbox], gen: Number(a?.[LABEL.gen]), exitCode: a?.exitCode === undefined ? null : Number(a.exitCode) });
       if (!hint.success) return;
       fetch(`${cfg.kernelUrl}/sandbox/hint`, {
@@ -60,9 +64,14 @@ function followExits(cfg: Config, stopped: () => boolean) {
   return start();
 }
 
-// A check or build past its time limit is killed; timedOut is read back from when it finished.
-const sweep = async () => {
-  for (const b of await boxes()) if (b.state === "running" && b.deadline !== null && b.deadline < Date.now()) await docker(["kill", b.name]);
+// A check, build or job past its time limit is killed (timedOut is read back from when it finished), and a job long past it removed.
+// Every app network's members rejoin after an apply recreates them.
+const sweep = async (cfg: Config) => {
+  const list = await boxes();
+  for (const b of list) if (b.state === "running" && b.deadline !== null && b.deadline < Date.now()) await docker(["kill", b.name]);
+  await sweepJobs(cfg.state, list, Date.now());
+  await retireOldRunners(list, cfg.ciRunnerImage);
+  await joinMembers(cfg.apps.members);
 };
 
 async function main() {
@@ -72,13 +81,16 @@ async function main() {
   // Docker's embedded DNS fails under gVisor, so boxes resolve through public resolvers.
   mkdirSync(cfg.state, { recursive: true });
   writeFileSync(join(cfg.state, "resolv.conf"), "nameserver 1.1.1.1\nnameserver 8.8.8.8\n");
+  scrubStartFiles(cfg.state);
+  // A canary's browser looks nothing up: its one name (the gate) is a host entry, and this resolver answers nothing.
+  writeFileSync(join(cfg.state, "resolv-none.conf"), "nameserver 127.0.0.1\n");
   // There is no state to load: the scan only proves Docker answers before anything listens.
   const found = await boxes();
 
   const control = controlServer(cfg, runtime), box = boxServer({ kernelUrl: cfg.kernelUrl, key: cfg.key });
   let done = false;
   const events = followExits(cfg, () => done);
-  const timer = setInterval(() => void sweep().catch(() => undefined), SWEEP_MS);
+  const timer = setInterval(() => void sweep(cfg).catch((e: unknown) => console.error("launcher: sweep:", e)), SWEEP_MS);
   await Promise.all([
     new Promise<void>((r) => control.listen(cfg.control.port, cfg.control.host, r)),
     new Promise<void>((r) => box.listen(cfg.box.port, cfg.box.host, r)),
@@ -88,6 +100,7 @@ async function main() {
     done = true;
     clearInterval(timer);
     events.kill();
+    control.closeClaude();
     control.close();
     box.close();
     control.closeAllConnections();

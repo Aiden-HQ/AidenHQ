@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { TOOL_NAME } from "../kinds/index.ts";
 import { cap, fence, head, stripHidden } from "./fence.ts";
 
 // Pure: context → request. Everything stable per (agent, prompts, handbook, module prompts, skills, tools) goes in the
@@ -7,8 +8,6 @@ import { cap, fence, head, stripHidden } from "./fence.ts";
 
 export type Item = Record<string, unknown>;
 
-/** A tool name as the model sees it: `<connection>__<tool>`. */
-export const TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/;
 export const TASK_MAX = 12_000;
 
 // A tool as offered and persisted: the request's function schema plus what the loop needs to run it on replay.
@@ -63,7 +62,8 @@ export type Context = {
   facts: Facts;
   now: Date;
   memory: string;
-  task: { title: string; body: string; parent?: { title: string; body: string } };
+  // `about`: the task a side chat is about; the owner asks, and nothing here is that task's own work.
+  task: { title: string; body: string; parent?: { title: string; body: string }; about?: { title: string; body: string } };
   thread: Line[];
   inputs: Line[];
 };
@@ -108,7 +108,7 @@ export function render(c: Context, o: { chat: boolean }): { instructions: string
     }
   };
   const taskText = (t: { title: string; body: string }) => cap(`Title: ${t.title}\n\n${stripHidden(t.body).trim()}`, TASK_MAX);
-  const task = [`## Task\n\n${fence(taskText(c.task), "TASK")}`, c.task.parent ? `## The task this is part of\n\n${fence(taskText(c.task.parent), "PARENT")}` : ""];
+  const task = [`## Task\n\n${fence(taskText(c.task), "TASK")}`, c.task.parent ? `## The task this is part of\n\n${fence(taskText(c.task.parent), "PARENT")}` : "", c.task.about ? `## The task the owner is asking about\n\n${fence(taskText(c.task.about), "ABOUT")}` : ""];
   const input = [
     user(factsLine(c.facts, c.now)),
     user(`## Memory\n\n${fence(c.memory.trim() || "Nothing yet.", "memory")}`),

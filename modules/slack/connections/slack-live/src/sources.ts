@@ -303,6 +303,19 @@ function isTimeout(err: unknown): boolean {
   return /aborted due to timeout|UND_ERR_(?:HEADERS|BODY|CONNECT)_TIMEOUT/i.test(String((err as Error)?.message ?? err));
 }
 
+/** The reconcile cycle in `<team>:reconcile-cycle`'s cursor: its start and the conversations it has covered. A cycle saved before
+ * the covered set existed carries its start alone, so it resumes with an empty set. */
+function cycleState(cursor: string | null): { start: number; covered: string[] } | null {
+  if (!cursor) return null;
+  if (!cursor.startsWith("{")) return { start: Number(cursor), covered: [] };
+  try {
+    const v = JSON.parse(cursor) as { start?: unknown; covered?: unknown }; // as: the scope cursor is JSON this writer saved
+    return typeof v.start === "number" && Array.isArray(v.covered) ? { start: v.start, covered: v.covered.filter((x): x is string => typeof x === "string") } : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The outbox to the kernel's log, in slack-live's sqlite: every kept event, attested, oldest first, until the kernel has answered
  * for it (a refusal is set aside, never retried). `replay:<event id>` kv rows hold events not attested yet (a gap-pass message whose
@@ -369,7 +382,7 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
   // Channels a timeout stopped mid-read (or whose thread was left pending): each is a stretch the feed may have missed, and its
   // saved per-page cursor is where that scope's next pass recovers it.
   const unfinished = new Set<string>();
-  const timedOut = new Set<string>(); // channels whose own read timed out: they count as still to do
+  const timedOut = new Set<string>(); // channels whose own read timed out: never added to the cycle's covered set
   const put = async (t: Table, row: Row, baseline: boolean) => void ((await store.upsert(t, row, { baseline })) !== "same" && written++);
 
   const people = await store.scope(`${T}:users`);
@@ -379,14 +392,23 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
     await store.saveScope(`${T}:users`, String(now), true);
   }
 
-  // The reconcile cycle in progress, or a new one while the first baseline is open or a week has passed.
+  // The reconcile cycle in progress (its start and the conversations already covered), or a new one while the first
+  // baseline is open or a week has passed. Older cycles held the start alone, so they resume with an empty covered set.
   const rec = await store.scope(`${T}:reconcile`);
-  const cyc = await store.scope(`${T}:reconcile-cycle`);
-  let cycleStart: number | null = cyc.cursor && Number(cyc.cursor) > Number(rec.cursor ?? 0) ? Number(cyc.cursor) : null;
+  const cyc = cycleState((await store.scope(`${T}:reconcile-cycle`)).cursor);
+  let cycleStart: number | null = cyc && cyc.start > Number(rec.cursor ?? 0) ? cyc.start : null;
+  let coveredIds = new Set(cycleStart === null ? [] : cyc!.covered);
   if (cycleStart === null && (!rec.baselined || now - Number(rec.cursor) > 7 * DAY)) {
     cycleStart = now;
-    await store.saveScope(`${T}:reconcile-cycle`, String(now), true);
+    coveredIds = new Set();
+    await store.saveScope(`${T}:reconcile-cycle`, JSON.stringify({ start: now, covered: [] }), true);
   }
+  // Coverage is saved as each conversation completes, not only when the pass ends: a pass that fails part way through
+  // (a rate limit, the database, the network) keeps the conversations it did cover, so repeated failures don't restart the
+  // cycle from an empty set.
+  const saveCycle = async () => {
+    if (cycleStart !== null) await store.saveScope(`${T}:reconcile-cycle`, JSON.stringify({ start: cycleStart, covered: [...coveredIds] }));
+  };
   const reconcile = !!rec.baselined && cycleStart !== null;
 
   const convs: { id: string; type: ReturnType<typeof conversationType>; name?: string }[] = [];
@@ -415,12 +437,10 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
   const chan = `${T}:channel:`;
   const synced = await store.scopesByPrefix(chan);
   const at = (id: string) => synced.get(`${chan}${id}`)?.syncedAt ?? -1; // never synced sorts first
-  // A channel whose history or thread read was left unfinished (an interrupted backfill, pending threads, a thread sweep still
-  // to do) is due even when its per-page cursor save stamped it this cycle: the reconcile cycle waits for it.
-  const unfinishedRead = (id: string) => ((synced.get(`${chan}${id}:backfill`)?.cursor ?? "").startsWith("{") || !!synced.get(`${chan}${id}:threads`)?.cursor || !!synced.get(`${chan}${id}:sweep-pending`)?.cursor);
-  const todo = convs.filter((c) => cycleStart === null || at(c.id) < cycleStart || unfinishedRead(c.id)).sort((a, b) => at(a.id) - at(b.id));
+  // A cycle's due set is the conversations it has not covered yet; a dormant pass (no cycle open) reads the incremental
+  // list. A conversation read short of its week, or timed out, is never added to the covered set and so stays due.
+  const todo = convs.filter((c) => cycleStart === null || !coveredIds.has(c.id)).sort((a, b) => at(a.id) - at(b.id));
   let handled = 0;
-  let covered = 0; // channels whose history and thread sweep both finished: what the reconcile cycle counts
 
   // News goes to the event log like a live message, late: a row new to the store, past the channel's history line (never baseline). The event id is the message's, so the router drops one that also arrived live. Best effort: a failure is logged, never fails the pass.
   const forwardNews = async (id: string, type: string | undefined, m: Record<string, any>, r: string, baseline: boolean) => {
@@ -532,9 +552,10 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
     // the backfill's `latest` is the lowest ts read, so the next pass continues downward from it rather than skipping the rest.
     let wroteBack = false;
     const savePage = async (more: boolean) => {
+      // A read is complete once its last page is read; one that still has pages below it is not, however it started.
+      complete = !more;
       if (more) {
         wroteBack = true;
-        complete = false;
         await store.saveScope(backKey, JSON.stringify({ oldest, ...(readDownTo ? { latest: readDownTo } : {}), ...(threads.size ? { threads: [...threads] } : {}) }));
       } else if (wroteBack || back) await store.saveScope(backKey, ""); // the read finished whole: nothing left below the cursor
       if (advanced) await store.saveScope(scope, newest, true);
@@ -601,7 +622,7 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
     if (live) swept.add(scope); // only once its threads were read: a failed pass sweeps again
     // A read that resumed below an earlier pass's pages saw only part of the week (`seen` is this pass's pages): tombstoning
     // against it would delete rows that pass read. The whole week is compared only by a read that started at its top.
-    if (reconcile && !back?.latest) {
+    if (reconcile && !back?.latest && !timedOut.has(id)) {
       const ours = await store.pool.query(`SELECT ts FROM src_slack.message WHERE team_id = $5 AND channel_id = $1 AND NOT deleted AND ts > $2 AND ts < $4 AND (thread_ts IS NULL OR thread_ts = ts OR thread_ts = ANY($3))`, [id, weekAgo, [...threads].filter((t) => !gone.has(t)), readFrom, T]);
       for (const r of ours.rows) if (!seen.has(r.ts) && (await writeMessage(store, TOMBSTONE, tombstone(team, id, r.ts, type), false)) !== "same") written++;
     }
@@ -609,7 +630,10 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
     // A forward read's reconcile-week tombstones are not its work; a reconcile only covers the channel when its whole week was compared.
     if (!reconcile) compared = true;
     if (reconcile && !compared) complete = false;
-    if (complete) covered++;
+    if (complete && !timedOut.has(id)) {
+      coveredIds.add(id);
+      await saveCycle();
+    }
     } catch (err) {
       // Only errors that won't go away are skipped; anything else (rate limits, network, the database) fails the pass,
       // so it retries and a reconcile isn't recorded as done with channels missing. A timeout is the one that is not a
@@ -624,20 +648,25 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
       if (!PERMANENT.test(msg)) throw err;
       skipped.push(`${id}: ${msg.slice(0, 80)}`);
       await store.saveScope(`${chan}${id}`, null); // the channel is gone: covered this cycle and back of the line, never retried forever
-      covered++;
+      coveredIds.add(id);
+      await saveCycle();
     }
   }
   if (skipped.length) log?.warn({ skipped: skipped.slice(0, 20), count: skipped.length }, "src_slack gap sync skipped conversations it couldn't read");
   if (skippedThreads.length) log?.warn({ skipped: skippedThreads.slice(0, 20), count: skippedThreads.length }, "src_slack gap sync skipped threads it couldn't read");
-  // A timed-out channel, or one whose history or sweep was left unfinished, is not covered: the reconcile waits for it.
-  const left = todo.length - covered + timedOut.size;
+  // A timed-out channel, or one whose history or sweep was left unfinished, was not added to the covered set: the reconcile
+  // waits for it, however many passes it takes.
+  const left = todo.filter((c) => !coveredIds.has(c.id)).length;
   log?.info({ team: T, processed: handled, pending: todo.length, listed: convs.length, left }, `src_slack gap sync of ${T}: ${handled} of ${todo.length} pending conversations this pass (${convs.length} listed)`);
-  if (cycleStart !== null && left === 0) await store.saveScope(`${T}:reconcile`, String(cycleStart), true);
-  if (pass) {
-    pass.total = todo.length;
-    pass.fetched = handled;
-    // `finished` is true only when the pass ran from its scope's start to its end: a budget stop leaves channels due.
-    pass.finished = unfinished.size === 0 && left === 0;
+  if (cycleStart !== null) {
+    await saveCycle();
+    if (left === 0) await store.saveScope(`${T}:reconcile`, String(cycleStart), true);
+    if (pass) {
+      pass.total = todo.length;
+      pass.fetched = handled;
+      // `finished` is true only when the pass ran from its scope's start to its end: a budget stop leaves channels due.
+      pass.finished = unfinished.size === 0 && left === 0;
+    }
   }
   // One marker per unfinished catch-up, under the pass's own scope (`<team>:gap-sync`, the scope the caller's normal row
   // carries) so that row is its recovery (the SDK's gap row is best effort and never throws). The caller files it after its

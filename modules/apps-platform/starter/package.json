@@ -24,7 +24,7 @@
     "clsx": "2.1.1",
     "cmdk": "1.1.1",
     "get-nonce": "1.0.1",
-    "lucide-react": "1.81.0",
+    "lucide-react": "1.84.0",
     "pg": "8.23.1",
     "radix-ui": "1.8.1",
     "react": "19.3.1",
@@ -33,7 +33,7 @@
     "tailwind-merge": "3.7.1"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "0.6.0",
+    "@electric-sql/pglite": "0.6.1",
     "@happy-dom/global-registrator": "21.0.4",
     "@playwright/test": "1.65.1",
     "@tailwindcss/vite": "4.3.5",

@@ -1,0 +1,307 @@
+import { expect, test } from "bun:test";
+import { mkdtempSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Refused, applyConfig, configStore, createApi, exposureStore, fileStore, serveSocket, type ApiDeps, type Available, type Config, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
+import { PREVIOUS, TARGET, h, memFs, state } from "./world.ts";
+
+const DIR = "/var/lib/aidenhq/updater";
+const SHA = h("9");
+const forbidden = ["POST /update", "GET /nope", "POST /shell", "GET /file?path=/etc/passwd"];
+
+function setup(o: { verify?: ApiDeps["verify"]; lock?: ApiDeps["lock"]; run?: () => Promise<void> } = {}) {
+  const log: string[] = [];
+  const fs = memFs(log);
+  fs.files.set(`${DIR}/state.json`, JSON.stringify(state("good", { to: PREVIOUS, from: null, settled: true })));
+  const store = fileStore(DIR, fs);
+  const started: string[] = [];
+  let locked = false;
+  let avail: Available | null = null;
+  const api = createApi({
+    store,
+    verify: o.verify ?? (async (release) => {
+      if (release && release !== TARGET.release) throw new Refused(`${release} is not a published release`);
+      return { manifest: TARGET, sha256: SHA };
+    }),
+    lock: o.lock ?? (async () => (locked ? null : ((locked = true), () => void (locked = false)))),
+    upgrade: async (m, x) => {
+      started.push(`${m.release}${x.force ? " force" : ""}`);
+      await o.run?.();
+      return state("good", { to: m, from: PREVIOUS, settled: true });
+    },
+    check: async () => (avail = { release: TARGET.release, kernel: TARGET.kernel, manifest_sha256: SHA, upgrade: "auto", notes: [], manifest: { release: TARGET.release } }),
+    available: () => avail,
+    config: async (c) => ({ revision: c.revision, state: "applied" }),
+    disk: async () => ({ free: 100e9, reserve: 15e9 }),
+  });
+  const call = async (method: string, path: string, body?: unknown) => {
+    const res = await api.fetch(new Request(`http://updater${path}`, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }));
+    return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+  };
+  return { api, call, started, store, fs };
+}
+const review = { manifest_sha256: SHA, verdict: "approved" } as const;
+
+test("an unknown verb gets 404, and nothing else exists", async () => {
+  const w = setup();
+  for (const [m, p] of [["GET", "/nope"], ["POST", "/shell"], ["GET", "/file?path=/etc/passwd"], ["DELETE", "/status"], ["POST", "/status"]] as const) {
+    expect([m, p, (await w.call(m, p)).status]).toEqual([m, p, 404]);
+  }
+  expect(forbidden.length).toBeGreaterThan(0);
+  expect(w.started).toEqual([]);
+});
+
+test("status reports the running release, what is available, the last run, the disk and the unacked alerts", async () => {
+  const w = setup();
+  await w.store.alert("a1", "told once");
+  expect((await w.call("GET", "/status")).body).toMatchObject({ running: PREVIOUS.release, available: null, disk: { free: 100e9, reserve: 15e9 }, alerts: [{ id: "a1", text: "told once" }] });
+  const checked = (await w.call("POST", "/check")).body;
+  expect(checked.available).toMatchObject({ release: TARGET.release, manifest_sha256: SHA });
+  expect((await w.call("POST", "/alerts/ack", { ids: ["a1"] })).status).toBe(200);
+  expect((await w.call("GET", "/status")).body.alerts).toEqual([]);
+});
+
+test("a body that fails Zod gets 400 and changes nothing", async () => {
+  const w = setup();
+  for (const body of [{}, { review: { manifest_sha256: "x", verdict: "approved" } }, { review, extra: 1 }, { review: { ...review, verdict: "maybe" } }, "text"]) {
+    expect([JSON.stringify(body), (await w.call("POST", "/update", body)).status]).toEqual([JSON.stringify(body), 400]);
+  }
+  expect((await w.call("PUT", "/config", { auto_update: true })).status).toBe(400);
+  expect((await w.call("POST", "/alerts/ack", { ids: "a" })).status).toBe(400);
+  expect(w.started).toEqual([]);
+});
+
+test("an update whose release fails verification gets 409 with the reason and starts no run", async () => {
+  const w = setup();
+  const r = await w.call("POST", "/update", { release: "core-2099.1.1", review });
+  expect(r.status).toBe(409);
+  expect(r.body).toMatchObject({ error: "refused", why: "core-2099.1.1 is not a published release" });
+  expect(w.started).toEqual([]);
+});
+
+test("an update without a review, or whose review names another manifest, gets 409 and starts no run", async () => {
+  const w = setup();
+  expect((await w.call("POST", "/update", { release: TARGET.release })).status).toBe(400);
+  const other = await w.call("POST", "/update", { release: TARGET.release, review: { manifest_sha256: h("8"), verdict: "approved" } });
+  expect(other.status).toBe(409);
+  expect(other.body.error).toBe("review_mismatch");
+  expect(w.started).toEqual([]);
+});
+
+test("a reviewed update starts the run; a second one during it is busy; force runs only the running release", async () => {
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((r) => (release = r));
+  const w = setup({ run: () => gate });
+  const first = await w.call("POST", "/update", { review });
+  expect([first.status, first.body]).toEqual([202, { started: TARGET.release }]);
+  const second = await w.call("POST", "/update", { review });
+  expect([second.status, second.body.error]).toEqual([409, "busy"]);
+  release();
+  await w.api.idle();
+  expect(w.started).toEqual([TARGET.release]);
+  expect((await w.call("POST", "/update", { review, force: true })).body).toMatchObject({ error: "refused", why: "force re-runs only the running release" });
+  // Another updater command holding the file lock is busy too.
+  const locked = setup({ lock: async () => null });
+  expect((await locked.call("POST", "/update", { review })).body.error).toBe("busy");
+  expect(locked.started).toEqual([]);
+});
+
+test("the socket is group-writable only and answers HTTP", async () => {
+  const w = setup();
+  const path = join(mkdtempSync(join(tmpdir(), "ahq-sock-")), "updater.sock");
+  const server = serveSocket(path, w.api.fetch);
+  try {
+    expect(statSync(path).mode & 0o777).toBe(0o660);
+    const res = await fetch("http://updater/status", { unix: path });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { running: string }).running).toBe(PREVIOUS.release);
+  } finally {
+    server.stop();
+  }
+});
+
+function applier(o: { verifyOk?: (e: Exposure) => boolean; frontUp?: (address: string) => boolean; routesOk?: boolean } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-cfg-"));
+  const config = configStore(dir);
+  const exposure = exposureStore(dir);
+  const calls: string[] = [];
+  const ops: ExposureOps = { paths: { opt: join(dir, "opt"), data: dir, secrets: dir, dumps: dir, run: dir }, run: async () => ({ code: 0, out: "", err: "" }), compose: ["docker", "compose"], rerender: async (e) => void calls.push(`rerender ${e.mode}`), vault: (n) => (n === "cloudflared_credentials.json" ? JSON.stringify({ TunnelID: "123e4567-e89b-12d3-a456-426614174000" }) : undefined) };
+  const alerts: string[] = [];
+  const apply = applyConfig({
+    config, exposure, ops,
+    verify: async (e) => (o.verifyOk?.(e) ?? true ? { ok: true, url: "http://localhost:3121", notes: [] } : { ok: false, hop: `${e.mode}: did not answer` }),
+    resolve: async (mode, domain) => {
+      if (mode === "public") return { mode: "public", ip: "203.0.113.7" };
+      if (mode === "tailscale") return { mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7" };
+      if (mode === "cloudflare" && domain) return { mode: "cloudflare", domain };
+      if (mode === "local") return { mode: "local", lan: false };
+      throw new Error(`${mode} needs a domain`);
+    },
+    routes: async (e) => {
+      calls.push(`routes ${e.mode === "cloudflare" ? (e.hosts ?? []).join(",") : ""}`);
+      if (o.routesOk === false) throw new Error("cloudflared did not restart");
+    },
+    foreign: async (names, env) => void calls.push(`foreign ${names.join(",")}${Object.keys(env).length ? ` ${JSON.stringify(env)}` : ""}`),
+    front: async (f) => {
+      calls.push(`front ${f ? `${f.address}:${f.port}` : "none"}`);
+      if (f && o.frontUp && !o.frontUp(f.address)) throw new Error(`cannot assign ${f.address}`);
+    },
+    alert: async (id, text) => void alerts.push(`${id}: ${text}`),
+  });
+  const push = (c: Partial<Config> = {}) => apply({ revision: "r1", auto_update: true, timezone: "Asia/Dubai", exposure: "local", foreign_enabled: [], ...c });
+  return { push, config, exposure, calls, alerts };
+}
+
+test("a new exposure is applied, verified and stored; settings are kept", async () => {
+  const a = applier();
+  expect(await a.push({ exposure: "tailscale", auto_update: false, deadman_url: "https://ping.example.test/x" })).toEqual({ revision: "r1", state: "applied" });
+  expect(a.exposure.read()).toMatchObject({ mode: "tailscale" });
+  expect(a.config.read()).toMatchObject({ auto_update: false, timezone: "Asia/Dubai", deadman_url: "https://ping.example.test/x", revision: "r1" });
+});
+
+test("an exposure the owner never set leaves the stored route alone", async () => {
+  const a = applier();
+  await a.push({ exposure: "tailscale" });
+  const before = a.calls.length;
+  expect(await a.push({ revision: "r2", exposure: null as unknown as string })).toEqual({ revision: "r2", state: "applied" });
+  expect(a.exposure.read()).toMatchObject({ mode: "tailscale" });
+  expect(a.calls.length).toBe(before);
+});
+
+test("a failed switch shows the old mode and tells the owner once", async () => {
+  const a = applier({ verifyOk: (e) => e.mode !== "public" });
+  const r = await a.push({ revision: "r2", exposure: "public" });
+  expect(r).toEqual({ revision: "r2", state: "failed", detail: "public: did not answer" });
+  expect(a.exposure.read()).toEqual({ mode: "local", lan: false });
+  expect(a.alerts).toHaveLength(1);
+  expect(a.alerts[0]).toContain("stays on local");
+  expect(a.config.read().revision).toBe("");
+});
+
+test("foreign modules re-render only when the set changes, gateway is refused and an unknown mode fails clearly", async () => {
+  const a = applier();
+  await a.push({ foreign_enabled: ["voice"] });
+  await a.push({ revision: "r2", foreign_enabled: ["voice"] });
+  expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice"]);
+  // A changed environment re-renders too; the same one does not.
+  await a.push({ revision: "r3", foreign_enabled: ["voice"], foreign_env: { voice: { A: "1" } } });
+  await a.push({ revision: "r4", foreign_enabled: ["voice"], foreign_env: { voice: { A: "1" } } });
+  expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice", 'foreign voice {"voice":{"A":"1"}}']);
+  expect((await a.push({ exposure: "gateway" })).detail).toContain("hosted platform");
+  expect((await a.push({ exposure: "cloudflare" })).detail).toBe("cloudflare needs a domain");
+});
+
+test("a front door address re-renders only when it changes, is a tailnet address, and a failed bring-up puts the old one back", async () => {
+  const a = applier({ frontUp: (address) => address !== "100.64.0.9" });
+  expect(await a.push({ app_front: "100.83.83.30:8445" })).toEqual({ revision: "r1", state: "applied" });
+  expect(a.config.read().front).toEqual({ address: "100.83.83.30", port: 8445 });
+  await a.push({ revision: "r2", app_front: "100.83.83.30:8445", timezone: "UTC" });
+  expect(a.calls.filter((c) => c.startsWith("front"))).toEqual(["front 100.83.83.30:8445"]);
+  for (const bad of ["95.216.21.102:8445", "100.83.83.30:80", "100.83.83.30:3130", "100.83.83.30", "host:8445", "100.200.1.1:8445"]) expect([bad, (await a.push({ revision: "r3", app_front: bad })).state]).toEqual([bad, "failed"]);
+  const down = await a.push({ revision: "r4", app_front: "100.64.0.9:8445" });
+  expect(down.state).toBe("failed");
+  expect(down.detail).toContain("100.64.0.9:8445");
+  expect(a.calls.filter((c) => c.startsWith("front")).slice(-2)).toEqual(["front 100.64.0.9:8445", "front 100.83.83.30:8445"]);
+  expect(a.config.read()).toMatchObject({ revision: "r2", front: { address: "100.83.83.30", port: 8445 } });
+  // Unset: the listener goes.
+  expect((await a.push({ revision: "r5" })).state).toBe("applied");
+  expect(a.config.read().front).toBeNull();
+  expect(a.calls.at(-1)).toBe("front none");
+});
+
+test("a revision whose exposure fails puts the old front door back too", async () => {
+  const a = applier({ verifyOk: (e) => e.mode !== "public" });
+  const r = await a.push({ exposure: "public", app_front: "100.83.83.30:8445" });
+  expect(r.state).toBe("failed");
+  expect(a.calls.filter((c) => c.startsWith("front"))).toEqual(["front 100.83.83.30:8445", "front none"]);
+  expect(a.config.read().front).toBeNull();
+});
+
+test("a settings push waits for an update: the lock is shared, and busy leaves the revision for the next pass", async () => {
+  const busy = setup({ lock: async () => null });
+  const r = await busy.call("PUT", "/config", { revision: "r1", auto_update: true, timezone: "UTC", exposure: "local", foreign_enabled: [] });
+  expect([r.status, r.body.error]).toEqual([409, "busy"]);
+});
+
+test("module services arrive as identifiers only, and the updater refuses to claim it placed them", async () => {
+  const a = applier();
+  const named = await a.push({ module_services: [{ module: "svc", service: "echo" }] } as Partial<Config>);
+  expect(named.state).toBe("failed");
+  expect(named.detail).toContain("module services");
+  // The same (empty) list again is not a change: unrelated settings go through.
+  expect((await a.push({ timezone: "Asia/Dubai" })).state).toBe("applied");
+  const w = setup();
+  const withImage = await w.call("PUT", "/config", { revision: "r1", auto_update: true, timezone: "UTC", exposure: "local", foreign_enabled: [], module_services: [{ module: "svc", service: "echo", image: "evil" }] });
+  expect(withImage.status).toBe(400);
+});
+
+test("a dead-man URL is a public https address", async () => {
+  const a = applier();
+  for (const url of ["http://ping.example.test/x", "https://user:pw@ping.example.test/x", "https://localhost/x", "https://10.0.0.5/x", "https://169.254.169.254/latest", "https://metadata.internal/x", "not a url"]) {
+    const r = await a.push({ deadman_url: url });
+    expect([url, r.state]).toEqual([url, "failed"]);
+  }
+  expect((await a.push({ deadman_url: "https://ping.example.test/x" })).state).toBe("applied");
+});
+
+test("a revision that fails at the exposure leaves the old settings and the old foreign set", async () => {
+  const a = applier({ verifyOk: (e) => e.mode !== "public" });
+  await a.push({ revision: "r0", auto_update: true, foreign_enabled: ["voice"] });
+  const r = await a.push({ revision: "r1", exposure: "public", auto_update: false, foreign_enabled: [] });
+  expect(r.state).toBe("failed");
+  expect(a.config.read()).toMatchObject({ revision: "r0", auto_update: true, foreign_enabled: ["voice"] });
+  expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice", "foreign ", "foreign voice"]);
+});
+
+test("an acknowledgement never overwrites an alert written meanwhile", async () => {
+  const fs = memFs([]);
+  const store = fileStore(DIR, fs);
+  await store.alert("a1", "one");
+  await Promise.all([store.ack(["a1"]), store.alert("a2", "two"), store.alert("a3", "three"), store.ack(["a2"])]);
+  expect((await store.alerts()).map((a) => `${a.id}:${a.acked === true}`).sort()).toEqual(["a1:true", "a2:true", "a3:false"]);
+});
+
+test("app hostnames in other zones change only the tunnel's routes: no exposure switch, and a failure keeps the old routes", async () => {
+  const a = applier({ routesOk: true });
+  const cf = { exposure: "cloudflare", domain: "example.test" };
+  expect((await a.push({ ...cf, app_hosts: ["roadmap.other.test", "roadmap.other.test"] })).state).toBe("applied");
+  expect(a.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test", hosts: ["roadmap.other.test"] });
+  // The same list again changes nothing; another list changes the routes alone (no verify, no other container).
+  const before = a.calls.length;
+  await a.push({ ...cf, revision: "r2", app_hosts: ["roadmap.other.test"] });
+  expect(a.calls.length).toBe(before);
+  expect((await a.push({ ...cf, revision: "r3", app_hosts: ["apps.third.test", "roadmap.other.test"] })).state).toBe("applied");
+  expect(a.calls.at(-1)).toBe("routes apps.third.test,roadmap.other.test");
+  expect(a.alerts).toEqual([]);
+  // A name that isn't a hostname is refused before anything changes.
+  expect((await a.push({ ...cf, revision: "r4", app_hosts: ["bad host"] })).state).toBe("failed");
+  expect(a.exposure.read()).toMatchObject({ hosts: ["apps.third.test", "roadmap.other.test"] });
+  // The list emptied: the extra routes go.
+  expect((await a.push({ ...cf, revision: "r5", app_hosts: [] })).state).toBe("applied");
+  expect(a.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test" });
+  // A connector that started but doesn't serve: the new routes are not kept and the old ones come back.
+  const dead = applier({ verifyOk: (e) => !(e.mode === "cloudflare" && (e.hosts ?? []).length > 0) });
+  await dead.push(cf);
+  const dr = await dead.push({ ...cf, revision: "r2", app_hosts: ["a.other.test"] });
+  expect(dr.state).toBe("failed");
+  expect(dr.detail).toContain("did not answer with the new routes");
+  expect(dead.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test" });
+  expect(dead.calls.filter((c) => c.startsWith("routes"))).toEqual(["routes a.other.test", "routes "]);
+  const down = applier({ routesOk: false });
+  await down.push(cf);
+  const r = await down.push({ ...cf, revision: "r2", app_hosts: ["a.other.test"] });
+  expect(r.state).toBe("failed");
+  expect(r.detail).toContain("cloudflared did not restart");
+  expect(down.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test" });
+  // The old routes were put back (the config and the tunnel), not left half changed.
+  expect(down.calls.filter((c) => c.startsWith("routes"))).toEqual(["routes a.other.test", "routes "]);
+  // A name the domain's wildcard covers is no change at all, and a name that can't be routed fails only a tunnel.
+  const quiet = applier();
+  await quiet.push(cf);
+  const n = quiet.calls.length;
+  expect((await quiet.push({ ...cf, revision: "r2", app_hosts: ["roadmap.example.test"] })).state).toBe("applied");
+  expect(quiet.calls.length).toBe(n);
+  expect((await quiet.push({ revision: "r3", exposure: "local", app_hosts: ["bad host", "xn--80ak6aa92e.xn--p1ai"] })).state).toBe("applied");
+  expect((await quiet.push({ ...cf, revision: "r4", app_hosts: ["xn--80ak6aa92e.xn--p1ai"] })).state).toBe("applied");
+  expect(quiet.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test", hosts: ["xn--80ak6aa92e.xn--p1ai"] });
+});

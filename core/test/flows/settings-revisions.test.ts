@@ -161,9 +161,40 @@ test("schedule change recomputes next_at in the same transaction", async () => {
   expect(after.next_at.getUTCMinutes()).toBe(0);
   expect(after.next_at.getTime() - Date.now()).toBeLessThanOrEqual(3_600_000);
   expect(await x.s.ownerSave(x.ws, x.ownerId, [{ subject: cron, value: "not cron", base: 1 }], "board")).toMatchObject({ code: "invalid" });
-  const fast = await x.s.ownerSave(x.ws, x.ownerId, [{ subject: cron, value: "* * * * *", base: 1 }], "board");
+  const fast = await x.s.ownerSave(x.ws, x.ownerId, [{ subject: cron, value: "* * * * * *", base: 1 }], "board");
   expect(fast).toMatchObject({ code: "invalid" });
-  expect("why" in fast ? fast.why : "").toContain("15 minutes");
+  expect("why" in fast ? fast.why : "").toContain("cron");
+});
+
+test("a routine with no cron line resumes", async () => {
+  const x = await open();
+  const agent = await x.agent("watcher");
+  const [row] = await x.q("insert into core.schedules (workspace_id, agent_id, task_template, next_at, paused) values ($1, $2, '{\"title\":\"events\"}', $3, true) returning id", [x.ws, agent, new Date(8.64e15)]);
+  const paused = { kind: "schedule" as const, schedule: row.id, field: "paused" as const };
+  expect(await x.s.ownerSave(x.ws, x.ownerId, [{ subject: paused, value: false, base: 0 }], "board")).toMatchObject({ rev: { [`schedule:${row.id}:paused`]: 1 } });
+  expect((await x.q("select paused, cron from core.schedules where id = $1", [row.id]))[0]).toEqual({ paused: false, cron: null });
+  // It has no time to edit: a cron saved on it is refused, never a schedule that silently stops.
+  const cron = { kind: "schedule" as const, schedule: row.id, field: "cron" as const };
+  expect(await x.s.ownerSave(x.ws, x.ownerId, [{ subject: cron, value: "0 9 * * *", base: 0 }], "board")).toMatchObject({ code: "invalid" });
+});
+
+test("an edited schedule keeps the loader's day rule", async () => {
+  const x = await open();
+  const agent = await x.agent("cos");
+  const [row] = await x.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at) values ($1, $2, '{\"title\":\"brief\"}', '0 9 * * *', 'UTC', now() + interval '1 hour') returning id", [x.ws, agent]);
+  // The first Monday of the month at 09:00: days 1-7 AND a Monday, as the schedule parser writes it.
+  const cron = { kind: "schedule" as const, schedule: row.id, field: "cron" as const };
+  expect(await x.s.ownerSave(x.ws, x.ownerId, [{ subject: cron, value: "0 9 1-7 * 1", base: 0 }], "board")).toMatchObject({ rev: { [`schedule:${row.id}:cron`]: 1 } });
+  const [after] = await x.q("select next_at from core.schedules where id = $1", [row.id]);
+  expect([after.next_at.getUTCDay(), after.next_at.getUTCDate() <= 7]).toEqual([1, true]);
+});
+
+test("the timezone takes only a named zone", async () => {
+  const x = await open();
+  const tz = (value: string) => x.s.ownerSave(x.ws, x.ownerId, [setting("timezone", value, 0)], "board");
+  expect(await tz("+05:30")).toMatchObject({ code: "invalid" });
+  expect(await tz("Not/AZone")).toMatchObject({ code: "invalid" });
+  expect(await tz("Asia/Tokyo")).toMatchObject({ rev: { "setting:timezone": 1 } });
 });
 
 test("a repeated effect key returns the stored revision", async () => {
@@ -200,7 +231,7 @@ test("a local source pin saves through the module kind", async () => {
   expect(await x.q("select enabled, source from core.modules where name = 'roadmap'")).toEqual([{ enabled: true, source: pin }]);
   expect((await x.events("module.changed"))[0].body).toEqual({ module: "roadmap", on: true, source: pin });
   // A marketplace pin is a third-party module's form, not a local one's.
-  const wrong = { on: true, source: { marketplace: "aidenhq", sha: "c".repeat(40) } };
+  const wrong = { on: true, source: { marketplace: "aidenhq", url: "https://github.com/acme/m.git", path: "roadmap", sha: "c".repeat(40) } };
   expect(await x.s.ownerSave(x.ws, x.ownerId, [{ subject, value: wrong, base: 1 }], "board")).toMatchObject({ code: "invalid" });
 });
 

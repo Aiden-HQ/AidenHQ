@@ -11,10 +11,12 @@ import type { Notice } from "./notify.ts";
 export type Via = "telegram" | "slack" | "whatsapp" | "push" | "board";
 /** The source marker modtasks.ts writes on a task summon.ts filed. */
 const SUMMONED = /<!--\s*source:summon:\S+\s*-->/;
+/** An operator heads-up: its metadata marker, or that line alone in an unlabelled body (channel words carry a `[telegram]` label). */
+const operatorPost = (body: string) => /<!--\s*aidenhq-from:operator\b/.test(body) || (!/^\[(telegram|slack|whatsapp|push)\b/.test(body) && /^\s*aidenhq-from:operator\b/m.test(body));
 type C = { body?: unknown; authorUserId?: unknown; authorAgentId?: unknown; deletedAt?: unknown };
 
 /** Where the owner's newest words on a task came from: a channel's label, "board" for words typed there (none, or a summoned task: undefined). Newest comment first. */
-function ownerOrigin(issue: { description?: unknown; createdByUserId?: unknown; createdByAgentId?: unknown }, newestFirst: C[]): Via | undefined {
+function ownerOrigin(issue: { description?: unknown; createdByUserId?: unknown; createdByAgentId?: unknown }, newestFirst: C[], stopAtOperator = false): Via | undefined {
   // A summoned task (summon.ts files it under a `summon:` source) answers in the conversation it was summoned in, through
   // conversation_reply only: nothing of it reaches the owner's own channel, whatever label the owner's words there carry.
   if (SUMMONED.test(String(issue.description ?? ""))) return undefined;
@@ -22,7 +24,10 @@ function ownerOrigin(issue: { description?: unknown; createdByUserId?: unknown; 
   for (const c of newestFirst) {
     const body = String(c.body ?? "").trim();
     // The owner's words: a user's comment, not one of the kernel's or a module's marked posts.
-    if (c.deletedAt || c.authorAgentId || !c.authorUserId || !body || body.includes("<!-- aidenhq")) continue;
+    if (c.deletedAt || c.authorAgentId || !c.authorUserId || !body) continue;
+    // An operator heads-up ends the search: it is not the owner's words, and nothing older is newer than it.
+    if (stopAtOperator && operatorPost(body)) return undefined;
+    if (body.includes("<!-- aidenhq")) continue;
     return from(body) ?? "board";
   }
   // A chat a channel opened for the owner (a Telegram `@agent …`): its description carries the label. An agent's task never
@@ -59,7 +64,7 @@ export function createReplyRelay({ owner, queue, log = () => {} }: {
     // relaying nothing. Newest-first, as ownerOrigin reads them; a comment with no time is kept (no word it could be dated by).
     const read = turn ? listed.filter((c) => reads.has(String((c as { id?: unknown }).id ?? ""))) : [];
     const spoken = turn ? (read.length ? read : listed.filter(before)) : listed;
-    const origin = ownerOrigin(issue.json ?? {}, spoken);
+    const origin = ownerOrigin(issue.json ?? {}, spoken, true);
     // Words typed on the board: the reply is already on the task, so only the phone app is told.
     const via = origin === "board" ? "push" : origin;
     if (!via) return;

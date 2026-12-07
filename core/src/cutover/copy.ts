@@ -1,0 +1,136 @@
+import { createHash } from "node:crypto";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import { z } from "zod";
+import { APPS_REGISTRY, GATE_ACCOUNTS } from "./apps.ts";
+import { readOnlySqlite, sqliteFiles, stateFiles, withSqlite } from "./legacy.ts";
+import { STORE_PREFIXES } from "./map.ts";
+import { RUN_DAYS } from "./runs.ts";
+import { instanceDir } from "./settings.ts";
+import { STORAGE } from "./tasks.ts";
+import { LEGACY_VAPID } from "./vault.ts";
+
+// `aidenhq import --stage-copy`: what the import reads, copied out of the legacy checkout by legacy's own user (the held
+// kernel runs as another uid and cannot read legacy's private stores). Each SQLite store is a consistent snapshot (`vacuum
+// into`, through its WAL), so a store a live writer still holds copies whole. The copy carries legacy's layout, so every
+// import step reads it as it would read the checkout.
+
+const DAY = 86_400_000;
+/** Files the import steps read by path, relative to the legacy root. */
+const FILES = ["data/kernel/auth/auth.secret", "data/applied-product", LEGACY_VAPID, "config/paperclip.yaml", "config/grants/grants.json", "config/modules.json", APPS_REGISTRY, GATE_ACCOUNTS];
+/** Folders the import steps read whole: the agents' memory files and Paperclip's attachments. */
+const DIRS = ["data/kernel/memory", STORAGE];
+
+/** A store the map drops whole (Paperclip's runtime homes, the scanner's cache) is never read, so never copied. */
+const read = (rel: string) => {
+  const whole = STORE_PREFIXES.find((p) => rel.startsWith(p.prefix))?.fate;
+  return !whole || whole.fate === "module" || whole.fate === "import";
+};
+
+function copy(from: string, to: string) {
+  mkdirSync(dirname(to), { recursive: true });
+  copyFileSync(from, to);
+}
+
+type CopyOpts = { from: string; to: string; logsFrom?: string; logsTo?: string; notesFrom?: string; now: Date };
+
+const MEETINGS_STORE = "data/modules/meetings/ops-mcp/state.sqlite";
+/** Where the meetings importer reads the notes the owner edited by hand (map.ts `JSON_STATE`). */
+export const EDITED_NOTES = "data/modules/meetings/notes/state.json";
+const NOTE_MAX = 20_000_000;
+
+/**
+ * The notes of the legacy notes vault that the owner changed since the legacy module generated them (the file's hash is not the
+ * `canonical_note_hash` its meeting recorded, or it recorded none: legacy adopted a note already in the vault and left it as written), by vault path, written beside the staged copy for the meetings importer. A path
+ * that leaves the vault (a `..` or a link out of it) is never read. Answers how many it kept.
+ */
+function copyEditedNotes(stagedStore: string, vault: string, to: string): number {
+  const root = realpathSync(vault);
+  const db = readOnlySqlite(stagedStore);
+  let rows: { canonical_note_path: string; canonical_note_hash: string | null }[];
+  try {
+    rows = z.array(z.object({ canonical_note_path: z.string(), canonical_note_hash: z.string().nullable() })).parse(db.prepare("select canonical_note_path, canonical_note_hash from meetings where canonical_note_path is not null").all());
+  } finally {
+    db.close();
+  }
+  const kept: Record<string, string> = {};
+  for (const r of rows) {
+    const file = join(root, r.canonical_note_path);
+    if (!existsSync(file)) continue;
+    const real = realpathSync(file);
+    if (real !== root && !real.startsWith(root + sep)) continue;
+    const st = statSync(real);
+    if (!st.isFile()) continue;
+    // Too large to carry in one state file: said, never dropped quietly (the importer renders that meeting's note instead).
+    if (st.size > NOTE_MAX) {
+      console.error(`stage-copy: the note ${r.canonical_note_path} is over ${NOTE_MAX} bytes and is not carried: its hand edits, if any, are not kept`);
+      continue;
+    }
+    const text = readFileSync(real, "utf8");
+    if (createHash("sha256").update(text).digest("hex") !== r.canonical_note_hash) kept[r.canonical_note_path] = text;
+  }
+  // A retried copy replaces what an earlier one left: a note since reverted is no longer an edit.
+  rmSync(join(to, EDITED_NOTES), { force: true });
+  if (!Object.keys(kept).length) return 0;
+  mkdirSync(dirname(join(to, EDITED_NOTES)), { recursive: true });
+  writeFileSync(join(to, EDITED_NOTES), JSON.stringify(kept));
+  return Object.keys(kept).length;
+}
+
+export async function stageCopy(o: CopyOpts): Promise<{ stores: number; files: number; logs: number; notes: number }> {
+  // A copy that lands in (or holds) the checkout would replace legacy's own stores: refuse before touching anything.
+  const inside = (a: string, b: string) => a === b || a.startsWith(b + sep);
+  for (const [a, b] of [[o.to, o.from], [o.from, o.to], ...(o.logsTo && o.logsFrom ? [[o.logsTo, o.logsFrom], [o.logsTo, o.from]] : [])] as const)
+    if (inside(resolve(a), resolve(b))) throw new Error(`the copy's destination ${a} overlaps ${b}`);
+  // The copy holds legacy's private stores: nothing in it is readable by anyone but its owner (the verb hands it to the kernel).
+  process.umask(0o077);
+  const out = { stores: 0, files: 0, logs: 0, notes: 0 };
+  for (const rel of sqliteFiles(o.from).filter(read)) {
+    const to = join(o.to, rel);
+    mkdirSync(dirname(to), { recursive: true });
+    // A retried copy replaces what an interrupted one left (`vacuum into` refuses an existing file).
+    rmSync(to, { force: true });
+    const db = readOnlySqlite(join(o.from, rel));
+    try {
+      db.exec(`vacuum into '${to.replaceAll("'", "''")}'`);
+    } finally {
+      db.close();
+    }
+    out.stores++;
+  }
+  // The notes vault's hand edits, read from the staged copy of the meetings store (the legacy store is never opened twice).
+  rmSync(join(o.to, EDITED_NOTES), { force: true });
+  if (o.notesFrom && existsSync(join(o.to, MEETINGS_STORE))) out.notes = copyEditedNotes(join(o.to, MEETINGS_STORE), o.notesFrom, o.to);
+  for (const rel of [...stateFiles(o.from), ...FILES]) {
+    if (!existsSync(join(o.from, rel))) continue;
+    copy(join(o.from, rel), join(o.to, rel));
+    out.files++;
+  }
+  for (const rel of DIRS) {
+    if (!existsSync(join(o.from, rel))) continue;
+    cpSync(join(o.from, rel), join(o.to, rel), { recursive: true });
+    out.files++;
+  }
+  // The instance checkout's two files the settings step reads, under the copy's own `instance` folder.
+  const instance = instanceDir(o.from);
+  if (instance) {
+    for (const f of ["instance.yaml", "apps.yaml"]) if (existsSync(join(instance, f))) copy(join(instance, f), join(o.to, "instance", f));
+    writeFileSync(join(o.to, ".env"), "AIDENHQ_INSTANCE_DIR=instance\n");
+  }
+  // The runner log of every job in the run-history window (a day more, so a job at the edge still finds its log). A log
+  // already copied at the same size is kept: an earlier stage's copy is reused.
+  if (o.logsFrom && o.logsTo) {
+    const since = o.now.getTime() - (RUN_DAYS + 1) * DAY;
+    const logs = await withSqlite(o.from, ["data/kernel/kernel.db"], async (dbs) => dbs.get("data/kernel/kernel.db")?.rows(z.object({ log: z.string() }), "select log from jobs where at >= ?", since) ?? []);
+    mkdirSync(o.logsTo, { recursive: true });
+    for (const { log } of logs.filter((l) => l.log)) {
+      const from = join(o.logsFrom, basename(log));
+      const to = join(o.logsTo, basename(log));
+      if (!existsSync(from)) continue;
+      if (existsSync(to) && statSync(to).size === statSync(from).size) continue;
+      copyFileSync(from, to);
+      out.logs++;
+    }
+  }
+  return out;
+}

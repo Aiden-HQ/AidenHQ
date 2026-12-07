@@ -1,0 +1,314 @@
+import { afterEach, expect, test } from "bun:test";
+import type { Seen } from "../fakes/http-vendor.ts";
+import { normaliseFingerprint } from "../../modules/github/src/product.ts";
+import { CONN, githubWorld, type GithubWorld } from "../github-world.ts";
+
+// The github module on the new core, through its real worker code against a fake GitHub: reads use the connection's
+// credential, and each write reaches GitHub exactly as signed and checked. Synthetic data only.
+
+let g: GithubWorld | undefined;
+afterEach(async () => {
+  await g?.close();
+  g = undefined;
+}, 30_000);
+
+const SIGNATURE = "Sent by assistant from [AidenHQ](https://aidenhq.ai)";
+const SHA = "a".repeat(40);
+const path = (r: Seen) => r.path.split("?")[0] ?? "";
+const json = (r: Seen | undefined): Record<string, unknown> => JSON.parse(r?.body.toString("utf8") || "null") as Record<string, unknown>;
+const writes = (w: GithubWorld) => w.vendor.seen.filter((r) => r.method !== "GET" && !(path(r) === "/graphql" && String(json(r).query).startsWith("query")));
+
+test("every tool is described, every write declares a checked send, and a Maintainer tool refuses a repo nobody listed", async () => {
+  g = await githubWorld();
+  const rows = await g.h.q("select tool, access, sends from core.tools where connection = $1", [CONN]);
+  expect(rows.map((r) => r.tool)).toEqual(expect.arrayContaining(["github_issue_read", "github_wait", "pr_merge"]));
+  for (const r of rows) if (r.access !== "read") expect((r.sends as { verify?: unknown }).verify).toBeDefined();
+  // Only the irreversible ones are AI-reviewed; the merge and the repair are gated by their own rules, and the rest go with no review.
+  const reviewed = await g.h.q("select tool, review from core.tools where connection = $1 and access = 'destructive' and review <> 'none' order by tool", [CONN]);
+  expect(reviewed.map((r) => `${String(r.tool)}:${String(r.review)}`)).toEqual(["branch_delete:ai", "github_release_graduate:ai", "github_rerun_failed:ai", expect.stringMatching(/^pr_apply_repair:/), expect.stringMatching(/^pr_merge:/), "pr_rerun:ai", "pr_update_branch:ai"]);
+  expect(await g.call("github_repo_file", { repo: "acme/api", path: "README.md" })).toMatchObject({ kind: expect.stringMatching(/failed|refused/) });
+  expect(await g.call("github_issue_label", { repo: "acme/api", number: 1, action: "add" })).toMatchObject({ kind: "refused", why: expect.stringContaining("maintainer_repos") });
+  expect(g.vendor.seen).toHaveLength(0);
+}, 60_000);
+
+test("a pull request reads with its checks and a cursor, with the connection's credential", async () => {
+  g = await githubWorld();
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/issues/7") return { status: 200, body: { number: 7, html_url: "https://github.com/acme/api/pull/7", repository_url: "x", title: "Fix", state: "open", labels: [{ name: "bug" }], created_at: "2026-12-01T10:00:00Z", updated_at: "2026-12-02T10:00:00Z", comments: 1, pull_request: {} } };
+    if (p === "/repos/acme/api/issues/7/comments") return { status: 200, body: [{ id: 11, html_url: "u", user: { login: "ann" }, created_at: "2026-12-01T11:00:00Z", body: "looks good" }] };
+    if (p === "/repos/acme/api/pulls/7") return { status: 200, body: { head: { ref: "fix", sha: SHA }, base: { ref: "main" } } };
+    if (p === "/repos/acme/api/pulls/7/reviews") return { status: 200, body: [] };
+    if (p.endsWith("/check-runs")) return { status: 200, body: { check_runs: [{ id: 99, name: "test", status: "completed", conclusion: "failure", details_url: "https://github.com/acme/api/actions/runs/55/job/99" }] } };
+    return { status: 200, body: { statuses: [] } };
+  };
+  const r = await g.call("github_issue_read", { url: "acme/api#7" });
+  expect(r).toMatchObject({ kind: "ok", result: { kind: "pull_request", labels: ["bug"], pull_request: { check_runs: [{ name: "test", run_id: 55, job_id: 99 }] }, comments: [{ id: 11, body: "looks good" }], next_since: expect.stringContaining("#11") } });
+  expect(g.vendor.seen[0]?.headers.authorization).toBe("Bearer token-gh");
+}, 60_000);
+
+test("a failed job's log comes through its download redirect, the failing step's tail", async () => {
+  g = await githubWorld();
+  const log = "##[group]Setup\nok\n##[group]Run tests\nFAIL one\n##[error]Process completed with exit code 1.\n";
+  const w = g;
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/actions/jobs/99/logs") return { status: 302, headers: { location: `${w.vendor.url}/blob/log.txt` } };
+    if (p === "/blob/log.txt") return r.headers.authorization ? { status: 403 } : r.headers.range === "bytes=0-0" ? { status: 206, body: log.slice(0, 1), headers: { "content-range": `bytes 0-0/${log.length}` } } : { status: 200, body: log };
+    return { status: 200, body: { steps: [{ name: "Setup", conclusion: "success" }, { name: "Run tests", conclusion: "failure" }] } };
+  };
+  expect(await g.call("github_job_log", { repo: "acme/api", job_id: 99 })).toMatchObject({ kind: "ok", result: { failing_step: "Run tests", log: expect.stringContaining("FAIL one") } });
+}, 60_000);
+
+test("a new issue opens signed with the repository's own label names, then goes on the project with its status", async () => {
+  g = await githubWorld();
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/labels") return { status: 200, body: [{ name: "Bug" }, { name: "docs" }] };
+    if (p === "/repos/acme/api/issues" && r.method === "POST") return { status: 201, body: { number: 5, node_id: "I_5", html_url: "https://github.com/acme/api/issues/5", labels: [] } };
+    if (p === "/graphql") {
+      const q = String(json(r).query);
+      if (q.includes("projectV2(number")) return { status: 200, body: { data: { organization: { projectV2: { id: "P_1", title: "Roadmap", url: "u", closed: false, field: { id: "F_1", options: [{ id: "O_1", name: "🔍 Triage" }] }, items: { nodes: [{ content: { repository: { nameWithOwner: "acme/api" } } }] } } } } } };
+      if (q.includes("addProjectV2ItemById")) return { status: 200, body: { data: { addProjectV2ItemById: { item: { id: "PVTI_9" } } } } };
+      return { status: 200, body: { data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: "PVTI_9" } } } } };
+    }
+    return { status: 404 };
+  };
+  const r = await g.call("github_issue_create", { title: "Docs gap", body: "The setup page skips a step.", labels: ["bug"], project: "https://github.com/orgs/acme/projects/3", status: "triage" });
+  expect(r).toMatchObject({ kind: "ok" });
+  const [issue, add, status] = writes(g);
+  expect(path(issue!)).toBe("/repos/acme/api/issues");
+  expect(json(issue)).toEqual({ title: "Docs gap", body: `The setup page skips a step.\n\n${SIGNATURE}`, labels: ["Bug"] });
+  expect(json(add).variables).toEqual({ project: "P_1", content: "I_5" });
+  expect(json(status).variables).toEqual({ project: "P_1", item: "PVTI_9", field: "F_1", option: "O_1" });
+  // GitHub refuses a request with no User-Agent: every read, GraphQL call and write carries one.
+  expect(g.vendor.seen.every((s) => typeof s.headers["user-agent"] === "string" && s.headers["user-agent"].length > 0)).toBe(true);
+}, 60_000);
+
+test("a review is a comment, signed and pinned to the head commit read before review; a moved head is refused", async () => {
+  g = await githubWorld();
+  g.vendor.state.answer = (r) => (r.method === "GET" ? { status: 200, body: { state: "open", head: { sha: SHA } } } : { status: 200, body: { id: 1, html_url: "u", state: "COMMENTED" } });
+  expect(await g.call("github_pr_review", { url: "acme/api#7", event: "comment", body: "Old view.", commit_id: "b".repeat(40) })).toMatchObject({ kind: "refused", why: expect.stringContaining("moved") });
+  expect(await g.call("github_pr_review", { url: "acme/api#7", event: "comment", body: "One nit.", comments: [{ path: "a.ts", line: 3, body: "rename" }] })).toMatchObject({ kind: "ok" });
+  const [review] = writes(g);
+  expect(path(review!)).toBe("/repos/acme/api/pulls/7/reviews");
+  expect(json(review)).toEqual({ event: "COMMENT", commit_id: SHA, body: `One nit.\n\n${SIGNATURE}`, comments: [{ path: "a.ts", line: 3, side: "RIGHT", body: "rename" }] });
+}, 60_000);
+
+test("instance details are taken out of a review's text, its line comments and a thread reply before they are signed and sent", async () => {
+  g = await githubWorld();
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/pulls/7") return { status: 200, body: { state: "open", head: { sha: SHA }, url: "https://api.github.com/repos/acme/api/pulls/7" } };
+    if (p === "/repos/acme/api/pulls/comments/5") return { status: 200, body: { id: 5, pull_request_url: "https://api.github.com/repos/acme/api/pulls/7", in_reply_to_id: null } };
+    return { status: 200, body: { id: 1, html_url: "u", state: "COMMENTED" } };
+  };
+  expect(await g.call("github_pr_review", { url: "acme/api#7", event: "comment", body: "Seen on box1.tail1234.ts.net at 203.0.113.9.", comments: [{ path: "a.ts", line: 3, body: "see /home/ann/app/x.ts" }] })).toMatchObject({ kind: "ok" });
+  expect(await g.call("github_pr_thread_reply", { url: "acme/api#7", comment: 5, body: "fixed; config is in /Users/ann/.config/app" })).toMatchObject({ kind: "ok" });
+  const [review, reply] = writes(g);
+  expect(json(review)).toEqual({ event: "COMMENT", commit_id: SHA, body: `Seen on [x] at [x].\n\n${SIGNATURE}`, comments: [{ path: "a.ts", line: 3, side: "RIGHT", body: "see [x]" }] });
+  expect(json(reply)).toEqual({ body: `fixed; config is in [x]\n\n${SIGNATURE}` });
+  for (const w of writes(g)) expect(w.body.toString("utf8")).not.toMatch(/ts\.net|95\.216|\/home\/|\/Users\//);
+}, 60_000);
+
+test("posts that go with no AI review have the instance's details and any credential taken out, on any repository", async () => {
+  g = await githubWorld();
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/other/lib/issues" && r.method === "POST") return { status: 201, body: { number: 9, node_id: "I_9", html_url: "u", labels: [] } };
+    if (p === "/repos/acme/api/pulls/7") return { status: 200, body: { state: "open", head: { sha: SHA }, url: "https://api.github.com/repos/acme/api/pulls/7" } };
+    return { status: 201, body: { id: 1, html_url: "u", state: "COMMENTED" } };
+  };
+  const token = `ghp_${"A".repeat(36)}`;
+  expect(await g.call("github_issue_create", { repo: "other/lib", title: "Crash on box1.tail1234.ts.net", body: `Log from /home/ann/app with key ${token}` })).toMatchObject({ kind: "ok" });
+  expect(await g.call("github_issue_comment", { url: "other/lib#9", body: `token was ${token}` })).toMatchObject({ kind: "ok" });
+  expect(await g.call("github_pr_review", { url: "acme/api#7", event: "comment", body: `Leaked sk-${"b".repeat(24)} here.`, commit_id: SHA })).toMatchObject({ kind: "ok" });
+  const [issue, comment, review] = writes(g);
+  expect(json(issue)).toEqual({ title: "Crash on [x]", body: `Log from [x] with key [redacted]\n\n${SIGNATURE}` });
+  expect(json(comment)).toEqual({ body: `token was [redacted]\n\n${SIGNATURE}` });
+  expect(json(review)).toMatchObject({ body: `Leaked [redacted] here.\n\n${SIGNATURE}` });
+  for (const w of writes(g)) expect(w.body.toString("utf8")).not.toMatch(/ghp_|sk-b|ts\.net|\/home\//);
+  // A pasted authorization header and the core's own token shape are taken out too; a token GitHub would show whole
+  // through a Markdown escape is refused, and nothing is sent.
+  expect(await g.call("github_issue_comment", { url: "other/lib#9", body: `curl -H "Authorization: Bearer ${"Z".repeat(30)}" with ahqs_${"q".repeat(20)}` })).toMatchObject({ kind: "ok" });
+  expect(json(writes(g)[3])).toEqual({ body: `curl -H "Authorization: [redacted]" with [redacted]\n\n${SIGNATURE}` });
+  // Ordinary words that name a scheme are not credentials.
+  expect(await g.call("github_issue_comment", { url: "other/lib#9", body: "Basic interoperability checks fail" })).toMatchObject({ kind: "ok" });
+  expect(json(writes(g)[4])).toEqual({ body: `Basic interoperability checks fail\n\n${SIGNATURE}` });
+  const sent = writes(g).length;
+  expect(await g.call("github_issue_comment", { url: "other/lib#9", body: `ghp\\_${"A".repeat(36)}` })).toMatchObject({ kind: "refused" });
+  expect(await g.call("github_issue_comment", { url: "other/lib#9", body: `ghp&#95;${"A".repeat(36)}` })).toMatchObject({ kind: "refused" });
+  expect(writes(g)).toHaveLength(sent);
+  // Any scheme's header value goes whole.
+  expect(await g.call("github_issue_comment", { url: "other/lib#9", body: "Authorization: ApiKey secret-value-1" })).toMatchObject({ kind: "ok" });
+  expect(json(writes(g)[sent])).toEqual({ body: `Authorization: [redacted]\n\n${SIGNATURE}` });
+}, 60_000);
+
+test("an issue's body is replaced only on an AidenHQ issue with its marker; labels and state go in the same write", async () => {
+  g = await githubWorld();
+  let body = "<!-- digest -->\nold text\n\nby a person";
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/labels") return { status: 200, body: [{ name: "stale" }] };
+    if (p === "/user") return { status: 200, body: { login: "aiden-bot" } };
+    if (r.method === "GET") return { status: 200, body: { number: 3, html_url: "u", state: "open", body, user: { login: "aiden-bot" }, labels: [] } };
+    return { status: 200, body: {} };
+  };
+  expect(await g.call("github_issue_update", { url: "acme/api#3", body: "<!-- digest -->\nnew text" })).toMatchObject({ kind: "refused" });
+  expect(writes(g)).toHaveLength(0);
+  body = `<!-- digest -->\nold text\n\n${SIGNATURE}`;
+  expect(await g.call("github_issue_update", { url: "acme/api#3", body: "<!-- digest -->\nnew text", state: "closed", add_labels: ["STALE"] })).toMatchObject({ kind: "ok" });
+  const [patch, labels] = writes(g);
+  expect(json(patch)).toEqual({ body: `<!-- digest -->\nnew text\n\n${SIGNATURE}`, state: "closed", state_reason: "completed" });
+  expect(json(labels)).toEqual({ labels: ["stale"] });
+}, 60_000);
+
+test("a product bug report has the instance's home paths taken out of its log and keeps the documentation addresses it reproduces with", async () => {
+  g = await githubWorld();
+  await g.setting("github_product_repo", "acme/product");
+  g.vendor.state.answer = (r) => (path(r) === "/search/issues" ? { status: 200, body: { items: [{ number: 40, html_url: "u", state: "open", body: "x\n\nproduct-bug:route" }] } } : { status: 201, body: { id: 77, html_url: "u" } });
+  const evidence = { module: "kernel", version: "abc1234", reproduction: "1. route to 203.0.113.9", log: "cannot open /home/ann/app/run.log" };
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:route", title: "Route", body: "Routing fails.", evidence })).toMatchObject({ kind: "ok" });
+  const text = String(json(writes(g)[0]).body);
+  expect(text).toContain("cannot open [x]");
+  expect(text).toContain("route to 203.0.113.9");
+  expect(text).not.toContain("/home/ann");
+}, 60_000);
+
+test("a product bug scrubs owner data out of the report, refuses what the rewrite cannot reach, and a known fingerprint becomes a comment on its issue", async () => {
+  g = await githubWorld();
+  await g.setting("github_product_repo", "acme/product");
+  await g.setting("github_owner_terms", ["acme-internal.example"]);
+  const evidence = { module: "kernel", version: "abc1234", reproduction: "1. run it", log: "boom" };
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/search/issues") return { status: 200, body: { items: [{ number: 40, html_url: "u", state: "open", body: `report\n\n🤖 Generated by aiden with [AidenHQ](https://aidenhq.ai)\n\nproduct-bug:boot-loop` }] } };
+    return { status: 201, body: { id: 77, html_url: "u" } };
+  };
+  // A name, host or address the rewrite reaches is taken out of the report and it files; one it cannot reach still refuses.
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "Seen on acme-internal.example after update.", evidence })).toMatchObject({ kind: "ok" });
+  expect(String(json(writes(g).at(-1)!).body)).toContain("Seen on [redacted] after update.");
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "The box at fe80::1c2 restarts.", evidence })).toMatchObject({ kind: "ok" });
+  expect(String(json(writes(g).at(-1)!).body)).toContain("The box at [redacted] restarts.");
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "A key: -----BEGIN RSA\u200bPRIVATE KEY-----\nMIIE", evidence })).toMatchObject({ kind: "refused", why: expect.stringContaining("private key") });
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:192.168.1.10-unreachable", title: "Boot loop", body: "The kernel restarts in a loop after update.", evidence })).toMatchObject({ kind: "refused", why: expect.stringContaining("IP address") });
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "The kernel restarts in a loop after update.", evidence })).toMatchObject({ kind: "ok" });
+  const comment = writes(g).at(-1);
+  expect(path(comment!)).toBe("/repos/acme/product/issues/40/comments");
+  const text = String(json(comment).body);
+  expect(text.startsWith("The kernel restarts in a loop after update.\n\n**Module:** kernel@abc1234")).toBe(true);
+  expect(text).toMatch(/Origin: instance=[0-9a-f]{12} agent=[0-9a-f]{12}\n\nproduct-bug:boot-loop\n\nSent by assistant/);
+  // The report as posted carries its fingerprint; a person's issue that only mentions it, then goes on, does not.
+  g.vendor.state.answer = (r) =>
+    path(r) === "/search/issues"
+      ? { status: 200, body: { items: [{ number: 41, html_url: "u41", state: "open", body: text }, { number: 42, html_url: "u42", state: "open", body: "See this:\n\nproduct-bug:boot-loop\n\nIt happens daily." }] } }
+      : { status: 200, body: [] };
+  expect(await g.call("github_product_issue_status", { fingerprints: ["product-bug:boot-loop"] })).toMatchObject({ kind: "ok", result: { issues: [{ number: 41 }] } });
+  const status = await g.call("github_product_issue_status", { fingerprints: ["product-bug:boot-loop"] });
+  expect(status.kind === "ok" ? (status.result as { issues: unknown[] }).issues : []).toHaveLength(1);
+}, 60_000);
+
+test("a product bug normalises the fingerprint before it is filed and dedupes case and punctuation into one issue", async () => {
+  g = await githubWorld();
+  await g.setting("github_product_repo", "acme/product");
+  await g.setting("github_owner_terms", ["acme-internal.example", "Ada"]);
+  const evidence = { module: "kernel", version: "abc1234", reproduction: "1. run it on acme-internal.example", log: "boom" };
+  let opened: { title: string; body: string } | undefined;
+  let comment = "";
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    // Search returns the issue as it was posted, signature and fingerprint included.
+    if (p === "/search/issues") return { status: 200, body: { items: opened ? [{ number: 12, html_url: "u12", state: "open", body: opened.body }] : [] } };
+    if (p === "/repos/acme/product/issues" && r.method === "POST") {
+      opened = json(r) as { title: string; body: string };
+      return { status: 201, body: { number: 12, html_url: "u12" } };
+    }
+    if (p.endsWith("/issues/12/comments")) {
+      comment = String(json(r).body);
+      return { status: 201, body: { id: 77, html_url: "u12#c77" } };
+    }
+    return { status: 200, body: [] };
+  };
+  const first = await g.call("github_product_issue", { fingerprint: "product-bug:Runner Rebase Asks", title: "Boot loop on Ada", body: "Seen on acme-internal.example after update.", evidence });
+  expect(first).toMatchObject({ kind: "ok" });
+  expect(opened?.title).toBe("Boot loop on [redacted]");
+  expect(opened?.body.startsWith("Seen on [redacted] after update.\n\n**Module:** kernel@abc1234")).toBe(true);
+  expect(opened?.body).toContain("1. run it on [redacted]");
+  // The kernel signs the body after the hook, so the fingerprint is the last paragraph before the signature.
+  expect(opened?.body).toContain("\n\nproduct-bug:runner-rebase-asks\n\nSent by ");
+  // The fleet's own spelling of it: normalised, so it is a comment on that issue rather than a second one.
+  // A write answers with GitHub's own answer, so the dedupe shows as the comment filed on issue 12 and no second issue.
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:runner_rebase asks", title: "Boot loop", body: "The kernel restarts in a loop.", evidence })).toMatchObject({ kind: "ok", result: { html_url: "u12#c77" } });
+  expect(writes(g).filter((r) => path(r) === "/repos/acme/product/issues")).toHaveLength(1);
+  expect(comment).toContain("\n\nproduct-bug:runner-rebase-asks\n\nSent by ");
+}, 60_000);
+
+test("two long fingerprints that normalise close together stay distinct, and a credential the rewrite can't reach is still refused", async () => {
+  g = await githubWorld();
+  await g.setting("github_product_repo", "acme/product");
+  const long = (tail: string) => `product-bug:${"x".repeat(90)}${tail}`;
+  expect(normaliseFingerprint(long("a"))).not.toBe(normaliseFingerprint(long("b")));
+  expect(normaliseFingerprint("product-bug:Telegram Typing")).toBe("product-bug:telegram-typing");
+  expect(normaliseFingerprint("product-bug:telegram-typing-indicator")).not.toBe("product-bug:telegram-typing");
+  const evidence = { module: "kernel", version: "abc1234", reproduction: "1. run it", log: "boom" };
+  // A key written with a zero-width space inside its header is not rewritten, and still refuses the whole report.
+  const key = "-----BEGIN RSA\u200bPRIVATE KEY-----\nMIIE\n-----END RSA\u200bPRIVATE KEY-----";
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: key, evidence })).toMatchObject({ kind: "refused", why: expect.stringContaining("private key") });
+  expect(g.vendor.seen).toHaveLength(0);
+}, 60_000);
+
+test("a thread is resolved by its GraphQL id, found from the comment the agent named", async () => {
+  g = await githubWorld();
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/pulls/7") return { status: 200, body: { url: "https://api.github.com/repos/acme/api/pulls/7" } };
+    if (p === "/repos/acme/api/pulls/comments/500") return { status: 200, body: { id: 500, pull_request_url: "https://api.github.com/repos/acme/api/pulls/7" } };
+    if (String(json(r).query).startsWith("query")) return { status: 200, body: { data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ id: "PRRT_1", isResolved: false, isOutdated: false, path: "a.ts", line: 3, comments: { nodes: [{ fullDatabaseId: "500", url: "u", body: "nit", author: { login: "bo" } }] } }] } } } } } };
+    return { status: 200, body: { data: { resolveReviewThread: { thread: { id: "PRRT_1", isResolved: true } } } } };
+  };
+  expect(await g.call("github_pr_thread_resolve", { url: "acme/api#7", comment: 500 })).toMatchObject({ kind: "ok" });
+  const [resolve] = writes(g);
+  expect(json(resolve).variables).toEqual({ thread: "PRRT_1" });
+}, 60_000);
+
+test("the issue link works with GitHub signed out, and a large board reads page by page by its cursor", async () => {
+  g = await githubWorld();
+  await g.setting("github_product_repo", "acme/product");
+  await g.h.q("update core.connections set status = 'needs_connect' where name = 'github'");
+  const evidence = { module: "kernel", version: "abc1234", reproduction: "1. run it", log: "boom" };
+  const link = await g.call("github_issue_link", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "Restarts in a loop.", evidence }, "github_report_link");
+  expect(link).toMatchObject({ kind: "ok", result: { url: expect.stringContaining("https://github.com/acme/product/issues/new?title=Boot%20loop") } });
+  await g.h.q("update core.connections set status = 'connected' where name = 'github'");
+  const edge = (i: number) => ({ cursor: `c${i}`, node: { content: { __typename: "Issue", title: `Item ${i} ${"x".repeat(400)}`, url: "u", state: "OPEN", repository: { nameWithOwner: "acme/api" } }, fieldValues: { nodes: [] } } });
+  g.vendor.state.answer = () => ({ status: 200, body: { data: { organization: { projectV2: { title: "Roadmap", url: "u", closed: false, fields: { nodes: [] }, items: { totalCount: 100, pageInfo: { hasNextPage: false, endCursor: "c99" }, edges: Array.from({ length: 100 }, (_, i) => edge(i)) } } } } } });
+  const r = await g.call("github_project_read", { org: "acme", number: 3 });
+  const page = r.kind === "ok" ? (r.result as { items: unknown[]; next_cursor: string | null }) : undefined;
+  expect(JSON.stringify(page).length).toBeLessThan(13_000);
+  expect(page?.next_cursor).toBe(`c${(page?.items.length ?? 0) - 1}`);
+}, 60_000);
+
+test("a product bug whose signature would carry owner data is refused before anything is sent", async () => {
+  g = await githubWorld();
+  await g.setting("github_product_repo", "acme/product");
+  await g.setting("github_owner_terms", ["Signy McOwner"]);
+  await g.setting("agent_signature", "Sent by {agent} for Signy McOwner");
+  g.vendor.state.answer = () => ({ status: 200, body: { items: [] } });
+  const evidence = { module: "kernel", version: "abc1234", reproduction: "1. run it", log: "boom" };
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "Restarts in a loop.", evidence })).toMatchObject({ kind: "refused", why: expect.stringContaining("signature") });
+  expect(writes(g)).toHaveLength(0);
+}, 60_000);
+
+test("a commit status is one POST to the commit, only for an aidenhq/<name> context", async () => {
+  g = await githubWorld();
+  g.vendor.state.answer = () => ({ status: 201, body: { id: 1 } });
+  const args = { repo: "acme/api", sha: SHA, context: "aidenhq/review", state: "failure", description: "2 important findings open" };
+  expect(await g.call("github_commit_status", args)).toMatchObject({ kind: "ok" });
+  const [post] = writes(g);
+  expect([post?.method, path(post as Seen)]).toEqual(["POST", `/repos/acme/api/statuses/${SHA}`]);
+  expect(json(post)).toEqual({ state: "failure", context: "aidenhq/review", description: "2 important findings open" });
+  // A context outside aidenhq/ is not this tool's to set, and a bad state or a short sha never reaches GitHub.
+  for (const bad of [{ context: "ci/build" }, { state: "done" }, { sha: "abc123" }, { description: " " }]) {
+    expect(await g.call("github_commit_status", { ...args, ...bad })).toMatchObject({ kind: expect.stringMatching(/failed|refused/) });
+  }
+  expect(writes(g)).toHaveLength(1);
+}, 60_000);

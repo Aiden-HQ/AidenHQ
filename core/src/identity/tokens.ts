@@ -99,3 +99,36 @@ export function sandboxTokens(key: string) {
     },
   };
 }
+
+const INVITE = "ahqi_";
+const InviteClaim = z.object({ workspace: WorkspaceId, email: z.string(), until: z.number(), issued: z.number() });
+type InviteClaims = z.infer<typeof InviteClaim>;
+
+// An invitation to one address, stateless: the MAC covers an "invite" domain string. It is spent by the account it
+// creates (an address has one account), so a second use finds the address taken. `issued` ties it to the address's newest
+// invitation (`core.invites`): a newer link replaces it.
+export function inviteTokens(key: string) {
+  if (key.length < 32) throw new Error("agent_token_key must be at least 32 characters");
+  const sign = (body: string) => createHmac("sha256", key).update(`invite:${body}`).digest("base64url");
+  return {
+    mint(claim: InviteClaims): string {
+      const body = Buffer.from(JSON.stringify(claim)).toString("base64url");
+      return `${INVITE}${body}.${sign(body)}`;
+    },
+    read(token: string): InviteClaims | undefined {
+      if (!token.startsWith(INVITE)) return undefined;
+      const [body, mac, extra] = token.slice(INVITE.length).split(".");
+      if (!body || !mac || extra !== undefined) return undefined;
+      const want = Buffer.from(sign(body));
+      const got = Buffer.from(mac);
+      if (got.length !== want.length || !timingSafeEqual(got, want)) return undefined;
+      try {
+        const claim = InviteClaim.safeParse(JSON.parse(Buffer.from(body, "base64url").toString("utf8")));
+        return claim.success ? claim.data : undefined;
+      } catch {
+        // ignore: a body that is not JSON was never minted here.
+        return undefined;
+      }
+    },
+  };
+}

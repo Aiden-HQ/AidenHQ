@@ -10,7 +10,7 @@ const MIN = 60_000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 
-type Opts = { cursor?: "time" | "token"; historyDays?: number; overlapMs?: number; pageSize?: number; scopes?: ScopeDecl[]; bulk?: boolean; decl?: Partial<SourceDecl> };
+type Opts = { cursor?: "time" | "token"; historyDays?: number; overlapMs?: number; pageSize?: number; scopes?: ScopeDecl[]; bulk?: boolean; decl?: Partial<SourceDecl>; origin?: string };
 async function setup(o: Opts = {}) {
   const ref: { w?: World } = {};
   const now = () => new Date(Date.now() + (ref.w?.clock.offsetMs ?? 0));
@@ -24,8 +24,9 @@ async function setup(o: Opts = {}) {
       loaded: [{ module: "test", connection: "test", decl }],
       calls: vendor.calls,
       vault: memVault(),
-      needs: { bulkIngest: async () => needs.bulk, enabled: async () => ({ features: [...needs.features], appSources: needs.appSources }) },
     },
+    sourceNeeds: { bulkIngest: async () => needs.bulk, enabled: async () => ({ features: [...needs.features], appSources: needs.appSources }) },
+    ...(o.origin ? { board: { listen: { port: 0, hostname: "127.0.0.1" }, origin: o.origin } } : {}),
   });
   ref.w = w;
   await w.db.owner.tx(async (tx) => {
@@ -96,7 +97,7 @@ test("first connect takes the live cursor before history", () =>
     const firstHistory = v.log.findIndex((l) => l.includes(":history:"));
     expect(v.log.findIndex((l) => l.startsWith("start:c1:2"))).toBeLessThan(firstHistory);
     await s.nextPass();
-    expect(await s.events()).toEqual(["message:c1/fresh"]);
+    expect(await s.events()).toEqual(["acct/message:c1/fresh"]);
     expect(Number((await s.w.q("select count(*) as n from src_test.message where baseline"))[0].n)).toBe(5);
   }), 30_000);
 
@@ -109,7 +110,7 @@ test("dead time cursor re-reads with overlap", () =>
     v.script.push(() => undefined, () => undefined, () => ({ cursorInvalid: true }));
     await s.nextPass();
     await until("all four are read", async () => (await s.events()).length === 4 || (await s.nextPass(), false));
-    expect((await s.events()).sort()).toEqual(["message:c1/a", "message:c1/b", "message:c1/c", "message:c1/d"]);
+    expect((await s.events()).sort()).toEqual(["acct/message:c1/a", "acct/message:c1/b", "acct/message:c1/c", "acct/message:c1/d"]);
     const d = await s.dispositions();
     expect(d.map((x) => x.outcome)).toEqual(["repaired"]);
     const repairStart = v.log.filter((l) => l.startsWith("start:c1:") && !l.endsWith(":now"));
@@ -140,7 +141,7 @@ test("dead token cursor repairs by listing since", () =>
     });
     await s.nextPass();
     await until("the listing and the new token are read", async () => (await s.events()).length >= 4 || (await s.nextPass(), false), 20_000);
-    expect((await s.events()).sort()).toEqual(["message:c1/during", "message:c1/m1", "message:c1/m20", "message:c1/m5"]);
+    expect((await s.events()).sort()).toEqual(["acct/message:c1/during", "acct/message:c1/m1", "acct/message:c1/m20", "acct/message:c1/m5"]);
     const repairStart = v.log.find((l) => l.startsWith("start:c1:2"));
     expect(repairStart).toBe(`start:c1:${new Date(T - 10 * MIN).toISOString()}`);
     // The replacement token was taken before the listing ran, so the listing pages each carry it.
@@ -164,7 +165,7 @@ test("a crash mid-repair resumes the listing, never from now", () =>
     expect(cursor.repair.page).toBe("2");
     s.w.clock.offsetMs += 2 * HOUR;
     await until("the listing resumes", async () => (await s.events()).length === 3 || (await s.nextPass(), false));
-    expect((await s.events()).sort()).toEqual(["message:c1/r1", "message:c1/r2", "message:c1/r3"]);
+    expect((await s.events()).sort()).toEqual(["acct/message:c1/r1", "acct/message:c1/r2", "acct/message:c1/r3"]);
     const resumed = v.log.filter((l) => l.includes('"repair"')).at(-1);
     expect(resumed).toContain('"page":"2"');
     expect(v.log.filter((l) => l === "start:c1:now").length).toBe(1);
@@ -256,7 +257,7 @@ test("connect, disconnect and reconnect run through the scheduler", () =>
     expect((await s.scope("c2")).state).toBe("live");
     v.add("c2", "one", s.now().getTime() + 1000);
     await s.nextPass("c2");
-    expect(await s.events()).toEqual(["message:c2/one"]);
+    expect(await s.events()).toEqual(["acct/message:c2/one"]);
     v.scopes = [{ scope: "c1", retire: "keep", requiredBy: ["intake"] }];
     await s.api.reconcile(s.w.ws, "test", "acct");
     expect((await s.scope("c2")).state).toBe("retired");
@@ -279,7 +280,7 @@ test("connect, disconnect and reconnect run through the scheduler", () =>
     await s.idle("c1");
     v.add("c1", "after", s.now().getTime() + 1000);
     await s.nextPass("c1");
-    expect(await s.events()).toEqual(["message:c2/one", "message:c1/after"]);
+    expect(await s.events()).toEqual(["acct/message:c2/one", "acct/message:c1/after"]);
     expect((await s.w.q("select baseline from src_test.message where ts = 'while-away'"))[0].baseline).toBe(true);
     expect((await s.w.q("select live from core.source_accounts"))[0].live).toBe(true);
     // An account imported with live = false gets no pass after a reconnect.
@@ -307,6 +308,179 @@ test("rate limit honours Retry-After, errors back off to 1 h", () =>
     expect(backoff(1, 60_000)).toBe(60_000);
     expect(backoff(3, 60_000, 1000)).toBe(240_000);
   }), 30_000);
+
+test("consecutive authorization refusals back off into one needs-authorization state; a good pass or a reconnect resumes", () =>
+  run({ origin: "https://board.example" }, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    // Move the clock to the scope's next due pass and wait for it: the pass cadence while healthy, the backoff while waiting.
+    const duePass = async () => {
+      const s0 = await s.scope();
+      const due = new Date(s0.next_at).getTime();
+      if (due > s.now().getTime()) s.w.clock.offsetMs += due - s.now().getTime() + 1000;
+      const before = Number(s0.runs);
+      await until("the due pass runs", async () => {
+        const cur = await s.scope();
+        return Number(cur.runs) > before && cur.live_run === null;
+      });
+    };
+    // A transient failure and a rate limit never start the authorization backoff: the scope keeps polling at its cadence.
+    v.script.push(() => "throw");
+    await duePass();
+    v.script.push(() => ({ rateLimited: {} }));
+    await duePass();
+    expect((await s.scope()).state).toBe("live");
+    expect((await s.scope()).auth).toBeNull();
+    // Two refusals are under the bound: the scope still polls at its normal cadence and shows no waiting state yet.
+    const sso = { cause: "sso" as const, message: "Access to the requested organization (agglayer) is blocked by SAML SSO.", url: "https://github.com/orgs/agglayer/sso" };
+    v.script.push(() => ({ needsAuthorization: sso }));
+    await duePass();
+    v.script.push(() => ({ needsAuthorization: { cause: "expired" as const, message: "Bad credentials" } }));
+    await duePass();
+    expect((await s.scope()).state).toBe("live");
+    // The second refusal named no page: the kernel fills the board's Connect dialog for the connection. It is stored so the
+    // run can reach the bound, but the scope still polls at its cadence and the fleet read does not surface it yet.
+    expect((await s.scope()).auth).toMatchObject({ cause: "expired", message: "Bad credentials", url: "https://board.example/#/settings/connections?connect=test", fails: 2 });
+    expect(new Date((await s.scope()).next_at).getTime() - s.now().getTime()).toBeLessThan(2 * MIN);
+    // The third refusal in a row (no good pass between) stops the normal cadence and exposes one waiting state, carrying
+    // GitHub's own words and the page that fixes it.
+    v.script.push(() => ({ needsAuthorization: sso }));
+    await duePass();
+    const waiting = await s.scope();
+    expect(waiting.state).toBe("needs_authorization");
+    expect(waiting.auth).toMatchObject({ cause: "sso", message: sso.message, url: sso.url, fails: 3 });
+    expect(waiting.last_error).toBe(sso.message);
+    const backoffMs = new Date(waiting.next_at).getTime() - s.now().getTime();
+    expect(backoffMs).toBeGreaterThan(29 * MIN);
+    expect(backoffMs).toBeLessThan(31 * MIN);
+    // Its next try is on the backoff, not the pass cadence: five minutes later the scheduler spawns nothing.
+    const runs = Number(waiting.runs);
+    s.w.clock.offsetMs += 5 * MIN;
+    await s.api.due();
+    expect(Number((await s.scope()).runs)).toBe(runs);
+    // The backed-off retry is refused again: the wait doubles.
+    v.script.push(() => ({ needsAuthorization: sso }));
+    await duePass();
+    expect((await s.scope()).state).toBe("needs_authorization");
+    const doubled = new Date((await s.scope()).next_at).getTime() - s.now().getTime();
+    expect(doubled).toBeGreaterThan(59 * MIN);
+    expect(doubled).toBeLessThan(61 * MIN);
+    // A page its module read nothing for (the module held its own read back) is no answer: the scope still waits.
+    v.script.push(() => ({ page: { items: [], done: true, unread: true, retryAfterMs: 30 * MIN } }));
+    await duePass();
+    expect((await s.scope()).state).toBe("needs_authorization");
+    expect((await s.scope()).auth).toMatchObject({ cause: "sso", fails: 4 });
+    // One good pass returns it to its normal cadence and clears the state.
+    await duePass();
+    const healthy = await s.scope();
+    expect(healthy.state).toBe("live");
+    expect(healthy.auth).toBeNull();
+    expect(new Date(healthy.next_at).getTime() - s.now().getTime()).toBeLessThan(2 * MIN);
+    // Back to waiting, then an owner's reconnect clears it at once (no pass needed).
+    for (let i = 0; i < 3; i++) {
+      v.script.push(() => ({ needsAuthorization: sso }));
+      await duePass();
+    }
+    expect((await s.scope()).state).toBe("needs_authorization");
+    await s.connect();
+    expect((await s.scope()).state).toBe("live");
+    expect((await s.scope()).auth).toBeNull();
+    expect(new Date((await s.scope()).next_at).getTime()).toBeLessThanOrEqual(s.now().getTime());
+    // And an explicit reset does the same.
+    for (let i = 0; i < 3; i++) {
+      v.script.push(() => ({ needsAuthorization: sso }));
+      await duePass();
+    }
+    expect((await s.scope()).state).toBe("needs_authorization");
+    expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
+    expect((await s.scope()).state).toBe("live");
+    expect((await s.scope()).auth).toBeNull();
+    // Each refusal wrote its own failed pass carrying GitHub's own words.
+    const refused = await s.w.q("select error from src_meta.ingest_run where source = 'test' and scope = 'acct/c1' and error in ($1, $2)", [sso.message, "Bad credentials"]);
+    expect(refused.length).toBe(10);
+  }), 60_000);
+
+test("a history refusal's streak survives the live page that commits before it", () =>
+  run({ historyDays: 7, pageSize: 1 }, async (s, v) => {
+    const t0 = s.now().getTime();
+    for (let d = 1; d <= 4; d++) v.add("c1", `old${d}`, t0 - d * DAY);
+    const sso = { cause: "sso" as const, message: "Access to the requested organization (o) is blocked by SAML SSO.", url: "https://github.com/orgs/o/sso" };
+    // Every history page is refused; the live page each pass is read first and commits. Its success must not clear the
+    // history refusal's run, so the third history refusal trips the bound.
+    for (let i = 0; i < 3; i++) v.script.push(() => undefined, () => ({ needsAuthorization: sso }));
+    await s.connect();
+    await s.idle();
+    const duePass = async () => {
+      const s0 = await s.scope();
+      const due = new Date(s0.next_at).getTime();
+      if (due > s.now().getTime()) s.w.clock.offsetMs += due - s.now().getTime() + 1000;
+      const before = Number(s0.runs);
+      await until("the due pass runs", async () => {
+        const cur = await s.scope();
+        return Number(cur.runs) > before && cur.live_run === null;
+      });
+    };
+    // The connect pass reads the live page (it commits) and is refused on the history page: one refusal, still at cadence.
+    expect((await s.scope()).auth).toMatchObject({ cause: "sso", fails: 1, walk: "history" });
+    expect(new Date((await s.scope()).next_at).getTime() - s.now().getTime()).toBeLessThan(2 * MIN);
+    // Two refusals are under the bound: the walk keeps its place and the scope keeps polling at its cadence.
+    await duePass();
+    expect((await s.scope()).auth).toMatchObject({ fails: 2, walk: "history" });
+    expect(new Date((await s.scope()).next_at).getTime() - s.now().getTime()).toBeLessThan(2 * MIN);
+    // The third in a row (no successful history page between) stops the normal cadence.
+    await duePass();
+    const waiting = await s.scope();
+    expect(waiting.state).toBe("history");
+    expect(waiting.auth).toMatchObject({ cause: "sso", message: sso.message, url: sso.url, fails: 3, walk: "history" });
+    const backoffMs = new Date(waiting.next_at).getTime() - s.now().getTime();
+    expect(backoffMs).toBeGreaterThan(29 * MIN);
+    expect(backoffMs).toBeLessThan(31 * MIN);
+  }), 60_000);
+
+test("a resync after an authorization wait replaces the cursor, never reads the wait as a reconnect", () =>
+  run({ historyDays: 7 }, async (s, v) => {
+    v.earliest = s.now().getTime() - DAY;
+    v.add("c1", "old", s.now().getTime() - 2 * HOUR);
+    await s.connect();
+    await until("the scope needs a resync", async () => (await s.scope())?.state === "needs_resync");
+    // A refusal lands while the scope waits on its resync: the authorization streak sits on a scope whose cursor is dead.
+    await s.w.q(
+      `update core.source_scopes set auth = '{"cause":"expired","message":"Bad credentials","url":"https://board.example/#/settings/connections?connect=test","fails":3,"walk":"live"}', fails = 3 where scope = 'c1'`,
+    );
+    // The owner's Resync replaces the cursor and schedules the walk: it does not merely clear the wait and stay put.
+    expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
+    await until("the resync walks the gap", async () => (await s.scope())?.state === "live" && (await s.scope()).live_run === null);
+    const after = await s.scope();
+    expect(after.auth).toBeNull();
+    expect(after.live).not.toBeNull();
+    expect((await s.dispositions()).map((d) => d.outcome)).toContain("resynced");
+  }), 60_000);
+
+test("a resync clears a run of refusals still under the bound, so the next refusal is not the third", () =>
+  run({ historyDays: 7 }, async (s, v) => {
+    v.earliest = s.now().getTime() - DAY;
+    v.add("c1", "old", s.now().getTime() - 2 * HOUR);
+    await s.connect();
+    await s.idle("c1");
+    // Two SSO refusals sit on a live scope, under the bound: state still `live`, auth.fails 2, at its normal cadence.
+    await s.w.q(
+      `update core.source_scopes set state = 'live', auth = '{"cause":"sso","message":"Access blocked by SAML SSO","url":"https://github.com/orgs/o/sso","fails":2,"walk":"live"}', fails = 2 where scope = 'c1'`,
+    );
+    // The owner fixes the SSO and clicks Resync: the run is cleared, so a later refusal starts the count over. The resync
+    // makes the scope due at once, so its next vendor answer (one refusal) is scripted first and that pass is the one awaited.
+    const sso = { cause: "sso" as const, message: "Access blocked by SAML SSO", url: "https://github.com/orgs/o/sso" };
+    v.script.push(() => ({ needsAuthorization: sso }));
+    const before = Number((await s.scope()).runs);
+    expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
+    // One refusal after the owner's fix is the first, not the third: the scope keeps its cadence, no 30-minute backoff.
+    const after = await until("the pass after the resync", async () => {
+      const r = await s.scope();
+      return Number(r.runs) > before && r.live_run === null && r;
+    });
+    expect(after.auth).toMatchObject({ fails: 1 });
+    expect(after.state).not.toBe("needs_authorization");
+    expect(new Date(after.next_at).getTime() - s.now().getTime()).toBeLessThan(2 * MIN);
+  }), 60_000);
 
 test("removed scope with retire: purge deletes its rows; keep keeps them", () =>
   run({ scopes: [{ scope: "c1", retire: "purge" }, { scope: "c2", retire: "keep" }], bulk: true }, async (s, v) => {
@@ -343,13 +517,13 @@ test("bulk ingest toggle", () =>
     expect(await s.scope("opt")).toBeUndefined();
     v.add("c1", "m", s.now().getTime() + 1000);
     await s.nextPass("c1");
-    expect(await s.events()).toEqual(["message:c1/m"]);
+    expect(await s.events()).toEqual(["acct/message:c1/m"]);
     expect(await s.w.q("select * from src_test.users")).toEqual([]);
     s.needs.bulk = true;
     await s.api.reconcile(s.w.ws, "test", "acct");
     await until("the optional scope is walked", async () => (await s.scope("opt"))?.state === "live" && (await s.scope("opt")).live_run === null);
     expect((await s.w.q("select user_id, baseline from src_test.users"))).toEqual([{ user_id: "u-old", baseline: true }]);
-    expect(await s.events()).toEqual(["message:c1/m"]);
+    expect(await s.events()).toEqual(["acct/message:c1/m"]);
     s.needs.bulk = false;
     await s.api.reconcile(s.w.ws, "test", "acct");
     expect((await s.scope("opt")).state).toBe("retired");
@@ -357,4 +531,28 @@ test("bulk ingest toggle", () =>
     s.needs.features.delete("intake");
     await s.api.reconcile(s.w.ws, "test", "acct");
     expect((await s.scope("c1")).state).toBe("retired");
+  }), 30_000);
+
+test("two accounts on one scope keep their own cursors and uncovered ranges", () =>
+  run({}, async (s, v) => {
+    v.add("c1", "m1", s.now().getTime() + 1000);
+    for (const account of ["a/b", "a"]) expect(await s.api.connect(s.w.ws, "test", account)).toBeUndefined();
+    const status = () => s.w.q("select account, scope, state, cursor, polled_at from src_meta.scopes where source = 'test' order by account");
+    await until("both accounts polled", async () => (await status()).filter((r) => r.state === "live" && r.polled_at !== null).length === 2);
+    // One row per account: neither overwrote the other's cursor.
+    expect((await status()).map((r) => [r.account, r.scope, r.cursor?.kind])).toEqual([["a", "c1", "time"], ["a/b", "c1", "time"]]);
+    // Account `a/b` scope `c1` and account `a` scope `b/c1` share the text `test/a/b/c1`: an uncovered range recorded for
+    // the first is never the second's to resync.
+    await s.w.db.owner.pool.query(
+      `insert into core.dispositions (workspace_id, subject_kind, subject, outcome, why, detail, source, account, scope)
+       values ($1, 'source', 'test/a/b/c1', 'window_expired', 'test', '{"from":"2026-01-01T00:00:00Z","to":"2026-01-02T00:00:00Z"}', 'test', 'a/b', 'c1')`,
+      [s.w.ws],
+    );
+    await s.w.db.owner.pool.query(
+      `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live_since, live, history_days, every_ms)
+       values ($1, 'test', 'a', 'b/c1', 'needs_resync', 'keep', now(), '{"kind":"time","high":"2026-01-01T00:00:00Z"}', 0, 60000)`,
+      [s.w.ws],
+    );
+    expect(await s.api.resync(s.w.ws, "test", "a", "b/c1")).toMatchObject({ code: "nothing_to_resync" });
+    expect(await s.api.resync(s.w.ws, "test", "a/b", "c1")).toBeUndefined();
   }), 30_000);

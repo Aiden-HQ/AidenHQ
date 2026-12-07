@@ -1,0 +1,386 @@
+// Meetings on the real module host and Postgres: a Meet document read whole from Drive through the kernel, matched to the
+// calendar in code, published as a note on mod_meetings, carried into src_meetings by the `meetings` source with one
+// `meeting_published` event per note revision, and the owner's actions filed once each. Synthetic documents only.
+import { afterEach, expect, test } from "bun:test";
+import { z } from "zod";
+import { AgentId, type TaskId } from "../../../src/kinds/index.ts";
+import type { ToolResult } from "../../../src/writes/index.ts";
+import type { HostWorld } from "../../../test/modhost-world.ts";
+import { until } from "../../../test/until.ts";
+import { DECLARED } from "../src/worker.ts";
+import { meetingsWorld } from "./world.ts";
+
+let h: HostWorld | undefined;
+afterEach(async () => {
+  await h?.close();
+  h = undefined;
+}, 30_000);
+
+type Dict = Record<string, unknown>;
+const EVENT = {
+  id: "evt-1",
+  title: "Launch review",
+  start: "2026-12-07T06:00:00Z",
+  end: "2026-12-07T06:45:00Z",
+  attendees: [{ email: "owner@example.test", self: true }, { name: "Dana Example", email: "dana@example.test" }],
+  attachments: [],
+};
+const OTHER = { ...EVENT, id: "evt-2", title: "Launch review (design)", attendees: [{ name: "Dana Example", email: "dana@example.test" }] };
+const EXTRACTION = {
+  summary: "The team reviewed the launch checklist and agreed to ship the beta on Monday.",
+  decisions: [{ text: "Ship the beta on Monday", kind: "explicit" }],
+  actions: [
+    { owner: "Sam Owner", action: "Send the budget to finance", deadline: "Friday", source_quote: "I will send the budget to finance by Friday." },
+    { owner: "Dana Example", action: "Book the venue for the offsite", deadline: null },
+  ],
+  open_questions: [],
+  context: [],
+  people: ["Dana Example", "Sam Owner"],
+  topics: ["launch"],
+};
+
+let step = 0;
+const noraId = async (x: HostWorld) => AgentId.parse((await x.q("select id from core.agents where workspace_id = $1 and key = 'meetings'", [x.ws]))[0]?.id);
+// One task of Nora's whose attempt makes the given tool calls in order; resolves with their results.
+async function attempt(x: HostWorld, calls: { tool: string; args: unknown; connection?: string }[]): Promise<ToolResult[]> {
+  const agent = await noraId(x);
+  let out: ToolResult[] | undefined;
+  // Only this task's attempt makes the calls: a task the module's own routine filed meanwhile reaches the same agent and body.
+  const mine = Promise.withResolvers<TaskId>();
+  x.bodies.set(agent, async (a) => {
+    if (a.task !== (await mine.promise)) return {};
+    const got: ToolResult[] = [];
+    for (const c of calls) got.push(await a.tool(`${c.tool}#${step++}`, { connection: c.connection ?? "meetings", tool: c.tool, args: c.args }));
+    out = got;
+    return {};
+  });
+  mine.resolve(await x.task(agent));
+  return until("Nora's calls to answer", async () => out, 30_000);
+}
+async function run(x: HostWorld, calls: { tool: string; args: unknown; connection?: string }[]): Promise<Dict[]> {
+  return (await attempt(x, calls)).map((r) => {
+    if (r.kind !== "ok") throw new Error(`${r.kind}: ${JSON.stringify(r)}`);
+    const v = typeof r.result === "string" ? JSON.parse(r.result) : r.result;
+    return v as Dict;
+  });
+}
+
+// The `meetings` source: connected by the kernel when Meetings loads. Each check runs a source pass first.
+async function connect(x: HostWorld) {
+  const api = x.core.sources;
+  if (!api) throw new Error("the meetings source did not load");
+  // The routine task a published meeting wakes runs a body that calls nothing.
+  x.bodies.set(await noraId(x), async () => ({}));
+  return async <T>(what: string, done: () => Promise<T | undefined | false>) =>
+    until(what, async () => {
+      x.clock.offsetMs += 120_000;
+      await api.due();
+      return done();
+    }, 20_000);
+}
+// Meetings' own schema, read as its owner (the app role holds no grant on a module's store).
+const store = async (x: HostWorld, sql: string) => (await x.db.owner.tx((t) => t.query(sql))).rows;
+const published = (x: HostWorld) => x.q("select source_id, kind from events.log where source = 'meetings' and kind = 'meeting_published' order by position");
+
+test("every declared input schema is one the kernel checks arguments against", () => {
+  for (const [name, t] of Object.entries(DECLARED.meetings)) expect(() => z.fromJSONSchema(JSON.parse(JSON.stringify(t.input_schema))), name).not.toThrow();
+});
+
+test("the meetings source is connected when the module loads, with nothing to sign in to", async () => {
+  h = await meetingsWorld();
+  const pass = await connect(h);
+  const [scope] = await pass("the source's scope starts", async () => {
+    const r = await h?.q("select account, scope, state from core.source_scopes where source = 'meetings'");
+    return r?.[0]?.state === "live" && r;
+  });
+  expect(scope).toEqual({ account: "local", scope: "meetings", state: "live" });
+}, 60_000);
+
+test("with bulk ingest off, a Meet transcript read in pages becomes one note, one src_meetings row and one routine run", async () => {
+  h = await meetingsWorld();
+  const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  expect(reg).toMatchObject({ created: true, status: "pending", title_hint: "Launch review", date_hint: "2026-12-07", drive_file_id: "doc-1" });
+  const id = String(reg?.source_id);
+  const [read, match, pub] = await run(h, [
+    { tool: "source_read", args: { source_id: id } },
+    { tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } },
+  ]);
+  // Both pages, whole, fenced as untrusted.
+  expect(String(read?.content)).toContain("I will book the venue for the offsite.");
+  expect(String(read?.content)).toMatch(/^<untrusted-[0-9a-f]{8} source="drive:/);
+  expect(match).toMatchObject({ status: "matched", event_id: "evt-1" });
+  expect(pub).toMatchObject({ meeting_id: "evt-1", title: "Launch review", actions: 2, state: "published" });
+
+  const pass = await connect(h);
+  const rows = await pass("the note reaches src_meetings", async () => {
+    const r = await h?.q("select meeting_id, title, attendee_emails, note, actions, deleted from src_meetings.meeting");
+    return r?.length === 1 && r;
+  });
+  expect(rows[0]).toMatchObject({ meeting_id: "evt-1", title: "Launch review", attendee_emails: ["dana@example.test"], deleted: false });
+  expect(String(rows[0]?.note)).toContain("- [ ] Sam Owner — Send the budget to finance (due: Friday)");
+  expect(await published(h)).toHaveLength(1);
+  // The event wakes Nora's meeting-actions routine.
+  await until("the meeting-actions task", async () => (await h?.q("select 1 from core.tasks where title = 'Meeting action items'"))?.length === 1, 20_000);
+  // The kernel checks arguments against the declared schema before Meetings sees them.
+  const [bad] = await attempt(h, [{ tool: "meeting_publish", args: { source_id: id, extraction: { summary: "no other fields" } } }]);
+  expect(bad?.kind).not.toBe("ok");
+
+  // Each action has a key for life; filing one is remembered, and filing it again records nothing.
+  const [acts] = await run(h, [{ tool: "meeting_actions", args: { meeting_id: "evt-1" } }]);
+  const list = (acts?.actions ?? []) as Dict[];
+  expect(list.map((a) => a.owner)).toEqual(["Sam Owner", "Dana Example"]);
+  const key = String(list[0]?.key);
+  const [first, again, after] = await run(h, [
+    { tool: "meeting_action_filed", args: { meeting_id: "evt-1", key, task: 7 } },
+    { tool: "meeting_action_filed", args: { meeting_id: "evt-1", key, task: 8 } },
+    { tool: "meeting_actions", args: { meeting_id: "evt-1" } },
+  ]);
+  expect([first?.recorded, again?.recorded]).toEqual([true, false]);
+  expect(((after?.actions ?? []) as Dict[])[0]).toMatchObject({ key, filed: "7", marker: `meeting:evt-1:${key}` });
+  const [found] = await run(h, [{ tool: "meeting_notes_search", args: { query: "budget" } }]);
+  expect(((found?.meetings ?? []) as Dict[]).map((m) => m.meeting_id)).toEqual(["evt-1"]);
+}, 60_000);
+
+test("registering and publishing again changes nothing, and announces nothing new", async () => {
+  h = await meetingsWorld();
+  const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  const id = String(reg?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } },
+  ]);
+  const pass = await connect(h);
+  await pass("the first publish is announced", async () => (await published(h as HostWorld)).length === 1);
+  const rev = await store(h, "select rev from mod_meetings.meetings");
+  // A re-extraction that only reorders the actions keeps their keys and the note.
+  const [again, republish] = await run(h, [
+    { tool: "source_register_drive_document", args: { file_id: "doc-1" } },
+    { tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } },
+  ]);
+  expect(again).toMatchObject({ created: false, source_id: id });
+  expect(republish).toMatchObject({ state: "unchanged" });
+  expect(await store(h, "select rev from mod_meetings.meetings")).toEqual(rev);
+  await pass("another pass runs", async () => true);
+  expect(await published(h)).toHaveLength(1);
+  expect(await store(h, "select count(*)::int as n from mod_meetings.sources")).toEqual([{ n: 1 }]);
+}, 60_000);
+
+test("an ambiguous match waits for the owner's pick, and an off-calendar meeting takes the owner's words", async () => {
+  h = await meetingsWorld();
+  const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  const id = String(reg?.source_id);
+  const [match] = await run(h, [{ tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [EVENT, OTHER] } }]);
+  expect(match?.status).toBe("needs_review");
+  const candidates = (match?.candidates ?? []) as Dict[];
+  expect(candidates.map((c) => c.event_id).sort()).toEqual(["evt-1", "evt-2"]);
+  const n = candidates.find((c) => c.event_id === "evt-2")?.n;
+  const [scan, refusedPublish, pick, scanAfter] = await run(h, [
+    { tool: "meetings_scan", args: {} },
+    { tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } },
+    { tool: "meeting_resolve", args: { source_id: id, choice: `pick ${String(n)}` } },
+    { tool: "meetings_scan", args: {} },
+  ]);
+  expect(((scan?.work ?? []) as Dict[])[0]).toMatchObject({ source_id: id, status: "needs_review" });
+  expect(refusedPublish).toEqual({ refused: "this source is not matched to a meeting: nothing may be written" });
+  expect(pick).toMatchObject({ status: "matched", event_id: "evt-2" });
+  expect(((scanAfter?.work ?? []) as Dict[])[0]?.next_step).toMatch(/meeting_publish/);
+  // The matcher never overrides the owner's answer.
+  const [rematch] = await run(h, [{ tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [EVENT] } }]);
+  expect(rematch).toMatchObject({ status: "matched", event_id: "evt-2" });
+
+  const [empty] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-empty" } }]);
+  const eid = String(empty?.source_id);
+  const [noNote, off, stub] = await run(h, [
+    { tool: "meeting_resolve", args: { source_id: eid, choice: "unscheduled" } },
+    { tool: "meeting_resolve", args: { source_id: eid, choice: "unscheduled", note: "Coffee with Dana about the offsite" } },
+    { tool: "meeting_publish", args: { source_id: eid, title: "Coffee with Dana" } },
+  ]);
+  expect(String(noNote?.refused)).toMatch(/note/);
+  expect(off).toMatchObject({ status: "matched", unscheduled: true });
+  expect(stub).toMatchObject({ title: "Coffee with Dana", actions: 0, state: "published" });
+}, 60_000);
+
+test("a new revision of a document replaces the old one on the same meeting, and its new action is announced", async () => {
+  h = await meetingsWorld();
+  const [first] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-rev" } }]);
+  const v1 = String(first?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: v1, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: v1, extraction: EXTRACTION } },
+  ]);
+  const pass = await connect(h);
+  await pass("the first revision is announced", async () => (await published(h as HostWorld)).length === 1);
+  const [second] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-rev" } }]);
+  const v2 = String(second?.source_id);
+  expect(v2).not.toBe(v1);
+  const more = { ...EXTRACTION, actions: [...EXTRACTION.actions, { owner: "Sam Owner", action: "Draft the press note", deadline: null }] };
+  // The edit fits the meeting the earlier revision was matched to: it carries forward without the calendar.
+  const [match, pub, acts] = await run(h, [
+    { tool: "meeting_match", args: { source_id: v2, calendar_status: "ok", events: [] } },
+    { tool: "meeting_publish", args: { source_id: v2, extraction: more } },
+    { tool: "meeting_actions", args: { meeting_id: "evt-1" } },
+  ]);
+  expect(match).toMatchObject({ status: "matched", event_id: "evt-1" });
+  expect(pub).toMatchObject({ meeting_id: "evt-1", actions: 3, state: "published" });
+  expect(await store(h, "select id, status from mod_meetings.sources order by seq")).toEqual([
+    { id: v1, status: "superseded" },
+    { id: v2, status: "processed" },
+  ]);
+  // The two earlier actions keep their keys.
+  const keys = ((acts?.actions ?? []) as Dict[]).map((a) => a.key);
+  expect(new Set(keys).size).toBe(3);
+  await pass("the new note revision is announced", async () => (await published(h as HostWorld)).length === 2);
+  expect(await h.q("select count(*)::int as n from src_meetings.meeting")).toEqual([{ n: 1 }]);
+}, 60_000);
+
+test("a transcript and Gemini notes of one meeting both land on it, and a correction rewrites prose only", async () => {
+  h = await meetingsWorld();
+  const [t, n] = await run(h, [
+    { tool: "source_register_drive_document", args: { file_id: "doc-1" } },
+    { tool: "source_register_drive_document", args: { file_id: "doc-notes" } },
+  ]);
+  const tid = String(t?.source_id);
+  const nid = String(n?.source_id);
+  const notes = { ...EXTRACTION, summary: "The beta ships on Monday.", actions: [EXTRACTION.actions[0]] };
+  const [m1, m2, p1, p2, scan] = await run(h, [
+    { tool: "meeting_match", args: { source_id: tid, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_match", args: { source_id: nid, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: tid, extraction: EXTRACTION } },
+    { tool: "meeting_publish", args: { source_id: nid, extraction: notes } },
+    { tool: "meetings_scan", args: {} },
+  ]);
+  expect([m1?.event_id, m2?.event_id, p1?.state, p2?.state]).toEqual(["evt-1", "evt-1", "published", "published"]);
+  // Both documents are done: nothing is listed again.
+  expect(scan?.work).toEqual([]);
+  const [note] = await store(h, "select note, extraction from mod_meetings.meetings");
+  expect(String(note?.note)).toContain("doc-1");
+  expect(String(note?.note)).toContain("doc-notes");
+  const key = (note?.extraction as { actions: { key: string }[] }).actions[0]?.key;
+
+  // "action" is a field name and keys are hex: neither changes, only the prose does.
+  const [fixed, none] = await run(h, [
+    { tool: "meeting_note_correct", args: { meeting_id: "evt-1", find: "Monday", replace: "Tuesday \"early\"" } },
+    { tool: "meeting_note_correct", args: { meeting_id: "evt-1", find: "Wednesday", replace: "Thursday" } },
+  ]);
+  expect(fixed).toMatchObject({ meeting_id: "evt-1", replaced: 2 });
+  expect(String(none?.refused)).toMatch(/not in the meeting's note/);
+  const [after] = await store(h, "select note, extraction from mod_meetings.meetings");
+  expect(String(after?.note)).toContain('The beta ships on Tuesday "early".');
+  expect((after?.extraction as { actions: { key: string }[] }).actions[0]?.key).toBe(key);
+}, 60_000);
+
+test("a running notes document keeping last week's title never overwrites last week's meeting, and an empty companion keeps the note", async () => {
+  h = await meetingsWorld();
+  const lastWeek = { ...EVENT, id: "evt-w1", start: "2026-11-30T06:00:00Z", end: "2026-11-30T06:45:00Z" };
+  const [w] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-weekly" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(w?.source_id), calendar_status: "ok", events: [lastWeek, EVENT] } }]);
+  // Scored by its edit time alone, this week's occurrence is the one candidate (the owner confirms it: an edit time is weaker
+  // evidence than a title's start).
+  expect(m?.status).toBe("needs_review");
+  expect(((m?.candidates ?? []) as Dict[]).map((c) => c.event_id)).toEqual(["evt-1"]);
+
+  const [t, e] = await run(h, [
+    { tool: "source_register_drive_document", args: { file_id: "doc-1" } },
+    { tool: "source_register_drive_document", args: { file_id: "doc-empty-notes" } },
+  ]);
+  const [, , m2, p2] = await run(h, [
+    { tool: "meeting_match", args: { source_id: String(t?.source_id), calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: String(t?.source_id), extraction: EXTRACTION } },
+    { tool: "meeting_match", args: { source_id: String(e?.source_id), calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: String(e?.source_id) } },
+  ]);
+  expect(m2).toMatchObject({ status: "matched", event_id: "evt-1" });
+  expect(p2).toMatchObject({ meeting_id: "evt-1", actions: 2 });
+}, 60_000);
+
+test("each publication's actions stay readable by the revision its event named, and ignoring the last revision retires the note", async () => {
+  h = await meetingsWorld();
+  const [first] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-rev" } }]);
+  const v1 = String(first?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: v1, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: v1, extraction: EXTRACTION } },
+  ]);
+  const [{ rev: rev1 } = {}] = await store(h, "select rev from mod_meetings.publications");
+  // The next revision's notes leave the owner's action out.
+  const [second] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-rev" } }]);
+  const v2 = String(second?.source_id);
+  const without = { ...EXTRACTION, actions: [EXTRACTION.actions[1]] };
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: v2, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: v2, extraction: without } },
+  ]);
+  const [then, now] = await run(h, [
+    { tool: "meeting_actions", args: { meeting_id: "evt-1", rev: Number(rev1) } },
+    { tool: "meeting_actions", args: { meeting_id: "evt-1" } },
+  ]);
+  expect(((then?.actions ?? []) as Dict[]).map((a) => a.owner)).toEqual(["Sam Owner", "Dana Example"]);
+  expect(((now?.actions ?? []) as Dict[]).map((a) => a.owner)).toEqual(["Dana Example"]);
+  // The superseded first revision no longer holds the meeting up: ignoring the latest retires it.
+  await run(h, [{ tool: "meeting_resolve", args: { source_id: v2, choice: "ignore" } }]);
+  expect(await store(h, "select deleted from mod_meetings.meetings")).toEqual([{ deleted: true }]);
+}, 60_000);
+
+test("a newer revision published on another meeting retires the meeting only the older one held up", async () => {
+  h = await meetingsWorld();
+  const [first] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-rev" } }]);
+  const v1 = String(first?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: v1, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: v1, extraction: EXTRACTION } },
+  ]);
+  const [second] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-rev" } }]);
+  const v2 = String(second?.source_id);
+  const [, pub] = await run(h, [
+    { tool: "meeting_resolve", args: { source_id: v2, choice: "unscheduled", note: "Coffee with Dana about the press note" } },
+    { tool: "meeting_publish", args: { source_id: v2, extraction: EXTRACTION, title: "Coffee with Dana" } },
+  ]);
+  expect(pub).toMatchObject({ state: "published", title: "Coffee with Dana" });
+  expect(await store(h, "select id, deleted from mod_meetings.meetings order by id")).toEqual([
+    { id: "evt-1", deleted: true },
+    { id: `unscheduled:${v2}`, deleted: false },
+  ]);
+}, 60_000);
+
+test("a draft kept for a revision by a legacy import is advertised by source_read and published without an extraction, ahead of the meeting's older one", async () => {
+  h = await meetingsWorld();
+  const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  const id = String(reg?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } },
+  ]);
+  const draft = { ...EXTRACTION, summary: "The draft the old module kept." };
+  await h.db.owner.tx((t) => t.query("update mod_meetings.sources set draft = $2::jsonb where id = $1", [id, JSON.stringify(draft)]));
+  const [read, pub] = await run(h, [
+    { tool: "source_read", args: { source_id: id } },
+    { tool: "meeting_publish", args: { source_id: id } },
+  ]);
+  expect(read).toMatchObject({ draft_kept: true });
+  expect(pub).toMatchObject({ meeting_id: "evt-1", state: "published" });
+  expect((await store(h, "select extraction->>'summary' as summary from mod_meetings.meetings where id = 'evt-1'"))[0]).toEqual({ summary: "The draft the old module kept." });
+  expect((await store(h, "select draft from mod_meetings.sources where id = '" + id + "'"))[0]).toEqual({ draft: null });
+}, 60_000);
+
+test("a publish over a note the owner edited by hand keeps its text and still stores the new extraction and its actions", async () => {
+  h = await meetingsWorld();
+  const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  const id = String(reg?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } },
+  ]);
+  await h.db.owner.tx((t) => t.query("update mod_meetings.meetings set note = 'My own words.', note_hash = 'edited', note_edited = true where id = 'evt-1'"));
+  const [pub] = await run(h, [{ tool: "meeting_publish", args: { source_id: id, extraction: { ...EXTRACTION, summary: "A fuller summary." } } }]);
+  expect(pub).toMatchObject({ meeting_id: "evt-1", state: "kept_user_edits" });
+  expect((await store(h, "select note, note_hash, extraction->>'summary' as summary, (select count(*)::int from mod_meetings.publications p where p.meeting_id = 'evt-1') as pubs from mod_meetings.meetings where id = 'evt-1'"))[0]).toEqual({ note: "My own words.", note_hash: "edited", summary: "A fuller summary.", pubs: 2 });
+  // A correction fixes the stored fields and leaves the owner's note alone; an emptied note is theirs too.
+  await h.db.owner.tx((t) => t.query("update mod_meetings.meetings set note = '' where id = 'evt-1'"));
+  const [fixed] = await run(h, [{ tool: "meeting_note_correct", args: { meeting_id: "evt-1", find: "fuller", replace: "longer" } }]);
+  expect(fixed).toMatchObject({ meeting_id: "evt-1", replaced: 1 });
+  expect((await store(h, "select note, extraction->>'summary' as summary from mod_meetings.meetings where id = 'evt-1'"))[0]).toEqual({ note: "", summary: "A longer summary." });
+  const [again] = await run(h, [{ tool: "meeting_publish", args: { source_id: id, extraction: { ...EXTRACTION, summary: "A longer summary." } } }]);
+  expect(again).toMatchObject({ state: "kept_user_edits" });
+  expect((await store(h, "select count(*)::int as n from mod_meetings.publications where meeting_id = 'evt-1'"))[0]).toEqual({ n: 3 });
+}, 60_000);

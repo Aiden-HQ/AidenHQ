@@ -1,9 +1,11 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import type { AttemptRef, SandboxId } from "../kinds/index.ts";
 import { BOX_BODY_MAX, Hint, LAUNCHER_HEADER, SessionSpec } from "../../launcher/protocol.ts";
 import type { Identity } from "../identity/index.ts";
 import type { Store } from "../store/index.ts";
-import { repoScope, type CodeHost } from "./codehost.ts";
+import { repoParts, repoScope, type CodeHost } from "./codehost.ts";
 import { forwardModel, modelList, type GatewayDeps, type ModelRoute } from "./gateway.ts";
+import { CheckSpec } from "./check.ts";
 import { SHA, type GitCache } from "./git.ts";
 import { verifySandboxToken, type SandboxCaller } from "./token.ts";
 import { serveMcp, type ReadTools, type RenderResult } from "./tools.ts";
@@ -13,7 +15,7 @@ import { serveMcp, type ReadTools, type RenderResult } from "./tools.ts";
 // token against the row in its own transaction (else 401, with no detail). [R:core.box-token]
 
 export type SandboxRoute = {
-  method: "GET" | "POST";
+  method: "GET" | "HEAD" | "POST";
   pattern: string;
   handler(req: Request, params: Record<string, string>): Promise<Response>;
   maxBody?: number;
@@ -32,9 +34,17 @@ export type SandboxDeps = {
   gateway: Omit<GatewayDeps, "store">;
   // Wakes the reconciler (a launcher's exit hint).
   wake(): void;
+  // A module's box op asked by a session's box, as the attempt that holds its work item now (runtime/box-ops.ts).
+  boxOp?(ref: AttemptRef, module: string, op: string, body: unknown, session: { sandbox: SandboxId; gen: number; repo: string; defaultBase: boolean }): Promise<{ status: number; body: Record<string, unknown> }>;
+  // A box's browser at an app it holds a session for (runtime/app-sessions.ts), as the launcher's box listener sends it.
+  appRelay?(req: Request, app: string, path: string): Promise<Response>;
 };
 
 const MCP_MAX = 1024 * 1024;
+// Evidence files (8 MB a call) come this way too.
+const BOX_OP_MAX = 12 * 1024 * 1024;
+const MODULE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const OP = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const MODEL_ROUTES: ModelRoute[] = ["responses", "chat/completions", "messages"];
 const status = (n: number, text: string) => new Response(text, { status: n });
 const digest = (s: string) => createHash("sha256").update(s).digest();
@@ -53,21 +63,27 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     return store.tx(async (tx) => {
       const c = await verifySandboxToken(tx, token, d.read);
       if (!c) return undefined;
+      if (c.kind === "check") {
+        // A check speaks only for a model recipe's calls, on its own envelope.
+        const { rows } = await tx.query("select spec from core.sandboxes where workspace_id = $1 and id = $2", [c.ws, c.sandbox]);
+        const spec = CheckSpec.safeParse(rows[0]?.spec);
+        return { c, spec: undefined, model: spec.success && spec.data.recipe.model === true };
+      }
       if (c.kind !== "session") return { c, spec: undefined };
-      const { rows } = await tx.query("select spec from core.sandboxes where workspace_id = $1 and id = $2", [c.ws, c.sandbox]);
+      const { rows } = await tx.query("select spec, provider from core.sandboxes where workspace_id = $1 and id = $2", [c.ws, c.sandbox]);
       const spec = SessionSpec.safeParse(rows[0]?.spec);
       // A session whose record does not parse speaks for nothing.
-      return spec.success ? { c, spec: spec.data } : undefined;
+      return spec.success ? { c, spec: spec.data, provider: String(rows[0]?.provider) } : undefined;
     });
   };
-  type Who = { c: SandboxCaller; spec: SessionSpec | undefined };
+  type Who = { c: SandboxCaller; spec: SessionSpec | undefined; provider?: string; model?: boolean };
   const box = (h: (who: Who, req: Request, params: Record<string, string>) => Promise<Response>) => async (req: Request, params: Record<string, string>) => {
     if (!fromLauncher(req)) return status(403, "forbidden");
     const who = await caller(req);
     if (!who) return status(401, "unauthorized");
     return h(who, req, params);
   };
-  const session = (who: Who) => (who.c.kind === "session" && who.spec ? { c: who.c, spec: who.spec } : undefined);
+  const session = (who: Who) => (who.c.kind === "session" && who.spec ? { c: who.c, spec: who.spec, provider: who.provider } : undefined);
 
   const models: SandboxRoute[] = MODEL_ROUTES.map((route) => ({
     method: "POST",
@@ -75,8 +91,13 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     maxBody: BOX_BODY_MAX,
     stream: true,
     handler: box(async (who, req) => {
+      // A model check calls any model the install's list prices (legacy's `check` token), billed to the check's envelope.
+      if (who.c.kind === "check") return who.model && who.c.envelope ? forwardModel({ env: { ws: who.c.ws, id: who.c.envelope }, models: null, route, req }, { ...d.gateway, store }) : status(403, "forbidden");
       const s = session(who);
       if (!s || !s.c.envelope) return status(403, "forbidden");
+      // The provider the session was launched on. A session on the owner's Claude plan calls Anthropic itself, on the login
+      // its box mounts: it has no model calls here.
+      if (s.provider !== "openrouter") return status(403, `a session on ${s.provider} calls its vendor itself`);
       return forwardModel({ env: { ws: s.c.ws, id: s.c.envelope }, models: s.spec.models, route, req }, { ...d.gateway, store });
     }),
   }));
@@ -127,6 +148,33 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     return new Response(body, { headers: { "content-type": "application/octet-stream" } });
   });
 
+  // The box's `gh` (image/bin/gh) asks for a token on the one repo it is about to read: the code host's, narrowed to contents and
+  // pull requests (read), an hour at most, the exception [R:core.box-no-credentials] names. Refused for a caller that holds
+  // code from outside the repository (`untrusted`, read again after the mint), for a repo outside the scope, and for org `local`.
+  // The answer is never logged.
+  const gitToken = box(async (who, req) => {
+    const s = session(who);
+    if (!s || who.c.untrusted) return status(403, "forbidden");
+    const body: unknown = await req.json().catch(() => undefined);
+    const repo = typeof body === "object" && body !== null && "repo" in body && typeof body.repo === "string" ? body.repo.trim() : "";
+    try {
+      if (repoParts(repo)[0] === "local") return status(404, "a local repository has no GitHub");
+    } catch {
+      return status(400, "give the repository as org/name");
+    }
+    if (!(await repoScope(repo, d))) return status(403, `${repo} is not a repository this session may reach`);
+    let minted: { token: string; expiresAt: Date };
+    try {
+      minted = await d.codeHost.token(repo, "pulls");
+    } catch (e) {
+      console.error(`sandbox: no GitHub token for ${repo}:`, e instanceof Error ? e.message : "failed");
+      return status(502, `the GitHub App could not give a token for ${repo}`);
+    }
+    const again = await caller(req);
+    if (!again || again.c.untrusted) return status(403, "forbidden");
+    return Response.json({ token: minted.token, expiresAt: minted.expiresAt.toISOString() }, { headers: { "cache-control": "no-store" } });
+  });
+
   const mcp = box(async (who, req) =>
     serveMcp(who.c, req, {
       tools: d.tools,
@@ -138,8 +186,43 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     }),
   );
 
+  // A module's box op (legacy's job tools, same path): only a trusted session whose work item an attempt holds now asks, and the
+  // module answers from the kernel's record of that attempt, never from what the box names. The answer may hold a released
+  // secret, so it is never logged or cached.
+  const boxOp = box(async (who, req, params) => {
+    const s = session(who);
+    const op = d.boxOp;
+    if (!s || !op || s.c.untrusted) return status(403, "forbidden");
+    if (!s.c.ref) return new Response("the session's work item is between attempts; retry shortly", { status: 503, headers: { "retry-after": "2" } });
+    const module = params["module"] ?? "";
+    const name = params["op"] ?? "";
+    if (!MODULE.test(module) || !OP.test(name)) return status(404, "no such op");
+    const body: unknown = await req.json().catch(() => undefined);
+    const r = await op(s.c.ref, module, name, body, { sandbox: s.c.sandbox, gen: s.c.gen, repo: s.spec.repo, defaultBase: s.spec.base === s.spec.computerFrom });
+    // The box is read again before the answer leaves: a session ended, relaunched or marked untrusted meanwhile gets nothing.
+    const again = await caller(req);
+    if (!again || again.c.kind !== "session" || again.c.untrusted || again.c.ref?.attempt !== s.c.ref.attempt) return status(403, "forbidden");
+    return Response.json(r.body, { status: r.status, headers: { "cache-control": "no-store" } });
+  });
+
+  // A box's browser at an app (<app>.app-session.localhost at the box listener): only the launcher sends it, and the session's
+  // own cookie, re-checked on every request, says which box it is. No box token comes with a browser's request.
+  const appRelay = async (req: Request, params: Record<string, string>) => {
+    if (!fromLauncher(req)) return status(403, "forbidden");
+    if (!d.appRelay) return status(404, "no app sessions here");
+    const app = params["app"] ?? "";
+    if (!/^[a-z][a-z0-9-]{1,30}$/.test(app)) return status(404, "not found");
+    return d.appRelay(req, app, params["*"] ?? "");
+  };
+
   return [
     ...models,
+    ...(["GET", "HEAD"] as const).flatMap((method) => [
+      { method, pattern: "/sandbox/app-session/:app", stream: true, handler: appRelay },
+      { method, pattern: "/sandbox/app-session/:app/*", stream: true, handler: appRelay },
+    ]),
+    // A sign-in answers only once its browser job ends (minutes): the connection's idle cut is off for it.
+    { method: "POST", pattern: "/sandbox/v1/jobtools/module/:module/:op", maxBody: BOX_OP_MAX, stream: true, handler: boxOp },
     {
       method: "GET",
       pattern: "/sandbox/api/v1/models",
@@ -153,6 +236,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     // A stateless server has no stream to offer: 405 tells a client not to reconnect for one.
     { method: "GET", pattern: "/sandbox/mcp", handler: box(async () => new Response("this server answers POST only", { status: 405, headers: { allow: "POST" } })) },
     { method: "GET", pattern: "/sandbox/git/:owner/:repo/bundle", stream: true, handler: bundle },
+    { method: "POST", pattern: "/sandbox/git-token", maxBody: 4096, handler: gitToken },
     {
       method: "POST",
       pattern: "/sandbox/hint",

@@ -15,7 +15,9 @@ import { kernel } from "./helpers.ts";
 import { testGit as git } from "./git.ts";
 import { TASKS, product, REPO, rig } from "./self-change-rig.ts";
 
-test("V2: memory and self changes, each filed once as the agent's own Tier 1 apply", async (t) => {
+// Ten full compiles of the product and a dozen git runs, about 5 s alone, but 60 s+ in the CI shard that runs it beside the compiler suites
+// (packages (5)): its own timeout, under run-suites.sh's 180 s per suite.
+test("V2: memory and self changes, each filed once as the agent's own Tier 1 apply", { timeout: 150_000 }, async (t) => {
   const { dir, bare, host, k, call, branches, applies, self, moveMain } = await rig(t);
   // Memory: written at once by the agent's own job, and the next job's handbook carries it inside the fence; an
   // instruction-shaped fact is refused.
@@ -95,4 +97,12 @@ test("V2: memory and self changes, each filed once as the agent's own Tier 1 app
   assert.match(moved.body.error.message, /main moved on/);
   assert.equal(applies().length, 2);
 
+  // The full current handbook with one line changed is a whole-file rules change, so it is accepted.
+  const current = git(bare, "show", "main:modules/acme/agents/review-chaser/AGENTS.md");
+  const full = current.replace("You chase reviews.", "You chase reviews, once a day.");
+  assert.notEqual(full, current);
+  const whole = await self("chaser", [{ kind: "rules", agent: "review-chaser", text: full }]);
+  assert.deepEqual([whole.status, whole.body.tier], [200, 1]);
+  assert.equal(applies().length, 3);
+  assert.equal(git(bare, "show", `${whole.body.sha}:modules/acme/agents/review-chaser/AGENTS.md`), full.trim());
 });

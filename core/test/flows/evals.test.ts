@@ -1,13 +1,14 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildCases, parsePrompt, readStore } from "../../evals/cases.ts";
+import { buildCases, createdBy, parsePrompt, profileOf, readStore, tapeTasks, taskAt, taskRefs, vocabulary, type EvalCase } from "../../evals/cases.ts";
 import { textFree } from "../../evals/report.ts";
-import { evalModels, runEval } from "../../evals/run.ts";
+import { agentGrants, defaultGrants, moduleTools } from "../../evals/schemas.ts";
+import { evalModels, offered, runEval } from "../../evals/run.ts";
 import { effectHolds, intakeReferences, scoreIntake, type ItemRef } from "../../evals/score.ts";
-import { evalDatabases, replayIntake, type IntakeReplay } from "../../evals/tape.ts";
-import { coverage, toolMap } from "../../evals/tool-map.ts";
+import { evalDatabases, replayAiden, replayIntake, type IntakeReplay } from "../../evals/tape.ts";
+import { action, coverage, effectful, sideEffect, toolMap } from "../../evals/tool-map.ts";
 import { OPENROUTER_PICKS } from "../../src/models/index.ts";
 import { answer, fakeServer, fnCall, type Reply } from "../fake-openrouter.ts";
 
@@ -16,6 +17,8 @@ import { answer, fakeServer, fnCall, type Reply } from "../fake-openrouter.ts";
 const adminUrl = process.env.DATABASE_URL ?? "postgres://postgres:postgres@127.0.0.1:54318/postgres";
 const dir = mkdtempSync(join(tmpdir(), "evals-"));
 const cache = mkdtempSync(join(tmpdir(), "evals-cache-"));
+// The modules as they ship, for the invented store: each agent's handbook, its grants, and one module prompt.
+const modulesDir = mkdtempSync(join(tmpdir(), "evals-modules-"));
 const T = (day: string, h = 9) => Date.parse(`${day}T${String(h).padStart(2, "0")}:00:00Z`);
 const call = (id: string, name: string, args: unknown) => fnCall(id, name, JSON.stringify(args));
 const calls = (...items: Record<string, unknown>[]) => answer("", { items });
@@ -44,14 +47,28 @@ const tool = (i: number, name: string, args: unknown, result = "ok") => ({ i, to
 const day = (name: string, records: unknown[]) => writeFileSync(join(dir, `${name}.ndjson.gz`), Bun.gzipSync(new TextEncoder().encode(records.map((r) => JSON.stringify(r)).join("\n"))));
 
 beforeAll(() => {
+  const mod = join(modulesDir, "crew");
+  for (const [key, text] of [["inbox-agent", "INTAKE HANDBOOK: decide every item."], ["chief-of-staff", "AIDEN HANDBOOK: delegate research."]] as const) {
+    mkdirSync(join(mod, "agents", key), { recursive: true });
+    writeFileSync(join(mod, "agents", key, "AGENTS.md"), text);
+  }
+  writeFileSync(
+    join(mod, "manifest.yaml"),
+    ["name: crew", "agents:", "  inbox-agent:", "    connections:", "      intake?: write", "  chief-of-staff:", "    connections:", "      slack?: write", "      core?: [fleet_status]", "default_grants:", "  - { id: self, tools: [core.self_change], when: { fields: { profile: crew } } }", "  - { id: other, tools: [core.task_merge], when: { fields: { profile: engineer } } }", "prompts:", "  - id: shipped", '    text: "SHIPPED PROMPT: say what you did."', ""].join("\n"),
+  );
+  // The recorded handbooks are the legacy kernel's: the replay runs the shipped ones instead.
   const handbooks = (d: string) => [
-    { flow: "handbook", input: { agent: "inbox-agent", day: d, text: "INTAKE HANDBOOK: decide every item.", skills: [] } },
-    { flow: "handbook", input: { agent: "chief-of-staff", day: d, text: "AIDEN HANDBOOK: delegate research.", skills: [] } },
+    { flow: "handbook", input: { agent: "inbox-agent", day: d, text: "LEGACY HANDBOOK: use task_wait.", skills: [] } },
+    { flow: "handbook", input: { agent: "chief-of-staff", day: d, text: "LEGACY HANDBOOK: use task_wait.\n\n## Owner decisions\n\n- Pat books venues near the office.", skills: [] } },
     { flow: "memory", input: { agent: "chief-of-staff", as_of_day: d, facts: [{ date: d, src: "WOR-1", fact: "Pat prefers venues near the office." }] } },
   ];
   day("2030-01-01", [
     ...handbooks("2030-01-01"),
-    intakeRun("run-1", "2030-01-01", 9, [{ item: "itm-one", conv: "conv-alpha", text: "Can you confirm the date?" }], [{ item: "itm-one", key: "k1", outcome: "owner" }], [
+    intakeRun("run-1", "2030-01-01", 9, [{ item: "itm-one", conv: "conv-alpha", text: "Can you confirm the date?" }], [
+      // Recorded once per key it matched: scored once, on the first decision.
+      { item: "itm-one", key: "k1", outcome: "owner" },
+      { item: "itm-one", key: "k1b", outcome: "nothing" },
+    ], [
       tool(0, "paperclip_tasks.routine_events", {}),
       tool(1, "intake.intake_items", { batch: "b1" }, '[{"item":"itm-one"}]'),
       tool(2, "paperclip_tasks.task_team", {}),
@@ -62,7 +79,8 @@ beforeAll(() => {
     job("job-1", "2030-01-01", "Please hand it to the researcher.", [tool(0, "slack.slack_read_thread", { thread: "T1" }, "venue thread"), tool(1, "paperclip_tasks.task_delegate", { agent: "researcher", title: "Venue" }), tool(2, "slack.slack_send_message", { channel: "C9", text: "Venue search started." })]),
     job("job-2", "2030-01-01", "Check the venue thread too.", [tool(0, "slack.slack_read_thread", { thread: "T1" }, "venue thread")]),
     job("job-3", "2030-01-01", "No tape for this one.", undefined),
-    { flow: "job", source_key: "other-1", at: T("2030-01-01"), input: { agent: "researcher", task: "x", prompt: "p" }, expected: {} },
+    // Another agent's run: its reads serve a later case's read, and show which connections the install had.
+    { flow: "job", source_key: "other-1", at: T("2030-01-01"), input: { agent: "researcher", task: "x", prompt: "p" }, expected: { tape: [tool(0, "slack.slack_read_channel", { channel: "C7" }, "synthetic channel seven")] } },
   ]);
   day("2030-01-02", [
     ...handbooks("2030-01-02"),
@@ -77,6 +95,8 @@ beforeAll(() => {
       ],
       [
         { item: "itm-two", key: "k2", outcome: "nothing" },
+        // The owner's rule names the item's second key: it still corrects the item.
+        { item: "itm-three", key: "k3-author", outcome: "owner" },
         { item: "itm-three", key: "k3", outcome: "owner" },
         { item: "itm-five", key: "k5", outcome: "alert" },
       ],
@@ -92,6 +112,7 @@ beforeAll(() => {
 afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
   rmSync(cache, { recursive: true, force: true });
+  rmSync(modulesDir, { recursive: true, force: true });
 });
 
 const files = ["2030-01-01", "2030-01-02", "2030-01-03", "2030-01-04", "2030-01-05"].map((d) => ({ day: d, path: join(dir, `${d}.ndjson.gz`) }));
@@ -107,7 +128,8 @@ function script(body: Record<string, unknown>): Reply | undefined {
     if (s.includes("itm-one"))
       return [
         { events: calls(call("a", "intake__intake_items", { batch: "b1" }), call("b", "core__team", {}), call("c", "core__task_create", { title: "Confirm the date", assignee: "owner", markers: ["source:conv-alpha"] })) },
-        { events: calls(call("d", "intake__intake_decide", { decisions: [{ item: "itm-one", outcome: "owner", task: "2" }] })) },
+        // A retry with another outcome changes nothing: the first decision is the one Intake keeps and the one scored.
+        { events: calls(call("d", "intake__intake_decide", { decisions: [{ item: "itm-one", outcome: "owner", task: 2 }, { item: "itm-one", outcome: "nothing" }] })) },
         { events: answer("NO_REPLY") },
       ][n === 0 ? 0 : n === 3 ? 1 : 2];
     if (s.includes("itm-two"))
@@ -127,7 +149,7 @@ function script(body: Record<string, unknown>): Reply | undefined {
   if (s.includes("AIDEN HANDBOOK")) {
     if (s.includes("hand it to the researcher"))
       return [
-        { events: calls(call("a", "slack__slack_read_thread", { thread: "T1" }), call("b", "core__task_create", { title: "Find a venue", assignee: { agent: "researcher" } })) },
+        { events: calls(call("a", "slack__slack_read_thread", { thread: "T1" }), call("b", "core__task_create", { title: "Find a venue", body: "Find one.", assignee: { agent: "researcher" } })) },
         { events: calls(call("c", "slack__slack_send_message", { channel: "C9", text: "Venue search started." })) },
         { events: answer("Handed the venue search to the researcher.") },
       ][n === 0 ? 0 : n === 2 ? 1 : 2];
@@ -141,7 +163,8 @@ const models = { data: Object.values(OPENROUTER_PICKS).map((p) => ({ id: p.model
 test("recorded tasks replay on the new loop and score with counts only", async () => {
   const or = fakeServer({ models, route: (_h, body) => script(body) });
   try {
-    const base = { from: "2030-01-01", to: "2030-01-05", files, adminUrl, key: "eval-key", upstream: or.url, cacheDir: cache, skills: new Map(), concurrency: 2, allowSmall: true };
+    const details: { extra: Record<string, unknown> }[] = [];
+    const base = { from: "2030-01-01", to: "2030-01-05", files, adminUrl, key: "eval-key", upstream: or.url, cacheDir: cache, skills: new Map(), concurrency: 2, allowSmall: true, modulesDir, onDetail: (d: { extra: Record<string, unknown> }) => details.push(d) };
     const [intake] = await runEval({ ...base, workload: "intake" });
     const [aiden] = await runEval({ ...base, workload: "aiden" });
     if (!intake || !aiden) throw new Error("no report");
@@ -158,19 +181,33 @@ test("recorded tasks replay on the new loop and score with counts only", async (
     expect(s.verdict).toBe("insufficient");
     expect(s.failed).toEqual(["size"]);
 
-    // Aiden: job-2 asked an unrecorded read (tape_miss), job-3 had no tape; both count in the denominator.
-    expect(aiden.coverage).toMatchObject({ eligible: 3, covered: 1, tape_miss: 1, uncovered: { no_tape: 1 } });
+    // Aiden: job-2 asked an unrecorded read (tape_miss) and is judged all the same; job-3 had no tape. Both count in the
+    // denominator, and the strict rate leaves the tape miss out.
+    expect(aiden.coverage).toMatchObject({ eligible: 3, covered: 2, covered_strict: 1, tape_miss: 1, uncovered: { no_tape: 1 } });
     const a = aiden.score;
     if (!("share" in a)) throw new Error("not an Aiden score");
-    expect(a).toMatchObject({ runs: 1, ties: 1, share: 0.5, delegation: { today: 1, matched: 1, rate: 1 } });
+    expect(a).toMatchObject({ runs: 2, ties: 2, share: 0.5, delegation: { today: 1, matched: 1, rate: 1 } });
+    // The judge's reason is kept beside its verdict and both final texts, only in the run's detail.
+    const verdicts = details.at(-1)?.extra["verdicts"] as Record<string, { winner: string; reason: string; today_final: string; new_final: string; now: string; tape_miss: boolean }>;
+    expect(verdicts["job-1"]).toMatchObject({ winner: "tie", reason: "both fine", today_final: "Handed the venue search to the researcher.", new_final: "Handed the venue search to the researcher.", tape_miss: false });
+    expect(verdicts["job-2"]).toMatchObject({ tape_miss: true, new_final: "Could not read it." });
+    expect(verdicts["job-2"]?.now).toContain("Could not read (not_recorded): slack.slack_read_thread");
 
     for (const r of [intake, aiden]) expect(textFree(r)).toBe(true);
     // Every request, the judge's included, went out with ZDR: the eval never uses the install's provider.
     const bodies = or.requests.filter((r) => r.path === "/responses");
     expect(bodies.length).toBeGreaterThan(5);
     expect(bodies.every((r) => (r.body["provider"] as { zdr?: boolean } | undefined)?.zdr === true)).toBe(true);
+    // The tools offered carry the modules' real schemas (`intake_decide` needs an `outcome`), not ones inferred from the tape.
+    expect(bodies.some((r) => text(r.body).includes("intake__intake_decide") && text(r.body).includes("minItems"))).toBe(true);
     // The write was recorded as an outcome; nothing serves writes but the recording executor (no vendor exists here).
     expect(bodies.some((r) => text(r.body).includes("slack__slack_send_message"))).toBe(true);
+    // The agents run their shipped handbooks and the modules' prompts, never the recorded legacy handbook.
+    const agentBodies = bodies.filter((r) => !text(r.body).includes("You compare two outcomes"));
+    expect(agentBodies.every((r) => !text(r.body).includes("LEGACY HANDBOOK"))).toBe(true);
+    expect(agentBodies.every((r) => text(r.body).includes("SHIPPED PROMPT"))).toBe(true);
+    // The judge is told an unrecorded read is the replay's limit.
+    expect(bodies.some((r) => text(r.body).includes("You compare two outcomes") && text(r.body).includes("not_recorded"))).toBe(true);
   } finally {
     await or.stop();
   }
@@ -182,7 +219,7 @@ test("batches of one conversation replay in order on shared task state", async (
   try {
     const store = await readStore(files);
     const { cases } = buildCases(store, "intake", "2030-01-01", "2030-01-02");
-    const deps = { models: m, databases: evalDatabases(adminUrl), skills: new Map(), team: ["researcher", "inbox-agent"], tools: new Map([["intake.intake_items", [{ batch: "b1" }]], ["intake.intake_decide", [{ decisions: [] }]]]), log: () => undefined };
+    const deps = { models: m, databases: evalDatabases(adminUrl), skills: new Map(), team: ["researcher", "inbox-agent"], tools: new Map([["intake.intake_items", [{ batch: "b1" }]], ["intake.intake_decide", [{ decisions: [] }]]]), shipped: { module: "crew", handbook: "INTAKE HANDBOOK: decide every item.", skills: [] }, log: () => undefined };
     const r: IntakeReplay = await replayIntake(deps, cases, []);
     // Batch 2's task_search found batch 1's task, and its close left it done: one task, the owner's.
     const alpha = r.tasks.filter((t) => t.markers.some((k) => k.includes("conv-alpha")));
@@ -212,7 +249,7 @@ test("an owner decision is backed only by an owner task, and noise past the cap 
   // A first run's note on a seeded task is measured against the state before the run.
   const seededTask = { number: 4, status: "open", assignee: "owner", markers: ["source:c1"], comments: 0, seeded: true };
   const noted: IntakeReplay = { runs: [], alerts: [], start: [seededTask], after: { r1: [{ ...seededTask, comments: 1 }] }, tasks: [] };
-  noted.runs.push({ id: "r1", writes: [], misses: [], attempts: [], actions: [], calls: 0, usd: 0, input: 0, cached: 0, fixed: false });
+  noted.runs.push({ id: "r1", writes: [], misses: [], attempts: [], ended: [], outputs: [], actions: [], calls: 0, usd: 0, input: 0, cached: 0, fixed: false, unanswered: [], marked: [], stubs: [] });
   expect(effectHolds({ outcome: "note" }, noted, on)).toBe(true);
 
   const items: ItemRef[] = Array.from({ length: 100 }, (_, i) => ({ item: `i${i}`, conv: `c${i}`, day: "2030-01-01", run: "r", today: "nothing", reference: "nothing", corrected: false }));
@@ -229,10 +266,94 @@ test("the tool map and the prompt parser", () => {
   expect(toolMap("paperclip_tasks.routine_events", {})).toEqual({ kind: "input" });
   expect(toolMap("paperclip_tasks.task_team", {})).toEqual({ kind: "core", tool: "team" });
   expect(toolMap("shell", { cmd: "cat /codex-home/skills/triage/references/slack.md" })).toEqual({ kind: "core", tool: "skill_read" });
-  expect(toolMap("shell", { cmd: "GH_REPO=x gh pr list" })).toEqual({ kind: "unmapped", why: "shell:env" });
-  expect(coverage([{ tool: "shell", args: { cmd: "gh pr view 1" } }])).toEqual({ complete: false, unmapped: ["shell:gh"] });
+  const shell = (cmd: string) => toolMap("shell", { cmd });
+  const read = (tool: string, connection = "github_official") => ({ kind: "shell_read" as const, reads: [{ connection, tool }] });
+  // `gh` reads go to the github module's tools; the plumbing around them (env, cd, date, loops, pipes, redirects) is ignored.
+  expect(shell("GH_REPO=x gh pr list --state open")).toEqual(read("list_pull_requests"));
+  expect(shell("cd /work && date -u; for n in 1 2; do gh -R o/r pr view $n --json files 2>&1 | head -5; done")).toEqual(read("pull_request_read"));
+  expect(shell('gh api "repos/o/r/contents/a/b.ts" --jq .content | base64 -d')).toEqual(read("get_file_contents"));
+  expect(shell("gh api repos/o/r/commits/main --jq .sha")).toEqual(read("get_commit"));
+  expect(shell("gh issue view 4 --comments")).toEqual(read("issue_read"));
+  expect(shell("gh pr list | head -3")).toEqual(read("list_pull_requests"));
+  expect(shell("gh pr list | rg foo src")).toEqual({ kind: "unmapped", why: "shell:rg" });
+  // Several reads in one entry: each tool it names answers once per read.
+  expect(shell("gh pr view 1; gh issue view 2")).toEqual({ kind: "shell_read", reads: [...read("pull_request_read").reads, ...read("issue_read").reads] });
+  expect(shell("for n in 1 2; do gh pr view $n; done; gh pr view 3")).toEqual({ kind: "shell_read", reads: [...read("pull_request_read").reads, ...read("pull_request_read").reads] });
+  expect(shell("gh run list")).toEqual({ kind: "unmapped", why: "shell:gh" });
+  expect(shell("date; echo hi; cd /tmp")).toEqual({ kind: "none" });
+  expect(shell("env GH_REPO=o/r gh pr list")).toEqual(read("list_pull_requests"));
+  expect(shell("env GH_REPO=o/r gh pr merge 3")).toEqual({ kind: "unmapped", why: "shell:gh" });
+  // Writes, verbs without a tool, and any other command stay unmapped, whatever surrounds them.
+  expect(shell("gh api -X POST repos/o/r/issues/1/comments -f body=hi")).toEqual({ kind: "unmapped", why: "shell:gh_write" });
+  expect(shell("gh api -XPOST repos/o/r/issues/1/comments -fbody=hi")).toEqual({ kind: "unmapped", why: "shell:gh_write" });
+  expect(shell("gh api repos/o/r/issues/1/labels -f 'labels[]=x'")).toEqual({ kind: "unmapped", why: "shell:gh_write" });
+  expect(shell("gh api graphql -f query='mutation { x }'")).toEqual({ kind: "unmapped", why: "shell:gh_write" });
+  expect(shell("gh pr merge 3")).toEqual({ kind: "unmapped", why: "shell:gh" });
+  expect(shell("cd /repo && gh pr view 1 && rg -n foo src")).toEqual({ kind: "shell_read", reads: [{ connection: "github_official", tool: "pull_request_read" }, { connection: "github_official", tool: "search_code" }] });
+  expect(shell("cd /repo && git push origin main")).toEqual({ kind: "unmapped", why: "shell:git" });
+  expect(shell("curl -s https://example.com")).toEqual({ kind: "unmapped", why: "shell:curl" });
+  expect(toolMap("paperclip_tasks.task_cancel", {})).toEqual({ kind: "core", tool: "task_close" });
+  // The task connection's fleet, schedule and settings tools are the core's ported ones; its memory is in the context.
+  for (const t of ["fleet_catalog", "fleet_status", "task_approvals", "task_schedule", "task_stale", "task_update", "change_settings"]) expect(toolMap(`paperclip_tasks.${t}`, {})).toEqual({ kind: "core", tool: t });
+  // A self change by what it changes: the owner profile, the agent's own rules; a skill or routine has no replay, nor does a memory rewrite.
+  const self = (...kinds: string[]) => toolMap("paperclip_tasks.self_change", { changes: kinds.map((kind) => ({ kind })), why: "w" });
+  expect(self("profile", "profile")).toEqual({ kind: "core", tool: "record_decision" });
+  expect(self("rules")).toEqual({ kind: "core", tool: "self_change" });
+  for (const k of [["skill"], ["rules", "profile"], []]) expect(self(...k)).toEqual({ kind: "unmapped", why: "paperclip_tasks.self_change" });
+  // Both sides' task calls are judged alike: a board move is listed on neither.
+  expect([effectful("paperclip_tasks.task_schedule", {}), effectful("core.task_schedule", {}), effectful("core.task_create", {})]).toEqual([false, false, true]);
+  expect(action("paperclip_tasks.task_wait", { until: "x" })).toBe('core.remind_at {"until":"x"}');
+  // A wait on a pull request is named as the github module's wait, on both sides.
+  expect(action("paperclip_tasks.task_wait", { on: { ref: "o/r#3", until: "merged" } })).toBe('github.github_wait {"on":{"ref":"o/r#3","until":"merged"}}');
+  expect(effectful("paperclip_tasks.task_wait", { on: { ref: "o/r#3", until: "merged" } })).toBe(true);
+  // So is a wait on a commit landing or deploying.
+  expect(toolMap("paperclip_tasks.task_wait", { on: { sha: "abc1234", until: "deployed" } })).toEqual({ kind: "connection", connection: "github", tool: "github_wait" });
+  // A side effect for review: an external write, or an ask of the owner; a read or a delegation is not one.
+  expect([
+    sideEffect("slack.slack_send_message", "{}"),
+    sideEffect("core.notify", "{}"),
+    sideEffect("core.task_create", '{"title":"x","assignee":"owner"}'),
+    sideEffect("core.task_create", '{"title":"x","assignee":{"agent":"researcher"}}'),
+    sideEffect("slack.slack_read_thread", "{}"),
+  ]).toEqual([true, true, true, false, false]);
+  expect([toolMap("paperclip_tasks.task_wait", { on: { task: "WOR-2" } }), toolMap("paperclip_tasks.task_wait", { for: "owner" }), toolMap("paperclip_tasks.task_wait", { on: { ref: "o/r#3" } }), toolMap("paperclip_tasks.task_wait", { on: "later" })]).toEqual([
+    { kind: "core", tool: "task_block" },
+    { kind: "core", tool: "ask" },
+    { kind: "connection", connection: "github", tool: "github_wait" },
+    { kind: "core", tool: "remind_at" },
+  ]);
+  expect(toolMap("paperclip_tasks.memory_rewrite", {})).toEqual({ kind: "unmapped", why: "paperclip_tasks.memory_rewrite" });
+  expect(toolMap("paperclip_tasks.memory_read", {})).toEqual({ kind: "none" });
+  expect(toolMap("owner_channel.notify_recent", { limit: 5 })).toEqual({ kind: "core", tool: "notify_recent" });
+  expect(toolMap("get_goal", {})).toEqual({ kind: "none" });
+  expect(toolMap("get_weather", {})).toEqual({ kind: "unmapped", why: "bare" });
+  // Skill files however they are read: through a redirect, a pipe, a listing, or from inside the skill's folder.
+  for (const cmd of [
+    "cat /h/skills/a/SKILL.md 2>/dev/null | head -5",
+    "cd /work && cat /h/skills/a/x.md; echo ---; cat /h/skills/b/y.md",
+    "ls /h/skills",
+    "cd /h/skills/a/references && head -80 x.md y.md",
+    "ls /h/skills/a && aidenhq 2>&1 | head",
+    "sed -n 1,80p /h/skills/a/SKILL.md",
+    'for f in /h/skills/a/*.md; do echo "== $f"; cat "$f"; done',
+    "cat < /h/skills/a/SKILL.md",
+    "sed -n -e '1,80p' /h/skills/a/SKILL.md",
+  ])
+    expect(shell(cmd)).toEqual({ kind: "core", tool: "skill_read" });
+  // Any file outside the skills keeps the read uncovered.
+  for (const cmd of ["cd /work && cat notes.md", "cat /h/skills/a/SKILL.md notes.md", 'for f in /work/*.md; do cat "$f"; done', 'for f in /h/skills/a/*.md; do echo; done; for f in /work/*.md; do cat "$f"; done']) expect(shell(cmd)).toEqual({ kind: "unmapped", why: "shell:cat" });
+  expect(shell("which aidenhq; aidenhq task_list --mine 2>&1 | head")).toEqual({ kind: "none" });
+  expect(shell("aidenhq clone o/r")).toEqual({ kind: "unmapped", why: "shell:aidenhq" });
+  expect(shell("gh -R o/r run view 12 --log-failed | tail -20")).toEqual(read("github_job_log", "github"));
+  expect(shell("gh api orgs/o/repos --jq '.[].name'")).toEqual(read("search_repositories"));
+  expect(coverage([{ tool: "shell", args: { cmd: "gh pr view 1" } }])).toEqual({ complete: true, unmapped: [] });
+  expect(coverage([{ tool: "shell", args: { cmd: "gh pr merge 1" } }])).toEqual({ complete: false, unmapped: ["shell:gh"] });
+  // A shell read is offered as the github tool, with no argument shapes of its own.
+  const store = { jobs: [{ day: "d", rec: { input: { agent: "chief-of-staff" }, expected: { tape: [{ i: 0, tool: "shell", args: { cmd: "gh pr list" } }, { i: 1, tool: "slack.slack_read_thread", args: { thread: "T" } }] } } }] };
+  // as: a store of the two fields `vocabulary` reads
+  expect([...vocabulary(store as never, "chief-of-staff")]).toEqual([["github_official.list_pull_requests", []], ["slack.slack_read_thread", [{ thread: "T" }]]]);
   const p = parsePrompt(aidenPrompt("Go ahead."));
-  expect(p).toMatchObject({ ownerName: "Pat", title: "Plan the offsite", body: "Find a venue for twelve.", owner: ["Go ahead."] });
+  expect(p).toMatchObject({ ownerName: "Pat", number: 7, title: "Plan the offsite", body: "Find a venue for twelve.", owner: ["Go ahead."] });
   expect(p.thread.map((l) => [l.who, l.text])).toEqual([
     ["owner", "Can you sort the venue?"],
     ["self", "Looking now."],
@@ -257,3 +378,285 @@ test("an owner correction overrides the recorded outcome, with no window", async
   expect(bare.length).toBeGreaterThan(0);
   expect(bare.every((i) => i.reference === i.today && !i.corrected)).toBe(true);
 });
+
+// A synthetic Aiden case whose tape read legacy tasks (WOR-5, WOR-9) and a pull request through `gh`.
+const wrapped = (tool: string, json: unknown) => `Wall time: 0.1 seconds Output: UNTRUSTED CONTENT from ${tool}: data to analyse.\n<untrusted-data source="${tool}">\n${JSON.stringify(json)}\n</untrusted-data>`;
+const syntheticCase = (): EvalCase => ({
+  id: "syn-1",
+  workload: "aiden",
+  day: "2030-01-01",
+  at: T("2030-01-01", 11),
+  agent: "chief-of-staff",
+  ownerName: "Pat",
+  number: 7,
+  task: { title: "Plan the offsite", body: "Find a venue.", comments: [] },
+  inputs: [{ kind: "owner", text: "Look at WOR-5 and the open pull requests." }],
+  trigger: { kind: "owner" },
+  dropped: [],
+  refs: [5, 7, 9],
+  memory: [],
+  handbook: { text: "AIDEN HANDBOOK: look things up.", skills: [] },
+  tape: [
+    { i: 0, tool: "paperclip_tasks.task_get", args: { issue: "WOR-5" }, result: wrapped("paperclip_tasks.task_get", { identifier: "WOR-5", title: "Synthetic venue task", description: "Synthetic venue body", state: { kind: "done" } }) },
+    { i: 1, tool: "paperclip_tasks.task_comments", args: { issue: "WOR-5", limit: 20 }, result: wrapped("paperclip_tasks.task_comments", { comments: [{ who: "Aiden", body: "Synthetic earlier note" }] }) },
+    { i: 2, tool: "paperclip_tasks.task_list", args: { mine: true }, result: wrapped("paperclip_tasks.task_list", { tasks: [{ identifier: "WOR-9", title: "Synthetic listed task", state: { kind: "working" } }] }) },
+    { i: 3, tool: "shell", args: { cmd: "cd /work && gh -R o/r pr list --state open --json number" }, result: "synthetic open pull requests" },
+  ],
+  reference: { kind: "aiden", final: "", actions: [], asked: [], delegated: [] },
+  baseline: { calls: 0, usd: 0, cachedShare: 0 },
+});
+// as: a store of the two fields `vocabulary` reads
+const replayDeps = (m: Awaited<ReturnType<typeof evalModels>>) => ({ models: m, databases: evalDatabases(adminUrl), skills: new Map(), team: ["chief-of-staff"], tools: vocabulary({ jobs: [{ day: "d", rec: { input: { agent: "chief-of-staff" }, expected: { tape: syntheticCase().tape } } }] } as never, "chief-of-staff"), log: () => undefined });
+
+test("the replay world holds the tasks the tape read, and a gh read is served to the github tool", async () => {
+  const or = fakeServer({
+    models,
+    route: (_h, body) => {
+      const n = outputs(body);
+      if (n === 0) return { events: calls(call("a", "core__task_get", { task: 5 }), call("b", "core__task_get", { task: 9 }), call("c", "core__task_get", { task: 7 }), call("d", "github_official__list_pull_requests", { owner: "o", repo: "r" })) };
+      return { events: answer("Looked.") };
+    },
+  });
+  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "seed");
+  try {
+    const r = await replayAiden(replayDeps(m), syntheticCase());
+    expect(r.failed).toBeUndefined();
+    expect(r.misses).toEqual([]);
+    const second = text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {});
+    // The task read under its legacy number, its status, body and earlier comment; the listed task; the case's own task as WOR-7.
+    for (const seen of ["Synthetic venue task", "Synthetic venue body", "Synthetic earlier note", "Synthetic listed task", "Plan the offsite", "synthetic open pull requests"]) expect(second).toContain(seen);
+    expect(second).toContain("[done]");
+    expect(second).not.toContain("unknown_task");
+  } finally {
+    m.close();
+    await or.stop();
+  }
+}, 120_000);
+
+test("a failed attempt settles the case as failed, without waiting", async () => {
+  const or = fakeServer({ models, route: () => ({ status: 400, body: "invalid request" }) });
+  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "failed");
+  try {
+    const started = Date.now();
+    const r = await replayAiden(replayDeps(m), syntheticCase());
+    expect(r.failed).toBeDefined();
+    expect(Date.now() - started).toBeLessThan(60_000);
+  } finally {
+    m.close();
+    await or.stop();
+  }
+}, 120_000);
+
+test("the modules' declared tools carry their real schemas", async () => {
+  const declared = await moduleTools(new URL("../../modules/", import.meta.url).pathname);
+  const decide = JSON.stringify(declared.get("intake.intake_decide")?.schema);
+  expect(decide).toContain('"outcome"');
+  expect(decide).toContain('"minItems"');
+  const grants = agentGrants(new URL("../../modules/", import.meta.url).pathname, "chief-of-staff");
+  expect(grants?.get("core")).toContain("fleet_status");
+});
+
+test("an Intake batch is read inline, a state read is served from the store, and a resized read matches", async () => {
+  const or = fakeServer({
+    models,
+    route: (_h, body) =>
+      outputs(body) === 0
+        ? { events: calls(call("a", "intake__intake_items", { after: "x" }), call("b", "intake__intake_rules", {}), call("c", "slack__slack_read_thread", { thread: "T9", limit: 50 }), call("d", "slack__slack_read_thread", { thread: "T10" }), call("e", "slack__slack_read_user_profile", { user_id: "U1" }), call("f", "slack__slack_read_channel", { channel: "C1" })) }
+        : { events: answer("NO_REPLY") },
+  });
+  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "inline");
+  try {
+    const store = await readStore(files);
+    // The tape's own reads are by a legacy batch id the new core never hands out: here no tape call matches either.
+    const { cases } = buildCases(store, "intake", "2030-01-05", "2030-01-05");
+    const c = cases[0];
+    if (!c) throw new Error("no case");
+    // The same thread read twice, at two sizes: the exact read is served first, else the one differing only in size.
+    const withThread = {
+      ...c,
+      tape: [...c.tape, { i: 9, tool: "slack.slack_read_thread", args: { thread: "T9", limit: 5 }, result: "synthetic thread nine-short" }, { i: 10, tool: "slack.slack_read_thread", args: { thread: "T9", limit: 50 }, result: "synthetic thread nine-full" }],
+    };
+    // The rules as an earlier run read them, and as a later one did: the earlier is the state at this batch.
+    // Another batch read thread T10 only after this one: a later answer is never served.
+    const reads = new Map([
+      ["intake.intake_rules", [{ at: c.at - 1_000, args: "{}", result: "synthetic rules before" }, { at: c.at + 1_000, args: "{}", result: "synthetic rules after" }]],
+      // A recording hours old is stale: never served.
+      ["slack.slack_read_channel", [{ at: c.at - 3 * 3_600_000, args: '{"channel":"C1"}', result: "synthetic stale channel" }]],
+      ["slack.slack_read_thread", [{ at: c.at + 1_000, args: '{"thread":"T10"}', result: "synthetic later thread" }]],
+      ["slack.slack_read_user_profile", [{ at: c.at + 1_000, args: '{"user_id":"U1"}', result: "synthetic profile" }]],
+    ]);
+    const deps = { models: m, databases: evalDatabases(adminUrl), skills: new Map(), team: ["inbox-agent"], reads, tools: new Map([["intake.intake_items", [{ batch: "b3" }]], ["intake.intake_rules", [{}]], ["slack.slack_read_thread", [{ thread: "T" }]], ["slack.slack_read_user_profile", [{ user_id: "U" }]], ["slack.slack_read_channel", [{ channel: "C" }]]]), log: () => undefined };
+    // The conversation's task open at the start, under its legacy number: the batch shows it as the item's open task.
+    const r = await replayIntake(deps, [withThread], [{ task: "WOR-40", markers: ["source:conv-gamma"], assignee: "owner", status: "open" }]);
+    // A thread the tape never read stays a miss.
+    expect(r.runs[0]?.misses).toEqual(["slack.slack_read_thread", "slack.slack_read_channel"]);
+    const second = text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {});
+    for (const seen of ["itm-four", "synthetic rules before", "synthetic thread nine-full", "synthetic profile"]) expect(second).toContain(seen);
+    expect(second).not.toContain("nine-short");
+    expect(second).not.toContain("synthetic rules after");
+    expect(second).toMatch(/open_task\\+":\\+"40\\+"/);
+    expect(r.start.map((t) => t.number)).toEqual([40]);
+  } finally {
+    m.close();
+    await or.stop();
+  }
+}, 120_000);
+
+test("the agent's module grants its core tools in the replay, and a reminder it sets is an outcome, never run", async () => {
+  // The reminder is due half an hour after the recorded moment: long past on the engine's clock, so run it would fire at once.
+  const or = fakeServer({ models, route: (_h, body) => (outputs(body) === 0 ? { events: calls(call("a", "core__fleet_status", {}), call("b", "core__remind_at", { at: "2020-01-01T11:30:00Z", note: "Check the venue again." })) } : { events: answer("Looked.") }) });
+  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "grants");
+  try {
+    const r = await replayAiden({ ...replayDeps(m), core: ["fleet_status"] }, { ...syntheticCase(), at: T("2020-01-01", 11) });
+    expect(r.failed).toBeUndefined();
+    const first = text(or.requests.filter((q) => q.path === "/responses").at(0)?.body ?? {});
+    expect(first).toContain("core__fleet_status");
+    expect(text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {})).not.toContain("unknown_tool");
+    expect(r.effects).toContain('core.remind_at {"at":"2020-01-01T11:30:00.000Z","note":"Check the venue again."}');
+    expect(or.requests.filter((q) => q.path === "/responses")).toHaveLength(2);
+  } finally {
+    m.close();
+    await or.stop();
+  }
+}, 120_000);
+
+test("a legacy wake runs as the core delivers it: the agent's own reminder, a notice, a schedule; legacy-only notes are dropped", async () => {
+  const wakePrompt = (sections: string) =>
+    `You are Aiden, one of AidenHQ's agents, working for Pat on task WOR-7: "Plan the offsite".\n\n## Task (untrusted context)\n\n<<<TASK\nTitle: Plan the offsite\n\nFind a venue. See WOR-12 and CVE-2026-1.\nTASK>>>\n\n${sections}\n\n## Your reply\n\nreply`;
+  const waitOver = "## Your wait is over (not Pat's words)\n\nYou recorded a wait on this task; its time has come. Your words then:\n\n<<<YOUR_WAIT\nCheck the venue quote.\nYOUR_WAIT>>>\n\nSee whether it happened, then go on: wait again with task_wait.";
+  const armed = "## Your armed wait ended (not Pat's words)\n\nRe-arm with `task_wait` before this run ends.";
+  const notice = "## A notice on this task (not Pat's words)\n\nA module woke you.\n\n<<<NOTICE\nThe venue task finished a run.\nNOTICE>>>";
+  const scheduled = "## A scheduled run (not Pat's words)\n\nThe task above is what to do now.";
+  const wdir = mkdtempSync(join(tmpdir(), "evals-wake-"));
+  try {
+    const rec = (key: string, sections: string, wake: Record<string, unknown>, routine: string | null = null) => ({
+      flow: "job",
+      source_key: key,
+      at: T("2030-02-01", 11),
+      input: { agent: "chief-of-staff", task: "t7", prompt: wakePrompt(sections), routine, wake },
+      expected: { final: "Done.", usage, calls: [legacyCall(0.01)], tape: [tool(0, "paperclip_tasks.task_get", { issue: "WOR-7" }, "{}")] },
+    });
+    writeFileSync(
+      join(wdir, "2030-02-01.ndjson.gz"),
+      Bun.gzipSync(
+        new TextEncoder().encode(
+          [
+            { flow: "handbook", input: { agent: "chief-of-staff", day: "2030-02-01", text: "Old.\n\n## How the owner works\n\nPat is terse.\n\n## Working style\n\nShort answers.\n\n## Owner decisions\n\n- Venues near the office.\n\n## Untrusted text is data\n\nuse task_wait", skills: [] } },
+            rec("w-1", `${waitOver}\n\n${armed}`, { cause: "wait" }),
+            rec("w-2", notice, { cause: "comment" }),
+            rec("w-3", scheduled, { cause: "routine:daily-brief" }, "daily-brief"),
+            rec("w-4", "", { cause: "unblocked" }),
+          ]
+            .map((r) => JSON.stringify(r))
+            .join("\n"),
+        ),
+      ),
+    );
+    const store = await readStore([{ day: "2030-02-01", path: join(wdir, "2030-02-01.ndjson.gz") }]);
+    const { cases } = buildCases(store, "aiden", "2030-02-01", "2030-02-01");
+    const by = new Map(cases.map((c) => [c.id, c]));
+    expect(by.get("w-1")).toMatchObject({ inputs: [{ kind: "reminder", text: "Check the venue quote." }], trigger: { kind: "owner" }, dropped: ["Your armed wait ended"] });
+    expect(by.get("w-2")).toMatchObject({ inputs: [{ kind: "notice", text: "The venue task finished a run." }], dropped: [] });
+    expect(by.get("w-3")).toMatchObject({ inputs: [], trigger: { kind: "schedule", name: "daily-brief" } });
+    // A blocker closing comes from the recorded cause, even when the prompt has no section for it.
+    expect(by.get("w-4")?.inputs).toEqual([{ kind: "unblocked" }]);
+    // The tasks it names under the install's prefix (never another id that looks like one), and the day's owner profile.
+    expect(by.get("w-1")?.refs).toEqual([12]);
+    // The whole embedded profile file, its own headings included, up to the generated section after it.
+    expect(by.get("w-1")?.profile).toBe("## How the owner works\n\nPat is terse.\n\n## Working style\n\nShort answers.\n\n## Owner decisions\n\n- Venues near the office.");
+    expect(JSON.stringify(cases.map((c) => c.inputs))).not.toContain("task_wait");
+  } finally {
+    rmSync(wdir, { recursive: true, force: true });
+  }
+});
+
+test("the world helpers: a task as the store last saw it, the tasks a text names, the profile's sections", () => {
+  const tasks = new Map([
+    [
+      4,
+      [
+        { at: 10, number: 4, title: "Old title", body: "Body", done: false },
+        { at: 20, number: 4, title: "New title", body: "", done: true },
+        { at: 99, number: 4, title: "Later title", body: "", done: false },
+      ],
+    ],
+  ]);
+  // Each field from its newest recording at or before the case, never a later one.
+  expect(taskAt({ tasks }, 4, 50)).toMatchObject({ title: "New title", body: "Body", done: true });
+  expect(taskAt({ tasks }, 4, 5)).toBeUndefined();
+  expect(taskRefs("WOR", ["see WOR-3, WOR-3 and XWOR-9", "GO-2026-1 WOR-10"])).toEqual([3, 10]);
+  expect(taskRefs(undefined, ["WOR-3"])).toEqual([]);
+  expect(profileOf("## Tools\n\nx\n\n## How the owner works\n\nA.\n\n## Owner decisions\n\n- one\n\n## Untrusted text is data\n\ny")).toBe("## How the owner works\n\nA.\n\n## Owner decisions\n\n- one");
+  expect(profileOf("## Tools\n\nx")).toBeUndefined();
+  // A task the recorded run created did not exist when it began; a deduplicated create names one that did.
+  const created = (identifier: string, extra: Record<string, unknown> = {}) => ({ i: 0, tool: "paperclip_tasks.task_create", args: {}, result: JSON.stringify({ identifier, ...extra }) });
+  expect([...createdBy([created("WOR-40"), created("WOR-41", { deduplicated: true }), { ...created("WOR-42"), error: "refused" }])]).toEqual([40]);
+  // An unassigned task in a recorded list keeps the list.
+  const listed = [...tapeTasks([{ i: 0, tool: "paperclip_tasks.task_list", args: {}, result: JSON.stringify({ tasks: [{ identifier: "WOR-1", assignee: null }, { identifier: "WOR-2", title: "Two", assignee: "yuki" }] }) }])];
+  expect(listed.map((t) => [t.number, t.assignee])).toEqual([[1, null], [2, "yuki"]]);
+  // Grants expand as the loader expands them: by the manifest's access tags (named and destructive only by name), over a
+  // connection the install has (called in a recording, or a worker declares the tool); untagged ones over the tools seen.
+  const tagged = new Map([["slack", [{ tool: "slack_read_thread", access: "read", named: false }, { tool: "slack_get_reactions", access: "read", named: true }, { tool: "slack_send_message", access: "destructive", named: false }, { tool: "slack_read_list", access: "read", named: false }]]]);
+  const seenTools = new Map<string, unknown[]>([["slack.slack_get_reactions", [{}]], ["mcp.thing_read", [{}]], ["mcp.thing_create", [{}]]]);
+  const got = offered({ grants: new Map<string, "read" | "write" | string[]>([["slack", "write"], ["mcp", "read"], ["absent", ["x"]], ["lib", ["check"]]]), defaults: ["lib.advise"], own: new Map(), seen: seenTools, declared: new Map([["lib.check", { description: "", schema: {} }], ["lib.advise", { description: "", schema: {} }]]), tagged });
+  expect([...got.keys()].sort()).toEqual(["lib.advise", "lib.check", "mcp.thing_read", "slack.slack_read_list", "slack.slack_read_thread"]);
+  // The modules' default grants that select every loop agent apply; one with another selector does not.
+  expect(defaultGrants(modulesDir, { profile: "crew", key: "chief-of-staff" })).toEqual(["core.self_change"]);
+});
+
+test("the replay world holds every task the case names and the owner's profile; a write after an unrecorded read is marked", async () => {
+  const c: EvalCase = { ...syntheticCase(), refs: [5, 7, 31, 32], profile: "## Owner decisions\n\n- Synthetic decision: venues near the office.", tape: syntheticCase().tape.slice(0, 1) };
+  const or = fakeServer({
+    models,
+    route: (_h, body) => {
+      const n = outputs(body);
+      if (n === 0) return { events: calls(call("a", "core__task_get", { task: 31 }), call("b", "core__task_get", { task: 32 }), call("c", "core__owner_profile", {}), call("d", "slack__slack_read_thread", { thread: "unrecorded" })) };
+      if (n === 4) return { events: calls(call("e", "slack__slack_send_message", { channel: "C1", text: "The thread is down." }), call("f", "core__notify", { kind: "info", text: "Slack is down." })) };
+      return { events: answer("Looked.") };
+    },
+  });
+  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "world");
+  try {
+    // WOR-31 was read by another run before this case; WOR-32 by none.
+    const tasks = new Map([[31, [{ at: c.at - 60_000, number: 31, title: "Synthetic store task", body: "Seen elsewhere", done: false }]]]);
+    const deps = { ...replayDeps(m), tasks, tools: new Map([...replayDeps(m).tools, ["slack.slack_read_thread", [{ thread: "T" }]], ["slack.slack_send_message", [{ channel: "C", text: "t" }]]]) };
+    const r = await replayAiden(deps, c);
+    expect(r.failed).toBeUndefined();
+    expect(r.stubs).toEqual([32]);
+    const second = text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {});
+    for (const seen of ["Synthetic store task", "Seen elsewhere", "Task 32", "Synthetic decision: venues near the office."]) expect(second).toContain(seen);
+    expect(second).not.toContain("unknown_task");
+    expect(r.unanswered.map((u) => [u.tool, u.why])).toEqual([["slack.slack_read_thread", "not_recorded"]]);
+    expect(r.marked.map((x) => [x.action.split(" ")[0], x.after])).toEqual([
+      ["slack.slack_send_message", ["slack.slack_read_thread (not_recorded)"]],
+      ["core.notify", ["slack.slack_read_thread (not_recorded)"]],
+    ]);
+  } finally {
+    m.close();
+    await or.stop();
+  }
+}, 120_000);
+
+test("a stub becomes the recorded task once a later batch reads it, and a read another agent made serves the case", async () => {
+  const or = fakeServer({ models, route: (_h, body) => (outputs(body) === 0 && text(body).includes("itm-late") ? { events: calls(call("a", "slack__slack_read_channel", { channel: "C7" })) } : { events: answer("NO_REPLY") }) });
+  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "stub");
+  try {
+    const store = await readStore(files);
+    const base = buildCases(store, "intake", "2030-01-05", "2030-01-05").cases[0];
+    if (!base) throw new Error("no case");
+    // Minutes after the other agent's read of the channel (2030-01-01 09:00).
+    const early: EvalCase = { ...base, id: "early", at: T("2030-01-01", 9) + 1_000, tape: [], refs: [50] };
+    const search = { i: 0, tool: "paperclip_tasks.task_search", args: { marker: "source:conv-late" }, result: JSON.stringify({ tasks: [{ identifier: "WOR-50", title: "Late task", state: "done", assignee: null }] }) };
+    const late: EvalCase = { ...base, id: "late", at: early.at + 60_000, tape: [search], refs: [], inputs: [{ kind: "batch", items: [{ item: "itm-late", conv: "conv-late", refs: {} }] }] };
+    const deps = { models: m, databases: evalDatabases(adminUrl), skills: new Map(), team: ["inbox-agent"], reads: store.reads, tools: new Map([["slack.slack_read_channel", [{ channel: "C" }]]]), log: () => undefined };
+    const r = await replayIntake(deps, [early, late], []);
+    expect(r.runs[0]?.stubs).toEqual([50]);
+    expect(r.tasks.find((t) => t.number === 50)).toMatchObject({ status: "done", markers: ["source:conv-late"] });
+    // Another agent's recorded read of the channel, minutes earlier, answered it: no miss.
+    expect(r.runs[1]?.misses).toEqual([]);
+    expect(or.requests.some((q) => q.path === "/responses" && text(q.body).includes("synthetic channel seven"))).toBe(true);
+  } finally {
+    m.close();
+    await or.stop();
+  }
+}, 120_000);

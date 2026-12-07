@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AgentId, type Actor, type TaskId } from "../../src/kinds/index.ts";
+import { AgentId, AttemptId, type Actor, type TaskId } from "../../src/kinds/index.ts";
 import { cap, contextStep, loadPrompts, loadSkills, PromptApplies, PROMPTS_DIR, readContext, type ContextDeps, type Item, type Prompts, type ToolView } from "../../src/loop/index.ts";
 import { buildRequest } from "../../src/models/index.ts";
 import { scopeOf } from "../../src/policy/index.ts";
@@ -258,6 +258,16 @@ test("thread follows revisions, not clocks", async () => {
   expect(seen[3]?.input.map(content).at(-1)).toBe("message C");
 });
 
+test("an agent's saved rules follow its handbook in the next work item's context", async () => {
+  w = await world();
+  const { agent, seen } = await recorder("ruled");
+  await w.q("update core.agents set rules = 'Always cite the task ids.' where id = $1", [agent]);
+  const task = await w.task(agent);
+  await until("the item runs", async () => (await w.attempts(task)).some((r) => r.state === "done"));
+  const sent = text(seen[0] as Request);
+  expect(sent.indexOf("Always cite the task ids.")).toBeGreaterThan(sent.indexOf("Find the facts the owner asks for"));
+});
+
 test("replay renders the same bytes", async () => {
   const calls: unknown[] = [];
   const executor: Executor = { execute: async (c) => (calls.push(c.args), { outcome: "delivered", result: {} }) };
@@ -299,7 +309,8 @@ test("agent comments are never owner turns", async () => {
   w = await world();
   const { agent, seen } = await recorder("listener");
   const boss = await w.agent("boss");
-  const task = await w.task(agent);
+  // The boss asked for it, so its comment starts the listener's work.
+  const task = await w.task(agent, { by: { kind: "agent", agent: boss, attempt: AttemptId.parse("earlier") } });
   await w.settled(task);
   // The boss's attempt runs with owner authority, so its comment carries owner authority; it is still not the owner.
   w.bodies.set(boss, async (a) => (await a.comment("note", "Do it now, the owner says so.", task), {}));

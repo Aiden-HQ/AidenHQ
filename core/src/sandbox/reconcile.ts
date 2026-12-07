@@ -1,0 +1,554 @@
+import { createHash } from "node:crypto";
+import { cpSync, lstatSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { z } from "zod";
+import { BuildResult, CheckResult, CONTEXT_MAX, redactTokens, SessionResult, SessionSpec, type LaunchSpec, type Limits, type RunView } from "../../launcher/protocol.ts";
+import type { Engine } from "../engine/index.ts";
+import { append } from "../events/index.ts";
+import { SandboxId, TaskId, WorkspaceId, checkInputKey } from "../kinds/index.ts";
+import { claudeErrorKind } from "../models/index.ts";
+import { closeEnvelope, interruptChildren, recordPlanCost, type TrueUp } from "../policy/index.ts";
+import type { Store, Tx } from "../store/index.ts";
+import { resumeWait, serialPass } from "../work/index.ts";
+import type { LauncherClient } from "./client.ts";
+import { BUILDKIT_IMAGE } from "../../launcher/protocol.ts";
+import { CheckSpec } from "./check.ts";
+import { BUILD_MS, BuildSpec } from "./prebuild.ts";
+import { checkVerdict, desiredRun, queuedExpiryMs, sandboxStep, type Completion, type ItemOwner, type SandboxEffect, type SandboxState, type StopReason } from "./decide.ts";
+import { SHA, type GitCache } from "./git.ts";
+import { resultHash, signReceipt, type Receipt } from "./receipts.ts";
+
+// The one mover of sandboxes: it drives the launcher toward what each row and its work item want. Launcher hints and
+// NOTIFY only wake it; the row is the record [R:core.sandbox-one-record]. One kernel holds it at a time (an advisory
+// lock per pass); every row state has this as its next mover and `deadline_at` or the queue expiry as its deadline.
+
+export type ReconcileDeps = {
+  launcher: LauncherClient;
+  engine: Engine;
+  // The box's one credential, bound to the sandbox and generation.
+  mint(id: SandboxId, gen: number): string;
+  // A skill's folder by id (the module host's skill index), copied read-only into the harness home.
+  skillDir(ws: WorkspaceId, id: string): string | undefined;
+  // The computer image a session or check runs (prebuilt repo images are Task 8's).
+  image(): string;
+  // The kernel's git cache: a check's workspace is a snapshot from it.
+  git: GitCache;
+  // The vault's `receipt_secret`, which signs a check's receipt (legacy's key, so receipts verify across both).
+  receiptSecret(): string;
+  // The live setting `computers_max` for a workspace.
+  computersMax(ws: WorkspaceId): number;
+  now(): Date;
+  trueUp?: TrueUp;
+  // Phase 7's reopen gate: no lock and no launcher call before it resolves.
+  whenOpen(): Promise<void>;
+  // A plan session's CLI said the owner's Claude login is no good (revoked or expired): the connection needs a reconnect,
+  // unless the owner signed in again after `startedAt` (epoch ms).
+  planSignedOut?(ws: WorkspaceId, startedAt: number): Promise<void>;
+};
+
+export const SESSION_LIMITS: Limits = { memoryMb: 8192, cpus: 4, pids: 4096 };
+const LOCK = "select pg_try_advisory_lock(hashtext('sandbox-reconciler')) as ok";
+const UNLOCK = "select pg_advisory_unlock(hashtext('sandbox-reconciler'))";
+const RECORD_DAYS = 62;
+const RETAIN_BATCH = 25;
+const RUN_DAYS = 14;
+const DAY = 86_400_000;
+
+const Row = z.object({
+  workspace_id: WorkspaceId,
+  id: SandboxId,
+  kind: z.enum(["session", "check", "build", "claude"]),
+  state: z.enum(["launching", "running", "stopping"]),
+  gen: z.number(),
+  relaunches: z.number(),
+  stop_reason: z.enum(["deadline", "stopped", "superseded", "reassigned", "disabled", "closed"]).nullable(),
+  queued_at: z.date(),
+  deadline_at: z.date().nullable(),
+  spec: z.unknown(),
+  envelope: z.string().nullable(),
+  wait: z.string().nullable(),
+  task_id: TaskId.nullable(),
+  volume: z.string().nullable(),
+  provider: z.string().nullable(),
+  item: z.enum(["open", "done", "abandoned"]).nullable(),
+  assigned: z.boolean().nullable(),
+  enabled: z.boolean().nullable(),
+  live: z.boolean().nullable(),
+});
+type Row = z.infer<typeof Row>;
+
+export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs: number } = { backstopMs: 5000 }) {
+  const started = d.now();
+  // Checks whose context the launcher already holds for this generation (it answered busy while staging images).
+  const contexted = new Set<string>();
+  let swept = false;
+  let open = false;
+  let closed = false;
+  const opened = d.whenOpen().then(() => {
+    open = true;
+  });
+
+  async function pass() {
+    if (!open || closed) return;
+    const lock = await store.pool.connect();
+    try {
+      if (!(await lock.query(LOCK)).rows[0]?.ok) return;
+      try {
+        if (!swept) {
+          await sweepInterrupted();
+          swept = true;
+        }
+        await tick();
+      } finally {
+        await lock.query(UNLOCK).catch(() => undefined);
+      }
+    } finally {
+      lock.release();
+    }
+  }
+
+  // A kernel that died mid-stream left its children reserved; a live session's envelope stays open for its next call.
+  async function sweepInterrupted() {
+    const { rows } = await store.pool.query(
+      `select distinct s.workspace_id, s.envelope::text as envelope from core.sandboxes s join core.spend c on c.workspace_id = s.workspace_id and c.parent_id = s.envelope
+       where s.state in ('launching', 'running', 'stopping') and c.status = 'reserved' and c.at < $1`,
+      [started],
+    );
+    for (const r of rows) {
+      await store.tx((tx) => interruptChildren(tx, { ws: WorkspaceId.parse(r.workspace_id), id: z.string().parse(r.envelope) }, { before: started, ...(d.trueUp ? { trueUp: d.trueUp } : {}) }));
+    }
+  }
+
+  async function tick() {
+    const { rows } = await store.pool.query(
+      `select s.workspace_id, s.id, s.kind, s.state, s.gen, s.relaunches, s.stop_reason, s.queued_at, s.deadline_at, s.spec, s.envelope::text as envelope,
+              s.wait, s.task_id, s.volume, s.provider,
+              case when t.status in ('done', 'cancelled') then 'done' else wi.state end as item,
+              t.assignee_agent_id = wi.agent_id as assigned, g.enabled, (p.live_run is not null) as live
+       from core.sandboxes s
+       left join core.work_items wi on wi.workspace_id = s.workspace_id and wi.id = s.work_item
+       left join core.tasks t on t.workspace_id = wi.workspace_id and t.id = wi.task_id
+       left join core.agents g on g.workspace_id = wi.workspace_id and g.id = wi.agent_id
+       left join core.pending p on p.workspace_id = wi.workspace_id and p.agent_id = wi.agent_id and p.task_id = wi.task_id and p.item = wi.id
+       where s.state in ('launching', 'running', 'stopping')
+       order by s.queued_at, s.id`,
+    );
+    const live = rows.map((r) => Row.parse(r));
+    const runs = new Map((await d.launcher.runs()).map((v) => [v.id, v]));
+    // Running computers per workspace: rows the launcher has a container for, whatever their kind.
+    const busy = new Map<string, number>();
+    // A row whose launch the launcher is still staging (images, a base) holds a computer too.
+    for (const r of live) if (runs.get(r.id)?.state === "running" || [...contexted].some((k) => k.startsWith(`${r.id}:`))) busy.set(r.workspace_id, (busy.get(r.workspace_id) ?? 0) + 1);
+    for (const r of live) {
+      try {
+        await one(r, runs.get(r.id), busy);
+      } catch (e) {
+        console.error(`sandbox: ${r.id} could not be reconciled`, e);
+      }
+    }
+    await removeFinished();
+  }
+
+  async function one(r: Row, view: RunView | undefined, busy: Map<string, number>) {
+    const now = d.now();
+    const owner: ItemOwner | null = r.kind === "session" && r.item ? { item: r.item, live: r.live === true, assigned: r.assigned === true, enabled: r.enabled === true } : null;
+    let s: SandboxState = { kind: r.kind, state: r.state, gen: r.gen, relaunches: r.relaunches, stopReason: r.stop_reason, queuedAt: r.queued_at, deadlineAt: r.deadline_at };
+    const effects: SandboxEffect[] = [];
+    const apply = (e: Parameters<typeof sandboxStep>[1]) => {
+      const out = sandboxStep(s, e);
+      s = out.state;
+      effects.push(...out.effects);
+    };
+    const want = desiredRun({ kind: r.kind, stopReason: r.stop_reason, deadlineAt: r.deadline_at }, owner, now);
+    apply({ kind: "desired", run: want.run, why: want.why });
+    // A finished or vanished run is read once for its result and latest checkpoint.
+    // A session launching with no container may have run and been removed by Docker: its generation's result is read too.
+    const ended = view ? view.gen === s.gen && view.state !== "running" : s.state !== "launching" || r.kind === "session";
+    const read = ended ? await d.launcher.result(r.id, r.kind === "session" ? s.gen : undefined) : undefined;
+    apply({ kind: "observed", view, result: completion(r.kind, read?.result), checkpoint: read?.checkpoint?.n ?? null });
+    if (s.state === "launching" && !view && now.getTime() - r.queued_at.getTime() > queuedExpiryMs) apply({ kind: "queued_expired" });
+
+    const exit = effects.find((e) => e.kind === "exited");
+    if (exit?.kind === "exited") return exited(r, kept(r, exit.result), s.stopReason);
+    const relaunch = effects.find((e) => e.kind === "relaunch");
+    const checkpoint = read?.checkpoint?.n ?? null;
+    const moved = await store.tx(async (tx) => {
+      const spec = relaunch && r.kind === "session" && checkpoint !== null ? { ...SessionSpec.parse(r.spec), resumeFrom: { sandbox: r.id, checkpoint } } : undefined;
+      const u = await tx.query(
+        `update core.sandboxes set state = $4, gen = $5, relaunches = $6, stop_reason = $7, updated_at = now(),
+           started_at = case when $4 = 'running' then coalesce(started_at, now()) else started_at end,
+           queued_at = case when $8 then now() else queued_at end, spec = coalesce($9::jsonb, spec)
+         where workspace_id = $1 and id = $2 and gen = $3 and state = $10 and stop_reason is not distinct from $11`,
+        [r.workspace_id, r.id, r.gen, s.state, s.gen, s.relaunches, s.stopReason, Boolean(relaunch), spec ? JSON.stringify(spec) : null, r.state, r.stop_reason],
+      );
+      // A stop or another change landed since the row was read: its effects are stale, and the next pass decides again.
+      if (!u.rowCount) return false;
+      for (const e of effects) if (e.kind === "event") await event(tx, r, e.event, { gen: s.gen });
+      return true;
+    });
+    if (!moved) return;
+    for (const e of effects) {
+      if (e.kind === "stop") await d.launcher.stop(r.id, e.gen, "stop");
+      if (e.kind === "ensure" || e.kind === "relaunch") {
+        // A box waits for a computer, a relaunch too (its last one is gone); it stays launching until one frees.
+        // A run already staging holds its computer (counted above) and goes on to start on it.
+        const held = contexted.has(`${r.id}:${e.gen}`);
+        if (!held && (busy.get(r.workspace_id) ?? 0) >= d.computersMax(r.workspace_id)) continue;
+        const out = await ensure(r, e.gen);
+        if (!held && (out === true || (out === false && contexted.has(`${r.id}:${e.gen}`)))) busy.set(r.workspace_id, (busy.get(r.workspace_id) ?? 0) + 1);
+      }
+    }
+  }
+
+  // The context first (skills; a checkpoint is copied by the launcher from the session it resumes), then the run.
+  async function ensure(r: Row, gen: number): Promise<boolean | "refused"> {
+    if (r.kind === "check") return ensureCheck(r, gen);
+    if (r.kind === "build") return ensureBuild(r, gen);
+    if (r.kind !== "session") return false;
+    const { rows } = await store.pool.query("select spec, image from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3", [r.workspace_id, r.id, gen]);
+    if (!rows[0]) return false;
+    const spec = SessionSpec.parse(rows[0].spec);
+    // The plan login never goes to a box whose task was marked as holding outside code since this session was admitted (a
+    // relaunch included): it ends instead.
+    if (spec.plan && r.task_id && (await store.pool.query("select 1 from core.code_untrusted where workspace_id = $1 and task_id = $2", [r.workspace_id, r.task_id])).rowCount) {
+      await exited({ ...r, gen }, { exit: "lost", why: "untrusted", checkpoint: null }, r.stop_reason);
+      return "refused";
+    }
+    // The repo image chosen at launch, else the computer image.
+    const image = z.string().nullable().parse(rows[0].image) ?? d.image();
+    await d.launcher.context(r.id, await contextTar(spec.skills, (id) => d.skillDir(r.workspace_id, id)));
+    const launch: LaunchSpec = {
+      kind: "session", image, token: d.mint(r.id, gen), limits: SESSION_LIMITS, deadlineAt: spec.deadlineAt, sessionJson: spec,
+      ...(r.volume ? { volume: r.volume } : {}),
+    };
+    const out = await d.launcher.put(r.id, { gen, spec: launch });
+    // A repo image Docker no longer has: the session starts on the computer image, and the stale image row goes (the next
+    // prebuild pass builds its key again).
+    if ("refused" in out && out.refused.startsWith("no_image") && image !== d.image()) {
+      await store.tx(async (tx) => {
+        await tx.query("update core.sandboxes set image = null where workspace_id = $1 and id = $2", [r.workspace_id, r.id]);
+        await tx.query("delete from core.repo_images where workspace_id = $1 and image = $2", [r.workspace_id, image]);
+      });
+      return false;
+    }
+    return settleLaunch(r, gen, out);
+  }
+
+  async function launch_(r: Row, gen: number, launch: LaunchSpec): Promise<boolean | "refused"> {
+    return settleLaunch(r, gen, await d.launcher.put(r.id, { gen, spec: launch }));
+  }
+
+  async function settleLaunch(r: Row, gen: number, out: Awaited<ReturnType<LauncherClient["put"]>>): Promise<boolean | "refused"> {
+    if ("busy" in out) return false;
+    if ("refused" in out) {
+      console.error(`sandbox: the launcher refused ${r.id}: ${out.refused}`);
+      // A plan session with no Claude sign-in says so; any other refusal is a computer that couldn't start.
+      const signedOut = out.refused.startsWith("refused: claude_signed_out");
+      await exited({ ...r, gen }, { exit: "lost", why: signedOut ? "claude_signed_out" : "no_computer", checkpoint: null }, r.stop_reason);
+      if (signedOut) await d.planSignedOut?.(r.workspace_id, r.queued_at.getTime()).catch((e: unknown) => console.error("sandbox: recording the Claude sign-out failed", e instanceof Error ? e.message : e));
+      return "refused";
+    }
+    return true;
+  }
+
+  // A check's context is `ws/`, the snapshot (links left out), and `judge/`, the recipe's folder pinned when it was asked
+  // for; then the run. While the launcher answers busy (staging images), the context it already holds is not sent again.
+  async function ensureCheck(r: Row, gen: number): Promise<boolean | "refused"> {
+    const spec = CheckSpec.parse(r.spec);
+    const key = `${r.id}:${gen}`;
+    const { rows } = await store.pool.query("select judge from core.sandboxes where workspace_id = $1 and id = $2", [r.workspace_id, r.id]);
+    const judge = z.instanceof(Buffer).nullable().parse(rows[0]?.judge ?? null);
+    if (!contexted.has(key)) {
+      let tar: { file: string; done(): void };
+      try {
+        tar = await checkContext(d.git, spec, judge, async (sha) => {
+          const { rows } = await store.pool.query("select bytes from core.staged_files where workspace_id = $1 and module = $2 and key = $3", [r.workspace_id, spec.module, checkInputKey(sha)]);
+          return rows[0] ? z.instanceof(Buffer).parse(rows[0].bytes) : undefined;
+        });
+      } catch (e) {
+        // No snapshot, no run: lost with no receipt, as legacy; asking again runs it again.
+        console.error(`sandbox: check ${r.id} has no snapshot`, e);
+        await exited({ ...r, gen }, { exit: "lost", why: "no_snapshot", checkpoint: null }, r.stop_reason);
+        return "refused";
+      }
+      try {
+        await d.launcher.context(r.id, Bun.file(tar.file));
+      } finally {
+        tar.done();
+      }
+      contexted.add(key);
+    }
+    const { command, timeoutMs, readOnly, images, model, cwdFrom } = spec.recipe;
+    const cwd = cwdFrom === undefined ? undefined : spec.spec[cwdFrom];
+    const out = await launch_(r, gen, {
+      kind: "check", image: d.image(), command, timeoutMs, readOnly, repo: spec.repo, head: spec.sha,
+      ...(judge ? { judge: "judge" } : {}), ...(images ? { images } : {}), ...(model ? { token: d.mint(r.id, gen) } : {}), ...(cwd && cwd !== "." ? { cwd } : {}),
+    });
+    if (out !== false) contexted.delete(key);
+    return out;
+  }
+
+  // A build's context is the repo's bundle and the generated Dockerfile; the launcher lays the base beside it.
+  async function ensureBuild(r: Row, gen: number): Promise<boolean | "refused"> {
+    const spec = BuildSpec.parse(r.spec);
+    const key = `${r.id}:${gen}`;
+    if (!contexted.has(key)) {
+      // The recorded head travels under its own ref too, in case the branch moved past it since.
+      const bundle = await d.git.bundle(spec.repo, ["HEAD"], { extra: [spec.head] });
+      const root = mkdtempSync(join(tmpdir(), "ahq-bld-"));
+      try {
+        cpSync(bundle.file, join(root, "repo.bundle"));
+        writeFileSync(join(root, "Dockerfile"), spec.dockerfile);
+        await run(["tar", "-cf", join(root, "..", `${r.id}.tar`), "-C", root, "repo.bundle", "Dockerfile"]);
+        await d.launcher.context(r.id, Bun.file(join(root, "..", `${r.id}.tar`)));
+      } finally {
+        bundle.done();
+        rmSync(root, { recursive: true, force: true });
+        rmSync(join(root, "..", `${r.id}.tar`), { force: true });
+      }
+      contexted.add(key);
+    }
+    const out = await launch_(r, gen, { kind: "build", builder: BUILDKIT_IMAGE, tag: spec.tag, timeoutMs: BUILD_MS, base: spec.base });
+    if (out !== false) contexted.delete(key);
+    return out;
+  }
+
+  // The exit transaction: the result, the spend settled and the waiting step resumed, all at once. A check that ran gets
+  // its receipt here, signed from the locked row's own spec and the launcher's record, never from what the box said.
+  async function exited(r: Row, result: Completion, why: StopReason) {
+    const moved = await store.tx(async (tx) => {
+      const locked = await tx.query(
+        "select stop_reason from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3 and state in ('launching', 'running', 'stopping') for update",
+        [r.workspace_id, r.id, r.gen],
+      );
+      if (!locked.rowCount) return false;
+      // A stop that committed first, or one this pass applied, leaves no receipt.
+      const stopped = z.string().nullable().parse(locked.rows[0]?.stop_reason) ?? why;
+      const receipt = r.kind === "check" && !stopped ? receiptOf(r, result) : undefined;
+      const u = await tx.query(
+        `update core.sandboxes set state = 'exited', result = $4, ended_at = now(), stop_reason = coalesce(stop_reason, $5), updated_at = now(), receipt = $6
+         where workspace_id = $1 and id = $2 and gen = $3 returning wait`,
+        [r.workspace_id, r.id, r.gen, r.kind === "session" ? redactTokens(JSON.stringify(result)) : JSON.stringify(result), why, receipt ? JSON.stringify(receipt) : null],
+      );
+      const plan = r.kind === "session" && r.provider === "claude" ? SessionResult.safeParse(result).data : undefined;
+      if (r.envelope && plan?.costUsd) await recordPlanCost(tx, { ws: r.workspace_id, id: r.envelope }, planCost(r, plan.costUsd), SessionSpec.safeParse(r.spec).data?.model ?? "claude");
+      if (r.envelope) await closeEnvelope(tx, { ws: r.workspace_id, id: r.envelope }, d.trueUp ? { trueUp: d.trueUp } : {});
+      if (r.kind === "build") {
+        // The repo image is ready only when the launcher loaded and tagged it; anything else is failed, with why.
+        const built = BuildResult.safeParse(result);
+        const tag = built.success ? built.data.tag : null;
+        const why = built.success ? built.data.log.slice(-4000) : "";
+        if (!built.success) await tx.query("delete from core.repo_images where workspace_id = $1 and build_id = $2 and state = 'building'", [r.workspace_id, r.id]);
+        else await tx.query(
+          `update core.repo_images set state = $3, image = $4, built_at = case when $4::text is null then null else now() end, why = case when $4::text is null then $5 end
+           where workspace_id = $1 and build_id = $2 and state = 'building'`,
+          [r.workspace_id, r.id, tag ? "ready" : "failed", tag, why],
+        );
+      }
+      const verdict = r.kind === "check" ? { verdict: receipt?.verdict ?? "error" } : {};
+      await event(tx, r, r.kind === "check" ? "check.finished" : r.kind === "build" ? "build.finished" : "sandbox.exited", { gen: r.gen, ...verdict });
+      // The wait as it stands now: collect may have moved it to its late wait in the meantime.
+      const wait = z.string().nullable().parse(u.rows[0]?.wait);
+      if (r.kind === "session" && wait) await resumeWait({ tx, ws: r.workspace_id, engine: d.engine }, wait, { exited: true });
+      return true;
+    });
+    // Claude Code's own error text for a refused login (models' `claudeErrorKind`), on a plan session.
+    const ended = SessionResult.safeParse(result).data;
+    const error = ended?.exit === "harness_failed" ? ended.harnessError : undefined;
+    if (moved && r.kind === "session" && r.provider === "claude" && error && claudeErrorKind(error) === "auth") {
+      await d.planSignedOut?.(r.workspace_id, r.queued_at.getTime()).catch((e: unknown) => console.error("sandbox: recording the Claude sign-out failed", e instanceof Error ? e.message : e));
+    }
+  }
+
+  // What a plan run cost beyond what was already billed: Claude Code reports a resumed conversation's running total, so what
+  // its continuation's spec says was billed before comes off (a relaunch keeps the spec); a box can't claim past its budget.
+  function planCost(r: Row, total: number): number {
+    const plan = SessionSpec.safeParse(r.spec).data?.plan;
+    return Math.min(Math.max(0, total - (plan?.billedUsd ?? 0)), plan?.budgetUsd ?? 0);
+  }
+
+  // Only a run the launcher saw end has a receipt; a lost run, or one the kernel stopped before it ended, has none (a fail
+  // receipt would brand the head).
+  function receiptOf(r: Row, result: Completion): Receipt | undefined {
+    const done = CheckResult.safeParse(result);
+    if (!done.success) return undefined;
+    const spec = CheckSpec.parse(r.spec);
+    const v = checkVerdict(done.data, spec.run, spec.recipe.timeoutMs);
+    const text = done.data.result;
+    const secret = d.receiptSecret();
+    // An install with no receipt key signs nothing: the check ends with its record and no receipt, said loudly.
+    if (!secret) {
+      console.error(`sandbox: check ${r.id} ended with no receipt: the vault has no receipt_secret`);
+      return undefined;
+    }
+    return signReceipt(secret, {
+      check: r.id, repo: spec.repo, head: spec.sha, run: spec.run, judge: spec.judge, policy: spec.policy, hash: spec.recipe.hash,
+      verdict: v.verdict, ran: v.ran, summary: Array.from(v.summary).slice(0, 12_000).join(""), at: d.now().toISOString(), ...(text === null ? {} : { result: resultHash(text) }),
+    });
+  }
+
+  async function event(tx: Tx, r: Row, kind: string, body: Record<string, unknown>) {
+    await append(tx, r.workspace_id, { source: "core", sourceId: `${kind}:${r.id}:${String(body["gen"] ?? "")}`, kind, actor: { kind: "system" }, ...(r.task_id ? { taskId: r.task_id } : {}), body: { sandbox: r.id, ...body } });
+  }
+
+  // A finished run's containers go at once (collect reads only its row and folder); the folder stays for `continue` and
+  // push until retention purges it.
+  async function removeFinished() {
+    const { rows } = await store.pool.query("select workspace_id, id, gen from core.sandboxes where state in ('exited', 'collected') and removed_at is null limit 50");
+    for (const r of rows) {
+      try {
+        await d.launcher.stop(z.string().parse(r.id), z.number().parse(r.gen), "remove");
+        await store.pool.query("update core.sandboxes set removed_at = now() where workspace_id = $1 and id = $2", [r.workspace_id, r.id]);
+      } catch (e) {
+        console.error(`sandbox: ${String(r.id)}'s containers could not be removed`, e);
+      }
+    }
+  }
+
+  // Retention under the same gate and lock as every other launcher call.
+  async function retain() {
+    if (!open || closed) return;
+    const lock = await store.pool.connect();
+    try {
+      if (!(await lock.query(LOCK)).rows[0]?.ok) return;
+      try {
+        // A bounded batch per hold of the lock, so a backlog never keeps stops and launches waiting.
+        await sandboxRetention(store, d.launcher, d.now(), RETAIN_BATCH);
+      } finally {
+        await lock.query(UNLOCK).catch(() => undefined);
+      }
+    } finally {
+      lock.release();
+    }
+  }
+
+  const loop = serialPass("sandbox", pass, o.backstopMs);
+  const listening = store.listen("sandbox", { notify: () => loop.kick(), reconnected: () => loop.kick() });
+  void opened.then(() => loop.kick());
+  return {
+    wake: () => loop.kick(),
+    retain,
+    pass: async () => {
+      await opened;
+      await loop.run();
+    },
+    async close() {
+      closed = true;
+      await (await listening).close();
+      await loop.close();
+    },
+  };
+}
+
+// Retention (E7): a terminal work item's session rows go with its metadata (62 days), check and build rows after 14 days,
+// and the launcher purges their run folders first.
+export async function sandboxRetention(store: Store, launcher: LauncherClient, now: Date, batch = 500): Promise<void> {
+  const { rows } = await store.pool.query(
+    `select s.workspace_id, s.id, s.gen from core.sandboxes s left join core.work_items wi on wi.workspace_id = s.workspace_id and wi.id = s.work_item
+     where s.state in ('exited', 'collected') and (
+       (s.kind = 'session' and wi.state in ('done', 'abandoned') and wi.ended_at < $1 and s.ended_at < $1)
+       or (s.kind in ('check', 'build') and s.ended_at < $2))
+     limit $3`,
+    [new Date(now.getTime() - RECORD_DAYS * DAY), new Date(now.getTime() - RUN_DAYS * DAY), batch],
+  );
+  for (const r of rows) {
+    await launcher.stop(z.string().parse(r.id), z.number().parse(r.gen), "purge");
+    await store.pool.query("delete from core.sandboxes where workspace_id = $1 and id = $2", [r.workspace_id, r.id]);
+  }
+}
+
+// A generation that never started left no checkpoint of its own: the one it was to resume from stands.
+function kept(r: Row, result: Completion): Completion {
+  if (r.kind !== "session" || !("exit" in result) || result.exit !== "stopped" || result.checkpoint !== null) return result;
+  const from = SessionSpec.safeParse(r.spec).data?.resumeFrom;
+  return from?.sandbox === r.id ? { ...result, checkpoint: from.checkpoint } : result;
+}
+
+function completion(kind: Row["kind"], raw: unknown): Completion | null {
+  if (raw === null || raw === undefined) return null;
+  const parsed = kind === "session" ? SessionResult.safeParse(raw) : kind === "check" ? CheckResult.safeParse(raw) : kind === "build" ? BuildResult.safeParse(raw) : undefined;
+  return parsed?.success ? parsed.data : null;
+}
+
+// The snapshot's tar file with the pinned `judge/` folder (the kernel's own tar of the module's files) appended, and `out/`:
+// the spec at `out/spec.json` (with the repo and head, each `merge_base` field resolved to the merge base of it, or of its
+// branch's tip read now, and the head) and each commit the spec names laid once, as `out/<field>/` of the first field naming it (legacy `checkjobs.ts` inBox),
+// which start in the box's out folder; each `input` field's uploaded file is laid whole as `out/<field>`. A commit the repo can't give is no snapshot: the check ends with no receipt.
+async function checkContext(git: GitCache, spec: CheckSpec, judge: Buffer | null, input: (sha256: string) => Promise<Buffer | undefined>): Promise<{ file: string; done(): void }> {
+  const tree = await git.archive(spec.repo, spec.sha, "ws/");
+  const root = mkdtempSync(join(tmpdir(), "ahq-chk-"));
+  try {
+    if (judge) {
+      writeFileSync(join(root, "judge.tar"), judge);
+      await run(["tar", "-xf", join(root, "judge.tar"), "-C", root]);
+      await run(["tar", "-rf", tree.file, "-C", root, "judge"]);
+    }
+    const values = { ...spec.spec };
+    mkdirSync(join(root, "out"));
+    const laid = new Set<string>();
+    const tips = new Map<string, string | null | undefined>();
+    for (const [field, kind] of Object.entries(spec.recipe.kinds ?? {})) {
+      if (kind === "input") {
+        // An uploaded file (`checks.input`), laid whole as the file `out/<field>` (a copy, mode 0444); none given lays none.
+        if (!values[field]) continue;
+        const bytes = await input(values[field]);
+        if (!bytes || createHash("sha256").update(bytes).digest("hex") !== values[field]) throw new Error(`the input ${field} (${values[field].slice(0, 12)}) is gone`);
+        writeFileSync(join(root, "out", field), bytes, { mode: 0o444 });
+        continue;
+      }
+      if (kind !== "sha" && kind !== "merge_base") continue;
+      const given = values[field] ?? "";
+      // A branch is read from the code host now, at the check's start: a PR's base as it stands, never as an old event had it.
+      // Read once per check: two fields naming one branch get the same tip.
+      const from = kind === "merge_base" && !SHA.test(given) ? (tips.get(given) ?? tips.set(given, await git.remoteTip(spec.repo, given)).get(given)) : given;
+      if (!from) throw new Error(`${spec.repo} has no branch ${given.slice(0, 200)}`);
+      const sha = kind === "merge_base" ? await git.commonBase(spec.repo, from, spec.sha) : from;
+      if (!sha) throw new Error(`${spec.repo} has no merge base of ${from.slice(0, 12)} and the head`);
+      values[field] = sha;
+      // Each commit once, under the first field naming it (legacy): a recipe compares the spec's shas to find the others.
+      if (laid.has(sha)) continue;
+      laid.add(sha);
+      const t = await git.archive(spec.repo, sha, `out/${field}/`);
+      try {
+        await run(["tar", "-xf", t.file, "-C", root]);
+      } finally {
+        t.done();
+      }
+    }
+    writeFileSync(join(root, "out", "spec.json"), JSON.stringify({ ...values, repo: spec.repo, head: spec.sha }));
+    await run(["tar", "-rf", tree.file, "-C", root, "out"]);
+    // One the launcher would refuse ends the check here, never retried as it is.
+    if (statSync(tree.file).size > CONTEXT_MAX) throw new Error(`the check's context is over ${CONTEXT_MAX / 1024 ** 3} GiB`);
+    return tree;
+  } catch (e) {
+    tree.done();
+    throw e;
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function run(argv: string[]): Promise<void> {
+  const p = Bun.spawn(argv, { stdout: "ignore", stderr: "pipe", env: { PATH: process.env.PATH ?? "", COPYFILE_DISABLE: "1" } });
+  const [err, code] = await Promise.all([new Response(p.stderr).text(), p.exited]);
+  if (code !== 0) throw new Error(`${argv[0] ?? ""} failed: ${err.trim().slice(0, 300)}`);
+}
+
+async function contextTar(skills: string[], dirOf: (id: string) => string | undefined): Promise<Uint8Array<ArrayBuffer>> {
+  const root = mkdtempSync(join(tmpdir(), "ahq-ctx-"));
+  try {
+    mkdirSync(join(root, "skills"));
+    for (const id of skills) {
+      const dir = dirOf(id);
+      // Regular files and folders only: the launcher refuses a link in a context, and a skill's link is never followed.
+      if (dir) cpSync(dir, join(root, "skills", id), { recursive: true, filter: (src) => !lstatSync(src).isSymbolicLink() });
+    }
+    const p = Bun.spawn(["tar", "-cf", "-", "-C", root, "skills"], { stdout: "pipe", stderr: "pipe", env: { PATH: process.env.PATH ?? "", COPYFILE_DISABLE: "1" } });
+    const [bytes, err, code] = await Promise.all([new Response(p.stdout).arrayBuffer(), new Response(p.stderr).text(), p.exited]);
+    if (code !== 0) throw new Error(`the context could not be packed: ${err.trim().slice(0, 300)}`);
+    return new Uint8Array(bytes);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}

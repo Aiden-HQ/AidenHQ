@@ -1,0 +1,82 @@
+{
+  "keys": {
+    "docker": "9DC858229FC7DD38854AE2D88D81803C0EBFCD88",
+    "tailscale": "2596A99EAAB33821893C0A79458CA832957F5868",
+    "gvisor": "6F1DF85E3A71C24918E727D56FC6D554E32BD943"
+  },
+  "repos": {
+    "docker": "https://download.docker.com/linux/{distro} {codename} stable",
+    "tailscale": "https://pkgs.tailscale.com/stable/{distro} {codename} main",
+    "gvisor": "https://storage.googleapis.com/gvisor/releases 20261102 main"
+  },
+  "apt": {
+    "runsc": "20261102.0",
+    "tailscale": "1.106.4"
+  },
+  "releases": {
+    "jammy": {
+      "distro": "ubuntu",
+      "apt": {
+        "docker-ce": "5:29.10.1-1~ubuntu.22.04~jammy",
+        "docker-ce-cli": "5:29.10.1-1~ubuntu.22.04~jammy",
+        "containerd.io": "2.4.2-4~ubuntu.22.04~jammy",
+        "docker-buildx-plugin": "0.39.1-1~ubuntu.22.04~jammy",
+        "docker-compose-plugin": "5.7.0-1~ubuntu.22.04~jammy"
+      }
+    },
+    "noble": {
+      "distro": "ubuntu",
+      "apt": {
+        "docker-ce": "5:29.10.1-1~ubuntu.24.04~noble",
+        "docker-ce-cli": "5:29.10.1-1~ubuntu.24.04~noble",
+        "containerd.io": "2.4.2-4~ubuntu.24.04~noble",
+        "docker-buildx-plugin": "0.39.1-1~ubuntu.24.04~noble",
+        "docker-compose-plugin": "5.7.0-1~ubuntu.24.04~noble"
+      },
+      "base": {
+        "ca-certificates": "20261130ubuntu0.24.04.1",
+        "curl": "8.5.0-2ubuntu10.16",
+        "gnupg": "2.4.4-2ubuntu17.6",
+        "jq": "1.7.1-3ubuntu0.24.04.3",
+        "ufw": "0.36.2-6",
+        "fuse3": "3.14.0-5build1",
+        "gocryptfs": "2.4.0-1ubuntu0.24.04.3",
+        "apparmor": "4.0.1really4.0.1-0ubuntu0.24.04.9",
+        "apparmor-utils": "4.0.1really4.0.1-0ubuntu0.24.04.9",
+        "nftables": "1.0.9-1ubuntu0.2",
+        "iproute2": "6.1.0-1ubuntu6.4",
+        "unattended-upgrades": "2.9.1+nmu4ubuntu1"
+      }
+    },
+    "resolute": {
+      "distro": "ubuntu",
+      "apt": {
+        "docker-ce": "5:29.10.1-1~ubuntu.26.04~resolute",
+        "docker-ce-cli": "5:29.10.1-1~ubuntu.26.04~resolute",
+        "containerd.io": "2.4.2-4~ubuntu.26.04~resolute",
+        "docker-buildx-plugin": "0.39.1-1~ubuntu.26.04~resolute",
+        "docker-compose-plugin": "5.7.0-1~ubuntu.26.04~resolute"
+      }
+    },
+    "bookworm": {
+      "distro": "debian",
+      "apt": {
+        "docker-ce": "5:29.10.1-1~debian.12~bookworm",
+        "docker-ce-cli": "5:29.10.1-1~debian.12~bookworm",
+        "containerd.io": "2.4.2-4~debian.12~bookworm",
+        "docker-buildx-plugin": "0.39.1-1~debian.12~bookworm",
+        "docker-compose-plugin": "5.7.0-1~debian.12~bookworm"
+      }
+    },
+    "trixie": {
+      "distro": "debian",
+      "apt": {
+        "docker-ce": "5:29.10.1-1~debian.13~trixie",
+        "docker-ce-cli": "5:29.10.1-1~debian.13~trixie",
+        "containerd.io": "2.4.2-4~debian.13~trixie",
+        "docker-buildx-plugin": "0.39.1-1~debian.13~trixie",
+        "docker-compose-plugin": "5.7.0-1~debian.13~trixie"
+      }
+    }
+  }
+}

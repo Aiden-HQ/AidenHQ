@@ -1,0 +1,424 @@
+// The Host on a real machine (plan p7 Task 3): docker compose against /opt/aidenhq/compose.yaml. The updater holds no database
+// password: the dump, the restore and the schema read all run inside the postgres container, over its own socket. Every method
+// throws on failure; the state machine (run.ts) decides what a failure means.
+import { createHash } from "node:crypto";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { z } from "zod";
+import { buildCacheCeilingGb, dataRootOf, diskBytesAt, mergeDaemon, replaceOldCap } from "./daemon.ts";
+import { CoreManifest } from "./decide.ts";
+import { HEADER, PROJECT, Paths, UID, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
+import { renderCaddy, renderFrontCaddy } from "./caddy.ts";
+import { volumeOwners } from "./module-services.ts";
+import { seedSecrets } from "./seed.ts";
+import apparmor from "./profiles/aidenhq-kernel.apparmor" with { type: "text" };
+import seccomp from "./profiles/kernel.seccomp" with { type: "text" };
+import computerNetScript from "../../launcher/computer-net.sh" with { type: "text" };
+import type { Host } from "./run.ts";
+
+export type Result = { code: number; out: string; err: string };
+/** One process to run. `stdinFile` feeds it a file and `stdoutFile` receives its output (a dump is never held in memory). `env` adds
+ * variables to the child's environment: a secret a child passes on by name (`docker ... -e NAME`) never appears in any argv. */
+/** computer-net.sh's environment for the CI runners' network: legacy aidenhq-ci's values, the ones the launcher checks
+ * (launcher/runner.ts CI_NET, a test keeps them equal); no host port, no app bridges. */
+export const CI_NET_ENV: Record<string, string> = { NET: "aidenhq-ci", BRIDGE: "ahq-ci", SUBNET: "10.231.4.0/24", GATEWAY: "10.231.4.1", GATEWAY_PORT: "", APP_BRIDGES: "", TABLE: "aidenhq_ci" };
+/** The file that says the CI runners' firewall rule was loaded this boot: the launcher starts a runner only while it exists. */
+const ciFirewallMarker = (paths: Pick<Paths, "run">) => join(paths.run, "firewall", "ci");
+export type Exec = (argv: string[], o?: { stdinFile?: string; stdoutFile?: string; timeoutMs?: number; env?: Record<string, string> }) => Promise<Result>;
+
+export const exec: Exec = async (argv, o = {}) => {
+  const stdin = o.stdinFile ? Bun.file(o.stdinFile) : "ignore";
+  const env = o.env ? { ...process.env, ...o.env } : undefined;
+  let started: { exited: Promise<number>; out: Promise<string>; err: Promise<string>; kill(): void };
+  try {
+    if (o.stdoutFile) {
+      const p = Bun.spawn(argv, { stdin, stdout: Bun.file(o.stdoutFile), stderr: "pipe", ...(env ? { env } : {}) });
+      started = { exited: p.exited, out: Promise.resolve(""), err: new Response(p.stderr).text(), kill: () => p.kill(9) };
+    } else {
+      const p = Bun.spawn(argv, { stdin, stdout: "pipe", stderr: "pipe", ...(env ? { env } : {}) });
+      started = { exited: p.exited, out: new Response(p.stdout).text(), err: new Response(p.stderr).text(), kill: () => p.kill(9) };
+    }
+  } catch (e) {
+    // A missing executable (no ufw, no tailscale) answers like the shell does: 127.
+    return { code: 127, out: "", err: e instanceof Error ? e.message : String(e) };
+  }
+  const timer = o.timeoutMs ? setTimeout(() => started.kill(), o.timeoutMs) : undefined;
+  const [out, err, code] = await Promise.all([started.out, started.err, started.exited]);
+  clearTimeout(timer);
+  return { code, out, err };
+};
+
+export type DockerHostOpts = {
+  paths?: Paths;
+  /** The compose project (default `aidenhq`): it names the network, the migrator and opener containers. Tests use their own. */
+  project?: string;
+  exec?: Exec;
+  /** The compose argv prefix (default: this install's file and project). Tests point it at core/compose.dev.yaml. */
+  compose?: string[];
+  /** The Postgres container's service and the database to dump (default: the container's own POSTGRES_DB). */
+  pg?: { service?: string; db?: string };
+  /** What `up` renders: the current exposure, whether the launcher runs, and the foreign-runtime modules the kernel enabled. */
+  state(): Promise<{ exposure: Exposure; launcher: boolean; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; front?: Front }>;
+  /** Where the AppArmor profile lives (default /etc/apparmor.d, so Docker finds it after a reboot); `null` skips AppArmor. */
+  apparmorDir?: string | null;
+  /** The computers network script (phase 6), run before every `up` when the launcher runs; absent, none. */
+  computerNet?: string;
+  /** Docker's daemon.json (default /etc/docker/daemon.json). */
+  daemonFile?: string;
+  now?(): number;
+} & Pick<Host, "verifyRoute" | "exposeLocal" | "selfReplace">;
+
+const ident = (s: string) => {
+  if (!/^[A-Za-z0-9_]+$/.test(s)) throw new Error(`${s} is not a plain database name`);
+  return s;
+};
+const POLL_MS = 2_000;
+// The label core/image/Dockerfile puts on the computer image (and the launcher's other locally built images).
+const KEEP_LABEL = "aidenhq.keep";
+
+function fsyncPath(path: string) {
+  const fd = openSync(path, "r");
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+/** Temp file, fsync, rename, fsync of the directory: a reader sees the old file or the new one, never half. */
+export function writeWhole(path: string, text: string, mode = 0o644) {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.tmp`;
+  const fd = openSync(tmp, "w", mode);
+  try {
+    writeFileSync(fd, text);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  renameSync(tmp, path);
+  fsyncPath(dirname(path));
+}
+
+const Services = z.object({ services: z.object({ kernel: z.object({ image: z.string(), environment: z.object({ AIDENHQ_RELEASE: z.string() }) }) }) });
+const ImageRow = z.object({ ID: z.string(), Digest: z.string() });
+
+/** The Host, plus `installProfiles` (what `up` does first), which the worker-boundary test calls on its own. */
+export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promise<void>; render(release: CoreManifest): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean> } {
+  const paths = o.paths ?? Paths;
+  const run = o.exec ?? exec;
+  const composeFile = join(paths.opt, "compose.yaml");
+  const project = o.project ?? PROJECT;
+  const compose = o.compose ?? ["docker", "compose", "-p", project, "-f", composeFile];
+  const network = `${project}_internal`;
+  const MIGRATOR = `${project}-migrate`;
+  const OPENER = `${project}-open`;
+  const pgService = o.pg?.service ?? "postgres";
+  const dbName = o.pg?.db ? ident(o.pg.db) : undefined;
+  const dumpFile = join(paths.dumps, "pre-upgrade.dump");
+  const partial = `${dumpFile}.partial`;
+  const now = o.now ?? (() => Date.now());
+
+  const ok = async (argv: string[], what: string, x: Parameters<Exec>[1] = {}) => {
+    const r = await run(argv, x);
+    if (r.code !== 0) throw new Error(`${what} failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 400)}`);
+    return r;
+  };
+  // Inside the postgres container, as its own superuser over the local socket: the updater never sees a password.
+  // The image's own defaults: the user is POSTGRES_USER (postgres), the database POSTGRES_DB (the user's name).
+  const DB = dbName ? `"${dbName}"` : '"${POSTGRES_DB:-${POSTGRES_USER:-postgres}}"';
+  const USER = '"${POSTGRES_USER:-postgres}"';
+  const inPg = (script: string, what: string, x: Parameters<Exec>[1] = {}) => ok([...compose, "exec", "-T", pgService, "sh", "-c", script], what, x);
+
+  // The kernel's profiles are loaded before any `up`: the AppArmor profile (and again by apparmor.service at boot, from
+  // /etc/apparmor.d) and the seccomp file the rendered compose names.
+  async function loadProfiles() {
+    writeWhole(join(paths.opt, "kernel-seccomp.json"), seccomp);
+    if (o.apparmorDir === null) return;
+    const dir = o.apparmorDir ?? "/etc/apparmor.d";
+    const parser = await run(["apparmor_parser", "--version"]);
+    if (parser.code !== 0) return;
+    // `userns` is an AppArmor 4 rule: an older parser rejects the whole profile over it.
+    const major = Number(/version (\d+)\./.exec(parser.out)?.[1] ?? 0);
+    const text = major >= 4 ? apparmor : apparmor.replace(/^abi .*\n/m, "").replace(/^ *userns,\n/m, "");
+    writeWhole(join(dir, "aidenhq-kernel"), text);
+    await ok(["apparmor_parser", "-r", "-W", join(dir, "aidenhq-kernel")], "loading the kernel's AppArmor profile");
+  }
+
+  async function services(): Promise<string[]> {
+    const r = await ok([...compose, "config", "--services"], "listing the compose services");
+    return r.out.split("\n").map((s) => s.trim()).filter(Boolean);
+  }
+
+  // The computers network and its firewall rule (core/launcher/computer-net.sh, carried inside this binary): before every `up`, at every
+  // install and upgrade, and when the updater service starts, so a reboot or a Docker restart gets the rule back. Idempotent.
+  async function networkUp(): Promise<{ ci: boolean }> {
+    const script = o.computerNet ?? join(paths.opt, "computer-net.sh");
+    if (!o.computerNet) writeWhole(script, computerNetScript, 0o755);
+    await ok(["bash", script], "the computers network");
+    // The CI runners' network (legacy aidenhq-ci's values, so a migrated host's is adopted): nothing on the host open to it, no app
+    // rules. Its own failure stops only the runners: the marker the launcher starts a runner by is written only once the rule is in
+    // place this boot (/run is a tmpfs), and every runner container, started or only created, is removed.
+    const marker = ciFirewallMarker(paths);
+    rmSync(marker, { force: true });
+    const ci = await run(["bash", script], { env: CI_NET_ENV });
+    if (ci.code === 0) {
+      mkdirSync(dirname(marker), { recursive: true });
+      writeWhole(marker, "ok\n");
+      return { ci: true };
+    }
+    console.error(`updater: the CI runners' network did not come up (${(ci.err || ci.out).trim().slice(0, 300)}); no runner starts until it does`);
+    const ps = await run(["docker", "ps", "-aq", "--filter", "label=aidenhq.kind=runner"]);
+    const ids = ps.out.split("\n").filter(Boolean);
+    const rm = ids.length ? await run(["docker", "rm", "-f", ...ids]) : { code: 0, err: "" };
+    if (ps.code !== 0 || rm.code !== 0) console.error("updater: the CI runners could not be removed", ps.err, rm.err);
+    return { ci: false };
+  }
+
+  // Seed the kernel's own secrets, provision the container-mounted vault files, learn the workspace an adapter needs, write the compose file and the manifest it is for.
+  async function render(release: CoreManifest, exposure: Exposure, enabled: string[], launcher: boolean, front: Front | undefined, env: Record<string, Record<string, string>> = {}) {
+    seedSecrets(paths, ["auth_secret"]);
+    const plan = provisionPlan(release, enabled);
+    if (plan.gate || plan.adapters.length || plan.generated.length || plan.empty.length || plan.shared.length) {
+      const kernelImage = release.images.aidenhq;
+      if (!kernelImage) throw new Error(`${release.release} pins no kernel image`);
+      const files = [...(plan.generated.length ? ["--generate", plan.generated.join(",")] : []), ...(plan.empty.length ? ["--empty", plan.empty.join(",")] : []), ...(plan.shared.length ? ["--shared", plan.shared.join(",")] : []), ...(plan.identity ? ["--identity-keys"] : [])];
+      await ok(["docker", "run", "--rm", "--user", `${UID}:${UID}`, "-e", `AIDENHQ_SECRETS=${paths.secrets}`, "-v", `${paths.secrets}:${paths.secrets}`, kernelImage, "provision", ...(plan.gate ? ["--gate"] : []), ...files, ...plan.adapters], "provisioning the vault files");
+    }
+    for (const v of volumeOwners(release, enabled)) await ownVolume(release, v);
+    const workspace = plan.adapters.length ? await workspaceId() : undefined;
+    // The release before this one stays beside it (its images are kept by a prune); Caddy's file exists before Docker could make a directory of it.
+    // Everything is rendered first (renderCompose can refuse), then written: a refused render leaves the files of the running release alone.
+    const compose_ = renderCompose(release, exposure, { launcher, foreignEnabled: enabled, foreignEnv: env, ...(workspace ? { workspace } : {}), ...(front ? { front } : {}) }, paths);
+    const caddy = renderCaddy(exposure);
+    const frontCaddy = front ? renderFrontCaddy(front) : undefined;
+    const current = join(paths.opt, "manifest.json");
+    if (existsSync(current) && JSON.parse(readFileSync(current, "utf8")).release !== release.release) writeWhole(join(paths.opt, "manifest.prev.json"), readFileSync(current, "utf8"));
+    writeWhole(join(paths.opt, "Caddyfile"), caddy);
+    if (frontCaddy) writeWhole(join(paths.opt, "Caddyfile.front"), frontCaddy);
+    writeWhole(composeFile, compose_);
+    writeWhole(current, `${JSON.stringify(release)}\n`);
+  }
+
+  // The install's one workspace row, read inside the postgres container.
+  // A module volume whose image's user does not own its mount point: made under the name and labels compose gives it, and its root
+  // (only, never what is inside) handed to that user by the release's own Postgres image with no network whenever it is not that
+  // user's, so a hand-over cut short is finished at the next render.
+  async function ownVolume(release: CoreManifest, v: { volume: string; owner: string }) {
+    const name = `${PROJECT}_${v.volume}`;
+    const image = release.images.postgres;
+    if (!image) throw new Error(`${release.release} pins no postgres image`);
+    const have = await run(["docker", "volume", "inspect", name]);
+    if (have.code !== 0 && !/no such volume/i.test(have.err)) throw new Error(`reading ${name} failed (exit ${have.code}): ${have.err.trim().slice(0, 200)}`);
+    if (have.code !== 0) await ok(["docker", "volume", "create", "--label", `com.docker.compose.project=${PROJECT}`, "--label", `com.docker.compose.volume=${v.volume}`, name], `making ${name}`);
+    const docker = ["docker", "run", "--rm", "--network", "none", "--user", "0:0", "-v", `${name}:/v`];
+    const owner = (await ok([...docker, "--entrypoint", "stat", image, "-c", "%u:%g", "/v"], `reading ${name}'s owner`)).out.trim();
+    if (owner !== v.owner) await ok([...docker, "--entrypoint", "chown", image, v.owner, "/v"], `handing ${name} to ${v.owner}`);
+  }
+
+  async function workspaceId(): Promise<string | undefined> {
+    const r = await inPg(`psql -U ${USER} -d ${DB} -tAc "select id from core.workspaces order by created_at limit 1"`, "reading the workspace id");
+    return r.out.trim() || undefined;
+  }
+
+  const poll = async (what: string, timeoutMs: number, probe: () => Promise<boolean>) => {
+    const end = now() + timeoutMs;
+    for (;;) {
+      if (await probe()) return;
+      if (now() > end) throw new Error(`${what} did not happen within ${Math.round(timeoutMs / 1000)} s`);
+      await Bun.sleep(POLL_MS);
+    }
+  };
+
+  return {
+    installProfiles: loadProfiles,
+    networkUp,
+    // The compose file and Caddyfile for `release`, written without starting anything (a cutover names each service it starts).
+    async render(release: CoreManifest) {
+      const s = await o.state();
+      await render(release, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {});
+    },
+
+    // runsc's `--overlay2=none` (and its path) merged into daemon.json; a changed file is reloaded without stopping a container
+    // (SIGHUP carries `runtimes`). Returns whether it changed.
+    async applyDaemonConfig(runscPath) {
+      const file = o.daemonFile ?? "/etc/docker/daemon.json";
+      const before = existsSync(file) ? readFileSync(file, "utf8") : "";
+      // And an old 5 GB cap this installer wrote becomes the ceiling, on every update (a host installed before the ceiling).
+      const after = replaceOldCap(mergeDaemon(before, runscPath), buildCacheCeilingGb(diskBytesAt(dataRootOf(before))));
+      if (after === before) return false;
+      // The file keeps its own mode (it may hold a proxy credential); a new one is 0600.
+      writeWhole(file, after, existsSync(file) ? statSync(file).mode & 0o777 : 0o600);
+      try {
+        await ok(["systemctl", "reload", "docker"], "reloading docker for daemon.json");
+      } catch (e) {
+        // Put the old file back, so the next call sees the difference and reloads again.
+        if (before) writeWhole(file, before, statSync(file).mode & 0o777);
+        else rmSync(file, { force: true });
+        throw e;
+      }
+      return true;
+    },
+    verifyRoute: o.verifyRoute,
+    exposeLocal: o.exposeLocal,
+    selfReplace: o.selfReplace,
+
+    async selfDigest() {
+      return `sha256:${createHash("sha256").update(readFileSync(process.execPath)).digest("hex")}`;
+    },
+
+    async pull(images) {
+      for (const image of images) await ok(["docker", "pull", "--quiet", image], `pulling ${image}`);
+    },
+
+    async stop() {
+      const have = new Set(await services());
+      const names = ["kernel", "launcher"].filter((s) => have.has(s));
+      if (names.length) await ok([...compose, "stop", ...names], "stopping the kernel and launcher");
+    },
+
+    // The one dump: a `.partial` that must pass `pg_restore --list` before it replaces the good one. A failure deletes the
+    // `.partial` and leaves the old dump; a `.partial` left by a killed updater is removed here at the next dump.
+    async dump() {
+      mkdirSync(paths.dumps, { recursive: true, mode: 0o700 });
+      rmSync(partial, { force: true });
+      try {
+        await inPg(`pg_dump -Fc -C -U ${USER} ${DB}`, "pg_dump", { stdoutFile: partial });
+        fsyncPath(partial);
+        if (statSync(partial).size === 0) throw new Error("pg_dump wrote nothing");
+        await ok([...compose, "exec", "-T", pgService, "pg_restore", "--list"], "checking the dump with pg_restore --list", { stdinFile: partial });
+        // The table of contents can be whole while the data after it is cut short: decode the whole archive too.
+        await ok([...compose, "exec", "-T", pgService, "pg_restore", "--file=/dev/null"], "decoding the dump's data with pg_restore", { stdinFile: partial });
+        renameSync(partial, dumpFile);
+        fsyncPath(paths.dumps);
+      } catch (e) {
+        rmSync(partial, { force: true });
+        throw e;
+      }
+    },
+
+    // Into an empty database, never a `--clean` restore: that would leave the migration's new objects behind.
+    async restoreDump() {
+      if (!existsSync(dumpFile)) throw new Error(`there is no dump at ${dumpFile} to restore`);
+      await inPg(`dropdb -U ${USER} --force --if-exists ${DB}`, "dropping the database");
+      // --create from template1 (never the dropped database, even when it is named postgres) recreates the database with its archived privileges (migration 0002 revokes PUBLIC's CONNECT).
+      await inPg(`pg_restore -U ${USER} -d template1 --create --exit-on-error`, "pg_restore", { stdinFile: dumpFile });
+    },
+
+    async migrate(image) {
+      await run(["docker", "rm", "-f", MIGRATOR]);
+      await ok(["docker", "run", "--rm", "--name", MIGRATOR, "--network", network, "--env-file", join(paths.opt, "kernel.env"), image, "migrate"], "migrate");
+    },
+
+    async migrationEnded() {
+      await poll("the migrator to end", 10 * 60_000, async () => (await ok(["docker", "ps", "-q", "--filter", `name=^${MIGRATOR}$`], "listing the migrator")).out.trim() === "");
+    },
+
+    async installedSchema() {
+      // Two statements: a relation that does not exist fails at parse time, so its absence is checked first.
+      const psql = `psql -U ${USER} -d ${DB} -tAc`;
+      // A failed first query is an error, never "absent": only an explicit `f` reads as schema 0.
+      const r = await inPg(
+        `has=$(${psql} "select to_regclass('core_meta.migrations') is not null") || exit 1; if [ "$has" = t ]; then ${psql} "select count(*) from core_meta.migrations"; elif [ "$has" = f ]; then echo 0; else exit 1; fi`,
+        "reading the installed schema",
+      );
+      const n = Number(r.out.trim());
+      if (!Number.isInteger(n)) throw new Error(`the installed schema read as "${r.out.trim()}"`);
+      return n;
+    },
+
+    async up(release: CoreManifest) {
+      const s = await o.state();
+      await render(release, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {});
+      await loadProfiles();
+      if (s.launcher) await networkUp();
+      await ok([...compose, "up", "-d", "--remove-orphans"], `starting ${release.release}`);
+    },
+
+    /** A clean host (or one whose containers are gone): the compose file written and Postgres running, so the upgrade's preflight can
+     * read the schema and size before anything else starts. */
+    async bootstrap(release: CoreManifest) {
+      const s = await o.state();
+      // A host that already has its compose file keeps the running release's definition: only Postgres is brought up from it. The
+      // target's topology is published by the upgrade itself, at its start phase.
+      if (!existsSync(composeFile)) await render(release, s.exposure, [], s.launcher, s.front);
+      await ok([...compose, "up", "-d", pgService], "starting postgres");
+      await poll("postgres to accept connections", 120_000, async () => (await run([...compose, "exec", "-T", pgService, "pg_isready", "-h", "127.0.0.1"])).code === 0);
+    },
+
+    /** The compose file again for the running release (written by the last `up`) and another exposure: a mode switch or a changed
+     * foreign module set. The caller starts what changed. */
+    async rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>) {
+      const running = CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, "manifest.json"), "utf8")));
+      const s = await o.state();
+      await render(running, e, foreignEnabled ?? s.foreignEnabled ?? [], s.launcher, s.front, foreignEnv ?? s.foreignEnv ?? {});
+    },
+
+    async prepared(timeoutMs) {
+      await poll("the held kernel to report prepared", timeoutMs, async () => (await run([...compose, "exec", "-T", "kernel", "aidenhq", "prepared"])).code === 0);
+    },
+
+    // On the target image like `migrate`, so it works while the kernel container is down; the image is the one in the compose
+    // file `started` rendered, and its release must be the one asked for.
+    async open(release) {
+      const text = readFileSync(composeFile, "utf8");
+      const doc = Services.parse(JSON.parse(text.slice(HEADER.length)));
+      if (doc.services.kernel.environment.AIDENHQ_RELEASE !== release) throw new Error(`the rendered compose file is for ${doc.services.kernel.environment.AIDENHQ_RELEASE}, not ${release}`);
+      await run(["docker", "rm", "-f", OPENER]);
+      await ok(["docker", "run", "--rm", "--name", OPENER, "--network", network, "--env-file", join(paths.opt, "kernel.env"), doc.services.kernel.image, "open", "--release", release], "open");
+    },
+
+    async ready(timeoutMs) {
+      await poll("/ready to answer 200", timeoutMs, async () => (await run([...compose, "exec", "-T", "kernel", "aidenhq", "ready"])).code === 0);
+    },
+
+    async disk() {
+      mkdirSync(paths.data, { recursive: true });
+      const s = statfsSync(paths.data);
+      return { free: s.bavail * s.bsize, total: s.blocks * s.bsize };
+    },
+
+    async dbBytes() {
+      const r = await inPg(`psql -U ${USER} -d ${DB} -tAc "select pg_database_size(current_database())"`, "reading the database size");
+      return Number(r.out.trim());
+    },
+
+    // The registry's compressed layer sizes for every image not already on this host. Layers shared with an image already here
+    // are counted again: the estimate errs on the side of refusing.
+    async missingImageBytes(images) {
+      let total = 0;
+      for (const ref of images) {
+        if ((await run(["docker", "image", "inspect", ref])).code === 0) continue;
+        const arch = process.arch === "arm64" ? "arm64" : "amd64";
+        const index = z.object({ manifests: z.array(z.object({ digest: z.string(), platform: z.object({ os: z.string(), architecture: z.string() }).optional() })).optional() });
+        const raw = JSON.parse((await ok(["docker", "buildx", "imagetools", "inspect", "--raw", ref], `reading ${ref}`)).out);
+        const picked = index.parse(raw).manifests?.find((m) => m.platform?.os === "linux" && m.platform.architecture === arch);
+        const single = picked ? JSON.parse((await ok(["docker", "buildx", "imagetools", "inspect", "--raw", `${ref.split("@")[0]}@${picked.digest}`], `reading ${ref}`)).out) : raw;
+        const m = z.object({ config: z.object({ size: z.number() }), layers: z.array(z.object({ size: z.number() })) }).parse(single);
+        total += m.config.size + m.layers.reduce((n, l) => n + l.size, 0);
+      }
+      return total;
+    },
+
+    // Every image named in the current and previous manifests stays, and so does anything labelled `aidenhq.keep` (the
+    // launcher's warmed images); other unused images go, then the build cache over its cap.
+    async prune(keep) {
+      const digests = new Set(keep.flatMap((m) => Object.values(m.images).map((i) => i.slice(i.indexOf("@") + 1))));
+      const listed = await ok(["docker", "image", "ls", "-a", "--digests", "--no-trunc", "--format", "{{json .}}"], "listing images");
+      for (const line of listed.out.split("\n").filter(Boolean)) {
+        const row = ImageRow.parse(JSON.parse(line));
+        // Still in use (or shared with a kept tag): docker refuses and the image stays.
+        if (digests.has(row.Digest)) continue;
+        const inspected = await run(["docker", "image", "inspect", "--format", "{{json .Config.Labels}}", row.ID]);
+        if (inspected.code !== 0) continue;
+        const labels = z.record(z.string(), z.string()).nullable().safeParse(JSON.parse(inspected.out.trim() || "null"));
+        // Kept only when the label's key exists, whatever its value; an unreadable inspection keeps the image.
+        if (labels.success && !(labels.data && KEEP_LABEL in labels.data)) await run(["docker", "image", "rm", row.ID]);
+      }
+      // The ceiling is a share of the disk Docker's data root lives on (legacy's ops/prune-docker.sh), least recently used first. buildx and
+      // the classic builder each know one flag form (`--max-used-space`, `--keep-storage`): the first failing is expected on an older CLI.
+      const root = await run(["docker", "info", "-f", "{{.DockerRootDir}}"]);
+      const cap = `${buildCacheCeilingGb(root.code === 0 && root.out.trim() ? diskBytesAt(root.out.trim()) : undefined)}GB`;
+      if ((await run(["docker", "builder", "prune", "-af", "--max-used-space", cap])).code !== 0) await ok(["docker", "builder", "prune", "-af", "--keep-storage", cap], "capping the build cache");
+    },
+  };
+}

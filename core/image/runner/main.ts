@@ -5,10 +5,10 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
-import { SessionResult, SessionSpec } from "../../launcher/protocol.ts";
+import { SessionResult, SessionSpec, setupDecl } from "../../launcher/protocol.ts";
 import { checkpointer, restore } from "./checkpoint.ts";
 import { gatherEvidence } from "./evidence.ts";
-import { CONTINUE, installSkills, isHarness, loadSession, runHarness, type Harness, type HarnessResult } from "./harness.ts";
+import { CONTINUE, installSkills, isHarness, lineSink, loadSession, redact, runHarness, type Harness, type HarnessResult } from "./harness.ts";
 import { claude } from "./harness-claude.ts";
 import { codex } from "./harness-codex.ts";
 import { ensureIdentity, seedHome } from "./home.ts";
@@ -43,12 +43,19 @@ async function loadHarness(spec: SessionSpec, module: string | undefined): Promi
   throw new Failed(`${module} does not default-export a harness`);
 }
 
-const progress = (line: string) => appendFileSync(join(OUT, "progress.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), line })}\n`);
-const bash = (cmd: string, o: { cwd: string; log: string; timeoutMs?: number }) => run(["bash", "-lc", cmd], { cwd: o.cwd, onData: (s) => appendFileSync(join(OUT, o.log), s), ...(o.timeoutMs === undefined ? {} : { timeoutMs: o.timeoutMs }) });
+const progress = (line: string) => appendFileSync(join(OUT, "progress.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), line: redact(line) })}\n`);
+const bash = async (cmd: string, o: { cwd: string; log: string; timeoutMs?: number }) => {
+  const sink = lineSink((s) => appendFileSync(join(OUT, o.log), s));
+  try {
+    return await run(["bash", "-lc", cmd], { cwd: o.cwd, onData: (s) => sink.write(s), ...(o.timeoutMs === undefined ? {} : { timeoutMs: o.timeoutMs }) });
+  } finally {
+    sink.end();
+  }
+};
 
 function writeResult(r: SessionResult) {
   const file = join(OUT, "result.json");
-  writeFileSync(`${file}.tmp`, JSON.stringify(SessionResult.parse(r)));
+  writeFileSync(`${file}.tmp`, redact(JSON.stringify(SessionResult.parse(r))));
   renameSync(`${file}.tmp`, file);
 }
 
@@ -69,9 +76,8 @@ async function syncRepo(spec: SessionSpec) {
   const file = join(OUT, "repo.bundle");
   await download(spec, spec.repo, file, have);
   await git(REPO, ["fetch", "-q", file, "+refs/heads/*:refs/remotes/kernel/*"]);
-  const remote = `refs/remotes/kernel/${spec.branch}`;
-  const exists = (await run(["git", "rev-parse", "--verify", "-q", remote], { cwd: REPO })).code === 0;
-  await git(REPO, ["checkout", "-q", "-f", "-B", spec.branch, exists ? remote : spec.base]);
+  // The commit recorded at launch, never a branch tip that moved since: the session's work is counted from it.
+  await git(REPO, ["checkout", "-q", "-f", "-B", spec.branch, spec.base]);
   for (const other of spec.also) await syncAlso(spec, other);
 }
 
@@ -98,7 +104,7 @@ async function setup(spec: SessionSpec) {
   if (!cmd) return;
   const head = await git(REPO, ["rev-parse", "HEAD"]);
   const keys = spec.computer.cache_key;
-  const decl = createHash("sha1").update(JSON.stringify([cmd, keys ?? null])).digest("hex");
+  const decl = setupDecl(spec.computer);
   const [marked = "", markedDecl = ""] = existsSync(MARKER) ? readFileSync(MARKER, "utf8").trim().split(" ") : [];
   let needed = marked === "" || markedDecl !== decl;
   if (!needed) {
@@ -172,6 +178,8 @@ async function main() {
   seedHome(env.HOME);
   const agent = spec.agent;
   env.AIDENHQ_AGENT_NAME = agent;
+  // `gh` with no -R reads the session's repo (image/bin/gh); a local repository has no GitHub.
+  if (!spec.repo.startsWith("local/")) env.GH_REPO ??= spec.repo;
   env.GIT_AUTHOR_NAME ??= `AidenHQ ${agent}`;
   env.GIT_COMMITTER_NAME ??= env.GIT_AUTHOR_NAME;
   env.GIT_AUTHOR_EMAIL ??= "noreply@aidenhq.ai";
@@ -205,15 +213,18 @@ async function main() {
     const preamble = readFileSync(join(import.meta.dirname, "..", "preamble.md"), "utf8");
     const resume = spec.resumeFrom ? loadSession(STATE) : null;
     const task = [preamble, spec.preamble, spec.prompt].filter((s) => s.trim() !== "").join("\n\n");
-    const prompt = resume ? CONTINUE : spec.resumeFrom ? `${task}\n\n${CONTINUE}` : task;
+    // A relaunch resumes its own interrupted work; a `continue` of an earlier session brings the agent's new instruction.
+    const relaunch = spec.resumeFrom?.sandbox === spec.sandbox;
+    const prompt = relaunch ? (resume ? CONTINUE : `${task}\n\n${CONTINUE}`) : resume ? spec.prompt : task;
     timer = setInterval(() => {
       ticking = ticking.then(() => cp.tick({ final: false })).catch((e) => progress(`checkpoint failed: ${e instanceof Error ? e.message : e}`));
     }, Math.min(CKPT_MIN_MS, 5_000));
     const logFile = join(OUT, "harness.log");
+    const sink = lineSink((s) => appendFileSync(logFile, s));
     harness = await runHarness(await loadHarness(spec, env.AIDENHQ_HARNESS_MODULE), spec, {
       workdir: REPO, stateDir: STATE, resume, prompt, deadline: new Date(deadline.getTime() - margin), token, abort: abort.signal, progress,
-      log: (chunk) => appendFileSync(logFile, chunk),
-    });
+      log: (chunk) => sink.write(chunk),
+    }).finally(() => sink.end());
   } catch (e) {
     why = e instanceof Error ? e.message : String(e);
   } finally {
@@ -244,7 +255,7 @@ async function main() {
   for (const pid of children) killGroup(pid, "SIGKILL");
   const exit = stopped ? "stopped" : why !== undefined || harness.exit === "failed" ? "harness_failed" : harness.exit;
   if (exit === "harness_failed") why ??= harness.final.slice(0, 2000) || "the harness failed";
-  writeResult({ exit, base: spec.base, ...state, final: harness.final, evidence, checkpoint: cp.latest(), harnessSession: harness.session, steered: [], ...(why === undefined ? {} : { why }) });
+  writeResult({ exit, base: spec.base, ...state, final: harness.final, evidence, checkpoint: cp.latest(), harnessSession: harness.session, steered: [], ...(why === undefined ? {} : { why }), ...(harness.costUsd === undefined ? {} : { costUsd: harness.costUsd }), ...(harness.error === undefined ? {} : { harnessError: harness.error }) });
 }
 
 // Every path writes result.json; an exit without it is an infra loss.

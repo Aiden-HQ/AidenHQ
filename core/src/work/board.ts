@@ -77,6 +77,26 @@ export async function plan(w: W, task: TaskId, b: Plan, by: Actor): Promise<{ un
   return { undo: before };
 }
 
+/** A task's own words and project: `title`, `body` and `project` (a project's name; null clears it) as given, the rest kept. */
+export async function edit(w: W, task: TaskId, b: { title?: string; body?: string; project?: string | null }, by: Actor): Promise<{ ok: true } | Refusal> {
+  const [t] = await lockTasks(w, [task]);
+  if (!t) return refuse("not_found", "no such task");
+  if (b.title !== undefined && (b.title.trim().length < 1 || b.title.length > 200)) return refuse("bad_title", "a title is 1 to 200 characters");
+  let project: string | null | undefined;
+  if (b.project !== undefined && b.project !== null) {
+    const { rows } = await w.tx.query("select id from core.projects where workspace_id = $1 and name = $2", [w.ws, b.project]);
+    project = z.string().optional().parse(rows[0]?.id);
+    if (!project) return refuse("unknown_project", `no project named ${b.project.slice(0, 60)}`);
+  } else if (b.project === null) project = null;
+  await w.tx.query(
+    `update core.tasks set title = coalesce($3, title), body = coalesce($4, body), project_id = case when $5 then $6::uuid else project_id end, updated_at = now()
+     where workspace_id = $1 and id = $2`,
+    [w.ws, task, b.title ?? null, b.body ?? null, project !== undefined, project ?? null],
+  );
+  await emit(w, "task.edited", { actor: by, task, body: { fields: Object.entries(b).flatMap(([k, v]) => (v === undefined ? [] : [k])) } });
+  return { ok: true };
+}
+
 export async function merge(w: W, from: TaskId, into: TaskId, by: Actor): Promise<{ ok: true } | Refusal> {
   if (from === into) return refuse("self_merge", "a task cannot merge into itself");
   const rows = await lockTasks(w, [from, into]);
@@ -137,6 +157,17 @@ export async function seen(w: W, user: UserId, position: bigint): Promise<{ ok: 
     `insert into core.user_seen (workspace_id, user_id, position) values ($1, $2, $3)
      on conflict (workspace_id, user_id) do update set position = greatest(core.user_seen.position, excluded.position)`,
     [w.ws, user, position.toString()],
+  );
+  return { ok: true };
+}
+
+// A Get started step the user set aside (or brought back); the model step can't be skipped.
+export async function skipStep(w: W, user: UserId, step: "teammate" | "reach", skipped: boolean): Promise<{ ok: true } | Refusal> {
+  if (!(await ownUser(w, user))) return refuse("not_found", "no such user");
+  await w.tx.query(
+    `insert into core.get_started (workspace_id, user_id, skipped) values ($1, $2, case when $4 then array[$3] else '{}' end)
+     on conflict (workspace_id, user_id) do update set skipped = case when $4 then array(select distinct unnest(core.get_started.skipped || $3::text)) else array_remove(core.get_started.skipped, $3::text) end`,
+    [w.ws, user, step, skipped],
   );
   return { ok: true };
 }

@@ -1,0 +1,257 @@
+# Ported from modules/monitoring/module.yaml (phase 3b Task 8). Every container is an official foreign-runtime service the
+# release places (`foreign_enabled`): the images below are the published ones, and the release rebuilds `prometheus` and
+# `alertmanager` from this module's folder (their config changed: no board scrape, no Fleet Steward webhook) and re-pins
+# them. What the release defines and this manifest cannot say: mcp-grafana's Viewer service-account token file, node-exporter and cAdvisor's read-only host mounts (`/`, `/sys`,
+# `/proc`), Grafana's published loopback port and admin password file, the service-name aliases Prometheus's targets use on the
+# module network, and the node-exporter textfile directory.
+protocol: 2
+name: monitoring
+title: Monitoring
+description: Keeps an eye on this server and your agents. Every alert opens a task for the Fleet Steward (Aiden when it is off); critical ones also tell you in one line.
+requires:
+  - chief-of-staff
+settings:
+  # mcp-grafana's MCP address: the kernel's address for the service on the module's network (`serviceName`), which the release's
+  # `--allowed-hosts` names too.
+  mcp_grafana_url:
+    title: Local Grafana MCP address
+    default: http://aidenhq-monitoring-mcp-grafana-c0342eb0cf6cfd16:8000/mcp
+    type: url
+  # Grafana's https address on the tailnet, e.g. https://host.tailnet.ts.net:8444. Links in Grafana use it; empty = http://localhost:3131.
+  grafana_root_url:
+    title: Grafana address
+    default: ""
+    type: url
+connections:
+  monitoring:
+    transport: { kind: worker }
+    returns: trusted
+    tools:
+      # The alerts Alertmanager holds now, and a PromQL instant query. The fleet's own numbers (cards, spend, jobs) are kernel status, not scraped.
+      read: [alerts, prometheus_query]
+  # mcp-grafana (below) as an MCP connection, read-only (`--disable-write`): Prometheus and the dashboards through Grafana.
+  # Its address is a setting because the release places the service and names it on the module network.
+  mcp_grafana:
+    transport:
+      kind: mcp
+      url: ${settings.mcp_grafana_url}
+      auth: none
+    guide: "Metrics and dashboards: the host's disk, memory and containers, and the fleet's queue, spend and approvals (Prometheus through Grafana). `query_prometheus` for a PromQL query, `list_prometheus_metric_names` to find series, `search_dashboards` and `get_dashboard_panel_queries` for the panels' queries."
+    tools:
+      read:
+        - query_prometheus
+        - query_prometheus_histogram
+        - list_prometheus_metric_names
+        - list_prometheus_label_names
+        - list_prometheus_label_values
+        - list_prometheus_metric_metadata
+        - list_datasources
+        - search_dashboards
+        - get_dashboard_summary
+        - get_dashboard_panel_queries
+        - get_dashboard_by_uid
+        - alerting_rules_read
+        - alerting_silences_read
+        - analyze_loki_labels
+        - check_datasources_health
+        - diff_tempo_traces
+        - generate_deeplink
+        - get_alert_group
+        - get_annotation_tags
+        - get_annotations
+        - get_assertions
+        - get_current_oncall_users
+        - get_dashboard_property
+        - get_datasource
+        - get_doc
+        - get_incident
+        - get_oncall_shift
+        - get_panel_image
+        - get_plugin
+        - get_snapshot
+        - get_tempo_trace
+        - get_tempo_traceql_docs
+        - list_alert_groups
+        - list_dashboard_versions
+        - list_incident_custom_fields
+        - list_incidents
+        - list_loki_label_names
+        - list_loki_label_values
+        - list_oncall_schedules
+        - list_oncall_teams
+        - list_oncall_users
+        - list_provisioning_repositories
+        - list_pyroscope_label_names
+        - list_pyroscope_label_values
+        - list_pyroscope_profile_types
+        - list_snapshots
+        - list_tempo_attribute_names
+        - list_tempo_attribute_values
+        - query_loki_logs
+        - query_loki_patterns
+        - query_loki_stats
+        - query_pyroscope
+        - query_tempo_metrics
+        - render_grafana_app
+        - search_docs
+        - search_folders
+        - search_plugin_information
+        - search_tempo_traces
+        - suggest_loki_alloy_label_config
+        - user_info
+        - validate_provisioning_file
+      write: []
+      destructive:
+        - alerting_manage_routing
+        - grafana_api_request
+      named:
+        - alerting_silences_read
+        - analyze_loki_labels
+        - check_datasources_health
+        - diff_tempo_traces
+        - generate_deeplink
+        - get_alert_group
+        - get_annotation_tags
+        - get_annotations
+        - get_assertions
+        - get_current_oncall_users
+        - get_dashboard_property
+        - get_datasource
+        - get_doc
+        - get_incident
+        - get_oncall_shift
+        - get_panel_image
+        - get_plugin
+        - get_snapshot
+        - get_tempo_trace
+        - get_tempo_traceql_docs
+        - list_alert_groups
+        - list_dashboard_versions
+        - list_incident_custom_fields
+        - list_incidents
+        - list_loki_label_names
+        - list_loki_label_values
+        - list_oncall_schedules
+        - list_oncall_teams
+        - list_oncall_users
+        - list_provisioning_repositories
+        - list_pyroscope_label_names
+        - list_pyroscope_label_values
+        - list_pyroscope_profile_types
+        - list_snapshots
+        - list_tempo_attribute_names
+        - list_tempo_attribute_values
+        - query_loki_logs
+        - query_loki_patterns
+        - query_loki_stats
+        - query_pyroscope
+        - query_tempo_metrics
+        - render_grafana_app
+        - search_docs
+        - search_folders
+        - search_plugin_information
+        - search_tempo_traces
+        - suggest_loki_alloy_label_config
+        - user_info
+        - validate_provisioning_file
+    sends:
+      alerting_manage_routing:
+        none: "changes Grafana's own alert routing; it sends no message to anyone"
+      grafana_api_request:
+        none: "an API request to this server's own Grafana; it sends no message to anyone"
+# Alerts are filed as the fleet's operator's work (the module providing fleet_ops, else Aiden): one task per alert, and one owner
+# notice for a critical one. The notice and the filing act as Aiden.
+calls:
+  as: chief-of-staff
+  core: [notify]
+migrations: true
+legacy_import:
+  files: [data/modules/monitoring/]
+worker: { entry: src/worker.ts }
+# Alertmanager's own API is read each minute (it cannot sign a webhook, and a poll needs no credential): one row per
+# alert that is firing, which announces `monitoring.alert` once when it first appears.
+sources:
+  alerts: { connection: monitoring, reads: [alerts] }
+subscribes:
+  monitoring:
+    handler: on_alert
+    filter: { kind: [monitoring.alert] }
+  # A host service that stayed stopped (the updater's health loop, through the kernel): one task for the operator like any alert.
+  core:
+    handler: on_host_alert
+    filter: { kind: [host.alert] }
+services:
+  prometheus:
+    image: ghcr.io/aiden-hq/monitoring-prometheus@sha256:99ce6eca8c46c3bc4eb67336a7315de8ad28c944e154c0faf49d38d9cae21ff0
+    port: 9090
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d
+      - --web.listen-address=:9090
+    volume: true
+    limits: { memory: 1g, cpus: 1 }
+  node-exporter:
+    image: ghcr.io/aiden-hq/monitoring-node-exporter@sha256:c64813deb96799a16c747330ff24280733d12f30166ab76f4a22edfe24493f80
+    port: 9100
+    command:
+      - --path.rootfs=/host
+      - --path.procfs=/host/proc
+      - --path.sysfs=/host/sys
+      - --collector.textfile.directory=/textfile
+      - --collector.filesystem.mount-points-exclude=^/(dev|proc|run|sys|var/lib/docker/.+|var/lib/containerd/.+|home/.+/\.config/aidenhq)($|/)
+    limits: { memory: 128m, cpus: 0.5 }
+  cadvisor:
+    image: ghcr.io/aiden-hq/monitoring-cadvisor@sha256:dd6539635934799a0a4e6e3039286b8079d2ac5cd2465a7046cab7d08e28f9da
+    port: 8080
+    command:
+      - --docker_only=false
+      - --raw_cgroup_prefix_whitelist=/system.slice/docker-,/system.slice/docker.service,/system.slice/containerd.service,/user.slice
+      - --housekeeping_interval=30s
+      - --store_container_labels=false
+      - --enable_metrics=cpu,memory,diskIO,pressure
+    limits: { memory: 512m, cpus: 1 }
+  alertmanager:
+    image: ghcr.io/aiden-hq/monitoring-alertmanager@sha256:867414c6a2d022e7106ed9bd1e0f4fb8dd5328be6ea0defd7cd86e8882925204
+    port: 9093
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --cluster.listen-address=
+    volume: true
+    limits: { memory: 128m, cpus: 0.5 }
+  grafana:
+    image: ghcr.io/aiden-hq/monitoring-grafana@sha256:647f8a6456250cc8b843198d3d6b4547fca0e33f3cea051e3b9b6416bd69b84c
+    port: 3000
+    env:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      GF_SECURITY_COOKIE_SECURE: "true"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_AUTH_DISABLE_SIGNOUT_MENU: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_SERVER_ROOT_URL: ${settings.grafana_root_url}
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_PATHS_PROVISIONING: /etc/grafana/provisioning
+    volume: true
+    limits: { memory: 512m, cpus: 1 }
+  mcp-grafana:
+    image: ghcr.io/aiden-hq/monitoring-mcp-grafana@sha256:d52e07e8b6d6c8bc55c6c3ddab21ec295f24498f87a707f7374fe068a0caaa80
+    port: 8000
+    command:
+      - --transport
+      - streamable-http
+      - --address
+      - 0.0.0.0:8000
+      - --endpoint-path
+      - /mcp
+      - --allowed-hosts
+      - mcp-grafana:8000
+      - --disable-write
+    env:
+      GRAFANA_URL: http://grafana:3000
+    limits: { memory: 128m, cpus: 0.5 }

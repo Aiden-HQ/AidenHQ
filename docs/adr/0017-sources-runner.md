@@ -34,4 +34,6 @@ ingest into the kernel on the one Postgres.
 
 ## Supersedes
 
-`kernel/sdk/src/source-store.ts`, per-module outboxes and cursor files, and the Steward's gap repair (retired in phase 9).
+`kernel/sdk/src/source-store.ts`, per-module outboxes and cursor files, and the Steward's gap repair (retired in phase 9). The
+runner repairs a bad cursor itself; a source that still fails or needs a resync is listed in `fleet_status`
+(`failing_sources`) for the ported Fleet Steward to judge (owner, 2026-12-07).

@@ -13,6 +13,7 @@ import { isRefusal, MIN_GAP_MINUTES, maxGapMinutes, minGapOf, parseSchedule, ref
 import { SELECTOR_KEYS, type Selector } from "../kernel/sdk/src/selector.ts";
 import { resolveResource } from "./compiler/authority.ts";
 import { teammateNameProblem } from "../kernel/sdk/src/teammate-name.ts";
+import { agentTextProblem } from "../kernel/src/agent-text.ts";
 import { faceKitProblem, type FaceKit } from "../kernel/sdk/src/face-kit.ts";
 import { MAX_CHECK_MIN, ROUTABLE_CONNECTION } from "../services/computer/lib.ts";
 import { OWNER_TOOLS } from "../services/board/src/mcp-tools.ts";
@@ -42,7 +43,7 @@ export type Obj = Record<string, any>;
 const PROFILES = ["trusted", "untrusted", "code-exec"];
 // handbook_fork: a module agent's handbook is the instance's agents/<key>/AGENTS.md; `connections` merge over the module's before grants resolve.
 // `all`: one install-wide list beside the per-agent ones (overrides.all.skills.add: skills every agent gets).
-const OVERRIDABLE = { all: ["skills"], agents: ["model", "reasoning_effort", "engine", "timeout_sec", "computer", "graded", "heartbeat", "max_parallel", "handbook_fork", "connections", "skills", "name"], routines: ["schedules", "model"] };
+const OVERRIDABLE = { all: ["skills"], agents: ["model", "reasoning_effort", "engine", "timeout_sec", "computer", "graded", "heartbeat", "max_parallel", "handbook_fork", "connections", "skills", "name", "title", "description"], routines: ["schedules", "model"] };
 const kernelJson = (f: string): Obj => JSON.parse(readFileSync(new URL(`../kernel/${f}`, import.meta.url), "utf8"));
 const KERNEL_SETTINGS = kernelJson("settings.json");
 const KERNEL_DEFAULTS = kernelJson("defaults.json");
@@ -1402,6 +1403,13 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
         // A bigger host runs more of one agent's work at once; the computer pool (settings.computers_max) must still cover box agents.
         if (f === "max_parallel" && !(Number.isInteger(v) && v >= 1 && v <= 10)) fail(`override ${kind}.${key}.max_parallel must be 1 to 10`);
         if (f === "name" && !target.teammate) fail(`override agents.${key}.name: only a teammate is renamed`);
+        // How the agent is described and routed: one trimmed line (kernel/src/agent-text.ts), never blank, so neither field can empty the other.
+        if ((f === "title" || f === "description") && kind === "agents") {
+          const bad = agentTextProblem(f, v);
+          if (bad) fail(`override ${kind}.${key}.${f}: ${bad}`);
+          target[f] = String(v).trim();
+          continue;
+        }
         if (kind === "routines" && f === "schedules") scheduleOverrides.add(key);
         target[f] = v;
       }
@@ -1649,7 +1657,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   const signature = String(settings.agent_signature ?? "").trim();
   if (!signature || signature.length > 300) fail("settings.agent_signature: the signature every agent's message carries, 1 to 300 characters ({agent} is the agent's name)");
   const teammates = Object.entries<Obj>(paperclip.agents).filter(([, a]) => a.teammate).map(([key, a]) => ({ key, name: String(a.name ?? key) })).sort((x, y) => x.key.localeCompare(y.key));
-  const kernelModules = { ...(settings.login === "oidc" ? { login: { issuer: String(settings.oidc_issuer), client_id: String(settings.oidc_client_id), owner_subject: String(settings.oidc_owner_subject), redirect_uri: String(settings.oidc_redirect_uri), require_mfa: settings.oidc_require_mfa !== false } } : {}), owner: { name: String(settings.owner_name ?? ""), email: String(settings.owner_email).trim().toLowerCase(), timezone: String(settings.timezone ?? "UTC") }, commit_domain: settings.instance_name ? `${settings.instance_name}.aidenhq.ai` : "aidenhq.ai", repos: { ...(fleetOrg ? { fleet_org: fleetOrg } : {}), orgs: [settings.github_orgs ?? []].flat().map(String), listed: listedRepos, security_prs: securityPrs }, ...(enabled.includes("code-review") && settings.code_review ? { code_review: settings.code_review } : {}), modules: kernelModuleTable(enabledDefs, settings, paperclip), teammates, summon: { on: settings.summon !== "off" }, signature, services, ...(reviewer ? { reviewer } : {}), ...(connector ? { connector } : {}), ...(Object.keys(checkJobTable).length ? { check_jobs: checkJobTable } : {}), ...(setup.length ? { setup, mounts } : {}) };
+  const kernelModules = { ...(settings.login === "oidc" ? { login: { issuer: String(settings.oidc_issuer), client_id: String(settings.oidc_client_id), owner_subject: String(settings.oidc_owner_subject), redirect_uri: String(settings.oidc_redirect_uri), require_mfa: settings.oidc_require_mfa !== false } } : {}), owner: { name: String(settings.owner_name ?? ""), email: String(settings.owner_email).trim().toLowerCase(), timezone: String(settings.timezone ?? "UTC") }, commit_domain: settings.instance_name ? `${settings.instance_name}.aidenhq.ai` : "aidenhq.ai", repos: { ...(fleetOrg ? { fleet_org: fleetOrg } : {}), orgs: [settings.github_orgs ?? []].flat().map(String), listed: listedRepos, security_prs: securityPrs }, ...(enabled.includes("code-review") && settings.code_review ? { code_review: settings.code_review } : {}), modules: kernelModuleTable(enabledDefs, settings, paperclip), teammates, summon: { on: settings.summon !== "off" }, signature, services, ...(reviewer ? { reviewer } : {}), ...(connector ? { connector } : {}), ...(settings.owner_terms ? { owner_terms: settings.owner_terms } : {}), ...(Object.keys(checkJobTable).length ? { check_jobs: checkJobTable } : {}), ...(setup.length ? { setup, mounts } : {}) };
   // Every agent is dispatched by the one enabled module with kernel.jobs; the kernel starts a job only for an agent its requester dispatches (kernel/src/jobs.ts).
   const dispatchers = Object.entries<Obj>(kernelModules.modules).filter(([, m]) => (m.roles ?? []).includes("kernel.jobs")).map(([n]) => n);
   if (dispatchers.length > 1) fail(`modules ${dispatchers.join(", ")} all request kernel.jobs: one job dispatcher at a time`);
@@ -2257,6 +2265,8 @@ function expandTeams(instance: Obj, paperclip: Obj, warnings: string[]) {
     if (!tpl || tpl.module !== module) fail(`teams.${team}.template: ${t.template} isn't an enabled module agent`);
     if (tpl.team) fail(`teams.${team}.template: ${key} is already team ${tpl.team.name}'s record`);
     if (instance.overrides?.agents?.[key]) fail(`overrides.agents.${key}: ${key} is team ${team}'s record; set its members' fields under teams.${team}`);
+    // The record's routing text follows the team's defaults too: it is how other agents find the team. Its model and effort stay the members'.
+    for (const f of ["title", "description"]) if (t.defaults?.[f] !== undefined) tpl[f] = String(t.defaults[f]).trim();
     for (const [k, m] of Object.entries<Obj>(t.members)) {
       if (paperclip.agents[k]) fail(`teams.${team}.members.${k}: the key is already an agent's`);
       if (names.has(m.name)) fail(`teams.${team}.members.${k}: another agent is already called ${m.name}`);

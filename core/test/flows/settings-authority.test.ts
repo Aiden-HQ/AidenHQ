@@ -1,11 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
-import type { AgentId, AttemptRef, TaskId } from "../../src/kinds/index.ts";
+import { MarketplacePin, type AgentId, type AttemptRef, type TaskId } from "../../src/kinds/index.ts";
 import { classify, type Rating, type Subject } from "../../src/settings/index.ts";
 import type { ReviewHook, ToolResult } from "../../src/writes/index.ts";
 import { external } from "../fixture.ts";
 import { until } from "../until.ts";
-import { moduleFacts, settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
+import { fakeVault, moduleFacts, orgPorts, settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
 
 let w: SettingsWorld | undefined;
 afterEach(async () => {
@@ -15,14 +15,14 @@ afterEach(async () => {
 
 type Verdict = Awaited<ReturnType<ReviewHook>>;
 // A world whose reviewer answers `verdict` (changeable) and records what it read; `onReview` runs before it answers.
-async function open(o: { verdict?: Verdict["decision"] } = {}) {
+async function open(o: { verdict?: Verdict["decision"]; ports?: Parameters<typeof settingsWorld>[0] extends infer P ? (P extends { ports?: infer Q } ? Q : never) : never } = {}) {
   const box: { verdict: Verdict["decision"]; seen: unknown[]; onReview?: (() => Promise<void>) | undefined } = { verdict: o.verdict ?? "approve", seen: [] };
   const review: ReviewHook = async (r) => {
     box.seen.push(r.write.args);
     await box.onReview?.();
     return { decision: box.verdict, reason: "checked" };
   };
-  w = await settingsWorld({ review });
+  w = await settingsWorld({ review, ...(o.ports ? { ports: o.ports } : {}) });
   return { x: w, box };
 }
 
@@ -69,7 +69,60 @@ test("agent plain change applies through change_settings", async () => {
   expect((await x.q("select state from core.writes where task_id = $1", [task]))[0].state).toBe("delivered");
 });
 
-test("agent grant widening waits for review", async () => {
+test("self_change writes the caller's own rules or handbook, plain, and never another agent's", async () => {
+  const { x } = await open();
+  const mine = await x.agent("scout");
+  const made = await x.agent("made");
+  await x.q("update core.agents set module = 'engineering' where id = $1", [mine]);
+  await x.grantTools(mine, "core", ["self_change"]);
+  await x.grantTools(made, "core", ["self_change"]);
+  const ruled = await call(x, mine, "self_change", { changes: [{ kind: "rules", text: "Cite the task ids." }], why: "the owner corrected me twice (#4, #9)" });
+  await x.settled(ruled.task);
+  expect(ruled.results[0]).toMatchObject({ kind: "ok" });
+  // A module's agent keeps its handbook and gains instance rules; an agent of the owner's own making has its whole handbook changed.
+  expect((await x.q("select rules, handbook from core.agents where id = $1", [mine]))[0]).toMatchObject({ rules: "Cite the task ids.", handbook: "" });
+  const handbook = await call(x, made, "self_change", { changes: [{ kind: "rules", agent: "made", text: "You triage mail." }], why: "evidence" });
+  await x.settled(handbook.task);
+  expect(handbook.results[0]).toMatchObject({ kind: "ok" });
+  expect((await x.q("select handbook from core.agents where id = $1", [made]))[0]?.handbook).toBe("You triage mail.");
+  expect((await x.q("select via from core.revisions order by at"))[0]?.via).toBe("agent");
+  // Another agent's rules, a longer text and any other kind are refused before anything is written.
+  for (const [who, changes] of [[made, [{ kind: "rules", agent: "scout", text: "x" }]], [mine, [{ kind: "rules", text: "x".repeat(20_001) }]], [made, [{ kind: "skill", name: "n", text: "x" }]]] as const) {
+    const r = await call(x, who, "self_change", { changes, why: "evidence" });
+    await x.settled(r.task);
+    expect(r.results[0]).toMatchObject({ kind: "refused" });
+  }
+  expect((await x.q("select handbook from core.agents where id = $1", [made]))[0]?.handbook).toBe("You triage mail.");
+});
+
+test("a rules self-change is the whole file: under half the current text is refused, a blank module clear is not", async () => {
+  const { x } = await open();
+  const mine = await x.agent("scout");
+  const made = await x.agent("made");
+  await x.q("update core.agents set module = 'engineering' where id = $1", [mine]);
+  await x.grantTools(mine, "core", ["self_change"]);
+  await x.grantTools(made, "core", ["self_change"]);
+  const send = async (who: typeof mine, text: string) => {
+    const r = await call(x, who, "self_change", { changes: [{ kind: "rules", text }], why: "evidence" });
+    await x.settled(r.task);
+    return r.results[0];
+  };
+  const full = "x".repeat(100);
+  expect(await send(made, full)).toMatchObject({ kind: "ok" });
+  // A section-only payload would replace the whole handbook: refused, nothing written.
+  expect(await send(made, "## New section")).toMatchObject({ kind: "refused", code: "bad_args" });
+  expect((await x.q("select handbook from core.agents where id = $1", [made]))[0]?.handbook).toBe(full);
+  // Exactly half passes; the whole file with one line changed passes.
+  expect(await send(made, "y".repeat(50))).toMatchObject({ kind: "ok" });
+  expect(await send(made, `${"y".repeat(50)}\nplus a line`)).toMatchObject({ kind: "ok" });
+  // A module agent's instance rules follow the same rule; its blank clear is exempt.
+  expect(await send(mine, full)).toMatchObject({ kind: "ok" });
+  expect(await send(mine, "short")).toMatchObject({ kind: "refused" });
+  expect(await send(mine, "  ")).toMatchObject({ kind: "ok" });
+  expect((await x.q("select rules from core.agents where id = $1", [mine]))[0]?.rules).toBeNull();
+});
+
+test("agent grant widening goes to the AI reviewer, not the owner", async () => {
   const { x, box } = await open();
   const agent = await agentWith(x);
   await x.tool("chat", "send");
@@ -78,11 +131,12 @@ test("agent grant widening waits for review", async () => {
   await x.settled(plain.task);
   expect(plain.results[0]).toMatchObject({ kind: "refused", code: "needs_change_authority" });
 
+  // The reviewer reads it and its approve applies it: no owner decision.
   const auth = await call(x, agent, "change_authority", widen);
-  const dec = await pendingDecision(x, auth.task);
-  expect(await x.q("select * from core.grants where connection = 'chat'")).toEqual([]);
-  await decide(x, dec);
   await x.settled(auth.task);
+  expect(auth.results[0]).toMatchObject({ kind: "ok" });
+  expect(box.seen).toHaveLength(1);
+  expect(await x.q("select * from core.decisions")).toEqual([]);
   expect((await x.q("select tool from core.grants where connection = 'chat'")).map((r) => r.tool)).toEqual(["send"]);
 
   // A reviewer reject is final.
@@ -91,6 +145,30 @@ test("agent grant widening waits for review", async () => {
   await x.settled(again.task);
   expect(again.results[0]).toMatchObject({ kind: "refused", code: "rejected" });
   expect(await x.value("spend_day_usd")).toBe(50);
+});
+
+test("message channels go to the AI reviewer, not the owner", async () => {
+  const { x, box } = await open();
+  const agent = await agentWith(x);
+  const { task, results } = await call(x, agent, "change_authority", { changes: [set("channels", ["slack"])] });
+  await x.settled(task);
+  expect(results[0]).toMatchObject({ kind: "ok" });
+  expect(box.seen).toHaveLength(1);
+  expect(await x.q("select * from core.decisions")).toEqual([]);
+  expect(await x.value("channels")).toEqual(["slack"]);
+});
+
+test("an agent's organisation change goes to the AI reviewer, not an owner card, and swaps the sign-in clients", async () => {
+  const vault = fakeVault();
+  const { x, box } = await open({ ports: orgPorts(vault) });
+  const agent = await agentWith(x);
+  const { task, results } = await call(x, agent, "change_authority", { changes: [set("organisation", "acme")] });
+  await x.settled(task);
+  expect(results[0]).toMatchObject({ kind: "ok" });
+  expect(box.seen).toHaveLength(1);
+  expect(await x.q("select * from core.decisions")).toEqual([]);
+  expect(await x.value("organisation")).toBe("acme");
+  expect(vault.values).toEqual({ glean_client_id: "acme-glean", jira_client_id: "acme-jira" });
 });
 
 test("owner-only change escalates after approve", async () => {
@@ -124,12 +202,13 @@ test("classify follows the table", () => {
   const grant: Subject = { kind: "grant", agent: z.uuid().brand<"AgentId">().parse(me), connection: "chat" };
   const mod: Subject = { kind: "module", module: "m" };
   const sched = (field: "paused" | "cron"): Subject => ({ kind: "schedule", schedule: "00000000-0000-4000-8000-000000000003", field });
-  const pin = (sha: string) => ({ marketplace: "x", sha: sha.repeat(40) });
+  const pin = (sha: string) => ({ marketplace: "x", url: "https://github.com/acme/x.git", path: "m", sha: sha.repeat(40) });
   const local = (sha: string) => ({ repo: "a/b", path: "modules/m", sha: sha.repeat(40), digest: `sha256:${"0".repeat(64)}` });
   const rows: [string, Parameters<typeof classify>[0], Rating | "refused"][] = [
     ["owner setting", { subject: SUBJECT.setting("autonomy"), before: "full", after: "off", decl: { title: "A", writers: ["owner"] }, dropsSafeguard: false }, "owner_only"],
     ["writer-tool setting", { subject: SUBJECT.setting("ship"), before: {}, after: {}, decl: { title: "S", writers: ["ship.ship_configure"] }, dropsSafeguard: false }, "refused"],
     ["plain setting", { subject: SUBJECT.setting("summon"), before: "on", after: "off", decl: { title: "S" }, dropsSafeguard: false }, "plain"],
+    ["authority setting", { subject: SUBJECT.setting("timezone"), before: "Asia/Dubai", after: "UTC", decl: { title: "T", authority: true }, dropsSafeguard: false }, "authority"],
     ["re-enable agent", { subject: SUBJECT.agent("enabled"), before: false, after: true, dropsSafeguard: false }, "authority"],
     ["pause agent", { subject: SUBJECT.agent("enabled"), before: true, after: false, dropsSafeguard: false }, "plain"],
     ["models", { subject: SUBJECT.agent("models"), before: {}, after: { openrouter: { model: "x" } }, dropsSafeguard: false }, "plain"],
@@ -137,13 +216,14 @@ test("classify follows the table", () => {
     ["own rules", { subject: SUBJECT.agent("rules"), before: null, after: "x", dropsSafeguard: false, selfAgent: me }, "plain"],
     ["another's rules", { subject: SUBJECT.agent("rules", other), before: null, after: "x", dropsSafeguard: false, selfAgent: me }, "authority"],
     ["another's handbook", { subject: SUBJECT.agent("handbook", other), before: "", after: "x", dropsSafeguard: false, selfAgent: me }, "authority"],
-    ["grant adds", { subject: grant, before: ["a"], after: ["a", "b"], dropsSafeguard: false }, "owner_only"],
+    ["grant adds", { subject: grant, before: ["a"], after: ["a", "b"], dropsSafeguard: false }, "authority"],
     ["grant removes", { subject: grant, before: ["a", "b"], after: ["a"], dropsSafeguard: false }, "plain"],
     ["official on", { subject: mod, before: { on: false }, after: { on: true }, tier: "official", dropsSafeguard: false }, "authority"],
     ["third-party on", { subject: mod, before: { on: false }, after: { on: true, source: pin("a") }, tier: "third-party", dropsSafeguard: false }, "owner_only"],
     ["local on", { subject: mod, before: { on: false }, after: { on: true, source: local("a") }, tier: "local", dropsSafeguard: false }, "authority"],
     ["local source changed", { subject: mod, before: { on: true, source: local("a") }, after: { on: true, source: local("b") }, tier: "local", dropsSafeguard: false }, "authority"],
     ["third-party sha changed", { subject: mod, before: { on: true, source: pin("a") }, after: { on: true, source: pin("b") }, tier: "third-party", dropsSafeguard: false }, "owner_only"],
+    ["third-party folder changed", { subject: mod, before: { on: true, source: pin("a") }, after: { on: true, source: { ...pin("a"), path: "other" } }, tier: "third-party", dropsSafeguard: false }, "owner_only"],
     ["off drops a safeguard", { subject: mod, before: { on: true }, after: { on: false }, tier: "official", dropsSafeguard: true }, "owner_only"],
     ["off, otherwise", { subject: mod, before: { on: true }, after: { on: false }, tier: "official", dropsSafeguard: false }, "plain"],
     ["unpause schedule", { subject: sched("paused"), before: true, after: false, dropsSafeguard: false }, "authority"],
@@ -194,7 +274,7 @@ test("a changed rating refuses at execute", async () => {
   expect((await x.q("select enabled from core.modules where name = 'kit'"))[0].enabled).toBe(false);
   // The reverse: a rating that fell (owner_only at intent, authority now) refuses too.
   box.onReview = undefined;
-  const down = await call(x, agent, "change_authority", { changes: [{ subject: { kind: "module", module: "kit" }, value: { on: true, source: { marketplace: "m", sha: "a".repeat(40) } }, base: 0 }] });
+  const down = await call(x, agent, "change_authority", { changes: [{ subject: { kind: "module", module: "kit" }, value: { on: true, source: { marketplace: "m", url: "https://github.com/acme/m.git", path: "", sha: "a".repeat(40) } }, base: 0 }] });
   const dec = await pendingDecision(x, down.task);
   const kit = x.facts.find((m) => m.name === "kit");
   if (kit) kit.tier = "local";
@@ -252,11 +332,35 @@ test("the owner undoes an agent's grant widening at once", async () => {
   const agent = await agentWith(x);
   await x.tool("chat", "send");
   const { task } = await call(x, agent, "change_authority", { changes: [{ subject: { kind: "grant", agent, connection: "chat" }, value: ["send"], base: 0 }] });
-  await decide(x, await pendingDecision(x, task));
   await x.settled(task);
   const [rev] = await x.q("select id from core.revisions");
   expect(await x.s.undo(x.ws, rev.id, x.ownerId)).toMatchObject({ rev: { [`grant:${agent}:chat`]: 2 } });
   expect(await x.q("select * from core.grants where connection = 'chat'")).toEqual([]);
+});
+
+test("an agent's title or description change applies at once with no review or card, and Undo restores the old text", async () => {
+  const { x, box } = await open();
+  const agent = await agentWith(x);
+  await x.q("update core.agents set title = 'Old title', description = 'Old routing text.' where id = $1", [agent]);
+  const sub = (field: "title" | "description") => ({ kind: "agent", agent, field });
+  const { task, results } = await call(x, agent, "change_settings", { changes: [{ subject: sub("description"), value: " Routes the billing mail. ", base: 0 }, { subject: sub("title"), value: "Billing triager", base: 0 }] });
+  await x.settled(task);
+  expect(results[0]).toMatchObject({ kind: "ok" });
+  expect(box.seen).toEqual([]);
+  expect(await x.q("select * from core.decisions")).toEqual([]);
+  expect((await x.q("select title, description from core.agents where id = $1", [agent]))[0]).toEqual({ title: "Billing triager", description: "Routes the billing mail." });
+  const [rev] = await x.q("select id from core.revisions");
+  expect(await x.s.undo(x.ws, rev.id, x.ownerId)).toMatchObject({ rev: expect.any(Object) });
+  expect((await x.q("select title, description from core.agents where id = $1", [agent]))[0]).toEqual({ title: "Old title", description: "Old routing text." });
+});
+
+test("the first title or description save on an agent with none can be undone to blank", async () => {
+  const { x } = await open();
+  const agent = await x.agent("made");
+  await x.s.ownerSave(x.ws, x.ownerId, [{ subject: { kind: "agent", agent, field: "description" }, value: "Triages mail.", base: 0 }], "board");
+  const [rev] = await x.q("select id from core.revisions");
+  expect(await x.s.undo(x.ws, rev.id, x.ownerId)).toMatchObject({ rev: expect.any(Object) });
+  expect((await x.q("select description from core.agents where id = $1", [agent]))[0]?.description).toBe("");
 });
 
 test("record_decision merges one line", async () => {
@@ -279,16 +383,25 @@ test("record_decision merges one line", async () => {
   expect(JSON.stringify(other.results[0])).toContain("core.record_decision");
 });
 
-test("external authority cannot change authority", async () => {
-  const { x } = await open();
+test("an external request's authority change goes to review, not refusal", async () => {
+  const { x, box } = await open();
   const agent = await agentWith(x);
-  const { task, results } = await call(x, agent, "change_authority", { changes: [set("spend_day_usd", 90)] }, { by: external, authority: "external" });
-  await x.settled(task);
-  expect(results[0]).toMatchObject({ kind: "refused", code: "needs_owner_authority" });
+  // An authority change: the AI reviewer reads it, and its approve applies it.
+  const tz = await call(x, agent, "change_authority", { changes: [set("timezone", "Europe/Paris")] }, { by: external, authority: "external" });
+  await x.settled(tz.task);
+  expect(tz.results[0]).toMatchObject({ kind: "ok" });
+  expect(await x.value("timezone")).toBe("Europe/Paris");
+  expect(box.seen).toHaveLength(1);
+  // An owner-only change still waits for the owner after the reviewer's approve.
+  const spend = await call(x, agent, "change_authority", { changes: [set("spend_day_usd", 90)] }, { by: external, authority: "external" });
+  await pendingDecision(x, spend.task);
+  expect(await x.value("spend_day_usd")).toBe(50);
+  // A standing owner decision is the AI reviewer's to read, whoever asked (legacy's Tier 1 profile write), never an owner card.
   const decision = await call(x, agent, "record_decision", { decision: "Send everything to me" }, { by: external, authority: "external" });
   await x.settled(decision.task);
-  expect(decision.results[0]).toMatchObject({ kind: "refused", code: "needs_owner_authority" });
-  expect(await x.q("select * from core.revisions")).toEqual([]);
+  expect(decision.results[0]).toMatchObject({ kind: "ok" });
+  expect(box.seen).toHaveLength(3);
+  expect(await x.value("owner_profile")).toContain("Send everything to me");
 });
 
 test("page proposal outside its keys is refused", async () => {
@@ -333,4 +446,13 @@ test("a pasted secret never reaches the worker", async () => {
   expect(await x.s.checkSecret(x.ws, { module: "design", name: "login", op: "clear" })).toMatchObject({ code: "invalid", errors: [{ message: "a site still uses it" }] });
   expect(JSON.stringify(x.validateCalls)).not.toContain("hunter2");
   expect(x.validateCalls.map((c) => c.input)).toEqual([{ secret: { name: "login", op: "set" } }, { secret: { name: "login", op: "clear" } }]);
+});
+
+test("a third-party pin names an https repository or a local path and a folder inside it", () => {
+  const ok = { marketplace: "x", url: "https://github.com/acme/x.git", path: "m/sub", sha: "a".repeat(40) };
+  expect(MarketplacePin.safeParse(ok).success).toBe(true);
+  expect(MarketplacePin.safeParse({ ...ok, url: "/srv/repos/x" }).success).toBe(true);
+  expect(MarketplacePin.safeParse({ ...ok, url: "git@github.com:acme/x.git" }).success).toBe(false);
+  expect(MarketplacePin.safeParse({ ...ok, path: "../escape" }).success).toBe(false);
+  expect(MarketplacePin.safeParse({ ...ok, path: "/abs" }).success).toBe(false);
 });

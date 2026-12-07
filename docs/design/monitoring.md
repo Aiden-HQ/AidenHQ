@@ -29,7 +29,7 @@ are their boundary; `scripts/verify-security.sh` checks it.
 
 Unit and container states are textfiles, not listeners: no new port on the host and no new privilege (`systemctl [--user]
 list-units` and `docker inspect` run as the owner's user). A stale textfile is itself an alert: `HostMetricsStale` for every
-textfile but the unit snapshot, `HostMetricsExporterStale` for `units.prom`, whose freshness also gates the unit alerts.
+textfile but the unit snapshot (the unit alerts' own freshness gate).
 
 cAdvisor gets no Docker socket (only apps-mcp holds one), so it labels containers by cgroup id; `containers.prom` carries every
 container's id, name, project and service (`-` for both on a container without compose labels) and its running state, and the
@@ -57,11 +57,8 @@ its final stage is `alpine:3.24.4`, 2026-11-08, and the Dockerfile upgrades that
 - Kernel jobs (relayed by the Fleet Steward's `/metrics`, role `kernel.work-read`): `aidenhq_kernel_jobs_running`, `_oldest_seconds`
   (running jobs other than sessions: sessions are deadline-free, so their age is no fault), `_duration_seconds` (histogram over
   every job on record), and `aidenhq_kernel_session_oldest_seconds` for the age of the oldest running session job.
-- Host: `aidenhq_unit_active|failed{scope,unit}`, `aidenhq_unit_backoff{scope="user",unit}` (a CI runner's persisted wait
-  after a refused registration token, seconds; absent when none, and never for a runner systemd has neither enabled nor seen
-  running, so a disabled runner that is still retrying keeps it),
-  `aidenhq_unit_declared{scope="user",unit}` (the enabled set an apply keeps running, so `CiRunnerUnitMissing` ignores a
-  retired unit), `aidenhq_fleet_draining`,
+- Host: `aidenhq_unit_active|failed{scope,unit}`,
+  `aidenhq_unit_declared{scope="user",unit}` (the enabled set an apply keeps running), `aidenhq_fleet_draining`,
   `aidenhq_container_running|restarts|unhealthy{id,project,service,name}`, `aidenhq_apply_failed{n,reason,log,health}`,
   the Docker disk breakdown `aidenhq_docker_{images,containers,build_cache,volumes}_{size,reclaimable}_bytes` (from
   `docker system df`, capped at 10 s) and `aidenhq_docker_collect_ok`. `docker system df` walks every image, container and
@@ -73,35 +70,27 @@ its final stage is `alpine:3.24.4`, 2026-11-08, and the Dockerfile upgrades that
   0). A read that succeeds still publishes even if writing the cache fails, and a successful read with no Build Cache row
   is not a failure: nothing cached means the build-cache ceiling holds.
   A planned drain records the units it stopped in `data/fleet-paused.json`, and `aidenhq_unit_failed` stays 0 for them while
-  that record exists: `UnitFailed` and `CiRunnersDown` (which also needs `aidenhq_fleet_draining == 0`) page on a crash, not on
-  maintenance. They and `CiRunnerRestartLooping` (a unit flipping out of `active` over and over, which `Restart=always`
-  makes invisible to `UnitFailed`; a refused registration token backs off in `ExecStartPre`, so a refusal across every
-  runner also leaves `CiRunnersDown` nothing active long enough to fire) also need a fresh `units.prom` (written within 3
-  minutes), so a dead exporter is a freshness alert and never reads as "0 active" or "16 failed".
+  that record exists: `UnitFailed` pages on a crash, not on maintenance. It also needs a fresh `units.prom` (written within 3
+  minutes), so a dead exporter is a freshness alert and never reads as "0 failed".
 
 No secrets or ids in labels.
 
 ## Alerts and routing
 
 Rules are `modules/monitoring/prometheus/rules.yml`: `DiskSpaceLow` (over 80%, or on course to fill in 24 h), `DiskNearlyFull`
-(over 95%; a warning too: the kernel's disk sweep tightens itself over 80%, and disk never reaches the owner), `MemoryPressure`, `OomKill`, `HostMetricsStale`, `HostMetricsExporterStale`, `ContainerRestarting`,
+(over 95%; a warning too: the kernel's disk sweep tightens itself over 80%, and disk never reaches the owner), `MemoryPressure`, `OomKill`, `HostMetricsStale`, `ContainerRestarting`,
 `CoreServiceDown` (an aidenhq-project container other than `ci-runner`, the `aidenhq-kernel` or `aidenhq-computers` user unit, or
 the board not answering Prometheus, for 5 minutes, **critical**), `ApplyFailed` (the newest apply generation failed its health
-check or was refused at validation, **critical**), `UnitFailed`, `CiRunnersDown`, `CiRunnerRestartLooping` (a runner unit that
-keeps dropping out of `active` and isn't staying up: `Restart=always` never makes `UnitFailed`, and a unit backing off a
-refused registration is `activating` rather than `active`, so the loop is named by unit; a refusal across every runner also
-empties `CiRunnersDown`'s active count), `CiRunnerBackoff` (a runner whose persisted wait is at the 60-second cap and has
-held it for ten minutes: the wait is the loop's own state, so it fires even when a scrape misses every brief active
-interval between backoffs, while a wait that has since cleared breaks the condition and raises nothing), `CiRunnerUnitMissing` (a runner unit seen in
-the last day and gone now, named by unit), `JobOverlong`, `GatewaySpendNearLimit` (over 80% of the install's day or month spend
+check or was refused at validation, **critical**), `UnitFailed`,
+`JobOverlong`, `GatewaySpendNearLimit` (over 80% of the install's day or month spend
 limit), `KernelEventLogOff` (the event log off for 10 minutes: every source's events wait behind 503s and routine runs read
 nothing), `KernelEventLoopSaturated` and `AppsCpuStarved` (an `app-*` container's own CPU pressure over 20% while the host's
 is over 15%; the alert names the app's project, and host pressure alone never fires it). Only `CoreServiceDown` and `ApplyFailed` are critical.
 
-The rules' test is `modules/monitoring/prometheus/rules.test.yml` (a host-only spike fires nothing, an `app-*` match carries its
-project, an app at its own limit with an idle host does not fire, a restart-looping runner fires and a steady one, one going
-job to job, or one whose fleet is draining, doesn't; a runner backing off at the cap fires `CiRunnerBackoff`, and a first
-refusal, eight minutes at the cap, a backoff that has since cleared, a runner with no backoff and a drain do not). The
+The CI runners' health is not a Prometheus rule: their containers write no series, so the kernel's runner reconciler files the
+`host.alert` event (one per org outage, cleared when the org is healthy or leaves the plan) that the monitoring module turns into
+a task for the fleet's operator. The rules' test is `modules/monitoring/prometheus/rules.test.yml` (a host-only spike fires
+nothing, an `app-*` match carries its project, an app at its own limit with an idle host does not fire). The
 `promtool` job of `.github/workflows/ci.yml` runs `promtool check rules rules.yml` and `promtool test rules
 rules.test.yml` on every pull request head and push to main, with the image
 `modules/monitoring/prometheus/Dockerfile` pins at the commit the change is based on (a PR's base, main for a merge train,

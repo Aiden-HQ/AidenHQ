@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import pg from "pg";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
-import { loginPool, type Store } from "../store/index.ts";
+import { loginPool, type Store, type Tx } from "../store/index.ts";
 
 export type Vault = { get(name: string): string | undefined; put(name: string, value: string): void };
 export type SchemaDeps = { databaseUrl: string; admin: () => Store; store: Store; vault: Vault };
@@ -18,7 +18,8 @@ const STORED: Record<string, string> = {
   "text[]": "text[]", "integer[]": "integer[]",
 };
 const VOCABULARY = new Set<string>(COLUMN_TYPES);
-const RESERVED_TABLES = new Set<string>(HOST_TABLES);
+// `scope` stays reserved: an upgraded schema may still hold the legacy cursor table of that name.
+const RESERVED_TABLES = new Set<string>([...HOST_TABLES, "scope"]);
 const RESERVED_COLUMNS = new Set<string>(HOST_COLUMNS);
 
 export const schemaOf = (source: string) => `src_${source}`;
@@ -32,7 +33,7 @@ export function validateDecl(raw: unknown): ParsedSourceDecl {
   const names = new Set<string>();
   for (const t of d.tables) {
     const where = `source ${d.name} table ${t.name}`;
-    if (RESERVED_TABLES.has(t.name)) throw new Error(`${where}: the name is the kernel's (${HOST_TABLES.join(", ")})`);
+    if (RESERVED_TABLES.has(t.name)) throw new Error(`${where}: the name is the kernel's (${[...RESERVED_TABLES].join(", ")})`);
     if (names.has(t.name)) throw new Error(`${where}: declared twice`);
     names.add(t.name);
     for (const [col, type] of Object.entries(t.cols)) {
@@ -87,14 +88,6 @@ export function tableDdl(schema: string, t: Table): string[] {
 function commonDdl(schema: string): string[] {
   const s = ident(schema);
   return [
-    `CREATE TABLE IF NOT EXISTS ${s}.scope (
-  workspace_id uuid NOT NULL,
-  scope text NOT NULL,
-  baselined_at timestamptz,
-  cursor text,
-  updated_at timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (workspace_id, scope)
-)`,
     `CREATE TABLE IF NOT EXISTS ${s}.change (
   seq bigint PRIMARY KEY DEFAULT nextval('src_meta.seq'),
   workspace_id uuid NOT NULL,
@@ -278,9 +271,10 @@ export async function schemaLogin(d: Pick<SchemaDeps, "databaseUrl" | "store" | 
 
 // The read grants of one non-module login (an app's): USAGE on each listed source's schema and SELECT on exactly its
 // views, and neither on every other source schema of the workspace. Identifiers come from the catalog, never the caller,
-// except the role, which must exist. Idempotent: run again whenever an app's sources or a source's views change.
-export async function grantSourceReads(admin: Store, ws: WorkspaceId, role: string, sources: readonly string[]): Promise<void> {
-  await admin.tx(async (tx) => {
+// except the role, which must exist. Idempotent: run again whenever an app's sources or a source's views change. `tx` is
+// an owner-role transaction, so a caller holding a transaction-scoped lock applies the grants under it.
+export async function grantSourceReads(tx: Tx, ws: WorkspaceId, role: string, sources: readonly string[]): Promise<void> {
+  {
     const r = await tx.query("select 1 from pg_roles where rolname = $1", [role]);
     if (!r.rowCount) throw new Error(`role ${role} does not exist`);
     const { rows } = await tx.query("select source, schema, views from core.source_schemas where workspace_id = $1 and applied_at is not null", [ws]);
@@ -297,7 +291,7 @@ export async function grantSourceReads(admin: Store, ws: WorkspaceId, role: stri
         await tx.query(`revoke usage on schema ${ident(row.schema)} from ${ident(role)}`);
       }
     }
-  });
+  }
 }
 
 const READ_ROWS = 10_000;
@@ -336,6 +330,67 @@ export function sourceReader(d: Pick<SchemaDeps, "databaseUrl" | "store" | "vaul
     },
     async close() {
       await Promise.all([...pools.values()].map((p) => p.then((x) => x.end(), () => undefined)));
+    },
+  };
+}
+
+const AGENT_ROWS = 1_001;
+
+/**
+ * The read agents' SQL runs as (`warehouse_query`, `source_new`: the apps platform's warehouse tools): a login of its own and
+ * a member of `agents_open`, so it reads exactly the views granted to agents (and `src_meta.ingest_run`) and nothing else.
+ * One read-only statement under the call's deadline, at most 1,001 rows. The connection is destroyed afterwards, never
+ * pooled: session state a statement left behind (an advisory lock a rollback keeps) reaches no later query. `searchPath`
+ * names schemas a module granted agents_open (its own tables); an identifier that is not plain is refused.
+ */
+export function warehouseReader(d: Pick<SchemaDeps, "databaseUrl" | "admin" | "store" | "vault">) {
+  let login: Promise<{ role: string; password: string }> | undefined;
+  const provision = async () => {
+    const { rows } = await d.store.pool.query("select current_database() as db");
+    const role = `agents_read_${createHash("sha256").update(String(rows[0]?.db)).digest("hex").slice(0, 8)}`;
+    const password = passwordOf(d.vault, "sources/agents-read.pw");
+    const admin = d.admin();
+    try {
+      await admin.tx(async (tx) => {
+        await tx.query("select pg_advisory_xact_lock(hashtext('core.agents-read'))");
+        const exists = await tx.query("select 1 from pg_roles where rolname = $1", [role]);
+        await tx.query(`${exists.rowCount ? "alter" : "create"} role ${ident(role)} login inherit nocreatedb nocreaterole nobypassrls password ${lit(password)}`);
+        await tx.query(`do $$ begin execute format('grant connect on database %I to %I', current_database(), ${lit(role)}); end $$`);
+        await tx.query(`revoke create on schema public from ${ident(role)}`);
+        await tx.query(`grant agents_open to ${ident(role)}`);
+      });
+    } finally {
+      await admin.close();
+    }
+    return { role, password };
+  };
+  return {
+    async query(sql: string, values: unknown[], o: { timeoutMs: number; searchPath?: string[] }): Promise<Record<string, unknown>[]> {
+      login ??= provision();
+      const { role, password } = await login.catch((err: unknown) => {
+        login = undefined;
+        throw err;
+      });
+      const path = o.searchPath ?? [];
+      // Quoted as identifiers below; a module's schema carries its name (`mod_<tag>_<module>` with a hyphen for one).
+      if (path.some((s) => !/^[A-Za-z_][A-Za-z0-9_-]{0,62}$/.test(s))) throw new Error("searchPath names plain schema identifiers");
+      const url = new URL(d.databaseUrl);
+      url.username = role;
+      url.password = password;
+      for (const k of ["user", "password", "options"]) url.searchParams.delete(k);
+      const c = new pg.Client({ connectionString: url.toString() });
+      c.on("error", () => undefined);
+      await c.connect();
+      try {
+        await c.query("begin transaction read only");
+        await c.query(`set local statement_timeout = ${Math.max(1, Math.floor(o.timeoutMs))}`);
+        if (path.length) await c.query(`set local search_path = ${path.map(ident).join(", ")}`);
+        const q: pg.QueryConfig & { queryMode: "extended" } = { text: `SELECT * FROM (\n${sql}\n) AS r LIMIT ${AGENT_ROWS}`, values, queryMode: "extended" };
+        const r = await c.query(q);
+        return r.rows;
+      } finally {
+        await c.end().catch(() => undefined);
+      }
     },
   };
 }

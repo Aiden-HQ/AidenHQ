@@ -1,0 +1,75 @@
+// The agent computers in the release kernel: the launcher's control address and key, the code host the install has (GitHub through the
+// App's vault files, plus the local bare repos), and the model price and key the box gateway uses. Absent a computer image in the
+// release, none of it is wired and `code_session` refuses `not_wired`.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { codeHostFor, githubCodeHost, localCodeHost, type CodeHost, type GatewayDeps, type PublishFacts, type PushScope, type SessionHarness } from "../sandbox/index.ts";
+import type { WorkspaceId } from "../kinds/index.ts";
+import { fileVault, type AppMints } from "../modhost/index.ts";
+import type { Models } from "../models/index.ts";
+
+type Env = Record<string, string | undefined>;
+// The coding computers: the launcher, the code host the install has, and legacy's repo scope. The box routes mount on the
+// kernel listener (`http`), and the reconciler starts with the engine.
+export type SandboxOpts = {
+  launcher: { url: string; key(): string; boxUrl: string };
+  codeHost: CodeHost;
+  // The bare repos of org `local` (the local code host's), whose change requests a module declaring `local_repos` serves.
+  localRepos?: string;
+  // The kernel's git cache lives here.
+  dataDir: string;
+  // The repos sessions may reach (the agents orgs, the product repo, the Maintainer's and Ship's listed repos, `local/*`;
+  // never the instance repo) and the agents orgs. Default deny.
+  scope: Pick<PushScope, "listed" | "agentsOrgs">;
+  // The publish rules' facts: the product and instance repos, the platform role and where security fixes open PRs.
+  // Absent, sessions run and nothing is pushed: pushes need the install's protected repos named.
+  // `holderTools`: absent, the loaded modules' `publish_scope` holder tools.
+  publish?: Omit<PushScope, "listed" | "agentsOrgs" | "holderTools"> & Partial<Pick<PushScope, "holderTools">>;
+  // Who owns a branch's open PRs (3b's code host and Ship); absent, any open PR refuses the push.
+  facts?: PublishFacts;
+  price: GatewayDeps["price"];
+  openrouterKey(): string | undefined;
+  image(): string;
+  skillDir?(ws: WorkspaceId, id: string): string | undefined;
+  harness?(agent: { models: unknown }, plan: boolean): SessionHarness;
+  // Phase 5's live `computers_max`; absent, the settings view's value, else the host's memory in GB / 1.5 within 4..64.
+  computersMax?(ws: WorkspaceId): number;
+  upstream?: string;
+  backstopMs?: number;
+  prebuildEveryMs?: number;
+  // GitHub's API address for the CI runners' registration tokens (tests: a stub); unset, api.github.com.
+  githubApi?: string;
+};
+
+// The install's GitHub Apps as connections' account `app` (the code host's own, and the checker's): wired whether or not computers run, so writes go as them too.
+// `api`: where GitHub lives (a test points it at its fake).
+export const installApps = (vault: ReturnType<typeof fileVault>, o: { api?: string } = {}): AppMints => ({
+  install: githubCodeHost((name) => vault.get(name), o).app,
+  checker: githubCodeHost((name) => vault.get(name), { ...o, names: { id: "secrets/github/github_checker_app_id", key: "secrets/github/github_checker_app_key", label: "GitHub checker App" } }).app,
+});
+
+export function computersOpts(env: Env, o: { vault: ReturnType<typeof fileVault>; models: Models; dataDir: string; agentsOrgs(): string[] }): SandboxOpts | undefined {
+  const image = env.AIDENHQ_COMPUTER_IMAGE;
+  const url = env.AIDENHQ_LAUNCHER_URL;
+  const boxUrl = env.AIDENHQ_LAUNCHER_BOX_URL;
+  const keyFile = env.AIDENHQ_LAUNCHER_KEY_FILE;
+  if (!image || !url || !boxUrl || !keyFile) return undefined;
+  return {
+    launcher: { url, boxUrl, key: () => readFileSync(keyFile, "utf8").trim() },
+    codeHost: codeHostFor({ local: localCodeHost(join(o.dataDir, "codehost-local")), github: githubCodeHost((name) => o.vault.get(name)) }),
+    localRepos: join(o.dataDir, "codehost-local"),
+    dataDir: o.dataDir,
+    // Never the instance repo, wherever it lives (legacy `reach`): it changes only through apply.
+    scope: { listed: (repo) => repo.toLowerCase() !== env.AIDENHQ_INSTANCE_REPO?.toLowerCase() && (repo.startsWith("local/") || o.agentsOrgs().some((org) => repo.startsWith(`${org}/`))), agentsOrgs: o.agentsOrgs },
+    price: (model) => {
+      // The box gateway serves OpenRouter sessions only (a plan session calls its vendor itself), whichever provider the agents use.
+      const c = o.models.catalog("openrouter");
+      return c === "cold" ? "cold" : (c.models.find((m) => m.id === model) ?? "unlisted");
+    },
+    // The publish rules' facts (a pushed branch is judged against them). Until the core has settings for these, the release says them in its
+    // environment; a host that names none has no instance or product repo to protect, and no platform role.
+    publish: { instanceRepo: () => env.AIDENHQ_INSTANCE_REPO || undefined, productRepo: () => env.AIDENHQ_PRODUCT_REPO || undefined, platform: () => false, securityPrs: () => undefined },
+    openrouterKey: () => o.vault.get("openrouter_key"),
+    image: () => image,
+  };
+}

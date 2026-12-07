@@ -8,17 +8,18 @@ import { gateOf } from "./decide.ts";
 import { coreTools } from "./executor.ts";
 import type { SettingsPorts } from "./kinds.ts";
 import { autonomyIn, limitsIn, loginIn } from "./live.ts";
-import { ctxOf, read, revisions, save, undo, type Change, type SaveInput, type Via } from "./revisions.ts";
+import { ctxOf, hostStates, read, revisions, save, undo, type Change, type SaveInput, type Via } from "./revisions.ts";
 
 export { reviewWrapper } from "./authority.ts";
 export { catalogOf, type Catalog, type ModuleFacts } from "./catalog.ts";
 export { CORE_SETTINGS } from "./core-settings.ts";
-export { classify, gateOf, numberProblem, SettingDecl, shapeProblem, Subject, subjectKey, validateValue, whenActive, withDecision, type Autonomy, type Rating } from "./decide.ts";
+export { classify, gateOf, numberProblem, SettingDecl, shapeProblem, Subject, subjectKey, urlProblem, validateValue, whenActive, withDecision, type Autonomy, type Rating } from "./decide.ts";
 export { CORE_CONNECTION, installCoreTools } from "./executor.ts";
-export { startHostApply, type HostConfig, type HostResult, type UpdaterClient } from "./host-apply.ts";
-export type { SettingsPorts } from "./kinds.ts";
-export { moduleScope, signatureOf, startSettingsView, type LoginPolicy, type SettingsView } from "./live.ts";
-export { seedDefault, type Change, type SaveRefusal, type Via } from "./revisions.ts";
+export { HostConfig, HostResult, startHostApply, type UpdaterClient } from "./host-apply.ts";
+export { scheduleProblem, type Organisation, type SettingsPorts } from "./kinds.ts";
+export { moduleScope, phoneDecides, signatureOf, summonsOn, startSettingsView, type LoginPolicy, type SettingsView } from "./live.ts";
+export { validZone } from "../schedule/index.ts";
+export { HOST_KEYS, seedDefault, type Change, type SaveRefusal, type Via } from "./revisions.ts";
 
 /** No modules loaded and no ceilings: the core alone, until phase 3a's registry is bound. */
 export const NO_MODULES: SettingsPorts = { modules: () => [], ceilingOf: async (_tx, _ws, _agent, tools) => tools };
@@ -70,7 +71,8 @@ export function createSettings(store: Store, ports: SettingsPorts, now: () => Da
     // One snapshot, so each value comes with the revision it was saved at.
     read: (ws: WorkspaceId, subjects?: Parameters<typeof read>[2]) =>
       store.tx(async (tx) => (await tx.query("set transaction isolation level repeatable read"), read(tx, ws, subjects, ctx(ws)))),
-    revisions: (ws: WorkspaceId, o: { subject?: string; limit: number }) => store.tx((tx) => revisions(tx, ws, o)),
+    revisions: (ws: WorkspaceId, o: { subject?: string; subjects?: string[]; limit: number }) => store.tx((tx) => revisions(tx, ws, o)),
+    hostStates: (ws: WorkspaceId, subjects: string[]) => store.tx((tx) => hostStates(tx, ws, subjects)),
     limits: (tx: Tx, ws: WorkspaceId) => limitsIn(tx, ws, catalog(ws)),
     // The sign-in policy, read where a session is issued: a committed switch binds the next sign-in.
     login: (tx: Tx, ws: WorkspaceId) => loginIn(tx, ws, catalog(ws)),

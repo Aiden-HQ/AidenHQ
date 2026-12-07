@@ -5,6 +5,7 @@ import { comment } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { answer, calls, fnCall, inputOf, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
+import { channelChat } from "../chat-fixture.ts";
 
 // Owner chat on the same loop: streaming, mid-turn messages, the acknowledgement, the promise check, the failure reply,
 // and a chat that never waits on a timer, a decision or a delivery.
@@ -23,7 +24,7 @@ async function chatAgent(l: LoopWorld, key = "aiden"): Promise<{ agent: AgentId;
   l.replyAs(agent, { events: answer("NO_REPLY") });
   const chat = await l.task(agent, { title: "chat" });
   await l.settled(chat);
-  await l.q("update core.agents set chat_task = $2 where id = $1", [agent, chat]);
+  await channelChat(l.q, agent, chat);
   return { agent, chat };
 }
 const say = (l: LoopWorld, task: TaskId, body: string) => {
@@ -112,7 +113,7 @@ test("destructive work from chat goes to a self-task", async () => {
   const { agent, chat } = await chatAgent(w);
   await w.tool(agent, "mail", "delete_all", { access: "destructive" });
   await w.tool(agent, "mail", "read");
-  w.replyAs(agent, { events: calls(call("c1", "core__task_create", { title: "delete the old mail", assignee: { agent: "aiden" } })) }, { events: answer("Started on it.") });
+  w.replyAs(agent, { events: calls(call("c1", "core__task_create", { title: "delete the old mail", body: "Delete it.", assignee: { agent: "aiden" } })) }, { events: answer("Started on it.") });
   // The filed task's own run asks for the destructive write; the reviewer sends it to the owner, and it waits there.
   const escalate = JSON.stringify({ decision: "escalate", reason_code: "private_disclosure", reason: "the owner should see this", findings: [] });
   w.replyAs(agent, { events: calls(call("d1", "mail__delete_all", {})) }, { events: answer(escalate) });
@@ -133,7 +134,7 @@ test("stalled filed work is reported after 30 minutes, and chat messages never c
   w = await loopWorld();
   const { agent, chat } = await chatAgent(w);
   const b = await w.agent("b");
-  w.replyAs(agent, { events: calls(call("c1", "core__task_create", { title: "long research", assignee: { agent: "b" } })) }, { events: answer("Filed it.") });
+  w.replyAs(agent, { events: calls(call("c1", "core__task_create", { title: "long research", body: "Research it.", assignee: { agent: "b" } })) }, { events: answer("Filed it.") });
   w.replyAs(b, { events: answer("NO_REPLY") });
   await say(w, chat, "research the market");
   await w.settled(chat, 2);
@@ -161,7 +162,7 @@ test("a finished child's check posts nothing", async () => {
   w = await loopWorld();
   const { agent, chat } = await chatAgent(w);
   const b = await w.agent("b");
-  w.replyAs(agent, { events: calls(call("c1", "core__task_create", { title: "quick job", assignee: { agent: "b" } })) }, { events: answer("Filed it.") });
+  w.replyAs(agent, { events: calls(call("c1", "core__task_create", { title: "quick job", body: "Do it.", assignee: { agent: "b" } })) }, { events: answer("Filed it.") });
   w.replyAs(b, { events: calls(call("x", "core__task_close", { status: "done" })) }, { events: answer("Done.") });
   await say(w, chat, "do the quick job");
   await w.settled(chat, 2);
@@ -230,4 +231,40 @@ test("a held chat write the owner approves is sent by its self-task", async () =
   expect(vendor).toBe(1);
   expect(String(inputOf(w.bodies().at(-2)).find((i) => String(i["content"] ?? "").includes("The owner approved the held write"))?.["content"])).toContain('"ok":true');
   expect((await w.comments(chat)).filter((c) => c.kind === "notice" && c.body.includes("Posted after")).length).toBe(1);
+});
+
+test("an engineer's self-task that sends the owner-approved write may report it without another call", async () => {
+  const executor: Executor = { execute: async () => ({ outcome: "delivered", result: { ok: true } }) };
+  w = await loopWorld({ executor, gate: async () => "escalate" });
+  const { agent, chat } = await chatAgent(w);
+  await w.tool(agent, "code", "code_session");
+  await w.tool(agent, "slack", "post", { access: "write" });
+  w.replyAs(agent, { events: calls(call("s1", "slack__post", { q: "hello" })) }, { events: answer("That post waits on your approval.") });
+  await say(w, chat, "post hello");
+  await w.settled(chat, 2);
+  const dec = (await w.q("select id, digest, task_id from core.decisions where workspace_id = $1", [w.ws]))[0];
+  const self = TaskId.parse(dec?.task_id);
+  w.replyAs(agent, { events: answer("Posted after your approval.") });
+  const user = w.ownerId;
+  await w.tx((x) => w?.core.writes.decide(x.tx, x.ws, String(dec?.id), { digest: String(dec?.digest), decision: "approve", by: { user }, via: "board" }) ?? Promise.resolve(undefined));
+  await w.settled(self);
+  const said = [...(await w.comments(self)), ...(await w.comments(chat))].map((c) => c.body);
+  expect(said.some((b) => b.includes("Posted after your approval."))).toBe(true);
+  expect(said.some((b) => b.includes("Stopped before finishing"))).toBe(false);
+});
+
+test("an owner-key comment as the newest owner input keeps the reply off the channel ", async () => {
+  w = await loopWorld();
+  const { agent, chat } = await chatAgent(w);
+  const channel = { kind: "connector" as const, connection: "attesting", externalId: "owner", attestedOwner: true };
+  const relayed = async () => (await w?.q("select body->>'text' as text from events.log where kind = 'notice.owner' and body->>'kind' = 'reply' and body->>'via' = 'attesting'")) ?? [];
+  w.replyAs(agent, { events: answer("Seen.") }, { events: answer("Relayed.") });
+  // The channel word is held; the owner's own comment follows and starts the run with both as its inputs.
+  await w.tx((x) => comment(x, chat, { body: "Ping me when it is done.", by: channel, hold: true }));
+  await say(w, chat, "Heads-up from the board.");
+  await until("the reply", async () => ((await replies(w as LoopWorld, chat)).length === 1 ? true : undefined));
+  expect(await relayed()).toEqual([]);
+  // Control: the channel word as the newest owner input does relay.
+  await w.tx((x) => comment(x, chat, { body: "And on Telegram?", by: channel }));
+  await until("the relayed reply", async () => ((await relayed()).length === 1 ? true : undefined));
 });

@@ -59,13 +59,18 @@ for c in $containers; do
 {{range .Mounts}}{{.Source}}|{{.Destination}}|{{.RW}};{{end}}' 2>/dev/null)" || { echo "  skip  $c: exited during the check"; continue; }
   field() { printf '%s\n' "$info" | sed -n "$1p"; }
   mounts="$(field 6)"; service="$(field 4)"
+  # Docker access is the daemon's socket, the directory that holds it (a single-file bind keeps a dead inode when the daemon
+  # replaces it), or the proxy directory apps-mcp mounts (ops/units/aidenhq-docker-proxy.socket): every one reaches the daemon.
+  # A mount reaches it by a source whose last path is docker.sock (whatever its directory: /run/user/1000/docker.sock), the
+  # /run tree, or the proxy's directory, or by a destination named docker.sock (a socket given from a non-`run` directory).
+  dockerMount() { echo "$mounts" | tr ';' '\n' | awk -F'|' '$1=="/var/run" || $1=="/run" || $1 ~ /(^|\/)docker\.sock$/ || $1 ~ /\/docker-proxy(\/docker\.sock)?$/ || $2 ~ /(^|\/)docker\.sock$/'; }
   # apps-mcp alone holds the Docker socket (matched by compose service, never by name); any other container with it fails.
   if [ "$service" = "apps-mcp" ]; then
     pass "$c: Docker socket allowed (apps-mcp builds and runs the apps)"
     # It gets typed operations from the kernel's /v1/codehost/:op, never a token: the github service alone holds the owner's sign-in.
     echo "$mounts" | grep -qE '/modules/github(/|\|)' && fail "$c (apps-mcp) mounts the GitHub sign-in" || pass "$c: apps-mcp has no GitHub token"
   else
-    echo "$mounts" | grep -q 'docker.sock' && fail "$c mounts the Docker socket" || pass "$c: no Docker socket"
+    [ -n "$(dockerMount)" ] && fail "$c mounts the Docker socket" || pass "$c: no Docker socket"
   fi
   echo "$mounts" | grep -q 'tailscaled.sock' && fail "$c mounts the host's tailscaled socket" || pass "$c: no tailscaled socket"
   echo "$mounts" | tr ';' '\n' | awk -F'|' -v h="$HOME" '$1==h || $1==h"/"' | grep -q . && fail "$c mounts \$HOME" || pass "$c: home directory not mounted"
@@ -684,7 +689,7 @@ app_lookups="$(grep -oE 'lookup\(`[^`]*`, \[[^]]*\]' modules/github/connections/
 [ "$app_paths" = 'api("GET", "/app", api("GET", "/app", api("GET", `/app/installations?per_page=100&page=${page}`, api("GET", `/users/${encodeURIComponent(login)}`, api("GET", path, api("POST", `/app/installations/${installation}/access_tokens`, api("POST", `/app/installations/${installation}/access_tokens`, ' ] && [ "$app_calls" = 8 ] \
   && [ "$app_lookups" = '[`/orgs/${org}/installation`, `/users/${org}/installation`] [`/repos/${o}/${n}/installation`] ' ] \
   && pass "github-mcp: the App fetches only its identity, installation and token endpoints" || fail "github-mcp: the App fetches more than its fixed endpoints: $app_paths / $app_lookups ($app_calls api( sites)"
-[ "$gh_mutations" = "addProjectV2ItemById createCommitOnBranch dequeuePullRequest updateProjectV2ItemFieldValue updateRefs " ] && [ "$gh_inline" = 0 ] \
+[ "$gh_mutations" = "addProjectV2ItemById createCommitOnBranch dequeuePullRequest enqueuePullRequest updateProjectV2ItemFieldValue updateRefs " ] && [ "$gh_inline" = 0 ] \
   && pass "github-mcp: GraphQL mutations limited to the registry (a signed commit, a bound ref update, a dequeue, a project item and its status, resolving a review thread)" || fail "github-mcp: unexpected GraphQL mutations: $gh_mutations (inline in github.ts: $gh_inline)"
 # The AI reviewer's own code (evalgate.ts REVIEWER_CODE) merges on CI's reviewer-eval job: its list covers the reviewer's files.
 if node --input-type=module -e 'const { touchesReviewer } = await import(process.argv[1]); const must = ["kernel/src/review-loop.ts", "kernel/src/reviews.ts", "kernel/sdk/src/reviewer.ts", "modules/ai-reviewer/service/src/review.ts"]; const miss = must.filter((f) => !touchesReviewer([f])); if (miss.length) { console.error("not reviewer code: " + miss.join(" ")); process.exit(1); }' "$repo/modules/github/service/src/evalgate.ts"; then

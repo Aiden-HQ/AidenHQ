@@ -2,11 +2,13 @@
 // real agent. A task assigned to the team goes to one member, picked here by a pure function of a snapshot the wake path
 // gathers (wakes.ts route). The schema below is the one both compile (scripts/modules.ts) and the router read.
 
+import { agentTextProblem } from "./agent-text.ts";
+
 /** Score weights (teams.<t>.routing.weights): repo match, continuity and load. */
 export type Weights = { repo: number; continuity: number; load: number };
 export const DEFAULT_WEIGHTS: Weights = { repo: 3, continuity: 1, load: 1 };
 /** Fields a member, or the team's `defaults`, may set over its template. */
-const MEMBER_FIELDS = ["name", "repos", "model", "reasoning_effort", "max_parallel", "handbook"] as const;
+const MEMBER_FIELDS = ["name", "repos", "model", "reasoning_effort", "max_parallel", "handbook", "title", "description"] as const;
 const TEAM_FIELDS = ["template", "members", "defaults", "caps", "routing"];
 const KEY = /^[a-z][a-z0-9-]{0,39}$/;
 const NAME = /^\p{L}[\p{L} .'-]{0,29}$/u;
@@ -31,6 +33,11 @@ function memberProblems(where: string, m: unknown, named: boolean): string[] {
   if (m.reasoning_effort != null && (typeof m.reasoning_effort !== "string" || !/^[a-z]{1,20}$/.test(m.reasoning_effort))) out.push(`${where}.reasoning_effort: an effort level`);
   if (m.max_parallel != null && !(Number.isInteger(m.max_parallel) && (m.max_parallel as number) >= 1 && (m.max_parallel as number) <= 10)) out.push(`${where}.max_parallel: 1 to 10`);
   if (m.handbook != null && (typeof m.handbook !== "string" || !m.handbook.trim() || m.handbook.length > 300 || /[\r\n]/.test(m.handbook))) out.push(`${where}.handbook: one line, at most 300 characters`);
+  for (const f of ["title", "description"] as const) {
+    if (m[f] === undefined) continue;
+    const bad = agentTextProblem(f, m[f]);
+    if (bad) out.push(`${where}.${f}: ${bad}`);
+  }
   return out;
 }
 

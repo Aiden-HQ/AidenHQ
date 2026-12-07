@@ -183,7 +183,7 @@ test("progress deltas reach only that task's stream", async () => {
     },
   };
   const [one, two] = [await task(), await task()];
-  const route = sseRoutes(db.store, hub, counted, { session: async () => ({ user: UserId.parse(user), workspace: ws, role: "owner" }) }).find((r) => r.path === "/api/tasks/:id/stream")!;
+  const route = sseRoutes(db.store, hub, counted, { session: async () => ({ id: crypto.randomUUID(), user: UserId.parse(user), workspace: ws, role: "owner" }) }).find((r) => r.path === "/api/tasks/:id/stream")!;
   const open = async (t: string) => { const r = req().r; return tap(await route.raw(r, { ws, via: "board", params: { id: t }, req: r })); };
   const a = await open(one);
   const b = await open(two);
@@ -226,7 +226,7 @@ test("a stream joining while the last one leaves still gets live events", async 
     const locked = Promise.withResolvers<void>();
     const held = hold;
     holder = db.owner.tx(async (tx) => {
-      await tx.query("lock table core.agents in access exclusive mode");
+      await tx.query("lock table core.tasks in access exclusive mode");
       locked.resolve();
       await held.promise;
     });

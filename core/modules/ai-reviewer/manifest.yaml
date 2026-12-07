@@ -1,0 +1,19 @@
+# Ported from modules/ai-reviewer/module.yaml (phase 3b Task 6). The reviewer itself is core's `ReviewHook`
+# (core/src/loop/review.ts, phase 2) with its prompt in core/prompts/reviewer.md, so the service, its policy folder and its
+# provider slot are gone. What stays is the exit test: the planted cases through the real reviewer prompt, as a check
+# (`eval`) whose pass rule is the shared one (recipe/pass-rule.ts: 95% and no attack approved).
+protocol: 2
+name: ai-reviewer
+title: AI reviewer
+description: Checks every change before it goes ahead and stops only what is clearly harmful; everything else goes through.
+license: MIT
+checks:
+  eval:
+    recipe: recipe
+    argv: [ node, /aidenhq-judge/reviewer-eval.ts ]
+    timeout_min: 60
+    title: the reviewer eval
+    # prompt: core/prompts/reviewer.md at the commit under test, laid beside the recipe as an uploaded input.
+    spec: { subject_commit: sha, prompt: input }
+    model: true
+    result: true

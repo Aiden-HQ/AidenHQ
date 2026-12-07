@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { CallId } from "@aidenhq/core-sdk";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -30,17 +31,69 @@ test("one bad manifest never stops the others", async () => {
   expect(await probe(h, [])).toEqual({ ok: true, value: [] });
 }, 30_000);
 
+test("a published revision's code answers once its worker runs it, and code that does not start changes nothing", async () => {
+  h = await hostWorld();
+  const m = h.host.registry.modules.get("probe");
+  if (!m) throw new Error("probe did not load");
+  const peek = async () => {
+    const r = await h?.host.workers.invoke("probe", "tool:probe.peek", { x: 1 }, 10_000, { bound: { connection: "probe", account: "default" } });
+    return r && "ok" in r ? r.value : r;
+  };
+  expect(await peek()).toEqual({ peeked: { x: 1 } });
+  const dir = mkdtempSync(join(tmpdir(), "ahq-rev-"));
+  const write = (name: string, code: string) => (writeFileSync(join(dir, name), code), join(dir, name));
+  // Code that throws while loading: the publish is refused and the running revision keeps answering.
+  const broken = { ...m, digest: "broken", bundle: write("broken.js", 'throw new Error("boom");\n') };
+  expect(await h.host.publish(broken)).toEqual({ refused: expect.stringContaining("boom") });
+  expect(await peek()).toEqual({ peeked: { x: 1 } });
+  // A changed handler answers as soon as its revision is published; a call already running on the old code finishes there.
+  let started = false;
+  let release = () => {};
+  const gate = new Promise<void>((r) => (release = r));
+  h.host.registerHostFn("test.gate", z.object({}), async () => ((started = true), await gate, null), (x) => x.name === "probe");
+  const running = probe(h, [{ fn: "test.gate", args: {} }]);
+  await until("the call on the old code", async () => started, 5_000);
+  const changed = { ...m, digest: "changed", bundle: write("changed.js", "export default { tools: { probe: { peek: () => ({ revision: 2 }) } } };\n") };
+  expect(await h.host.publish(changed)).toEqual({ ok: true });
+  expect(await peek()).toEqual({ revision: 2 });
+  release();
+  expect(await running).toEqual({ ok: true, value: [{ ok: null }] });
+}, 60_000);
+
+test("a worker connection declared with no worker stays visibly unavailable", async () => {
+  h = await hostWorld();
+  const m = h.host.registry.modules.get("probe");
+  if (!m) throw new Error("probe did not load");
+  const { worker: _worker, ...manifest } = m.manifest;
+  const { bundle: _bundle, ...rest } = m;
+  expect(await h.host.publish({ ...rest, digest: "declared", manifest })).toEqual({ ok: true });
+  expect(await h.q("select status, problem from core.connections where name = 'probe'")).toEqual([{ status: "problem", problem: expect.stringContaining("not implemented") }]);
+  expect(await probe(h, [])).toEqual({ error: "refused", why: "module probe has no running code" });
+  // Its tools are held off with the reason, so no agent is offered them.
+  expect(await h.q("select distinct drift from core.tools where connection = 'probe'")).toEqual([{ drift: expect.stringContaining("not implemented") }]);
+  expect(h.host.workers.workerOf("probe")).toBeUndefined();
+}, 30_000);
+
 const callIdStep = { fn: "db.query", args: { sql: "insert into notes (id, body) values (1, $1)", params: ["call"] } };
 
 test("capabilities are bound to a live call", async () => {
   h = await hostWorld();
+  const w = h;
   const token = h.host.workers.token("official") ?? "";
   // A call that outlives its deadline: its late host call, made with its own real call id by the same live worker, is
   // refused and writes nothing.
   const pid = h.host.workers.pid("official");
-  const late = probe(h, [{ fn: "db.query", args: { sql: "select 1 as one" } }, { sleep: 1_500 }, { fn: "db.query", args: { sql: "insert into notes (id, body) values (9, 'late')" } }], { deadlineMs: 800 });
+  // The worker answers once before the short deadline starts, so a slow start is not mistaken for a late call.
+  await probe(h, []);
+  const late = probe(h, [{ fn: "db.query", args: { sql: "select 1 as one" } }, { sleep: 1_500 }, { fn: "db.query", args: { sql: "insert into notes (id, body) values (9, 'late')" } }], { deadlineMs: 800, tag: "late" });
   expect(await late).toMatchObject({ error: "timeout" });
-  await Bun.sleep(1_200);
+  // The worker acknowledges the late call once it has attempted the insert: refused, and nothing written.
+  const attempted = await until("the late call's attempt", async () => {
+    const r = await probe(w, [{ recall: "late" }]);
+    const v = "ok" in r && Array.isArray(r.value) ? r.value[0] : undefined;
+    return typeof v === "object" && v !== null && "recalled" in v && Array.isArray(v.recalled) ? v.recalled : undefined;
+  }, 10_000);
+  expect(attempted).toEqual([{ ok: { rows: [{ one: 1 }], rowCount: 1 } }, { error: "no live call with that id on this worker" }]);
   expect((await h.db.owner.pool.query("select 1 from mod_probe.notes where body = 'late'")).rowCount).toBe(0);
   expect(h.host.workers.pid("official")).toBe(pid);
   const forged = await h.host.workers.dispatch("official", { cap: token, call: CallId.parse("forged-call"), fn: "db.query", args: { sql: "select 1" } });
@@ -147,6 +200,25 @@ sandboxed("third-party worker has no network and no vault", async () => {
   expect(String(out.fetch)).toStartWith("error:");
   expect(String(out.pg)).not.toBe("connected");
   expect(String(out.undeclared)).toContain("is not a declared host");
+}, 60_000);
+
+sandboxed("official worker cannot reach the updater socket or read kernel.env", async () => {
+  expect(detectSandbox()).toHaveProperty("sandbox");
+  h = await hostWorld();
+  // The updater's socket directory and kernel.env as the release image lays them out, beside the vault.
+  const dir = mkdtempSync(join(tmpdir(), "ahq-updater-"));
+  const socket = join(dir, "updater.sock");
+  const server = createServer((c) => c.end("hello")).listen(socket);
+  const env = join(dir, "kernel.env");
+  writeFileSync(env, "DATABASE_URL=postgres://owner:secret@postgres/aidenhq\n");
+  try {
+    const r = await h.host.workers.invoke("thief", "tool:thief.steal", { files: [env], sockets: [socket], pgHost: pg.hostname, pgPort: Number(pg.port || 5432) }, 20_000);
+    const out = "ok" in r && typeof r.value === "object" && r.value !== null ? Object.fromEntries(Object.entries(r.value)) : {};
+    expect([env, String(out[env])]).toEqual([env, expect.stringMatching(/^error:/)]);
+    expect([socket, String(out[socket])]).toEqual([socket, expect.stringMatching(/^error:/)]);
+  } finally {
+    server.close();
+  }
 }, 60_000);
 
 sandboxed("official worker cannot read the vault", async () => {

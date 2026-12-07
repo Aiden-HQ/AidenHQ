@@ -41,7 +41,7 @@ export type ReviewHook = (r: { write: WriteRecord; authority: Authority; inputs:
 export type SendGate = (tx: Tx, ws: WorkspaceId, write: WriteRecord) => Promise<"proceed" | "escalate">;
 // `unknown` means the vendor may or may not have acted: it is recorded and never retried.
 export type Executor = {
-  execute(w: { writeId: WriteId; connection: string; tool: string; account?: string; args: unknown; rendered?: unknown; effectKey: string }): Promise<
+  execute(w: { ws: WorkspaceId; writeId: WriteId; connection: string; tool: string; account?: string; args: unknown; rendered?: unknown; effectKey: string }): Promise<
     { outcome: "delivered"; result: unknown } | { outcome: "failed"; error: string } | { outcome: "unknown"; why: string; sent?: number[] }
   >;
   // A proved delivery may carry the vendor's recorded result (a module write's receipt), so a write recovered after a
@@ -52,7 +52,8 @@ export type Executor = {
 // always the write's workspace.
 export type ToolPorts = {
   prepare(ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }): Promise<{ args: unknown; account?: string } | Refusal>;
-  render?(ref: AttemptRef | undefined, c: ToolCall & { account?: string }): Promise<{ rendered: unknown } | Refusal>;
+  // `account`: the account the rendered request goes as, when the render binds another than prepare fixed (a connection's App).
+  render?(ref: AttemptRef | undefined, c: ToolCall & { account?: string }): Promise<{ rendered: unknown; account?: string } | Refusal>;
   read(ref: AttemptRef, c: ToolCall): Promise<ToolResult>;
 };
 export const defaultPorts: ToolPorts = {

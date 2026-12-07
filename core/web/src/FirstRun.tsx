@@ -1,0 +1,198 @@
+// First run: the page `/setup?token=` opens. Four screens, one primary action each: your account, your authenticator, the model key,
+// then "Say hello to Aiden". It talks only to /v1/firstrun/*, which the one-time token protects; a reload resumes at the first
+// unfinished step (the password is asked again, since it is never kept past this page).
+import { useEffect, useState, type FormEvent } from "react";
+import qrcode from "qrcode-generator";
+import { Banner, Button, Field, Input, Stepper } from "./ui";
+
+const STEPS = ["Your account", "Your authenticator", "A model key", "Say hello"];
+type Step = 0 | 1 | 2;
+type Answer = { ok: boolean; status: number; body: Record<string, unknown> };
+
+async function post(path: string, body: unknown): Promise<Answer> {
+  const res = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const parsed: unknown = await res.json().catch(() => ({}));
+  return { ok: res.ok, status: res.status, body: typeof parsed === "object" && parsed !== null ? Object.fromEntries(Object.entries(parsed)) : {} };
+}
+const why = (a: Answer) => (a.status === 410 ? "This setup link was already used or has expired. Ask for a new one." : typeof a.body.why === "string" ? a.body.why : "Something went wrong. Try again.");
+
+// The secret in the otpauth URI, as a person types it: groups of four.
+const setupKey = (uri: string) => (new URL(uri).searchParams.get("secret") ?? "").replace(/(.{4})/g, "$1 ").trim();
+
+/** "Can't scan?": someone setting up on their phone cannot scan their own screen, so the key is one tap away, with a copy button. */
+function SetupKey({ uri }: { uri: string }) {
+  const [shown, setShown] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const key = setupKey(uri);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(key.replaceAll(" ", ""));
+      setCopied(true);
+    } catch {
+      // ignore: no clipboard here; the key is on screen to select by hand
+      setShown(true);
+    }
+  };
+  return shown ? (
+    <div className="firstrun-key">
+      <code aria-label="Setup key">{key.split(" ").map((g, i) => <span key={`${i}-${g}`}>{g}</span>)}</code>
+      <Button size="sm" onClick={() => void copy()}>{copied ? "Copied" : "Copy setup key"}</Button>
+    </div>
+  ) : (
+    <Button variant="quiet" size="sm" onClick={() => setShown(true)}>Can't scan? Show the setup key</Button>
+  );
+}
+
+function Qr({ uri }: { uri: string }) {
+  const q = qrcode(0, "M");
+  q.addData(uri);
+  q.make();
+  return <div className="firstrun-qr" role="img" aria-label="QR code for your authenticator app" dangerouslySetInnerHTML={{ __html: q.createSvgTag({ cellSize: 4, margin: 2, scalable: true }) }} />;
+}
+
+export function FirstRun({ token }: { token: string }) {
+  const [step, setStep] = useState<Step | "loading" | "gone">("loading");
+  const [email, setEmail] = useState("");
+  const [bound, setBound] = useState(false);
+  const [name, setName] = useState("");
+  const [password, setPassword] = useState("");
+  const [uri, setUri] = useState("");
+  const [code, setCode] = useState("");
+  // Whether the finish step already has this session's password and a code the owner typed on the authenticator step.
+  const [haveCode, setHaveCode] = useState(false);
+  const [havePassword, setHavePassword] = useState(false);
+  const [key, setKey] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    // Another tab submitting a step answers 409 for a moment: the state is asked again, up to a few times.
+    const ask = (tries: number): Promise<void> =>
+      fetch(`/v1/firstrun/state?token=${encodeURIComponent(token)}`)
+        .then(async (r) => ({ ok: r.ok, status: r.status, body: (await r.json().catch(() => ({}))) as { step?: string; email?: string | null; name?: string | null } }))
+        .then(async ({ ok, status, body }) => {
+          if (status === 409 && tries > 0) {
+            await new Promise((r) => setTimeout(r, 1_000));
+            return ask(tries - 1);
+          }
+          if (!ok) return setStep("gone");
+          if (body.email) {
+            setEmail(body.email);
+            setBound(true);
+          }
+          // The name given at install starts the field; the owner can change it.
+          if (body.name) setName(body.name);
+          setStep(body.step === "account" ? 0 : 1);
+        });
+    void ask(5).catch(() => setStep("gone"));
+  }, [token]);
+
+  const run = (f: () => Promise<void>) => async (e: FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await f();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const account = run(async () => {
+    const a = await post("/v1/firstrun/account", { token, email, name, password });
+    if (!a.ok) return setError(why(a));
+    setHavePassword(true);
+    await authenticator();
+  });
+  // The authenticator's secret is made by the server; asking again replaces an earlier one, and only the latest verifies.
+  async function authenticator() {
+    const t = await post("/v1/firstrun/totp", { token, password });
+    if (!t.ok) return setError(why(t));
+    if (t.body.enrolled === true) return setStep(2);
+    setUri(String(t.body.uri ?? ""));
+    setStep(1);
+  }
+  const scanned = run(async () => {
+    if (!uri) return authenticator();
+    if (!/^\d{6}$/.test(code)) return setError("Enter the 6 digits your authenticator shows.");
+    setHaveCode(true);
+    setStep(2);
+  });
+  const finish = run(async () => {
+    const f = await post("/v1/firstrun/finish", { token, password, totp_code: code, openrouter_key: key });
+    if (!f.ok) {
+      // A wrong code or password sends the owner back to the step that asked for it; the link stays valid.
+      if (f.status === 401) {
+        setCode("");
+        setHaveCode(false);
+      }
+      return setError(f.status === 401 ? "That code or password was not right. Try the next code from your app." : why(f));
+    }
+    location.assign("/#/");
+  });
+
+  if (step === "loading") return <main className="auth-screen" aria-busy="true" />;
+  if (step === "gone")
+    return (
+      <main className="auth-screen">
+        <img src="/icon.png" alt="" />
+        <h1>This setup link is no longer valid</h1>
+        <p className="muted">It was used already or has expired. On the server, ask for a new one with <code>aidenhq setup-link</code> (run it inside the kernel container).</p>
+      </main>
+    );
+  const at = step;
+  return (
+    <main className="auth-screen firstrun">
+      <img src="/icon.png" alt="" />
+      <h1>Set up AidenHQ</h1>
+      <Stepper steps={STEPS} current={at} />
+      {error && <Banner tone="danger">{error}</Banner>}
+      {at === 0 && (
+        <form className="firstrun-form" onSubmit={account}>
+          <Field label="Email" help={bound ? "This link is for this address." : undefined}>
+            {(id, d) => <Input id={id} aria-describedby={d} type="email" autoComplete="username" required value={email} readOnly={bound} onChange={(e) => setEmail(e.target.value)} />}
+          </Field>
+          <Field label="Your name">{(id) => <Input id={id} autoComplete="name" required value={name} onChange={(e) => setName(e.target.value)} />}</Field>
+          <Field label="Password" help="At least 12 characters.">
+            {(id, d) => <Input id={id} aria-describedby={d} type="password" autoComplete="new-password" required minLength={12} value={password} onChange={(e) => setPassword(e.target.value)} />}
+          </Field>
+          <Button type="submit" variant="primary" disabled={busy}>Continue</Button>
+        </form>
+      )}
+      {at === 1 && (
+        <form className="firstrun-form" onSubmit={scanned}>
+          {!uri ? (
+            <>
+              <p className="muted">Enter your password to show your authenticator again.</p>
+              <Field label="Password">{(id) => <Input id={id} type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />}</Field>
+            </>
+          ) : (
+            <>
+              <p className="muted">Scan this with an authenticator app (1Password, Google Authenticator, Authy), then enter the 6 digits it shows.</p>
+              <Qr uri={uri} />
+              <SetupKey uri={uri} />
+              <Field label="6-digit code">{(id) => <Input id={id} inputMode="numeric" autoComplete="one-time-code" pattern="\d{6}" required value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} />}</Field>
+            </>
+          )}
+          <Button type="submit" variant="primary" disabled={busy}>{uri ? "Continue" : "Show the code"}</Button>
+        </form>
+      )}
+      {at === 2 && (
+        <form className="firstrun-form" onSubmit={finish}>
+          <p className="muted">Aiden thinks with an OpenRouter model. Paste your OpenRouter key; it is stored on this server only, never shown again.</p>
+          <Field label="OpenRouter key" help="Make one at openrouter.ai/keys.">
+            {(id, d) => <Input id={id} aria-describedby={d} type="password" autoComplete="off" required minLength={8} value={key} onChange={(e) => setKey(e.target.value)} />}
+          </Field>
+          {!havePassword && (
+            <Field label="Password">{(id) => <Input id={id} type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />}</Field>
+          )}
+          {!haveCode && (
+            <Field label="6-digit code">{(id) => <Input id={id} inputMode="numeric" autoComplete="one-time-code" pattern="\d{6}" required value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} />}</Field>
+          )}
+          <Button type="submit" variant="primary" disabled={busy}>Say hello to Aiden</Button>
+        </form>
+      )}
+    </main>
+  );
+}

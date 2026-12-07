@@ -8,6 +8,8 @@ import { normalize, resolve, sep } from "node:path";
 export type HttpOptions = {
   port: number;
   hostname?: string;
+  // While true (a kernel whose release has not reopened) every path but /live and /ready answers 503.
+  held?: () => boolean;
   // The built web (`core/web/dist`); absent or unbuilt, only routes and the catch-all answer.
   webDir?: string;
   // Request bodies the catch-all takes are refused above this many bytes before a handler reads them.
@@ -22,7 +24,7 @@ export type HttpOptions = {
   headers?: Record<string, string>;
 };
 export type Handler = (req: Request, params: Record<string, string>) => Response | Promise<Response>;
-export type Method = "GET" | "POST" | "DELETE";
+export type Method = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
 // `maxBody`: the route's body limit in bytes. `stream`: the answer may stay silent for long stretches (a model's
 // reasoning), so the connection's idle timeout is off for it.
 type RouteOpts = { maxBody?: number; stream?: boolean };
@@ -45,13 +47,19 @@ const CATCH_ALL_BODY = 1024 * 1024;
 const NOT_STATIC = /^\/(?:api|v1|mcp|oauth2|\.well-known|c)\//;
 type Route = { method: string; parts: string[]; h: Handler; maxBody: number; stream: boolean };
 
-// `/c/:connection/auth/start`: a `:name` segment matches one non-empty path segment.
+// `/c/:connection/auth/start`: a `:name` segment matches one non-empty path segment; a last `*` matches the rest of the path
+// (one or more segments, kept encoded as sent) as `params["*"]`.
 function match(parts: string[], path: string): Record<string, string> | undefined {
   const segs = path.split("/");
-  if (segs.length !== parts.length) return undefined;
+  const rest = parts.at(-1) === "*";
+  if (rest ? segs.length < parts.length : segs.length !== parts.length) return undefined;
   const params: Record<string, string> = {};
   for (const [i, p] of parts.entries()) {
     const s = segs[i] ?? "";
+    if (rest && i === parts.length - 1) {
+      params["*"] = segs.slice(i).join("/");
+      break;
+    }
     if (p.startsWith(":")) {
       if (!s) return undefined;
       params[p.slice(1)] = decodeURIComponent(s);
@@ -59,6 +67,10 @@ function match(parts: string[], path: string): Record<string, string> | undefine
   }
   return params;
 }
+
+// While `held()` is true (a kernel started on a release that has not reopened) every path but these answers 503: no ingress
+// door reaches a writer before the reopen row exists.
+const ALWAYS_UP = new Set(["/live", "/ready"]);
 
 const tooLarge = (max: number) => new Response(`a request to this route is at most ${max} bytes`, { status: 413 });
 
@@ -86,7 +98,7 @@ export function startHttp(o: HttpOptions): Http {
     if (NOT_STATIC.test(path) || path === "/mcp") return undefined;
     let file: string;
     try {
-      file = resolve(root, `.${normalize(decodeURIComponent(path === "/" ? "/index.html" : path))}`);
+      file = resolve(root, `.${normalize(decodeURIComponent(path === "/" || path === "/setup" ? "/index.html" : path))}`);
     } catch {
       return undefined;
     }
@@ -105,6 +117,7 @@ export function startHttp(o: HttpOptions): Http {
     ...(o.idleTimeout === undefined ? {} : { idleTimeout: o.idleTimeout }),
     async fetch(req, srv) {
       const path = new URL(req.url).pathname;
+      if (o.held?.() && !ALWAYS_UP.has(path)) return new Response("aidenhq-held", { status: 503 });
       try {
         // Set before the handler runs: the idle cut also counts while a reply is being worked out.
         const seconds = slow.find((l) => l.path.test(path))?.seconds;

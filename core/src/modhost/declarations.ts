@@ -2,26 +2,25 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { toolsOf, type AgentDecl, type Manifest } from "@aidenhq/core-sdk";
-import { isRefusal, minGapOf, parseSchedule, refusalText } from "./schedule.ts";
-import { Cron } from "croner";
+import { coincide, isRefusal, parseSchedule, refusalText } from "./schedule.ts";
 import { z } from "zod";
 import { AgentId, type WorkspaceId } from "../kinds/index.ts";
+import { AgentModels } from "../models/index.ts";
 import { applies, loadSkills, type SkillIndex } from "../loop/index.ts";
 import type { Tx } from "../store/index.ts";
+import { readTeams, retractRoutineSubscriptions, type TeamMember, Selector, syncRoutineSubscription } from "../work/index.ts";
 import type { LoadedModule } from "./module.ts";
+import { nextSlot, validCron, validZone } from "../schedule/index.ts";
 
 // The loader of a module's declarations (agents, grants, routines, recipes, skills, prompts, labels, points), the same
 // for every tier. [R:core.module-powers]
 
 /** A value the loader writes that the owner may also change (phase 5's subjects, same shapes). */
 export type Subject =
-  | { kind: "agent"; agent: AgentId; field: "name" | "models" | "enabled" | "handbook" | "max_parallel" }
+  | { kind: "agent"; agent: AgentId; field: "name" | "models" | "enabled" | "handbook" | "max_parallel" | "title" | "description" }
   | { kind: "grant"; agent: AgentId; connection: string }
   | { kind: "schedule"; schedule: string; field: "cron" | "tz" | "paused" };
-/**
- * The loader's one way to write a manifest value. The default writes the home row; phase 5 binds `seedDefault`, which
- * keeps a value the owner saved, so a reload never overwrites a save.
- */
+/** The loader's one way to write a manifest value: settings' `seedDefault`, which keeps a value the owner saved. */
 export type Seed = (tx: Tx, ws: WorkspaceId, subject: Subject, value: unknown) => Promise<"written" | "kept">;
 export type DeclOpts = {
   seed: Seed;
@@ -44,27 +43,10 @@ const refuse = (why: string): never => {
   throw new Refused(why);
 };
 
-// Column names come from these maps only, never from input.
-const AGENT_COLUMN = { name: "name", models: "models", enabled: "enabled", handbook: "handbook", max_parallel: "max_parallel" } as const;
-const SCHEDULE_COLUMN = { cron: "cron", tz: "tz", paused: "paused" } as const;
-
-export const writeHome: Seed = async (tx, ws, s, value) => {
-  if (s.kind === "agent") {
-    await tx.query(`update core.agents set ${AGENT_COLUMN[s.field]} = $3 where workspace_id = $1 and id = $2`, [ws, s.agent, s.field === "models" ? JSON.stringify(value) : value]);
-  } else if (s.kind === "schedule") {
-    await tx.query(`update core.schedules set ${SCHEDULE_COLUMN[s.field]} = $3 where workspace_id = $1 and id = $2`, [ws, s.schedule, value]);
-  } else {
-    const tools = z.array(z.string()).parse(value);
-    await tx.query("delete from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 and not (tool = any($4))", [ws, s.agent, s.connection, tools]);
-    await tx.query("insert into core.grants (workspace_id, agent_id, connection, tool) select $1, $2, $3, t from unnest($4::text[]) t on conflict do nothing", [ws, s.agent, s.connection, tools]);
-  }
-  return "written";
-};
-
 // The web connection's search tool, which a recipe's `web_search: true` adds to its run's tools.
 export const WEB_SEARCH = "web.search";
-// Code-host powers an untrusted (third-party) module's agent never holds (phase 6 grants them).
-const NEVER_UNTRUSTED = new Set(["code.session", "code.push"]);
+// The coding tools (the core's `code` connection, sandbox/session.ts) an untrusted (third-party) module's agent never holds.
+const NEVER_UNTRUSTED = new Set(["code.code_session", "code.push", "code.push_reviewed", "code.propose_module", "code.library_change"]);
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const bare = (key: string) => key.replace(/\?$/, "");
@@ -136,25 +118,31 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
   }
   await recheckPointEntries(tx, ws, m);
   const skills = skillsOf(all, m);
+  // Skills other modules add to an agent by key (a local `library` module's `agent_skills`), alongside the agent's own module's list.
+  const adders = [...[...admitted.values()].filter((x) => x.name !== m.name), m];
+  const extraOf = (key: string): string[] => [...new Set(adders.flatMap((x) => x.manifest.agent_skills?.[key] ?? []))].filter((id) => skills.has(id));
 
   // (2) Agents. Handbook: the module's agents/<key>/AGENTS.md, then the instance's rules for the agent.
   for (const [key, a] of agents) {
     for (const s of a.skills ?? []) if (!skills.has(s)) refuse(`agent ${key} lists skill ${s}, which no loaded module has: add skills/${s.split(".")[1] ?? s}/SKILL.md to module ${s.split(".")[0] ?? "?"}, or drop it`);
     const handbook = [readFileSync(inside(m, `agents/${key}/AGENTS.md`, `agent ${key}'s handbook`), "utf8").trim(), o.instance?.agentRules[key]?.trim()].filter(Boolean).join("\n\n");
     const up = await tx.query(
-      `insert into core.agents (workspace_id, key, name, model, effort, skills, module) values ($1, $2, $3, $4, $5, $6, $7)
+      `insert into core.agents (workspace_id, key, name, model, effort, skills, module, description) values ($1, $2, $3, $4, $5, $6, $7, $8)
        on conflict (workspace_id, key) do update set model = excluded.model, effort = excluded.effort, skills = excluded.skills
        where core.agents.module = excluded.module
        returning id`,
-      [ws, key, a.name, a.model ?? "role:default", a.effort ?? null, a.skills ?? [], m.name],
+      [ws, key, a.name, a.model ?? "role:default", a.effort ?? null, [...new Set([...(a.skills ?? []), ...extraOf(key)])], m.name, a.description ?? ""],
     );
     const id = AgentId.parse(Row.parse(up.rows[0] ?? refuse(`agent ${key} belongs to another module`)).id);
-    const seeds: [keyof typeof AGENT_COLUMN, unknown][] = [
+    const seeds: [Extract<Subject, { kind: "agent" }>["field"], unknown][] = [
       ["name", a.name],
       ["models", a.models ?? {}],
       ["enabled", a.enabled ?? true],
       ["handbook", handbook],
       ["max_parallel", a.max_parallel ?? 1],
+      // Routing reads the description: the module's text, until the instance overrides it (a republish keeps the override).
+      ["title", a.title ?? ""],
+      ["description", a.description ?? ""],
     ];
     for (const [field, value] of seeds) await o.seed(tx, ws, { kind: "agent", agent: id, field }, value);
   }
@@ -163,8 +151,23 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
     if (to && !to.rows[0]) refuse(`agent ${key} reports to ${a.reports_to}, which no loaded module declares`);
     await tx.query("update core.agents set reports_to = $3 where workspace_id = $1 and key = $2", [ws, key, to ? Row.parse(to.rows[0]).id : null]);
   }
+  // The agents of the other loaded modules take (or lose) what this revision adds to them: their own list, then the additions.
+  for (const r of (await tx.query("select key, module, skills from core.agents where workspace_id = $1 and module is not null and module <> $2 and template is null", [ws, m.name])).rows) {
+    const declared = all.get(String(r.module))?.manifest.agents?.[String(r.key)];
+    if (!declared) continue;
+    const next = [...new Set([...(declared.skills ?? []), ...extraOf(String(r.key))])];
+    if (JSON.stringify(next) !== JSON.stringify(r.skills)) await tx.query("update core.agents set skills = $3 where workspace_id = $1 and key = $2", [ws, String(r.key), next]);
+  }
   // An agent this revision no longer declares stops; it keeps its key, so no other module takes its history.
-  await tx.query("update core.agents set enabled = false where workspace_id = $1 and module = $2 and not (key = any($3))", [ws, m.name, keys]);
+  await tx.query("update core.agents set enabled = false where workspace_id = $1 and module = $2 and not (key = any($3)) and template is null", [ws, m.name, keys]);
+  // `provides: [fleet_ops]`: the module's one agent is the fleet's settler (work/requester.ts); one module provides it.
+  const settles = man.provides?.includes("fleet_ops") === true;
+  if (settles && keys.length !== 1) refuse(`provides fleet_ops makes the module's one agent the settler: module ${m.name} declares ${keys.length} agents`);
+  if (settles) {
+    const other = await tx.query("select key, module from core.agents where workspace_id = $1 and settler and enabled and module is distinct from $2", [ws, m.name]);
+    if (other.rows[0]) refuse(`fleet_ops is already provided by ${other.rows[0].module ? `module ${String(other.rows[0].module)}` : `agent ${String(other.rows[0].key)}`}: turn it off first`);
+  }
+  await tx.query("update core.agents set settler = (key = any($3)) where workspace_id = $1 and module = $2", [ws, m.name, settles ? keys : []]);
 
   // (3) Prompts, (4) labels, (5) contributions.
   await tx.query("delete from core.module_prompts where workspace_id = $1 and module = $2", [ws, m.name]);
@@ -185,14 +188,12 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
   await seedGrants(c, o.seed, m);
   for (const [key, a] of agents) await checkSkillTools(c, key, a, skills);
   await writeRoutines(c, m, o);
+  await writeTicks(c, m, o);
   await refreshRecipes(c, m);
 }
 
 // ---- Routines ----
 
-// Cron day fields match the way the schedule parser writes them: a day of the month AND a weekday both.
-const nextSlot = (cron: string | null, tz: string | null, after: Date): Date =>
-  cron && tz ? (new Cron(cron, { timezone: tz, paused: true, domAndDow: true }).nextRun(after) ?? new Date(8.64e15)) : new Date(8.64e15);
 
 // A recipe's `needs` name connections or the modules that declare them (`name?` drops while absent): the connections a
 // slot waits on.
@@ -208,7 +209,7 @@ async function recipeNeeds({ admitted }: Load, man: Manifest): Promise<string[]>
   return out;
 }
 
-const Template = z.object({ title: z.string(), body: z.string(), tools: z.array(z.string()).optional(), model: z.string().optional(), settings: z.record(z.string(), z.unknown()).optional() });
+const Template = z.object({ title: z.string(), body: z.string(), tools: z.array(z.string()).optional(), model: z.string().optional(), settings: z.record(z.string(), z.unknown()).optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional() });
 
 // Each of the module's own settings a routine's description names, with its declared default (the scheduler reads the
 // saved value). A key the module does not declare is never filled in: a routine reads only its own module's settings.
@@ -223,11 +224,7 @@ function settingDefaults(man: Manifest, body: string): Record<string, unknown> |
 
 function zoneOf(tz: string | undefined, o: DeclOpts, at: string): string {
   const zone = tz === undefined || tz === "${settings.timezone}" ? o.timezone : tz;
-  try {
-    new Intl.DateTimeFormat("en-US", { timeZone: zone });
-  } catch {
-    refuse(`${at}: ${zone} is not a time zone; use an IANA name such as Asia/Dubai`);
-  }
+  if (!validZone(zone)) refuse(`${at}: ${zone} is not a time zone; use an IANA name such as Asia/Dubai`);
   return zone;
 }
 
@@ -301,10 +298,37 @@ async function narrowOpen(c: Load, schedule: string, tools: string[]) {
   );
 }
 
+/**
+ * A new install timezone for one module's routines and ticks that run in it (no zone of their own, or `${settings.timezone}`):
+ * each of their schedule rows takes the zone through `seed` (an owner-saved zone stays) and, when it moved, runs from now.
+ * Its ticks that name no zone take it too. Nothing else of the module is written.
+ */
+export async function rezoneRoutines(tx: Tx, ws: WorkspaceId, m: LoadedModule, o: DeclOpts): Promise<void> {
+  for (const [rkey, r] of Object.entries(m.manifest.routines ?? {})) {
+    const lines = r.schedules ?? [];
+    if (!lines.length || !lines.every((s) => s.timezone === undefined || s.timezone === "${settings.timezone}")) continue;
+    const key = `${m.name}.${rkey}`;
+    const { rows } = await tx.query("select id, tz from core.schedules where workspace_id = $1 and module = $2 and (key = $3 or starts_with(key, $3 || '#'))", [ws, m.name, key]);
+    for (const row of rows.map((x) => z.object({ id: z.string(), tz: z.string().nullable() }).parse(x))) {
+      if ((await o.seed(tx, ws, { kind: "schedule", schedule: row.id, field: "tz" }, o.timezone)) !== "written" || row.tz === o.timezone) continue;
+      const now = z.object({ cron: z.string().nullable(), tz: z.string().nullable() }).parse((await tx.query("select cron, tz from core.schedules where workspace_id = $1 and id = $2", [ws, row.id])).rows[0]);
+      await tx.query("update core.schedules set next_at = $3, last_slot = null where workspace_id = $1 and id = $2", [ws, row.id, nextSlot(now.cron, now.tz, o.now())]);
+    }
+  }
+  // The module's ticks that name no zone follow the install's too (a tick has no owner-saved zone).
+  for (const [tname, t] of Object.entries(m.manifest.ticks ?? {})) {
+    if (t.timezone !== undefined && t.timezone !== "${settings.timezone}") continue;
+    const row = (await tx.query("select cron, tz from core.module_ticks where workspace_id = $1 and module = $2 and name = $3", [ws, m.name, tname])).rows[0];
+    if (!row || row.tz === o.timezone) continue;
+    await tx.query("update core.module_ticks set tz = $4, next_at = $5 where workspace_id = $1 and module = $2 and name = $3", [ws, m.name, tname, o.timezone, nextSlot(String(row.cron), o.timezone, o.now())]);
+  }
+}
+
 async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
   const { tx, ws } = c;
   const man = m.manifest;
   const keys: string[] = [];
+  const events: string[] = [];
   const needs = await recipeNeeds(c, man);
   for (const [rkey, r] of Object.entries(man.routines ?? {})) {
     const at = `routine ${rkey}`;
@@ -316,28 +340,28 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
     const agentId = Row.parse(agent.rows[0]).id;
     const tools = await recipeTools(c, man, agentId);
     const settings = settingDefaults(man, r.description);
-    const template = Template.parse({ title: r.title, body: r.description, ...(tools ? { tools } : {}), ...(r.model ? { model: r.model } : {}), ...(settings ? { settings } : {}) });
+    const template = Template.parse({ title: r.title, body: r.description, ...(tools ? { tools } : {}), ...(r.model ? { model: r.model } : {}), ...(settings ? { settings } : {}), ...(r.concurrency ? { concurrency: r.concurrency } : {}) });
+    // A routine runs in the install's timezone or a named one, never both: a timezone change moves all its lines or none.
+    const inherited = (r.schedules ?? []).map((s) => s.timezone === undefined || s.timezone === "${settings.timezone}");
+    if (inherited.includes(true) && inherited.includes(false)) refuse(`${at}: its schedules mix the install's timezone with a named one; give a routine one zone`);
     const lines: { cron: string | null; tz: string | null }[] = [];
     for (const s of r.schedules ?? []) {
       const p = parseSchedule(s.schedule, "24h");
       if (isRefusal(p)) return refuse(`${at}: ${refusalText(p)}`);
       const tz = zoneOf(s.timezone, o, at);
       for (const cron of p.crons) {
-        try {
-          new Cron(cron, { timezone: tz, paused: true, domAndDow: true });
-        } catch (err) {
-          refuse(`${at}: the scheduler can't run ${cron}: ${err instanceof Error ? err.message : String(err)}`);
-        }
+        if (!validCron(cron)) refuse(`${at}: the scheduler can't run ${cron}`);
         lines.push({ cron, tz });
       }
     }
     if (new Set(lines.map((l) => l.tz)).size > 1) refuse(`${at}: its schedules name different time zones; give a routine one zone`);
-    // The routine's lines together keep the 15-minute floor, and never two at one instant.
-    const crons = lines.map((l) => l.cron).filter((x): x is string => x !== null);
-    const gap = crons.length > 1 ? minGapOf(crons) : null;
-    if (gap !== null && gap < 15) refuse(`${at}: its schedules together run ${gap === 0 ? "twice at one instant" : `${gap} minutes apart`}; a routine runs at most every 15 minutes`);
+    // Two lines firing at one instant would file the routine's task twice.
+    if (coincide(lines.map((l) => l.cron).filter((x): x is string => x !== null))) refuse(`${at}: two of its schedules fire at the same moment; a routine files one task per schedule, so give them times that don't overlap`);
     // A routine with no schedule line still has its row, for its one-off runs (and phase 4's event).
     if (!lines.length) lines.push({ cron: null, tz: null });
+    // An `event:` block is the routine's selector (a legacy one-kind string becomes a list); `history` starts it at the
+    // oldest retained event instead of the head.
+    const event = r.event ? routineEvent(r.event, at) : undefined;
     // A third-party module's routines start paused until its Library install resumes them.
     const paused = r.status === "paused" || m.tier === "third-party";
     for (const [i, line] of lines.entries()) {
@@ -358,6 +382,10 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
           first ? (r.after_connect ?? null) : null, first && r.after_setup === true, first && r.trial === true, r.model ?? null, paused],
       );
       const row = z.object({ id: z.string(), created: z.boolean(), cron: z.string().nullable(), tz: z.string().nullable() }).parse(up.rows[0] ?? refuse(`schedule ${key} belongs to another module`));
+      if (first && event) {
+        await syncRoutineSubscription(tx, ws, { routine: key, agent: AgentId.parse(agentId), filter: event.filter, schedule: row.id, ...(event.history ? { history: true } : {}) });
+        events.push(key);
+      }
       const moved = (await o.seed(tx, ws, { kind: "schedule", schedule: row.id, field: "cron" }, line.cron)) === "written" && row.cron !== line.cron;
       const rezoned = (await o.seed(tx, ws, { kind: "schedule", schedule: row.id, field: "tz" }, line.tz)) === "written" && row.tz !== line.tz;
       if (tools) await narrowOpen(c, row.id, tools);
@@ -371,6 +399,38 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
     }
   }
   await tx.query("delete from core.schedules where workspace_id = $1 and module = $2 and not (key = any($3))", [ws, m.name, keys]);
+  await retractRoutineSubscriptions(tx, ws, m.name, events);
+}
+
+/** The module's ticks: one schedule line each, run from now when a line or zone changes, missed slots never owed. */
+async function writeTicks(c: Load, m: LoadedModule, o: DeclOpts) {
+  const { tx, ws } = c;
+  const names: string[] = [];
+  for (const [tname, t] of Object.entries(m.manifest.ticks ?? {})) {
+    const at = `tick ${tname}`;
+    const p = parseSchedule(t.schedule, "24h");
+    if (isRefusal(p)) return refuse(`${at}: ${refusalText(p)}`);
+    if (p.crons.length !== 1) refuse(`${at}: a tick has one schedule line`);
+    const cron = p.crons[0] ?? refuse(`${at}: a tick has one schedule line`);
+    if (!validCron(cron)) refuse(`${at}: the scheduler can't run ${cron}`);
+    const tz = zoneOf(t.timezone, o, at);
+    names.push(tname);
+    await tx.query(
+      `insert into core.module_ticks (workspace_id, module, name, cron, tz, next_at) values ($1, $2, $3, $4, $5, $6)
+       on conflict (workspace_id, module, name) do update set cron = excluded.cron, tz = excluded.tz,
+         next_at = case when core.module_ticks.cron = excluded.cron and core.module_ticks.tz = excluded.tz then core.module_ticks.next_at else excluded.next_at end`,
+      [ws, m.name, tname, cron, tz, nextSlot(cron, tz, o.now())],
+    );
+  }
+  await tx.query("delete from core.module_ticks where workspace_id = $1 and module = $2 and not (name = any($3))", [ws, m.name, names]);
+}
+
+function routineEvent(raw: Record<string, unknown>, at: string): { filter: Selector; history: boolean } {
+  const { history, ...rest } = raw;
+  const parsed = Selector.safeParse(typeof rest.kind === "string" ? { ...rest, kind: [rest.kind] } : rest);
+  if (!parsed.success) return refuse(`${at}: its event selector ${parsed.error.issues.map((i) => `${i.path.join(".") || "event"}: ${i.message}`).join("; ")}`);
+  if (history !== undefined && typeof history !== "boolean") return refuse(`${at}: event history is true or false`);
+  return { filter: parsed.data, history: history === true };
 }
 
 // ---- Points ----
@@ -473,7 +533,7 @@ function expand(connection: string, g: "read" | "write" | string[], tools: ToolR
   return tools.filter((t) => (t.access === "read" && !t.named) || (g === "write" && t.access === "write")).map((t) => t.tool);
 }
 
-const AgentRow = z.object({ id: AgentId, key: z.string(), name: z.string(), module: z.string(), model: z.string(), effort: z.string().nullable(), enabled: z.boolean(), settler: z.boolean(), max_parallel: z.number() });
+const AgentRow = z.object({ id: AgentId, key: z.string(), name: z.string(), module: z.string(), model: z.string(), effort: z.string().nullable(), enabled: z.boolean(), settler: z.boolean(), max_parallel: z.number(), template: z.string().nullable() });
 
 /**
  * The tools (`<connection>.<tool>`) an agent may hold. A third-party module's agent keeps writes only on its own
@@ -497,9 +557,21 @@ export async function ceilingOf(tx: Tx, ws: WorkspaceId, agent: AgentId, tools: 
  * through the same seed, so an owner's saved grant stays. `publishing`: the module whose revision this is; its own
  * agents' unresolvable grants refuse it, others' are left out until their connection loads.
  */
+/** The agent keys a list setting names (`{ <field>: key }` entries or bare keys), as the install holds it, else the setting's default. */
+async function listedAgents(tx: Tx, ws: WorkspaceId, owner: LoadedModule, l: { setting: string; field: string }): Promise<Set<string>> {
+  const row = (await tx.query("select value from core.settings where workspace_id = $1 and key = $2", [ws, l.setting])).rows[0];
+  const value: unknown = row ? row.value : owner.manifest.settings?.[l.setting]?.default;
+  const keys = (Array.isArray(value) ? value : []).flatMap((e): string[] => {
+    if (typeof e === "string") return [e];
+    const k = z.object({ [l.field]: z.string() }).safeParse(e);
+    return k.success ? [k.data[l.field] ?? ""] : [];
+  });
+  return new Set(keys);
+}
+
 export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule) {
   const { tx, ws, admitted } = l;
-  const rows = (await tx.query("select id, key, name, module, model, effort, enabled, settler, max_parallel from core.agents where workspace_id = $1 and module is not null order by key", [ws])).rows.map((r) => AgentRow.parse(r));
+  const rows = (await tx.query("select id, key, name, module, model, effort, enabled, settler, max_parallel, template from core.agents where workspace_id = $1 and module is not null order by key", [ws])).rows.map((r) => AgentRow.parse(r));
   const toolCache = new Map<string, ToolRow[] | undefined>();
   const tools = async (c: string) => {
     if (!toolCache.has(c)) toolCache.set(c, await toolsOn(l, c));
@@ -508,6 +580,8 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
   const desired = new Map<string, string[]>();
   const modules = [...admitted.keys()].sort();
   for (const a of rows) {
+    // A team member holds what its template holds now (syncTeams), not what a declaration names.
+    if (a.template) continue;
     const decl = admitted.get(a.module)?.manifest.agents?.[a.key];
     if (!decl) continue;
     const mine = publishing?.name === a.module;
@@ -522,6 +596,8 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
       let list: string[];
       try {
         list = expand(c, g, have);
+        // The grant editor's own limit, so Reset and Undo can always restore the seeded list.
+        if (list.length > 500) throw new Refused(`${c} grants ${list.length} tools; a grant holds at most 500`);
       } catch (err) {
         if (mine) throw new Refused(`agent ${a.key}: ${err instanceof Error ? err.message : String(err)}`);
         continue;
@@ -531,6 +607,7 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
     const view = { tools: new Set([...held].flatMap(([c, ts]) => [...ts].map((t) => `${c}.${t}`))), modules, fields: { profile: "crew", ...a } };
     for (const owner of admitted.values()) {
       for (const g of owner.manifest.default_grants ?? []) {
+        if (g.listed && !(await listedAgents(tx, ws, owner, g.listed)).has(a.key)) continue;
         if (!applies({ ...(g.when ? { when: g.when } : {}), ...(g.unless ? { unless: g.unless } : {}) }, view)) continue;
         for (const t of g.tools) {
           const [c = "", tool = ""] = t.split(/\.(.*)/s);
@@ -552,9 +629,10 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
   );
   const before = new Map(seeded.map((s) => [`${s.agent_id}\0${s.connection}`, s.tools]));
   for (const [k, list] of desired) {
-    if (JSON.stringify(before.get(k)) === JSON.stringify(list)) continue;
+    // Seeded every load, so a default recorded before settings kept defaults is recorded now (seeding never bumps a revision).
     const [agent = "", connection = ""] = k.split("\0");
     await seed(tx, ws, { kind: "grant", agent: AgentId.parse(agent), connection }, list);
+    if (JSON.stringify(before.get(k)) === JSON.stringify(list)) continue;
     await tx.query("insert into core.grant_seeds (workspace_id, agent_id, connection, tools) values ($1, $2, $3, $4) on conflict (workspace_id, agent_id, connection) do update set tools = excluded.tools", [ws, agent, connection, list]);
   }
   for (const s of seeded) {
@@ -570,28 +648,118 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
     const above = held.filter((t) => !allowed.has(t));
     if (above.length) await tx.query("delete from core.grants where workspace_id = $1 and agent_id = $2 and connection || '.' || tool = any($3)", [ws, a.id, above]);
   }
+  // Team members (the `teams` setting) copy their templates as every grant pass leaves them.
+  await syncTeams(tx, ws, seed);
 }
 
 // A skill names the tools its steps call (`tools:` in its frontmatter): an agent listing it must reach each one.
-async function checkSkillTools({ tx, ws }: Load, key: string, a: AgentDecl, skills: SkillIndex) {
+// A tool of an optional connection (`name?`) whose provider is in this load but not published yet is checked no sooner than
+// that provider could record it, so the order modules publish in (a hard cycle can force it) never refuses the agent.
+async function checkSkillTools({ tx, ws, all, admitted }: Load, key: string, a: AgentDecl, skills: SkillIndex) {
   if (!a.skills?.length) return;
   const { rows } = await tx.query("select g.connection || '.' || g.tool as t from core.grants g join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id where g.workspace_id = $1 and a.key = $2", [ws, key]);
   const reach = new Set(rows.map((r) => String(r.t)));
+  const awaited = (conn: string) =>
+    Object.hasOwn(a.connections ?? {}, `${conn}?`) && [...all.values()].some((x) => !admitted.has(x.name) && x.manifest.connections !== undefined && Object.hasOwn(x.manifest.connections, conn));
   for (const id of a.skills) {
     const file = skills.get(id)?.file;
     if (!file) continue;
     for (const t of skillTools(id, file)) {
-      if (t.startsWith("core.") || reach.has(t)) continue;
+      if (t.startsWith("core.") || reach.has(t) || awaited(t.split(".")[0] ?? "")) continue;
       refuse(`agent ${key} lists skill ${id}, which calls ${t}: grant ${key} that tool under connections, or drop the skill`);
     }
   }
 }
 
-/** Retracts what a refused or removed module declared: its routines, prompts, labels and contributions; its agents stop. */
+/** Retracts what a refused or removed module declared: its routines, ticks, prompts, labels and contributions; its agents stop. */
 export async function retractDeclarations(tx: Tx, ws: WorkspaceId, module: string) {
   await tx.query("delete from core.schedules where workspace_id = $1 and module = $2", [ws, module]);
+  await tx.query("delete from core.module_ticks where workspace_id = $1 and module = $2", [ws, module]);
   await tx.query("delete from core.module_prompts where workspace_id = $1 and module = $2", [ws, module]);
   await tx.query("delete from core.module_labels where workspace_id = $1 and module = $2", [ws, module]);
   await tx.query("delete from core.module_contributions where workspace_id = $1 and contributor = $2", [ws, module]);
   await tx.query("update core.agents set enabled = false where workspace_id = $1 and module = $2", [ws, module]);
+}
+
+// ---- Teams
+
+// A team's members (the `teams` setting) as agents: each a copy of the template agent with the team's defaults, then its
+// own fields, over it. Written when the template's module publishes and when the setting changes, through the loader's
+// seed, so a field the owner saved on a member stays.
+
+const TeamTemplate = z.object({
+  id: AgentId,
+  key: z.string(),
+  module: z.string(),
+  model: z.string(),
+  effort: z.string().nullable(),
+  skills: z.array(z.string()),
+  description: z.string(),
+  title: z.string(),
+  handbook: z.string(),
+  models: z.unknown(),
+  max_parallel: z.coerce.number(),
+  enabled: z.boolean(),
+  reports_to: AgentId.nullable(),
+});
+
+/** Writes every team's members; a member no longer listed stops. */
+export async function syncTeams(tx: Tx, ws: WorkspaceId, seed: Seed): Promise<void> {
+  const teams = await readTeams(tx, ws);
+  const listed = new Map<string, string[]>();
+  for (const team of Object.values(teams)) {
+    const [mod = "", key = ""] = team.template.split(".");
+    const got = (await tx.query("select id, key, module, model, effort, skills, description, title, handbook, models, max_parallel, enabled, reports_to from core.agents where workspace_id = $1 and key = $2 and module = $3 and template is null", [ws, key, mod])).rows[0];
+    // The template's module isn't loaded: its members wait for its publish.
+    if (!got) continue;
+    const tpl = TeamTemplate.parse(got);
+    listed.set(`${mod}.${key}`, Object.keys(team.members));
+    const grants = (await tx.query("select connection, array_agg(tool order by tool) as tools from core.grants where workspace_id = $1 and agent_id = $2 group by connection", [ws, tpl.id])).rows.map((r) =>
+      z.object({ connection: z.string(), tools: z.array(z.string()) }).parse(r),
+    );
+    for (const [k, m] of Object.entries(team.members)) {
+      // A null field is one left out: it inherits like an absent one.
+      const set = (o: object | null | undefined) => Object.fromEntries(Object.entries(o ?? {}).filter(([, v]) => v !== null && v !== undefined));
+      const own: TeamMember = { ...set(team.defaults), ...set(m) };
+      // A member key an earlier import left as a plain, disabled agent is adopted; an agent in use, or another module's, never.
+      const up = await tx.query(
+        `insert into core.agents (workspace_id, key, name, model, effort, skills, module, description, template) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         on conflict (workspace_id, key) do update set model = excluded.model, effort = excluded.effort, skills = excluded.skills,
+           module = excluded.module, template = excluded.template
+         where (core.agents.module = excluded.module and core.agents.template = excluded.template) or (core.agents.module is null and core.agents.template is null and not core.agents.enabled)
+         returning id`,
+        [ws, k, own.name ?? k, tpl.model, tpl.effort, tpl.skills, tpl.module, tpl.description, tpl.key],
+      );
+      const row = up.rows[0];
+      if (!row) continue;
+      const id = AgentId.parse(row.id);
+      const handbook = [tpl.handbook, own.handbook?.trim()].filter(Boolean).join("\n\n");
+      // A member's own model or effort (as legacy's teams took them) is its OpenRouter pick over the template's.
+      const models = AgentModels.parse(tpl.models ?? {});
+      const or = models.openrouter;
+      // Only a concrete model: an effort alone over a role default (`role:…`) leaves the template's picks as they are.
+      const base = own.model ?? or?.model ?? (tpl.model.startsWith("role:") ? undefined : tpl.model);
+      const picks =
+        (own.model || own.reasoning_effort) && base
+          ? { ...models, openrouter: { model: base.replace(/^openrouter\//, ""), effort: own.reasoning_effort ?? or?.effort ?? tpl.effort ?? "high" } }
+          : models;
+      for (const [field, value] of [["name", own.name ?? k], ["models", picks], ["enabled", tpl.enabled], ["handbook", handbook], ["max_parallel", own.max_parallel ?? tpl.max_parallel], ["title", own.title?.trim() ?? tpl.title], ["description", own.description?.trim() ?? tpl.description]] as const)
+        await seed(tx, ws, { kind: "agent", agent: id, field }, value);
+      await tx.query("update core.agents set reports_to = $3 where workspace_id = $1 and id = $2", [ws, id, tpl.reports_to]);
+      for (const g of grants) await seed(tx, ws, { kind: "grant", agent: id, connection: g.connection }, g.tools);
+      // Nothing beyond its template's connections: an adopted agent's own grants go.
+      const held = (await tx.query("select distinct connection from core.grants where workspace_id = $1 and agent_id = $2", [ws, id])).rows.map((r) => String(r.connection));
+      for (const c of held.filter((x) => !grants.some((g) => g.connection === x))) await seed(tx, ws, { kind: "grant", agent: id, connection: c }, []);
+      // Whatever was saved on it before, a member holds no more than its template: an adopted agent's other grants go now.
+      await tx.query("delete from core.grants g where g.workspace_id = $1 and g.agent_id = $2 and not exists (select 1 from core.grants t where t.workspace_id = $1 and t.agent_id = $3 and t.connection = g.connection and t.tool = g.tool)", [ws, id, tpl.id]);
+    }
+  }
+  // A member of a team that no longer lists it, or of a team that is gone, stops (it keeps its key and history).
+  const { rows } = await tx.query("select id, key, module, template from core.agents where workspace_id = $1 and template is not null and enabled", [ws]);
+  for (const r of rows.map((x) => z.object({ id: AgentId, key: z.string(), module: z.string(), template: z.string() }).parse(x))) {
+    if (listed.get(`${r.module}.${r.template}`)?.includes(r.key)) continue;
+    // Off whatever was saved on it: a member gone from its team takes no more work, as legacy retired it.
+    await seed(tx, ws, { kind: "agent", agent: r.id, field: "enabled" }, false);
+    await tx.query("update core.agents set enabled = false where workspace_id = $1 and id = $2", [ws, r.id]);
+  }
 }

@@ -47,7 +47,8 @@ The Fleet page (Fleet sidebar, a module view the `ship` connection serves as `ui
   `generated.ci: <workflow file>` a workflow in the repo's own CI (e.g. `schema-generate.yml`) regenerates them: the box takes their
   base side and runs nothing, and ship merges a head its repair made that way only once that workflow's newest run on it succeeded,
   holding the PR after 30 minutes without it, including when the workflow never ran on that head) and returns the files, which github commits
-  as the App. A leftover conflict or a failed generator wakes the
+  as the App. A repair whose record stays unfinished, or a filing that never returns one, holds the PR for a person after five
+  minutes instead of waiting indefinitely. A leftover conflict or a failed generator wakes the
   Engineer once per head. A stacked PR waits on the PR it stands on, then github's `retarget` moves it to the default branch.
 - **Fixes.** The task is woken for red required checks (a failure that is red on the base too is a wait), unanswered review
   findings and members' unanswered review comments (never those of the repo's `ignore_authors`, its automation accounts), one wake at a time in the same session. A model fix touching a `protected`
@@ -65,8 +66,8 @@ The Fleet page (Fleet sidebar, a module view the `ship` connection serves as `ui
   tip is the head of a closed or merged PR from it. The delete is bound to that tip (a compare-and-swap) after the open PRs are read
   again under the branch lock, so a push or a new PR in between keeps it. GitHub keeps the PR's head (`refs/pull/<n>/head`, "Restore
   branch"), so nothing is lost. Ship's close of an abandoned PR deletes nothing itself.
-- **Report.** One comment per PR (marker `<!-- aidenhq-ship -->`), edited in place, written by code in fixed sentences: posted
-  whenever its status changes (waits included), so a quiet PR is never read as stuck; a PR the fleet opened for a task gets
+- **Report.** A status comment per change (marker `<!-- aidenhq-ship:<n> -->`), never edited, written by code in fixed sentences: a new
+  comment whenever the status changes (waits included), nothing while it is the same as the last one posted, so a quiet PR is never read as stuck; a PR the fleet opened for a task gets
   one only when a person must act.
 - **Hold.** Past a cap, or on a step the settings exclude, the PR goes on hold with the reason; a member's PR gets its author
   assigned. A new head clears a stalled hold.
