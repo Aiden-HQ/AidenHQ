@@ -81,8 +81,8 @@ export async function sourceWorld(o: {
       loaded: [{ module: o.module, connection: o.connection, decl: impl.decl }],
       calls,
       vault,
-      needs: { bulkIngest: async () => o.bulk ?? false, enabled: async () => ({ features: o.features ?? ["intake", "apps-platform"], appSources: [] }) },
     },
+    sourceNeeds: { bulkIngest: async () => o.bulk ?? false, enabled: async () => ({ features: o.features ?? ["intake", "apps-platform"], appSources: [] }) },
   });
   ref.w = w;
   w.clock.offsetMs = o.at.getTime() - Date.now();
