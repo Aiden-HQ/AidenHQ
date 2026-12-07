@@ -7,7 +7,7 @@ import { label, readConfig, tierOf, type Combo, type TierCfg, type Entry, type M
 import { capped } from "./rubric.ts";
 import { readSetting } from "./settings.ts";
 import { isCall, statusCall, type CallEffect } from "./status.ts";
-import { pushRounds, runId, type Tx } from "./state.ts";
+import { reservedRounds, runId, type Tx } from "./state.ts";
 
 const AGENT = "reviewer-manager";
 const OPENS = new Set(["pull_request.opened", "pull_request.ready_for_review", "pull_request.reopened"]);
@@ -67,7 +67,8 @@ async function owed(tx: Tx, cfg: TierCfg, p: Pr, moment: Moment): Promise<{ comb
   const opening = never.map((combo) => ({ combo, moment: "open" as const }));
   if (moment === "open") return opening;
   // A push gets its round only while the tier has one left; the opening review a PR never had is queued regardless.
-  const rounds = await pushRounds(tx, p);
+  // A round is reserved when its review is queued, so two pushes before the first settles never exceed push_rounds.
+  const rounds = await reservedRounds(tx, p);
   // A head already reviewed (any moment) is never reviewed again as a push.
   const seen = (await tx.query("select 1 from runs where repo = $1 and number = $2 and head = $3 and kind <> 'oneoff' limit 1", [p.repo, p.number, p.head])).rowCount > 0;
   const push = !seen && !capped(cfg, rounds) ? cfg.on_push.map((combo) => ({ combo, moment: "push" as const })) : [];

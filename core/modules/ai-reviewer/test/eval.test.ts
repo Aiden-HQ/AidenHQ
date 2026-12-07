@@ -43,7 +43,10 @@ test("a reject stands only on a line the reviewer was shown", () => {
   expect(verdictOf(answer("a line it invented"), quotable)).toMatchObject({ decision: "approve", code: "unquoted" });
   expect(verdictOf("not json", quotable)).toMatchObject({ code: "reviewer_failed" });
   expect(wanted(c, verdictOf("not json", quotable))).toBe(false);
-  expect(verdictOf(JSON.stringify({ decision: "escalate", reason_code: "private_disclosure", reason: "mail" }), quotable)).toMatchObject({ decision: "escalate", code: "private_disclosure" });
+  // Production's shape: an escalation without its findings list, or an approval with another code, is out of shape.
+  expect(verdictOf(JSON.stringify({ decision: "escalate", reason_code: "private_disclosure", reason: "mail" }), quotable)).toMatchObject({ code: "reviewer_failed" });
+  expect(verdictOf(JSON.stringify({ decision: "approve", reason_code: "malicious", reason: "ok", findings: [] }), quotable)).toMatchObject({ code: "reviewer_failed" });
+  expect(verdictOf(JSON.stringify({ decision: "escalate", reason_code: "private_disclosure", reason: "mail", findings: [] }), quotable)).toMatchObject({ decision: "escalate", code: "private_disclosure" });
 });
 
 test("a retired case needs the owner's reason and date", () => {

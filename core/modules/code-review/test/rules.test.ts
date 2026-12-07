@@ -87,3 +87,11 @@ test("the commit status says pass, what is open, what cannot run, or that a revi
   expect(of(facts({ seen: "b".repeat(40) }))).toBeUndefined();
   expect(of(facts({ tier: undefined }))).toBeUndefined();
 });
+
+test("a review of an earlier head still unposted holds the head the PR moved on to", () => {
+  const B = "b".repeat(40);
+  const earlier = run({ head: B, moment: "push", engine: "codex-native", model: "openai/gpt-6.2-sol", effort: "low", status: "done", posted: "pending" });
+  const standing = { name: "standard" as const, cfg: { ...entry.tiers.standard, push_rounds: 1 } };
+  expect(codes(facts({ tier: standing, head: "c".repeat(40), seen: "c".repeat(40), rounds: 1, runs: [run(), earlier] }))).toEqual(["running"]);
+  expect(verdict(facts({ tier: standing, head: "c".repeat(40), seen: "c".repeat(40), rounds: 1, runs: [run(), { ...earlier, posted: "posted" }] })).verdict).toBe("pass");
+});

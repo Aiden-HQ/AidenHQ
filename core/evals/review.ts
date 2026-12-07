@@ -19,7 +19,8 @@ export function rates(findings: Scored[]): Rates {
 
 export function verdict(today: Rates, now: Rates): { pass: boolean; reasons: string[] } {
   const reasons: string[] = [];
-  if (now.recall < today.recall - RECALL_SLACK) reasons.push(`recall of fixed findings fell from ${pct(today.recall)} to ${pct(now.recall)} (at most ${RECALL_SLACK * 100} points allowed)`);
+  // Rounded to the pixel of a percent, so an exact 5-point drop never fails on floating-point noise.
+  if (Math.round((now.recall - today.recall) * 1e6) < -RECALL_SLACK * 1e6) reasons.push(`recall of fixed findings fell from ${pct(today.recall)} to ${pct(now.recall)} (at most ${RECALL_SLACK * 100} points allowed)`);
   if (now.falsePositive > today.falsePositive) reasons.push(`false positives rose from ${pct(today.falsePositive)} to ${pct(now.falsePositive)}`);
   return { pass: reasons.length === 0, reasons };
 }

@@ -36,6 +36,12 @@ export async function pushRounds(tx: Tx, p: Ref): Promise<number> {
   return num(rows[0]?.n);
 }
 
+/** The pushed heads of a PR with an automatic push review queued, running or finished: the rounds spent or in flight. */
+export async function reservedRounds(tx: Tx, p: Ref): Promise<number> {
+  const { rows } = await tx.query("select count(distinct head)::int as n from runs where repo = $1 and number = $2 and kind = 'auto' and moment = 'push' and status <> 'skipped'", [p.repo, p.number]);
+  return num(rows[0]?.n);
+}
+
 /** The facts the rubric judges a PR head by. `entry` is the repo's config (undefined: not watched). */
 export async function factsFor(tx: Tx, entry: Entry | undefined, p: Ref, head: string): Promise<Facts> {
   if (!entry) return { watched: false, head, rounds: 0, runs: [], open: [] };

@@ -69,6 +69,10 @@ test("a PR is reviewed once per round and a push round is capped", async () => {
   expect(await deliver(h, event("pull_request.synchronize", C))).toEqual([]);
   // The opening and push reviews stand for the head the PR moved on to: it passes with no review of its own.
   expect((await gate(h, C)).ok).toMatchObject({ verdict: "pass" });
+  // A later push is past the cap too: the one round was reserved when it was queued.
+  const D = "d".repeat(40);
+  expect(await deliver(h, event("pull_request.synchronize", D))).toEqual([]);
+
   expect(await rows(h, `select moment, count(*)::int as n from ${T}.runs group by moment order by moment`)).toEqual([{ moment: "open", n: 1 }, { moment: "push", n: 1 }]);
 });
 
