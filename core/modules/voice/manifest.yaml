@@ -14,7 +14,7 @@ connections:
 # the release. Reached only by this module's worker; the model downloads once into its volume.
 services:
   whisper:
-    image: ghcr.io/aiden-hq/voice-whisper@sha256:f5b33b5c52f7d4db102560d12ec07773e4b32bd7425090ebc66fc24b94c67bad
+    image: ghcr.io/aiden-hq/voice-whisper@sha256:e253970e72f9c5c270fb88163c1b48b4eb7de971d50737dfe05f28642692bd85
     port: 9000
     env:
       HOME: /data/whisper # the model download and matplotlib caches need a writable home

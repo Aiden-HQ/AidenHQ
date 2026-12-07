@@ -20,6 +20,7 @@ import { eventsTail, routingTail } from "./events.ts";
 import { importRuns } from "./runs.ts";
 import { importVault } from "./vault.ts";
 import { importCredentials } from "./credentials.ts";
+import { importSelfHosted } from "./self-hosted.ts";
 import { importApps } from "./apps.ts";
 
 // The import steps, in order within each stage: identity and agents before the tasks that name them, history before
@@ -58,6 +59,8 @@ const STEPS: ImportStep[] = [
   // The chosen organisation first: its shared clients go into the vault, then the credentials carry the owner's own over them.
   { name: "organisation", stage: "tail", run: organisationTail },
   { name: "credentials", stage: "tail", run: importCredentials },
+  // Legacy's self-hosted Primer: the connection points at the release's own Primer, signed in with the token its server seeds.
+  { name: "self-hosted", stage: "tail", run: importSelfHosted },
   // After `modules`: the apps platform's import has put each app's own Access-list default in first.
   { name: "apps", stage: "tail", run: importApps },
   { name: "obligations", stage: "tail", run: importObligations },
