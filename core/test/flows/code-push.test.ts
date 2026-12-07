@@ -461,7 +461,8 @@ test("the proposal credential check: literals refused, references and the module
   expect(kit("settings:\n  hub:\n    default:\n      password: 1234567890123456\n")).toContain("credential");
   expect(kit("# token: Hunter2Hunter2Hunter2\n")).toContain("credential");
   expect(kit("settings:\n  hub:\n    default:\n      password: |\n        Hunter2Hunter2Hunter2\n")).toContain("credential");
-  expect(kit("secrets:\n  service_api_token:\n    title: Service key\n")).not.toContain("credential");
+  expect(kit("secrets:\n  service_api_token:\n    header: authorization\n    hosts: [api.example.com]\n")).toBe("");
+  expect(kit("settings:\n  hub:\n    default:\n      token_usage: Show the monthly usage\n")).not.toContain("credential");
   expect(kit(`connections:\n  c:\n    transport:\n      auth:\n        secret: "telegram_notify_bot_token"\n        oauth:\n          endpoints:\n            token: "https://oauth2.googleapis.com/token"\n`)).not.toContain("credential");
   expect(kit("connections:\n  c:\n    transport:\n      auth:\n        oauth:\n          endpoints:\n            token: https://u:Hunter2Hunter2Hunter2@h.io/t\n")).toContain("credential");
   for (const f of new Bun.Glob("modules/*/**/*.{ts,yaml,md,json}").scanSync({ cwd: join(import.meta.dir, "../.."), onlyFiles: true })) {

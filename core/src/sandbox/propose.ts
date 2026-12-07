@@ -51,7 +51,8 @@ function walkManifest(v: unknown, path: string[] = [], out = { declared: new Set
       const text = String(x);
       const named = NAMES_AT.some((p) => at(here, p)) ? SECRET_NAME.test(text) : at(here, ENDPOINT_AT) && ENDPOINT.test(text);
       if (named) out.declared.add(text);
-      else if (literalCredential(k, text)) out.literal = true;
+      // One word, as an unquoted assignment's value is: prose under a credential name holds no credential.
+      else if (!/\s/.test(text.trim()) && literalCredential(k, text.trim())) out.literal = true;
     } else walkManifest(x, here, out);
   }
   return out;
