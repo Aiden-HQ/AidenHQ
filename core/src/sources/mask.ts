@@ -96,6 +96,10 @@ function jwtIn(text: string): boolean {
   return false;
 }
 
+/** Whether `value`, parsed from under the key `name`, is a literal credential: a credential name, and 16 characters or more
+ *  that are no placeholder or property read (ASSIGNMENT's rule, for a parsed document's fields). */
+export const literalCredential = (name: string, value: string) => new RegExp(CREDENTIAL_WORD.source, "i").test(name) && value.length >= 16 && !isReference(value);
+
 /** Whether text holds a literal credential (legacy's gate on proposed code): a known key shape, a bearer or basic value, or
  *  an assignment to a credential name whose value is not a reference. `declared` are the names a module manifest's
  *  reference fields hold (`secret: slack_bot_token`, an OAuth endpoint): one assigned, or as a key (`secrets:` then

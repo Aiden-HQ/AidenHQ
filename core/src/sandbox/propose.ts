@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { parseManifest } from "@aidenhq/core-sdk";
-import { secretIn } from "../sources/index.ts";
+import { literalCredential, secretIn } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
 import type { CodeHost } from "./codehost.ts";
 import type { GitCache } from "./git.ts";
@@ -38,16 +38,21 @@ const SECRET_NAME = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/;
 const ENDPOINT = /^https:\/\/[^\s@?#]+$/;
 const at = (path: string[], pattern: string[]) => path.length === pattern.length && pattern.every((seg, i) => seg === "*" || seg === path[i]);
 
-// The names a parsed manifest's reference fields hold, each in its field's grammar. Every path is walked (an alias can
-// put one node in several places), within a node budget.
-function declaredNames(v: unknown, path: string[] = [], out = { names: new Set<string>(), left: 50_000 }): { names: Set<string>; left: number } {
+// One walk of a parsed manifest, along every path (an alias can put one node in several places) within a node budget:
+// the names its reference fields hold, each in its field's grammar, and its `secrets:` keys (`declared`); and whether a
+// credential-named field elsewhere holds a literal (`literal`: a block scalar the text scan reads past).
+function walkManifest(v: unknown, path: string[] = [], out = { declared: new Set<string>(), literal: false, left: 50_000 }): typeof out {
   if (!v || typeof v !== "object") return out;
   for (const [k, x] of Object.entries(v)) {
     if (--out.left < 0) return out;
     const here = [...path, Array.isArray(v) ? "*" : k];
-    if (typeof x === "string") {
-      if (NAMES_AT.some((p) => at(here, p)) ? SECRET_NAME.test(x) : at(here, ENDPOINT_AT) && ENDPOINT.test(x)) out.names.add(x);
-    } else declaredNames(x, here, out);
+    if (here.length === 2 && here[0] === "secrets") out.declared.add(k);
+    if (typeof x === "string" || typeof x === "number") {
+      const text = String(x);
+      const named = NAMES_AT.some((p) => at(here, p)) ? SECRET_NAME.test(text) : at(here, ENDPOINT_AT) && ENDPOINT.test(text);
+      if (named) out.declared.add(text);
+      else if (literalCredential(k, text)) out.literal = true;
+    } else walkManifest(x, here, out);
   }
   return out;
 }
@@ -82,8 +87,9 @@ export function proposalRefusal(p: z.infer<typeof ProposeArgs>): Refusal | undef
     // Its message can quote the manifest.
     return refuse("bad_proposal", secretIn(yaml) ? "manifest.yaml: not YAML" : `manifest.yaml: not YAML (${e instanceof Error ? e.message.slice(0, 200) : String(e)})`);
   }
-  const { names: declared, left } = declaredNames(raw);
+  const { declared, literal, left } = walkManifest(raw);
   if (left < 0) return refuse("bad_proposal", "manifest.yaml: too many nodes (aliases included)");
+  if (literal) return refuse("bad_proposal", "manifest.yaml: holds what looks like a credential. Keep secrets out of code: the module declares a secret by name and the owner sets its value on the board");
   for (const rel of paths) if (secretIn(p.files[rel] ?? "", rel === MANIFEST ? { declared } : {})) return refuse("bad_proposal", `${rel}: holds what looks like a credential. Keep secrets out of code: the module declares a secret by name and the owner sets its value on the board`);
   // A module the core loads: its protocol 2 manifest, named as its folder.
   const m = parseManifest(raw, "local");
