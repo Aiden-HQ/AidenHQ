@@ -176,7 +176,7 @@ const unwired = (what: string) => refuse("not_wired", `${what} is not available 
 const cursorIn = { cursor: z.string().regex(/^\d{1,9}$/).optional().describe("next_cursor from the previous call"), limit: z.number().int().min(1).max(100).default(25) };
 const TaskRefIn = z.string().regex(/^(?:T-\d{1,12}|[0-9a-f-]{36})$/i).describe("A task id or identifier, like T-12");
 const Day = z.iso.date();
-const Recurring = z.object({ cron: z.string().min(1).max(100), tz: z.string().min(1).max(60) }).describe("A cron line (no more often than every 15 minutes) and its IANA timezone");
+const Recurring = z.object({ cron: z.string().min(1).max(100), tz: z.string().min(1).max(60) }).describe("A cron line and its IANA timezone");
 // A reply's budget (R:design.small-replies): each long text's preview, a list's or thread's share, and one part read in full.
 const PREVIEW_CHARS = 1500;
 const THREAD_CHARS = 5000;

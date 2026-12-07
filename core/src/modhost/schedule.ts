@@ -1,17 +1,13 @@
 // Schedules: the plain-English parser for a routine's `schedules` (the module loader turns them into cron rows with it).
-// English or a five-field cron in, cron lines plus the schedule in words out; the time zone stays outside it. Next runs and
-// gaps come from croner, with the scheduler's rule: a day of the month and a weekday must both match (the first Monday is
+// English or a five-field cron in, cron lines plus the schedule in words out; the time zone stays outside it. Next runs come from
+// croner, with the scheduler's rule: a day of the month and a weekday must both match (the first Monday is
 // days 1-7 on a Monday). Ported from kernel/sdk/src/schedule.ts, whose legacy copy stays until phase 9.
 //
 // The grammar has no "last day" and no every-other-week: those are refused with the reason, with two examples that work.
 
 import { Cron } from "croner";
 
-export const MIN_GAP_MINUTES = 15;
-/** The time of day a day-only schedule ("every Monday") runs at when the owner names none, in minutes: 07:00. */
-export const DEFAULT_TIME = 7 * 60;
-
-export type Parsed = { crons: string[]; words: string; minGapMinutes: number };
+export type Parsed = { crons: string[]; words: string };
 export type Refusal = { error: string; examples: [string, string] };
 type ClockFormat = "12h" | "24h";
 
@@ -126,41 +122,13 @@ const validCron = (cron: string) => {
   return f.length === 5 && f.every((x, i) => validField(x, i));
 };
 
-// Gaps are read in UTC from a fixed leap-year start, so they don't depend on today, over each line's next runs: thousands
-// reach month ends and midnights, where an irregular pattern bunches up. Between two lines, the rarer one's runs (its
-// sample reaches further) are each checked against the other's nearest runs, so a frequent line meets a yearly one.
+// A fixed leap-year start, so "never fires" (a date no month has) doesn't depend on today.
 const SCAN_FROM = new Date("2028-01-01T00:00:00Z");
-const SCAN_RUNS = 3000;
-const DAY_MS = 86_400_000;
 const cronOf = (cron: string) => new Cron(cron, { timezone: "UTC", domAndDow: true, paused: true });
 
-/** The smallest gap, in minutes, between upcoming runs of a set of cron lines: 0 when two lines fire at the same moment (null when one isn't a valid cron line or none ever fires). */
-export function minGapOf(crons: string[]): number | null {
-  if (!crons.length || !crons.every(validCron)) return null;
-  const lines = crons.map(cronOf);
-  const runs = lines.map((l) => l.nextRuns(SCAN_RUNS, SCAN_FROM).map((d) => d.getTime()));
-  if (runs.every((r) => !r.length)) return null;
-  let gap = DAY_MS;
-  for (const r of runs) for (let i = 1; i < r.length; i++) gap = Math.min(gap, r[i]! - r[i - 1]!);
-  for (let i = 0; i < lines.length; i++)
-    for (let k = i + 1; k < lines.length; k++) {
-      const [rare, often] = (runs[i]!.at(-1) ?? Infinity) >= (runs[k]!.at(-1) ?? Infinity) ? [i, k] : [k, i];
-      for (const t of runs[rare]!) {
-        // The other line's first run after (t - gap) is within the gap of t when the two come closer than any pair so far.
-        for (let n = lines[often]!.nextRun(new Date(t - gap)); n && Math.abs(n.getTime() - t) < gap; n = lines[often]!.nextRun(new Date(t - gap)))
-          gap = Math.abs(n.getTime() - t);
-        if (gap === 0) return 0;
-      }
-    }
-  return gap / 60_000;
-}
-
-function measured(crons: string[], words: string): Parsed | Refusal {
-  const minGapMinutes = minGapOf(crons);
-  if (minGapMinutes === null) return refuse("that isn't a schedule a cron line can say");
-  if (minGapMinutes < MIN_GAP_MINUTES)
-    return refuse(`it would run every ${minGapMinutes} minutes at times; a schedule runs at most every ${MIN_GAP_MINUTES} minutes (counting past midnight)`, ["every 15 minutes", "every 30 minutes on weekdays between 9:00 and 17:00"]);
-  return { crons, words, minGapMinutes };
+function checked(crons: string[], words: string): Parsed | Refusal {
+  if (!crons.length || !crons.every(validCron)) return refuse("that isn't a schedule a cron line can say");
+  return { crons, words };
 }
 
 // ------------------------------------------------------------------ English
@@ -248,7 +216,7 @@ export function parseSchedule(text: string, fmt: ClockFormat = "12h", opts: { de
     const cron = fields.join(" ");
     if (!validCron(cron)) return refuse(`"${raw}" isn't a valid cron line (minute hour day month weekday)`);
     if (!cronOf(cron).nextRun(SCAN_FROM)) return refuse(`"${raw}" never fires: that month has no such day`);
-    return measured([cron], describeCron(cron, fmt));
+    return checked([cron], describeCron(cron, fmt));
   }
 
   let s = ` ${raw.toLowerCase().replace(/\s+/g, " ").replace(/[–—]/g, "-")} `;
@@ -345,7 +313,6 @@ export function parseSchedule(text: string, fmt: ClockFormat = "12h", opts: { de
   if (every) {
     if (at.length) return refuse("pick either a repeat ('every 2 hours') or times of day ('at 8:00 and 16:00'), not both");
     const stepMinutes = every.unit === "min" ? every.n : every.n * 60;
-    if (every.unit === "min" && every.n < MIN_GAP_MINUTES) return refuse(`a schedule runs at most every ${MIN_GAP_MINUTES} minutes, not every ${every.n}`, ["every 15 minutes", "every 30 minutes on weekdays between 9:00 and 17:00"]);
     if (every.unit === "min" && 60 % every.n !== 0) return refuse(`every ${every.n} minutes doesn't divide the hour evenly; use 15, 20, 30 or 60`, ["every 30 minutes", "every 2 hours"]);
     if (every.unit === "hour" && 24 % every.n !== 0) return refuse(`every ${every.n} hours doesn't divide the day evenly; use 1, 2, 3, 4, 6, 8, 12 or 24`, ["every 2 hours", "every 4 hours on weekdays"]);
     const [start, end] = window ?? [0, 1440];
@@ -356,7 +323,7 @@ export function parseSchedule(text: string, fmt: ClockFormat = "12h", opts: { de
     const crons = cronLines(times, `* * ${df}`);
     const lead = every.unit === "min" ? `Every ${every.n} min` : every.n === 1 ? "Every hour" : `Every ${every.n} hours`;
     const where = [df === "*" ? "" : daysLabel(df), window ? `${clock(window[0])} to ${clock(window[1])}` : ""].filter(Boolean);
-    return measured(crons, [lead, ...where].join(", "));
+    return checked(crons, [lead, ...where].join(", "));
   }
   if (window) return refuse("a window ('between 9:00 and 17:00') goes with a repeat: 'every 30 minutes between 9:00 and 17:00'");
   if (!at.length) return refuse(dom !== null || dow ? "say a time of day: 'at 9:00'" : "I couldn't find when it should run");
@@ -365,11 +332,11 @@ export function parseSchedule(text: string, fmt: ClockFormat = "12h", opts: { de
   if (dom !== null) {
     const tail = monthlyDow !== null ? `${dom} * ${monthlyDow}` : `${dom} * *`;
     const words = monthlyDow !== null ? `${cap(NTH[Number(dom.split("-")[0]) / 7 | 0]!)} ${LONG[Number(monthlyDow)]} of each month ${when}` : `Monthly on the ${ordinal(Number(dom))} ${when}`;
-    return measured(cronLines(times, tail), words);
+    return checked(cronLines(times, tail), words);
   }
   const list = dow ?? [0, 1, 2, 3, 4, 5, 6];
   const df = list.length === 7 ? "*" : dowField([...new Set(list)]);
-  return measured(cronLines(times, `* * ${df}`), `${daysLabel(df)} ${when}`);
+  return checked(cronLines(times, `* * ${df}`), `${daysLabel(df)} ${when}`);
 }
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);

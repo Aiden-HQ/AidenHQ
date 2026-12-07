@@ -37,10 +37,10 @@ export type Sensitive = {
 };
 export type Exported = { findings: Finding[] } | { files: { path: string; text: string }[]; digest: string };
 
-/** The bounds of a shared or proposed module: the code hosts' own for one change. */
-export const MODULE_LIMITS = { files: 200, total: 800_000 };
-// The most a share reads from git: past it nothing is loaded, and the folder is too big.
-const READ_MAX = MODULE_LIMITS.total * 4;
+// A share's files travel in one tool reply (1 MiB over the worker channel), so their text is bounded; READ_MAX is the most read
+// from git into memory to find that out, past which nothing is loaded and the folder is too big.
+const SHARE_MAX = 800_000;
+const READ_MAX = SHARE_MAX * 4;
 const NAMES = "(file names)";
 // The key a saved marketplace's values are scanned under (no setting key has a space).
 const MARKETPLACE = "saved marketplace";
@@ -137,7 +137,7 @@ export function exportTree(module: string, entries: TreeEntry[], s: Sensitive): 
     else if (!(PACKAGE_DIRS.includes(top) && e.path.includes("/")) && !PACKAGE_FILES.includes(e.path)) findings.push({ file: e.path, rule: "not-portable", detail: `outside a protocol 2 package (${[...PACKAGE_FILES, ...PACKAGE_DIRS.map((d) => `${d}/`)].join(", ")})` });
     else if (e.mode === "120000") findings.push({ file: e.path, rule: "symlink", detail: "a link: share the file itself" });
     else if (!PORTABLE.test(e.path)) findings.push({ file: NAMES, rule: "not-portable", detail: "a file name a share can't carry: letters, digits, . _ - and / only" });
-    else if (e.size !== undefined && !e.bytes) findings.push({ file: "", rule: "too-big", detail: `the folder holds over ${READ_MAX} bytes: a shared module is at most ${MODULE_LIMITS.files} files and ${MODULE_LIMITS.total} characters` });
+    else if (e.size !== undefined && !e.bytes) findings.push({ file: "", rule: "too-big", detail: `the folder holds over ${READ_MAX} bytes: a shared module is at most ${SHARE_MAX} characters` });
     else if (!e.bytes) findings.push({ file: e.path, rule: "not-portable", detail: "not a regular file (a submodule)" });
     else if (e.mode === "100755") findings.push({ file: e.path, rule: "not-portable", detail: "an executable file: a share carries no file modes" });
     else {
@@ -150,9 +150,7 @@ export function exportTree(module: string, entries: TreeEntry[], s: Sensitive): 
   const manifest = files.find((f) => f.path === "manifest.yaml");
   if (!manifest) findings.push({ file: "manifest.yaml", rule: "not-portable", detail: "a shared module is a protocol 2 module: add its manifest.yaml" });
   const total = files.reduce((n, f) => n + f.text.length, 0);
-  if (files.length > MODULE_LIMITS.files || total > MODULE_LIMITS.total) {
-    findings.push({ file: "", rule: "too-big", detail: `${files.length} files, ${total} characters: a shared module is at most ${MODULE_LIMITS.files} files and ${MODULE_LIMITS.total} characters` });
-  }
+  if (total > SHARE_MAX) findings.push({ file: "", rule: "too-big", detail: `${total} characters: a shared module is at most ${SHARE_MAX} characters` });
   // What only this instance holds: a skill, a manager or a routine's agent from another of its local modules.
   if (manifest) {
     let raw: unknown;
