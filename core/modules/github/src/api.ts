@@ -56,6 +56,24 @@ const deniedWhole = (body: unknown): boolean => {
   return isRec(data) && Object.values(data).every((v) => v === null);
 };
 
+// The need a GraphQL `FORBIDDEN` means: an org's SSO, its IP allow-list or OAuth-app policy, or a plain refusal. `org` is
+// the organization the query named (its `org` variable), used only when the message does not name one itself: a bare word
+// in a sentence ("organization SAML enforcement") is never read as a login.
+function forbiddenNeed(error: unknown, text: string, org?: unknown): AuthNeed {
+  const message = str(dig(error, "message")) || text;
+  const extensions = dig(error, "extensions");
+  const ext = isRec(extensions) ? extensions : {};
+  const named = /organization\s*\(([A-Za-z0-9][A-Za-z0-9-]*)\)/i.exec(message)?.[1];
+  const who = named ?? (typeof org === "string" && org ? org : undefined);
+  const sso = ext["saml_failure"] === true || /single sign-on|SAML/i.test(message);
+  if (ext["ip_allow_list_failure"] === true) return { cause: "restricted", message, ...(who ? { url: `https://github.com/orgs/${who}/settings/security` } : {}) };
+  return { cause: sso ? "sso" : "restricted", message, ...(who ? { url: sso ? `https://github.com/orgs/${who}/sso` : `https://github.com/orgs/${who}/settings/oauth_application_policy` } : {}) };
+}
+
+// A Projects board the credential may no longer read (the App is not installed on the org, or lacks Projects: read) answers
+// a null project: the owner's fix is the org's App installation, not another pass.
+export const boardNeed = (org: string, message: string): AuthNeed => ({ cause: "app_not_installed", message, url: `https://github.com/organizations/${org}/settings/installations` });
+
 const API = "https://api.github.com";
 const REST_HEADERS = { accept: "application/vnd.github+json", "user-agent": "aidenhq", "x-github-api-version": "2022-11-28" };
 // A background read leaves this share of GitHub's hourly allowance to the readers that wait on an answer (legacy client.ts:
@@ -140,16 +158,7 @@ export function client(deps: Pick<Deps, "http" | "now">) {
       // (`partial`) leaves the rest of the read readable; a denial of the whole query (every `data` field null, no path) is
       // never one of those, so it still backs off.
       const forbidden = errors.find((e) => str(dig(e, "type")) === "FORBIDDEN");
-      if (forbidden && (!o.partial || deniedWhole(r.body))) {
-        const message = str(dig(forbidden, "message")) || text;
-        const extensions = dig(forbidden, "extensions");
-        const ext = isRec(extensions) ? extensions : {};
-        const who = /organization[^A-Za-z0-9]+([A-Za-z0-9][A-Za-z0-9-]*)/i.exec(message)?.[1] ?? variables["org"];
-        const sso = ext["saml_failure"] === true || /single sign-on|SAML/i.test(message);
-        // An IP allow-list refusal names the org's policy page, not a sign-in or an OAuth grant.
-        if (ext["ip_allow_list_failure"] === true) throw new NeedsAuthorization({ cause: "restricted", message, ...(typeof who === "string" ? { url: `https://github.com/orgs/${who}/settings/security` } : {}) });
-        throw new NeedsAuthorization({ cause: sso ? "sso" : "restricted", message, ...(typeof who === "string" ? { url: sso ? `https://github.com/orgs/${who}/sso` : `https://github.com/orgs/${who}/settings/oauth_application_policy` } : {}) });
-      }
+      if (forbidden && (!o.partial || deniedWhole(r.body))) throw new NeedsAuthorization(forbiddenNeed(forbidden, text, variables["org"]));
       if (errors.length && !o.partial) throw new Error(`GitHub answered with errors: ${text.slice(0, 300)}`);
       return { data: isRec(r.body) ? r.body["data"] : null, errors };
     },

@@ -479,7 +479,7 @@ export async function startCore(
     summonOf,
     summonsOn,
     signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE),
-    ...(sd ? { accountsChanged: async (tx: Tx, ws: WorkspaceId, connection: string, position: bigint) => void (sd.loaded().some((l) => l.connection === connection) && (await spawnAccountsSync(started.engine, tx, ws, connection, position.toString()))) } : {}),
+    ...(sd ? { accountsChanged: async (tx: Tx, ws: WorkspaceId, connection: string, position: bigint, account?: string) => void (sd.loaded().some((l) => l.connection === connection) && (await spawnAccountsSync(started.engine, tx, ws, connection, position.toString(), account))) } : {}),
   });
   // The lease keeper starts a source's `listen`, which takes vendor traffic: a held kernel starts none (it opens with the writers).
   const gatedListeners = sd ? gateListeners(sd) : undefined;

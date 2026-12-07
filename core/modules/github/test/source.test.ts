@@ -461,6 +461,42 @@ test("an org's SAML SSO refusal is a typed need the scheduler backs off into one
     expect(waiting.last_error).toBe(sso.message);
   }));
 
+test("a GraphQL SSO refusal names the org the query asked for, never a word from its message", () =>
+  run({ orgs: ["o"] }, async (s) => {
+    serveOrg(s, tape("org.input.json"));
+    // GitHub blocks a whole query behind SAML with a message that says "organization SAML enforcement" and no slug in it:
+    // the recovery link must still be the queried org's page, not `/orgs/SAML/sso`.
+    s.gh.gql("boards", () => ({ data: null, errors: [{ type: "FORBIDDEN", message: "Resource protected by organization SAML enforcement.", extensions: { saml_failure: true } }] }));
+    // The connect pass is the first refusal (the boards read is refused, so nothing polls); two more trips the bound.
+    await s.connect();
+    for (let i = 0; i < 3; i++) {
+      s.ref.offsetMs += 20 * MIN;
+      s.w.clock.offsetMs = s.ref.offsetMs;
+      await s.nextPass("org:o").catch(() => undefined);
+    }
+    expect((await s.scope("org:o")).auth).toMatchObject({ cause: "sso", url: "https://github.com/orgs/o/sso" });
+  }));
+
+test("a board the credential may no longer read is an authorization need, not a failed pass", () =>
+  run({ orgs: ["o"] }, async (s) => {
+    serveOrg(s, tape("org.input.json"));
+    await s.connect();
+    await s.idle("org:o");
+    const before = await s.w.q("select item_id, removed from src_github.project_item order by item_id");
+    // The App stays installed but loses Projects: read: the board answers a null project behind a FORBIDDEN.
+    s.gh.gql("board_items", () => ({ data: { organization: { projectV2: null } }, errors: [{ type: "FORBIDDEN", message: "Resource not accessible by integration" }] }));
+    for (let i = 0; i < 3; i++) {
+      s.ref.offsetMs += 2 * 3_600_000;
+      s.w.clock.offsetMs = s.ref.offsetMs;
+      await s.nextPass("org:o").catch(() => undefined);
+    }
+    const waiting = await s.scope("org:o");
+    expect(waiting.state).toBe("needs_authorization");
+    expect(waiting.auth).toMatchObject({ cause: "app_not_installed", url: "https://github.com/organizations/o/settings/installations" });
+    // Nothing was marked removed by the unreadable board.
+    expect(await s.w.q("select item_id, removed from src_github.project_item order by item_id")).toEqual(before);
+  }));
+
 test("a refused permission read or a repo that is gone does not fail the scopes or the feed", () =>
   run({ bulk: false, features: ["ship"], repos: ["o/r"], coverage: ["o/gone", "o/r"], orgs: [] }, async (s) => {
     s.gh.quietRepo("o/r", { pulls: [{ number: 1, title: "x", body: "", draft: false, user: { login: "ext" }, author_association: "NONE", created_at: iso(T), html_url: "https://github.com/o/r/pull/1", head: { sha: "b".repeat(40), ref: "x", repo: { full_name: "o/r" } }, base: { sha: "c".repeat(40), ref: "main" }, labels: [] }] });

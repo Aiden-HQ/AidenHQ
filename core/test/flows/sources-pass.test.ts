@@ -393,6 +393,43 @@ test("consecutive authorization refusals back off into one needs-authorization s
     expect(refused.length).toBe(10);
   }), 60_000);
 
+test("a history refusal's streak survives the live page that commits before it", () =>
+  run({ historyDays: 7, pageSize: 1 }, async (s, v) => {
+    const t0 = s.now().getTime();
+    for (let d = 1; d <= 4; d++) v.add("c1", `old${d}`, t0 - d * DAY);
+    const sso = { cause: "sso" as const, message: "Access to the requested organization (o) is blocked by SAML SSO.", url: "https://github.com/orgs/o/sso" };
+    // Every history page is refused; the live page each pass is read first and commits. Its success must not clear the
+    // history refusal's run, so the third history refusal trips the bound.
+    for (let i = 0; i < 3; i++) v.script.push(() => undefined, () => ({ needsAuthorization: sso }));
+    await s.connect();
+    await s.idle();
+    const duePass = async () => {
+      const s0 = await s.scope();
+      const due = new Date(s0.next_at).getTime();
+      if (due > s.now().getTime()) s.w.clock.offsetMs += due - s.now().getTime() + 1000;
+      const before = Number(s0.runs);
+      await until("the due pass runs", async () => {
+        const cur = await s.scope();
+        return Number(cur.runs) > before && cur.live_run === null;
+      });
+    };
+    // The connect pass reads the live page (it commits) and is refused on the history page: one refusal, still at cadence.
+    expect((await s.scope()).auth).toMatchObject({ cause: "sso", fails: 1, walk: "history" });
+    expect(new Date((await s.scope()).next_at).getTime() - s.now().getTime()).toBeLessThan(2 * MIN);
+    // Two refusals are under the bound: the walk keeps its place and the scope keeps polling at its cadence.
+    await duePass();
+    expect((await s.scope()).auth).toMatchObject({ fails: 2, walk: "history" });
+    expect(new Date((await s.scope()).next_at).getTime() - s.now().getTime()).toBeLessThan(2 * MIN);
+    // The third in a row (no successful history page between) stops the normal cadence.
+    await duePass();
+    const waiting = await s.scope();
+    expect(waiting.state).toBe("history");
+    expect(waiting.auth).toMatchObject({ cause: "sso", message: sso.message, url: sso.url, fails: 3, walk: "history" });
+    const backoffMs = new Date(waiting.next_at).getTime() - s.now().getTime();
+    expect(backoffMs).toBeGreaterThan(29 * MIN);
+    expect(backoffMs).toBeLessThan(31 * MIN);
+  }), 60_000);
+
 test("removed scope with retire: purge deletes its rows; keep keeps them", () =>
   run({ scopes: [{ scope: "c1", retire: "purge" }, { scope: "c2", retire: "keep" }], bulk: true }, async (s, v) => {
     await s.connect();

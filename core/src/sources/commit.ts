@@ -59,7 +59,7 @@ const ScopeRow = z.object({
   live_run: z.string().nullable(),
   fails: z.number(),
   last_error: z.string().nullable(),
-  auth: z.object({ cause: z.enum(["expired", "forbidden", "sso", "restricted", "app_not_installed"]), message: z.string(), url: z.string().optional(), fails: z.number() }).nullable().default(null),
+  auth: z.object({ cause: z.enum(["expired", "forbidden", "sso", "restricted", "app_not_installed"]), message: z.string(), url: z.string().optional(), fails: z.number(), walk: z.enum(["live", "history"]) }).nullable().default(null),
   repairs: z.number(),
   retired_at: z.date().nullable(),
   module_state: z.record(z.string(), z.unknown()),

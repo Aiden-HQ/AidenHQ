@@ -58,9 +58,9 @@ function authBackoff(fails: number): number {
 }
 
 // What a scope holds while the vendor refuses it for authorization: the provider's own words and the page that fixes it, with
-// how many refusals in a row led here. Under `AUTH_FAILS` the scope still polls at its normal cadence; from it on it is backed
-// off and its state is `needs_authorization`.
-type AuthState = AuthNeed & { fails: number };
+// how many refusals in a row led here and which walk was refused. Under `AUTH_FAILS` the scope still polls at its normal
+// cadence; from it on it is backed off and its state is `needs_authorization`.
+type AuthState = AuthNeed & { fails: number; walk: Walk };
 
 export type ScopeState = {
   state: "starting" | "history" | "live" | "needs_resync" | "needs_authorization" | "retired";
@@ -133,8 +133,8 @@ export type ScopeEvent =
   // S5: an error, a rate limit or a deadline.
   | { kind: "failed"; run: string; error: string; retryAfterMs?: number }
   // S5b: the vendor refused for authorization only; `url` is where the owner fixes it (the provider's page, or the board's
-  // connect page the kernel fills in when the provider names none).
-  | { kind: "auth"; run: string; need: AuthNeed & { url: string } }
+  // connect page the kernel fills in when the provider names none), and `walk` which read it refused.
+  | { kind: "auth"; run: string; need: AuthNeed & { url: string }; walk: Walk }
   // The owner reconnected the account or explicitly reset the scope: an authorization backoff clears at once.
   | { kind: "resume" }
   // S6: the vendor can no longer list from where we need, or a repair failed twice.
@@ -177,8 +177,10 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
     case "committed": {
       if (!mine || !running(s)) return { refused: "superseded" };
       const effects: ScopeEffect[] = [];
-      // A page the vendor answered is the one proof that authorization works again: the scope returns to its normal cadence.
-      let next = { ...s, fails: 0, lastError: null, auth: null, repairedFrom: null, ...(s.state === "needs_authorization" ? { state: "live" as const } : {}) };
+      // A page the vendor answered for the refused walk is the proof that authorization works again: the scope returns to its
+      // normal cadence. A live page that commits first does not clear a refusal of the history walk (it is a different read).
+      const clear = s.auth === null || s.auth.walk === e.walk;
+      let next = { ...s, fails: 0, lastError: null, repairedFrom: null, ...(clear ? { auth: null } : {}), ...(s.state === "needs_authorization" && clear ? { state: "live" as const } : {}) };
       if (e.walk === "live") {
         const cursor = e.next ?? (s.live && e.done ? dropPage(s.live) : s.live);
         // A good poll covers from when its fetch began; a finished repair listing leaves it at the last good poll.
@@ -236,7 +238,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       // partway through a history walk keeps that walk (the state's constraint), so it still says `history` but is backed off.
       const state = wait > 0 ? (s.history !== null ? "history" : "needs_authorization") : s.state;
       return {
-        state: { ...s, state, liveRun: null, fails: s.fails + 1, lastError: message, auth: { ...e.need, message, fails }, nextAt: new Date(now.getTime() + (wait || s.everyMs)) },
+        state: { ...s, state, liveRun: null, fails: s.fails + 1, lastError: message, auth: { ...e.need, message, fails, walk: e.walk }, nextAt: new Date(now.getTime() + (wait || s.everyMs)) },
         effects: [{ kind: "ingest_run", status: null, error: message }],
       };
     }

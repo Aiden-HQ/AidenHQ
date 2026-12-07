@@ -65,11 +65,13 @@ A dispute between agents (a reviewer's reject, two briefs) is settled the same w
   One with `paused_rev` 0 and no hold was paused before this install moved to the new core, so nobody here owns it: take it
   on once (file your hold naming "paused before the move" and the check that releases it: its cause fixed, or the chief of
   staff saying it stays paused), so no routine stays paused forgotten.
-- `failing_sources` (a connected source whose last 3 passes failed, or that lost its place: `needs_resync`): the runner
-  already repairs a bad cursor, so what is left is a judgement. Read `last_error`: a refused or expired credential, or
-  `needs_resync` (the owner's Resync on the Board's Sources page restarts it), goes to the chief of staff once, naming the
-  source and account, since reconnecting is the owner's; a vendor outage gets a `remind_at` check; anything else is a
-  product bug.
+- `failing_sources` (a connected source whose last 3 passes failed, that lost its place: `needs_resync`, or that waits on
+  the owner: `needs_authorization`): the runner already repairs a bad cursor, so what is left is a judgement. A
+  `needs_authorization` row carries `auth` (the provider's own words and the connect/authorize link): send the owner that
+  one line, with the link, and say the source retries on a backoff until they reconnect or reset it. Otherwise read
+  `last_error`: a refused or expired credential, or `needs_resync` (the owner's Resync on the Board's Sources page restarts
+  it), goes to the chief of staff once, naming the source and account, since reconnecting is the owner's; a vendor outage
+  gets a `remind_at` check; anything else is a product bug.
 - An alert ("Alert (…)" task): name the rule and container, never the label text. Read the series with `prometheus_query` or
   `alerts` when you hold them; route the repair to the Engineer (host or module code), an app's owner, or a product bug.
   Close the alert task once the alert has cleared and the repair is filed. A critical alert already told the owner: say nothing more to them.
