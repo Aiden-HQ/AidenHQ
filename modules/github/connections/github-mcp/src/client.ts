@@ -669,8 +669,8 @@ export function createAccess(o: {
     if (createsContent(method, path, body)) for (const fn of writeListeners) { try { fn(method, path, res.status, parsed); } catch { /* ignore: a listener never breaks the write */ } }
     // A read GitHub's edge refused (a 502/504 with no body to read) is sent again a bounded number of times. A read creates nothing,
     // so a second attempt is safe; a write may already have landed, so it is never retried here. The wait doubles from the base,
-    // with jitter, and never passes the cap; an attempt that cannot see its own timeout through inside the caller's deadline is
-    // refused instead of sleeping past it.
+    // with jitter, and never passes the cap; when that wait cannot fit the caller's soft deadline but no rate-limit wait stands in
+    // front of it, the retry is sent at once instead. The caller's hard deadline (withReadDeadline) still refuses it in `attempt`.
     if (read && REQUEST_FAILURE.has(res.status) && failures < READ_ATTEMPTS - 1) {
       const backoff = Math.min(READ_BACKOFF_CAP_MS, READ_BACKOFF_BASE_MS * 2 ** failures);
       const wait = Math.round(backoff / 2 + (Math.random() * backoff) / 2);
@@ -691,6 +691,11 @@ export function createAccess(o: {
           o.log?.("github read answered a request-level failure during another sign-in; not retried", { method, path: path.split("?")[0], status: res.status, attempt: failures + 1, attempts: READ_ATTEMPTS });
           throw new GitHubSignInChanged(`the GitHub sign-in changed before retrying GitHub GraphQL answered ${res.status}`);
         }
+        return attempt(p, method, path, body, resource, background, accept, deadline, as, retried, etag, caller, signedInAt, failures + 1);
+      } else if (admissionUntil(p, resource, background, tier) <= now()) {
+        // The backoff cannot fit, but nothing needs to be waited out first: one more attempt now still counts against the
+        // attempt budget, and `attempt` refuses it if the caller's hard deadline (withReadDeadline) has passed.
+        o.log?.("github read answered a request-level failure; trying again without backoff", { method, path: path.split("?")[0], status: res.status, attempt: failures + 2, attempts: READ_ATTEMPTS });
         return attempt(p, method, path, body, resource, background, accept, deadline, as, retried, etag, caller, signedInAt, failures + 1);
       } else {
         o.log?.("github read answered a request-level failure; no retry fits the deadline", { method, path: path.split("?")[0], status: res.status, attempt: failures + 1, attempts: READ_ATTEMPTS });

@@ -70,15 +70,15 @@ export function portSuite<V extends { answer(tool: string, args: Record<string, 
   }, 120_000);
   // The vendor's real answers, when this module's private tapes are here ($AIDENHQ_VENDOR_TAPES/<module>): each replays to what
   // its recording wrote, every pass ends clean (a shape the mapper can't read fails it) and every recorded read is asked for.
-  const tapes = tapesOf(s.module);
-  test.skipIf(tapes.length === 0)(`replays ${s.module}'s recorded vendor tapes`, async () => {
-    for (const t of tapes) {
+  for (const t of tapesOf(s.module)) {
+    test(`replays ${s.module}'s recorded vendor tape ${t.meta.at}`, async () => {
       const r = await replayTape(t, s.impl);
       expect(r.summary.scopes.filter((x) => !clean({ ...r.summary, scopes: [x] }))).toEqual([]);
       expect(r.summary.events.distinct).toBe(r.summary.events.count);
       expect(r.missed).toEqual([]);
       expect(r.unused).toEqual([]);
       expect(r.summary).toEqual(t.meta.summary);
-    }
-  }, 300_000);
+      // Each tape has two passes of at most 15 minutes to settle, and headroom.
+    }, 2_100_000);
+  }
 }
