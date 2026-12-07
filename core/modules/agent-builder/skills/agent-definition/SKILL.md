@@ -67,7 +67,7 @@ Start from the closest template in `modules/agent-builder/templates/` (its `READ
   of the time.
 - **Test cases**: the examples, each as input and what a good result contains, at the end of the handbook under "Examples".
 - **An app** only if the job truly needs a page people use. Its code lives in its own private repo in the agents org
-  (`<agents org>/<app-name>`; the Engineer's task asks it to create it with `aidenhq create-repo`, which needs no approval),
+  (`<agents org>/<app-name>`; the Engineer's task asks it to create it, which needs no approval),
   never the AidenHQ product repo. The task also asks it to start from the app starter (`modules/apps-platform/starter/`),
   build as the product's `docs/setup.md` "What a shared app must do" says, and publish with `aidenhq publish` (the runner
   merges the PR itself once its named checks are green; review it while CI runs, and ask for fixes on the Engineer's task).

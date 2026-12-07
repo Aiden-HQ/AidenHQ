@@ -31,7 +31,7 @@ import { startModuleConvergence } from "./modules-live.ts";
 import { declsOf, seedProviders, setupFlows, startBoard, type BoardOpts } from "./board.ts";
 import { boxAppSessions } from "./app-sessions.ts";
 import { bindBoxOps } from "./box-ops.ts";
-import { bindCodeHostFns, bindRepairFn, moduleFacts, securityPrsFrom } from "./codehost.ts";
+import { bindCodeHostFns, bindRepairFn, bindSeedFn, moduleFacts, securityPrsFrom } from "./codehost.ts";
 import { bindCheckFns, bindLocalRepoFns, type Checks } from "./checks.ts";
 import { registerRunnerOps, startCiRunners } from "./ci-runners.ts";
 
@@ -45,7 +45,7 @@ export { authorize, checkRead, parseRoute, plainPath, type ApiDecl } from "./app
 export { launcherApps, launcherClient, launcherJobs } from "../sandbox/index.ts";
 export { workerSourceCalls } from "./sources.ts";
 export { boxAppSessions } from "./app-sessions.ts";
-export { moduleFacts, securityPrsFrom } from "./codehost.ts";
+export { moduleFacts, securityPrsFrom, seedFiles } from "./codehost.ts";
 export { bindCheckFns, bindLocalRepoFns, recipeOf, type Checks } from "./checks.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
@@ -272,6 +272,7 @@ export async function startCore(
   if (host) bindCodeHostFns(host, store, host.registry.ws, publish && sb ? { ...publish, holderTools, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs } : undefined);
   const git = sb ? gitCache(sb.dataDir, sb.codeHost) : undefined;
   if (host && git && sb) bindRepairFn(host, git, sb.scope.listed);
+  if (host && sb) bindSeedFn(host, publish?.instanceRepo ?? (() => undefined));
   if (host) registerRunnerOps(host);
   const launcher = sb ? launcherClient({ url: sb.launcher.url, key: sb.launcher.key }) : undefined;
   const now = deps.now ?? (() => new Date());

@@ -107,9 +107,13 @@ connections:
         - pr_note
         - pr_note_put
         - pr_assign
+        # A new private repository (the fleet's app repositories, with the app starter): empty until the app's own work lands.
+        - repo_create
         # A review thread resolved by its root comment (Ship's, once the fix that answered it landed): reversible, no text.
         - pr_resolve_thread
       destructive:
+        # The owner's share of a local module (his own save of a preview; no agent is granted it).
+        - publish_module
         - pr_merge
         # Ship's conflict repair: one merge commit of the head and the base's tip with the repair check's generated files.
         - pr_apply_repair
@@ -155,6 +159,7 @@ connections:
       # before it goes. They stay destructive so only a grant that names one reaches it. A module's close is still bound by
       # its own check above. github_rerun_failed (any run URL) and release_graduate stay reviewed.
       review:
+        publish_module: owner
         pr_close: none
         github_issue_comment: none
         github_issue_create: none
@@ -341,6 +346,36 @@ connections:
           member:
             - { arg: login, at: /assignees/0, required: true }
           only: { body: [assignees] }
+      publish_module:
+        none: commits the files the owner previewed under the module's folder of a repository he named, and lists the module in its marketplace.json; the commit message is fixed words
+        verify:
+          format: json
+          routes:
+            - POST /repos/[^/]+/[^/]+/git/trees
+            - POST /repos/[^/]+/[^/]+/git/commits
+            - PATCH /repos/[^/]+/[^/]+/git/refs/heads/.+
+          only: { body: [base_tree, tree, message, parents, sha, force] }
+          allowed:
+            /parents: ["[0-9a-f]{40}"]
+            /base_tree: ["[0-9a-f]{40}"]
+            /force: ["false"]
+      repo_create:
+        none: creates a private repository with the app starter as its first commit, and turns on deleting merged head branches; its commit message is fixed words
+        verify:
+          format: json
+          routes:
+            - POST /orgs/[^/]+/repos
+            - PATCH /repos/[^/]+/[^/]+
+            - POST /repos/[^/]+/[^/]+/git/trees
+            - POST /repos/[^/]+/[^/]+/git/commits
+            - PATCH /repos/[^/]+/[^/]+/git/refs/heads/.+
+          only: { body: [name, private, auto_init, delete_branch_on_merge, tree, message, parents, sha, force] }
+          allowed:
+            /private: ["true"]
+            /auto_init: ["true"]
+            /delete_branch_on_merge: ["true"]
+            /force: ["true"]
+            /parents: ["[0-9a-f]{40}"]
       pr_close:
         recheck: true
         none: closes a pull request; it carries no text

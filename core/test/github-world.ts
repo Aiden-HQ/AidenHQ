@@ -1,6 +1,6 @@
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { netPolicy, type AppMint } from "../src/modhost/index.ts";
 import { localCodeHost } from "../src/sandbox/index.ts";
 import type { ToolResult } from "../src/writes/index.ts";
@@ -22,7 +22,7 @@ export const CONN = "github";
 // `review`: the AI reviewer, run between a destructive write's intent and its send (default: approve).
 // `modules`: other real official modules loaded beside it unchanged (their tests left out), such as ship and code-review.
 // `app`, `checker`: the install's GitHub App and the checker App, minted against the fake's address.
-export async function githubWorld(o: { modules?: string[]; stubs?: Record<string, { manifest: string; main?: string; agent?: string }>; localStubs?: Record<string, { manifest: string; main?: string; agent?: string }>; publish?: { instanceRepo?: string; listed?: (repo: string) => boolean; repos?: string }; review?: () => Promise<void>; app?: (api: string) => AppMint; checker?: (api: string) => AppMint } = {}) {
+export async function githubWorld(o: { modules?: string[]; stubs?: Record<string, { manifest: string; main?: string; agent?: string; files?: Record<string, string> }>; localStubs?: Record<string, { manifest: string; main?: string; agent?: string; files?: Record<string, string> }>; publish?: { instanceRepo?: string; listed?: (repo: string) => boolean; repos?: string }; review?: () => Promise<void>; app?: (api: string) => AppMint; checker?: (api: string) => AppMint } = {}) {
   const vendor = await fakeHttp();
   const host = `127.0.0.1:${vendor.port}`;
   const root = mkdtempSync(join(tmpdir(), "ahq-github-"));
@@ -42,6 +42,10 @@ export async function githubWorld(o: { modules?: string[]; stubs?: Record<string
       mkdirSync(join(at, name, "src"), { recursive: true });
       writeFileSync(join(at, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${stub.manifest}\n`);
       if (stub.main) writeFileSync(join(at, name, "src", "main.ts"), stub.main);
+      for (const [file, text] of Object.entries(stub.files ?? {})) {
+        mkdirSync(dirname(join(at, name, file)), { recursive: true });
+        writeFileSync(join(at, name, file), text);
+      }
       if (stub.agent) {
         mkdirSync(join(at, name, "agents", stub.agent), { recursive: true });
         writeFileSync(join(at, name, "agents", stub.agent, "AGENTS.md"), "A stand-in agent.\n");
