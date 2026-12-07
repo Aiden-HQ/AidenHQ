@@ -242,7 +242,9 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
   const uncovered = chosen.flatMap((x) => ("u" in x ? [x.u] : []));
   const eligible = cases.length + uncovered.length;
   const modulesDir = o.modulesDir ?? MODULES_DIR;
-  const skills = o.skills ?? loadSkills(readdirSync(modulesDir).filter((m) => existsSync(join(modulesDir, m, "skills"))).map((m) => ({ module: m, dir: join(modulesDir, m) })));
+  // The instance's local modules' skills too (`--instance`): a local module's agent reads its own, as the module host loads them.
+  const withSkills = (dir: string) => (existsSync(dir) ? readdirSync(dir).filter((m) => existsSync(join(dir, m, "skills"))).map((m) => ({ module: m, dir: join(dir, m) })) : []);
+  const skills = o.skills ?? loadSkills([...withSkills(modulesDir), ...(o.instanceDir ? withSkills(join(o.instanceDir, "modules")) : [])]);
   const databases = evalDatabases(o.adminUrl);
   const agent = agentOf(o.workload);
   const declared = o.declared ?? (await moduleTools(modulesDir));

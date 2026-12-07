@@ -10,7 +10,7 @@ import { Turn, type Models } from "../src/models/index.ts";
 import { startCore } from "../src/runtime/index.ts";
 import { migrate, openStore } from "../src/store/index.ts";
 import { assign, comment, createAgent, createTask, enqueue, type W } from "../src/work/index.ts";
-import type { Executor, ToolPorts } from "../src/writes/index.ts";
+import type { Executor, ToolPorts, ToolResult } from "../src/writes/index.ts";
 import { createdBy, legacyNumber, sized, tapeTasks, taskAt, type EvalCase, type Store, type StoreRead, type TapeCall, type TaskSeen } from "./cases.ts";
 import type { ModuleTool, ShippedAgent } from "./schemas.ts";
 import { action, sideEffect, toolMap, writes } from "./tool-map.ts";
@@ -236,27 +236,34 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     current.uses.set(key, (current.uses.get(key) ?? 0) + 1);
     return current.tape[at];
   };
+  // A read as the replay answers it: the case's own tape, an inline batch read, then the store's recording, else not_recorded.
+  const serveRead = async (c: { connection: string; tool: string; args: unknown }): Promise<ToolResult> => {
+    const hit = served(c.connection, c.tool, c.args, true);
+    // The legacy agent read its batch by id; the new core delivers it inline, and these reads return that delivery.
+    const inline = await INLINE_READS[`${c.connection}.${c.tool}`]?.(current.batch, q);
+    if (inline !== undefined) return { kind: "ok", result: inline };
+    const stored = hit ? undefined : latest(d.reads?.get(`${c.connection}.${c.tool}`), o.clock.at, c.tool, c.args);
+    if (stored !== undefined) return { kind: "ok", result: stored };
+    const name = `${c.connection}.${c.tool}`;
+    if (!hit) {
+      current.misses.push(name);
+      await unanswered(name, "not_recorded");
+      return { kind: "failed", error: "not_recorded" };
+    }
+    if (hit.error) await unanswered(name, "failed");
+    return hit.error ? { kind: "failed", error: hit.error } : { kind: "ok", result: hit.result ?? "" };
+  };
   const ports: ToolPorts = {
     prepare: async (_ref, c) => ({ args: c.args }),
-    async read(_ref, c) {
-      const hit = served(c.connection, c.tool, c.args, true);
-      // The legacy agent read its batch by id; the new core delivers it inline, and these reads return that delivery.
-      const inline = await INLINE_READS[`${c.connection}.${c.tool}`]?.(current.batch, q);
-      if (inline !== undefined) return { kind: "ok", result: inline };
-      const stored = hit ? undefined : latest(d.reads?.get(`${c.connection}.${c.tool}`), o.clock.at, c.tool, c.args);
-      if (stored !== undefined) return { kind: "ok", result: stored };
-      const name = `${c.connection}.${c.tool}`;
-      if (!hit) {
-        current.misses.push(name);
-        await unanswered(name, "not_recorded");
-        return { kind: "failed", error: "not_recorded" };
-      }
-      if (hit.error) await unanswered(name, "failed");
-      return hit.error ? { kind: "failed", error: hit.error } : { kind: "ok", result: hit.result ?? "" };
-    },
+    read: (_ref, c) => serveRead(c),
   };
   const executor: Executor = {
     async execute(w) {
+      // An HTTP-style tool that also writes (`app_api`) called with GET or HEAD only reads: it is served as a read, never an outcome.
+      if (/^(GET|HEAD)$/i.test(z.looseObject({ method: z.string().catch("") }).catch({ method: "" }).parse(w.args).method)) {
+        const r = await serveRead(w);
+        return r.kind === "ok" ? { outcome: "delivered", result: r.result } : { outcome: "failed", error: "error" in r ? r.error : "not_recorded" };
+      }
       current.writes.push({ connection: w.connection, tool: w.tool, args: w.args });
       const hit = served(w.connection, w.tool, w.args, false);
       return { outcome: "delivered", result: hit?.result ?? "recorded" };
