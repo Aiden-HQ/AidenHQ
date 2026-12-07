@@ -626,11 +626,23 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
     const c = await claimEffect(w, b.effect.key, b.effect.item, "comment");
     if (!c.fresh) return c.ref;
   }
-  // The task lock comes before the event head's, the order every attempt transaction takes.
-  await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
   const authority = await authorityFor(w, b.by);
   const role = b.by.kind === "user" ? await userRole(w, b.by.user) : undefined;
   const ownerPrincipal = isOwnerPrincipal(b.by, { userRole: () => role, attests: w.attests });
+  // The owner's answer may make a filer's part. createTask takes the task-number lock and then the event head, so take
+  // both before this comment's head (in the part-join order: the part lock, then the number), or a concurrent creation
+  // holding the number would wait on the head this transaction holds. `created_by` never changes, so it decides safely here.
+  const filed = ownerPrincipal
+    ? z.object({ kind: z.string().nullable(), agent: AgentId.nullable(), assignee: AgentId.nullable() }).parse(
+        (await w.tx.query("select created_by->>'kind' as kind, created_by->>'agent' as agent, assignee_agent_id as assignee from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0],
+      )
+    : undefined;
+  if (filed?.kind === "agent" && filed.agent && !filed.assignee) {
+    await onePart(w, task, filed.agent);
+    await w.tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [w.ws]);
+  }
+  // The task lock comes before the event head's, the order every attempt transaction takes.
+  await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
   // A key the owner types or pastes never becomes task or model content.
   const body = ownerPrincipal ? maskSecrets(b.body) : b.body;
   // Only a person's comment is relayed by their operator.
