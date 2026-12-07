@@ -17,7 +17,7 @@ afterEach(async () => {
   h = undefined;
 });
 
-const kit = join(fixtures, "kit");
+const kit = join(import.meta.dir, "../../modules/library-hub/kits/feature");
 const decl = join(fixtures, "decl");
 // A root holding copies of the named fixture modules, so the loader sees only them.
 function root(mods: Record<string, string>): string {
@@ -64,7 +64,7 @@ test("a new module adds an agent, a tool, a setting and a routine with no kernel
   expect(String(agent?.handbook)).toContain("You keep the kit's notes");
   expect(h.host.skills().get("kit.kit-howto")?.summary).toBe("How the kit's notes are kept.");
   expect(await grantsOf(h, "kit-bot")).toEqual(["kit.kit_list", "kit.kit_note", "kit.kit_points"]);
-  expect(m.manifest.settings?.kit_greeting).toMatchObject({ default: "hello" });
+  expect(m.manifest.settings?.["kit-greeting"]).toMatchObject({ default: "hello" });
   const [s] = await h.q("select cron, tz, next_at, paused from core.schedules where key = 'kit.kit-daily'");
   expect(s).toMatchObject({ cron: "0 9 * * 1-5", tz: "UTC", paused: true });
   const next = new Date(String(s?.next_at));

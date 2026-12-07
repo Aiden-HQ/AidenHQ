@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
   allowedKeysOf,
@@ -8,6 +9,7 @@ import {
   type AnyRoute,
   boardRoutes,
   buildIdOf,
+  buildKit,
   connectionRoutes,
   connectionStatusPort,
   moduleRoutes,
@@ -41,7 +43,8 @@ import { refuse, type Actor, type Refusal, type UserId, type WorkspaceId } from 
 import { createStream } from "../loop/index.ts";
 import { whyNot, type WhyNot } from "../sources/index.ts";
 import type { Connection, Manifest } from "@aidenhq/core-sdk";
-import { ADDED_MODULE, KERNEL_DIGEST, libraryListings, ownerAction, resolveRoute, savedMarketplaces, seedKernelModule, signinOrigin, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
+import { ADDED_MODULE, KERNEL_DIGEST, KIT_KINDS, kitFiles, libraryListings, ownerAction, resolveRoute, savedMarketplaces, seedKernelModule, signinOrigin, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
+import { MODULE_BOUNDS } from "../sandbox/index.ts";
 import { EMBEDDING_MODEL } from "../models/index.ts";
 import type { Settings, SettingsPorts, SettingsView } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
@@ -95,6 +98,10 @@ type Parts = {
   appSessions?: AppSessionsPort;
   // The instance repository's main, for the owner MCP's `build_guide`; absent without an instance repository.
   instanceBase?: () => Promise<string | null>;
+  // A local module's files at the instance repository's main, with that commit; and the module put at a commit that landed
+  // (its pinned source). Absent without an instance repository.
+  instanceModule?: (name: string) => Promise<{ base: string; files: { path: string; mode?: string; data?: Buffer }[] } | Refusal>;
+  pin?: (name: string, sha: string) => Promise<string | undefined>;
 };
 
 // The model providers' connections belong to the kernel: their rows hang off a module row with no folder.
@@ -240,6 +247,7 @@ function mcpPorts(store: Store, m: ModuleHost | undefined, library: BoardOpts["l
   };
 }
 
+const Landed = z.object({ commit: z.string().regex(/^[0-9a-f]{40}$/) });
 const TaskLineDecl = z.object({ id: z.string(), label: z.string(), connection: z.string(), tool: z.string() });
 // What a task line's read answers: its words and how they read, or null for nothing to say.
 const TaskLineAnswer = z.object({ text: z.string().max(500), tone: z.enum(["ok", "bad", "warn"]).optional() }).nullable();
@@ -396,7 +404,39 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       : {}),
   }))
     mcp.registerOwnerTool(t);
-  mountBoard(http, { store, identity: p.identity, writes: p.writes, ws: o.ws, settingOf: (ws, k) => p.view.get(ws, k), catalog: (ws) => settings.catalog(ws), login: (tx, ws) => settings.login(tx, ws), secret: p.secret, origin, routes: [...routes, ...mcp.routes], build: buildIdOf(o.listen.webDir) });
+  // The build handover: the owner's Claude downloads a kit (or a local module's files), edits it and proposes it back as the owner's own
+  // `code.propose_module` write. The kits are the library hub's, the local module's files the loaded folder.
+  const kit = buildKit({
+    kit: (kind, name) => {
+      const dir = m?.registry.modules.get("library-hub")?.dir;
+      const k = KIT_KINDS.find((x) => x === kind);
+      return dir && k ? kitFiles(dir, k, name) : { refused: "this instance has no build kits (the library-hub module is off)" };
+    },
+    kinds: KIT_KINDS,
+    bounds: MODULE_BOUNDS,
+    existing: async (name) => (p.instanceModule ? p.instanceModule(name) : refuse("no_instance_repo", "this install has no instance repository")),
+    propose: async (ws, user, a) => {
+      const key = createHash("sha256").update(JSON.stringify([a.name, a.base, a.files, a.plan])).digest("hex");
+      const r = await p.writes.ownerWrite(ws, { connection: "code", tool: "propose_module", args: a, user, key: `mcp:propose_module:${key}` });
+      if (r.kind === "refused") return refuse(r.code, r.why);
+      if (r.kind === "failed") return refuse("tool_failed", r.error.slice(0, 300));
+      if (r.kind === "unknown") return refuse("delivery_unknown", "the instance repository may or may not hold the proposal: propose again");
+      const landed = Landed.safeParse(r.result);
+      if (!landed.success) return refuse("tool_failed", "the proposal landed but the write named no commit");
+      // The module runs once pinned at the commit that landed (the owner's own save of the module's source), and only while that
+      // commit is still the instance's main: a retry of an older proposal must not put the module back.
+      const tip = await p.instanceBase?.().catch(() => null);
+      const notActivated = !p.pin
+        ? "this install pins no local modules"
+        : tip !== landed.data.commit
+          ? "the instance repository's main is not this proposal's commit (it moved on, or could not be read): propose again on its new base"
+          : await p.pin(a.name, landed.data.commit).catch((e: unknown) => (e instanceof Error ? e.message.slice(0, 300) : "the pin failed"));
+      return { commit: landed.data.commit, ...(notActivated ? { notActivated } : {}) };
+    },
+    stillOwner: async (ws, user) => (await store.pool.query("select 1 from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null", [ws, user])).rowCount === 1,
+  });
+  for (const t of kit.tools) mcp.registerOwnerTool(t);
+  mountBoard(http, { store, identity: p.identity, writes: p.writes, ws: o.ws, settingOf: (ws, k) => p.view.get(ws, k), catalog: (ws) => settings.catalog(ws), login: (tx, ws) => settings.login(tx, ws), secret: p.secret, origin, routes: [...routes, ...mcp.routes, ...kit.routes], build: buildIdOf(o.listen.webDir) });
   return {
     async close() {
       await hub.close();
