@@ -4,6 +4,7 @@ import { maintainerReads, maintainerWrites } from "./maintainer.ts";
 import { linkReads, productReads, productWrites } from "./product.ts";
 import { reads as coreReads } from "./reads.ts";
 import type { Ctx, Read, Write } from "./tool.ts";
+import { sourceOp } from "./source-op.ts";
 import { writes as coreWrites } from "./writes.ts";
 
 // The github module's code: every tool of the `github` connection. A read runs here with the connection's credential; a
@@ -28,6 +29,8 @@ export function github(api: Api): ModuleDef {
   };
   const describe = (t: { description: string; input: z.ZodType }) => ({ description: t.description, input_schema: z.toJSONSchema(t.input, { io: "input", unrepresentable: "any" }) });
   return defineModule({
+    // The github source (source-op.ts): decl, scopes, start, fetch.
+    ops: { source: sourceOp },
     tools: {
       [CONNECTION]: Object.fromEntries(Object.entries(reads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(input, ctxOf(ctx)))])),
       [LINK]: Object.fromEntries(Object.entries(linkReads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(input, ctxOf(ctx)))])),

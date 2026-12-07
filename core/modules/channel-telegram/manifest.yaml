@@ -11,6 +11,8 @@ legacy_import:
   files: [data/modules/channel-telegram/telegram/telegram.sqlite]
 connections:
   telegram_bot:
+    title: Telegram bot
+    why: Lets you chat with Aiden in Telegram; paste the token BotFather gave you to turn it on.
     transport:
       kind: http
       base: https://api.telegram.org

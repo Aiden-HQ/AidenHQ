@@ -1,0 +1,16 @@
+# A repo's default-branch commits in a window, newest first, with their size and the pull request GitHub associates with each.
+query Commits($owner: String!, $name: String!, $since: GitTimestamp!, $until: GitTimestamp, $first: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    defaultBranchRef {
+      target {
+        ... on Commit {
+          history(first: $first, since: $since, until: $until, after: $after) {
+            pageInfo { hasNextPage endCursor }
+            nodes { oid message messageHeadline authoredDate committedDate additions deletions changedFilesIfAvailable author { email user { login } } associatedPullRequests(first: 1) { nodes { number } } }
+          }
+        }
+      }
+    }
+  }
+  rateLimit { cost remaining }
+}

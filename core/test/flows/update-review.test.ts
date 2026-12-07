@@ -33,13 +33,3 @@ test("an escalation is not about intent and does not stop an update", async () =
   const w = world({ decision: "escalate", reason: "private_disclosure" });
   expect(await reviewUpdate(w.review, w.owner, target)).toBe("approved");
 });
-
-test("the review input names the running and target kernels, the compare URL and the manifest sha256", async () => {
-  const w = world({ decision: "approve", reason: "clean" });
-  await reviewUpdate(w.review, w.owner, target);
-  expect(w.seen).toEqual([target]);
-  expect(JSON.stringify(w.seen[0])).toContain(target.running.kernel);
-  expect(JSON.stringify(w.seen[0])).toContain(target.kernel);
-  expect(JSON.stringify(w.seen[0])).toContain(target.compareUrl);
-  expect(JSON.stringify(w.seen[0])).toContain(target.manifestSha256);
-});

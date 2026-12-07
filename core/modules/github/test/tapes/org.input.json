@@ -1,0 +1,31 @@
+{
+  "account": { "type": "Organization" },
+  "search": [
+    { "id": 1001, "number": 1, "title": "Crash on start", "body": "It crashes.", "state": "open", "user": { "id": 11, "login": "dev", "type": "User" }, "assignees": [{ "id": 11, "login": "dev", "type": "User" }, { "id": 13, "login": "lead", "type": "User" }],
+      "labels": [{ "name": "bug" }, { "name": "p1" }], "milestone": { "title": "v2" }, "html_url": "https://github.com/o/r/issues/1", "repository_url": "https://api.github.com/repos/o/r", "created_at": "2026-11-20T10:00:00Z", "updated_at": "2026-11-25T09:00:00Z", "closed_at": null },
+    { "id": 1002, "number": 2, "title": "Add retries", "body": "Retry the call.\n\nCo-authored-by: Claude <noreply@anthropic.com>", "state": "open", "draft": true, "user": { "id": 12, "login": "ci-bot[bot]", "type": "Bot" }, "assignees": [],
+      "labels": [], "html_url": "https://github.com/o/r/pull/2", "repository_url": "https://api.github.com/repos/o/r", "pull_request": { "merged_at": null }, "created_at": "2026-11-21T10:00:00Z", "updated_at": "2026-11-26T09:00:00Z", "closed_at": null },
+    { "id": 1003, "number": 3, "title": "Old thing", "body": null, "state": "closed", "user": { "id": 11, "login": "dev", "type": "User" }, "assignees": [], "labels": [{ "name": "wontfix" }], "html_url": "https://github.com/o/s/issues/3", "repository_url": "https://api.github.com/repos/o/s",
+      "created_at": "2026-11-10T10:00:00Z", "updated_at": "2026-11-12T09:00:00Z", "closed_at": "2026-11-12T09:00:00Z" },
+    { "id": 1004, "number": 4, "title": "Merged work", "body": "done", "state": "closed", "user": { "id": 13, "login": "lead", "type": "User" }, "assignees": [], "labels": [], "html_url": "https://github.com/o/r/pull/4", "repository_url": "https://api.github.com/repos/o/r",
+      "pull_request": { "merged_at": "2026-11-28T08:00:00Z" }, "created_at": "2026-11-27T10:00:00Z", "updated_at": "2026-11-28T08:00:00Z", "closed_at": "2026-11-28T08:00:00Z" }
+  ],
+  "boards": [{ "number": 1, "title": "Roadmap", "url": "https://github.com/orgs/o/projects/1", "closed": false, "updatedAt": "2026-11-29T09:00:00Z" }],
+  "items": {
+    "1": [
+      { "id": "PVTI_1", "isArchived": false, "updatedAt": "2026-11-29T09:00:00Z",
+        "content": { "__typename": "Issue", "title": "Crash on start", "url": "https://github.com/o/r/issues/1", "state": "OPEN", "number": 1, "repository": { "nameWithOwner": "o/r" }, "assignees": { "nodes": [{ "login": "dev" }] }, "labels": { "nodes": [{ "name": "p1" }, { "name": "bug" }] } },
+        "fieldValues": { "nodes": [
+          { "__typename": "ProjectV2ItemFieldSingleSelectValue", "name": "Doing", "field": { "name": "Status" } },
+          { "__typename": "ProjectV2ItemFieldIterationValue", "title": "Sprint 4", "startDate": "2026-11-24", "field": { "name": "Iteration" } },
+          { "__typename": "ProjectV2ItemFieldDateValue", "date": "2026-12-05", "field": { "name": "Target" } },
+          { "__typename": "ProjectV2ItemFieldTextValue", "text": "needs design", "field": { "name": "Notes" } },
+          { "__typename": "ProjectV2ItemFieldNumberValue", "number": 3, "field": { "name": "Points" } }
+        ] } },
+      { "id": "PVTI_2", "isArchived": true, "updatedAt": "2026-11-27T09:00:00Z",
+        "content": { "__typename": "PullRequest", "title": "Add retries", "url": "https://github.com/o/r/pull/2", "state": "OPEN", "number": 2, "repository": { "nameWithOwner": "o/r" }, "assignees": { "nodes": [] }, "labels": { "nodes": [] } },
+        "fieldValues": { "nodes": [] } },
+      { "id": "PVTI_3", "isArchived": false, "updatedAt": "2026-11-27T10:00:00Z", "content": { "__typename": "DraftIssue", "title": "Idea" }, "fieldValues": { "nodes": [{ "__typename": "ProjectV2ItemFieldSingleSelectValue", "name": "Todo", "field": { "name": "Status" } }] } }
+    ]
+  }
+}

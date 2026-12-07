@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { createOidc, type Identity, type OidcSettings } from "../identity/index.ts";
-import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { refuse, UserId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { LoginPolicy } from "../settings/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { Writes } from "../writes/index.ts";
@@ -213,6 +213,8 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
           if (!rows[0]) return refuse("not_found", "no such person");
           if (rows[0].role === "owner") return refuse("forbidden", "the owner can't be disabled");
           await tx.query("update core.users set disabled_at = case when $3 then coalesce(disabled_at, now()) end, updated_at = now() where workspace_id = $1 and id = $2", [ws, id.data, input.disabled]);
+          // Disabling ends what the account held, so re-enabling brings none of it back: a fresh sign-in or pairing.
+          if (input.disabled) await d.identity.revokeAll(tx, ws, UserId.parse(id.data));
           return { ok: true as const };
         });
       },
