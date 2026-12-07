@@ -1,0 +1,88 @@
+# Ported from modules/meetings/module.yaml (phase 3b Task 4). The legacy ops-mcp service is now worker code on
+# mod_meetings: Google Meet documents read from Drive, matched to the calendar in code, notes stored on the meeting and
+# published whole as the `meetings` source (src_meetings). The host folders (local transcripts, the notes vault,
+# knowledge bases, voice notes) are gone.
+protocol: 2
+name: meetings
+title: Meeting notes
+description: Nora turns your Google Meet transcripts and Gemini notes into meeting notes, and your action items into tasks.
+requires:
+  - google
+  - tasks
+connections:
+  meetings:
+    transport: { kind: worker }
+    returns: untrusted
+    guide: "Nora's meeting notes and the Meet documents they came from. Built in: nothing to connect."
+    tools:
+      read: [meetings_scan, source_read, meeting_notes_search, meeting_note_read, meeting_actions]
+      write: [source_register_drive_document, meeting_match, meeting_resolve, meeting_publish, meeting_note_correct, source_mark_failed, meeting_action_filed]
+    sends:
+      source_register_drive_document: { none: "keeps a copy of a Drive document in Meetings' own store; nothing leaves the workspace" }
+      meeting_match: { none: "records which meeting a document is; nothing leaves the workspace" }
+      meeting_resolve: { none: "records the owner's answer; nothing leaves the workspace" }
+      meeting_publish: { none: "stores the meeting's note in Meetings' own store; nothing leaves the workspace" }
+      meeting_note_correct: { none: "edits a note in Meetings' own store; nothing leaves the workspace" }
+      source_mark_failed: { none: "marks a document failed in Meetings' own store; nothing leaves the workspace" }
+      meeting_action_filed: { none: "remembers which task an action became; nothing leaves the workspace" }
+# source_register_drive_document reads each Meet document whole itself, as the agent that registers it.
+calls:
+  google_workspace: [drive_read_file]
+migrations: true
+worker: { entry: src/worker.ts }
+sources:
+  meetings: { connection: meetings, reads: [meeting_actions] }
+agents:
+  meetings:
+    name: Nora
+    title: Meeting notes and your action items from them.
+    description: "Meeting notes from Google Meet transcripts and Gemini notes documents: matches them to the calendar, publishes the notes, and files the owner's own action items as deduplicated tasks."
+    reports_to: chief-of-staff
+    teammate:
+      job: Meeting notes
+      sample: "Leadership sync: 4 actions, 2 are yours, due Friday."
+      face: { hair: long, accessory: pencil, body: notepad, skin: 2, hair_color: 2, palette: 2 }
+      department: intake
+    skills: [meetings.meeting-notes, meetings.meeting-actions, tasks.owner-triage]
+    effort: high
+    max_parallel: 2
+    connections:
+      meetings: [meetings_scan, source_read, meeting_notes_search, meeting_note_read, meeting_actions, source_register_drive_document, meeting_match, meeting_resolve, meeting_publish, meeting_note_correct, source_mark_failed, meeting_action_filed]
+      google_workspace: [calendar_list_events, calendar_get_event, drive_list_meeting_documents, drive_read_file]
+routines:
+  # Google Meet documents, live from the Drive changes feed.
+  meeting-drive:
+    title: Meeting notes from Google Meet documents
+    agent: meetings
+    wake: live
+    concurrency: coalesce_if_active
+    description: |
+      A Google Meet transcript or Gemini notes document was created or changed in a connected Drive. Follow your meeting-notes skill:
+      register each document your events name, match and publish, then end your turn with a short count summary (this task stays open
+      for the next documents).
+    event: { connection: google_workspace, resource: "*", kind: drive_file, contains: [Transcript, "Notes by Gemini"], data: { mime_type: application/vnd.google-apps.document } }
+    needs: [google_workspace]
+  # Finds the Meet documents changed lately (the Drive event feed is phase 4's), and backs up a calendar that was unavailable
+  # and the owner's review answers.
+  meeting-scan:
+    title: Meeting scan
+    agent: meetings
+    concurrency: coalesce_if_active
+    description: |
+      Follow your meeting-notes skill: list the Meet documents changed in the last two days and register them, scan, match the
+      sources waiting, publish the matched ones, then close this task with a short count summary.
+    needs: [google_workspace]
+    schedules:
+      - { schedule: "*/15 8-20 * * 1-5", timezone: "${settings.timezone}", label: work hours }
+  # Each published note revision (the `meetings` source announces it).
+  meeting-actions:
+    title: Meeting action items
+    agent: meetings
+    wake: live
+    concurrency: skip_if_active
+    description: |
+      Today is {{date}}. Meetings were published. Follow your meeting-actions skill: file the owner's own action items from them, then
+      end your turn with a count summary (this task stays open for the next meetings).
+    event: { connection: meetings, resource: "*", kind: [meeting_published] }
+labels:
+  - { name: meeting-action, color: "#2563eb" }

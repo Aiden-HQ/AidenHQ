@@ -3,7 +3,9 @@ import { client, GITHUB, Refused, type Api } from "./client.ts";
 import { maintainerReads, maintainerWrites } from "./maintainer.ts";
 import { linkReads, productReads, productWrites } from "./product.ts";
 import { reads as coreReads } from "./reads.ts";
+import { statusWrites } from "./status.ts";
 import type { Ctx, Read, Write } from "./tool.ts";
+import { sourceOp } from "./source-op.ts";
 import { writes as coreWrites } from "./writes.ts";
 
 // The github module's code: every tool of the `github` connection. A read runs here with the connection's credential; a
@@ -15,7 +17,7 @@ const LINK = "github_report_link";
 
 export function github(api: Api): ModuleDef {
   const reads: Record<string, Read> = { ...coreReads, ...productReads, ...maintainerReads };
-  const writes: Record<string, Write> = { ...coreWrites, ...productWrites, ...maintainerWrites };
+  const writes: Record<string, Write> = { ...coreWrites, ...productWrites, ...maintainerWrites, ...statusWrites };
   const ctxOf = (ctx: HostApi): Ctx => ({ gh: client(ctx, api), ctx });
   // A refusal is the agent's to read; GitHub's own errors pass through with their status in the words.
   const words = async <T>(f: () => Promise<T>): Promise<T> => {
@@ -28,6 +30,8 @@ export function github(api: Api): ModuleDef {
   };
   const describe = (t: { description: string; input: z.ZodType }) => ({ description: t.description, input_schema: z.toJSONSchema(t.input, { io: "input", unrepresentable: "any" }) });
   return defineModule({
+    // The github source (source-op.ts): decl, scopes, start, fetch.
+    ops: { source: sourceOp },
     tools: {
       [CONNECTION]: Object.fromEntries(Object.entries(reads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(input, ctxOf(ctx)))])),
       [LINK]: Object.fromEntries(Object.entries(linkReads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(input, ctxOf(ctx)))])),

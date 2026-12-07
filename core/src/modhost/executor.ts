@@ -4,12 +4,14 @@ import { AgentId, AttemptId, Authority, TaskId, type AttemptRef, type WorkspaceI
 import type { Store } from "../store/index.ts";
 import type { Executor } from "../writes/index.ts";
 import type { CredentialStore } from "./credentials.ts";
-import type { Credentials } from "./host-api.ts";
+import { TOKEN_SLOT, type Credentials } from "./host-api.ts";
 import type { Mcp, McpOutcome } from "./mcp.ts";
 import type { Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
+import { redactText, redactValue, secretsOf } from "./redact.ts";
 import { pointerGet, pushRequest, Rendered, targetOf, type PlanRequest } from "./render-check.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
+import { ownerOnly } from "./setup.ts";
 import { capped, mcpText } from "./tools.ts";
 import type { Workers } from "./workers.ts";
 
@@ -134,7 +136,6 @@ function classifyMcp(c: Connection, r: McpOutcome): Outcome {
 // connection's token goes (`/bot<token>/sendMessage`): the executor fills it at send time, so it is stored nowhere.
 const MAX_HTTP_REPLY = 8 * 1024 * 1024;
 const PLAN_MS = 10 * 60_000;
-const TOKEN_SLOT = "%3Ctoken%3E";
 const REF = /^(\d+)#(\/.*)?$/;
 const PushRow = z.object({ endpoint: z.string(), p256dh: z.string(), auth: z.string() });
 const Vapid = z.object({ subject: z.string().min(1), publicKey: z.string().min(1), privateKey: z.string().min(1) });
@@ -198,6 +199,74 @@ export function createExecutor(d: Deps): Executor {
     return { outcome: "delivered", result: capped(rows[0]?.result ?? null, r) };
   }
 
+  // A push for a stored subscription: only its own endpoint and keys, from the kernel's rows, and VAPID alone, never the
+  // connection's headers.
+  async function buildPush(p: z.infer<typeof Rendered>["requests"][number] extends infer R ? (R extends { webpush: infer W } ? W : never) : never): Promise<{ url: URL; headers: Record<string, string>; body: Buffer } | string> {
+    const { rows } = await d.store.pool.query("select endpoint, p256dh, auth from core.push_subscriptions where workspace_id = $1 and id = $2", [d.ws, p.subscription]);
+    const sub = PushRow.safeParse(rows[0]);
+    if (!sub.success) return `no push subscription ${p.subscription}`;
+    const raw = d.vault.get("vapid.json");
+    const key = Vapid.safeParse(raw ? (() => { try { return JSON.parse(raw); } catch { return undefined; } })() : undefined);
+    if (!key.success) return "web push has no VAPID key in the vault";
+    let built: ReturnType<typeof pushRequest>;
+    try {
+      built = pushRequest(p, sub.data, key.data);
+    } catch (err) {
+      return `the push could not be built: ${err instanceof Error ? err.message : String(err)}`;
+    }
+    const url = new URL(built.url);
+    if (url.protocol !== "https:" && !(d.net.allowHttp && url.protocol === "http:")) return `${url.origin} is not https`;
+    return { url, headers: built.headers, body: built.body };
+  }
+
+  // RFC 8030 / 8292: the push service refused the message (bad request, bad VAPID, too large, too many), so it was not
+  // queued for the device.
+  const PUSH_REFUSED = new Set([400, 401, 403, 413, 429]);
+
+  // A notice to every device: each push stands alone, so one device that is gone (404/410, its subscription removed) or
+  // down never makes the others' delivery uncertain. Delivered when any device took it; unknown when none did and one
+  // may have; failed when none could have.
+  async function pushes(r: Row, list: { webpush: Parameters<typeof buildPush>[0] }[]): Promise<Outcome> {
+    let delivered = 0;
+    let unsure = "";
+    const why: string[] = [];
+    // The whole fan-out keeps to the plan deadline, so it ends well inside the write's abandonment window.
+    const deadline = Date.now() + PLAN_MS;
+    for (const { webpush: p } of list) {
+      if (Date.now() >= deadline) {
+        why.push(`device ${p.subscription} was not tried: the push ran out of time`);
+        continue;
+      }
+      const built = await buildPush(p);
+      if (typeof built === "string") {
+        why.push(built);
+        continue;
+      }
+      const budget = deadline - Date.now();
+      if (budget <= 0) {
+        why.push(`device ${p.subscription} was not tried: the push ran out of time`);
+        continue;
+      }
+      let left = false;
+      try {
+        const res = await d.net.request(built.url, { method: "POST", headers: { ...built.headers, "content-length": String(built.body.length) }, body: built.body, timeoutMs: Math.min(d.timeoutOf(r.connection), budget), maxBytes: MAX_HTTP_REPLY, onConnect: () => (left = true) });
+        if (res.status >= 200 && res.status < 300) delivered++;
+        else if (res.status === 404 || res.status === 410) {
+          await d.store.pool.query("delete from core.push_subscriptions where workspace_id = $1 and id = $2", [d.ws, p.subscription]);
+          why.push(`device ${p.subscription} is gone (${res.status}) and was removed`);
+        } else if (PUSH_REFUSED.has(res.status)) why.push(`device ${p.subscription} answered ${res.status}`);
+        // Any other answer after the push left (a gateway's 502) may have been delivered.
+        else unsure = `device ${p.subscription} answered ${res.status} after the push left`;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (left) unsure = `device ${p.subscription} may have received it: ${msg}`;
+        else why.push(`device ${p.subscription}: ${msg}`);
+      }
+    }
+    if (delivered) return { outcome: "delivered", result: { devices: delivered } };
+    return unsure ? { outcome: "unknown", why: unsure } : failed(why.join("; ") || "no device to push to");
+  }
+
   // The `http` arm: the stored requests, in order, with the credential, to the connection's own hosts. No worker runs
   // here, so what is sent is exactly what was reviewed. Nothing sent yet and a documented no-effect rejection of the first
   // request are `failed`; once any request has left, every other trouble is `unknown` and nothing is sent again.
@@ -213,8 +282,9 @@ export function createExecutor(d: Deps): Executor {
       if (typeof have === "string") token = have;
       else headers = have;
     }
-    // A vendor's error text may echo the path it was called at.
-    const redact = (t: string) => (token ? t.split(token).join("<redacted>").split(encodeURIComponent(token)).join("<redacted>") : t);
+    // A vendor's answer or error text may echo the path it was called at, or the credential headers it was sent.
+    const secrets = secretsOf(headers, [token]);
+    const redact = (t: string) => redactText(t, secrets);
     const answers: unknown[] = [];
     const sent: number[] = [];
     const refValue = (ref: string): unknown => {
@@ -250,45 +320,23 @@ export function createExecutor(d: Deps): Executor {
     };
     // Trouble with request `i` before it left: nothing was sent when it is the first.
     const stopped = (i: number, why: string): Outcome => (sent.length === 0 ? failed(redact(why)) : { outcome: "unknown", why: redact(`request ${i} was not sent: ${why}`), sent });
-    const requests = rendered.data.requests;
+    // A push plan's requests are all pushes (a plan is requests or a push, never both).
+    const pushList = rendered.data.requests.flatMap((q) => ("webpush" in q ? [q] : []));
+    if (pushList.length) return pushes(r, pushList);
+    const requests = rendered.data.requests.flatMap((q) => ("webpush" in q ? [] : [q]));
     // One budget for the whole plan, under the time after which an unanswered claim is reconciled as abandoned.
     const deadline = Date.now() + PLAN_MS;
     for (const [i, req] of requests.entries()) {
-      let url: URL;
-      let body: Buffer | undefined;
-      let method: string;
       // The credential's headers win over anything a request carries.
       const out: Record<string, string> = {};
-      if ("webpush" in req) {
-        // Only the subscription's own endpoint and keys, from the kernel's rows, and VAPID alone: never the connection's headers.
-        const { rows } = await d.store.pool.query("select endpoint, p256dh, auth from core.push_subscriptions where workspace_id = $1 and id = $2", [d.ws, req.webpush.subscription]);
-        const sub = PushRow.safeParse(rows[0]);
-        if (!sub.success) return stopped(i, `no push subscription ${req.webpush.subscription}`);
-        const raw = d.vault.get("vapid.json");
-        const key = Vapid.safeParse(raw ? (() => { try { return JSON.parse(raw); } catch { return undefined; } })() : undefined);
-        if (!key.success) return stopped(i, "web push has no VAPID key in the vault");
-        let built: ReturnType<typeof pushRequest>;
-        try {
-          built = pushRequest(req.webpush, sub.data, key.data);
-        } catch (err) {
-          return stopped(i, `the push could not be built: ${err instanceof Error ? err.message : String(err)}`);
-        }
-        url = new URL(built.url);
-        if (url.protocol !== "https:" && !(d.net.allowHttp && url.protocol === "http:")) return stopped(i, `${url.origin} is not https`);
-        method = "POST";
-        Object.assign(out, built.headers);
-        body = built.body;
-      } else {
-        const t = targetOf(c, req, { allowHttp: d.net.allowHttp, ref: (ref) => { const v = refValue(ref); return typeof v === "string" || typeof v === "number" ? String(v) : undefined; } });
-        if (typeof t === "string") return stopped(i, t);
-        url = t;
-        if (token !== undefined) url.pathname = url.pathname.replace(TOKEN_SLOT, encodeURIComponent(token).replace(/%3A/gi, ":"));
-        method = req.method;
-        Object.assign(out, { accept: "application/json" }, lower(req.headers), lower(headers));
-        const encoded = encodeBody(req, out, fillBody);
-        if (typeof encoded === "string") return stopped(i, encoded);
-        body = encoded;
-      }
+      const t = targetOf(c, req, { allowHttp: d.net.allowHttp, ref: (ref) => { const v = refValue(ref); return typeof v === "string" || typeof v === "number" ? String(v) : undefined; } });
+      if (typeof t === "string") return stopped(i, t);
+      const url = t;
+      if (token !== undefined) url.pathname = url.pathname.replace(TOKEN_SLOT, encodeURIComponent(token).replace(/%3A/gi, ":"));
+      const method = req.method;
+      Object.assign(out, { accept: "application/json" }, lower(req.headers), lower(headers));
+      const body = encodeBody(req, out, fillBody);
+      if (typeof body === "string") return stopped(i, body);
       const budget = deadline - Date.now();
       if (budget <= 0) return stopped(i, "the write ran past its time budget");
       // The body's length is the kernel's: a DELETE with a body is framed like any other.
@@ -311,13 +359,25 @@ export function createExecutor(d: Deps): Executor {
         if (i === 0 && (res.status === 401 || res.status === 403 || noEffect(c, { status: res.status, error: text }))) return failed(`the vendor refused the write: ${res.status} ${shown}`);
         return { outcome: "unknown", why: `the vendor answered ${res.status} to request ${i}: ${shown}`, sent };
       }
+      // A refusal some vendors send with a success status: only a `no_effect` that names that status and its body's pattern.
+      if ((c.no_effect ?? []).some((n) => n.status?.includes(res.status) && n.error !== undefined && new RegExp(n.error).test(text))) {
+        const shown = redact(text).slice(0, 300);
+        return i === 0 ? failed(`the vendor refused the write: ${shown}`) : { outcome: "unknown", why: `the vendor refused request ${i} after earlier ones took effect: ${shown}`, sent };
+      }
+      // A success status is proof only when the body says so, for a vendor that declares how it does.
+      if (c.delivered && !new RegExp(c.delivered).test(text)) return { outcome: "unknown", why: `the vendor's answer to request ${i} does not say it acted: ${redact(text).slice(0, 300)}`, sent };
       try {
         answers.push(JSON.parse(text));
       } catch {
         answers.push(text);
       }
     }
-    return { outcome: "delivered", result: JSON.parse(redact(JSON.stringify(capped(answers.at(-1) ?? null, r)))) };
+    // A tool that declares `keep` stores only those fields of the answer (an app's new secrets are never recorded).
+    const { rows: kept } = await d.store.pool.query("select sends->'keep' as keep from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [d.ws, r.connection, r.tool]);
+    const keep = z.array(z.string()).safeParse(kept[0]?.keep);
+    const last = answers.at(-1) ?? null;
+    const answer = keep.success ? Object.fromEntries(keep.data.flatMap((k) => (isMap(last) && Object.hasOwn(last, k) ? [[k, last[k]]] : []))) : last;
+    return { outcome: "delivered", result: redactValue(capped(answer, r), secrets) };
   }
 
   return {
@@ -327,6 +387,8 @@ export function createExecutor(d: Deps): Executor {
       if (r.connection !== w.connection || r.tool !== w.tool) return failed("the write names another tool than its record");
       const o = owner(r.connection);
       if (!o) return failed(`no loaded module serves ${r.connection}`);
+      // A setup action runs only as the owner's own press (an owner write), whoever else filed it.
+      if (ownerOnly(o.m, r.connection, r.tool) && r.origin?.kind !== "owner") return failed(`${r.connection}.${r.tool} is the owner's own setup action`);
       const bad = unsound(r) ?? (await accountGone(r));
       if (bad) return failed(bad);
       const call = { ws: w.ws, writeId: w.writeId, connection: r.connection, tool: r.tool, ...(r.account ? { account: r.account } : {}), args: r.args, ...(r.rendered !== null ? { rendered: r.rendered } : {}), effectKey: r.effect_key };

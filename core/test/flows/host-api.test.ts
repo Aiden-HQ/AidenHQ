@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { netPolicy } from "../../src/modhost/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
-import { fixtures, hostWorld, probe, type HostWorld } from "../modhost-world.ts";
+import { fixtures, hostWorld, linux, probe, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
 
 // A fake vendor on loopback, reachable as vendor.test only on its own port.
@@ -113,6 +113,42 @@ test("vendor write credential never leaves through module http", async () => {
   expect(seen).toEqual([{ method: "POST", path: "/search", auth: "Bearer vendor-token-a", body: '{"q":"x"}' }]);
 }, 30_000);
 
+test("a path-token read gets its token in the path's slot, never in the worker's sight", async () => {
+  const local = mkdtempSync(join(tmpdir(), "ahq-tok-"));
+  mkdirSync(join(local, "tok", "src"), { recursive: true });
+  writeFileSync(join(local, "tok", "manifest.yaml"), `protocol: 2
+name: tok
+title: tok
+description: A path-token connection.
+worker: { entry: src/main.ts }
+connections:
+  tokened:
+    transport: { kind: http, base: "https://vendor.test", auth: { path_token: tok_token, reads: [getMe] } }
+    tools: { read: [get] }
+`);
+  writeFileSync(join(local, "tok", "src", "main.ts"), `export default { tools: { tokened: { get: async (a, ctx) => { try { return { ok: await ctx.http.fetch({ url: a.url, credential: true }) }; } catch (e) { return { error: String(e?.message ?? e) }; } } } } };`);
+  h = await hostWorld({ dirs: { local }, net: net(), pathTokens: { "tokened/default": "123:secret-token" } });
+  const get = async (url: string) => {
+    const r = await (h as HostWorld).host.workers.invoke("tok", "tool:tokened.get", { url }, 10_000, { bound: { connection: "tokened", account: "default" } });
+    if (!("ok" in r)) throw new Error(`the tool did not answer: ${JSON.stringify(r)}`);
+    return r.value;
+  };
+  // The vendor sees the token in the path; the answer echoing that path comes back redacted.
+  expect(await get(at("/bot<token>/getMe"))).toMatchObject({ ok: { status: 200, body: expect.stringContaining("/bot<redacted>/getMe") } });
+  expect(seen.map((x) => x.path)).toEqual(["/bot123:secret-token/getMe"]);
+  // A request naming no slot, or a method not declared a read (a token API may act on a GET), carries no token.
+  expect(await get(at("/getMe"))).toEqual({ error: expect.stringContaining("names its token once") });
+  expect(await get(at("/bot<token>/sendMessage?text=hi"))).toEqual({ error: expect.stringContaining("declares no read /sendMessage") });
+  expect(seen.length).toBe(1);
+  // A third-party module's declared read isn't trusted with the token (its code runs only in the Linux sandbox).
+  if (linux) {
+    await h.close();
+    h = await hostWorld({ dirs: { thirdParty: [join(local, "tok")] }, net: net(), pathTokens: { "tokened/default": "123:secret-token" } });
+    expect(await get(at("/bot<token>/getMe"))).toEqual({ error: expect.stringContaining("third-party module's token calls are planned") });
+    expect(seen.length).toBe(1);
+  }
+}, 30_000);
+
 test("credentials follow the invocation", async () => {
   h = await hostWorld({ net: net(), credentials: { "probe-vendor/a": { authorization: "Bearer a" }, "probe-vendor/b": { authorization: "Bearer b" } } });
   const r = await results(probe(h, [
@@ -125,6 +161,9 @@ test("credentials follow the invocation", async () => {
   expect(r[1]).toEqual({ error: expect.stringContaining("bad arguments") });
   expect(r[2]).toEqual({ error: expect.stringContaining("is not an https origin of connection probe-vendor") });
   expect(r[3]).toEqual({ error: expect.stringContaining("is the kernel's to set") });
+  // A response preference and a stream resume point ride on a credentialed read (Graph's Prefer, an SSE Last-Event-ID).
+  const prefer = await results(probe(h, [{ fn: "http.fetch", args: { url: at("/api/items"), credential: true, headers: { Prefer: 'IdType="ImmutableId"', "Last-Event-ID": "e1" } } }], asVendor("a")));
+  expect(prefer[0]).toMatchObject({ ok: { status: 200 } });
   // A method-override header never rides on a credential.
   const override = await results(probe(h, [{ fn: "http.fetch", args: { url: at("/search"), method: "POST", body: "{}", credential: true, headers: { "X-HTTP-Method-Override": "DELETE" } } }], asVendor("a")));
   expect(override).toEqual([{ error: "header X-HTTP-Method-Override may not ride on a credentialed request" }]);
@@ -132,7 +171,7 @@ test("credentials follow the invocation", async () => {
   expect(await probe(h, [], { ref: { bound: { connection: "hang", account: "a" } } })).toEqual({ error: "refused", why: "connection hang is not module probe's" });
   const unbound = await h.host.workers.invoke("probe", "tool:probe.run", { steps: [{ fn: "http.fetch", args: { url: at("/api/items"), credential: true } }] }, 5_000);
   expect(unbound).toEqual({ ok: true, value: [{ error: "this call is bound to no connection, so it carries no credential" }] });
-  expect(seen.map((s) => s.auth)).toEqual(["Bearer a"]);
+  expect(seen.map((s) => s.auth)).toEqual(["Bearer a", "Bearer a"]);
 }, 30_000);
 
 test("events name only the bound connection, and a non-attesting one carries no owner", async () => {
@@ -290,9 +329,8 @@ test("a credential goes only over https to the declared origin", async () => {
   expect(seen).toEqual([]);
 }, 30_000);
 
-test("a module's notice is recorded once under its key and handed to delivery under one id", async () => {
-  const delivered: { id: string; kind: string; text: string }[] = [];
-  h = await hostWorld({ deliver: async (_ws, n) => void delivered.push({ id: n.id, kind: n.kind, text: n.text }) });
+test("a module's notice is recorded once under its key and becomes one owner notice", async () => {
+  h = await hostWorld();
   const w = h;
   const agent = await w.agent("notifier");
   await w.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'probe', 'run')", [w.ws, agent]);
@@ -308,7 +346,8 @@ test("a module's notice is recorded once under its key and handed to delivery un
   await until("the probe's notices", async () => done, 15_000);
   const notices = await w.q("select source_id, body from events.log where kind = 'notice.owner' and task_id = $1 order by position", [task]);
   expect(notices.map((n) => n.body)).toEqual([{ kind: "info", text: "Disk is full." }, { kind: "info", text: "Fixed." }]);
-  expect(delivered.map((d) => d.text)).toEqual(["Disk is full.", "Disk is full.", "Fixed."]);
-  expect(delivered[0]?.id).toBe(delivered[1]?.id);
-  expect(delivered[0]?.id).not.toBe(delivered[2]?.id);
+  // The notice intake takes each recorded notice once, under the id the recorder gave it.
+  await w.core.notices?.pass();
+  const owner = await w.q("select source, text from core.notices where workspace_id = $1 and task_id = $2 order by created_at", [w.ws, task]);
+  expect(owner).toEqual([{ source: `probe:notice:${task}:k1`, text: "Disk is full." }, { source: `probe:notice:${task}:k2`, text: "Fixed." }]);
 }, 30_000);

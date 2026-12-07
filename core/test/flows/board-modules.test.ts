@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { isRefusal, moduleRoutes, refusalBody, statusOf, type LibraryPort, type Route } from "../../src/board/index.ts";
 import { fetchLocal, fetchThirdParty, libraryListings, loadModules, marketplacesOf, pinnedRoots, writeHome, type FetchOpts, type ModuleDirs, type Registry, type Run } from "../../src/modhost/index.ts";
-import { installCoreTools, type ModuleFacts, type SettingsPorts } from "../../src/settings/index.ts";
+import { type ModuleFacts, type SettingsPorts } from "../../src/settings/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
 import { world } from "../fixture.ts";
 import { until } from "../until.ts";
@@ -327,6 +327,36 @@ test("a saved marketplace at its sha lists its modules", async () => {
   expect(got.problems.length).toBeGreaterThan(0);
 }, 30_000);
 
+test("a branch or commit of a marketplace resolves to the commit it names and its date", async () => {
+  const w = await modulesWorld();
+  const repo = fakeRepo();
+  const first = repo.commit({ "marketplace.json": "{}" });
+  const url = "https://github.com/acme/market";
+  // The https address is served from the local repository: nothing leaves the machine.
+  const local: Run = async (argv, o) => {
+    const p = Bun.spawnSync(argv.map((a) => (a === url ? repo.dir : a)), { env: o.env, stdin: "ignore" });
+    if (p.exitCode !== 0) throw new Error(p.stderr.toString());
+    return Buffer.from(p.stdout);
+  };
+  const route = moduleRoutes({ store: w.core.store, settings: w.core.settings, modules: { registry: () => undefined, marketplaces: async () => [] }, fetch: { ...w.fetch, run: local }, root: w.root }).find((r) => r.path === "/api/marketplaces/resolve");
+  if (!route) throw new Error("no resolve route");
+  const resolve = async (input: unknown, user: typeof w.ownerId | null = w.ownerId) => {
+    const out = await route.handle({ ws: w.ws, ...(user ? { user } : {}), via: "board", input, params: {}, req: new Request("http://board.test/") });
+    return isRefusal(out) ? { status: statusOf(out.code), body: refusalBody(out) } : { status: 200, body: route.output.parse(JSON.parse(JSON.stringify(out))) };
+  };
+  const got = await resolve({ url });
+  expect(got).toMatchObject({ status: 200, body: { sha: first } });
+  expect(Date.now() - new Date((got.body as { date: string }).date).getTime()).toBeLessThan(120_000);
+  const second = repo.commit({ "marketplace.json": '{"plugins":[]}' });
+  expect(await resolve({ url, ref: "main" })).toMatchObject({ status: 200, body: { sha: second } });
+  expect(await resolve({ url, ref: first })).toMatchObject({ status: 200, body: { sha: first } });
+  expect(await resolve({ url, ref: "no-such-branch" })).toMatchObject({ status: 422, body: { code: "fetch_refused" } });
+  // The address is held to the same rules as a saved marketplace's; a ref can't be an option.
+  expect(await resolve({ url: "http://github.com/acme/market" })).toMatchObject({ status: 422, body: { code: "invalid" } });
+  await expect(resolve({ url, ref: "--upload-pack=x" })).rejects.toThrow();
+  expect((await resolve({ url }, null)).status).toBe(403);
+}, 30_000);
+
 test("the credential helper and local paths reach only a repository the owner named", async () => {
   const w = await modulesWorld();
   const repo = fakeRepo();
@@ -380,7 +410,6 @@ test("an agent turning on an installed third-party module waits for the owner, b
   const source: unknown = (await w.row("gadget"))?.source;
   expect((await w.call("POST", "/api/modules/:name", { on: false }, { name: "gadget" })).status).toBe(200);
 
-  await w.core.store.tx((tx) => installCoreTools(tx, w.ws));
   const agent = await w.agent("aiden");
   for (const t of ["change_settings", "change_authority"]) await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'core', $3)", [w.ws, agent, t]);
   const results: ToolResult[] = [];

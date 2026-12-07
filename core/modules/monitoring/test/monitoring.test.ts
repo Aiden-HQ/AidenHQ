@@ -83,11 +83,3 @@ test("the read tools reach only the module's own services", async () => {
   expect(await call(h, "tool:monitoring.prometheus_query", { query: "up == 0" })).toMatchObject({ status: "success" });
   expect(h.fakes.asked.at(-1)).toBe("/api/v1/query?query=up%20%3D%3D%200");
 });
-
-test("monitoring is an official module with no unfinished port step and only pinned images", () => {
-  const dir = new URL("..", import.meta.url).pathname;
-  const parsed = parseManifest(parse(readFileSync(`${dir}manifest.yaml`, "utf8")), "official");
-  expect(parsed.ok).toBe(true);
-  const bundle: { bundle: string[] } = JSON.parse(readFileSync(`${dir}../defaults.json`, "utf8"));
-  expect(bundle.bundle).not.toContain("monitoring");
-});

@@ -1,0 +1,8 @@
+import type { HostApi } from "@aidenhq/core-sdk";
+
+/** One of the module's own settings: the value of `settings.read`'s `{ key: { value, rev } }` answer, undefined when unset. */
+export async function readSetting(ctx: HostApi, key: string): Promise<unknown> {
+  const got = await ctx.host("settings.read", { keys: [key] });
+  const row = typeof got === "object" && got !== null && !Array.isArray(got) ? Reflect.get(got, key) : undefined;
+  return typeof row === "object" && row !== null ? Reflect.get(row, "value") : undefined;
+}

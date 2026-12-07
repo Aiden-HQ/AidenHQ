@@ -16,8 +16,8 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   timezone: {
     title: "Timezone",
     doc: "The instance's timezone (schedules and the owner's day).",
-    // It sets the spend day's midnight, so an agent's change is the owner's.
-    writers: ["owner"],
+    // It sets the spend day's midnight, so the AI reviewer reads an agent's change.
+    authority: true,
     required: true,
     apply: "host",
   },
@@ -178,12 +178,32 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     writers: ["owner"],
     apply: "host",
   },
+  organisation: {
+    title: "Organisation",
+    doc: "The organisation whose shared sign-in apps the connections use (an organisation id from the marketplace); empty = your own apps.",
+    default: "",
+    writers: ["owner"],
+  },
   model_provider: {
     title: "Model provider",
     doc: "Which provider runs the agents: openrouter, chatgpt or claude.",
     default: "openrouter",
     values: ["openrouter", "chatgpt", "claude"],
     writers: ["owner"],
+  },
+  channels: {
+    title: "Message channels",
+    doc: "The channel modules a notice to the owner tries, in order: the first connected one that delivers it gets it, and the one the owner last wrote from goes first. Unconnected ones are skipped; a silent channel (one that never rings, like WhatsApp on the owner's own account) goes last for decisions and alerts.",
+    default: ["slack", "channel-telegram", "channel-push", "whatsapp"],
+    pattern: "^[a-z][a-z0-9-]{0,62}$",
+    // Where the owner hears decisions and alerts: a change could silence them, so it is the owner's.
+    writers: ["owner"],
+  },
+  notify_fyi: {
+    title: "FYI messages",
+    doc: "info notices (news to read later, fyi): send = in the 9:00 digest with done results; mute = not sent (the agents' notify_recent still lists them). Decisions, alerts and reports are never muted.",
+    default: "send",
+    values: ["send", "mute"],
   },
   model_picks: {
     title: "Model picks",

@@ -69,6 +69,8 @@ export type SessionDeps = {
   launcher: LauncherClient;
   // What a box dials for the kernel: the launcher's box listener.
   boxUrl: string;
+  // The computer image, every repo image's base.
+  baseImage(): string;
   harness?(agent: { models: unknown }): SessionHarness;
   trueUp?: TrueUp;
   now(): Date;
@@ -126,12 +128,30 @@ export async function markUntrusted(tx: Tx, ws: WorkspaceId, task: TaskId, why: 
   await tx.query("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, $3) on conflict do nothing", [ws, task, why.slice(0, 500)]);
 }
 
+const PROPOSE_SCHEMA = {
+  type: "object",
+  required: ["name", "base", "files", "plan"],
+  properties: {
+    name: { type: "string", description: "The local module's name" },
+    base: { type: "string", description: "The instance main commit the proposal was made on" },
+    files: { type: "object", additionalProperties: { type: "string" }, description: "Every file of the module, by path inside modules/<name>/" },
+    plan: { type: "string", description: "The plan, written as the module's PLAN.md" },
+  },
+  additionalProperties: false,
+};
 const PUSH_SCHEMA = { type: "object", required: ["session"], properties: { session: { type: "string", description: "The finished session to push (CodeResult.session)" } }, additionalProperties: false };
 // The coding tool is granted, never a write; `push` is the one write; `push_reviewed` is the same push when it holds a
 // part the AI reviewer reads (a default-branch push in the agents org, a `.github/` change).
 const CODE_TOOLS = [
   { tool: "code_session", access: "read", fenced: true, description: DESCRIPTION, schema: (() => { const { $schema: _drop, ...s } = z.toJSONSchema(CodeSessionArgs); return s; })() },
   { tool: "push", access: "write", fenced: true, description: "Push a finished session's head onto its branch: plainly, never forced, under the publish rules. A push that needs review says so: call code.push_reviewed then.", schema: PUSH_SCHEMA },
+  {
+    tool: "propose_module",
+    access: "write",
+    fenced: true,
+    description: "Commit a module proposal (name, base, files under the module's folder, plan) onto the instance repository: one commit at base, only under modules/<name>/.",
+    schema: PROPOSE_SCHEMA,
+  },
   { tool: "push_reviewed", access: "destructive", fenced: true, description: "Push a finished session whose push needs the AI reviewer (a default-branch push in the agents org, a change under .github/).", schema: PUSH_SCHEMA },
 ] as const;
 
@@ -142,7 +162,7 @@ export async function installCodeTools(tx: Tx, ws: WorkspaceId): Promise<void> {
       `insert into core.tools (workspace_id, connection, tool, access, description, input_schema, fenced, review, sends) values ($1, $2, $3, $4, $5, $6, $7, 'ai', $8)
        on conflict (workspace_id, connection, tool) do update set access = excluded.access, description = excluded.description, input_schema = excluded.input_schema,
          fenced = excluded.fenced, review = 'ai', sends = excluded.sends`,
-      [ws, CODE, t.tool, t.access, t.description, JSON.stringify(t.schema), t.fenced, t.access === "read" ? null : JSON.stringify({ none: "a git push of a reviewed session; no message" })],
+      [ws, CODE, t.tool, t.access, t.description, JSON.stringify(t.schema), t.fenced, t.access === "read" ? null : JSON.stringify({ none: "a git push or commit; no message" })],
     );
   }
 }
@@ -244,9 +264,14 @@ export function codeSession(d: SessionDeps): CodeSession {
         ...(resumeFrom ? { resumeFrom } : {}), kernelUrl: d.boxUrl,
       });
       await tx.query(
-        `insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, wait, spec, envelope, untrusted, deadline_at, provider)
-         values ($1, $2, 'session', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) on conflict do nothing`,
-        [a.ws, id, a.item, a.attempt, a.agent, a.task, `${a.origKey}:sandbox:${id}`, JSON.stringify(spec), env.id, untrusted, deadline, h.provider],
+        // The repo's newest ready image built on today's computer image, whatever its key: the runner reruns setup when its
+        // cache-key files differ. A repo image of an older base is never chosen (the base may carry a fix), nor one for a repo
+        // that no longer declares setup.
+        `insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, wait, spec, envelope, untrusted, deadline_at, provider, image)
+         values ($1, $2, 'session', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+                 (select image from core.repo_images where workspace_id = $1 and repo = $13 and state = 'ready' and base_image = $14 order by built_at desc limit 1))
+         on conflict do nothing`,
+        [a.ws, id, a.item, a.attempt, a.agent, a.task, `${a.origKey}:sandbox:${id}`, JSON.stringify(spec), env.id, untrusted, deadline, h.provider, computer.setup ? args.repo : null, d.baseImage()],
       );
       await append(tx, a.ws, { source: "core", sourceId: `sandbox.requested:${id}`, kind: "sandbox.requested", actor: { kind: "agent", agent: a.agent, attempt: a.attempt }, taskId: a.task, body: { sandbox: id, repo: args.repo, branch: args.branch, untrusted } });
       await tx.query("select pg_notify('sandbox', $1)", [id]);

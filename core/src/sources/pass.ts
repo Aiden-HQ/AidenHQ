@@ -12,7 +12,7 @@ export type SourceWebhook = NonNullable<SourceEntry["webhook"]>;
 // A source as the kernel holds it after load: its module, the one connection it reads with, its declaration, whether
 // the module holds a vendor connection (`listen`), its manifest's webhook, the connection's read tools that let an agent
 // see its events (`reads`), and its summon reaction.
-export type LoadedSource = { module: string; connection: string; decl: ParsedSourceDecl; listen: boolean; webhook?: SourceWebhook; reads: string[]; summon?: { react: string } };
+export type LoadedSource = { module: string; connection: string; decl: ParsedSourceDecl; listen: boolean; webhook?: SourceWebhook; reads: string[]; summon?: { react?: string | undefined } };
 
 // The port runtime implements with module workers: every call is bounded by its deadline, except `listen`, which runs
 // while `holds()` says the lease holds and ends when `signal` aborts.
@@ -385,6 +385,83 @@ export async function reconcileAll(deps: SourcesDeps): Promise<void> {
     if (!deps.source(r.source)) continue;
     await reconcileScopes(deps, r.workspace_id, r.source, r.account).catch((err: unknown) => console.error(`sources: reconcile of ${r.source}/${r.account} failed`, errText(err)));
   }
+}
+
+// The accounts a source reads follow its connection's sign-ins: a signed-in account the source has not connected is
+// connected (its live cursor starts from now), a connected one whose sign-in was removed is disconnected. Run for one
+// connection on its `connection.account` event (`accountsHandler`) and for every source once at kernel start.
+// `signedIn` is undefined for a connection that signs nobody in (no credentials), whose accounts come from `connect`.
+// A connect that fails is undone and the sync throws, so the run that asked for it is retried.
+export type SignedIn = (connection: string) => Promise<string[] | undefined>;
+const syncing = new Map<string, Promise<void>>();
+export async function syncAccounts(deps: SourcesDeps, ws: WorkspaceId, signedIn: SignedIn, only?: string): Promise<void> {
+  const failed: string[] = [];
+  for (const src of deps.loaded().filter((l) => only === undefined || l.connection === only)) {
+    // One sync per source at a time, so an older one never disconnects an account a newer sign-in brought back. Queued in
+    // process (the kernel holding the lease runs them all), never by holding a pooled connection across the sync's own
+    // queries and vendor calls.
+    const key = `${ws}:${src.decl.name}`;
+    const run = (syncing.get(key) ?? Promise.resolve()).then(() => syncSource(deps, ws, src, signedIn));
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    syncing.set(key, settled);
+    try {
+      failed.push(...(await run));
+    } finally {
+      if (syncing.get(key) === settled) syncing.delete(key);
+    }
+  }
+  if (failed.length) throw new Error(`sources: account sync failed for ${failed.join("; ")}`);
+}
+
+async function syncSource(deps: SourcesDeps, ws: WorkspaceId, src: LoadedSource, signedIn: SignedIn): Promise<string[]> {
+  const failed: string[] = [];
+  {
+    const source = src.decl.name;
+    const want = await signedIn(src.connection);
+    if (!want) return failed;
+    const { rows } = await deps.store.pool.query("select account from core.source_accounts where workspace_id = $1 and source = $2 and disconnected_at is null", [ws, source]);
+    const have = new Set(rows.map((r) => String(r.account)));
+    for (const account of want.filter((a) => !have.has(a))) {
+      const r = await connectAccount(deps, ws, source, account).catch((err: unknown) => refuse("failed", errText(err)));
+      if (!r) continue;
+      failed.push(`${source}/${account}: ${r.why}`);
+      await deps.store.pool.query("update core.source_accounts set disconnected_at = $4 where workspace_id = $1 and source = $2 and account = $3", [ws, source, account, deps.now()]);
+    }
+    // A replacement that failed to connect holds the disconnects back: a scope both accounts read is never purged while
+    // the account that keeps it is not live yet. The run is retried.
+    if (failed.length) return failed;
+    const gone = [...have].filter((a) => !want.includes(a));
+    // Read again just before: an account signed back in while the connects above ran keeps its scopes.
+    const current = gone.length ? await signedIn(src.connection) : undefined;
+    for (const account of gone.filter((a) => !current?.includes(a))) {
+      const r = await disconnectAccount(deps, ws, source, account).catch((err: unknown) => refuse("failed", errText(err)));
+      if (r) failed.push(`${source}/${account}: ${r.why}`);
+    }
+  }
+  return failed;
+}
+
+const AccountsInput = z.object({ ws: WorkspaceId, connection: z.string() });
+// `key` names what asked: a `connection.account` event's position, or a kernel start.
+export const spawnAccountsSync = (engine: Engine, tx: Tx, ws: WorkspaceId, connection: string, key: string) =>
+  engine.spawn(tx, { kind: "accounts", key: `accounts:${ws}:${key}`, input: { ws, connection }, contract: 1 });
+
+// One connection's account sync, retried by the engine when a connect fails.
+export function accountsHandler(deps: SourcesDeps, signedIn: SignedIn) {
+  return handler({
+    contract: 1,
+    input: AccountsInput,
+    async run(input, ctx) {
+      await ctx.step("sync", async () => {
+        await syncAccounts(deps, input.ws, signedIn, input.connection);
+        return true;
+      });
+      return { synced: input.connection };
+    },
+  });
 }
 
 // Connecting an account turns it live (fresh installs work at once); a reconnect restarts its `live_since`, so the

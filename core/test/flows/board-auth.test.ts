@@ -7,8 +7,8 @@ import { join } from "node:path";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { allowInsecureRequests } from "openid-client";
-import { authRoutes, buildIdOf, DEVICE_HEADER, sseRoutes, startHub, type AnyRoute, type RawRoute } from "../../src/board/index.ts";
-import { WorkspaceId } from "../../src/kinds/index.ts";
+import { authRoutes, buildIdOf, DEVICE_HEADER, isRaw, sseRoutes, startHub, type AnyRoute, type RawRoute, type Route } from "../../src/board/index.ts";
+import { UserId, WorkspaceId } from "../../src/kinds/index.ts";
 import { world, type World } from "../fixture.ts";
 import { fakeIssuer } from "../fakes/oidc-issuer.ts";
 
@@ -570,6 +570,88 @@ test("the owner adds a member, who enrols, signs in, and is shown nothing the bo
   expect(await b.w.core.identity.session(theirs)).toBeUndefined();
 });
 
+// An auth route's handler, called directly (past the session gate).
+function authRoutesOf(b: Board, method: string, path: string): Route {
+  const { routes } = authRoutes({ store: b.w.core.store, identity: b.w.core.identity, writes: b.w.core.writes, ws: b.w.ws, origin: () => b.base, settingOf: () => undefined, login: (tx, ws) => b.w.core.settings.login(tx, ws), secret: vault });
+  const r = routes.find((x): x is Route => !isRaw(x) && x.method === method && x.path === path);
+  if (!r) throw new Error(`no route ${method} ${path}`);
+  return r;
+}
+
+// A member added by the owner, enrolled and signed in; `theirs` is their session cookie.
+async function member(b: Board, who = { email: "sam@example.com", name: "Sam", password: "another long password" }) {
+  const owned = await b.signIn();
+  expect((await b.post("/api/people", owned, who)).status).toBe(200);
+  const json = { "content-type": "application/json" };
+  const { uri } = (await (await b.at("/api/sign-in/enroll", { method: "POST", headers: json, body: JSON.stringify({ email: who.email, password: who.password }) })).json()) as { uri: string };
+  const totp = await createOTP(base32.decode(new URL(uri).searchParams.get("secret") ?? "")).totp();
+  const signed = await b.at("/api/sign-in", { method: "POST", headers: json, body: JSON.stringify({ email: who.email, password: who.password, totp }) });
+  expect(signed.status).toBe(200);
+  const people = (await (await b.at("/api/people", { headers: { cookie: owned } })).json()) as { people: { id: string; email: string }[] };
+  return { owned, theirs: cookieOf(signed), id: people.people.find((p) => p.email === who.email)?.id ?? "", who };
+}
+
+test("the owner disables and re-enables a member, and can't disable themselves", async () => {
+  const b = await setup();
+  const m = await member(b);
+  // What the member holds before the disable: a session, a paired device and a pairing code not yet used.
+  const as = { user: UserId.parse(m.id), workspace: b.w.ws, role: "member" as const };
+  const paired = await b.w.core.identity.pairDevice(await b.w.core.identity.pairCode(as), "phone");
+  if (!("deviceKey" in paired)) throw new Error(paired.why);
+  const unused = await b.w.core.identity.pairCode(as);
+  expect(await b.w.core.identity.device(paired.deviceKey)).toBeDefined();
+  expect((await b.post(`/api/people/${m.id}`, m.owned, { disabled: true })).status).toBe(200);
+  expect(await b.w.core.identity.session(m.theirs)).toBeUndefined();
+  // Re-enabled, none of it comes back: the member signs in and pairs again.
+  expect((await b.post(`/api/people/${m.id}`, m.owned, { disabled: false })).status).toBe(200);
+  expect(await b.w.core.identity.session(m.theirs)).toBeUndefined();
+  expect(await b.w.core.identity.device(paired.deviceKey)).toBeUndefined();
+  expect(await b.w.core.identity.pairDevice(unused, "tablet")).toMatchObject({ code: "invalid_code" });
+  const owned = await b.w.core.store.pool.query("select id from core.users where role = 'owner'");
+  const own = await b.post(`/api/people/${owned.rows[0].id}`, m.owned, { disabled: true });
+  expect([own.status, (await own.json()).code]).toEqual([403, "forbidden"]);
+  expect((await b.post(`/api/people/${crypto.randomUUID()}`, m.owned, { disabled: true })).status).toBe(404);
+  expect((await b.post(`/api/people/${m.id}`, m.owned, {})).status).toBe(400);
+  // Their old session ended with the disable.
+  expect((await b.post(`/api/people/${m.id}`, m.theirs, { disabled: true })).status).toBe(401);
+});
+
+test("a person the owner demoted from owner can't change anyone", async () => {
+  const b = await setup();
+  const m = await member(b);
+  // A request the gate admitted before the caller stopped being the owner is refused inside the change.
+  await b.w.db.owner.tx((tx) => tx.query("update core.users set role = 'member' where email = $1", [owner.email]));
+  const r = await authRoutesOf(b, "POST", "/api/people/:id").handle({ ws: b.w.ws, user: b.user, via: "board", input: { disabled: true }, params: { id: m.id }, req: new Request("http://board.test/") });
+  expect(r).toMatchObject({ code: "not_owner" });
+});
+
+test("an invitation link is one person's, once, and expires", async () => {
+  const b = await setup();
+  const cookie = await b.signIn();
+  const made = await b.post("/api/invites", cookie, { email: "Pat@Example.com" });
+  expect(made.status).toBe(200);
+  const { link, expires } = (await made.json()) as { link: string; expires: string };
+  expect(new Date(expires).getTime()).toBeGreaterThan(Date.now() + 71 * 3600_000);
+  const code = decodeURIComponent(link.split("#/invite/")[1] ?? "");
+  expect(link.startsWith(b.base)).toBe(true);
+  expect((await b.post("/api/invites", "", { email: "x@example.com" })).status).toBe(401);
+  const pat = { code, name: "Pat", password: "pat chose this one" };
+  const accepted = await b.post("/api/invites/accept", "", pat);
+  expect(accepted.status).toBe(200);
+  const people = (await b.w.core.store.pool.query("select email, role from core.users order by email")).rows.map((r) => [r.email, r.role]);
+  expect(people).toContainEqual(["pat@example.com", "member"]);
+  // Spent: the address has its account.
+  expect(await (await b.post("/api/invites/accept", "", pat)).json()).toMatchObject({ code: "email_taken" });
+  expect((await b.post("/api/invites/accept", "", { ...pat, code: `${code}x` })).status).toBe(422);
+  const old = b.w.core.identity.invite(b.w.ws, "late@example.com", Date.now() - 4 * 86_400_000);
+  if ("kind" in old) throw new Error(old.why);
+  const late = await b.post("/api/invites/accept", "", { ...pat, code: old.code });
+  expect([late.status, (await late.json()).code]).toEqual([422, "invalid_invite"]);
+  // Pat then enrols and signs in as any member does.
+  const json = { "content-type": "application/json" };
+  expect((await b.at("/api/sign-in/enroll", { method: "POST", headers: json, body: JSON.stringify({ email: "pat@example.com", password: pat.password }) })).status).toBe(200);
+});
+
 test("sessions mark this browser, the session names its build, and a new password ends other sessions", async () => {
   const b = await setup();
   const first = await b.signIn();
@@ -583,7 +665,9 @@ test("sessions mark this browser, the session names its build, and a new passwor
   expect(await list(first)).toEqual([true, false]);
   expect(await (await b.at("/api/session", { headers: { cookie: first } })).json()).toMatchObject({ build: "" });
 
-  expect((await b.post("/api/password", first, { current: "not it at all", password: "a brand new password" })).status).toBe(401);
+  // A wrong current password is not "signed out": the web reads every 401 that way.
+  const wrong = await b.post("/api/password", first, { current: "not it at all", password: "a brand new password" });
+  expect([wrong.status, await wrong.json()]).toEqual([422, expect.objectContaining({ error: "wrong_password" })]);
   expect((await b.post("/api/password", first, { current: owner.password, password: "short" })).status).toBe(400);
   const changed = await b.post("/api/password", first, { current: owner.password, password: "a brand new password" });
   expect(changed.status).toBe(200);

@@ -10,7 +10,7 @@ const GROUP = "120363-1@g.us";
 function world(o: { exclude?: string[]; answers?: Parameters<typeof scriptedWa>[0] } = {}) {
   const s = setup(o);
   let n = 0;
-  const send = sender({ wa: () => s.wa.client, store: s.store, aliases: s.names, excluded: s.excluded, me: () => ME, id: () => `ID${++n}` });
+  const send = sender({ onSent: s.handle.sent, wa: () => s.wa.client, store: s.store, aliases: s.names, excluded: s.excluded, me: () => ME, id: () => `ID${++n}` });
   return { ...s, send };
 }
 
@@ -130,4 +130,18 @@ test("an account's actions keep their pace: 30 an hour and one per chat per 10 s
   }
   t += 11_000;
   expect(await s.dispatch("send", { chat_id: "9999@s.whatsapp.net", text: "x" })).toMatchObject({ outcome: "failed", error: expect.stringContaining("30 an hour") });
+});
+
+test("a send reaches the source's feed once, as a row that wakes no one, whether its echo comes before or after", async () => {
+  const w = world();
+  await w.send.dispatch("send", { chat_id: CHAT, text: "first" });
+  w.handle(message(CHAT, { id: "ID1", from_me: true, text: "first" }));
+  expect((w.feed.page(0, 100).updates as Record<string, unknown>[]).filter((u) => u.kind === "message")).toMatchObject([{ message_id: "ID1", outgoing: true, agent_sent: true }]);
+});
+
+test("a sent message is stored and queued together: if the queue write fails, the message is not stored either", async () => {
+  const s = setup();
+  const send = sender({ onSent: () => { throw new Error("crash"); }, wa: () => s.wa.client, store: s.store, aliases: s.names, excluded: s.excluded, me: () => ME, id: () => "ID9" });
+  await send.dispatch("send", { chat_id: CHAT, text: "x" });
+  expect(s.store.db.prepare("SELECT COUNT(*) AS n FROM message WHERE id = 'ID9'").get()).toEqual({ n: 0 });
 });
