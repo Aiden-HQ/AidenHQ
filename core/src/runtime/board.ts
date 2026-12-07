@@ -41,10 +41,11 @@ import { refuse, type Actor, type Refusal, type UserId, type WorkspaceId } from 
 import { createStream } from "../loop/index.ts";
 import { whyNot, type WhyNot } from "../sources/index.ts";
 import type { Connection, Manifest } from "@aidenhq/core-sdk";
-import { ADDED_MODULE, KERNEL_DIGEST, libraryListings, ownerAction, resolveRoute, savedMarketplaces, seedKernelModule, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
+import { ADDED_MODULE, KERNEL_DIGEST, libraryListings, ownerAction, resolveRoute, savedMarketplaces, seedKernelModule, signinOrigin, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
 import { EMBEDDING_MODEL } from "../models/index.ts";
 import type { Settings, SettingsPorts, SettingsView } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
+import { todayPort } from "./today.ts";
 import { resync as resyncSubscription, runAfterSetup, type WorkDeps } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
 
@@ -121,7 +122,8 @@ export function declsOf(modules: Iterable<{ name: string; manifest: Manifest }>,
   return mods.flatMap((m) =>
     Object.entries(m.manifest.connections ?? {}).map(([name, c]): ConnectionDecl => {
       const added = m.name === ADDED_MODULE;
-      const base = { name, module: m.name, title: c.title ?? m.manifest.title, kind: "connection" as const, ...(c.accounts === "many" ? { many: true } : {}), ...(added ? { added: true } : {}) };
+      const pairs = (m.manifest.setup_flows ?? []).some((f) => f.steps.some((x) => x.pairs === name));
+      const base = { name, module: m.name, title: c.title ?? m.manifest.title, kind: "connection" as const, ...(pairs ? { pairs: true } : {}), ...(c.accounts === "many" ? { many: true } : {}), ...(added ? { added: true } : {}) };
       const s = (m.manifest.signins ?? []).find((x) => x.connection === name);
       if (!s) {
         const secret = pastedSecret(c);
@@ -158,9 +160,13 @@ function scopesOf(manifest: Manifest | undefined): string {
 /** A module's setup flows with each step's `{scopes}` filled: what the Board's setup page and the chief of staff's chat read. */
 export function setupFlows(m: ModuleHost, module: string): ReturnType<SetupPort["flows"]> {
   const loaded = m.registry.modules.get(module);
-  return loaded?.manifest.setup_flows?.map((f) => ({ id: f.id, label: f.label, steps: f.steps.map((s) => ({ id: s.id, kind: s.kind, ...(s.title ? { title: s.title } : {}), ...(s.text ? { text: s.text.split("{scopes}").join(scopesOf(loaded.manifest)) } : {}), ...(s.secret ? { secret: s.secret } : {}), ...(s.values ? { values: s.values } : {}) })) }));
+  return loaded?.manifest.setup_flows?.map((f) => ({ id: f.id, label: f.label, steps: f.steps.map((s) => ({ id: s.id, kind: s.kind, ...(s.title ? { title: s.title } : {}), ...(s.text ? { text: s.text.split("{scopes}").join(scopesOf(loaded.manifest)) } : {}), ...(s.pairs ? { pairs: s.pairs } : {}), ...(s.ask ? { ask: s.ask } : {}), ...(s.secret ? { secret: s.secret } : {}), ...(s.values ? { values: s.values } : {}) })) }));
 }
-function setupPort(m: ModuleHost, settings: Settings, writes: Pick<Writes, "ownerWrite">): SetupPort {
+/** An action's fixed arguments with `{signin_url}` filled: where a vendor that refuses an IP host sends the browser back (signinOrigin of the board's https address); an argument that names it is dropped when the board has no https address. */
+export function setupArgs(args: Record<string, unknown> | undefined, https: URL | undefined): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(args ?? {}).flatMap(([k, v]) => (v !== "{signin_url}" ? [[k, v]] : https ? [[k, signinOrigin(https)]] : [])));
+}
+function setupPort(m: ModuleHost, settings: Settings, writes: Pick<Writes, "ownerWrite">, https: URL | undefined): SetupPort {
   const module_ = (module: string) => m.registry.modules.get(module);
   const flowsOf = (module: string) => module_(module)?.manifest.setup_flows;
   return {
@@ -172,7 +178,7 @@ function setupPort(m: ModuleHost, settings: Settings, writes: Pick<Writes, "owne
       const manifest = m.registry.modules.get(module)?.manifest;
       const action = manifest ? ownerAction(manifest, flow, step) : undefined;
       if (action) {
-        const r = await writes.ownerWrite(ws, { ...action, args: { ...s.args, ...input }, user: press.user, key: `setup:${flow}:${step}:${press.request}` });
+        const r = await writes.ownerWrite(ws, { ...action, args: { ...setupArgs(s.args, https), ...input }, user: press.user, key: `setup:${flow}:${step}:${press.request}` });
         return r.kind === "ok" ? { ok: true, value: r.result } : r.kind === "refused" ? refuse(r.code, r.why) : refuse(r.kind === "failed" ? "failed" : "unknown", r.kind === "failed" ? r.error : "the press may or may not have reached the vendor: check before pressing again");
       }
       // A pasted value is the kernel's alone: it never reaches module code, whatever the step declares.
@@ -283,6 +289,8 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       work: p.work,
       ports: {
         search,
+        // Home's Today card: the owner's calendar from the module that declares `board.reads` `calendar_today`.
+        ...(m ? { today: todayPort(store, m) } : {}),
         // Reach is set by a connected owner channel: a loaded module's connection that declares `channel`.
         status: connectionStatusPort(store, settings, { reach: () => (m ? [...m.registry.modules.values()].flatMap((x) => Object.entries(x.manifest.connections ?? {}).flatMap(([n, c]) => (c.channel ? [n] : []))) : []) }),
         afterSetup: {
@@ -371,7 +379,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       connections: { decls: () => (m ? declsOf(m.registry.modules.values(), https) : []), organisations: () => m?.organisations() ?? [] },
       providers: o.providers ?? [],
       ...(o.provider ? { provider: o.provider(store) } : {}),
-      ...(m ? { added: m.added, setup: setupPort(m, settings, p.writes), secrets: { save: (_ws, module, secret, value) => m.saveSecret(module, secret, value) } } : {}),
+      ...(m ? { added: m.added, setup: setupPort(m, settings, p.writes, https), secrets: { save: (_ws, module, secret, value) => m.saveSecret(module, secret, value) } } : {}),
     }),
     ...(o.routes ? o.routes({ ...p, ws: o.ws }) : []),
     ...(m && o.library ? moduleRoutes({ store, settings, modules: { registry: () => m.registry, marketplaces: (ws) => savedMarketplaces(store, ws), advisories: async () => { const got = await m.readOwner({ connection: "library_hub", tool: "advisories", args: {} }); return got.kind === "ok" ? got.result : []; } }, fetch: o.library.fetch, root: o.library.root }) : []),

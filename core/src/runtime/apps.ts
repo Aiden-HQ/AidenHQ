@@ -9,13 +9,13 @@ import { endTestSession, HostRefused, mintTestSession, type LiveCall, type Loade
 import { CANARY_SCRIPT, CANARY_TIMEOUT_MS, canaryOrigin, scrubHandoff } from "./canary.ts";
 import type { Store } from "../store/index.ts";
 import { bindLegacyGate } from "./apps-legacy.ts";
+import { BuildFailed, type AppImages } from "./app-images.ts";
 
 // The apps platform's host functions (phase 3b Task 9): the declared apps run on the deploy port (`AppPort`, the
 // launcher's `app` kind). The app's spec is assembled here from its live declaration and the vault, never from the
 // worker's arguments: a worker names an app, a generation and an image, nothing else.
 
-/** Where an app's image comes from: built from its repository at a commit (the launcher's build kind, phase 6). */
-export type AppImages = { image(app: { name: string; repo?: string; path?: string; branch?: string }, sha?: string): Promise<{ image: string; sha: string }> };
+export type { AppImages } from "./app-images.ts";
 export type AppsHost = {
   ws: WorkspaceId;
   store: Store;
@@ -37,6 +37,10 @@ export type AppsHost = {
   appUrl?: (name: string) => Promise<string | undefined>;
   // Every app's address, from one route table (a list asks once, not per app).
   appUrls?: () => Promise<Map<string, string>>;
+  // Files a write as a module's own agent, outside any call (the deploy that waited on its build, once it is built).
+  moduleWrite?: (w: { module: string; agent: string; connection: string; tool: string; args: Record<string, unknown>; key: string }) => Promise<unknown>;
+  /** Whether a module write under this key was ever recorded. */
+  filed?: (module: string, key: string) => Promise<boolean>;
   // Pull request previews (app-previews.ts): the instance's agents orgs (an app's repository there gets previews) and a setting's value.
   agentsOrgs?: () => string[];
   setting?: (key: string) => unknown;
@@ -77,6 +81,9 @@ const HEALTH_LOOK_MS = 8_000;
 export const START_WINDOW_MS = 45_000;
 // Docker's graceful stop of the replaced container (up to 30 s) and the new one's run.
 const CUTOVER_MS = 45_000;
+// How often a deploy waiting on its build looks at it.
+const WATCH_MS = 5_000;
+const WATCH_MAX_MS = 40 * 60_000;
 // Page renders at once, install-wide: each is a browser.
 const RENDERS_MAX = 2;
 const RENDER_SCRIPT_MAX = 256 * 1024;
@@ -180,11 +187,83 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     );
   });
   add("apps.logs", App, async (call, a) => (await live(call, a.name), { log: await d.port.logs(a.name) }));
-  add("apps.image", z.strictObject({ name: NAME, sha: z.string().regex(/^[0-9a-f]{40}$/).optional() }), async (call, a) => {
-    const decl = await live(call, a.name);
-    const images = d.images ?? (() => { throw new HostRefused("images are not built on this install yet: deploy a digest-pinned image"); })();
+  // The app's image built from its repository at `sha` (default: its branch's head). A build still running after `wait_s`
+  // answers `building` with the commit; it carries on, and asking again joins it.
+  const images = () => d.images ?? (() => { throw new HostRefused("this install builds no app images (no computers launcher): deploy a digest-pinned image"); })();
+  // What an app builds from. A third-party module's app builds nowhere on this server (its code would leave the module
+  // sandbox, [R:core.module-sandbox]): it deploys a digest-pinned image.
+  const sourceOf = async (name: string, decl: Decl) => {
+    const { rows } = await d.store.pool.query("select m.tier from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module where a.workspace_id = $1 and a.name = $2", [d.ws, name]);
+    if (rows[0]?.tier === "third-party") throw new HostRefused(`app ${name} is a third-party module's: it builds no image on this server; deploy a digest-pinned image`);
     const repo = decl.own_repo ?? decl.repo;
-    return images.image({ name: a.name, ...(repo ? { repo } : {}), ...(decl.path ? { path: decl.path } : {}), ...(decl.branch ? { branch: decl.branch } : {}) }, a.sha);
+    return { name, ...(repo ? { repo } : {}), ...(decl.path ? { path: decl.path } : {}), ...(decl.branch ? { branch: decl.branch } : {}) };
+  };
+  const Sha = z.string().regex(/^[0-9a-f]{7,40}$/);
+  // The full commit a deploy of `sha` (default: the branch's head) builds, building nothing.
+  add("apps.commit", z.strictObject({ name: NAME, sha: Sha.optional() }), async (call, a) => {
+    const decl = await live(call, a.name);
+    return { sha: await images().commit(await sourceOf(a.name, decl), a.sha) };
+  });
+  // A deploy that waited on its build (the module's `pending_deploys` ask `req`): once the build has ended, the kernel files
+  // `app_deploy { waited }` as the module's own agent, in the background (never inside a module call, which a deploy's health
+  // wait would hold). One watch per hand-off (`attempt`); asking again re-arms it after a kernel restart, and its write key
+  // makes each hand-off file once.
+  const watching = new Set<string>();
+  add("apps.deploy_when_built", z.strictObject({ name: NAME, sha: z.string().regex(/^[0-9a-f]{40}$/), req: z.string().regex(/^[0-9a-f-]{36}$/), attempt: z.number().int().positive(), grace_sec: z.number().int().positive().optional() }), async (call, a) => {
+    const as = call.module.manifest.calls?.as;
+    if (typeof as !== "string" || !d.moduleWrite) throw new HostRefused("this install files no deploy once its build ends");
+    const key = `deploy-built:${a.req}:${a.attempt}`;
+    if (watching.has(key)) return { watching: true };
+    // Filed before and not watched now: that filing ended, or a restart cut it off mid-send (never sent again), and the ask
+    // is still there, so it takes a new attempt.
+    if (await d.filed?.(call.module.name, key)) return { filed: true };
+    watching.add(key);
+    const file = d.moduleWrite;
+    const decl = async () => (await d.store.pool.query("select decl from core.apps where workspace_id = $1 and name = $2 and enabled", [d.ws, a.name])).rows[0]?.decl;
+    void (async () => {
+      // The launcher ends a build at 30 minutes: past this the deploy is filed whatever the build says, and decides itself.
+      for (const end = Date.now() + WATCH_MAX_MS; Date.now() < end; ) {
+        const raw = await decl();
+        if (!raw) return;
+        // ignore: a launcher that doesn't answer now is asked again on the next round
+        const s = await images().state(await sourceOf(a.name, Decl.parse(raw)), a.sha).catch(() => ({ state: "building" as const }));
+        if (s.state !== "building") break;
+        await Bun.sleep(WATCH_MS);
+      }
+      const r = await file({ module: call.module.name, agent: as, connection: "apps", tool: "app_deploy", args: { name: a.name, sha: a.sha, waited: true, req: a.req, ...(a.grace_sec ? { grace_sec: a.grace_sec } : {}) }, key });
+      if (!(typeof r === "object" && r !== null && "kind" in r && r.kind === "ok")) console.error(`apps: the deploy of ${a.name} at ${a.sha.slice(0, 12)} once built was not run`, r);
+    })()
+      .catch((e: unknown) => console.error(`apps: the deploy of ${a.name} at ${a.sha.slice(0, 12)} once built failed`, e))
+      .finally(() => watching.delete(key));
+    return { watching: true };
+  });
+  // `retry: false`: a build of this commit that already failed is the answer, not built again.
+  add("apps.image", z.strictObject({ name: NAME, sha: Sha.optional(), wait_s: z.number().int().min(0).max(120).optional(), retry: z.boolean().optional() }), async (call, a) => {
+    const decl = await live(call, a.name);
+    try {
+      return await images().image(await sourceOf(a.name, decl), a.sha, { waitMs: (a.wait_s ?? 0) * 1000, ...(a.retry === false ? { retry: false } : {}) });
+    } catch (e) {
+      // A build that ran and failed is the commit's own: an answer, apart from the host's refusals.
+      if (e instanceof BuildFailed) return { failed: true, detail: e.message };
+      throw e;
+    }
+  });
+  // Where the build of `sha` stands, starting nothing (`gone`: the app is switched off or removed): the platform's own pass
+  // over the deploys waiting on a build.
+  add("apps.build_state", z.strictObject({ name: NAME, sha: z.string().regex(/^[0-9a-f]{40}$/) }), async (_call, a) => {
+    const { rows } = await d.store.pool.query(
+      `select a.decl from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
+       where a.workspace_id = $1 and a.name = $2 and a.enabled`,
+      [d.ws, a.name],
+    );
+    if (!rows[0]) return { state: "gone" };
+    return images().state(await sourceOf(a.name, Decl.parse(rows[0].decl)), a.sha);
+  });
+  // The app's built images but these (its serving one and the one a rollback returns to) go.
+  add("apps.image_keep", z.strictObject({ name: NAME, keep: z.array(z.string().regex(/^sha256:[0-9a-f]{64}$/)).max(8) }), async (call, a) => {
+    await live(call, a.name);
+    await images().keep(a.name, a.keep);
+    return { ok: true };
   });
   // A new generation of the app at `image`, with its secrets read now and a credential staged for it (the serving one
   // stays valid until this generation is healthy). Answers the launcher's status, the app's grace and whether it is judged

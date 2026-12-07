@@ -17,6 +17,7 @@ import { adapterAt } from "./adapters.ts";
 import { drain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
 import { ownerUpdates, socketClient, startUpdates, UPDATER_SOCKET } from "./updates.ts";
+import { deployPort } from "./updater-client.ts";
 
 type Env = Record<string, string | undefined>;
 const packaged = new URL("../../migrations/", import.meta.url);
@@ -182,7 +183,8 @@ export async function runKernel(env: Env): Promise<void> {
     ...(updater ? { updater } : {}),
     ...(ownerUpdateEntry ? { updates: ownerUpdateEntry } : {}),
     ...(apps ? { apps } : {}),
-    loop: (x) => loop.build(x),
+    // Every agent's fleet read carries the live deploy, as the updater reports it.
+    loop: (x) => loop.build(updater ? { ...x, deploy: deployPort(updater) } : x),
     secret,
     migrations: dir,
     reopen: gate,

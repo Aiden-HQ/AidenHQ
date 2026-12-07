@@ -64,7 +64,7 @@ async function world() {
   cpSync(join(RUN, "official"), official, { recursive: true });
   cpSync(join(MODULES, "apps-platform"), join(official, "apps-platform"), { recursive: true });
   const fake = fakeJobs();
-  const images: AppImages = { image: async (_app, sha) => ({ image: `example.test/site@sha256:${"1".repeat(64)}`, sha: sha ?? "a".repeat(40) }) };
+  const images: AppImages = { state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40), image: async (_app, sha) => ({ image: `example.test/site@sha256:${"1".repeat(64)}`, sha: sha ?? "a".repeat(40) }) };
   const w = await hostWorld({ http: true, livenessMs: 5_000, dirs: { official, local: join(RENDER, "local") }, apps: { port: fakePort(), images, toolsUrl: "http://gate:3131/apps/v1", jobs: fake.jobs, renderImage: IMAGE } });
   h = w;
   const refused = [...w.host.registry.refused.entries()];

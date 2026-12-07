@@ -26,6 +26,7 @@ import type { AdapterPairing } from "./adapter-client.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { defaultServiceUrl, ownServiceUrl, serviceFns } from "./services.ts";
 import { answerFns } from "./answers.ts";
+import { findFns } from "./finds.ts";
 import { stagedFns } from "./staged.ts";
 export { CHECK_INPUT_MAX } from "./staged.ts";
 import { pairing, pairingFns, type Pairing } from "./pairing.ts";
@@ -58,7 +59,7 @@ export { ownerAction } from "./setup.ts";
 export { readOrganisations } from "./organisations.ts";
 export { ceilingOf, syncTeams, type Seed, type Subject } from "./declarations.ts";
 export { type LoadedModule, type ModuleDirs, type Registry, type SettingsView } from "./registry.ts";
-export { resolveRoute, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
+export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
 export { KERNEL_DIGEST, loadModules, notReadOnly, seedKernelModule } from "./registry.ts";
 export { browse, fetchListed, fetchLocal, fetchThirdParty, libraryListings, listedAt, placeLocal, marketplacesOf, pinnedRoots, resolveRef, savedMarketplaces, SHA, sourceOf, type FetchOpts, type Instance, type Listing, type Marketplace, type Run, type Where } from "./fetch.ts";
 export { bwrapSandbox, detectSandbox, isolatedRunner, type IsolatedRun, type Sandbox } from "./sandbox.ts";
@@ -600,6 +601,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   for (const [k, f] of serviceFns({ urlOf: o.serviceUrl ?? defaultServiceUrl })) fns.set(k, f);
   for (const [k, f] of Object.entries(pairingFns({ store, ws: o.ws, registry }))) fns.set(k, f);
   for (const [k, f] of Object.entries(answerFns({ store, ws: o.ws }))) fns.set(k, f);
+  for (const [k, f] of Object.entries(findFns({ store, ws: o.ws }))) fns.set(k, f);
   for (const [k, f] of Object.entries(stagedFns({ store, ws: o.ws }))) fns.set(k, f);
   // The entries other modules contribute to one of the calling module's own points.
   fns.set("points.read", {
@@ -829,7 +831,18 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       // Only an explicit disconnect forgets the account: a connection a recovering module put back to needs_connect keeps it, and its link stands.
       return r.data.status === "needs_connect" && r.data.account === null ? [] : undefined;
     },
-    pairing: pairing({ store, ws: o.ws, registry }),
+    pairing: pairing({
+      store,
+      ws: o.ws,
+      registry,
+      // The connection's own read tool, run as the owner's page reads run: it answers the address that opens the pairing, less the code.
+      linkBase: async (connection, tool) => {
+        const m = registry.ownerOf(connection);
+        const r = await toolHost.readFor(undefined, { connection, tool, args: {} }, undefined, m ? { module: m.name, agent: OWNER_CALL } : undefined);
+        const got = r.kind === "ok" ? z.object({ link: z.string() }).safeParse(r.result) : undefined;
+        return got?.success ? got.data.link : undefined;
+      },
+    }),
     review: (inner) => async (r) => {
       // This host's workspace only; a write it can't find there goes to the owner, the strictest rule.
       const { rows } = await store.pool.query(

@@ -149,6 +149,11 @@ sources:
       - primer_get_document
       - primer_get_comments
       - primer_get_document_comments
+# A comment, or people's live edits, on a document an agent published wake that agent (src/wake.ts).
+subscribes:
+  primer:
+    handler: doc_activity
+    filter: { kind: [primer.comment.created, primer.version.published] }
 settings:
   # Your organization's Primer (https), or this server's own Primer in self-host mode: the kernel's address for its primer-server
   # service, the one plain-http address an MCP connection may use (a cutover sets it with the connector's token).

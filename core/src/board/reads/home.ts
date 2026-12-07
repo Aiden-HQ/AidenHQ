@@ -1,11 +1,10 @@
 import { z } from "zod";
-import type { UserId, WorkspaceId } from "../../kinds/index.ts";
+import { askForm, type UserId, type WorkspaceId } from "../../kinds/index.ts";
 import type { Tx } from "../../store/index.ts";
 import type { StatusFacts } from "../ports.ts";
 import type { GetStarted, Home, NeedRow, Question, SinceItem, Today, Waiting } from "../contract.ts";
 import { recommended, roster } from "./agents.ts";
 import { decisionRows } from "./decisions.ts";
-import { askForm } from "./ask-form.ts";
 import { Day, identifier, iso, Num } from "./common.ts";
 
 const PER_CARD = 10;

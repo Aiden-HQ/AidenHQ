@@ -4,6 +4,7 @@ import type { ModuleHost } from "../modhost/index.ts";
 import { reactions, reactTarget, type LoadedSource } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
 import { Selector, syncModuleSubscriptions, type ConsumerPorts } from "../work/index.ts";
+import { tapFromChannel, type TapDeps } from "../notify/index.ts";
 import type { Writes } from "../writes/index.ts";
 
 // Routing and subscriber wiring: the consumer's ports bound to the module host and the write path, and each loaded
@@ -13,7 +14,7 @@ const HandlerName = z.string().regex(/^[a-z][a-z0-9_]{0,62}$/);
 // `subscribes: { <connection>: { handler, filter } }` as the port writes it; a connection ending `?` is optional.
 const Subscribes = z.record(z.string().min(1), z.strictObject({ handler: HandlerName, filter: z.record(z.string(), z.unknown()) }));
 
-export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | undefined; sources: () => LoadedSource[] }): ConsumerPorts {
+export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | undefined; sources: () => LoadedSource[]; tapDeps?: (ws: WorkspaceId) => TapDeps | undefined }): ConsumerPorts {
   const host = o.host;
   // A connection a module declares a source on is read only through that source's designated read tools, from the
   // manifest, so a source whose declaration failed to load still exposes nothing. With a module host, a connection no
@@ -52,11 +53,16 @@ export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | und
     return (owner?.manifest.connections?.[connection]?.tools.gated ?? []).includes(tool) && Array.isArray(listed) && listed.includes(tool);
   };
   const ownerOf = (connection: string) => (host ? [...host.registry.modules.values()].find((m) => m.manifest.connections?.[connection])?.name : o.sources().find((x) => x.connection === connection)?.module);
-  if (!host) return { readsOf, moduleCall, ownerOf };
+  const tap: ConsumerPorts["tap"] = async (tx, ws, connection, t) => {
+    const d = o.tapDeps?.(ws);
+    return d ? tapFromChannel(tx, ws, d, connection, t) : "Decisions can't be made from here yet: open it on the Board.";
+  };
+  if (!host) return { readsOf, moduleCall, ownerOf, tap };
   return {
     readsOf,
     moduleCall,
     ownerOf,
+    tap,
     workspace: host.registry.ws,
     subscribers: {
       async handle(module, handler, events, deadlineMs) {

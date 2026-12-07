@@ -32,6 +32,9 @@ export const connectionsApi = {
   /** Choosing an organisation saves the `organisation` setting, which swaps the shared sign-in clients; `null` returns to your own apps. */
   organisation: (id: string | null) => kernel.post<Of<typeof C.OrganisationApplied>>("/api/connections/organisation", { id } satisfies In<typeof C.OrganisationChoice>),
   ingest: (id: string, on: boolean) => kernel.post(path`/api/connections/${id}/ingest`, { on } satisfies In<typeof C.IngestInput>),
+  /** The owner's own pairing on an attesting connection: a code (and the link that sends it) to use from their own account, and whether it has landed. */
+  ownerPairMint: (id: string) => kernel.post<Of<typeof C.PairCode>>(path`/api/connections/${id}/owner-pairing`),
+  ownerPaired: (id: string) => kernel.get<Of<typeof C.OwnerPaired>>(path`/api/connections/${id}/owner-pairing`),
   flows: (module: string) => kernel.get<SetupFlows>(path`/api/connections/setup/${module}`),
   /** `request` is this press's own id: an action sent again with it runs once. */
   step: (module: string, flow: string, step: string, input: Record<string, unknown> = {}, request?: string) => kernel.post<Of<typeof C.ConnectionSetupDone>>(path`/api/connections/setup/${module}`, { flow, step, input, ...(request ? { request } : {}) } satisfies In<typeof C.ConnectionSetupStep>),
