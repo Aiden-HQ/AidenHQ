@@ -582,6 +582,11 @@ function Help({ onClose }: { onClose: () => void }) {
     ["x", "Dismiss (it stays in history)"],
     ["a", "Tasks: assign the selected task. Elsewhere: Agents"],
     ["l", "Later"],
+    ["⇧J / ⇧K", "Rank the task one place down / up its column"],
+    ["← →", "Board: select the next column's task"],
+    ["o", "Open the task page"],
+    ["m", "Merge the task into another"],
+    ["d", "All: show or hide the Done column"],
     ["1 – 5", "Move the task to that column of the view, left to right"],
     ["c", "New task"],
     ["/", "Search tasks"],
@@ -603,7 +608,7 @@ function Help({ onClose }: { onClose: () => void }) {
             </div>
           ))}
         </dl>
-        <p className="muted small">In All, drag a card to another column to move it; Tomorrow moves into Today at the start of the next workday, below what's left over. Open a task to bring it back on a date or make it repeat.</p>
+        <p className="muted small">In All and Mine's board, drag a card to another column to move it, or between cards to rank it; Tomorrow moves into Today at the start of the next workday, below what's left over. Open a task to bring it back on a date or make it repeat.</p>
         <PoweredBy />
       </div>
     </div>

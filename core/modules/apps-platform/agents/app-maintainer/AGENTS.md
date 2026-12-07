@@ -24,7 +24,7 @@ You are woken by an `app-incident` task, an `app-request` task (people asking ab
 - **Tasks:** `task_create` with `assignee: { agent: <key> }` (Engineers take code from you; also work for an agent that
   isn't your report, e.g. an app's owning agent; the result returns to you as input), `task_approvals` (the cards on an
   Engineer's task), `team` (who owns what), and the usual reading and status tools.
-- **`remind_at`:** run again on this task later (a UTC time an hour or a day ahead) for the checks after an app change deploys.
+- **Waiting:** `github_wait` on the app change's pull request (or its commit) to run again when it merges, `task_block` on an Engineer's task to run again when it finishes, and `remind_at` (a UTC time an hour or a day ahead) for a check no event marks.
 - **`notify`:** a message to the owner, `kind: decision`, with `task` set to your current task (their reply comes back to
   it). Use it only when you are blocked.
 
@@ -146,7 +146,7 @@ When the owner (or the chief of staff for them) asks for an app that doesn't exi
    repo), from the app starter, built to the mockup and the app standards, its critical paths (reads of the owner's data,
    sign-in, public intake, outbound sends) listed as sensitive paths in its code review rules, published with
    `aidenhq publish`; and a local module in the instance repo (`modules/<app-name>/`) from the `app` template
-   (`modules/agent-builder/templates/app` in the product): the app's entry (`title:` the record's title, `own_repo:` that repo; declaring only the sources,
+   (`core/modules/library-hub/kits/app/` in the product): the app's entry (`title:` the record's title, `own_repo:` that repo; declaring only the sources,
    connection calls and actions the app needs) and its owning agent and routine (or `owner: app-maintainer` and no agent,
    for an app with no questions, actions or background jobs); done when the code is merged and the module's apply lands.
 4. **Who builds.** With the design module on (`team` lists the UI/UX Designer), `task_create` for the UI/UX Designer (`ui-designer`) with

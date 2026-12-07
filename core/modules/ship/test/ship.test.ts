@@ -21,7 +21,13 @@ const op = async (x: ShipWorld, name: string, input: unknown) => {
   if (!("ok" in r)) throw new Error(`${name}: ${r.why}`);
   return r.value;
 };
-const feed = async (x: ShipWorld, ...events: unknown[]) => (await op(x, "subscriber:ship.on_github", { events })) as Out[];
+const feedRaw = async (x: ShipWorld, ...events: unknown[]) => (await op(x, "subscriber:ship.on_github", { events })) as Out[];
+// The kernel's word that each status note a round sent was posted: most tests read Ship's rounds, not its delivery.
+const delivered = async (x: ShipWorld, out: Out[]) => {
+  for (const e of out) if (e.kind === "call" && typeof e.ref === "string" && e.ref.startsWith("note:")) await said(x, e.ref, "pr_note", "delivered");
+  return out;
+};
+const feed = async (x: ShipWorld, ...events: unknown[]) => delivered(x, await feedRaw(x, ...events));
 const taskEvent = async (x: ShipWorld, kind: string, taskId: string, markers: string[] = []) => (await op(x, "subscriber:ship.on_task", { events: [{ position: String(pos++), kind, taskId, body: { number: 5, markers } }] })) as Out[];
 const tick = async (x: ShipWorld) => (await op(x, "subscriber:ship.on_ship", { events: [{ position: String(pos++), source: "ship", kind: "ship.tick", actor: { kind: "system" }, body: {} }] })) as Out[];
 // Ship's conflict repair, played through the test world's checks: the event starts it, and its check ends with conflicts no
@@ -991,4 +997,44 @@ test("the stack ask goes through the round's gates: a paused Ship, or a head tha
   // A new head asks the plain way again: the stack ask belongs to the head GitHub refused.
   await h.facts({ task: "t1", head: "h2" });
   expect(calls(await feed(h, event("pull_request.synchronize", { number: 86 })), "pr_merge")).toEqual([{ repo: REPO, number: 86, head: "h2", ask: expect.stringMatching(/^ship:/) }]);
+});
+
+test("a status note counts as said only once its post is delivered: a failed post is sent again, one in flight is not sent twice", async () => {
+  h = await shipWorld();
+  await h.setting("ship", ship);
+  await h.facts({ checks: { state: "pending", failing: 0 } });
+  const handed = await feedRaw(h, event("pull_request.labeled", { number: 90, label: "ship", actor: "maya" }));
+  const ref = String(handed.find((e) => e.tool === "pr_note")?.ref);
+  expect(ref).toMatch(/^note:acme\/api#90@[0-9a-f]{16}$/);
+  // Not delivered yet: the same status is not sent twice, and nothing is recorded as said.
+  expect(calls(await feedRaw(h, event("status", { head: "h1", prs: [90] })), "pr_note")).toEqual([]);
+  expect(await rows(h, "select said, saying from mod_ship.adoptions")).toEqual([{ said: null, saying: expect.stringContaining("taking this pull request") }]);
+  // The post failed: nothing is said, so the next round sends it again.
+  await said(h, ref, "pr_note", "failed", "the vendor refused the write: 502");
+  expect(await rows(h, "select said, saying from mod_ship.adoptions")).toEqual([{ said: null, saying: null }]);
+  const retried = await feedRaw(h, event("status", { head: "h1", prs: [90] }));
+  expect(calls(retried, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("taking this pull request") })]);
+  // Delivered: said, and never sent again.
+  await delivered(h, retried);
+  expect(await rows(h, "select said, saying from mod_ship.adoptions")).toEqual([{ said: expect.stringContaining("taking this pull request"), saying: null }]);
+  expect(calls(await feedRaw(h, event("status", { head: "h1", prs: [90] })), "pr_note")).toEqual([]);
+  // A word about an older note changes nothing.
+  await said(h, ref, "pr_note", "failed", "late");
+  expect((await rows(h, "select said from mod_ship.adoptions"))[0]?.said).toEqual(expect.stringContaining("taking this pull request"));
+});
+
+test("a hold's status note whose post failed is sent again while the PR is still held, and never once it is delivered", async () => {
+  h = await shipWorld();
+  await h.setting("ship", ship);
+  await h.facts({ task: "t1" });
+  await feed(h, event("pull_request.opened", { number: 26, head: "h1" }, { author: "aidenhq" }));
+  const held = await outcome(h, "pr_merge", { repo: REPO, number: 26, head: "h1" }, "failed", "failed: the vendor refused the write: 405 Required status check is expected");
+  const ref = String(held.find((e) => e.tool === "pr_note")?.ref);
+  await said(h, ref, "pr_note", "failed", "the vendor refused the write: 502");
+  const again = await feedRaw(h, event("status", { head: "h1", prs: [26] }));
+  expect(calls(again, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("GitHub refused the merge: 405 Required status check") })]);
+  // The assignment and the task comment a hold makes are not repeated with it.
+  expect(again.filter((e) => e.kind !== "call" || e.tool === "pr_assign")).toEqual([]);
+  await delivered(h, again);
+  expect(calls(await feedRaw(h, event("status", { head: "h1", prs: [26] })), "pr_note")).toEqual([]);
 });

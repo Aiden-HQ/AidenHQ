@@ -72,6 +72,48 @@ test("mixed batch answers every call", async () => {
   expect(String(outs[1]?.["output"])).toStartWith("error: bad_json");
 });
 
+test("a call that arrives with no arguments for a tool that needs some is answered so, and the next call is routed afresh", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("a");
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'core', 'task_comment')", [w.ws, agent]);
+  w.or.reply({ events: calls(fnCall("c1", "core__task_comment", "{}"), fnCall("c2", "core__task_comment", "")) }, { events: answer("done") });
+  await w.settled(await w.task(agent));
+  const sent = w.or.requests.filter((r) => r.path === "/responses");
+  const outs = inputOf(sent[1]?.body ?? {}).filter((i) => i["type"] === "function_call_output");
+  expect(outs.map((i) => String(i["output"]))).toEqual([expect.stringMatching(/^error: empty_args: .*needs `body`/), expect.stringMatching(/^error: empty_args: /)]);
+  // The first call kept the agent's routing session; the one after the lost arguments has a fresh one.
+  expect(sent[0]?.headers.get("x-session-id")).toBe(`aidenhq:${agent}`);
+  expect(sent[1]?.headers.get("x-session-id")).toStartWith(`aidenhq:${agent}:`);
+});
+
+test("the same read made again and again moves the run to a fresh routing session", async () => {
+  w = await loopWorld({ reads: () => ({ kind: "ok", result: "same" }) });
+  const agent = await w.agent("a");
+  await w.tool(agent, "slack", "read");
+  const again = (id: string) => ({ events: calls(fnCall(id, "slack__read", "{}")) });
+  w.or.reply(again("r1"), again("r2"), again("r3"), { events: answer("done") });
+  await w.settled(await w.task(agent));
+  const sessions = w.or.requests.filter((r) => r.path === "/responses").map((r) => r.headers.get("x-session-id"));
+  // Three identical reads ran on the agent's session; the call after the third goes out on a fresh one.
+  expect(sessions.slice(0, 3)).toEqual([`aidenhq:${agent}`, `aidenhq:${agent}`, `aidenhq:${agent}`]);
+  expect(sessions[3]).toStartWith(`aidenhq:${agent}:`);
+});
+
+test("a run that closes its task with a note and ends with a reply posts the reply once", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("a");
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'core', 'task_close')", [w.ws, agent]);
+  w.or.reply({ events: calls(fnCall("x1", "core__task_close", '{"status":"done","note":"Check-in: nothing to catch up."}')) }, { events: answer("Check-in done: nothing to catch up.") });
+  const t = await w.task(agent, { title: "check in" });
+  await w.settled(t);
+  expect((await w.comments(t)).filter((c) => c.author.kind === "agent").map((c) => c.body)).toEqual(["Check-in done: nothing to catch up."]);
+  // With no reply, the note is the record.
+  w.or.reply({ events: calls(fnCall("x2", "core__task_close", '{"status":"done","note":"Nothing to catch up."}')) }, { events: answer("NO_REPLY") });
+  const quiet = await w.task(agent, { title: "check in again" });
+  await w.settled(quiet);
+  expect((await w.comments(quiet)).filter((c) => c.author.kind === "agent").map((c) => c.body)).toEqual(["Nothing to catch up."]);
+});
+
 test("incomplete turn runs no tools", async () => {
   let ran = 0;
   w = await loopWorld({ reads: () => (ran++, { kind: "ok", result: "x" }) });
@@ -119,6 +161,11 @@ test("malformed output is corrected or fails visibly with a settled receipt", as
   await w.settled(b);
   expect(await w.steps(await runOf(w, b))).toContain("fix1");
   expect((await w.comments(b)).map((c) => c.body)).toEqual(["The clean answer."]);
+  // The DSML spelling with a space after its prefix, and its `calls` wrapper, are markup too.
+  w.or.reply({ events: answer('<｜DSML｜ calls>\n<｜DSML｜ invoke name="slack__read">x</｜DSML｜ invoke>\n</｜DSML｜ calls>') }, { events: answer("The plain answer.") });
+  const b2 = await w.task(agent, { title: "b2" });
+  await w.settled(b2);
+  expect((await w.comments(b2)).map((c) => c.body)).toEqual(["The plain answer."]);
 
   // (c) three malformed turns in a row.
   const before = (await spend(w)).length;

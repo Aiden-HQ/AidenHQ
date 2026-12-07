@@ -112,6 +112,10 @@ connections:
         # A review thread resolved by its root comment (Ship's, once the fix that answered it landed): reversible, no text.
         - pr_resolve_thread
       destructive:
+        # A new app's repository from the owner's Claude (propose_module), and its opt-in to deleting merged branches: the owner's
+        # own. Destructive only so no `github: write` grant reaches them; an explicit grant naming one does.
+        - repo_create
+        - repo_settings
         - pr_merge
         # Ship's conflict repair: one merge commit of the head and the base's tip with the repair check's generated files.
         - pr_apply_repair
@@ -162,6 +166,8 @@ connections:
       # before it goes. They stay destructive so only a grant that names one reaches it. A module's close is still bound by
       # its own check above. github_rerun_failed (any run URL) and release_graduate stay reviewed.
       review:
+        repo_create: none
+        repo_settings: none
         pr_close: none
         github_issue_comment: none
         github_issue_create: none
@@ -373,6 +379,25 @@ connections:
           member:
             - { arg: login, at: /assignees/0, required: true }
           only: { body: [assignees] }
+      repo_create:
+        none: creates a private repository with a README; it carries no text
+        verify:
+          format: json
+          routes:
+            - POST /orgs/[^/]+/repos
+          only: { body: [name, private, auto_init] }
+          fixed:
+            /private: true
+            /auto_init: true
+      repo_settings:
+        none: turns on deleting merged pull requests' branches; it carries no text
+        verify:
+          format: json
+          routes:
+            - PATCH /repos/[^/]+/[^/]+
+          only: { body: [delete_branch_on_merge] }
+          fixed:
+            /delete_branch_on_merge: true
       pr_close:
         recheck: true
         none: closes a pull request; it carries no text
@@ -643,13 +668,18 @@ connections:
       write: []
       destructive: []
 # `github_wait`'s end: a pull request or issue the feed saw close or merge, or the default branch's move that brought a
-# commit, comments on the task waiting on it.
+# commit, comments on the task waiting on it; a settled deploy (the kernel's `deploy.settled`) wakes the tasks waiting for one.
 subscribes:
   github:
     handler: on_wait
     filter:
       kind: [pull_request.closed, issues.closed, codehost.pr_changed, push]
       resource: "*"
+  core:
+    handler: on_deploy
+    filter: { kind: [deploy.settled] }
+    # The live deploy is known only from this event: a module enabled after the release settled reads the retained one.
+    history: true
 # The fleet's own PR changes (merged, closed, retargeted), said at once (codehost.ts `announce`).
 events:
   kinds:

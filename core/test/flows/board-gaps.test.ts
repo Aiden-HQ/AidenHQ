@@ -345,6 +345,52 @@ test("spend shows the open tasks nearest the per-task cap, and Costs its costlie
   expect(costs.tasks.map((t) => [t.task.id, t.usd, t.calls])).toEqual([[done, 9, 1], [big, 4, 2], [small, 0.5, 1]]);
 });
 
+test("Costs reads a custom range cut by the hour, and drills into one agent's or model's spend", async () => {
+  const x = await open();
+  const agent = await x.agent("spender");
+  x.bodies.set(agent, async () => ({}));
+  const a = await x.task(agent, { title: "Costly" });
+  const b = await x.task(agent, { title: "Cheap" });
+  for (const t of [a, b]) await x.settled(t);
+  const attempt = async (task: string) => z.string().parse((await x.q("select id from core.attempts where task_id = $1", [task]))[0]?.id);
+  const bill = async (task: string | null, usd: number, model: string, ago: string) =>
+    x.q(`insert into core.spend (workspace_id, attempt_id, effect_key, step, status, reserved_usd, cost_usd, model, at) values ($1, $2, $3, 'turn', 'settled', $4, $4, $5, now() - $6::interval)`, [x.ws, task ? await attempt(task) : null, randomUUID(), usd, model, ago]);
+  await bill(a, 3, "big", "2 hours");
+  await bill(a, 1, "small", "3 hours");
+  await bill(b, 0.5, "big", "30 hours");
+  await bill(null, 2, "big", "1 hour");
+  const input = (o: Record<string, string>) => ({ input: o });
+  const day = 86_400_000;
+  const from = new Date(Date.now() - day).toISOString();
+  const ranged = z.object({ bucket: z.string(), totals: z.object({ usd: z.number() }), series: z.array(z.object({ t: z.string(), usd: z.number() })) }).parse((await x.call("GET", "/api/costs", input({ from }))).body);
+  // A day's range is hourly by default; spend older than its start stays out.
+  expect(ranged.bucket).toBe("hour");
+  expect(ranged.totals.usd).toBe(6);
+  expect(ranged.series.every((r) => /^\d{4}-\d\d-\d\dT\d\d:00:00Z$/.test(r.t))).toBe(true);
+  const wide = z.object({ bucket: z.string(), totals: z.object({ usd: z.number() }) }).parse((await x.call("GET", "/api/costs", input({ from: new Date(Date.now() - 20 * day).toISOString(), bucket: "hour" }))).body);
+  expect(wide).toMatchObject({ bucket: "day", totals: { usd: 6.5 } });
+  expect((await x.call("GET", "/api/costs", input({ from: new Date(Date.now() - 90 * day).toISOString() }))).body).toMatchObject({ code: "bad_range" });
+  expect((await x.call("GET", "/api/costs", input({ to: from }))).body).toMatchObject({ code: "bad_range" });
+  // An agent's drill-down: by model, its costliest task and run, and the calls that name no task kept apart.
+  const top = z.object({ total: z.object({ usd: z.number() }), split: z.array(z.object({ name: z.string(), usd: z.number() })), tasks: z.array(z.object({ task: z.object({ id: z.string() }), usd: z.number() })), runs: z.array(z.object({ run: z.string(), usd: z.number() })), noTask: z.number() });
+  const agentId = z.string().parse((await x.q("select id from core.agents where name = 'spender'"))[0]?.id);
+  const byAgent = top.parse((await x.call("GET", "/api/costs/top", input({ from: new Date(Date.now() - 20 * day).toISOString(), agent: agentId }))).body);
+  expect(byAgent.total.usd).toBe(4.5);
+  expect(byAgent.split.map((r) => [r.name, r.usd])).toEqual([["big", 3.5], ["small", 1]]);
+  expect(byAgent.tasks.map((r) => [r.task.id, r.usd])).toEqual([[a, 4], [b, 0.5]]);
+  expect(byAgent.runs.map((r) => r.usd)).toEqual([4, 0.5]);
+  const byModel = top.parse((await x.call("GET", "/api/costs/top", input({ from: new Date(Date.now() - 20 * day).toISOString(), model: "big" }))).body);
+  expect(byModel.total.usd).toBe(5.5);
+  expect(byModel.noTask).toBe(2);
+  expect((await x.call("GET", "/api/costs/top", input({ from }))).body).toMatchObject({ code: "bad_focus" });
+  // The split always sums to the total: past the top groups, the rest is one Other row.
+  for (let i = 0; i < 12; i++) await bill(a, 0.01 * (i + 1), `extra-${i}`, "4 hours");
+  const wideTop = top.parse((await x.call("GET", "/api/costs/top", input({ from: new Date(Date.now() - 20 * day).toISOString(), agent: agentId }))).body);
+  expect(wideTop.split).toHaveLength(10);
+  expect(wideTop.split.at(-1)?.name).toBe("Other");
+  expect(Math.round(wideTop.split.reduce((n, r) => n + r.usd, 0) * 100) / 100).toBe(Math.round(wideTop.total.usd * 100) / 100);
+});
+
 test("marketplace sources: saved, listed with the modules that run from them, and kept while one does", async () => {
   const x = await open();
   const sha = "a".repeat(40);
