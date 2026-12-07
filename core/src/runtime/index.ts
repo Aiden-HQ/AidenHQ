@@ -2,7 +2,7 @@ import { totalmem } from "node:os";
 import { dirname } from "node:path";
 import type { Config } from "../config/index.ts";
 import { effectKey, startEngine, type Engine } from "../engine/index.ts";
-import { boardListen, taskIdentifier } from "../board/index.ts";
+import { boardListen, markSignedOut, taskIdentifier } from "../board/index.ts";
 import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity } from "../identity/index.ts";
 import { installLocalTools, resultText, type HostPorts } from "../loop/index.ts";
@@ -482,6 +482,7 @@ export async function startCore(
             now,
             // Held like the scheduler: no launch, stop or settle until the reopen row exists.
             whenOpen: () => opened,
+            planSignedOut: (ws, startedAt) => store.tx((tx) => markSignedOut(tx, ws, "claude", startedAt)),
             ...(deps.trueUp ? { trueUp: deps.trueUp } : {}),
           },
           { backstopMs: sb.backstopMs ?? 5000 },
