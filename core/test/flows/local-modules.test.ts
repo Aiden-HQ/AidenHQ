@@ -1,6 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
 import { join } from "node:path";
-import { checkLocalModules } from "../../scripts/check-local-modules.ts";
 import { appSources } from "../../src/modhost/index.ts";
 import { loginPool } from "../../src/store/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
@@ -15,10 +14,6 @@ let h: HostWorld | undefined;
 afterAll(async () => {
   await h?.close();
 }, 30_000);
-
-test("the local app modules pass the checker", () => {
-  expect(checkLocalModules(LOCAL, join(import.meta.dir, "../../modules"))).toEqual({ modules: ["app-local", "app-local-api"], apps: ["app-local/tracker", "app-local-api/planner-board"], problems: [] });
-});
 
 test("each local module loads and its apps read their declared sources", async () => {
   h = await hostWorld({

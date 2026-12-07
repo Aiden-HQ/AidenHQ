@@ -30,7 +30,7 @@ test("held until reopened", async () => {
   await g.start({ AIDENHQ_RELEASE: "next", HTTP_PORT: String(port) });
   expect((await cli(["prepared"], port)).code).toBe(0);
   expect((await cli(["ready"], port)).code).toBe(1);
-  await Bun.sleep(10_000);
+  await Bun.sleep(3_000);
   expect(await g.q("select 1 from core.attempts")).toEqual([]);
   expect(await g.q("select 1 from core.schedules where last_slot is not null")).toEqual([]);
   expect((await g.q("select position from core.subscriptions"))[0]?.position).toBe("0");

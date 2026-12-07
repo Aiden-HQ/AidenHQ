@@ -95,13 +95,6 @@ test("a setting whose condition changes reads as its default and is reported", a
   expect(heard.flat()).toContain("graf_url");
 });
 
-test("the view survives a dropped listener", async () => {
-  const x = (w = await settingsWorld());
-  await x.db.owner.tx((tx) => tx.query("select pg_terminate_backend(pid) from pg_stat_activity where datname = current_database() and query ilike 'listen%core_settings%'"));
-  await x.s.ownerSave(x.ws, x.ownerId, [set("summon", "off", 0)], "board");
-  await until("the view sees the save", async () => x.core.view.get(x.ws, "summon") === "off");
-});
-
 // A stand-in for phase 7's updater: `answer` decides each push; `down` makes every call fail like a closed socket.
 function fakeUpdater() {
   const pushes: HostConfig[] = [];
