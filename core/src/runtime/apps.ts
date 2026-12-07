@@ -333,7 +333,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     const redact = (s: string) => (secret ? s.replaceAll(secret, "***") : s);
     try {
       // The job's own budget: the render's, or what a caller with its own deadline has left. A caller's deadline is told to the script (`budget_ms`), which answers with
-      // what it has before the launcher stops it; the launcher stops staging an image the caller can no longer wait for.
+      // what it has before the launcher stops it.
       const budget = a.wait_until === undefined ? a.timeout_s * 1000 : Math.min(a.timeout_s * 1000, a.wait_until - Date.now());
       if (budget < 1000) throw new HostRefused("the caller's deadline passed while the page waited for a renderer");
       // Minted once the render has its slot, so its five minutes cover the render, never the wait.
