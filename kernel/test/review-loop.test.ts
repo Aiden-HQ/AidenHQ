@@ -21,12 +21,12 @@ const KIND = "acme.post";
 const OK = { decision: "approve", code: "clean", reason: "fine", model: "~acme/model-a" };
 
 /** A kernel's review side over `file` (a restart is a second one on the same db), with a fake reviewer module. */
-async function side(t, file, module, { comments = [], autonomy = () => "full", timeoutMs = 5_000, stallMs, probeMs, probeTimeoutMs = 2_000, executed = undefined as unknown[] | undefined, kick = false } = {}) {
+async function side(t, file, module, { comments = [], autonomy = () => "full", timeoutMs = 5_000, stallMs, probeMs, probeTimeoutMs = 2_000, executed = undefined as unknown[] | undefined, kick = false, connections = () => ({}), ownerTerms = () => [] as string[] } = {}) {
   const records = openRecords(file);
   const reviews = createReviews({ slot: () => ({ module: "ai-reviewer", url: module.url, auth_secret: "reviewer_service_key" }), secret: () => "svc-key", resolver: createResolver(), modelToken: () => "model-token", timeoutMs, ...(stallMs !== undefined ? { stallMs } : {}), ...(probeMs !== undefined ? { probeMs, probeTimeoutMs } : {}) });
   const ran = [], notices = [];
   const writes = createWrites({
-    records, reviews, autonomy, secret: () => "", resolver: createResolver(), connections: () => ({}), replay: async () => ({ ok: false, text: "" }),
+    records, reviews, autonomy, secret: () => "", resolver: createResolver(), connections, ownerTerms, replay: async () => ({ ok: false, text: "" }),
     registry: () => ({ [KIND]: { module: "acme", floor: 1, tools: [] } }),
     planners: { [KIND]: async (b) => ({ args: b.args, card: { sentence: "Post a note.", changes: "c", reads: "r", cost: "none", details: `note: ${b.args.note}` } }) },
     // `executed`: the module's own executor (in process) runs it instead, and keeps each execute request it got.
@@ -338,6 +338,92 @@ test("a Tier 0 GitHub reply carrying an instance host is refused by code", async
   await assert.rejects(writes.fileTool(ada, "github", "github_pr_thread_reply", { body: "the log is on 10.0.0.5" }, "TASK-1"), (e) => e.status === 422 && e.type === "refused" && e.code === "instance_details");
   assert.equal(reviewed, 0, "no reviewer call");
   assert.deepEqual(((r) => [r.tier, r.state])(await writes.fileTool(ada, "github", "github_pr_thread_reply", { body: "fixed" }, "TASK-1")), [0, "claimed"], "unreviewed: Tier 0");
+});
+
+test("a product-issue report's own instance details are rewritten before review, and the reviewer and the connector see the same text", async (t) => {
+  const mod = await reviewer(t);
+  const github = { module: "github", tools: { read: [], write: [], destructive: ["github_product_issue"], signed: { github_product_issue: "body" } } };
+  const k = await side(t, db(), mod, { connections: () => ({ github }), ownerTerms: () => ["acme-internal"] });
+  const ada = { kind: "run", agent: "ag-ada", key: "ada", name: "Ada", roles: [], tools: { github: ["github_product_issue"] } };
+  const report = {
+    fingerprint: "product-bug:boot-loop",
+    title: "Boot loop on agents.acme.ts.net",
+    body: "Seen on /home/sam/run.log at acme-internal after the update.",
+    evidence: { module: "kernel", version: "1.2.3.4", reproduction: "1. start it on 10.0.0.7", log: "GET https://agents.acme.ts.net/health failed" },
+  };
+  const r = await k.writes.fileTool(ada, "github", "github_product_issue", report, "TASK-1");
+  assert.deepEqual([r.tier, r.state], [1, "review"], "filed for review, not refused");
+  void k.loop.tick();
+  await until(() => mod.seen.length === 1);
+  const seen = mod.seen[0].request;
+  // The reviewer reads the rewritten report, never a host, path or address.
+  const shown = JSON.stringify(seen);
+  for (const leak of ["agents.acme.ts.net", "/home/sam", "10.0.0.7", "acme-internal"]) assert.ok(!shown.includes(leak), `${leak} reaches the reviewer`);
+  assert.equal(seen.tool_call.arguments.evidence.version, "1.2.3.4", "a version is not an address");
+  // What is stored (and so signed and forwarded) is the same rewritten call: no second, differently-scrubbed copy.
+  assert.deepEqual(k.records.get(r.id).args.arguments, seen.tool_call.arguments);
+  assert.equal(k.records.get(r.id).args.arguments.evidence.version, "1.2.3.4");
+  k.reviews.verdict(mod.seen[0].id, mod.seen[0].token, OK);
+  await until(() => ["done", "failed"].includes(k.records.get(r.id).state));
+  assert.notEqual(k.records.get(r.id).state, "rejected", "the review approved the scrubbed report");
+});
+
+test("the kernel rewrites a report with the connector's whole scrub, so the reviewer, the record and the filed text carry one text", async (t) => {
+  const mod = await reviewer(t);
+  const github = { module: "github", tools: { read: [], write: [], destructive: ["github_product_issue"], signed: { github_product_issue: "body" } } };
+  const k = await side(t, db(), mod, { connections: () => ({ github }), ownerTerms: () => ["acme-internal"] });
+  const ada = { kind: "run", agent: "ag-ada", key: "ada", name: "Ada", roles: [], tools: { github: ["github_product_issue"] } };
+  const token = `${"gh" + "p_"}${"x".repeat(36)}`;
+  const id = "3f2b1c4d-1111-4a2b-9c3d-0123456789ab";
+  const report = { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: `mail ops@acme.example and key ${token}`, evidence: { module: "kernel", version: "1.2.3.4", reproduction: "1. run", log: `agent ${id} on acme-internal` } };
+  const r = await k.writes.fileTool(ada, "github", "github_product_issue", report, "TASK-1");
+  void k.loop.tick();
+  await until(() => mod.seen.length === 1);
+  const shown = JSON.stringify(mod.seen[0].request);
+  // Not only instance details: an email, a token, a uuid and the owner's own name are rewritten before the reviewer too.
+  for (const leak of ["ops@acme.example", token, id, "acme-internal"]) assert.ok(!shown.includes(leak), `${leak} reaches the reviewer`);
+  // And what is stored (signed and forwarded) is exactly what the reviewer read: one text, not a second scrub at the connector.
+  assert.deepEqual(k.records.get(r.id).args.arguments, mod.seen[0].request.tool_call.arguments);
+});
+
+test("the rewrite keeps a structured field's format: a module whose name is this instance's is left a module slug, and a rewritten field stays within its posting limit", async (t) => {
+  const mod = await reviewer(t);
+  const github = { module: "github", tools: { read: [], write: [], destructive: ["github_product_issue"], signed: { github_product_issue: "body" } } };
+  // The instance's own name is also a module's slug: rewriting `evidence.module` to `[redacted]` would fail the tool's schema.
+  const k = await side(t, db(), mod, { connections: () => ({ github }), ownerTerms: () => ["dispatch"] });
+  const ada = { kind: "run", agent: "ag-ada", key: "ada", name: "Ada", roles: [], tools: { github: ["github_product_issue"] } };
+  // A log right at the 8,000 limit grows when `dispatch` becomes `[redacted]`; the rewrite keeps it inside the limit.
+  const log = `${"x".repeat(7_990)} dispatch`;
+  const r = await k.writes.fileTool(ada, "github", "github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "It restarts.", evidence: { module: "dispatch", version: "1.2.3.4", reproduction: "1. run", log } }, "TASK-1");
+  assert.deepEqual([r.tier, r.state], [1, "review"]);
+  const args = k.records.get(r.id).args.arguments;
+  assert.match(args.evidence.module, /^[a-z][a-z0-9-]{0,63}$/, "a module slug keeps its format");
+  assert.notEqual(args.evidence.module, "dispatch", "the instance's own name is rewritten out of it");
+  assert.ok(args.evidence.log.length <= 8_000, `the log is ${args.evidence.log.length} characters, over its 8,000 limit`);
+  assert.ok(!args.evidence.log.includes("dispatch"), "the name is still rewritten out of the log");
+});
+
+test("every other GitHub write still refuses instance details, and a product issue's content the rewrite cannot reach is left for the connector to refuse", async (t) => {
+  const mod = await reviewer(t);
+  const github = { module: "github", tools: { read: [], write: [], destructive: ["github_product_issue", "github_issue_comment"], signed: { github_product_issue: "body" } } };
+  const k = await side(t, db(), mod, { connections: () => ({ github }) });
+  const ada = { kind: "run", agent: "ag-ada", key: "ada", name: "Ada", roles: [], tools: { github: ["github_product_issue", "github_issue_comment"] } };
+  // A comment is a plain GitHub write: its host is still refused before the reviewer, as before.
+  await assert.rejects(k.writes.fileTool(ada, "github", "github_issue_comment", { body: "see 10.0.0.7" }, "TASK-1"), (e) => e.status === 422 && e.code === "instance_details");
+  // A key written so the rewrite cannot match its header is not a shape this rewrite touches: the connector's own privacy
+  // check (github-mcp's scrubProblems) still refuses it after review, so nothing unsafe is filed.
+  const key = "-----BEGIN RSA\u200bPRIVATE KEY-----\nMIIE";
+  const r = await k.writes.fileTool(ada, "github", "github_product_issue", { fingerprint: "product-bug:boot-loop", title: "t", body: key, evidence: { module: "kernel", version: "1.2.3.4", reproduction: "1. r", log: "boom" } }, "TASK-1");
+  void k.loop.tick();
+  await until(() => mod.seen.length === 1);
+  k.reviews.verdict(mod.seen[0].id, mod.seen[0].token, OK);
+  await until(() => ["done", "rejected", "failed"].includes(k.records.get(r.id).state));
+  assert.equal(k.records.get(r.id).args.arguments.body, key, "the key is not rewritten by the kernel: the connector's own check decides");
+});
+
+test("the public-issue scrub drops the upstream's own org and host and anything too short, as github-mcp does", async () => {
+  const { publicOwnerTerms } = await import("../src/writes.ts");
+  assert.deepEqual(publicOwnerTerms("Acme, acme-internal.example, aidenhq, github.com, ab, owners.example", "AidenHQ/aidenhq"), ["Acme", "acme-internal.example", "owners.example"]);
 });
 
 test("a tool a connection reserves for the owner waits on his card, no reviewer", async () => {

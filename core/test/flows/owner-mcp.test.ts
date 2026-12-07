@@ -160,7 +160,7 @@ async function team(x: Awaited<ReturnType<typeof setup>>) {
 test("each ported tool matches its route", async () => {
   const f = fakes();
   const tested: string[] = [];
-  const x = await setup({ ports: f.ports, board: f.board, routes: (r, store) => [...r, ...pushRoutes({ store, notices: { test: async (m) => (tested.push(m), { sent: true }) } }).filter((p): p is Route => !isRaw(p))] });
+  const x = await setup({ ports: f.ports, board: f.board, routes: (r, store) => [...r, ...pushRoutes({ store, devices: { issueDevice: async () => ({ device: "", deviceKey: "" }) }, notices: { test: async (m) => (tested.push(m), { sent: true }) } }).filter((p): p is Route => !isRaw(p))] });
   const { lead, helper } = await team(x);
   x.w.bodies.set(lead, async () => ({ reply: "On it." }));
   const mine = z.object({ id: z.string(), identifier: z.string() }).parse(await x.direct("POST", "/api/tasks", { input: { title: "Book flights", assignee: "me", bucket: "today" } }));
@@ -565,11 +565,23 @@ test("build_guide serves the product's files in pages, then the instance's facts
   expect(text).toContain("An app is a module (manifest, owning agent, routines)");
   expect(text).not.toContain("## Teammate");
   expect(facts).toBeGreaterThan(1);
-  // A cursor past the end is refused; the teammate guide names the files this product has not brought over.
+  // A cursor past the end is refused; the teammate guide serves its own process and material.
   expect((await x.tool("build_guide", { kind: "app", cursor: "999" })).isError).toBe(true);
   const mate = await x.tool("build_guide", { kind: "teammate" });
-  expect(mate.isError).toBe(true);
-  expect(mate.content[0]?.text).toContain("agent-anatomy.md");
+  expect(mate.isError ?? false).toBe(false);
+  const mateFirst = mate.content[0]?.text ?? "";
+  expect(mateFirst).toContain("## Teammate");
+  let mateCursor = (unfence(mate.structuredContent) as { next_cursor: string | null }).next_cursor ?? undefined;
+  const mateText: string[] = [mateFirst];
+  for (let i = 0; i < 60 && mateCursor; i++) {
+    const r = await x.tool("build_guide", { kind: "teammate", cursor: mateCursor });
+    expect(r.isError ?? false).toBe(false);
+    mateText.push(r.content[0]?.text ?? "");
+    mateCursor = (unfence(r.structuredContent) as { next_cursor: string | null }).next_cursor ?? undefined;
+  }
+  const joined = mateText.join("");
+  expect(joined).toContain("# Source: agent-anatomy.md");
+  expect(joined).toContain("# Source: agent-builder/templates/README.md");
   // Without the apps platform the guide is not available.
   const bare = await setup({ register: (m) => appsOwnerTools({ dir: () => undefined }).forEach((t) => m.registerOwnerTool(t)) });
   expect((await bare.tool("build_guide", { kind: "app" })).structuredContent).toMatchObject({ code: "not_wired" });
