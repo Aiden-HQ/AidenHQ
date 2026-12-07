@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { until } from "../../../test/until.ts";
 import { finishCheck, newRuns, postOutcome, reviewWorld, type ReviewWorld } from "./world.ts";
+import { BODY_MAX, renderPost } from "../src/post.ts";
 
 let h: ReviewWorld | undefined;
 afterEach(async () => {
@@ -421,4 +422,17 @@ test("the page announces an open head owed an opening review, so a settings chan
   await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject: { kind: "setting", key: "code_review" }, value: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { on_open: [keep, second], push_rounds: 1 } } }] }, base: rev }], "board");
   await tool(h, "code_review_overview", {});
   await until("the new opening review is queued", async () => (await rows(h!, `select 1 from ${T}.runs where engine = 'claude-code'`)).length === 1 || undefined);
+});
+
+test("a post never carries a credential, never pings anyone, and fits GitHub's limit with room for the signature", () => {
+  const run = { id: "cr-1", repo: REPO, number: 7, head: A, engine: "codex", model: "m/x", effort: "low" };
+  const leaky = { id: "k1", severity: "important", path: "src/a.ts", line: 3, title: "leaks @octocat's key", why: "token: AIza" + "x".repeat(35) + " and @acme/team", evidence: "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----", fix_brief: "ghp_" + "y".repeat(36) };
+  const p = renderPost(run, { findings: [leaky] });
+  const all = [p.body, ...(p.comments ?? []).map((c) => c.body)].join("\n");
+  expect(all).not.toMatch(/AIza|BEGIN RSA|ghp_y/);
+  expect(all).not.toMatch(/@[A-Za-z]/);
+  const many = Array.from({ length: 200 }, (_, i) => ({ ...leaky, id: `m${i}`, why: "w".repeat(2000), evidence: "e".repeat(400) }));
+  const big = renderPost(run, { findings: many });
+  expect(big.body.length).toBeLessThanOrEqual(BODY_MAX);
+  expect(big.body).toContain("the rest are on the board");
 });

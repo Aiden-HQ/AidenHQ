@@ -23,8 +23,9 @@ import { Receipt } from "./receipts.ts";
 
 // How each spec field is written (legacy `checkjobs.ts` KINDS); `merge_base` is a commit of the repo, or a branch whose tip the
 // kernel reads from the code host when it lays the check, and the kernel lays its merge base with the head.
-// A branch name git accepts as written: no leading `-` or `/`, no `..`, no `//`, no trailing `/` or `.lock`.
-const BRANCH = /^(?![-/])(?!.*\.\.)(?!.*\/\/)(?!.*(?:\/|\.lock)$)[\w./-]{1,200}$/;
+// A branch name as git's ref rules take it (check-ref-format): no space, control character or ~^:?*[\\, no `..`, `@{`, `//` or
+// `/.`, not starting with `-`, `/` or `.`, not ending with `/`, `.` or `.lock`.
+const BRANCH = /^(?![-/.])(?!.*(?:\.\.|@\{|\/\/|\/\.))(?!.*(?:\/|\.|\.lock)$)[^\x00-\x20\x7f~^:?*[\\]{1,250}$/u;
 const isObject = (v: string) => {
   try {
     const j: unknown = JSON.parse(v);

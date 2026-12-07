@@ -8,8 +8,9 @@ const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object
 
 export const RUN_MARK = (run: string) => `<!-- aidenhq-review-run: ${run} -->`;
 const FINDING_MARK = (id: string) => `<!-- aidenhq-finding: ${id} -->`;
-const BODY_MAX = 60_000;
-const COMMENT_MAX = 8000;
+// GitHub's limits, less room for the signature the kernel appends to every post it sends.
+export const BODY_MAX = 58_000;
+const COMMENT_MAX = 7500;
 // github_pr_review takes at most this many line comments: the rest go in the body.
 const COMMENTS_MAX = 50;
 
@@ -32,23 +33,36 @@ function anchorOf(v: unknown): Anchor | undefined {
   return line === undefined ? undefined : { line, ...(start && start < line ? { start_line: start } : {}), ...(v.moved === true ? { moved: true as const } : {}) };
 }
 
+// Legacy review-render.ts `redact` over legacy scrub's SECRETS (github-mcp public-issue-scrub.ts), so a finding that quotes a
+// credential never reaches GitHub with it.
+const SECRETS: RegExp[] = [
+  /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})/g,
+  /\bsk-[A-Za-z0-9_-]{20,}/g,
+  /\bahq[a-z]{0,3}_[A-Za-z0-9._-]{8,}/g,
+  /\bxox[abposr]-[A-Za-z0-9-]{10,}/g,
+  /\bAKIA[0-9A-Z]{16}\b/g,
+  /\bAIza[0-9A-Za-z_-]{35}/g,
+  /\b\d{8,10}:[A-Za-z0-9_-]{35}\b/g,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
+  /-----BEGIN ([A-Z ]*PRIVATE KEY)-----[\s\S]*?(?:-----END \1-----\n?|$)/g,
+];
 const ASSIGNMENT = /\b((?:pass(?:word|wd)?|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential)s?)(["']?\s*[:=]\s*["']?)[^\s"',;]{4,}/gi;
 const redact = (t: string) =>
-  t
-    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b/g, "[redacted]")
+  SECRETS.reduce((acc, re) => acc.replace(re, "[redacted]"), t)
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/g, "Bearer [redacted]")
     .replace(/(\w+:\/\/)[^\s/:@]+:[^\s/@]+@/g, "$1[redacted]@")
     .replace(ASSIGNMENT, (_m, k: string, sep: string) => `${k}${sep}[redacted]`);
-const ZWSP = "​";
+// A fullwidth at sign: no account or team is pinged, and GitHub's cleanup of invisible characters can't undo it.
+const AT = "\uff20";
 /** Model text made inert in a GitHub comment: secrets redacted, control characters dropped, `<` escaped (no forged marker, tag or
- *  closing `</details>`), images and links as code, every `@name` broken so nobody is pinged. */
+ *  closing `</details>`), images and links as code, every `@name` written with a fullwidth at sign so nobody is pinged. */
 export function plain(t: string, max: number): string {
   const out = redact(t)
     .replace(/[\p{Cc}\p{Cf}]/gu, (c) => (c === "\n" || c === "\t" ? c : ""))
     .replace(/</g, "&lt;")
     .replace(/!\[[^\]]{0,200}\]\([^)]{0,500}\)/g, "[image removed]")
     .replace(/\[([^\]]{0,200})\]\(([^)\s]{1,500})[^)]*\)/g, (_m, label: string, url: string) => `${label} (\`${url.replace(/`/g, "")}\`)`)
-    .replace(/@(?=[A-Za-z0-9_-])/g, `@${ZWSP}`)
+    .replace(/@(?=[A-Za-z0-9_-])/g, AT)
     .replace(/\n{3,}/g, "\n\n")
     .trim();
   return out.length > max ? `${out.slice(0, max - 1)}…` : out;
@@ -63,7 +77,7 @@ const code = (s: string) => `\`${s.replace(/[`\r\n]/g, "")}\``;
  *  thread sits on the nearest diff line, so its own place is said. */
 function renderFinding(f: Finding, at: { repo: string; number: number; head: string }, run: string, moved: boolean): string {
   const where = `${f.path}:${f.line}${f.end_line ? `-${f.end_line}` : ""}`;
-  const evidence = redact(f.evidence).replace(/[\p{Cc}\p{Cf}]/gu, (c) => (c === "\n" || c === "\t" ? c : "")).slice(0, 500);
+  const evidence = redact(f.evidence).replace(/[\p{Cc}\p{Cf}]/gu, (c) => (c === "\n" || c === "\t" ? c : "")).replace(/@(?=[A-Za-z0-9_-])/g, AT).slice(0, 500);
   const brief = [`Fix ${where} (${at.repo} PR #${at.number} at ${at.head.slice(0, 7)})`, `Problem: ${plain(f.title, 200)}`, ...(evidence ? [`Evidence: ${evidence}`] : []), `Wanted: ${plain(f.fix_brief, 500)}`].join("\n");
   return [
     RUN_MARK(run),
@@ -97,13 +111,22 @@ export function renderPost(run: { id: string; repo: string; number: number; head
     RUN_MARK(run.id),
     `### Aiden review · ${code(run.engine)} · ${code(run.model)} · ${run.effort}`,
     "",
-    n ? `🔴 ${n} important finding${n === 1 ? "" : "s"}: fix and push, or answer on its thread (fixed / disputed / by design / won't fix, with a reason).` : "No important findings.",
+    n ? `🔴 ${n} important finding${n === 1 ? "" : "s"}: fix and push (the next review rechecks each), or answer it on the board's Code review page.` : "No important findings.",
     ...(count("nit") || count("pre_existing") ? [`${count("nit")} nit${count("nit") === 1 ? "" : "s"} and ${count("pre_existing")} pre-existing finding${count("pre_existing") === 1 ? "" : "s"} stay on the board.`] : []),
     ...(run.partial ? ["", `_Partial review: ${plain(run.partial, 300)}. Files outside the reviewed set weren't checked._`] : []),
   ];
-  const rest = listed.length ? ["", `**Outside the diff** (no thread: answer here or with ${code("code_review_resolve")}):`, ...listed.map((f) => `\n${renderFinding(f, at, run.id, false)}`)] : [];
+  const rest = listed.length ? ["", `**Outside the diff** (no thread):`, ...listed.map((f) => `\n${renderFinding(f, at, run.id, false)}`)] : [];
   let body = [...head, ...rest, "", `<sub>${code(run.head.slice(0, 7))}</sub>`].join("\n");
-  if (body.length > BODY_MAX) body = `${body.slice(0, BODY_MAX - 40)}\n\n…(cut to fit GitHub's limit)`;
+  if (body.length > BODY_MAX) body = fit(body);
   const comments = threads.map(({ f, a }) => ({ path: f.path, line: a.start_line ?? a.line, ...(a.start_line ? { end_line: a.line } : {}), body: renderFinding(f, at, run.id, a.moved === true).slice(0, COMMENT_MAX) }));
   return { repo: run.repo, number: run.number, event: "comment", commit_id: run.head, body, ...(comments.length ? { comments } : {}) };
+}
+
+/** A body over the limit, cut at the last whole finding that fits (each starts at its run marker), and said so. */
+export function fit(body: string): string {
+  const note = "\n\n…(more findings than fit in one GitHub review: the rest are on the board)";
+  const room = BODY_MAX - note.length;
+  if (body.length <= BODY_MAX) return body;
+  const cut = body.lastIndexOf(`\n\n${"<!-- aidenhq-review-run:"}`, room);
+  return `${body.slice(0, cut > 0 ? cut : room)}${note}`;
 }

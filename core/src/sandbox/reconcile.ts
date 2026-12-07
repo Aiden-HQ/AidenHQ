@@ -453,11 +453,13 @@ async function checkContext(git: GitCache, spec: CheckSpec, judge: Buffer | null
     const values = { ...spec.spec };
     mkdirSync(join(root, "out"));
     const laid = new Set<string>();
+    const tips = new Map<string, string | null | undefined>();
     for (const [field, kind] of Object.entries(spec.recipe.kinds ?? {})) {
       if (kind !== "sha" && kind !== "merge_base") continue;
       const given = values[field] ?? "";
       // A branch is read from the code host now, at the check's start: a PR's base as it stands, never as an old event had it.
-      const from = kind === "merge_base" && !SHA.test(given) ? await git.remoteTip(spec.repo, given) : given;
+      // Read once per check: two fields naming one branch get the same tip.
+      const from = kind === "merge_base" && !SHA.test(given) ? (tips.get(given) ?? tips.set(given, await git.remoteTip(spec.repo, given)).get(given)) : given;
       if (!from) throw new Error(`${spec.repo} has no branch ${given.slice(0, 200)}`);
       const sha = kind === "merge_base" ? await git.commonBase(spec.repo, from, spec.sha) : from;
       if (!sha) throw new Error(`${spec.repo} has no merge base of ${from.slice(0, 12)} and the head`);

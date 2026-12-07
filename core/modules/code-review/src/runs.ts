@@ -8,7 +8,7 @@ import { LENSES } from "../recipe/catalog.ts";
 import { readConfig } from "./config.ts";
 import { readSetting } from "./settings.ts";
 import { statusCall, type CallEffect } from "./status.ts";
-import { renderPost, type PostArgs } from "./post.ts";
+import { fit, renderPost, type PostArgs } from "./post.ts";
 import { failRun, recordReview, settlePost, type Tx } from "./state.ts";
 
 const CHECK = "code-review";
@@ -213,7 +213,9 @@ export async function onCallOutcome(input: unknown, ctx: HostApi): Promise<(Post
       const why = text(b.why);
       const comments = isMap(r.post) && Array.isArray(r.post.comments) ? r.post.comments.filter(isMap) : [];
       if (b.outcome !== "delivered" && !again && comments.length && UNPLACED.test(why)) return postCall(id, inBody(r.post), position, `post:${id}:body`);
-      await settlePost(tx, id, b.outcome === "delivered" ? "posted" : "refused", b.outcome === "delivered" ? undefined : `GitHub didn't take the review: ${why || text(b.outcome)}`);
+      // An unknown delivery (sent, no answer) is not proof either way: it is said so, and `aiden review` posts a fresh one.
+      const said = b.outcome === "unknown" ? "the post's delivery is unknown (sent, no answer from GitHub)" : `GitHub didn't take the review: ${why || text(b.outcome)}`;
+      await settlePost(tx, id, b.outcome === "delivered" ? "posted" : "refused", b.outcome === "delivered" ? undefined : said);
       return [];
     });
     const run = await ctx.db.tx(async (tx) => (await tx.query("select repo, number, head from runs where id = $1", [id])).rows[0]);
@@ -231,5 +233,5 @@ function inBody(post: unknown): unknown {
   const moved = comments.map((c) => `\n_At \`${text(c.path).replace(/[`\r\n]/g, "")}:${Number(c.line)}\`:_\n\n${text(c.body)}`);
   const body = [text(post.body), "", "**Findings GitHub couldn't place on the diff:**", ...moved].join("\n");
   const rest = Object.fromEntries(Object.entries(post).filter(([k]) => k !== "comments"));
-  return { ...rest, body: body.length > 60_000 ? `${body.slice(0, 59_960)}\n\n…(cut to fit GitHub's limit)` : body };
+  return { ...rest, body: fit(body) };
 }
