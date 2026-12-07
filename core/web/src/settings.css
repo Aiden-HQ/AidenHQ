@@ -322,3 +322,6 @@ button.st-row-hit:hover { background: var(--hover); }
 .st-set-help a { color: var(--accent); }
 .ph-rename { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .ph-rename .ui-input { flex: 1 1 100%; min-width: 0; }
+.ph-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.st-card-wrap { scroll-margin-top: 72px; }
+@media (max-width: 640px) { .ph-actions { justify-content: flex-start; } }

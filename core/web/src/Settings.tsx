@@ -238,37 +238,28 @@ function OrderControl({ value, set, candidates, owner, onSignIn }: { value: stri
   );
 }
 
-/** Where Aiden and the agents reach you: the channel order and FYI mute (the owner-channel module's settings), summoning and the signature (the core's). */
+/** Where Aiden and the agents reach you: the channel order and FYI mute, summoning and the signature (the core's settings). */
 function NotificationsPage({ core, owner, onSignIn }: { core: SettingsHook; owner: boolean; onSignIn: () => void }) {
-  const channel = useSettingsRead("owner-channel", onSignIn);
-  const transports = pick(channel.data?.rows ?? [], ["notify_transports"])[0];
+  const rows = core.data ? pick(core.data.rows, PAGE_SETTINGS.notifications) : [];
+  const transports = rows.find((r) => r.key === "setting:channels");
   const candidates = [...new Set([...([transports?.default] as unknown[]).flat(), ...([transports?.value] as unknown[]).flat()].filter((x): x is string => typeof x === "string"))];
   return (
     <Page title="Notifications" sub="Where Aiden and the agents reach you, and where you can tap approvals.">
       <PhoneApp owner={owner} onSignIn={onSignIn} />
-      {channel.data && channel.data.rows.length > 0 && (
-        <SettingsCard
-          rows={pick(channel.data.rows, ["notify_transports", "notify_fyi"])}
-          reload={channel.reload}
-          onSignIn={onSignIn}
-          opts={{
-            notify_transports: { wide: true, sub: "Tried in this order: the first one set up that delivers a message gets it.", control: (v, set) => <OrderControl value={Array.isArray(v) ? v.map(String) : []} set={set} candidates={candidates} owner={owner} onSignIn={onSignIn} /> },
-            notify_fyi: { sub: "News to read later. Decisions, results and alerts always reach you.", labels: { send: "Send", mute: "Mute" } },
-          }}
-        />
-      )}
       {core.data && (
         <>
           <SettingsCard
-            rows={pick(core.data.rows, PAGE_SETTINGS.notifications)}
+            rows={rows}
             reload={core.reload}
             onSignIn={onSignIn}
             opts={{
+              channels: { wide: true, sub: "Tried in this order: the first one set up that delivers a message gets it.", control: (v, set) => <OrderControl value={Array.isArray(v) ? v.map(String) : []} set={set} candidates={candidates} owner={owner} onSignIn={onSignIn} /> },
+              notify_fyi: { sub: "News to read later. Decisions, results and alerts always reach you.", labels: { send: "Send", mute: "Mute" } },
               summon: { sub: "Let your own chats summon an agent.", labels: { on: "On", off: "Off" } },
               agent_signature: { sub: "The line every message an agent sends ends with; {agent} is its name.", required: true },
             }}
           />
-          <History rows={pick(core.data.rows, PAGE_SETTINGS.notifications)} revisions={core.data.revisions} reload={core.reload} onSignIn={onSignIn} />
+          <History rows={rows} revisions={core.data.revisions} reload={core.reload} onSignIn={onSignIn} />
         </>
       )}
     </Page>

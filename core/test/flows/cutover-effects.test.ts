@@ -266,9 +266,19 @@ describe("cutover effects", () => {
     s.mini.insert(KERNEL, "channel_outbox", { id: 7, channel: "slack", from_channel: "telegram", text: "from the other channel", at: "x" });
     s.mini.insert(NOTIFY, "waiting", { id: 3, msg: JSON.stringify({ m: { kind: "alert", text: "the build is red" }, to: "slack", at: 1 }) });
     s.mini.insert(NOTIFY, "waiting", { id: 4, msg: "plain words, not an envelope" });
-    for (let i = 0; i < 2; i++) expect(await importObligations(s.ctx)).toMatchObject({ legacy: 3, imported: 3 });
+    s.mini.insert(NOTIFY, "waiting", { id: 5, msg: JSON.stringify({ m: { kind: "decision", text: "Ship it?" } }) });
+    s.mini.insert(NOTIFY, "kv", { k: "digest:queue", v: JSON.stringify(["Release notes are ready", { text: "Two PRs merged", kind: "done" }]) });
+    s.mini.insert(NOTIFY, "kv", { k: "digest:last", v: "2026-12-06" });
+    for (let i = 0; i < 2; i++) expect(await importObligations(s.ctx)).toMatchObject({ legacy: 6, imported: 6 });
     const told = (await s.w.q("select source_id, body->>'kind' kind, body->>'text' text from events.log where kind = 'notice.owner' order by source_id")).map((r) => [r.source_id, r.kind, r.text]);
-    expect(told).toEqual([["channel_outbox:7", "info", "from the other channel"], ["waiting:3", "alert", "the build is red"], ["waiting:4", "info", "plain words, not an envelope"]]);
-    expect((await s.w.q("select legacy_state, disposition from cutover.obligations order by key")).map((r) => [r.legacy_state, r.disposition])).toEqual([["channel_outbox", "imported"], ["waiting", "imported"], ["waiting", "imported"]]);
+    expect(told).toEqual([
+      ["channel_outbox:7", "info", "from the other channel"],
+      ["digest:0", "done", "Release notes are ready"],
+      ["digest:1", "done", "Two PRs merged"],
+      ["waiting:3", "alert", "the build is red"],
+      ["waiting:4", "info", "plain words, not an envelope"],
+      ["waiting:5", "decision", "Ship it?"],
+    ]);
+    expect((await s.w.q("select legacy_state, disposition from cutover.obligations order by key")).map((r) => [r.legacy_state, r.disposition])).toEqual([["channel_outbox", "imported"], ["digest", "imported"], ["digest", "imported"], ["waiting", "imported"], ["waiting", "imported"], ["waiting", "imported"]]);
   });
 });

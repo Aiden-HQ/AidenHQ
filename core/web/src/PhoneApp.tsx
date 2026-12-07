@@ -45,6 +45,8 @@ export function PhoneApp({ owner, onSignIn }: { owner: boolean; onSignIn: () => 
   const remove = (id: string) => void removeDevice(id).then(reload, fail);
   // The device being renamed, and the name typed so far.
   const [renaming, setRenaming] = useState<{ id: string; label: string } | null>(null);
+  // The device whose removal waits for a second press.
+  const [confirming, setConfirming] = useState<string | null>(null);
   const rename = () => {
     if (!renaming || !renaming.label.trim()) return;
     setBusy(true);
@@ -71,27 +73,32 @@ export function PhoneApp({ owner, onSignIn }: { owner: boolean; onSignIn: () => 
         <FieldRow title="Install" help={INSTALL[platform]}>
           {app && <StatusDot tone="ok">Installed</StatusDot>}
         </FieldRow>
-        <FieldRow title="Notifications" help={state || "Approvals arrive with Approve and Reject buttons where your phone shows them."}>
+        <FieldRow title="Notifications" help={state || "Notifications about what needs you arrive on this device."}>
           {!state && (onHere ? <StatusDot tone="ok">On for this device</StatusDot> : <Button variant="primary" disabled={!prepared || busy} onClick={turnOn}>Turn on notifications</Button>)}
         </FieldRow>
         {devices?.map((d) => (
-          <FieldRow key={d.id} title={renaming?.id === d.id ? <label htmlFor={`rename-${d.id}`}>Name this device</label> : d.label || "Device"} help={`${d.id === here ? "This device" : "Another device"} · ${d.last_ok ? `Last delivered ${agoLabel(d.last_ok)}` : "Nothing delivered yet"}`}>
+          <FieldRow key={d.id} title={renaming?.id === d.id ? <label htmlFor={`rename-${d.id}`}>Name this device</label> : d.label || "Device"} help={`${d.id === here ? "This device · " : ""}${d.last_ok ? `Last delivered ${agoLabel(d.last_ok)}` : "Nothing delivered yet"}`}>
             {renaming?.id === d.id ? (
               <form className="ph-rename" onSubmit={(e) => (e.preventDefault(), rename())}>
                 <Input id={`rename-${d.id}`} value={renaming.label} maxLength={80} autoFocus onChange={(e) => setRenaming({ id: d.id, label: e.target.value })} />
                 <Button variant="primary" type="submit" disabled={busy || !renaming.label.trim()}>Save name</Button>
                 <Button variant="quiet" type="button" onClick={() => setRenaming(null)}>Cancel</Button>
               </form>
+            ) : confirming === d.id ? (
+              <div className="ph-actions" role="group" aria-label={`Remove ${d.label || "this device"}?`}>
+                <Button variant="danger" onClick={() => (setConfirming(null), remove(d.id))}>Remove {d.label || "device"}</Button>
+                <Button variant="quiet" onClick={() => setConfirming(null)}>Keep</Button>
+              </div>
             ) : (
-              <>
+              <div className="ph-actions">
                 <Button variant="quiet" onClick={() => setRenaming({ id: d.id, label: d.label })}>Rename</Button>
-                <Button variant="quiet" onClick={() => remove(d.id)}>Remove</Button>
-              </>
+                <Button variant="danger" onClick={() => setConfirming(d.id)}>Remove</Button>
+              </div>
             )}
           </FieldRow>
         ))}
         {hasDevices && (
-          <FieldRow title="Test these devices" help={note || "A notification to every device above only. Telegram, Slack and the other chat channels have their own test in the channel list below."}>
+          <FieldRow title="Test these devices" help={note || "Send a test to each device above."}>
             <Button disabled={busy} onClick={test}>Test these devices</Button>
           </FieldRow>
         )}

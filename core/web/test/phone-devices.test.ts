@@ -58,6 +58,11 @@ describe("phone app card", () => {
     expect(el.textContent).toContain("Desk laptop");
 
     await act(async () => button("Remove", 0).click());
+    // A removal asks once, and Keep leaves the device as it was.
+    await act(async () => button("Keep").click());
+    expect(sent).toHaveLength(1);
+    await act(async () => button("Remove", 0).click());
+    await act(async () => button("Remove Pixel").click());
     await flush();
     expect(sent[1]).toMatchObject({ method: "DELETE", path: "/api/push/d1" });
     expect(el.textContent).not.toContain("Pixel");

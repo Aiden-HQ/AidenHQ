@@ -22,6 +22,7 @@ const OWED: { store: string; state: string; sql: string; table?: string }[] = [
   // The owner channel's queues: a message still in either is owed to the owner (a sent one is deleted).
   { store: "data/kernel/kernel.db", state: "channel_outbox", table: "channel_outbox", sql: "select count(*) n from channel_outbox" },
   { store: "data/modules/owner-channel/notify/notify.sqlite", state: "waiting", sql: "select count(*) n from waiting" },
+  { store: "data/modules/owner-channel/notify/notify.sqlite", state: "digest", sql: "select count(*) n from kv, json_each(kv.v) where kv.k = 'digest:queue' and json_valid(kv.v) and json_type(kv.v) = 'array'" },
   { store: "data/kernel/kernel.db", state: "summons.claimed", sql: "select count(*) n from summons where state = 'claimed'" },
   { store: "data/kernel/kernel.db", state: "summon_lines.pending", sql: "select count(*) n from summon_lines where state = 'pending'" },
   { store: "data/board/board.sqlite", state: "scheduled_moves", sql: "select count(*) n from scheduled_moves" },
