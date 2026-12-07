@@ -472,6 +472,8 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
   if (!reviewed.length) {
     // Nothing to review is no gap; a hiding place the change adds is. Answered findings carried forward are still rechecked at this head.
     await recheck(new Set(), true);
+    // Text addressed to a reviewer in files this review leaves out is said, never silent.
+    if (addressed) gaps.push("the change holds text addressed to a reviewer in files this review leaves out");
     result.coverage.incomplete = gaps.join("; ") || null;
     if (tree) Object.assign(result.coverage, { eligible: [], reviewed: [], counts: { eligible: 0, reviewed: 0 } });
     return bound(result);

@@ -77,8 +77,8 @@ function shellDiff(command: unknown, base: string): Call[] {
   if (!/^\s*git\b[^|;&<>]*\bdiff\b/.test(c) || /[|;&<>]/.test(c)) return [];
   // The range ends the command or what precedes ` -- <paths>`: `git diff <base> HEAD src/x` names paths without `--`, which isn't a whole-diff read (nor one counted per path).
   const range = c.split(/\s--\s/)[0]!;
-  // Not a diff read (options only, never paths): a listing with no patch (--no-patch, -s in any bundle, --quiet, --exit-code, --check) output written to a file, or a filter that leaves files out (--diff-filter, -G, -S, --relative).
-  if (/--(stat|numstat|shortstat|name-only|name-status|summary|dirstat|raw|no-patch|quiet|check|exit-code|output|diff-filter|relative|skip-to|rotate-to)\b|\s-[GSO]\S*|\s-[A-Za-z]*s[A-Za-z]*(?=\s|$)/.test(range)) return [];
+  // Not a diff read (options only, never paths): a listing with no patch (--no-patch, -s in any bundle, --quiet, --exit-code, --check) output written to a file, or a filter that leaves files out (--diff-filter, -G, -S, --relative), or one that hides changed lines (-w, -b, --ignore-*).
+  if (/--(stat|numstat|shortstat|name-only|name-status|summary|dirstat|raw|no-patch|quiet|check|exit-code|output|diff-filter|relative|skip-to|rotate-to)\b|--ignore-[\w-]+|--word-diff\S*|\s-[GSO]\S*|\s-[A-Za-z]*[sbw][A-Za-z]*(?=\s|$)/.test(range)) return [];
   if (!/^[0-9a-f]{7,40}$/.test(base) || !new RegExp(`(^|\\s)${base.slice(0, 7)}[0-9a-f]*(\\.\\.\\.?|\\s+)HEAD\\s*$`).test(range)) return [];
   const paths = c.split(/\s--\s/)[1]?.trim().split(/\s+/).map((x) => x.replace(/^['"]|['"]$/g, "")).filter(Boolean) ?? [];
   return paths.length ? paths.map((path) => ({ tool: "diff", path, whole: true })) : [{ tool: "diff", whole: true }];
@@ -379,7 +379,9 @@ async function claudeCode({ prompt, instructions, model, effort, root, base, min
     for (const e of events) for (const c of e.type === "assistant" ? e.message?.content ?? [] : []) {
       const t = c.type === "tool_use" && /^mcp__repo__(\w+)$/.exec(String(c.name))?.[1];
       const call = t ? callOf(t, c.input) : undefined;
-      if (call) calls.push(call);
+      // A repo tool's read counts once its result came back without an error (a refused call read nothing).
+      if (call && c.id) shell.set(c.id, [call]);
+      else if (call) calls.push(call);
       if (c.type === "tool_use" && c.name === "Bash" && c.id) { const reads = shellDiff(c.input?.command, base); if (reads.length) shell.set(c.id, reads); }
     }
     for (const e of events) for (const c of e.type === "user" ? e.message?.content ?? [] : []) {
