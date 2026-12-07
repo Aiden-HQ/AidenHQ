@@ -189,9 +189,10 @@ connections:
         error: PullRequestReviewComment|could not be resolved
         doc: https://docs.github.com/en/rest/pulls/comments#create-a-review-comment-for-a-pull-request
       # A GraphQL write GitHub refused whole answers 200 with only errors; a compare-and-delete whose branch moved or is gone
-      # answers 200 with a null updateRefs. Either changed nothing.
+      # answers 200 with a null updateRefs, and a refused queue entry with a null enqueuePullRequest (GitHub puts `data` before `errors`).
+      # Either changed nothing.
       - status: [200]
-        error: '^\s*\{\s*"errors"\s*:|"updateRefs"\s*:\s*null'
+        error: '^\s*\{\s*"errors"\s*:|"updateRefs"\s*:\s*null|"enqueuePullRequest"\s*:\s*null'
         doc: https://docs.github.com/en/graphql/reference/mutations#updaterefs
     sends:
       pr_open:
@@ -228,7 +229,7 @@ connections:
             - PUT /repos/[^/]+/[^/]+/pulls/\d+/merge
             - POST /graphql
             # A PR GitHub counts part of a stack (pr_merge's `stack`): queued through the async merge API at the head, as the owner.
-            - { route: "PUT /repos/[^/]+/[^/]+/pulls/\\d+/merge-async", when: { arg: stack, in: [true] } }
+            - { route: "PUT /repos/[^/]+/[^/]+/pulls/\\d+/merge-async", when: { arg: stack, in: [merge_queue] } }
           member:
             - { arg: head, at: /sha, required: true, route: "PUT /repos/[^/]+/[^/]+/pulls/\\d+/merge" }
             - { arg: method, at: /merge_method, required: true, route: "PUT /repos/[^/]+/[^/]+/pulls/\\d+/merge" }
@@ -236,6 +237,7 @@ connections:
             - { arg: head, at: /variables/head, required: true, route: "POST /graphql" }
             - { arg: pr_id, at: /variables/pr, required: true, route: "POST /graphql" }
             - { arg: head, at: /sha, required: true, route: "PUT /repos/[^/]+/[^/]+/pulls/\\d+/merge-async" }
+            - { arg: stack, at: /merge_action, required: true, route: "PUT /repos/[^/]+/[^/]+/pulls/\\d+/merge-async" }
           only: { body: [sha, merge_method, commit_message, merge_action, query, variables] }
           allowed:
             /sha: ["[0-9a-f]{40}"]

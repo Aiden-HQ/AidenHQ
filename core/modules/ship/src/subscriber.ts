@@ -52,6 +52,7 @@ const RowSchema = z.object({
   wakes: z.number(),
   rounds: z.number(),
   merge_asked: z.string().nullable(),
+  stack_head: z.string().nullable(),
   merge_asks: z.number(),
   merge_recent: z.boolean(),
   fork: z.boolean(),
@@ -72,7 +73,7 @@ type Row = z.infer<typeof RowSchema>;
 // definite and must not skip the PR for good, and the code host's merge is bound to the head, so a repeat after a merge does nothing).
 export const MERGE_WAIT = "10 minutes";
 async function adoption(q: Query, repo: string, number: number): Promise<Row | undefined> {
-  const r = (await q(`select state, via, head, generation, wakes, rounds, merge_asked, merge_asks, coalesce(merge_asked_at > now() - interval '${MERGE_WAIT}', false) as merge_recent, fork, can_modify, task, author, said, held_kind, retargeted, carry_head, held_for, regen, (extract(epoch from now() - head_at) * 1000)::float8 as head_age, to_json(at) #>> '{}' as handed_at from adoptions where repo = $1 and number = $2`, [repo, number])).rows[0];
+  const r = (await q(`select state, via, head, generation, wakes, rounds, merge_asked, stack_head, merge_asks, coalesce(merge_asked_at > now() - interval '${MERGE_WAIT}', false) as merge_recent, fork, can_modify, task, author, said, held_kind, retargeted, carry_head, held_for, regen, (extract(epoch from now() - head_at) * 1000)::float8 as head_age, to_json(at) #>> '{}' as handed_at from adoptions where repo = $1 and number = $2`, [repo, number])).rows[0];
   return r ? RowSchema.parse(r) : undefined;
 }
 
@@ -346,7 +347,9 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     // intent and right before sending, so Ship makes it as a module write with no agent and no review (`tools.gated`).
     await q("update adoptions set merge_asks = case when merge_asked = $3 then merge_asks + 1 else 1 end, merge_asked = $3, merge_asked_at = now() where repo = $1 and number = $2", [repo, n, f.head]);
     // `ref` names the merge, so how it ended comes back to Ship as its own `call.outcome`.
-    out.push(call(e.position, MERGE, { repo: e.repo, number: n, head: f.head, ask: `ship:${e.position}` }, mergeRef(e.repo, n, f.head)));
+    // A head GitHub refused to queue as part of a stack is asked through its stack API (the code host sends it as the owner's sign-in).
+    const stack = r.stack_head === f.head;
+    out.push(call(e.position, MERGE, { repo: e.repo, number: n, head: f.head, ask: `ship:${e.position}`, ...(stack ? { stack: "merge_queue" } : {}) }, mergeRef(e.repo, n, f.head, stack)));
   }
   // A retarget or title edit asked again (the first did not land), or a refused re-run of stuck jobs, refreshes its ask; the
   // others are asked once per head.
@@ -504,10 +507,14 @@ export async function onOutcome(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg):
   if (row?.state !== "active" || row.head !== head || row.merge_asked !== head) return [];
   const e: Ev = { position: o.data.position, kind: "call.outcome", repo, author: "", text: "", bot: false, data: {} };
   const why = o.data.body.why.replace(refused, "").slice(0, 300);
-  // GitHub queues a PR that is part of a stack only through its async merge API: asked once more that way, as the owner's sign-in
-  // (the way legacy queued stacks). If that is refused too, a person queues it.
+  // GitHub queues a PR that is part of a stack only through its async merge API: the next round (every gate it has: the switch, the
+  // approval check, the merge rule) asks at this head that way, as the owner's sign-in, the way legacy queued stacks. If that is
+  // refused too, a person queues it.
   const stacked = /part of a stack/i.test(why);
-  if (stacked && !asStack) return [call(o.data.position, MERGE, { repo, number: n, head, stack: true, ask: `ship:${o.data.position}` }, mergeRef(repo, n, head, true))];
+  if (stacked && !asStack) {
+    await q("update adoptions set stack_head = $3, merge_asked = null, merge_asked_at = null where repo = $1 and number = $2", [repo.toLowerCase(), n, head]);
+    return again(q, ctx, o.data.position, { repo, number: n }, cfg);
+  }
   return hold(q, e, n, row, { kind: "hold", hold: "stall", why: stacked ? `it is part of a stack, and GitHub refused to queue it through its stack API too (${why.slice(0, 120)}): a person queues it` : `GitHub refused the merge: ${why}`, quiet: true }, []);
 }
 

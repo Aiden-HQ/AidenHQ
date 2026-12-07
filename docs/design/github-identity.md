@@ -24,9 +24,9 @@ The rebuilt core (`core/`) keeps the rule, with the kernel choosing instead of a
   (a saved account's name can't hold the colon).
 - **The merge queue is the owner's.** A queue entry is GraphQL `enqueuePullRequest`, bound to the head (no App route, so the owner's
   sign-in sends it). A PR GitHub counts part of a stack is refused there, and only its asynchronous merge API queues it, which refuses
-  an App: Ship asks once more with `pr_merge`'s `stack` (a `PUT .../merge-async` of `{ sha: head, merge_action: "merge_queue" }`, a route
+  an App: Ship records the head and its next round (with every gate it has: the switch, the approval check, the merge rule) asks again with `pr_merge`'s `stack: merge_queue` (a `PUT .../merge-async` of `{ sha: head, merge_action: "merge_queue" }`, a route
   the manifest leaves out of the App's, so the owner's sign-in sends it), after the same merge rule, at the same head, and the manifest's
-  verifier allows that route only for a `stack` ask, with `merge_queue` as the one action. A 202 is GitHub accepting the request; the PR's
+  verifier allows that route only for a `stack` ask and requires the head and `merge_queue` on it; a branch that no longer needs a queue refuses the ask instead of merging). A 202 is GitHub accepting the request; the PR's
   own state says when it is queued. If GitHub refuses that too, Ship holds the PR for a person, in GitHub's words.
 - **Reads follow legacy.** A credentialed REST `GET` of one repository goes as the App where it covers that route's
   permission (read), else as the owner; GraphQL, searches and organization reads stay the owner's. A broken App fails the

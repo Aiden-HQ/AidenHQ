@@ -567,9 +567,12 @@ test("a stacked PR waits on its parent, then moves onto the default branch once 
   // refuses that for a PR it counts part of a stack: the merge fails with GitHub's words, which Ship answers by asking again with
   // `stack` (the async merge API, as the owner's sign-in, at the same head).
   const answer = w.vendor.state.answer;
+  const STACK = { message: "This pull request is part of a stack and must be enqueued using the asynchronous merge REST API." };
+  // GitHub puts `data` before `errors`: a refused queue entry with a null payload is just as much a change of nothing.
+  let refusal: unknown = { errors: [STACK] };
   w.vendor.state.answer = (r, n) => {
     const p = path(r);
-    if (p === "/graphql" && String(json(r).query).startsWith("mutation")) return { status: 200, body: { errors: [{ message: "This pull request is part of a stack and must be enqueued using the asynchronous merge REST API." }] } };
+    if (p === "/graphql" && String(json(r).query).startsWith("mutation")) return { status: 200, body: refusal };
     if (p === "/graphql" && doc(r) !== "pr_parent") return { status: 200, body: mergeState({ base, queue: true, merge: "BLOCKED" }) };
     if (p === "/repos/acme/api/pulls/7/merge-async" && r.method === "PUT") return { status: 202, body: { status: "pending", details: { uuid: "u-1" } } };
     return answer(r, n);
@@ -585,12 +588,14 @@ test("a stacked PR waits on its parent, then moves onto the default branch once 
   expect(w.vendor.seen.filter((r) => path(r).includes("merge-async"))).toEqual([]);
   // The second ask: the async merge API at the same head, queue action only, no bypass; a 202 is accepted, and the PR's own state
   // says when it is in the queue.
-  expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD, stack: true })).toMatchObject({ kind: "ok" });
+  expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD, stack: "merge_queue" })).toMatchObject({ kind: "ok" });
   const [queued] = w.vendor.seen.filter((r) => path(r).includes("merge-async"));
   expect([queued?.method, path(queued!), json(queued)]).toEqual(["PUT", "/repos/acme/api/pulls/7/merge-async", { sha: HEAD, merge_action: "merge_queue" }]);
+  refusal = { data: { enqueuePullRequest: null }, errors: [STACK] };
+  expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "failed", error: expect.stringContaining("part of a stack") });
   // Only where the merge rule says to queue: a head that moved, or a PR not ready, sends nothing.
   const before = w.vendor.seen.length;
-  expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: "b".repeat(40), stack: true })).toMatchObject({ kind: "refused" });
+  expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: "b".repeat(40), stack: "merge_queue" })).toMatchObject({ kind: "refused" });
   expect(w.vendor.seen.slice(before).filter((r) => r.method !== "GET" && path(r) !== "/graphql")).toEqual([]);
 }, 90_000);
 

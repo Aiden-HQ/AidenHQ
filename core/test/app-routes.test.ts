@@ -25,8 +25,10 @@ test("each pull request write asks the App for the permissions GitHub requires o
 test("pr_merge's verifier reaches the async merge API only for a stack ask, at the head, with the queue action and nothing else", () => {
   const merge = github.sends.pr_merge?.verify;
   if (!merge?.allowed || !merge.only?.body) throw new Error("pr_merge declares no verifier");
-  expect(merge.routes).toContainEqual({ route: "PUT /repos/[^/]+/[^/]+/pulls/\\d+/merge-async", when: { arg: "stack", in: [true] } });
+  expect(merge.routes).toContainEqual({ route: "PUT /repos/[^/]+/[^/]+/pulls/\\d+/merge-async", when: { arg: "stack", in: ["merge_queue"] } });
+  // Both fields are required on that route, and the action is the stack argument itself, which is `merge_queue` or absent.
   expect(merge.member).toContainEqual({ arg: "head", at: "/sha", required: true, route: "PUT /repos/[^/]+/[^/]+/pulls/\\d+/merge-async" });
+  expect(merge.member).toContainEqual({ arg: "stack", at: "/merge_action", required: true, route: "PUT /repos/[^/]+/[^/]+/pulls/\\d+/merge-async" });
   expect(merge.allowed["/merge_action"]).toEqual(["merge_queue"]);
   expect(merge.allowed["/sha"]).toEqual(["[0-9a-f]{40}"]);
   // The only body fields a pr_merge request may carry: no bypass of the queue's rules can be named.
