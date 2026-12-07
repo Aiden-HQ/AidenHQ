@@ -346,7 +346,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
     schema: z.object({ at: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/).refine((s) => !Number.isNaN(Date.parse(s)), "not a real instant"), note: z.string().min(1).max(1_000) }),
     run: async ({ a, name }, p) => {
       const at = new Date(p.at).toISOString();
-      return ok((await a.wake(name, { due: new Date(p.at), note: p.note })) ? `reminder set for ${at}: you run again on this task then, with the note` : `a reminder is already armed for ${at}: you run again on this task then (its first note stands)`);
+      return ok((await a.wake(name, { due: new Date(p.at), note: p.note })) ? `reminder set for ${at}: you run again on this task then, with the note` : `a reminder is already armed in that minute: you run again on this task then (its first note stands)`);
     },
   }),
   memory_note: coreTool({

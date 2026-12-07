@@ -394,7 +394,10 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     const w = WAIT_ARGS.catch({}).parse(args);
     const live = running();
     const sha = /^[0-9a-f]{7,40}$/i.test(w.sha ?? "") ? (w.sha ?? "").toLowerCase() : undefined;
-    return w.until === "deployed" && sha && live && (live.product ?? "").slice(0, 7) === sha.slice(0, 7)
+    // Live when the running product is the commit, or a generation applied it earlier (an applied product is in the history of
+    // every later one): the replay has no ancestry for a commit no generation was built from, so that one stays armed.
+    const applied = (d.reads?.get(LEGACY_DEPLOY) ?? []).filter((r) => r.at <= o.clock.at).flatMap((r) => [...r.result.matchAll(GENERATION)].filter((m) => m[4] === "good").map((m) => (m[3] ?? "").slice(0, 7)));
+    return w.until === "deployed" && sha && live && ((live.product ?? "").slice(0, 7) === sha.slice(0, 7) || applied.includes(sha.slice(0, 7)))
       ? JSON.stringify({ armed: false, now: `${sha} is live: release ${live.release} (product ${(live.product ?? "").slice(0, 7)}) carries it.` })
       : armed(args, live);
   };

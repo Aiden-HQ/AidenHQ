@@ -194,7 +194,7 @@ test("a PR waited on for its deploy wakes after it merges, and a deployed wait o
   expect(await w.call("github_wait", { repo: "acme/api", number: 7, until: "deployed" })).toMatchObject({ kind: "ok", result: { armed: false, now: `${MERGE} is live: release core-3 (product 2222222) carries it.` } });
 }, 120_000);
 
-test("with no deploy known yet, a push then a settled deploy wakes the wait; the live deploy is read from the retained event when the module starts late", async () => {
+test("with no deploy known yet a deployed wait is refused; once one settles, a push then the next deploy wakes the wait; the live deploy is read from the retained event when the module starts late", async () => {
   g = await githubWorld();
   const w = g;
   await w.setting("github_repos", ["acme/api"]);
@@ -205,10 +205,13 @@ test("with no deploy known yet, a push then a settled deploy wakes the wait; the
     if (p.startsWith("/repos/acme/api/compare/")) return { status: 200, body: { status: "diverged" } };
     return { status: 404, body: {} };
   };
+  // Nothing has reported a deploy (an install with no updater, or before its first): nothing would end the wait.
+  expect(await w.call("github_wait", { repo: "acme/api", sha: SHA, until: "deployed" })).toMatchObject({ kind: "failed", error: expect.stringContaining("no deploy is known") });
+  expect(await settled(w, "0", "core-0a", "2222222222222222222222222222222222222222")).toEqual([]);
   expect(await w.call("github_wait", { repo: "acme/api", sha: SHA, until: "deployed" })).toMatchObject({ kind: "ok", result: { armed: true } });
   const task = String((await w.h.db.owner.pool.query('select task from "mod_github".task_deploy_waits')).rows[0]?.task);
-  // The push is delivered before any deploy is known: nothing to wake about yet; the first settled deploy wakes it.
-  expect(await deliver(w, [{ position: "1", kind: "push", body: { resource: "acme/api", data: { ref: "refs/heads/main", before: "t0", after: SHA, commits: [SHA] } } }])).toEqual([]);
+  // The push lands it on the default branch; the next settled deploy wakes it to ask again.
+  await deliver(w, [{ position: "1", kind: "push", body: { resource: "acme/api", data: { ref: "refs/heads/main", before: "t0", after: SHA, commits: [SHA] } } }]);
   expect(await settled(w, "2", "core-1", "1111111111111111111111111111111111111111")).toEqual([{ position: "2", kind: "comment", task, body: expect.stringContaining("release core-1") }]);
 
   // A release that settled before the module existed is read from the log (the subscription starts at the oldest retained event).

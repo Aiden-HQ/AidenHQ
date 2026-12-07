@@ -29,7 +29,10 @@ type Target = { full: string; key: string; sha?: string; number?: number; said?:
 /** Arms (or answers) a deployed wait; `target` is a commit, or a pull request (`number`). */
 export async function armDeployed(t: Target, { gh, ctx }: Ctx, task: string): Promise<{ armed: boolean; now: string }> {
   const live = await liveDeploy(ctx);
-  if (live && live.repo.toLowerCase() !== t.key) throw new Refused(`only ${live.repo} deploys on this install, so a deployed wait on ${t.full} would never end: ask about ${live.repo}, or wait for ${t.full} to close or land on its default branch (no until).`);
+  // Only a settled deploy names the repository that deploys here; with none yet (an install that does not update itself, or
+  // one that has not reported its first), nothing would end the wait.
+  if (!live) throw new Refused("no deploy is known on this install yet (only an install that updates itself reports one, within minutes of starting), so nothing would end this wait: wait for the commit to land or the pull request to merge (no until), or check again later.");
+  if (live.repo.toLowerCase() !== t.key) throw new Refused(`only ${live.repo} deploys on this install, so a deployed wait on ${t.full} would never end: ask about ${live.repo}, or wait for ${t.full} to close or land on its default branch (no until).`);
   let sha = t.sha;
   let ref = sha ?? `#${t.number}`;
   if (t.number !== undefined) {
@@ -61,7 +64,7 @@ export async function armDeployed(t: Target, { gh, ctx }: Ctx, task: string): Pr
     return { armed: false, now: after };
   }
   const what = sha ? `${t.full}@${sha}` : `${t.full}#${t.number}`;
-  return { armed: true, now: `${what} is not in the live deploy${live ? ` (release ${live.release}, product ${short(live.product)})` : ""}: this task runs again when a deploy settles after it ${sha ? "is on the default branch" : "merges"}, to ask whether that deploy carries it. End your turn.` };
+  return { armed: true, now: `${what} is not in the live deploy (release ${live.release}, product ${short(live.product)}): this task runs again when a deploy settles after it ${sha ? "is on the default branch" : "merges"}, to ask whether that deploy carries it. End your turn.` };
 }
 
 type Query = (sql: string, params: unknown[]) => Promise<{ rows: Record<string, unknown>[]; rowCount: number }>;
