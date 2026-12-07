@@ -5,7 +5,7 @@
     "": {
       "name": "slack-live",
       "dependencies": {
-        "@aidenhq/sdk": "0.5.32",
+        "@aidenhq/sdk": "0.5.48",
         "@modelcontextprotocol/sdk": "1.32.2",
         "@slack/socket-mode": "2.0.7",
         "pg": "8.23.1",
@@ -25,7 +25,7 @@
     "cross-spawn": "7.1.1",
   },
   "packages": {
-    "@aidenhq/sdk": ["@aidenhq/sdk@0.5.32", "", { "peerDependencies": { "@modelcontextprotocol/sdk": "^1.32.2", "pg": "^8.23.1", "pino": "^10.4.0", "zod": "^4.6.5" }, "optionalPeers": ["@modelcontextprotocol/sdk", "pg", "pino", "zod"], "bin": { "aidenhq-module-test": "dist/bin/aidenhq-module-test.js" } }, "sha512-4F+SIPYxdlIlM4ETREFdVG0BQHgmve2Nuat+qdyXa82CmAshn1bViG4XGKMC4r52YeJbxAW78/Kb6xiwxZmLXw=="],
+    "@aidenhq/sdk": ["@aidenhq/sdk@0.5.48", "", { "peerDependencies": { "@modelcontextprotocol/sdk": "^1.32.2", "pg": "^8.23.1", "pino": "^10.4.0", "zod": "^4.6.5" }, "optionalPeers": ["@modelcontextprotocol/sdk", "pg", "pino", "zod"], "bin": { "aidenhq-module-test": "dist/bin/aidenhq-module-test.js" } }, "sha512-+lbIbddTipRty0oQXVdfjV3E7rAQwRO89S7FWPxSmYUonAUyY7keNmclbtHyMriZJ3PaQHmZ3cJbQbMjsnWHLQ=="],
 
     "@electric-sql/pglite": ["@electric-sql/pglite@0.6.1", "", {}, "sha512-vdKk6mgzw8uqouCyPa20eNhPafF1OI5LXTvdWBj2plJhDHT2j5ohDdVdZUClJrWwU5MZZB018z68qZec/JmjRw=="],
 

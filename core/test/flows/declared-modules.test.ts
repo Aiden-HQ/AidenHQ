@@ -180,13 +180,13 @@ test("every recipe loads and its run is held to its uses", async () => {
     const uses = isObj(man.uses) ? man.uses : {};
     const allowed = (t: string) => {
       const [c = "", tool = ""] = t.split(/\.(.*)/s);
-      if (t === "web.search") return man.web_search === true;
+      if (t === "web.search" || t === "web.fetch") return man.web_search === true;
       const g = uses[c] ?? uses[`${c}?`];
       return c === "core" ? strings(g).includes(tool) : typeof g === "string" ? assistant.has(t) : strings(g).includes(tool);
     };
     // Nothing the assistant holds outside the recipe's uses reaches its run.
     expect([r, tools.filter((t) => !allowed(t))]).toEqual([r, []]);
-    if (man.web_search === true) expect(tools).toContain("web.search");
+    if (man.web_search === true) expect(tools).toEqual(expect.arrayContaining(["web.search", "web.fetch"]));
   }
 }, 60_000);
 

@@ -400,8 +400,7 @@ kbd {
 .auto-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .auto-block { display: grid; gap: 6px; }
 .sched-field { display: grid; gap: 6px; }
-.sched-examples { display: flex; flex-wrap: wrap; gap: 6px; }
-.sched-examples .btn { padding: 2px 8px; font-size: var(--text-xs); box-shadow: none; }
+.sched-cron { font-family: var(--mono); }
 .sched-preview { margin: 0; font-size: var(--text-xs); line-height: 1.5; color: var(--text); }
 .sched-preview b { font-weight: 600; }
 .sched-bad { color: var(--danger, var(--text)); }
@@ -1060,13 +1059,9 @@ button.live-toggle:focus-visible { outline: 2px solid var(--accent); border-radi
 .cost-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0 0 10px; padding: 0; list-style: none; font-size: var(--text-sm); color: var(--muted); }
 .cost-legend li { display: inline-flex; align-items: center; gap: 6px; }
 .cost-swatch { flex: none; display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
-.cost-grid { stroke: var(--border); stroke-width: 1; stroke-dasharray: 2 3; }
-.cost-axis { stroke: var(--border-strong); stroke-width: 1; }
 .cost-tick { fill: var(--faint); font-size: var(--text-2xs); font-variant-numeric: tabular-nums; }
 .cost-hover-band { fill: var(--hover); }
-.cost-hit { outline: none; cursor: default; }
-.cost-hit:focus-visible { stroke: var(--accent); stroke-width: 2; }
-.cost-tip { position: absolute; top: 34px; width: 220px; padding: 8px 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow-lg); font-size: var(--text-xs); pointer-events: none; z-index: 2; font-variant-numeric: tabular-nums; }
+.cost-tip { width: 220px; padding: 8px 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow-lg); font-size: var(--text-xs); pointer-events: none; font-variant-numeric: tabular-nums; }
 .cost-tip-head { color: var(--muted); margin-bottom: 2px; }
 .cost-tip-utc { display: block; color: var(--faint); font-size: var(--text-2xs); }
 .cost-tip-total { margin-bottom: 6px; }

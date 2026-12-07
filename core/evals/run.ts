@@ -8,7 +8,7 @@ import { z } from "zod";
 import { fence, loadPrompts, loadSkills, PROMPTS_DIR, type SkillIndex } from "../src/loop/index.ts";
 import { createModels, createOpenRouter, ROLES, type Models, type Provider } from "../src/models/index.ts";
 import { action, effectful, writes } from "./tool-map.ts";
-import { AGENTS, buildCases, coreUsed, readStore, vocabulary, type EvalCase, type Store, type Workload } from "./cases.ts";
+import { agentOf, buildCases, coreUsed, readStore, vocabulary, type EvalCase, type Store, type Workload } from "./cases.ts";
 import { baselineOf, costOf, count, textFree, type Report } from "./report.ts";
 import { closedOnEvidence, MIN_DAYS, intakeReferences, outcomes, scoreAiden, scoreIntake, toJudge, type ItemRef, type JudgeVerdict } from "./score.ts";
 import { agentGrants, checkIns, connectionTools, defaultGrants, moduleNames, moduleTools, shippedAgent, shippedPrompts, type ModuleTool } from "./schemas.ts";
@@ -182,7 +182,7 @@ export function offered(o: { grants: ReturnType<typeof agentGrants>; defaults: r
     if (conn === "core") continue;
     const tags = tagged.get(conn);
     const all = tags ? tags.map((t) => t.tool) : [...seen.keys()].filter((n) => n.startsWith(`${conn}.`)).map((n) => n.slice(conn.length + 1));
-    const pick = Array.isArray(g) ? g : tags ? tags.filter((t) => !t.named && (t.access === "read" || (g === "write" && t.access === "write"))).map((t) => t.tool) : all.filter((t) => g === "write" || !writes(t));
+    const pick = Array.isArray(g) ? g : tags ? tags.filter((t) => !t.named && (t.access === "read" || (g === "write" && t.access === "write"))).map((t) => t.tool) : all.filter((t) => g === "write" || !writes(conn, t));
     for (const t of pick) add(`${conn}.${t}`);
   }
   return out;
@@ -242,9 +242,11 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
   const uncovered = chosen.flatMap((x) => ("u" in x ? [x.u] : []));
   const eligible = cases.length + uncovered.length;
   const modulesDir = o.modulesDir ?? MODULES_DIR;
-  const skills = o.skills ?? loadSkills(readdirSync(modulesDir).filter((m) => existsSync(join(modulesDir, m, "skills"))).map((m) => ({ module: m, dir: join(modulesDir, m) })));
+  // The instance's local modules' skills too (`--instance`): a local module's agent reads its own, as the module host loads them.
+  const withSkills = (dir: string) => (existsSync(dir) ? readdirSync(dir).filter((m) => existsSync(join(dir, m, "skills"))).map((m) => ({ module: m, dir: join(dir, m) })) : []);
+  const skills = o.skills ?? loadSkills([...withSkills(modulesDir), ...(o.instanceDir ? withSkills(join(o.instanceDir, "modules")) : [])]);
   const databases = evalDatabases(o.adminUrl);
-  const agent = AGENTS[o.workload];
+  const agent = agentOf(o.workload);
   const declared = o.declared ?? (await moduleTools(modulesDir));
   const grants = agentGrants(modulesDir, agent);
   const coreGrant = grants?.get("core");
@@ -260,6 +262,7 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
     github: store.github,
     team: [...store.team].sort(),
     tools: offered({ grants, defaults: defaults.filter((t) => !t.startsWith("core.")), own: vocabulary(store, agent), seen: store.seen, declared, tagged: connectionTools(modulesDir) }),
+    wrote: store.wrote,
     tasks: store.tasks,
     ...(shipped ? { shipped, prompts: shippedPrompts(modulesDir), modules: moduleNames(modulesDir) } : {}),
     log,
@@ -343,7 +346,8 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
             const now = outcomeText(
               r.final,
               [...r.writes.map((w) => action(`${w.connection}.${w.tool}`, w.args)), ...r.effects],
-              r.actions.filter((a) => effectful(a.split(" ")[0] ?? "", {})),
+              // An action is "<tool> <args as JSON, capped>": a GET through a tool that also writes is a read.
+              r.actions.filter((a) => !/"method":\s*"(GET|HEAD)"/i.test(a) && (effectful(a.split(" ")[0] ?? "", {}) || store.wrote.has(a.split(" ")[0] ?? ""))),
               r.misses,
             );
             const today = outcomeText(c.reference.final, c.reference.actions, c.reference.asked);
@@ -377,7 +381,7 @@ if (import.meta.main) {
     options: { workload: { type: "string" }, from: { type: "string" }, to: { type: "string" }, model: { type: "string" }, limit: { type: "string" }, concurrency: { type: "string" }, coverage: { type: "boolean" }, dump: { type: "string" }, instance: { type: "string" } },
   });
   const workload = values.workload;
-  if (workload !== "intake" && workload !== "aiden") throw new Error("--workload intake|aiden");
+  if (!workload) throw new Error("--workload intake|aiden|<agent key>");
   if (!values.from || !values.to) throw new Error("--from YYYY-MM-DD --to YYYY-MM-DD");
   if (process.argv.includes("--coverage")) {
     console.log(JSON.stringify(await coverageOnly({ workload, from: values.from, to: values.to })));

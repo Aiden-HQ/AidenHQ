@@ -123,7 +123,7 @@ async function settle(ctx: HostApi, run: { id: string; repo: string; number: num
   const result = isMap(view) && isMap(view.result) && typeof view.result.result === "string" ? view.result.result : undefined;
   // Only a run still waiting on its check fails: one the other path (the event, or the start after a late link) settled stays.
   const fail = async (why: string) => {
-    await ctx.db.tx((tx) => tx.query("update runs set status = 'failed', why = $2, ended_at = now() where id = $1 and status = 'running'", [run.id, why.slice(0, 500)]));
+    await ctx.db.tx((tx) => tx.query("update runs set status = 'failed', why = $2, ended_at = now() where id = $1 and status = 'running' and check_id = $3", [run.id, why.slice(0, 500), run.check]));
     return [];
   };
   if (!isMap(receipt)) return fail("the review check ended with no receipt");
@@ -141,8 +141,8 @@ async function settle(ctx: HostApi, run: { id: string; repo: string; number: num
   const done = await ctx.db.tx(async (tx) => {
     // A result that finishes after the PR moved on files its findings but closes none: a newer head may have brought one back.
     const current = run.number === 0 || (await tx.query("select head from prs where repo = $1 and number = $2", [run.repo, run.number])).rows[0]?.head === run.head;
-    await recordReview(tx, run.id, review, { closes: current });
-    await tx.query("update runs set receipt = $2 where id = $1", [run.id, JSON.stringify(receipt)]);
+    await recordReview(tx, run.id, review, { closes: current, check: run.check });
+    await tx.query("update runs set receipt = $2 where id = $1 and check_id = $3", [run.id, JSON.stringify(receipt), run.check]);
     // A review that withheld important findings did not finish (recordReview fails it): there is nothing to post.
     return (await tx.query("select status from runs where id = $1", [run.id])).rows[0]?.status === "done";
   });

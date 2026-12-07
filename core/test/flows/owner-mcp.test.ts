@@ -8,7 +8,7 @@ import type { Store } from "../../src/store/index.ts";
 import { appsOwnerTools, boardRoutes, indexTask, isRaw, isRefusal, OWNER_TOOLS, ownerMcp, ownerTool, pushRoutes, refusalBody, statusOf, type BoardPorts, type McpPorts, type Route } from "../../src/board/index.ts";
 import { TaskId, type UserId } from "../../src/kinds/index.ts";
 import { createTask, type AttemptCtx } from "../../src/work/index.ts";
-import type { Executor, ReviewHook } from "../../src/writes/index.ts";
+import type { Executor, ReviewHook, ToolResult } from "../../src/writes/index.ts";
 import { world } from "../fixture.ts";
 import { until } from "../until.ts";
 import { channelChat } from "../chat-fixture.ts";
@@ -559,6 +559,28 @@ test("apps lists the apps and the builds through the apps page's app_list, as th
   // An answer that is no list is a refusal, never an empty list.
   const odd = await setup({ routes: pageTools({ error: "x" }), register: (m) => appsOwnerTools({ dir: () => APPS_DIR }).forEach((t) => m.registerOwnerTool(t)) });
   expect((await odd.tool("apps")).isError).toBe(true);
+});
+
+test("source_sample and app_build_update reach the apps platform's own tools as the owner: a read, and a write with a fresh key each", async () => {
+  const calls: { user: string; tool: string; args: Record<string, unknown>; key?: string }[] = [];
+  let answer: ToolResult = { kind: "ok", result: { view: "src_github.issues", columns: ["n"], rows: [[1]], truncated: false } };
+  const tool = async (_ws: unknown, user: string, c: { tool: string; args: Record<string, unknown>; key?: string }) => (calls.push({ user, ...c }), answer);
+  const x = await setup({ register: (m) => appsOwnerTools({ dir: () => APPS_DIR, tool }).forEach((t) => m.registerOwnerTool(t)) });
+  const r = await x.tool("source_sample", { source: "github", view: "issues" });
+  expect(r.content[0]?.text).toContain("1 rows of src_github.issues.");
+  expect(calls[0]).toEqual({ user: x.user, tool: "source_sample", args: { source: "github", view: "issues" } });
+  expect((await x.tool("source_sample", { view: "issues" })).structuredContent).toMatchObject({ code: "invalid_input" });
+  answer = { kind: "ok", result: { name: "tracker", stage: "plan", builder: "claude" } };
+  expect((await x.tool("app_build_update", { name: "tracker", title: "Tracker", task: "WOR-1" })).content[0]?.text).toContain("Recorded tracker at stage plan.");
+  await x.tool("app_build_update", { name: "tracker", stage: "build" });
+  const writes = calls.filter((c) => c.tool === "app_build_update");
+  expect(writes.map((c) => c.args)).toEqual([{ name: "tracker", title: "Tracker", task: "WOR-1" }, { name: "tracker", stage: "build" }]);
+  expect(new Set(writes.map((c) => c.key)).size).toBe(2);
+  // The module's own refusal comes back as one.
+  answer = { kind: "ok", result: { ok: false, error: "tracker is already being built by the fleet: one builder per app" } };
+  expect((await x.tool("app_build_update", { name: "tracker", stage: "live" })).structuredContent).toMatchObject({ code: "invalid_input", why: expect.stringContaining("one builder per app") });
+  const bare = await setup({ register: (m) => appsOwnerTools({ dir: () => APPS_DIR }).forEach((t) => m.registerOwnerTool(t)) });
+  expect((await bare.tool("source_sample", {})).structuredContent).toMatchObject({ code: "not_wired" });
 });
 
 test("build_guide serves the product's files in pages, then the instance's facts, with the base bare", async () => {
