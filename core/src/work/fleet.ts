@@ -17,6 +17,8 @@ const ASKED_MS = HOUR;
 const MISSED_MS = 15 * 60_000;
 /** A source scope whose last this many passes failed in a row. */
 const SOURCE_FAILS = 3;
+// A shortfall or a cut is listed while it is this recent (the legacy detector's window).
+const INCOMPLETE_MS = 8 * 24 * HOUR;
 /** The owner's open tasks untouched this long (and not snoozed on Home) are rechecked against their sources. */
 const OWNER_STALE_MS = 48 * HOUR;
 /** The last this many ended runs all failed: an agent or a routine that keeps failing. */
@@ -44,6 +46,23 @@ const Source = z.object({
   auth: z.object({ cause: z.string(), message: z.string(), url: z.string().optional(), fails: z.coerce.number() }).nullable(),
 });
 
+// A scope whose passes finish but read fewer records than the source held (its last two finished passes, both measured, `fetched < total`):
+// records are being missed. A pass that ends with more to read is not a cut here (the scope walks on at once), so only the shortfall lists
+// a scope. `latest_*` say what its newest pass was (`detail` is the writer's own words and `latest_error` the failure of one that failed:
+// neither is the core's, so the tool fences them).
+const Incomplete = z.object({
+  source: z.string(),
+  scope: z.string(),
+  short: z.boolean(),
+  total: z.coerce.number().nullable(),
+  fetched: z.coerce.number().nullable(),
+  last_finished_at: z.date().nullable(),
+  latest_at: z.date(),
+  latest_finished: z.boolean().nullable(),
+  detail: z.string().nullable(),
+  latest_error: z.string().nullable(),
+});
+
 // A module that reports its own work failing while it stays up (`module.health`): its words, fenced by the tool.
 const Degraded = z.object({ module: z.string(), detail: z.string(), since: z.date() });
 
@@ -58,6 +77,7 @@ export type FleetStatus = {
   missed_routines: List<z.infer<typeof Missed>>;
   paused_routines: List<z.infer<typeof Routine>>;
   failing_sources: List<z.infer<typeof Source>>;
+  incomplete_sources: List<z.infer<typeof Incomplete>>;
   degraded_modules: List<z.infer<typeof Degraded>>;
 };
 
@@ -157,6 +177,30 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
          and (s.state in ('needs_resync', 'needs_authorization') or coalesce((s.auth->>'fails')::int, 0) >= ${SOURCE_FAILS} or (s.state <> 'retired' and s.fails >= ${SOURCE_FAILS}))
        order by s.source, s.account, s.scope`,
       [ws],
+    ),
+    // Passes read from the ingest log: a gap marker is not a pass, a retirement is a cutoff for its scope's history (a re-added scope starts fresh),
+    // and a scope whose newest pass is retired is in no list. Listed while the shortfall is recent.
+    incomplete_sources: await list(
+      tx,
+      Incomplete,
+      `with since as (select source, scope, max(finished_at) as at from src_meta.ingest_run where workspace_id = $1 and status = 'retired' group by source, scope),
+       latest as (select distinct on (i.source, i.scope) i.source, i.scope, i.finished_at as latest_at, i.finished as latest_finished, left(i.detail, 300) as detail, left(i.error, 300) as latest_error
+                  from src_meta.ingest_run i left join since s on s.source = i.source and s.scope = i.scope
+                  where i.workspace_id = $1 and i.status is null and i.finished_at > coalesce(s.at, '-infinity') order by i.source, i.scope, i.finished_at desc),
+       done as (select i.source, i.scope, max(i.finished_at) as last_finished_at from src_meta.ingest_run i left join since s on s.source = i.source and s.scope = i.scope
+                where i.workspace_id = $1 and i.status is null and i.error is null and i.finished is true and i.finished_at > coalesce(s.at, '-infinity') group by i.source, i.scope),
+       counted as (select i.source, i.scope, i.total, i.fetched, i.finished_at, row_number() over (partition by i.source, i.scope order by i.finished_at desc) as n
+                   from src_meta.ingest_run i left join since s on s.source = i.source and s.scope = i.scope
+                   where i.workspace_id = $1 and i.status is null and i.error is null and i.finished is true and i.finished_at > coalesce(s.at, '-infinity')),
+       last as (select source, scope, total, fetched from counted where n = 1),
+       recent as (select source, scope, count(*) = 2 and bool_and(total is not null and fetched is not null and fetched < total) as shortfall, max(finished_at) as last_short_at from counted where n <= 2 group by source, scope),
+       newest as (select distinct on (source, scope) source, scope, status from src_meta.ingest_run where workspace_id = $1 and status is distinct from 'gap' order by source, scope, finished_at desc)
+       select l.source, l.scope, coalesce(r.shortfall, false) as short, n.total, n.fetched, d.last_finished_at, l.latest_at, l.latest_finished, l.detail, l.latest_error
+       from latest l join newest w on w.source = l.source and w.scope = l.scope and w.status is distinct from 'retired'
+       left join last n on n.source = l.source and n.scope = l.scope left join done d on d.source = l.source and d.scope = l.scope left join recent r on r.source = l.source and r.scope = l.scope
+       where r.shortfall is true and r.last_short_at > $2
+       order by l.source, l.scope`,
+      [ws, before(INCOMPLETE_MS)],
     ),
     degraded_modules: await list(tx, Degraded, "select h.module, left(h.detail, 300) as detail, h.since from core.module_health h join core.modules m on m.workspace_id = h.workspace_id and m.name = h.module and m.state = 'loaded' and m.enabled where h.workspace_id = $1 order by h.since", [ws]),
   };
