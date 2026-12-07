@@ -97,6 +97,8 @@ const VALID = new Map<string, Valid>([
   ["token", re(/^ahqs_[A-Za-z0-9_-]{43}$/)],
   ["app_origin", re(/^https:\/\/[a-z0-9][a-z0-9-]{0,39}\.app-session\.invalid$/)],
   ["relay", link],
+  // build_kit's one-time addresses (`/mcp/files/<token>`), the kernel's own.
+  ...["download", "upload"].map((k): [string, Valid] => [k, link]),
   ["header", oneOf("X-AidenHQ-App-Session")],
   ["role", re(/^[a-z][a-z0-9-]{1,30}$/)],
   ["next_cursor", re(/^[sk]?\d{1,9}$/)],

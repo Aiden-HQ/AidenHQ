@@ -52,6 +52,7 @@ export { hostMatches, type Credentials } from "./host-api.ts";
 export { createMcp, type Mcp, type McpOutcome } from "./mcp.ts";
 export type { Vault } from "./moddb.ts";
 export { netPolicy, type NetPolicy } from "./netpolicy.ts";
+export { KIT_KINDS, kitFiles, type KitKind } from "./kits.ts";
 export { ownerAction } from "./setup.ts";
 export { readOrganisations, type OrgEntry } from "./organisations.ts";
 export { ceilingOf, seedGrants, syncTeams, WEB_SEARCH, type DeclOpts, type Seed, type Subject } from "./declarations.ts";

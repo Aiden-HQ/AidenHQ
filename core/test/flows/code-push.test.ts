@@ -513,6 +513,25 @@ test("a module proposal writes only its module path at its base", async () => {
   expect(await main()).toBe(moved);
 }, 60_000);
 
+test("the owner's own proposal, from their session, lands the same commit and is retried as one", async () => {
+  const r = await setup();
+  const inst = join(r.remotes, "instance.git");
+  const main = async () => (await git(r.dir, "--git-dir", inst, "rev-parse", "main")).trim();
+  const base = await main();
+  const files = { "manifest.yaml": "protocol: 2\nname: kit\ntitle: Kit\ndescription: A proposed module.\n", "skills/hello/SKILL.md": "# hello\n" };
+  const args = { name: "kit", base, files, plan: "Add kit." };
+  const own = (a: object, key: string) => r.x.core.writes.ownerWrite(r.x.ws, { connection: "code", tool: "propose_module", args: a, user: r.x.ownerId, key });
+  expect((await own({ ...args, base: "1".repeat(40) }, "k0")).kind).toBe("refused");
+  expect(await main()).toBe(base);
+  expect((await own(args, "k1")).kind).toBe("ok");
+  const landed = await main();
+  expect(await git(r.dir, "--git-dir", inst, "rev-parse", `${landed}^`)).toBe(base);
+  expect((await git(r.dir, "--git-dir", inst, "diff", "--name-only", base, landed)).split("\n").sort()).toEqual(["modules/kit/PLAN.md", "modules/kit/manifest.yaml", "modules/kit/skills/hello/SKILL.md"]);
+  // The same request again is the same write: nothing new lands.
+  expect((await own(args, "k1")).kind).toBe("ok");
+  expect(await main()).toBe(landed);
+}, 60_000);
+
 test("an official module's name is never proposed", async () => {
   const r = await setup();
   const p = await pusher(r);

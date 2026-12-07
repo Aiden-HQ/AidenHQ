@@ -9,6 +9,7 @@ export { boardListen, buildIdOf, mountBoard, type BoardMountDeps } from "./serve
 export { buildDoc, indexTask, queryVector, search, searchTasks, startSearchIndexer, type Embedded, type SearchPorts, type SearchRow } from "./search.ts";
 export { AgentPage, Agents, ModuleContents, Scorecard, SearchResult, Teammates, type WhyHit } from "./contract.ts";
 export { appsOwnerTools, type AppsToolsDeps } from "./apps-tools.ts";
+export { buildKit, type BuildKitDeps } from "./build-kit.ts";
 export { appAccessRoutes, type AppAccessDeps } from "./app-access.ts";
 export { pushRoutes, type PushDeps } from "./push.ts";
 export { reachRoutes, type ReachDeps } from "./reach.ts";

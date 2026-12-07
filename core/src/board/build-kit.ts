@@ -1,0 +1,239 @@
+// The owner MCP's build tools that move files: `build_kit` (the module's starting files, and where to send the built folder)
+// and `propose_module` (the folder sent, filed as the owner's own proposal onto the instance repository). The folders move as
+// .tar.gz over one-time addresses on the board's own origin (`/mcp/files/<token>`, beside `/mcp`, so every exposure mode
+// reaches them as it reaches the MCP), never through the model's context. Each address is a 32-byte token bound to the owner
+// who asked, redeemed only while they still are the owner; an upload is held, under an id only that owner can name, for
+// `propose_module` to read. Everything is in memory: a restart asks for a new address.
+import { randomBytes } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { z } from "zod";
+import { refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
+import { ownerTool, type OwnerTool, type ToolCtx } from "./mcp.ts";
+import type { RawRoute } from "./route.ts";
+import { pack, TarRefused, unpack, type Entry } from "./tarball.ts";
+
+const DOWNLOAD_MS = 15 * 60_000;
+const UPLOAD_MS = 2 * 60 * 60_000;
+/** An upload stays for a retried proposal; a few per owner at most. */
+const HELD_MS = 24 * 60 * 60_000;
+const HELD_PER_OWNER = 5;
+/** The archive bounds (the proposal holds each file to its own limits). */
+export const UPLOAD_LIMITS = { gz: 16 * 1024 * 1024, bytes: 24 * 1024 * 1024, files: 1_500 };
+
+/**
+ * What a download never carries: built output, version control, and a file that may hold a secret (a module's folder is a
+ * checkout: an ignored `.env` or `.npmrc` may sit there). Config dotfiles (`.oxlintrc.json`, ...) are carried.
+ */
+export const SKIP = /(^|\/)(node_modules|dist|\.git|\.ssh)(\/|$)|(^|\/)(\.env[^/]*|[^/]*\.env|\.npmrc|\.netrc|\.git-credentials|[^/]*\.(pem|key|p12|pfx|jks)|id_(rsa|dsa|ecdsa|ed25519)|credentials[^/]*|[^/]*secrets?\.[^/]+)$/i;
+// The plan is written beside a proposal's files by the proposal itself: never part of a download.
+const PLAN_FILE = "PLAN.md";
+
+type Ticket = { user: UserId; expires: number; still: () => Promise<boolean> } & ({ kind: "get"; archive: Buffer } | { kind: "put" });
+type Held = { user: UserId; expires: number; files: Entry[] };
+
+function createTransfers(now: () => number = Date.now) {
+  const tickets = new Map<string, Ticket>();
+  const held = new Map<string, Held>();
+  const sweep = () => {
+    for (const [k, t] of tickets) if (t.expires <= now()) tickets.delete(k);
+    for (const [k, h] of held) if (h.expires <= now()) held.delete(k);
+  };
+  const token = () => randomBytes(32).toString("base64url");
+  return {
+    /** A one-time download of these files and a one-time upload address, for `user` while `still` answers they are the owner. */
+    mint(user: UserId, files: Entry[], still: () => Promise<boolean>) {
+      sweep();
+      const get = token();
+      const put = token();
+      tickets.set(get, { user, expires: now() + DOWNLOAD_MS, still, kind: "get", archive: pack(files) });
+      tickets.set(put, { user, expires: now() + UPLOAD_MS, still, kind: "put" });
+      return { download: get, upload: put };
+    },
+    /** Whether an address is live and its owner still the owner: asked before it is redeemed. */
+    async live(t: string): Promise<boolean> {
+      sweep();
+      const x = tickets.get(t);
+      return !!x && (await x.still().catch(() => false));
+    },
+    /** The download's archive, once. */
+    take(t: string): Buffer | undefined {
+      sweep();
+      const x = tickets.get(t);
+      if (x?.kind !== "get") return undefined;
+      tickets.delete(t);
+      return x.archive;
+    },
+    /** A live upload address: checked before its body is read, so nothing without one buffers anything. */
+    canPut(t: string): boolean {
+      sweep();
+      return tickets.get(t)?.kind === "put";
+    },
+    /** An upload, once: the archive unpacked and held; its id for `propose_module`. Undefined: no such address (used, expired or never made). */
+    put(t: string, gz: Buffer): { upload: string; files: number } | undefined {
+      sweep();
+      const x = tickets.get(t);
+      if (x?.kind !== "put") return undefined;
+      tickets.delete(t);
+      const files = unpack(gz, UPLOAD_LIMITS);
+      const stray = files.find((f) => !f.path.startsWith("module/"));
+      if (stray) throw new TarRefused(`${stray.path.slice(0, 120)}: the folder holds module/ only`);
+      const mine = [...held].filter(([, h]) => h.user === x.user).sort(([, a], [, b]) => a.expires - b.expires);
+      for (const [k] of mine.slice(0, Math.max(0, mine.length - HELD_PER_OWNER + 1))) held.delete(k);
+      const upload = token();
+      held.set(upload, { user: x.user, expires: now() + HELD_MS, files });
+      return { upload, files: files.length };
+    },
+    /** A held upload's files, for the owner that sent it. */
+    upload(id: string, user: UserId): Entry[] | undefined {
+      sweep();
+      const h = held.get(id);
+      return h && h.user === user ? h.files : undefined;
+    },
+  };
+}
+
+/** The plain files under a folder, sorted, as `module/<path>` entries; a link or a file that may hold a secret is left out, past the bounds it is refused. */
+function under(root: string): Entry[] | Refusal {
+  const out: Entry[] = [];
+  let bytes = 0;
+  const walk = (rel: string): Refusal | undefined => {
+    for (const e of readdirSync(join(root, rel), { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      const at = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isSymbolicLink() || SKIP.test(at)) continue;
+      if (e.isDirectory()) {
+        const r = walk(at);
+        if (r) return r;
+      } else if (e.isFile() && at !== PLAN_FILE) {
+        const data = readFileSync(join(root, at));
+        bytes += data.length;
+        if (out.length >= UPLOAD_LIMITS.files || bytes > UPLOAD_LIMITS.bytes) return refuse("too_large", "this module is larger than a build folder moves");
+        out.push({ path: `module/${at}`, data });
+      }
+    }
+    return undefined;
+  };
+  return walk("") ?? out;
+}
+
+export type BuildKitDeps = {
+  /** The archetypes' kits (the library hub's `kits/<kind>/`), the starting files of a new module named `name`, or why there is none. */
+  kit(kind: string, name: string): { files: { path: string; text: string }[] } | { refused: string };
+  kinds: readonly [string, ...string[]];
+  /** A local module's folder by name, absent when the instance has no such local module. */
+  local(name: string): string | undefined;
+  /** The owner's own proposal of a module onto the instance repository (`code.propose_module`). */
+  propose(ws: WorkspaceId, user: UserId, p: { name: string; base: string; files: Record<string, string>; plan: string }): Promise<Refusal | undefined>;
+  /** Whether `user` is the owner, asked again when an address is redeemed. */
+  stillOwner(ws: WorkspaceId, user: UserId): Promise<boolean>;
+  now?: () => number;
+};
+
+const NAME = /^[a-z][a-z0-9-]{0,40}$/;
+const SHA = /^[0-9a-f]{40}$/;
+const TOO_BIG = `over ${UPLOAD_LIMITS.gz >> 20} MB: leave out node_modules, dist and .git`;
+const PATH_PREFIX = "/mcp/files/";
+
+/** The build handover: the two owner tools and the one-time addresses' routes. */
+export function buildKit(d: BuildKitDeps): { tools: OwnerTool[]; routes: RawRoute[] } {
+  const transfers = createTransfers(d.now);
+  const at = (c: ToolCtx, t: string) => `${c.origin}${PATH_PREFIX}${t}`;
+  const tools = [
+    ownerTool({
+      name: "build_kit",
+      description: `The build's starting files and where to send the built folder: \`download\`, a one-time address of a .tar.gz holding \`module/\` (a new module of \`kind\` (${d.kinds.join(", ")}) named \`name\`, or with \`module\` an existing local module's current files), and \`upload\`, a one-time address for the folder you propose. Fetch and send them with curl; call again for fresh addresses.`,
+      input: z.object({ kind: z.enum(d.kinds).optional(), name: z.string().regex(NAME).optional().describe("A new module's name (lowercase letters, digits, hyphens)"), module: z.string().max(63).optional().describe("To improve an existing local module: its current files") }),
+      access: "read",
+      async run(c, a) {
+        let files: Entry[];
+        if (a.module) {
+          const dir = d.local(a.module);
+          if (!dir) return refuse("no_module", `this instance has no local module ${a.module}`);
+          const got = under(dir);
+          if ("kind" in got) return got;
+          files = got;
+        } else {
+          if (!a.kind || !a.name) return refuse("invalid_input", "pass `kind` and `name` for a new module, or `module` for an existing one");
+          const k = d.kit(a.kind, a.name);
+          if ("refused" in k) return refuse("no_kit", k.refused);
+          files = k.files.map((f) => ({ path: `module/${f.path}`, data: Buffer.from(f.text) }));
+        }
+        // The upload is redeemed only while the owner who asked still is the owner.
+        const r = transfers.mint(c.user, files, () => d.stillOwner(c.ws, c.user));
+        const text = [
+          `${files.length} files. Download them once, within 15 minutes: mkdir -p <folder> && curl -fsS ${at(c, r.download)} | tar -xzf - -C <folder>`,
+          `Send the built folder once, within 2 hours: COPYFILE_DISABLE=1 tar -czf - -C <folder> --exclude node_modules --exclude dist --exclude .git --exclude .aidenhq --exclude test-results module | curl -fsS -T - ${at(c, r.upload)}`,
+          "It answers the `upload` id propose_module takes.",
+        ].join(" ");
+        return { text, data: { download: at(c, r.download), upload: at(c, r.upload), files: files.length } };
+      },
+    }),
+    ownerTool({
+      name: "propose_module",
+      description:
+        "Propose the module you built as a local module of this instance: `upload` is the id the folder's upload answered (its `module/` is every file of the module: a file left out is removed), `base` the commit build_guide returned, `plan` the one-page plan. It checks the proposal and writes the module's folder as one commit onto the instance repository at `base`, and answers at once. The same content is the same proposal; a refusal names why: fix it, send the folder again and propose again.",
+      input: z.object({ name: z.string().regex(NAME), base: z.string().regex(SHA), upload: z.string().min(1).max(100), plan: z.string().min(1).max(8000) }),
+      access: "write",
+      async run(c, a) {
+        const held = transfers.upload(a.upload, c.user);
+        if (!held) return refuse("no_upload", "no folder by that id from you (it lasts 24 hours, and a restart drops it): send the folder again to a fresh build_kit address");
+        const files: Record<string, string> = {};
+        for (const e of held) {
+          try {
+            files[e.path.slice("module/".length)] = new TextDecoder("utf-8", { fatal: true }).decode(e.data);
+          } catch {
+            return refuse("bad_proposal", `${e.path.slice(0, 120)}: text only (a binary file can't be proposed)`);
+          }
+        }
+        const refused = await d.propose(c.ws, c.user, { name: a.name, base: a.base, files, plan: a.plan });
+        if (refused) return refused;
+        return { text: `Proposed ${a.name}: its files are on the instance repository.`, data: { name: a.name, files: held.length } };
+      },
+    }),
+  ];
+
+  // The address is the credential: no cookie and no bearer. A browser page carries an Origin; curl carries none, so only a
+  // client outside the browser moves a folder here.
+  const gone = () => Response.json({ code: "gone", why: "this address was used, has expired or never existed: call build_kit for a new one" }, { status: 404 });
+  const tokenOf = (req: Request) => new URL(req.url).pathname.slice(PATH_PREFIX.length);
+  const guard = (req: Request): Response | undefined => (req.headers.get("origin") ? Response.json({ code: "cross_origin", why: "a folder moves from outside a browser page" }, { status: 403 }) : undefined);
+  const headers = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
+  const routes: RawRoute[] = [
+    {
+      method: "GET",
+      path: `${PATH_PREFIX}:token`,
+      auth: "none",
+      async raw(req) {
+        const t = tokenOf(req);
+        const bad = guard(req);
+        if (bad) return bad;
+        if (!(await transfers.live(t))) return gone();
+        const archive = transfers.take(t);
+        return archive ? new Response(new Uint8Array(archive), { headers: { ...headers, "content-type": "application/gzip" } }) : gone();
+      },
+    },
+    {
+      method: "PUT",
+      path: `${PATH_PREFIX}:token`,
+      auth: "none",
+      async raw(req) {
+        const t = tokenOf(req);
+        const bad = guard(req);
+        if (bad) return bad;
+        if (!(await transfers.live(t)) || !transfers.canPut(t)) return gone();
+        if (Number(req.headers.get("content-length") ?? 0) > UPLOAD_LIMITS.gz) return Response.json({ code: "too_large", why: TOO_BIG }, { status: 413 });
+        const body = Buffer.from(await req.arrayBuffer());
+        if (body.length > UPLOAD_LIMITS.gz) return Response.json({ code: "too_large", why: TOO_BIG }, { status: 413 });
+        try {
+          const r = transfers.put(t, body);
+          return r ? Response.json(r, { headers }) : gone();
+        } catch (e) {
+          if (e instanceof TarRefused) return Response.json({ code: "bad_archive", why: e.message }, { status: 422 });
+          throw e;
+        }
+      },
+    },
+  ];
+  return { tools, routes };
+}
+

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
   allowedKeysOf,
@@ -8,6 +9,7 @@ import {
   type AnyRoute,
   boardRoutes,
   buildIdOf,
+  buildKit,
   connectionRoutes,
   connectionStatusPort,
   moduleRoutes,
@@ -41,7 +43,7 @@ import { refuse, type Actor, type Refusal, type UserId, type WorkspaceId } from 
 import { createStream } from "../loop/index.ts";
 import { whyNot, type WhyNot } from "../sources/index.ts";
 import type { Connection, Manifest } from "@aidenhq/core-sdk";
-import { ADDED_MODULE, KERNEL_DIGEST, libraryListings, ownerAction, resolveRoute, savedMarketplaces, seedKernelModule, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
+import { ADDED_MODULE, KERNEL_DIGEST, KIT_KINDS, kitFiles, libraryListings, ownerAction, resolveRoute, savedMarketplaces, seedKernelModule, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
 import { EMBEDDING_MODEL } from "../models/index.ts";
 import type { Settings, SettingsPorts, SettingsView } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
@@ -374,7 +376,28 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
   const mcp = ownerMcp({ store, routes, origin: () => origin, settings, ports: mcpPorts(store, m, o.library, p.appSessions, o.updates) });
   // The apps tools: their text is the apps platform's own files (its folder, wherever the loader found it), the base the instance's main.
   for (const t of appsOwnerTools({ dir: () => m?.registry.modules.get("apps-platform")?.dir, ...(p.instanceBase ? { base: p.instanceBase } : {}) })) mcp.registerOwnerTool(t);
-  mountBoard(http, { store, identity: p.identity, writes: p.writes, ws: o.ws, settingOf: (ws, k) => p.view.get(ws, k), catalog: (ws) => settings.catalog(ws), login: (tx, ws) => settings.login(tx, ws), secret: p.secret, origin, routes: [...routes, ...mcp.routes], build: buildIdOf(o.listen.webDir) });
+  // The build handover: the owner's Claude downloads a kit (or a local module's files), edits it and proposes it back as the owner's own
+  // `code.propose_module` write. The kits are the library hub's, the local module's files the loaded folder.
+  const kit = buildKit({
+    kit: (kind, name) => {
+      const dir = m?.registry.modules.get("library-hub")?.dir;
+      const k = KIT_KINDS.find((x) => x === kind);
+      return dir && k ? kitFiles(dir, k, name) : { refused: "this instance has no build kits (the library-hub module is off)" };
+    },
+    kinds: KIT_KINDS,
+    local: (name) => {
+      const x = m?.registry.modules.get(name);
+      return x?.tier === "local" ? x.dir : undefined;
+    },
+    propose: async (ws, user, a) => {
+      const key = createHash("sha256").update(JSON.stringify([a.name, a.base, a.files, a.plan])).digest("hex");
+      const r = await p.writes.ownerWrite(ws, { connection: "code", tool: "propose_module", args: a, user, key: `mcp:propose_module:${key}` });
+      return r.kind === "ok" ? undefined : r.kind === "refused" ? refuse(r.code, r.why) : r.kind === "failed" ? refuse("tool_failed", r.error.slice(0, 300)) : refuse("delivery_unknown", "the instance repository may or may not hold the proposal: propose again");
+    },
+    stillOwner: async (ws, user) => (await store.pool.query("select 1 from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null", [ws, user])).rowCount === 1,
+  });
+  for (const t of kit.tools) mcp.registerOwnerTool(t);
+  mountBoard(http, { store, identity: p.identity, writes: p.writes, ws: o.ws, settingOf: (ws, k) => p.view.get(ws, k), catalog: (ws) => settings.catalog(ws), login: (tx, ws) => settings.login(tx, ws), secret: p.secret, origin, routes: [...routes, ...mcp.routes, ...kit.routes], build: buildIdOf(o.listen.webDir) });
   return {
     async close() {
       await hub.close();
