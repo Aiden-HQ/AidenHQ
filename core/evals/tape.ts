@@ -202,20 +202,24 @@ const sized = (args: unknown): unknown =>
 // A read of who or what something is (a chat's info, a person's profile) changes rarely and carries no messages: a later
 // recording answers it too, like a state read.
 const STATIC_READ = /(_info|_profile|_owner|whoami)$/;
+// Any other read is served only from a recording this close to the case: an older state (a deploy generation, a PR's
+// checks) would mislead the agent rather than inform it.
+const FRESH_MS = 60 * 60_000;
 // A read with no arguments at all: a source's state (Intake's rules, who the owner is), not a page of anything.
 const noArgs = (args: unknown) => args === null || args === undefined || canonicalJson(args) === "{}";
 
 /**
- * The same read (same tool, same arguments but sizing) as the store recorded it last at or before `at`; a read with no
- * arguments (a source's state, such as Intake's rules) or of who something is falls back to the first after it. Never a
- * later answer otherwise.
+ * The same read (same tool, same arguments but sizing) as the store recorded it last in the hour before `at`; a read with
+ * no arguments (a source's state, such as Intake's rules) falls back to the first in the hour after it. A read of who
+ * something is takes any recording, nearest first before. Never a later answer otherwise.
  */
 function latest(list: readonly StoreRead[] | undefined, at: number, tool: string, args: unknown): string | undefined {
   const want = canonicalJson(sized(args));
   const same = (list ?? []).filter((s) => s.args === want);
-  const before = same.filter((s) => s.at <= at);
+  const before = same.filter((s) => s.at <= at && (s.at >= at - FRESH_MS || STATIC_READ.test(tool)));
   if (before.length) return before.reduce((a, b) => (b.at > a.at ? b : a)).result;
-  return same.length && (noArgs(args) || STATIC_READ.test(tool)) ? same.reduce((a, b) => (b.at < a.at ? b : a)).result : undefined;
+  const after = same.filter((s) => s.at > at && (s.at <= at + FRESH_MS || STATIC_READ.test(tool)));
+  return after.length && (noArgs(args) || STATIC_READ.test(tool)) ? after.reduce((a, b) => (b.at < a.at ? b : a)).result : undefined;
 }
 
 type StoreRead = { at: number; args: string; result: string };
@@ -597,7 +601,7 @@ export async function replayAiden(d: ReplayDeps, c: EvalCase): Promise<AidenRepl
     const effects = [
       ...filed.map((r) => action(`filed a task for ${String(r.assignee)} (${String(r.status)})`, String(r.title))),
       ...told.map((r) => action(`told the owner (${String(r.kind)})`, String(r.text ?? ""))),
-      ...reminders.map((r) => action(`set a reminder for ${new Date(String(r.due_at)).toISOString()}`, String(r.note))),
+      ...reminders.map((r) => action("core.remind_at", { at: new Date(String(r.due_at)).toISOString(), note: String(r.note) })),
       ...(closed === "done" || closed === "cancelled" ? [`closed this task as ${String(closed)}`] : []),
     ];
     return { ...run, delegated, effects };

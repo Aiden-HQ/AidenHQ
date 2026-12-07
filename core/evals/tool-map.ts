@@ -292,7 +292,12 @@ export function effectful(tool: string, args: unknown): boolean {
 }
 
 /** One action as the judge reads it: the tool and its arguments, capped. */
-export const action = (tool: string, args: unknown) => `${tool} ${(typeof args === "string" ? args : JSON.stringify(args ?? {})).slice(0, 300)}`;
+// A legacy call is named as the core tool it maps to (`paperclip_tasks.task_wait` is `core.remind_at`), so the judge compares
+// like with like rather than two names for one act.
+export const action = (tool: string, args: unknown) => {
+  const m = toolMap(tool, args);
+  return `${m.kind === "core" ? `core.${m.tool}` : tool} ${(typeof args === "string" ? args : JSON.stringify(args ?? {})).slice(0, 300)}`;
+};
 
 /** Whether a tape is fully served in the new core: every call is mapped. Lists what is not, by legacy tool. */
 export function coverage(tape: readonly { tool: string; args: unknown }[]): { complete: boolean; unmapped: string[] } {

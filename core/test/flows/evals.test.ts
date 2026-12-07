@@ -8,7 +8,7 @@ import { agentCoreTools, moduleTools } from "../../evals/schemas.ts";
 import { evalModels, runEval } from "../../evals/run.ts";
 import { effectHolds, intakeReferences, scoreIntake, type ItemRef } from "../../evals/score.ts";
 import { evalDatabases, replayAiden, replayIntake, type IntakeReplay } from "../../evals/tape.ts";
-import { coverage, effectful, toolMap } from "../../evals/tool-map.ts";
+import { action, coverage, effectful, toolMap } from "../../evals/tool-map.ts";
 import { OPENROUTER_PICKS } from "../../src/models/index.ts";
 import { answer, fakeServer, fnCall, type Reply } from "../fake-openrouter.ts";
 
@@ -266,6 +266,7 @@ test("the tool map and the prompt parser", () => {
   for (const k of [["skill"], ["rules", "profile"], []]) expect(self(...k)).toEqual({ kind: "unmapped", why: "paperclip_tasks.self_change" });
   // Both sides' task calls are judged alike: a board move is listed on neither.
   expect([effectful("paperclip_tasks.task_schedule", {}), effectful("core.task_schedule", {}), effectful("core.task_create", {})]).toEqual([false, false, true]);
+  expect(action("paperclip_tasks.task_wait", { until: "x" })).toBe('core.remind_at {"until":"x"}');
   expect(toolMap("paperclip_tasks.memory_rewrite", {})).toEqual({ kind: "unmapped", why: "paperclip_tasks.memory_rewrite" });
   expect(toolMap("paperclip_tasks.memory_read", {})).toEqual({ kind: "none" });
   expect(toolMap("owner_channel.notify_recent", { limit: 5 })).toEqual({ kind: "core", tool: "notify_recent" });
@@ -401,7 +402,7 @@ test("an Intake batch is read inline, a state read is served from the store, and
     models,
     route: (_h, body) =>
       outputs(body) === 0
-        ? { events: calls(call("a", "intake__intake_items", { after: "x" }), call("b", "intake__intake_rules", {}), call("c", "slack__slack_read_thread", { thread: "T9", limit: 50 }), call("d", "slack__slack_read_thread", { thread: "T10" }), call("e", "slack__slack_read_user_profile", { user_id: "U1" })) }
+        ? { events: calls(call("a", "intake__intake_items", { after: "x" }), call("b", "intake__intake_rules", {}), call("c", "slack__slack_read_thread", { thread: "T9", limit: 50 }), call("d", "slack__slack_read_thread", { thread: "T10" }), call("e", "slack__slack_read_user_profile", { user_id: "U1" }), call("f", "slack__slack_read_channel", { channel: "C1" })) }
         : { events: answer("NO_REPLY") },
   });
   const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "inline");
@@ -420,14 +421,16 @@ test("an Intake batch is read inline, a state read is served from the store, and
     // Another batch read thread T10 only after this one: a later answer is never served.
     const reads = new Map([
       ["intake.intake_rules", [{ at: c.at - 1_000, args: "{}", result: "synthetic rules before" }, { at: c.at + 1_000, args: "{}", result: "synthetic rules after" }]],
+      // A recording hours old is stale: never served.
+      ["slack.slack_read_channel", [{ at: c.at - 3 * 3_600_000, args: '{"channel":"C1"}', result: "synthetic stale channel" }]],
       ["slack.slack_read_thread", [{ at: c.at + 1_000, args: '{"thread":"T10"}', result: "synthetic later thread" }]],
       ["slack.slack_read_user_profile", [{ at: c.at + 1_000, args: '{"user_id":"U1"}', result: "synthetic profile" }]],
     ]);
-    const deps = { models: m, databases: evalDatabases(adminUrl), skills: new Map(), team: ["inbox-agent"], reads, tools: new Map([["intake.intake_items", [{ batch: "b3" }]], ["intake.intake_rules", [{}]], ["slack.slack_read_thread", [{ thread: "T" }]], ["slack.slack_read_user_profile", [{ user_id: "U" }]]]), log: () => undefined };
+    const deps = { models: m, databases: evalDatabases(adminUrl), skills: new Map(), team: ["inbox-agent"], reads, tools: new Map([["intake.intake_items", [{ batch: "b3" }]], ["intake.intake_rules", [{}]], ["slack.slack_read_thread", [{ thread: "T" }]], ["slack.slack_read_user_profile", [{ user_id: "U" }]], ["slack.slack_read_channel", [{ channel: "C" }]]]), log: () => undefined };
     // The conversation's task open at the start, under its legacy number: the batch shows it as the item's open task.
     const r = await replayIntake(deps, [withThread], [{ task: "WOR-40", markers: ["source:conv-gamma"], assignee: "owner", status: "open" }]);
     // A thread the tape never read stays a miss.
-    expect(r.runs[0]?.misses).toEqual(["slack.slack_read_thread"]);
+    expect(r.runs[0]?.misses).toEqual(["slack.slack_read_thread", "slack.slack_read_channel"]);
     const second = text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {});
     for (const seen of ["itm-four", "synthetic rules before", "synthetic thread nine-full", "synthetic profile"]) expect(second).toContain(seen);
     expect(second).not.toContain("nine-short");
@@ -450,7 +453,7 @@ test("the agent's module grants its core tools in the replay, and a reminder it 
     const first = text(or.requests.filter((q) => q.path === "/responses").at(0)?.body ?? {});
     expect(first).toContain("core__fleet_status");
     expect(text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {})).not.toContain("unknown_tool");
-    expect(r.effects).toContain("set a reminder for 2020-01-01T11:30:00.000Z Check the venue again.");
+    expect(r.effects).toContain('core.remind_at {"at":"2020-01-01T11:30:00.000Z","note":"Check the venue again."}');
     expect(or.requests.filter((q) => q.path === "/responses")).toHaveLength(2);
   } finally {
     m.close();
