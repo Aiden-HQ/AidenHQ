@@ -155,6 +155,20 @@ test("a queued notice is delivered once a channel recovers", async () => {
   expect(recent.map((r) => [r.text, r.state])).toEqual([["Backups are failing.", "delivered"]]);
 }, 60_000);
 
+test("a chat reply goes at once, to the channel it answers first, in every round", async () => {
+  const { x, v } = await world();
+  v.state.answer = () => ({ status: 403, body: {} });
+  await notice(x, { kind: "reply", text: "Here is the answer.", via: "ch_b" });
+  await pass(x);
+  expect(paths()).toEqual(["/ch-b", "/ch-a", "/ch-s"]);
+  // A retry round keeps the answered channel first.
+  v.state.answer = (r) => (r.path === "/ch-b" ? { status: 200, body: {} } : { status: 403, body: {} });
+  await x.q("update core.notices set next_at = now() where workspace_id = $1", [x.ws]);
+  await pass(x);
+  expect(paths().slice(3)).toEqual(["/ch-b"]);
+  expect((await notices(x)).map((r) => [r.state, r.channel])).toEqual([["delivered", "ch-b"]]);
+}, 60_000);
+
 test("routine notices wait for the digest, and the owner's last channel goes first", async () => {
   const { x } = await world();
   await x.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'timezone', '\"UTC\"') on conflict (workspace_id, key) do update set value = excluded.value", [x.ws]);

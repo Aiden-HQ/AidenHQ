@@ -387,7 +387,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             if (!done.rowCount) return (await superseded(w, ref)) ? { kind: "refused", code: "superseded", why: "a newer run owns this attempt" } : end(w, ref, { state: "refused", why: "stale_authority", actor });
             if (out.reply) {
               await comment(w, i.task, { body: out.reply, by: actor, effect: key("finish:reply") });
-              await replyToChannel(w, { agent: i.agent, task: i.task, attempt: ref.attempt }, out.reply, actor);
+              await replyToChannel(w, { agent: i.agent, task: i.task, attempt: ref.attempt }, snap.inputs, out.reply, actor);
             }
             const next = await applyPending(w, { agent: i.agent, task: i.task }, { kind: "finished", run: ref.attempt, now: w.now() });
             // The requesting agent hears the answer in this same transaction; a child ending NO_REPLY tells nobody.
@@ -452,21 +452,19 @@ const OwnerRow = z.object({
 });
 
 const NOTICE_MAX = 4_000;
-// An agent's answer on its own chat goes back to the channel the owner asked on: when the owner's last word on that chat
-// before this run started came in through a channel (an attested connection), the answer is a `reply` notice to that
-// connection's channel first, sent at once. A chat the owner keeps on the Board stays there. One notice per run.
-async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: string }, reply: string, actor: Actor) {
+// An agent's answer on its own chat goes back to the channel the owner asked on: when the owner's last word among the
+// inputs this run answers (frozen with its item, so a retry answers the same) came in through a channel (an attested
+// connection), the answer is a `reply` notice to that connection's channel first, sent at once. A chat the owner keeps on
+// the Board stays there. One notice per run.
+async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: string }, inputs: Input[], reply: string, actor: Actor) {
+  const asked = inputs.findLast((n) => n.authority === "owner" && (n.sender.kind === "user" || (n.sender.kind === "connector" && n.sender.attestedOwner === true)))?.sender;
+  if (asked?.kind !== "connector") return;
   const { rows } = await w.tx.query(
-    `select t.number, (select c.author from core.comments c where c.workspace_id = t.workspace_id and c.task_id = t.id and c.at <= r.started_at
-        and (c.author->>'kind' = 'user' or (c.author->>'kind' = 'connector' and c.author->>'attestedOwner' = 'true')) order by c.at desc, c.id desc limit 1) as asked
-     from core.tasks t join core.agents a on a.workspace_id = t.workspace_id and a.chat_task = t.id
-     join core.attempts r on r.workspace_id = t.workspace_id and r.id = $4
-     where t.workspace_id = $1 and t.id = $2 and a.id = $3`,
-    [w.ws, r.task, r.agent, r.attempt],
+    "select t.number from core.tasks t join core.agents a on a.workspace_id = t.workspace_id and a.chat_task = t.id where t.workspace_id = $1 and t.id = $2 and a.id = $3",
+    [w.ws, r.task, r.agent],
   );
-  const asked = z.object({ kind: z.literal("connector"), connection: z.string().min(1) }).safeParse(rows[0]?.asked);
-  if (!asked.success) return;
-  const where = w.taskLink ? w.taskLink(z.coerce.number().parse(rows[0]?.number)) : "the Board";
+  if (!rows[0]) return;
+  const where = w.taskLink ? w.taskLink(z.coerce.number().parse(rows[0].number)) : "the Board";
   const more = `\n\n… the rest is on ${where}`;
   let cut = reply.slice(0, NOTICE_MAX - more.length);
   // Never half a surrogate pair: the event's JSON would refuse it.
@@ -474,5 +472,5 @@ async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: 
   const text = reply.length > NOTICE_MAX ? `${cut}${more}` : reply;
   const key = `chat.reply:${r.attempt}`;
   // Its own dedupe key: two turns answering the same words both reach the owner.
-  await recordNotice(w.tx, w.ws, { source: "core", key, actor, task: r.task, notice: { kind: "reply", text, dedupe_key: key, via: asked.data.connection } });
+  await recordNotice(w.tx, w.ws, { source: "core", key, actor, task: r.task, notice: { kind: "reply", text, dedupe_key: key, via: asked.connection } });
 }
