@@ -394,7 +394,7 @@ function Thread({ kind, name, title, task, onSignIn, mobile, mates, go, toast }:
     if (!request.id) return <div className="apps-skeleton" aria-busy="true" />;
     const id = request.id;
     // The thread is the request's own task: a follow-up is a comment on it, never a message to the builder's standing chat.
-    return <Conversation key={id} agent={builder ?? { key: BUILDER_KEYS[kind], name: KIND[kind].builder }} task={id} live mobile={mobile} mates={mates} go={go} onSignIn={onSignIn} toast={toast} compact intercept={async (text) => (await tasksApi.comment(id, text), true)} />;
+    return <Conversation key={id} agent={builder ?? { key: BUILDER_KEYS[kind], name: KIND[kind].builder }} task={id} mobile={mobile} mates={mates} go={go} onSignIn={onSignIn} toast={toast} compact intercept={async (text) => (await tasksApi.comment(id, text), true)} />;
   }
   if (!builder) return <p className="studio-thread-hint">No agent builds {KIND[kind].noun} here yet: hire the {KIND[kind].builder} under Agents to change this {KIND[kind].what}.</p>;
   const send = async (text: string) => {
