@@ -189,4 +189,9 @@ test("services placed without runsc are placed again once the host has it, only 
   expect(calls.filter((c) => c.startsWith("docker rm "))).toEqual(["docker rm -f beta-container"]);
   expect(calls.filter((c) => c.includes("compose rm"))).toEqual([]);
   expect(Object.keys(doc(readFileSync(join(paths.opt, "compose.yaml"), "utf8")).services)).not.toContain(serviceName("beta", "tool"));
+  // gVisor is back before that failure was repaired: placed again, never skipped as already settled.
+  runsc = true;
+  upFails = false;
+  await h.reconcilePlacement();
+  expect(Object.keys(doc(readFileSync(join(paths.opt, "compose.yaml"), "utf8")).services)).toContain(serviceName("beta", "tool"));
 });

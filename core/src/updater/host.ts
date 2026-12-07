@@ -361,6 +361,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     const runsc = await hasRunsc();
     if (renderedRunsc !== undefined && renderedRunsc === runsc) return;
     const running = CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, "manifest.json"), "utf8")));
+    renderedRunsc = undefined;
     // One reading of the runtimes renders the file and picks what starts and what goes; it counts as made only once all of it is done.
     await render(running, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {}, modules, runsc);
     const placed = placeModuleServices(modules, { paths, runsc, log: null });
