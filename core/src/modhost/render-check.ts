@@ -10,7 +10,12 @@ import { hostMatches } from "./host-api.ts";
 // `verify.format`. Hashing the worker's output alone would also preserve a wrongly rendered request. The `webpush`
 // renderer lives here too: its endpoint and keys come from the kernel's subscription rows, never from the worker.
 
-const Pointer = z.object({ arg: z.string(), at: z.string(), route: z.string().optional() });
+const Pointer = z.object({ arg: z.string(), at: z.string(), each: z.string().optional(), route: z.string().optional() });
+/** The value a pointer reads: with `each`, the list at `at` mapped to each item's value there. */
+const pointed = (doc: unknown, pt: { at: string; each?: string | undefined }): unknown => {
+  const got = pointerGet(doc, pt.at);
+  return pt.each !== undefined && Array.isArray(got) ? got.map((x) => pointerGet(x, pt.each ?? "")) : got;
+};
 const onRoute = (route: string, req: PlanRequest, url: URL) => new RegExp(`^(?:${route})$`).test(`${req.method} ${url.pathname}`);
 /** A tool's declared `verify`, as stored in `core.tools.sends`. `recipient` may list several pointers (To, Cc, Bcc);
  *  `raw` names the JSON body field that carries a `mime` message as base64url (Gmail's `{ raw, threadId }`). */
@@ -44,7 +49,8 @@ const PLAN_HEADERS = new Set(["content-type", "content-encoding", "ttl", "urgenc
 const Ref = z.strictObject({ $ref: z.string() });
 const Segment = z.union([z.string(), Ref]);
 const PlanRequest = z.strictObject({
-  method: z.enum(["POST", "PUT", "PATCH", "DELETE"]),
+  // GET as a write: a reviewed read (an owner-added API's `request`, where every call is reviewed).
+  method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]),
   path: z.union([z.string().min(1), z.array(Segment).min(1)]),
   query: z.record(z.string(), z.string()).optional(),
   headers: z.record(z.string(), z.string()).optional(),
@@ -274,8 +280,17 @@ async function checkRequest(v: Verify, req: PlanRequest, args: Record<string, un
       if (hasRef(d.doc)) return `the agent gave no ${pt.arg}, so the request may hold no response reference that could fill it`;
       continue;
     }
-    if (fieldAt(args, pt.arg) === undefined) return `${name}: the tool has no argument ${pt.arg}`;
-    const got = pointerGet(d.doc, pt.at);
+    if (fieldAt(args, pt.arg) === undefined) {
+      // An optional recipient list left out sends to no one there: the request says so with an empty list at its place, since
+      // a vendor may fill an omitted one in (Graph's reply-all copies the original's Cc).
+      if (name === "recipient" && pt.each !== undefined) {
+        const held = pointerGet(d.doc, pt.at);
+        if (Array.isArray(held) && held.length === 0) continue;
+        if (held === undefined) return `${name}: the agent gave no ${pt.arg}, so the request must hold an empty list at ${pt.at}`;
+      }
+      return `${name}: the tool has no argument ${pt.arg}`;
+    }
+    const got = pointed(d.doc, pt);
     if (!same(got, fieldAt(args, pt.arg), v.format === "form")) return `the ${name} in the request (${pt.at}) is not the argument ${pt.arg} the agent gave`;
     // A response reference inside a checked value is replaced at send time, so what was checked is not what is sent.
     if (hasRef(got)) return `the ${name} (${pt.at}) may not hold a response reference`;

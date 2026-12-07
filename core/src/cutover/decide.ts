@@ -144,6 +144,72 @@ export function parentsFirst<T extends { id: string; parent: string | null }>(ro
   return out;
 }
 
+// --- effects lane: unfinished writes and owed work ---
+
+
+/** JSON with sorted keys, so two equal values compare equal however their keys were ordered. */
+const canon = (v: unknown): string => {
+  if (Array.isArray(v)) return `[${v.map(canon).join(",")}]`;
+  if (v && typeof v === "object")
+    return `{${Object.entries(v)
+      .filter(([, x]) => x !== undefined)
+      .sort(([x], [y]) => (x < y ? -1 : 1))
+      .map(([k, x]) => `${JSON.stringify(k)}:${canon(x)}`)
+      .join(",")}}`;
+  return JSON.stringify(v ?? null);
+};
+
+/** The legacy kind of an ordinary connection tool call: its real connection, tool and arguments travel inside `args`. */
+export const CONN_TOOL = "conn.tool";
+const ConnTool = z.object({ connection: z.string(), tool: z.string(), arguments: z.unknown().optional() }).loose();
+/**
+ * A legacy record as the call it asked for: an ordinary connection write unwrapped from its `conn.tool` envelope, with
+ * the bindings the envelope carried (a connection revision, an upstream destination) as `targets`.
+ */
+export function decodeRecord(r: { kind: string; args: unknown; targets: Record<string, unknown> }): { kind: string; args: unknown; targets: Record<string, unknown> } {
+  if (r.kind !== CONN_TOOL) return r;
+  const c = ConnTool.safeParse(r.args);
+  if (!c.success) return r;
+  const { connection, tool, arguments: args, ...bound } = c.data;
+  return { kind: `${connection}.${tool}`, args: args ?? {}, targets: { ...r.targets, ...bound } };
+}
+
+/** The new tool a legacy write kind (`<connection>.<tool>`) maps to, through `TOOL_RENAMES`. */
+export const mappedKind = (kind: string, renames: Record<string, string>): { connection: string; tool: string } | Refusal => {
+  const to = renames[kind] ?? kind;
+  const dot = to.indexOf(".");
+  return dot > 0 ? { connection: to.slice(0, dot), tool: to.slice(dot + 1) } : refuse("unmapped_kind", `legacy write kind ${kind} names no connection and tool`);
+};
+
+type Request = { tool: string; args: unknown; targets?: unknown; account?: string | undefined };
+/**
+ * Whether a legacy approval covers the request the new core would send: the mapped tool, every argument (signed text
+ * included), the bound targets and the account all equal, and the approval not past its deadline. Where equality cannot be
+ * proved (a tool with no mapping, arguments the new tool shapes differently) the answer is no, and the owner decides afresh.
+ * Digests are not compared: the legacy digest binds the executor revision.
+ */
+export function approvalCarries(
+  legacy: Request & { expiresAt: Date },
+  prepared: Request,
+  now: Date,
+  renames: Record<string, string>,
+): true | { why: "tool" | "args" | "targets" | "account" | "expired" | "unprovable" } {
+  if (legacy.expiresAt.getTime() <= now.getTime()) return { why: "expired" };
+  if ((renames[legacy.tool] ?? legacy.tool) !== prepared.tool) return { why: legacy.tool in renames ? "tool" : "unprovable" };
+  if (canon(legacy.args ?? null) !== canon(prepared.args ?? null)) return { why: "args" };
+  // A binding beyond the account (a target revision, a destination) has no counterpart in the new request: it cannot be proved equal.
+  const bound = Object.keys(legacy.targets ?? {}).filter((k) => k !== "account");
+  if (bound.length && prepared.targets === undefined) return { why: "unprovable" };
+  if (legacy.targets !== undefined && prepared.targets !== undefined && canon(legacy.targets) !== canon(prepared.targets)) return { why: "targets" };
+  if ((legacy.account ?? "") !== (prepared.account ?? "")) return { why: "account" };
+  return true;
+}
+
+/** Legacy records whose requester is the kernel itself (no agent): the updater, settings, connection changes. They are never carried. */
+export const isKernelRecord = (requester: { kind?: string | undefined; agent?: string | undefined }): boolean => requester.kind === "kernel" && !requester.agent;
+
+/** A legacy record's decision was the owner's own (not the reviewer's, a stale close or the code's). */
+export const decidedByOwner = (decidedBy: string | null): boolean => decidedBy !== null && !/^(reviewer:|stale:|kernel)/.test(decidedBy);
 // --- events lane: the log tail, offsets and claims ---
 
 /** Every legacy event's `seq` with the position it took, ascending; a row not imported maps to the last position before it. */

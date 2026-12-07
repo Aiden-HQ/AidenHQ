@@ -43,8 +43,8 @@ export type ProviderSigninDeps = {
   apiBase?: string;
   /** Phase 2's claude box ports: `spawn` runs argv in the box, `startBox` starts it when it is down. */
   claude?: { spawn(argv: string[], env: Record<string, string>): ChildProcessWithoutNullStreams; startBox(): Promise<void>; urlWaitMs?: number; exitWaitMs?: number };
-  /** The OpenRouter key's live check. */
-  openrouter?: { check(): Promise<true | { kind: ModelErrorKind; message: string }> };
+  /** The providers that take a pasted key (`Provider.key`): the vault secret it lives in and its live check. */
+  keys?: Partial<Record<ProviderId, { secret: string; check(key: string): Promise<true | { kind: ModelErrorKind; message: string }> }>>;
 };
 
 const Usercode = z.looseObject({ user_code: z.string().optional(), usercode: z.string().optional(), device_auth_id: z.string().optional(), interval: z.union([z.string(), z.number()]).optional() });
@@ -74,6 +74,12 @@ async function probe(p: Provider, model: string): Promise<true | { kind: ModelEr
   }
   return /response\.completed/.test(text) ? true : { kind: "transient", message: "the test call didn't finish" };
 }
+
+/** A pasted key's live check: the provider built around the candidate key alone answers one real call. */
+export const keyCheck = (make: (key: string) => Provider) => (key: string) => {
+  const p = make(key);
+  return probe(p, p.picks().default.model);
+};
 
 export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
   const issuer = d.issuer ?? ISSUER;
@@ -313,20 +319,50 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
     return done(await p.finish);
   }
 
-  async function openrouterTest(ws: WorkspaceId): Promise<z.infer<typeof ConnectionTested> | Refusal> {
-    if (!d.openrouter) return refuse("not_wired", "the OpenRouter check isn't available on this install");
-    const r = await d.openrouter.check();
+  // A pasted key's check: connected, signed out when the provider refuses the key, otherwise failing with its words.
+  async function keyTest(ws: WorkspaceId, id: ProviderId): Promise<z.infer<typeof ConnectionTested> | Refusal> {
+    const k = d.keys?.[id];
+    if (!k) return refuse("not_wired", `${id}'s check isn't available on this install`);
+    const r = await k.check(d.credentials.secret(k.secret) ?? "");
     if (r === true) {
-      await report(ws, "openrouter", { status: "connected" });
+      await report(ws, id, { status: "connected" });
       return { state: "connected" };
     }
-    await report(ws, "openrouter", r.kind === "auth" ? { status: "needs_connect" } : { status: "problem", problem: r.message });
+    await report(ws, id, r.kind === "auth" ? { status: "needs_connect" } : { status: "problem", problem: r.message });
+    return refuse("signin_failed", r.message);
+  }
+
+  // A new key is checked on its own before it is saved, so no call ever runs on an unchecked key. A key the provider
+  // refuses is never kept, and a working key stays until its replacement works; a key that fails for another reason (no
+  // credit) is kept, so the next check needs no paste. Saves of one provider's key run one at a time.
+  const keySaves = new Map<ProviderId, Promise<unknown>>();
+  function setKey(ws: WorkspaceId, id: ProviderId, key: string): Promise<z.infer<typeof ConnectionTested> | Refusal> {
+    const run = (keySaves.get(id) ?? Promise.resolve()).then(() => saveKey(ws, id, key));
+    keySaves.set(id, run.catch(() => undefined));
+    return run;
+  }
+  async function saveKey(ws: WorkspaceId, id: ProviderId, key: string): Promise<z.infer<typeof ConnectionTested> | Refusal> {
+    const k = d.keys?.[id];
+    if (!k) return refuse("no_key", `${id} takes no pasted key`);
+    const { rows } = await d.store.pool.query("select status from core.connections where workspace_id = $1 and name = $2", [ws, id]);
+    const working = rows[0]?.status === "connected" && Boolean(d.credentials.secret(k.secret));
+    const r = await k.check(key);
+    if (r === true) {
+      d.credentials.saveSecret(k.secret, key);
+      await report(ws, id, { status: "connected" });
+      return { state: "connected" };
+    }
+    if (r.kind === "auth") return refuse("signin_failed", "The provider didn't accept that key. Check it and paste it again.");
+    if (working) return refuse("signin_failed", `That key didn't work, so the current one stays: ${r.message}`);
+    d.credentials.saveSecret(k.secret, key);
+    await report(ws, id, { status: "problem", problem: r.message });
     return refuse("signin_failed", r.message);
   }
 
   return {
     connect: (ws, id) => (id === "chatgpt" ? chatgptConnect(ws) : claudeConnect(ws)),
-    test: (ws, id, code) => (id === "chatgpt" ? chatgptTest(ws) : id === "claude" ? claudeTest(ws, code ?? "") : openrouterTest(ws)),
+    test: (ws, id, code) => (id === "chatgpt" ? chatgptTest(ws) : id === "claude" ? claudeTest(ws, code ?? "") : keyTest(ws, id)),
+    setKey,
     async disconnect(ws, id) {
       if (id === "chatgpt") {
         pending.delete(ws);

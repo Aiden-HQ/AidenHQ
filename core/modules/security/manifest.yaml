@@ -42,6 +42,7 @@ connections:
   # settings, and the client secret is this connection's own credential (nothing in this module's code holds it).
   app_auditor:
     title: App Auditor
+    why: Lets Security Watch start and read App Auditor audits of your repos; paste the Cloudflare Access client secret to turn it on.
     transport:
       kind: mcp
       url: ${settings.app_auditor_url}
