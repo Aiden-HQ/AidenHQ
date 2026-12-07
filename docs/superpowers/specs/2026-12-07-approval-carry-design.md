@@ -82,9 +82,11 @@ kernel event log (pushes, reviews and their dismissals, retargets, `merge_group`
    - **Clean update, no model.** Merge the current base into `A`; if it merges cleanly and equals head's tree: covered.
    - **Otherwise the judge rates the change since `A`:** `trivial`, `same_intent` or `different`. `trivial` or
      `same_intent`: covered. `different`: not covered.
-3. **Result.** The check passes when every approval GitHub still counts is covered. **(owner)** An approval that isn't
-   covered is dismissed by Ship, so GitHub stops counting it and its own count and code-owner rules ask for a fresh
-   approval where one is needed. One fresh re-review unblocks the PR.
+3. **Result.** The check passes when every approval GitHub still counts is covered. On a failing verdict the module
+   requests a re-review from each approver it couldn't cover. **(owner)** It also offers one action, "dismiss the
+   approvals this check can't cover", that any agent or person can use once nobody is retrying: GitHub then stops
+   counting them, and its own count and code-owner rules ask for a fresh approval where one is needed, so one fresh
+   re-review unblocks the PR.
 
 No caps on carried pushes or on spend **(owner)**. A judge run that errors or times out is not covered (it can be rerun);
 it never passes by default.
@@ -110,11 +112,16 @@ it never passes by default.
   people actually did (re-approved without comment, or asked for changes). The rubric is tuned on that before a repo is
   switched to enforce.
 
-### 5. When the check fails (owner)
+### 5. Independent of Ship (owner), and how Ship uses it
 
-Ship reads the failed check, redoes the fix as small as it can once (a normal round), and the checker rates again. If
-it still fails, Ship asks one person for a re-review (the approver, through GitHub's review request and the owner's
-channel as usual).
+`approvals` depends on no other workflow module: it judges any PR in an enabled repo, whoever pushed (Ship, another
+agent, a person), and is useful on its own. Ship depends on it only optionally, the way it depends on any required
+check:
+
+- **(owner)** When the check fails on a PR Ship holds, Ship redoes the fix as small as it can once (a normal round), and
+  the checker rates again. If it still fails, Ship uses the module's dismiss action and asks one person for a re-review
+  (through GitHub's review request and the owner's channel as usual).
+- Without Ship, the module's own re-review request reaches the approvers, and a person can use the dismiss action.
 
 ### 6. Binding, merge queue, failure, observe
 
@@ -171,12 +178,12 @@ commands reproduced in a sandbox, other code hosts.
    and enqueue re-read the current verdict right before they write. Accepted: a person merging by hand in the moment
    after a retarget, before the check re-runs (GitHub attaches checks to a commit).
 2. **Retry before dismissal.** The check stays failing during Ship's smaller retry, with every approval intact. Only
-   after a final failure does Ship dismiss the still-uncovered review ids (its App must hold the repo's dismissal
+   after a final failure are the still-uncovered review ids dismissed, through the module's action (its App must hold the repo's dismissal
    grant), confirm GitHub's resulting state, and request whoever GitHub's count and code-owner rules still require.
 3. **Merge queue.** Extend the existing GitHub event source with review dismissals, base changes and `merge_group`.
    Map a group's commit to its member PR heads (proved in the sandbox with two queued PRs and a queue rebuild), then
    report on that exact group commit.
-4. **Observe is passive.** The observe context posts `neutral`, and Ship neither repairs nor dismisses anything on
+4. **Observe is passive.** The observe context posts `neutral`, and nothing (Ship or the module) repairs or dismisses anything on
    it. The module keeps the approval baseline itself, so tuning still works when GitHub auto-dismisses stale approvals.
    In enforce mode the failure text distinguishes a judge outage, a missing approval and a substantive change.
 5. **Judge what was reviewed.** Record each approval's commit and base, and use each reviewer's latest opinionated
