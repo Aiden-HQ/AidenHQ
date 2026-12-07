@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AgentId, AttemptId, SandboxId, type TaskId } from "../../src/kinds/index.ts";
 import { codeHostFor, localCodeHost, sandboxCaller, sandboxRoutes, stallJudge, WINDOW_MS, type AgentInbox } from "../../src/sandbox/index.ts";
-import { comment, enqueue, resumeWait } from "../../src/work/index.ts";
+import { comment, enqueue, resumeWait, startChat } from "../../src/work/index.ts";
 import type { Actor } from "../../src/kinds/index.ts";
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
@@ -390,6 +390,11 @@ test("the judge: no edit, commit or run for 35 minutes stops a run; waiting on C
   login.add([step(30, `Running /bin/bash -lc "cd app && bun test src"`), step(40, `Running /usr/bin/zsh -lc 'cat README.md'`)]);
   expect(login.check(t(60))).toBeUndefined();
   expect(login.check(t(66))).toContain("no progress");
+  // A long command is clipped by the harness, closing quote and all: it is still a run.
+  const clipped = stallJudge({ start: t(0) });
+  const label = `Running /bin/bash -lc "bun test ${"src/a/very/long/path/".repeat(8)}`.slice(0, 119);
+  clipped.add([step(30, `${label}…`)]);
+  expect(clipped.check(t(60))).toBeUndefined();
   // Steps fed again (the whole recent list each time) are counted once.
   const again = stallJudge({ start: t(0) });
   again.add([step(1, "Running cat a")]);
@@ -423,3 +428,21 @@ test("more than a batch of comments read in a run never keeps the next one from 
   expect(await inbox.read(await b.caller(), first)).toBe(20);
   expect((await inbox.next(await b.caller()))?.map((c) => c.id)).toEqual(ids.slice(20));
 }, 40_000);
+
+test("a continuation turn on the same thread is not handed the comments an earlier turn of the run read", async () => {
+  const { l } = await codexWorld();
+  const aiden = await l.agent("aiden");
+  const made = await l.tx((x) => startChat(x, aiden, l.owner, "what changed today?"));
+  if ("code" in made) throw new Error(made.why);
+  const b1 = await box(l, made.task);
+  const said = await l.tx((x) => comment(x, made.task, { body: "and yesterday?", by: l.owner }));
+  expect(await inboxOf(l).read(await b1.caller(), [said])).toBe(1);
+  // The turn promised an answer, so the run goes on in a second box on the same item.
+  const item = String((await l.q("select item from core.pending where task_id = $1", [made.task]))[0]?.item);
+  await l.q("insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, state, spec) values ($1, $2, 'session', $3, 'x', $4, $5, 'running', '{\"mode\":\"agent\"}')", [l.ws, "sbx_0123456789abcdef01234567", item, aiden, made.task]);
+  const second = await l.core.store.tx((tx) => sandboxCaller(tx, { id: SandboxId.parse("sbx_0123456789abcdef01234567"), gen: 1 }));
+  if (!second?.ref) throw new Error("no live attempt");
+  expect(await inboxOf(l).next({ ...second, ref: second.ref })).toEqual([]);
+  // The earlier box's own next is unchanged by it.
+  expect(await inboxOf(l).next(await b1.caller())).toEqual([]);
+}, 30_000);

@@ -65,7 +65,11 @@ function segments(text: string): string[] {
   return out.map((s) => s.trim()).filter(Boolean);
 }
 
-const unquote = (s: string) => s.replace(/^(['"])([\s\S]*)\1$/, "$2");
+// A step's words are clipped, so the closing quote may be gone: the program still starts after the opening one.
+const unquote = (s: string) => {
+  const m = /^(['"])([\s\S]*)$/.exec(s);
+  return m?.[2] === undefined ? s : m[2].endsWith(m[1] ?? "") ? m[2].slice(0, -1) : m[2];
+};
 const WORD = /^(\S+)\s*([\s\S]*)$/;
 
 /** What one segment executes first: the first word after assignments and the wrapper that launches it. */

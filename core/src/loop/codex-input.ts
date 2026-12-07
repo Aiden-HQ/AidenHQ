@@ -70,13 +70,18 @@ export function codexInbox(d: { store: Store; attests(connection: string): boole
   };
   // What the box's turn has read in a generation: a replacement box starts over, and is handed them again.
   const readIn = (box: { state: RunState } | undefined, gen: number) => (box?.state.read?.gen === gen ? box.state.read.ids : []);
+  // What the run's earlier turns read (a chat's continuation resumes their thread, which holds those words already).
+  const readBefore = async (tx: Tx, c: { ws: string; item: string; sandbox: string }) => {
+    const { rows } = await tx.query("select run_state from core.sandboxes where workspace_id = $1 and work_item = $2 and id <> $3 and spec->>'mode' = 'agent'", [c.ws, c.item, c.sandbox]);
+    return rows.flatMap((r) => RunState.parse(r.run_state ?? {}).read?.ids ?? []);
+  };
   return {
     async next(c) {
       return store.tx(async (tx): Promise<AgentInput[] | undefined> => {
         if (!c.item) return undefined;
         const held = await tx.query("select 1 from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3 and item = $4 and live_run = $5", [c.ws, c.ref.agent, c.ref.task, c.item, c.ref.attempt]);
         if (!held.rowCount) return undefined;
-        const said = new Set(readIn(await boxOf(tx, c.ws, c.sandbox), c.gen));
+        const said = new Set([...readIn(await boxOf(tx, c.ws, c.sandbox), c.gen), ...(await readBefore(tx, { ws: c.ws, item: c.item, sandbox: c.sandbox }))]);
         const found = (await owed(tx, c)).filter((o) => o.comment_id !== null && !said.has(o.comment_id)).slice(0, BATCH);
         if (!found.length) return [];
         const roles = new Map<string, "owner" | "member">(
