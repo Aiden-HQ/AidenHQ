@@ -274,18 +274,21 @@ export function settleSummon(d: SettleDeps) {
       if (answer === "excluded") return settle(d, ctx, ws, id, { release: "excluded" });
       if (answer === "timeout") return settle(d, ctx, ws, id, { release: "no answer" });
       // Claims of one message share the reaction's key: while another settle run is sending it, wait for its result.
-      let reacted: { ok: boolean; result: string | null; inFlight?: boolean } = { ok: false, result: null, inFlight: true };
+      let reacted: { ok: boolean; result: string | null; inFlight?: boolean; failed?: boolean } = { ok: false, result: null, inFlight: true };
       for (let k = 0; reacted.inFlight; k++) {
         reacted = await ctx.step(`react:${k}`, async () => {
           const target = reactTarget(c.connection, react);
           const r = await d.systemWrite(ws, { connection: target.connection, tool: target.tool, args: { account: c.account, conversation: c.conversation, message: c.message, emoji: "eyes" }, run: "summon", name: `summon-react:${c.connection}:${c.account}:${c.message}` });
           if (r.kind === "refused" && r.code === "in_flight" && c.opened_at.getTime() + REACT_WAIT_MS > d.now().getTime()) return { ok: false, result: null, inFlight: true };
-          return { ok: r.kind === "ok", result: r.kind === "ok" ? null : r.kind === "refused" ? `${r.code}: ${r.why}` : r.kind === "failed" ? r.error : "unknown" };
+          return { ok: r.kind === "ok", result: r.kind === "ok" ? null : r.kind === "refused" ? `${r.code}: ${r.why}` : r.kind === "failed" ? r.error : "unknown", ...(r.kind === "failed" ? { failed: true } : {}) };
         });
         if (reacted.inFlight) await ctx.sleepUntil(`react:${k}`, new Date(Date.now() + 1000));
       }
-      if (!reacted.ok) return settle(d, ctx, ws, id, { release: `the reaction was not delivered (${reacted.result ?? "unknown"})` });
-      return settle(d, ctx, ws, id, { file: true });
+      // The vendor definitively refusing the acknowledgement (a sign-in without the scope to react) is no reason to drop a
+      // summons it let the kernel read: it is filed, unreacted. A reaction that was never sent or whose outcome is unknown
+      // (not connected, a plan that failed, no answer) still sends the lines back to triage.
+      if (!reacted.ok && !reacted.failed) return settle(d, ctx, ws, id, { release: `the reaction was not delivered (${reacted.result ?? "unknown"})` });
+      return settle(d, ctx, ws, id, { file: true, reacted: reacted.ok });
     },
   });
 }

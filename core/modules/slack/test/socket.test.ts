@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { netPolicy } from "../../../src/modhost/index.ts";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 import { until } from "../../../test/until.ts";
+import { CLAIM } from "../src/socket.ts";
 import envelopes from "./tapes/envelopes.json" with { type: "json" };
 
 // Slack's Socket Mode through the real module host, the kernel's lease and push, and the real worker, against a fake Slack:
@@ -191,4 +192,17 @@ test("a message to the bot that names an agent is reacted to by the bot, in a co
   await until("the bot reacts", async () => api.reactions.length === 1, 20_000);
   expect(api.reactions[0]).toEqual({ auth: "Bearer xoxb-bot-token", body: { channel: "D5", timestamp: "1701000800.000100", name: "eyes" } });
   await until("the summons is filed", async () => (await x.q("select state from core.summon_claims"))[0]?.state === "filed", 20_000);
+});
+
+test("only one sign-in holds the app's socket: a second claims nothing until the holder's beat is old, and deliveries bind to the holder", async () => {
+  const { h: x } = await world();
+  const q = (sql: string, params: unknown[] = []) => x.db.owner.pool.query(sql, params);
+  // The listen of the first account holds the claim; a second account of the same workspace gets none.
+  expect((await q("select account from mod_slack.socket_holder")).rows).toEqual([{ account: ACCOUNT }]);
+  expect((await q(CLAIM, [TEAM, "second"])).rowCount).toBe(0);
+  expect((await q(CLAIM, [TEAM, ACCOUNT])).rowCount).toBe(1);
+  // A holder that stopped beating is replaced, and the old one no longer holds.
+  await q("update mod_slack.socket_holder set beat_at = now() - interval '5 minutes'");
+  expect((await q(CLAIM, [TEAM, "second"])).rowCount).toBe(1);
+  expect((await q(CLAIM, [TEAM, ACCOUNT])).rowCount).toBe(0);
 });

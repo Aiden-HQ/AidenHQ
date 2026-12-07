@@ -82,9 +82,12 @@ export function netPolicy(o: { allow?: string[]; lookup?(host: string): Promise<
       const port = Number(url.port || (url.protocol === "https:" || url.protocol === "wss:" ? 443 : 80));
       const literal = url.hostname.replace(/^\[|\]$/g, "");
       let closed = false;
+      let beat: ReturnType<typeof setInterval> | undefined;
       const end = (why: string) => {
         if (closed) return;
         closed = true;
+        // Every terminal path stops the heartbeat, a refused upgrade (which `ws` never reports as a close) included.
+        clearInterval(beat);
         r.onClose(why);
       };
       // An address literal never goes through `lookup`, so it is checked here.
@@ -100,7 +103,7 @@ export function netPolicy(o: { allow?: string[]; lookup?(host: string): Promise<
         return { send: () => Promise.reject(new Error("the socket is not open")), close: () => undefined };
       }
       let heard = true;
-      const beat = setInterval(() => {
+      beat = setInterval(() => {
         if (sock.readyState !== WebSocket.OPEN) return;
         if (!heard) return sock.terminate();
         heard = false;
@@ -119,7 +122,7 @@ export function netPolicy(o: { allow?: string[]; lookup?(host: string): Promise<
         end(`the server answered ${res.statusCode ?? 0} to the upgrade`);
         res.destroy();
       });
-      sock.on("close", (code, reason) => (clearInterval(beat), end(`closed with code ${code}${reason.length ? `: ${reason.toString("utf8")}` : ""}`)));
+      sock.on("close", (code, reason) => end(`closed with code ${code}${reason.length ? `: ${reason.toString("utf8")}` : ""}`));
       return {
         send: (text) => new Promise<void>((ok, fail) => sock.send(text, (err) => (err ? fail(err) : ok()))),
         close: () => sock.close(1000),

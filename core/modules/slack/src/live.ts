@@ -8,6 +8,8 @@ export type Host = { http: Pick<HostApi["http"], "fetch">; db: Pick<HostApi["db"
 const API = "https://slack.com/api/";
 const BOT_VAULT_NAME = "slack_live_bot_token";
 const HOME_TTL_MS = 10 * 60_000;
+// How long a Socket Mode holder stays the holder without a beat (its listen renews it every half minute).
+export const HOLD_SECONDS = 90;
 const NO_BOT = /^(invalid_auth|not_authed|account_inactive|token_revoked|token_expired|no_permission)$/;
 
 const parse = (body: string): Obj => {
@@ -105,7 +107,9 @@ async function pairedOwner(ctx: Host): Promise<Paired> {
 export const pushFor = (ctx: Host): Push => ({
   home: () => bot(ctx),
   async account(team) {
-    return str((await ctx.db.query("select account from mod_slack.teams where team = $1 order by learned_at desc limit 1", [team])).rows[0]?.account);
+    // The sign-in holding the Socket Mode connection takes its own deliveries; else the newest account of the team.
+    const held = str((await ctx.db.query(`select account from mod_slack.socket_holder where team = $1 and beat_at > now() - interval '${HOLD_SECONDS} seconds'`, [team])).rows[0]?.account);
+    return held ?? str((await ctx.db.query("select account from mod_slack.teams where team = $1 order by learned_at desc limit 1", [team])).rows[0]?.account);
   },
   owner: () => pairedOwner(ctx),
   async read(name, params) {

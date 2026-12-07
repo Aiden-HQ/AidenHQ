@@ -66,7 +66,8 @@ test("the owner's command DM is read from storage without calling Slack, and a p
 test("a team maps to the account that signed in to it", async () => {
   const h = host();
   expect(await pushFor(h.ctx).account("T1")).toBeUndefined();
-  expect(h.sql[0]?.params).toEqual(["T1"]);
+  // The Socket Mode holder is asked first, then the newest account of the team.
+  expect(h.sql.map((q) => q.params)).toEqual([["T1"], ["T1"]]);
 });
 
 test("live events default to Socket Mode, which needs no public address; the Events API is the other choice", async () => {

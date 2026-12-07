@@ -16,10 +16,16 @@ const CONN = "attesting";
 const SIG = "Sent by {agent} from [AidenHQ](https://aidenhq.ai)";
 type Answer = "ok" | "excluded" | "throw";
 
-async function setup(o: { answer?: (n: number) => Answer | Promise<Answer>; reaction?: boolean } = {}) {
+async function setup(o: { answer?: (n: number) => Answer | Promise<Answer>; reaction?: boolean; reactOutcome?: "failed" | "unknown" } = {}) {
   const reacts: unknown[] = [];
   const reactTools: string[] = [];
-  const executor: Executor = { execute: async (c) => (reacts.push(c.args), reactTools.push(`${c.connection}.${c.tool}`), { outcome: "delivered", result: { ok: true } }) };
+  const executor: Executor = {
+    execute: async (c) => {
+      reacts.push(c.args);
+      reactTools.push(`${c.connection}.${c.tool}`);
+      return o.reactOutcome === "failed" ? { outcome: "failed", error: "missing_scope" } : o.reactOutcome === "unknown" ? { outcome: "unknown", why: "no answer" } : { outcome: "delivered", result: { ok: true } };
+    },
+  };
   const checks: unknown[] = [];
   const base = fakeVendor({ cursor: "time", overlapMs: 0, pageSize: 10, now: () => new Date() });
   const calls: SourceCalls = {
@@ -483,4 +489,22 @@ test("the reaction is the entry point's own when the source names one", () =>
     await pass(s.w);
     await claimIs(s, "filed", 2);
     expect(s.reactTools.sort()).toEqual([`${CONN}.react`, "other.react_bot"]);
+  }));
+
+// The vendor refusing the acknowledgement for good (a sign-in without the scope to react) does not drop a summons the kernel
+// could read: it is filed, unreacted. A reaction whose outcome is unknown sends the lines back to triage.
+test("a reaction the vendor refuses for good still files the summons, with no reaction recorded", () =>
+  run({ reactOutcome: "failed" }, async (s) => {
+    await s.post({ id: "f1", text: "cc Ada take this", owner: true });
+    await pass(s.w);
+    await claimIs(s, "filed");
+    expect((await s.w.q("select reacted_at, react_result from core.summon_claims"))[0]).toEqual({ reacted_at: null, react_result: null });
+  }));
+
+test("a reaction of unknown outcome releases the summons to triage", () =>
+  run({ reactOutcome: "unknown" }, async (s) => {
+    await s.post({ id: "u1", text: "cc Ada take this", owner: true });
+    await pass(s.w);
+    await claimIs(s, "released");
+    expect((await s.dispositions()).some((d) => d.why.includes("the reaction was not delivered"))).toBe(true);
   }));
