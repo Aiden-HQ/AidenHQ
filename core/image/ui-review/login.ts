@@ -66,7 +66,9 @@ async function typeInto(field: Locator, value: string, own: string) {
     // Focus is what Playwright's typing followed: it must land on this document's field, not a frame that took it in the handler.
     f.focus();
     set.call(f, text);
+    // The same two events Playwright's fill sends: a form that reads the value on change must still see it.
     f.dispatchEvent(new Event("input", { bubbles: true }));
+    f.dispatchEvent(new Event("change", { bubbles: true }));
     // The value went only into this field (the frame's copy stays empty), and the page's handler did not move focus off it.
     return f.value === text && document.activeElement === f ? "" : "the sign-in field lost focus while the login was typed";
   }, [own, value] as const);

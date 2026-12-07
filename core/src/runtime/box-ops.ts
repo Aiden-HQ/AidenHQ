@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { AttemptRef, SandboxId } from "../kinds/index.ts";
 import type { ModuleHost, Vault } from "../modhost/index.ts";
 import { authorize, type LimitsOf } from "../policy/index.ts";
-import { hiddenMatcher, spellings } from "../text/index.ts";
+import { hiddenMatcher, reassembles, spellings } from "../text/index.ts";
 import type { JobPort } from "../sandbox/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { attach } from "../work/index.ts";
@@ -233,12 +233,13 @@ export function bindBoxOps(host: ModuleHost, vault: Vault, store: Store, limits:
     };
     const state = { cookies: parsed.state.cookies.filter((c) => ours(c.domain)), origins: parsed.state.origins.filter((o) => o.origin === origin.origin) };
     const answer = { state, login: { ...parsed.login, origin: origin.origin } };
-    // The site's storage as the page keeps it: each value, and the sequence of a site's localStorage values, its cookies' values,
-    // and those two joined. A value split across two entries reassembles in one of the sequences, so the session is refused whole.
+    // The site's storage as the page keeps it: each value, the sequence of a site's localStorage values, its cookies' values, and
+    // those two joined; and whether several values in order spell the login out (a decoy entry between the halves does not hide it).
+    // A value split across entries reassembles in one of these, so the session is refused whole.
     const local = state.origins.flatMap((o) => o.localStorage.flatMap((x) => (isMap(x) && typeof x.value === "string" ? [x.value] : [])));
     const cookies = state.cookies.map((c) => c.value);
     const sequences = [local.join(""), cookies.join(""), [...local, ...cookies].join("")];
-    if ([...cookies, ...local, ...sequences].some(keeps) || keeps(JSON.stringify(answer))) return no(403, "the app keeps the login itself in the signed-in session: it is never handed to a box");
+    if ([...cookies, ...local, ...sequences].some(keeps) || reassembles(local, hidden, user) || reassembles(cookies, hidden, user) || reassembles([...local, ...cookies], hidden, user) || keeps(JSON.stringify(answer))) return no(403, "the app keeps the login itself in the signed-in session: it is never handed to a box");
     return { status: 200, body: answer };
   }
 }

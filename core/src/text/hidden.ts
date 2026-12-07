@@ -34,3 +34,30 @@ export function hiddenMatcher(hidden: readonly string[], user = ""): (text: stri
   const keeps = (piece: string) => unwrap(piece).some((x) => exact.has(x) || forms.some((f) => x.includes(f)));
   return (text) => [text, ...new URLSearchParams(text).values()].some(keeps);
 }
+
+/**
+ * Whether the values, kept in order, spell out one of `hidden` piece by piece: each value may give any contiguous piece and values
+ * may be skipped, so a decoy entry between the halves does not hide it. Bounded by `budget` characters read; a sequence the reader
+ * cannot afford answers `true`, so the caller refuses rather than lets an unread one through.
+ */
+export function reassembles(values: readonly string[], hidden: readonly string[], user = "", budget = 2_000_000): boolean {
+  const spent = { left: budget };
+  return [...new Set(hidden.flatMap((v) => spellings(v, user)))].some((f) => spelledBy(f, values, spent) || spent.left <= 0);
+}
+
+function spelledBy(f: string, values: readonly string[], spent: { left: number }): boolean {
+  let reach = [0];
+  for (const v of values) {
+    spent.left -= v.length;
+    if (spent.left <= 0) return true;
+    const next = [...reach];
+    for (const p of reach) for (let a = v.indexOf(f[p]!); a >= 0; a = v.indexOf(f[p]!, a + 1)) {
+      let k = 1;
+      while (p + k < f.length && a + k < v.length && f[p + k] === v[a + k]) k++;
+      if (p + k === f.length) return true;
+      if (!next.includes(p + k)) next.push(p + k);
+    }
+    reach = next;
+  }
+  return reach.includes(f.length);
+}

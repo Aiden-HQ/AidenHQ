@@ -269,6 +269,8 @@ test("a pass's session signs in through the kernel, which hands its box only the
       { origins: [{ origin: "https://acme.example.com", localStorage: [{ name: "a", value: PASSWORD.slice(0, 4) }, { name: "b", value: PASSWORD.slice(4) }] }] },
       { cookies: [{ name: "p1", value: PASSWORD.slice(0, 5), domain: "acme.example.com", path: "/" }, { name: "p2", value: PASSWORD.slice(5), domain: "acme.example.com", path: "/" }] },
       { origins: [{ origin: "https://acme.example.com", localStorage: [{ name: "half", value: PASSWORD.slice(0, 6) }] }], cookies: [{ name: "rest", value: PASSWORD.slice(6), domain: "acme.example.com", path: "/" }] },
+      // A decoy entry between the halves still spells the password across the sequence.
+      { origins: [{ origin: "https://acme.example.com", localStorage: [{ name: "a", value: PASSWORD.slice(0, 3) }, { name: "decoy", value: "x" }, { name: "b", value: PASSWORD.slice(3, 7) }, { name: "c", value: PASSWORD.slice(7) }] }] },
     ]) {
       reply = () => ({ output: signedInState(leak) });
       const r = await ask(pass, "acme");
