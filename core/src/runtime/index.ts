@@ -620,7 +620,7 @@ export async function startCore(
     if (host) bindSourceHostFns(host, { ...sd, ws: runSources.ws, holder: listeners.holder, reader });
     if (http) mountWebhooks(http, { ...sd, ws: runSources.ws, vault: runSources.vault });
   }
-  const board = http && deps.board ? await startBoard(http, { store, identity, settings, view, writes, billing, work, ports, secret: deps.secret, ...(host ? { modules: host } : {}), ...(gate ? { appSessions: { mint: (ws, user, app, role) => gate.appSession(ws, user, app, role) } } : {}), ...(sd ? { sources: { resync: (ws, source, account, scope) => resync(sd, ws, source, account, scope) } } : {}) }, deps.board) : undefined;
+  const board = http && deps.board ? await startBoard(http, { store, identity, settings, view, writes, billing, work, ports, secret: deps.secret, ...(host ? { modules: host } : {}), ...(deps.modules ? { vault: deps.modules.vault } : {}), ...(notices ? { notices } : {}), ...(gate ? { appSessions: { mint: (ws, user, app, role) => gate.appSession(ws, user, app, role) } } : {}), ...(sd ? { sources: { resync: (ws, source, account, scope) => resync(sd, ws, source, account, scope) } } : {}) }, deps.board) : undefined;
   if (http && sb && git && reconciler) {
     const routes = sandboxRoutes(store, {
       launcherKey: sb.launcher.key,
