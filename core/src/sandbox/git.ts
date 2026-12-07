@@ -22,6 +22,8 @@ export type GitCache = {
   has(repo: string, ref: string): Promise<boolean>;
   // The commit a ref names, or undefined.
   resolve(repo: string, ref: string): Promise<string | undefined>;
+  // The tree a commit holds, or undefined.
+  treeOf(repo: string, sha: string): Promise<string | undefined>;
   // Whether a commit is on one of the repo's own branches: a commit fetched only by its sha (a fork's PR head) is not.
   reachable(repo: string, sha: string): Promise<boolean>;
   readFile(repo: string, sha: string, path: string): Promise<Buffer | undefined>;
@@ -78,7 +80,7 @@ export type GitCache = {
   commitEdits(repo: string, base: string, edits: Record<string, string | null>, message: string, who: { name: string; email: string }): Promise<string>;
   // `notAfter`: a push still queued then is not started (rejected, nothing sent). `gate`: run inside the repo's queue just
   // before git; a reason refuses the push with nothing sent.
-  push(repo: string, sha: string, branch: string, token: string, expected: string | null, notAfter: number, gate?: () => Promise<string | undefined>): Promise<"pushed" | { refused: string } | { rejected: string } | { lost: string }>;
+  push(repo: string, sha: string, branch: string, token: string, expected: string | null, notAfter: number, gate?: () => Promise<string | undefined>): Promise<"pushed" | { refused: string } | { rejected: string; signatures?: true } | { lost: string }>;
   // A conflict repair's merge of `head` and `base` with a check's kept files over it (repair.ts), both fetched first, and only
   // while `base` is still on the history of the branch `baseRef`: a base force-pushed away is never merged in.
   repairMerge(repo: string, baseRef: string, a: RepairAsk): Promise<RepairMerge>;
@@ -204,7 +206,7 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
       await ok(repo, ["init", "-q", "--bare"]);
       await prunePushRefs(repo);
       // Anonymous: the remote's own HEAD names the default branch, and no credential is sent.
-      const token = o.anonymous ? undefined : (await codeHost.token(repo, "read")).token;
+      const token = o.anonymous ? undefined : (await codeHost.as(repo, "read")).token;
       const defaultBranch = o.anonymous ? await anonymousHead(repo) : await codeHost.defaultBranch(repo);
       if (defaultBranch.startsWith("-") || (await git(repo, ["check-ref-format", `refs/heads/${defaultBranch}`])).code !== 0) throw new Error(`${repo}'s default branch has a name git refuses`);
       await ok(repo, ["fetch", "-q", "--prune", "--no-tags", "--", codeHost.remote(repo), "+refs/heads/*:refs/heads/*"], token);
@@ -220,6 +222,12 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
       const r = await git(repo, ["rev-parse", "--verify", "-q", `${ref}^{commit}`]);
       const sha = r.out.toString("utf8").trim();
       return r.code === 0 && SHA.test(sha) ? sha : undefined;
+    },
+    async treeOf(repo, sha) {
+      if (!SHA.test(sha)) return undefined;
+      const r = await git(repo, ["rev-parse", "--verify", "-q", `${sha}^{tree}`]);
+      const tree = r.out.toString("utf8").trim();
+      return r.code === 0 && SHA.test(tree) ? tree : undefined;
     },
     async reachable(repo, sha) {
       if (!SHA.test(sha)) return false;
@@ -350,7 +358,7 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
     },
     async prHead(repo, pr) {
       const want = repo.startsWith("local/") ? `refs/changes/${pr}/head` : `refs/pull/${pr}/head`;
-      const { token } = await codeHost.token(repo, "read");
+      const { token } = await codeHost.as(repo, "read");
       const out = await ok(repo, ["ls-remote", "--", codeHost.remote(repo), want], token);
       for (const line of out.split("\n")) {
         const [sha, name] = line.split("\t");
@@ -421,7 +429,7 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
       return { files: [...files], diff, cut };
     },
     async remoteTip(repo, branch) {
-      const { token } = await codeHost.token(repo, "read");
+      const { token } = await codeHost.as(repo, "read");
       const want = `refs/heads/${branch}`;
       const out = await ok(repo, ["ls-remote", "--", codeHost.remote(repo), want], token);
       // ls-remote matches by suffix: only the exact ref counts.
@@ -502,7 +510,8 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
           const [flag, refs, summary] = l.split("\t");
           return flag === "!" && refs?.endsWith(`:${ref}`) && /^\[(rejected|remote rejected)\]/.test(summary ?? "");
         });
-        if (refused) return { rejected: said.trim().slice(0, 300) };
+        // `signatures`: the remote's refusal names a signed-commits rule, read before the words are cut for display.
+        if (refused) return { rejected: said.trim().slice(0, 300), ...(/verified signatures|signed commits|required_signatures/i.test(said) ? { signatures: true as const } : {}) };
         return { lost: said.trim().slice(0, 300) || `git push exited ${r.code}` };
       }),
     async repairMerge(repo, baseRef, a) {

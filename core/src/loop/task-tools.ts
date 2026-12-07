@@ -17,6 +17,7 @@ import {
   fleetCatalog,
   fleetCosts,
   merge,
+  onePart,
   plan,
   PRIORITIES,
   recordEffect,
@@ -169,9 +170,6 @@ async function deliver(w: W, words: { id: string; author: Actor; body: string; o
   await comment(w, d.to, { body: `${words.body}\n\n_${d.note}_\n<!-- aidenhq-passed:${words.id} -->`, by: words.author, operator: words.operator });
   return undefined;
 }
-
-// One agent's part of one owner task at a time: two runs looking for it at once find, or make, the same one.
-const onePart = (w: W, parent: TaskId, agent: AgentId) => w.tx.query("select pg_advisory_xact_lock(hashtext('core.part:' || $1 || ':' || $2))", [parent, agent]);
 
 export const myChat = async (tx: Tx, ws: string, agent: AgentId): Promise<TaskId[]> => {
   const { rows } = await tx.query("select chat_task from core.agents where workspace_id = $1 and id = $2 and chat_task is not null", [ws, agent]);

@@ -873,6 +873,11 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       db.prepare("UPDATE jobs SET self_finished = ? WHERE id = ?").run(mark ? 1 : 0, id);
       bump(id);
     },
+    /** Whether this job's own `task_finish` closed its task `done` (outcomes.ts reads it before dropping a closed task's reply). */
+    selfFinishedOf(id: string): boolean {
+      const r = db.prepare("SELECT self_finished FROM jobs WHERE id = ?").get(id) as { self_finished: number | null } | undefined; // as: a one-column row of the query above (`self_finished`), or none
+      return r?.self_finished === 1;
+    },
     detach() {
       for (const [, w] of watchers) w.stop();
       watchers.clear();
