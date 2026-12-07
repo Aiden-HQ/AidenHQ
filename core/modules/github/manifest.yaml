@@ -650,13 +650,18 @@ prompts:
         - github.github_product_issue
         - github_report_link.github_issue_link
 # `github_wait`'s end: a pull request or issue the feed saw close or merge, or the default branch's move that brought a
-# commit, comments on the task waiting on it.
+# commit, comments on the task waiting on it; a settled deploy (the kernel's `deploy.settled`) wakes the tasks waiting for one.
 subscribes:
   github:
     handler: on_wait
     filter:
       kind: [pull_request.closed, issues.closed, codehost.pr_changed, push]
       resource: "*"
+  core:
+    handler: on_deploy
+    filter: { kind: [deploy.settled] }
+    # The live deploy is known only from this event: a module enabled after the release settled reads the retained one.
+    history: true
 # The fleet's own PR changes (merged, closed, retargeted), said at once (codehost.ts `announce`).
 events:
   kinds:
@@ -667,6 +672,30 @@ journeys:
     label: Pull request
     start: pull_request.opened
     end: pull_request.closed
+    reopen: [ pull_request.reopened ]
+    # A pull request's steps, from the feed's own events and the kernel's `check.started` / `check.finished` for code review's check. A step runs
+    # to the next step's first event; a step or wait left open lasts until the pull request ends. The feed names an event's pull request in its id
+    # (`<repo>#<n>:…`) except for reviews, checks and merge groups, which carry it in their data (`subjects` says where).
+    phases:
+      - { name: open, label: Open, from: [ pull_request.opened, pull_request.reopened, pull_request.ready_for_review ] }
+      - { name: pushed, label: New push, from: [ pull_request.synchronize ] }
+      - { name: ai_review, label: AI review, from: [ check.started ], where: { run: code-review }, by: sandbox, until: [ check.finished ] }
+      - { name: reviewed, label: Reviewed, from: [ pull_request_review.submitted ] }
+      - { name: merge_queue, label: Merge queue, from: [ merge_group.checks_requested ], by: data.head, until: [ merge_group.closed ] }
+    waits:
+      - { reason: checks, label: Waiting on the first check result, from: [ pull_request.opened, pull_request.synchronize ], to: [ check_run.completed, status ], end_where: { data.state: "!pending" } }
+      - { reason: review, label: Waiting on a review, from: [ pull_request.opened, pull_request.reopened, pull_request.ready_for_review ], to: [ pull_request_review.submitted ], where: { data.draft: "false" } }
+      - { reason: ai_review, label: Waiting on the AI review, from: [ check.started ], to: [ check.finished ], where: { run: code-review }, by: sandbox }
+      - { reason: merge_queue, label: In the merge queue, from: [ merge_group.checks_requested ], to: [ merge_group.closed ], by: data.head }
+    subjects:
+      pull_request_review.submitted: "{resource}#{data.number}"
+      check_run.completed: "{resource}#{data.prs[]}"
+      status: "{resource}#{data.prs[]}"
+      merge_group.checks_requested: "{resource}#{data.prs[].number}"
+      merge_group.closed: { from: merge_group.checks_requested, by: data.head }
+      check.started: "{repo}#{spec.pr}"
+      check.finished: { from: check.started, by: sandbox }
+    author_kind: data.author_kind
 # Who owns a branch's open PRs (`codehost:facts`), which the kernel's push gate reads.
 provides: [publish_facts, security_prs]
 sources:
@@ -705,6 +734,8 @@ settings:
     # The App Auditor step audits only this org's repos.
     read_by:
       - security
+      # Code review reviews a repo of this org with its default settings unless the code_review setting lists the repo.
+      - code-review
     writers:
       - owner
   github_orgs:

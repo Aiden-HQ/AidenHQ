@@ -12,7 +12,7 @@ afterEach(async () => {
 });
 
 const Made = z.object({ identifier: z.string(), task: z.string(), comment: z.string() });
-const Row = z.object({ task: z.object({ id: z.string() }), open: z.boolean(), settled: z.boolean(), current: z.boolean() });
+const Row = z.object({ task: z.object({ id: z.string() }), open: z.boolean(), settled: z.boolean(), current: z.boolean(), link: z.string().nullable() });
 const Listed = z.object({ current: z.string().nullable(), currentRow: Row.nullable(), earlier: z.array(Row) });
 const chats = async (x: BoardWorld, key: string) => Listed.parse((await x.call("GET", "/api/agents/:key/chats", { params: { key } })).body);
 const newChat = async (x: BoardWorld, agent: string, text: string) => TaskId.parse(Made.parse((await x.call("POST", "/api/chats", { input: { agent, text } })).body).task);
@@ -46,6 +46,19 @@ test("an agent's chats are separate tasks, listed beside its channel chat", asyn
   expect((await x.call("POST", "/api/chats", { input: { agent: "helper", text: "hello?" } })).body).toMatchObject({ code: "unknown_agent" });
 });
 
+test("a chat made for a Slack thread lists with a link back to the thread", async () => {
+  const x = (w = await boardWorld());
+  const agent = await x.agent("helper");
+  const chat = await newChat(x, "helper", "Plan the offsite");
+  await x.q("update core.tasks set conversation = $2, conversation_channel = 'C0TEAM', conversation_thread = '1712345678.123456', conversation_url = $3 where id = $1", [chat, "slack|acct|C0TEAM|1712345678.123456", "https://example.slack.com/archives/C0TEAM/p1712345678123456"]);
+  const listed = await chats(x, "helper");
+  expect(listed.earlier.find((r) => r.task.id === chat)?.link).toBe("https://example.slack.com/archives/C0TEAM/p1712345678123456");
+  // A Board chat has no source conversation, so no link.
+  expect(listed.earlier.find((r) => r.task.id === chat)?.current).toBe(false);
+  expect((await chats(x, "helper")).earlier.filter((r) => r.link !== null)).toHaveLength(1);
+  expect(agent).toBeTruthy();
+});
+
 test("chats are listed a page at a time, and a reassigned chat follows its agent", async () => {
   const x = (w = await boardWorld());
   await x.agent("helper");
@@ -67,6 +80,21 @@ test("chats are listed a page at a time, and a reassigned chat follows its agent
   expect((await x.q("select chat_task from core.agents where key = 'helper'"))[0]?.chat_task).toBeNull();
   await x.call("POST", "/api/tasks/:id/assign", { params: { id: made[0]! }, input: { to: "me" } });
   expect((await x.q("select chat_agent from core.tasks where id = $1", [made[0]]))[0]?.chat_agent).toBe(other);
+});
+
+test("a thread chat does not move to an agent that already has that thread's chat", async () => {
+  const x = (w = await boardWorld());
+  const helper = await x.agent("helper");
+  const other = await x.agent("other");
+  const a = await newChat(x, "helper", "one");
+  const b = await newChat(x, "other", "two");
+  const thread = (id: string, key: string) =>
+    x.q("update core.tasks set chat_agent = $2, conversation = $4, conversation_channel = 'C0TEAM', conversation_thread = $3 where id = $1", [id, key, "1712345678.123456", "slack|acct|C0TEAM|1712345678.123456"]);
+  await thread(a, helper);
+  await thread(b, other);
+  // The unique index keeps one chat per conversation per agent: the move is refused, and neither chat changed.
+  expect((await x.call("POST", "/api/tasks/:id/assign", { params: { id: a }, input: { to: other } })).body).toMatchObject({ code: "chat_taken" });
+  expect((await x.q("select id, chat_agent from core.tasks where id = any($1::uuid[]) order by id", [[a, b]])).map((r) => r.chat_agent).sort()).toEqual([helper, other].sort());
 });
 
 test("starting a chat is once per request, and an open chat is no idle work", async () => {

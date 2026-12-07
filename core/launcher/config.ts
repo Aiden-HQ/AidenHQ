@@ -35,6 +35,8 @@ const Env = z.object({
   LAUNCHER_CI_RUNNER_IMAGE: z.string().regex(/@sha256:[0-9a-f]{64}$/, "an image pinned by digest").optional(),
   // The file the updater writes once the CI network's firewall rule is loaded this boot: no runner starts without it.
   LAUNCHER_CI_FIREWALL: z.string().refine(isAbsolute, "an absolute path").optional(),
+  // Folders (absolute, comma-separated) the host's package scan leaves out besides its fixed list: the install's own.
+  LAUNCHER_HOST_SKIP: z.string().default("").transform((v) => v.split(",").filter(Boolean)).pipe(z.array(z.string().refine(isAbsolute, "an absolute path"))),
 });
 
 const addr = (v: string) => {
@@ -62,6 +64,7 @@ export function loadConfig(env: Record<string, string | undefined>) {
     claudeRun: e.LAUNCHER_CLAUDE_RUN,
     ciRunnerImage: e.LAUNCHER_CI_RUNNER_IMAGE,
     ciFirewall: e.LAUNCHER_CI_FIREWALL,
+    hostSkip: e.LAUNCHER_HOST_SKIP,
     apps: { members: parseMembers(e.LAUNCHER_APP_MEMBERS), pool: parsePool(e.LAUNCHER_APP_POOL) },
     network: { name: e.LAUNCHER_NETWORK, bridge: e.LAUNCHER_NET_BRIDGE, subnet: e.LAUNCHER_NET_SUBNET, gateway: e.LAUNCHER_NET_GATEWAY },
   };

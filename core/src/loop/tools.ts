@@ -176,7 +176,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       // The choices ride on the question as the Board's form marker, kept to one line and unable to close the comment early.
       const form = p.questions ? `\n<!-- aidenhq-questions:${JSON.stringify(p.questions).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->` : "";
       const r = await a.ask(name, `${p.question}${form}`);
-      return ok(r === "expired" ? "No answer came before the question expired." : `The answer:\n${fence(r.reply, "answer")}`);
+      return ok(r === "expired" ? "No answer came before the question expired." : `The answer${r.operator ? ", posted for the owner by their operator" : ""}:\n${fence(r.reply, "answer")}`);
     },
   }),
   task_list: coreTool({
@@ -323,7 +323,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   }),
   task_close: coreTool({
     access: "write", fenced: false, outcome: true,
-    text: "Close a task as done or cancelled, with an optional note: one call, the note in it. `task` closes that numbered task (only when closing it is the job); leave `task` out to close the task you are working on, which closes when your run ends. In a standing chat, your reply ends the turn instead.",
+    text: "Close a task as done or cancelled, with an optional note: one call, the note in it (on the task you are working on, the note is posted when your run ends without a reply; a reply is the record otherwise). `task` closes that numbered task (only when closing it is the job); leave `task` out to close the task you are working on, which closes when your run ends. In a standing chat, your reply ends the turn instead.",
     schema: z.object({ task: Num.optional(), status: z.enum(["done", "cancelled"]), note: z.string().max(4_000).optional() }),
     run: async ({ e, a, store, ws, name }, p) => {
       const t = p.task === undefined ? undefined : await store.tx((tx) => taskByNumber(tx, ws, p.task ?? 0));
@@ -348,13 +348,13 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
     // A UTC instant with an offset, to the minute or finer, as the facts line shows them (2026-11-28T05:00Z).
     schema: z.object({ at: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/).refine((s) => !Number.isNaN(Date.parse(s)), "not a real instant"), note: z.string().min(1).max(1_000) }),
     run: async ({ a, name }, p) => {
-      await a.wake(name, { due: new Date(p.at), note: p.note });
-      return ok(`reminder set for ${new Date(p.at).toISOString()}: you run again on this task then, with the note`);
+      const at = new Date(p.at).toISOString();
+      return ok((await a.wake(name, { due: new Date(p.at), note: p.note })) ? `reminder set for ${at}: you run again on this task then, with the note` : `a reminder is already armed in that minute: you run again on this task then (its first note stands)`);
     },
   }),
   memory_note: coreTool({
     access: "write", fenced: false,
-    text: "Remember one fact or lesson as a plain statement (at most 500 characters), with its source (a task id or an https link).",
+    text: "Remember one fact or lesson as a plain statement (at most 500 characters), with its source (a task id or an https link). A note about how a tool or person behaves has as its source the run or tool result that showed it.",
     schema: z.object({ fact: z.string().min(1), src: z.string().min(1) }),
     run: async ({ e, a, ws, name, read }, p) => {
       const day = new Intl.DateTimeFormat("en-CA", { timeZone: e.facts().timezone }).format(e.now());

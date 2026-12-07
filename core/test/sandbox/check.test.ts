@@ -159,7 +159,9 @@ test("a check sees only its snapshot and judge", async () => {
   expect(view.state).toBe("exited");
   expect(view.receipt).toMatchObject({ check: id, repo: "local/demo", head, run: "tests", hash: "recipe-hash", verdict: "pass", ran: true });
   expect(checks.verify(view.receipt, { repo: "local/demo", head, run: "tests", hash: "recipe-hash" })).toEqual({ ok: true });
-  expect((await x.events("check.finished")).map((e) => e.body)).toEqual([expect.objectContaining({ sandbox: id, verdict: "pass" })]);
+  // Flow places a check by its start, which says who ran what on which commit; the finish (a module's subscription) stays the sandbox and its verdict.
+  expect((await x.events("check.started")).map((e) => e.body)).toEqual([{ sandbox: id, module: expect.any(String), run: "tests", repo: "local/demo", sha: head, spec: {} }]);
+  expect((await x.events("check.finished")).map((e) => e.body)).toEqual([{ sandbox: id, gen: expect.anything(), verdict: "pass" }]);
 }, 300_000);
 
 test("a check gets its spec and the trees it names (a branch read from the code host as the check is laid), and a model check's token opens only the model routes", async () => {
@@ -268,6 +270,19 @@ test("the check box writes the SBOM batch the security scan reads", async () => 
   const doc = z.object({ source: z.object({ name: z.string() }), artifacts: z.array(z.object({ name: z.string() })) }).parse(JSON.parse(await text(id, "sbom/001.json")));
   expect(doc.source.name).toBe("repo:local/demo");
   expect(doc.artifacts.map((a) => a.name)).toContain("left-pad");
+  // The host's own OS packages are the `host` target (legacy's): one line, with its SBOM (which names its target and lists the
+  // installed packages) or its error. A Linux host's scan must succeed.
+  const host = lines.filter((l) => l[0] === "host");
+  expect(host).toHaveLength(1);
+  const file = host[0]?.[1] ?? "-";
+  if (file === "-") {
+    expect((host[0]?.[2] ?? "").length).toBeGreaterThan(0);
+    expect(linux).toBe(false);
+  } else {
+    const hostDoc = z.object({ source: z.object({ name: z.string() }), artifacts: z.array(z.object({ name: z.string() })) }).parse(JSON.parse(await text(id, `sbom/${file}`)));
+    expect(hostDoc.source.name).toBe("host");
+    if (linux) expect(hostDoc.artifacts.map((a) => a.name)).toContain("dpkg");
+  }
   // Every image the launcher staged is a line: its own image at least, scanned or with its error.
   const images = lines.filter((l) => l[0]?.startsWith("image:"));
   expect(images.map((l) => l[0])).toContain(`image:${IMAGE}`);

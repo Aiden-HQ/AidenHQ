@@ -92,6 +92,10 @@ export const socketCall = (path: string) => async (method: string, route: string
   return { status: res.status, body: (await res.json().catch(() => null)) as unknown };
 };
 
+/** The repository the product is built and deployed from: the compare links the update review reads and the `deploy.settled` event's `repo`. */
+export const PRODUCT_REPO = "Aiden-HQ/AidenHQ";
+export type Deployed = { release: string; product: string; previous: string | null; at: Date; repo: string };
+
 const HOUR_MS = 3_600_000;
 const POLL_MS = 60_000;
 
@@ -101,6 +105,8 @@ type UpdateLoopDeps = {
   owner: OwnerNotice;
   /** A stopped service, told to the fleet's operator (the `host.alert` event the monitoring module files a task from); answers whether a subscriber will file it. */
   host: { alert(id: string, text: string, core: boolean): Promise<boolean> };
+  /** A release that is running, settled and healthy, told to the fleet as the `deploy.settled` event (once per release: a repeat is a no-op). */
+  deployed(e: Deployed): Promise<void>;
   refusals: Refusals;
   autoUpdate(): boolean;
   timezone(): string;
@@ -115,7 +121,7 @@ type UpdateLoopDeps = {
 export function createUpdateLoop(d: UpdateLoopDeps) {
   const refused = new Set<string>();
   let lastCheck = Number.NEGATIVE_INFINITY;
-  const link = (running: string | null, kernel: string) => (running ? `https://github.com/Aiden-HQ/AidenHQ/compare/${running}...${kernel}` : `https://github.com/Aiden-HQ/AidenHQ/commit/${kernel}`);
+  const link = (running: string | null, kernel: string) => (running ? `https://github.com/${PRODUCT_REPO}/compare/${running}...${kernel}` : `https://github.com/${PRODUCT_REPO}/commit/${kernel}`);
   // A refusal the running release already superseded is not offered again: retrying it would only be refused as a downgrade.
   const current = (r: RefusedUpdate | undefined, s: UpdaterStatus) => (r && s.running && compareCore(r.release, s.running) <= 0 ? undefined : r);
 
@@ -161,6 +167,8 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
     async tick(): Promise<void> {
       let s = await d.client.state();
       await alerts(s);
+      // The same test `deployPort` calls healthy; a failed or still-starting update says nothing.
+      if (s.phase === "good" && s.settled && s.running && s.running_kernel) await d.deployed({ release: s.running, product: s.running_kernel, previous: s.previous, at: d.now(), repo: PRODUCT_REPO });
       const t = d.now().getTime();
       if (t - lastCheck >= HOUR_MS) {
         lastCheck = t;

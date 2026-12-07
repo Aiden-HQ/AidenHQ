@@ -1,6 +1,6 @@
 ---
 name: research-tools
-description: "Explains the Researcher's tools: reads (Glean, Jira, reference docs, notes, Google) and writes (Slack drafts, Primer publish, GitHub comment, issue, review and re-run, voice lessons). Use before any Researcher write tool, or when unsure which read tool fits."
+description: "Explains the Researcher's tools: reads (Glean, Jira, Google, meeting notes) and writes (Slack drafts, Primer publish, GitHub comment, issue, review and re-run). Use before any Researcher write tool, or when unsure which read tool fits."
 ---
 
 # Your tools
@@ -12,10 +12,8 @@ A tool that says a connection isn't connected has already told the owner; follow
 - **Glean** (what the owner can see): `search` (short keywords, filters `owner:`, `from:`, app), then `read_document`; `employee_search`, `meeting_lookup`, `code_search`; `chat` for broad questions, then verify with `search`/`read_document` and cite documents, not the chat answer.
 - **Jira** (live, as the owner; Glean may lag): `searchJiraIssuesUsingJql` (request the fields you need), `getJiraIssue`, `listJiraIssueChangelogs` (who changed status, due date or fix version, and when), `listJiraIssueComments`, `getJiraProjectVersions`, boards and sprints, `searchConfluence`, `getConfluenceContent`. Epic children: `parent = KEY`.
 - **GitHub:** use `github_issue_read` and `github_search_issues` for every issue or PR link, private repos included (web search can't open them); `github_project_read` for Projects boards.
-- **Reference docs:** `knowledge_list` shows the bases and each guide; check it for any technical subject and start in a base the owner names. Follow its guide (`knowledge_index`, `knowledge_search`, `knowledge_read`). Name the document an answer comes from; `status: draft` is provisional; say when the docs don't cover something.
 - **Google:** `docs_read` (multi-tab: call again with `tab_id`), `sheets_read` (tabs, then a tab-qualified range), `drive_*`, `calendar_list_events`, `calendar_search_events`, `calendar_get_event`, `gmail_search` and `gmail_read_thread`. Calendar changes and email: skills `calendar-changes` and `gmail-writes`.
-- **Notes:** `obsidian_search`, `obsidian_read`, `obsidian_read_document_map`; `meeting_note_correct` fixes short text in meeting notes (the event ID is in the task's Source).
-- **Voice:** read `voice_note_read` before drafting anything in the owner's voice; newer lessons win; it is style only. Learn with `voice_note_add` (`lesson`, verbatim `example`, `context`, `task`) only when the owner asks in their own comment, one call per lesson, then say you added it.
+- **Meeting notes:** `meeting_note_correct` fixes short text in meeting notes (the event ID is in the task's Source).
 
 ## Slack drafts
 

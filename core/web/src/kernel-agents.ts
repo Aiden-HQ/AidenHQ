@@ -8,6 +8,9 @@ export type AgentPage = Of<typeof C.AgentPage>;
 export type Chats = Of<typeof C.Chats>;
 export type TaskRef = Of<typeof C.TaskRef>;
 export type CostLedger = Of<typeof C.CostLedger>;
+export type CostTop = Of<typeof C.CostTop>;
+/** A Costs window: the last `days`, or a custom `from` to `to`; `bucket` cuts the series by hour or day (the kernel picks by span when absent). */
+export type CostsQuery = { days: number; bucket?: "hour" | "day" } | { from: string; to: string; bucket?: "hour" | "day" };
 export type FlowRead = Of<typeof C.Flow>;
 export type Journey = Of<typeof C.Journey>;
 export type Lifecycle = Of<typeof C.Lifecycle>;
@@ -30,7 +33,9 @@ export const agentsApi = {
   /** Re-delivers one poisoned or skipped event. */
   replay: (subscription: string, position: string) => kernel.post<Ok>(path`/api/subscriptions/${subscription}/replay`, { position }),
   why: (q: string) => kernel.get<Of<typeof C.Why>>("/api/why", { q }),
-  costs: (days: number) => kernel.get<CostLedger>("/api/costs", { days }),
+  costs: (q: CostsQuery) => kernel.get<CostLedger>("/api/costs", q),
+  /** Where one agent's or one model's spend in the window went. */
+  costsTop: (q: CostsQuery, focus: { agent: string } | { model: string }) => kernel.get<CostTop>("/api/costs/top", { ...q, ...focus }),
   flow: (days: number) => kernel.get<FlowRead>("/api/flow", { days }),
   memory: (key: string) => kernel.get<AgentMemory>(path`/api/agents/${key}/memory`),
   scorecard: (key: string) => kernel.get<Scorecard>(path`/api/agents/${key}/scorecard`),

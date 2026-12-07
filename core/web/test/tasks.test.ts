@@ -62,7 +62,7 @@ const settle = async (n = 6) => {
   for (let i = 0; i < n; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 25))));
 };
 /** A key press where a person's would land: on what holds focus. */
-const key = async (k: string) => (await act(async () => void (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }))), await settle(3));
+const key = async (k: string, shiftKey = false) => (await act(async () => void (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: k, shiftKey, bubbles: true, cancelable: true }))), await settle(3));
 const click = async (el: Element | null | undefined) => {
   expect(el).toBeTruthy();
   await act(async () => (el as HTMLElement).click());
@@ -123,15 +123,148 @@ describe("Tasks › Mine", () => {
 
   it("plans a card dropped on a column there, and Undo plans it back", async () => {
     localStorage.setItem("aidenhq.tasks.mine", "board");
-    const { el, sent, actions } = await mount("mine");
+    const { el, sent, actions } = await mount("mine", (path) => (path === "/api/board/order" ? answer({ undo: { bucket: "triage", planOn: null, rank: null, labels: [], priority: "none", since: null } }) : undefined));
     const drop = new Event("drop", { bubbles: true, cancelable: true }) as Event & { dataTransfer: unknown };
     Object.defineProperty(drop, "dataTransfer", { value: { getData: () => uuid(1) } });
     await act(async () => void section(el, "Today").dispatchEvent(drop));
     await settle();
-    expect(posts(sent)).toContainEqual({ path: `/api/tasks/${uuid(1)}/plan`, body: { bucket: "today", planOn: null } });
+    // Dropped on the column among its other card: it lands last, in the one write that also plans it there.
+    expect(sent.find((s) => s.path === "/api/board/order")?.body).toEqual({ ids: [uuid(2), uuid(1)], move: { task: uuid(1), bucket: "today", planOn: null } });
     await act(async () => actions.at(-1)!.run());
     await settle();
-    expect(posts(sent).at(-1)).toEqual({ path: `/api/tasks/${uuid(1)}/plan`, body: { bucket: "triage", planOn: null, rank: null, since: null } });
+    // Undo is one write: the task back in its bucket and day, at the place it held among the cards it left.
+    expect(posts(sent).at(-1)).toEqual({ path: "/api/board/order", body: { ids: [uuid(1)], move: { task: uuid(1), bucket: "triage", planOn: null, since: null } } });
+  });
+});
+
+describe("Tasks › ranking", () => {
+  // Today holds three tasks, so a card can go up, down and between.
+  const ranked = () => {
+    const b = board();
+    b.buckets.today = [card(2, "Write the plan"), card(7, "Pay rent"), card(8, "Book the venue")];
+    return b;
+  };
+  const orders = (sent: Sent[]) => sent.filter((s) => s.path === "/api/board/order").map((s) => (s.body as { ids: string[] }).ids);
+  const moves = (sent: Sent[]) => sent.filter((s) => s.path === "/api/board/order").map((s) => (s.body as { move?: unknown }).move);
+  const route = (path: string) => (path === "/api/board" ? answer(ranked()) : undefined);
+  const dropOn = async (target: Element, id: string, y: number) => {
+    const over = new Event("dragover", { bubbles: true, cancelable: true }) as Event & { dataTransfer: unknown; clientY: number };
+    Object.defineProperty(over, "clientY", { value: y });
+    const drop = new Event("drop", { bubbles: true, cancelable: true }) as Event & { dataTransfer: unknown; clientY: number };
+    Object.defineProperty(drop, "dataTransfer", { value: { getData: () => id } });
+    Object.defineProperty(drop, "clientY", { value: y });
+    await act(async () => void (target.dispatchEvent(over), target.dispatchEvent(drop)));
+    await settle();
+  };
+
+  it("Shift+J and Shift+K rank the selected task one place down or up its column, and Undo puts the order back", async () => {
+    localStorage.setItem("aidenhq.tasks.mine", "list");
+    const { sent, actions } = await mount("mine", route);
+    await key("j");
+    await key("j");
+    expect(document.querySelector(".ui-digest-open:focus")?.textContent).toBe("Write the plan");
+    await key("J", true);
+    expect(orders(sent)).toEqual([[uuid(7), uuid(2), uuid(8)]]);
+    await act(async () => actions.at(-1)!.run());
+    await settle();
+    expect(orders(sent).at(-1)).toEqual([uuid(2), uuid(7), uuid(8)]);
+    // The top task cannot go higher: nothing is sent.
+    await key("K", true);
+    expect(orders(sent).length).toBe(2);
+  });
+
+  it("a capital J without Shift (Caps Lock) only moves the selection", async () => {
+    localStorage.setItem("aidenhq.tasks.mine", "list");
+    const { sent } = await mount("mine", route);
+    await key("j");
+    await key("J");
+    expect(orders(sent)).toEqual([]);
+    expect(document.querySelector(".ui-digest-open:focus")?.textContent).toBe("Write the plan");
+  });
+
+  it("a card dropped between two cards of its column ranks there; dropped below the last one it goes last", async () => {
+    localStorage.setItem("aidenhq.tasks.all", "board");
+    const { el, sent } = await mount("all", route);
+    const cards = [...section(el, "Today").querySelectorAll<HTMLElement>("[data-row]")];
+    cards.forEach((c, i) => (c.getBoundingClientRect = () => ({ top: i * 100, height: 80, bottom: i * 100 + 80 }) as DOMRect));
+    // Top half of "Pay rent": before it. Task 8 moves above task 7.
+    await dropOn(cards[1]!, uuid(8), 110);
+    expect(orders(sent)).toEqual([[uuid(2), uuid(8), uuid(7)]]);
+    // Bottom half of the last card: last.
+    await dropOn(cards[2]!, uuid(2), 290);
+    expect(orders(sent).at(-1)).toEqual([uuid(7), uuid(8), uuid(2)]);
+  });
+
+  it("a card from another column is moved there and ranked among its cards in one write, and Undo plans it back", async () => {
+    localStorage.setItem("aidenhq.tasks.all", "board");
+    const { el, sent } = await mount("all", route);
+    const cards = [...section(el, "Today").querySelectorAll<HTMLElement>("[data-row]")];
+    cards.forEach((c, i) => (c.getBoundingClientRect = () => ({ top: i * 100, height: 80, bottom: i * 100 + 80 }) as DOMRect));
+    await dropOn(cards[0]!, uuid(1), 10);
+    expect(orders(sent)).toEqual([[uuid(1), uuid(2), uuid(7), uuid(8)]]);
+    expect(moves(sent)).toEqual([{ task: uuid(1), bucket: "today", planOn: null }]);
+    expect(sent.some((s) => s.path.endsWith("/plan"))).toBe(false);
+  });
+
+  it("Undo of a move whose neighbour has closed since still puts the task back, with the place it held", async () => {
+    localStorage.setItem("aidenhq.tasks.mine", "board");
+    let orders = 0;
+    const undone = { bucket: "triage", planOn: null, rank: 3, labels: [], priority: "none", since: null };
+    const { el, sent, actions } = await mount("mine", (path) => (path === "/api/board/order" ? (orders++ === 0 ? answer({ undo: undone }) : answer({ code: "bad_order", why: "closed" }, 422)) : undefined));
+    const drop = new Event("drop", { bubbles: true, cancelable: true }) as Event & { dataTransfer: unknown };
+    Object.defineProperty(drop, "dataTransfer", { value: { getData: () => uuid(1) } });
+    await act(async () => void section(el, "Today").dispatchEvent(drop));
+    await settle();
+    await act(async () => actions.at(-1)!.run());
+    await settle();
+    expect(posts(sent).at(-1)).toEqual({ path: `/api/tasks/${uuid(1)}/plan`, body: { bucket: "triage", planOn: null, rank: 3, since: null } });
+  });
+
+  it("a drop in the gap between two cards lands there, not last", async () => {
+    localStorage.setItem("aidenhq.tasks.all", "board");
+    const { el, sent } = await mount("all", route);
+    const lane = section(el, "Today");
+    const cards = [...lane.querySelectorAll<HTMLElement>("[data-row]")];
+    cards.forEach((c, i) => (c.getBoundingClientRect = () => ({ top: i * 100, height: 80, bottom: i * 100 + 80 }) as DOMRect));
+    // Pointer at y = 90: past the first card's end, in the gap before the second.
+    await dropOn(lane.querySelector(".aw-cards")!, uuid(8), 90);
+    expect(orders(sent)).toEqual([[uuid(2), uuid(8), uuid(7)]]);
+  });
+
+  it("a dated card dropped into Mine's Later loses its day, in the one write that ranks it", async () => {
+    localStorage.setItem("aidenhq.tasks.mine", "board");
+    const b = board();
+    b.buckets.backlog = [card(5, "Read the paper"), card(6, "Renew passport", { scheduled: { date: plus(30), bucket: "backlog" } })];
+    const { el, sent } = await mount("mine", (path) => (path === "/api/board" ? answer(b) : undefined));
+    const later = section(el, "Later");
+    const cards = [...later.querySelectorAll<HTMLElement>("[data-row]")];
+    cards.forEach((c, i) => (c.getBoundingClientRect = () => ({ top: i * 100, height: 80, bottom: i * 100 + 80 }) as DOMRect));
+    await dropOn(cards[0]!, uuid(6), 10);
+    expect(sent.find((s) => s.path === "/api/board/order")?.body).toEqual({ ids: [uuid(6), uuid(5)], move: { task: uuid(6), bucket: "backlog", planOn: null } });
+  });
+
+  it("a card dropped on its own place stays", async () => {
+    localStorage.setItem("aidenhq.tasks.all", "board");
+    const { el, sent } = await mount("all", route);
+    const cards = [...section(el, "Today").querySelectorAll<HTMLElement>("[data-row]")];
+    cards.forEach((c, i) => (c.getBoundingClientRect = () => ({ top: i * 100, height: 80, bottom: i * 100 + 80 }) as DOMRect));
+    await dropOn(cards[1]!, uuid(7), 110);
+    expect(orders(sent)).toEqual([]);
+  });
+
+  it("the arrow keys hop to the next column's task, O opens its page, D shows Done", async () => {
+    localStorage.setItem("aidenhq.tasks.all", "board");
+    await mount("all", route);
+    await key("j");
+    expect(document.querySelector("[data-row]:focus-within, .active")?.getAttribute("data-row")).toBe(uuid(1));
+    await key("ArrowRight");
+    expect(document.querySelector(".aw-card.active")?.getAttribute("data-row")).toBe(uuid(2));
+    await key("ArrowLeft");
+    expect(document.querySelector(".aw-card.active")?.getAttribute("data-row")).toBe(uuid(1));
+    await key("d");
+    expect([...document.querySelectorAll(".aw-lane-h h2")].map((h) => h.textContent)).toContain("Done");
+    await key("o");
+    expect(location.hash).toBe("#/t/WOR-1");
   });
 });
 
@@ -261,8 +394,13 @@ describe("review fixes", () => {
 
 describe("the one key map", () => {
   it("binds each key to one action", () => {
-    expect(KEYS).toEqual({ j: "down", ArrowDown: "down", k: "up", ArrowUp: "up", Enter: "open", e: "done", x: "dismiss", a: "assign", l: "later" });
+    expect(KEYS).toEqual({ j: "down", ArrowDown: "down", k: "up", ArrowUp: "up", Enter: "open", o: "page", e: "done", x: "dismiss", a: "assign", l: "later", m: "merge", ArrowLeft: "left", ArrowRight: "right", d: "showDone" });
     expect(keyOf("3")).toEqual({ column: 3 });
+    // Rank with Shift held; Caps Lock alone types a capital J and is only a move.
+    expect(keyOf("J", true)).toEqual({ action: "rankDown" });
+    expect(keyOf("k", true)).toEqual({ action: "rankUp" });
+    expect(keyOf("J", false)).toEqual({ action: "down" });
+    expect(keyOf("k")).toEqual({ action: "up" });
   });
 
   // Each view: J picks its first row, then E, X and A do the same thing to it; a number key moves it to that column of the view.

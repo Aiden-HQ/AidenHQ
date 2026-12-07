@@ -58,11 +58,11 @@ const ToolRow = z.object({
 const PromptRow = z.object({ module: z.string(), id: z.string(), text: z.string(), applies: z.unknown(), first: z.boolean() });
 const TaskRow = z.object({ title: z.string(), body: z.string(), ptitle: z.string().nullable(), pbody: z.string().nullable(), chat: z.boolean(), aside_of: z.string().nullable() });
 const ItemRow = z.object({ work_item: z.string(), from_rev: z.coerce.bigint(), to_rev: z.coerce.bigint() });
-const CommentRow = z.object({ author: Actor, body: z.string(), kind: z.enum(["comment", "notice"]), from_task: z.string().nullable() });
+const CommentRow = z.object({ author: Actor, body: z.string(), kind: z.enum(["comment", "notice"]), from_task: z.string().nullable(), operator: z.boolean() });
 const Named = z.object({ id: z.string(), name: z.string() });
 const UserRow = Named.extend({ role: z.enum(["owner", "member"]) });
 const Persisted = z.object({ instructions: z.string(), tools: z.array(ToolView), tail: z.array(z.record(z.string(), z.unknown())), at: z.date() });
-const Said = z.object({ kind: z.literal("comment"), body: z.string() });
+const Said = z.object({ kind: z.literal("comment"), body: z.string(), operator: z.literal(true).optional() });
 
 async function itemOf(tx: Tx, ref: Ref) {
   const { rows } = await tx.query(
@@ -190,7 +190,7 @@ async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): Promise<
   // is in it, however late it committed.
   const thread = (
     await tx.query(
-      `select c.author, c.body, c.kind, a.task_id as from_task from core.comments c
+      `select c.author, c.body, c.kind, c.operator, a.task_id as from_task from core.comments c
        left join core.attempts a on a.workspace_id = c.workspace_id and a.id = c.author->>'attempt'
        where c.workspace_id = $1 and c.task_id = $2
          and not exists (select 1 from core.inputs n where n.workspace_id = c.workspace_id and n.agent_id = $3 and n.task_id = c.task_id
@@ -205,7 +205,7 @@ async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): Promise<
       // Its own reply on this task is the agent's history; its words from another task, or from an attempt retention
       // pruned (so no longer provably this task's), are data like anyone's.
       const self = c.kind === "comment" && c.author.kind === "agent" && c.author.agent === ref.agent && c.from_task === ref.task;
-      return { from: owned(c.author) ? "owner" : self ? "self" : "other", ...sender(c.author), text: c.body };
+      return { from: owned(c.author) ? "owner" : self ? "self" : "other", ...sender(c.author), text: c.body, ...(c.operator ? { operator: true } : {}) };
     })
     .reverse();
 
@@ -220,7 +220,7 @@ async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): Promise<
     // Only the owner's own posted comment is a user turn; any other envelope (an event, an assignment, a decision) is data,
     // whoever it is attributed to.
     const said = Said.safeParse(n.body);
-    return { from: said.success && owned(n.sender) ? "owner" : "other", ...sender(n.sender), text: said.success ? said.data.body : JSON.stringify(n.body) };
+    return { from: said.success && owned(n.sender) ? "owner" : "other", ...sender(n.sender), text: said.success ? said.data.body : JSON.stringify(n.body), ...(said.data?.operator ? { operator: true } : {}) };
   });
 
   const about = t.aside_of ? await asideText(tx, ref.ws, t.aside_of) : undefined;

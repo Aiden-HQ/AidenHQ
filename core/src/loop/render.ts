@@ -52,7 +52,8 @@ export const applies = (p: PromptApplies, a: AgentView) => holds(p.when ?? {}, a
 
 export type Facts = { ownerName: string; timezone: string; timeFormat: "12h" | "24h"; agentsOrgs: string[] };
 // A thread line or input, classified by the shell from its verified author: only the owner principal is a user turn.
-export type Line = { from: "owner" | "self" | "other"; label: string; sender: string; text: string };
+// `operator`: the owner's operator (their own Claude) posted it for them, as code recorded from how it came in.
+export type Line = { from: "owner" | "self" | "other"; label: string; sender: string; text: string; operator?: boolean };
 export type ModulePrompt = { module: string; id: string; text: string; first: boolean; applies: PromptApplies };
 
 export type Context = {
@@ -103,7 +104,7 @@ export function render(c: Context, o: { chat: boolean }): { instructions: string
   const line = (l: Line): Item => {
     switch (l.from) {
       case "owner":
-        return user(l.text);
+        return user(l.operator ? `[Posted for ${owner} by their operator]\n${l.text}` : l.text);
       case "self":
         return { role: "assistant", content: l.text };
       case "other":
