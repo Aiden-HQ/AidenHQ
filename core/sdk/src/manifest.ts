@@ -338,7 +338,14 @@ const Signin = z.strictObject({
 const SetupFlow = z.strictObject({
   id: name,
   label: text,
-  steps: z.array(z.strictObject({ id: name, kind: z.enum(["paste", "choose", "action", "wait"]), secret: text.optional(), values: z.array(z.string()).optional(), op: text.optional(), /** An action's fixed arguments; the press's own input adds to them. */ args: z.record(z.string(), z.unknown()).optional() })).min(1),
+  steps: z.array(z.strictObject({
+    id: name,
+    kind: z.enum(["paste", "choose", "action", "wait"]),
+    // What the Board shows for the step: a heading and markdown instructions (where to click, what to copy). Text is data, never
+    // run: the host fills `{redirect_url}`, `{callback_note}` and `{scopes}` and marks a step's list items `{#id}`.
+    title: text.max(120).optional(),
+    text: z.string().min(1).max(6000).optional(),
+    secret: text.optional(), values: z.array(z.string()).optional(), op: text.optional(), /** An action's fixed arguments; the press's own input adds to them. */ args: z.record(z.string(), z.unknown()).optional() })).min(1),
 });
 
 // `paused_by`: one of the module's own boolean settings; while it is true the kernel refuses the module's own writes, when they
@@ -533,6 +540,9 @@ const App = z
         reads: z.array(Prefix).optional(),
       })
       .optional(),
+    // app_check's pages to render and agent-API paths to read, instead of the inferred `/` and `<first api path>/schema`; []
+    // turns a kind off. Declared paths are judged strictly.
+    checks: z.strictObject({ render: z.array(Prefix).max(5).optional(), agent: z.array(Prefix).max(5).optional() }).optional(),
     limits: z.strictObject({ memory: z.string().regex(/^[1-9][0-9]{0,5}[mg]$/, "memory like 512m or 2g"), cpus: z.number().positive().max(64), pids: z.number().int().min(16).max(32768) }).optional(),
     // Official and local modules only: third-party code is the sandboxed tier.
     caps: z.array(z.string().regex(/^[A-Z_]+$/, "a capability name like NET_ADMIN")).optional(),
@@ -543,6 +553,8 @@ const App = z
     if (a.own_repo && a.repo) fail("repo", "give own_repo or repo, not both");
     if (a.sources?.length && !a.database) fail("sources", "sources are read through the app's own database login: set database: warehouse");
     if (a.api && !a.health?.url) fail("api", "api needs health.url: its origin is where agents' calls go");
+    if (a.checks?.agent?.length && !a.api) fail("checks", "checks.agent reads the app's agent API: declare api");
+    for (const p of a.checks?.agent ?? []) if (a.api && !a.api.paths.some((r) => p === r || p.startsWith(r.endsWith("/") ? r : `${r}/`))) fail("checks", `checks.agent ${p} isn't under api.paths`);
     const actions = (a.actions ?? []).map((x) => x.name);
     if (new Set(actions).size !== actions.length) fail("actions", "action names are unique");
   });

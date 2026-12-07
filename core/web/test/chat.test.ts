@@ -109,7 +109,7 @@ describe("Ask Aiden", () => {
     const rows = [...el.querySelectorAll<HTMLAnchorElement>("#ask-aiden .ask-row")];
     expect(rows.map((r) => r.getAttribute("href"))).toEqual(["#/agents/t/chief-of-staff/c/t-chat", "#/agents/t/chief-of-staff/c/t-old"]);
     // The finished chat is under Settled, not in the active list.
-    expect(el.querySelector("#ask-aiden .ui-disc-btn")?.textContent).toContain("Settled (1)");
+    expect(el.querySelector("#ask-aiden .ui-disc-btn")?.textContent).toContain("Archived (1)");
     expect(el.querySelector("#ask-aiden .ask-history > ul.ask-list")?.textContent).not.toContain("Planning the quarter");
   });
 
@@ -444,25 +444,26 @@ describe("several chats", () => {
     expect(panel(el).textContent).toContain("Here is a plan.");
     expect(panel(el).querySelector("textarea")).not.toBeNull();
     const button = (name: string) => [...panel(el).querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === name);
-    await act(async () => button("Settle")!.click());
+    await act(async () => button("Archive")!.click());
     await settle();
     expect(sent.find((s) => s.path === "/api/chats/t-old/settle")?.body).toEqual({ settled: true });
-    expect(panel(el).textContent).toContain("Settled");
+    expect(panel(el).textContent).toContain("Archived");
     await act(async () => button("Bring back")!.click());
     await settle();
     expect(sent.filter((s) => s.path === "/api/chats/t-old/settle").map((s) => s.body)).toEqual([{ settled: true }, { settled: false }]);
-    expect(button("Settle")).not.toBeUndefined();
+    expect(button("Archive")).not.toBeUndefined();
   });
 
-  it("offers no Settle on a finished chat, which is listed as settled and opens again with a message", async () => {
+  it("offers no Archive on a finished chat, which is listed as archived and opens again with a message", async () => {
     const { el } = await open({ thread: thread() }, (path) => (path === "/api/tasks/t-old" ? answer(thread({ id: "t-old", title: "Planning", status: "done", chat: { agent: { key: "chief-of-staff", name: "Aiden" }, settled: false } })) : undefined));
     await act(async () => panel(el).querySelector<HTMLButtonElement>('[aria-label="Chats"]')!.click());
     await act(async () => panel(el).querySelector<HTMLAnchorElement>('a[href$="/c/t-old"]')!.click());
     await settle();
     const names = [...panel(el).querySelectorAll<HTMLButtonElement>("button")].map((b) => b.textContent);
+    expect(names).not.toContain("Archive");
     expect(names).not.toContain("Settle");
     expect(names).not.toContain("Bring back");
-    expect(panel(el).textContent).toContain("Settled");
+    expect(panel(el).textContent).toContain("Archived");
     expect(panel(el).querySelector("textarea")).not.toBeNull();
   });
 

@@ -428,6 +428,13 @@ setup_flows:
       - id: slack_config_token
         kind: paste
         secret: slack_config_token
+        title: Make your Slack app
+        text: |
+          1. Open [Slack's app page](https://api.slack.com/apps) and sign in to your workspace if it asks.
+          2. Scroll past your list of apps to **Your App Configuration Tokens** and press **Generate Token**.
+          3. Pick your workspace and press **Generate**, then **Copy** the **Access Token** (it starts xoxe.xoxp-) and paste it into the **Slack config token** box.
+
+          It lasts 12 hours. AidenHQ uses it to make your app.
       - id: create_app
         kind: action
         op: setup:slack_config.create_app
@@ -438,6 +445,9 @@ setup_flows:
         secret: slack_client_id
       - id: pair
         kind: wait
+        title: Allow the app
+        text: |
+          Press **Connect** on the Slack connection (Settings, Connections): Slack asks you to allow the app, and a workspace admin may need to approve it. Connect starts with the recommended reads: agents see only what you can see.
   - id: slack-app-update
     label: Update the Slack app
     steps:
@@ -450,13 +460,24 @@ setup_flows:
       - id: slack_live_bot_token
         kind: paste
         secret: slack_live_bot_token
+        title: Bot token
+        text: |
+          1. {#install} Open your app from [Slack's app page](https://api.slack.com/apps), go to **Install App**, press **Install to Workspace** (or **Reinstall**), then **Allow**. A workspace admin may need to approve it.
+          2. {#bot} Open **OAuth & Permissions**, copy the **Bot User OAuth Token** (it starts xoxb-) and paste it below.
       # The app-level token (Basic Information, App-Level Tokens, scope connections:write): Socket Mode's key. Slack has no API
       # that makes it.
       - id: slack_live_app_token
         kind: paste
         secret: slack_live_app_token
+        title: App-level token
+        text: |
+          {#app} Open **Basic Information**, scroll to **App-Level Tokens**, press **Generate Token and Scopes**, add the scope `connections:write`, press **Generate** and paste the token (it starts xapp-) below. Slack has no API that makes this token, so it is the one copy by hand.
       - id: pair
         kind: wait
+        text: |
+          The bot's `@handle` is fixed when the app is first installed: this app is named after this instance, so it won't collide with another AidenHQ bot in the same workspace. Renaming it later changes only the label, not the handle.
+
+          > **Don't turn on token rotation when the bot and the sign-in share one app.** Slack's **Token Rotation** (`oauth_config.token_rotation_enabled` in the app's manifest) rotates every token the app issues, the bot token (`xoxb-`) included. The bot reads its token once and never refreshes it, so after a rotation the bot's posts and replies stop working until you paste the new token here.
   # The same bot over Slack's Events API (`slack_events: http`): Slack posts to this instance's public address, and the Signing
   # Secret of the Slack app (Basic Information) is what the webhook route verifies every delivery with.
   - id: slack-bot-http

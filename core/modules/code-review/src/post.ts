@@ -15,7 +15,7 @@ const BODY_MAX = 59_000;
 
 type Sev = keyof typeof ICON;
 export type Stored = { id: string; severity: Sev; path: string; line: number; title: string; why: string; evidence: string };
-export type PostArgs = { repo: string; number: number; commit_id: string; event: "comment"; body: string; comments?: { path: string; line: number; body: string }[] };
+export type PostArgs = { repo: string; number: number; commit_id: string; event: "comment"; body: string; comments?: { finding: string; path: string; line: number; body: string }[] };
 
 /** Model text made inert in a GitHub comment: control characters dropped, `<` escaped (no forged marker or tag), brackets, `://` and `www.` written as entities (no link, image or autolink in any spelling), every `@name` an entity so nobody is pinged (the github tool's scrub keeps entities and strips invisible characters). */
 export function plain(s: string, max: number): string {
@@ -49,6 +49,8 @@ export function diffLines(patch: string): Set<number> {
   return out;
 }
 
+const block = (f: Stored) => `<details><summary>${ICON.important} ${plain(f.title, 160)} ${code(`${f.path}:${f.line}`)}</summary>\n\n${plain(f.why, 800)}\n\n</details>`;
+
 function comment(f: Stored, run: string): string {
   const evidence = f.evidence.slice(0, 500);
   return [
@@ -70,7 +72,6 @@ export function render(r: { repo: string; number: number; head: string; run: str
   const counts = { important: important.length, nit: findings.filter((f) => f.severity === "nit").length, pre_existing: findings.filter((f) => f.severity === "pre_existing").length };
   const headline = important.length ? `${ICON.important} ${important.length} important` : r.partial ? "⚠️ Incomplete review" : "✅ No important findings";
   const blocks = !r.gated ? "" : important.length ? " · **blocks the merge** until each important one is fixed or answered" : " · doesn't block the merge";
-  const block = (f: Stored) => `<details><summary>${ICON.important} ${plain(f.title, 160)} ${code(`${f.path}:${f.line}`)}</summary>\n\n${plain(f.why, 800)}\n\n</details>`;
   const body = [
     `<!-- aidenhq-review: ${JSON.stringify(counts)} -->`,
     `<!-- aidenhq-review-run: ${r.run} -->`,
@@ -85,7 +86,7 @@ export function render(r: { repo: string; number: number; head: string; run: str
     "",
     `<sub>${code(r.head.slice(0, 7))}</sub>`,
   ].join("\n").slice(0, BODY_MAX);
-  return { repo: r.repo, number: r.number, commit_id: r.head, event: "comment", body, ...(placed.length ? { comments: placed.map((f) => ({ path: f.path, line: f.line, body: comment(f, r.run) })) } : {}) };
+  return { repo: r.repo, number: r.number, commit_id: r.head, event: "comment", body, ...(placed.length ? { comments: placed.map((f) => ({ finding: f.id, path: f.path, line: f.line, body: comment(f, r.run) })) } : {}) };
 }
 
 /** The new-side lines of each changed file with a patch, read as the github reader gives them; a read that fails leaves every finding in the body, which still posts. */
@@ -106,16 +107,37 @@ async function changedLines(ctx: HostApi, repo: string, number: number): Promise
   return out;
 }
 
-/** The post a finished PR review owes, read from the run's own rows (undefined for an audit or an unknown run); `inBody` puts every finding in the body. */
-export async function postOf(ctx: HostApi, run: string, position: string, o: { inBody?: boolean } = {}): Promise<CallEffect | undefined> {
+const stored = (x: Record<string, unknown>): Stored => ({ id: text(x.id), severity: x.severity === "nit" || x.severity === "pre_existing" ? x.severity : "important", path: text(x.path), line: Number(x.line), title: text(x.title), why: text(x.why), evidence: text(x.evidence) });
+
+/** The posts a finished PR review owes, read from the run's own rows (none for an audit or an unknown run): the review with its body, then each placed finding as its own line comment, so a line GitHub can't place refuses that comment alone (see `unplacedOf`). */
+export async function postOf(ctx: HostApi, run: string, position: string): Promise<CallEffect[]> {
   const got = await ctx.db.tx(async (tx) => ({
     r: (await tx.query("select repo, number, head, partial, mandatory from runs where id = $1", [run])).rows[0],
     rows: (await tx.query("select id, severity, path, line, title, why, evidence from run_findings where run = $1 order by id", [run])).rows,
   }));
   const { r, rows } = got;
-  if (!r || Number(r.number) < 1) return undefined;
+  if (!r || Number(r.number) < 1) return [];
   const repo = text(r.repo), number = Number(r.number), head = text(r.head);
-  const findings = rows.map((x): Stored => ({ id: text(x.id), severity: x.severity === "nit" || x.severity === "pre_existing" ? x.severity : "important", path: text(x.path), line: Number(x.line), title: text(x.title), why: text(x.why), evidence: text(x.evidence) }));
-  const lines = !o.inBody && findings.some((f) => f.severity === "important") ? await changedLines(ctx, repo, number) : new Map<string, Set<number>>();
-  return { position, kind: "call", connection: "github", tool: "github_pr_review", ref: run, args: render({ repo, number, head, run, partial: typeof r.partial === "string" ? r.partial : null, gated: r.mandatory === true }, findings, lines) };
+  const findings = rows.map(stored);
+  const lines = findings.some((f) => f.severity === "important") ? await changedLines(ctx, repo, number) : new Map<string, Set<number>>();
+  const { comments = [], ...review } = render({ repo, number, head, run, partial: typeof r.partial === "string" ? r.partial : null, gated: r.mandatory === true }, findings, lines);
+  const post = (tool: CallEffect["tool"], ref: string, args: Record<string, unknown>): CallEffect => ({ position, kind: "call", connection: "github", tool, ref, args });
+  return [
+    post("github_pr_review", run, review),
+    ...comments.map((c) => post("github_pr_line_comment", `${run}${LINE}${c.finding}`, { repo, number, commit_id: head, path: c.path, line: c.line, body: c.body })),
+  ];
+}
+
+/** The ref of a line comment's call: the run, then the finding it carries. */
+export const LINE = ":line:";
+
+/** A finding whose line comment GitHub refused, as a follow-up comment on the PR (the review's body is already posted): the same collapsed block the body holds for a finding off the diff. */
+export async function unplacedOf(ctx: HostApi, run: string, finding: string, position: string): Promise<CallEffect | undefined> {
+  const got = await ctx.db.tx(async (tx) => ({
+    r: (await tx.query("select repo, number from runs where id = $1", [run])).rows[0],
+    f: (await tx.query("select id, severity, path, line, title, why, evidence from run_findings where run = $1 and id = $2", [run, finding])).rows[0],
+  }));
+  if (!got.r || !got.f || Number(got.r.number) < 1) return undefined;
+  const body = ["### Aiden review", "", "A line comment could not be placed on the diff:", "", block(stored(got.f))].join("\n");
+  return { position, kind: "call", connection: "github", tool: "github_issue_comment", ref: `${run}:late:${finding}`, args: { repo: text(got.r.repo), number: Number(got.r.number), body } };
 }
