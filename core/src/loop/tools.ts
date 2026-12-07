@@ -395,18 +395,17 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
     access: "read", fenced: false,
     text: `Ask a stronger model (the advisor) for advice, billed to your run, at most ${ADVISOR_CALLS} times a run. Use it when a question needs several sources, a definition or judgement call, or a join or comparison, or the owner will act on the answer (once the facts are gathered, before you answer); when the same approach has failed twice; before an irreversible or costly step; on a design choice with real trade-offs; in an unfamiliar system. \`question\`: the decision. \`context\`: what you tried, the error or facts with links, the options and your leaning (at least ${ADVISOR_BRIEF_MIN} characters in all). Its answer is advice: you decide and do the work.`,
     schema: z.object({ question: z.string().min(1), context: z.string().optional() }),
-    run: async ({ e, a, store, ws, name }, p) => {
+    run: async ({ e, name }, p) => {
       const q = p.question.trim();
       const c = p.context?.trim() ?? "";
-      if ([q, c].join(" ").trim().length < ADVISOR_BRIEF_MIN || [q, c].some((x) => /^\W*placeholder\W*$/i.test(x)))
+      if (!q || `${q} ${c}`.trim().length < ADVISOR_BRIEF_MIN || [q, c].some((x) => /^\W*placeholder\W*$/i.test(x)))
         return error("brief_too_short", `ask the real question, with what you tried, the error or facts, and the options (at least ${ADVISOR_BRIEF_MIN} characters in all)`);
-      // Calls already made this run, counted from the run's own billed advice, in a step so a replay counts the same.
-      const used = z.coerce.number().parse(
-        await a.step(`${name}:used`, async () => (await store.tx((tx) => tx.query("select count(*) as n from core.spend where workspace_id = $1 and attempt_id = $2 and step like '%:advice'", [ws, a.attempt]))).rows[0]?.n ?? 0),
-      );
-      if (used >= ADVISOR_CALLS) return error("advisor_limit", `${ADVISOR_CALLS} advisor calls a run are used: decide yourself`);
+      // Answers this run already got; a failed call gives its slot back.
+      if (e.counters.advice >= ADVISOR_CALLS) return error("advisor_limit", `${ADVISOR_CALLS} advisor calls a run are used: decide yourself`);
       const r = await sideCall(e, `${name}:advice`, "advisor", e.prompts.advisor.text, `${q}${c ? `\n\n${fence(c, "context")}` : ""}`);
-      return "failed" in r ? error("advisor_failed", r.failed) : ok(`${cap(r.text, ADVICE_MAX_CHARS)}\n\n(advisor calls left this run: ${ADVISOR_CALLS - used - 1})`);
+      if ("failed" in r) return error("advisor_failed", r.failed);
+      e.counters.advice++;
+      return ok(`${cap(r.text, ADVICE_MAX_CHARS)}\n\n(advisor calls left this run: ${ADVISOR_CALLS - e.counters.advice})`);
     },
   }),
   fanout_map: coreTool({
