@@ -436,16 +436,17 @@ async function findConversationChat(w: W, agent: AgentId, conversation: Conversa
 
 /**
  * The chat an owner's own message lands on, found or made: a thread is a chat of its own, and the DM's main timeline is the
- * agent's channel chat (`chatTask`, `agents.chat_task`), so a non-threaded message keeps the chat it always had. Unlike the
- * Board's `chatTask`, a new chat's first message is the source's own, so it runs rather than waiting for one.
+ * agent's channel chat (`chatTask`, `agents.chat_task`), so a non-threaded message keeps the chat it always had. A new
+ * chat's first input is held so the message the caller adds beside it is in the same run: nothing starts on the placeholder,
+ * as a Board chat's first line starts its own. `input` carries the source's own conversation (a summoned thread) to that run.
  */
-export async function conversationChat(w: W, agent: AgentId, by: Actor, conversation: Conversation, title?: string): Promise<TaskId | undefined> {
+export async function conversationChat(w: W, agent: AgentId, by: Actor, conversation: Conversation, title?: string, input?: { key?: string; body: unknown }): Promise<TaskId | undefined> {
   if (onMainTimeline(conversation)) return chatTask(w, agent, by);
   const found = await findConversationChat(w, agent, conversation, "for no key update");
   if (found) return found;
   const { rows } = await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2 and enabled", [w.ws, agent]);
   if (!rows[0]) return undefined;
-  return createTask(w, { title: title ?? `Chat with ${z.string().parse(rows[0].name)}`, assignee: { agent }, by, authority: await authorityFor(w, by), chat: agent, conversation });
+  return createTask(w, { title: title ?? `Chat with ${z.string().parse(rows[0].name)}`, assignee: { agent }, by, authority: await authorityFor(w, by), hold: true, chat: agent, conversation, ...(input ? { input } : {}) });
 }
 
 export async function createTask(

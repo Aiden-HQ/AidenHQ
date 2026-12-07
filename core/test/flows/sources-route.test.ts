@@ -156,7 +156,7 @@ test("the owner's thread is its own chat, the DM's its channel chat, and a later
     await s.post({ id: "C0TEAM:100.3", text: "again in the first thread", owner: true, resource: "C0TEAM", thread: "100.1" });
     await pass(s.w);
     // Two thread chats and the DM's one: the DM's is the channel chat, with no conversation; each thread names its own.
-    const chats = z.array(z.object({ conversation: z.string().nullable(), conversation_channel: z.string().nullable(), conversation_thread: z.string().nullable(), conversation_url: z.string().nullable() })).parse(await s.chats(s.ada));
+    const chats = z.array(z.object({ id: z.string(), conversation: z.string().nullable(), conversation_channel: z.string().nullable(), conversation_thread: z.string().nullable(), conversation_url: z.string().nullable() })).parse(await s.chats(s.ada));
     expect(chats.map((c) => c.conversation_thread)).toEqual([null, "100.1", "200.2"]);
     expect(chats[0]).toMatchObject({ conversation: null });
     expect(chats[1]).toMatchObject({ conversation: `${CONN}|acct|C0TEAM|100.1`, conversation_channel: "C0TEAM", conversation_url: expect.stringContaining("/archives/C0TEAM/p100.1") });
@@ -167,6 +167,11 @@ test("the owner's thread is its own chat, the DM's its channel chat, and a later
     expect(await held(`${CONN}|acct|C0TEAM|100.1`)).toEqual(["cc Ada look at this", "again in the first thread"]);
     expect(await held(`${CONN}|acct|C0TEAM|200.2`)).toEqual(["cc Ada and this one"]);
     expect(await held(null)).toEqual(["cc Ada in the DM"]);
+    // The thread chat's first run carries the summons' own conversation and message, so the agent can fetch the thread it answers.
+    const input = z.object({ body: z.object({ kind: z.string().optional(), conversation: z.string().optional(), message: z.string().optional() }) }).parse(
+      (await s.w.q("select sender, body from core.inputs where task_id = $1 order by revision", [chats[1]?.id])).find((r) => String((r.sender as { kind?: string }).kind ?? "") === "connector" && (r.body as { kind?: string }).kind === "summon"),
+    );
+    expect(input.body).toMatchObject({ conversation: `${CONN}|acct|C0TEAM|100.1`, message: "C0TEAM:100.1" });
   }));
 
 test("a source that does not declare chats keeps its thread an ordinary task", () =>
@@ -206,6 +211,26 @@ test("the owner's reply in a DM thread opens that thread's chat, apart from the 
     expect(await held(null)).toEqual(["cc Ada start here"]);
     expect(await held("1")).toEqual(["and in this thread"]);
   }));
+
+test("a thread reply that arrives while the DM's summons is pending opens its own chat", async () => {
+  // The source's answer waits, so the follow-up is appended to the pending claim before it files: both are one summons.
+  const gate: { open?: (a: Answer) => void } = {};
+  await run({ answer: () => new Promise<Answer>((r) => (gate.open = r)) }, async (s) => {
+    await s.post({ id: "D2:1", text: "cc Ada start here", owner: true, resource: "D2" });
+    await pass(s.w);
+    await until("the source is asked", async () => gate.open !== undefined, 15_000);
+    await s.post({ id: "D2:2", text: "under the first line", owner: true, resource: "D2", thread: "1" });
+    await pass(s.w);
+    gate.open?.("ok");
+    await claimIs(s, "filed");
+    await until("both chats exist", async () => (await s.chats(s.ada)).length === 2, 15_000);
+    const chats = await s.chats(s.ada);
+    expect(chats.map((c) => c.conversation_thread)).toEqual([null, "1"]);
+    const held = async (thread: string | null) => (await s.w.q("select c.body from core.comments c join core.tasks t on t.workspace_id = c.workspace_id and t.id = c.task_id where t.chat_agent = $1 and t.conversation_thread is not distinct from $2::text order by c.at", [s.ada, thread])).map((r) => String(r.body));
+    expect(await held(null)).toEqual(["cc Ada start here"]);
+    expect(await held("1")).toEqual(["under the first line"]);
+  });
+});
 
 test("a stranger in a summoned conversation is external", () =>
   run({}, async (s) => {

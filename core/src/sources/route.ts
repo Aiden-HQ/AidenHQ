@@ -4,7 +4,7 @@ import { handler, isEngineControl, type Engine, type StepCtx } from "../engine/i
 import { append, read, type Logged } from "../events/index.ts";
 import { AgentId, TaskId, WorkspaceId, type Actor } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import { authorityFor, comment, conversationChat, createTask, eventConversation, type W, type WorkDeps } from "../work/index.ts";
+import { authorityFor, comment, conversationChat, createTask, eventConversation, type Conversation, type W, type WorkDeps } from "../work/index.ts";
 import { echoSigned, type ToolResult } from "../writes/index.ts";
 import { route, type OpenClaim, type Route, type Teammate } from "./decide.ts";
 import { reactFor, reactTarget, type LoadedSource, type SourceCalls } from "./pass.ts";
@@ -355,7 +355,8 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim, reacted: boolean)
   // is an ordinary task. The chat comes from the event's own body, so a reply threaded under the DM's top-level message opens
   // that thread's chat even though the claim's conversation stays the DM's.
   const sum = d.summonOf(c.connection);
-  const opened = sum?.src.chats && first?.actor.kind === "connector" && first.actor.attestedOwner === true ? eventConversation(c.connection, first.body) : undefined;
+  const chatty = sum?.src.chats === true;
+  const opened = chatty && first?.actor.kind === "connector" && first.actor.attestedOwner === true ? eventConversation(c.connection, first.body) : undefined;
   const reuse = await tx.query(
     `select t.id from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
      where m.workspace_id = $1 and m.marker = $2 and t.assignee_agent_id = $3 and t.status in ('open', 'waiting_owner') limit 1`,
@@ -365,8 +366,10 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim, reacted: boolean)
   const due = new Date(d.now().getTime() + DEBOUNCE_MS);
   // The chat keeps the first message as its history: a later message in the same thread lands on it, never a new one. A
   // settled chat is reopened by that message, as the Board's own chats are. An agent turned off since the claim is no chat:
-  // the line stays on the conversation's task, which refuses it as any filing with no agent does.
-  const chat = opened ? await conversationChat(w, c.agent_id, by, opened, `Chat with ${z.string().parse(agent.rows[0]?.name)}`) : undefined;
+  // the line stays on the conversation's task, which refuses it as any filing with no agent does. A new chat's own input is
+  // the summons, held beside its first line so the run that starts has the thread's identifiers, never a placeholder alone.
+  const summon = { key: `summon:${id}`, body: { kind: "summon", connection: c.connection, conversation: c.conversation, message: c.message } };
+  const chat = opened ? await conversationChat(w, c.agent_id, by, opened, `Chat with ${z.string().parse(agent.rows[0]?.name)}`, summon) : undefined;
   const task = chat ?? (reuse.rows[0]
     ? TaskId.parse(reuse.rows[0].id)
     : await createTask(w, {
@@ -376,24 +379,32 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim, reacted: boolean)
         by,
         authority: await authorityFor(w, by),
         due,
-        input: { key: `summon:${id}`, body: { kind: "summon", connection: c.connection, conversation: c.conversation, message: c.message } },
+        input: summon,
       }));
-  // Consecutive lines from one sender are one comment (as legacy folded the opener's quick lines into its summons), so
-  // the assignee's one attempt holds them all.
-  const groups: Logged[][] = [];
+  // Each line's destination, before grouping: a reply the owner threads under the DM's own message is that thread's chat,
+  // while the claim's own conversation stays the DM's. Lines with one sender and one destination are one comment.
+  const destOf = (e: Logged): Conversation | undefined => {
+    const owner = d.attests(e.source) && e.actor.kind === "connector" && e.actor.attestedOwner;
+    const f = Fields.safeParse(e.body);
+    return chatty && owner && f.success && f.data.thread !== undefined ? eventConversation(c.connection, e.body) : undefined;
+  };
+  const groups: { to: Conversation | undefined; lines: Logged[] }[] = [];
   for (const e of events) {
+    const to = destOf(e);
     const g = groups.at(-1);
-    if (g && JSON.stringify(g[0]?.actor) === JSON.stringify(e.actor)) g.push(e);
-    else groups.push([e]);
+    if (g && JSON.stringify(g.lines[0]?.actor) === JSON.stringify(e.actor) && g.to?.key === to?.key) g.lines.push(e);
+    else groups.push({ to, lines: [e] });
   }
   for (const g of groups) {
-    const head = g[0];
+    const head = g.lines[0];
     if (!head) continue;
     const owner = d.attests(head.source) && head.actor.kind === "connector" && head.actor.attestedOwner;
-    const text = g.map((e) => Fields.safeParse(e.body)).map((f) => (f.success ? (f.data.text ?? "") : "")).join("\n");
+    // A destination of its own (or the chat the claim opened): the line lands on that chat, never on another thread's.
+    const onto = g.to && g.to.key !== opened?.key ? (await conversationChat(w, c.agent_id, head.actor, g.to)) ?? task : task;
+    const text = g.lines.map((e) => Fields.safeParse(e.body)).map((f) => (f.success ? (f.data.text ?? "") : "")).join("\n");
     const f = Fields.safeParse(head.body);
-    await comment(w, task, { body: lineOf({ ...(f.success ? f.data : {}), text }, owner), by: head.actor, effect: { key: `summon:${id}:${head.position}`, item: `summon:${id}` }, due });
-    for (const e of g) await setRoute(tx, ws, e.position, "held", task);
+    await comment(w, onto, { body: lineOf({ ...(f.success ? f.data : {}), text }, owner), by: head.actor, effect: { key: `summon:${id}:${head.position}`, item: `summon:${id}` }, due });
+    for (const e of g.lines) await setRoute(tx, ws, e.position, "held", onto);
   }
   await tx.query("update core.summon_claims set state = 'filed', task_id = $3, reacted_at = coalesce($4, reacted_at), react_result = coalesce($5::jsonb, react_result) where workspace_id = $1 and id = $2", [ws, id, task, reacted ? d.now() : null, reacted ? '"delivered"' : null]);
   return { settled: "filed", task };
