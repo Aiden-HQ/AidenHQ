@@ -274,7 +274,9 @@ const SourceEntry = z.strictObject({
       challenge: z.literal("slack-url-verification").optional(),
     })
     .optional(),
-  summon: z.strictObject({ react: text }).optional(),
+  // `react`: the write tool that adds the source's own acknowledgement of a summons (Slack's 👀). A source with no such thing
+  // (mail) declares `summon: {}`: its summonses are filed without a reaction.
+  summon: z.strictObject({ react: text.optional() }).optional(),
 });
 
 // A module's grant on one connection: `read` (its read tools), `write` (reads and writes) or a list of tools; named and

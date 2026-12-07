@@ -14,8 +14,8 @@ import type { LoadedSource, SourceCalls } from "./pass.ts";
 
 export type RouterDeps = WorkDeps & {
   store: Store;
-  // The loaded source on a connection whose manifest declares a summon reaction.
-  summonOf(connection: string): { src: LoadedSource; react: string } | undefined;
+  // The loaded source on a connection whose manifest declares `summon` (with its reaction, if it has one: mail has none).
+  summonOf(connection: string): { src: LoadedSource; react: string | undefined } | undefined;
   // The workspace's agent signature template (an echo ends with it).
   signature(ws: WorkspaceId): string;
 };
@@ -233,7 +233,11 @@ export function settleSummon(d: SettleDeps) {
       const floor = reopened?.rows[0]?.at instanceof Date ? reopened.rows[0].at.getTime() : 0;
       const c = { ...loaded, opened_at: new Date(Math.max(loaded.opened_at.getTime(), floor)) };
       const sum = d.summonOf(c.connection);
-      if (!sum) return settle(d, ctx, ws, id, { release: "no summon reaction is declared for this connection" });
+      if (!sum) return settle(d, ctx, ws, id, { release: "no summon is declared for this connection" });
+      // A source with no reaction to give (mail) has nothing to ask or to send: the claim is filed at once, under the same
+      // identity and attestation the router already applied, once per claim (a replayed event never reaches the router twice).
+      const react = sum.react;
+      if (react === undefined) return settle(d, ctx, ws, id, { file: true });
       let answer: "ok" | "excluded" | "timeout" | undefined;
       for (let k = 0; !answer; k++) {
         const out = Check.parse(await ctx.step(`check:${k}`, () => check(d, ctx, sum.src, c, k)));
@@ -247,7 +251,7 @@ export function settleSummon(d: SettleDeps) {
       let reacted: { ok: boolean; result: string | null; inFlight?: boolean } = { ok: false, result: null, inFlight: true };
       for (let k = 0; reacted.inFlight; k++) {
         reacted = await ctx.step(`react:${k}`, async () => {
-          const r = await d.systemWrite(ws, { connection: c.connection, tool: sum.react, args: { account: c.account, conversation: c.conversation, message: c.message, emoji: "eyes" }, run: "summon", name: `summon-react:${c.connection}:${c.account}:${c.message}` });
+          const r = await d.systemWrite(ws, { connection: c.connection, tool: react, args: { account: c.account, conversation: c.conversation, message: c.message, emoji: "eyes" }, run: "summon", name: `summon-react:${c.connection}:${c.account}:${c.message}` });
           if (r.kind === "refused" && r.code === "in_flight" && c.opened_at.getTime() + REACT_WAIT_MS > d.now().getTime()) return { ok: false, result: null, inFlight: true };
           return { ok: r.kind === "ok", result: r.kind === "ok" ? null : r.kind === "refused" ? `${r.code}: ${r.why}` : r.kind === "failed" ? r.error : "unknown" };
         });

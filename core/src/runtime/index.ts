@@ -97,7 +97,7 @@ type CoreDeps = {
   // runs on its worker. Absent both, no source runs.
   sources?: {
     ws: WorkspaceId;
-    loaded: { module: string; connection: string; decl: unknown; listen?: boolean; webhook?: SourceWebhook; reads?: string[]; summon?: { react: string } }[];
+    loaded: { module: string; connection: string; decl: unknown; listen?: boolean; webhook?: SourceWebhook; reads?: string[]; summon?: { react?: string | undefined } }[];
     calls: SourceCalls;
     vault: Vault;
   };
@@ -264,7 +264,7 @@ export async function startCore(
   let writes: Writes | undefined;
   for (const src of sourceList.values()) {
     if (src.summon && !reactionAllowed(host, src)) {
-      console.error(`runtime: source ${src.decl.name}'s summon reaction ${src.summon.react} is not a write tool of ${src.connection}; summons are off for it`);
+      console.error(`runtime: source ${src.decl.name}'s summon reaction ${String(src.summon.react)} is not a write tool of ${src.connection}; summons are off for it`);
       const { summon: _off, ...rest } = src;
       sourceList.set(src.decl.name, rest);
     }
@@ -274,7 +274,7 @@ export async function startCore(
     return src?.summon ? { src, react: src.summon.react } : undefined;
   };
   // The summon reaction of every loaded source is a kernel receipt.
-  const systemTools = [...(deps.systemTools ?? []), ...[...sourceList.values()].flatMap((x) => (x.summon ? [{ connection: x.connection, tool: x.summon.react }] : []))];
+  const systemTools = [...(deps.systemTools ?? []), ...[...sourceList.values()].flatMap((x) => (x.summon?.react ? [{ connection: x.connection, tool: x.summon.react }] : []))];
   const summonCheck: SourceCalls["summonCheck"] = runSources ? (...a) => runSources.calls.summonCheck(...a) : async () => {
     throw new Error("no source runs in this build");
   };
