@@ -55,6 +55,10 @@ agents:
         - change_merge
       # Logs, metrics and traces when Grafana Cloud is connected (legacy: the runner's grafana-read job capability).
       grafana?: read
+      # Its branches, from its computer's clones (`aidenhq publish` uploads one and calls these): pushed under code.push's rules.
+      code?:
+        - publish
+        - publish_reviewed
       code_review?:
         - code_review_findings
         - code_review_resolve

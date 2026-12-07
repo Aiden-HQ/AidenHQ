@@ -26,6 +26,8 @@ export function codexArgv(spec: SessionSpec): string[] {
     ...c("shell_environment_policy.ignore_default_excludes=true"), ...OFF.flatMap((f) => c(`features.${f}=false`)), ...c("skills.bundled.enabled=false")];
 }
 
+// The items that are work done in the box: a command, a file change, a web search.
+const WORK_ITEMS = new Set(["commandExecution", "fileChange", "webSearch"]);
 type Turn = { id?: string; status?: string; error?: { message?: string } | null };
 type Message = { id?: number; method?: string; result?: unknown; error?: { message?: string }; params?: { turn?: Turn; error?: unknown; item?: { type?: string; text?: string; command?: string; server?: string; tool?: string } } };
 
@@ -35,6 +37,7 @@ export const codex: Harness = {
     const env = { ...process.env, CODEX_HOME: o.stateDir, AIDENHQ_SANDBOX_TOKEN: o.token };
     let said = "";
     let failure = "";
+    let steps = 0;
     let seq = 0;
     const calls = new Map<number, { ok: (v: unknown) => void; no: (e: Error) => void }>();
     let turnDone: (t: Turn) => void = () => {};
@@ -50,6 +53,7 @@ export const codex: Harness = {
         } catch {
           return;
         }
+        if (m.method === "item/started" && WORK_ITEMS.has(m.params?.item?.type ?? "")) steps++;
         if (m.id !== undefined && m.method) {
           proc.child.stdin?.write(`${JSON.stringify({ id: m.id, error: { code: -32601, message: "not supported" } })}\n`);
         } else if (m.id !== undefined) {
@@ -96,7 +100,7 @@ export const codex: Harness = {
         if (proc.timedOut()) return { exit: "timeout", final: said, session };
         return { exit: "failed", final: failure || `codex app-server exited (${result.exited})`, session };
       }
-      if (result.status === "completed") return { exit: "done", final: said, session };
+      if (result.status === "completed") return { exit: "done", final: said, session, steps };
       return { exit: "failed", final: result.error?.message || failure || `the turn ended ${result.status}`, session };
     } catch (e) {
       if (proc.timedOut()) return { exit: "timeout", final: said, session };

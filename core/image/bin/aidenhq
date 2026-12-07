@@ -1,0 +1,59 @@
+#!/bin/sh
+# `aidenhq publish <org/repo> <branch>`: an agent run's branch onto its repository (ADR 0024). The computer holds no credential, so the
+# branch goes to the kernel as a bundle of its commit (POST /git/<org>/<repo>/publish, the box's sandbox token on curl's stdin, never
+# argv), and the run's own `code.publish` pushes it under code.push's rules (the write record, grants, review). A push the rules send
+# to review goes as `code.publish_reviewed`. The branch's PR is the github connection's pr_open (pr_update for an open one).
+set -eu
+say() { printf 'aidenhq: %s\n' "$*" >&2; }
+[ "${1:-}" = publish ] && [ $# -eq 3 ] || { say "usage: aidenhq publish <org/repo> <branch> (it pushes the branch; its PR is the github connection's pr_open, or pr_update for one already open)"; exit 2; }
+repo=$2 branch=$3
+printf '%s' "$repo" | grep -Eq '^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}$' || { say "$repo is not <org/repo>"; exit 2; }
+[ -n "${AIDENHQ_SANDBOX_TOKEN:-}" ] && [ -n "${AIDENHQ_GATEWAY_URL:-}" ] || { say "this computer has no kernel address or sandbox token"; exit 1; }
+org=${repo%%/*} name=${repo#*/} ws=${AIDENHQ_WORKSPACE:-/workspace}
+lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+
+# The clone at /workspace/<name> (or <org>--<name>) whose origin is this repo, as the runner brought it.
+dir=
+for d in "$ws/$name" "$ws/$org--$name"; do
+  [ -d "$d/.git" ] || continue
+  url=$(lower "$(git -C "$d" config --get remote.origin.url || true)"); url=${url%/}; url=${url%.git}
+  for p in aidenhq:// https://github.com/ git@github.com: ssh://git@github.com/; do [ "$url" = "$p$(lower "$repo")" ] && dir=$d; done
+  [ -n "$dir" ] && break
+done
+[ -n "$dir" ] || { say "no clone of $repo in $ws (its folder is $ws/$name)"; exit 2; }
+sha=$(git -C "$dir" rev-parse --verify --quiet "refs/heads/$branch^{commit}") || { say "$dir has no branch \`$branch\`: commit it first"; exit 2; }
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+# One ref, named by the commit, holding what the kernel's copy lacks: past origin's branches (it sent those), else past the commit's parents.
+pub="refs/aidenhq/publish/$sha"
+git -C "$dir" update-ref "$pub" "$sha"
+git -C "$dir" bundle create --quiet "$tmp/branch.bundle" "$pub" --not --remotes=origin 2>/dev/null \
+  || git -C "$dir" bundle create --quiet "$tmp/branch.bundle" "$pub" --not $(git -C "$dir" rev-parse "$sha^@") \
+  || { say "the bundle of $branch failed"; exit 1; }
+
+# The kernel's answer to a POST: its body, then the status on the last line.
+post() {
+  curl -sS --max-time 600 --config - -X POST -H "content-type: $1" -H "accept: application/json, text/event-stream" "$2" "$3" -w '\n%{http_code}' "$4" <<EOF
+header = "authorization: Bearer $AIDENHQ_SANDBOX_TOKEN"
+EOF
+}
+enc=$(printf '%s' "$branch" | jq -sRr @uri)
+out=$(post application/octet-stream --data-binary "@$tmp/branch.bundle" "$AIDENHQ_GATEWAY_URL/git/$org/$name/publish?branch=$enc") || { say "the kernel didn't answer the upload"; exit 1; }
+[ "$(printf '%s' "$out" | tail -n 1)" = 200 ] || { say "the upload of $branch was refused: $(printf '%s' "$out" | sed '$d' | head -c 300)"; exit 1; }
+
+# The run's own tool, over its MCP: answered as the attempt that holds the task now (503 while between attempts).
+call() {
+  body=$(jq -nc --arg t "$1" --arg r "$repo" --arg b "$branch" '{jsonrpc: "2.0", id: 1, method: "tools/call", params: {name: $t, arguments: {repo: $r, branch: $b}}}')
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    out=$(post application/json --data "$body" "$AIDENHQ_GATEWAY_URL/mcp" 2>/dev/null) || out=$(printf '\n000')
+    [ "$(printf '%s' "$out" | tail -n 1)" = 503 ] || break
+    sleep 2
+  done
+  [ "$(printf '%s' "$out" | tail -n 1)" = 200 ] || { say "the kernel refused $1: $(printf '%s' "$out" | sed '$d' | head -c 300)"; exit 1; }
+  printf '%s' "$out" | sed '$d' | jq -r '[.result.content[]? | select(.type == "text") | .text] | join("\n")'
+}
+said=$(call code__publish)
+case "$said" in "error: needs_review:"*) said=$(call code__publish_reviewed);; esac
+printf '%s %s at %s: %s\n' "$repo" "$branch" "$(printf '%s' "$sha" | cut -c1-12)" "$said"
+case "$said" in error:*) exit 1;; esac

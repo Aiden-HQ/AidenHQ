@@ -121,6 +121,8 @@ const lower = (s: string) => s.toLowerCase();
 const inAgentsOrg = (repo: string, orgs: string[]) => orgs.some((o) => lower(o) === lower(repoParts(repo)[0]));
 // A branch name git accepts and that no option or ref trick can hide in.
 const BRANCH = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*@\{)(?!.*\.lock(\/|$))[A-Za-z0-9._/-]+(?<![/.])$/;
+/** A branch name a session or a publish may name: one git accepts, no longer than 200, and no option or ref trick. */
+export const branchName = (b: string) => b.length <= 200 && BRANCH.test(b) && b !== "HEAD" && Bun.spawnSync(["git", "check-ref-format", "--branch", b]).exitCode === 0;
 
 const refOf = (a: AttemptCtx): AttemptRef => ({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, fence: a.fence, authority: a.authority });
 const loadRow = async (tx: Tx, ws: WorkspaceId, id: string, lock = false) => {
@@ -193,6 +195,12 @@ const PUBLISH_SCHEMA = {
   additionalProperties: false,
 };
 const PUSH_SCHEMA = { type: "object", required: ["session"], properties: { session: { type: "string", description: "The finished session to push (CodeResult.session)" } }, additionalProperties: false };
+const BOX_PUBLISH_SCHEMA = {
+  type: "object",
+  required: ["repo", "branch"],
+  properties: { repo: { type: "string", description: "The repository (owner/name)" }, branch: { type: "string", description: "The branch `aidenhq publish` uploaded" } },
+  additionalProperties: false,
+};
 // The coding tool is granted, never a write; `push` is the one write; `push_reviewed` is the same push when it holds a
 // part the AI reviewer reads (a default-branch push in the agents org, a `.github/` change).
 const CODE_TOOLS = [
@@ -221,6 +229,16 @@ const CODE_TOOLS = [
     schema: LIBRARY_SCHEMA,
   },
   { tool: "push_reviewed", access: "destructive", fenced: true, description: "Push a finished session whose push needs the AI reviewer (a default-branch push in the agents org, a change under .github/).", schema: PUSH_SCHEMA },
+  // An agent's own run (ADR 0024) publishes a branch its computer uploaded, as `push` does a session's: `aidenhq publish` in the
+  // computer uploads it and calls these.
+  {
+    tool: "publish",
+    access: "write",
+    fenced: true,
+    description: "Push a branch of your computer's clone onto the repository under the publish rules: run `aidenhq publish <org/repo> <branch>` in your computer, which uploads the branch and calls this. A push that needs review says so: it calls code.publish_reviewed then.",
+    schema: BOX_PUBLISH_SCHEMA,
+  },
+  { tool: "publish_reviewed", access: "destructive", fenced: true, description: "code.publish for a branch whose push needs the AI reviewer (a default-branch push in the agents org, a change under .github/): `aidenhq publish` calls it.", schema: BOX_PUBLISH_SCHEMA },
 ] as const;
 
 /** Writes the `code` connection's tool rows for a workspace (idempotent). */
@@ -265,7 +283,7 @@ export function codeSession(d: SessionDeps): CodeSession {
     // A retry or successor of the work item finds the box its predecessor launched, running or not.
     const had = await store.tx((tx) => loadRow(tx, a.ws, id));
     if (had) return { id, deadline: (had.deadline_at ?? d.now()).toISOString() };
-    if (!BRANCH.test(args.branch) || args.branch === "HEAD" || Bun.spawnSync(["git", "check-ref-format", "--branch", args.branch]).exitCode !== 0) {
+    if (!branchName(args.branch)) {
       return refuse("bad_branch", `\`${args.branch.slice(0, 100)}\` is not a branch name`);
     }
     // Authority before the first repository read: the code host's credentials serve only a granted call.

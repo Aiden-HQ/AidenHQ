@@ -13,7 +13,9 @@ import { AgentId, AttemptId, SandboxId, TaskId, WorkspaceId, type AttemptRef } f
 import { OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ZDR_ROUTING, type CatalogModel } from "../../src/models/index.ts";
 import { reserveEnvelope } from "../../src/policy/index.ts";
 import { boxAppSessions } from "../../src/runtime/index.ts";
-import { codeHostFor, gitCache, githubCodeHost, localCodeHost, readTools, repoScope, sandboxRoutes, type AgentCalls, type CodeHost } from "../../src/sandbox/index.ts";
+import { codeHostFor, gitCache, githubCodeHost, localCodeHost, readTools, repoScope, sandboxRoutes, stagedRef, type AgentCalls, type CodeHost } from "../../src/sandbox/index.ts";
+import { boxServer } from "../../launcher/forward.ts";
+import type { AddressInfo } from "node:net";
 import type { ToolCall } from "../../src/writes/index.ts";
 import { fakeServer, type Reply } from "../fake-openrouter.ts";
 import { withDb } from "../harness.ts";
@@ -97,7 +99,7 @@ async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpe
     ...o.spec,
   };
   const spec: SessionSpec = o.agent
-    ? { sandbox: sbx, mode: "agent", prompt: "p", handbook: "", fresh: false, web: o.agent.web ?? true, repos: o.agent.repos ?? [], agent: "A", harness: "codex", model: MODEL, effort: "high", models: [MODEL], skills: [], deadlineAt: code.deadlineAt, kernelUrl: code.kernelUrl }
+    ? { sandbox: sbx, mode: "agent", prompt: "p", handbook: "", fresh: false, web: o.agent.web ?? true, repos: o.agent.repos ?? [], notes: [], agent: "A", harness: "codex", model: MODEL, effort: "high", models: [MODEL], skills: [], deadlineAt: code.deadlineAt, kernelUrl: code.kernelUrl }
     : code;
   await db.owner.tx((tx) =>
     tx.query("insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, state, spec, envelope) values ($1, $2, 'session', 'w1', 'run-1', $3, $4, 'running', $5, $6)", [
@@ -820,4 +822,69 @@ test("a coding session's box is never served as an agent run", async () => {
   const w = await world({ agentCalls: { tools: async () => (asked++, []), call: async () => (asked++, { text: "", isError: false }) } });
   await (await w.mcp()).listTools();
   expect(asked).toBe(0);
+});
+
+test("an agent run's `aidenhq publish` uploads its branch through the box listener, then calls its code.publish (reviewed when asked)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "p6b-publish-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  await makeRepo(join(dir, "acme", "app.git"), 1);
+  await makeRepo(join(dir, "acme", "secret.git"), 1);
+  const fake: CodeHost = { reach: async () => true, defaultBranch: async () => "main", token: async () => ({ token: "t0k", expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => join(dir, `${r}.git`), openPulls: async () => [] };
+  const called: { name: string; args: unknown }[] = [];
+  const tools = ["code__publish", "code__publish_reviewed"].map((name) => ({ name, description: name, inputSchema: { type: "object" }, ack: false }));
+  const agentCalls: AgentCalls = {
+    tools: async () => tools,
+    call: async (_c, name, args) => (called.push({ name, args }), name === "code__publish" ? { text: "error: needs_review:\nthis push needs review", isError: true } : { text: "{\"repo\":\"acme/app\"}", isError: false }),
+  };
+  const w = await world({ agent: { repos: ["acme/app"] }, codeHost: codeHostFor({ local: localCodeHost(dir), github: fake }), agentCalls, listed: (r) => r === "acme/app" });
+  // The launcher's box listener in front of the kernel, as the computer reaches it.
+  const fwd = boxServer({ kernelUrl: w.http.url, key: LAUNCHER_KEY });
+  await new Promise<void>((r) => fwd.listen(0, "127.0.0.1", r));
+  cleanup.push(() => void fwd.close());
+  const gateway = `http://127.0.0.1:${(fwd.address() as AddressInfo).port}`;
+  // The run's workspace: the clone the runner brought, a commit on a branch.
+  const ws = join(dir, "workspace");
+  await sh(dir, "git", "clone", "-q", join(dir, "acme", "app.git"), join(ws, "app"));
+  await sh(join(ws, "app"), "git", "remote", "set-url", "origin", "aidenhq://acme/app");
+  await sh(join(ws, "app"), "git", "checkout", "-q", "-b", "agent/1/fix");
+  await Bun.write(join(ws, "app", "fix.txt"), "fixed\n");
+  await sh(join(ws, "app"), "git", "add", "-A");
+  await sh(join(ws, "app"), "git", "commit", "-q", "-m", "fix");
+  const sha = await sh(join(ws, "app"), "git", "rev-parse", "HEAD");
+  // Run alongside the kernel in this process, so never a blocking spawn.
+  const cli = async (repo: string, branch: string) => {
+    const p = Bun.spawn(["sh", join(import.meta.dir, "../../image/bin/aidenhq"), "publish", repo, branch], {
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { PATH: process.env.PATH ?? "", HOME: dir, GIT_CONFIG_GLOBAL: "/dev/null", AIDENHQ_SANDBOX_TOKEN: w.token, AIDENHQ_GATEWAY_URL: gateway, AIDENHQ_WORKSPACE: ws },
+    });
+    const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+    return { code, out, err };
+  };
+
+  const r = await cli("acme/app", "agent/1/fix");
+  expect(r.err).toBe("");
+  expect(r.code).toBe(0);
+  expect(r.out).toContain(`acme/app agent/1/fix at ${sha.slice(0, 12)}`);
+  // The push needs review: the command asks code.publish, then code.publish_reviewed, for the repo and branch it uploaded.
+  expect(called).toEqual([
+    { name: "code__publish", args: { repo: "acme/app", branch: "agent/1/fix" } },
+    { name: "code__publish_reviewed", args: { repo: "acme/app", branch: "agent/1/fix" } },
+  ]);
+  // Staged in the kernel's cache under this run and branch: what code.publish pushes.
+  expect(await sh(dir, "git", "--git-dir", join(w.dir, "git", "acme", "app.git"), "rev-parse", stagedRef(w.sbx, "agent/1/fix"))).toBe(sha);
+
+  // A repo outside the scope takes no upload, and no call is made.
+  await sh(dir, "git", "clone", "-q", join(dir, "acme", "secret.git"), join(ws, "secret"));
+  await sh(join(ws, "secret"), "git", "remote", "set-url", "origin", "aidenhq://acme/secret");
+  await sh(join(ws, "secret"), "git", "commit", "-q", "--allow-empty", "-m", "x");
+  const out = await cli("acme/secret", "main");
+  expect(out.code).toBe(1);
+  expect(out.err).toContain("not a repository this run may publish to");
+  // Nor does an untrusted run, nor a bundle that isn't one commit of the repo.
+  const post = (body: BodyInit, t = w.token) => fetch(`${w.http.url}/sandbox/git/acme/app/publish?branch=agent/1/fix`, { method: "POST", headers: w.headers(t), body });
+  expect((await post("not a bundle")).status).toBe(422);
+  await w.db.owner.tx((tx) => tx.query("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [w.ws, w.task]));
+  expect((await post("not a bundle")).status).toBe(403);
+  expect(called).toHaveLength(2);
 });
