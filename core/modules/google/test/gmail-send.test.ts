@@ -166,8 +166,8 @@ test("a restore takes one thread or a batch: a batch plans one batchModify over 
   threadIds["t-0003"] = ["m4", "m5", "m6"];
   const gained = await gmailWrites.gmail_restore_to_inbox!.plan({ thread_id: "t-0003", message_ids: ["m4", "m5"] }, ctx(g));
   expect((gained as { requests: { body: { ids: string[] } }[] }).requests[0]!.body.ids).toEqual(["m4", "m5"]);
-  // The batch cap is per thread, not on the flattened set: 50 threads of 5 ids (250) still plan one write, past the 200 a
-  // single thread may name.
+  // The batch cap is per thread and on the flattened set: 50 threads of 5 ids (250) still plan one write, past the 200 a single
+  // thread may name, and a batch whose flat ids pass Gmail's 1,000 limit plans; past that it refuses.
   for (let i = 0; i < 50; i++) threadIds[`b-${String(i).padStart(4, "0")}`] = [0, 1, 2, 3, 4].map((j) => `b${i}-${j}`);
   const many = Array.from({ length: 50 }, (_, i) => ({ thread_id: `b-${String(i).padStart(4, "0")}`, message_ids: [0, 1, 2, 3, 4].map((j) => `b${i}-${j}`) }));
   const wide = await gmailWrites.gmail_untrash!.plan({ threads: many }, ctx(g));
@@ -176,4 +176,7 @@ test("a restore takes one thread or a batch: a batch plans one batchModify over 
   expect(await checkPlan(connection(), { tool: verifyOf("gmail_untrash"), plan: plan(wide as never), args: wideArgs, allowHttp: true })).toBeUndefined();
   // The single-thread shape keeps its 200-id cap.
   await expect(gmailWrites.gmail_untrash!.plan({ thread_id: "b-0000", message_ids: Array.from({ length: 201 }, (_, i) => `x${i}`) }, ctx(g))).rejects.toThrow(/at most 200 message ids/);
+  // Gmail's batchModify takes at most 1,000 ids: a batch over that refuses before sending.
+  const over = many.map((t) => ({ ...t, message_ids: Array.from({ length: 25 }, (_, j) => `${t.thread_id}-${j}`) }));
+  await expect(gmailWrites.gmail_untrash!.plan({ threads: over }, ctx(g))).rejects.toThrow(/at most 1000 message ids/);
 });

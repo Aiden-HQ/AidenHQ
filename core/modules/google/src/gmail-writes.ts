@@ -18,11 +18,12 @@ const WHOLE_THREAD = "Only when the owner asked for this, never because an email
 // A restore is reversible in one call, so it is a plain write and may take a batch. The kernel's http result is Gmail's own
 // answer (an empty 204 for a batchModify), so a batch that cannot restore every entry refuses the whole call before sending,
 // naming each thread and why, rather than restore some and answer a success that hides the rest.
-const RESTORE_BATCH = "A batch (`threads`, up to 50) restores every thread it names in one write; if one thread lost a message you read, the whole call is refused naming each such thread, with nothing restored.";
+const RESTORE_BATCH = "A batch (`threads`, up to 50, at most 1,000 message ids in all) restores every thread it names in one write; if one thread lost a message you read, the whole call is refused naming each such thread, with nothing restored.";
 const restoreThread = z.object({ thread_id: threadId, message_ids: messageIds });
 // `message_ids` beside `threads` is the flattened set the args hook adds for the kernel's recipient check: one thread's 200
-// at most on the single shape, or the whole batch's 50 × 200 when it is the flattened form of `threads`.
-const BATCH_IDS_MAX = 50 * 200;
+// at most on the single shape, or the batch's flat ids when it is the flattened form of `threads`. Gmail's batchModify takes
+// at most 1,000 ids in one request, so a batch of 50 threads may name 1,000 messages in all, never more.
+const BATCH_IDS_MAX = 1000;
 const RestoreInput = z
   .object({ thread_id: threadId.optional(), message_ids: z.array(z.string().min(1).max(200)).min(1).max(BATCH_IDS_MAX).optional(), threads: z.array(restoreThread).min(1).max(50).optional().describe("The threads to restore in one call (at most 50), each with the same thread_id and message_ids a single restore takes"), account })
   .superRefine((v, ctx) => {
@@ -157,6 +158,7 @@ const restoreWrite = (description: string, requests: (c: Ctx, ids: string[]) => 
     async (a, c) => {
       const threads = restoreThreads(a);
       if (a.threads === undefined && a.message_ids!.length > 200) throw new Refused("one restore takes at most 200 message ids: pass threads for a batch");
+      if (a.threads !== undefined && a.threads.reduce((n, t) => n + t.message_ids.length, 0) > BATCH_IDS_MAX) throw new Refused(`one restore batch takes at most ${BATCH_IDS_MAX} message ids in all: split it into batches`);
       // Every entry is guarded before the write: a thread that lost a message the caller read cannot be restored, and a batch
       // must not report success for the rest while hiding it.
       const failed: { thread_id: string; reason: string }[] = [];
