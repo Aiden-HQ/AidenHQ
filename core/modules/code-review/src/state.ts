@@ -1,13 +1,12 @@
 // Code review's rows, read as the rubric's facts and written as reviews finish. Every function takes one transaction.
 import { createHash } from "node:crypto";
-import type { HostApi } from "@aidenhq/core-sdk";
+import { text, type HostApi } from "@aidenhq/core-sdk";
 import { label, tierOf, type Combo, type Entry, type Moment } from "./config.ts";
 import type { Facts, OpenFinding, Run } from "./rubric.ts";
 
 export type Tx = { query: HostApi["db"]["query"] };
 export type Ref = { repo: string; number: number };
 
-const text = (v: unknown): string => (typeof v === "string" ? v : "");
 const num = (v: unknown): number => (typeof v === "number" ? v : Number(v));
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 

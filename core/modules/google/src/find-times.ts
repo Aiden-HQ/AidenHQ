@@ -2,6 +2,7 @@
 // attendees' busy time come in (calendar.ts fetches them), a ranked list goes out.
 import { type GEvent } from "./events.ts";
 import { dateIn, nextDate, renderInZone, validZone, wallOn } from "./zones.ts";
+import { DAY_MS } from "@aidenhq/core-sdk";
 
 const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
 type Day = (typeof DAYS)[number];
@@ -63,7 +64,6 @@ const ADJACENT_SLACK_MS = 5 * 60_000;
 /** A flight's destination stays the owner's place this long without a later flight. */
 const FLIGHT_LAPSE_MS = 14 * 86_400_000;
 const MAX_SLOTS = 30;
-const DAY_MS = 86_400_000;
 
 /** How far before a window find_times must read events: a flight that landed earlier still sets the owner's zone. */
 export const LOOKBACK_MS = FLIGHT_LAPSE_MS + DAY_MS;

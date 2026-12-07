@@ -23,6 +23,8 @@ const REST_HEADERS = { accept: "application/vnd.github+json", "user-agent": "aid
 // A background read leaves this share of GitHub's hourly allowance to the readers that wait on an answer (legacy client.ts:
 // the 20% rate reserve). The host's http call has no such option, so the walk pauses its scope instead (`pause`).
 const RESERVE = 0.2;
+const EDGE_FAILURE = new Set([408, 500, 502, 503, 504]);
+const READ_ATTEMPTS = 3;
 const REST_REJECTED = /INVALID_CURSOR_ARGUMENTS|does not appear to be a valid cursor/i;
 
 type Answer = { status: number; body: unknown; headers: Record<string, string>; etag: string };
@@ -59,7 +61,15 @@ export function client(deps: Pick<Deps, "http" | "now">) {
     if (limited) throw limited;
     return { status: r.status, body, headers: r.headers, etag: r.headers["etag"] ?? "" };
   };
-  const read = async (path: string, etag?: string): Promise<Answer> => done(await deps.http({ url: `${API}${path}`, credential: true, headers: { ...REST_HEADERS, ...(etag ? { "if-none-match": etag } : {}) } }));
+  // A read GitHub's edge failed as a whole (a 502 or 504 on a heavy page) is sent again, a bounded number of times: a read creates
+  // nothing, and one blink must not cut a whole pass.
+  const send = async (req: HttpRequest): Promise<HttpResponse> => {
+    for (let attempt = 1; ; attempt++) {
+      const r = await deps.http(req);
+      if (!EDGE_FAILURE.has(r.status) || attempt >= READ_ATTEMPTS) return r;
+    }
+  };
+  const read = async (path: string, etag?: string): Promise<Answer> => done(await send({ url: `${API}${path}`, credential: true, headers: { ...REST_HEADERS, ...(etag ? { "if-none-match": etag } : {}) } }));
   return {
     // A read of the REST API whatever GitHub answers (a rate limit apart): for a caller that decides what a 403 or 404 means.
     read,
@@ -72,7 +82,7 @@ export function client(deps: Pick<Deps, "http" | "now">) {
     // A named query document (graphql/<name>.graphql) with its variables. A cursor GitHub rejects is CursorRejected; any
     // other error GitHub answers with fails the read, except errors that name single nodes (`partial`), which the caller reads.
     async graphql(document: string, variables: Record<string, unknown>, o: { partial?: boolean } = {}): Promise<{ data: unknown; errors: unknown[] }> {
-      const r = done(await deps.http({ url: `${API}/graphql`, credential: true, graphql: { document, variables }, headers: { "user-agent": "aidenhq" } }));
+      const r = done(await send({ url: `${API}/graphql`, credential: true, graphql: { document, variables }, headers: { "user-agent": "aidenhq" } }));
       if (r.status >= 300) throw new Error(`GitHub GraphQL ${document}: ${r.status} ${str(dig(r.body, "message")).slice(0, 120)}`.trim());
       const errors = isRec(r.body) && Array.isArray(r.body["errors"]) ? r.body["errors"] : [];
       const text = JSON.stringify(errors).slice(0, 400);
