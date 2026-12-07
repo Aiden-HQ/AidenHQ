@@ -61,8 +61,9 @@ for c in $containers; do
   mounts="$(field 6)"; service="$(field 4)"
   # Docker access is the daemon's socket, the directory that holds it (a single-file bind keeps a dead inode when the daemon
   # replaces it), or the proxy directory apps-mcp mounts (ops/units/aidenhq-docker-proxy.socket): every one reaches the daemon.
-  # A mount reaches it by source, or by a destination named docker.sock (a socket given from a nonstandard path).
-  dockerMount() { echo "$mounts" | tr ';' '\n' | awk -F'|' '$1=="/var/run/docker.sock" || $1=="/run/docker.sock" || $1=="/var/run" || $1=="/run" || $1 ~ /\/docker-proxy(\/docker\.sock)?$/ || $2 ~ /(^|\/)docker\.sock$/'; }
+  # A mount reaches it by a source whose last path is docker.sock (whatever its directory: /run/user/1000/docker.sock), the
+  # /run tree, or the proxy's directory, or by a destination named docker.sock (a socket given from a non-`run` directory).
+  dockerMount() { echo "$mounts" | tr ';' '\n' | awk -F'|' '$1=="/var/run" || $1=="/run" || $1 ~ /(^|\/)docker\.sock$/ || $1 ~ /\/docker-proxy(\/docker\.sock)?$/ || $2 ~ /(^|\/)docker\.sock$/'; }
   # apps-mcp alone holds the Docker socket (matched by compose service, never by name); any other container with it fails.
   if [ "$service" = "apps-mcp" ]; then
     pass "$c: Docker socket allowed (apps-mcp builds and runs the apps)"

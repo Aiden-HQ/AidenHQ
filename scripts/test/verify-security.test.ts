@@ -42,6 +42,9 @@ test("docker access is still recognised from a socket at a nonstandard path", ()
   const matches = (mounts: string) =>
     spawnSync("awk", ["-F|", awk!], { input: mounts, encoding: "utf8" }).stdout.trim().length > 0;
   assert.equal(matches("/run/user/1000/docker.sock|/var/run/docker.sock|false;"), true);
+  // A socket from a nonstandard directory at a destination that isn't named docker.sock is still Docker access.
+  assert.equal(matches("/run/user/1000/docker.sock|/sock|false;"), true);
+  assert.equal(matches("/opt/docker.sock|/var/lib/docker.sock|false;"), true);
   assert.equal(matches("/var/run/docker.sock|/var/run/docker.sock|false;"), true);
   assert.equal(matches("/var/run|/var/run|false;"), true);
   assert.equal(matches("/home/u/.local/state/aidenhq/docker-proxy|/run/docker-host|false;"), true);
