@@ -409,3 +409,65 @@ test("a mailbox copy naming only agents its address already reached is held, not
     expect(await s.intakeInputs()).toEqual([]);
     expect((await s.dispositions()).some((d) => d.outcome === "held" && d.why.includes("address already took"))).toBe(true);
   }));
+
+// The owner's `summon` setting: off sends every message that would summon to triage, and says so.
+const summonOff = async (s: S) => {
+  const subject = { kind: "setting" as const, key: "summon" };
+  const cur = (await s.w.core.settings.read(s.w.ws, [subject]))[0];
+  expect(await s.w.core.settings.ownerSave(s.w.ws, s.w.ownerId, [{ subject, value: "off", base: cur?.rev ?? 0 }], "board")).toMatchObject({ revision: expect.any(String) });
+};
+
+test("with summons off, the owner's `cc <name>` goes to triage and the router records why", () =>
+  run({}, async (s) => {
+    await summonOff(s);
+    await s.post({ id: "o1", text: "cc Ada can you check the invoice", owner: true });
+    await pass(s.w);
+    expect(await s.claims()).toEqual([]);
+    expect(await s.tasksOf(s.ada)).toEqual([]);
+    expect(await s.intakeInputs()).toHaveLength(1);
+    expect((await s.dispositions()).filter((d) => d.outcome === "refused").map((d) => d.why)).toEqual([expect.stringContaining("summons are off")]);
+  }));
+
+test("with summons off, a line that names another teammate in an open summons still says no new one opened", () =>
+  run({}, async (s) => {
+    const bea = await s.agent("bea", "Bea");
+    await s.post({ id: "h1", text: "cc Ada check the invoice", owner: true });
+    await pass(s.w);
+    await claimIs(s, "filed");
+    await summonOff(s);
+    await s.post({ id: "h2", text: "cc Bea too", owner: true });
+    await pass(s.w);
+    expect(await s.tasksOf(bea)).toEqual([]);
+    expect((await s.dispositions()).filter((d) => d.outcome === "refused")).toHaveLength(1);
+  }));
+
+test("with summons off, follow-ups on an open summons stay with it, and routing honours a save at once", () =>
+  run({}, async (s) => {
+    await s.post({ id: "f1", text: "cc Ada check the invoice", owner: true });
+    await pass(s.w);
+    await claimIs(s, "filed");
+    await summonOff(s);
+    // The very next routed line sees the save, and an open summons still takes its conversation's lines.
+    await s.post({ id: "f2", text: "it's the March one", owner: true });
+    await pass(s.w);
+    const [task] = await s.tasksOf(s.ada);
+    expect((await s.comments(task.id)).map((c) => c.body).join("\n")).toContain("it's the March one");
+    expect(await s.intakeInputs()).toEqual([]);
+    // A new summons is refused.
+    await s.post({ id: "f3", text: "cc Ada and another thing", owner: true, resource: "D2" });
+    await pass(s.w);
+    expect(await s.claims()).toHaveLength(1);
+    expect(await s.intakeInputs()).toHaveLength(1);
+  }));
+
+test("with summons off, mail to an agent's address goes to triage too, and a plain message records nothing", () =>
+  run({ reaction: false }, async (s) => {
+    await summonOff(s);
+    await s.post({ id: "o2", text: "Ada, please look", to_agent: "ada", author: "alice@corp.test", resource: "acct:ada@x" });
+    await s.post({ id: "o3", text: "just a note", author: "alice@corp.test", resource: "acct:ada@x", thread: "t3" });
+    await pass(s.w);
+    expect(await s.claims()).toEqual([]);
+    expect(await s.tasksOf(s.ada)).toEqual([]);
+    expect(await s.intakeInputs()).toHaveLength(2);
+    expect((await s.dispositions()).filter((d) => d.outcome === "refused")).toHaveLength(1);
+  }));

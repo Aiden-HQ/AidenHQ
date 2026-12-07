@@ -19,6 +19,8 @@ connections:
       aria_configure: { none: "changes Aria's own settings; nothing leaves the workspace" }
       aria_suggest: { none: "keeps Aria's proposal for her page in her own store; nothing leaves the workspace" }
 migrations: true
+legacy_import:
+  files: [data/modules/aria/aria/state.json]
 worker: { entry: src/worker.ts }
 settings:
   # The hours Aria books into, one entry per weekday (mon to sun): "09:00-18:00", several ranges split by a comma

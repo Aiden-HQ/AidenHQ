@@ -1,4 +1,5 @@
 import { endsSigned, fieldAt, writeDigest, type Connection } from "@aidenhq/core-sdk";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { AgentId, AttemptId, Authority, TaskId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
@@ -37,6 +38,7 @@ type Deps = {
 
 const Row = z.object({
   id: z.string(),
+  task_id: z.string().nullable(),
   origin: z.object({ kind: z.string() }).loose().nullable(),
   // The attempt that claimed the send (the intent's own, a successor's, or a self-task's), and its standing.
   claimant: z.object({ agent: z.string(), task: z.string(), attempt: z.string(), fence: z.number(), authority: Authority }).nullable(),
@@ -150,7 +152,7 @@ export function createExecutor(d: Deps): Executor {
 
   const load = async (id: string): Promise<Row | undefined> => {
     const { rows } = await d.store.pool.query(
-      `select w.id, w.origin, w.connection, w.tool, w.account, w.args, w.rendered, w.digest, w.effect_key, w.authority, w.signed,
+      `select w.id, w.task_id, w.origin, w.connection, w.tool, w.account, w.args, w.rendered, w.digest, w.effect_key, w.authority, w.signed,
               t.tool is not null as offered, t.drift, t.signs,
               case when a.id is null then null else json_build_object('agent', a.agent_id, 'task', a.task_id, 'attempt', a.id, 'fence', a.fence, 'authority', a.authority) end as claimant
        from core.writes w
@@ -177,11 +179,38 @@ export function createExecutor(d: Deps): Executor {
 
   // A module's own write tool, run in its worker as the write's attempt. Its answer is recorded with a kernel receipt
   // in one statement, so a restart proves it ran; a receipt already there is the result, and the tool never runs twice.
+  // The attempt that claimed the send, as module code runs under it.
+  const refOf = (r: Row): AttemptRef | undefined => {
+    const c = r.claimant;
+    return c ? { ws: d.ws, agent: AgentId.parse(c.agent), task: TaskId.parse(c.task), attempt: AttemptId.parse(c.attempt), fence: c.fence, authority: c.authority } : undefined;
+  };
+  const callOpts = (r: Row) => {
+    const ref = refOf(r);
+    return { ...(ref ? { ref } : {}), bound: { connection: r.connection, account: r.account ?? "default" } };
+  };
+
+  // A tool that declares `recheck`: its `hook:args` again, with the stored arguments, right before the first request. A
+  // refusal, a failure or any change sends nothing; it only ever vetoes, so what is sent stays what was decided.
+  async function recheck(r: Row, m: LoadedModule): Promise<string | undefined> {
+    const out = await d.workers.invoke(m.name, "hook:args", { connection: r.connection, tool: r.tool, args: r.args, ...(r.account ? { account: r.account } : {}), recheck: true }, d.timeoutOf(r.connection), callOpts(r));
+    if (!("ok" in out)) return `the last check before sending could not run, so nothing was sent: ${out.why}`;
+    if (isMap(out.value) && typeof out.value.refuse === "string") return `no longer allowed, so nothing was sent: ${out.value.refuse}`;
+    if (isMap(out.value) && "args" in out.value && !isDeepStrictEqual(out.value.args, r.args)) return "what this write does changed since it was decided, so nothing was sent: ask for it again";
+    return undefined;
+  }
+
+  // A delivered http write, told to its module (`hook:delivered`) with the task the write is on (never the claimant's,
+  // which may be a self-task resuming it) so it can record what the vendor made (a PR's number). Awaited; a failure is
+  // logged and changes nothing about the delivery.
+  async function delivered(r: Row, m: LoadedModule, result: unknown): Promise<void> {
+    const out = await d.workers.invoke(m.name, "hook:delivered", { connection: r.connection, tool: r.tool, args: r.args, result, task: r.task_id }, d.timeoutOf(r.connection), callOpts(r));
+    if (!("ok" in out) && out.error !== "no_handler") console.error(`executor: ${r.connection}.${r.tool}'s hook:delivered failed: ${out.why}`);
+  }
+
   async function worker(r: Row, m: LoadedModule): Promise<Outcome> {
     const done = await receipt(r.effect_key);
     if (done) return { outcome: "delivered", result: capped(done.result, r) };
-    const c = r.claimant;
-    const ref: AttemptRef | undefined = c ? { ws: d.ws, agent: AgentId.parse(c.agent), task: TaskId.parse(c.task), attempt: AttemptId.parse(c.attempt), fence: c.fence, authority: c.authority } : undefined;
+    const ref = refOf(r);
     const out = await d.workers.invoke(m.name, `tool:${r.connection}.${r.tool}`, r.args, d.timeoutOf(r.connection), {
       ...(ref ? { ref } : {}),
       bound: { connection: r.connection, account: r.account ?? "default" },
@@ -380,6 +409,26 @@ export function createExecutor(d: Deps): Executor {
     return { outcome: "delivered", result: redactValue(capped(answer, r), secrets) };
   }
 
+  // An http write whose answer was lost: the owning module's `hook:status` may read the vendor for this write's own mark
+  // (a merge commit's trailer, say). Only its `delivered` or `failed` counts; no handler, an error or anything else is
+  // unknown, and a changed row proves nothing.
+  const StatusAnswer = z.union([z.strictObject({ state: z.literal("delivered"), result: z.unknown().optional() }), z.strictObject({ state: z.enum(["failed", "unknown"]) })]);
+  async function proven(effectKey: string, m: LoadedModule): ReturnType<NonNullable<Executor["status"]>> {
+    const { rows } = await d.store.pool.query("select id from core.writes where workspace_id = $1 and effect_key = $2", [d.ws, effectKey]);
+    const r = rows[0] ? await load(String(rows[0].id)) : undefined;
+    if (!r || writeDigest(r) !== r.digest) return "unknown";
+    const out = await d.workers.invoke(m.name, "hook:status", { connection: r.connection, tool: r.tool, args: r.args, rendered: r.rendered }, d.timeoutOf(r.connection), {
+      bound: { connection: r.connection, account: r.account ?? "default" },
+    });
+    const a = "ok" in out ? StatusAnswer.safeParse(out.value) : undefined;
+    if (!a?.success) return "unknown";
+    if (a.data.state !== "delivered") return a.data.state;
+    const result = capped(a.data.result ?? null, r);
+    // A proven write is told to its module like a confirmed one, whichever path proved it.
+    await delivered(r, m, result);
+    return { state: "delivered", result };
+  }
+
   return {
     async execute(w) {
       const r = await load(w.writeId);
@@ -402,8 +451,22 @@ export function createExecutor(d: Deps): Executor {
           return worker(r, o.m);
         case "adapter":
           return d.adapter ? d.adapter.execute(call) : failed(`${r.connection} is an adapter connection, and no adapter client is wired in this build`);
-        case "http":
-          return http(r, o.c);
+        case "http": {
+          const m = o.m.bundle ? o.m : undefined;
+          if (m && o.c.sends[r.tool]?.recheck) {
+            const bad = await recheck(r, m);
+            if (bad) return failed(bad);
+          }
+          let out = await http(r, o.c);
+          if (out.outcome === "unknown" && m) {
+            // A lost answer the module can prove delivered (its own mark at the vendor) is delivered now. Anything else
+            // stays unknown: a request just sent may still be landing, so "not there yet" proves nothing.
+            const proof = await proven(r.effect_key, m).catch(() => "unknown" as const);
+            if (typeof proof === "object") return { outcome: "delivered", result: proof.result };
+          }
+          if (out.outcome === "delivered" && m) await delivered(r, m, out.result);
+          return out;
+        }
         default: {
           const never: never = o.c.transport;
           return never;
@@ -418,7 +481,8 @@ export function createExecutor(d: Deps): Executor {
       if (done) return { state: "delivered" as const, result: capped(done.result, { connection: w.connection, tool: "result" }) };
       const o = owner(w.connection);
       if (o?.c.transport.kind === "adapter" && d.adapter?.status) return d.adapter.status(w);
-      // A vendor MCP server or an http vendor cannot prove what it received.
+      if (o?.c.transport.kind === "http" && o.m.bundle) return proven(w.effectKey, o.m);
+      // A vendor MCP server cannot prove what it received.
       return "unknown";
     },
   };

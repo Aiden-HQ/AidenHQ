@@ -10,6 +10,7 @@ import { createMcp } from "./mcp.ts";
 import type { Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { ADDED_MODULE, RAW_TOOL_NAMES, RAW_TOOLS, rawGet } from "./raw-http.ts";
+import { tooShort } from "./redact.ts";
 import { reportStatus } from "./status.ts";
 import { listAll } from "./tools.ts";
 import { KERNEL_DIGEST, type LoadedModule } from "./registry.ts";
@@ -202,6 +203,8 @@ export function addedConnections(d: Deps): Added {
         if (d.unavailable) return refuse("not_wired", d.unavailable);
         if (!ADDED_NAME.test(name)) return refuse("invalid", "a name is 2 to 31 lowercase letters, digits and underscores, starting with a letter");
         if (def.kind === "http" && def.auth.mode === "oauth") return refuse("invalid", "an HTTP API signs in with a key header or nothing");
+        const short = def.auth.mode === "header" && secrets.value ? tooShort(secrets.value) : undefined;
+        if (short) return refuse("invalid", short);
         const bad = badUrl(def.url, d.net.allowHttp);
         if (bad) return refuse("invalid", bad);
         const owner = await takenBy(name);
@@ -270,6 +273,8 @@ export function addedConnections(d: Deps): Added {
       const bad = badUrl(draft.url, d.net.allowHttp);
       if (bad) return { ok: false, error: bad };
       if (draft.auth.mode === "oauth") return { ok: true, signin: true };
+      const short = draft.auth.mode === "header" && draft.value ? tooShort(draft.value) : undefined;
+      if (short) return { ok: false, error: short };
       const timeoutMs = 20_000;
       if (draft.kind === "http") {
         const c: Connection = { transport: { kind: "http", base: draft.url, auth: "none" }, accounts: "one", returns: "untrusted", read_hint: "trust", tools: { read: ["get"], write: [], destructive: [] }, sends: {} };

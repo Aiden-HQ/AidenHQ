@@ -33,24 +33,4 @@ export async function statusCall(tx: Tx, entry: Entry | undefined, at: Ref & { h
   return [{ position, kind: "call", connection: "github", tool: "github_commit_status", args: { repo: at.repo, sha: at.head, context: CONTEXT, state: status.state, description: status.description } }];
 }
 
-export async function onHeadChanged(input: unknown, ctx: HostApi): Promise<CallEffect[]> {
-  const events = isMap(input) && Array.isArray(input.events) ? input.events : [];
-  const cfg = readConfig(await readSetting(ctx, "code_review"));
-  return ctx.db.tx(async (tx) => {
-    const out: CallEffect[] = [];
-    for (const e of events) {
-      const position = isMap(e) ? text(e.position) : "";
-      const d = isMap(e) && isMap(e.body) && isMap(e.body.data) ? e.body.data : undefined;
-      if (!position || !d || typeof d.number !== "number") continue;
-      const at = { repo: text(d.repo).toLowerCase(), number: d.number, head: text(d.head) };
-      const prior = (await tx.query("select effects from deliveries where position = $1", [position])).rows[0];
-      const mine = prior ? [] : await statusCall(tx, cfg.repos.find((r) => r.repo === at.repo), at, position);
-      if (prior) out.push(...(Array.isArray(prior.effects) ? prior.effects.filter(isCall) : []));
-      else await tx.query("insert into deliveries (position, effects) values ($1, $2)", [position, JSON.stringify(mine)]);
-      out.push(...mine);
-    }
-    return out;
-  });
-}
-
 export const isCall = (x: unknown): x is CallEffect => isMap(x) && x.kind === "call" && x.tool === "github_commit_status";
