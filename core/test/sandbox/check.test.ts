@@ -1,11 +1,12 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { type AddressInfo, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { SandboxId } from "../../src/kinds/index.ts";
+import { SandboxId, checkInputKey } from "../../src/kinds/index.ts";
 import { codeHostFor, launcherClient, localCodeHost, resultHash, type CheckRequest } from "../../src/sandbox/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
@@ -42,7 +43,7 @@ const judge = join(data, "judge");
 let kernelPort = 0, controlPort = 0, boxPort = 0, hostIp = "", proc: ReturnType<typeof Bun.spawn> | undefined;
 let head = "";
 
-// `local/demo` at one commit: a lockfile syft inventories, and a link out of the repo, which a snapshot leaves out.
+// `local/demo` at one commit: a lockfile syft inventories, and a link out of the repo, which a snapshot carries as a file holding its target.
 function makeRepo() {
   const work = join(data, "work");
   mkdirSync(work, { recursive: true });
@@ -142,9 +143,11 @@ async function check(x: World, command: string[], o: { timeoutMs?: number; readO
 test("a check sees only its snapshot and judge", async () => {
   const x = await kernel();
   const probe = `fetch('${boxUrl()}/api/v1/responses',{method:'POST',body:'{}'}).then(r=>String(r.status),()=>'unreachable').then(s=>require('fs').writeFileSync('/aidenhq-out/net.txt',s))`;
-  const script = ["ls -A / > /aidenhq-out/root.txt", "ls -A /workspace > /aidenhq-out/ws.txt", "env > /aidenhq-out/env.txt", "cat /aidenhq-judge/rule.txt > /aidenhq-out/judge.txt", "touch /workspace/x 2>/dev/null && echo yes > /aidenhq-out/wrote.txt", `node -e "${probe}"`, "true"].join("; ");
+  const script = ["ls -A / > /aidenhq-out/root.txt", "ls -A /workspace > /aidenhq-out/ws.txt", "env > /aidenhq-out/env.txt", "cat /aidenhq-judge/rule.txt > /aidenhq-out/judge.txt", "[ -f /workspace/outside ] && [ ! -L /workspace/outside ] && cat /workspace/outside > /aidenhq-out/link.txt", "touch /workspace/x 2>/dev/null && echo yes > /aidenhq-out/wrote.txt", `node -e "${probe}"`, "true"].join("; ");
   const { id, view, checks } = await check(x, ["sh", "-c", script], { judge: true });
-  expect(await text(id, "ws.txt")).toBe(".gitattributes\nVERSION\npackage-lock.json\npackage.json\n");
+  expect(await text(id, "ws.txt")).toBe(".gitattributes\nVERSION\noutside\npackage-lock.json\npackage.json\n");
+  // The link is inert data: a regular file holding its target, never followed.
+  expect(await text(id, "link.txt")).toBe("/etc/hostname");
   expect(await text(id, "judge.txt")).toBe("the recipe's own file\n");
   expect(await text(id, "wrote.txt")).toBe("");
   const env = await text(id, "env.txt");
@@ -157,6 +160,61 @@ test("a check sees only its snapshot and judge", async () => {
   expect(view.receipt).toMatchObject({ check: id, repo: "local/demo", head, run: "tests", hash: "recipe-hash", verdict: "pass", ran: true });
   expect(checks.verify(view.receipt, { repo: "local/demo", head, run: "tests", hash: "recipe-hash" })).toEqual({ ok: true });
   expect((await x.events("check.finished")).map((e) => e.body)).toEqual([expect.objectContaining({ sandbox: id, verdict: "pass" })]);
+}, 300_000);
+
+test("a check gets its spec and the trees it names (a branch read from the code host as the check is laid), and a model check's token opens only the model routes", async () => {
+  const x = await kernel();
+  const checks = x.core.sandbox?.checks;
+  if (!checks) throw new Error("no sandbox wired");
+  const dir = mkdtempSync(join(data, "probe-"));
+  // The token reaches the model route (past auth: the test's price list knows no model) and is refused by the tool route.
+  writeFileSync(join(dir, "probe.js"), [
+    "const fs = require('fs');",
+    "const h = { authorization: 'Bearer ' + process.env.OPENROUTER_API_KEY, 'content-type': 'application/json' };",
+    `const go = (u, b) => fetch(u, { method: 'POST', headers: h, body: b }).then((r) => r.status, () => 'unreachable');`,
+    `Promise.all([go(process.env.OPENROUTER_BASE_URL + '/responses', JSON.stringify({ model: 'none/x', input: 'hi' })), go('${boxUrl()}/mcp', '{}')]).then((s) => fs.writeFileSync('/aidenhq-out/net.txt', s.join(' ')));`,
+  ].join("\n"));
+  const script = "cp \"$AIDENHQ_SPEC\" /aidenhq-out/spec-copy.txt; ls -A /aidenhq-out/base > /aidenhq-out/base.txt; node /aidenhq-judge/probe.js";
+  const id = await checks.run({
+    ws: x.ws, module: "demo", repo: "local/demo", sha: head, run: "review", spec: { base: "main", note: "hello" },
+    recipe: { command: ["sh", "-c", script], timeoutMs: 120_000, readOnly: false, hash: "recipe-hash", judgeDir: dir, model: true, kinds: { base: "merge_base", note: "text" } },
+  });
+  const view = await until(`check ${id} to finish`, async () => {
+    const v = await x.tx((t) => checks.result(t.tx, x.ws, id));
+    return v && v.state !== "launching" && v.state !== "running" ? v : undefined;
+  }, 20 * 60_000);
+  expect(view.receipt).toMatchObject({ verdict: "pass" });
+  expect(JSON.parse(await text(id, "spec-copy.txt"))).toEqual({ base: head, note: "hello", repo: "local/demo", head });
+  expect(await text(id, "base.txt")).toBe(".gitattributes\nVERSION\noutside\npackage-lock.json\npackage.json\n");
+  expect(await text(id, "net.txt")).toBe("400 403");
+  // The check's envelope closed with it.
+  expect(await x.q("select status from core.spend where workspace_id = $1 and effect_key like $2 and parent_id is null", [x.ws, `envelope:check:${id}:%`])).toEqual([{ status: "settled" }]);
+}, 300_000);
+
+test("a check's input field is laid at /aidenhq-out/<field> with the uploaded bytes, whole at 1 MB, and a vanished input ends the check with no receipt", async () => {
+  const x = await kernel();
+  const checks = x.core.sandbox?.checks;
+  if (!checks) throw new Error("no sandbox wired");
+  const big = Buffer.from(JSON.stringify({ threads: Array.from({ length: 1000 }, (_, i) => ({ i, body: "x".repeat(1100) })) }));
+  expect(big.length).toBeGreaterThan(1 << 20);
+  const sha = createHash("sha256").update(big).digest("hex");
+  await x.q("insert into core.staged_files (workspace_id, module, key, name, mime, bytes) values ($1, 'demo', $2, 'input', 'application/octet-stream', $3)", [x.ws, checkInputKey(sha), big]);
+  const ask = async (spec: Record<string, string>, command: string) => {
+    const id = await checks.run({ ws: x.ws, module: "demo", repo: "local/demo", sha: head, run: "judge", spec, recipe: { command: ["sh", "-c", command], timeoutMs: 120_000, readOnly: true, hash: "recipe-hash", kinds: { context: "input" } } });
+    const view = await until(`check ${id} to finish`, async () => {
+      const v = await x.tx((t) => checks.result(t.tx, x.ws, id));
+      return v && v.state !== "launching" && v.state !== "running" ? v : undefined;
+    }, 20 * 60_000);
+    return { id, view };
+  };
+  const laid = await ask({ context: sha }, "sha256sum /aidenhq-out/context > /aidenhq-out/sum.txt; stat -c %a /aidenhq-out/context > /aidenhq-out/mode.txt; cp \"$AIDENHQ_SPEC\" /aidenhq-out/spec-copy.txt");
+  expect(laid.view.receipt).toMatchObject({ verdict: "pass" });
+  expect(await text(laid.id, "sum.txt")).toBe(`${sha}  /aidenhq-out/context\n`);
+  expect(await text(laid.id, "mode.txt")).toBe("444\n");
+  expect(JSON.parse(await text(laid.id, "spec-copy.txt"))).toEqual({ context: sha, repo: "local/demo", head });
+  // An input nobody uploaded (or that expired before the box started) is no snapshot.
+  const gone = await ask({ context: "0".repeat(64) }, "true");
+  expect(gone.view).toMatchObject({ receipt: null, result: null });
 }, 300_000);
 
 test("the verdict comes from the out folder, not stdout", async () => {

@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { WebSocketServer } from "ws";
 import { netPolicy } from "../../src/modhost/index.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 
@@ -12,6 +13,7 @@ beforeAll(() => {
     hostname: "127.0.0.1",
     fetch(req, server) {
       const path = new URL(req.url).pathname;
+      if (path === "/who") return Response.json({ auth: req.headers.get("authorization") });
       upgrades.push({ path, auth: req.headers.get("authorization") });
       if (path === "/refuse") return new Response("no", { status: 403 });
       return server.upgrade(req, { data: { path } }) ? undefined : new Response("not a websocket", { status: 400 });
@@ -103,4 +105,67 @@ test("a credentialed socket only receives, and a failed construction frees the c
   const retry = out(await listen(h, [open("/live#frag"), open("/live"), { frames: 1 }]));
   expect(retry[0]).toEqual({ error: expect.stringContaining("the websocket did not open") });
   expect(retry[1]).toEqual({ frames: ['{"hello":"/live"}'] });
+}, 30_000);
+
+test("a peer that goes silent without closing is dropped, and the worker is told", async () => {
+  // A server that never answers a ping, as a vanished network path behaves.
+  const quiet = new WebSocketServer({ port: 0, host: "127.0.0.1", autoPong: false });
+  await new Promise<void>((resolve) => quiet.once("listening", resolve));
+  const bound = quiet.address();
+  if (typeof bound !== "object" || bound === null) throw new Error("the test server did not bind");
+  const port = bound.port;
+  try {
+    h = await hostWorld({ net: netPolicy({ allow: [`127.0.0.1:${port}`], lookup: async () => [{ address: "127.0.0.1", family: 4 }], allowHttp: true, heartbeatMs: 150 }) });
+    const r = out(await listen(h, [{ stream: { kind: "websocket", url: `ws://vendor.test:${port}/quiet` } }, { frames: 1 }]));
+    expect(r[0]).toEqual({ frames: [{ closed: expect.stringContaining("closed with code") }] });
+  } finally {
+    quiet.close();
+  }
+}, 30_000);
+
+test("one call holds several named streams, each with its own frames and its own acks", async () => {
+  h = await hostWorld({ net: net() });
+  const r = out(await listen(h, [open("/a", { name: "one" }), open("/b", { name: "two" }), { frames: 2 }, { send: "to-one", name: "one" }, { send: "to-two", name: "two" }, { frames: 2 }, open("/c", { name: "one" }), { send: "x", name: "three" }, { send: "unnamed" }]));
+  const hello = r[0]?.frames as { stream: string; frame: string }[];
+  expect(hello.map((f) => [f.stream, f.frame]).sort()).toEqual([["one", '{"hello":"/a"}'], ["two", '{"hello":"/b"}']]);
+  const echoes = (r[1]?.frames as { stream: string; frame: string }[]).map((f) => [f.stream, f.frame]).sort();
+  expect(echoes).toEqual([["one", '{"echo":"to-one"}'], ["two", '{"echo":"to-two"}']]);
+  expect(r[2]).toEqual({ error: "this call already holds a stream named one" });
+  expect(r[3]).toEqual({ error: "this call holds no stream named three" });
+  expect(r[4]).toEqual({ error: "this call holds no stream" });
+  expect(received.sort()).toEqual(["to-one", "to-two"]);
+}, 30_000);
+
+test("a secret map sends one entry's field (cut out of what the vendor echoes), and only a request that names both", async () => {
+  h = await hostWorld({ net: net() });
+  h.vault.put("secrets/probe/app_keys", JSON.stringify({ ada: { app_token: "xapp-ada", bot_token: "xoxb-ada" }, bo: { app_token: "xapp-bo" } }));
+  const fetchAs = (extra: Record<string, unknown>) => ({ fn: "http.fetch", args: { url: `http://vendor.test:${vendor.port}/who`, secret: "app_keys", ...extra } });
+  const r = out(await listen(h, [fetchAs({ secret_key: "ada", secret_field: "bot_token" }), fetchAs({}), fetchAs({ secret_key: "ada", secret_field: "nope" }), fetchAs({ secret_key: "bo", secret_field: "bot_token" }), fetchAs({ secret_key: "ghost", secret_field: "app_token" }), fetchAs({ secret_key: "constructor", secret_field: "app_token" })]));
+  // The vendor echoes what it was sent; the module sees the secret cut out of the answer.
+  expect(JSON.parse(((r[0] as { ok: { body: string } }).ok).body)).toEqual({ auth: "Bearer <redacted>" });
+  expect(r[1]).toEqual({ error: expect.stringContaining("is a map: name its entry") });
+  expect(r[2]).toEqual({ error: expect.stringContaining("has no field nope") });
+  expect(r[3]).toEqual({ error: expect.stringContaining("has no bot_token for bo") });
+  expect(r[4]).toEqual({ error: expect.stringContaining("has no app_token for ghost") });
+  expect(r[5]).toEqual({ error: expect.stringContaining("has no app_token for constructor") });
+}, 30_000);
+
+test("a secret's fingerprint says whether it changed, never what it is", async () => {
+  h = await hostWorld({ net: net() });
+  const fp = (args: Record<string, unknown>) => ({ fn: "secret.fingerprint", args: { name: "app_keys", ...args } });
+  const read = async () => out(await listen(h as HostWorld, [fp({ key: "ada" }), fp({ key: "nobody" }), fp({}), { fn: "secret.fingerprint", args: { name: "hook_key", key: "ada" } }]));
+  h.vault.put("secrets/probe/app_keys", JSON.stringify({ ada: { app_token: "xapp-ada", bot_token: "xoxb-ada" } }));
+  const [first, none, nokey, plainKey] = await read();
+  const was = (first as { ok: { fingerprint: string } }).ok.fingerprint;
+  expect(was).toMatch(/^[0-9a-f]{16}$/);
+  expect(was).not.toContain("xoxb");
+  expect(none).toEqual({ ok: { fingerprint: null } });
+  // Only an entry of a map, by name: never a plain secret, and never the whole file.
+  expect(nokey).toEqual({ error: expect.stringContaining("key Invalid input") });
+  expect(plainKey).toEqual({ error: expect.stringContaining("is not a map") });
+  // One field replaced is a different fingerprint; the same value again is the same.
+  h.vault.put("secrets/probe/app_keys", JSON.stringify({ ada: { app_token: "xapp-ada", bot_token: "xoxb-ada2" } }));
+  expect(((await read())[0] as { ok: { fingerprint: string } }).ok.fingerprint).not.toBe(was);
+  h.vault.put("secrets/probe/app_keys", JSON.stringify({ ada: { app_token: "xapp-ada", bot_token: "xoxb-ada" } }));
+  expect(((await read())[0] as { ok: { fingerprint: string } }).ok.fingerprint).toBe(was);
 }, 30_000);

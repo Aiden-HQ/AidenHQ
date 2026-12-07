@@ -1,14 +1,12 @@
 // Ship's tools on its worker connection `ship`. The owner's Fleet page reads (`ship_config`, `ship_status`) and proposes
 // (`ship_configure` with no attempt: a typed change the Board shows in its Save bar); an agent's `ship_configure` saves
-// through the kernel's `settings.save` and may only tighten (what loosens is the owner's). `ship_quiet` lists the quiet
-// PRs the daily duty acts on, and `ship_quiet_done` records each nudge or close.
+// through the kernel's `settings.save` and may only tighten (what loosens is the owner's).
 import { z, type HostApi } from "@aidenhq/core-sdk";
 import { readConfig } from "./subscriber.ts";
 import { effective, loosens, PRESETS, validate } from "./settings.ts";
 
 type Dict = Record<string, unknown>;
 const isMap = (v: unknown): v is Dict => !!v && typeof v === "object" && !Array.isArray(v);
-const DAY = 86_400_000;
 const REPO = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
 
 const Input = z.strictObject({
@@ -91,37 +89,6 @@ export const shipTools = {
     const p = plan(input, raw, paused, fleet);
     if (p.problems.length) throw new Error(`that setting wouldn't work: ${p.problems.join("; ")}`);
     return { changes: p.summary, _aidenhq: { settings_change: Object.entries(p.changes).map(([key, value]) => ({ kind: "setting", key, value })) } };
-  },
-
-  ship_quiet: async (_input: unknown, ctx: HostApi) => {
-    const { raw, fleet, paused } = await readConfig(ctx);
-    // Nothing is acted on while Ship is paused, and a repo Ship is off for is left alone.
-    if (paused) return { nudge: [], close: [] };
-    const { rows } = await ctx.db.query("select repo, number, author, draft, activity, nudged_at from watched order by activity");
-    const now = Date.now();
-    const nudge: Dict[] = [];
-    const close: Dict[] = [];
-    for (const r of rows) {
-      const s = effective(raw, String(r.repo), fleet);
-      const days = s?.enabled ? s.quiet_pr_days : null;
-      if (days === null || days === undefined) continue;
-      // A draft waits twice as long; the close comes as many days after the nudge as the nudge came after the activity.
-      const window = days * DAY * (r.draft === true ? 2 : 1);
-      const last = new Date(String(r.activity)).getTime();
-      const nudged = r.nudged_at ? new Date(String(r.nudged_at)).getTime() : undefined;
-      const row = { repo: r.repo, number: r.number, author: r.author, quiet_days: Math.floor((now - last) / DAY), close_after_days: days };
-      if (nudged === undefined && now - last >= window) nudge.push(row);
-      else if (nudged !== undefined && now - nudged >= window) close.push(row);
-    }
-    return { nudge, close };
-  },
-
-  ship_quiet_done: async (input: unknown, ctx: HostApi) => {
-    const a = z.strictObject({ repo: z.string().regex(REPO), number: z.number().int().min(1), action: z.enum(["nudged", "closed"]) }).parse(input);
-    const repo = a.repo.toLowerCase();
-    if (a.action === "closed") await ctx.db.query("delete from watched where repo = $1 and number = $2", [repo, a.number]);
-    else await ctx.db.query("update watched set nudged_at = now() where repo = $1 and number = $2", [repo, a.number]);
-    return { repo: a.repo, number: a.number, action: a.action };
   },
 };
 

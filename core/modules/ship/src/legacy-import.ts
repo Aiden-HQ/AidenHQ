@@ -67,8 +67,8 @@ export default legacyImport("ship", async (run) => {
       const task = taskOf(r.owner?.kind === "task" ? r.owner.task : r.task);
       const fixTask = taskOf(r.task ?? (r.owner?.kind === "task" ? r.owner.task : undefined));
       const added = await q.query(
-        `insert into adoptions (repo, number, state, via, head, generation, handed_by, held_why, merge_asked, merge_asked_at, fork, task, wakes, rounds, at)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, case when $9::text is null then null else now() end, $10, $11, $12, $13, $14) on conflict (repo, number) do nothing`,
+        `insert into adoptions (repo, number, state, via, head, generation, handed_by, held_why, held_kind, merge_asked, merge_asked_at, fork, task, wakes, rounds, at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, case when $8::text is null then null else 'stall' end, $9, case when $9::text is null then null else now() end, $10, $11, $12, $13, $14) on conflict (repo, number) do nothing`,
         [repo, r.number, stateOf(r), via, head, r.generation, via === "task" ? null : (r.trigger.actor ?? null), r.hold?.kind === "stalled" ? r.hold.reason : null, r.merge?.head ?? null, r.fork === true, task, r.counters?.wakes ?? 0, r.counters?.rounds ?? 0, r.trigger.at ?? new Date(0).toISOString()],
       );
       n("adoptions", added.rowCount);
@@ -91,11 +91,12 @@ export default legacyImport("ship", async (run) => {
     }
   });
   const dropped: NonNullable<LegacyResult["dropped"]> = [
+    { table: "settings.ship actions, caps.same_check_heads, caps.usd, caps.requeue_on_timeout", why: "cut by the owner (2026-12-07): the repo workflow actions and these caps never ran in 30 days; a saved value carrying them is read without them" },
     { table: "records.did, seen, tasksClosed, report, said, assigned, holder, repair, approve, action, stack, retarget", why: "the legacy rounds' own bookkeeping (status comment, repairs, approvals, workflow actions, stacking): the new rounds read the PR's facts afresh" },
     { table: "records.merge.record", why: "the legacy merge request's record id: a merge asked at the head is waited for ten minutes, then asked again (the merge is bound to the head, so a repeat does nothing once it landed)" },
     { table: "records.counters.red", why: "the per-check red heads of the legacy same-check cap, which the new Ship does not read" },
     { table: "loop.json", why: "transient re-run bookkeeping, not staged by the cutover" },
-    { table: "contributor-prs.json", why: "quiet-PR nudges (the `watched` table): not staged by the cutover, and the quiet duty starts watching a person's PR at its next event" },
+    { table: "contributor-prs.json", why: "quiet-PR nudges (the `watched` table): not staged by the cutover; the feed's first read of each repo starts a quiet watch for every person's PR open then, from the cutover, so a PR legacy already reminded is reminded again after a full quiet period before it can close" },
   ];
   if (titleFixes) dropped.push({ table: "records.counters.acted", why: `${titleFixes} title-only wake(s): the new Ship files no title fixes` });
   if (handedBack) dropped.push({ table: "records.hold", why: `${handedBack} hand-back(s): a person took the PR; Ship adopts it again only on a fresh hand-off` });

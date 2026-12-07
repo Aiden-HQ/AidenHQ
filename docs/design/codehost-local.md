@@ -5,6 +5,16 @@ server. Module: `modules/codehost-local` (README there). The kernel runs it in p
 Setup's local instance repo (`local/aidenhq-instance`, a bare repo at `$HOME/aidenhq-instance.git`) is the same
 shape: a change is a `kernel.apply` record whose card carries the exact diff, landed as one new commit on `main`.
 
+## New core (phase 3b)
+
+`core/modules/codehost-local/` ports this module onto the new core. The kernel keeps the bare repos (`local_repos: true` gives
+the module the host functions `codehost.local_{create,open,read,merge}`, run by `core/src/sandbox/local-changes.ts`, the same
+refs layout as below). The module's tools are `repo_create`, `change_open` (opens or moves the branch's change and starts its
+`change` check on that head, through `checks.run`), `change_state` and `change_merge` (destructive, AI-reviewed). A merge names
+the head it means: the kernel re-reads the change under the repo's lock, verifies the receipt of the `change` check started for
+that head against the module's recipe as installed now, then lands it by compare-and-swap. Flow facts, churn, the auto-merge pass
+and the instance-repo land are not ported yet.
+
 ## 1. Pieces
 
 | File | Role |

@@ -14,6 +14,7 @@ import { urlSettingProblem } from "../sdk/src/url-setting.ts";
 import { hasBounds, numberProblem } from "../sdk/src/number-setting.ts";
 import { isRefusal, parseSchedule } from "../sdk/src/schedule.ts";
 import { teammateNameProblem } from "../sdk/src/teammate-name.ts";
+import { agentTextProblem } from "./agent-text.ts";
 import { effortsOf } from "../sdk/src/efforts.ts";
 import { MEMORY_MAX, compile, numberBounds } from "../../scripts/modules.ts";
 import { loadInputs } from "../../scripts/compiler/inputs.ts";
@@ -63,6 +64,8 @@ type Sources = {
    * retry carries the values its dialog asked for), or another change beside it. Then a listed-but-off module is repaired by the
    * write that follows, not refused as already on. */
   writes?: boolean;
+  /** The text of the file a change replaces, at the main it is written on: a `rules` change is the whole file, and this is what it may not replace with a fragment. Absent: no length check. */
+  current?: (path: string) => string | undefined;
   /** A listed connection's switch (`connection_tools`): the check against the kernel's row, its card and its tier (listed-connections.ts). */
   switchConn?: {
     check(b: unknown): Record<string, unknown>;
@@ -154,7 +157,7 @@ function boundedValue(key: string, v: unknown): void {
 const RULES_MAX = 20_000;
 
 /** One typed change, checked against the compiled config and the module catalog: the shape, the values, and that what it names exists. Throws Refused. */
-export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule, listed, writes, switchConn }: Sources): void {
+export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule, listed, writes, switchConn, current }: Sources): void {
   if (!isMap(ch) || typeof ch.kind !== "string") refuse("a change is { kind, ... }");
   const c = ch as Change;
   const me = (key: unknown) => self && key !== self.key && refuse(`${self.key} changes only itself`);
@@ -200,6 +203,12 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule, 
     case "agent": {
       only(c, ["kind", "agent", "field", "value"]);
       const a = agentOf(c.agent);
+      // How the agent is described and routed, handled before the value map so a refusal names the rule (kernel/src/agent-text.ts, shared with compile).
+      if (c.field === "title" || c.field === "description") {
+        const bad = agentTextProblem(c.field, c.value);
+        if (bad) refuse(`${c.agent}.${c.field}: ${bad}`);
+        return;
+      }
       const okFor = ({ model: (v: unknown) => typeof v === "string" && MODEL.test(v), reasoning_effort: (v: unknown) => typeof v === "string" && /^[a-z]{1,20}$/.test(v), heartbeat: (v: unknown) => v === false || (Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 24), max_parallel: (v: unknown) => Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 10, name: (v: unknown) => typeof v === "string" } as Record<string, (v: unknown) => boolean>);
       const ok = Object.hasOwn(okFor, c.field) ? okFor[c.field] : undefined;
       if (!ok) refuse(`${c.field} isn't an agent field the board may change`);
@@ -256,6 +265,13 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule, 
       text(c.text, a.tier === "local" ? HANDBOOK_MAX : RULES_MAX);
       if (a.tier === "local" && !c.text.trim()) refuse("a local agent's handbook can't be empty");
       if (a.tier === "local" && /^---\s*\n/.test(c.text)) refuse("a handbook has no frontmatter: identity is in module.yaml");
+      // A rules change replaces the whole file, so a payload that is a fragment would silently drop the rest of it (the
+      // untrusted-content and privacy safeguards included). The same path the plan writes names the file this text replaces.
+      // A module agent's blank payload is the explicit clear of its instance rules (planFiles writes null), not a partial paste.
+      const [rulesPath] = PATHS.rules!(c, localOfIn(compiled));
+      const was = current?.(rulesPath!);
+      if (was !== undefined && !(a.tier !== "local" && !c.text.trim()) && c.text.length * 2 < was.length)
+        refuse(`rules: the text is under half your current handbook's ${was.length.toLocaleString("en-US")} characters: a rules change sends the whole file with the one line changed, never only the new section`);
       return;
     }
     case "skill": {
@@ -396,6 +412,8 @@ const PATHS: Record<string, (ch: Change, localOf: LocalOf) => string[]> = {
   // A listed connection's switch writes the kernel's row (listed-connections.ts), no file of the instance repo.
   connection_tools: () => [],
 };
+/** The local module an agent's key belongs to (its handbook is its module's file), else undefined (a module agent's instance rules). */
+const localOfIn = (compiled: Dict) => (key: string) => (has(compiled.agents, key) && compiled.agents[key].tier === "local" ? String(compiled.agents[key].module) : undefined);
 const allowedPaths = (changes: Change[], localOf: LocalOf) => [...new Set(changes.flatMap((ch) => ((Object.hasOwn(PATHS, ch.kind) && PATHS[ch.kind]) || refuse(`${ch.kind} writes nothing`))(ch, localOf)))].sort();
 
 const entryId = (item: unknown) => String(YAML.isMap(item) ? item.get("id") : YAML.isScalar(item) ? item.value : isMap(item) ? item.id : item);
@@ -451,7 +469,8 @@ export function planFiles(changes: Change[], { read, localOf, teamOf, moduleHand
         set(["settings", ch.key], ch.value);
         break;
       case "agent":
-        set([...fieldsOf(ch.agent), ch.field], ch.value);
+        // A title or description is written as checked: trimmed, one line (kernel/src/agent-text.ts); every other field as it is.
+        set([...fieldsOf(ch.agent), ch.field], ch.field === "title" || ch.field === "description" ? String(ch.value).trim() : ch.value);
         break;
       case "routine":
         if (ch.value === null) drop(["overrides", "routines", ch.routine, ch.field]);
@@ -718,7 +737,6 @@ export function createSettingsChanges(d: SettingsDeps) {
   const sources = (): Sources => ({ compiled: YAML.parse(readFileSync(join(d.configDir, "paperclip.yaml"), "utf8")) ?? {}, catalog: JSON.parse(readFileSync(join(d.configDir, "modules.json"), "utf8")), switchConn: d.switchConn });
   const count = (changes: unknown) => ((Array.isArray(changes) && changes.length && changes.length <= 10) || refuse("changes: one to ten typed changes"));
   const bundle = (): string[] => JSON.parse(readFileSync(join(d.product, "modules", "marketplace.json"), "utf8")).bundle ?? [];
-  const localOfIn = (compiled: Dict) => (key: string) => (has(compiled.agents, key) && compiled.agents[key].tier === "local" ? String(compiled.agents[key].module) : undefined);
   const teamOfIn = (compiled: Dict): TeamOf => (key) => {
     const a = has(compiled.agents, key) ? compiled.agents[key] : undefined;
     return a?.team ? { team: a.team.name, record: true } : a?.member_of ? { team: compiled.agents[a.member_of]?.team?.name, record: false } : undefined;
@@ -790,12 +808,12 @@ export function createSettingsChanges(d: SettingsDeps) {
       await d.tree(base, dir);
       const compiled = (() => { try { return compileTree(d.product, dir, startStamp, undefined, d.applying); } catch (e) { if (e instanceof Applying) throw e; return refuse(`the instance doesn't compile at ${base.slice(0, 12)}: ${(e as Error).message}`); } })();
       const skillModule = moduleSkillOwner([join(d.product, "modules"), join(dir, "modules")]);
-      const src: Sources = { compiled: compiled.paperclip, catalog: compiled.catalog, self: { key, roles: requester.roles }, skillModule };
-      for (const ch of changes) checkTyped(ch, src);
+      const read = (p: string) => (existsSync(join(dir, p)) ? readFileSync(join(dir, p), "utf8") : undefined);
+      const src: Sources = { compiled: compiled.paperclip, catalog: compiled.catalog, self: { key, roles: requester.roles }, skillModule, current: read };
       const typed = (changes as Change[]).map((ch) => (ch.kind === "routine_def" ? { ...ch, agent: key } : ch));
       const localOf = localOfIn(src.compiled);
       const allowed = allowedPaths(typed, localOf);
-      const read = (p: string) => (existsSync(join(dir, p)) ? readFileSync(join(dir, p), "utf8") : undefined);
+      for (const ch of changes) checkTyped(ch, src);
       const files = planFiles(typed, { read, localOf, teamOf: teamOfIn(src.compiled), moduleHandbook: () => undefined, bundle: bundle() });
       const stray = [...files.keys()].filter((f) => !allowed.includes(f));
       if (stray.length) refuse(`it would change ${stray.join(", ")}, which these changes may not touch`);
@@ -844,7 +862,7 @@ export function createSettingsChanges(d: SettingsDeps) {
     // or a module turned on that the file doesn't list. A stranded module beside any of these is repaired by the same commit.
     const inYaml = (c: Change) => listsModule(texts.get("instance.yaml"), String(c.name).split("@")[0]!, String(c.name).includes("@") ? String(c.name).split("@")[1] : undefined);
     const writes = typed.some((x) => x.kind !== "module" || (x.on === false ? inYaml(x) : !inYaml(x)));
-    for (const ch of changes) checkTyped(ch, { ...src, ...(moduleChange ? { listed: (bare: string, mkt?: string) => listsModule(texts.get("instance.yaml"), bare, mkt), writes } : {}) });
+    for (const ch of changes) checkTyped(ch, { ...src, current: (p) => texts.get(p), ...(moduleChange ? { listed: (bare: string, mkt?: string) => listsModule(texts.get("instance.yaml"), bare, mkt), writes } : {}) });
     // One module per name across the batch: two listings of one bare name would both pass the check above, and only the first is written.
     const turnedOn = (changes as Dict[]).filter((c) => c.kind === "module" && c.on === true).map((c) => String(c.name).split("@")[0]!);
     if (new Set(turnedOn).size < turnedOn.length) refuse("a change turns on two modules with the same name: one module per name");

@@ -5,9 +5,10 @@ import { listed } from "./idmap.ts";
 import { VAULT_NAMES } from "./map.ts";
 import type { Counts, StepCtx } from "./step.ts";
 
-// The legacy vault map (plan "Legacy store mapping", Task 9): each legacy secret file the new core reads under a known name
-// is copied into the new vault, written in place; every other one is listed by name, to be connected again after the
-// cutover. Legacy's vault is never changed: the cutover verb hands the import a copy (`--legacy-vault`), removed after.
+// The legacy vault map (plan "Legacy store mapping", Task 9): each legacy secret file the new core reads under the same raw
+// name (`VAULT_NAMES`) is copied into the new vault, written in place. The connections' sign-ins and pasted keys go in through
+// the module host (credentials.ts); the rest is legacy's own (its internal keys), which the new core never reads. Legacy's
+// vault is never changed: the cutover verb hands the import a copy (`--legacy-vault`), removed after.
 
 /** Legacy's Web Push key pair (channel-push kept it in its data dir): the key every carried phone subscribed with. */
 export const LEGACY_VAPID = "data/modules/channel-push/push/vapid.json";
@@ -45,15 +46,10 @@ export async function importVault(ctx: StepCtx): Promise<Counts> {
   if (dir && !existsSync(dir)) throw new Error(`vault: the legacy vault copy ${dir} does not exist`);
   const list = (ref: string, why: string) => ctx.store.tx((tx) => listed(tx, ctx.ws, "tail", { kind: "vault", ref, why }));
   for (const name of dir ? files(dir) : []) {
-    if (!dir) break;
-    counts.legacy++;
     const target = VAULT_NAMES[name];
-    if (!target) {
-      counts.dropped["connect again"] = (counts.dropped["connect again"] ?? 0) + 1;
-      await list(name, "not carried: connect it again after the cutover");
-      continue;
-    }
-    const value = readFileSync(join(dir, name), "utf8").trim();
+    if (!target) continue;
+    counts.legacy++;
+    const value = readFileSync(join(dir ?? "", name), "utf8").trim();
     const have = vault.get(target);
     if (have === undefined) vault.put(target, value);
     else if (have !== value) await list(name, `kept: the new vault already holds a different ${target}`);
@@ -62,7 +58,14 @@ export async function importVault(ctx: StepCtx): Promise<Counts> {
   // The push key pair every carried phone subscribed with: a new one would get every push refused (403).
   if (existsSync(vapid)) {
     counts.legacy++;
-    const pair = LegacyVapid.parse(JSON.parse(readFileSync(vapid, "utf8")));
+    // A parse error could quote the private key: the message names the file only.
+    const pair = (() => {
+      try {
+        return LegacyVapid.parse(JSON.parse(readFileSync(vapid, "utf8")));
+      } catch {
+        throw new Error(`vault: ${LEGACY_VAPID} is not the key pair legacy writes`);
+      }
+    })();
     vault.put("vapid.json", JSON.stringify(Vapid.parse({ ...pair, subject: `mailto:${await ownerEmail(ctx)}` })));
     counts.imported++;
   }

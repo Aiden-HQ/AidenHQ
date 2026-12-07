@@ -1,4 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { append, prune } from "../../src/events/index.ts";
 import { TaskId, type AgentId, type WorkspaceId } from "../../src/kinds/index.ts";
@@ -128,6 +129,66 @@ test("a subscriber's call is authorized like an agent's", () =>
     const poison = await s.w.q("select source_id, why from core.dispositions where outcome = 'poison' order by at");
     expect(poison.map((p) => [p.source_id, String(p.why).includes(p.source_id === "o2" ? "not in its batch" : "not in module watcher's calls")])).toEqual([["o2", true], ["o3", true]]);
     expect(s.sent).toHaveLength(2);
+  }));
+
+test("a call that names a ref comes back to its module as one call.outcome receipt", () =>
+  run(async (s) => {
+    const bot = await s.w.agent("sub-bot", false, "watcher");
+    await s.w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, $2, 'post', 'write'), ($1, $2, 'nogrant', 'write')", [s.w.ws, CONN]);
+    await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'post')", [s.w.ws, bot, CONN]);
+    s.ref.calls = { as: "sub-bot", tools: { [CONN]: ["post", "nogrant"] } };
+    const sub = await s.sub();
+    s.ref.handle = async (events) =>
+      events.flatMap((e) => [
+        { kind: "call", position: e.position, connection: CONN, tool: "post", args: {}, ref: "run-1" },
+        { kind: "call", position: e.position, connection: CONN, tool: "nogrant", args: {}, ref: "run-2" },
+        { kind: "call", position: e.position, connection: CONN, tool: "post", args: { n: 2 } },
+      ]);
+    await s.post({ id: "o1", owner: true });
+    await drained(s, sub);
+    const receipts = async () => (await s.w.q("select source, body from events.log where kind = 'call.outcome' order by position")).map((r) => ({ source: r.source, ...r.body }));
+    expect(await receipts()).toEqual([
+      { source: "watcher", position: expect.any(String), ref: "run-1", connection: CONN, tool: "post", outcome: "delivered" },
+      { source: "watcher", position: expect.any(String), ref: "run-2", connection: CONN, tool: "nogrant", outcome: "refused", why: expect.any(String) },
+    ]);
+    // A re-run batch adds no second receipt.
+    await s.w.q("update core.subscriptions set position = 0 where id = $1", [sub]);
+    await drained(s, sub);
+    expect(await receipts()).toHaveLength(2);
+  }));
+
+test("a named call still being sent holds its batch with no try counted, and its outcome comes once the write settles", () =>
+  run(async (s) => {
+    const bot = await s.w.agent("sub-bot", false, "watcher");
+    await s.w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, $2, 'post', 'write')", [s.w.ws, CONN]);
+    await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'post')", [s.w.ws, bot, CONN]);
+    s.ref.calls = { as: "sub-bot", tools: { [CONN]: ["post"] } };
+    const sub = await s.sub();
+    // Every event's call is the same post, so a claim copied from the first write is the one the second event renders.
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "call", position: e.position, connection: CONN, tool: "post", args: { id: "x" }, ref: "post:r1" }));
+    await s.post({ id: "o1", owner: true });
+    await drained(s, sub);
+    // A second event whose call another process claimed a moment ago (a crash between sending and saving): its write row is
+    // `sending` under the effect key this delivery will use.
+    await s.post({ id: "o2", owner: true });
+    const at = z.string().parse((await s.w.q("select position::text as p from events.log where source_id = 'o2'"))[0]?.p);
+    const key = createHash("sha256").update(`module:watcher:sub:${sub}:${at}:0`).digest("hex");
+    await s.w.q(
+      `insert into core.writes (id, workspace_id, origin, connection, tool, account, args, rendered, digest, effect_key, authority, state, signed)
+       select gen_random_uuid(), workspace_id, origin, connection, tool, account, args, rendered, digest, $1, authority, 'sending', signed from core.writes where tool = 'post' limit 1`,
+      [key],
+    );
+    await s.w.core.pass();
+    await s.w.core.pass();
+    const row = async () => (await s.w.q("select position::text as p, tries from core.subscriptions where id = $1", [sub]))[0];
+    expect(Number((await row())?.tries)).toBe(0);
+    expect(BigInt(String((await row())?.p))).toBeLessThan(BigInt(at));
+    expect((await s.w.q("select body->>'outcome' as o from events.log where kind = 'call.outcome' order by position")).map((r) => r.o)).toEqual(["delivered"]);
+    // The write settles (its sender saved GitHub's answer): the next pass hears it, once.
+    await s.w.q("update core.writes set state = 'delivered' where effect_key = $1", [key]);
+    await drained(s, sub);
+    expect((await s.w.q("select body->>'outcome' as o from events.log where kind = 'call.outcome' order by position")).map((r) => r.o)).toEqual(["delivered", "delivered"]);
+    expect(s.sent).toHaveLength(1);
   }));
 
 test("poison event is isolated and skipped visibly", () =>
@@ -628,4 +689,41 @@ test("a history routine that has not run reads what is still retained, past any 
     await until("the retained invoice", async () => (await routineIds(s, await r.task())).length > 0 || (await s.w.core.pass(), false));
     expect(await routineIds(s, await r.task())).toEqual(["h2"]);
     expect((await s.w.q("select state from core.subscriptions where routine = 'keeper.history'"))[0]?.state).toBe("active");
+  }));
+
+test("a reply attaches the files its module staged for it, once; a say is a reply notice for the owner's event only", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("asker");
+    const task = await s.w.task(agent, { title: "gets a photo" });
+    await s.w.settled(task);
+    const stage = (module: string, key: string, text: string) => s.w.q("insert into core.staged_files (workspace_id, module, key, name, mime, bytes) values ($1, $2, $3, $4, 'image/jpeg', convert_to($5, 'UTF8'))", [s.w.ws, module, key, `${key}.jpg`, text]);
+    await stage("watcher", "message:1:0", "mine");
+    // Another module's file under the same key is never this module's to attach.
+    await stage("other", "message:2:0", "theirs");
+    // A check input the module uploaded stays its check's: a reply naming it attaches and deletes nothing.
+    const input = `check-input:${"a".repeat(64)}`;
+    await stage("watcher", input, "context");
+    const sub = await s.sub();
+    s.ref.handle = async (events) =>
+      events.flatMap((e) => [
+        { kind: "say", position: e.position, text: `heard ${String((e.body as { text: string }).text)}` },
+        { kind: "reply", position: e.position, task, body: "the photo", files: ["message:1:0", "message:2:0", input] },
+      ]);
+    await s.post({ id: "p1", text: "one", owner: true });
+    await drained(s, sub);
+    expect(await s.w.q("select name, convert_from(bytes, 'UTF8') as text from core.attachments where task_id = $1", [task])).toEqual([{ name: "message:1:0.jpg", text: "mine" }]);
+    expect(await s.w.q("select module, key from core.staged_files order by module")).toEqual([{ module: "other", key: "message:2:0" }, { module: "watcher", key: input }]);
+    // The other module's key isn't this module's file: the owner hears that a file didn't come through.
+    expect((await s.w.q("select body->>'text' as text from events.log where kind = 'notice.owner' order by position")).map((r) => r.text)).toEqual([expect.stringContaining("expired before it reached its task"), "heard one"]);
+    // The line names the task the event's reply landed on, so a reply to it threads back there.
+    expect((await s.w.q("select task_id from events.log where kind = 'notice.owner' and body->>'text' = 'heard one'"))[0]?.task_id).toBe(task);
+    // Replayed, the event attaches nothing twice and says nothing twice.
+    expect(await s.w.core.subscriptions.replay(s.w.ws, sub, await s.position("p1"), s.w.owner)).toBeUndefined();
+    expect((await s.w.q("select 1 from core.attachments where task_id = $1", [task])).length).toBe(1);
+    expect((await s.w.q("select 1 from events.log where kind = 'notice.owner'")).length).toBe(2);
+    // Someone else's message gets no say.
+    await s.post({ id: "n1", text: "two" });
+    await drained(s, sub);
+    expect((await s.w.q("select 1 from events.log where kind = 'notice.owner'")).length).toBe(2);
+    expect((await s.w.q("select why from core.dispositions where outcome = 'refused' and why like '%say refused%'")).length).toBe(1);
   }));

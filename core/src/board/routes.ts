@@ -8,10 +8,10 @@ import { assign, attach, authorityFor, chatTask, close, comment, correct, create
 import {
   Agents, AgentPage as AgentPageOut, Assigned, Board, Bucket, Priority, ChatMessage, GetStartedSkip, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskMerge, TaskPlan, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
   ChatsPage, ChatSettle, ChatSettled, NewChat, NewChatOut, SideChat, SideChatAsk, TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
-  AgentMemory, AgentStop, AgentStopped, ModuleContents, Scorecard, Teammates, TeammateStarted,
+  AgentMemory, AgentStop, AgentStopped, ConnectionAccess, ModuleContents, Scorecard, Teammates, TeammateStarted,
 } from "./contract.ts";
 import type { BoardDeps } from "./ports.ts";
-import { agentPageRest, attention, chatsOf, roster, scorecard, teammateOrder, teammates } from "./reads/agents.ts";
+import { agentPageRest, attention, chatsOf, connectionAccess, roster, scorecard, teammateOrder, teammates } from "./reads/agents.ts";
 import { moduleContents } from "./reads/contents.ts";
 import { Day, identifier, Num } from "./reads/common.ts";
 import { costLedger } from "./reads/ledger.ts";
@@ -120,6 +120,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
           if (i.parent !== undefined && !parent) return notFound("parent task");
           const x = w(tx, ctx.ws);
           const id = await createTask(x, {
+            route: true,
             title: i.title,
             ...(i.body ? { body: i.body } : {}),
             assignee: agent?.success ? { agent: agent.data } : { user: o.user },
@@ -127,6 +128,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
             ...(i.project ? { project: i.project } : {}),
             by: o.by,
             authority: await authorityFor(x, o.by),
+            needsRequest: true,
           });
           // The Board's fields (labels, priority, bucket, planned day) are `plan`'s, validated there; a task an agent holds has no bucket.
           if (i.labels || i.priority || i.planOn || (i.bucket && !agent)) {
@@ -199,7 +201,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
           if (agent && !(agent.success && (await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and enabled", [ctx.ws, agent.data])).rowCount)) return refuse("unknown_agent", "no such teammate");
           const x = w(tx, ctx.ws);
           // The reassignment stops the previous run (A7) first, so the note is input only for the new assignee.
-          await assign(x, t.id, { to: agent?.success ? { agent: agent.data } : { user: o.user }, by: o.by, authority: await authorityFor(x, o.by) });
+          await assign(x, t.id, { to: agent?.success ? { agent: agent.data } : { user: o.user }, by: o.by, authority: await authorityFor(x, o.by), needsRequest: true, ...(ctx.input.note ? { withNote: true } : {}) });
           // A reassigned chat is that agent's chat from now on (assigned to the owner it keeps its agent, as legacy did).
           if (agent?.success) await tx.query("update core.tasks set chat_agent = $3 where workspace_id = $1 and id = $2 and chat_agent is not null", [ctx.ws, t.id, agent.data]);
           // An agent whose channel chat this was no longer has it: its next message makes a new one.
@@ -476,6 +478,14 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       input: NoInput,
       output: Agents,
       handle: async (ctx) => (ctx.user ? store.tx(async (tx) => ({ roster: await roster(tx, ctx.ws, undefined, registry(ctx.ws)), attention: await attention(tx, ctx.ws, d.work.now()) })) : noOwner),
+    }),
+    route({
+      method: "GET",
+      path: "/api/connections/added/:name/access",
+      auth: "session",
+      input: NoInput,
+      output: ConnectionAccess,
+      handle: async (ctx) => (ctx.user ? store.tx((tx) => connectionAccess(tx, ctx.ws, ctx.params.name ?? "", registry(ctx.ws))) : noOwner),
     }),
     route({
       method: "GET",

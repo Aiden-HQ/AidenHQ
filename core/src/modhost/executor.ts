@@ -4,6 +4,7 @@ import { z } from "zod";
 import { AgentId, AttemptId, Authority, TaskId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import type { Executor } from "../writes/index.ts";
+import { appOf, planNeed, type AppMint } from "./app-account.ts";
 import type { CredentialStore } from "./credentials.ts";
 import { TOKEN_SLOT, type Credentials } from "./host-api.ts";
 import type { Mcp, McpOutcome } from "./mcp.ts";
@@ -14,7 +15,7 @@ import { pointerGet, pushRequest, Rendered, targetOf, type PlanRequest } from ".
 import type { LoadedModule, Registry } from "./registry.ts";
 import { ownerOnly } from "./setup.ts";
 import { capped, mcpText } from "./tools.ts";
-import type { Workers } from "./workers.ts";
+import { OWNER_CALL, type Workers } from "./workers.ts";
 
 // The one signed write executor: [R:core.one-executor].
 
@@ -29,6 +30,8 @@ type Deps = {
   // The header credentials every vendor call signs with, and the store that holds a path token's value.
   credentials: Credentials;
   creds: CredentialStore;
+  // The install's code-host App, for writes filed as a connection's account `app`.
+  app?: AppMint;
   // Holds the Web Push VAPID key.
   vault: Vault;
   timeoutOf(connection: string): number;
@@ -185,18 +188,18 @@ export function createExecutor(d: Deps): Executor {
     const c = r.claimant;
     return c ? { ws: d.ws, agent: AgentId.parse(c.agent), task: TaskId.parse(c.task), attempt: AttemptId.parse(c.attempt), fence: c.fence, authority: c.authority } : undefined;
   };
-  const callOpts = (r: Row) => {
+  const callOpts = (r: Row, m: LoadedModule) => {
     const ref = refOf(r);
-    // A module's own write outside an attempt acts as the agent it was filed for.
+    // A module's own write outside an attempt acts as the agent it was filed for; the owner's own press (a module page) as the owner.
     const filed = ModuleOrigin.safeParse(r.origin);
-    const by = filed.success ? { module: filed.data.module, agent: filed.data.agent, ...(filed.data.app ? { app: filed.data.app } : {}) } : undefined;
+    const by = filed.success ? { module: filed.data.module, agent: filed.data.agent, ...(filed.data.app ? { app: filed.data.app } : {}) } : r.origin?.kind === "owner" ? { module: m.name, agent: OWNER_CALL } : undefined;
     return { ...(ref ? { ref } : by ? { by } : {}), bound: { connection: r.connection, account: r.account ?? "default" } };
   };
 
   // A tool that declares `recheck`: its `hook:args` again, with the stored arguments, right before the first request. A
   // refusal, a failure or any change sends nothing; it only ever vetoes, so what is sent stays what was decided.
   async function recheck(r: Row, m: LoadedModule): Promise<string | undefined> {
-    const out = await d.workers.invoke(m.name, "hook:args", { connection: r.connection, tool: r.tool, args: r.args, ...(r.account ? { account: r.account } : {}), recheck: true }, d.timeoutOf(r.connection), callOpts(r));
+    const out = await d.workers.invoke(m.name, "hook:args", { connection: r.connection, tool: r.tool, args: r.args, ...(r.account ? { account: r.account } : {}), recheck: true }, d.timeoutOf(r.connection), callOpts(r, m));
     if (!("ok" in out)) return `the last check before sending could not run, so nothing was sent: ${out.why}`;
     if (isMap(out.value) && typeof out.value.refuse === "string") return `no longer allowed, so nothing was sent: ${out.value.refuse}`;
     if (isMap(out.value) && "args" in out.value && !isDeepStrictEqual(out.value.args, r.args)) return "what this write does changed since it was decided, so nothing was sent: ask for it again";
@@ -207,15 +210,22 @@ export function createExecutor(d: Deps): Executor {
   // which may be a self-task resuming it) so it can record what the vendor made (a PR's number). Awaited; a failure is
   // logged and changes nothing about the delivery.
   async function delivered(r: Row, m: LoadedModule, result: unknown): Promise<void> {
-    const out = await d.workers.invoke(m.name, "hook:delivered", { connection: r.connection, tool: r.tool, args: r.args, result, task: r.task_id }, d.timeoutOf(r.connection), callOpts(r));
+    const out = await d.workers.invoke(m.name, "hook:delivered", { connection: r.connection, tool: r.tool, args: r.args, result, task: r.task_id }, d.timeoutOf(r.connection), callOpts(r, m));
     if (!("ok" in out) && out.error !== "no_handler") console.error(`executor: ${r.connection}.${r.tool}'s hook:delivered failed: ${out.why}`);
+  }
+
+  async function answered(r: Row, answer: { status: number; headers: Record<string, string>; body: string; path: string }): Promise<void> {
+    const m = d.registry.ownerOf(r.connection);
+    if (!m?.bundle) return;
+    const out = await d.workers.invoke(m.name, "hook:answered", { connection: r.connection, tool: r.tool, ...answer }, d.timeoutOf(r.connection), callOpts(r, m));
+    if (!("ok" in out) && out.error !== "no_handler") console.error(`executor: ${r.connection}.${r.tool}'s hook:answered failed: ${out.why}`);
   }
 
   async function worker(r: Row, m: LoadedModule): Promise<Outcome> {
     const done = await receipt(r.effect_key);
     if (done) return { outcome: "delivered", result: capped(done.result, r) };
     const out = await d.workers.invoke(m.name, `tool:${r.connection}.${r.tool}`, r.args, d.timeoutOf(r.connection), {
-      ...callOpts(r),
+      ...callOpts(r, m),
       execute: { effectKey: r.effect_key },
     });
     if (!("ok" in out)) {
@@ -303,13 +313,28 @@ export function createExecutor(d: Deps): Executor {
   // The `http` arm: the stored requests, in order, with the credential, to the connection's own hosts. No worker runs
   // here, so what is sent is exactly what was reviewed. Nothing sent yet and a documented no-effect rejection of the first
   // request are `failed`; once any request has left, every other trouble is `unknown` and nothing is sent again.
-  async function http(r: Row, c: Connection): Promise<Outcome> {
+  // `observed`: the answers to the sign-in's own requests, told to the module after the plan, so telling it never spends the plan's time.
+  async function http(r: Row, c: Connection, observed: Parameters<typeof answered>[1][]): Promise<Outcome> {
     const rendered = Rendered.safeParse(r.rendered);
     if (!rendered.success || c.transport.kind !== "http") return failed(`${r.connection} sends a rendered request, and this write has none`);
     const auth = c.transport.auth;
     let headers: Record<string, string> = {};
     let token: string | undefined;
-    if (auth !== "none") {
+    // A write filed as the App goes as the App or not at all: no answer here, nor GitHub's refusal later, sends it as the owner.
+    const filedAs = appOf(r.account);
+    const app = filedAs !== undefined ? planNeed(c, rendered.data.requests) : undefined;
+    if (filedAs !== undefined) {
+      if (!app || !d.app || !c.app) return failed(`${r.connection}'s App can't send this write, so nothing was sent`);
+      let minted: { token: string; app: string } | undefined;
+      try {
+        minted = await d.app.token(app.target, app.permissions);
+      } catch (err) {
+        return failed(`${r.connection}'s App can't be used, so nothing was sent: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      if (!minted) return failed(`${r.connection}'s App no longer covers ${app.target} with what this write needs, so nothing was sent: ask for it again`);
+      if (minted.app !== filedAs) return failed(`${r.connection}'s App was replaced since this write was filed, so nothing was sent: ask for it again`);
+      headers = { authorization: `Bearer ${minted.token}` };
+    } else if (auth !== "none") {
       const have = "path_token" in auth ? (await d.creds.get(r.connection, r.account ?? undefined).catch(() => undefined))?.value : await d.credentials.headers({ connection: r.connection, account: r.account ?? "default" }).catch(() => undefined);
       if (!have) return failed(`${r.connection} has no credential for account ${r.account ?? "default"}: connect it in Settings → Connections`);
       if (typeof have === "string") token = have;
@@ -365,6 +390,8 @@ export function createExecutor(d: Deps): Executor {
       const t = targetOf(c, req, { allowHttp: d.net.allowHttp, ref: (ref) => { const v = refValue(ref); return typeof v === "string" || typeof v === "number" ? String(v) : undefined; } });
       if (typeof t === "string") return stopped(i, t);
       const url = t;
+      // The path as planned, before a path token fills it: what a module may be shown.
+      const planned = url.pathname;
       if (token !== undefined) url.pathname = url.pathname.replace(TOKEN_SLOT, encodeURIComponent(token).replace(/%3A/gi, ":"));
       const method = req.method;
       Object.assign(out, { accept: "application/json" }, lower(req.headers), lower(headers));
@@ -386,9 +413,13 @@ export function createExecutor(d: Deps): Executor {
       }
       sent.push(i);
       const text = res.body.toString("utf8");
+      // An answer to the sign-in's own request may name or clear a need the module tracks; the App's answers are its own.
+      if (!app) observed.push({ status: res.status, headers: Object.fromEntries(Object.entries(res.headers).map(([k, v]) => [k, redact(v)])), body: res.status >= 200 && res.status < 300 ? "" : redact(text).slice(0, 4000), path: planned });
       if (res.status < 200 || res.status > 299) {
         // Redacted before it is cut, so a token cut in two can't slip through.
         const shown = redact(text).slice(0, 300);
+        // A refused App reads its installation again before the next filing chooses who sends.
+        if (app && (res.status === 401 || res.status === 403)) d.app?.forget(app.target);
         if (i === 0 && (res.status === 401 || res.status === 403 || noEffect(c, { status: res.status, error: text }))) return failed(`the vendor refused the write: ${res.status} ${shown}`);
         return { outcome: "unknown", why: `the vendor answered ${res.status} to request ${i}: ${shown}`, sent };
       }
@@ -461,7 +492,9 @@ export function createExecutor(d: Deps): Executor {
             const bad = await recheck(r, m);
             if (bad) return failed(bad);
           }
-          let out = await http(r, o.c);
+          const observed: Parameters<typeof answered>[1][] = [];
+          let out = await http(r, o.c, observed);
+          for (const a of observed) await answered(r, a);
           if (out.outcome === "unknown" && m) {
             // A lost answer the module can prove delivered (its own mark at the vendor) is delivered now. Anything else
             // stays unknown: a request just sent may still be landing, so "not there yet" proves nothing.

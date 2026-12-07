@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { hostWorld } from "../test/modhost-world.ts";
+import { APPS_LOCAL, devApps } from "./dev-apps.ts";
 import { devModulesDir } from "./dev-modules.ts";
 import { seedBoard, STATES } from "./seed-board.ts";
 
@@ -32,10 +33,11 @@ if (!existsSync(`${web}node_modules`) && spawnSync("bun", ["install", "--frozen-
 // The board's public origin is Vite's, so the kernel's same-origin check accepts the proxied writes.
 // The real module host over the official modules (core/modules, scripts/dev-modules.ts), so Agents, Connections and Hire show what an install shows.
 // Nothing connects: credentials resolve to none, so every connection stays not connected unless the seed marks it.
+const dev = devApps();
 const scratch = mkdtempSync(join(tmpdir(), "ahq-dev-library-"));
 // The Library and the module host share one root and cache, as the kernel gives them.
 const library = { root: join(scratch, "modules"), fetch: { cacheDir: join(scratch, "cache") } };
-const w = await hostWorld({ withBoard: { listen: { port: kernelPort, hostname: "127.0.0.1" }, origin: VITE, library }, pins: library, dirs: { official: devModulesDir() } });
+const w = await hostWorld({ withBoard: { listen: { port: kernelPort, hostname: "127.0.0.1" }, origin: VITE, library }, pins: library, dirs: { official: devModulesDir(), local: APPS_LOCAL }, apps: dev.apps });
 // From here every exit, a failed start or Ctrl-C mid-seed included, closes the world and drops its database.
 const children: ChildProcess[] = [];
 let stopping = false;
@@ -70,6 +72,7 @@ async function start() {
     return r.json();
   };
   await seedBoard(w, state, post, scripted.signal);
+  if (state !== "empty") await dev.deployDash(w, post);
   return { url: http.url, cookie };
 }
 // A fresh password each run: the fixture owner is local, but a credential in source is still a credential.

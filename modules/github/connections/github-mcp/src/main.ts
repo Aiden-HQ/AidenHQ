@@ -307,7 +307,8 @@ function buildServer(caller?: Caller): McpServer {
       throw new GitHubRefused((err as Error).message);
     }
   };
-  const FINGERPRINT = z.string().regex(/^product-bug:[a-z0-9][a-z0-9-]{2,79}$/).describe("product-bug:<slug>: the component and the symptom, a few lowercase words");
+  // Normalised before it is filed (projects.ts normaliseFingerprint), so the fleet's own spelling of one is accepted here.
+  const FINGERPRINT = z.string().min(1).max(299).describe("product-bug:<slug>: the component and the symptom, a few words. Lowercased and hyphenated before it is filed, so `product-bug:Runner Rebase` is `product-bug:runner-rebase`");
   const COMMENTS_ON = z
     .string()
     .regex(/^(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?#\d+$/)
@@ -327,7 +328,7 @@ function buildServer(caller?: Caller): McpServer {
   server.registerTool(
     "github_product_issue",
     {
-      description: `Report a product bug on the product repo (${PRODUCT_REPO || "none configured"}) as AidenHQ's GitHub App where it is installed (else as the owner), signed by you (the AidenHQ footer). Deduped by \`fingerprint\`: the issue carrying it (an open one first, else the latest closed one) gets the report as a comment (deduplicated: true, with its state); only a new fingerprint opens an issue with \`title\` (no label: the Maintainer triages it like any issue). Dedupe is the only limiter: every new defect is filed. \`comments_on\` (\`#600\`, or \`owner/name#600\` naming the product repo) targets an existing open issue: the report is posted there as a comment whatever its fingerprint, and the fingerprint recorded in it so a later report with that fingerprint dedupes to the same issue; a closed, missing or other-repo target is refused and nothing is opened. The result says where it went: \`number\`, \`url\`, the \`comment\` id and, for \`comments_on\`, \`via: "comments_on"\`. The report is \`body\` plus \`evidence\` (module, product version, reproduction, log lines), then the instance and agent it came from and the fingerprint. Public to the product repo's readers and can't be edited or deleted from here, so owner data is refused before anything is sent: names, emails, hosts, IPs, account and chat ids, uuids and credentials; redact and file again.`,
+      description: `Report a product bug on the product repo (${PRODUCT_REPO || "none configured"}) as AidenHQ's GitHub App where it is installed (else as the owner), signed by you (the AidenHQ footer). Deduped by \`fingerprint\`: the issue carrying it (an open one first, else the latest closed one) gets the report as a comment (deduplicated: true, with its state); only a new fingerprint opens an issue with \`title\` (no label: the Maintainer triages it like any issue). Dedupe is the only limiter: every new defect is filed. \`comments_on\` (\`#600\`, or \`owner/name#600\` naming the product repo) targets an existing open issue: the report is posted there as a comment whatever its fingerprint, and the fingerprint recorded in it so a later report with that fingerprint dedupes to the same issue; a closed, missing or other-repo target is refused and nothing is opened. The result says where it went: \`number\`, \`url\`, the \`comment\` id and, for \`comments_on\`, \`via: "comments_on"\`. The report is \`body\` plus \`evidence\` (module, product version, reproduction, log lines), then the instance and agent it came from and the fingerprint. Public to the product repo's readers and can't be edited or deleted from here, so this instance's own names and hosts, and emails, IPs, account and chat ids, uuids and credentials, are rewritten out of the title, body and evidence before it is sent; anything the rewrite cannot reach (a credential) is still refused: redact and file again. The fingerprint is normalised first (lowercased, each run outside \`[a-z0-9-]\` one hyphen, cut past the schema's length with a hash so two long slugs stay distinct).`,
       inputSchema: UPSTREAM_REPORT,
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     },
@@ -553,7 +554,7 @@ function buildServer(caller?: Caller): McpServer {
   server.registerTool(
     "github_pr_thread_resolve",
     {
-      description: "Resolve a pull request's review thread (`comment`: the thread's first comment id, from github_pr_threads), as AidenHQ's GitHub App where it is installed (else as the owner): a repo may require resolved threads to merge. Only for a thread whose change was made and pushed; a declined one stays open for its reviewer. Reviewed like any write.",
+      description: "Resolve a pull request's review thread (`comment`: the thread's first comment id, from github_pr_threads), as AidenHQ's GitHub App where it is installed (else as the owner): a repo may require resolved threads to merge. For a thread whose change was made and pushed, or one answered with a reason (declined, by design) where the repo requires resolved threads to merge; otherwise a declined one stays open for its reviewer. Reviewed like any write.",
       inputSchema: { ...ref, comment: z.number().int().min(1) },
       annotations: write,
     },

@@ -17,6 +17,7 @@ You have no shell of your own: the engine runs in a coding session's computer (`
 
 - **No repo, or no `code_session` here:** no computer. Review the public pages with `web_view` (an AidenHQ app's with
   `app_view`, as a member that may only read): no clicking, route check or rendered fix; say so in the notes.
+  With no session, `design_run_start` still claims the run; write the `report` object yourself from what `web_view` or `app_view` showed (pages, improvements as text, notes) and `design_run_finish { run, report }`; a pass skips its evidence and issue steps.
 
 ## Run the app
 
@@ -114,25 +115,22 @@ Only with a local build of the app (a repo you run on sample data); a review of 
 
 ## Report
 
-Evidence first: `design_run_start { target, kind: "review", model, app }` (`app`: the app's name from `app_list`, else the repo name, else the URL's
-host, so `design_runs` groups a product's runs), then have the session put the report's cited captures,
+Evidence first: `design_run_start { target, kind: "review", model, app }` (`app`: the app's name from `app_list`, else the repo name, else the URL's host), then have the session put the report's cited captures,
 the before|after pairs, each fix's diff and `report.json` on the run with the job tool `evidence-put` (testing-pass.md step 5),
 then `design_run_finish { run, report }` with the `report.json` it put.
 
-Then one comment on your task (`task_comment`, then `task_finish`): the blockers first (each by its floor's name with its
+Then one comment on your task (`task_comment`, then `task_close`): the blockers first (each by its floor's name with its
 screenshot), then the improvements ranked, each with where, what is weak,
 the change, why, what the best product does and, for a fixed one, its before|after image attached in the session with
 `ui-review attach --run <run> <names>` (no image passes through you) and the diff in words; then the bugs the checks confirmed (each with its
 capture and the fix); then a short list of cold-page notes for a PR. For a PR on GitHub also post one PR comment with the headline
-findings (`github_issue_comment`; GitHub takes no images from you); a repo on the local code host reports on its task only. A request to land a fix goes to an Engineer with
-`task_delegate`: the repo, the PR, each fix's diff and how you will check it.
-If an upload fails, say so and describe what the image shows; one try is enough.
+findings (`github_issue_comment`; GitHub takes no images from you); a repo on the local code host reports on its task only. A request to land a fix goes to an Engineer with `task_create`: the repo, the PR, each fix's diff, how you will check it.
 
 ## A UI testing pass
 
-A pass's task ("UI review pass: <app> (<depth>)") names the design run, target, mode, model, spend mode, sign-in and known issues. Run the app, capture, review, show the fixes and work the clicking pass as above at that depth; `references/testing-pass.md` replaces "Report" for a pass (resume, spend, recording, evidence, issues, finish).
+A pass's task ("UI review pass: <app> (<depth>)") names the design run, target, mode, model, spend mode, sign-in and known issues. Work as above at that depth; `references/testing-pass.md` replaces "Report" for a pass.
 
 ## Learning taste
 
-Every design correction the owner makes becomes a rule in `library.owner-taste` with `self_change`: the rule, its reason, and
+Every design correction the owner makes becomes a rule in `library.owner-taste` with `library_change` (a `skill` change; add the skill to yourself once with a `skills` change): the rule, its reason, and
 `(inferred)` after the reason when it is a guess. State it as what to do, with the value.

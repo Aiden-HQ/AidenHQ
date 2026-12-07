@@ -74,6 +74,21 @@ export function bwrapSandbox(o: { bwrap?: string; probe?: (argv: string[]) => st
   };
 }
 
+/** Runs one system tool (`pdftotext`) in the sandbox with a cleared environment and no mounts: its stdin and stdout are all it has. */
+export type IsolatedRun = (tool: string, args: string[]) => { argv: string[]; env: Record<string, string> };
+
+/** The sandbox the kernel runs poppler in (untrusted attachments), or null where there is none (never on a kernel host). */
+export function isolatedRunner(platform = process.platform): IsolatedRun | null {
+  const d = detectSandbox(platform);
+  if ("unavailable" in d) return null;
+  const s = d.sandbox;
+  return (tool, args) => {
+    const run = s.spawnArgs({ env: {}, argv: [s.kind === "bwrap" ? `/usr/bin/${tool}` : tool, ...args], ro: [], rw: [], memoryBytes: 2 * GIB });
+    // The development sandbox runs the host's own binary, found on the host's PATH.
+    return s.kind === "bwrap" ? run : { argv: run.argv, env: { ...run.env, PATH: process.env["PATH"] ?? "/usr/bin:/bin" } };
+  };
+}
+
 // macOS is a development host only: the official worker runs unsandboxed with a cleared environment and third-party
 // code is refused.
 export function devSandbox(): Sandbox {

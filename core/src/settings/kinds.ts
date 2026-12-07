@@ -1,15 +1,22 @@
 import { nextSlot, validCron, validZone } from "../schedule/index.ts";
 import { z } from "zod";
 import { refuse, type AgentId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { AppIdentity, MyApps } from "../modhost/index.ts";
 import { AgentModels } from "../models/index.ts";
 import type { Tx } from "../store/index.ts";
-import { resumeRoutineSubscriptions } from "../work/index.ts";
+import { resumeRoutineSubscriptions, teamsProblems } from "../work/index.ts";
 import type { Catalog, ModuleFacts } from "./catalog.ts";
 import { MarketplaceValue, ModuleValue, validateValue, type Subject } from "./decide.ts";
 
 /** The ports settings reads through: phase 3a's registry and its third-party grant ceiling. */
+/** An organisation that runs shared sign-in apps (a marketplace's `organisations`): each client is a module secret's public value. */
+export type Organisation = { id: string; name: string; domains: string[]; clients: { module: string; secret: string; value: string }[] };
 export type SettingsPorts = {
   modules(ws: WorkspaceId): ModuleFacts[];
+  // The organisations' shared sign-in apps, and the all-or-nothing write of their values over the owner's own (`unset`
+  // gives the owner's own back). Every change to `organisation` runs `switchOrganisation` through these, whatever path saved it.
+  organisations?(ws: WorkspaceId): Organisation[];
+  shareSecrets?(set: { module: string; secret: string; value: string }[], unset: { module: string; secret: string }[]): Promise<{ ok: true } | Refusal>;
   // The tools of `tools` (`<connection>.<tool>`) the agent may hold: a third-party module's agent keeps fewer (3a `ceilingOf`).
   ceilingOf(tx: Tx, ws: WorkspaceId, agent: AgentId, tools: string[]): Promise<string[]>;
   // The module's own check (`hook:validate`): setting values, or a secret's name and operation, never its value.
@@ -53,8 +60,18 @@ const setting: SubjectKind = {
     const row = await one(tx, "select value from core.settings where workspace_id = $1 and key = $2", [ws, s.key]);
     return row ? { value: row.value } : { value: ctx.catalog.decl(s.key)?.decl.default ?? null };
   },
-  // A plan provider that isn't signed in can't run the agents: choosing it is refused.
-  async check(tx, ws, s, after) {
+  async check(tx, ws, s, after, ctx) {
+    if (s.kind === "setting" && s.key === "teams") return teamsProblem(tx, ws, after);
+    if (s.kind === "setting" && s.key === "app_identity" && after !== null) {
+      const r = AppIdentity.safeParse(after);
+      if (!r.success) return refuse("invalid", `app_identity must be { header, issuer, jwks_url, auth_method? }: a lowercase header name and https issuer and jwks_url (${r.error.issues[0]?.path.join(".") || "value"}: ${r.error.issues[0]?.message ?? "invalid"})`);
+    }
+    if (s.kind === "setting" && s.key === "my_apps" && after !== null) {
+      const r = MyApps.safeParse(after);
+      if (!r.success) return refuse("invalid", `my_apps must be { host, aud? }: a lowercase DNS name and, when set, a non-empty audience (${r.error.issues[0]?.path.join(".") || "value"}: ${r.error.issues[0]?.message ?? "invalid"})`);
+    }
+    if (s.kind === "setting" && s.key === "organisation") return switchOrganisation(tx, ws, after, ctx);
+    // A plan provider that isn't signed in can't run the agents: choosing it is refused.
     if (s.kind !== "setting" || s.key !== "model_provider" || (after !== "chatgpt" && after !== "claude")) return undefined;
     const row = await one(tx, "select status from core.connections where workspace_id = $1 and name = $2", [ws, after]);
     return row?.status === "connected" ? undefined : refuse("not_connected", `sign in to ${after === "chatgpt" ? "ChatGPT" : "Claude"} first: it isn't connected`);
@@ -65,6 +82,53 @@ const setting: SubjectKind = {
     else await tx.query("insert into core.settings (workspace_id, key, value) values ($1, $2, $3) on conflict (workspace_id, key) do update set value = excluded.value", [ws, s.key, JSON.stringify(v)]);
   },
 };
+
+/**
+ * The one organisation switch: the new organisation's shared apps become the sign-in clients, all or nothing over the
+ * owner's own values (kept aside), and the previous organisation's values it doesn't replace give way to the owner's own
+ * again. The previous one is the value saved now, so every change (the Board's step, a settings save, an owner card, an
+ * undo, a reset) runs it here, under the setting's lock and before the value is written. Only the catalogue's values
+ * reach the vault, never anything from the request but the id.
+ */
+async function switchOrganisation(tx: Tx, ws: WorkspaceId, after: unknown, ctx: KindCtx): Promise<Refusal | undefined> {
+  const next = typeof after === "string" ? after : "";
+  const cur = (await one(tx, "select value from core.settings where workspace_id = $1 and key = 'organisation'", [ws]))?.value;
+  const was = typeof cur === "string" ? cur : "";
+  const orgs = ctx.ports.organisations?.(ws) ?? [];
+  const org = next === "" ? undefined : orgs.find((o) => o.id === next);
+  if (next !== "" && !org) return refuse("not_found", `no organisation ${next}`);
+  const prev = was === next ? undefined : orgs.find((o) => o.id === was);
+  const set = org?.clients ?? [];
+  const unset = (prev?.clients ?? []).filter((c) => !set.some((n) => n.module === c.module && n.secret === c.secret)).map((c) => ({ module: c.module, secret: c.secret }));
+  if (!set.length && !unset.length) return undefined;
+  if (!ctx.ports.shareSecrets) return refuse("not_wired", "secret storage is not wired here");
+  const r = await ctx.ports.shareSecrets(set, unset);
+  return "kind" in r ? r : undefined;
+}
+
+// Each team well formed, its template a module agent that is no other team's, its member keys new or already its members
+// (or plain, disabled agents an import left, which the team adopts).
+async function teamsProblem(tx: Tx, ws: WorkspaceId, after: unknown): Promise<Refusal | undefined> {
+  if (after === null || after === undefined) return undefined;
+  const problems = teamsProblems(after);
+  if (problems.length) return refuse("invalid", problems.join("; "));
+  const teams = z.record(z.string(), z.unknown()).parse(after);
+  const Shape = z.object({ template: z.string(), members: z.record(z.string(), z.unknown()) });
+  const seen = new Map<string, string>();
+  for (const [name, raw] of Object.entries(teams)) {
+    const t = Shape.parse(raw);
+    const [module = "", key = ""] = t.template.split(".");
+    if (seen.has(t.template)) return refuse("invalid", `teams.${name}.template: ${t.template} is already team ${seen.get(t.template)}'s`);
+    seen.set(t.template, name);
+    if (!(await one(tx, "select 1 from core.agents where workspace_id = $1 and key = $2 and module = $3 and template is null", [ws, key, module]))) return refuse("invalid", `teams.${name}.template: ${t.template} isn't a module agent`);
+    for (const k of Object.keys(t.members)) {
+      const row = await one(tx, "select module, template, enabled from core.agents where workspace_id = $1 and key = $2", [ws, k]);
+      const ok = !row || (row.module === null && row.template === null && row.enabled === false) || (row.module === module && row.template === key);
+      if (!ok) return refuse("invalid", `teams.${name}.members.${k}: the key is already another agent's`);
+    }
+  }
+  return undefined;
+}
 
 const AGENT_SCHEMA = {
   name: z.string().trim().min(1).max(80),

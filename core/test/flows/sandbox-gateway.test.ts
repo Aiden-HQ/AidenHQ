@@ -319,6 +319,7 @@ test("stale or foreign tokens get nothing", async () => {
     ["GET", "/api/v1/models"],
     ["POST", "/mcp"],
     ["GET", "/git/acme/app/bundle"],
+    ["POST", "/git-token"],
   ];
   const call = (method: string, path: string, h: Record<string, string>) =>
     fetch(`${w.http.url}/sandbox${path}`, { method, headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...h }, ...(method === "POST" ? { body: JSON.stringify({ model: MODEL }) } : {}) });
@@ -439,6 +440,43 @@ test("scope and provenance hold at use", async () => {
   expect(r.isError).toBe(true);
   expect(JSON.stringify(r.content)).toContain("unknown tool");
   expect(w.reads).toHaveLength(0);
+});
+
+test("a box's git token is a read token on one reachable repo, for a trusted session", async () => {
+  const asked: [string, string][] = [];
+  const fake: CodeHost = {
+    reach: async () => true,
+    defaultBranch: async () => "main",
+    token: async (repo, access) => (asked.push([repo, access]), repo === "acme/broken" ? Promise.reject(new Error("the GitHub App is not installed")) : { token: `ghs_${repo.replace("/", "_")}`, expiresAt: new Date("2030-01-01T00:00:00Z") }),
+    remote: (r) => r,
+    openPulls: async () => [],
+  };
+  const codeHost = codeHostFor({ local: localCodeHost(mkdtempSync(join(tmpdir(), "p6b-gt-"))), github: fake });
+  const w = await world({ codeHost, listed: (repo) => repo.startsWith("acme/") || repo.startsWith("local/") });
+  const ask = (repo: unknown, h: Record<string, string> = w.headers()) => w.post("/git-token", { repo }, h);
+
+  // Any repo in the legacy scope, not only the session's own, narrowed to one repository and to reading.
+  const ok = await ask("acme/other");
+  expect(ok.status).toBe(200);
+  expect(ok.headers.get("cache-control")).toBe("no-store");
+  expect(await ok.json()).toEqual({ token: "ghs_acme_other", expiresAt: "2030-01-01T00:00:00.000Z" });
+  expect(asked).toEqual([["acme/other", "pulls"]]);
+
+  // Outside the scope, malformed, local (no GitHub), a mint the App cannot make, and no sandbox token: no token, and the code host is not asked.
+  expect((await ask("evil/repo")).status).toBe(403);
+  expect((await ask("../etc")).status).toBe(400);
+  expect((await ask(42)).status).toBe(400);
+  expect((await ask("local/demo")).status).toBe(404);
+  const broken = await ask("acme/broken");
+  expect(broken.status).toBe(502);
+  expect(await broken.text()).not.toContain("installed");
+  expect((await ask("acme/app", { [LAUNCHER_HEADER]: LAUNCHER_KEY })).status).toBe(401);
+  expect(asked).toEqual([["acme/other", "pulls"], ["acme/broken", "pulls"]]);
+
+  // A session that holds code from outside its repository gets none, at once.
+  await w.db.owner.tx((tx) => tx.query("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [w.ws, w.task]));
+  expect((await ask("acme/other")).status).toBe(403);
+  expect(asked).toHaveLength(2);
 });
 
 test("a mark that lands during a read withholds its result", async () => {

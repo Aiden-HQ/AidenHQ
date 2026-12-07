@@ -3,11 +3,13 @@
 // The two installs share the compose project `aidenhq`, so before reopen only `postgres` and `kernel` are ever named (never a bare
 // `up`, `stop` or `down`, never `--remove-orphans`), Docker's daemon.json is left alone (its runsc runtime is legacy's computers'),
 // and the vault is the new core's own (`aidenhq-core-vault*`) without Docker requiring it yet.
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statfsSync, writeSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, writeSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type CoreManifest, type UpdaterState } from "./decide.ts";
-import { type Connections } from "./decide-cutover.ts";
-import { HEADER, PROJECT, type Paths, UID } from "./compose.ts";
+import { z } from "zod";
+import { APP_HOST_ENV, type AppHostFacts, AppsPlanOut, CONNECTION_HOST_ENV, type ConnectionHostFacts, ConnectionsPlanOut, type Connections } from "./decide-cutover.ts";
+import { adapterVolume, HEADER, PROJECT, type Paths, UID } from "./compose.ts";
+import { adapterLine, adapterPlans } from "./adapters-plan.ts";
 import { type Exec, writeWhole } from "./host.ts";
 import type { LegacyHost, LegacyMounts } from "./legacy-host.ts";
 import type { Host } from "./run.ts";
@@ -37,7 +39,9 @@ export type CutoverPaths = {
  * services are ever named, never a bare `up`, `stop` or `down`.
  */
 export interface CoreSide {
-  disk(): Promise<{ free: number; total: number }>;
+  disk(): Promise<{ free: number; total: number; dev: number }>;
+  /** Docker's data root's filesystem (where app volumes live), read only. */
+  dockerDisk(): Promise<{ free: number; total: number; dev: number }>;
   /** New-core data is on this host (an install's state.json, or a database a layout started). */
   installed(): Promise<boolean>;
   /** The new vault's file, or null. */
@@ -56,7 +60,20 @@ export interface CoreSide {
    * one-shot with legacy mounted read-only, run as the checkout's owner; every other verb in the held kernel's container. The
    * legacy warehouse is named by `AIDENHQ_LEGACY_WAREHOUSE_URL` in the environment (never argv: it carries a password). Its output,
    * or a throw naming the verb. */
-  kernel(args: string[], release: CoreManifest): Promise<string>;
+  kernel(args: string[], release: CoreManifest, env?: Record<string, string>): Promise<string>;
+  /** Each legacy app and what carries into it (`import --apps`): `held`, the held kernel's loaded apps over the staged copy (what the
+   * tail writes to); else a one-shot on the release's own manifests over legacy's root (the dry run). */
+  appsPlan(release: CoreManifest, facts: AppHostFacts, held: boolean): Promise<AppsPlanOut["apps"]>;
+  /** A legacy app's volume copied into the new app's own (made again whole, so a repeat converges); legacy's stays as it is. */
+  copyAppVolume(release: CoreManifest, app: string, from: { name: string; kind: "volume" | "dir" }): Promise<void>;
+  /** Each adapter's session and generated keys carried from legacy (stopped by now: one client per session) into the adapter's volume
+   * and the vault, so it starts signed in; returns one line per adapter. Needs legacy's vault unpacked (`legacyVault`). `data` is legacy's data directory. */
+  carryAdapters(release: CoreManifest, data: string): Promise<string[]>;
+  /** After open: a Viewer service-account token for the local Grafana, minted through its API with the admin password the vault holds and
+   * stored as `grafana_service_account_token` (legacy's Grafana database is not carried, so its token is gone). Idempotent; a line, or a throw. */
+  mintGrafanaToken(): Promise<string>;
+  /** Each connection legacy had a sign-in or key for, and whether it carries (`import --connections-plan`), as a one-shot on the release's own manifests. */
+  connectionsPlan(release: CoreManifest, facts: ConnectionHostFacts): Promise<ConnectionsPlanOut["connections"]>;
   /** Where the importer reads and writes (`--from`, `--ddl`, `--runner-logs`, `--connections`, `--legacy-vault`). */
   readonly cutoverPaths: CutoverPaths;
   /** The operator's connections map, written where the importer reads it (again before each stage: a discard removes it). */
@@ -99,6 +116,10 @@ export const LAYOUT_MARK = "cutover-layout";
 const WAREHOUSE_ENV = "AIDENHQ_LEGACY_WAREHOUSE_URL";
 const POLL_MS = 2_000;
 const LEGACY_NETWORK = "legacy_warehouse";
+// An app's own volume as the launcher names and labels it (core/launcher/kinds.ts appVolume, docker.ts EXTRA.app, protocol.ts
+// appRunId), so its first start takes the copy as its own; the cutover's mark lets a discard remove only what a cutover made.
+const appVolume = (app: string) => `aidenhq-app-${app}-data`;
+const CUTOVER_VOLUME = "aidenhq.cutover";
 // The tools a legacy host already has: the cutover installs no package (the host's own pins stay as legacy set them).
 const NEEDED = ["docker", "gocryptfs", "systemd-creds", "runsc", "mountpoint"];
 
@@ -123,7 +144,18 @@ export type CoreSideDeps = {
   exposure(): Promise<void>;
   now?(): Date;
   sleep?(ms: number): Promise<void>;
+  /** The HTTP client for Grafana's API (a test hands its own). */
+  fetch?: typeof fetch;
 };
+
+/** Grafana is published on the host's loopback here (monitoring's module). */
+export const GRAFANA_URL = "http://127.0.0.1:3131";
+const GRAFANA_PASSWORD = "grafana_admin_password";
+const GRAFANA_TOKEN = "grafana_service_account_token";
+const VIEWER = "aidenhq-viewer";
+const Made = z.object({ id: z.number().optional() });
+const Found = z.object({ serviceAccounts: z.array(z.object({ id: z.number(), name: z.string() })).default([]) });
+const Key = z.object({ key: z.string().optional() });
 
 export function cutoverCore(d: CoreSideDeps): CoreSide {
   const { paths, exec: run } = d;
@@ -147,10 +179,10 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
   };
 
   /** A verb on the release image with legacy mounted read-only, run as the checkout's owner: no database, no kernel. */
-  async function oneShot(release: CoreManifest, args: string[], o: { rw?: string[]; ro?: string[]; warehouse: boolean }) {
+  async function oneShot(release: CoreManifest, args: string[], o: { rw?: string[]; ro?: string[]; warehouse: boolean; env?: Record<string, string> }) {
     const m: LegacyMounts = await d.legacy.mounts();
     const wh = o.warehouse ? await d.legacy.warehouseAccess() : null;
-    const ro = [m.root, ...(m.data ? [m.data] : []), ...(m.instance ? [m.instance] : []), ...(m.logs ? [m.logs] : []), ...(o.ro ?? [])];
+    const ro = [m.root, ...(m.data ? [m.data] : []), ...(m.instance ? [m.instance] : []), ...(m.logs ? [m.logs] : []), ...(args.includes("--notes-from") && m.notes ? [m.notes] : []), ...(o.ro ?? [])];
     const image = release.images.aidenhq;
     if (!image) throw new Error(`${release.release} pins no kernel image`);
     const argv = [
@@ -158,27 +190,31 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
       ...ro.flatMap((p) => ["-v", `${p}:${p}:ro`]),
       ...(o.rw ?? []).flatMap((p) => ["-v", `${p}:${p}`]),
       ...(wh ? ["-e", WAREHOUSE_ENV] : []),
+      ...Object.keys(o.env ?? {}).flatMap((k) => ["-e", k]),
       image, ...args,
     ];
-    return (await ok(argv, `aidenhq ${args.slice(0, 2).join(" ")}`, wh ? { env: { [WAREHOUSE_ENV]: wh.url } } : {})).out;
+    const env = { ...(o.env ?? {}), ...(wh ? { [WAREHOUSE_ENV]: wh.url } : {}) };
+    return (await ok(argv, `aidenhq ${args.slice(0, 2).join(" ")}`, Object.keys(env).length ? { env } : {})).out;
   }
 
   const vaultFile = (name: string) => join(paths.secrets, name);
 
-  async function kernel(args: string[], release: CoreManifest): Promise<string> {
+  async function kernel(args: string[], release: CoreManifest, extra: Record<string, string> = {}): Promise<string> {
     if (args[0] === "import" && args.includes("--stage-copy")) {
       const to = args[args.indexOf("--to") + 1] ?? "";
       const logs = args[args.indexOf("--logs-to") + 1] ?? "";
       return oneShot(release, args, { rw: [to, logs], warehouse: false });
     }
     if (args[0] === "import" && args.includes("--check")) return oneShot(release, args, { ro: [P.connections], warehouse: true });
+    if (args[0] === "import" && (args.includes("--apps") || args.includes("--connections-plan")) && !args.includes("--held")) return oneShot(release, args, { warehouse: false, env: extra });
     // Reopen step (2): a one-off container from the kernel's own definition, so a resumed reopening works whether or not the kernel
     // container is up (a crash in the route step can leave it stopped or gone); postgres is started first if it is down.
     if (args[0] === "accounts") return (await ok([...compose, "run", "--rm", "-T", "kernel", ...args], "aidenhq accounts --live")).out;
     // The stages and verify read legacy's warehouse; the URL reaches the kernel only through this child's environment.
     const warehouse = args[0] === "verify" || (args[0] === "import" && args.includes("--stage"));
     const wh = warehouse ? await d.legacy.warehouseAccess() : null;
-    const r = await ok([...compose, "exec", "-T", ...(wh ? ["-e", WAREHOUSE_ENV] : []), "kernel", "aidenhq", ...args], `aidenhq ${args.slice(0, 2).join(" ")}`, wh ? { env: { [WAREHOUSE_ENV]: wh.url } } : {});
+    const env = { ...extra, ...(wh ? { [WAREHOUSE_ENV]: wh.url } : {}) };
+    const r = await ok([...compose, "exec", "-T", ...Object.keys(env).flatMap((k) => ["-e", k]), "kernel", "aidenhq", ...args], `aidenhq ${args.slice(0, 2).join(" ")}`, Object.keys(env).length ? { env } : {});
     return r.out;
   }
   const unstage = () => {
@@ -186,6 +222,31 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
     rmSync(P.vault, { recursive: true, force: true });
     rmSync(P.archive, { force: true });
   };
+
+  // In place, never a rename: a container that mounted the file keeps reading the same inode. A nested name's folders are made.
+  async function vaultWrite(name: string, text: string) {
+    mkdirSync(dirname(vaultFile(name)), { recursive: true, mode: 0o700 });
+    const fd = openSync(vaultFile(name), "w", 0o600);
+    try {
+      writeSync(fd, text);
+    } finally {
+      closeSync(fd);
+    }
+  }
+
+  // An adapter's `/data` volume made again whole under the name and labels compose gives it, then each session folder copied in by the
+  // release's own Postgres image with no network (legacy's folder read-only), owned by the adapter's user. Only a volume a cutover made
+  // is replaced: any other of that name is someone's data, and the copy stops on it.
+  async function copyAdapterSession(image: string, module: string, from: string, entries: string[]) {
+    const to = adapterVolume(module);
+    const have = await run(["docker", "volume", "inspect", "-f", `{{index .Labels "${CUTOVER_VOLUME}"}}`, to]);
+    if (have.code === 0 && have.out.trim() !== "1") throw new Error(`${to} already exists and no cutover made it: move its data aside, then run the cutover again`);
+    if (have.code === 0) await ok(["docker", "volume", "rm", to], `removing ${to} before copying again`);
+    else if (!/no such volume/i.test(have.err)) throw new Error(`reading ${to} failed (exit ${have.code}): ${have.err.trim().slice(0, 200)}`);
+    await ok(["docker", "volume", "create", "--label", `com.docker.compose.project=${PROJECT}`, "--label", `com.docker.compose.volume=${module}-data`, "--label", `${CUTOVER_VOLUME}=1`, to], `making ${to}`);
+    const script = 'set -e; for e in "$@"; do mkdir -p "/to/$e"; cp -a "/from/$e/." "/to/$e/"; done; chown -R -h "$OWNER" /to';
+    await ok(["docker", "run", "--rm", "--network", "none", "--user", "0:0", "--entrypoint", "sh", "-e", `OWNER=${UID}:${UID}`, "-v", `${from}:/from:ro`, "-v", `${to}:/to`, image, "-c", script, "sh", ...entries], `copying ${module}'s session`);
+  }
 
   return {
     dumps: paths.dumps,
@@ -196,7 +257,12 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
       let at = paths.data;
       while (!existsSync(at)) at = dirname(at);
       const f = statfsSync(at);
-      return { free: f.bavail * f.bsize, total: f.blocks * f.bsize };
+      return { free: f.bavail * f.bsize, total: f.blocks * f.bsize, dev: statSync(at).dev };
+    },
+    async dockerDisk() {
+      const at = (await ok(["docker", "info", "-f", "{{.DockerRootDir}}"], "finding Docker's data root")).out.trim();
+      const f = statfsSync(at);
+      return { free: f.bavail * f.bsize, total: f.blocks * f.bsize, dev: statSync(at).dev };
     },
     // Any new-core data on the host counts, not only a finished install's state.json.
     async installed() {
@@ -208,15 +274,7 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
     async vaultRead(name) {
       return existsSync(vaultFile(name)) ? readFileSync(vaultFile(name), "utf8") : null;
     },
-    // In place, never a rename: a container that mounted the file keeps reading the same inode.
-    async vaultWrite(name, text) {
-      const fd = openSync(vaultFile(name), "w", 0o600);
-      try {
-        writeSync(fd, text);
-      } finally {
-        closeSync(fd);
-      }
-    },
+    vaultWrite,
 
     async layout(release, attempt) {
       for (const tool of NEEDED) await ok(["sh", "-c", `command -v ${tool}`], `finding ${tool} (the cutover installs no package: install it first)`);
@@ -258,6 +316,81 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
 
     kernel,
 
+    async appsPlan(release, facts, held) {
+      const args = held ? ["import", "--apps", "--held", "--from", P.staged] : ["import", "--apps", "--from", (await d.legacy.mounts()).root];
+      return AppsPlanOut.parse(JSON.parse(await kernel(args, release, { [APP_HOST_ENV]: JSON.stringify(facts) }))).apps;
+    },
+
+    // With legacy stopped: the new volume made again, then legacy's files copied in as they are (owners and modes kept), by the
+    // release's own Postgres image with no network; legacy's volume is mounted read-only.
+    async copyAppVolume(release, app, from) {
+      const image = release.images.postgres;
+      if (!image) throw new Error(`${release.release} pins no postgres image`);
+      const to = appVolume(app);
+      // Only a volume a cutover made is replaced: any other of that name is someone's data, and the copy stops on it.
+      const have = await run(["docker", "volume", "inspect", "-f", `{{index .Labels "${CUTOVER_VOLUME}"}}`, to]);
+      if (have.code === 0 && have.out.trim() !== "1") throw new Error(`${to} already exists and no cutover made it: move its data aside, then run the cutover again`);
+      if (have.code === 0) await ok(["docker", "volume", "rm", to], `removing ${to} before copying again`);
+      else if (!/no such volume/i.test(have.err)) throw new Error(`reading ${to} failed (exit ${have.code}): ${have.err.trim().slice(0, 200)}`);
+      await ok(["docker", "volume", "create", "--label", `aidenhq.app=app-${app}`, "--label", `${CUTOVER_VOLUME}=1`, to], `making ${to}`);
+      await ok(["docker", "run", "--rm", "--network", "none", "--user", "0:0", "--entrypoint", "cp", "-v", `${from.name}:/from:ro`, "-v", `${to}:/to`, image, "-a", "/from/.", "/to/"], `copying ${app}'s volume`);
+    },
+
+    // With legacy stopped (never two clients of one session) and its vault unpacked: the generated keys into the new vault, in place, and
+    // the session folders into the adapter's own volume (as compose names it, so `up` adopts it), owned by the adapter's user.
+    async carryAdapters(release, data) {
+      const image = release.images.postgres;
+      if (!image) throw new Error(`${release.release} pins no postgres image`);
+      const names = existsSync(P.vault) ? readdirSync(P.vault, { withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name) : [];
+      // A folder that is a link is not a session: the copy reads only real folders inside legacy's own data.
+      const real = (rel: string) => existsSync(join(data, rel)) && lstatSync(join(data, rel)).isDirectory();
+      const lines: string[] = [];
+      for (const p of adapterPlans(release, { dataHas: real, vaultNames: names })) {
+        for (const key of p.keys) await vaultWrite(key, readFileSync(join(P.vault, key), "utf8"));
+        if (p.copy) await copyAdapterSession(image, p.module, join(data, p.copy.from), p.copy.entries);
+        lines.push(adapterLine(p));
+      }
+      // Legacy's Grafana admin password, which the new Grafana reads and the token mint signs in with (legacy's database is not carried, its account is made again from this).
+      if (names.includes(GRAFANA_PASSWORD) && !(await this.vaultRead(GRAFANA_PASSWORD))?.trim()) await vaultWrite(GRAFANA_PASSWORD, readFileSync(join(P.vault, GRAFANA_PASSWORD), "utf8"));
+      return lines;
+    },
+
+    async mintGrafanaToken() {
+      const password = (await this.vaultRead(GRAFANA_PASSWORD))?.trim();
+      if (!password) return "grafana: no admin password in the vault, so no local Grafana to mint a token for";
+      const http = d.fetch ?? fetch;
+      const auth = (user: string, pass: string) => ({ authorization: `Basic ${Buffer.from(`${user}:${pass}`).toString("base64")}`, "content-type": "application/json" });
+      const call = (path: string, init: RequestInit, headers: Record<string, string>) => http(`${GRAFANA_URL}${path}`, { ...init, headers, signal: AbortSignal.timeout(15_000) });
+      // Grafana starts a moment after `up`, and only a release that places monitoring has one at all.
+      let up = false;
+      for (let i = 0; i < 150 && !up; i++) {
+        up = await call("/api/health", {}, {}).then((r) => r.ok, () => false);
+        if (!up) await sleep(2_000);
+      }
+      if (!up) throw new Error("grafana did not answer within 5 minutes (the release places monitoring's services; until it does there is no local Grafana)");
+      // A token already stored that Grafana accepts is the answer: minting again would pile up tokens.
+      const have = (await this.vaultRead(GRAFANA_TOKEN))?.trim();
+      if (have && (await call("/api/user", {}, { authorization: `Bearer ${have}` }).then((r) => r.ok, () => false))) return "grafana: its Viewer service-account token is already in place";
+      const admin = auth("admin", password);
+      const made = await call("/api/serviceaccounts", { method: "POST", body: JSON.stringify({ name: VIEWER, role: "Viewer" }) }, admin);
+      let id: number | undefined;
+      if (made.ok) id = Made.parse(await made.json()).id;
+      else if (made.status === 400 || made.status === 409) {
+        const found = Found.parse(await (await call(`/api/serviceaccounts/search?query=${VIEWER}`, {}, admin)).json());
+        id = found.serviceAccounts?.find((a) => a.name === VIEWER)?.id;
+      } else throw new Error(`grafana refused the service account (HTTP ${made.status}): check grafana_admin_password`);
+      if (id === undefined) throw new Error("grafana made no service account id");
+      const tok = await call(`/api/serviceaccounts/${id}/tokens`, { method: "POST", body: JSON.stringify({ name: `aidenhq-${now().toISOString().replace(/[^0-9]/g, "")}` }) }, admin);
+      const key = tok.ok ? Key.parse(await tok.json()).key : undefined;
+      if (!key) throw new Error(`grafana made no token (HTTP ${tok.status})`);
+      await vaultWrite(GRAFANA_TOKEN, key);
+      return "grafana: minted a Viewer service-account token and stored it in the vault";
+    },
+
+    async connectionsPlan(release, facts) {
+      return ConnectionsPlanOut.parse(JSON.parse(await kernel(["import", "--connections-plan", "--from", (await d.legacy.mounts()).root], release, { [CONNECTION_HOST_ENV]: JSON.stringify(facts) }))).connections;
+    },
+
     async connections(map: Connections) {
       mkdirSync(P.dir, { recursive: true, mode: 0o755 });
       writeWhole(P.connections, `${JSON.stringify(map, null, 2)}\n`, 0o644);
@@ -272,7 +405,7 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
       mkdirSync(P.logs, { recursive: true, mode: 0o700 });
       await owner(P.next, m.uid, m.gid);
       await owner(P.logs, m.uid, m.gid);
-      await kernel(["import", "--stage-copy", "--from", m.root, "--to", P.next, "--logs-to", P.logs, ...(m.logs ? ["--runner-logs", m.logs] : [])], release);
+      await kernel(["import", "--stage-copy", "--from", m.root, "--to", P.next, "--logs-to", P.logs, ...(m.logs ? ["--runner-logs", m.logs] : []), ...(m.notes ? ["--notes-from", m.notes] : [])], release);
       // The kernel reads them; `dir` itself stays root's.
       for (const p of [P.next, P.logs, P.ddl]) if (existsSync(p)) await owner(p, UID, UID);
       rmSync(P.staged, { recursive: true, force: true });
@@ -312,6 +445,9 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
     stop: () => named(["stop"], "stopping the new core"),
     async discard() {
       await named(["rm", "-s", "-f"], "removing the new core's containers");
+      // The app volumes a cutover copied: a retry copies them again from legacy's.
+      const made = (await ok(["docker", "volume", "ls", "-q", "--filter", `label=${CUTOVER_VOLUME}`], "listing the copied app volumes")).out.split("\n").filter(Boolean);
+      if (made.length) await ok(["docker", "volume", "rm", ...made], "removing the copied app volumes");
       rmSync(join(paths.data, "postgres"), { recursive: true, force: true });
       rmSync(override, { force: true });
       unstage();

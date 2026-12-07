@@ -3,7 +3,7 @@ import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { until } from "../../../test/until.ts";
-import { reviewWorld, type ReviewWorld } from "./world.ts";
+import { finishCheck, newRuns, postOutcome, reviewWorld, type ReviewWorld } from "./world.ts";
 
 let h: ReviewWorld | undefined;
 afterEach(async () => {
@@ -28,19 +28,19 @@ const rows = async (x: HostWorld, sql: string) => (await x.db.owner.pool.query(s
 
 let pos = 100;
 const event = (kind: string, head: string, over: Record<string, unknown> = {}) => ({
-  position: String(pos++), kind, body: { resource: REPO, author: "dev", data: { number: 7, head, base_ref: "main", author_kind: "owner", draft: false, fork: false, ...over } },
+  position: String(pos++), kind, body: { resource: REPO, author: "dev", data: { number: 7, head, base: "e".repeat(40), base_ref: "main", author_kind: "owner", draft: false, fork: false, ...over } },
 });
 type Effect = { kind: string; markers: string[] };
 async function deliver(x: HostWorld, ...events: ReturnType<typeof event>[]): Promise<Effect[]> {
   const r = await x.host.workers.invoke("code-review", "subscriber:code-review.on_pull_request", { events }, 20_000, {});
   if (!("ok" in r)) throw new Error(r.why);
-  return (r.value as Effect[]).filter((e) => e.kind === "create_task");
+  return [...(r.value as Effect[]).filter((e) => e.kind === "create_task"), ...(await newRuns(x))];
 }
 const runOf = (t: Effect | undefined) => (t?.markers[0] ?? "").replace("review:", "");
 type Verdict = { verdict: string; reasons: { code: string }[]; open_important: number };
 const gate = async (x: HostWorld, head: string) => ((await tool(x, "code_review_gate", { repo: REPO, number: 7, head })) as { ok: Verdict }).ok;
-const record = (x: HostWorld, run: string, findings: unknown[], fixed: string[] = []) => tool(x, "code_review_record", { run, result: { findings, fixed } });
-const posted = (x: HostWorld, run: string) => tool(x, "code_review_posted", { run, state: "posted" });
+const record = (x: HostWorld, run: string, findings: unknown[], fixed: string[] = []) => finishCheck(x, run, { findings, fixed });
+const posted = (x: HostWorld, run: string) => postOutcome(x, run);
 const imp = (id: string) => ({ id, severity: "important", path: "src/a.ts", line: 3, title: `bug ${id}`, why: "w", evidence: "e" });
 
 // Own means the instance's own login; the footer is text anyone can paste.
@@ -101,7 +101,8 @@ test("a refused post holds the head with not_posted and a failing status", async
   h = await reviewWorld({ code_review: WATCHED }, FILES);
   const [t] = await deliver(h, event("pull_request.opened", A));
   await record(h, runOf(t), []);
-  expect(await tool(h, "code_review_posted", { run: runOf(t), state: "refused", why: "GitHub refused the review" })).toMatchObject({ ok: { state: "refused" } });
+  await postOutcome(h, runOf(t), "refused", "GitHub refused the review");
+  expect(await rows(h, `select posted, why from ${T}.runs`)).toEqual([{ posted: "refused", why: "GitHub refused the review" }]);
   expect(await gate(h, A)).toMatchObject({ verdict: "wait", reasons: [{ code: "not_posted" }] });
   await until("status failure", async () => (await h!.db.owner.pool.query("select 1 from core.writes where tool = 'github_commit_status' and args->>'state' = 'failure'")).rowCount);
 });
@@ -155,8 +156,9 @@ test("a reopened PR at a reviewed head queues nothing", async () => {
 test("recording a done run again files nothing", async () => {
   h = await reviewWorld({ code_review: WATCHED }, FILES);
   const [t] = await deliver(h, event("pull_request.opened", A));
-  expect(await record(h, runOf(t), [imp("f1")])).toMatchObject({ ok: { filed: 1 } });
-  expect(await record(h, runOf(t), [imp("f1"), imp("f2")])).toMatchObject({ ok: { filed: 0, fixed: 0 } });
+  await record(h, runOf(t), [imp("f1")]);
+  // The same check's end delivered again (with another result) records nothing more.
+  await record(h, runOf(t), [imp("f1"), imp("f2")]);
   expect(await rows(h, `select id from ${T}.findings`)).toEqual([{ id: "f1" }]);
 });
 

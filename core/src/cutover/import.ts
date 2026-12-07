@@ -8,7 +8,7 @@ import type { Settings } from "../settings/index.ts";
 import type { WorkDeps } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
 import { importBoard, importMarkers, importMemoryFiles, importProjects } from "./board.ts";
-import { grantsFinal, pausesFinal, schedulesFinal, settingsFinal } from "./settings.ts";
+import { grantsFinal, pausesFinal, schedulesFinal, organisationTail, settingsFinal, teamsFinal } from "./settings.ts";
 import { spendFinal } from "./spend.ts";
 import { pgDumpSchema, warehousePre, warehouseTail } from "./warehouse.ts";
 import { TASK_STEPS } from "./tasks.ts";
@@ -19,6 +19,8 @@ import { importPairings } from "./pairings.ts";
 import { eventsTail, routingTail } from "./events.ts";
 import { importRuns } from "./runs.ts";
 import { importVault } from "./vault.ts";
+import { importCredentials } from "./credentials.ts";
+import { importApps } from "./apps.ts";
 
 // The import steps, in order within each stage: identity and agents before the tasks that name them, history before
 // the obligations that act on it.
@@ -31,6 +33,8 @@ const STEPS: ImportStep[] = [
   identityStep,
   pairingsStep,
   { name: "projects", stage: "final", run: importProjects },
+  // The team members are agents before the agents step maps the legacy ones.
+  { name: "teams", stage: "final", run: teamsFinal },
   ...TASK_STEPS,
   { name: "settings", stage: "final", run: settingsFinal },
   { name: "grants", stage: "final", run: grantsFinal },
@@ -51,6 +55,11 @@ const STEPS: ImportStep[] = [
   { name: "modules", stage: "tail", run: importModuleStores },
   { name: "runs", stage: "tail", run: importRuns },
   { name: "vault", stage: "tail", run: importVault },
+  // The chosen organisation first: its shared clients go into the vault, then the credentials carry the owner's own over them.
+  { name: "organisation", stage: "tail", run: organisationTail },
+  { name: "credentials", stage: "tail", run: importCredentials },
+  // After `modules`: the apps platform's import has put each app's own Access-list default in first.
+  { name: "apps", stage: "tail", run: importApps },
   { name: "obligations", stage: "tail", run: importObligations },
 ];
 
@@ -72,7 +81,7 @@ export async function importLegacy(store: Store, owner: Store, src: LegacySource
   const counts: Record<string, Counts> = {};
   // `only` re-runs named steps (after a fix to one of them); every step is idempotent, so the rest stay as they were.
   for (const step of STEPS.filter((s) => s.stage === stage && (!o.only || o.only.includes(s.name))))
-    counts[step.name] = await step.run({ store, owner, ws, src, stage, now: o.now, dumpSchema: o.dumpSchema ?? pgDumpSchema, settings: o.settings, ...(o.ownerEmail === undefined ? {} : { ownerEmail: o.ownerEmail }), ...(o.work ? { work: o.work } : {}), ...(o.writes ? { writes: o.writes } : {}), ...(o.modules ? { modules: o.modules } : {}), ...(o.connections ? { connections: o.connections } : {}), ...(o.runnerLogs ? { runnerLogs: o.runnerLogs } : {}), ...(o.legacyVault ? { legacyVault: o.legacyVault } : {}), ...(o.vault ? { vault: o.vault } : {}) });
+    counts[step.name] = await step.run({ store, owner, ws, src, stage, now: o.now, dumpSchema: o.dumpSchema ?? pgDumpSchema, settings: o.settings, ...(o.ownerEmail === undefined ? {} : { ownerEmail: o.ownerEmail }), ...(o.work ? { work: o.work } : {}), ...(o.writes ? { writes: o.writes } : {}), ...(o.modules ? { modules: o.modules } : {}), ...(o.connections ? { connections: o.connections } : {}), ...(o.runnerLogs ? { runnerLogs: o.runnerLogs } : {}), ...(o.legacyVault ? { legacyVault: o.legacyVault } : {}), ...(o.vault ? { vault: o.vault } : {}), ...(o.credentials ? { credentials: o.credentials } : {}), ...(o.appHost ? { appHost: o.appHost } : {}) });
   return owner.tx(async (tx) => {
     await tx.query("update cutover.runs set ended_at = now(), counts = $3 where workspace_id = $1 and id = $2", [ws, run, JSON.stringify(counts)]);
     const listed = (await tx.query("select kind, ref, why from cutover.report where workspace_id = $1 and stage = $2 and kind <> 'verify' order by kind, ref", [ws, stage])).rows.map((r) => Listed.parse(r));

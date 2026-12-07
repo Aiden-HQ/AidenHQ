@@ -27,6 +27,7 @@ updates:
       - /modules/slack/connections/slack-mcp
       - /modules/meetings/connections/ops-mcp
       - /modules/apps-platform/starter
+      - /core/modules/apps-platform/starter
       - /modules/hubspot/connections/hubspot-mcp
       - /kernel/sdk
       - /modules/aria/service

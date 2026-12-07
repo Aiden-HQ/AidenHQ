@@ -46,6 +46,14 @@ export const declaredEvidence = (c: ComputerYaml): EvidenceName[] => {
 const sha = z.string().regex(/^[0-9a-f]{40}$/, "a full commit sha");
 
 // `session.json`, written by the launcher into the run's out folder and read by the runner.
+// Anthropic's OAuth access and refresh tokens: a plan session's login is in reach of its shell, so any text kept from a box
+// (logs, progress, the result) has them taken out, in the box and again at the kernel.
+const OAUTH_TOKEN = /sk-ant-o[a-z]t\d{2}-[A-Za-z0-9_-]+/g;
+export const redactTokens = (s: string) => s.replace(OAUTH_TOKEN, "[redacted]");
+
+/** Where a plan session's box sees the claude box's login folder (legacy engine-claude's mount point). */
+export const PLAN_LOGIN = "/claude-login";
+
 export const SessionSpec = z
   .object({
     sandbox: RunId,
@@ -69,8 +77,13 @@ export const SessionSpec = z
     deadlineAt: z.iso.datetime(),
     resumeFrom: z.object({ sandbox: RunId, checkpoint: z.number().int().nonnegative() }).strict().optional(),
     kernelUrl: z.url(),
+    // On the owner's Claude plan (the owner chose Claude as the model provider): the launcher mounts the plan login and the
+    // unmodified CLI calls Anthropic itself, held to this budget (legacy engine-claude's --max-budget-usd).
+    // `billedUsd`: what Claude Code had already reported for the conversation a continuation resumes (its total runs on).
+    plan: z.object({ budgetUsd: z.number().positive(), billedUsd: z.number().nonnegative().optional() }).strict().optional(),
   })
   .strict()
+  .refine((s) => !s.plan || s.harness === "claude", { message: "only a Claude Code session runs on the Claude plan", path: ["plan"] })
   .refine((s) => [...s.declared].sort().join() === declaredEvidence(s.computer).sort().join(), {
     message: "declared must be every evidence name computer.yaml declares",
     path: ["declared"],
@@ -180,6 +193,10 @@ export const LaunchSpec = z.discriminatedUnion("kind", [
       head: sha.optional(),
       // An SBOM of every image a running container uses, and of this check's own, read-only at /aidenhq-images.
       images: z.literal(true).optional(),
+      // A model check's sandbox token: its only credential, which opens the box listener's model routes and nothing else.
+      token: z.string().min(1).optional(),
+      // The folder inside the workspace the recipe runs in.
+      cwd: z.string().regex(/^(?!.*(^|\/)\.\.(\/|$))[\w.-]+(\/[\w.-]+)*$/, "a folder inside the workspace").optional(),
     })
     .strict(),
   // `base`: an image of the launcher's Docker the Dockerfile builds `FROM base` (laid as an OCI layout: a build box reaches no registry).
@@ -235,6 +252,11 @@ export const SessionResult = z
     harnessSession: z.string().nullable(),
     steered: z.array(z.string()),
     why: z.string().optional(),
+    // A plan session's cost as Claude Code reports it (an API-equivalent estimate the plan pays).
+    costUsd: z.number().nonnegative().optional(),
+    // The harness's own error text when its run failed (Claude Code's result error, never model output), for the kernel to read
+    // a refused plan login from.
+    harnessError: z.string().max(4000).optional(),
   })
   .strict();
 export type SessionResult = z.infer<typeof SessionResult>;
@@ -277,13 +299,57 @@ export const REPO_IMAGE = "aidenhq-repo/";
 export const BUILDKIT_IMAGE = "docker.io/moby/buildkit:v0.35.1-rootless@sha256:7d02292556e66feea6d2d89b7ec143503b57e4f59a4efc6b7ece8547e4d3e5be";
 
 // The pinned syft the launcher inventories a check's images with (legacy's SBOM pin): the box sees SBOMs, never layers.
-export const SYFT_IMAGE = "anchore/syft:v1.57.1@sha256:03215d0e98b661d0ecbc8575dbc14d65be1743b5de5df6410aecb7e80f95b060";
+export const SYFT_IMAGE = "anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a";
 
 // The largest request a box may send through the launcher to the kernel (a model call's whole conversation).
 export const BOX_BODY_MAX = 32 * 1024 * 1024;
+// The most a run's context upload may be: the launcher refuses more, and the kernel never sends a check's that is.
+export const CONTEXT_MAX = 2 * 1024 ** 3;
 
 // Header names on the box route: the launcher's key proves the request came through the launcher.
 export const LAUNCHER_HEADER = "x-aidenhq-launcher";
 // Label names: the launcher's only memory.
 export const LABEL = { sandbox: "aidenhq.sandbox", gen: "aidenhq.gen", kind: "aidenhq.kind" } as const;
 export const containerName = (id: string, gen: number) => `aidenhq-sbx-${id}-g${gen}`;
+
+// ---- The claude box (core/launcher/claude-box.ts): one standing box of the launcher's own, where the unmodified `claude` binary is
+// signed in with the owner's plan login. The kernel asks for one of these runs; the launcher builds every argument itself. ----
+
+/** Claude Code's model aliases on a plan. Never Haiku: it can't drive the envelope. */
+export const CLAUDE_MODELS = ["sonnet", "opus", "fable"] as const;
+/** The most output any of them gives in one call. */
+export const CLAUDE_OUTPUT_MAX = 32_000;
+const Effort = z.enum(["low", "medium", "high", "xhigh", "max"]);
+
+export const ClaudeRun = z.discriminatedUnion("op", [
+  // One `claude -p` reading one stream-json message: `tools` asks for the function-call envelope as its answer.
+  z.object({ op: z.literal("call"), model: z.enum(CLAUDE_MODELS), effort: Effort.optional(), tools: z.boolean(), maxOutput: z.number().int().min(1).max(CLAUDE_OUTPUT_MAX) }).strict(),
+  z.object({ op: z.literal("login") }).strict(),
+  z.object({ op: z.literal("status") }).strict(),
+  z.object({ op: z.literal("logout") }).strict(),
+]);
+export type ClaudeRun = z.infer<typeof ClaudeRun>;
+
+/** The run as the exec route's query. */
+export const claudeQuery = (r: ClaudeRun) => new URLSearchParams(Object.entries(r).map(([k, v]) => [k, String(v)])).toString();
+
+// What the kernel may write to a run's stdin: a call's one user message (text and images only, never a control message of
+// Claude Code's stream), or a login's one pasted code. The launcher writes it on itself, then closes stdin.
+const ImageSource = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("base64"), media_type: z.enum(["image/png", "image/jpeg", "image/gif", "image/webp"]), data: z.string().regex(/^[A-Za-z0-9+/=]+$/) }).strict(),
+  z.object({ type: z.literal("url"), url: z.string().regex(/^https:\/\/\S+$/) }).strict(),
+]);
+const Block = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("text"), text: z.string() }).strict(),
+  z.object({ type: z.literal("image"), source: ImageSource }).strict(),
+]);
+export const UserMessage = z.object({ type: z.literal("user"), message: z.object({ role: z.literal("user"), content: z.array(Block).min(1) }).strict() }).strict();
+export const LOGIN_CODE = /^[A-Za-z0-9_.~#-]{8,2048}$/;
+/** The one line a run's stdin may carry, at most this long (a call's images included). */
+export const STDIN_MAX = 64 * 1024 * 1024;
+
+// The exec route's stream from the launcher: frames of [type u8][length u32 BE][payload], the exit frame last. To it, the
+// kernel sends the stdin line.
+export const FRAME = { stdout: 1, stderr: 2, exit: 3 } as const;
+export const EXEC_UPGRADE = "aidenhq-claude";
+export const ExitFrame = z.object({ code: z.number().int().nullable() }).strict();

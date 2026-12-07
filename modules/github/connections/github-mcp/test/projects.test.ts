@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { carriesFingerprint, issueLink, Projects, productTarget, upstreamReport } from "../src/projects.js";
+import { carriesFingerprint, issueLink, normaliseFingerprint, Projects, productTarget, upstreamReport } from "../src/projects.js";
 import { originIds, ownerTerms, scrubProblems } from "../src/scrub.js";
 import { accessFor } from "./fake-access.js";
 
@@ -44,12 +44,15 @@ it("product issue files as owner without agent-fix: deduped by fingerprint, stat
   expect(await p.issueStatus("acme", "product", [report.fingerprint])).toEqual([{ fingerprint: report.fingerprint, number: 12, url: "u12", state: "closed", state_reason: null, fixed_in: "c".repeat(40) }]);
 });
 
-it("A18: owner data in an upstream report is refused with the matches; a clean one names its module, evidence, instance and agent", () => {
+it("A18: owner data the rewrite cannot reach is refused with the matches; a clean one names its module, evidence, instance and agent", () => {
   const terms = ownerTerms("Ada,ada@acme.example,acme.example,jira.acme.example,acme-co,acme,upstream-org,github.com,ab", "upstream-org/product");
   expect(terms).toEqual(["Ada", "ada@acme.example", "acme.example", "jira.acme.example", "acme-co", "acme"]);
   const evidence = { module: "kernel", version: "a".repeat(40), reproduction: "1. apply\n2. watch the log", log: "2026-11-16T10:00:00Z proxy refused 10.231.0.1:3130 (203.0.113.7)" };
   const report = { fingerprint: "product-bug:kernel-proxy-refuses", title: "kernel: proxy refuses a granted tool", body: "The proxy refuses a granted read.", evidence };
+
   const origin = originIds("instance-origin-key-1", "fleet-ops");
+  // A name or host the rewrite reaches is taken out; what it cannot rewrite (a look-alike) still refuses. Both below.
+  expect(upstreamReport({ ...report, body: "Ada saw it" }, origin, terms).body).toContain("[redacted] saw it");
   const out = upstreamReport(report, origin, terms);
   expect(out.body).toContain("**Module:** kernel@" + "a".repeat(40));
   expect(out.body).toContain("```text\n2026-11-16T10:00:00Z proxy refused");
@@ -61,30 +64,15 @@ it("A18: owner data in an upstream report is refused with the matches; a clean o
   expect(out.body).not.toMatch(/acme|fleet-ops/);
   // Fail closed: with no origin key (or a stub) nothing is composed, so nothing can be filed.
   for (const key of ["", "short"]) expect(() => originIds(key, "fleet-ops")).toThrow(/no origin key/);
+  // Written so the rewrite cannot match what GitHub renders: these still refuse the whole report.
   const leaks: [string, Partial<typeof report>, RegExp][] = [
-    ["the owner's name", { body: "Ada saw it" }, /name or host: Ada/],
-    ["a hostname", { evidence: { ...evidence, log: "GET https://jira.acme.example/rest failed" } }, /jira\.acme\.example/],
-    ["a company org", { title: "kernel: ACME-CO repos" }, /acme-co/],
-    ["an email", { body: "mail bob@other.example" }, /an email address: bob@other\.example/],
-    ["a public IP", { evidence: { ...evidence, log: "from 198.18.4.20" } }, /an IP address: 198\.18\.4\.20/],
-    ["an IP at the end of a sentence", { body: "the host on 10.0.0.5." }, /an IP address: 10\.0\.0\.5/],
-    ["an IPv6 address", { body: "peer fd7a:115c:a1e0::1 timed out" }, /IPv6/],
-    ["a uuid", { body: "agent 3f2b1c4d-1111-4a2b-9c3d-0123456789ab" }, /uuid/],
-    ["a Slack id", { body: "channel C0ABCD1234" }, /Slack id/],
-    ["a chat id", { body: "chat -1001234567890" }, /chat id/],
-    ["a token", { body: `key ${"gh" + "p_" + "x".repeat(36)}` }, /a GitHub token: ghp_…/],
-    ["the fingerprint", { fingerprint: "product-bug:ada-sees-it" }, /Ada/],
-    ["the instance name", { body: "seen on acme" }, /name or host: acme/],
-    // As GitHub renders it: entities, comments, tags, zero-width and format characters, look-alikes, Markdown escapes.
-    ["an entity", { body: "A&#100;a saw it" }, /Ada/],
-    ["a nested entity", { body: "&amp;#65;da saw it" }, /Ada/],
-    ["an HTML comment", { body: "Ad<!-- x -->a saw it" }, /Ada/],
-    ["a tag", { body: "Ad<b></b>a saw it" }, /Ada/],
-    ["a zero-width space", { body: "Ad\u200ba saw it" }, /Ada/],
-    ["a soft hyphen", { body: "Ad\u00ada saw it" }, /Ada/],
-    ["full-width letters", { body: "\uff21\uff44\uff41 saw it" }, /Ada/],
-    ["a Markdown escape and emphasis", { body: "A\\*d\\*a and A**d**a" }, /Ada/],
-    ["an entity in the log", { evidence: { ...evidence, log: "host jira&#46;acme.example" } }, /jira\.acme\.example/],
+    ["the owner's name", { body: "A&#100;a saw it" }, /name or host: Ada/],
+    ["an email", { body: "mail bob@corp&#46;invalid" }, /an email address: bob@corp\.invalid/],
+    ["the instance name", { body: "seen on ac&#109;e" }, /name or host: acme/],
+    ["an IPv6 address", { body: "peer fd7a:115c:a1e0&#58;&#58;1 timed out" }, /IPv6/],
+    ["a uuid", { body: "agent 3f2b1c4d-1111-4a2b-9c3d-0123456789&#97;b" }, /uuid/],
+    ["a token", { body: `key gh&#112;_${"x".repeat(36)}` }, /a GitHub token: ghp_…/],
+    ["an entity in the log", { evidence: { ...evidence, log: "host jira&#46;&#97;cme.example" } }, /jira\.acme\.example/],
   ];
   for (const [what, edit, want] of leaks) expect(() => upstreamReport({ ...report, ...edit } as typeof report, origin, terms), what).toThrow(want);
 });
@@ -190,6 +178,108 @@ it("a comment's fingerprint matches whole, not as a prefix of a longer one", asy
   expect(opened).toHaveLength(1);
 });
 
+it("a fingerprint is normalised before it is filed: case and punctuation become the lowercase-hyphenated slug", () => {
+  expect(normaliseFingerprint("product-bug:Runner Rebase Asks")).toBe("product-bug:runner-rebase-asks");
+  expect(normaliseFingerprint("product-bug:runner_rebase_asks")).toBe("product-bug:runner-rebase-asks");
+  expect(normaliseFingerprint("product-bug:Runner_Rebase")).toBe("product-bug:runner-rebase");
+  expect(normaliseFingerprint("  Product Bug: runner  rebase  asks! ")).toBe("product-bug:runner-rebase-asks");
+  // Already a lowercase hyphen slug: the same string, so it dedupes to the issue that form opened.
+  expect(normaliseFingerprint("product-bug:runner--rebase-asks")).toBe("product-bug:runner--rebase-asks");
+  expect(normaliseFingerprint("product-bug:--runner-rebase-asks--")).toBe("product-bug:runner-rebase-asks");
+  // Nothing left to file under: refused, never filed as an empty or unanchored slug.
+  for (const bad of ["product-bug:", "product-bug:!!", "product-bug:ab"]) expect(() => normaliseFingerprint(bad)).toThrow(/product-bug:<slug>/);
+  expect(normaliseFingerprint("product-bug:-abc")).toBe("product-bug:abc");
+});
+it("a fingerprint the old schema accepted keeps its exact form, trailing hyphen included", () => {
+  // `product-bug:runner-rebase-` was valid before this change: trimming its final hyphen would make status miss that issue.
+  expect(normaliseFingerprint("product-bug:runner-rebase-")).toBe("product-bug:runner-rebase-");
+  expect(normaliseFingerprint("product-bug:telegram-typing-indicator")).toBe("product-bug:telegram-typing-indicator");
+  // A form the old schema did not accept still normalises, and the fleet's own spelling still files.
+  expect(normaliseFingerprint("product-bug:Runner Rebase")).toBe("product-bug:runner-rebase");
+  expect(normaliseFingerprint("product-bug:--runner-rebase--")).toBe("product-bug:runner-rebase");
+});
+it("long fingerprints stay distinct: past the schema's length the cut carries a hash of the full slug", () => {
+  const a = normaliseFingerprint(`product-bug:${"x".repeat(100)}a`);
+  const b = normaliseFingerprint(`product-bug:${"x".repeat(100)}b`);
+  expect(a).not.toBe(b);
+  expect(a).toMatch(/^product-bug:[a-z0-9][a-z0-9-]{2,79}$/);
+  expect(a.length).toBeLessThanOrEqual(92);
+  // Short slugs are left whole, whatever they share.
+  expect(normaliseFingerprint("product-bug:telegram-typing")).not.toBe(normaliseFingerprint("product-bug:telegram-typing-indicator"));
+});
+it("an uppercase or spaced fingerprint files and dedupes to the issue its lowercase-hyphenated form opened", async () => {
+  // The report path normalises, so the tool's search and marker use the normalised slug throughout.
+  const { p, opened, calls, have } = repo([]);
+  expect(await p.reportIssue("acme", "product", { fingerprint: normaliseFingerprint("product-bug:Runner Rebase Asks"), title: "runner", body: "first" }, "Fleet Steward")).toEqual({ deduplicated: false, number: 90, state: "open", url: "u90" });
+  expect(opened).toHaveLength(1);
+  expect(opened[0]!.body.endsWith("product-bug:runner-rebase-asks")).toBe(true);
+  // The issue as filed: a later report finds it by the marker in its body.
+  have[0]!.comments.push({ id: 1, body: opened[0]!.body });
+
+  // The fleet's own spelling of it, through the report path the tool uses: normalised, so it is a comment on that issue.
+  const again = upstreamReport({ fingerprint: "product-bug:Runner Rebase Asks", title: "again", body: "second", evidence: { module: "kernel", version: "abc1234", reproduction: "1. run", log: "boom" } }, { instance: "a".repeat(12), agent: "b".repeat(12) }, []);
+  expect(again.fingerprint).toBe("product-bug:runner-rebase-asks");
+  expect(await p.reportIssue("acme", "product", again, "Fleet Steward")).toEqual({ deduplicated: true, number: 90, state: "open", url: "u90#c1002", comment: 1002 });
+  expect(opened).toHaveLength(1);
+  expect(calls.some((c) => c.url.includes("/search/issues") && decodeURIComponent(c.url).includes('"product-bug:runner-rebase-asks"'))).toBe(true);
+});
+it("a body, evidence or title naming the instance and host files with the names scrubbed out", () => {
+  const terms = ownerTerms("acme-internal.example,Alpha", "upstream-org/product");
+  const evidence = { module: "kernel", version: "a".repeat(40), reproduction: "1. repro on acme-internal.example", log: "GET https://acme-internal.example/health failed" };
+  const out = upstreamReport({ fingerprint: "product-bug:boot-loop", title: "Boot loop on Alpha", body: "Seen on acme-internal.example after update.", evidence }, originIds("instance-origin-key-1", "fleet-ops"), terms);
+  expect(out.body).toContain("[redacted] after update.");
+  expect(out.body).toContain("1. repro on [redacted]");
+  expect(out.body).toContain("GET https://[redacted]/health failed");
+  expect(out.title).toBe("Boot loop on [redacted]");
+  expect(`${out.title}\n${out.body}`).not.toMatch(/acme-internal|Alpha/i);
+  expect(scrubProblems(`${out.title}\n${out.body}`, terms)).toEqual([]);
+});
+it("a private key in the report cannot swallow the origin, and the raw fingerprint is privacy-checked", () => {
+  const terms = ownerTerms("acme-internal.example", "upstream-org/product");
+  const origin = originIds("instance-origin-key-1", "fleet-ops");
+  const evidence = { module: "kernel", version: "a".repeat(40), reproduction: "1. repro", log: "boom" };
+  // An address in the raw fingerprint would be hyphenated away by normalising, so the raw form is checked too.
+  expect(() => upstreamReport({ fingerprint: "product-bug:192.168.1.10-unreachable", title: "t", body: "b", evidence }, origin, terms)).toThrow(/IP address/);
+  // A key the rewrite misses runs to the end of the text it is given; the report's own text is scrubbed first.
+  expect(() => upstreamReport({ fingerprint: "product-bug:boot-loop", title: "t", body: "-----BEGIN RSA\u200bPRIVATE KEY-----\nMIIE", evidence }, origin, terms)).toThrow(/private key/);
+});
+
+it("a module whose slug is this instance's own name gets a schema-valid stand-in, not a prose marker", () => {
+  const terms = ownerTerms("dispatch", "upstream-org/product");
+  const origin = originIds("instance-origin-key-1", "fleet-ops");
+  const out = upstreamReport({ fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "It restarts.", evidence: { module: "dispatch", version: "a".repeat(40), reproduction: "1. run", log: "boom" } }, origin, terms);
+  expect(out.body).toContain("**Module:** redacted@");
+  expect(out.body).not.toContain("dispatch");
+});
+it("a rewrite that grows a field keeps it within its posting limit, and a trimmed link keeps its fingerprint", () => {
+  const terms = ownerTerms("Ada", "upstream-org/product");
+  const origin = originIds("instance-origin-key-1", "fleet-ops");
+  // A log right at the 8,000 limit grows when `Ada` becomes `[redacted]`; the field is cut back within it.
+  const log = `${"x".repeat(7_990)} Ada`;
+  const out = upstreamReport({ fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "It restarts.", evidence: { module: "kernel", version: "a".repeat(40), reproduction: "1. run", log } }, origin, terms);
+  expect(out.body).not.toMatch(/Ada/);
+  // The whole body carries the evidence; the evidence log itself stays within its limit (its heading and fence aside).
+  expect(out.body.length).toBeLessThan(8_000 + 400);
+  // A long log trims the link's report, never the fingerprint marker a later report dedupes on.
+  const long = { fingerprint: "product-bug:runner-rebase-asks", title: "runner", body: "b", evidence: { module: "kernel", version: "1.2.3", reproduction: "1. go", log: "y".repeat(8_000) } };
+  const link = issueLink("acme/product", long, []);
+  expect(link.trimmed).toBe(true);
+  expect(decodeURIComponent(link.url)).toContain("Fingerprint: product-bug:runner-rebase-asks");
+  expect(decodeURIComponent(link.url)).toContain("[trimmed to fit a link]");
+});
+it("a credential the scrubber cannot rewrite still refuses the report with the matches", () => {
+  const terms = ownerTerms("acme-internal.example", "upstream-org/product");
+  const evidence = { module: "kernel", version: "a".repeat(40), reproduction: "1. repro", log: "boom" };
+  // A plain token or key is rewritten; one written with a zero-width space inside its header is what still refuses,
+  // because the rewrite cannot match it and GitHub would still render the key.
+  const key = "-----BEGIN RSA\u200bPRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA\u200bPRIVATE KEY-----";
+  expect(() => upstreamReport({ fingerprint: "product-bug:boot-loop", title: "Boot loop", body: key, evidence }, originIds("instance-origin-key-1", "fleet-ops"), terms)).toThrow(/private key/);
+  const token = `key ${"gh" + "p_" + "x".repeat(36)}`;
+  expect(upstreamReport({ fingerprint: "product-bug:boot-loop", title: "Boot loop", body: token, evidence }, originIds("instance-origin-key-1", "fleet-ops"), terms).body).toContain("key [redacted]");
+  // An id the scrubber rewrites is redacted rather than refused, and the report files.
+  const out = upstreamReport({ fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "agent 3f2b1c4d-1111-4a2b-9c3d-0123456789ab", evidence }, originIds("instance-origin-key-1", "fleet-ops"), terms);
+  expect(out.body).toContain("agent [redacted]");
+});
 it("github_issue_link refuses comments_on: a prefilled link can only open a new issue", () => {
   const report = { fingerprint: "product-bug:correction-of-the-design", title: "t", body: "b", evidence: { module: "kernel", version: "1.2.3", reproduction: "1. go", log: "boom" } };
   expect(() => issueLink("acme/product", { ...report, comments_on: "#600" }, [])).toThrow(/comments_on needs GitHub connected/);

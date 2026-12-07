@@ -71,6 +71,8 @@ async function onEvent(q: Query, ctx: HostApi, r: Repo, position: string, kind: 
     else await fileFix(label);
   } else if (kind === "issues.unlabeled") {
     if (label === DECISION) await q("delete from decisions where repo = $1 and number = $2", [rk, number]);
+    // The owner relabels to approve edited text: taking the build label off lets the next label file a fresh task.
+    if (label === BUILD) await q("delete from filed where marker = $1", [`maintainer-build:${ref}`.toLowerCase()]);
     if (REJECT.some((x) => same(x, label))) await q("update triage_runs set reject_labels = array_remove(reject_labels, $3) where repo = $1 and number = $2", [rk, number, label.toLowerCase()]);
   } else if (kind === "issues.reopened") {
     await q("update triage_runs set closed_reject = false where repo = $1 and number = $2", [rk, number]);

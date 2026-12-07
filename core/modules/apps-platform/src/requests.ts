@@ -51,6 +51,26 @@ export async function requestNew(input: unknown, ctx: HostApi): Promise<{ id: st
   return { id: r.id, status: "open" };
 }
 
+const OwnerRequest = z.object({ id: Id, app: z.string(), email: z.string(), text: z.string().min(1).max(8000) });
+
+/**
+ * The kernel's call when the owner asks, through their chief of staff, for an app's access to change (`tool:apps.request_owner`,
+ * never an agent's tool): the owner's own words as an open access request from the owner as admin, for the app builder. Legacy's
+ * `ownerRequest`: no intake limit (the owner is no visitor), and the id is derived from the owner's message, so a replay files
+ * once and a second app named from the same message is refused.
+ */
+export async function requestOwner(input: unknown, ctx: HostApi): Promise<{ id: string }> {
+  const r = parse(OwnerRequest, input, "request_owner");
+  await ctx.db.query(
+    "insert into requests (id, app, kind, email, name, role, text, context) values ($1, $2, 'access', $3, '', 'admin', $4, 'from the owner, through Aiden') on conflict (id) do nothing",
+    [r.id, r.app, r.email, r.text],
+  );
+  const filed = (await ctx.db.query("select app from requests where id = $1", [r.id])).rows[0];
+  if (filed?.app !== r.app) throw new Error(`that message was already filed as a request on ${str(filed?.app)}`);
+  await ctx.events.append({ kind: "app.request", sourceId: `request:${r.id}`, body: { resource: r.app } });
+  return { id: r.id };
+}
+
 /** Takes back a request whose thread could not be told (the kernel's call): only while nobody has answered it. */
 export async function requestDrop(input: unknown, ctx: HostApi): Promise<{ dropped: boolean }> {
   const a = parse(z.object({ id: Id }), input, "request_drop");
@@ -139,7 +159,7 @@ export async function appRoleSet(input: unknown, ctx: HostApi): Promise<unknown>
   const word = (w: string) => new RegExp(`(?<![a-z0-9@._-])${w.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![a-z0-9@_-]|\\.[a-z0-9])`).test(asked);
   if (a.email.toLowerCase() !== str(row.email).toLowerCase() && !word(a.email)) throw new Error(`request ${a.request_id} doesn't name ${a.email}: a role changes only for the person the request asked about`);
   if (a.role !== null && !word(a.role)) throw new Error(`request ${a.request_id} doesn't ask for the role ${a.role}: a role is set only to what the request asked for`);
-  const r = RoleSetAnswer.parse(await ctx.host("apps.role_set", { name: a.name, requester: str(row.email), email: a.email, role: a.role }));
+  const r = RoleSetAnswer.parse(await ctx.host("apps.role_set", { name: a.name, requester: str(row.email), email: a.email, role: a.role, request: a.request_id }));
   // The role has changed: whatever the audit does, this is an answer that it did (never a refusal).
   const audit = await ctx.db
     .query("insert into role_changes (app, email, was, role, by_agent, requested_by, request_id) values ($1, $2, $3, $4, $5, $6, $7)", [a.name, r.email, r.was, r.role, r.agent, str(row.email), a.request_id])

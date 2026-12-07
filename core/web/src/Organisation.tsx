@@ -1,14 +1,14 @@
-// Your organisation (modules/marketplace.json `organisations`): members of an organisation that runs internal apps sign in with
+// Your organisation (core/modules/organisations.json): members of an organisation that runs internal apps sign in with
 // its apps, so they never make their own. Choosing one fills those connections' client IDs; each then connects as usual. Shown
 // on Settings > Connections and as onboarding's first screen; nothing when the catalog lists none.
 import { useEffect, useState } from "react";
 import { SignInRequired } from "./kernel";
-import { COMING, LISTED_READY, listedApi } from "./kernel-listed";
+import { connectionsApi } from "./kernel-connections";
 import { displayName } from "./connection-groups";
 import { Banner, Button } from "./ui";
 import "./setup-flow.css";
 
-/** The seam's own shape until Board API PR F names the chosen organisation and the apps each fills. */
+/** The Connections read's organisations: which is chosen, which matches the owner's email, and the apps each fills. */
 interface Organisations {
   organisations: { id: string; name: string; domains: string[]; connections: string[] }[];
   suggested: string | null;
@@ -40,21 +40,17 @@ function initialPick(d: Organisations, module: string | undefined, bare: boolean
  * the choice. Otherwise (Settings) a chosen organisation collapses to a line with Change. `bare` (inside a setup flow's way, for its
  * `module`): a dropdown of the organisations and its button, applying only that module's client, with no card or None.
  */
-// TODO(board-api F): applying an organisation's apps needs its route; until then the button says so.
-const ApplyButton: typeof Button = LISTED_READY ? Button : () => <span className="lc-muted">{COMING}</span>;
-
-export function OrganisationPicker({ choices, onApplied, onContinue, compact, bare, module, ownSaved }: { choices: { id: string; name: string }[]; onApplied?: () => void; onContinue?: () => void; compact?: boolean; bare?: boolean; module?: string; /** The flow already has the owner's own client saved, not this organisation's: no default pick. */ ownSaved?: boolean }) {
+export function OrganisationPicker({ choices, chosen: savedChoice, suggested, onApplied, onContinue, compact, bare, module, ownSaved }: { choices: { id: string; name: string; domains?: string[]; connections: string[] }[]; chosen?: string | null; suggested?: string | null; onApplied?: () => void; onContinue?: () => void; compact?: boolean; bare?: boolean; module?: string; /** The flow already has the owner's own client saved, not this organisation's: no default pick. */ ownSaved?: boolean }) {
   const [data, setData] = useState<Organisations | null | undefined>(undefined);
   const [pick, setPick] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
   const [editing, setEditing] = useState(false);
-  // The Connections read lists the organisations; which one is chosen, and the apps each fills, come with Board API PR F.
   useEffect(() => {
-    const d: Organisations = { organisations: choices.map((o) => ({ ...o, domains: [], connections: module ? [module] : [] })), suggested: null, chosen: null, applied: {} };
+    const d: Organisations = { organisations: choices.map((o) => ({ ...o, domains: o.domains ?? [] })), suggested: suggested ?? null, chosen: savedChoice ?? null, applied: {} };
     setData(d);
     setPick(initialPick(d, module, bare, ownSaved));
-  }, [choices, module, bare, ownSaved]);
+  }, [choices, savedChoice, suggested, module, bare, ownSaved]);
   if (data === undefined) return null;
   if (!data?.organisations.length) {
     return onContinue ? (
@@ -67,15 +63,15 @@ export function OrganisationPicker({ choices, onApplied, onContinue, compact, ba
   const offered = module ? data.organisations.filter((o) => o.connections.includes(module)) : data.organisations;
   const chosen = data.organisations.find((o) => o.id === data.chosen);
   const apply = async () => {
-    if (!pick || (pick === data.chosen && !bare)) return onContinue?.();
+    if (pick === data.chosen && !bare) return onContinue?.();
+    if (!pick && !data.chosen) return onContinue?.();
     setBusy(true);
     setProblem("");
     try {
-      // A setup page's button says which app it applies ("Use Polygon Labs's app"): that is the explicit choice. Onboarding's
-      // Continue and Settings' whole-organisation pick are not, and never replace a saved Slack app.
-      const r = await listedApi.organisationApply(pick, module, Boolean(bare && module));
+      // The choice is the `organisation` setting: one save swaps every shared sign-in client (None gives the owner's own back).
+      const r = await connectionsApi.organisation(pick);
       const failed = r.results.filter((x) => !x.ok);
-      if (failed.length) setProblem(`${list(failed.map((f) => displayName(f.module)))} didn't take it: ${failed[0]!.error}`);
+      if (failed.length) setProblem(`${list(failed.map((f) => displayName(f.module)))} didn't take it: ${failed[0]!.why ?? "refused"}`);
       else {
         setData({ ...data, chosen: pick });
         setEditing(false);
@@ -121,9 +117,9 @@ export function OrganisationPicker({ choices, onApplied, onContinue, compact, ba
         {ownSaved && <p className="setup-help">Your own Slack app is saved. Choosing {picked?.name ?? "your organisation"} below replaces it; nothing changes until you press the button.</p>}
         {problem && <Banner tone="danger">{problem}</Banner>}
         <div className="setup-actions">
-          <ApplyButton variant="primary" disabled={busy || !pick} onClick={() => void apply()}>
+          <Button variant="primary" disabled={busy || !pick} onClick={() => void apply()}>
             {busy ? "Saving…" : picked ? `Use ${picked.name}'s app` : "Use this organisation's app"}
-          </ApplyButton>
+          </Button>
         </div>
       </section>
     );
@@ -164,10 +160,10 @@ export function OrganisationPicker({ choices, onApplied, onContinue, compact, ba
             {busy ? "Saving…" : "Continue"}
           </Button>
         ) : (
-          pick && (
-            <ApplyButton variant="primary" disabled={busy || pick === data.chosen} onClick={() => void apply()}>
-              {busy ? "Saving…" : `Use ${data.organisations.find((o) => o.id === pick)!.name}`}
-            </ApplyButton>
+          (pick !== data.chosen) && (
+            <Button variant="primary" disabled={busy} onClick={() => void apply()}>
+              {busy ? "Saving…" : pick ? `Use ${data.organisations.find((o) => o.id === pick)!.name}` : "Use my own apps"}
+            </Button>
           )
         )}
         {editing && <Button onClick={() => setEditing(false)}>Cancel</Button>}

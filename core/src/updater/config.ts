@@ -1,12 +1,15 @@
 // The owner's host settings as the updater holds them (`config.json` beside state.json) and the one function that applies a push:
 // a changed exposure goes through the verified switch (failure keeps the old mode and tells the owner once), a changed set of
-// foreign-runtime modules re-renders compose and starts or stops only those services.
+// foreign-runtime modules re-renders compose and starts or stops only those services, and a changed front door (app_front)
+// re-renders compose and recreates Caddy, putting the old one back when the new address can't be bound.
 import { readFileSync } from "node:fs";
 import { isIPv4 } from "node:net";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { Config, ConfigResult } from "./api.ts";
-import type { Exposure } from "./compose.ts";
+import { checked, parseFront, tunnelHosts } from "./caddy.ts";
+import type { Exposure, Front } from "./compose.ts";
 import { publicIPv4Problem, switchExposure, type exposureStore, type ExposureOps } from "./exposure.ts";
 import { writeWhole } from "./host.ts";
 
@@ -15,12 +18,16 @@ const Stored = z.object({
   timezone: z.string(),
   deadman_url: z.string().nullable(),
   foreign_enabled: z.array(z.string()),
+  // The environment the enabled adapters run with (their modules' settings), by module then variable.
+  foreign_env: z.record(z.string(), z.record(z.string(), z.string())).default({}),
   // The module services the owner's settings last placed (identifiers): an unchanged list in a push is not a change.
   module_services: z.array(z.object({ module: z.string(), service: z.string() })).default([]),
+  // Where a front door reaches the gate (app_front), null when none does.
+  front: z.object({ address: z.string(), port: z.number() }).nullable().default(null),
   revision: z.string(),
 });
 export type StoredConfig = z.infer<typeof Stored>;
-export const DEFAULTS: StoredConfig = { auto_update: true, timezone: "UTC", deadman_url: null, foreign_enabled: [], module_services: [], revision: "" };
+export const DEFAULTS: StoredConfig = { auto_update: true, timezone: "UTC", deadman_url: null, foreign_enabled: [], foreign_env: {}, module_services: [], front: null, revision: "" };
 
 export function configStore(dir: string) {
   const file = join(dir, "config.json");
@@ -50,7 +57,11 @@ export type ApplyDeps = {
   /** The Exposure for a mode the owner picked (public: this host's public address; tailscale: its tailnet name); throws with the reason. */
   resolve(mode: string, domain: string | undefined): Promise<Exposure>;
   /** Re-renders compose for these foreign-runtime modules and starts or stops only their services. */
-  foreign(enabled: string[]): Promise<void>;
+  foreign(enabled: string[], env: Record<string, Record<string, string>>): Promise<void>;
+  /** Re-renders compose for this front door (null: none) and recreates Caddy; throws when it doesn't come up. */
+  front(f: Front | null): Promise<void>;
+  /** The tunnel's routes only (the same exposure, other app hostnames): its config again and cloudflared recreated, nothing else. */
+  routes(e: Exposure): Promise<void>;
   alert(id: string, text: string): Promise<void>;
 };
 
@@ -80,6 +91,9 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
     if (mode === "gateway") return failed("gateway runs on the hosted platform: it has no updater");
     const dead = typeof c.deadman_url === "string" && c.deadman_url ? deadmanProblem(c.deadman_url) : null;
     if (dead) return failed(dead);
+    const parsed = typeof c.app_front === "string" && c.app_front ? parseFront(c.app_front) : null;
+    if (parsed && "problem" in parsed) return failed(parsed.problem);
+    const front: Front | null = parsed;
     const cur = d.config.read();
     // Placing a module's own containers is not built here: a push that changes that list is refused; the same list again (every push
     // carries it) is not a change, so unrelated settings still apply.
@@ -92,19 +106,63 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
       } catch (e) {
         return failed(e instanceof Error ? e.message : String(e));
       }
+      // The tunnel also routes every hostname an app is shared at: a plain list of DNS names (the kernel's own check ran first).
+      // Only the tunnel reads them; stored as the names that need a rule of their own, so a name the domain's wildcard covers is no change.
+      if (next.mode === "cloudflare") {
+        const hosts = tunnelHosts(next.domain, c.app_hosts ?? []);
+        try {
+          checked({ mode: "cloudflare", domain: next.domain, hosts });
+        } catch (e) {
+          return failed(e instanceof Error ? e.message : String(e));
+        }
+        next = { mode: "cloudflare", domain: next.domain, ...(hosts.length ? { hosts } : {}) };
+      }
       const previous = d.exposure.read();
       const enabled = [...c.foreign_enabled].sort();
-      const changedForeign = JSON.stringify(enabled) !== JSON.stringify([...cur.foreign_enabled].sort());
-      const stored: StoredConfig = { auto_update: bool(c.auto_update, cur.auto_update), timezone: typeof c.timezone === "string" && c.timezone ? c.timezone : cur.timezone, deadman_url: typeof c.deadman_url === "string" && c.deadman_url ? c.deadman_url : null, foreign_enabled: enabled, module_services: cur.module_services, revision: c.revision };
-      // The foreign set first, the exposure switch next (it verifies a real route), and the settings last: a revision that reports
-      // failed leaves neither a new route nor new settings, and a switch cut short is undone at the next start.
-      if (changedForeign) await d.foreign(enabled);
-      if (!sameExposure(previous, next)) {
+      const env = c.foreign_env ?? cur.foreign_env;
+      const changedForeign = JSON.stringify(enabled) !== JSON.stringify([...cur.foreign_enabled].sort()) || JSON.stringify(env) !== JSON.stringify(cur.foreign_env);
+      const changedFront = !isDeepStrictEqual(front, cur.front);
+      const stored: StoredConfig = { auto_update: bool(c.auto_update, cur.auto_update), timezone: typeof c.timezone === "string" && c.timezone ? c.timezone : cur.timezone, deadman_url: typeof c.deadman_url === "string" && c.deadman_url ? c.deadman_url : null, foreign_enabled: enabled, foreign_env: env, module_services: cur.module_services, front, revision: c.revision };
+      // The foreign set first, the front door next, the exposure switch last (it verifies a real route), and the settings after
+      // them: a revision that reports failed leaves neither a new route nor new settings, and a switch cut short is undone at the
+      // next start.
+      // Putting the old front door and foreign set back; what doesn't come back is said in the revision's failure.
+      const undo = async (): Promise<string> => {
+        const failures: string[] = [];
+        if (changedFront) await d.front(cur.front).catch((e: unknown) => void failures.push(`the old front door did not come back either (${e instanceof Error ? e.message : String(e)})`));
+        if (changedForeign) await d.foreign([...cur.foreign_enabled].sort(), cur.foreign_env).catch(() => undefined);
+        return failures.length ? `; ${failures.join("; ")}` : "";
+      };
+      if (changedForeign) await d.foreign(enabled, env);
+      if (changedFront) {
+        try {
+          await d.front(front);
+        } catch (e) {
+          const after = await undo();
+          return failed(`the front door at ${front ? `${front.address}:${front.port}` : "its old address"} did not come up: ${e instanceof Error ? e.message : String(e)}${after}`);
+        }
+      }
+      const routesOnly = previous.mode === "cloudflare" && next.mode === "cloudflare" && previous.domain === next.domain;
+      if (!sameExposure(previous, next) && routesOnly) {
+        // Only the app hostnames changed: not an exposure switch, so no route to verify and no other container touched.
+        try {
+          await d.routes(next);
+          // A connector that started is not one that serves: the route is verified (as a switch verifies its own) before it is kept.
+          const ok = await d.verify(next);
+          if (!ok.ok) throw new Error(`${ok.hop} with the new routes`);
+          d.exposure.write(next);
+        } catch (e) {
+          // The old routes back on disk and in the running tunnel, so a failed update leaves nothing of the new ones.
+          const back = await d.routes(previous).then(() => "", (r: unknown) => `; the old routes did not come back either (${r instanceof Error ? r.message : String(r)})`);
+          const after = (await undo()) + back;
+          return failed(`the tunnel's routes did not apply: ${e instanceof Error ? e.message : String(e)}${after}`);
+        }
+      } else if (!sameExposure(previous, next)) {
         const r = await switchExposure(d.ops, d.verify, d.exposure, previous, next);
         if (!r.ok) {
-          if (changedForeign) await d.foreign([...cur.foreign_enabled].sort()).catch(() => undefined);
+          const after = await undo();
           await d.alert(`exposure:${c.revision}`, `Switching to ${next.mode} failed (${r.hop}); the board stays on ${previous.mode}${r.restored ? "" : ", and it did not come back: run the installer again to repair access"}.`);
-          return failed(r.hop);
+          return failed(`${r.hop}${after}`);
         }
       }
       d.config.write(stored);

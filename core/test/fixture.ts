@@ -28,6 +28,7 @@ export type WorldOpts = {
   gate?: SendGate;
   settings?: SettingsPorts;
   updater?: UpdaterClient;
+  hostStartup?: boolean;
   failedReply?: (tx: Tx, ref: AttemptRef) => Promise<string | undefined>;
   // The agent loop instead of scripted bodies.
   loop?: (x: { store: Store; billing: Billing }) => { body: AttemptBody; failedReply?: (tx: Tx, ref: AttemptRef) => Promise<string | undefined>; review?: ReviewHook };
@@ -78,7 +79,7 @@ export async function world(o: WorldOpts = {}) {
     // Absent, the settings rows decide (their declared defaults until a save).
     ...(o.limits ? { limits: () => o.limits ?? { dayUsd: 100, monthUsd: 1000 } } : {}),
     ...(o.settings ? { settings: o.settings } : {}),
-    ...(o.updater ? { updater: o.updater } : {}),
+    ...(o.updater ? { updater: o.updater, hostStartup: o.hostStartup ?? false } : {}),
     ...(o.gate ? { gate: o.gate } : {}),
     ...(o.failedReply ? { failedReply: o.failedReply } : {}),
     ...(o.executor ? { executor: o.executor } : {}),
@@ -113,8 +114,8 @@ export async function world(o: WorldOpts = {}) {
     owner: owner(user),
     ownerId: user,
     agent: (key: string, settler = false, module?: string) => tx((w) => createAgent(w, { key, name: key, model: "test", settler, ...(module ? { module } : {}) })),
-    task: (agent: AgentId, b: { title?: string; by?: Actor; authority?: Authority; parent?: TaskId } = {}) =>
-      tx((w) => createTask(w, { title: b.title ?? "t", assignee: { agent }, by: b.by ?? owner(user), authority: b.authority ?? "owner", ...(b.parent ? { parent: b.parent } : {}) })),
+    task: (agent: AgentId, b: { title?: string; body?: string; by?: Actor; authority?: Authority; parent?: TaskId } = {}) =>
+      tx((w) => createTask(w, { title: b.title ?? "t", body: b.body ?? "Do the work.", assignee: { agent }, by: b.by ?? owner(user), authority: b.authority ?? "owner", ...(b.parent ? { parent: b.parent } : {}) })),
     mark: (name: string) => core.store.pool.query("insert into public.marks values ($1, 1) on conflict (name) do update set n = marks.n + 1", [name]),
     marks: async (name: string): Promise<number> => (await q("select n from public.marks where name = $1", [name]))[0]?.n ?? 0,
     attempts: (task: TaskId) => q("select id, agent_id, state, spawn_key, handled, authority, why from core.attempts where task_id = $1 order by started_at", [task]),

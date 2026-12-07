@@ -48,6 +48,21 @@ connections:
             optional:
               ci:
                 - admin:org
+    # The install's GitHub App writes and reads a repository where it is installed with the permission the route needs; the
+    # owner's sign-in does the rest (GraphQL, searches, organizations). docs/design/github-identity.md.
+    app:
+      target: /repos/([^/]+/[^/]+)(?:/.*)?
+      routes:
+        - { path: "/repos/[^/]+/[^/]+/pulls/\\d+/merge", permission: contents }
+        - { path: "/repos/[^/]+/[^/]+/pulls/\\d+/update-branch", permission: [contents, pull_requests] }
+        - { path: "/repos/[^/]+/[^/]+/pulls(?:/.*)?", permission: pull_requests }
+        - { path: "/repos/[^/]+/[^/]+/(?:issues|labels|milestones)(?:/.*)?", permission: issues }
+        - { path: "/repos/[^/]+/[^/]+/(?:commits/[^/]+/)?check-(?:runs|suites)(?:/.*)?", permission: checks }
+        - { path: "/repos/[^/]+/[^/]+/(?:statuses/[^/]+|commits/[^/]+/status(?:es)?)", permission: statuses }
+        - { path: "/repos/[^/]+/[^/]+/actions(?:/.*)?", permission: actions }
+        - { path: "/repos/[^/]+/[^/]+/(?:contents|git|commits|compare|readme|tags|releases)(?:/.*)?", permission: contents }
+        - { path: "/repos/[^/]+/[^/]+/branches(?:/[^/]+)?", permission: contents }
+        - { path: "/repos/[^/]+/[^/]+(?:/collaborators/[^/]+/permission)?", permission: metadata }
     guide: "AidenHQ's GitHub tools: live issue and PR state, reviews, checks, a failed job's log, organization Projects (v2) boards (roadmaps, status, iterations: `github_project_read`). For code, commits, releases and search use github_official; Glean's `code_search` finds code across repos. Read GitHub through your `github_*` tools, or `gh` where your session has it (both authenticated); anonymous calls share a small per-server budget."
     health:
       tool: github_whoami
@@ -60,6 +75,10 @@ connections:
         - github_job_log
         - github_pr_files
         - pr_state
+        - repo_permission
+        - workflow_run
+        # What Ship's conflict repair check needs: the PR, its base's live tip and the generated paths found on that base.
+        - pr_repair_plan
         - branch_sweep
         - github_pr_threads
         - github_product_issue_status
@@ -76,10 +95,17 @@ connections:
         - pr_retarget
         # A commit status (code review's aidenhq/review): reversible, set again by the next verdict.
         - github_commit_status
+        # One marker note per PR, edited in place (Ship's status line), and an assignee: both undone by a later edit.
+        - pr_note
+        - pr_assign
       destructive:
         - pr_merge
+        # Ship's conflict repair: one merge commit of the head and the base's tip with the repair check's generated files.
+        - pr_apply_repair
         - pr_close
         - branch_delete
+        - pr_update_branch
+        - pr_rerun
         - github_issue_comment
         - github_issue_create
         - github_issue_update
@@ -101,27 +127,56 @@ connections:
         - github_pr_threads
       # The merge's own check (the merge rule at the head it names, made again right before sending) is its gate: Ship
       # merges with no agent and no review.
+      # Each of these is bound to the head (or branch tip) it was decided at, and its own check is made again right before
+      # sending: a close also to the author's quiet spell, a re-run to the same red runs, a deletion to a closed PR's head.
       gated:
         - pr_merge
+        - pr_close
+        - branch_delete
+        - pr_update_branch
+        - pr_rerun
+        # Its own check (the kernel's merge with the check's files on generated paths and conflicted lockfiles only, the PR
+        # still at the head it names and on its own repository) is its gate: Ship repairs with no agent and no review.
+        - pr_apply_repair
+      # No AI review (owner, 2026-12-07: "reduce the red tape"): a close reopens, a thread resolve carries no text, and a
+      # post (comment, issue, review, reply) is signed, with the instance's details and any credential taken out in code
+      # before it goes. They stay destructive so only a grant that names one reaches it. A module's close is still bound by
+      # its own check above. github_rerun_failed (any run URL) and release_graduate stay reviewed.
       review:
+        pr_close: none
+        github_issue_comment: none
+        github_issue_create: none
+        github_issue_update: none
         github_issue_label: none
         github_issue_state: none
+        github_pr_review: none
         github_pr_thread_reply: none
+        github_pr_thread_resolve: none
+        github_product_issue: none
     # A GraphQL write answers 200 with `errors` when it did nothing, so a 2xx body holding an `errors` list is not proof it
     # acted (an escaped quote inside a string never matches); an empty body (a 204) is.
     delivered: '^(?![\s\S]*(?:^|[^\\])"errors"\s*:\s*\[)[\s\S]*$'
-    # A merge GitHub refuses as not mergeable (405) or at another head (409) changed nothing.
+    # A merge GitHub refuses (405, whatever its reason: not mergeable, a required check or review missing) or at another
+    # head (409) changed nothing.
     no_effect:
       - status: [405]
-        error: Pull Request is not mergeable
         doc: https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request
       - status: [409]
         error: Head branch was modified
         doc: https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request
+      # An update-branch GitHub refuses (moved head, nothing to bring in, a conflict) changed nothing.
+      - status: [422]
+        error: expected head sha|There are no new commits|merge conflict
+        doc: https://docs.github.com/en/rest/pulls/pulls#update-a-pull-request-branch
       # A PR GitHub won't create (no commits between the branches, or one already open) creates nothing.
       - status: [422]
         error: No commits between|A pull request already exists
         doc: https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request
+      # A review GitHub won't create because a line comment is off the diff ("Path could not be resolved", "Line could not be
+      # resolved") creates nothing: the review is refused whole.
+      - status: [422]
+        error: could not be resolved
+        doc: https://docs.github.com/en/rest/pulls/reviews#create-a-review-for-a-pull-request
       # A GraphQL write GitHub refused whole answers 200 with only errors; a compare-and-delete whose branch moved or is gone
       # answers 200 with a null updateRefs. Either changed nothing.
       - status: [200]
@@ -155,23 +210,44 @@ connections:
           only: { body: [title, body, base] }
       pr_merge:
         recheck: true
-        none: merges a pull request at the head it names, or puts it in its branch's merge queue at that head; a direct merge's commit message is the write's own mark, no text
+        none: merges a pull request at the head it names, or puts it in its branch's merge queue at that head (GraphQL enqueuePullRequest, bound by expectedHeadOid); a direct merge's commit message is the write's own mark, no text
         verify:
           format: json
           routes:
             - PUT /repos/[^/]+/[^/]+/pulls/\d+/merge
-            - PUT /repos/[^/]+/[^/]+/pulls/\d+/merge-async
+            - POST /graphql
           member:
-            - { arg: head, at: /sha, required: true }
+            - { arg: head, at: /sha, required: true, route: "PUT /repos/[^/]+/[^/]+/pulls/\\d+/merge" }
             - { arg: method, at: /merge_method, required: true, route: "PUT /repos/[^/]+/[^/]+/pulls/\\d+/merge" }
             - { arg: mark, at: /commit_message, required: true, route: "PUT /repos/[^/]+/[^/]+/pulls/\\d+/merge" }
-            - { arg: merge_action, at: /merge_action, required: true, route: "PUT /repos/[^/]+/[^/]+/pulls/\\d+/merge-async" }
-          only: { body: [sha, merge_method, commit_message, merge_action] }
+            - { arg: head, at: /variables/head, required: true, route: "POST /graphql" }
+            - { arg: pr_id, at: /variables/pr, required: true, route: "POST /graphql" }
+          only: { body: [sha, merge_method, commit_message, query, variables] }
           allowed:
             /sha: ["[0-9a-f]{40}"]
             /merge_method: [squash, merge, rebase]
             /commit_message: ["AidenHQ-Merge: [0-9a-f-]{36}"]
-            /merge_action: [merge_queue]
+            /query: ["mutation\\(\\$pr: ID!, \\$head: GitObjectID!\\) \\{ enqueuePullRequest\\(input: \\{ pullRequestId: \\$pr, expectedHeadOid: \\$head \\}\\) \\{ mergeQueueEntry \\{ id \\} \\} \\}"]
+            /variables/head: ["[0-9a-f]{40}"]
+      pr_apply_repair:
+        recheck: true
+        none: writes a merge of a pull request's base into its branch, with the generated files and lockfiles Ship's repair regenerated; its commit message is fixed words
+        verify:
+          format: json
+          routes:
+            - POST /repos/[^/]+/[^/]+/git/blobs
+            - POST /repos/[^/]+/[^/]+/git/trees
+            - POST /repos/[^/]+/[^/]+/git/commits
+            - PATCH /repos/[^/]+/[^/]+/git/refs/heads/.+
+          member:
+            - { arg: base_tree, at: /base_tree, required: true, route: "POST /repos/[^/]+/[^/]+/git/trees" }
+            - { arg: tree, at: /tree, required: true, route: "POST /repos/[^/]+/[^/]+/git/commits" }
+            - { arg: message, at: /message, required: true, route: "POST /repos/[^/]+/[^/]+/git/commits" }
+          only: { body: [content, encoding, base_tree, tree, message, parents, sha, force] }
+          allowed:
+            /parents: ["[0-9a-f]{40}"]
+            /encoding: [base64]
+            /force: ["false"]
       pr_retarget:
         recheck: true
         none: moves a pull request onto the repository's default branch; it carries no text
@@ -182,6 +258,43 @@ connections:
           member:
             - { arg: base, at: /base, required: true }
           only: { body: [base] }
+      pr_update_branch:
+        recheck: true
+        none: brings the base branch into a pull request at the head it names; it carries no text
+        verify:
+          format: json
+          routes:
+            - PUT /repos/[^/]+/[^/]+/pulls/\d+/update-branch
+          member:
+            - { arg: head, at: /expected_head_sha, required: true }
+          only: { body: [expected_head_sha] }
+          allowed:
+            /expected_head_sha: ["[0-9a-f]{40}"]
+      pr_rerun:
+        recheck: true
+        none: re-runs the failed jobs of a pull request's red Actions runs and its wedged jobs; it carries no text
+        verify:
+          format: json
+          routes:
+            - POST /repos/[^/]+/[^/]+/actions/runs/\d+/rerun-failed-jobs
+            - POST /repos/[^/]+/[^/]+/actions/jobs/\d+/rerun
+      pr_note:
+        signs: body
+        verify:
+          format: json
+          routes:
+            - POST /repos/[^/]+/[^/]+/issues/\d+/comments
+          content: { arg: body, at: /body }
+          only: { body: [body] }
+      pr_assign:
+        none: assigns a person to a pull request; it carries no text
+        verify:
+          format: json
+          routes:
+            - POST /repos/[^/]+/[^/]+/issues/\d+/assignees
+          member:
+            - { arg: login, at: /assignees/0, required: true }
+          only: { body: [assignees] }
       pr_close:
         recheck: true
         none: closes a pull request; it carries no text

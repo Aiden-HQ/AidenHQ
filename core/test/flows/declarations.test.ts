@@ -1,8 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { AgentId, TaskId } from "../../src/kinds/index.ts";
+import { dirname, join } from "node:path";
+import { AgentId, AttemptId, TaskId } from "../../src/kinds/index.ts";
 import { type LoadedModule, type ModuleDirs } from "../../src/modhost/index.ts";
 import { append } from "../../src/events/index.ts";
 import { installCodeTools } from "../../src/sandbox/index.ts";
@@ -161,6 +161,7 @@ test("after_setup runs once when Get started finishes, and a third-party routine
 
 test("a recipe run is held to its uses on every route", async () => {
   h = await world({ local: root({ kit, peer: join(decl, "peer"), "kit-recipe": join(decl, "kit-recipe") }) });
+  const x = h;
   const [s] = await h.q("select task_template, needs from core.schedules where key = 'kit-recipe.kit-digest'");
   expect(s?.task_template.tools).toEqual(["core.task_create", "kit.kit_list", "web.search"]);
   expect(s?.needs).toEqual(["kit"]);
@@ -173,7 +174,8 @@ test("a recipe run is held to its uses on every route", async () => {
   let child: TaskId | undefined;
   let other: TaskId | undefined;
   h.bodies.set(bot, async (a) => {
-    if (a.task === other) return {};
+    // The kit's own daily routine is due on the same pass; only the recipe's digest (and what it files) is under test.
+    if (a.task === other || (await x.q("select 1 from core.tasks where id = $1 and title = 'Kit daily note'", [a.task])).length) return {};
     if (child === undefined) {
       results.list = await a.tool("list", { connection: "kit", tool: "kit_list", args: {} });
       results.digest = await note(a);
@@ -182,16 +184,17 @@ test("a recipe run is held to its uses on every route", async () => {
     } else results.child = await note(a);
     return { close: "done" };
   });
-  let otherRuns = 0;
+  // The peer may run more than once before the recipe pokes it; the run that carries the recipe's comment is the recipe's.
   h.bodies.set(peer, async (a) => {
-    results[`other${++otherRuns}`] = await note(a);
+    results[JSON.stringify(a.inputs).includes("look again") ? "other2" : "other1"] = await note(a);
     return {};
   });
-  other = await h.task(peer, { title: "other" });
-  await until("the other task's first run", async () => "other1" in results);
+  // The recipe agent asked for it, so its comment starts the peer's work.
+  other = await h.task(peer, { title: "other", by: { kind: "agent", agent: bot, attempt: AttemptId.parse("earlier") } });
+  await until("the other task's first run", async () => "other1" in results, 30_000);
   h.clock.offsetMs = await pastSlot(h, "kit-recipe.kit-digest");
   await h.core.pass();
-  await until("the digest, its child and the poked task ran", async () => "digest" in results && "child" in results && "other2" in results);
+  await until("the digest, its child and the poked task ran", async () => "digest" in results && "child" in results && "other2" in results, 30_000);
   const refused = { kind: "refused", code: "not_granted" };
   // Unscoped, the peer's call passes the grant check (no executor is wired here, so the write itself fails).
   expect(results.other1).not.toMatchObject(refused);
@@ -209,7 +212,7 @@ test("a recipe run is held to its uses on every route", async () => {
   await h.q("update core.tasks set status = 'open' where workspace_id = $1 and created_by->>'kind' = 'schedule'", [h.ws]);
   const { web_search: _web, ...plain } = recipe.manifest;
   expect(await h.host.publish({ ...recipe, manifest: { ...plain, uses: { kit: ["kit_list"] } } })).toEqual({ ok: true });
-  const open = await h.q("select tools from core.tasks where workspace_id = $1 and created_by->>'kind' = 'schedule'", [h.ws]);
+  const open = await h.q("select tools from core.tasks where workspace_id = $1 and created_by->>'kind' = 'schedule' and title = 'Kit digest'", [h.ws]);
   expect(open.map((t) => t.tools)).toEqual([["kit.kit_list"]]);
 }, 60_000);
 
@@ -387,3 +390,21 @@ test("a subscribes block that stops parsing keeps its subscriptions and their ch
     await second.close();
   }
 }, 60_000);
+
+test("a local module's agent_skills reach another module's agent, and go when the module no longer lists them", async () => {
+  const lib = mkdtempSync(join(tmpdir(), "ahq-lib-"));
+  const write = (rel: string, text: string) => {
+    mkdirSync(dirname(join(lib, "library", rel)), { recursive: true });
+    writeFileSync(join(lib, "library", rel), text);
+  };
+  const manifest = (listed: boolean) => `protocol: 2\nname: library\ntitle: Library\ndescription: The agents' own skills.\n${listed ? "agent_skills:\n  kit-bot: [library.owner-taste]\n" : ""}`;
+  write("manifest.yaml", manifest(true));
+  write("skills/owner-taste/SKILL.md", "---\nname: owner-taste\ndescription: What the owner likes.\n---\nPrefer calm colours.\n");
+  h = await hostWorld({ dirs: { official: root({ kit }), local: lib } });
+  expect((await h.q("select skills from core.agents where key = 'kit-bot'"))[0]?.skills).toEqual(["kit.kit-howto", "library.owner-taste"]);
+  // The library drops the entry: the agent's list is its module's own again.
+  write("manifest.yaml", manifest(false));
+  const m = h.host.registry.modules.get("library") ?? fail("library did not load");
+  expect(await h.host.publish({ ...m, manifest: { ...m.manifest, agent_skills: undefined } })).toEqual({ ok: true });
+  expect((await h.q("select skills from core.agents where key = 'kit-bot'"))[0]?.skills).toEqual(["kit.kit-howto"]);
+}, 120_000);

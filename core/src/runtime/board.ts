@@ -1,6 +1,8 @@
 import { z } from "zod";
 import {
   allowedKeysOf,
+  appAccessRoutes,
+  appsOwnerTools,
   listed,
   declaredPages,
   type AnyRoute,
@@ -35,11 +37,11 @@ import {
 } from "../board/index.ts";
 import type { Http, HttpOptions } from "../http/index.ts";
 import type { Identity } from "../identity/index.ts";
-import { refuse, type Actor, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { refuse, type Actor, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { createStream } from "../loop/index.ts";
 import { whyNot, type WhyNot } from "../sources/index.ts";
 import type { Connection, Manifest } from "@aidenhq/core-sdk";
-import { ADDED_MODULE, KERNEL_DIGEST, libraryListings, resolveRoute, savedMarketplaces, seedKernelModule, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
+import { ADDED_MODULE, KERNEL_DIGEST, libraryListings, ownerAction, resolveRoute, savedMarketplaces, seedKernelModule, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
 import { EMBEDDING_MODEL } from "../models/index.ts";
 import type { Settings, SettingsPorts, SettingsView } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
@@ -88,6 +90,8 @@ type Parts = {
   sources?: { resync?: SourcesPort["resync"]; replay: (ws: WorkspaceId, subscription: string, position: bigint, by: Actor) => Promise<void | Refusal> };
   // The apps gate's app sessions, for the owner MCP's `app_session`.
   appSessions?: AppSessionsPort;
+  // The instance repository's main, for the owner MCP's `build_guide`; absent without an instance repository.
+  instanceBase?: () => Promise<string | null>;
 };
 
 // The model providers' connections belong to the kernel: their rows hang off a module row with no folder.
@@ -134,15 +138,22 @@ export function declsOf(modules: Iterable<{ name: string; manifest: Manifest }>,
 // A module's setup flows (its manifest's `setup_flows`): a step that names an op runs it in the module's worker; a paste
 // step without one stores its secret, checked as any pasted secret is.
 const SETUP_MS = 30_000;
-function setupPort(m: ModuleHost, settings: Settings): SetupPort {
+function setupPort(m: ModuleHost, settings: Settings, writes: Pick<Writes, "ownerWrite">): SetupPort {
   const flowsOf = (module: string) => m.registry.modules.get(module)?.manifest.setup_flows;
   return {
     flows(_ws, module) {
       return flowsOf(module)?.map((f) => ({ id: f.id, label: f.label, steps: f.steps.map((s) => ({ id: s.id, kind: s.kind, ...(s.secret ? { secret: s.secret } : {}), ...(s.values ? { values: s.values } : {}) })) }));
     },
-    async run(ws, module, flow, step, input) {
+    async run(ws, module, flow, step, input, press) {
       const s = flowsOf(module)?.find((f) => f.id === flow)?.steps.find((x) => x.id === step);
       if (!s) return refuse("not_found", `${module} has no setup step ${flow}.${step}`);
+      // An action whose op names one of the module's write tools is the owner's press: one owner write, keyed by the press.
+      const manifest = m.registry.modules.get(module)?.manifest;
+      const action = manifest ? ownerAction(manifest, flow, step) : undefined;
+      if (action) {
+        const r = await writes.ownerWrite(ws, { ...action, args: { ...s.args, ...input }, user: press.user, key: `setup:${flow}:${step}:${press.request}` });
+        return r.kind === "ok" ? { ok: true, value: r.result } : r.kind === "refused" ? refuse(r.code, r.why) : refuse(r.kind === "failed" ? "failed" : "unknown", r.kind === "failed" ? r.error : "the press may or may not have reached the vendor: check before pressing again");
+      }
       // A pasted value is the kernel's alone: it never reaches module code, whatever the step declares.
       if (s.kind !== "paste") {
         if (!s.op) return refuse("invalid", `${flow}.${step} has nothing to run here`);
@@ -300,12 +311,14 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
     }),
     ...sseRoutes(store, hub, o.stream ?? createStream(), p.identity),
     ...pageRoutes({ store, pages, settings, modules: p.ports.modules, writes: p.writes, secrets }),
-    ...pushRoutes({ store, ...(p.vault ? { vault: p.vault } : {}), ...(p.notices ? { notices: p.notices } : {}) }),
+    ...appAccessRoutes({ store, origin: () => origin }),
+    ...pushRoutes({ store, devices: p.identity, ...(p.vault ? { vault: p.vault } : {}), ...(p.notices ? { notices: p.notices } : {}) }),
     ...reachRoutes({
       store,
       pages,
       settings,
       secrets,
+      status: async (ws, module, view, agent) => (m && ws === m.registry.ws ? m.agentStatus(module, view, agent) : undefined),
       // A module that offers reach and whose channel connection is connected: its bot takes messages naming any teammate.
       async bot(ws) {
         if (!m || ws !== m.registry.ws) return false;
@@ -319,16 +332,18 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       store,
       settings,
       ...(m ? { signin: m.signin, pairing: m.pairing } : {}),
-      connections: { decls: () => (m ? declsOf(m.registry.modules.values(), https) : []) },
+      connections: { decls: () => (m ? declsOf(m.registry.modules.values(), https) : []), organisations: () => m?.organisations() ?? [] },
       providers: o.providers ?? [],
       ...(o.provider ? { provider: o.provider(store) } : {}),
-      ...(m ? { added: m.added, setup: setupPort(m, settings), secrets: { save: (_ws, module, secret, value) => m.saveSecret(module, secret, value), share: (_ws, set, unset) => m.shareSecrets(set, unset) } } : {}),
+      ...(m ? { added: m.added, setup: setupPort(m, settings, p.writes), secrets: { save: (_ws, module, secret, value) => m.saveSecret(module, secret, value) } } : {}),
     }),
     ...(o.routes ? o.routes({ ...p, ws: o.ws }) : []),
     ...(m && o.library ? moduleRoutes({ store, settings, modules: { registry: () => m.registry, marketplaces: (ws) => savedMarketplaces(store, ws) }, fetch: o.library.fetch, root: o.library.root }) : []),
   ];
   const mcp = ownerMcp({ store, routes, origin: () => origin, settings, ports: mcpPorts(store, m, o.library, p.appSessions) });
-  mountBoard(http, { store, identity: p.identity, writes: p.writes, ws: o.ws, settingOf: (ws, k) => p.view.get(ws, k), login: (tx, ws) => settings.login(tx, ws), secret: p.secret, origin, routes: [...routes, ...mcp.routes], build: buildIdOf(o.listen.webDir) });
+  // The apps tools: their text is the apps platform's own files (its folder, wherever the loader found it), the base the instance's main.
+  for (const t of appsOwnerTools({ dir: () => m?.registry.modules.get("apps-platform")?.dir, ...(p.instanceBase ? { base: p.instanceBase } : {}) })) mcp.registerOwnerTool(t);
+  mountBoard(http, { store, identity: p.identity, writes: p.writes, ws: o.ws, settingOf: (ws, k) => p.view.get(ws, k), catalog: (ws) => settings.catalog(ws), login: (tx, ws) => settings.login(tx, ws), secret: p.secret, origin, routes: [...routes, ...mcp.routes], build: buildIdOf(o.listen.webDir) });
   return {
     async close() {
       await hub.close();

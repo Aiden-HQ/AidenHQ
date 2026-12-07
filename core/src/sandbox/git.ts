@@ -1,7 +1,8 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { TreeEntry } from "../kinds/index.ts";
 import { repoParts, type CodeHost } from "./codehost.ts";
+import { repairMerge, type RepairAsk, type RepairMerge } from "./repair.ts";
 
 // The kernel's bare cache of each repo a session uses (`<dir>/git/<owner>/<repo>.git`), fetched with a read token
 // handed to git through GIT_ASKPASS from the environment, never on argv or in a log. Boxes get bundles made from it.
@@ -21,8 +22,9 @@ export type GitCache = {
   // git mode, and its size and bytes when it is a regular file; undefined when the commit has no such folder. Past
   // `maxBytes` of files in all, no bytes are read.
   tree(repo: string, sha: string, dir: string, maxBytes: number): Promise<TreeEntry[] | undefined>;
-  // A tar of the tree at `sha` under `prefix` (no `.git`), fetched by its sha if missing. Symbolic links are left out: a box
-  // context carries regular files only, and a link is never followed. The caller removes the file once used.
+  // A tar of the tree at `sha` under `prefix` (no `.git`), fetched by its sha if missing. A box context carries regular files
+  // only, so a symbolic link is a file holding its target and a submodule a file holding `Subproject commit <sha>` (git
+  // diff's words): inert data that still shows a change to either. The caller removes the file once used.
   archive(repo: string, sha: string, prefix: string): Promise<{ file: string; done(): void }>;
   // A session's final state bundle, fetched into `refs/aidenhq/push/<id>` (outside refs/heads, so a fetch never prunes it):
   // the commit it holds, or undefined when the bundle does not apply. `dropRef` releases it once the push is decided.
@@ -32,6 +34,8 @@ export type GitCache = {
   descends(repo: string, base: string, head: string): Promise<boolean>;
   // The merge base of `head` and the cached branch `onto`, or null when the branch does not exist or shares nothing.
   mergeBase(repo: string, head: string, onto: string): Promise<string | null>;
+  // The merge base of two commits (each fetched by its sha if missing), or null when they share nothing.
+  commonBase(repo: string, a: string, b: string): Promise<string | null>;
   // What `head` changes against each of `from` (commits; null: the empty tree): the paths, and the unified diff with
   // every file's content (a binary one as a base85 patch), cut past `max` characters and never buffered past that. A failed diff throws.
   publishes(repo: string, head: string, from: (string | null)[], max: number): Promise<{ files: string[]; diff: string; cut: boolean }>;
@@ -47,6 +51,9 @@ export type GitCache = {
   // `notAfter`: a push still queued then is not started (rejected, nothing sent). `gate`: run inside the repo's queue just
   // before git; a reason refuses the push with nothing sent.
   push(repo: string, sha: string, branch: string, token: string, expected: string | null, notAfter: number, gate?: () => Promise<string | undefined>): Promise<"pushed" | { refused: string } | { rejected: string } | { lost: string }>;
+  // A conflict repair's merge of `head` and `base` with a check's kept files over it (repair.ts), both fetched first, and only
+  // while `base` is still on the history of the branch `baseRef`: a base force-pushed away is never merged in.
+  repairMerge(repo: string, baseRef: string, a: RepairAsk): Promise<RepairMerge>;
 };
 
 export const SHA = /^[0-9a-f]{40}$/;
@@ -82,10 +89,11 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
     GIT_ASKPASS: askpass,
     AIDENHQ_GIT_TOKEN: token,
   });
-  const git = async (repo: string, args: string[], token?: string, extra: Record<string, string> = {}): Promise<{ code: number; out: Buffer; err: string }> => {
+  const git = async (repo: string, args: string[], token?: string, extra: Record<string, string> = {}, input?: Buffer): Promise<{ code: number; out: Buffer; err: string }> => {
     // A transfer with no progress for two minutes aborts itself, and git is killed at the deadline; a helper still holding a pipe
     // after that is not waited for, so one stall never holds the repo's queue.
     const p = Bun.spawn(["git", "--git-dir", pathOf(repo), "-c", "credential.helper=", "-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=120", ...args], {
+      stdin: input ?? "ignore",
       stdout: "pipe",
       stderr: "pipe",
       env: { ...env(token), ...extra },
@@ -231,14 +239,32 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
       writeFileSync(join(pathOf(repo), "info", "attributes"), "* -export-ignore -export-subst -ident -text -eol -filter -working-tree-encoding\n");
       const tree = await git(repo, ["ls-tree", "-r", "-z", "--full-tree", sha]);
       if (tree.code !== 0) throw new Error(`git ls-tree on ${repo} failed: ${tree.err.trim().slice(0, 300)}`);
-      const links = tree.out
+      const special = tree.out
         .toString("utf8")
         .split("\0")
-        .flatMap((e) => (e.startsWith("120000 ") ? [e.slice(e.indexOf("\t") + 1)] : []));
+        .flatMap((e) => {
+          const [meta = "", path = ""] = [e.slice(0, e.indexOf("\t")), e.slice(e.indexOf("\t") + 1)];
+          const [mode, , oid = ""] = meta.split(" ");
+          return mode === "120000" || mode === "160000" ? [{ path, link: mode === "120000", oid }] : [];
+        });
       const d = mkdtempSync(join(tmp, "a-"));
       const file = join(d, "tree.tar");
       try {
-        await ok(repo, ["archive", "--format=tar", `--prefix=${prefix}`, "-o", file, sha, "--", ".", ...links.map((l) => `:(top,literal,exclude)${l}`)]);
+        await ok(repo, ["archive", "--format=tar", `--prefix=${prefix}`, "-o", file, sha, "--", ".", ...special.map((x) => `:(top,literal,exclude)${x.path}`)]);
+        if (special.length) {
+          const x = join(d, "x");
+          for (const e of special) {
+            const at = join(x, prefix, e.path);
+            mkdirSync(dirname(at), { recursive: true });
+            const target = e.link ? await git(repo, ["cat-file", "blob", e.oid]) : undefined;
+            if (target && target.code !== 0) throw new Error(`git cat-file on ${repo} failed: ${target.err.trim().slice(0, 300)}`);
+            writeFileSync(at, target ? target.out : `Subproject commit ${e.oid}\n`);
+          }
+          writeFileSync(join(d, "list"), special.map((e) => `${prefix}${e.path}\0`).join(""));
+          const p = Bun.spawn(["tar", "-rf", file, "-C", x, "--null", "-T", join(d, "list")], { stdout: "ignore", stderr: "pipe", env: { PATH: process.env.PATH ?? "", COPYFILE_DISABLE: "1" } });
+          const [err, code] = await Promise.all([new Response(p.stderr).text(), p.exited]);
+          if (code !== 0) throw new Error(`the tree's links could not be added: ${err.trim().slice(0, 300)}`);
+        }
       } catch (e) {
         rmSync(d, { recursive: true, force: true });
         throw e;
@@ -260,6 +286,12 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
       }),
     async descends(repo, base, head) {
       return SHA.test(base) && SHA.test(head) && (await git(repo, ["merge-base", "--is-ancestor", base, head])).code === 0;
+    },
+    async commonBase(repo, a, b) {
+      if (!SHA.test(a) || !SHA.test(b)) return null;
+      for (const sha of [a, b]) if (!(await has(repo, sha))) await fetchRepo(repo, sha);
+      const mb = (await git(repo, ["merge-base", a, b])).out.toString("utf8").trim();
+      return SHA.test(mb) ? mb : null;
     },
     async mergeBase(repo, head, onto) {
       if (!SHA.test(head) || !(await has(repo, `refs/heads/${onto}`))) return null;
@@ -339,6 +371,17 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
         if (refused) return { rejected: said.trim().slice(0, 300) };
         return { lost: said.trim().slice(0, 300) || `git push exited ${r.code}` };
       }),
+    async repairMerge(repo, baseRef, a) {
+      if (!SHA.test(a.head) || !SHA.test(a.base)) return { kind: "refused", why: "the repair names a head or base that isn't a full commit sha: nothing was changed" };
+      if (baseRef.startsWith("-") || (await git(repo, ["check-ref-format", `refs/heads/${baseRef}`])).code !== 0) return { kind: "refused", why: `\`${baseRef}\` isn't a branch name git takes: nothing was changed` };
+      // Every branch as the remote has it now, and the head by its sha (a PR's head may be on no branch of the cache yet).
+      await fetchRepo(repo, a.head);
+      if (!(await has(repo, a.base))) await fetchRepo(repo, a.base);
+      const tip = await git(repo, ["rev-parse", "--verify", "-q", `refs/heads/${baseRef}^{commit}`]);
+      if (tip.code !== 0) return { kind: "refused", why: `\`${baseRef}\` is gone: nothing was changed` };
+      if ((await git(repo, ["merge-base", "--is-ancestor", a.base, tip.out.toString("utf8").trim()])).code !== 0) return { kind: "refused", why: `${a.base.slice(0, 12)} is no longer on \`${baseRef}\`: nothing was changed` };
+      return repairMerge((args, o) => git(repo, args, undefined, o?.env ?? {}, o?.input), tmp, a);
+    },
     async readFile(repo, sha, path) {
       if (!SHA.test(sha) || path.startsWith("-")) return undefined;
       const r = await git(repo, ["cat-file", "blob", `${sha}:${path}`]);

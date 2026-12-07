@@ -79,6 +79,50 @@ describe("manifest", () => {
     // A summon with no reaction is allowed, but two sources on one connection may not both declare summon.
     expect(errorsOf(base({ sources: { demo: { connection: "demo", summon: {} } } }))).toEqual([]);
     expect(errorsOf(base({ sources: { one: { connection: "demo", summon: {} }, two: { connection: "demo", summon: { react: "post" } } } })).join("\n")).toContain("both declare summon on connection demo");
+    // A reaction may be a write tool of another connection of the module, as `<connection>.<tool>`; it must exist there.
+    const two = (react: string) => base({ connections: { demo: conn(), bot: conn({ tools: { read: [], write: ["react"], destructive: [] }, sends: { react: { none: "an emoji reaction, no text" } } }) }, sources: { demo: { connection: "demo", summon: { react } } } });
+    expect(errorsOf(two("bot.react"))).toEqual([]);
+    expect(errorsOf(two("bot.nope")).join("\n")).toContain("bot.nope is not a write tool of a connection of this module");
+    expect(errorsOf(two("ghost.react")).join("\n")).toContain("ghost.react is not a write tool");
+  });
+
+  test("a secret map's entries are sent by an http connection to the secret's own hosts, one account each", () => {
+    const secrets = { apps: { header: "authorization", prefix: "Bearer ", hosts: ["slack.com"], shape: { fields: [{ name: "bot_token" }] } } };
+    const map = (over: Record<string, unknown> = {}, transport: Record<string, unknown> = {}) =>
+      base({
+        secrets,
+        connections: { demo: conn({ transport: { kind: "http", base: "https://slack.com/api", auth: { header: "authorization", prefix: "Bearer ", secret_map: "apps", field: "bot_token" }, ...transport }, accounts: "many", ...over }) },
+      });
+    expect(errorsOf(map())).toEqual([]);
+    expect(errorsOf(map({ accounts: "one" })).join("\n")).toContain("set accounts: many");
+    expect(errorsOf(map({}, { base: "https://evil.example/api" })).join("\n")).toContain("is declared for slack.com");
+    // The runtime's own host matching: a named port is the one used, and a wildcard is one label.
+    const hostsOf = (hosts: string[], to: string) =>
+      errorsOf(
+        base({
+          secrets: { apps: { ...secrets.apps, hosts } },
+          connections: { demo: conn({ transport: { kind: "http", base: to, auth: { header: "authorization", secret_map: "apps", field: "bot_token" } }, accounts: "many" }) },
+        }),
+      ).join("\n");
+    expect(hostsOf(["slack.com:8443"], "https://slack.com:8443/api")).toBe("");
+    expect(hostsOf(["slack.com:8443"], "https://slack.com:9000/api")).toContain("is declared for");
+    expect(hostsOf(["*.slack.com"], "https://wss.slack.com/api")).toBe("");
+    expect(hostsOf(["*.slack.com"], "https://a.b.slack.com/api")).toContain("is declared for");
+    // The connection's other origins are held to the secret's hosts too, not only its base.
+    const extra = base({ secrets, connections: { demo: conn({ transport: { kind: "http", base: "https://slack.com/api", auth: { header: "authorization", secret_map: "apps", field: "bot_token" } }, hosts: ["other.example"], accounts: "many" }) } });
+    expect(errorsOf(extra).join("\n")).toContain("other.example is not one of the hosts apps is declared for");
+    expect(errorsOf(map({}, { kind: "mcp", url: "https://slack.com/mcp" })).join("\n")).toContain("sent by an http connection");
+    const field = base({ secrets, connections: { demo: conn({ transport: { kind: "http", base: "https://slack.com/api", auth: { header: "authorization", secret_map: "apps", field: "nope" } }, accounts: "many" }) } });
+    expect(errorsOf(field).join("\n")).toContain("not a map secret of this module with a field nope");
+    // Another connection may not borrow such an entry as if it were a sign-in.
+    const borrow = base({
+      secrets,
+      connections: {
+        demo: conn({ transport: { kind: "http", base: "https://slack.com/api", auth: { header: "authorization", secret_map: "apps", field: "bot_token" } }, accounts: "many" }),
+        other: conn({ transport: { kind: "http", base: "https://slack.com/api", auth: { credential: "demo" } } }),
+      },
+    });
+    expect(errorsOf(borrow).join("\n")).toContain("is not another connection of this module with an OAuth sign-in or header key");
   });
 
   test("an unfinished port step is refused naming the key and the fix", () => {
@@ -142,6 +186,8 @@ describe("manifest", () => {
       ["attests: true", { connections: { demo: conn({ attests: true }) } }],
       ["provides", { provides: ["fleet_ops"] }],
       ["publish_scope", { publish_scope: { holder_tool: "demo.list" } }],
+      ["local_repos: true", { local_repos: true }],
+      ["checks.scan.images: true", { checks: { scan: { recipe: "recipe", argv: ["bun", "/aidenhq-judge/scan.ts"], timeout_min: 30, title: "the scan", images: true } } }],
       ["prompts", { prompts: [{ id: "p", text: "Be brief.", when: { fields: { module: "other" } } }] }],
       ["default_grants", { default_grants: [{ id: "g", tools: ["demo.list"] }] }],
     ];
@@ -173,8 +219,8 @@ describe("manifest", () => {
     refuse(conn({ tools: { read: ["list"], write: [], destructive: [], review: { list: "none" } }, sends: {} }), "destructive tools only");
     refuse(conn({ tools: { read: ["delete_item"], write: [], destructive: [] }, sends: {} }), "tag it under tools.destructive");
     refuse(conn({ tools: { read: [], write: [], destructive: ["wipe"], gated: ["wipe"] }, sends: { wipe: { none: "no outward words here" } } }), "gated tool wipe must be destructive and declare sends.wipe.recheck");
-    refuse(conn({ transport: { kind: "http", base: "https://api.example.com", auth: "none" }, tools: { read: [], write: [], destructive: ["wipe"], gated: ["wipe"], review: { wipe: "owner" } }, sends: { wipe: { recheck: true, none: "no outward words here" } } }), "also declares tools.review");
-    refuse(conn({ timeout_s: 181 }), "at most 180");
+    refuse(conn({ transport: { kind: "http", base: "https://api.example.com", auth: "none" }, tools: { read: [], write: [], destructive: ["wipe"], gated: ["wipe"], review: { wipe: "owner" } }, sends: { wipe: { recheck: true, none: "no outward words here" } } }), "a gated tool takes only `none`");
+    refuse(conn({ timeout_s: 301 }), "at most 300");
     expect(errorsOf(base({ calls: { as: "x", paused_by: "nope" } })).join("\n")).toContain("nope must be one of this module's own settings, with a boolean default");
     refuse(conn({ deny: "(" }), "regular expression");
     refuse(conn({ sends: { post: { signs: "t" }, list: { none: "not a write tool at all" } } }), "not a write or destructive tool");

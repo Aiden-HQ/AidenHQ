@@ -1,14 +1,16 @@
 // The module's subscriber on the GitHub PR events of the watched repos: it keeps each PR's row, classifies the head's risk
-// tier (no model call), and queues the review runs the tier names for this moment, each as keyed work for the PR reviewer.
-// One review per head, moment and combo: the run id and the delivery position make a replay file nothing twice.
+// tier (no model call), and queues the review runs the tier names for this moment, each started as the module's own
+// `code-review` check (runs.ts). One review per head, moment and combo: the run id makes a replay start nothing twice.
 import { createHash } from "node:crypto";
 import { text, type HostApi } from "@aidenhq/core-sdk";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
-import { label, readConfig, tierOf, type Combo, type TierCfg, type Entry, type Moment } from "./config.ts";
+import { readConfig, tierOf, type Combo, type TierCfg, type Entry, type Moment } from "./config.ts";
 import { capped } from "./rubric.ts";
 import { readSetting } from "./settings.ts";
-import { isCall, statusCall, type CallEffect } from "./status.ts";
-import { reservedRounds, runId, type Tx } from "./state.ts";
+import { postOf } from "./post.ts";
+import { headOf, isCall, statusCall, type CallEffect } from "./status.ts";
+import { startQueued, statusFor } from "./runs.ts";
+import { reservedRounds, runHead, runId, settlePost, type Tx } from "./state.ts";
 
 const AGENT = "reviewer-manager";
 const OPENS = new Set(["pull_request.opened", "pull_request.ready_for_review", "pull_request.reopened"]);
@@ -21,7 +23,7 @@ export type Effect = { position: string; kind: "create_task"; agent: string; tit
 type Delivered = { position: string; kind: string; body: unknown };
 const isDelivered = (v: unknown): v is Delivered => isMap(v) && typeof v.position === "string" && typeof v.kind === "string";
 
-type Pr = { repo: string; number: number; head: string; base_ref: string; draft: boolean; fork: boolean; author: string; association: string; own: boolean; open: boolean; merged: boolean };
+type Pr = { repo: string; number: number; head: string; base: string | null; base_ref: string; draft: boolean; fork: boolean; author: string; association: string; own: boolean; open: boolean; merged: boolean };
 // The GitHub source's event as it is logged: the repo is the event's `resource`, the login its `author`, and the PR's own facts are in
 // `data`; `author_kind` is owner (an owner, member or collaborator), agent (a PR our agents wrote) or outside. A PR is open for every
 // kind but `closed`. `agent` rests on a footer anyone can paste: only a same-repository PR (its author can push here) is own.
@@ -30,7 +32,7 @@ function prOf(body: unknown, kind: string): Pr | undefined {
   const repo = isMap(body) ? text(body.resource).toLowerCase() : "";
   if (!d || !repo || typeof d.number !== "number" || typeof d.head !== "string") return undefined;
   const closed = kind === "pull_request.closed";
-  return { repo, number: d.number, head: d.head, base_ref: text(d.base_ref), draft: d.draft === true, fork: d.fork === true, author: isMap(body) ? text(body.author) : "", association: d.author_kind === "owner" ? "MEMBER" : "", own: d.author_kind === "agent" && d.fork !== true, open: !closed, merged: closed && d.merged === true };
+  return { repo, number: d.number, head: d.head, base: typeof d.base === "string" && /^[0-9a-f]{40}$/.test(d.base) ? d.base : null, base_ref: text(d.base_ref), draft: d.draft === true, fork: d.fork === true, author: isMap(body) ? text(body.author) : "", association: d.author_kind === "owner" ? "MEMBER" : "", own: d.author_kind === "agent" && d.fork !== true, open: !closed, merged: closed && d.merged === true };
 }
 
 /** A read tool's result: the kernel's envelope is `{ kind: "ok", result }`; anything else is a refusal or failure, and the delivery fails so it is tried again. */
@@ -86,13 +88,13 @@ async function carry(tx: Tx, p: Pr, from: string): Promise<boolean> {
   // Only a head whose mandatory reviews are all finished and posted can stand for this one: else this head is reviewed on its own.
   const open = (await tx.query("select 1 from runs where repo = $1 and number = $2 and head = $3 and mandatory and kind <> 'oneoff' and not (status = 'done' and posted = 'posted') limit 1", [p.repo, p.number, from])).rowCount;
   if (open) return false;
-  const { rows } = await tx.query("select id, moment, engine, model, effort from runs where repo = $1 and number = $2 and head = $3 and mandatory and status = 'done' and posted = 'posted' and kind <> 'oneoff'", [p.repo, p.number, from]);
+  const { rows } = await tx.query("select id, moment, engine, model, effort, partial from runs where repo = $1 and number = $2 and head = $3 and mandatory and status = 'done' and posted = 'posted' and kind <> 'oneoff'", [p.repo, p.number, from]);
   for (const r of rows) {
     const combo = { engine: text(r.engine), model: text(r.model), effort: text(r.effort) };
     const id = `cr-${createHash("sha256").update(JSON.stringify([p.repo, p.number, p.head, "carried", text(r.id)])).digest("hex").slice(0, 16)}`;
     await tx.query(
-      "insert into runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, posted, why, ended_at) values ($1, $2, $3, $4, $5, 'carried', $6, $7, $8, true, 'done', 'posted', 'carried: only the base was merged', now()) on conflict do nothing",
-      [id, p.repo, p.number, p.head, text(r.moment), combo.engine, combo.model, combo.effort],
+      "insert into runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, posted, why, partial, ended_at) values ($1, $2, $3, $4, $5, 'carried', $6, $7, $8, true, 'done', 'posted', 'carried: only the base was merged', $9, now()) on conflict do nothing",
+      [id, p.repo, p.number, p.head, text(r.moment), combo.engine, combo.model, combo.effort, typeof r.partial === "string" ? r.partial : null],
     );
   }
   return rows.length > 0;
@@ -113,14 +115,18 @@ async function owed(tx: Tx, cfg: TierCfg, p: Pr, moment: Moment): Promise<{ comb
   return [...opening, ...push];
 }
 
+/** The PR's title and description as the opening event carries them (the feed's text; other events carry the title alone). */
+const intentOf = (e: Delivered): string | null => (e.kind === "pull_request.opened" && isMap(e.body) && typeof e.body.text === "string" ? e.body.text.slice(0, 4000) : null);
+
 async function queue(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: boolean): Promise<Effect[]> {
   const p = prOf(e.body, e.kind);
   if (!p || !entry) return [];
   await tx.query(
-    `insert into prs (repo, number, head, base_ref, draft, fork, author, association, own, open, merged) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+    `insert into prs (repo, number, head, base_ref, draft, fork, author, association, own, open, merged, base_sha, intent) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
      on conflict (repo, number) do update set head = excluded.head, base_ref = excluded.base_ref, draft = excluded.draft, fork = excluded.fork, author = excluded.author,
-       association = excluded.association, own = excluded.own, open = excluded.open, merged = excluded.merged, updated_at = now()`,
-    [p.repo, p.number, p.head, p.base_ref, p.draft, p.fork, p.author, p.association, p.own, p.open, p.merged],
+       association = excluded.association, own = excluded.own, open = excluded.open, merged = excluded.merged, base_sha = coalesce(excluded.base_sha, prs.base_sha),
+       intent = coalesce(excluded.intent, prs.intent), updated_at = now()`,
+    [p.repo, p.number, p.head, p.base_ref, p.draft, p.fork, p.author, p.association, p.own, p.open, p.merged, p.base, intentOf(e)],
   );
   if (e.kind === "pull_request.closed" || !p.open) return [];
   // A head the batch's later event has already replaced is neither classified nor reviewed (and takes no push round): the later event is the PR's head.
@@ -141,26 +147,19 @@ async function queue(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivere
   if (moment === "push" && print && prev?.patch_id === print && typeof prev.patch_head === "string" && prev.patch_head !== p.head) {
     if (await carry(tx, p, prev.patch_head)) return [];
   }
-  return queueRuns(tx, p, await owed(tx, found.cfg, p, moment), "auto", e.position);
+  await queueRuns(tx, p, await owed(tx, found.cfg, p, moment), "auto");
+  return [];
 }
 
-/** One keyed task per run queued: the same head, moment, kind and combo give the same run, so a replay files nothing twice. */
-async function queueRuns(tx: Tx, p: { repo: string; number: number; head: string }, owedRuns: { combo: Combo; moment: Moment }[], kind: string, position: string): Promise<Effect[]> {
-  const out: Effect[] = [];
+/** One run per owed review, queued for `startQueued`: the same head, moment, kind and combo give the same run, so a replay queues nothing twice. */
+async function queueRuns(tx: Tx, p: { repo: string; number: number; head: string }, owedRuns: { combo: Combo; moment: Moment }[], kind: string): Promise<void> {
   for (const o of owedRuns) {
     const id = runId({ repo: p.repo, number: p.number, head: p.head, moment: o.moment, kind }, o.combo);
-    const made = await tx.query(
+    await tx.query(
       `insert into runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'queued') on conflict do nothing`,
       [id, p.repo, p.number, p.head, o.moment, kind.split(":")[0], o.combo.engine, o.combo.model, o.combo.effort, o.combo.mandatory],
     );
-    if (!made.rowCount) continue;
-    out.push({
-      position, kind: "create_task", agent: AGENT, markers: [`review:${id}`],
-      title: `Code review: ${p.repo}#${p.number}`.slice(0, 200),
-      body: `Review ${p.repo}#${p.number} at ${p.head.slice(0, 12)} (${o.moment === "open" ? "opening review" : "push review"}${kind === "auto" ? "" : ", asked for"}, ${label(o.combo)}; run ${id}). Start the \`code-review\` check for run ${id}; its result is recorded with code_review_record, then post the findings to the pull request and record the post with code_review_posted.`,
-    });
   }
-  return out;
 }
 
 // The supported form only: `aiden review` alone on the comment's first line (not indented as a code example, not a longer command).
@@ -194,7 +193,8 @@ async function onComment(tx: Tx, entry: Entry | undefined, e: Delivered): Promis
   const mandatory = (list: Combo[], moment: Moment) => list.filter((c) => c.mandatory).map((combo) => ({ combo, moment }));
   const again = failed.flatMap((r) => [...mandatory(found.cfg.on_open, "open"), ...mandatory(found.cfg.on_push, "push")].filter((o) => o.moment === r.moment && o.combo.engine === r.engine && o.combo.model === r.model && o.combo.effort === r.effort));
   const wanted = again.length ? again : [...mandatory(found.cfg.on_open, "open"), ...(have ? mandatory(found.cfg.on_push, "push") : [])];
-  return [...(await queueRuns(tx, at, wanted, `command:${e.position}`, e.position)), ...(await statusCall(tx, entry, at, e.position))];
+  await queueRuns(tx, at, wanted, `command:${e.position}`);
+  return statusCall(tx, entry, at, e.position);
 }
 
 
@@ -225,7 +225,7 @@ function overtaken(events: Delivered[], e: Delivered): boolean {
 export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effect | CallEffect)[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered).filter((e) => KINDS.has(e.kind)) : [];
   const cfg = readConfig(await readSetting(ctx, "code_review"));
-  return ctx.db.tx(async (tx) => {
+  const out = await ctx.db.tx(async (tx) => {
     const out: (Effect | CallEffect)[] = [];
     for (const e of events) {
       const prior = (await tx.query("select effects from deliveries where position = $1", [e.position])).rows[0];
@@ -241,22 +241,62 @@ export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effe
     }
     return out;
   });
+  const started = await startQueued(ctx, events.at(-1)?.position);
+  out.push(...started.posts, ...(await statusFor(ctx, started.heads, events.at(-1)?.position)));
+  return out;
 }
 
 /** The mandatory opening reviews this open head's tier names that the PR never had: a settings change adds them, and nothing else would queue them before the next push. */
-async function queueOwedOpening(tx: Tx, entry: Entry | undefined, at: { repo: string; number: number; head: string }, position: string): Promise<Effect[]> {
-  if (!entry) return [];
+async function queueOwedOpening(tx: Tx, entry: Entry | undefined, at: { repo: string; number: number; head: string }): Promise<void> {
+  if (!entry) return;
   const r = (await tx.query("select head, open, draft, fork, tier, tier_head, tier_config from prs where repo = $1 and number = $2", [at.repo, at.number])).rows[0];
   const found = r && r.open === true && r.head === at.head && r.tier_head === at.head && r.tier_config === entry.hash ? tierOf(entry, text(r.tier)) : undefined;
-  if (!found || (r?.draft === true && !entry.drafts) || (r?.fork === true && entry.forks === "manual")) return [];
-  const pr = { ...at, base_ref: "", draft: false, fork: false, author: "", association: "", own: false, open: true, merged: false };
-  return queueRuns(tx, pr, (await owed(tx, found.cfg, pr, "open")).filter((o) => o.combo.mandatory), "auto", position);
+  if (!found || (r?.draft === true && !entry.drafts) || (r?.fork === true && entry.forks === "manual")) return;
+  const pr = { ...at, base: null, base_ref: "", draft: false, fork: false, author: "", association: "", own: false, open: true, merged: false };
+  await queueRuns(tx, pr, (await owed(tx, found.cfg, pr, "open")).filter((o) => o.combo.mandatory), "auto");
+}
+
+/** The kernel's word on a review post (`call.outcome`, ref = the run): a delivered post marks the run posted, anything else marks it refused with why; the head's status follows. */
+const BODY = ":body";
+// A failed review post with a 422 is the github manifest's "could not be resolved" no_effect rule (the only 422 it holds for
+// a review); `why` is clipped, so the status is what's matched.
+const UNPLACED = /refused the write: 422 /;
+
+export async function onPostOutcome(input: unknown, ctx: HostApi): Promise<CallEffect[]> {
+  const events = isMap(input) && Array.isArray(input.events) ? input.events : [];
+  const out: CallEffect[] = [];
+  for (const e of events) {
+    const b = isMap(e) && e.kind === "call.outcome" && isMap(e.body) ? e.body : undefined;
+    if (!isMap(e) || !b || b.tool !== "github_pr_review" || typeof b.ref !== "string") continue;
+    // A post GitHub refused because a line comment's path or line isn't on its diff (422, which made nothing; e.g. the head
+    // moved between reading the patches and posting) goes once more with every finding in its body. Nothing else is resent.
+    const body = b.ref.endsWith(BODY);
+    const ref = body ? b.ref.slice(0, -BODY.length) : b.ref;
+    if (!body && b.outcome === "failed" && UNPLACED.test(text(b.why)) && text(e.position)) {
+      const again = await postOf(ctx, ref, text(e.position), { inBody: true });
+      if (again) {
+        out.push({ ...again, ref: `${ref}${BODY}` });
+        continue;
+      }
+    }
+    const posted = b.outcome === "delivered";
+    const why = posted ? undefined : b.outcome === "unknown" ? "GitHub did not confirm the post" : text(b.why) || "GitHub refused the review";
+    const at = await ctx.db.tx(async (tx) => {
+      await settlePost(tx, ref, posted ? "posted" : "refused", why);
+      return runHead(tx, ref);
+    });
+    // A refused post holds the head as not posted: its status follows what the run came to.
+    // The PR's current head too: the settled run may have been what its status waited on.
+    const current = at && at.number > 0 ? await ctx.db.tx((tx) => headOf(tx, at)) : undefined;
+    if (at && at.number > 0 && text(e.position)) out.push(...(await statusFor(ctx, current && current !== at.head ? [at, { ...at, head: current }] : [at], text(e.position))));
+  }
+  return out;
 }
 
 export async function onHeadChanged(input: unknown, ctx: HostApi): Promise<(Effect | CallEffect)[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events : [];
   const cfg = readConfig(await readSetting(ctx, "code_review"));
-  return ctx.db.tx(async (tx) => {
+  const out = await ctx.db.tx(async (tx) => {
     const out: (Effect | CallEffect)[] = [];
     for (const e of events) {
       const position = isMap(e) ? text(e.position) : "";
@@ -266,12 +306,17 @@ export async function onHeadChanged(input: unknown, ctx: HostApi): Promise<(Effe
       const prior = (await tx.query("select effects from deliveries where position = $1", [position])).rows[0];
       const entry = cfg.repos.find((r) => r.repo === at.repo);
       // The opening reviews the head newly owes (a combo the owner added since) are queued first, so its status says they are to come.
-      const mine: (Effect | CallEffect)[] = prior ? [] : [...(await queueOwedOpening(tx, entry, at, position)), ...(await statusCall(tx, entry, at, position))];
+      if (!prior) await queueOwedOpening(tx, entry, at);
+      const mine: (Effect | CallEffect)[] = prior ? [] : await statusCall(tx, entry, at, position);
       if (prior) out.push(...(Array.isArray(prior.effects) ? prior.effects.flatMap(asEffect) : []));
       else await tx.query("insert into deliveries (position, effects) values ($1, $2)", [position, JSON.stringify(mine)]);
       out.push(...mine);
     }
     return out;
   });
+  const last = events.at(-1);
+  const position = isMap(last) ? text(last.position) || undefined : undefined;
+  const started = await startQueued(ctx, position);
+  out.push(...started.posts, ...(await statusFor(ctx, started.heads, position)));
+  return out;
 }
-

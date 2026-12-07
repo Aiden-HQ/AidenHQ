@@ -17,7 +17,7 @@ const ASKED_MS = HOUR;
 const MISSED_MS = 15 * 60_000;
 /** A source scope whose last this many passes failed in a row. */
 const SOURCE_FAILS = 3;
-/** The owner's open tasks untouched this long are rechecked against their sources. */
+/** The owner's open tasks untouched this long (and not snoozed on Home) are rechecked against their sources. */
 const OWNER_STALE_MS = 48 * HOUR;
 /** The last this many ended runs all failed: an agent or a routine that keeps failing. */
 const FAILS = 3;
@@ -34,8 +34,18 @@ const Failing = z.object({ name: z.string(), last_why: z.string().nullable() });
 const Routine = z.object({ routine: z.string(), agent: z.string(), schedule: z.string(), paused_rev: z.coerce.number() });
 const Missed = Routine.extend({ next_at: z.date() });
 const FailingRoutine = Routine.extend({ last_why: z.string().nullable() });
-// A connected source that keeps failing or lost its place (`needs_resync`): what the runner's own cursor repair left.
-const Source = z.object({ source: z.string(), account: z.string(), scope: z.string(), state: z.string(), fails: z.coerce.number(), last_error: z.string().nullable(), polled_at: z.date().nullable() });
+// A connected source that keeps failing, lost its place (`needs_resync`) or waits on the owner to authorize it
+// (`needs_authorization`): what the runner's own cursor repair or authorization backoff left.
+// `auth`: set while a scope waits on the owner to authorize it (the provider's own words and the page that fixes it), so a
+// refused credential is routed with its fix, not just its error. Only once the run of refusals reaches the bound: a single
+// refusal that recovers on its next poll is not an owner action, so it never reaches the settler as a source to reconnect.
+const Source = z.object({
+  source: z.string(), account: z.string(), scope: z.string(), state: z.string(), fails: z.coerce.number(), last_error: z.string().nullable(), polled_at: z.date().nullable(),
+  auth: z.object({ cause: z.string(), message: z.string(), url: z.string().optional(), fails: z.coerce.number() }).nullable(),
+});
+
+// A module that reports its own work failing while it stays up (`module.health`): its words, fenced by the tool.
+const Degraded = z.object({ module: z.string(), detail: z.string(), since: z.date() });
 
 type List<T> = { items: T[]; more: boolean };
 export type FleetStatus = {
@@ -48,6 +58,7 @@ export type FleetStatus = {
   missed_routines: List<z.infer<typeof Missed>>;
   paused_routines: List<z.infer<typeof Routine>>;
   failing_sources: List<z.infer<typeof Source>>;
+  degraded_modules: List<z.infer<typeof Degraded>>;
 };
 
 async function list<T>(tx: Tx, schema: z.ZodType<T>, sql: string, params: unknown[]): Promise<List<T>> {
@@ -71,6 +82,7 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
          and not exists (select 1 from core.pending p where p.workspace_id = t.workspace_id and p.task_id = t.id and (p.revision > p.acked or p.live_run is not null))
          and not exists (select 1 from core.wakes k where k.workspace_id = t.workspace_id and k.task_id = t.id and k.due_at > $3)
          and not exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id and s.task_id = t.id)
+         and not exists (select 1 from core.task_blockers b where b.workspace_id = t.workspace_id and b.task_id = t.id)
        order by t.updated_at`,
       [ws, before(STUCK_MS), now],
     ),
@@ -100,8 +112,9 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
       Owner,
       `select t.number, ${title}, t.updated_at as since from core.tasks t join core.users u on u.workspace_id = t.workspace_id and u.id = t.assignee_user_id
        where t.workspace_id = $1 and u.role = 'owner' and t.status in ('open', 'waiting_owner') and t.merged_into is null and t.updated_at < $2 and t.number > $3
+         and not exists (select 1 from core.snoozes z where z.workspace_id = t.workspace_id and z.user_id = u.id and z.ref = 'task:' || t.id::text and z.until > $4)
        order by t.number`,
-      [ws, before(OWNER_STALE_MS), ownerAfter],
+      [ws, before(OWNER_STALE_MS), ownerAfter, now],
     ),
     // Ended runs only: a superseded or refused run is the core's own doing, never the agent's failure.
     failing_agents: await list(
@@ -138,12 +151,14 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
     failing_sources: await list(
       tx,
       Source,
-      `select s.source, s.account, s.scope, s.state, s.fails, left(s.last_error, 300) as last_error, s.polled_at from core.source_scopes s
+      `select s.source, s.account, s.scope, s.state, s.fails, left(s.last_error, 300) as last_error, s.polled_at, s.auth from core.source_scopes s
        join core.source_accounts a on a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account
-       where s.workspace_id = $1 and a.disconnected_at is null and (s.state = 'needs_resync' or (s.state <> 'retired' and s.fails >= ${SOURCE_FAILS}))
+       where s.workspace_id = $1 and a.disconnected_at is null
+         and (s.state in ('needs_resync', 'needs_authorization') or coalesce((s.auth->>'fails')::int, 0) >= ${SOURCE_FAILS} or (s.state <> 'retired' and s.fails >= ${SOURCE_FAILS}))
        order by s.source, s.account, s.scope`,
       [ws],
     ),
+    degraded_modules: await list(tx, Degraded, "select h.module, left(h.detail, 300) as detail, h.since from core.module_health h join core.modules m on m.workspace_id = h.workspace_id and m.name = h.module and m.state = 'loaded' and m.enabled where h.workspace_id = $1 order by h.since", [ws]),
   };
 }
 
@@ -175,5 +190,52 @@ export async function agentReview(tx: Tx, ws: string, key: string, memory: (agen
     grants,
     runs: runs.rows.map((r) => Run.parse(r)),
     memory: cut(await memory(a.id), MEMORY_MAX),
+  };
+}
+
+const Cost = z.object({ day: z.string(), agent: z.string(), calls: z.coerce.number(), usd: z.coerce.number(), tokens_in: z.coerce.number(), tokens_out: z.coerce.number() });
+/**
+ * Model spend per agent per day (UTC) over the last `days`, from the spend ledger: calls and settled dollars, newest day
+ * first. A call the provider priced at nothing adds nothing, so tokens and calls are the volume to rely on.
+ */
+export async function fleetCosts(tx: Tx, ws: string, now: Date, days: number) {
+  const since = new Date(now.getTime() - days * 24 * HOUR).toISOString().slice(0, 10);
+  const { rows } = await tx.query(
+    `select s.day::text as day, coalesce(a.key, 'kernel') as agent, count(*) as calls, coalesce(sum(s.cost_usd), 0) as usd,
+            coalesce(sum((s.tokens->>'input')::numeric), 0) as tokens_in, coalesce(sum((s.tokens->>'output')::numeric), 0) as tokens_out
+     from core.spend s left join core.attempts x on x.workspace_id = s.workspace_id and x.id = s.attempt_id left join core.agents a on a.workspace_id = x.workspace_id and a.id = x.agent_id
+     where s.workspace_id = $1 and s.day >= $2::date and s.status = 'settled'
+     group by s.day, a.key order by s.day desc, usd desc`,
+    [ws, since],
+  );
+  return rows.map((r) => Cost.parse(r));
+}
+
+// Each routine with what a change through change_settings / change_authority names: its schedule and each field's revision.
+const CatalogRoutine = z.object({ routine: z.string(), title: z.string(), schedule: z.string(), cron: z.string().nullable(), tz: z.string().nullable(), paused: z.boolean(), revs: z.record(z.string(), z.coerce.number()) });
+const CatalogAgent = z.object({ id: z.string(), key: z.string(), name: z.string(), description: z.string(), module: z.string().nullable(), reports_to: z.string().nullable(), enabled: z.boolean(), routines: z.array(CatalogRoutine) });
+const CatalogModule = z.object({ name: z.string(), tier: z.string(), state: z.string(), enabled: z.boolean() });
+const CatalogApp = z.object({ name: z.string(), module: z.string(), owner: z.string(), enabled: z.boolean() });
+const CatalogConnection = z.object({ name: z.string(), module: z.string(), status: z.string() });
+export const CATALOG_SECTIONS = ["agents", "modules", "apps", "connections"] as const;
+/** What the fleet can do and who owns what: its agents (with their routines), modules, apps and connections. */
+export async function fleetCatalog(tx: Tx, ws: string) {
+  const agents = await tx.query(
+    `select a.id, a.key, a.name, a.description, a.module, r.key as reports_to, a.enabled,
+            coalesce((select json_agg(json_build_object('routine', s.key, 'title', s.task_template->>'title', 'schedule', s.id, 'cron', s.cron, 'tz', s.tz, 'paused', s.paused,
+              'revs', (select coalesce(json_object_agg(f, coalesce((select r.rev from core.subject_revs r where r.workspace_id = s.workspace_id and r.subject_key = 'schedule:' || lower(s.id::text) || ':' || f), 0)), '{}')
+                       from unnest(array['cron', 'tz', 'paused']) f)) order by s.key)
+              from core.schedules s where s.workspace_id = a.workspace_id and s.agent_id = a.id and s.key is not null), '[]') as routines
+     from core.agents a left join core.agents r on r.workspace_id = a.workspace_id and r.id = a.reports_to where a.workspace_id = $1 order by a.key`,
+    [ws],
+  );
+  const modules = await tx.query("select name, tier, state, enabled from core.modules where workspace_id = $1 order by name", [ws]);
+  const apps = await tx.query("select name, module, owner, enabled from core.apps where workspace_id = $1 order by name", [ws]);
+  const connections = await tx.query("select name, module, status from core.connections where workspace_id = $1 order by name", [ws]);
+  return {
+    agents: agents.rows.map((r) => CatalogAgent.parse(r)),
+    modules: modules.rows.map((r) => CatalogModule.parse(r)),
+    apps: apps.rows.map((r) => CatalogApp.parse(r)),
+    connections: connections.rows.map((r) => CatalogConnection.parse(r)),
   };
 }

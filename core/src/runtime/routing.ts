@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { ModuleHost } from "../modhost/index.ts";
-import type { LoadedSource } from "../sources/index.ts";
+import { reactions, reactTarget, type LoadedSource } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
 import { Selector, syncModuleSubscriptions, type ConsumerPorts } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
@@ -41,10 +41,14 @@ export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | und
     const key = m?.calls?.paused_by;
     return typeof key === "string" ? { key, default: m?.settings?.[key]?.default === true } : undefined;
   };
+  // Only an official module's: a gated tool's own check may rest on what its caller hands it (Ship's repair plan, as legacy
+  // trusted Ship's), so a module from elsewhere makes it through an agent's reviewed attempt.
   const gated = (module: string, connection: string, tool: string): boolean => {
     if (!host) return false;
     const owner = [...host.registry.modules.values()].find((m) => m.manifest.connections?.[connection]);
-    const listed = host.registry.modules.get(module)?.manifest.calls?.[connection];
+    const caller = host.registry.modules.get(module);
+    if (caller?.tier !== "official") return false;
+    const listed = caller.manifest.calls?.[connection];
     return (owner?.manifest.connections?.[connection]?.tools.gated ?? []).includes(tool) && Array.isArray(listed) && listed.includes(tool);
   };
   const ownerOf = (connection: string) => (host ? [...host.registry.modules.values()].find((m) => m.manifest.connections?.[connection])?.name : o.sources().find((x) => x.connection === connection)?.module);
@@ -98,7 +102,10 @@ export async function syncSubscribers(store: Store, ws: WorkspaceId, host: Modul
 // A summon reaction is a kernel receipt only when the module declares it a reversible write on the source's connection.
 export function reactionAllowed(host: ModuleHost | undefined, src: LoadedSource): boolean {
   if (!src.summon) return false;
-  if (src.summon.react === undefined || !host) return true;
-  const conn = host.registry.modules.get(src.module)?.manifest.connections?.[src.connection];
-  return conn?.tools.write.includes(src.summon.react) === true;
+  if (!host) return true;
+  // A tool of the source's own connection, or `<connection>.<tool>` of another connection of the same module.
+  return reactions(src.summon).every((react) => {
+    const target = reactTarget(src.connection, react);
+    return host.registry.modules.get(src.module)?.manifest.connections?.[target.connection]?.tools.write.includes(target.tool) === true;
+  });
 }

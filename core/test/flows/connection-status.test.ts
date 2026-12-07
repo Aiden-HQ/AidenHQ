@@ -23,12 +23,14 @@ import {
   type SetupPort,
   type StatusPort,
 } from "../../src/board/index.ts";
+import { append } from "../../src/events/index.ts";
 import { declsOf } from "../../src/runtime/index.ts";
 import { refuse, type UserId } from "../../src/kinds/index.ts";
 import { reportStatus, type Signin } from "../../src/modhost/index.ts";
 import { createChatGPT, createClaude, createModels, createOpenRouter, type Provider } from "../../src/models/index.ts";
-import { Subject } from "../../src/settings/index.ts";
+import { NO_MODULES, Subject } from "../../src/settings/index.ts";
 import { world } from "../fixture.ts";
+import type { ClaudeRun } from "../../launcher/protocol.ts";
 import { fakeBox, success } from "../fake-claude-box.ts";
 import { fakeServer, listed } from "../fake-openrouter.ts";
 import { until } from "../until.ts";
@@ -54,10 +56,16 @@ const glean: ConnectionDecl = {
 const jira: ConnectionDecl = { name: "jira", module: "jira", title: "Jira", kind: "connection", signin: { id: "jira", label: "Jira", callbackPath: "/jira/callback", mode: "redirect", route: { via: "loopback", origin: "http://localhost:3121", why: "an ssh tunnel" } } };
 
 async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w: Awaited<ReturnType<typeof world>>) => ProviderSignin; setup?: SetupPort } = {}) {
-  const w = await world();
+  const shared: { set: { module: string; secret: string; value: string }[]; unset: { module: string; secret: string }[] }[] = [];
+  const w = await world({
+    settings: {
+      ...NO_MODULES,
+      organisations: () => orgs,
+      shareSecrets: async (set, unset) => (set.some((c) => c.value === "refused") ? { kind: "refused", code: "invalid", why: "jira_client_id is not a client id" } : (shared.push({ set, unset }), { ok: true })),
+    },
+  });
   const status: StatusPort = connectionStatusPort(w.core.store, w.core.settings);
   const saved: { module: string; secret: string; value: string }[] = [];
-  const shared: { set: { module: string; secret: string; value: string }[]; unset: { module: string; secret: string }[] }[] = [];
   const signin = fakeSignin();
   const names = new Set(decls.map((d) => d.module).concat("models"));
   await w.db.owner.tx(async (tx) => {
@@ -75,9 +83,7 @@ async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w
       { id: "chatgpt", label: "ChatGPT", terms: "Runs under your own plan's terms." },
       { id: "claude", label: "Claude", terms: "Runs under your own plan's terms." },
     ],
-    secrets: { save: async (_ws, module, secret, value) => (value === "refused" ? { kind: "refused", code: "invalid", why: `${secret} is not a client id` } : (saved.push({ module, secret, value }), { ok: true })),
-      share: async (_ws, set, unset) => (set.some((c) => c.value === "refused") ? { kind: "refused", code: "invalid", why: "jira_client_id is not a client id" } : (shared.push({ set, unset }), { ok: true })),
-    },
+    secrets: { save: async (_ws, module, secret, value) => (value === "refused" ? { kind: "refused", code: "invalid", why: `${secret} is not a client id` } : (saved.push({ module, secret, value }), { ok: true })) },
     setup: o.setup ?? { flows: (_ws, module) => (module === "glean" ? [{ id: "app", label: "App", steps: [{ id: "id", kind: "paste", secret: "client_id" }] }] : undefined), run: async () => ({ ok: true, value: { done: true } }) },
     ...(o.provider ? { provider: o.provider(w) } : {}),
   });
@@ -101,7 +107,9 @@ async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w
 function fakeSignin() {
   const calls: string[] = [];
   const none = async () => refuse("not_wired", "no pairing here");
-  const port: Pick<Signin, "start" | "callback" | "check" | "disconnect" | "pairStatus" | "submit" | "cancel"> = {
+  const device: { attempt?: Awaited<ReturnType<Signin["device"]>>; asked?: string | undefined } = {};
+  const port: Pick<Signin, "start" | "callback" | "check" | "device" | "disconnect" | "pairStatus" | "submit" | "cancel"> = {
+    device: async (_c, account) => ((device.asked = account), device.attempt),
     pairStatus: none,
     submit: none,
     cancel: none,
@@ -123,7 +131,7 @@ function fakeSignin() {
       return { ok: true };
     },
   };
-  return { port, calls };
+  return { port, calls, device };
 }
 
 const listed_ = async (c: Awaited<ReturnType<typeof setup>>) => Connections.parse((await c.call("GET", "/api/connections")).body);
@@ -241,6 +249,10 @@ test("status change reaches every surface", async () => {
     // The frame names the connection and its module.
     expect(JSON.parse(got.find((f) => f["event"] === "connections")?.["data"] ?? "{}")).toEqual({ connection: "glean", module: "glean" });
     expect(got.filter((f) => f["event"] === "home")).toHaveLength(1);
+    // A second account's sign-in is an account event, not a status change: it reaches the page too, naming the account.
+    await w.core.store.tx((tx) => append(tx, w.ws, { source: "connections", sourceId: "glean:account:t1", kind: "connection.account", actor: { kind: "system" }, body: { connection: "glean", module: "glean", account: "work", signedIn: true } }));
+    const account = await until("the account event", async () => s.frames().find((f) => f["event"] === "connections" && (f["data"] ?? "").includes("work")));
+    expect(JSON.parse(account["data"] ?? "{}")).toEqual({ connection: "glean", module: "glean", account: "work" });
   } finally {
     s.stop();
     ac.abort();
@@ -371,6 +383,21 @@ test("the sign-in routes read needs no cookie", async () => {
   expect(JSON.stringify((await c.call("GET", "/v1/signin/routes", { user: null })).body)).not.toContain("someone@x.test");
 });
 
+test("Test reports a device sign-in that ended once, then reads the connection itself", async () => {
+  const c = await setup();
+  const test = (input: object) => c.call("POST", "/api/connections/:id/test", { params: { id: "glean" }, input });
+  // A dialog reads its own account's attempt.
+  c.signin.device.attempt = { state: "pending" };
+  expect((await test({ account: "work" })).body).toEqual({ state: "pending" });
+  expect(c.signin.device.asked).toBe("work");
+  c.signin.device.attempt = { state: "ended", why: "the code expired before it was entered" };
+  expect((await test({ account: "work" })).body).toEqual({ state: "ended", problem: "the code expired before it was entered" });
+  // A plain Test (the tile's) reads the connection, never an attempt's failure.
+  c.signin.device.asked = undefined;
+  expect((await test({})).body).toMatchObject({ state: "checked", status: "needs_connect" });
+  expect(c.signin.device.asked).toBeUndefined();
+});
+
 test("connect, ingest and setup are the owner's", async () => {
   const c = await setup();
   const started = await c.call("POST", "/api/connections/:id/connect", { params: { id: "glean" }, input: { returnTo: "/#/connections" } });
@@ -388,8 +415,8 @@ test("connect, ingest and setup are the owner's", async () => {
   const list = await listed_(c);
   expect(list.tiles.find((t) => t.name === "glean")?.bulkIngest).toBe(true);
   expect(list.organisations).toEqual([
-    { id: "acme", name: "Acme", connections: ["glean", "jira"] },
-    { id: "broken", name: "Broken", connections: ["glean", "jira"] },
+    { id: "acme", name: "Acme", domains: ["acme.test"], connections: ["glean", "jira"] },
+    { id: "broken", name: "Broken", domains: [], connections: ["glean", "jira"] },
   ]);
   expect(list.model.providers.map((p) => p.id)).toEqual(["openrouter", "chatgpt", "claude"]);
   expect(list.model.providers[1]?.terms).toMatch(/own plan/);
@@ -419,16 +446,15 @@ const LOGIN = `console.log("Open https://claude.ai/oauth/authorize?code=true to 
 const STATUS = `console.log(JSON.stringify({loggedIn:true,authMethod:"claude.ai",email:"me@x.test",subscriptionType:"max"}))`;
 function claudeBox(o: { probes?: number } = {}) {
   const probes = fakeBox(Array.from({ length: o.probes ?? 4 }, () => ({ lines: success({ result: "ok" }) })));
-  const runs: string[][] = [];
+  const runs: ClaudeRun[] = [];
   return {
     runs,
-    startBox: async () => undefined,
-    spawn(argv: string[], env: Record<string, string>): ChildProcessWithoutNullStreams {
-      runs.push(argv);
-      if (argv[1] === "auth" && argv[2] === "login") return spawn(process.execPath, script(LOGIN), { stdio: "pipe" });
-      if (argv[1] === "auth" && argv[2] === "status") return spawn(process.execPath, script(STATUS), { stdio: "pipe" });
-      if (argv[1] === "auth") return spawn(process.execPath, script("process.exit(0)"), { stdio: "pipe" });
-      return probes.spawn(argv, env);
+    spawn(run: ClaudeRun): ChildProcessWithoutNullStreams {
+      runs.push(run);
+      if (run.op === "login") return spawn(process.execPath, script(LOGIN), { stdio: "pipe" });
+      if (run.op === "status") return spawn(process.execPath, script(STATUS), { stdio: "pipe" });
+      if (run.op === "logout") return spawn(process.execPath, script("process.exit(0)"), { stdio: "pipe" });
+      return probes.spawn(run);
     },
   };
 }
@@ -462,7 +488,7 @@ async function providers(o: { box?: ReturnType<typeof claudeBox> } = {}) {
   const creds = vault();
   const box = o.box ?? claudeBox();
   const signin = (w: Awaited<ReturnType<typeof world>>, extra: Partial<Parameters<typeof providerSignin>[0]> = {}) =>
-    providerSignin({ store: w.core.store, credentials: creds, now: () => clock.t, log: () => undefined, fetch: issuer, issuer: ISSUER, apiBase: codex.url, claude: { spawn: box.spawn, startBox: box.startBox, urlWaitMs: 3_000, exitWaitMs: 5_000 }, ...extra });
+    providerSignin({ store: w.core.store, credentials: creds, now: () => clock.t, log: () => undefined, fetch: issuer, issuer: ISSUER, apiBase: codex.url, claude: { spawn: box.spawn, urlWaitMs: 3_000, exitWaitMs: 5_000 }, ...extra });
   stop.push(() => codex.stop());
   return { codex, clock, creds, box, signin, revoke: () => void (refresh = "revoked"), issuer };
 }
@@ -517,7 +543,7 @@ describe("model provider sign-in", () => {
     expect((await connect()).body).toEqual({ url: "https://claude.ai/oauth/authorize?code=true", paste: "code" });
     const wrong = await check("BADCODE123");
     expect(wrong.status).toBe(422);
-    expect(JSON.stringify(wrong.body)).toMatch(/Invalid code/);
+    expect(JSON.stringify(wrong.body)).toMatch(/didn.t accept that code/);
     expect(await providerView(c, "claude")).toMatchObject({ view: { state: "not_connected" } });
 
     expect((await connect()).body).toHaveProperty("url");
@@ -529,7 +555,7 @@ describe("model provider sign-in", () => {
     // A reconnect after a lost login with nothing pasted checks what the box holds.
     expect((await check()).body).toMatchObject({ state: "connected" });
     expect((await c.call("POST", "/api/connections/:id/disconnect", { params: { id: "claude" }, input: {} })).body).toEqual({ ok: true });
-    expect(p.box.runs.some((a) => a[2] === "logout")).toBe(true);
+    expect(p.box.runs.some((r) => r.op === "logout")).toBe(true);
     expect(await providerView(c, "claude")).toMatchObject({ view: { state: "not_connected" } });
   });
 
@@ -590,7 +616,7 @@ describe("model provider sign-in", () => {
     const provs: Provider[] = [
       createOpenRouter({ secret: { secret: () => "sk-test" }, upstream: or.url }),
       createChatGPT({ store: p.creds, log: () => undefined, now: () => p.clock.t, apiBase: p.codex.url, issuer: ISSUER, fetch: p.issuer }),
-      createClaude({ spawn: p.box.spawn, startBox: p.box.startBox, log: () => undefined, now: () => p.clock.t }),
+      createClaude({ spawn: p.box.spawn, log: () => undefined, now: () => p.clock.t }),
     ];
     let active = "openrouter";
     const models = createModels({ providers: provs, active: () => ({ provider: active }), log: () => undefined });

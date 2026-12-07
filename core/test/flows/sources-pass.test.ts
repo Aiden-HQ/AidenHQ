@@ -10,7 +10,7 @@ const MIN = 60_000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 
-type Opts = { cursor?: "time" | "token"; historyDays?: number; overlapMs?: number; pageSize?: number; scopes?: ScopeDecl[]; bulk?: boolean; decl?: Partial<SourceDecl> };
+type Opts = { cursor?: "time" | "token"; historyDays?: number; overlapMs?: number; pageSize?: number; scopes?: ScopeDecl[]; bulk?: boolean; decl?: Partial<SourceDecl>; origin?: string };
 async function setup(o: Opts = {}) {
   const ref: { w?: World } = {};
   const now = () => new Date(Date.now() + (ref.w?.clock.offsetMs ?? 0));
@@ -26,6 +26,7 @@ async function setup(o: Opts = {}) {
       vault: memVault(),
     },
     sourceNeeds: { bulkIngest: async () => needs.bulk, enabled: async () => ({ features: [...needs.features], appSources: needs.appSources }) },
+    ...(o.origin ? { board: { listen: { port: 0, hostname: "127.0.0.1" }, origin: o.origin } } : {}),
   });
   ref.w = w;
   await w.db.owner.tx(async (tx) => {
@@ -307,6 +308,179 @@ test("rate limit honours Retry-After, errors back off to 1 h", () =>
     expect(backoff(1, 60_000)).toBe(60_000);
     expect(backoff(3, 60_000, 1000)).toBe(240_000);
   }), 30_000);
+
+test("consecutive authorization refusals back off into one needs-authorization state; a good pass or a reconnect resumes", () =>
+  run({ origin: "https://board.example" }, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    // Move the clock to the scope's next due pass and wait for it: the pass cadence while healthy, the backoff while waiting.
+    const duePass = async () => {
+      const s0 = await s.scope();
+      const due = new Date(s0.next_at).getTime();
+      if (due > s.now().getTime()) s.w.clock.offsetMs += due - s.now().getTime() + 1000;
+      const before = Number(s0.runs);
+      await until("the due pass runs", async () => {
+        const cur = await s.scope();
+        return Number(cur.runs) > before && cur.live_run === null;
+      });
+    };
+    // A transient failure and a rate limit never start the authorization backoff: the scope keeps polling at its cadence.
+    v.script.push(() => "throw");
+    await duePass();
+    v.script.push(() => ({ rateLimited: {} }));
+    await duePass();
+    expect((await s.scope()).state).toBe("live");
+    expect((await s.scope()).auth).toBeNull();
+    // Two refusals are under the bound: the scope still polls at its normal cadence and shows no waiting state yet.
+    const sso = { cause: "sso" as const, message: "Access to the requested organization (agglayer) is blocked by SAML SSO.", url: "https://github.com/orgs/agglayer/sso" };
+    v.script.push(() => ({ needsAuthorization: sso }));
+    await duePass();
+    v.script.push(() => ({ needsAuthorization: { cause: "expired" as const, message: "Bad credentials" } }));
+    await duePass();
+    expect((await s.scope()).state).toBe("live");
+    // The second refusal named no page: the kernel fills the board's Connect dialog for the connection. It is stored so the
+    // run can reach the bound, but the scope still polls at its cadence and the fleet read does not surface it yet.
+    expect((await s.scope()).auth).toMatchObject({ cause: "expired", message: "Bad credentials", url: "https://board.example/#/settings/connections?connect=test", fails: 2 });
+    expect(new Date((await s.scope()).next_at).getTime() - s.now().getTime()).toBeLessThan(2 * MIN);
+    // The third refusal in a row (no good pass between) stops the normal cadence and exposes one waiting state, carrying
+    // GitHub's own words and the page that fixes it.
+    v.script.push(() => ({ needsAuthorization: sso }));
+    await duePass();
+    const waiting = await s.scope();
+    expect(waiting.state).toBe("needs_authorization");
+    expect(waiting.auth).toMatchObject({ cause: "sso", message: sso.message, url: sso.url, fails: 3 });
+    expect(waiting.last_error).toBe(sso.message);
+    const backoffMs = new Date(waiting.next_at).getTime() - s.now().getTime();
+    expect(backoffMs).toBeGreaterThan(29 * MIN);
+    expect(backoffMs).toBeLessThan(31 * MIN);
+    // Its next try is on the backoff, not the pass cadence: five minutes later the scheduler spawns nothing.
+    const runs = Number(waiting.runs);
+    s.w.clock.offsetMs += 5 * MIN;
+    await s.api.due();
+    expect(Number((await s.scope()).runs)).toBe(runs);
+    // The backed-off retry is refused again: the wait doubles.
+    v.script.push(() => ({ needsAuthorization: sso }));
+    await duePass();
+    expect((await s.scope()).state).toBe("needs_authorization");
+    const doubled = new Date((await s.scope()).next_at).getTime() - s.now().getTime();
+    expect(doubled).toBeGreaterThan(59 * MIN);
+    expect(doubled).toBeLessThan(61 * MIN);
+    // A page its module read nothing for (the module held its own read back) is no answer: the scope still waits.
+    v.script.push(() => ({ page: { items: [], done: true, unread: true, retryAfterMs: 30 * MIN } }));
+    await duePass();
+    expect((await s.scope()).state).toBe("needs_authorization");
+    expect((await s.scope()).auth).toMatchObject({ cause: "sso", fails: 4 });
+    // One good pass returns it to its normal cadence and clears the state.
+    await duePass();
+    const healthy = await s.scope();
+    expect(healthy.state).toBe("live");
+    expect(healthy.auth).toBeNull();
+    expect(new Date(healthy.next_at).getTime() - s.now().getTime()).toBeLessThan(2 * MIN);
+    // Back to waiting, then an owner's reconnect clears it at once (no pass needed).
+    for (let i = 0; i < 3; i++) {
+      v.script.push(() => ({ needsAuthorization: sso }));
+      await duePass();
+    }
+    expect((await s.scope()).state).toBe("needs_authorization");
+    await s.connect();
+    expect((await s.scope()).state).toBe("live");
+    expect((await s.scope()).auth).toBeNull();
+    expect(new Date((await s.scope()).next_at).getTime()).toBeLessThanOrEqual(s.now().getTime());
+    // And an explicit reset does the same.
+    for (let i = 0; i < 3; i++) {
+      v.script.push(() => ({ needsAuthorization: sso }));
+      await duePass();
+    }
+    expect((await s.scope()).state).toBe("needs_authorization");
+    expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
+    expect((await s.scope()).state).toBe("live");
+    expect((await s.scope()).auth).toBeNull();
+    // Each refusal wrote its own failed pass carrying GitHub's own words.
+    const refused = await s.w.q("select error from src_meta.ingest_run where source = 'test' and scope = 'acct/c1' and error in ($1, $2)", [sso.message, "Bad credentials"]);
+    expect(refused.length).toBe(10);
+  }), 60_000);
+
+test("a history refusal's streak survives the live page that commits before it", () =>
+  run({ historyDays: 7, pageSize: 1 }, async (s, v) => {
+    const t0 = s.now().getTime();
+    for (let d = 1; d <= 4; d++) v.add("c1", `old${d}`, t0 - d * DAY);
+    const sso = { cause: "sso" as const, message: "Access to the requested organization (o) is blocked by SAML SSO.", url: "https://github.com/orgs/o/sso" };
+    // Every history page is refused; the live page each pass is read first and commits. Its success must not clear the
+    // history refusal's run, so the third history refusal trips the bound.
+    for (let i = 0; i < 3; i++) v.script.push(() => undefined, () => ({ needsAuthorization: sso }));
+    await s.connect();
+    await s.idle();
+    const duePass = async () => {
+      const s0 = await s.scope();
+      const due = new Date(s0.next_at).getTime();
+      if (due > s.now().getTime()) s.w.clock.offsetMs += due - s.now().getTime() + 1000;
+      const before = Number(s0.runs);
+      await until("the due pass runs", async () => {
+        const cur = await s.scope();
+        return Number(cur.runs) > before && cur.live_run === null;
+      });
+    };
+    // The connect pass reads the live page (it commits) and is refused on the history page: one refusal, still at cadence.
+    expect((await s.scope()).auth).toMatchObject({ cause: "sso", fails: 1, walk: "history" });
+    expect(new Date((await s.scope()).next_at).getTime() - s.now().getTime()).toBeLessThan(2 * MIN);
+    // Two refusals are under the bound: the walk keeps its place and the scope keeps polling at its cadence.
+    await duePass();
+    expect((await s.scope()).auth).toMatchObject({ fails: 2, walk: "history" });
+    expect(new Date((await s.scope()).next_at).getTime() - s.now().getTime()).toBeLessThan(2 * MIN);
+    // The third in a row (no successful history page between) stops the normal cadence.
+    await duePass();
+    const waiting = await s.scope();
+    expect(waiting.state).toBe("history");
+    expect(waiting.auth).toMatchObject({ cause: "sso", message: sso.message, url: sso.url, fails: 3, walk: "history" });
+    const backoffMs = new Date(waiting.next_at).getTime() - s.now().getTime();
+    expect(backoffMs).toBeGreaterThan(29 * MIN);
+    expect(backoffMs).toBeLessThan(31 * MIN);
+  }), 60_000);
+
+test("a resync after an authorization wait replaces the cursor, never reads the wait as a reconnect", () =>
+  run({ historyDays: 7 }, async (s, v) => {
+    v.earliest = s.now().getTime() - DAY;
+    v.add("c1", "old", s.now().getTime() - 2 * HOUR);
+    await s.connect();
+    await until("the scope needs a resync", async () => (await s.scope())?.state === "needs_resync");
+    // A refusal lands while the scope waits on its resync: the authorization streak sits on a scope whose cursor is dead.
+    await s.w.q(
+      `update core.source_scopes set auth = '{"cause":"expired","message":"Bad credentials","url":"https://board.example/#/settings/connections?connect=test","fails":3,"walk":"live"}', fails = 3 where scope = 'c1'`,
+    );
+    // The owner's Resync replaces the cursor and schedules the walk: it does not merely clear the wait and stay put.
+    expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
+    await until("the resync walks the gap", async () => (await s.scope())?.state === "live" && (await s.scope()).live_run === null);
+    const after = await s.scope();
+    expect(after.auth).toBeNull();
+    expect(after.live).not.toBeNull();
+    expect((await s.dispositions()).map((d) => d.outcome)).toContain("resynced");
+  }), 60_000);
+
+test("a resync clears a run of refusals still under the bound, so the next refusal is not the third", () =>
+  run({ historyDays: 7 }, async (s, v) => {
+    v.earliest = s.now().getTime() - DAY;
+    v.add("c1", "old", s.now().getTime() - 2 * HOUR);
+    await s.connect();
+    await s.idle("c1");
+    // Two SSO refusals sit on a live scope, under the bound: state still `live`, auth.fails 2, at its normal cadence.
+    await s.w.q(
+      `update core.source_scopes set state = 'live', auth = '{"cause":"sso","message":"Access blocked by SAML SSO","url":"https://github.com/orgs/o/sso","fails":2,"walk":"live"}', fails = 2 where scope = 'c1'`,
+    );
+    // The owner fixes the SSO and clicks Resync: the run is cleared, so a later refusal starts the count over. The resync
+    // makes the scope due at once, so its next vendor answer (one refusal) is scripted first and that pass is the one awaited.
+    const sso = { cause: "sso" as const, message: "Access blocked by SAML SSO", url: "https://github.com/orgs/o/sso" };
+    v.script.push(() => ({ needsAuthorization: sso }));
+    const before = Number((await s.scope()).runs);
+    expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
+    // One refusal after the owner's fix is the first, not the third: the scope keeps its cadence, no 30-minute backoff.
+    const after = await until("the pass after the resync", async () => {
+      const r = await s.scope();
+      return Number(r.runs) > before && r.live_run === null && r;
+    });
+    expect(after.auth).toMatchObject({ fails: 1 });
+    expect(after.state).not.toBe("needs_authorization");
+    expect(new Date(after.next_at).getTime() - s.now().getTime()).toBeLessThan(2 * MIN);
+  }), 60_000);
 
 test("removed scope with retire: purge deletes its rows; keep keeps them", () =>
   run({ scopes: [{ scope: "c1", retire: "purge" }, { scope: "c2", retire: "keep" }], bulk: true }, async (s, v) => {

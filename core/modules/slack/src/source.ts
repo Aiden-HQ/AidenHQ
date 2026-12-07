@@ -1,5 +1,5 @@
 import type { Cursor, FetchResult, Item, Json, SourceDecl, SourceEvent, StartResult, WebhookResult } from "@aidenhq/core-sdk";
-import { BOT_ENTRY, carriesCode, conversationType, eventWrite, guessType, isObj, jsonOf, messageEvent, messageWrite, objs, str, tombstone, toSourceEvent, tsAt, tsDate, type Extra, type Obj, type Route, type Team } from "./map.ts";
+import { APP_ENTRY, BOT_ENTRY, carriesCode, conversationType, eventWrite, guessType, isObj, jsonOf, messageEvent, messageWrite, objs, str, tombstone, toSourceEvent, tsAt, tsDate, type Extra, type Obj, type Route, type Team } from "./map.ts";
 
 // The Slack source: gap sync (`fetch`, as the owner through the connection's credential) and the one mapping of Slack's
 // pushed deliveries (`webhook`, shared by Socket Mode and the signed HTTP route). Mapping only: the kernel owns the
@@ -96,6 +96,8 @@ export type Env = {
   api(method: string, params?: Record<string, string>): Promise<Obj>;
   // The same with the bot's token.
   botApi(method: string, params?: Record<string, string>): Promise<Obj>;
+  // The same with the bot token of the agent app an entry (`slack:app:<app id>`) names.
+  entryApi(entry: string, method: string, params?: Record<string, string>): Promise<Obj>;
   read(name: string, params: unknown[]): Promise<Obj[]>;
   // The account's Slack team (vendor identity, the rows' `team_id`), its address and the signed-in user there. `refresh`
   // asks Slack again (a sign-in may have moved to another workspace) and records which account this team belongs to.
@@ -108,14 +110,17 @@ export type Env = {
 };
 
 // The paired owner as the kernel attests them, where they pair, and the instance's bot.
-export type Paired = { user?: string; channel?: string; bot?: string };
+export type Paired = { user?: string; channel?: string; bot?: string; apps?: { agent: string; app_id: string; bot_user: string }[]; peers?: Map<string, string> };
 
 const RECEIVER = { to: "*", entry: BOT_ENTRY };
 // What classification reads of the instance: the owner's DM, the bot messages may be addressed to, and the workspace's bots
 // from the ingested directory.
 export async function routeFor(read: Env["read"], team: string, o: Paired): Promise<Route> {
   const bots = new Set((await read("bots", [team])).map((r) => String(r.user_id)));
-  return { receiver: RECEIVER, ...(o.bot ? { bots: { [o.bot]: RECEIVER } } : {}), isBot: (u) => (bots.has(u) ? true : undefined), ...(o.channel ? { ownerChannel: o.channel } : {}) };
+  // Every bot of ours by user id: the instance's, and each agent's own app (its entry names the app).
+  const own = Object.fromEntries((o.apps ?? []).map((a) => [a.bot_user, { to: a.agent, entry: `${APP_ENTRY}${a.app_id}` }]));
+  const named = { ...(o.bot ? { [o.bot]: RECEIVER } : {}), ...own };
+  return { receiver: RECEIVER, ...(Object.keys(named).length ? { bots: named } : {}), ...(o.peers ? { peers: o.peers } : {}), isBot: (u) => (bots.has(u) ? true : undefined), ...(o.channel ? { ownerChannel: o.channel } : {}) };
 }
 
 // A conversation the owner is in that Intake needs to see (a DM or group DM) stays on with bulk ingest off.
@@ -331,6 +336,8 @@ export type Push = {
   owner(): Promise<Paired>;
   // The source's own read SQL (the workspace's known bots).
   read: Env["read"];
+  // The verified own app of an agent: its app, its bot and its workspace.
+  appOf(agent: string): Promise<{ agent: string; app_id: string; bot_user: string } | undefined>;
   // A pairing code the user sent the bot in a DM, kept until the delivery's event is committed (the kernel has accepted the
   // account): its subscriber redeems it then. Never in the event log.
   hold(p: { key: string; code: string; user: string; channel: string }): Promise<void>;
@@ -344,7 +351,34 @@ const fail = (why: string): never => {
 };
 const teamOf = (type: string, p: Obj): string | undefined => (type === "interactive" ? str(isObj(p.team) ? p.team.id : undefined) : str(p.team_id));
 
+// What an agent app's socket pushes: the Events API body its bot received, with the agent whose app it is. Only the Socket Mode
+// listen makes this type (the signed HTTP route never does), after it proved the app.
+export const APP_EVENTS = "app_events_api";
+
+async function appWebhook(push: Push, payload: unknown): Promise<WebhookResult> {
+  const p = isObj(payload) ? payload : {};
+  const body = isObj(p.body) ? p.body : {};
+  const [team, home] = [str(body.team_id), await push.home()];
+  if (!team || team !== home) return { reject: "foreign_installation" };
+  const app = await push.appOf(str(p.agent) ?? "");
+  if (!app) return fail(`slack: no proven app of agent ${str(p.agent) ?? "?"} takes this delivery`);
+  const account = (await push.account(team)) ?? fail(`slack: team ${team} has no signed-in account to take its events`);
+  const owner = await push.owner();
+  const nothing = { account, scope: "-", items: [] };
+  const ev = isObj(body.event) ? body.event : {};
+  // Only what this app's bot was sent: a user-token envelope of the same app is the instance's stream, never this agent's. And
+  // never a pairing code, which is a credential.
+  if (!objs(body.authorizations).some((a) => a.is_bot === true && a.user_id === app.bot_user) || carriesCode(ev)) return nothing;
+  const entry = `${APP_ENTRY}${app.app_id}`;
+  const receiver = { to: app.agent, entry };
+  const bots = { ...Object.fromEntries((owner.apps ?? []).map((a) => [a.bot_user, { to: a.agent, entry: `${APP_ENTRY}${a.app_id}` }])), [app.bot_user]: receiver };
+  const e = toSourceEvent(body, owner.user, { receiver, bots });
+  if (!e?.to_agent || e.entry !== entry) return nothing;
+  return { account, scope: str(ev.channel) ?? "-", items: [{ at: tsDate(ev.ts) ?? iso(push.now()), events: [e] }] };
+}
+
 export async function webhook(push: Push, envelope: { type: string; payload: unknown }): Promise<WebhookResult> {
+  if (envelope.type === APP_EVENTS) return appWebhook(push, envelope.payload);
   const p = isObj(envelope.payload) ? envelope.payload : {};
   const [team, home] = [teamOf(envelope.type, p), await push.home()];
   if (!team || team !== home) return { reject: "foreign_installation" };
@@ -419,7 +453,7 @@ export async function summonCheck(env: Env, conversation: string): Promise<"ok" 
   const [, , resource = conversation, , entry] = conversation.split("|");
   const channel = resource.slice(resource.lastIndexOf(":") + 1);
   try {
-    await (entry === BOT_ENTRY ? env.botApi : env.api)("conversations.info", { channel });
+    await (entry === BOT_ENTRY ? env.botApi("conversations.info", { channel }) : entry?.startsWith(APP_ENTRY) ? env.entryApi(entry, "conversations.info", { channel }) : env.api("conversations.info", { channel }));
     return "ok";
   } catch (err) {
     if (err instanceof SlackError && /channel_not_found|not_in_channel|access_denied/.test(err.code)) return "excluded";

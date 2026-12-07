@@ -248,7 +248,7 @@ test("board points accept their contributors", async () => {
 
 test("platform's contract recipe loads and its fork switch-back is the Engineer's", async () => {
   const platform = h.host.registry.modules.get("platform");
-  expect(platform?.later.checks).toMatchObject({ contract: { recipe: "checks", argv: ["bash", "/aidenhq-out/recipe/contract.sh"], timeout_min: 15 } });
+  expect(platform?.manifest.checks).toMatchObject({ contract: { recipe: "checks", argv: ["bash", "/aidenhq-judge/contract.sh"], timeout_min: 15 } });
   expect(existsSync(join(MODULES, "platform/checks/contract.sh"))).toBe(true);
   const [s] = await h.q("select a.key as agent, s.cron, s.paused from core.schedules s join core.agents a on a.id = s.agent_id where s.key = 'platform.fork-switchback'");
   // Paused until the loader evaluates its `when: { forks: true }`: an install with no forks files nothing.

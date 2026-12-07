@@ -26,9 +26,10 @@ const STATE_MS = 10 * 60_000;
 const MAX_DEVICE_MS = 30 * 60_000;
 type Decl = NonNullable<LoadedModule["manifest"]["signins"]>[number];
 type OAuthDecl = Extract<Extract<Connection["transport"], { kind: "mcp" }>["auth"], { oauth: unknown }>["oauth"];
+type Shared = { read_only: boolean; desktop: boolean } | undefined;
 type Target = { m: LoadedModule; decl: Decl; oauth: OAuthDecl; mcpUrl?: string; headers?: Record<string, string> };
 
-export type DeviceState = { state: "pending" | "ok" | "ended"; code?: string; verifyUrl?: string; why?: string };
+export type DeviceState = { state: "pending" | "ok" | "ended"; code?: string; verifyUrl?: string; why?: string; endedAt?: number };
 type StartResult = { url: string; route: Route } | { device: { code: string; verifyUrl: string } } | { pair: PairStarted };
 export type Signin = {
   // `phone`, for an adapter that links by a code typed in the vendor's app: the number to link.
@@ -41,6 +42,8 @@ export type Signin = {
   callback(path: string, query: URLSearchParams, connection?: string): Promise<{ ok: true; connection: string; account: string; returnTo?: string } | Refusal>;
   check(connection: string): Promise<{ ok: true } | { ok: false; problem: string; fix: string }>;
   status(connection: string, host: string): Promise<Record<string, unknown> | Refusal>;
+  // The device sign-in attempt on one account of a connection ("default" is its default account): an ended one stays readable for ENDED_KEPT_MS, so every dialog on that account sees it, then a later Test reads the connection itself.
+  device(connection: string, account: string): Promise<{ state: DeviceState["state"]; why?: string } | undefined>;
   // `revoked`: whether the vendor took the revoke (absent when it names no revocation endpoint). The disconnect completes either way.
   disconnect(connection: string, account: string): Promise<{ ok: true; revoked?: boolean } | Refusal>;
   // Every path a vendor may return to: each sign-in's `callback_path`, default `/<id>/callback`.
@@ -48,6 +51,8 @@ export type Signin = {
   stop(): void;
 };
 
+// How long an ended device attempt stays readable to the dialogs waiting on it.
+const ENDED_KEPT_MS = 10 * 60_000;
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const words = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 300);
 const pathOf = (d: Decl) => d.callback_path ?? `/${d.id}/callback`;
@@ -56,7 +61,7 @@ const RETURN_TO = /^\/(?![/\\])[^\s\\]*$/;
 const StateRow = z.object({ connection: z.string(), account: z.string(), callback_path: z.string(), redirect_uri: z.string(), verifier: z.string(), client_id: z.string(), token_endpoint: z.string(), issuer: z.string(), binding: z.string(), return_to: z.string().nullable(), live: z.boolean() });
 const SavedClient = z.object({ client_id: z.string(), client_secret: z.string().optional(), redirect_uri: z.string(), issuer: z.string() });
 
-export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; registry: Registry; net: NetPolicy; creds: CredentialStore; board?: URL; pair?: AdapterPairing; probe(connection: string, tool: string, args: unknown): Promise<ToolResult>; deviceWaitMs?(interval: number): number }): Signin {
+export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; registry: Registry; net: NetPolicy; creds: CredentialStore; board?: URL; pair?: AdapterPairing; probe(connection: string, tool: string, args: unknown): Promise<ToolResult>; shared?(module: string, idSecret: string): Promise<{ read_only: boolean; desktop: boolean } | undefined>; deviceWaitMs?(interval: number): number }): Signin {
   const net = { net: d.net };
   const devices = new Map<string, DeviceState & { cancel(): void }>();
 
@@ -103,8 +108,10 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     const name = c?.accounts === "many" && account !== undefined && account !== "default" ? account : ((await d.creds.accounts(connection)).find((a) => a.isDefault)?.account ?? "default");
     return ACCOUNT.test(name) ? name : refuse("bad_account", "an account name is letters, digits, '.', '_' and '-'");
   };
+  // The organisation's shared app, while it is this sign-in's client: a Desktop one takes loopback only, a read-only one asks no optional scopes.
+  const sharedOf = async (t: Target) => (t.oauth.client?.id_secret ? d.shared?.(t.m.name, t.oauth.client.id_secret) : undefined);
   const redirectOf = (t: Target): Redirect => (t.decl.route.https_only ? "https" : t.decl.route.loopback_only ? "loopback" : t.oauth.register === "dynamic" ? "register" : "preregistered");
-  const routeFor = async (t: Target, account: string, host: string, paste: boolean): Promise<Route> => {
+  const routeFor = async (t: Target, account: string, host: string, paste: boolean, shared: Shared): Promise<Route> => {
     const client = t.oauth.register === "preregistered" ? preregistered(t) : undefined;
     const { rows } = client
       ? await d.store.pool.query("select origin from core.signin_redirects where workspace_id = $1 and connection = $2 and client_id = $3", [d.ws, t.decl.connection, client.id])
@@ -112,7 +119,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     const remembered = z.string().optional().parse(rows[0]?.origin);
     const signedBefore = (await d.creds.accounts(t.decl.connection)).some((a) => a.account === account);
     return resolveRoute({
-      redirect: redirectOf(t),
+      redirect: shared?.desktop ? "loopback" : redirectOf(t),
       ...(t.decl.route.named_host ? { namedHost: true } : {}),
       ...(t.decl.route.also_loopback ? { alsoLoopback: true } : {}),
       ...(d.board ? { board: d.board } : {}),
@@ -146,10 +153,10 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     const sendSecret = secret !== undefined && (declared !== undefined || secretMayGo(t, { id: held.client_id ?? "", secret }, found));
     return revoke(net, sendSecret ? held : bare, found, Math.max(1000, until - Date.now()));
   };
-  const scopesOf = (t: Target, groups?: string[]) => {
+  const scopesOf = (t: Target, groups: string[] | undefined, shared: Shared) => {
     const optional = t.oauth.scopes.optional ?? {};
-    // Optional scopes are opt-in: a Connect that names no group asks for the always scopes only.
-    const picked = groups ?? [];
+    // Optional scopes are opt-in: a Connect that names no group asks for the always scopes only, and a read-only shared app gets no group.
+    const picked = shared?.read_only ? [] : (groups ?? []);
     return [...new Set([...t.oauth.scopes.always, ...picked.flatMap((g) => optional[g] ?? [])])];
   };
   const discoverFor = (t: Target) => discover(net, { ...(t.mcpUrl ? { mcpUrl: t.mcpUrl } : {}), ...(t.headers ? { headers: t.headers } : {}), resource: t.oauth.resource !== false, ...(t.oauth.endpoints ? { endpoints: t.oauth.endpoints } : {}) });
@@ -198,7 +205,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       const ep = await discoverFor(t);
       if (!ep.device) return refuse("no_device", `${connection}'s vendor publishes no device sign-in endpoint`);
       if (!secretMayGo(t, client, ep.token)) return refuse("token_host", `${connection}'s token endpoint ${new URL(ep.token).host} is not one of its hosts`);
-      const s = await deviceStart(net, ep.device, client.id, scopesOf(t, groups));
+      const s = await deviceStart(net, ep.device, client.id, scopesOf(t, groups, await sharedOf(t)));
       return cancelled ? refuse("cancelled", `${connection} was disconnected while the sign-in started`) : { ep, s };
     })().catch((err: unknown) => {
       if (devices.get(key) === run) devices.delete(key);
@@ -215,7 +222,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     Object.assign(run, { code: s.userCode, verifyUrl: s.verifyUrl });
     const ends = Date.now() + Math.min(s.expiresIn * 1000, MAX_DEVICE_MS);
     let interval = s.interval;
-    const end = (why: string) => Object.assign(run, { state: "ended", why });
+    const end = (why: string) => Object.assign(run, { state: "ended", why, endedAt: Date.now() });
     const tick = async () => {
       if (cancelled) return;
       if (Date.now() >= ends) return end("the code expired before it was entered");
@@ -266,7 +273,9 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       if (o.returnTo !== undefined && !RETURN_TO.test(o.returnTo)) return refuse("bad_return", "return_to is a path on this board");
       try {
         if (t.oauth.device) return await startDevice(t, account, o.groups);
-        const route = await routeFor(t, account, o.host, o.paste === true);
+        // One snapshot of the shared app for the redirect and the scopes, so a switch of organisation mid-start can't split them.
+        const shared = await sharedOf(t);
+        const route = await routeFor(t, account, o.host, o.paste === true, shared);
         if (route.via === "none" || !route.origin) return refuse("no_route", route.why);
         const redirectUri = route.origin + pathOf(t.decl);
         const ep = await discoverFor(t);
@@ -288,7 +297,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
           client: client.id,
           redirectUri,
           ...(resource ? { resource } : {}),
-          scopes: scopesOf(t, o.groups),
+          scopes: scopesOf(t, o.groups, shared),
           ...(t.oauth.scope_separator ? { separator: t.oauth.scope_separator } : {}),
           ...(t.oauth.authorize_params ? { params: t.oauth.authorize_params } : {}),
         });
@@ -387,7 +396,15 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       if (c.health) {
         const r = await d.probe(connection, c.health.tool, c.health.args ?? {});
         // A transport the kernel's client doesn't read yet (Task 7) can't be probed: the stored credential stands.
-        if (pairs && r.kind !== "ok") return { ok: false, problem: `${connection}'s pairing can't be verified until its adapter attests it`, fix: "pair it from its setup page" };
+        if (pairs && r.kind !== "ok") {
+          const problem = `${connection}'s pairing can't be verified until its adapter attests it`;
+          // A link that held and can't be proven now reads as not working; one never made is not a failure.
+          await d.store.tx(async (tx) => {
+            const held = await tx.query("select 1 from core.connections where workspace_id = $1 and name = $2 and status = 'connected' for update", [d.ws, connection]);
+            if (held.rowCount) await reportStatus(tx, d.ws, connection, { status: "problem", problem });
+          });
+          return { ok: false, problem, fix: "pair it from its setup page" };
+        }
         if (r.kind === "failed" || (r.kind === "refused" && r.code !== "not_wired")) {
           const problem = `${c.health.tool} failed: ${(r.kind === "failed" ? r.error : r.why).slice(0, 300)}`;
           await setProblem(connection, problem);
@@ -396,6 +413,14 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       }
       await d.creds.setStatus(connection, "connected");
       return { ok: true };
+    },
+
+    async device(connection, account) {
+      const now = Date.now();
+      for (const [k, v] of devices) if (v.endedAt !== undefined && now - v.endedAt > ENDED_KEPT_MS) devices.delete(k);
+      const name = await accountFor(connection, account);
+      const attempt = typeof name === "string" ? devices.get(`${connection}/${name}`) : undefined;
+      return attempt ? { state: attempt.state, ...(attempt.why ? { why: attempt.why } : {}) } : undefined;
     },
 
     async status(connection, host) {
@@ -411,7 +436,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       const pair = isAdapter(connection) && d.pair ? await d.pair.status(connection) : undefined;
       const signin = "kind" in t ? undefined : await (async () => {
         if (t.oauth.device) return { id: t.decl.id, device: true };
-        const route = await routeFor(t, "default", host, false);
+        const route = await routeFor(t, "default", host, false, await sharedOf(t));
         return { id: t.decl.id, callback_path: pathOf(t.decl), via: route.via, why: route.why, ...(route.origin ? { redirect: route.origin + pathOf(t.decl) } : {}) };
       })();
       const devicesNow = [...devices].filter(([k]) => k.startsWith(`${connection}/`)).map(([k, v]) => ({ account: k.slice(connection.length + 1), state: v.state, ...(v.why ? { why: v.why } : {}) }));

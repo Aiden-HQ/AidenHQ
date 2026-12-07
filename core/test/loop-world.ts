@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { AgentId, type TaskId } from "../src/kinds/index.ts";
-import { createLoop, loadPrompts, PROMPTS_DIR, type SkillIndex, type StreamBus } from "../src/loop/index.ts";
+import { createLoop, loadPrompts, PROMPTS_DIR, type AppRequestPort, type SkillIndex, type StreamBus } from "../src/loop/index.ts";
+import { isolatedRunner } from "../src/modhost/index.ts";
 import { createModels, createOpenRouter, OPENROUTER_PICKS } from "../src/models/index.ts";
 import type { Executor, ReviewHook, SendGate, ToolPorts, ToolResult } from "../src/writes/index.ts";
 import { answer, fakeServer, fnCall, type Reply } from "./fake-openrouter.ts";
@@ -30,10 +31,11 @@ export async function loopWorld(
     attempts?: number;
     leaseSeconds?: number;
     heartbeatMs?: number;
+    isolated?: ReturnType<typeof isolatedRunner>;
     ackAfterMs?: number;
     pauseMs?: number;
-    maxModelCalls?: number;
     skills?: SkillIndex;
+    appRequest?: AppRequestPort;
   } = {},
 ): Promise<LoopWorld> {
   const scripts = new Map<string, Reply[]>();
@@ -45,6 +47,7 @@ export async function loopWorld(
   await models.refresh();
   const held: { w?: World } = {};
   const now = () => new Date(Date.now() + (held.w?.clock.offsetMs ?? 0));
+  const isolated = o.isolated ?? isolatedRunner();
   const loop = createLoop({
     models,
     prompts: loadPrompts(PROMPTS_DIR),
@@ -55,16 +58,16 @@ export async function loopWorld(
     now,
     log: () => undefined,
     heartbeatMs: o.heartbeatMs ?? 5_000,
+    ...(isolated ? { isolated } : {}),
     ...(o.ackAfterMs ? { ackAfterMs: o.ackAfterMs } : {}),
     ...(o.pauseMs ? { pauseMs: o.pauseMs } : {}),
-    ...(o.maxModelCalls ? { maxModelCalls: o.maxModelCalls } : {}),
   });
   const tools: ToolPorts = {
     prepare: async (_ref, c) => ({ args: c.args }),
     read: async (_ref, c) => (o.reads ? o.reads(c) : { kind: "ok", result: `read ${c.connection}.${c.tool}` }),
   };
   const w = await world({
-    loop: (x) => loop.build(x),
+    loop: (x) => loop.build({ ...x, ...(o.appRequest ? { host: { modules: () => [], skills: () => o.skills ?? new Map(), appRequest: o.appRequest } } : {}) }),
     tools,
     ...(o.executor ? { executor: o.executor } : {}),
     ...(o.review ? { review: o.review } : {}),

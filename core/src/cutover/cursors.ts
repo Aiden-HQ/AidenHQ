@@ -8,6 +8,7 @@ import { eventScopes, loadSeqMap } from "./events.ts";
 import { listed, upsertMapped } from "./idmap.ts";
 import { openSqlite } from "./legacy.ts";
 import { READER } from "./map.ts";
+import { ADAPTER_ACCOUNT, adapterAccount } from "./connections.ts";
 import type { Counts, StepCtx } from "./step.ts";
 
 // Consumer offsets and source state (plan Task 5). Every legacy reader becomes its subscription's position by the offset
@@ -129,7 +130,16 @@ export async function sourceScopes(ctx: StepCtx): Promise<Counts> {
   for (const r of rows) {
     const c = have[r.connection];
     if (!c) continue;
-    await store.tx((tx) => importSourceState(tx, ws, { source: c.source, account: c.account, ...(r.resources === "*" ? {} : { approved: r.resources }), liveSince: r.at }, ctx.now()));
+    // An adapter's account is only known once it links: its session is carried with the adapter, so it links as the owner who wrote the
+    // messages legacy stored, and the approval is kept under that account. Without such a message there is no account to name, and the
+    // owner approves the chats again when it links.
+    const account = c.account === ADAPTER_ACCOUNT ? await adapterAccount(ctx.src.warehouseUrl, r.connection) : c.account;
+    if (!account) {
+      counts.dropped["not carried"] = (counts.dropped["not carried"] ?? 0) + 1;
+      await store.tx((tx) => listed(tx, ws, "tail", { kind: "scope", ref: r.connection, why: "its approved chats belong to the account the adapter reports once it links, which legacy's stored messages do not name: approve them again then" }));
+      continue;
+    }
+    await store.tx((tx) => importSourceState(tx, ws, { source: c.source, account, ...(r.resources === "*" ? {} : { approved: r.resources }), liveSince: r.at }, ctx.now()));
     counts.imported++;
   }
   return counts;

@@ -151,6 +151,32 @@ test("a module agent's rules are at most 20,000 characters, and the refusal name
   assert.throws(() => checkTyped({ kind: "rules", agent: "me", text: "x".repeat(20_001) }, src), /text must be at most 20,000 characters, without control characters/);
 });
 
+test("a rules change is the whole file: under half the current text is refused, the current text or half passes, and no reader means no check", () => {
+  const agents = { me: {}, local: { module: "acme", tier: "local" } };
+  const src = (current, key = "me") => ({ compiled: { agents }, catalog: [], self: { key, roles: [] }, ...(current ? { current } : {}) });
+  const file = "# Me\n\nYou help.\n";
+  // A module agent's current text is its instance rules (agents/<key>.md), never the module's own handbook.
+  const asked = [];
+  const reader = (text) => (p) => (asked.push(p), p === "agents/me.md" ? text : p === "modules/acme/agents/local/AGENTS.md" ? text : undefined);
+  const long = `${file}${"x".repeat(200)}`;
+  assert.throws(() => checkTyped({ kind: "rules", agent: "me", text: "# Me\n" }, src(reader(long))), /under half your current handbook's \d+ characters: a rules change sends the whole file with the one line changed, never only the new section/);
+  assert.deepEqual(asked, ["agents/me.md"]);
+  checkTyped({ kind: "rules", agent: "me", text: long }, src(reader(long)));
+  // Exactly half passes.
+  checkTyped({ kind: "rules", agent: "me", text: long.slice(0, Math.ceil(long.length / 2)) }, src(reader(long)));
+  // A local agent's whole-handbook path is its module's file, and the same rule applies.
+  assert.throws(() => checkTyped({ kind: "rules", agent: "local", text: "# Local\n" }, src(reader(long), "local")), /under half your current handbook's/);
+  assert.equal(asked.at(-1), "modules/acme/agents/local/AGENTS.md");
+  checkTyped({ kind: "rules", agent: "local", text: long }, src(reader(long), "local"));
+  // No reader (a unit caller, or another kind): nothing changes behaviour.
+  checkTyped({ kind: "rules", agent: "me", text: "# Me\n" }, src(undefined));
+  // A blank module-agent payload is the explicit clear of its instance rules, not a partial paste.
+  checkTyped({ kind: "rules", agent: "me", text: "" }, src(reader(long)));
+  checkTyped({ kind: "rules", agent: "me", text: "  \n" }, src(reader(long)));
+  // A missing current file (a module agent's first rules) has no length to compare.
+  checkTyped({ kind: "rules", agent: "me", text: "# Me\n" }, src(() => undefined));
+});
+
 test("a setting its module declares `entry:` takes a list of names or maps carrying that field, bounded; other lists stay plain", () => {
   const src = { compiled: { settings: {} }, catalog: [{ name: "github", enabled: true, settings: { maintainer_repos: { entry: "repo" }, ignore: {} } }] };
   checkTyped({ kind: "setting", key: "maintainer_repos", value: ["a/b", { repo: "c/d", issues: false }] }, src);
@@ -438,4 +464,23 @@ test("a connection_tools change files the kernel's row write as its own record, 
   await assert.rejects(mine.asAgent(aiden, OTHER, [{ kind: "connection_tools", name: "acme", tools_on: ["search"], add: [{ name: "search", class: "read" }] }], "tasks", { tool: "change_settings" }), /isn't a change|only|field/);
   // The owner's Connections dialog is the other path: it never takes this kind.
   await assert.rejects(mine(OTHER, [{ kind: "connection_tools", name: "acme", all_read: true }], { board: "ahqu_owner" }), /owner switches a connection's tools in Connections/);
+});
+test("an agent's title and description are checked by the one routing-text rule and written where that agent's fields live", () => {
+  const compiled = { agents: { lead: { name: "Lead" }, engineer: { name: "Engineer", team: { name: "engineering", members: ["kai"] } }, kai: { name: "Kai", member_of: "engineer" } } };
+  const src = { compiled, catalog: [] };
+  const text = (agent, field, value) => ({ kind: "agent", agent, field, value });
+  checkTyped(text("lead", "title", "Fixes the product's code."), src);
+  checkTyped(text("lead", "description", "  Reviews and fixes the product's code.  "), src);
+  for (const [ch, why] of [
+    [text("lead", "description", ""), /non-empty text/],
+    [text("lead", "title", "   "), /non-empty text/],
+    [text("lead", "description", "one\ntwo"), /one line/],
+    [text("lead", "title", "x".repeat(201)), /at most 200 characters/],
+    [text("lead", "description", "x".repeat(1001)), /at most 1,000 characters/],
+  ]) assert.throws(() => checkTyped(ch, src), why, `${ch.field} ${String(ch.value).slice(0, 12)}`);
+  const plan = (changes) => YAML.parse(planFiles(changes, { read: (p) => (p === "instance.yaml" ? "product: x\n" : undefined), localOf: () => undefined, teamOf: (k) => (k === "engineer" ? { team: "engineering", record: true } : k === "kai" ? { team: "engineering", record: false } : undefined), moduleHandbook: () => undefined, bundle: [] }).get("instance.yaml"));
+  const own = plan([text("lead", "title", "  Fixes it.  ")]);
+  assert.equal(own.overrides.agents.lead.title, "Fixes it.", "trimmed into overrides.agents.<key>.title");
+  const team = plan([text("engineer", "description", "Runs the team's code work."), text("kai", "title", "Kai the fixer.")]);
+  assert.deepEqual([team.teams.engineering.defaults.description, team.teams.engineering.members.kai.title, team.overrides], ["Runs the team's code work.", "Kai the fixer.", undefined]);
 });

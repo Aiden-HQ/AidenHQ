@@ -1,6 +1,7 @@
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { EXTRA } from "./docker.ts";
-import { appRunId, containerName, LABEL, type LaunchSpec, type Limits } from "./protocol.ts";
+import { appRunId, containerName, LABEL, PLAN_LOGIN, type LaunchSpec, type Limits } from "./protocol.ts";
 
 export type Ctx = { state: string; runtime: string; network: string; boxUrl: string; user: string; now: number; envFile?: string; hosts?: string[]; baseDigest?: string };
 
@@ -10,6 +11,7 @@ export const outRoot = (state: string, id: string) => join(runDir(state, id), "o
 export const outDir = (state: string, id: string, gen: number) => join(outRoot(state, id), `g${gen}`);
 export const inDir = (state: string, id: string) => join(runDir(state, id), "in");
 export const loginDir = (state: string) => join(state, "claude-login");
+
 // An app's secrets, one folder per generation, kept while it runs (its restart policy restarts it with them). The run's
 // `app` folder is 0700, so only the launcher and the box see them.
 export const secretsDir = (state: string, id: string, gen: number) => join(runDir(state, id), "app", `g${gen}`, "secrets");
@@ -40,6 +42,12 @@ export class Refused extends Error {}
 
 const limits = (l: Limits) => ["--memory", `${l.memoryMb}m`, "--memory-swap", `${l.memoryMb}m`, "--cpus", String(l.cpus), "--pids-limit", String(l.pids)];
 
+function planLogin(state: string): string {
+  const dir = loginDir(state);
+  if (!existsSync(join(dir, ".credentials.json"))) throw new Refused("claude_signed_out: Claude isn't signed in on this server");
+  return dir;
+}
+
 // Secrets go in a 0600 env file the launcher deletes once docker has read it, never on the command line.
 // `AIDENHQ_RUN_TOKEN`: the name the computer image's toolkits (`ui-review`'s job tools) read the same token by.
 export const sessionSecrets = (token: string): Record<string, string> => ({ AIDENHQ_SANDBOX_TOKEN: token, OPENROUTER_API_KEY: token, AIDENHQ_RUN_TOKEN: token });
@@ -61,9 +69,14 @@ export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): stri
     const env = {
       AIDENHQ_GATEWAY_URL: c.boxUrl, OPENROUTER_BASE_URL: `${c.boxUrl}/api/v1`, HOME: "/workspace/.aidenhq/home", GIT_TERMINAL_PROMPT: "0",
     };
+    // A session on the owner's Claude plan gets the claude box's login folder, read-write: the unmodified CLI refreshes the
+    // login by replacing the file in place (rotating its refresh token), which a read-only or single-file mount would break,
+    // signing the claude box out (legacy claudeLoginMount). Only such a session; never before a sign-in (Docker would make the
+    // folder as root). [R:core.box-no-credentials]
+    const plan = spec.sessionJson.plan ? [`${planLogin(c.state)}:${PLAN_LOGIN}`] : [];
     return [
       ...head(spec.limits), ...(c.envFile ? ["--env-file", c.envFile] : []), ...Object.entries(env).flatMap(([k, x]) => ["-e", `${k}=${x}`]), "-w", "/workspace",
-      ...v(resolv, `${out}:/aidenhq-out`, `${inn}:/aidenhq-in:ro`, ...(spec.volume ? [`${spec.volume}:/workspace`] : [])),
+      ...v(resolv, `${out}:/aidenhq-out`, `${inn}:/aidenhq-in:ro`, ...(spec.volume ? [`${spec.volume}:/workspace`] : []), ...plan),
       spec.image,
     ];
   }
@@ -72,8 +85,11 @@ export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): stri
     if (spec.judge !== undefined && !JUDGE.test(spec.judge)) throw new Refused(`judge "${spec.judge}" is not a folder name`);
     if (spec.judge === "ws") throw new Refused("judge ws is the workspace");
     const [cmd, ...rest] = spec.command;
+    // The recipe's spec and result files (legacy checkEnv); a model check's token is in the env file, never on the command line.
+    const env = { HOME: "/aidenhq-out/home", AIDENHQ_SPEC: "/aidenhq-out/spec.json", AIDENHQ_RESULT: "/aidenhq-out/result.json", ...(spec.token ? { OPENROUTER_BASE_URL: `${c.boxUrl}/api/v1` } : {}) };
     return [
-      ...head(FIXED, { extra: { [EXTRA.deadline]: String(c.now + spec.timeoutMs) } }), "-e", "HOME=/aidenhq-out/home", "-w", "/workspace",
+      ...head(FIXED, { extra: { [EXTRA.deadline]: String(c.now + spec.timeoutMs) } }), ...(spec.token && c.envFile ? ["--env-file", c.envFile] : []),
+      ...Object.entries(env).flatMap(([k, x]) => ["-e", `${k}=${x}`]), "-w", spec.cwd ? `/workspace/${spec.cwd}` : "/workspace",
       ...(spec.repo ? ["-e", `AIDENHQ_REPO=${spec.repo}`] : []), ...(spec.head ? ["-e", `AIDENHQ_HEAD=${spec.head}`] : []),
       ...v(resolv, `${join(inn, "ws")}:/workspace${spec.readOnly ? ":ro" : ""}`, `${out}:/aidenhq-out`, ...(spec.judge ? [`${join(inn, spec.judge)}:/aidenhq-judge:ro`] : []),
         ...(spec.images ? [`${imagesDir(c.state, id)}:/aidenhq-images:ro`] : [])),

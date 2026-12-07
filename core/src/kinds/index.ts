@@ -85,9 +85,14 @@ export const HostConfig = z.strictObject({
   exposure: z.enum(["public", "tailscale", "cloudflare", "local", "gateway"]).nullable(),
   domain: z.string().optional(),
   board_hostname: z.string().optional(),
+  app_front: z.string().optional(),
+  // Every hostname an enabled app, or My apps, is shared at: the Cloudflare tunnel routes each, whatever its zone.
+  app_hosts: z.array(z.string()).optional(),
   deadman_url: z.string().optional(),
   // Official modules' foreign runtimes on (the release's `foreign`), by module name.
   foreign_enabled: z.array(z.string()),
+  // The environment each enabled official adapter gets from its module's settings (`adapter_env`), by module then variable name.
+  foreign_env: z.record(z.string(), z.record(z.string(), z.string())).default({}),
   // Local and third-party modules' own containers, placed by the updater (phase 3b Task 10).
   module_services: z.array(ModuleServiceSpec),
 });
@@ -158,3 +163,7 @@ export function toolUnavailable(connection: string, tool: string, schema: unknow
   const v = inputValidator(Object.fromEntries(Object.entries(schema)));
   return "unreadable" in v ? `tool ${tool}: ${v.unreadable}` : undefined;
 }
+
+/** The staged-file key (under the asking module) a check's uploaded input is kept under: its sha256, which an `input` spec field names. */
+export const CHECK_INPUT_PREFIX = "check-input:";
+export const checkInputKey = (sha256: string) => `${CHECK_INPUT_PREFIX}${sha256}`;

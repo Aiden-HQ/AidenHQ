@@ -1,13 +1,15 @@
 import pg from "pg";
 import { z } from "zod";
-import { prune } from "../events/index.ts";
+import { append, prune } from "../events/index.ts";
 import { AgentId, AttemptId, Authority, TaskId, WorkspaceId, type Actor } from "../kinds/index.ts";
 import { lowest } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
-import { nextSlot } from "../schedule/index.ts";
+import { lastSlot, nextSlot } from "../schedule/index.ts";
 import { end } from "./attempt.ts";
 import { serialPass } from "./loop.ts";
+import { TICK } from "./subscribe.ts";
 import { plan } from "./board.ts";
+import { rebalance } from "./rebalance.ts";
 import { applyPending, authorityFor, createTask, emit, fireWake, type W, type WorkDeps } from "./tasks.ts";
 
 const DAY = 86_400_000;
@@ -47,6 +49,7 @@ async function render(w: W, t: z.infer<typeof Template>, at: Date, tz: string | 
 // A routine's task points at its schedule, so the Board shows it as recurring and the stale pass leaves it alone.
 async function fileRun(w: W, s: { id: string; agent_id: AgentId; task_template: z.infer<typeof Template>; tz: string | null }, input: { key: string; body: unknown }, markers?: string[]) {
   const id = await createTask(w, {
+    route: true,
     title: s.task_template.title,
     body: await render(w, s.task_template, w.now(), s.tz),
     assignee: { agent: s.agent_id },
@@ -84,6 +87,7 @@ export async function runNow(w: W, schedule: string, b: { request: string; by: A
   const t = s.data.task_template;
   const key = `run:${schedule}:${b.request}`;
   return createTask(w, {
+    route: true,
     title: t.title,
     body: await render(w, t, w.now(), s.data.tz),
     ...(t.tools ? { tools: t.tools } : {}),
@@ -166,6 +170,8 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
       [now],
     );
     for (const r of rows.map((x) => Key.parse(x))) await inWs(r.workspace_id, (w) => applyPending(w, { agent: r.agent_id, task: r.task_id }, { kind: "due", now }));
+    // A never-started task on a busy team member goes to a free one.
+    await rebalance(store, deps);
     // A run killed on its last engine try never reaches its handler's catch: settle it as failed (A6, P4) here.
     const orphans = await store.pool.query(
       `select p.workspace_id, p.agent_id, p.task_id, p.live_run from core.pending p
@@ -262,6 +268,8 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
     const wss = await store.pool.query("select id from core.workspaces");
     for (const ws of wss.rows.map((r) => WorkspaceId.parse(r.id))) {
       await prune(store, ws, events);
+      // A file staged for a message that never landed (its reply refused) goes after a day.
+      await store.pool.query("delete from core.staged_files where workspace_id = $1 and created_at < $2", [ws, new Date(now - DAY)]);
       await inWs(ws, async (w) => {
         // A task keeps the total of what is pruned, so its spend cap holds however old its calls are. The delete and the
         // sum are one statement, so two passes never count the same row twice.
@@ -313,6 +321,29 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
     if (o.owner) await partitionUpkeep(o.owner);
   };
 
+  // A loaded module's due ticks: one `<module>.tick` per tick, at its latest due slot (a tick says "now", so missed slots
+  // are not caught up), keyed by tick and slot so a pass that runs twice posts it once.
+  const ticks = async () => {
+    const now = deps.now();
+    const Due = z.object({ workspace_id: WorkspaceId, module: z.string(), name: z.string() });
+    const { rows } = await store.pool.query(
+      "select t.workspace_id, t.module, t.name from core.module_ticks t join core.modules m on m.workspace_id = t.workspace_id and m.name = t.module and m.state = 'loaded' where t.next_at <= $1 limit 500",
+      [now],
+    );
+    for (const r of rows.map((x) => Due.parse(x))) {
+      await inWs(r.workspace_id, async (w) => {
+        const locked = await w.tx.query("select cron, tz, next_at from core.module_ticks where workspace_id = $1 and module = $2 and name = $3 and next_at <= $4 for update skip locked", [w.ws, r.module, r.name, now]);
+        const t = z.object({ cron: z.string(), tz: z.string(), next_at: z.date() }).safeParse(locked.rows[0]);
+        if (!t.success) return;
+        // The latest due slot, never before the stored cursor.
+        const latest = lastSlot(t.data.cron, t.data.tz, now);
+        const slot = latest && latest > t.data.next_at ? latest : t.data.next_at;
+        await append(w.tx, w.ws, { source: r.module, sourceId: `${TICK}${r.name}:${slot.toISOString()}`, kind: `${r.module}.tick`, actor: { kind: "system" }, body: { name: r.name, slot: slot.toISOString() } });
+        await w.tx.query("update core.module_ticks set next_at = $4 where workspace_id = $1 and module = $2 and name = $3", [w.ws, r.module, r.name, nextSlot(t.data.cron, t.data.tz, slot)]);
+      });
+    }
+  };
+
   // Timed wakes due now become input on their tasks, before the due pass starts runs.
   const wakes = async () => {
     const now = deps.now();
@@ -326,6 +357,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
       await wakes();
       await due();
       await schedules();
+      await ticks();
       if (Date.now() - lastStale >= 3_600_000) {
         lastStale = Date.now();
         await stale();
@@ -350,6 +382,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
   );
   return {
     pass: loop.run,
+    ticks,
     retention,
     stale,
     async close() {

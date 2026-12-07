@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { z } from "zod";
 import { CheckResult } from "../../launcher/protocol.ts";
 import { SandboxId, type WorkspaceId } from "../kinds/index.ts";
+import { CHECK_SPEC_KINDS, type CheckSpecKind } from "@aidenhq/core-sdk";
+import { envelopeUsd, reserveEnvelope, type LimitsOf } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { queuedExpiryMs } from "./decide.ts";
 import { SHA } from "./git.ts";
@@ -19,6 +21,31 @@ import { Receipt } from "./receipts.ts";
 // read, and `images` is an official module's power (the box then reads an SBOM of every running image). The receipt signs
 // what this records, so it is only as true as these.
 
+// How each spec field is written (legacy `checkjobs.ts` KINDS); `merge_base` is a commit of the repo, or a branch whose tip the
+// kernel reads from the code host when it lays the check, and the kernel lays its merge base with the head.
+// A branch name as git's ref rules take it (check-ref-format): no space, control character or ~^:?*[\\, no `..`, `@{`, `//` or
+// `/.`, not starting with `-`, `/` or `.`, not ending with `/` or `.`, no component ending `.lock`.
+const BRANCH = /^(?![-/.])(?!.*(?:\.\.|@\{|\/\/|\/\.|\.lock\/))(?!.*(?:\/|\.|\.lock)$)[^\x00-\x20\x7f~^:?*[\\]{1,250}$/u;
+const isObject = (v: string) => {
+  try {
+    const j: unknown = JSON.parse(v);
+    return typeof j === "object" && j !== null && !Array.isArray(j);
+  } catch {
+    return false;
+  }
+};
+const SPEC_KINDS: Record<CheckSpecKind, (v: string) => boolean> = {
+  sha: (v) => SHA.test(v),
+  merge_base: (v) => SHA.test(v) || BRANCH.test(v),
+  slug: (v) => /^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(v),
+  policy: (v) => /^[0-9a-f]{7,64}$/.test(v),
+  dir: (v) => /^(\.|(?!.*(^|\/)\.\.(\/|$))[\w.-]+(\/[\w.-]+)*)$/.test(v),
+  int: (v) => /^[1-9][0-9]{0,9}$/.test(v),
+  usd: (v) => /^[0-9]{1,4}(\.[0-9]{1,4})?$/.test(v),
+  text: (v) => /^[^\x00-\x08\x0b-\x1f\x7f]{0,2000}$/.test(v),
+  json: (v) => v.length <= 16_384 && isObject(v),
+  input: (v) => /^([0-9a-f]{64})?$/.test(v),
+};
 const Recipe = z
   .object({
     command: z.array(z.string()).min(1),
@@ -27,6 +54,12 @@ const Recipe = z
     // The recipe and its files, as legacy hashes them: the receipt binds it.
     hash: z.string().min(1),
     images: z.literal(true).optional(),
+    // A model credential for this check alone, billed to the check's own envelope.
+    model: z.literal(true).optional(),
+    // Each spec field's kind, as the recipe declares it; the box reads the values at $AIDENHQ_SPEC.
+    kinds: z.record(z.string(), z.enum(CHECK_SPEC_KINDS)).optional(),
+    // The `dir` field naming the folder the recipe runs in.
+    cwdFrom: z.string().optional(),
   })
   .strict();
 export const CheckSpec = z
@@ -38,8 +71,22 @@ export const CheckSpec = z
     run: z.string().min(1).max(100),
     judge: z.string().min(1).nullable(),
     policy: z.string().min(1).nullable(),
+    // The recipe's typed inputs: exactly its declared fields, each well-formed.
+    spec: z.record(z.string(), z.string()).default({}),
   })
-  .strict();
+  .strict()
+  .superRefine((s, ctx) => {
+    const kinds = s.recipe.kinds ?? {};
+    for (const [k, v] of Object.entries(s.spec)) {
+      const kind = kinds[k];
+      if (!kind || !SPEC_KINDS[kind](v)) ctx.addIssue({ code: "custom", path: ["spec", k], message: `spec.${k} isn't a ${s.run} check's (${Object.keys(kinds).join(", ") || "none"})` });
+    }
+    for (const k of Object.keys(kinds)) if (!(k in s.spec)) ctx.addIssue({ code: "custom", path: ["spec"], message: `a ${s.run} check's spec names ${k}` });
+    // An input is a file at out/<field>, which the box's own out entries (its home, the kept file, the SBOM batch) already hold.
+    for (const [k, kind] of Object.entries(kinds)) if (kind === "input" && ["home", "keep", "sbom"].includes(k)) ctx.addIssue({ code: "custom", path: ["recipe", "kinds", k], message: `${k} is a box path: name the input field otherwise` });
+    const cwd = s.recipe.cwdFrom;
+    if (cwd !== undefined && kinds[cwd] !== "dir") ctx.addIssue({ code: "custom", path: ["recipe", "cwdFrom"], message: "cwdFrom names a dir field" });
+  });
 export type CheckSpec = z.infer<typeof CheckSpec>;
 // `judgeDir`: the installed module's folder laid read-only at /aidenhq-judge (the recipe's own files), copied when asked.
 export type CheckRequest = {
@@ -51,11 +98,14 @@ export type CheckRequest = {
   run: string;
   judge?: string;
   policy?: string;
+  spec?: Record<string, string>;
 };
 
-export async function runCheck(store: Store, b: CheckRequest, now = new Date()): Promise<SandboxId> {
+// `limits`: a model check's envelope is reserved at the ask, so a check the install's limits refuse never queues.
+export async function runCheck(store: Store, b: CheckRequest, o: { now?: Date; limits?: LimitsOf } = {}): Promise<SandboxId> {
+  const now = o.now ?? new Date();
   const { judgeDir, ...recipe } = b.recipe;
-  const spec = CheckSpec.parse({ module: b.module, recipe, repo: b.repo, sha: b.sha, run: b.run, judge: b.judge ?? null, policy: b.policy ?? null });
+  const spec = CheckSpec.parse({ module: b.module, recipe, repo: b.repo, sha: b.sha, run: b.run, judge: b.judge ?? null, policy: b.policy ?? null, spec: b.spec ?? {} });
   const judge = judgeDir ? await packJudge(judgeDir) : null;
   // A fresh id per request (the nonce): asking again runs it again.
   const digest = createHash("sha256").update(JSON.stringify([spec.module, spec.recipe, spec.repo, spec.sha, randomUUID()])).digest("hex");
@@ -64,6 +114,12 @@ export async function runCheck(store: Store, b: CheckRequest, now = new Date()):
   const deadline = new Date(now.getTime() + queuedExpiryMs + spec.recipe.timeoutMs);
   await store.tx(async (tx) => {
     await tx.query("insert into core.sandboxes (workspace_id, id, kind, spec, deadline_at, judge) values ($1, $2, 'check', $3, $4, $5)", [b.ws, id, JSON.stringify(spec), deadline, judge]);
+    if (spec.recipe.model) {
+      if (!o.limits) throw new Error("a model check needs the install's spend limits");
+      const env = await reserveEnvelope(tx, { ws: b.ws, check: id }, `check:${spec.run}`, envelopeUsd, await o.limits(tx, b.ws));
+      if ("kind" in env) throw new Error(`the check can't start: ${env.why}`);
+      await tx.query("update core.sandboxes set envelope = $3 where workspace_id = $1 and id = $2", [b.ws, id, env.id]);
+    }
     await tx.query("select pg_notify('sandbox', $1)", [id]);
   });
   return id;

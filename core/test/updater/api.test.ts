@@ -120,23 +120,32 @@ test("the socket is group-writable only and answers HTTP", async () => {
   }
 });
 
-function applier(o: { verifyOk?: (e: Exposure) => boolean } = {}) {
+function applier(o: { verifyOk?: (e: Exposure) => boolean; frontUp?: (address: string) => boolean; routesOk?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "ahq-cfg-"));
   const config = configStore(dir);
   const exposure = exposureStore(dir);
   const calls: string[] = [];
-  const ops: ExposureOps = { paths: { opt: join(dir, "opt"), data: dir, secrets: dir, dumps: dir, run: dir }, run: async () => ({ code: 0, out: "", err: "" }), compose: ["docker", "compose"], rerender: async (e) => void calls.push(`rerender ${e.mode}`), vault: () => undefined };
+  const ops: ExposureOps = { paths: { opt: join(dir, "opt"), data: dir, secrets: dir, dumps: dir, run: dir }, run: async () => ({ code: 0, out: "", err: "" }), compose: ["docker", "compose"], rerender: async (e) => void calls.push(`rerender ${e.mode}`), vault: (n) => (n === "cloudflared_credentials.json" ? JSON.stringify({ TunnelID: "123e4567-e89b-12d3-a456-426614174000" }) : undefined) };
   const alerts: string[] = [];
   const apply = applyConfig({
     config, exposure, ops,
     verify: async (e) => (o.verifyOk?.(e) ?? true ? { ok: true, url: "http://localhost:3121", notes: [] } : { ok: false, hop: `${e.mode}: did not answer` }),
-    resolve: async (mode) => {
+    resolve: async (mode, domain) => {
       if (mode === "public") return { mode: "public", ip: "203.0.113.7" };
       if (mode === "tailscale") return { mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7" };
+      if (mode === "cloudflare" && domain) return { mode: "cloudflare", domain };
       if (mode === "local") return { mode: "local", lan: false };
       throw new Error(`${mode} needs a domain`);
     },
-    foreign: async (names) => void calls.push(`foreign ${names.join(",")}`),
+    routes: async (e) => {
+      calls.push(`routes ${e.mode === "cloudflare" ? (e.hosts ?? []).join(",") : ""}`);
+      if (o.routesOk === false) throw new Error("cloudflared did not restart");
+    },
+    foreign: async (names, env) => void calls.push(`foreign ${names.join(",")}${Object.keys(env).length ? ` ${JSON.stringify(env)}` : ""}`),
+    front: async (f) => {
+      calls.push(`front ${f ? `${f.address}:${f.port}` : "none"}`);
+      if (f && o.frontUp && !o.frontUp(f.address)) throw new Error(`cannot assign ${f.address}`);
+    },
     alert: async (id, text) => void alerts.push(`${id}: ${text}`),
   });
   const push = (c: Partial<Config> = {}) => apply({ revision: "r1", auto_update: true, timezone: "Asia/Dubai", exposure: "local", foreign_enabled: [], ...c });
@@ -174,8 +183,38 @@ test("foreign modules re-render only when the set changes, gateway is refused an
   await a.push({ foreign_enabled: ["voice"] });
   await a.push({ revision: "r2", foreign_enabled: ["voice"] });
   expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice"]);
+  // A changed environment re-renders too; the same one does not.
+  await a.push({ revision: "r3", foreign_enabled: ["voice"], foreign_env: { voice: { A: "1" } } });
+  await a.push({ revision: "r4", foreign_enabled: ["voice"], foreign_env: { voice: { A: "1" } } });
+  expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice", 'foreign voice {"voice":{"A":"1"}}']);
   expect((await a.push({ exposure: "gateway" })).detail).toContain("hosted platform");
   expect((await a.push({ exposure: "cloudflare" })).detail).toBe("cloudflare needs a domain");
+});
+
+test("a front door address re-renders only when it changes, is a tailnet address, and a failed bring-up puts the old one back", async () => {
+  const a = applier({ frontUp: (address) => address !== "100.64.0.9" });
+  expect(await a.push({ app_front: "100.83.83.30:8445" })).toEqual({ revision: "r1", state: "applied" });
+  expect(a.config.read().front).toEqual({ address: "100.83.83.30", port: 8445 });
+  await a.push({ revision: "r2", app_front: "100.83.83.30:8445", timezone: "UTC" });
+  expect(a.calls.filter((c) => c.startsWith("front"))).toEqual(["front 100.83.83.30:8445"]);
+  for (const bad of ["95.216.21.102:8445", "100.83.83.30:80", "100.83.83.30:3130", "100.83.83.30", "host:8445", "100.200.1.1:8445"]) expect([bad, (await a.push({ revision: "r3", app_front: bad })).state]).toEqual([bad, "failed"]);
+  const down = await a.push({ revision: "r4", app_front: "100.64.0.9:8445" });
+  expect(down.state).toBe("failed");
+  expect(down.detail).toContain("100.64.0.9:8445");
+  expect(a.calls.filter((c) => c.startsWith("front")).slice(-2)).toEqual(["front 100.64.0.9:8445", "front 100.83.83.30:8445"]);
+  expect(a.config.read()).toMatchObject({ revision: "r2", front: { address: "100.83.83.30", port: 8445 } });
+  // Unset: the listener goes.
+  expect((await a.push({ revision: "r5" })).state).toBe("applied");
+  expect(a.config.read().front).toBeNull();
+  expect(a.calls.at(-1)).toBe("front none");
+});
+
+test("a revision whose exposure fails puts the old front door back too", async () => {
+  const a = applier({ verifyOk: (e) => e.mode !== "public" });
+  const r = await a.push({ exposure: "public", app_front: "100.83.83.30:8445" });
+  expect(r.state).toBe("failed");
+  expect(a.calls.filter((c) => c.startsWith("front"))).toEqual(["front 100.83.83.30:8445", "front none"]);
+  expect(a.config.read().front).toBeNull();
 });
 
 test("a settings push waits for an update: the lock is shared, and busy leaves the revision for the next pass", async () => {
@@ -220,4 +259,49 @@ test("an acknowledgement never overwrites an alert written meanwhile", async () 
   await store.alert("a1", "one");
   await Promise.all([store.ack(["a1"]), store.alert("a2", "two"), store.alert("a3", "three"), store.ack(["a2"])]);
   expect((await store.alerts()).map((a) => `${a.id}:${a.acked === true}`).sort()).toEqual(["a1:true", "a2:true", "a3:false"]);
+});
+
+test("app hostnames in other zones change only the tunnel's routes: no exposure switch, and a failure keeps the old routes", async () => {
+  const a = applier({ routesOk: true });
+  const cf = { exposure: "cloudflare", domain: "example.test" };
+  expect((await a.push({ ...cf, app_hosts: ["roadmap.other.test", "roadmap.other.test"] })).state).toBe("applied");
+  expect(a.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test", hosts: ["roadmap.other.test"] });
+  // The same list again changes nothing; another list changes the routes alone (no verify, no other container).
+  const before = a.calls.length;
+  await a.push({ ...cf, revision: "r2", app_hosts: ["roadmap.other.test"] });
+  expect(a.calls.length).toBe(before);
+  expect((await a.push({ ...cf, revision: "r3", app_hosts: ["apps.third.test", "roadmap.other.test"] })).state).toBe("applied");
+  expect(a.calls.at(-1)).toBe("routes apps.third.test,roadmap.other.test");
+  expect(a.alerts).toEqual([]);
+  // A name that isn't a hostname is refused before anything changes.
+  expect((await a.push({ ...cf, revision: "r4", app_hosts: ["bad host"] })).state).toBe("failed");
+  expect(a.exposure.read()).toMatchObject({ hosts: ["apps.third.test", "roadmap.other.test"] });
+  // The list emptied: the extra routes go.
+  expect((await a.push({ ...cf, revision: "r5", app_hosts: [] })).state).toBe("applied");
+  expect(a.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test" });
+  // A connector that started but doesn't serve: the new routes are not kept and the old ones come back.
+  const dead = applier({ verifyOk: (e) => !(e.mode === "cloudflare" && (e.hosts ?? []).length > 0) });
+  await dead.push(cf);
+  const dr = await dead.push({ ...cf, revision: "r2", app_hosts: ["a.other.test"] });
+  expect(dr.state).toBe("failed");
+  expect(dr.detail).toContain("did not answer with the new routes");
+  expect(dead.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test" });
+  expect(dead.calls.filter((c) => c.startsWith("routes"))).toEqual(["routes a.other.test", "routes "]);
+  const down = applier({ routesOk: false });
+  await down.push(cf);
+  const r = await down.push({ ...cf, revision: "r2", app_hosts: ["a.other.test"] });
+  expect(r.state).toBe("failed");
+  expect(r.detail).toContain("cloudflared did not restart");
+  expect(down.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test" });
+  // The old routes were put back (the config and the tunnel), not left half changed.
+  expect(down.calls.filter((c) => c.startsWith("routes"))).toEqual(["routes a.other.test", "routes "]);
+  // A name the domain's wildcard covers is no change at all, and a name that can't be routed fails only a tunnel.
+  const quiet = applier();
+  await quiet.push(cf);
+  const n = quiet.calls.length;
+  expect((await quiet.push({ ...cf, revision: "r2", app_hosts: ["roadmap.example.test"] })).state).toBe("applied");
+  expect(quiet.calls.length).toBe(n);
+  expect((await quiet.push({ revision: "r3", exposure: "local", app_hosts: ["bad host", "xn--80ak6aa92e.xn--p1ai"] })).state).toBe("applied");
+  expect((await quiet.push({ ...cf, revision: "r4", app_hosts: ["xn--80ak6aa92e.xn--p1ai"] })).state).toBe("applied");
+  expect(quiet.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test", hosts: ["xn--80ak6aa92e.xn--p1ai"] });
 });

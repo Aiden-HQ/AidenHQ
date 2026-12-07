@@ -20,7 +20,7 @@ function runOf(r: Record<string, unknown>): Run {
   return {
     engine: r.engine === "codex" || r.engine === "claude-code" || r.engine === "codegenie" || r.engine === "codex-native" ? r.engine : "codex",
     model: text(r.model), effort: text(r.effort), moment: r.moment === "push" ? "push" : "open", head: text(r.head), status, posted,
-    why: typeof r.why === "string" ? r.why : null, created: new Date(String(r.created_at)).getTime(),
+    why: typeof r.why === "string" ? r.why : null, partial: typeof r.partial === "string" ? r.partial : null, created: new Date(String(r.created_at)).getTime(),
   };
 }
 
@@ -68,7 +68,7 @@ const finding = (v: unknown): Finding | undefined => {
 };
 
 /** A finished review: the run is done and awaiting its post; its findings are filed (a finding still open stays one row, a closed one stays closed); the ones it says it saw fixed close. */
-export async function recordReview(tx: Tx, run: string, review: unknown): Promise<{ filed: number; fixed: number }> {
+export async function recordReview(tx: Tx, run: string, review: unknown, o: { closes: boolean } = { closes: true }): Promise<{ filed: number; fixed: number }> {
   const r = (await tx.query("select repo, number, status from runs where id = $1 for update", [run])).rows[0];
   if (!r) throw new Error(`no review run ${run}`);
   if (r.status === "done") return { filed: 0, fixed: 0 };
@@ -77,6 +77,7 @@ export async function recordReview(tx: Tx, run: string, review: unknown): Promis
   const mandatory = (await tx.query("select mandatory from runs where id = $1", [run])).rows[0]?.mandatory === true;
   let filed = 0;
   for (const f of review.findings.flatMap((x) => finding(x) ?? [])) {
+    await tx.query("insert into run_findings (run, id, severity, path, line, title, why, evidence) values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict do nothing", [run, f.id, f.severity, f.path, f.line, f.title, f.why ?? null, f.evidence ?? null]);
     const n = await tx.query(
       `insert into findings (repo, number, id, run, severity, path, line, title, why, evidence) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
        on conflict (repo, number, id) do update set run = case when $11 then excluded.run else findings.run end, severity = case when $11 then excluded.severity else findings.severity end, path = case when $11 then excluded.path else findings.path end,
@@ -87,12 +88,16 @@ export async function recordReview(tx: Tx, run: string, review: unknown): Promis
   }
   const ids = Array.isArray(review.fixed) ? review.fixed.filter((x): x is string => typeof x === "string") : [];
   // Only a mandatory recheck closes a finding by seeing it gone: an advisory review never lifts a blocker.
-  const closed = ids.length && mandatory ? await tx.query("update findings set outcome = 'fixed', outcome_at = now(), outcome_reason = 'the review found it gone at the head', outcome_by = 'review' where repo = $1 and number = $2 and id = any($3) and outcome is null", [at.repo, at.number, ids]) : { rowCount: 0 };
+  const closed = ids.length && mandatory && o.closes ? await tx.query("update findings set outcome = 'fixed', outcome_at = now(), outcome_reason = 'the review found it gone at the head', outcome_by = 'review' where repo = $1 and number = $2 and id = any($3) and outcome is null", [at.repo, at.number, ids]) : { rowCount: 0 };
   // A review that had to drop important findings (its verifier did not finish, or the result was cut to fit) did not finish: the
   // gate waits on it as a failed run, never passes the head as clean.
   const lost = isMap(review.withheld) ? num(review.withheld.important) || 0 : 0;
   if (lost > 0) await tx.query("update runs set status = 'failed', why = $2, ended_at = now() where id = $1", [run, `the review withheld ${lost} important finding${lost === 1 ? "" : "s"}: it did not finish`]);
-  else await tx.query("update runs set status = 'done', posted = 'pending', ended_at = now() where id = $1", [run]);
+  else {
+    // Partial coverage is said, never waited on (legacy): the next review of the PR reads it whole.
+    const partial = isMap(review.coverage) && typeof review.coverage.incomplete === "string" && review.coverage.incomplete ? review.coverage.incomplete.slice(0, 500) : null;
+    await tx.query("update runs set status = 'done', posted = 'pending', partial = $2, ended_at = now() where id = $1", [run, partial]);
+  }
   return { filed, fixed: closed.rowCount };
 }
 
@@ -102,10 +107,10 @@ export async function failRun(tx: Tx, run: string, why: string): Promise<void> {
   if (!r.rowCount) throw new Error(`review run ${run} isn't waiting for a result`);
 }
 
-/** What the post of a finished review came to: posted, or refused with the reason. */
-export async function settlePost(tx: Tx, run: string, state: "posted" | "refused", why?: string): Promise<void> {
-  const r = await tx.query("update runs set posted = $2, why = coalesce($3, why) where id = $1 and status = 'done' and posted = 'pending'", [run, state, why?.slice(0, 500) ?? null]);
-  if (!r.rowCount) throw new Error(`review run ${run} has no post waiting`);
+/** What the post of a finished review came to: posted, or refused with the reason (false when no post was waiting: a replayed receipt). Only a review recorded from a verified receipt is posted. */
+export async function settlePost(tx: Tx, run: string, state: "posted" | "refused", why?: string): Promise<boolean> {
+  const r = await tx.query("update runs set posted = $2, why = coalesce($3, why) where id = $1 and status = 'done' and posted = 'pending' and receipt is not null", [run, state, why?.slice(0, 500) ?? null]);
+  return r.rowCount > 0;
 }
 
 /** The repo, PR number and head a run reviews (undefined for an unknown run). */

@@ -183,6 +183,8 @@ function folders(dirs: ModuleDirs): { dir: string; tier: Tier; pin?: string; ref
 const transportStatus = (m: LoadedModule, t: Connection): { status: "connected" | "needs_connect" | "problem"; problem: string | null } => {
   if (t.transport.kind === "worker") return m.manifest.worker ? { status: "connected", problem: null } : { status: "problem", problem: `module ${m.name} has no worker yet: these tools are not implemented` };
   if ((t.transport.kind === "mcp" || t.transport.kind === "http") && t.transport.auth === "none") return { status: "connected", problem: null };
+  // A secret map's entries are the accounts, held in the vault already: there is nothing to connect.
+  if ((t.transport.kind === "mcp" || t.transport.kind === "http") && typeof t.transport.auth === "object" && "secret_map" in t.transport.auth) return { status: "connected", problem: null };
   return { status: "needs_connect", problem: null };
 };
 

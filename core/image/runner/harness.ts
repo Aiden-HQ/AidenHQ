@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, cpSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { SessionSpec } from "../../launcher/protocol.ts";
+import { redactTokens, type SessionSpec } from "../../launcher/protocol.ts";
 import { killGroup } from "./proc.ts";
 
 export type HarnessOpts = {
@@ -16,13 +16,57 @@ export type HarnessOpts = {
   progress(line: string): void;
   log(chunk: string): void;
 };
-export type HarnessResult = { exit: "done" | "timeout" | "failed"; final: string; session: string | null };
+export type HarnessResult = { exit: "done" | "timeout" | "failed"; final: string; session: string | null; costUsd?: number; error?: string };
 export type Harness = { name: "codex" | "claude"; run(spec: SessionSpec, o: HarnessOpts): Promise<HarnessResult> };
 
 // An adapter writes the session id here the moment it knows it, so it travels in the checkpoint's harness.tar.
 const SESSION_FILE = "aidenhq-session";
-export const saveSession = (stateDir: string, id: string) => writeFileSync(join(stateDir, SESSION_FILE), id);
-export const loadSession = (stateDir: string): string | null => (existsSync(join(stateDir, SESSION_FILE)) ? readFileSync(join(stateDir, SESSION_FILE), "utf8").trim() || null : null);
+export function saveSession(stateDir: string, id: string) {
+  const f = join(stateDir, SESSION_FILE);
+  rmSync(`${f}.tmp`, { force: true });
+  writeFileSync(`${f}.tmp`, id, { flag: "wx" });
+  renameSync(`${f}.tmp`, f);
+}
+// Restored from a checkpoint the box wrote: read only through a descriptor that never follows a link (on the plan one could reach
+// the login), small, holding a session id; written by replacing the marker, so a link left there is never written through.
+const SESSION_ID = /^[A-Za-z0-9._:-]{1,200}$/;
+export function loadSession(stateDir: string): string | null {
+  let fd: number;
+  try {
+    fd = openSync(join(stateDir, SESSION_FILE), constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch {
+    // ignore: no marker (or a link) is no session to resume
+    return null;
+  }
+  try {
+    if (!fstatSync(fd).isFile()) return null;
+    const buf = Buffer.alloc(1024);
+    const id = buf.subarray(0, readSync(fd, buf, 0, buf.length, 0)).toString("utf8").trim();
+    return SESSION_ID.test(id) ? id : null;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export const redact = redactTokens;
+
+/** A log sink that redacts whole lines: a token split across two chunks is still found. `end()` writes the last partial line. */
+export function lineSink(write: (s: string) => void) {
+  let buf = "";
+  return {
+    write(chunk: string) {
+      buf += chunk;
+      const nl = buf.lastIndexOf("\n");
+      if (nl < 0) return;
+      write(redact(buf.slice(0, nl + 1)));
+      buf = buf.slice(nl + 1);
+    },
+    end() {
+      if (buf) write(redact(buf));
+      buf = "";
+    },
+  };
+}
 
 export const isHarness = (x: unknown): x is Harness => typeof x === "object" && x !== null && "run" in x && typeof x.run === "function" && "name" in x;
 
@@ -83,7 +127,8 @@ export const CONTINUE = "You were interrupted by a restart. Your working tree is
 // with a connection-class error, the session resumes once the listener answers, a few times at most.
 export async function runHarness(h: Harness, spec: SessionSpec, o: HarnessOpts): Promise<HarnessResult> {
   let r = await h.run(spec, o);
-  for (let tries = 0; tries < 3 && r.exit === "failed" && r.session && CONNECTION.test(r.final) && !o.abort.aborted; tries++) {
+  // A plan session calls Anthropic, not the listener, and a new CLI process would get its whole budget again: no retry.
+  for (let tries = 0; tries < 3 && !spec.plan && r.exit === "failed" && r.session && CONNECTION.test(r.final) && !o.abort.aborted; tries++) {
     o.progress("waiting for the model listener");
     if (!(await listenerAnswers(spec.kernelUrl, o))) break;
     r = await h.run(spec, { ...o, resume: r.session, prompt: CONTINUE });

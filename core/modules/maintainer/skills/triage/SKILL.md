@@ -88,9 +88,9 @@ that comment alone.
      it belongs); it stays open for the owner and for new evidence.
    - **Missing details, or an empty body or untouched template:** one comment asking once for exactly what is missing
      (version, steps, the log line); the issue stays open and unlabelled. A Fleet Steward report this instance filed (a
-     `product-bug:<slug>` task `task_search` returns) has its job detail in the Steward: ask it with `task_wait` `for:
-     delegator` (a comment on its task does not wake it) and a deadline, before asking the reporter, and judge `uncertain`
-     if the deadline passes unanswered; another instance's report is the reporter's to detail.
+     `product-bug:<slug>` task `task_search` returns) has its job detail in the Steward: ask it with `ask` on that task
+     (a comment on its task does not wake it) before asking the reporter, and judge `uncertain` if the question expires
+     unanswered; another instance's report is the reporter's to detail.
    - **Spam:** no action.
 4. An issue that reports several separate defects: the verdict above covers its main one. On the product repo, each other
    defect is checked against the code as in step 1 and, when it holds, reported in this run as its own product bug (deduped

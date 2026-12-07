@@ -7,8 +7,9 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import { mergeDaemon } from "./daemon.ts";
 import { CoreManifest } from "./decide.ts";
-import { HEADER, PROJECT, Paths, UID, provisionPlan, renderCompose, type Exposure } from "./compose.ts";
-import { renderCaddy } from "./caddy.ts";
+import { HEADER, PROJECT, Paths, UID, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
+import { renderCaddy, renderFrontCaddy } from "./caddy.ts";
+import { seedSecrets } from "./seed.ts";
 import apparmor from "./profiles/aidenhq-kernel.apparmor" with { type: "text" };
 import seccomp from "./profiles/kernel.seccomp" with { type: "text" };
 import computerNetScript from "../../launcher/computer-net.sh" with { type: "text" };
@@ -51,7 +52,7 @@ export type DockerHostOpts = {
   /** The Postgres container's service and the database to dump (default: the container's own POSTGRES_DB). */
   pg?: { service?: string; db?: string };
   /** What `up` renders: the current exposure, whether the launcher runs, and the foreign-runtime modules the kernel enabled. */
-  state(): Promise<{ exposure: Exposure; launcher: boolean; foreignEnabled?: string[] }>;
+  state(): Promise<{ exposure: Exposure; launcher: boolean; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; front?: Front }>;
   /** Where the AppArmor profile lives (default /etc/apparmor.d, so Docker finds it after a reboot); `null` skips AppArmor. */
   apparmorDir?: string | null;
   /** The computers network script (phase 6), run before every `up` when the launcher runs; absent, none. */
@@ -96,7 +97,7 @@ const Services = z.object({ services: z.object({ kernel: z.object({ image: z.str
 const ImageRow = z.object({ ID: z.string(), Digest: z.string() });
 
 /** The Host, plus `installProfiles` (what `up` does first), which the worker-boundary test calls on its own. */
-export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promise<void>; render(release: CoreManifest): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<void>; rerender(e: Exposure, foreignEnabled?: string[]): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean> } {
+export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promise<void>; render(release: CoreManifest): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<void>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean> } {
   const paths = o.paths ?? Paths;
   const run = o.exec ?? exec;
   const composeFile = join(paths.opt, "compose.yaml");
@@ -150,8 +151,9 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     await ok(["bash", script], "the computers network");
   }
 
-  // Provision the container-mounted vault files, learn the workspace an adapter needs, write the compose file and the manifest it is for.
-  async function render(release: CoreManifest, exposure: Exposure, enabled: string[], launcher: boolean) {
+  // Seed the kernel's own secrets, provision the container-mounted vault files, learn the workspace an adapter needs, write the compose file and the manifest it is for.
+  async function render(release: CoreManifest, exposure: Exposure, enabled: string[], launcher: boolean, front: Front | undefined, env: Record<string, Record<string, string>> = {}) {
+    seedSecrets(paths, ["auth_secret"]);
     const plan = provisionPlan(release, enabled);
     if (plan.gate || plan.adapters.length) {
       const kernelImage = release.images.aidenhq;
@@ -161,11 +163,13 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     const workspace = plan.adapters.length ? await workspaceId() : undefined;
     // The release before this one stays beside it (its images are kept by a prune); Caddy's file exists before Docker could make a directory of it.
     // Everything is rendered first (renderCompose can refuse), then written: a refused render leaves the files of the running release alone.
-    const compose_ = renderCompose(release, exposure, { launcher, foreignEnabled: enabled, ...(workspace ? { workspace } : {}) }, paths);
+    const compose_ = renderCompose(release, exposure, { launcher, foreignEnabled: enabled, foreignEnv: env, ...(workspace ? { workspace } : {}), ...(front ? { front } : {}) }, paths);
     const caddy = renderCaddy(exposure);
+    const frontCaddy = front ? renderFrontCaddy(front) : undefined;
     const current = join(paths.opt, "manifest.json");
     if (existsSync(current) && JSON.parse(readFileSync(current, "utf8")).release !== release.release) writeWhole(join(paths.opt, "manifest.prev.json"), readFileSync(current, "utf8"));
     writeWhole(join(paths.opt, "Caddyfile"), caddy);
+    if (frontCaddy) writeWhole(join(paths.opt, "Caddyfile.front"), frontCaddy);
     writeWhole(composeFile, compose_);
     writeWhole(current, `${JSON.stringify(release)}\n`);
   }
@@ -191,7 +195,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     // The compose file and Caddyfile for `release`, written without starting anything (a cutover names each service it starts).
     async render(release: CoreManifest) {
       const s = await o.state();
-      await render(release, s.exposure, s.foreignEnabled ?? [], s.launcher);
+      await render(release, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {});
     },
 
     // runsc's `--overlay2=none` (and its path) merged into daemon.json; a changed file is reloaded without stopping a container
@@ -283,7 +287,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
 
     async up(release: CoreManifest) {
       const s = await o.state();
-      await render(release, s.exposure, s.foreignEnabled ?? [], s.launcher);
+      await render(release, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {});
       await loadProfiles();
       if (s.launcher) await networkUp();
       await ok([...compose, "up", "-d", "--remove-orphans"], `starting ${release.release}`);
@@ -295,17 +299,17 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
       const s = await o.state();
       // A host that already has its compose file keeps the running release's definition: only Postgres is brought up from it. The
       // target's topology is published by the upgrade itself, at its start phase.
-      if (!existsSync(composeFile)) await render(release, s.exposure, [], s.launcher);
+      if (!existsSync(composeFile)) await render(release, s.exposure, [], s.launcher, s.front);
       await ok([...compose, "up", "-d", pgService], "starting postgres");
       await poll("postgres to accept connections", 120_000, async () => (await run([...compose, "exec", "-T", pgService, "pg_isready", "-h", "127.0.0.1"])).code === 0);
     },
 
     /** The compose file again for the running release (written by the last `up`) and another exposure: a mode switch or a changed
      * foreign module set. The caller starts what changed. */
-    async rerender(e: Exposure, foreignEnabled?: string[]) {
+    async rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>) {
       const running = CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, "manifest.json"), "utf8")));
       const s = await o.state();
-      await render(running, e, foreignEnabled ?? s.foreignEnabled ?? [], s.launcher);
+      await render(running, e, foreignEnabled ?? s.foreignEnabled ?? [], s.launcher, s.front, foreignEnv ?? s.foreignEnv ?? {});
     },
 
     async prepared(timeoutMs) {

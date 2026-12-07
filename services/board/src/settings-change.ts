@@ -11,6 +11,7 @@ import { effortsOf } from "@aidenhq/sdk/efforts";
 import { urlSettingProblem } from "@aidenhq/sdk/url-setting";
 import { hasBounds, numberProblem } from "@aidenhq/sdk/number-setting";
 import { teammateNameProblem } from "@aidenhq/sdk/teammate-name";
+import { agentTextProblem } from "./agent-text.js";
 
 const KEY = z.string().regex(/^[a-z][a-z0-9_]{0,60}$/);
 const AGENT = z.string().regex(/^[a-z0-9][a-z0-9-]{0,60}$/);
@@ -19,6 +20,8 @@ const NAME = z.string().regex(/^[a-z0-9][a-z0-9-]{0,60}$/);
 export const NAME_Q = /^[a-z0-9][a-z0-9-]{0,62}(@[a-z0-9][a-z0-9-]{0,62})?$/;
 const SHA = z.string().regex(/^[0-9a-f]{40}$/);
 const SCALAR = z.union([z.string().max(500), z.number().finite(), z.boolean()]);
+/** An agent field's value: not a setting's 500-character text (a routing description reaches 1,000, kernel/src/agent-text.ts). Loose enough that checkChange, which holds the one bound, names the refusal. */
+const AGENT_VALUE = z.union([z.string().max(2_000), z.number().finite(), z.boolean()]);
 const MODEL = z.string().regex(/^[A-Za-z0-9~][\w./~:@-]{0,119}$/);
 /** Handbook text: Markdown without control characters but tab and newlines. */
 const TEXT = (max: number) => z.string().max(max).regex(/^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*$/);
@@ -29,7 +32,7 @@ export const InstallSchema = z.object({ kind: z.literal("install"), entry: z.str
 export const ChangeSchema = z.discriminatedUnion("kind", [
   // A setting a module declares `type: object` takes a whole map (settings.code_review); one it declares `entry:` takes a list whose entries may be maps (maintainer_repos). checkChange holds each to its declaration.
   z.object({ kind: z.literal("setting"), key: KEY, value: z.union([SCALAR, z.array(z.union([z.string().max(200), z.number().finite(), z.record(z.string(), z.unknown())])).max(50), z.record(z.string(), z.unknown())]) }).strict(),
-  z.object({ kind: z.literal("agent"), agent: AGENT, field: z.enum(["model", "reasoning_effort", "heartbeat", "max_parallel", "name"]), value: SCALAR }).strict(),
+  z.object({ kind: z.literal("agent"), agent: AGENT, field: z.enum(["model", "reasoning_effort", "heartbeat", "max_parallel", "name", "title", "description"]), value: AGENT_VALUE }).strict(),
   // A module on or off (instance.yaml modules:; the owner's, Tier 2). On for a module of a configured marketplace installs it.
   z.object({ kind: z.literal("module"), name: z.string().regex(NAME_Q), on: z.boolean() }).strict(),
   // A routine's schedules or model (overrides.routines.<key>). Pause and resume are the routine's live controls (fleet.ts).
@@ -251,6 +254,10 @@ export function checkChange(ch: Change | InstallChange, compiled: Compiled | nul
     if (!a.teammate || a.team || a.member_of) throw new ChangeRefused(`${a.name ?? ch.agent} isn't a teammate: only a teammate is renamed`);
     const bad = teammateNameProblem(ch.value, ch.agent, Object.fromEntries(Object.entries(compiled.agents ?? {}).map(([k, x]) => [k, { name: String(x.name ?? "") }])));
     if (bad) throw new ChangeRefused(bad);
+  } else if (ch.field === "title" || ch.field === "description") {
+    // How the agent is described and routed: the shared rule (kernel/src/agent-text.ts), checked again by the kernel and compile.
+    const bad = agentTextProblem(ch.field, ch.value);
+    if (bad) throw new ChangeRefused(`${a.name ?? ch.agent}'s ${ch.field}: ${bad}`);
   } else {
     if (a.team || a.member_of) throw new ChangeRefused(`${a.name ?? ch.agent} is on a team: a team's agents have no heartbeat of their own`);
     if (ch.value !== false && !HEARTBEAT_HOURS.includes(Number(ch.value))) throw new ChangeRefused(`a heartbeat is off or every ${HEARTBEAT_HOURS.join(", ")} hours`);
@@ -277,6 +284,8 @@ export function describe(ch: Change | InstallChange, compiled: Compiled | null):
   if (ch.kind === "unfork") return `${name} back on its module's handbook`;
   if (ch.kind === "grants") return `${name}'s ${ch.connection} tools → ${ch.tools === null ? "the module's" : ch.tools.join(", ") || "none"}`;
   if (ch.field === "name") return `rename ${name} to ${ch.value}`;
+  if (ch.field === "title") return `${name}'s title → ${String(ch.value).trim()}`;
+  if (ch.field === "description") return `${name}'s description updated`;
   const field = { model: "model", reasoning_effort: "effort", heartbeat: "heartbeat", max_parallel: "parallel jobs" }[ch.field];
   const v = ch.field === "heartbeat" ? (ch.value === false ? "off" : `every ${ch.value}h`) : String(ch.value);
   return `${name}'s ${field} → ${v}`;

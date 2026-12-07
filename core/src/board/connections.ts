@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { append } from "../events/index.ts";
-import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { reportStatus, STATUS_COLS, StatusRow as Row, type Added, type Pairing, type Signin, type Status } from "../modhost/index.ts";
 import type { ProviderId } from "../models/index.ts";
 import type { Settings } from "../settings/index.ts";
@@ -39,21 +39,20 @@ export type ConnectionDecl = {
   signin?: SigninDecl;
   setup?: { flow: string; done: boolean };
 };
-/** An organisation that runs shared sign-in apps (a marketplace's `organisations`): each client is a module secret's public value. */
-export type Organisation = { id: string; name: string; domains: string[]; clients: { module: string; secret: string; value: string }[] };
+import type { Organisation } from "../settings/index.ts";
+export type { Organisation };
 /** Phase 3a's registry as the Connections door reads it: each connection's declaration, and the organisations' shared apps. */
 export type ConnectionsPort = { decls(ws: WorkspaceId): ConnectionDecl[]; organisations?(ws: WorkspaceId): Organisation[] };
 /** Setup flows through 3a's `Workers.invoke(setup:<flow>.<step>)`. */
 export type SetupPort = {
   flows(ws: WorkspaceId, module: string): z.infer<typeof ConnectionSetupFlows>["flows"] | undefined;
-  run(ws: WorkspaceId, module: string, flow: string, step: string, input: Record<string, unknown>): Promise<{ ok: true; value: unknown } | Refusal>;
+  /** `press`: the owner's session and this press's own id, which keys an action's owner write so a retried press runs once. */
+  run(ws: WorkspaceId, module: string, flow: string, step: string, input: Record<string, unknown>, press: { user: UserId; request: string }): Promise<{ ok: true; value: unknown } | Refusal>;
 };
 /** A module's declared secret, written through 3a's credential store; a stored value is never read back. */
 /** An empty `value` clears the secret. */
 export type SecretSavePort = {
   save(ws: WorkspaceId, module: string, secret: string, value: string): Promise<{ ok: true } | Refusal>;
-  /** An organisation's shared values over the owner's own, all or nothing; `unset` brings the owner's own back. */
-  share(ws: WorkspaceId, set: { module: string; secret: string; value: string }[], unset: { module: string; secret: string }[]): Promise<{ ok: true } | Refusal>;
 };
 export type ProviderSignin = {
   connect(ws: WorkspaceId, id: "chatgpt" | "claude"): Promise<z.infer<typeof ConnectStarted> | Refusal>;
@@ -171,7 +170,7 @@ export type ConnectionDeps = {
   store: Store;
   settings: Pick<Settings, "read" | "checkSecret" | "ownerSave">;
   /** 3a's sign-in for the module host's workspace; absent (no module host), a module connection refuses `not_wired`. */
-  signin?: Pick<Signin, "start" | "callback" | "check" | "disconnect" | "pairStatus" | "submit" | "cancel">;
+  signin?: Pick<Signin, "start" | "callback" | "check" | "device" | "disconnect" | "pairStatus" | "submit" | "cancel">;
   /** Code pairing for an attesting connection (the module host's). */
   pairing?: Pairing;
   connections: ConnectionsPort;
@@ -264,7 +263,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
           if (!j.decl?.added || !r) return [];
           return [{ ...tile(j, users), title: r.label || j.name, def: { label: r.label, kind: r.kind, url: r.url, auth: r.auth, tools: r.tools, guide: r.guide ?? null, reviewAll: r.reviewAll === true, testPath: r.testPath ?? null, revision: r.revision } }];
         }),
-        organisations: orgs.map((o) => ({ id: o.id, name: o.name, connections: [...new Set(o.clients.map((c) => c.module))] })),
+        organisations: orgs.map((o) => ({ id: o.id, name: o.name, domains: o.domains, connections: [...new Set(o.clients.map((c) => c.module))] })),
         organisation: {
           chosen: orgs.some((o) => o.id === picked) ? picked : null,
           // The one the owner's sign-in email is at (a subdomain counts), offered first.
@@ -354,6 +353,10 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
         const r = await d.signin.callback(u.pathname, u.searchParams, id);
         return "kind" in r ? r : { state: "connected" as const, account: r.account };
       }
+      // A dialog on one account reads that account's device attempt: still waiting, or ended (expired or denied). A plain Test reads the connection.
+      const attempt = ctx.input.account === undefined ? undefined : await d.signin.device(id, ctx.input.account);
+      if (attempt?.state === "ended") return { state: "ended" as const, problem: attempt.why ?? "the sign-in ended before it finished" };
+      if (attempt?.state === "pending") return { state: "pending" as const };
       // The check records what it found on the row; the answer is the row, so a never-connected one isn't a problem.
       await d.signin.check(id);
       const { rows } = await store.pool.query("select status, problem from core.connections where workspace_id = $1 and name = $2", [ctx.ws, id]);
@@ -446,11 +449,12 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     input: ConnectionSetupStep,
     output: ConnectionSetupDone,
     async handle(ctx) {
-      if (!(await owner(ctx))) return noOwner;
+      const user = ctx.user;
+      if (!user || !(await owner(ctx))) return noOwner;
       if (!d.setup) return notWired("setup");
       const module = ctx.params.module ?? "";
       if (!d.setup.flows(ctx.ws, module)) return refuse("unknown_module", `no module ${module} with a setup`);
-      const r = await d.setup.run(ctx.ws, module, ctx.input.flow, ctx.input.step, ctx.input.input);
+      const r = await d.setup.run(ctx.ws, module, ctx.input.flow, ctx.input.step, ctx.input.input, { user, request: ctx.input.request ?? randomUUID() });
       return "ok" in r ? { result: r.value } : r;
     },
   });
@@ -528,10 +532,8 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     },
   });
 
-  // Choosing an organisation makes its shared apps the sign-in clients, written all or nothing over the owner's own
-  // values (kept aside), and the previous organisation's values it doesn't replace give way to the owner's own again;
-  // the choice is recorded once the write landed. `null` returns to the owner's own apps. Only the catalogue's values
-  // reach the vault, never anything from the request but the id.
+  // Choosing an organisation is a save of the `organisation` setting: the settings service swaps the sign-in clients'
+  // secrets (the one switch every change runs). `null` returns to the owner's own apps.
   const organisation = route({
     method: "POST",
     path: "/api/connections/organisation",
@@ -545,15 +547,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const org = id === null ? undefined : orgs.find((o) => o.id === id);
       if (id !== null && !org) return refuse("not_found", `no organisation ${id}`);
       const [cur] = await d.settings.read(ctx.ws, [ORGANISATION]);
-      const prev = orgs.find((o) => o.id === cur?.value && o.id !== id);
-      const replaced = (c: Organisation["clients"][number]) => (org?.clients ?? []).some((n) => n.module === c.module && n.secret === c.secret);
       const set = org?.clients ?? [];
-      const unset = (prev?.clients ?? []).filter((c) => !replaced(c)).map((c) => ({ module: c.module, secret: c.secret }));
-      if (set.length || unset.length) {
-        if (!d.secrets) return notWired("secret storage");
-        const r = await d.secrets.share(ctx.ws, set, unset);
-        if ("kind" in r) return r;
-      }
       const saved = await d.settings.ownerSave(ctx.ws, ctx.user, [{ subject: ORGANISATION, value: id ?? "", base: cur?.rev ?? 0 }], "board");
       if ("kind" in saved) return saved;
       return { ok: true, results: set.map((c) => ({ module: c.module, secret: c.secret, ok: true })) };

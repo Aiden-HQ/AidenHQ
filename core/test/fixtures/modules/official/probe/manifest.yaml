@@ -11,6 +11,7 @@ http:
     - { host: vendor.test, path: /graphql, graphql: [viewer] }
 secrets:
   hook_key: { header: x-hook-key, hosts: [hooks.test] }
+  app_keys: { header: authorization, prefix: "Bearer ", hosts: [vendor.test], shape: { fields: [{ name: app_token }, { name: bot_token }] } }
 worker: { entry: src/main.ts }
 calls:
   as: probe-bot

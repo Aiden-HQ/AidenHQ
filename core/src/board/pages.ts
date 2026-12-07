@@ -84,7 +84,8 @@ function mapKeys(keysFrom: string, settingValue: unknown): string[] {
   let v = settingValue;
   for (const k of path.split(".").slice(1)) v = isMap(v) && Object.hasOwn(v, k) ? v[k] : undefined;
   const keys = (Array.isArray(v) ? v : []).flatMap((e) => {
-    const k = isMap(e) ? e[field] : undefined;
+    // An entry is `{ <field>: key }` or the bare key, as the setting accepts either.
+    const k = typeof e === "string" ? e : isMap(e) ? e[field] : undefined;
     return typeof k === "string" && MAP_KEY.test(k) ? [k] : [];
   });
   return [...new Set(keys)];
@@ -168,12 +169,14 @@ export function pageRoutes(d: PagesDeps): AnyRoute[] {
       const { rows } = await d.store.pool.query("select access from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [ctx.ws, page.connection, name]);
       const access = z.enum(["read", "write", "destructive"]).safeParse(rows[0]?.access);
       if (!access.success) return refuse("not_declared", `${page.connection} serves no tool ${name}`);
-      if (access.data === "destructive") return refuse("destructive", `${name} is destructive: a page never calls it`);
       // A read runs through the module host's read path (argument checks, hooks, account binding, MCP transport).
       if (access.data === "read") return toolAnswer(await d.pages.read(page.connection, name, ctx.input.arguments));
       // The executor dispatches by connection, so a write must be the page module's own: never another module's tool.
-      if (!d.modules(ctx.ws).some((m) => m.name === page.module && m.writeTools.includes(`${page.connection}.${name}`))) return refuse("not_declared", `${name} isn't a write tool of ${page.module}`);
-      // A write is the owner's own action on the write record, keyed by the press, so a retry applies once and has a receipt.
+      const own = d.modules(ctx.ws).find((m) => m.name === page.module && m.writeTools.includes(`${page.connection}.${name}`));
+      if (!own) return refuse("not_declared", `${name} isn't a write tool of ${page.module}`);
+      // A frame's script can call a tool without a press: only an official module's own page code is trusted with a destructive one.
+      if (access.data === "destructive" && own.tier !== "official") return refuse("destructive", `${name} is destructive: only an official module's page calls it`);
+      // A write, a destructive one too, is the owner's own press: the owner's action on the write record (no review), keyed by the press, so a retry applies once and has a receipt.
       if (!ctx.input.request) return refuse("needs_request", "a page's write carries the request id of its press");
       if (!ctx.user) return refuse("not_owner", "only the owner's own session calls a page's write");
       const out = await d.writes.ownerWrite(ctx.ws, { connection: page.connection, tool: name, args: ctx.input.arguments, user: ctx.user, key: `page:${page.id}:${name}:${ctx.input.request}` });

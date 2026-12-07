@@ -47,7 +47,7 @@ truth for each unit of work (spec 4.4). Phase 6 builds the launcher, the compute
   - `status` proves delivery only by the branch standing at the pushed head. Anything else is `unknown`, and nothing
     is sent again.
 - **Kept modes.** These land on the same record (PR 3): parked workspaces, mid-turn steering, the claude box holding
-  the plan login (never mounted into a session), check runs with signed receipts, and prebuilt repo images.
+  the plan login (mounted only into a session on the plan: "Plan providers" below), check runs with signed receipts, and prebuilt repo images.
 - **The default harness is chosen by measurement.** `core/evals/coding` runs recorded Engineer tasks on a clean checkout of
   each task's base through the real kernel, gateway and image, with Codex and Claude Code on DeepSeek Flash at high
   effort, and grades each result against the merged change (three Luna votes). The rule was fixed before the test run:
@@ -62,8 +62,13 @@ truth for each unit of work (spec 4.4). Phase 6 builds the launcher, the compute
     every item's base and a `done` status for each pass applies the rule. Both adapters stay.
   - Not measured yet: today's recorded jobs as an arm and the "matches today" cost gate, the frozen-kernel dependency,
     and the restart trials. Phase 6 does not close on this result alone.
-- **Plan providers.** Each session records the provider it runs on, and the model route picks its upstream by it. Only
-  OpenRouter's arm exists until spike S8 measures a plan provider's harness.
+- **Plan providers.** Each session records the provider it runs on. OpenRouter's sessions call the box gateway with only
+  their sandbox token. When the owner chooses Claude as the model provider, sessions run Claude Code on the owner's plan as
+  legacy engine-claude did (owner, 2026-12-07): the box mounts the claude box's login folder read-write and the unmodified
+  CLI calls Anthropic itself. Anthropic's terms forbid other code intermediating a Claude.ai session token but allow the
+  unmodified binary signed in with the user's own subscription, so AidenHQ never reads, relays or refreshes the login
+  ([R:core.box-no-credentials]'s second exception). A task holding code from outside the repository runs on OpenRouter
+  instead. Its cost is Claude Code's own estimate, held to the session's budget.
 
 ## Consequences
 

@@ -23,12 +23,11 @@ export async function queueNext(kernel: { call(method: string, path: string): Pr
   // A veto is final for this head; a head that moved meanwhile is the next round's.
   if (r.state === "rejected") return { act: "hold", why: `the enqueue at \`${pr.head.slice(0, 12)}\` was rejected (${String(r.reason ?? "no reason given").slice(0, 200)})` };
   if (/^ship-head-moved/.test(text)) return { act: "nothing" };
-  // `ship-enqueue-pending`: GitHub accepted the async merge request and its result isn't terminal yet. It is asked again at the same head and reads the request already made (by its kept id), so a terminal `failed` or `enqueued` is never lost and no second request is made. `groupFailing` names the latest merge_group run, which may belong to an earlier head: never read a removal from it.
-  const pending = /^ship-enqueue-pending/.test(text);
   // Not queued (a refusal, an unanswered call read back as not queued): a new attempt at the same head. Ended by a pause or stop: queued again once worked again. Any other end holds: never queued again at this head.
   // `ship-tier-pending` isn't a refusal: asked again as a wait, not a repair. Nor is a stale record the kernel couldn't file again (the
   // caller follows the one it did file): queued again against the PR as read now.
-  const later = pending || r.state === "stale" || /^ship-generation|ship-tier-pending/.test(text);
+  // `ship-enqueue-pending` is what the async-merge path wrote: a record persisted across the upgrade is still a wait, asked again.
+  const later = r.state === "stale" || /^ship-generation|ship-tier-pending|^ship-enqueue-pending/.test(text);
   if (r.state !== "done") return later ? { act: "enqueue", attempt: q.attempt + 1, retried: q.retried, pending: true } : { act: "hold", why: `the enqueue at \`${pr.head.slice(0, 12)}\` ended ${String(r.state)}${text ? ` (${text.slice(0, 300)})` : ""}; its outcome is on record ${q.record}`, ...(/^GitHub refused to queue/.test(text) ? { refused: text.replace(/^GitHub refused to queue \S+: /, "").slice(0, 300) } : {}) };
   const onBase = new Set(f.onBase ?? []);
   const own = (f.groupFailing ?? []).filter((n) => !onBase.has(n));

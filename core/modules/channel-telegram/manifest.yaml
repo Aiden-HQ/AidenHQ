@@ -18,8 +18,10 @@ connections:
       base: https://api.telegram.org
       auth:
         path_token: telegram_notify_bot_token
-        # What the module's own code reads with the bot token; every other Bot API call is a planned write.
-        reads: [getUpdates]
+        # What the module's own code reads with the bot token (the updates, and where a file the owner sent is); every
+        # other Bot API call is a planned write. `files`: it also downloads those files.
+        reads: [getUpdates, getFile]
+        files: true
     # The Bot API's documented refusals that change nothing; a 401 or 403 (a revoked token, the bot blocked) is failed
     # already, so the notice queue tries the next channel.
     no_effect:
@@ -75,6 +77,9 @@ connections:
 # hands them to an agent's chat (src/chat.ts). Pairing codes are redeemed in the same mapping.
 sources:
   telegram_bot: { connection: telegram_bot }
+# A voice note the owner records is turned into text on this server by the Voice notes module, when it is on.
+calls:
+  voice: [transcribe]
 subscribes:
   telegram_bot:
     handler: owner_chat

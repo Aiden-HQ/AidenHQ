@@ -2,11 +2,15 @@ import { defineModule, z, type HostApi, type ModuleDef } from "@aidenhq/core-sdk
 import { client, GITHUB, Refused, type Api } from "./client.ts";
 import { codehostReads, codehostWrites, proveWrite, publishFacts, recordDelivered } from "./codehost.ts";
 import { maintainerReads, maintainerWrites, securityPrRepos, validateRepos } from "./maintainer.ts";
+import { noteAnswer } from "./needs.ts";
+import { rates as shared, type Rates } from "./rate.ts";
 import { linkReads, productReads, productWrites } from "./product.ts";
 import { reads as coreReads } from "./reads.ts";
+import { proveRepair, repairReads, repairWrites } from "./repair.ts";
 import { statusWrites } from "./status.ts";
 import type { Ctx, Read, Write } from "./tool.ts";
 import { sourceOp } from "./source-op.ts";
+import { upkeepReads, upkeepWrites } from "./upkeep.ts";
 import { writes as coreWrites } from "./writes.ts";
 
 // The github module's code: every tool of the `github` connection. A read runs here with the connection's credential; a
@@ -16,10 +20,11 @@ import { writes as coreWrites } from "./writes.ts";
 export const CONNECTION = "github";
 const LINK = "github_report_link";
 
-export function github(api: Api): ModuleDef {
-  const reads: Record<string, Read> = { ...coreReads, ...productReads, ...maintainerReads, ...codehostReads };
-  const writes: Record<string, Write> = { ...coreWrites, ...productWrites, ...maintainerWrites, ...statusWrites, ...codehostWrites };
-  const ctxOf = (ctx: HostApi): Ctx => ({ gh: client(ctx, api), ctx });
+// `rates`: the worker's one record of GitHub's budgets, shared with the source (a test passes its own).
+export function github(api: Api, rates: Rates = shared): ModuleDef {
+  const reads: Record<string, Read> = { ...coreReads, ...productReads, ...maintainerReads, ...codehostReads, ...upkeepReads, ...repairReads };
+  const writes: Record<string, Write> = { ...coreWrites, ...productWrites, ...maintainerWrites, ...statusWrites, ...codehostWrites, ...upkeepWrites, ...repairWrites };
+  const ctxOf = (ctx: HostApi): Ctx => ({ gh: client(ctx, api, rates), ctx });
   // A refusal is the agent's to read; GitHub's own errors pass through with their status in the words.
   const words = async <T>(f: () => Promise<T>): Promise<T> => {
     try {
@@ -56,12 +61,19 @@ export function github(api: Api): ModuleDef {
       status: async (input, ctx) => {
         const c = z.object({ connection: z.string(), tool: z.string(), args: z.unknown() }).safeParse(input);
         if (!c.success || c.data.connection !== CONNECTION) return { state: "unknown" };
-        return proveWrite(c.data.tool, c.data.args, ctxOf(ctx));
+        return c.data.tool === "pr_apply_repair" ? proveRepair(c.data.args, ctxOf(ctx)) : proveWrite(c.data.tool, c.data.args, ctxOf(ctx));
       },
       // A write GitHub confirmed: a PR it opened is recorded with its number.
       delivered: async (input, ctx) => {
         const c = z.object({ connection: z.string(), tool: z.string(), args: z.unknown(), result: z.unknown(), task: z.string().nullable() }).safeParse(input);
         if (c.success && c.data.connection === CONNECTION) await recordDelivered(c.data.tool, c.data.args, c.data.result, c.data.task, ctx);
+        return {};
+      },
+      // GitHub's answer to a write sent with the sign-in: an organization's single sign-on or app restriction is a need the
+      // owner is told, and a success clears it.
+      answered: async (input, ctx) => {
+        const c = z.object({ connection: z.string(), status: z.number(), headers: z.record(z.string(), z.string()), body: z.string(), path: z.string() }).safeParse(input);
+        if (c.success && c.data.connection === CONNECTION) await noteAnswer(ctx, c.data.path, c.data);
         return {};
       },
       args: async (input, ctx) => {

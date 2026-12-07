@@ -22,10 +22,10 @@ RUN bun install --frozen-lockfile --ignore-scripts --production
 FROM base
 # apt-source: debian trixie
 # bubblewrap is the sandbox of every module worker (`official` included); util-linux's prlimit (already in the base) sets its limits.
-# git is the module host's fetch of marketplaces and pinned modules (the Library): the kernel runs it, never a module.
-RUN apt-get update && apt-get install -y --no-install-recommends bubblewrap=0.12.0-1~deb13u1 git=1:2.47.3-0+deb13u1 \
+# git is the module host's fetch of marketplaces and pinned modules (the Library): the kernel runs it, never a module. poppler-utils' pdftotext gives `task_file_read` a PDF's text.
+RUN apt-get update && apt-get install -y --no-install-recommends bubblewrap=0.12.0-1~deb13u1 git=1:2.47.3-0+deb13u1 poppler-utils=25.03.0-5+deb13u4 \
  && rm -rf /var/lib/apt/lists/* \
- && bwrap --version | grep -q 0.12.0 && git --version | grep -q 2.47.3 && test -x /usr/bin/prlimit
+ && bwrap --version | grep -q 0.12.0 && git --version | grep -q 2.47.3 && test -x /usr/bin/prlimit && test -x /usr/bin/pdftotext
 WORKDIR /opt/aidenhq/core
 # The launcher runs `docker` against the mounted socket: the client only, pinned by digest (Docker 29.10).
 COPY --from=docker:29-cli@sha256:4e60c31615e83523afbb59773b25d055c0da9edcd5f80a4c6a6eebad49de1a25 /usr/local/bin/docker /usr/local/bin/docker
@@ -45,6 +45,9 @@ COPY --from=web /src/core/web/dist web/dist
 RUN printf '#!/bin/sh\nexec /usr/local/bin/bun /opt/aidenhq/core/bin/aidenhq.ts "$@"\n' > /usr/local/bin/aidenhq && chmod 755 /usr/local/bin/aidenhq \
  && mkdir -p /var/lib/aidenhq /run/aidenhq && chown 10001:10001 /var/lib/aidenhq /run/aidenhq
 ARG REVISION=unknown
+# The legacy product sha a cutover candidate imports (release-core's `legacy_sha`; core/src/cutover/map.ts LEGACY_RELEASE).
+ARG LEGACY_SHA=
+ENV AIDENHQ_LEGACY_SHA=$LEGACY_SHA
 LABEL org.opencontainers.image.source=https://github.com/Aiden-HQ/AidenHQ org.opencontainers.image.revision=$REVISION
 ENV NODE_ENV=production
 USER 10001:10001

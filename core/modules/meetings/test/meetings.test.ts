@@ -3,7 +3,7 @@
 // `meeting_published` event per note revision, and the owner's actions filed once each. Synthetic documents only.
 import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
-import { AgentId } from "../../../src/kinds/index.ts";
+import { AgentId, type TaskId } from "../../../src/kinds/index.ts";
 import type { ToolResult } from "../../../src/writes/index.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { until } from "../../../test/until.ts";
@@ -45,13 +45,16 @@ const noraId = async (x: HostWorld) => AgentId.parse((await x.q("select id from 
 async function attempt(x: HostWorld, calls: { tool: string; args: unknown; connection?: string }[]): Promise<ToolResult[]> {
   const agent = await noraId(x);
   let out: ToolResult[] | undefined;
+  // Only this task's attempt makes the calls: a task the module's own routine filed meanwhile reaches the same agent and body.
+  const mine = Promise.withResolvers<TaskId>();
   x.bodies.set(agent, async (a) => {
+    if (a.task !== (await mine.promise)) return {};
     const got: ToolResult[] = [];
     for (const c of calls) got.push(await a.tool(`${c.tool}#${step++}`, { connection: c.connection ?? "meetings", tool: c.tool, args: c.args }));
     out = got;
     return {};
   });
-  await x.task(agent);
+  mine.resolve(await x.task(agent));
   return until("Nora's calls to answer", async () => out, 30_000);
 }
 async function run(x: HostWorld, calls: { tool: string; args: unknown; connection?: string }[]): Promise<Dict[]> {
@@ -358,4 +361,26 @@ test("a draft kept for a revision by a legacy import is advertised by source_rea
   expect(pub).toMatchObject({ meeting_id: "evt-1", state: "published" });
   expect((await store(h, "select extraction->>'summary' as summary from mod_meetings.meetings where id = 'evt-1'"))[0]).toEqual({ summary: "The draft the old module kept." });
   expect((await store(h, "select draft from mod_meetings.sources where id = '" + id + "'"))[0]).toEqual({ draft: null });
+}, 60_000);
+
+test("a publish over a note the owner edited by hand keeps its text and still stores the new extraction and its actions", async () => {
+  h = await meetingsWorld();
+  const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  const id = String(reg?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } },
+  ]);
+  await h.db.owner.tx((t) => t.query("update mod_meetings.meetings set note = 'My own words.', note_hash = 'edited', note_edited = true where id = 'evt-1'"));
+  const [pub] = await run(h, [{ tool: "meeting_publish", args: { source_id: id, extraction: { ...EXTRACTION, summary: "A fuller summary." } } }]);
+  expect(pub).toMatchObject({ meeting_id: "evt-1", state: "kept_user_edits" });
+  expect((await store(h, "select note, note_hash, extraction->>'summary' as summary, (select count(*)::int from mod_meetings.publications p where p.meeting_id = 'evt-1') as pubs from mod_meetings.meetings where id = 'evt-1'"))[0]).toEqual({ note: "My own words.", note_hash: "edited", summary: "A fuller summary.", pubs: 2 });
+  // A correction fixes the stored fields and leaves the owner's note alone; an emptied note is theirs too.
+  await h.db.owner.tx((t) => t.query("update mod_meetings.meetings set note = '' where id = 'evt-1'"));
+  const [fixed] = await run(h, [{ tool: "meeting_note_correct", args: { meeting_id: "evt-1", find: "fuller", replace: "longer" } }]);
+  expect(fixed).toMatchObject({ meeting_id: "evt-1", replaced: 1 });
+  expect((await store(h, "select note, extraction->>'summary' as summary from mod_meetings.meetings where id = 'evt-1'"))[0]).toEqual({ note: "", summary: "A longer summary." });
+  const [again] = await run(h, [{ tool: "meeting_publish", args: { source_id: id, extraction: { ...EXTRACTION, summary: "A longer summary." } } }]);
+  expect(again).toMatchObject({ state: "kept_user_edits" });
+  expect((await store(h, "select count(*)::int as n from mod_meetings.publications where meeting_id = 'evt-1'"))[0]).toEqual({ n: 3 });
 }, 60_000);

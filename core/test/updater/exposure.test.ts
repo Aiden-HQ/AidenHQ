@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyExposure, chooseDefault, exposureStore, Paths, publicIPv4Problem, recoverExposure, renderCaddy, renderCloudflared, switchExposure, type Exec, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
+import { renderFrontCaddy, applyExposure, applyRoutes, checked, tunnelHosts, chooseDefault, exposureStore, Paths, publicIPv4Problem, recoverExposure, renderCaddy, renderCloudflared, switchExposure, type Exec, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
 
 const modes: Record<string, Exposure> = {
   local: { mode: "local", lan: false },
@@ -25,6 +25,17 @@ test("every mode forwards every site to the one kernel listener, and keeps the t
     // The Host header is never rewritten, so the kernel dispatches the board, the sign-in names and the apps by it.
     expect(text).not.toMatch(/header_up Host|\bhost_header\b/i);
   }
+});
+
+test("the front door's Caddy binds only its tailnet address and reaches only the gate, with the outside hygiene", () => {
+  const text = renderFrontCaddy({ address: "100.83.83.30", port: 8445 });
+  expect(sites(text)).toEqual(["http://:8445"]);
+  expect(text).toContain("\tbind 100.83.83.30\n\treverse_proxy 127.0.0.1:3130 {");
+  expect(text.match(/reverse_proxy /g)?.length).toBe(5);
+  expect(text).toContain("header_up -X-Aidenhq-Gate");
+  expect(text).toContain("header_up -X-Aidenhq-Probe");
+  expect(text).toContain("auto_https off");
+  expect(() => renderFrontCaddy({ address: "203.0.113.7", port: 8445 })).toThrow("tailnet");
 });
 
 test("every site drops a visitor's gate-secret header", () => {
@@ -68,6 +79,33 @@ test("cloudflared sends every public name to Caddy", () => {
   expect(text).toContain('hostname: "*.example.test"');
   expect(text.trimEnd().endsWith("service: http_status:404")).toBe(true);
   expect(() => renderCloudflared("example.test", "not-an-id")).toThrow();
+});
+
+test("cloudflared routes every app and My apps hostname, whatever its zone, before the wildcard", () => {
+  const id = "123e4567-e89b-12d3-a456-426614174000";
+  const text = renderCloudflared("example.test", id, ["roadmap.other.test", "apps.other.test", "a.b.example.test", "x.example.test", "apps.example.test", "roadmap.other.test"]);
+  const at = (h: string) => text.indexOf(`hostname: ${h}\n`);
+  // Exact rules for the other zones' names and the deeper name the one-label wildcard doesn't cover; none repeated, none for covered ones.
+  for (const h of ["roadmap.other.test", "apps.other.test", "a.b.example.test"]) expect(at(h)).toBeGreaterThan(at("door.example.test"));
+  for (const h of ["roadmap.other.test", "apps.other.test", "a.b.example.test"]) expect(at(h)).toBeLessThan(text.indexOf('hostname: "*.example.test"'));
+  expect(text.match(/hostname: roadmap\.other\.test/g)).toHaveLength(1);
+  expect(text).not.toContain("hostname: x.example.test");
+  expect(text.match(/hostname: apps\.example\.test/g)).toHaveLength(1);
+  expect(tunnelHosts("example.test", ["x.example.test", "z.other.test"])).toEqual(["z.other.test"]);
+  for (const bad of ["Bad.Test", "a b.test", "a.test\n  - hostname: evil.test", "*.other.test"]) expect(() => renderCloudflared("example.test", id, [bad])).toThrow();
+  expect(() => checked({ mode: "cloudflare", domain: "example.test", hosts: ["a b"] })).toThrow();
+});
+
+test("only the routes changed: cloudflared's config is rewritten and cloudflared alone is recreated", async () => {
+  const w = world({ vault: { "cloudflared_credentials.json": JSON.stringify({ TunnelID: "123e4567-e89b-12d3-a456-426614174000", TunnelSecret: "s" }) } });
+  await applyExposure(w.ops, modes.cloudflare!);
+  w.calls.length = 0;
+  await applyRoutes(w.ops, { mode: "cloudflare", domain: "example.test", hosts: ["roadmap.other.test"] });
+  expect(readFileSync(join(w.opt, "cloudflared", "config.yml"), "utf8")).toContain("hostname: roadmap.other.test");
+  expect(w.calls).toEqual(["docker compose up -d --force-recreate cloudflared"]);
+  // Another mode has no tunnel to change.
+  await applyRoutes(w.ops, modes.local!);
+  expect(w.calls).toHaveLength(1);
 });
 
 test("chooseDefault picks tailscale on a tailnet, else public with a public IPv4, else local", () => {

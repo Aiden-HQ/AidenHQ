@@ -37,9 +37,10 @@ const verbatimSkill = (f: string) => {
   }
 };
 // A box program ported from the legacy tree (the code-review recipe, the reviewer eval's pass rule and case padding, the ui-review
-// engine) keeps its legacy lint level until phase 9 deletes the legacy copy; the code-review and eval files' only edits are the
-// optional-property types core's tsconfig needs, and the engine's are its job tools moving onto the design module's box ops.
-const legacyBox = (f: string) => /^core\/modules\/code-review\/recipe\//.test(f) || /^core\/modules\/ai-reviewer\/recipe\/(case-pad|pass-rule)\.ts$/.test(f) || f.startsWith("core/image/ui-review/");
+// engine) keeps its legacy lint level until phase 9 deletes the legacy copy (the app starter is the same kit as the legacy one, under
+// its own lint config); the code-review and eval files' only edits are the optional-property types core's tsconfig needs, and the
+// engine's are its job tools moving onto the design module's box ops.
+const legacyBox = (f: string) => /^core\/modules\/(code-review\/recipe|apps-platform\/starter)\//.test(f) || /^core\/modules\/ai-reviewer\/recipe\/(case-pad|pass-rule)\.ts$/.test(f) || f.startsWith("core/image/ui-review/");
 const judged = (f: string) => source(f) && !/(\.test\.tsx?$|(^|\/)(test|fixtures)\/)/.test(f) && !verbatimSkill(f) && !legacyBox(f);
 
 // Fixed prefixes and no external diff or colour: the user's git config must not change the format parsed below.
@@ -119,7 +120,7 @@ check("new code adds no any, unmarked as, ts directive or lint suppression", () 
     const found: string[] = [];
     if (copies.size) {
       const run = spawnSync(join(cwd, "node_modules/.bin/oxlint"), ["--disable-nested-config", "-c", join(cwd, "lint/new-code.oxlintrc.json"), "-f", "json", ...copies.keys()], { cwd, encoding: "utf8", maxBuffer: 1 << 28 });
-      if (!run.stdout) throw new Error(`oxlint did not run (${run.stderr.trim() || run.error?.message}): run bun install at the repo root`);
+      if (!run.stdout) throw new Error(`oxlint did not run (${run.stderr?.trim() || run.error?.message}): run bun install at the repo root`);
       for (const d of JSON.parse(run.stdout).diagnostics) {
         const f = copies.get(d.filename.startsWith("/") ? d.filename : join(cwd, d.filename));
         if (!f) continue;

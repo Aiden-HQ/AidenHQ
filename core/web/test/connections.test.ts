@@ -36,7 +36,7 @@ const tile = (name: string, view: object, more: object = {}) => ({
 const github = tile("github", { state: "needs_reconnect", label: "Needs reconnecting", why: "The sign-in stopped working.", action: { kind: "reconnect", label: "Reconnect" } }, { lastOkAt: "2026-12-01T00:00:00Z" });
 const notion = tile("notion", { state: "connected", label: "Connected" }, { account: "alex@acme.test" });
 const linear = tile("linear", { state: "not_connected", label: "Not connected", action: { kind: "connect", label: "Connect" } });
-const list = { tiles: [github, notion, linear], added: [], organisations: [], model: { active: "openrouter", providers: [] } };
+const list = { tiles: [github, notion, linear], added: [], organisations: [], organisation: { chosen: null, suggested: null }, model: { active: "openrouter", providers: [] } };
 const reply = (status: number, body: unknown) => ({ ok: status < 400, status, text: async () => JSON.stringify(body) });
 
 let root: Root | undefined;
@@ -143,23 +143,31 @@ describe("Connections door", () => {
   });
 });
 
-describe("Screens waiting on Board API PR F", () => {
-  it("the Add connection form and an added connection's detail show the notice and call no route", async () => {
-    const mine = tile("mytool", { state: "connected", label: "Connected" }, { module: "" });
-    const add = await mount(createElement(ConnectionsView, { add: true, onSignIn: () => {} }), { "GET /api/connections": () => list });
-    expect(add.el.textContent).toContain("Add connection");
-    expect(add.el.textContent).toContain("Coming with the next update");
-    expect(button(add.el, "Save")).toBeUndefined();
-    expect(add.calls.every((c) => c.path === "/api/connections")).toBe(true);
-    act(() => root?.unmount());
-    document.body.innerHTML = "";
-    const door = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), { "GET /api/connections": () => ({ ...list, added: [mine], organisations: [{ id: "acme", name: "Acme" }] }) });
-    expect(door.el.textContent).toContain("Signing in with your organisation's apps");
-    await act(async () => button(door.el, "Mytool").click());
+describe("The Connections door", () => {
+  const acme = { id: "acme", name: "Acme", domains: ["acme.test"], connections: ["glean"] };
+  it("links to Add connection and keeps the organisation line", async () => {
+    const door = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), { "GET /api/connections": () => ({ ...list, organisations: [acme], organisation: { chosen: "acme", suggested: "acme" } }) });
+    expect(door.el.querySelector<HTMLAnchorElement>('a[href="#/connections/add"]')?.textContent).toBe("Add connection");
+    expect(door.el.textContent).toContain("Signing in with Acme's apps");
+  });
+  it("saves the picked organisation as the organisation setting, and None gives your own apps back", async () => {
+    let chosen: string | null = null;
+    const door = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), {
+      "GET /api/connections": () => ({ ...list, organisations: [acme], organisation: { chosen, suggested: "acme" } }),
+      "POST /api/connections/organisation": (b) => ((chosen = (b as { id: string | null }).id), { ok: true, results: [{ module: "glean", secret: "glean_client_id", ok: true }] }),
+    });
+    await act(async () => button(door.el, "Choose organisation").click());
+    // The one matching the owner's email is picked already.
+    await act(async () => button(document.body, "Use Acme").click());
     await settle();
-    expect(document.body.textContent).toContain("Review every call");
-    expect(document.body.textContent).toContain("Coming with the next update");
-    expect(door.calls.every((c) => c.method === "GET")).toBe(true);
+    expect(door.calls.filter((c) => c.method === "POST").map((c) => [c.path, c.body])).toEqual([["/api/connections/organisation", { id: "acme" }]]);
+    expect(door.el.textContent).toContain("Signing in with Acme's apps");
+    await act(async () => button(door.el, "Change organisation").click());
+    await act(async () => button(document.body, "Change").click());
+    await act(async () => (document.body.querySelector<HTMLInputElement>('input[type="radio"][name="organisation"]:not(:checked)'))!.click());
+    await act(async () => button(document.body, "Use my own apps").click());
+    await settle();
+    expect(door.calls.filter((c) => c.method === "POST").at(-1)?.body).toEqual({ id: null });
   });
 });
 

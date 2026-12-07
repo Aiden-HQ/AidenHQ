@@ -10,7 +10,8 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   owner_email: {
     title: "Board sign-in email",
     doc: "The owner's board account (the only one setup creates, ops/setup.sh).",
-    writers: ["owner"],
+    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
+    authority: true,
     required: true,
   },
   timezone: {
@@ -130,6 +131,20 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     when: { app_login: "header-jwt" },
     writers: ["owner"],
   },
+  my_apps: {
+    title: "My apps",
+    doc: "The shared host that lists the apps a signed-in person can open, as { host, aud? } (host: a lowercase DNS name, such as aidenhq-apps.app.example.com; aud: its audience under Cloudflare Access or the front door, needed with app_login access or header-jwt). Signing in is the same as on an app's host. Unset: no My apps page.",
+    type: "object",
+    writers: ["owner"],
+    apply: "host",
+  },
+  app_front: {
+    title: "Front door address",
+    doc: "app_login header-jwt: where the front door reaches the apps gate, as <tailnet IPv4>:<port> (such as 100.64.0.1:8445). The server listens there, on its tailnet address only, in every exposure mode; the front door sends each shared host's name and its signed identity header (app_identity). Unset: no front door listener.",
+    pattern: "^100\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}:\\d{4,5}$",
+    writers: ["owner"],
+    apply: "host",
+  },
   computers_max: {
     title: "Computers for agent jobs",
     doc: "How many computers agent jobs run at once, 1 to 64: the kernel's job admission reads it (config/computers.json max). Unset: the host's RAM in GB divided by 1.5, within 4 to 64 (8 GB: 5, 16 GB: 10, 32 GB: 21, 64 GB: 42), worked out when the config is compiled.",
@@ -154,7 +169,8 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     doc: "Release installs only (instance.yaml release: from the official distro repo): on, a newer release is verified and installed at night (02:00-05:00, settings.timezone), and rolled back if its health check fails; off, the owner is only told and installs it with Update now (Settings > Instance). An instance that pins product by hand never updates itself. docs/design/release-updates.md.",
     default: "on",
     values: ["on", "off"],
-    writers: ["owner"],
+    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
+    authority: true,
     apply: "host",
   },
   spend_day_usd: {
@@ -196,29 +212,32 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     title: "Dead-man check URL",
     doc: "A https:// address the host pings while healthy, so an outside monitor can alert when it stops.",
     type: "url",
-    writers: ["owner"],
+    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
+    authority: true,
     apply: "host",
   },
   organisation: {
     title: "Organisation",
     doc: "The organisation whose shared sign-in apps the connections use (an organisation id from the marketplace); empty = your own apps.",
     default: "",
-    writers: ["owner"],
+    // The AI reviewer reads an agent's change; every change swaps the sign-in clients' secrets (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
+    authority: true,
   },
   model_provider: {
     title: "Model provider",
     doc: "Which provider runs the agents: openrouter, chatgpt or claude.",
     default: "openrouter",
     values: ["openrouter", "chatgpt", "claude"],
-    writers: ["owner"],
+    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
+    authority: true,
   },
   channels: {
     title: "Message channels",
     doc: "The channel modules a notice to the owner tries, in order: the first connected one that delivers it gets it, and the one the owner last wrote from goes first. Unconnected ones are skipped; a silent channel (one that never rings, like WhatsApp on the owner's own account) goes last for decisions and alerts.",
     default: ["slack", "channel-telegram", "channel-push", "whatsapp"],
     pattern: "^[a-z][a-z0-9-]{0,62}$",
-    // Where the owner hears decisions and alerts: a change could silence them, so it is the owner's.
-    writers: ["owner"],
+    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
+    authority: true,
   },
   notify_fyi: {
     title: "FYI messages",
@@ -226,12 +245,29 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     default: "send",
     values: ["send", "mute"],
   },
+  teams: {
+    title: "Agent teams",
+    doc: "Teams of agents: each `<name>: { template: <module>.<agent>, members: { <key>: { name, repos?, model?, reasoning_effort?, max_parallel?, handbook? } }, defaults?, routing?: { weights: { repo, continuity, load } } }`. Every member is an agent copied from the template; work given to the template goes to the member whose repos match, then the one that worked on the same parent or repo lately, then the least loaded.",
+    type: "object",
+    default: {},
+    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
+    authority: true,
+  },
+  push_decide: {
+    title: "Phone approvals",
+    doc: "What Approve and Reject on a phone notification may decide: all; standard (everything but changes to settings, modules and agents); none (the notification only opens the card). A paired device deciding any other way is held to it too.",
+    default: "all",
+    values: ["all", "standard", "none"],
+    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
+    authority: true,
+  },
   model_picks: {
     title: "Model picks",
     doc: "Per-provider model overrides: a map keyed by provider, each with optional default, checker, advisor and chat.",
     type: "object",
     default: {},
-    writers: ["owner"],
+    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
+    authority: true,
   },
 };
 

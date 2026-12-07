@@ -79,7 +79,13 @@
   // What the setting says about a repo and about the defaults, and the effective values a draft is laid over.
   const entryOf = (repo) => { const k = Object.keys(cfg.setting.repos ?? {}).find((x) => same(x, repo)); const e = k === undefined ? undefined : cfg.setting.repos[k]; return typeof e === "string" ? { preset: e } : (e ?? {}); };
   const defaultPreset = () => { const d = cfg.setting.defaults; return (typeof d === "string" ? d : d?.preset) ?? "cautious"; };
-  const effOf = (repo) => Object.entries(cfg.repos).find(([k]) => same(k, repo))?.[1] ?? cfg.presets[defaultPreset()];
+  // A repo with no entry of its own (and no preset of its own yet) gets the defaults' preset with the defaults' own fields over it, as the backend resolves it.
+  const inherited = (preset) => {
+    const d = cfg.setting.defaults, own = typeof d === "string" || !d ? {} : d, base = structuredClone(cfg.presets[preset]);
+    const { preset: _p, caps, by_tier, unwatched, generated, ...plain } = own;
+    return { ...base, ...Object.fromEntries(Object.entries(plain).filter(([, v]) => v !== undefined)), caps: { ...base.caps, ...caps }, ...(by_tier ? { by_tier: { ...base.by_tier, ...by_tier } } : {}), ...(unwatched ? { unwatched } : {}), ...(generated !== undefined ? { generated } : {}) };
+  };
+  const effOf = (repo) => Object.entries(cfg.repos).find(([k]) => same(k, repo))?.[1] ?? (draftOf(repo).preset ? cfg.presets[draftOf(repo).preset] : inherited(defaultPreset()));
   const presetOf = (repo) => entryOf(repo).preset ?? defaultPreset();
   const repos = () => [...Object.keys(cfg.repos), ...(cur && !Object.keys(cfg.repos).some((r) => same(r, cur.repo)) && cur.repo !== "defaults" ? [cur.repo] : [])];
   const inFleet = (repo) => cfg.fleet.some((f) => { const [a, b] = f.toLowerCase().split("/"), [r, n] = repo.toLowerCase().split("/"); return (a === "*" || a === r) && (b === "*" || b === n); });

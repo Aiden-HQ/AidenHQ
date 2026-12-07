@@ -14,6 +14,8 @@ type Env = Record<string, string | undefined>;
 export type SandboxOpts = {
   launcher: { url: string; key(): string; boxUrl: string };
   codeHost: CodeHost;
+  // The bare repos of org `local` (the local code host's), whose change requests a module declaring `local_repos` serves.
+  localRepos?: string;
   // The kernel's git cache lives here.
   dataDir: string;
   // The repos sessions may reach (the agents orgs, the product repo, the Maintainer's and Ship's listed repos, `local/*`;
@@ -29,13 +31,16 @@ export type SandboxOpts = {
   openrouterKey(): string | undefined;
   image(): string;
   skillDir?(ws: WorkspaceId, id: string): string | undefined;
-  harness?(agent: { models: unknown }): SessionHarness;
+  harness?(agent: { models: unknown }, plan: boolean): SessionHarness;
   // Phase 5's live `computers_max`; absent, the settings view's value, else the host's memory in GB / 1.5 within 4..64.
   computersMax?(ws: WorkspaceId): number;
   upstream?: string;
   backstopMs?: number;
   prebuildEveryMs?: number;
 };
+
+// The install's GitHub App as connections' account `app`: wired whether or not computers run, so writes go as it too.
+export const installApp = (vault: ReturnType<typeof fileVault>) => githubCodeHost((name) => vault.get(name)).app;
 
 export function computersOpts(env: Env, o: { vault: ReturnType<typeof fileVault>; models: Models; dataDir: string; agentsOrgs(): string[] }): SandboxOpts | undefined {
   const image = env.AIDENHQ_COMPUTER_IMAGE;
@@ -46,10 +51,13 @@ export function computersOpts(env: Env, o: { vault: ReturnType<typeof fileVault>
   return {
     launcher: { url, boxUrl, key: () => readFileSync(keyFile, "utf8").trim() },
     codeHost: codeHostFor({ local: localCodeHost(join(o.dataDir, "codehost-local")), github: githubCodeHost((name) => o.vault.get(name)) }),
+    localRepos: join(o.dataDir, "codehost-local"),
     dataDir: o.dataDir,
-    scope: { listed: (repo) => repo.startsWith("local/") || o.agentsOrgs().some((org) => repo.startsWith(`${org}/`)), agentsOrgs: o.agentsOrgs },
+    // Never the instance repo, wherever it lives (legacy `reach`): it changes only through apply.
+    scope: { listed: (repo) => repo.toLowerCase() !== env.AIDENHQ_INSTANCE_REPO?.toLowerCase() && (repo.startsWith("local/") || o.agentsOrgs().some((org) => repo.startsWith(`${org}/`))), agentsOrgs: o.agentsOrgs },
     price: (model) => {
-      const c = o.models.catalog();
+      // The box gateway serves OpenRouter sessions only (a plan session calls its vendor itself), whichever provider the agents use.
+      const c = o.models.catalog("openrouter");
       return c === "cold" ? "cold" : (c.models.find((m) => m.id === model) ?? "unlisted");
     },
     // The publish rules' facts (a pushed branch is judged against them). Until the core has settings for these, the release says them in its

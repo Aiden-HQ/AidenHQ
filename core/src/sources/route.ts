@@ -6,7 +6,7 @@ import type { Store, Tx } from "../store/index.ts";
 import { authorityFor, comment, createTask, type W, type WorkDeps } from "../work/index.ts";
 import { echoSigned, type ToolResult } from "../writes/index.ts";
 import { route, type OpenClaim, type Route, type Teammate } from "./decide.ts";
-import type { LoadedSource, SourceCalls } from "./pass.ts";
+import { reactFor, reactTarget, type LoadedSource, type SourceCalls } from "./pass.ts";
 
 // The router: one system subscription per workspace that reads the log in position order and, in one transaction per
 // batch, applies each event's route (claims, holds, dispositions), writes `core.event_routes` and advances its position.
@@ -20,9 +20,10 @@ export type RouterDeps = WorkDeps & {
   summonsOn(tx: Tx, ws: WorkspaceId): Promise<boolean>;
   // The workspace's agent signature template (an echo ends with it).
   signature(ws: WorkspaceId): string;
-  // A sign-in saved or removed on a connection (`connection.account`), or its link recorded (`connection.status`): its sources' accounts follow. Absent when no
-  // source runs.
-  accountsChanged?(tx: Tx, ws: WorkspaceId, connection: string, position: bigint): Promise<void>;
+  // A sign-in saved or removed on a connection (`connection.account`), or its link recorded (`connection.status`): its
+  // sources' accounts follow. `account` is the one a saved sign-in named (a `connection.account` body carries it), so only
+  // its scopes clear an authorization backoff. Absent when no source runs.
+  accountsChanged?(tx: Tx, ws: WorkspaceId, connection: string, position: bigint, account?: string): Promise<void>;
 };
 export type SettleDeps = RouterDeps & {
   calls: Pick<SourceCalls, "summonCheck">;
@@ -89,8 +90,9 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   }
   // An adapter link is a status change (the Board records it as the pairing finishes or ends), a saved sign-in an account event.
   if ((e.kind === "connection.account" || e.kind === "connection.status") && e.source === "connections" && e.actor.kind === "system") {
-    const c = z.object({ connection: z.string() }).safeParse(e.body);
-    if (c.success) await d.accountsChanged?.(tx, ws, c.data.connection, e.position);
+    const c = z.object({ connection: z.string(), account: z.string().optional(), signedIn: z.boolean().optional() }).safeParse(e.body);
+    // Only a saved sign-in (not a removal) names the account whose backoff it clears.
+    if (c.success) await d.accountsChanged?.(tx, ws, c.data.connection, e.position, c.data.signedIn === false ? undefined : c.data.account);
     return;
   }
   if (e.actor.kind !== "connector" || e.source === "core") return;
@@ -259,7 +261,8 @@ export function settleSummon(d: SettleDeps) {
       if (!sum) return settle(d, ctx, ws, id, { release: "no summon is declared for this connection" });
       // A source with no reaction to give (mail) has nothing to ask or to send: the claim is filed at once, under the same
       // identity and attestation the router already applied, once per claim (a replayed event never reaches the router twice).
-      const react = sum.react;
+      // The conversation key ends in the entry point the message came through, when it has one.
+      const react = sum.src.summon ? reactFor(sum.src.summon, c.conversation.split("|")[4]) : sum.react;
       if (react === undefined) return settle(d, ctx, ws, id, { file: true, reacted: false });
       let answer: "ok" | "excluded" | "timeout" | undefined;
       for (let k = 0; !answer; k++) {
@@ -271,17 +274,21 @@ export function settleSummon(d: SettleDeps) {
       if (answer === "excluded") return settle(d, ctx, ws, id, { release: "excluded" });
       if (answer === "timeout") return settle(d, ctx, ws, id, { release: "no answer" });
       // Claims of one message share the reaction's key: while another settle run is sending it, wait for its result.
-      let reacted: { ok: boolean; result: string | null; inFlight?: boolean } = { ok: false, result: null, inFlight: true };
+      let reacted: { ok: boolean; result: string | null; inFlight?: boolean; failed?: boolean } = { ok: false, result: null, inFlight: true };
       for (let k = 0; reacted.inFlight; k++) {
         reacted = await ctx.step(`react:${k}`, async () => {
-          const r = await d.systemWrite(ws, { connection: c.connection, tool: react, args: { account: c.account, conversation: c.conversation, message: c.message, emoji: "eyes" }, run: "summon", name: `summon-react:${c.connection}:${c.account}:${c.message}` });
+          const target = reactTarget(c.connection, react);
+          const r = await d.systemWrite(ws, { connection: target.connection, tool: target.tool, args: { account: c.account, conversation: c.conversation, message: c.message, emoji: "eyes" }, run: "summon", name: `summon-react:${c.connection}:${c.account}:${c.message}` });
           if (r.kind === "refused" && r.code === "in_flight" && c.opened_at.getTime() + REACT_WAIT_MS > d.now().getTime()) return { ok: false, result: null, inFlight: true };
-          return { ok: r.kind === "ok", result: r.kind === "ok" ? null : r.kind === "refused" ? `${r.code}: ${r.why}` : r.kind === "failed" ? r.error : "unknown" };
+          return { ok: r.kind === "ok", result: r.kind === "ok" ? null : r.kind === "refused" ? `${r.code}: ${r.why}` : r.kind === "failed" ? r.error : "unknown", ...(r.kind === "failed" ? { failed: true } : {}) };
         });
         if (reacted.inFlight) await ctx.sleepUntil(`react:${k}`, new Date(Date.now() + 1000));
       }
-      if (!reacted.ok) return settle(d, ctx, ws, id, { release: `the reaction was not delivered (${reacted.result ?? "unknown"})` });
-      return settle(d, ctx, ws, id, { file: true });
+      // The vendor definitively refusing the acknowledgement (a sign-in without the scope to react) is no reason to drop a
+      // summons it let the kernel read: it is filed, unreacted. A reaction that was never sent or whose outcome is unknown
+      // (not connected, a plan that failed, no answer) still sends the lines back to triage.
+      if (!reacted.ok && !reacted.failed) return settle(d, ctx, ws, id, { release: `the reaction was not delivered (${reacted.result ?? "unknown"})` });
+      return settle(d, ctx, ws, id, { file: true, reacted: reacted.ok });
     },
   });
 }

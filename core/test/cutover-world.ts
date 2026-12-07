@@ -11,7 +11,7 @@ import { syncModuleSubscriptions } from "../src/work/index.ts";
 import { world, type World } from "./fixture.ts";
 import { buildLegacyMini, paperclipSnapshot, type LegacyMini } from "./fixtures/legacy-mini/index.ts";
 import { emptyDb } from "./harness.ts";
-import { memVault } from "./sources-fixture.ts";
+import { credentialsPort, fullVault } from "./cutover-credentials.ts";
 
 // One seeded legacy install, imported through every stage into a held core: the clean state each verification test breaks
 // by one mutation. It holds an owner with a password and TOTP, one task with a comment, an open wake, three events with a
@@ -114,6 +114,8 @@ export async function importedWorld() {
   const legacyVault = mkdtempSync(join(tmpdir(), "legacy-vault-"));
   writeFileSync(join(legacyVault, "openrouter_key"), "sk-or-legacy\n");
   writeFileSync(join(legacyVault, "github_token"), "ghp-legacy\n");
+  mkdirSync(join(legacyVault, "modules", "github", "github-app"), { recursive: true });
+  writeFileSync(join(legacyVault, "modules", "github", "github-app", "app_id"), "12345\n");
   file(VAPID, JSON.stringify(VAPID_PAIR));
   file("data/applied-product", `${LEGACY_SHA}\n`);
   mini.insert(INTAKE, "pending", { id: "p1", conv: "slack:C1:1.0", refs: "[]", bytes: 1, low: 0, state: "offered", at: Date.now() });
@@ -137,8 +139,10 @@ export async function importedWorld() {
     }),
   };
   const src = { root: mini.root, pcSchema: "cutover_pc", warehouseUrl: legacy.url };
-  const vault = memVault();
+  const vault = fullVault();
   vault.put("auth_secret", LEGACY_SECRET);
+  // The module host's credentials entries over no module: the world's legacy vault holds no sign-in the new core reads.
+  const credentials = await credentialsPort({ store: w.core.store, ws: w.ws, vault, manifests: [] });
   const stage = (s: "pre" | "final" | "tail") =>
     importLegacy(w.core.store, w.db.owner, src, s, {
       now: () => new Date(),
@@ -151,6 +155,7 @@ export async function importedWorld() {
       connections: { [CONN]: { source: "test", account: ACCT } },
       runnerLogs: logs,
       vault,
+      credentials,
       ...(s === "tail" ? { legacyVault } : {}),
     });
   await stage("pre");
@@ -173,7 +178,7 @@ export async function importedWorld() {
     q: w.q,
     owner: w.db.owner,
     // What the import stages were given, for a test that runs one again (the cutover's control).
-    deps: { modules, logs, legacyVault, connections: { [CONN]: { source: "test", account: ACCT } } },
+    deps: { modules, logs, legacyVault, credentials, connections: { [CONN]: { source: "test", account: ACCT } } },
     async close() {
       mini.close();
       await w.close();

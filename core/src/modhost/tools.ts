@@ -3,6 +3,7 @@ import { z } from "zod";
 import { inputValidator, refuse, TOOL_RESULT_MAX, toolUnavailable, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolPorts, ToolResult } from "../writes/index.ts";
+import { appAccount, planNeed, type AppMint } from "./app-account.ts";
 import type { CredentialStore } from "./credentials.ts";
 import type { Credentials } from "./host-api.ts";
 import type { Mcp } from "./mcp.ts";
@@ -28,7 +29,9 @@ const DRIFT = "upstream changed: ";
 
 // `account`: the account the kernel fixed for this call (a source reads the account its invocation is bound to); never taken from a worker.
 // `uncapped`: a source's own read, which gets the whole answer (or a machine-readable size failure), never the agent-facing cap notice.
-type ToolCall = { connection: string; tool: string; args: unknown; account?: string; uncapped?: true };
+// `ownTimeout`: the read runs on its connection's own timeout, still cancelled when its parent call ends (a source run's
+// compute read: the listening call's lease deadline moves on renewal, and a snapshot of it would cut a long read short).
+type ToolCall = { connection: string; tool: string; args: unknown; account?: string; uncapped?: true; ownTimeout?: true };
 type Prepared = { args: unknown; account?: string };
 type ToolHost = {
   ports: ToolPorts;
@@ -42,7 +45,7 @@ type ToolHost = {
   refresh(o?: { live: boolean; module?: string; connection?: string }): Promise<void>;
   stop(): Promise<void>;
 };
-type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; creds: CredentialStore; timeoutOf(connection: string): number; adapterAccount?: (connection: string) => Promise<string | undefined>; adapterRead?: (connection: string, tool: string, args: unknown, timeoutMs?: number) => Promise<{ ok: true; result: unknown } | { ok: false; error: string }> };
+type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; creds: CredentialStore; app?: AppMint; timeoutOf(connection: string): number; adapterAccount?: (connection: string) => Promise<string | undefined>; adapterRead?: (connection: string, tool: string, args: unknown, timeoutMs?: number) => Promise<{ ok: true; result: unknown } | { ok: false; error: string }> };
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const sizeOf = (v: unknown) => Buffer.byteLength(typeof v === "string" ? v : JSON.stringify(v ?? null));
@@ -188,9 +191,12 @@ export function createToolHost(d: Deps): ToolHost {
     if (rows[0].status === "needs_connect") return refuse("not_connected", `${c.connection} is not connected: connect it in Settings → Connections`);
     let args = c.args;
     let account: string | undefined;
-    const selects = o.c.transport.kind !== "mcp" || isSelector(row.input_schema);
+    // A connection that sends a secret map's entries has its account pinned by the module's own hook from who is asking: an
+    // `account` argument names nothing there.
+    const mapped = o.c.transport.kind === "http" && typeof o.c.transport.auth === "object" && "secret_map" in o.c.transport.auth;
+    const selects = !mapped && (o.c.transport.kind !== "mcp" || isSelector(row.input_schema));
     if (o.c.accounts === "many" && selects && isMap(args) && args.account !== undefined && typeof args.account !== "string") return refuse("bad_args", "account: name the connected account as text");
-    if (o.c.accounts === "many" && (c.account !== undefined || (selects && isMap(args) && typeof args.account === "string"))) {
+    if (o.c.accounts === "many" && !mapped && (c.account !== undefined || (selects && isMap(args) && typeof args.account === "string"))) {
       const named = c.account ?? String(isMap(args) ? args.account : "");
       account = named;
       const credentialed = o.c.transport.kind === "mcp" || o.c.transport.kind === "http";
@@ -226,8 +232,16 @@ export function createToolHost(d: Deps): ToolHost {
         // The hook pins or refuses; an answer with neither keeps the arguments as they are.
         if (isMap(r.value) && typeof r.value.refuse === "string") return refuse("hook_refused", r.value.refuse);
         if (isMap(r.value) && "args" in r.value) args = r.value.args;
+        // It may also pin the account the write goes as, on a connection with several (an agent's own Slack app: the account is
+        // the agent's entry in the secret map, never one a caller names). It must be one the kernel holds a credential for.
+        if (isMap(r.value) && typeof r.value.account === "string" && o.c.accounts === "many") {
+          account = r.value.account;
+          if (!(await d.credentials.headers({ connection: c.connection, account }).catch(() => undefined))) return refuse("unknown_account", `${c.connection} has no account ${account}`);
+        }
       } else if (r.error !== "no_handler") return refuse("hook_failed", `${c.connection}'s hook:args: ${r.why}`);
     }
+    // Its account is the hook's to name: with none, nothing is sent (an entry that happens to be called `default` is not the default).
+    if (mapped && account === undefined) return refuse("no_account", `${c.connection}'s account is named by its module from who is asking, and it named none`);
     return { args, ...(account ? { account } : {}) };
   };
 
@@ -334,7 +348,7 @@ export function createToolHost(d: Deps): ToolHost {
   // An http connection's write, after phase 1 has signed it: the worker's `plan:` turns the signed logical args into
   // requests, and the kernel checks them against the signed args and the tool's declared `verify` before they are
   // stored, so what is reviewed, hashed and sent is what was signed. Other transports send the signed args themselves.
-  const render = async (ref: AttemptRef | undefined, c: ToolCall & { account?: string }): Promise<{ rendered: Rendered | undefined } | Refusal> => {
+  const render = async (ref: AttemptRef | undefined, c: ToolCall & { account?: string }): Promise<{ rendered: Rendered | undefined; account?: string } | Refusal> => {
     const o = owner(c.connection);
     if (!o || o.c.transport.kind !== "http") return { rendered: undefined };
     const { rows } = await d.store.pool.query("select signs, sends from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [d.ws, c.connection, c.tool]);
@@ -356,7 +370,20 @@ export function createToolHost(d: Deps): ToolHost {
     const { signs, sends } = tool.data;
     const bad = await checkPlan(o.c, { tool: { ...(signs ? { signs } : {}), ...(sends?.verify ? { verify: sends.verify } : {}) }, plan: plan.data, args: c.args, allowHttp: d.net.allowHttp });
     if (bad) return refuse("render_mismatch", `${c.connection}.${c.tool} rendered something other than what was signed: ${bad}`);
-    if ("requests" in plan.data) return { rendered: { requests: plan.data.requests.map((q) => bindRequest(o.c, q)) } };
+    if ("requests" in plan.data) {
+      const requests = plan.data.requests.map((q) => bindRequest(o.c, q));
+      // Who sends it is decided now and hashed with it: the App where it covers the target with every permission the
+      // plan needs, else the account prepare fixed. A broken App refuses the write; it is never sent as the owner instead.
+      const need = o.c.app && d.app ? planNeed(o.c, requests) : undefined;
+      if (!need || !d.app) return { rendered: { requests } };
+      let minted: { app: string } | undefined;
+      try {
+        minted = await d.app.token(need.target, need.permissions, { fresh: true });
+      } catch (err) {
+        return refuse("app_broken", `${c.connection}'s App can't be used, so nothing was filed (it is never sent as the owner instead): ${err instanceof Error ? err.message : String(err)}`);
+      }
+      return { rendered: { requests }, ...(minted ? { account: appAccount(minted.app) } : {}) };
+    }
     // The push is encrypted when it is sent; here it only has to name a subscription the kernel holds. `all` is the
     // owner's every device, fixed now so the stored write names exactly the devices it reaches.
     const push = plan.data.webpush;
@@ -377,7 +404,7 @@ export function createToolHost(d: Deps): ToolHost {
     const hook = () => stop.abort();
     parent.cleanup.push(hook);
     try {
-      return await readIn(ref, c, { deadline: parent.deadline, signal: stop.signal }, by);
+      return await readIn(ref, c, { deadline: c.ownTimeout ? Date.now() + d.timeoutOf(c.connection) : parent.deadline, signal: stop.signal }, by);
     } finally {
       const i = parent.cleanup.indexOf(hook);
       if (i >= 0) parent.cleanup.splice(i, 1);

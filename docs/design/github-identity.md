@@ -4,6 +4,43 @@ Every GitHub write goes out as one identity, picked by one rule. Companion to [c
 [approvals.md](approvals.md); the modules' own READMEs ([github](../../modules/github/README.md),
 [ship](../../modules/ship/README.md)) say what they write.
 
+## In the new core
+
+The rebuilt core (`core/`) keeps the rule, with the kernel choosing instead of a GitHub client:
+
+- **Declared once.** The github module's `github` connection declares an `app:` block (a product-only manifest key): a
+  `target` pattern that finds the repository in a REST path, and the permission each route needs (merges need `contents`,
+  other `/pulls` routes `pull_requests`, `/issues` `issues`, statuses, checks, actions, contents). The kernel's mint is
+  `githubCodeHost(...).app` (`core/src/sandbox/codehost.ts`), wired from `installApp` whether or not computers run.
+- **Writes bind when filed.** When a planned write is rendered (`core/src/modhost/tools.ts` `render`), every request must
+  name the same repository and a route; the App must be installed there with each permission accepted (read from the
+  installation's `permissions`). Then the write's account is `app:<App id>`, stored and hashed with it, so review and the owner's
+  decision see who sends it, and a replaced App never sends it. Anything else (a GraphQL step, a second repository, no installation, a permission not yet
+  accepted, no App) is filed as the owner's account. An App that is set up but unusable, or a token mint GitHub refuses for another reason than a gone installation,
+  refuses the write (`app_broken`).
+- **No fallback.** The executor sends an `app:<id>` write only with a fresh token of that same App for the same target and permissions. An
+  App removed or narrowed since filing, a mint that fails, or GitHub refusing the App (401/403, which also drops the cached
+  installation) fails the write with nothing sent as the owner. No saved sign-in is ever read as `app:<id>`
+  (a saved account's name can't hold the colon).
+- **Reads follow legacy.** A credentialed REST `GET` of one repository goes as the App where it covers that route's
+  permission (read), else as the owner; GraphQL, searches and organization reads stay the owner's. A broken App fails the
+  read. A call bound to `app` (a write's recheck, status or delivered hook) reads as the owner where the App can't. A refused App token is dropped. An
+  answer the App got says so (`app: <id>` on `http.fetch`), so module code never takes it as news about the owner's
+  sign-in.
+
+### Organizations that refuse the owner's sign-in
+
+An organization whose SAML single sign-on the owner's sign-in hasn't authorized (GitHub's 403 with `X-GitHub-SSO:
+required; url=…`, or a search's 422 naming the org), or that restricts OAuth Apps, is a need on the connection, not a
+`problem`: every other organization still works. The github module reads these from its own answers and from the answers to its writes
+(the executor's `hook:answered`, told after the plan), and raises a warning line per organization through the host function
+`connection.need` (the kernel's `reportNeed`, under the row lock, through `reportStatus`). The owner is told when a line
+appears, at most once a day per need. The next 2xx answer the owner's sign-in gets from that organization's
+`/repos/<org>/…` or `/orgs/<org>/…` clears it; a search or a `partial-results` answer never does. A public repository's
+answer can clear what a private one raised, which is why the notice is daily rather than per raise.
+
+The sections below describe the legacy core's github-mcp, live until the cutover.
+
 ## The rule
 
 `access.actorFor(target, op)` (github-mcp's `client.ts`) answers with the instance's **GitHub App** iff
@@ -75,9 +112,11 @@ of each approval that write makes is recorded (`service/src/approvals.ts`), and 
 (`approvedAt` in the merge gate): a session box's App token can post a review as the same bot, and that is not ship's word.
 `github_pr_review` (an agent's tool) stays COMMENT-only.
 
-## Merges and async requests
+## Merges and the merge queue
 
-Ship merges and enqueues as before, as the chosen actor (the App where installed with contents write). GitHub's asynchronous
+Ship merges and enqueues as the chosen actor (the App where installed with contents write). A queue entry is made with the
+GraphQL `enqueuePullRequest` mutation, bound to the head: GitHub refuses an App the asynchronous merge REST API for the
+queue, and a stacked PR's refusal (only that API queues a stack) is reported as GitHub's own, for a person to act on. A direct merge's asynchronous
 merge requests store the actor key that made them and are read back as that identity, so a request that outlives one
 execution is never read as another.
 

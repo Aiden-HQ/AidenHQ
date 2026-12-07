@@ -218,7 +218,7 @@ const capped = (v: unknown) => capText(asText(v)).text;
  * only when the pass ran from the scope's start to its end, so its counters are comparable with another finished pass; a
  * pass that stopped early (budget, a resume inside a bulk edit) sets it false and still records its counters.
  */
-export type Pass = { total?: number; fetched?: number; finished?: boolean };
+export type Pass = { total?: number; fetched?: number; finished?: boolean; detail?: string };
 
 export class SourceStore {
   private migrated = false;
@@ -519,6 +519,7 @@ export class SourceStore {
         const core = [source, scope, started, rows, error, meta.commit || null];
         const counters = [...core, error ? null : (pass.total ?? null), error ? null : (pass.fetched ?? null)];
         const statements: [string, unknown[]][] = [
+          [`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, commit, total, fetched, finished, detail) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`, [...counters, pass.finished === true, pass.detail?.slice(0, 200) ?? null]],
           [`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, commit, total, fetched, finished) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, [...counters, pass.finished === true]],
           [`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, commit, total, fetched) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, counters],
           [`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, commit) VALUES ($1, $2, $3, $4, $5, $6)`, core],

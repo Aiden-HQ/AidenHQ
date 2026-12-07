@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { append } from "../events/index.ts";
 import { Actor, Authority, refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { syncTeams } from "../modhost/index.ts";
 import type { Tx } from "../store/index.ts";
 import { catalogOf, type Catalog } from "./catalog.ts";
 import { CORE_SETTINGS } from "./core-settings.ts";
@@ -29,7 +30,8 @@ export const ctxOf = (ws: WorkspaceId, ports: SettingsPorts, now: Date): KindCtx
 async function lockAll(tx: Tx, ws: WorkspaceId, keys: string[]): Promise<Map<string, Locked>> {
   // A module publish holds the declarations lock while it writes agent, grant, schedule and module rows, then seeds their
   // counters: a save of those kinds takes the same lock first, so the two never lock a row and a counter in opposite orders.
-  if (keys.some((k) => !k.startsWith("setting:"))) await tx.query("select pg_advisory_xact_lock(hashtext('core.declarations:' || $1))", [ws]);
+  // A teams save writes member agents and grants too (syncTeams).
+  if (keys.some((k) => !k.startsWith("setting:") || k === "setting:teams")) await tx.query("select pg_advisory_xact_lock(hashtext('core.declarations:' || $1))", [ws]);
   const out = new Map<string, Locked>();
   for (const key of [...keys].sort()) {
     await tx.query("insert into core.subject_revs (workspace_id, subject_key) values ($1, $2) on conflict do nothing", [ws, key]);
@@ -98,7 +100,7 @@ async function stale(tx: Tx, ws: WorkspaceId, c: Change, locked: Locked, ctx: Ki
 
 /** A subject the updater applies: one of its settings, or a module that runs a foreign-runtime service. */
 export function hostSubject(s: Subject, ws: WorkspaceId, ports: SettingsPorts): boolean {
-  if (s.kind === "setting") return HOST_KEYS.some((k) => k === s.key) || ports.modules(ws).some((m) => m.foreign && m.tier !== "official" && (m.serviceSettings ?? []).includes(s.key));
+  if (s.kind === "setting") return HOST_KEYS.some((k) => k === s.key) || ports.modules(ws).some((m) => (m.foreign && m.tier !== "official" && (m.serviceSettings ?? []).includes(s.key)) || (m.foreign && m.tier === "official" && Object.values(m.adapterEnv ?? {}).some((v) => v === `\${settings.${s.key}}`)));
   if (s.kind === "module") {
     const name = s.module;
     return ports.modules(ws).some((m) => m.name === name && m.foreign);
@@ -130,14 +132,16 @@ export async function save(tx: Tx, ws: WorkspaceId, b: SaveInput, ctx: KindCtx, 
   };
   for (const c of changes) if (lockOf(c).rev !== c.base) return stale(tx, ws, c, lockOf(c), ctx);
   const plan: { c: Change; key: string; before: { value: unknown; inherited: boolean }; store: { value: unknown } }[] = [];
-  for (const c of changes) {
+  // The organisation switch writes the vault, outside this transaction: its check runs after every other check has passed.
+  const lastCheck = (c: Change) => (c.subject.kind === "setting" && c.subject.key === "organisation" ? 1 : 0);
+  for (const c of [...changes].sort((a, b) => lastCheck(a) - lastCheck(b))) {
     const key = subjectKey(c.subject);
     const before = await current(tx, ws, c.subject, lockOf(c), ctx);
     if (!before) return { ...refuse("not_found", `there is no ${key.replace(/:/g, " ")}`), subject: key };
     const store = stored(c.subject, c.value, lockOf(c));
     if (!store) return { ...refuse("no_default", `${key} has no default to reset to: save a value instead`), subject: key };
     const kind = kindOf(c.subject);
-    if (store.value !== null || kind.stored === "home") {
+    if (store.value !== null || kind.stored === "home" || c.subject.kind === "setting") {
       const bad = await kind.check?.(tx, ws, c.subject, store.value, ctx);
       if (bad) return { ...bad, subject: key };
     }
@@ -173,6 +177,9 @@ export async function save(tx: Tx, ws: WorkspaceId, b: SaveInput, ctx: KindCtx, 
   // After the home rows and before the event head: the order a claim takes them (grants, then autonomy, then the head),
   // so a claim either commits first or waits and reads the new value (index.ts `autonomy`).
   if (plan.some((p) => p.key === "setting:autonomy")) await tx.query("select pg_advisory_xact_lock(hashtext('core.autonomy:' || $1))", [ws]);
+  // The team members the `teams` setting lists are agents: written now, so a saved team routes its next task.
+  // A template's handbook or grants changing reaches its members in the same save.
+  if (plan.some((p) => p.key === "setting:teams" || p.key.startsWith("agent:") || p.key.startsWith("grant:"))) await syncTeams(tx, ws, seedDefault);
   await append(tx, ws, { source: "core", sourceId: `settings.changed:${revision}`, kind: "settings.changed", actor: b.by, body: { revision, subjects: plan.map((p) => p.key) } });
   // The module host starts or stops a module, or loads its new source, from this event.
   for (const p of plan) {

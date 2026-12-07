@@ -43,6 +43,7 @@ export type Meeting = {
   extraction?: Extraction;
   note?: string;
   note_hash?: string;
+  note_edited?: true;
   published_at?: string;
   deleted: boolean;
   rev: number;
@@ -97,8 +98,9 @@ export function meetingOf(r: Dict): Meeting {
     attendees: Array.isArray(r.attendees) ? r.attendees.filter(isMap).map((a) => ({ ...(str(a.name) ? { name: String(a.name) } : {}), ...(str(a.email) ? { email: String(a.email) } : {}) })) : [],
     ...(str(r.html_link) ? { html_link: String(r.html_link) } : {}),
     ...(isMap(r.extraction) ? { extraction: stored<Extraction>(r.extraction) } : {}),
-    ...(str(r.note) ? { note: String(r.note) } : {}),
+    ...(typeof r.note === "string" ? { note: r.note } : {}),
     ...(str(r.note_hash) ? { note_hash: String(r.note_hash) } : {}),
+    ...(r.note_edited === true ? { note_edited: true as const } : {}),
     ...(r.published_at ? { published_at: iso(r.published_at) } : {}),
     deleted: r.deleted === true,
     rev: Number(r.rev),

@@ -8,7 +8,7 @@ import { AgentId, TaskId, type AgentId as AgentIdT } from "../../src/kinds/index
 import { reserveKeyed } from "../../src/policy/index.ts";
 import { pendingStep, startScheduler, type PendingState } from "../../src/work/index.ts";
 import { buildLegacyMini, paperclipSnapshot, type LegacyMini } from "../fixtures/legacy-mini/index.ts";
-import { moduleFacts, settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
+import { fakeVault, moduleFacts, orgPorts, OWN, settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
 import { until } from "../until.ts";
 
 let w: SettingsWorld | undefined;
@@ -67,6 +67,54 @@ test("settings import only differences", async () => {
   // A second run changes nothing.
   await x.run();
   expect((await x.w.q("select 1 from core.revisions")).length).toBe(2);
+});
+
+test("Slack's events mode is what legacy used: its own slack_events, else legacy's default, Socket Mode", async () => {
+  const slack = () => [moduleFacts("slack", { settings: { slack_events: { title: "Slack events", default: "socket", values: ["socket", "http"] } } })];
+  const hosted = await open({ modulesFacts: slack(), modules: [{ name: "slack", enabled: true }], instance: "settings:\n  slack_events: http\n" });
+  await hosted.run();
+  expect(await hosted.w.value("slack_events")).toBe("http");
+  await w?.close();
+  mini?.close();
+  const socket = await open({ modulesFacts: slack(), modules: [{ name: "slack", enabled: true }] });
+  await socket.run();
+  expect(await socket.w.value("slack_events")).toBe("socket");
+});
+
+test("legacy's front door for shared apps becomes the new core's settings; what has no home is listed", async () => {
+  const identity = { header: "x-front-identity", issuer: "https://auth.example.test", jwks_url: "https://auth.example.test/jwks", auth_method: "okta" };
+  const x = await open({
+    instance: `settings:\n  edge:\n    identity: ${JSON.stringify(identity)}\n    team_domain: team.cloudflareaccess.com\n    front: { address: 100.64.0.1, port: 8443 }\n    my_apps: { host: aidenhq-apps.app.example.test, aud: aud-apps }\n    previews: true\n`,
+  });
+  const report = await x.run();
+  // Legacy's sign-in for shared apps was Cloudflare Access when app_login was unset.
+  expect(await x.w.value("app_login")).toBe("access");
+  expect(await x.w.value("app_identity")).toEqual(identity);
+  expect(await x.w.value("access_team")).toBe("team.cloudflareaccess.com");
+  // The front door's listener: legacy's { address, port } is the new core's `<address>:<port>`, a host setting the updater applies.
+  expect(await x.w.value("app_front")).toBe("100.64.0.1:8443");
+  // The My apps host, as legacy named it.
+  expect(await x.w.value("my_apps")).toEqual({ host: "aidenhq-apps.app.example.test", aud: "aud-apps" });
+  expect((await x.w.q("select r.host_state from core.revisions r join core.revision_changes c on c.revision_id = r.id where c.subject_key = 'setting:app_front'"))[0]).toEqual({ host_state: "pending" });
+  expect(report.listed.filter((l) => l.ref.startsWith("edge.")).map((l) => l.ref)).toEqual(["edge.previews"]);
+  expect(report.listed.some((l) => l.ref === "edge")).toBe(false);
+  await x.run();
+  expect((await x.w.q("select 1 from core.revisions")).length).toBe(5);
+});
+
+test("a front door identity whose keys aren't https is refused and listed, never saved", async () => {
+  const identity = { header: "x-front-identity", issuer: "https://auth.example.test", jwks_url: "http://auth.example.test/jwks" };
+  const x = await open({ instance: `settings:\n  app_login: header-jwt\n  edge:\n    identity: ${JSON.stringify(identity)}\n` });
+  const report = await x.run();
+  expect(await x.w.value("app_identity")).toBeNull();
+  expect(report.listed.find((l) => l.ref === "app_identity")?.why).toContain("https");
+});
+
+test("an app_login legacy set is carried as it is, with no edge", async () => {
+  const x = await open({ instance: "settings:\n  app_login: password\n" });
+  await x.run();
+  expect(await x.w.value("app_login")).toBe("password");
+  expect((await x.w.q("select 1 from core.revisions")).length).toBe(0);
 });
 
 test("imported grants never widen", async () => {
@@ -199,4 +247,63 @@ test("an agent the owner paused in legacy stays off", async () => {
   }
   await x.run();
   expect((await x.w.q("select key, enabled from core.agents where id = any($1) order by key", [[held, free]])).map((r) => [r.key, r.enabled])).toEqual([["free", true], ["held", false]]);
+});
+
+// The organisation legacy's board had chosen: its meta row becomes the `organisation` setting, and the switch writes the
+// catalogue's shared clients into the vault (the credentials step then carries the owner's own pastes over them).
+const BOARD = "data/board/board.sqlite";
+async function tail(organisation: string | undefined) {
+  const vault = fakeVault();
+  w = await settingsWorld({ ports: orgPorts(vault) });
+  mini = buildLegacyMini({ stores: [KERNEL, BOARD] });
+  if (organisation) mini.insert(BOARD, "meta", { key: "organisation", value: organisation });
+  mini.insert(BOARD, "meta", { key: "organisation_client:glean", value: "acme" });
+  const world = w;
+  const root = mini.root;
+  await world.db.owner.tx((tx) => paperclipSnapshot(tx, "cutover_pc"));
+  const run = () => importLegacy(world.core.store, world.db.owner, { root, pcSchema: "cutover_pc", warehouseUrl: world.db.url }, "tail", { now: () => new Date(), settings: world.s, only: ["organisation"] });
+  return { w: world, vault, run };
+}
+
+test("the cutover keeps the legacy organisation selected and its shared clients bound", async () => {
+  const x = await tail("acme");
+  const report = await x.run();
+  expect(await x.w.value("organisation")).toBe("acme");
+  expect(x.vault.values).toEqual({ glean_client_id: "acme-glean", jira_client_id: "acme-jira" });
+  expect(report.counts.organisation).toMatchObject({ legacy: 1, imported: 1 });
+  expect(await x.w.q("select via from core.revisions order by seq")).toEqual([{ via: "import" }]);
+  // A second run changes nothing, and the owner's own values were kept aside for a return to own apps.
+  await x.run();
+  expect((await x.w.q("select 1 from core.revisions")).length).toBe(1);
+  const [cur] = await x.w.s.read(x.w.ws, [{ kind: "setting", key: "organisation" }]);
+  expect(await x.w.s.ownerSave(x.w.ws, x.w.ownerId, [{ subject: { kind: "setting", key: "organisation" }, value: "", base: cur?.rev ?? 0 }], "board")).not.toHaveProperty("kind");
+  expect(x.vault.values).toEqual(OWN);
+});
+
+test("an organisation the new catalogue lacks is listed, not carried", async () => {
+  const x = await tail("gone");
+  const report = await x.run();
+  expect(await x.w.value("organisation")).toBe("");
+  expect(x.vault.values).toEqual(OWN);
+  expect(report.counts.organisation).toMatchObject({ legacy: 1, imported: 0 });
+  expect(report.listed).toEqual([expect.objectContaining({ kind: "setting", ref: "organisation" })]);
+});
+
+test("a legacy board that chose no organisation carries none", async () => {
+  const x = await tail(undefined);
+  expect(Object.values((await x.run()).counts.organisation ?? {})).toEqual([0, 0, {}]);
+  expect(await x.w.value("organisation")).toBe("");
+});
+
+test("a My apps host that isn't a DNS name is refused and listed, never saved", async () => {
+  const x = await open({ instance: "settings:\n  edge:\n    my_apps: { host: Not_A_Host }\n" });
+  const report = await x.run();
+  expect(await x.w.value("my_apps")).toBeNull();
+  expect(report.listed.find((l) => l.ref === "my_apps")?.why).toContain("my_apps must be");
+});
+
+test("a My apps host with a null audience (legacy's password mode) is carried without one", async () => {
+  const x = await open({ instance: "settings:\n  edge:\n    my_apps: { host: apps.example.test, aud: null }\n" });
+  await x.run();
+  expect(await x.w.value("my_apps")).toEqual({ host: "apps.example.test" });
 });

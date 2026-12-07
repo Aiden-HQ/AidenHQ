@@ -2,10 +2,10 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { pgDumpSchema, TASK_STEPS, type StepCtx } from "../../src/cutover/index.ts";
+import { pgDumpSchema, TASK_STEPS, teamsFinal, type StepCtx } from "../../src/cutover/index.ts";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
-import { comment } from "../../src/work/index.ts";
+import { close, comment } from "../../src/work/index.ts";
 import { buildLegacyMini, paperclipSnapshot, type LegacyMini } from "../fixtures/legacy-mini/index.ts";
 import { external, world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
@@ -141,6 +141,14 @@ describe("cutover tasks", () => {
     expect(await s.w.q("select 1 from core.task_markers where task_id = $1", [task.id])).toHaveLength(1);
   });
 
+  test("a legacy app task keeps the marker the apps platform's import finds it by", async () => {
+    const s = await setup();
+    await issue(s, { n: 10, status: "backlog", agent: s.pc.eng, description: "App: dash\n\n<!-- source:app-task:dash -->" });
+    await run(s);
+    const task = await taskByNumber(s, 10);
+    expect((await s.w.q("select marker from core.task_markers where task_id = $1", [task.id])).map((r) => r.marker)).toEqual(["app-task:dash"]);
+  });
+
   test("import is idempotent", async () => {
     const s = await setup();
     const t = await issue(s, { n: 3, status: "todo", agent: s.pc.eng });
@@ -210,6 +218,46 @@ describe("cutover tasks", () => {
     expect(input).toEqual([{ authority: "owner" }]);
   });
 
+  test("a task's legacy blockers come over while their blockers are open, and the last close wakes it", async () => {
+    const s = await setup();
+    const waits = await issue(s, { n: 30, status: "todo", agent: s.pc.eng });
+    const first = await issue(s, { n: 31, status: "todo", agent: s.pc.chief });
+    const second = await issue(s, { n: 32, status: "todo", agent: s.pc.chief });
+    const closed = await issue(s, { n: 33, status: "done", agent: s.pc.chief });
+    const loopA = await issue(s, { n: 34, status: "todo", agent: s.pc.eng });
+    const loopB = await issue(s, { n: 35, status: "todo", agent: s.pc.eng });
+    const cleared = await issue(s, { n: 36, status: "todo", agent: s.pc.eng });
+    let seq = 0;
+    const blocked = (task: string, by: string[], when: number) =>
+      s.mini.insert(KERNEL, "facts", { id: `b${++seq}`, type: "task.blocked_changed", subject: `task:${task}`, version: `v${seq}`, task, at: new Date(Date.now() - when).toISOString(), seen_at: new Date().toISOString(), actor: "agent:engineer", data: JSON.stringify({ blocked_by: by }) });
+    blocked(waits, [first, closed, second, waits], 60_000);
+    blocked(loopA, [loopB], 60_000);
+    blocked(loopB, [loopA], 60_000);
+    // Only the newest fact of a task counts: this one was unblocked since.
+    blocked(cleared, [first], 120_000);
+    blocked(cleared, [], 60_000);
+    await run(s);
+    const edges = async () => (await s.w.q("select t.number as task, b.number as blocker, k.authority from core.task_blockers k join core.tasks t on t.id = k.task_id join core.tasks b on b.id = k.blocker_id order by t.number, b.number")).map((r) => ({ task: Number(r.task), blocker: Number(r.blocker), authority: String(r.authority) }));
+    const got = await edges();
+    expect(got.filter((e) => e.task === 30)).toEqual([{ task: 30, blocker: 31, authority: "external" }, { task: 30, blocker: 32, authority: "external" }]);
+    // A cycle keeps its first edge only; a cleared list and a closed blocker leave no row.
+    expect(got.filter((e) => e.task === 34 || e.task === 35)).toHaveLength(1);
+    expect(got.some((e) => e.task === 36)).toBe(false);
+    expect(await s.w.q("select ref, why from cutover.report where kind = 'task.blocker' order by ref")).toEqual(
+      expect.arrayContaining([expect.objectContaining({ why: expect.stringContaining("cannot wait on itself") }), expect.objectContaining({ why: expect.stringContaining("already waits on this one") })]),
+    );
+    // Importing again changes nothing.
+    await run(s);
+    expect(await edges()).toEqual(got);
+    // The new core's own rule then holds: closing one blocker keeps the wait, closing the last one wakes the task.
+    const [one, two, task] = [31, 32, 30].map((n) => taskByNumber(s, n));
+    const ids = await Promise.all([one, two, task]);
+    await s.w.tx((x) => close(x, TaskId.parse(ids[0]?.id), "done", s.w.owner));
+    expect(await s.w.q("select 1 from core.inputs where task_id = $1", [ids[2]?.id])).toHaveLength(0);
+    await s.w.tx((x) => close(x, TaskId.parse(ids[1]?.id), "done", s.w.owner));
+    expect(await s.w.q("select 1 from core.inputs where task_id = $1", [ids[2]?.id])).toHaveLength(1);
+  });
+
   test("retired agent keeps history", async () => {
     const s = await setup();
     await issue(s, { n: 11, status: "done", agent: s.pc.old });
@@ -228,6 +276,37 @@ describe("cutover tasks", () => {
       { kind: "agent", ref: "old-scout" },
       { kind: "task", ref: "WOR-12" },
     ]);
+  });
+
+  test("a team's members keep their open tasks, and an open task on the team goes to a member", async () => {
+    const s = await setup();
+    await s.w.q("update core.agents set module = 'engineering' where id = $1", [s.core.eng]);
+    // An earlier import left Amara a plain, disabled agent: the team adopts her row.
+    const amara = await s.w.agent("amara");
+    await s.w.q("update core.agents set enabled = false where id = $1", [amara]);
+    const kenji = randomUUID();
+    const write = (rel: string, text: string) => {
+      mkdirSync(dirname(join(s.mini.root, rel)), { recursive: true });
+      writeFileSync(join(s.mini.root, rel), text);
+    };
+    write(".env", `AIDENHQ_INSTANCE_DIR=${join(s.mini.root, "instance")}\n`);
+    write("instance/instance.yaml", "teams:\n  engineering:\n    template: engineering.engineer\n    defaults: { max_parallel: 4 }\n    members:\n      kenji: { name: Kenji }\n      amara: { name: Amara }\n");
+    write("config/grants/grants.json", JSON.stringify({ agents: { [s.pc.chief]: { key: "chief-of-staff" }, [s.pc.eng]: { key: "engineer", team: { name: "engineering", members: ["kenji", "amara"] } }, [kenji]: { key: "kenji", member_of: "engineer" } } }));
+    await s.w.db.owner.tx((tx) => tx.query("insert into cutover_pc.agents (id, company_id, name, status, metadata, created_at) values ($1, $2, 'Kenji', 'idle', '{}', now())", [kenji, s.pc.work]));
+    await issue(s, { n: 20, status: "todo", agent: kenji });
+    await issue(s, { n: 21, status: "done", agent: kenji });
+    await issue(s, { n: 22, status: "todo", agent: s.pc.eng });
+
+    expect(await teamsFinal(s.ctx)).toEqual({ legacy: 1, imported: 1, dropped: {} });
+    await run(s);
+    const [k] = await s.w.q("select id, enabled, module, template from core.agents where workspace_id = $1 and key = 'kenji'", [s.w.ws]);
+    expect([k.enabled, k.module, k.template]).toEqual([true, "engineering", "engineer"]);
+    expect((await taskByNumber(s, 20)).assignee_agent_id).toBe(k.id);
+    expect((await taskByNumber(s, 21)).assignee_agent_id).toBe(k.id);
+    // Kenji holds an open task, so the team's own goes to Amara, whose row is now an enabled member.
+    expect((await taskByNumber(s, 22)).assignee_agent_id).toBe(amara);
+    expect((await s.w.q("select enabled, template from core.agents where id = $1", [amara]))[0]).toEqual({ enabled: true, template: "engineer" });
+    expect(await s.w.q("select ref from cutover.report where workspace_id = $1 and kind = 'agent'", [s.w.ws])).toEqual([{ ref: "old-scout" }]);
   });
 
   test("chats keep their agent and settled state, and an open one is held by its agent", async () => {

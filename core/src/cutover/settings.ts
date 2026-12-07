@@ -8,6 +8,7 @@ import { AgentId } from "../kinds/index.ts";
 import { HOST_KEYS, type Change, type Settings } from "../settings/index.ts";
 import type { Subject } from "../settings/index.ts";
 import { listed } from "./idmap.ts";
+import { withSqlite } from "./legacy.ts";
 import { TOOL_RENAMES } from "./map.ts";
 import type { Counts, StepCtx } from "./step.ts";
 
@@ -20,7 +21,7 @@ const empty = (): Counts => ({ legacy: 0, imported: 0, dropped: {} });
 const dropped = (c: Counts, why: string) => void (c.dropped[why] = (c.dropped[why] ?? 0) + 1);
 
 /** Saves `value` for one subject when it differs from what the new core holds now; returns whether a revision was written. */
-async function saveIfDiffers(ctx: StepCtx, subject: Subject, value: unknown): Promise<"saved" | "same" | { refused: string } | { missing: true }> {
+export async function saveIfDiffers(ctx: StepCtx, subject: Subject, value: unknown): Promise<"saved" | "same" | { refused: string } | { missing: true }> {
   const s = ctx.settings;
   const [cur] = await s.read(ctx.ws, [subject]);
   if (!cur) return { missing: true };
@@ -33,7 +34,7 @@ async function saveIfDiffers(ctx: StepCtx, subject: Subject, value: unknown): Pr
 // ---- legacy files
 
 const ModulesJson = z.array(z.object({ name: z.string(), enabled: z.boolean() }));
-const Instance = z.object({ settings: z.record(z.string(), z.unknown()).optional(), apps: z.record(z.string(), z.unknown()).optional() });
+const Instance = z.object({ settings: z.record(z.string(), z.unknown()).optional(), apps: z.record(z.string(), z.unknown()).optional(), teams: z.record(z.string(), z.unknown()).nullish() });
 export const GrantsJson = z.object({
   agents: z.record(z.string(), z.object({ key: z.string(), tools: z.record(z.string(), z.array(z.string())).default({}) })).default({}),
   routine_keys: z.record(z.string(), z.string()).default({}),
@@ -44,7 +45,21 @@ export function legacyConnections(root: string, legacy: z.infer<typeof GrantsJso
   const installed = z.object({ mcp_servers: z.record(z.string(), z.unknown()).optional() }).parse(existsSync(file) ? Bun.YAML.parse(readFileSync(file, "utf8")) : {});
   return new Set([...Object.keys(installed.mcp_servers ?? {}), ...Object.values(legacy.agents).flatMap((g) => Object.keys(g.tools))]);
 }
-const AppsYaml = z.object({ apps: z.array(z.object({ name: z.string() })).optional() });
+/** Legacy `settings.edge` fields the new core keeps as settings of its own, each as that setting's value. */
+const EDGE_SETTINGS: Record<string, [string, (v: unknown) => unknown]> = {
+  identity: ["app_identity", (v) => v],
+  team_domain: ["access_team", (v) => v],
+  // { host, aud? } in both (legacy's password mode allowed a null aud: none): the host the gate lists My apps on.
+  my_apps: ["my_apps", (v) => (v && typeof v === "object" && !Array.isArray(v) && "aud" in v && v.aud == null ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== "aud")) : v)],
+  // { address, port } in legacy, `<address>:<port>` in the new core (a value that isn't legacy's shape is refused as it is).
+  front: ["app_front", (v) => { const f = z.object({ address: z.string(), port: z.number() }).safeParse(v); return f.success ? `${f.data.address}:${f.data.port}` : v; }],
+};
+/** Why each other `edge` field is not carried. */
+const EDGE_DROPPED: Record<string, string> = {
+  tunnel_id: "legacy's own Cloudflare tunnel for shared apps: the new core runs a tunnel only in its cloudflare exposure, linked by the owner",
+  previews: "pull request previews at pr-<n>.<host>: the new core serves no preview hosts",
+  test_user: "the account agents signed in to shared apps as: the new core's app sessions are the owner's own",
+};
 
 export const readJson = <T>(path: string, schema: z.ZodType<T>): T | undefined => (existsSync(path) ? schema.parse(JSON.parse(readFileSync(path, "utf8"))) : undefined);
 
@@ -59,6 +74,72 @@ export function instanceDir(root: string): string | undefined {
   const dir = m?.[1]?.replace(/^["']|["']$/g, "").trim();
   return dir ? resolve(root, dir) : undefined;
 }
+// ---- teams
+
+const readInstance = (root: string) => {
+  const dir = instanceDir(root);
+  return dir && existsSync(join(dir, "instance.yaml")) ? Instance.parse(Bun.YAML.parse(readFileSync(join(dir, "instance.yaml"), "utf8")) ?? {}) : undefined;
+};
+
+/**
+ * instance.yaml `teams` as the `teams` setting, before the agents and tasks: saving it writes the members as agents of
+ * their template's module, so the agents step maps each legacy member to its own row and its open tasks keep it.
+ */
+export async function teamsFinal(ctx: StepCtx): Promise<Counts> {
+  const counts = empty();
+  const teams = readInstance(ctx.src.root)?.teams;
+  if (!teams) return counts;
+  counts.legacy = Object.keys(teams).length;
+  // A team whose template no new-core module declares is listed and left out; the rest carry. Legacy's `caps` is gone
+  // (one install spend limit).
+  const value: Record<string, unknown> = {};
+  for (const [name, raw] of Object.entries(teams)) {
+    const t = z.object({ template: z.string() }).loose().safeParse(raw);
+    const [module = "", key = ""] = t.success ? t.data.template.split(".") : [];
+    const found = t.success && (await ctx.owner.pool.query("select 1 from core.agents where workspace_id = $1 and key = $2 and module = $3 and template is null", [ctx.ws, key, module])).rowCount;
+    if (!t.success || !found) {
+      await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, { kind: "team", ref: name, why: "its template is no new-core module agent: not carried" }));
+      dropped(counts, "no_template");
+      continue;
+    }
+    value[name] = Object.fromEntries(Object.entries(t.data).filter(([f]) => f !== "caps"));
+  }
+  if (!Object.keys(value).length) return counts;
+  const r = await saveIfDiffers(ctx, { kind: "setting", key: "teams" }, value);
+  if (r === "saved" || r === "same") counts.imported = Object.keys(value).length;
+  else {
+    const why = "refused" in r ? r.refused : "the core declares no teams setting";
+    await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, { kind: "setting", ref: "teams", why }));
+    dropped(counts, "refused");
+  }
+  return counts;
+}
+
+// ---- organisation
+
+const BOARD = "data/board/board.sqlite";
+
+/**
+ * The tail step before the credentials: the organisation legacy's board had chosen becomes the `organisation` setting. Saving it
+ * runs the one switch, which writes the catalogue's shared clients into the vault (setting them aside as there being no own
+ * value yet). The credentials step then carries what legacy's vault held: an organisation's client is the same value (nothing
+ * changes), an own app the owner pasted over it is saved as the owner's own value, as it was in legacy.
+ */
+export async function organisationTail(ctx: StepCtx): Promise<Counts> {
+  const counts = empty();
+  const id = await withSqlite(ctx.src.root, [BOARD], async (dbs) => dbs.get(BOARD)?.rows(z.object({ value: z.string() }), "select value from meta where key = 'organisation'")[0]?.value);
+  if (!id) return counts;
+  counts.legacy = 1;
+  const r = await saveIfDiffers(ctx, { kind: "setting", key: "organisation" }, id);
+  if (r === "saved" || r === "same") counts.imported = 1;
+  else {
+    const why = "refused" in r ? r.refused : "the core declares no organisation setting";
+    await ctx.owner.tx((tx) => listed(tx, ctx.ws, "tail", { kind: "setting", ref: "organisation", why: `${id}: ${why}; choose it again in Settings → Connections` }));
+    dropped(counts, "refused");
+  }
+  return counts;
+}
+
 // ---- module enablement and owner settings
 
 export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
@@ -85,9 +166,11 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
   }
 
   const dir = instanceDir(src.root);
-  const instance = dir && existsSync(join(dir, "instance.yaml")) ? Instance.parse(Bun.YAML.parse(readFileSync(join(dir, "instance.yaml"), "utf8")) ?? {}) : undefined;
+  const instance = readInstance(src.root);
   const catalog = s.catalog(ws);
-  for (const [key, value] of Object.entries(instance?.settings ?? {})) {
+  const legacySettings = instance?.settings ?? {};
+  for (const [key, value] of Object.entries(legacySettings)) {
+    if (key === "edge") continue;
     counts.legacy++;
     if (HOST_KEYS.some((h) => h === key)) {
       list("setting", key, "a host setting: the cutover verb carries the host's own configuration", "host");
@@ -102,10 +185,23 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
     else if (typeof r === "object" && "refused" in r) list("setting", key, r.refused, "refused");
   }
 
-  // Apps: their definitions live in modules now; the per-app owner settings and any leftover apps.yaml entries go to the apps platform's import.
-  for (const name of Object.keys(instance?.apps ?? {})) list("app_settings", name, "carried by the apps platform's legacy import (Task 7)", "app");
-  const appsFile = dir && join(dir, "apps.yaml");
-  if (appsFile && existsSync(appsFile)) for (const a of AppsYaml.parse(Bun.YAML.parse(readFileSync(appsFile, "utf8")) ?? {}).apps ?? []) list("app", a.name, "an apps.yaml entry: carried by the apps platform's legacy import (Task 7)", "app");
+  // The shared apps' front door: legacy kept it in `edge` (scripts/edge.ts), the new core in settings of its own. Legacy's
+  // sign-in for shared apps was Cloudflare Access when `app_login` was unset; the new default is the password.
+  const edge = z.record(z.string(), z.unknown()).catch({}).parse(legacySettings.edge ?? {});
+  const door: [string, unknown][] = [];
+  for (const [from, [to, as]] of Object.entries(EDGE_SETTINGS)) if (edge[from] !== undefined) door.push([to, as(edge[from])]);
+  if (legacySettings.edge !== undefined && legacySettings.app_login === undefined) door.unshift(["app_login", "access"]);
+  for (const [key, value] of door) {
+    counts.legacy++;
+    const r = await saveIfDiffers(ctx, { kind: "setting", key }, value);
+    if (r === "saved") counts.imported++;
+    else if (typeof r === "object" && "refused" in r) list("setting", key, r.refused, "refused");
+  }
+  for (const key of Object.keys(edge).filter((k) => !(k in EDGE_SETTINGS))) {
+    counts.legacy++;
+    list("setting", `edge.${key}`, EDGE_DROPPED[key] ?? "no setting of the new core holds it: not carried", "edge");
+  }
+  // Each app's own state (its share, secrets and volume) is the tail's `apps` step, which lists every app.
 
   await owner.tx(async (tx) => {
     for (const i of issues) await listed(tx, ws, "final", i);

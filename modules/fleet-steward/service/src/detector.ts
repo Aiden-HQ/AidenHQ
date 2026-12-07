@@ -116,9 +116,32 @@ export function spendSpike(r: SpendRead, t: number, tz = "UTC"): Incident[] {
   return [{ key: "spike", refresh: true, reason: `billed spend on ${day} is $${spent.toFixed(2)}, ${(spent / avg).toFixed(1)}x the $${avg.toFixed(2)} daily average of the prior ${n} days.\nTop components: ${list(r.spend_components)}.\nTop subjects:\n${fence(list(r.spend_subjects), "spend.subjects")}` }];
 }
 
-type ShortScope = { source: string; scope: string; total: number; fetched: number };
+type ShortScope = { source: string; scope: string; total?: number | null; fetched?: number | null; short?: boolean | null; latest_at?: string | Date | null; latest_finished?: boolean | null; detail?: string | null; latest_error?: string | null; last_finished_at?: string | Date | null; reports_completion?: boolean | null };
+/** A scope whose last two finished passes were both short, or one whose writer reports completion and has kept being cut
+ * without finishing for 8 days: the reason names its current state (when the latest pass ran, that it was cut and why, and
+ * the last finished pass), quoting the counts only when the two-pass test held (`short`). A writer that never records
+ * completion is named as such rather than as a cut (`reports_completion` false). `detail` is the writer's own text, so it is
+ * fenced like any other ingest row's. */
 export function shortScopes(rows: ShortScope[]): { key: string; reason: string }[] {
-  return rows.map((x) => ({ key: `${x.source}:${x.scope}:incomplete`, reason: `source src_${x.source}, scope ${x.scope}: its last two completed passes fetched fewer records than the source reported (${x.fetched} of ${x.total} in the latest): records are being missed (paging, a filter or a cap in the writer)` }));
+  const at = (t: string | Date | null | undefined) => (t ? new Date(t).toISOString() : "an unrecorded time");
+  return rows.map((x) => {
+    const since = x.last_finished_at ? `last finished pass at ${at(x.last_finished_at)}` : "no finished pass recorded";
+    const detail = String(x.detail ?? "").trim();
+    // A latest pass that failed is reported as the failure it was, even when it also recorded `finished`: only a pass that ran
+    // without an error is a cut or a finish.
+    const failure = String(x.latest_error ?? "").trim();
+    const latest = failure
+      ? `the latest pass at ${at(x.latest_at)} failed; its error:\n${fence(failure, "ingest.error")}`
+      : x.latest_finished === true
+      ? `the latest pass at ${at(x.latest_at)} finished`
+      : x.reports_completion === false
+      ? `the writer does not record completion; the latest pass at ${at(x.latest_at)} wrote its rows without a finished marker`
+      : detail ? `the latest pass at ${at(x.latest_at)} was cut; why:\n${fence(detail, "ingest.detail")}` : `the latest pass at ${at(x.latest_at)} was cut for a reason not recorded`;
+    // Quote the shortfall only when the two-pass count test held: a scope that is merely cut quotes no counts, or a complete
+    // counted pass would read as records being missed when they are not.
+    const counts = x.short === true && x.total != null ? `its last two completed passes fetched fewer records than the source reported (${x.fetched} of ${x.total} in the latest), so records are being missed (paging, a filter or a cap in the writer); ` : "";
+    return { key: `${x.source}:${x.scope}:incomplete`, refresh: true, reason: `source src_${x.source}, scope ${x.scope}: ${counts}${since}; ${latest}` };
+  });
 }
 
 type Probe = { ok?: boolean; state?: string; detail?: string };

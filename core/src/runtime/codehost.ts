@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { refuse, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import { HostRefused, type ModuleHost } from "../modhost/index.ts";
-import { markUntrusted, publishScopeRefusal, unverifiedFacts, type CodeHost, type PublishFacts, type PushScope } from "../sandbox/index.ts";
+import { KeptEntry, markUntrusted, publishScopeRefusal, unverifiedFacts, type CodeHost, type GitCache, type PublishFacts, type PushScope } from "../sandbox/index.ts";
 import type { Store } from "../store/index.ts";
 
 // The kernel's side of the code host module: who owns a branch's open PRs (`publish_facts`, answered by the module that
@@ -141,6 +141,40 @@ export function bindCodeHostFns(host: ModuleHost, store: Store, ws: WorkspaceId,
       });
     },
     codeHost,
+  );
+}
+
+const Sha = z.string().regex(/^[0-9a-f]{40}$/);
+const RepairArgs = z.strictObject({
+  repo: z.string().min(3).max(201),
+  head: Sha,
+  base: Sha,
+  base_ref: z.string().min(1).max(255),
+  entries: z.array(KeptEntry).max(100_000),
+  globs: z.array(z.string().min(1).max(300)).max(200),
+  ci_regenerates: z.boolean(),
+});
+
+/**
+ * `codehost.repair_merge`: a conflict repair's merge commit tree, made in the kernel's git cache (`sandbox/repair.ts`): git's
+ * merge of `head` and `base` with a repair check's kept files laid over it on generated paths and conflicted lockfiles only,
+ * and how that tree differs from the base's. The code host's alone; it reads and writes only the cache (a merge's objects),
+ * never the repository: the write that lands it is the code host's own, under the repo's publish scope.
+ */
+export function bindRepairFn(host: ModuleHost, git: GitCache, listed: (repo: string) => boolean): void {
+  host.registerHostFn(
+    "codehost.repair_merge",
+    RepairArgs,
+    async (_call, args) => {
+      const a = RepairArgs.parse(args);
+      if (!listed(a.repo)) throw new HostRefused(`${a.repo} is not one of this install's repositories`);
+      try {
+        return await git.repairMerge(a.repo, a.base_ref, { head: a.head, base: a.base, entries: a.entries, globs: a.globs, ciRegenerates: a.ci_regenerates });
+      } catch (e) {
+        throw new HostRefused(`the repair's merge could not be made: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}`);
+      }
+    },
+    (m) => m.manifest.provides?.includes("publish_facts") === true,
   );
 }
 

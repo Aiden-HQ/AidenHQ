@@ -1140,3 +1140,16 @@ test("a held claim returns when a wake opens, without waiting out its wait", asy
   assert.notEqual(got, "timed out");
   assert.equal((got as { claimed: unknown[] }).claimed.length, 1);
 });
+
+test("a system note on a task files no wake, so a module's outcome note neither runs the agent nor answers its wait", async () => {
+  const w = world();
+  w.issue("t1", { status: "in_progress" });
+  w.issue("t2", { status: "in_progress" });
+  await w.wakes.poll();
+  w.tick();
+  w.comment("t1", "n1", { body: "**Failed** (approval a1, github.enqueue).\n\n<!-- aidenhq-approval -->\n<!-- aidenhq-notice -->" });
+  w.comment("t2", "n2", { body: "**Failed** (approval a2, github.enqueue).\n\n<!-- aidenhq-approval -->" });
+  await w.wakes.poll();
+  assert.deepEqual(w.rows("t1"), []);
+  assert.deepEqual(w.rows("t2"), ["comment:n2 open"]);
+});

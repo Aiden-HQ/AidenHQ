@@ -1,8 +1,7 @@
-import { recordNotice } from "../events/index.ts";
 import { z } from "zod";
-import { Actor, AgentId, TaskId, type Authority } from "../kinds/index.ts";
+import { Actor, AgentId, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import type { Requester } from "./decide.ts";
-import { createTask, emit, enqueue, type W } from "./tasks.ts";
+import type { Tx } from "../store/index.ts";
 
 export type Route = { kind: "agent"; agent: AgentId; task: TaskId } | { kind: "settler"; agent: AgentId } | { kind: "owner"; fallthrough: boolean };
 
@@ -23,7 +22,7 @@ const Row = z.object({
 // to (the one that brings the owner their calls) go to the owner.
 // `told`: a question or failure being told (tellRequester), which the settler's manager brings to the owner; a finished
 // child's answer still goes to whoever asked.
-export async function requesterOf(w: W, task: TaskId, o: { told?: boolean } = {}): Promise<Route> {
+export async function requesterOf(w: { tx: Tx; ws: WorkspaceId }, task: TaskId, o: { told?: boolean } = {}): Promise<Route> {
   const { rows } = await w.tx.query(
     `select t.created_by, t.parent_id, p.status as parent_status, p.assignee_agent_id as parent_agent, a.enabled as parent_enabled,
             (select id from core.agents where workspace_id = t.workspace_id and settler and enabled and id is distinct from t.assignee_agent_id
@@ -44,42 +43,4 @@ export async function requesterOf(w: W, task: TaskId, o: { told?: boolean } = {}
   if (r.created_by.kind === "agent" && r.parent_id && parentLive && r.parent_agent && r.parent_enabled) return { kind: "agent", agent: r.parent_agent, task: r.parent_id };
   if (r.settler) return { kind: "settler", agent: r.settler };
   return { kind: "owner", fallthrough: r.created_by.kind === "agent" };
-}
-
-// Tells the requester once per key: the requesting agent gets keyed input, the settler its own keyed task. The owner gets
-// a notice when it is the last resort, or when it asked directly and the caller says so (a failure, not a question); a
-// failure an agent requester handles never pages the owner.
-export async function tellRequester(
-  w: W,
-  task: TaskId,
-  // `notice`: what the owner reads when the notice reaches them (the `notice.owner` body's kind and text).
-  o: { key: string; item: string; title: string; body: Record<string, unknown>; notice: { kind: "decision" | "alert"; text: string }; by: Actor; authority: Authority; noticeDirectOwner: boolean },
-): Promise<Requester> {
-  const r = await requesterOf(w, task, { told: true });
-  const input = { sender: o.by, authority: o.authority, body: o.body };
-  switch (r.kind) {
-    case "agent":
-      await enqueue(w, { agent: r.agent, task: r.task, key: o.key, input });
-      return r;
-    case "settler": {
-      // Filed by the core, not by the run it tells about: the settler works it with its own tools, never inside that run's
-      // recipe scope.
-      const settle = await createTask(w, {
-        title: o.title,
-        assignee: { agent: r.agent },
-        by: { kind: "system" },
-        authority: o.authority,
-        effect: { key: `settle:${task}:${o.key}`, item: o.item },
-        input: { key: o.key, body: o.body },
-      });
-      return { kind: "agent", agent: r.agent, task: settle };
-    }
-    case "owner":
-      if (o.noticeDirectOwner || r.fallthrough) await recordNotice(w.tx, w.ws, { source: "core", key: `requester:${o.key}`, actor: o.by, task, notice: o.notice });
-      return { kind: "owner" };
-    default: {
-      const never: never = r;
-      return never;
-    }
-  }
 }

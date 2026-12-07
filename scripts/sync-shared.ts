@@ -35,6 +35,8 @@ function sharedCopies(root = repo) {
   const files = {
   // The secret detector: the board masks what the owner types before it posts it (its own build context, so kernel/src is not importable).
   "kernel/src/mask-secrets.ts": ["services/board/src/mask-secrets.ts"],
+  // An agent's routing text rule: compile and the kernel import it by path, the board holds a copy (its build context can't import kernel/src).
+  "kernel/src/agent-text.ts": ["services/board/src/agent-text.ts"],
   // The reviewer's fence stays a copy: its eval runs as a check job from a bare read-only snapshot of the subject commit (no
   // node_modules, no registry), so its service can't import @aidenhq/sdk from npm.
   "kernel/sdk/src/fence.ts": ["modules/ai-reviewer/service/src/aidenhq-sdk/fence.ts"],
@@ -67,6 +69,9 @@ function sharedCopies(root = repo) {
   "kernel/sdk/src/ingress-capture.ts": ["modules/slack/connections/slack-live/src/ingress-capture.ts", "modules/telegram/connections/telegram-live/src/ingress-capture.ts", "modules/channel-telegram/connections/telegram/src/ingress-capture.ts", "modules/whatsapp/connections/whatsapp-live/src/ingress-capture.ts", "modules/primer/connections/primer-mcp/src/ingress-capture.ts"],
   // Where a named_host sign-in returns on a board at an IP: the proxies that check that redirect (the board and the Slack app that lists it import it from the SDK; so does Caddy's site).
   "kernel/sdk/src/vendor/signin-host.ts": ["modules/hubspot/connections/hubspot-mcp/src/signin-host.ts", "modules/slack/connections/slack-mcp/src/signin-host.ts"],
+  // The public product issue's owner-data scrub: the kernel rewrites a legacy report before the reviewer reads it, github-mcp
+  // files it and the core GitHub module files it in the new core, all with one copy so no two can drift apart.
+  "kernel/src/public-issue-scrub.ts": ["modules/github/connections/github-mcp/src/public-issue-scrub.ts", "core/modules/github/src/public-issue-scrub.ts"],
   // The changed files' shaping: the code host's plan shapes them for the reviewer, which (and its eval) reads this copy.
   "services/shared/review-files.ts": ["modules/ai-reviewer/service/src/review-files.ts", "modules/github/service/src/review-files.ts"],
   // The version picker (canonical in the app CI template, with the supply-chain checks): the engineering skill and the code host run the same file.

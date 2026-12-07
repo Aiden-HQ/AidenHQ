@@ -4,7 +4,7 @@ import { join, resolve, sep } from "node:path";
 import { z } from "zod";
 import { AgentId, TaskId, UserId, type Actor, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
-import { createAgent, importHistory, type HistoricalAttachment, type HistoricalComment, type HistoricalTask } from "../work/index.ts";
+import { createAgent, importHistory, routeTo, type HistoricalAttachment, type HistoricalComment, type HistoricalTask } from "../work/index.ts";
 import { agentKey, commentAuthor, IMPORTED_ATTEMPT, legacyAgentKey, openOwnerWait, parentsFirst, taskStatus, type LegacyFact } from "./decide.ts";
 import { KIND, listed, mapped, upsertMapped } from "./idmap.ts";
 import type { Counts, ImportStep, StepCtx } from "./step.ts";
@@ -125,6 +125,8 @@ const Chatted = z.object({ issue_id: z.string() });
 const lastActivity = (issue: Issue, comments: { at: Date }[]) => new Date(Math.max(issue.updated_at.getTime(), ...comments.map((c) => c.at.getTime())));
 
 const MEETING_ACTION = /<!-- (?:merged-)?source:meeting:(\S+?):action:([0-9a-f]+) -->/g;
+/** The task `ensureLogTasks` filed for an app: the apps platform's import finds it by the marker `app-task:<name>`. */
+const APP_TASK = /<!-- source:app-task:(\S+?) -->/g;
 
 /** Paperclip issues with their threads and attachments → `core.tasks` through `work.importHistory`, numbers kept. */
 async function importTasks(ctx: StepCtx): Promise<Counts> {
@@ -259,6 +261,8 @@ async function importTasks(ctx: StepCtx): Promise<Counts> {
       if (!chat) await listed(tx, ws, ctx.stage, { kind: "chat", ref: ref(issue), why: "imported as a task: its agent is not in the new core" });
     }
     const parent = issue.parent_id ? await mapped(tx, ws, KIND.task, issue.parent_id) : undefined;
+    // An open task (not a chat) legacy left on a team's address (never placed) goes to a member now, as new work to it would.
+    if ("agent" in assignee && status === "open" && !chat) assignee = { agent: (await routeTo(tx, ws, assignee.agent, { title: issue.title, body: issue.description ?? "", parent: parent ? TaskId.parse(parent) : null })).agent };
     if (issue.project && !projects.has(issue.project))
       await listed(tx, ws, ctx.stage, { kind: "task.project", ref: ref(issue), why: `project "${issue.project}" has no core.projects row; imported without a project` });
     const found = status === "open" ? openOwnerWait(issue.id, factsByTask.get(issue.id) ?? []) : undefined;
@@ -284,6 +288,8 @@ async function importTasks(ctx: StepCtx): Promise<Counts> {
     // A meeting action filed by legacy carries `<!-- source:meeting:<event>:action:<key> -->` (`merged-source:` on a survivor of a merge); Meetings now marks it `meeting:<event>:<key>`.
     for (const m of (issue.description ?? "").matchAll(MEETING_ACTION))
       await tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [ws, `meeting:${m[1]}:${m[2]}`, task]);
+    for (const m of (issue.description ?? "").matchAll(APP_TASK))
+      await tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [ws, `app-task:${m[1]}`, task]);
     // This runs once per task, inside the task's own idmap upsert, so its comments and attachments are new here too.
     await mapAll(tx, ws, KIND.comment, legacy, refs);
     await mapAll(tx, ws, KIND.attachment, files.map((a) => a.id), refs);
@@ -357,8 +363,76 @@ function safeJson(s: string): unknown {
   }
 }
 
+const BlockedFact = z.object({ seq: z.number(), subject: z.string(), task: z.string().nullable(), at: z.string(), data: z.string() });
+const BlockedList = z.object({ blocked_by: z.array(z.union([z.string(), z.number()])) });
+const TaskLine = z.object({ id: TaskId, number: z.coerce.number(), status: z.string(), authority: z.enum(["owner", "external"]) });
+
+/**
+ * First-class blockers from the frozen kernel's task facts: a task's last `task.blocked_changed` names the Paperclip issues it
+ * waits on. An edge is carried only while both tasks are open (a closed blocker's wait is moot, and the new core keeps a row only
+ * while its blocker is open); a self-edge, a cycle or a task the import did not carry is listed. Rows go in directly: nothing
+ * wakes at import. The wait's authority is the task's own created authority, the least the new core can say of an old block.
+ */
+async function importBlockers(ctx: StepCtx): Promise<Counts> {
+  const { ws } = ctx;
+  const facts = await withSqlite(ctx.src.root, ["data/kernel/kernel.db"], async (dbs) => dbs.get("data/kernel/kernel.db")?.rows(BlockedFact, "select seq, subject, task, at, data from facts where type = 'task.blocked_changed' order by at, seq") ?? []);
+  // The newest fact of each task is the list now.
+  const latest = new Map<string, string[]>();
+  for (const f of facts) {
+    const task = f.subject.startsWith("task:") ? f.subject.slice(5) : f.task;
+    // A fact whose payload is not a list of ids says nothing: the earlier one stands.
+    const list = BlockedList.safeParse(safeJson(f.data));
+    if (task && list.success) latest.set(task, list.data.blocked_by.map(String));
+  }
+  const dropped: Record<string, number> = {};
+  const drop = (tx: Tx, what: string, ref: string, why: string) => {
+    dropped[what] = (dropped[what] ?? 0) + 1;
+    return listed(tx, ws, ctx.stage, { kind: "task.blocker", ref, why });
+  };
+  let legacy = 0;
+  let imported = 0;
+  await ctx.store.tx(async (tx) => {
+    const line = async (legacyId: string) => {
+      const id = await mapped(tx, ws, KIND.task, legacyId);
+      if (!id) return undefined;
+      const { rows } = await tx.query("select id, number, status, created_authority as authority from core.tasks where workspace_id = $1 and id = $2", [ws, id]);
+      return rows[0] ? TaskLine.parse(rows[0]) : undefined;
+    };
+    const open = (t: z.infer<typeof TaskLine>) => t.status === "open" || t.status === "waiting_owner";
+    for (const [taskId, blockers] of latest) {
+      if (!blockers.length) continue;
+      const task = await line(taskId);
+      if (!task || !open(task)) continue;
+      for (const blockerId of new Set(blockers)) {
+        legacy++;
+        const blocker = await line(blockerId);
+        const ref = `#${task.number} <- ${blocker ? `#${blocker.number}` : blockerId}`;
+        if (!blocker) await drop(tx, "blocker not imported", ref, "dropped: the blocking task was not carried into the new core");
+        else if (blocker.id === task.id) await drop(tx, "self-block", ref, "dropped: a task cannot wait on itself");
+        else if (!open(blocker)) dropped["blocker already closed"] = (dropped["blocker already closed"] ?? 0) + 1;
+        else {
+          // A wait that would never end: the blocker already waits on this task, directly or through others.
+          const cycle = await tx.query(
+            `with recursive up(id) as (select $2::uuid union select b.blocker_id from core.task_blockers b join up on b.workspace_id = $1 and b.task_id = up.id) select 1 from up where id = $3 limit 1`,
+            [ws, blocker.id, task.id],
+          );
+          if (cycle.rowCount) await drop(tx, "cycle", ref, "dropped: the blocking task already waits on this one");
+          else {
+            const put = await tx.query("insert into core.task_blockers (workspace_id, task_id, blocker_id, authority) values ($1, $2, $3, $4) on conflict do nothing", [ws, task.id, blocker.id, task.authority]);
+            imported += put.rowCount ?? 0;
+          }
+        }
+      }
+    }
+  });
+  // Reconciles: every legacy edge is imported, already closed, or dropped with a line (a re-run finds its rows again).
+  const settled = Object.values(dropped).reduce((a, b) => a + b, 0);
+  return { legacy, imported: legacy - settled, dropped };
+}
+
 /** Agents before the tasks that name them (`final`: Paperclip is read from its post-freeze dump). */
 export const TASK_STEPS: ImportStep[] = [
   { name: "agents", stage: "final", run: importAgents },
   { name: "tasks", stage: "final", run: importTasks },
+  { name: "task blockers", stage: "final", run: importBlockers },
 ];

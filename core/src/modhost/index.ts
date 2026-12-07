@@ -9,21 +9,25 @@ import type { Store } from "../store/index.ts";
 import type { Executor, ReviewHook, ToolPorts, ToolResult } from "../writes/index.ts";
 import { ADDED_MODULE, addedConnections, type Added } from "./added.ts";
 import { appsAccess, type Apps } from "./apps.ts";
+import type { AppMint } from "./app-account.ts";
 import { credentialStore, type CredentialStore } from "./credentials.ts";
 import { createExecutor } from "./executor.ts";
-import { hostFns, ownSourceRead, type Credentials } from "./host-api.ts";
+import { hostFns, ownSourceRead, localComputeRead, type Credentials } from "./host-api.ts";
 import { createMcp } from "./mcp.ts";
 import { modDb, type Vault } from "./moddb.ts";
 import { netPolicy, type NetPolicy } from "./netpolicy.ts";
+import { readOrganisations, sharedApp, type OrgEntry } from "./organisations.ts";
 import { tooShort } from "./redact.ts";
 import { loadSkills, type SkillIndex } from "../loop/index.ts";
 import { pointEntries, rezoneRoutines, type Seed } from "./declarations.ts";
 import { codeRefused, KERNEL_DIGEST, loadModules, lockDeclarations, publishOrder, readNamed, refuseModule, publishModule, retractModule, seedKernelModule, settleDeclarations, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
-import { marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type Instance, type Marketplace } from "./fetch.ts";
+import { fetchLocal, marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type Instance, type Marketplace } from "./fetch.ts";
 import type { AdapterPairing } from "./adapter-client.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { defaultServiceUrl, serviceFns } from "./services.ts";
 import { answerFns } from "./answers.ts";
+import { stagedFns } from "./staged.ts";
+export { CHECK_INPUT_MAX } from "./staged.ts";
 import { pairing, pairingFns, type Pairing } from "./pairing.ts";
 import { signins, type Signin } from "./signin.ts";
 import { shareFns, type MarketplaceHeads, type RepoTrees } from "./share.ts";
@@ -31,25 +35,29 @@ import { secretMaps, type SecretMaps } from "./secret-maps.ts";
 export { secretMaps, type SecretMaps };
 import { reportModuleStatus, reportStatus } from "./status.ts";
 import { createToolHost } from "./tools.ts";
-import { HostRefused, opNamespaces, startWorkers, type CallBy, type HostFn, type LiveCall, type Workers } from "./workers.ts";
+import { HostRefused, opNamespaces, OWNER_CALL, startWorkers, type CallBy, type HostFn, type LiveCall, type Workers } from "./workers.ts";
 
 export { adapterClient, adapterKeys, mcpCall, type AdapterAt, type AdapterCall, type AdapterClient, type AdapterClientOpts, type AdapterPairing } from "./adapter-client.ts";
 export { ADDED_CALLBACK, ADDED_MODULE, ADDED_NAME, propose, type Added, type AddedAuth, type AddedDef, type AddedRow, type AddedSecrets, type AddedTool, type DraftTest } from "./added.ts";
 export { appSchema, appSources, appTokenSecret, mountAppCalls, type AppCaller, type AppCalls, type Apps } from "./apps.ts";
-export { appUrl, createGate, gateSecret, gateTable, identityKeys, whoIs, GATE_HEADER, type Gate, type GateDeps, type GateTable } from "./gate.ts";
-export { connectionDir, type Credential, type CredentialStore } from "./credentials.ts";
+export { log as logRole, lockRole, setDefault, setRole } from "./app-roles.ts";
+export { AppIdentity, MyApps, appUrl, appUrls, createGate, gateSecret, gateTable, identityKeys, whoIs, myAppsFor, GATE_HEADER, type Gate, type GateDeps, type GateTable } from "./gate.ts";
+export { connectionDir, credentialStore, type Credential, type CredentialStore } from "./credentials.ts";
+export type { AppMint } from "./app-account.ts";
+export { planNeed } from "./app-account.ts";
 export { canRefresh, StoredToken } from "./oauth.ts";
 export { hostMatches, type Credentials } from "./host-api.ts";
 export { createMcp, type Mcp, type McpOutcome } from "./mcp.ts";
 export type { Vault } from "./moddb.ts";
 export { netPolicy, type NetPolicy } from "./netpolicy.ts";
-export { mountSetup } from "./setup.ts";
-export { ceilingOf, seedGrants, WEB_SEARCH, type DeclOpts, type Seed, type Subject } from "./declarations.ts";
+export { ownerAction } from "./setup.ts";
+export { readOrganisations, type OrgEntry } from "./organisations.ts";
+export { ceilingOf, seedGrants, syncTeams, WEB_SEARCH, type DeclOpts, type Seed, type Subject } from "./declarations.ts";
 export { publishModule, treeDigest, type LoadedModule, type ModuleDirs, type PublishOpts, type Registry, type SettingsView } from "./registry.ts";
 export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
 export { KERNEL_DIGEST, loadModules, notReadOnly, seedKernelModule, type PinnedDir } from "./registry.ts";
 export { browse, fetchListed, fetchLocal, fetchThirdParty, libraryListings, listedAt, marketplacesOf, pinnedRoots, resolveRef, savedMarketplaces, SHA, sourceOf, THIRD_PARTY_HOSTS, type FetchOpts, type Instance, type Listing, type Marketplace, type Run, type Where } from "./fetch.ts";
-export { bwrapSandbox, detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
+export { bwrapSandbox, detectSandbox, devSandbox, isolatedRunner, type IsolatedRun, type Sandbox } from "./sandbox.ts";
 export { coincide, describeCron, isRefusal as isScheduleRefusal, parseSchedule } from "./schedule.ts";
 export { moduleServices, serviceSettings } from "./services.ts";
 export { mountSignin, type Signin } from "./signin.ts";
@@ -68,9 +76,14 @@ export type ModuleHostOpts = {
   // Defaults: the platform's sandbox, the kernel's credential store, the public-internet net policy.
   sandbox?: Sandbox | { unavailable: string };
   credentials?: Credentials;
+  // The install's code-host App (the kernel's mint): a connection that declares `app` writes and reads as it where it covers the target.
+  app?: AppMint;
   // The board's https address, if it has one: where a sign-in's vendor may return (route.ts).
   board?: string;
   net?: NetPolicy;
+  // While the kernel is held (a cutover or an upgrade before its commit point), no sign-in is refreshed: a vendor that rotates
+  // its refresh token would sign out the install that still owns it.
+  held?: () => boolean;
   livenessMs?: number;
   // The foreign-runtime adapters' client (Task 8); absent, adapter writes fail before anything is sent.
   adapter?: Executor & { account?(connection: string): Promise<string | undefined>; read?(connection: string, tool: string, args: unknown, timeoutMs?: number): Promise<{ ok: true; result: unknown } | { ok: false; error: string }>; pair?: AdapterPairing };
@@ -101,6 +114,9 @@ export type ModuleHost = {
   // Converges the running modules on their rows after a `module` revision: the modules it started or stopped, and
   // whether any failed and waits to be tried again.
   converge(): Promise<{ changed: string[]; retry: boolean }>;
+  // One row of a view in a module's own schema (the Board's teammate card reads an app's state this way), as the module's own role:
+  // `state` and `detail` where its `agent` is the key; undefined when it has no row, or the view is not readable.
+  agentStatus(module: string, view: string, agent: string): Promise<{ state: string; detail: string } | undefined>;
   workers: Workers;
   // The sandbox module code runs in, with the bwrap form its probe chose, or why none could start.
   sandbox: string;
@@ -109,6 +125,8 @@ export type ModuleHost = {
   executor: Executor;
   // Every connection's tool list into the catalog (tools/list and the workers' hook:tools), with the drift rule.
   refresh(): Promise<void>;
+  // The digest a local module's folder has at `sha` of the instance repository (fetched into the pin store), for its pinned source.
+  localDigest(name: string, sha: string, url: string): Promise<{ digest: string } | { refused: string }>;
   // A module's setting changed: sessions to the old address end and every tool list is asked for again.
   settingsChanged(): Promise<void>;
   // The install's timezone changed: the routines that run in it move to it.
@@ -122,6 +140,8 @@ export type ModuleHost = {
   // Writes one of a loaded module's pasteable secrets (`pasteableSecrets`); an empty value clears it. A secret a
   // connection signs with (its header key or path token) goes to the credential store, bound to that connection.
   saveSecret(module: string, name: string, value: string): Promise<{ ok: true } | Refusal>;
+  // The organisations catalogue (`organisations.json` beside the official modules) as the loaded modules resolve it.
+  organisations(): OrgEntry[];
   // An organisation's shared values over the owner's own, all or nothing: `set` keeps the owner's value aside the first
   // time; `unset` puts it back (one the owner pasted since stays). A failed write restores everything it touched.
   shareSecrets(set: { module: string; secret: string; value: string }[], unset: { module: string; secret: string }[]): Promise<{ ok: true } | Refusal>;
@@ -143,16 +163,17 @@ export type ModuleHost = {
   stop(): Promise<void>;
 };
 
-const TOOL_MS = 60_000;
+// A tool call's bound unless its connection sets `timeout_s`: the manifest's own ceiling, so a slow vendor tool is not cut early.
+const TOOL_MS = 300_000;
 
 /** The secrets the owner may paste for a module: its host-bound `secrets`, its sign-in clients' values and its setup
  *  flows' paste steps. */
-export function pasteableSecrets(m: LoadedModule): string[] {
+export function pasteableSecrets(m: Pick<LoadedModule, "manifest">): string[] {
   const clients = Object.values(m.manifest.connections ?? {}).flatMap((c) => {
     const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
     if (typeof auth !== "object") return [];
     if ("oauth" in auth) return [auth.oauth.client?.id_secret, auth.oauth.client?.secret_secret];
-    return "path_token" in auth ? [auth.path_token] : "header" in auth ? [auth.secret] : [];
+    return "path_token" in auth ? [auth.path_token] : "secret" in auth ? [auth.secret] : [];
   });
   const pasted = (m.manifest.setup_flows ?? []).flatMap((f) => f.steps.map((s) => s.secret));
   return [...new Set([...Object.keys(m.manifest.secrets ?? {}), ...clients, ...pasted].filter((s): s is string => typeof s === "string"))];
@@ -248,7 +269,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // The install's timezone as saved now: routines that name none (or `${settings.timezone}`) run in it.
   const decl = { seed: o.seed, ...(o.instance ? { instance: o.instance } : {}), timezone: await o.timezone(), now: o.now ?? (() => new Date()) };
   // A module's own setting only: as saved (`o.settings`), else its declared default.
-  const declared: SettingsView = {
+  const declaredSetting: SettingsView = {
     get(module, key) {
       const d = modules?.get(module)?.manifest.settings?.[key];
       if (!d) return undefined;
@@ -256,6 +277,21 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     },
   };
   let modules: Map<string, LoadedModule> | undefined;
+  // A destructive tool's `review: ${settings.x}` as the owner's setting reads now: owner or on (a "needs the owner" switch)
+  // is the owner's, none goes unreviewed, ai or off the AI reviewer's. Undefined for a fixed review (the tool row holds it)
+  // or a value it can't read, which keeps the row's strictest.
+  const liveReview = (connection: string, tool: string): "ai" | "owner" | "none" | undefined => {
+    for (const m of modules?.values() ?? []) {
+      // Only an official module's rule follows a setting: the loader keeps `none` for the product's own modules.
+      if (m.tier !== "official") continue;
+      const declared = m.manifest.connections?.[connection]?.tools.review?.[tool];
+      const key = declared === undefined ? undefined : /^\$\{settings\.([A-Za-z0-9_.-]+)\}$/.exec(declared)?.[1];
+      if (!key) continue;
+      const v = declaredSetting.get(m.name, key);
+      return v === "owner" || v === "on" ? "owner" : v === "none" ? "none" : v === "ai" || v === "off" ? "ai" : undefined;
+    }
+    return undefined;
+  };
   // A saved pin decides its module: it loads from its pinned source or is refused, ahead of any folder of the same name.
   // A third-party pin whose folder is gone is fetched again through its saved marketplace.
   const marketplaces = async (): Promise<Marketplace[]> => {
@@ -287,7 +323,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   );
   if (addedTaken) console.error(`modhost: ${addedTaken}`);
   const registry = await loadModules(store, o.ws, await dirsNow(), {
-    settings: declared,
+    settings: declaredSetting,
     bundles,
     sandbox,
     decl,
@@ -370,22 +406,29 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // failed is tried again on the next pass.
   const ModRow = z.object({ tier: z.enum(["official", "local", "third-party"]), enabled: z.boolean(), source: z.unknown() });
   let cursor = headBefore;
+  // A list setting some module's grants follow changed and its reseed has not succeeded yet.
+  let regrant = false;
   const retry = new Set<string>();
   let converging: Promise<unknown> = Promise.resolve();
   const converge = () => {
     const run = converging.then(async () => {
       const names = new Set(retry);
       retry.clear();
+      // The list settings some module's default grants follow: a save of one reseeds the grants.
+      const followed = new Set([...registry.modules.values()].flatMap((m) => (m.manifest.default_grants ?? []).flatMap((g) => (g.listed ? [`setting:${g.listed.setting}`] : []))));
       for (;;) {
-        const page = await store.tx((tx) => readEvents(tx, o.ws, cursor, { kinds: ["module.changed"], limit: 500 }));
+        const page = await store.tx((tx) => readEvents(tx, o.ws, cursor, { kinds: ["module.changed", "settings.changed"], limit: 500 }));
         // Revisions pruned before they were read: every module is checked against its row.
         if (page.gap) {
           for (const r of (await store.pool.query("select name from core.modules where workspace_id = $1", [o.ws])).rows) names.add(String(r.name));
+          // A followed setting may have changed in what was pruned: the grants are seeded again from the settings as they are.
+          regrant = true;
           if (page.prunedThrough > cursor) cursor = page.prunedThrough;
         }
         for (const e of page.rows) {
           const m = z.object({ module: z.string() }).safeParse(e.body);
           if (m.success) names.add(m.data.module);
+          if (e.kind === "settings.changed" && z.object({ subjects: z.array(z.string()) }).safeParse(e.body).data?.subjects.some((s) => followed.has(s))) regrant = true;
           cursor = e.position;
         }
         if (page.rows.length < 500) break;
@@ -432,7 +475,17 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
           console.error(`modhost: module ${m.name} did not start; it is tried again`, err);
         }
       }
-      return { changed, retry: retry.size > 0 };
+      // A followed list setting changed: every module agent's grants are seeded again against it.
+      // Kept until it succeeds: a failed pass is tried again with the next.
+      if (regrant) {
+        try {
+          await settleDeclarations(store, o.ws, registry.modules, decl.seed);
+          regrant = false;
+        } catch (err) {
+          console.error("modhost: the grants a list setting drives were not seeded; they are tried again", err);
+        }
+      }
+      return { changed, retry: retry.size > 0 || regrant };
     });
     converging = run.catch(() => undefined);
     return run;
@@ -476,6 +529,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     if (ownSourceRead(registry, call, c) && call.bound) {
       return toolHost.readFor(undefined, { ...c, account: call.bound.account, uncapped: true }, call);
     }
+    if (localComputeRead(registry, call, c)) return toolHost.readFor(undefined, { ...c, account: "default", uncapped: true, ownTimeout: true }, call);
     const as = call.module.manifest.calls?.as;
     if (typeof as !== "string") return { kind: "refused", code: "no_identity", why: `module ${call.module.name} declares no calls.as agent for calls outside an attempt` };
     return readAs({ module: call.module.name, agent: as }, c, "external", call);
@@ -504,7 +558,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
 
   const net = o.net ?? netPolicy();
   // The kernel's store; a caller's own headers port, when given, is what every vendor call signs with.
-  const creds = credentialStore({ store, ws: o.ws, vault: o.vault, registry, net });
+  const creds = credentialStore({ store, ws: o.ws, vault: o.vault, registry, net, ...(o.held ? { held: o.held } : {}) });
   // A connection whose saved accounts no longer fit its destination (a setting or a new revision moved its endpoint or
   // tenant) can't be used: the status record says so, so every surface shows the reconnect. One signed out only for
   // that is connected again once its accounts fit once more.
@@ -533,6 +587,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     vault: o.vault,
     net,
     credentials,
+    ...(o.app ? { app: o.app } : {}),
     notify,
     callTool,
   })) fns.set(k, f);
@@ -540,6 +595,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   for (const [k, f] of serviceFns({ urlOf: o.serviceUrl ?? defaultServiceUrl })) fns.set(k, f);
   for (const [k, f] of Object.entries(pairingFns({ store, ws: o.ws, registry }))) fns.set(k, f);
   for (const [k, f] of Object.entries(answerFns({ store, ws: o.ws }))) fns.set(k, f);
+  for (const [k, f] of Object.entries(stagedFns({ store, ws: o.ws }))) fns.set(k, f);
   // The entries other modules contribute to one of the calling module's own points.
   fns.set("points.read", {
     args: z.object({ point: z.string() }),
@@ -614,8 +670,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   });
   // A tool is callable only while a loaded module of this workspace serves its connection: a module removed or refused
   // since its rows were written serves nothing.
-  const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, timeoutOf, ...(o.adapter?.account ? { adapterAccount: o.adapter.account } : {}), ...(o.adapter?.read ? { adapterRead: o.adapter.read } : {}) });
-  const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, vault: o.vault, timeoutOf, ...(o.adapter ? { adapter: o.adapter } : {}) });
+  const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.app ? { app: o.app } : {}), timeoutOf, ...(o.adapter?.account ? { adapterAccount: o.adapter.account } : {}), ...(o.adapter?.read ? { adapterRead: o.adapter.read } : {}) });
+  const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.app ? { app: o.app } : {}), vault: o.vault, timeoutOf, ...(o.adapter ? { adapter: o.adapter } : {}) });
   const added = addedConnections({ store, ws: o.ws, vault: o.vault, net, creds, runDir: o.runDir, publish, refreshTools: (connection) => toolHost.refresh({ live: true, connection }), resetSessions: (c) => mcp.reset(c), ...(addedTaken ? { unavailable: addedTaken } : {}) });
   const mine = addedTaken ? undefined : await added.module();
   if (mine && "kind" in mine) console.error(`modhost: the owner's connections can't be served: ${mine.why}`);
@@ -638,13 +694,14 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     ...(o.adapter?.pair ? { pair: o.adapter.pair } : {}),
     ...(o.board ? { board: httpsBoard(o.board) } : {}),
     probe: (connection, tool, args) => toolHost.readFor(undefined, { connection, tool, args }),
+    shared: (module, idSecret) => sharedApp({ store, ws: o.ws, vault: o.vault, orgs: () => readOrganisations(join(o.dirs.official, "organisations.json"), registry.modules.values()) }, module, idSecret),
   });
 
   // The connections of a module that sign with one of its secrets (a key header or a path token).
   const signingWith = (module: string, name: string) =>
     Object.entries(registry.modules.get(module)?.manifest.connections ?? {}).filter(([, c]) => {
       const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
-      return typeof auth === "object" && (("path_token" in auth && auth.path_token === name) || ("header" in auth && auth.secret === name));
+      return typeof auth === "object" && (("path_token" in auth && auth.path_token === name) || ("secret" in auth && auth.secret === name));
     });
   // A secret a connection signs with is a credential, held to a credential's shortest length; an empty one clears it.
   const shortCredential = (module: string, name: string, value: string): Refusal | undefined => {
@@ -656,7 +713,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     const signs = signingWith(module, name);
     // Read only by the kernel (a sign-in client, a host-bound header the worker's calls carry); never returned.
     if (value) o.vault.put(`secrets/${module}/${name}`, value);
-    else o.vault.remove(`secrets/${module}/${name}`);
+    // Cleared in place (an empty file reads as unset): a container that mounted the file keeps reading the same inode when a value is pasted again.
+    else if (o.vault.get(`secrets/${module}/${name}`) !== undefined) o.vault.put(`secrets/${module}/${name}`, "");
     // A connection signing with it holds it as its credential too, so it reads connected (or, cleared, signed out).
     for (const [connection] of signs) {
       if (value) await creds.put(connection, "default", { access_token: value });
@@ -672,11 +730,22 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     skills: () => skills,
     publish,
     converge,
+    async agentStatus(module, view, agent) {
+      if (!/^[a-z][a-z0-9_]{0,62}$/.test(view) || !registry.modules.has(module)) return undefined;
+      const r = await db.query(module, `select state, detail from "${view}" where agent = $1 limit 1`, [agent], Date.now() + 5_000).catch(() => undefined);
+      const row = z.object({ state: z.string(), detail: z.string() }).safeParse(r?.rows[0]);
+      return row.success ? row.data : undefined;
+    },
     workers,
     sandbox: "unavailable" in sandbox ? `unavailable: ${sandbox.unavailable}` : sandbox.describe(),
     tools: toolHost.ports,
     executor,
     refresh: () => toolHost.refresh(),
+    localDigest: async (name, sha, url) => {
+      if (!o.pins) return { refused: "this install keeps no pin store" };
+      const got = await fetchLocal(o.pins.fetch, o.pins.root, { url }, name, sha);
+      return "refused" in got ? got : { digest: got.digest };
+    },
     settingsChanged: async () => {
       mcp.reset();
       await toolHost.refresh();
@@ -710,6 +779,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       o.vault.remove(asideOf(module, name));
       return writeSecret(module, name, value);
     },
+    organisations: () => readOrganisations(join(o.dirs.official, "organisations.json"), registry.modules.values()),
     async shareSecrets(set, unset) {
       for (const c of [...set, ...unset]) {
         const m = registry.modules.get(c.module);
@@ -757,7 +827,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
         "select t.review from core.writes w join core.tools t on t.workspace_id = w.workspace_id and t.connection = w.connection and t.tool = w.tool where w.workspace_id = $1 and w.id = $2",
         [o.ws, r.write.id],
       );
-      const review = z.enum(["ai", "owner", "none"]).catch("owner").parse(rows[0]?.review);
+      const review = (rows[0] ? liveReview(r.write.connection, r.write.tool) : undefined) ?? z.enum(["ai", "owner", "none"]).catch("owner").parse(rows[0]?.review);
       if (review === "owner") return { decision: "escalate", reason: "this tool always goes to the owner" };
       if (review === "none") return { decision: "approve", reason: "this tool is declared to need no review" };
       return inner(r);
@@ -768,7 +838,11 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     },
     apps,
     readAs: (by, c, authority) => readAs(by, c, authority),
-    readOwner: (c) => toolHost.readFor(undefined, c),
+    // The owner's own page read: the module it asks acts for the owner (`OWNER_CALL`), never for an agent.
+    readOwner(c) {
+      const m = registry.ownerOf(c.connection);
+      return toolHost.readFor(undefined, c, undefined, m ? { module: m.name, agent: OWNER_CALL } : undefined);
+    },
     registerOpNamespace(prefix, rest) {
       if (ops.has(prefix)) throw new Error(`op namespace ${prefix} is already registered`);
       ops.set(prefix, rest);

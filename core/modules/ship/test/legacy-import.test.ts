@@ -40,11 +40,11 @@ test("each legacy record becomes an adoption with its hand-off, hold and counter
   expect(first).toMatchObject({ ok: true, value: { counts: { adoptions: 4, fixes: 3 } } });
   const dropped = (first as { value: { dropped: { table: string; why: string }[] } }).value.dropped;
   expect(dropped.map((d) => d.table)).toEqual(expect.arrayContaining(["loop.json", "contributor-prs.json", "records.counters.acted", "records.hold", "records"]));
-  expect(await rows(h, "select repo, number, state, via, head, generation, handed_by, held_why, merge_asked, fork, task, wakes, rounds from mod_ship.adoptions order by number")).toEqual([
-    { repo: "acme/api", number: 1, state: "active", via: "task", head: SHA("a"), generation: 2, handed_by: null, held_why: null, merge_asked: SHA("a"), fork: false, task: TASK_ID, wakes: 2, rounds: 3 },
-    { repo: "acme/api", number: 2, state: "held", via: "label", head: SHA("b"), generation: 1, handed_by: "maya", held_why: "3 rounds (rounds)", merge_asked: null, fork: false, task: null, wakes: 1, rounds: 3 },
-    { repo: "acme/api", number: 3, state: "stopped", via: "comment", head: SHA("c"), generation: 1, handed_by: "maya", held_why: null, merge_asked: null, fork: false, task: null, wakes: 0, rounds: 0 },
-    { repo: "acme/api", number: 5, state: "closed", via: "label", head: SHA("e"), generation: 1, handed_by: "ann", held_why: null, merge_asked: null, fork: true, task: null, wakes: 0, rounds: 1 },
+  expect(await rows(h, "select repo, number, state, via, head, generation, handed_by, held_why, held_kind, merge_asked, fork, task, wakes, rounds from mod_ship.adoptions order by number")).toEqual([
+    { repo: "acme/api", number: 1, state: "active", via: "task", head: SHA("a"), generation: 2, handed_by: null, held_why: null, held_kind: null, merge_asked: SHA("a"), fork: false, task: TASK_ID, wakes: 2, rounds: 3 },
+    { repo: "acme/api", number: 2, state: "held", via: "label", head: SHA("b"), generation: 1, handed_by: "maya", held_why: "3 rounds (rounds)", held_kind: "stall", merge_asked: null, fork: false, task: null, wakes: 1, rounds: 3 },
+    { repo: "acme/api", number: 3, state: "stopped", via: "comment", head: SHA("c"), generation: 1, handed_by: "maya", held_why: null, held_kind: null, merge_asked: null, fork: false, task: null, wakes: 0, rounds: 0 },
+    { repo: "acme/api", number: 5, state: "closed", via: "label", head: SHA("e"), generation: 1, handed_by: "ann", held_why: null, held_kind: null, merge_asked: null, fork: true, task: null, wakes: 0, rounds: 1 },
   ]);
   // #1: a ci fix and a review fix at its head (carrying the task asked), and one more ci round (the counter says two); #2's
   // "repair" was a branch update, never a conflict fix; #4 was handed back and has no row.

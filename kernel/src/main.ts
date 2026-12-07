@@ -83,7 +83,7 @@ import { createReviews, type ReviewerSlot } from "./reviews.ts";
 import { createReviewLoop } from "./review-loop.ts";
 import { createNotices, type NoticeOpts } from "./notices.ts";
 import { mintToken } from "./gateway/token.ts";
-import { createWrites, type Kind } from "./writes.ts";
+import { createWrites, publicOwnerTerms, type Kind } from "./writes.ts";
 import { createTaskIdentifier } from "./task-identifier.ts";
 import type { Executor } from "../sdk/src/executor.ts";
 import { createApply, hostApply } from "./apply.ts";
@@ -341,6 +341,9 @@ const writes = createWrites({
   records, registry, connections, secret, resolver, reviews, onTask, log, replay: (r) => replay(r as never), repos, securityPrs,
   appCalls: (a) => (Object.hasOwn(appGrants(), a) ? appGrants()[a]?.calls : undefined),
   sign: signer(modulesFile),
+  // The connector's public-issue scrub literals (compile's owner_terms, also github-mcp's GITHUB_OWNER_TERMS): a product
+  // issue's own text is rewritten with them before the kernel's instance-details refusal (writes.ts fileTool).
+  ownerTerms: () => publicOwnerTerms(modulesFile().owner_terms ?? "", repos().product ?? ""),
   // A write a module or the kernel files on a named task records that task's identifier (there is no job row to take it
   // from): the control plane's own read of the task (task-identifier.ts). None when the task answers without one; a failed
   // read refuses the filing (503, retryable) rather than store an identifier-less record the merge queue could never land.
@@ -620,6 +623,7 @@ const routing = createRouting({
   file: (args, task, requester) => writes.fileKernel("kernel.apply", { args, task, requester }),
   grants: () => (grantsTable().agents ?? {}) as never,
   timezone: () => modulesFile().owner?.timezone,
+  contains: applyHost.contains,
 });
 // The job settings as configured here (jobs run in their agents' computers; no repo code runs on the host).
 const sandbox = sandboxConfig(env);

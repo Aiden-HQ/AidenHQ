@@ -231,8 +231,8 @@ function mapConnection(name: string, c: Obj, ctx: Ctx, signinFor: Obj | undefine
   if (c.model_as_caller !== undefined) f.note([...at, "model_as_caller"], "model_as_caller is retired with the phase 1 trust model", "nothing to do");
   const timeout = typeof c.tool_timeout_sec === "number" ? c.tool_timeout_sec : undefined;
   if (timeout !== undefined) {
-    conn.timeout_s = Math.min(timeout, 180);
-    if (timeout > 180) f.note([...at, "tool_timeout_sec"], `${timeout} s is over the 180 s limit: written as 180`, "split the long call into steps, or poll it from the tool");
+    conn.timeout_s = Math.min(timeout, 300);
+    if (timeout > 300) f.note([...at, "tool_timeout_sec"], `${timeout} s is over the 300 s limit: written as 300`, "split the long call into steps, or poll it from the tool");
   }
   const probes = entries(c.health_probes);
   const first = probes[0];
@@ -602,9 +602,16 @@ function mapChecks(L: Obj, f: Findings, out: Obj, assets: string[]): void {
     for (const [id, job] of Object.entries(L.check_jobs)) {
       if (!isObj(job)) continue;
       f.closed(["check_jobs", id], job, new Set([...CHECK_JOB_KEYS, "dir"]));
-      const dir = str(job.dir);
-      checks[id] = { ...(dir === undefined ? {} : { recipe: dir }), ...pick(job, CHECK_JOB_KEYS) };
-      if (dir !== undefined) assets.push(dir);
+      // `judged` (the reviewer eval's legacy layout) and `declares` have no new-core home: the eval is a recipe folder with a typed spec.
+      for (const k of ["judged", "declares"] as const) if (job[k] !== undefined) f.note(["check_jobs", id, k], `${k} is retired: a check is a recipe folder and a typed spec`, "lay the files the check needs in its recipe folder and name its inputs under spec");
+      const dir = str(job.dir) ?? todo(`the folder (inside the module) that holds ${id}'s recipe`);
+      // The recipe's folder is laid read-only at /aidenhq-judge in the new core's check box (legacy copied it to /aidenhq-out/recipe).
+      const argv = Array.isArray(job.argv) ? job.argv.map((a) => (typeof a === "string" ? a.replace(/^\/aidenhq-out\/recipe\//, "/aidenhq-judge/") : a)) : job.argv;
+      // spec.json carries the run's own repo and head: a legacy field of either name is dropped (the run's value stood in it anyway).
+      const spec = isObj(job.spec) ? Object.fromEntries(Object.entries(job.spec).filter(([k]) => k !== "repo" && k !== "head")) : job.spec;
+      if (isObj(job.spec) && ("repo" in job.spec || "head" in job.spec)) f.note(["check_jobs", id, "spec"], "repo and head are the run's own in spec.json: the spec fields of those names are dropped", "read the run's repo and head from spec.json");
+      checks[id] = { recipe: dir, ...pick(job, CHECK_JOB_KEYS.filter((k) => k !== "judged" && k !== "declares")), ...(argv === undefined ? {} : { argv }), ...(spec === undefined ? {} : { spec }) };
+      if (!dir.startsWith(PORT_TODO)) assets.push(dir);
     }
     out.checks = checks;
   }

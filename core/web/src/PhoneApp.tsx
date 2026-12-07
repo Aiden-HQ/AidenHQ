@@ -67,13 +67,13 @@ export function PhoneApp({ owner, onSignIn }: { owner: boolean; onSignIn: () => 
     <div className="st-card-wrap">
       <header className="st-group-head">
         <h2>Phone app</h2>
-        <span className="st-group-hint">Install AidenHQ and get notified when something needs you.</span>
+        <span className="st-group-hint">Install AidenHQ, get notified when something needs you, and approve requests from your phone.</span>
       </header>
       <div className="st-card">
         <FieldRow title="Install" help={INSTALL[platform]}>
           {app && <StatusDot tone="ok">Installed</StatusDot>}
         </FieldRow>
-        <FieldRow title="Notifications" help={state || "Notifications about what needs you arrive on this device."}>
+        <FieldRow title="Notifications" help={state || "Approvals arrive with Approve and Reject buttons where your phone shows them."}>
           {!state && (onHere ? <StatusDot tone="ok">On for this device</StatusDot> : <Button variant="primary" disabled={!prepared || busy} onClick={turnOn}>Turn on notifications</Button>)}
         </FieldRow>
         {devices?.map((d) => (

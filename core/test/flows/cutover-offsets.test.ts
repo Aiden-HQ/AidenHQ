@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { pgDumpSchema, eventsTail, readerPositions, routingTail, sourceScopes, translateOffset, type StepCtx } from "../../src/cutover/index.ts";
+import pg from "pg";
+import { ADAPTER_ACCOUNT, pgDumpSchema, eventsTail, readerPositions, routingTail, sourceScopes, translateOffset, type StepCtx } from "../../src/cutover/index.ts";
 import type { AgentId, TaskId } from "../../src/kinds/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { syncModuleSubscriptions, syncRoutineSubscription, type Delivered } from "../../src/work/index.ts";
@@ -390,5 +391,42 @@ describe("cutover offsets", () => {
     await sourceScopes(s.ctx);
     const [a] = await s.w.q("select live, approved from core.source_accounts where source = 'test'");
     expect([a.live, a.approved]).toEqual([false, ["D1", "C2"]]);
+  });
+
+  // An adapter connection's account is the one that links after the cutover; legacy's warehouse names it by the owner's own messages.
+  async function adapterScopes(s: Setup, messages: { sender_id: string; outgoing: boolean }[]) {
+    const wh = new pg.Client({ connectionString: s.ctx.src.warehouseUrl });
+    await wh.connect();
+    try {
+      await wh.query("create schema if not exists src_telegram; create table if not exists src_telegram.messages (sender_id text, outgoing boolean)");
+      for (const m of messages) await wh.query("insert into src_telegram.messages values ($1, $2)", [m.sender_id, m.outgoing]);
+    } finally {
+      await wh.end();
+    }
+    s.mini.insert(KERNEL, "event_scopes", { connection: "telegram_account", resources: JSON.stringify(["-1001", "77"]), at: Date.now() - 1000 });
+    await s.w.q("insert into core.source_schemas (workspace_id, source, module, schema, applied_at) values ($1, 'test', 'watcher', 'src_test', now()) on conflict do nothing", [s.w.ws]);
+    return sourceScopes({ ...s.ctx, connections: { telegram_account: { source: "test", account: ADAPTER_ACCOUNT } } });
+  }
+
+  test("an adapter's approved chats stay under the account its session will report, named by the owner's own messages", async () => {
+    const s = await setup();
+    const counts = await adapterScopes(s, [
+      { sender_id: "555", outgoing: false },
+      { sender_id: "42", outgoing: true },
+      { sender_id: "42", outgoing: true },
+      { sender_id: "-1001", outgoing: true },
+    ]);
+    expect(counts).toMatchObject({ legacy: 1, imported: 1 });
+    const [a] = await s.w.q("select account, live, approved from core.source_accounts where source = 'test'");
+    expect([a.account, a.live, a.approved]).toEqual(["telegram:42", false, ["-1001", "77"]]);
+    expect(await s.w.q("select ref from cutover.report where kind = 'scope'")).toEqual([]);
+  });
+
+  test("with no message of the owner's in legacy's warehouse, the approval is named to give again", async () => {
+    const s = await setup();
+    const counts = await adapterScopes(s, [{ sender_id: "555", outgoing: false }]);
+    expect(counts.imported).toBe(0);
+    expect(await s.w.q("select account from core.source_accounts where source = 'test'")).toEqual([]);
+    expect((await s.w.q("select ref, why from cutover.report where kind = 'scope'"))[0]).toMatchObject({ ref: "telegram_account", why: expect.stringContaining("approve them again") });
   });
 });

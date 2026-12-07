@@ -4,5 +4,16 @@
     "caddy": "docker.io/library/caddy@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b",
     "cloudflared": "docker.io/cloudflare/cloudflared@sha256:4955524aeaa379e154023d5a027c250f7b35041a2e7e950cf13f144bc9b9c5ba"
   },
-  "foreign": {}
+  "foreign": {
+    "telegram": {
+      "image": "telegram-adapter",
+      "adapter": { "service": "telegram-live", "secrets": ["telegram_api_id", "telegram_api_hash"], "generated": ["telegram_tdlib_key"], "env": ["TELEGRAM_EXCLUDE_CHATS"], "legacy": { "dir": "modules/telegram/telegram-live", "copy": ["tdlib"] } },
+      "service": {}
+    },
+    "whatsapp": {
+      "image": "whatsapp-adapter",
+      "adapter": { "service": "whatsapp-live", "secrets": [], "generated": [], "env": ["WHATSAPP_EXCLUDE_CHATS"], "legacy": { "dir": "modules/whatsapp/whatsapp-live", "copy": ["wa"] } },
+      "service": {}
+    }
+  }
 }

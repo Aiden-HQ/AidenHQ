@@ -2,8 +2,11 @@
 // the state a real host would (units enabled and running, the freeze marker, the warehouse's read-only default, the vault),
 // so each test checks where the host ends, not only which calls ran.
 import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { DRAIN_MS, KEPT_UNITS, Paths, cutoverPaths, LEGACY_UNITS, Refused, cutover, cutoverDryRun, cutoverResume, cutoverStore, fileStore, legacyHost, unknownUnits, type Exec, type CoreSide, type CutoverDeps, type CutoverState, type LegacyContainer, type LegacyHost, type LegacyUnit } from "../../src/updater/index.ts";
+import { checkedProblems, DRAIN_MS, KEPT_UNITS, Paths, cutoverPaths, LEGACY_UNITS, Refused, cutover, cutoverDryRun, cutoverResume, cutoverStore, fileStore, legacyHost, unknownUnits, type Exec, type CoreSide, type CutoverDeps, type CutoverState, type LegacyContainer, type LegacyHost, type LegacyUnit } from "../../src/updater/index.ts";
+import { bundledManifests, connectionsPlan, modulesDir } from "../../src/cutover/index.ts";
 import { TARGET, h, memFs } from "./world.ts";
 
 const ROOT = "/home/owner/aidenhq";
@@ -24,7 +27,7 @@ type World = {
     units: Unit[]; extraUnits: string[]; containers: Box[]; frozen: boolean; locked: boolean;
     warehouseRO: boolean; warehouseOthers: number; claimed: number; paperclipRO: boolean; vault: Map<string, string>; jobs: { id: string; running: boolean }[]; killed: string[];
   };
-  core: { mark: string | null; installed: boolean; running: Set<string>; vault: Map<string, string>; live: boolean; routed: number; opened: Set<string>; adopted: string | null; started: number; layouts: number; discards: number };
+  core: { mark: string | null; installed: boolean; running: Set<string>; vault: Map<string, string>; live: boolean; routed: number; opened: Set<string>; adopted: string | null; started: number; layouts: number; discards: number; apps: { app: string; line: string; copy: { name: string; kind: "volume" | "dir" } | null }[]; copied: string[] };
   /** What the warehouse looked like when `import --stage tail` was called. */
   tailSaw: { ro: boolean; others: number; running: boolean } | null;
   verifySaw: { warehouseRunning: boolean } | null;
@@ -44,7 +47,7 @@ function world(): World {
       containers: [box("c-board", "aidenhq", "board"), box("c-pc", "aidenhq", "paperclip"), box("c-slack", "aidenhq", "slack-live"), box("c-intake", "aidenhq", "intake-intake"), box("c-gate", "aidenhq", "gate"), box("c-wh", "app-warehouse", "postgres"), box("c-old", "aidenhq", "notion-sync", false)],
       frozen: false, locked: false, warehouseRO: false, warehouseOthers: 3, claimed: 0, paperclipRO: false, vault: new Map([["slack_bot_token", "xoxb"]]), jobs: [], killed: [],
     },
-    core: { mark: null, installed: false, running: new Set(), vault: new Map(), live: false, routed: 0, opened: new Set(), adopted: null, started: 0, layouts: 0, discards: 0 },
+    core: { mark: null, installed: false, running: new Set(), vault: new Map(), live: false, routed: 0, opened: new Set(), adopted: null, started: 0, layouts: 0, discards: 0, apps: [], copied: [] },
     tailSaw: null, verifySaw: null,
   };
 }
@@ -78,8 +81,10 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
     unitNames: () => call("legacy.unitNames", () => [...L.units.filter((u) => u.present).map((u) => u.name), ...L.extraUnits, ...KEPT_UNITS]),
     units: () => call("legacy.units", () => L.units.filter((u) => u.present).map(({ present: _p, ...u }) => u)),
     containers: () => call("legacy.containers", live),
-    sizes: () => call("legacy.sizes", () => ({ warehouse: 10e9, paperclip: 1e9, data: 5e9, logs: 2e9 })),
-    mounts: async () => ({ root: ROOT, uid: 1000, gid: 1000, instance: null, logs: null, data: null }),
+    appHost: () => call("legacy.appHost", () => ({ secrets: [], volumes: [] })),
+    connectionFacts: () => call("legacy.connectionFacts", () => ({ files: [], endpoints: {} })),
+    sizes: () => call("legacy.sizes", () => ({ warehouse: 10e9, paperclip: 1e9, data: 5e9, logs: 2e9, volumes: 0 })),
+    mounts: async () => ({ root: ROOT, uid: 1000, gid: 1000, instance: null, logs: null, data: null, notes: null }),
     retireServe: async () => undefined,
     warehouseAccess: async () => ({ network: "app-warehouse", url: "postgres://u:p@wh:5432/d" }),
     dumpAppSchemas: () => call("legacy.dumpAppSchemas", () => undefined),
@@ -141,9 +146,13 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
     connections: () => call("core.connections", () => undefined),
     stage: () => call("core.stage", () => undefined),
     legacyVault: () => call("core.legacyVault", () => undefined),
+    carryAdapters: () => call("core.carryAdapters", () => []),
+    mintGrafanaToken: () => call("core.mintGrafanaToken", () => "grafana: skipped"),
+    connectionsPlan: () => call("core.connectionsPlan", () => []),
     unstage: () => call("core.unstage", () => undefined),
     exposure: () => call("core.exposure", () => undefined),
-    disk: () => call("core.disk", () => ({ free: 500e9, total: 1000e9 })),
+    disk: () => call("core.disk", () => ({ free: 500e9, total: 1000e9, dev: 1 })),
+    dockerDisk: () => call("core.dockerDisk", () => ({ free: 500e9, total: 1000e9, dev: 1 })),
     installed: () => call("core.installed", () => C.installed),
     vaultRead: (n) => call(`core.vaultRead ${n}`, () => C.vault.get(n) ?? null),
     vaultWrite: (n, t) => call(`core.vaultWrite ${n}`, () => void C.vault.set(n, t)),
@@ -165,6 +174,8 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
       if (args[0] === "accounts") C.live = true;
       return "";
     }),
+    appsPlan: () => call("core.appsPlan", () => C.apps),
+    copyAppVolume: (_r, app) => call(`core.copyAppVolume ${app}`, () => void C.copied.push(app)),
     restorePaperclip: () => call("core.restorePaperclip", () => undefined),
     prepared: () => call("core.prepared", () => undefined),
     stop: () => call("core.stop", () => C.running.clear()),
@@ -207,7 +218,7 @@ function setup(w = world()) {
 }
 const opts = { release: TARGET, manifestSha256: h("9"), owner: "owner@example.com" };
 // The calls `checked` and the dry run make that only read.
-const READS = /^(legacy\.(containers|unitNames|sizes|status|warehouseReadOnly)|core\.(disk|installed|layoutMark))$/;
+const READS = /^(legacy\.(containers|unitNames|sizes|status|warehouseReadOnly|appHost|connectionFacts)|core\.(disk|dockerDisk|installed|layoutMark|appsPlan|connectionsPlan))$/;
 const PHASES_BEFORE = ["installed", "precopied", "frozen", "imported", "ingress_stopped", "verified"] as const;
 // The call each phase makes that a test fails to force a rollback from that phase.
 const FAIL_IN: Record<(typeof PHASES_BEFORE)[number], string> = {
@@ -557,9 +568,52 @@ describe("cutover", () => {
     expect(t.w.log.every((l) => READS.test(l))).toBe(true);
     expect(t.fsLog.filter((l) => l.startsWith("write"))).toEqual([]);
     expect(said.join("\n")).toContain(`would cut ${ROOT} over to ${TARGET.release}`);
+    // Every legacy app is listed with what carries; nothing is copied.
+    t.w.core.apps = [{ app: "notes", line: "notes (module notes): carries its volume app-notes_data into the app's /data", copy: { name: "app-notes_data", kind: "volume" } }];
+    await cutoverDryRun({ ...t.deps(), say }, ROOT, TARGET);
+    expect(said).toContain("dry run: app notes (module notes): carries its volume app-notes_data into the app's /data");
+    expect(t.w.core.copied).toEqual([]);
     // A blocked preflight is reported as such (the CLI exits non-zero on it).
     t.w.legacy.extraUnits = ["aidenhq-mystery.service"];
     expect(await cutoverDryRun({ ...t.deps(), say }, ROOT, TARGET)).toEqual([expect.stringContaining("aidenhq-mystery.service")]);
+  });
+
+  test("--dry-run lists the adapters' sessions and every sign-in, key and address legacy held as carried, none as to reconnect", async () => {
+    const t = setup();
+    // The release as it ships: the adapters its pins name, on images it pins.
+    const pins = JSON.parse(readFileSync(new URL("../../release-pins.json", import.meta.url), "utf8")) as { foreign: Record<string, unknown> };
+    const release = { ...TARGET, images: { ...TARGET.images, "telegram-adapter": `ghcr.io/aiden-hq/aidenhq-telegram-adapter@sha256:${h("a")}`, "whatsapp-adapter": `ghcr.io/aiden-hq/aidenhq-whatsapp-adapter@sha256:${h("b")}` }, foreign: pins.foreign };
+    // A legacy install that ran Telegram and WhatsApp, a hosted Primer, a ClickHouse and a Jira at addresses of their own.
+    const root = mkdtempSync(join(tmpdir(), "legacy-root-"));
+    for (const d of ["modules/telegram/telegram-live/tdlib", "modules/whatsapp/whatsapp-live/wa"]) mkdirSync(join(root, "data", d), { recursive: true });
+    const facts = {
+      files: ["grafana_admin_password", "telegram_api_hash", "telegram_api_id", "telegram_tdlib_key", "primer_mcp_url", "modules/primer/token.json", "modules/connections/clickhouse/token.json", "modules/connections/jira/token.json"],
+      endpoints: {
+        "modules/primer/token.json": "https://primer.example.com/mcp",
+        "modules/connections/clickhouse/token.json": "https://eu.mcp.clickhouse.cloud/mcp",
+        "modules/connections/jira/token.json": "https://mcp.atlassian.com/v1/sse",
+      },
+    };
+    const said: string[] = [];
+    const d = t.deps();
+    const manifests = bundledManifests(modulesDir({})).manifests;
+    const deps = {
+      ...d,
+      say: (l: string) => void said.push(l),
+      legacy: { ...d.legacy, connectionFacts: async () => facts, mounts: async () => ({ root, uid: 1000, gid: 1000, instance: null, logs: null, data: null, notes: null }) },
+      core: { ...d.core, connectionsPlan: async () => connectionsPlan(manifests, facts) },
+    };
+    expect(await cutoverDryRun(deps, root, release)).toEqual([]);
+    const text = said.join("\n");
+    expect(said).toContain("dry run: telegram (adapter): carries its session (tdlib) into the adapter's volume; key telegram_tdlib_key; secrets telegram_api_id, telegram_api_hash");
+    expect(said).toContain("dry run: whatsapp (adapter): carries its session (wa) into the adapter's volume");
+    expect(said).toContain("dry run: connection primer (module primer): carries its sign-in; its address https://primer.example.com/mcp is saved as setting primer_mcp_url");
+    expect(said).toContain("dry run: connection clickhouse (module clickhouse): carries its sign-in; its address https://eu.mcp.clickhouse.cloud/mcp is saved as setting clickhouse_mcp_url");
+    expect(said).toContain("dry run: connection jira (module jira): carries its sign-in; its address https://mcp.atlassian.com/v1/sse is saved as setting atlassian_mcp_url");
+    expect(said).toContain("dry run: grafana: legacy's database is not carried; once the release has placed monitoring's Grafana, a Viewer service-account token is minted through its API with the admin password (carried) and stored in the vault (grafana_service_account_token)");
+    expect(text).not.toContain("reconnect");
+    expect(text).not.toContain("Not carried");
+    expect(said.filter((l) => l.startsWith("dry run: connection ")).join("\n")).not.toContain("not carried");
   });
 
   test("no secret reaches the state file, the alerts or the call log", async () => {
@@ -605,6 +659,27 @@ describe("legacy units", () => {
     expect(unknownUnits([...KEPT_UNITS, "aidenhq-ci-runner@4.service", "aidenhq-apply-1733.service", "aidenhq-apply-recover.service"])).toEqual([]);
     expect(unknownUnits(["aidenhq-graduation-core.service"])).toEqual(["aidenhq-graduation-core.service"]);
   });
+
+  test("a host's kernel updates are kept: setup installs them, so checked must not refuse them as unknown units", () => {
+    // `checked` refuses a host holding an aidenhq* unit neither table names, so a missing entry would block the migration.
+    for (const n of ["aidenhq-kernel-updates.service", "aidenhq-kernel-updates.timer"]) {
+      expect(KEPT_UNITS).toContain(n);
+      expect(LEGACY_UNITS).not.toContain(n);
+    }
+  });
+});
+
+describe("the disk preflight", () => {
+  const facts = (docker: { free: number; dev: number }) => ({
+    units: [], disk: { free: 500e9, total: 1000e9, dev: 1 }, dockerDisk: { total: 100e9, ...docker }, sizes: { warehouse: 1e9, paperclip: 0, data: 1e9, logs: 0, volumes: 20e9 },
+    coreInstalled: false, dataElsewhere: null, frozen: false, warehouseReadOnly: false, clashes: [], containers: [],
+  });
+  test("app volumes are checked against Docker's own filesystem when it is another one", () => {
+    expect(checkedProblems(facts({ free: 10e9, dev: 2 }))).toEqual([expect.stringContaining("not enough disk for the apps' volumes on Docker's filesystem")]);
+    expect(checkedProblems(facts({ free: 50e9, dev: 2 }))).toEqual([]);
+    // One filesystem: the volumes count with the rest, and Docker's own free space is not asked again.
+    expect(checkedProblems(facts({ free: 10e9, dev: 1 }))).toEqual([]);
+  });
 });
 
 describe("legacy host commands", () => {
@@ -635,6 +710,43 @@ describe("legacy host commands", () => {
     await r.host.stopAllButWarehouse(rec);
     expect(r.calls.some((c) => c[0] === "systemctl" && c.includes("disable") && c.includes("aidenhq-thp.service"))).toBe(true);
     expect(r.calls.some((c) => c[1] === "update" && c.includes("--restart=no") && c.includes("c-wh"))).toBe(false);
+  });
+
+  test("the notes vault is resolved as legacy's apply does: ~, $HOME and ${HOME} are the legacy user's home, nothing else expands", async () => {
+    const home = mkdtempSync(join(tmpdir(), "legacy-home-"));
+    const root = mkdtempSync(join(tmpdir(), "legacy-root-"));
+    try {
+      mkdirSync(join(home, "vault"));
+      const exec: Exec = async (argv) => (argv[0] === "id" ? { code: 0, out: "owner\n", err: "" } : argv[0] === "getent" ? { code: 0, out: `owner:x:1000:1000::${home}:/bin/bash\n`, err: "" } : { code: 0, out: "", err: "" });
+      const notes = async (line: string) => {
+        writeFileSync(join(root, ".env"), `${line}\n`);
+        return (await legacyHost({ root, exec, sleep: async () => undefined }).mounts()).notes;
+      };
+      expect(await notes('VAULT_DIR="$HOME/vault"')).toBe(join(home, "vault"));
+      expect(await notes("VAULT_DIR=${HOME}/vault")).toBe(join(home, "vault"));
+      expect(await notes("VAULT_DIR=~/vault")).toBe(join(home, "vault"));
+      expect(await notes(`VAULT_DIR=${join(home, "vault")}`)).toBe(join(home, "vault"));
+      expect(await notes("VAULT_DIR=$OTHER/vault")).toBeNull();
+      expect(await notes("VAULT_DIR=$(whoami)")).toBeNull();
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("an app volume no container mounts is legacy's only when its project is one of this checkout's apps", async () => {
+    const root = mkdtempSync(join(tmpdir(), "legacy-root-"));
+    mkdirSync(join(root, "config"), { recursive: true });
+    writeFileSync(join(root, "config/apps.modules.yaml"), "apps:\n  - name: notes\n");
+    const exec: Exec = async (argv) => {
+      if (argv[0] === "docker" && argv[1] === "ps") return { code: 0, out: "", err: "" };
+      if (argv[0] === "docker" && argv[1] === "volume" && argv[2] === "ls") return { code: 0, out: "app-notes_data\tapp-notes\napp-other_data\tapp-other\napp-warehouse_pg\tapp-warehouse\n", err: "" };
+      if (argv[0] === "id") return { code: 0, out: "owner\n", err: "" };
+      if (argv[0] === "getent") return { code: 0, out: "owner:x:1000:1000::/home/owner:/bin/sh\n", err: "" };
+      return { code: 1, out: "", err: "" };
+    };
+    const host = legacyHost({ root, exec, sleep: async () => undefined });
+    expect((await host.appHost()).volumes).toEqual([{ app: "notes", name: "app-notes_data", kind: "volume", target: null }]);
   });
 
   test("a dry run's read of the warehouse never starts it", async () => {
