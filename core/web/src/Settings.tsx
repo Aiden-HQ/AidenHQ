@@ -1,5 +1,6 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AccountsView } from "./Accounts";
+import { accountApi } from "./kernel-account";
 import { PoweredBy } from "./components";
 import { ModelProviderPage } from "./ModelProvider";
 import { QUERIES, useQuery } from "./queries";
@@ -82,6 +83,11 @@ function Pane({ cat, settings, onSignIn }: { cat: Category; settings: SettingsHo
   const rows = data?.rows ?? [];
   const title = CATEGORIES.find((c) => c.key === cat)!.name;
   const models = useMemo(() => [...new Set((board.data?.assignees ?? []).flatMap((a) => (a.model ? [a.model] : [])))], [board.data]);
+  // The email the owner signs in with: General shows it when the owner_email setting holds none.
+  const [signInEmail, setSignInEmail] = useState<string | null>(null);
+  useEffect(() => {
+    if (cat === "general" && owner) void accountApi.people().then((r) => setSignInEmail(r.people.find((p) => p.role === "owner")?.email ?? null), () => {});
+  }, [cat, owner]);
   if (cat === "accounts") return session.data ? <AccountsView session={session.data} onSignIn={onSignIn} /> : null;
   if (cat === "model") return <ModelProviderPage owner={owner} models={models} settings={settings} onSignIn={onSignIn} />;
   if (cat === "autonomy") return <AutonomyPage settings={settings} onSignIn={onSignIn} />;
@@ -106,7 +112,7 @@ function Pane({ cat, settings, onSignIn }: { cat: Category; settings: SettingsHo
                 onSignIn={onSignIn}
                 opts={{
                   owner_name: { sub: "Handbooks say “the owner”; this is the name they use for you." },
-                  owner_email: { sub: "Your board sign-in. Ask Aiden how to change it.", readonly: typeof email?.value === "string" ? email.value : "—" },
+                  owner_email: { sub: "Your board sign-in. Ask Aiden how to change it.", readonly: typeof email?.value === "string" && email.value ? email.value : signInEmail ?? "—" },
                 }}
               />
             </section>

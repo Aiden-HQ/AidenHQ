@@ -45,7 +45,8 @@ async function call<T>(method: string, path: string, body?: unknown, timeoutMs?:
       method,
       credentials: "same-origin",
       // A mutation is JSON from the board's own page: the kernel's CSRF check reads the content type and the origin.
-      headers: { accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/json" }) },
+      // Every method but GET says JSON, a DELETE with no body too: the check refuses a mutation without it.
+      headers: { accept: "application/json", ...(method === "GET" ? {} : { "content-type": "application/json" }) },
       body: body === undefined ? undefined : JSON.stringify(body),
       ...(signal ? { signal } : {}),
     });
