@@ -3,7 +3,7 @@ import { cpSync, lstatSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { BuildResult, CheckResult, CONTEXT_MAX, redactTokens, SessionResult, SessionSpec, type LaunchSpec, type Limits, type RunView } from "../../launcher/protocol.ts";
+import { BuildResult, CheckResult, CodeSessionSpec, CONTEXT_MAX, redactTokens, SessionResult, SessionSpec, type LaunchSpec, type Limits, type RunView } from "../../launcher/protocol.ts";
 import type { Engine } from "../engine/index.ts";
 import { append } from "../events/index.ts";
 import { SandboxId, TaskId, WorkspaceId, checkInputKey } from "../kinds/index.ts";
@@ -177,7 +177,9 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     const relaunch = effects.find((e) => e.kind === "relaunch");
     const checkpoint = read?.checkpoint?.n ?? null;
     const moved = await store.tx(async (tx) => {
-      const spec = relaunch && r.kind === "session" && checkpoint !== null ? { ...SessionSpec.parse(r.spec), resumeFrom: { sandbox: r.id, checkpoint } } : undefined;
+      // An agent run keeps no checkpoint (its volume is its state): its relaunch starts from the same spec.
+      const parsed = relaunch && r.kind === "session" && checkpoint !== null ? SessionSpec.parse(r.spec) : undefined;
+      const spec = parsed && parsed.mode !== "agent" ? { ...parsed, resumeFrom: { sandbox: r.id, checkpoint } } : undefined;
       const u = await tx.query(
         `update core.sandboxes set state = $4, gen = $5, relaunches = $6, stop_reason = $7, updated_at = now(),
            started_at = case when $4 = 'running' then coalesce(started_at, now()) else started_at end,
@@ -214,7 +216,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     const spec = SessionSpec.parse(rows[0].spec);
     // The plan login never goes to a box whose task was marked as holding outside code since this session was admitted (a
     // relaunch included): it ends instead.
-    if (spec.plan && r.task_id && (await store.pool.query("select 1 from core.code_untrusted where workspace_id = $1 and task_id = $2", [r.workspace_id, r.task_id])).rowCount) {
+    if (spec.mode !== "agent" && spec.plan && r.task_id && (await store.pool.query("select 1 from core.code_untrusted where workspace_id = $1 and task_id = $2", [r.workspace_id, r.task_id])).rowCount) {
       await exited({ ...r, gen }, { exit: "lost", why: "untrusted", checkpoint: null }, r.stop_reason);
       return "refused";
     }
@@ -375,7 +377,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
   // What a plan run cost beyond what was already billed: Claude Code reports a resumed conversation's running total, so what
   // its continuation's spec says was billed before comes off (a relaunch keeps the spec); a box can't claim past its budget.
   function planCost(r: Row, total: number): number {
-    const plan = SessionSpec.safeParse(r.spec).data?.plan;
+    const plan = CodeSessionSpec.safeParse(r.spec).data?.plan;
     return Math.min(Math.max(0, total - (plan?.billedUsd ?? 0)), plan?.budgetUsd ?? 0);
   }
 
@@ -472,7 +474,7 @@ export async function sandboxRetention(store: Store, launcher: LauncherClient, n
 // A generation that never started left no checkpoint of its own: the one it was to resume from stands.
 function kept(r: Row, result: Completion): Completion {
   if (r.kind !== "session" || !("exit" in result) || result.exit !== "stopped" || result.checkpoint !== null) return result;
-  const from = SessionSpec.safeParse(r.spec).data?.resumeFrom;
+  const from = CodeSessionSpec.safeParse(r.spec).data?.resumeFrom;
   return from?.sandbox === r.id ? { ...result, checkpoint: from.checkpoint } : result;
 }
 

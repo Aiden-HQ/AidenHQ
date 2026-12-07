@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Actor, AgentId, refuse, TaskId, UserId, type Refusal } from "../kinds/index.ts";
+import { Actor, AgentId, refuse, TaskId, UserId, type Authority, type Refusal } from "../kinds/index.ts";
 import { isOwnerPrincipal } from "../policy/index.ts";
 import type { Tx } from "../store/index.ts";
 import {
@@ -98,6 +98,18 @@ const asked = async (w: W, effect: { key: string; item: string }, comment: strin
   const key = `${effect.key}:question`;
   if ((await claimEffect(w, key, effect.item, "ask")).fresh) await recordEffect(w, key, comment);
 };
+/**
+ * A question that waits on its answer without holding the run: the comment, the task's open ask (with its one-tap form), the
+ * requester told, and the task waiting on the reply, which wakes it. A Codex turn's `ask` is this (legacy's `task_wait {for,
+ * question}`), and so is a handoff of a task that stays the agent's.
+ */
+export async function askAndWait(w: W, by: { actor: Actor; authority: Authority; effect: { key: string; item: string } }, t: { id: TaskId; number: number }, question: string): Promise<void> {
+  await asked(w, by.effect, await comment(w, t.id, { body: question, by: by.actor }));
+  const wait = `handoff:${by.effect.key}`;
+  const body = { kind: "child.needs", child: t.id, number: t.number, question };
+  const requester = await tellRequester(w, t.id, { key: wait, item: by.effect.item, title: `Answer a question: ${question.slice(0, 80)}`, body, notice: { kind: "decision", text: question.slice(0, 4000) }, by: by.actor, authority: by.authority, noticeDirectOwner: false });
+  await waitOn(w, t.id, { kind: "reply", wait, requester });
+}
 const closed = (t: Info) => t.status === "done" || t.status === "cancelled";
 const filedBy = (t: Info, agent: AgentId) => t.created_by.kind === "agent" && t.created_by.agent === agent;
 
@@ -388,11 +400,7 @@ export const TASK_TOOLS = {
             return { text: `task #${t.number} waits for the owner's reply; end your turn` };
           }
           // Any other task stays yours, and its question goes to whoever asked for it (its delegator, else the Fleet Steward).
-          await asked(w, by.effect, await comment(w, t.id, { body: p.comment, by: by.actor }));
-          const wait = `handoff:${by.effect.key}`;
-          const body = { kind: "child.needs", child: t.id, number: t.number, question: p.comment };
-          const requester = await tellRequester(w, t.id, { key: wait, item: by.effect.item, title: `Answer a question: ${p.comment.slice(0, 80)}`, body, notice: { kind: "decision", text: p.comment.slice(0, 4000) }, by: by.actor, authority: by.authority, noticeDirectOwner: false });
-          await waitOn(w, t.id, { kind: "reply", wait, requester });
+          await askAndWait(w, by, t, p.comment);
           return { text: `task #${t.number} stays yours and waits for the answer; end your turn` };
         }),
       );

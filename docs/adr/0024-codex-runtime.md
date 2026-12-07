@@ -22,12 +22,16 @@ queue, which the new kernel removed. Owner, 2026-12-08: "Codex for all agents no
   item's context.
 - **The attempt waits on its box,** as `code_session` does: launch, the durable `sandbox` wait, collect. A kernel restart or
   deploy loses nothing and holds no engine slot while Codex works.
-- **Tools over the kernel's MCP.** `/sandbox/mcp` lists the tools the loop would offer the item, less `ask` and
+- **Web search as legacy.** Codex's own `web_search` is live unless the agent's `web_search: disabled` (or its recipe)
+  turned it off, and never on an untrusted task. The box gateway sends Codex's `web_search` tool up unchanged, as legacy's
+  did, and reserves an estimate of its searches with the call. The kernel's `web` tools stay offered as well.
+- **Tools over the kernel's MCP.** `/sandbox/mcp` lists the tools the loop would offer the item, less
   `code_session`, and runs each call through the loop's own dispatch as the attempt that holds the box's work item now
   (from the box token), one at a time per box. Grants,
   fencing, the write record, AI review and signatures are unchanged.
   - A write never blocks a turn: a held or escalated write returns at once, and its outcome reaches the task.
-  - A question ends the turn (`task_handoff` with its one-tap `questions`), and the answer wakes the task.
+  - A question never blocks either: `ask` (or `task_handoff` with `questions`) posts it with its one-tap options and
+    ends the turn, and the answer wakes the task.
   - What a call leaves for the finish (a close and its note, a report) is written on the box's row before Codex hears it.
   - A comment that arrives mid-run steers the turn (`turn/steer`), as legacy did.
   - The reply, close note and `NO_REPLY` follow legacy's `outcome()`. Legacy's progress watchdog stops a box that stalls.

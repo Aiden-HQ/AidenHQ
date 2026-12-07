@@ -101,7 +101,9 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       // The provider the session was launched on. A session on the owner's Claude plan calls Anthropic itself, on the login
       // its box mounts: it has no model calls here.
       if (s.provider !== "openrouter") return status(403, `a session on ${s.provider} calls its vendor itself`);
-      return forwardModel({ env: { ws: s.c.ws, id: s.c.envelope }, models: s.spec.models, route, req }, { ...d.gateway, store });
+      // An agent box searches the web as its agent may, never on an untrusted task (ADR 0022: it reaches no connection either).
+      const web = s.spec.mode === "agent" && s.spec.web && !s.c.untrusted;
+      return forwardModel({ env: { ws: s.c.ws, id: s.c.envelope }, models: s.spec.models, route, req, web }, { ...d.gateway, store });
     }),
   }));
 
@@ -109,20 +111,22 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     const s = session(who);
     if (!s) return status(403, "forbidden");
     const repo = `${params["owner"] ?? ""}/${params["repo"] ?? ""}`;
-    const own = repo === s.spec.repo;
-    if ((!own && !s.spec.also.includes(repo)) || !(await repoScope(repo, d))) return status(403, "forbidden");
+    // An agent run's repos (ADR 0024) come as a session's `also` do: the default branch, never a branch or base of its own.
+    const code = s.spec.mode === "agent" ? undefined : s.spec;
+    const own = code !== undefined && repo === code.repo;
+    if ((!own && !(s.spec.mode === "agent" ? s.spec.repos : s.spec.also).includes(repo)) || !(await repoScope(repo, d))) return status(403, "forbidden");
     const have = new URL(req.url).searchParams.get("have") ?? undefined;
     if (have !== undefined && !SHA.test(have)) return status(400, "have must be a full commit sha");
     let made: { file: string; done(): void };
     try {
-      const { defaultBranch } = await d.git.fetch(repo, own ? s.spec.base : undefined);
+      const { defaultBranch } = await d.git.fetch(repo, own ? code.base : undefined);
       const refs = ["HEAD", `refs/heads/${defaultBranch}`];
       const extra: string[] = [];
       if (own) {
-        const branch = `refs/heads/${s.spec.branch}`;
-        if (s.spec.branch !== defaultBranch && (await d.git.has(repo, branch))) refs.push(branch);
-        if (!(await d.git.has(repo, s.spec.base))) return status(409, "the session's base commit is not in its repository");
-        extra.push(s.spec.base);
+        const branch = `refs/heads/${code.branch}`;
+        if (code.branch !== defaultBranch && (await d.git.has(repo, branch))) refs.push(branch);
+        if (!(await d.git.has(repo, code.base))) return status(409, "the session's base commit is not in its repository");
+        extra.push(code.base);
       }
       made = await d.git.bundle(repo, refs, { ...(have ? { have } : {}), extra });
     } catch (e) {
@@ -197,7 +201,8 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
   const boxOp = box(async (who, req, params) => {
     const s = session(who);
     const op = d.boxOp;
-    if (!s || !op || s.c.untrusted) return status(403, "forbidden");
+    // A box op is decided from a coding session's repo and base: an agent run has none.
+    if (!s || !op || s.c.untrusted || s.spec.mode === "agent") return status(403, "forbidden");
     if (!s.c.ref) return new Response("the session's work item is between attempts; retry shortly", { status: 503, headers: { "retry-after": "2" } });
     const module = params["module"] ?? "";
     const name = params["op"] ?? "";

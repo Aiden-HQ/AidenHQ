@@ -54,11 +54,11 @@ export const redactTokens = (s: string) => s.replace(OAUTH_TOKEN, "[redacted]");
 /** Where a plan session's box sees the claude box's login folder (legacy engine-claude's mount point). */
 export const PLAN_LOGIN = "/claude-login";
 
-export const SessionSpec = z
+// A coding session (ADR 0022): one repo, one branch, its declared evidence.
+export const CodeSessionSpec = z
   .object({
     sandbox: RunId,
-    // `agent`: an agent's own run (ADR 0024), whose tools are its live attempt's over MCP; absent, a coding session (ADR 0022).
-    mode: z.literal("agent").optional(),
+    mode: z.undefined().optional(),
     repo: z.string().min(1),
     branch: z.string().min(1),
     base: sha,
@@ -90,6 +90,40 @@ export const SessionSpec = z
     message: "declared must be every evidence name computer.yaml declares",
     path: ["declared"],
   });
+export type CodeSessionSpec = z.infer<typeof CodeSessionSpec>;
+
+/** The most repos an agent run clones (legacy MAX_CLONES). */
+const AGENT_REPOS_MAX = 5;
+// An agent's own run (ADR 0024): a Codex turn on the task's thread in its workspace volume, whose tools are its live attempt's over
+// MCP. `prompt` is the turn input on a resumed thread; `fullPrompt` the first-turn prompt when none resumes (absent: `prompt`).
+// `handbook`: the AGENTS.md the kernel froze for the thread. `fresh`: start a new thread. `repos`: the task's named repos, cloned
+// (or fetched) under /workspace/<name>. `web`: live web search (legacy's per-agent `web_search`, off for a recipe run that
+// doesn't declare it).
+export const AgentSessionSpec = z
+  .object({
+    sandbox: RunId,
+    mode: z.literal("agent"),
+    prompt: z.string(),
+    fullPrompt: z.string().optional(),
+    handbook: z.string(),
+    fresh: z.boolean(),
+    repos: z.array(z.string().regex(/^[\w-][\w.-]{0,99}\/[\w-][\w.-]{0,99}$/, "owner/name")).max(AGENT_REPOS_MAX),
+    // Codex's own web search, as legacy's job had it: on unless the agent (`web_search: disabled`) or its recipe turned it off.
+    web: z.boolean(),
+    agent: z.string().min(1),
+    harness: z.literal("codex"),
+    model: z.string().min(1),
+    // "": the pick names no reasoning effort, and Codex is given none (legacy's adapter).
+    effort: z.string(),
+    models: z.array(z.string().min(1)).min(1),
+    skills: z.array(z.string().min(1)),
+    deadlineAt: z.iso.datetime(),
+    kernelUrl: z.url(),
+  })
+  .strict();
+export type AgentSessionSpec = z.infer<typeof AgentSessionSpec>;
+
+export const SessionSpec = z.union([CodeSessionSpec, AgentSessionSpec]);
 export type SessionSpec = z.infer<typeof SessionSpec>;
 
 // A long-running app (the apps platform's, or any caller's). Its run id is `appRunId(name)`; a deploy, a redeploy, a secret
