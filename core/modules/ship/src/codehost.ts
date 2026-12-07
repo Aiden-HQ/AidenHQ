@@ -55,6 +55,8 @@ const State = z.object({
   changes_requested: z.boolean().default(false),
   // The task that opened the PR (the code host's pr_tasks record), when an agent's task did: a fleet task PR.
   task: z.string().nullable().default(null),
+  // Opened by the kernel for the owner's own app code (`code.publish_app`): no task, but the install's own PR as a task's is.
+  published: z.boolean().default(false),
   checks: z.array(z.object({ name: z.string(), status: z.string() })).default([]),
   open_findings: z.number().int().min(0).nullish().transform((v) => v ?? 0),
   tier: z.enum(TIERS).nullish().transform((v) => v ?? null).catch(null),
@@ -80,6 +82,8 @@ export type Facts = {
   labels: string[];
   /** The task that opened the PR: set for a fleet task PR, which Ship adopts when it opens. */
   task: string | null;
+  /** The kernel opened it for the owner's own app code: Ship adopts it as it does a fleet task's. */
+  published: boolean;
   /** The code host's verdict at the head is `merge`: checks, review and receipts all pass. */
   ready: boolean;
   /** Its merge, when the verdict is `merge`, goes through the branch's merge queue. */
@@ -126,6 +130,7 @@ function factsOf(s: z.infer<typeof State>): Facts {
     canModify: s.can_modify,
     labels: s.labels,
     task: s.task,
+    published: s.published,
     ready: s.merge.do === "merge",
     viaQueue: s.merge.do === "merge" && s.merge.via === "queue",
     retarget: s.merge.do === "wait" && s.merge.retarget ? s.merge.retarget : null,

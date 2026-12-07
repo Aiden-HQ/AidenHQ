@@ -15,7 +15,7 @@ const Data = z
     pr: z.boolean().optional(),
     prs: z.array(z.number().int()).optional(),
     merged: z.boolean().optional(),
-    // The code host's own `codehost.pr_changed`: merged, closed or retargeted.
+    // The code host's own `codehost.pr_changed`: merged, closed, retargeted, or opened (a PR the kernel opened for the owner's app code).
     change: z.string().optional(),
     // A resync's baseline: the PRs open when the feed first read the repo (none of them announced as opened).
     open: z.array(z.object({ number: z.number().int(), author: z.string(), draft: z.boolean() }).loose()).optional(),
