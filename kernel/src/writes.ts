@@ -27,6 +27,7 @@ import type { Executor, ReviewContext } from "../sdk/src/executor.ts";
 import { gateMode } from "./gates.ts";
 import { identifierRefused } from "./task-identifier.ts";
 import { codeRefusal, ownerVeto } from "./review-loop.ts";
+import { withoutInstanceDetailsIn } from "../sdk/src/instance-details.ts";
 import { colleagueReply } from "./colleague-reply.ts";
 import { AUTONOMY, RETRY_MS, retryWait, capText, computeTier, shadowed, type Autonomy, type Raise, type Cap, type Tier, type Verdict } from "./tier.ts";
 import { maxOf } from "./extent.ts";
@@ -99,6 +100,37 @@ const PLAN_MAX = 64_000_000;
 /** `code`: a refusal's stable rule, which the backplane answers as `rule`. */
 const fail = (status: number, type: string, message: string, code?: string) => Object.assign(httpError(status, type, message), code ? { code } : {});
 
+/**
+ * The owner-data literals the connector's public-issue scrub matches, from compile's `owner_terms`: the upstream's own org
+ * and host are dropped (they name the product) and anything too short to match safely, exactly as github-mcp's ownerTerms does.
+ */
+export function publicOwnerTerms(list: string, upstream: string): string[] {
+  const org = upstream.split("/")[0]!.toLowerCase();
+  return [...new Set(list.split(",").map((t) => t.trim()).filter((t) => t.length >= 3 && ![org, "github.com", "www.github.com"].includes(t.toLowerCase())))];
+}
+
+/** A literal this instance's own name or host scrub matches: whole words, any case, as github-mcp's scrubText does. */
+const termPattern = (term: string) => new RegExp(`(?<![A-Za-z0-9])${term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9])`, "gi");
+/**
+ * github_product_issue's report with instance details and this instance's own names and hosts rewritten out of the text it
+ * files, by the same scan github-mcp's public-issue scrub runs before it sends. That scrub runs only when the connector
+ * executes the call; the kernel's instance-details refusal runs first and would lose a correct report that names this
+ * instance, so the rewrite happens here, before the refusal, the record and the reviewer: what is stored, signed, reviewed
+ * and forwarded is one text, the one that is filed. Each field is rewritten on its own (an unterminated key block runs to the
+ * end of its input), `evidence.version` is left alone (a version is not an address), and everything the rewrite cannot reach
+ * (a credential written so its header does not match) still refuses at the connector.
+ */
+function scrubbedReport(args: unknown, terms: string[]): unknown {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return args;
+  const text = (v: unknown) => (typeof v === "string" ? terms.reduce((t, term) => t.replace(termPattern(term), "[redacted]"), withoutInstanceDetailsIn(v)) : v);
+  const field = ([k, v]: [string, unknown]): [string, unknown] => (k === "version" ? [k, v] : [k, text(v)]);
+  return Object.fromEntries(Object.entries(args).map(([k, v]) => {
+    if (k === "title" || k === "body") return [k, text(v)];
+    if (k === "evidence" && v && typeof v === "object" && !Array.isArray(v)) return [k, Object.fromEntries(Object.entries(v).map(field))];
+    return [k, v];
+  }));
+}
+
 /** The kind's strict args schema: a small subset of JSON Schema, enough for tool arguments and the kernel's kinds. Throws with the first problem. */
 export function validate(s: Schema, v: unknown, at = "args"): void {
   const bad = (why: string) => { throw fail(400, "bad_args", `${at} ${why}`); };
@@ -148,7 +180,7 @@ function planPaths(p: unknown): string[] | null {
   return out.length ? out.slice(0, 500) : null;
 }
 
-export function createWrites({ records, registry, connections, secret, resolver, reviews, autonomy = () => "full", repos = () => ({}), reviewNow = () => {}, closed = () => false, checks = () => ({}), filedChecks = {}, securityPrs, onTask, taskIdentifier, replay, native = {}, peek = {}, planners = {}, executors = () => ({}), resume = [], sign, appCalls = () => undefined, log = () => {} }: {
+export function createWrites({ records, registry, connections, secret, resolver, reviews, autonomy = () => "full", repos = () => ({}), reviewNow = () => {}, closed = () => false, checks = () => ({}), filedChecks = {}, securityPrs, onTask, taskIdentifier, replay, native = {}, peek = {}, planners = {}, executors = () => ({}), resume = [], sign, appCalls = () => undefined, ownerTerms = () => [], log = () => {} }: {
   records: Records; registry: () => { [kind: string]: Kind }; connections: () => { [c: string]: Connection }; secret: (n: string) => string; resolver: Resolver;
   /** The bound reviewer module (reviews.ts): every record's review goes there. */
   reviews?: Reviews;
@@ -196,6 +228,12 @@ export function createWrites({ records, registry, connections, secret, resolver,
   sign?: (agent: { key: string; name: string }, text: string) => string;
   /** An app's calls now (the grants table): an approved write of an app runs only while the app still holds its tool. */
   appCalls?: (app: string) => Record<string, string[]> | undefined;
+  /**
+   * This instance's own names and hosts (compile's `owner_terms`): the literals the connector's public-issue scrub rewrites.
+   * github_product_issue's report is rewritten here before the kernel's instance-details refusal, which the connector's scrub
+   * would otherwise never reach (writes.ts fileTool), so the text the reviewer reads is the text that is filed.
+   */
+  ownerTerms?: () => string[];
   log?: (msg: string, f?: { [k: string]: unknown }) => void;
 }) {
   openRefusals(records.db);
@@ -861,7 +899,12 @@ export function createWrites({ records, registry, connections, secret, resolver,
      */
     async fileTool(who: Identity, connection: string, tool: string, given: unknown, task: string, named?: string, idem?: string): Promise<Rec & { repeat?: true }> {
       const c = conn(connection)!;
-      const args = signedArgs(who, given, c.tools.signed?.[tool]);
+      // github_product_issue files a public issue: its text is rewritten (instance details, this instance's own names and
+      // hosts) before the signature, the refusal, the record and the reviewer, exactly as the connector's own scrub would
+      // rewrite it on execution. Every other GitHub write still refuses instance details, and anything this rewrite cannot
+      // reach (a credential) still refuses at the connector.
+      const report = connection === "github" && tool === "github_product_issue" ? scrubbedReport(given, ownerTerms()) : given;
+      const args = signedArgs(who, report, c.tools.signed?.[tool]);
       let record = task, identifier = who.workspace || undefined;
       if (named && named !== task) {
         if (who.kind !== "run") throw fail(403, "forbidden", `only a kernel job names the task a ${connection}.${tool} call is for`);
