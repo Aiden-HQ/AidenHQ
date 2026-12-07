@@ -184,6 +184,10 @@ export type ConnectionDeps = {
   added?: Added;
 };
 
+/** What happens after Allow, for the setup steps' `{callback_note}`: the tab returns by itself, or the person pastes its address back. */
+const SIGNIN_RETURNS_TO_BOARD = "the tab comes back to this board and connects by itself: there is nothing to copy or paste.";
+const SIGNIN_LOOPBACK_PAGE = "the tab ends on a page that can't load (`127.0.0.1` or `localhost` refused to connect). That is expected: copy that page's full address, come back here and paste it into the box that opens.";
+
 const ORGANISATION = { kind: "setting" as const, key: "organisation" };
 const noOwner = refuse("not_owner", "sign in as the owner");
 const notWired = (what: string) => refuse("not_wired", `${what} isn't available on this install`);
@@ -438,7 +442,16 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       if (!d.setup) return notWired("setup");
       const module = ctx.params.module ?? "";
       const f = d.setup.flows(ctx.ws, module);
-      return f ? { module, flows: f } : refuse("unknown_module", `no module ${module} with a setup`);
+      if (!f) return refuse("unknown_module", `no module ${module} with a setup`);
+      // The address its sign-in returns to, the one decision Connect makes too (the module's declared route for the board's address).
+      const si = decls(ctx.ws).find((c) => c.module === module && c.signin)?.signin;
+      const via = si?.route.via === "callback" || si?.route.via === "loopback" ? si.route.via : undefined;
+      const redirect = si && via && si.route.origin ? { url: si.route.origin + si.callbackPath, via } : undefined;
+      // A browser already on the loopback address lands back on the board whichever way the sign-in returns.
+      const here = redirect?.via === "callback" || /^(?:localhost|127\.0\.0\.1)(?::\d+)?$/.test(new URL(ctx.req.url).host);
+      const fill = (t: string) => t.split("{redirect_url}").join(redirect?.url ?? "the address its sign-in returns to").split("{callback_note}").join(here ? SIGNIN_RETURNS_TO_BOARD : SIGNIN_LOOPBACK_PAGE);
+      const flows = f.map((w) => ({ ...w, steps: w.steps.map((x) => (x.text ? { ...x, text: fill(x.text) } : x)) }));
+      return { module, ...(redirect ? { redirect } : {}), flows };
     },
   });
 

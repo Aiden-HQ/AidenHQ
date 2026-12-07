@@ -807,9 +807,15 @@ export const DisconnectInput = z.object({ account: z.string().max(200).optional(
 export const PairCode = z.object({ code: z.string(), expires_at: z.string() });
 /** `ended`: a device sign-in attempt that expired or was denied (`problem` says which). */
 export const ConnectionTested = z.object({ state: z.enum(["pending", "connected", "checked", "ended"]), status: z.string().optional(), account: z.string().optional(), problem: z.string().nullable().optional() });
+/**
+ * `title`, `text`: a step's heading and markdown instructions, with `{redirect_url}`, `{callback_note}` and `{scopes}` already filled.
+ * `redirect`: the address the vendor's app registers for this module's sign-in, and how a sign-in returns (`callback`: the tab
+ * comes back to the board itself; `loopback`: the person pastes the address the tab ends on).
+ */
 export const ConnectionSetupFlows = z.object({
   module: z.string(),
-  flows: z.array(z.object({ id: z.string(), label: z.string(), steps: z.array(z.object({ id: z.string(), kind: z.enum(["paste", "choose", "action", "wait"]), secret: z.string().optional(), values: z.array(z.string()).optional() })) })),
+  redirect: z.object({ url: z.string(), via: z.enum(["callback", "loopback"]) }).optional(),
+  flows: z.array(z.object({ id: z.string(), label: z.string(), steps: z.array(z.object({ id: z.string(), kind: z.enum(["paste", "choose", "action", "wait"]), title: z.string().optional(), text: z.string().optional(), secret: z.string().optional(), values: z.array(z.string()).optional() })) })),
 });
 /** `request`: this press's own id; an action sent again with it runs once. */
 export const ConnectionSetupStep = z.object({ flow: z.string().max(80), step: z.string().max(80), input: z.record(z.string(), z.unknown()).default({}), request: z.string().min(8).max(100).optional() });

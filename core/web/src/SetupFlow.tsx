@@ -125,7 +125,8 @@ function StepCard({ module, flow, step, n, state, onDone, onSignIn }: { module: 
     );
   }, [step.kind, state, module, onDone]);
   return (
-    <Step n={n} title={words(step.id)} state={state}>
+    <Step n={n} title={step.title ?? words(step.id)} state={state}>
+      {state === "open" && step.text && <Steps text={step.text} />}
       {state === "open" && step.kind === "paste" && (
         <>
           <Field label={words(step.secret ?? step.id)} error={error}>
