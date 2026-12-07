@@ -25,7 +25,6 @@ const CORE: Record<string, string> = {
   task_get: "task_get",
   task_list: "task_list",
   task_team: "team",
-  task_wait: "remind_at",
   task_finish: "task_close",
   task_cancel: "task_close",
   fleet_catalog: "fleet_catalog",
@@ -244,6 +243,12 @@ function shellMap(cmd: string): Mapped {
   return reads.length ? { kind: "shell_read", reads } : (maps[0] ?? { kind: "none" });
 }
 
+// Legacy `task_wait` by what it waited for: a question (`for`) is `ask`, other tasks (`on`) `task_block`, a time `remind_at`.
+function taskWait(args: unknown): Mapped {
+  const has = (k: string) => typeof args === "object" && args !== null && k in args;
+  return { kind: "core", tool: has("for") ? "ask" : has("on") ? "task_block" : "remind_at" };
+}
+
 // Legacy `self_change` by what it changed: the owner profile is `record_decision`, the agent's own rules `self_change`; skills
 // and routines are a library commit the replay cannot make.
 const SELF_KINDS: Record<string, string> = { profile: "record_decision", rules: "self_change" };
@@ -270,6 +275,7 @@ export function toolMap(name: string, args: unknown): Mapped {
     if (tool === "routine_events") return { kind: "input" };
     if (tool === "task_current" || tool === "memory_read") return { kind: "none" };
     if (tool === "self_change") return selfChange(args);
+    if (tool === "task_wait") return taskWait(args);
     const core = CORE[tool];
     return core ? { kind: "core", tool: core } : { kind: "unmapped", why: NAME.test(tool) ? `${TASKS}.${tool}` : `${TASKS}.other` };
   }
@@ -283,7 +289,7 @@ const WRITE_VERB = /(^|_)(decide|send|post|reply|create|update|delete|remove|add
 export const writes = (tool: string) => WRITE_VERB.test(tool);
 // Only changes the replay reports on its side too (filed tasks, comments, closes, notices): a board move or a settings change
 // is listed on neither side.
-const CORE_WRITES = new Set(["task_create", "task_comment", "task_close", "notify", "remind_at", "memory_note", "memory_forget"]);
+const CORE_WRITES = new Set(["task_create", "task_comment", "task_close", "notify", "remind_at", "ask", "task_block", "memory_note", "memory_forget"]);
 
 /** Whether a recorded call changed something: what the judge lists as done, on both sides (reads are never listed). */
 export function effectful(tool: string, args: unknown): boolean {

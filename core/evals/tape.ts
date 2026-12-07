@@ -199,9 +199,9 @@ const INLINE_READS: Record<string, (batch: Batch, q: Query) => Promise<string>> 
 const SIZING = new Set(["limit", "max_results", "num_results", "response_format", "format", "full"]);
 const sized = (args: unknown): unknown =>
   args && typeof args === "object" && !Array.isArray(args) ? Object.fromEntries(Object.entries(args).filter(([k]) => !SIZING.has(k))) : (args ?? null);
-// A read of who or what something is (a chat's info, a person's profile) changes rarely and carries no messages: a later
-// recording answers it too, like a state read.
-const STATIC_READ = /(_info|_profile|_owner|whoami)$/;
+// A read of who someone is (a person's profile, the owner's account) changes rarely and carries no messages: any recording
+// answers it. A chat's info is not one (its unread count and mute state change).
+const STATIC_READ = /(_profile|_owner|whoami)$/;
 // Any other read is served only from a recording this close to the case: an older state (a deploy generation, a PR's
 // checks) would mislead the agent rather than inform it.
 const FRESH_MS = 60 * 60_000;
@@ -211,7 +211,7 @@ const noArgs = (args: unknown) => args === null || args === undefined || canonic
 /**
  * The same read (same tool, same arguments but sizing) as the store recorded it last in the hour before `at`; a read with
  * no arguments (a source's state, such as Intake's rules) falls back to the first in the hour after it. A read of who
- * something is takes any recording, nearest first before. Never a later answer otherwise.
+ * someone is takes any recording, nearest first before. Never a later answer otherwise.
  */
 function latest(list: readonly StoreRead[] | undefined, at: number, tool: string, args: unknown): string | undefined {
   const want = canonicalJson(sized(args));
@@ -596,12 +596,12 @@ export async function replayAiden(d: ReplayDeps, c: EvalCase): Promise<AidenRepl
       [task, w.agent],
     );
     const told = await w.q("select body->>'kind' as kind, body->>'text' as text from events.log where kind = 'notice.owner' and actor->>'agent' = $1 order by position", [w.agent]);
-    const reminders = await w.q("select due_at, note from public.eval_wakes order by due_at");
+    const reminders = z.array(z.object({ due_at: z.date(), note: z.string() })).parse(await w.q("select due_at, note from public.eval_wakes order by due_at"));
     const closed = (await w.q("select status from core.tasks where id = $1", [task]))[0]?.status;
     const effects = [
       ...filed.map((r) => action(`filed a task for ${String(r.assignee)} (${String(r.status)})`, String(r.title))),
       ...told.map((r) => action(`told the owner (${String(r.kind)})`, String(r.text ?? ""))),
-      ...reminders.map((r) => action("core.remind_at", { at: new Date(String(r.due_at)).toISOString(), note: String(r.note) })),
+      ...reminders.map((r) => action("core.remind_at", { at: r.due_at.toISOString(), note: r.note })),
       ...(closed === "done" || closed === "cancelled" ? [`closed this task as ${String(closed)}`] : []),
     ];
     return { ...run, delegated, effects };

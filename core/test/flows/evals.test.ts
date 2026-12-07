@@ -267,6 +267,7 @@ test("the tool map and the prompt parser", () => {
   // Both sides' task calls are judged alike: a board move is listed on neither.
   expect([effectful("paperclip_tasks.task_schedule", {}), effectful("core.task_schedule", {}), effectful("core.task_create", {})]).toEqual([false, false, true]);
   expect(action("paperclip_tasks.task_wait", { until: "x" })).toBe('core.remind_at {"until":"x"}');
+  expect([toolMap("paperclip_tasks.task_wait", { on: "WOR-2" }), toolMap("paperclip_tasks.task_wait", { for: "owner" })]).toEqual([{ kind: "core", tool: "task_block" }, { kind: "core", tool: "ask" }]);
   expect(toolMap("paperclip_tasks.memory_rewrite", {})).toEqual({ kind: "unmapped", why: "paperclip_tasks.memory_rewrite" });
   expect(toolMap("paperclip_tasks.memory_read", {})).toEqual({ kind: "none" });
   expect(toolMap("owner_channel.notify_recent", { limit: 5 })).toEqual({ kind: "core", tool: "notify_recent" });
