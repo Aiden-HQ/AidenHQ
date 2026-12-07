@@ -102,8 +102,8 @@ test("a disposition closes a finding", async () => {
 
 test("a repo audit runs its lenses on request", async () => {
   h = await reviewWorld({ code_review: WATCHED });
-  const out = (await tool(h, "code_review_audit", { repo: REPO, commit: A, lenses: ["security", "performance"] })) as { ok: { runs: { run: string; lens: string }[] } };
-  expect(out.ok.runs.map((r) => r.lens)).toEqual(["security", "performance"]);
+  const out = (await tool(h, "code_review_audit", { repo: REPO, commit: A, lenses: ["security", "performance"] })) as { ok: { runs: { run: string; target: string }[] } };
+  expect(out.ok.runs.map((r) => r.target)).toEqual(["security", "performance"]);
   // Asking again queues nothing new, and an audit never gates a PR.
   await tool(h, "code_review_audit", { repo: REPO, commit: A, lenses: ["security", "performance"] });
   expect(await rows(h, `select kind, number, mandatory from ${T}.runs`)).toEqual([{ kind: "oneoff", number: 0, mandatory: false }, { kind: "oneoff", number: 0, mandatory: false }]);
@@ -202,4 +202,52 @@ test("aiden review from someone with write access runs the head's mandatory revi
   const run = again.find((e) => e.markers[0] !== first!.markers[0])!.markers[0]!.replace("review:", "");
   await finish(h, run, []);
   expect((await gate(h, A)).ok.reasons.map((r) => r.code)).not.toContain("failed");
+});
+
+test("the catalog lists the ready-made reviewers, says which fit a repo, and an audit can run one", async () => {
+  h = await reviewWorld({ code_review: WATCHED });
+  const all = (await tool(h, "code_review_catalog", {})) as { ok: { options: { id: string; name: string }[] } };
+  expect(all.ok.options.length).toBeGreaterThan(20);
+  expect(all.ok.options.find((o) => o.id === "sec.govulncheck")).toMatchObject({ name: "Go vulnerabilities (govulncheck)" });
+  // A Go repo fits govulncheck; a Python-less repo gets Python tools declined with what they need.
+  const fit = (await tool(h, "code_review_available", { paths: ["go.mod", "main.go"], mode: "one_off" })) as { ok: { recommended: string[]; unavailable: { id: string; why: string }[] } };
+  expect(fit.ok.recommended).toContain("sec.govulncheck");
+  expect(fit.ok.unavailable).toContainEqual({ id: "maint.vulture", why: "Needs Python files" });
+  expect(await tool(h, "code_review_available", {})).toMatchObject({ error: expect.stringContaining("paths") });
+  // An audit of one option queues one run; an option the repo cannot run, or an unknown one, queues nothing.
+  const run = await tool(h, "code_review_audit", { repo: REPO, commit: A, options: ["sec.govulncheck"], paths: ["go.mod"] });
+  expect(run).toMatchObject({ ok: { runs: [{ target: "sec.govulncheck" }] } });
+  expect(await tool(h, "code_review_audit", { repo: REPO, commit: A, options: ["maint.vulture"], paths: ["go.mod"] })).toMatchObject({ error: expect.stringContaining("Needs Python files") });
+  expect(await tool(h, "code_review_audit", { repo: REPO, commit: A, options: ["nope.x"] })).toMatchObject({ error: expect.stringContaining("no review option") });
+  expect(await rows(h, `select why from ${T}.runs`)).toEqual([{ why: "audit:sec.govulncheck" }]);
+});
+
+test("the page shows each watched repo's open pull requests with the gate's verdict and their open findings", async () => {
+  h = await reviewWorld({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [t] = await deliver(h, event("pull_request.opened", A, { author_kind: "owner" }));
+  await finish(h, t!.markers[0]!.replace("review:", ""), [imp("f1")]);
+  const o = (await tool(h, "code_review_overview", {}, "owner")) as { ok: { repos: { repo: string; prs: { number: number; verdict: string; tier: string; findings: { id: string }[] }[] }[]; errors: string[] } };
+  expect(o.ok.errors).toEqual([]);
+  expect(o.ok.repos).toMatchObject([{ repo: REPO, prs: [{ number: 7, verdict: "wait", tier: "standard", findings: [{ id: "f1" }] }] }]);
+  // The page is the module's own view, served as an MCP Apps resource with the kit's markers for the frame to fill.
+  const page = (await op(h, "page:code-review", {})) as { contents: { uri: string; mimeType: string; text: string }[] };
+  expect(page.contents[0]).toMatchObject({ uri: "ui://code-review/page", mimeType: "text/html;profile=mcp-app" });
+  expect(page.contents[0]?.text).toContain("/*kit:css*/");
+  expect(page.contents[0]?.text).toContain("/*kit:js*/");
+});
+
+test("watching a repo is proposed to the owner's Save bar, whole and valid, never applied by the page", async () => {
+  h = await reviewWorld({ code_review: WATCHED });
+  const added = (await tool(h, "code_review_configure", { watch: [{ repo: "Acme/Web", preset: "thorough" }], unwatch: [] }, "owner")) as { ok: { changes: string[]; _aidenhq: { settings_change: { key: string; value: { repos: { repo: string; preset?: string }[] }; base: number }[] } } };
+  expect(added.ok.changes).toEqual(["watch Acme/Web"]);
+  const [change] = added.ok._aidenhq.settings_change;
+  expect(change).toMatchObject({ key: "code_review", base: expect.any(Number) });
+  expect(change?.value.repos.map((r) => [r.repo, r.preset])).toEqual([[REPO, undefined], ["acme/web", "thorough"]]);
+  // Unwatching drops it; changing nothing proposes nothing; a value the setting would refuse is refused with why.
+  const gone = (await tool(h, "code_review_configure", { unwatch: [REPO] }, "owner")) as { ok: { _aidenhq: { settings_change: { value: { repos: unknown[] } }[] } } };
+  expect(gone.ok._aidenhq.settings_change[0]?.value.repos).toEqual([]);
+  const same = (await tool(h, "code_review_configure", { watch: [{ repo: REPO }] }, "owner")) as { ok: { changes: string[]; _aidenhq: { settings_change: unknown[] } } };
+  expect(same.ok).toMatchObject({ changes: ["no changes"], _aidenhq: { settings_change: [] } });
+  expect(await tool(h, "code_review_configure", { watch: [{ repo: REPO, preset: "extreme" }] }, "owner")).toMatchObject({ error: expect.stringContaining("preset is one of") });
+  expect(await tool(h, "code_review_configure", {}, "owner")).toMatchObject({ error: expect.stringContaining("say what to change") });
 });

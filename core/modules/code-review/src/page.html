@@ -1,0 +1,150 @@
+<!doctype html>
+<!-- The Code review page: an MCP Apps view (text/html;profile=mcp-app) the code_review connection serves as ui://code-review/page.
+     Its own parts only: the shared kit is inlined where the markers sit. It calls code_review_overview and _findings (reads),
+     code_review_dismiss (the owner's own write), code_review_configure (only proposes: the Board's Save applies it) and
+     code_review_catalog. Pull request, finding and author text is data written by others: it is set as text, never as markup. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+/*kit:css*/
+  .wrap { width: 100%; max-width: 1100px; display: grid; gap: 14px; }
+  .repo-card .top { display: flex; align-items: center; justify-content: space-between; gap: 8px 14px; flex-wrap: wrap; padding: 14px 20px; border-bottom: 1px solid var(--line); }
+  .repo-card .name { font-weight: 600; font-size: 14.5px; overflow-wrap: anywhere; }
+  .repo-card .facts { display: flex; gap: 6px; flex-wrap: wrap; }
+  .pr { display: grid; gap: 6px; padding: 12px 20px; border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+  .pr:first-of-type { border-top: 0; }
+  .pr .line { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
+  .pr .num { font-weight: 600; }
+  .pr .who, .pr .why { color: var(--soft); font-size: 13px; overflow-wrap: anywhere; }
+  .state { display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid currentColor; }
+  .state.pass { color: #0b7a4b; } .state.wait { color: #8a5a00; } .state.block { color: #b00020; }
+  @media (prefers-color-scheme: dark) { .state.pass { color: #5ad19a; } .state.wait { color: #f2b64b; } .state.block { color: #ff8a9b; } }
+  .finding { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: start; padding: 6px 0 6px 12px; border-left: 3px solid var(--line); }
+  .finding.important { border-left-color: #b00020; }
+  .finding .t { font-size: 13.5px; overflow-wrap: anywhere; }
+  .finding .at { color: var(--soft); font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+  .finding form { grid-column: 1 / -1; display: flex; gap: 8px; flex-wrap: wrap; }
+  .finding form[hidden] { display: none; }
+  .finding form input { flex: 1 1 220px; min-width: 0; height: 32px; }
+  .body { padding: 6px 20px 14px; display: grid; gap: 8px; }
+  .watch { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px 14px; align-items: center; padding: 8px 0; border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+  .watch:first-child { border-top: 0; }
+  .seg { display: inline-grid; grid-auto-flow: column; padding: 3px; gap: 3px; border-radius: 8px; }
+  .seg button { height: 30px; padding: 0 10px; font-size: 13px; border-radius: 6px; }
+  .add { display: flex; gap: 8px; flex-wrap: wrap; }
+  .add input { flex: 1 1 240px; min-width: 0; height: 34px; }
+  .lens { display: grid; gap: 4px; padding: 8px 0; border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+  .lens:first-child { border-top: 0; }
+  .lens h4 { margin: 0; font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--soft); }
+  .opt { font-size: 13.5px; } .opt span { color: var(--soft); }
+  @media (max-width: 640px) { .repo-card .top, .pr, .body { padding-left: 14px; padding-right: 14px; } .watch { grid-template-columns: minmax(0, 1fr); } .finding { grid-template-columns: minmax(0, 1fr); } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <p class="intro">Code review reads each pull request on the repositories you watch, and a merge waits until its mandatory reviewers are done and none of their important findings is open. Change who is watched below: Save in the bar applies it.</p>
+  <div id="rows"><div class="card"><div class="empty">Loading code review…</div></div></div>
+  <div class="note" id="note" role="status"></div>
+</div>
+<script>
+/*kit:js*/
+  const PRESETS = ["light", "standard", "thorough"];
+  const CLASSES = ["critical", "standard", "sandbox"];
+  const VERDICT = { pass: ["pass", "Ready to merge"], wait: ["wait", "Waiting"], block: ["block", "Blocked by findings"] };
+  let data = null, catalog = null;
+
+  // A change to who is watched is only proposed: the Board's Save bar holds it until the owner applies it.
+  function propose(change, what) {
+    tool("code_review_configure", change).then(
+      (out) => { const proposed = Array.isArray(out?._aidenhq?.settings_change) && out._aidenhq.settings_change.length > 0; say(proposed ? `${what}: Save in the bar above applies it.` : "That is how it is already.", false); },
+      (e) => say(e.message, true));
+  }
+
+  function dismissRow(f, pr, repo) {
+    const reason = h("input", { type: "text", placeholder: "Why this is not a problem", ariaLabel: `Why finding ${f.title} is dismissed`, maxLength: 1000, autocomplete: "off" });
+    const go = h("button", { type: "button", className: "primary sm", textContent: "Dismiss" });
+    const form = h("form", { hidden: true }, reason, go);
+    const open = h("button", { type: "button", className: "sm", textContent: "Dismiss…" });
+    open.addEventListener("click", () => { form.hidden = !form.hidden; if (!form.hidden) reason.focus(); });
+    form.addEventListener("submit", (e) => { e.preventDefault(); });
+    go.addEventListener("click", async () => {
+      if (!reason.value.trim()) return say("Say why: a dismissal needs a reason.", true);
+      go.disabled = true;
+      try { await tool("code_review_dismiss", { repo, number: pr.number, id: f.id, reason: reason.value.trim() }); say("Dismissed.", false); await load(); } catch (e) { say(e.message, true); go.disabled = false; }
+    });
+    return h("div", { className: `finding ${f.severity === "important" ? "important" : ""}` },
+      h("div", {}, h("div", { className: "t", textContent: f.title }), h("div", { className: "at", textContent: `${f.path}:${f.line}${f.severity === "important" ? " · important" : ""}` })), open, form);
+  }
+
+  function prRow(pr, repo) {
+    const v = pr.findings.some((f) => f.severity === "important") ? VERDICT.block : VERDICT[pr.verdict];
+    return h("div", { className: "pr" },
+      h("div", { className: "line" },
+        h("span", { className: "num", textContent: `#${pr.number}` }),
+        h("span", { className: `state ${v[0]}`, textContent: v[1] }),
+        pr.tier ? h("span", { className: "chip", textContent: `${pr.tier} risk` }) : null,
+        pr.draft ? h("span", { className: "chip", textContent: "draft" }) : null,
+        pr.fork ? h("span", { className: "chip", textContent: "fork" }) : null,
+        h("span", { className: "who", textContent: pr.author })),
+      pr.verdict === "wait" && pr.reasons.length ? h("div", { className: "why", textContent: pr.reasons.join(" · ") }) : null,
+      ...pr.findings.map((f) => dismissRow(f, pr, repo)));
+  }
+
+  function repoCard(r) {
+    return h("div", { className: "card repo-card" },
+      h("div", { className: "top" }, h("div", { className: "name", textContent: r.repo }), h("div", { className: "facts" }, h("span", { className: "chip", textContent: `${r.preset} preset` }), h("span", { className: "chip", textContent: `${r.repo_class} repo` }))),
+      r.prs.length ? h("div", {}, ...r.prs.map((pr) => prRow(pr, r.repo))) : h("div", { className: "empty", textContent: "No open pull requests." }));
+  }
+
+  function seg(values, current, label, pick) {
+    const wrap = h("div", { className: "seg", role: "radiogroup", ariaLabel: label });
+    for (const v of values) { const b = h("button", { type: "button", role: "radio", ariaChecked: String(v === current), textContent: v }); b.addEventListener("click", () => pick(v)); wrap.append(b); }
+    return wrap;
+  }
+
+  function stop(repo) {
+    const b = h("button", { type: "button", className: "sm", textContent: "Stop watching", ariaLabel: `Stop watching ${repo}` });
+    b.addEventListener("click", () => propose({ unwatch: [repo] }, `Stopped watching ${repo}`));
+    return b;
+  }
+
+  function watched() {
+    const add = h("input", { type: "text", placeholder: "owner/name", ariaLabel: "Repository to watch", autocomplete: "off", spellcheck: false });
+    const go = h("button", { type: "button", className: "primary", textContent: "Watch" });
+    go.addEventListener("click", () => { const repo = add.value.trim(); if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return say("Give the repository as owner/name.", true); propose({ watch: [{ repo }] }, `Watching ${repo}`); add.value = ""; });
+    return h("div", { className: "card" },
+      h("div", { className: "body" },
+        ...data.repos.map((r) => h("div", { className: "watch" },
+          h("div", {}, h("b", { textContent: r.repo })),
+          seg(PRESETS, r.preset, `${r.repo} review preset`, (p) => propose({ watch: [{ repo: r.repo, preset: p }] }, `${r.repo} on the ${p} preset`)),
+          stop(r.repo))),
+        data.repos.length ? null : h("div", { className: "empty", textContent: "No repository is watched yet." }),
+        h("div", { className: "add" }, add, go)));
+  }
+
+  function reviewers() {
+    if (!catalog) return null;
+    const lenses = [...new Set(catalog.map((o) => o.lens))];
+    return h("div", { className: "card" }, h("div", { className: "body" },
+      h("p", { className: "who", textContent: "Ready-made reviewers a whole-repository review can run. Ask the PR reviewer to start one on a commit." }),
+      ...lenses.map((l) => h("div", { className: "lens" }, h("h4", { textContent: l }),
+        ...catalog.filter((o) => o.lens === l).map((o) => h("div", { className: "opt" }, h("b", { textContent: o.name }), " ", h("span", { textContent: o.unavailable ? `${o.description} Unavailable: ${o.unavailable}` : o.description })))))));
+  }
+
+  function draw() {
+    const bad = data.errors.length ? h("div", { className: "card" }, h("div", { className: "body" }, h("b", { textContent: "The setting has errors" }), ...data.errors.map((e) => h("div", { className: "why", textContent: e })))) : null;
+    $("rows").replaceChildren(h("div", { className: "wrap" },
+      bad, ...(data.repos.length ? data.repos.map(repoCard) : []), watched(), reviewers()));
+  }
+
+  async function load() {
+    data = await tool("code_review_overview", {});
+    try { catalog = (await tool("code_review_catalog", {})).options; } catch { catalog = null; }
+    draw();
+  }
+  start("code-review", async () => { try { await load(); } catch (e) { say(e.message, true); } });
+</script>
+</body>
+</html>

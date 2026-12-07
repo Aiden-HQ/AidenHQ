@@ -2,6 +2,7 @@
 // (granted to the PR reviewer), an answer to a finding, and the owner's dismissal.
 import type { HostApi } from "@aidenhq/core-sdk";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
+import { CATALOG, described, detect, whyNot, type Mode } from "./catalog.ts";
 import { ENGINES, readConfig, type Entry } from "./config.ts";
 import { answer, dismiss, FINDING_ID, SLUG } from "./findings.ts";
 import { verdict } from "./rubric.ts";
@@ -57,6 +58,18 @@ export const codeReviewCombos = async (a: unknown, ctx: HostApi) => {
   const c = files.length > TOO_MANY_FILES ? tooMany(files.length) : classify(factsOf(files, { author: authorKind("", "MEMBER"), base, repo_class: entry.repo_class }), entry.rules);
   const mandatory = (l: { engine: string; model: string; effort: string; mandatory: boolean }[]) => l.filter((x) => x.mandatory).map(({ engine, model, effort }) => ({ engine, model, effort }));
   return { tier: c.tier, ignore: entry.ignore, on_open: mandatory(entry.tiers[c.tier].on_open), on_push: mandatory(entry.tiers[c.tier].on_push) };
+};
+
+/** Every ready-made reviewer a repo review may tick, in the board's words. */
+export const codeReviewCatalog = async () => ({ options: CATALOG.map(described) });
+
+/** The options a repo's paths fit, which are ticked by default and why each other one cannot run. */
+export const codeReviewAvailable = async (a: unknown) => {
+  const paths = isMap(a) && Array.isArray(a.paths) ? a.paths.filter((p): p is string => typeof p === "string") : undefined;
+  if (!paths) throw new Error("give paths: the repo's file paths");
+  const mode: Mode = isMap(a) && a.mode === "continuous" ? "continuous" : "one_off";
+  const fit = detect(paths, CATALOG, mode);
+  return { mode, available: fit.available.map(described), recommended: fit.recommended, unavailable: CATALOG.flatMap((o) => { const why = whyNot(o, paths, mode); return why ? [{ id: o.id, why }] : []; }) };
 };
 
 export const codeReviewFindings = async (a: unknown, ctx: HostApi) => {

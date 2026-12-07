@@ -59,5 +59,7 @@ export async function reviewWorld(settings: Record<string, unknown>, files: File
   const saved = await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject: { kind: "setting", key: "code_review" }, value: settings.code_review ?? { repos: [] }, base: current?.rev ?? 0 }], "board");
   if ("code" in saved) throw new Error(`could not save code_review: ${saved.code}`);
   h.host.registerOpNamespace("review", z.literal("gate"));
+  // The Board registers `page` with its page routes; this world has no Board.
+  h.host.registerOpNamespace("page", z.string().regex(/^[a-z][a-z0-9-]{0,30}$/));
   return h;
 }
