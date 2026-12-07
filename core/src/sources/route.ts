@@ -6,7 +6,7 @@ import type { Store, Tx } from "../store/index.ts";
 import { authorityFor, comment, createTask, type W, type WorkDeps } from "../work/index.ts";
 import { echoSigned, type ToolResult } from "../writes/index.ts";
 import { route, type OpenClaim, type Route, type Teammate } from "./decide.ts";
-import { reactTarget, type LoadedSource, type SourceCalls } from "./pass.ts";
+import { reactFor, reactTarget, type LoadedSource, type SourceCalls } from "./pass.ts";
 
 // The router: one system subscription per workspace that reads the log in position order and, in one transaction per
 // batch, applies each event's route (claims, holds, dispositions), writes `core.event_routes` and advances its position.
@@ -261,7 +261,8 @@ export function settleSummon(d: SettleDeps) {
       if (!sum) return settle(d, ctx, ws, id, { release: "no summon is declared for this connection" });
       // A source with no reaction to give (mail) has nothing to ask or to send: the claim is filed at once, under the same
       // identity and attestation the router already applied, once per claim (a replayed event never reaches the router twice).
-      const react = sum.react;
+      // The conversation key ends in the entry point the message came through, when it has one.
+      const react = sum.src.summon ? reactFor(sum.src.summon, c.conversation.split("|")[4]) : sum.react;
       if (react === undefined) return settle(d, ctx, ws, id, { file: true, reacted: false });
       let answer: "ok" | "excluded" | "timeout" | undefined;
       for (let k = 0; !answer; k++) {

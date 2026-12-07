@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { WebSocketServer } from "ws";
 import { netPolicy } from "../../src/modhost/index.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 
@@ -103,4 +104,17 @@ test("a credentialed socket only receives, and a failed construction frees the c
   const retry = out(await listen(h, [open("/live#frag"), open("/live"), { frames: 1 }]));
   expect(retry[0]).toEqual({ error: expect.stringContaining("the websocket did not open") });
   expect(retry[1]).toEqual({ frames: ['{"hello":"/live"}'] });
+}, 30_000);
+
+test("a peer that goes silent without closing is dropped, and the worker is told", async () => {
+  // A server that never answers a ping, as a vanished network path behaves.
+  const quiet = new WebSocketServer({ port: 0, host: "127.0.0.1", autoPong: false });
+  const port = (quiet.address() as { port: number }).port;
+  try {
+    h = await hostWorld({ net: netPolicy({ allow: [`127.0.0.1:${port}`], lookup: async () => [{ address: "127.0.0.1", family: 4 }], allowHttp: true, heartbeatMs: 150 }) });
+    const r = out(await listen(h, [{ stream: { kind: "websocket", url: `ws://vendor.test:${port}/quiet` } }, { frames: 1 }]));
+    expect(r[0]).toEqual({ frames: [{ closed: expect.stringContaining("closed with code") }] });
+  } finally {
+    quiet.close();
+  }
 }, 30_000);

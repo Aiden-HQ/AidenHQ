@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { ModuleHost } from "../modhost/index.ts";
-import { reactTarget, type LoadedSource } from "../sources/index.ts";
+import { reactions, reactTarget, type LoadedSource } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
 import { Selector, syncModuleSubscriptions, type ConsumerPorts } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
@@ -98,9 +98,10 @@ export async function syncSubscribers(store: Store, ws: WorkspaceId, host: Modul
 // A summon reaction is a kernel receipt only when the module declares it a reversible write on the source's connection.
 export function reactionAllowed(host: ModuleHost | undefined, src: LoadedSource): boolean {
   if (!src.summon) return false;
-  if (src.summon.react === undefined || !host) return true;
+  if (!host) return true;
   // A tool of the source's own connection, or `<connection>.<tool>` of another connection of the same module.
-  const target = reactTarget(src.connection, src.summon.react);
-  const conn = host.registry.modules.get(src.module)?.manifest.connections?.[target.connection];
-  return conn?.tools.write.includes(target.tool) === true;
+  return reactions(src.summon).every((react) => {
+    const target = reactTarget(src.connection, react);
+    return host.registry.modules.get(src.module)?.manifest.connections?.[target.connection]?.tools.write.includes(target.tool) === true;
+  });
 }

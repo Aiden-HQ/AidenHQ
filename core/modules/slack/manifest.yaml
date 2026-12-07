@@ -150,6 +150,34 @@ connections:
     sends:
       channel_memory:
         none: the agent's own note about its channel, kept in the module's own storage; it reaches no one
+  # The owner's own sign-in reacting on a message (the summons' 👀 on the owner's own chats: `cc <agent>` in a channel or a DM the
+  # bot is not in). It borrows the sign-in of `slack`; the optional write scope `reactions:write` is what lets it act.
+  slack_user:
+    transport:
+      kind: http
+      base: https://slack.com/api
+      auth:
+        credential: slack
+    accounts: many
+    delivered: '"ok"\s*:\s*true|"error"\s*:\s*"already_reacted"'
+    no_effect:
+      - status: [200]
+        error: '^(?=[\s\S]*"ok"\s*:\s*false)[\s\S]*"error"\s*:\s*"(channel_not_found|not_in_channel|is_archived|message_not_found|invalid_auth|not_authed|account_inactive|token_revoked|token_expired|missing_scope|no_permission|not_allowed_token_type)"'
+        doc: https://docs.slack.dev/reference/methods/reactions.add/#errors
+    tools:
+      read: []
+      write:
+        - add_reaction
+      destructive: []
+    sends:
+      add_reaction:
+        none: an emoji reaction carries no message text
+        verify:
+          format: json
+          routes:
+            - POST /api/reactions\.add
+          only:
+            body: [channel, timestamp, name]
   slack_bot:
     title: Slack (Aiden's bot)
     why: Lets Aiden post and take messages in Slack as its own bot; paste the bot and app tokens to turn it on.
@@ -286,11 +314,14 @@ sources:
     reads:
       - slack_read_channel
       - slack_read_thread
-    # A message to the bot, a mention of an agent or the owner's `cc <agent>` is a summons: the bot reacts 👀 on the message
-    # (`slack_bot.add_reaction`, a tool of this module's bot connection: the router's reaction call passes its own arguments,
-    # which Slack's MCP tools do not take), and the conversation is checked first (`summon_check`).
+    # A message to the bot, a mention of an agent or the owner's `cc <agent>` is a summons: 👀 is reacted on the message, and the
+    # conversation is checked first (`summon_check`). The reaction is a tool of another connection of this module (the router's
+    # call passes its own arguments, which Slack's MCP tools do not take): the owner's own chats are reacted to as the owner,
+    # a conversation that came in through the instance's bot by the bot (it may be one the owner is not in).
     summon:
-      react: slack_bot.add_reaction
+      react: slack_user.add_reaction
+      by_entry:
+        "slack:bot": slack_bot.add_reaction
     webhook:
       path: /slack/events
       verify:

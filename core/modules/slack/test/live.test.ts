@@ -36,6 +36,9 @@ test("no bot installed is no bot; a real API failure is still a failure", async 
   forgetBot();
   expect(await bot(host({ fetch: async () => reply({ ok: false, error: "invalid_auth" }) }).ctx)).toBeUndefined();
   forgetBot();
+  // Slack's own trouble says nothing of the installation: it is not "no bot" (which would call every payload foreign).
+  await expect(bot(host({ fetch: async () => reply({ ok: false, error: "internal_error" }) }).ctx)).rejects.toThrow("internal_error");
+  forgetBot();
   await expect(bot(host({ fetch: async () => Promise.reject(new Error("network down")) }).ctx)).rejects.toThrow("network down");
   forgetBot();
   expect(await bot(host().ctx)).toBe("T1");

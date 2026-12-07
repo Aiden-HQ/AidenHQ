@@ -17,8 +17,12 @@ const IDLE_MS = 30_000;
 // The wait after a failed open or a connection that never said hello: legacy's 30 s doubling to 5 min.
 const BACKOFF_MIN_MS = 30_000;
 const BACKOFF_MAX_MS = 300_000;
-// A routine refresh (`disconnect`) reconnects at once; a new address is asked for.
+// A routine refresh (`disconnect`) reconnects at once; a connection that Slack closed and that had lived a minute does too.
+// One that dies young without a `disconnect` waits 1 s, then 2 s, doubling to 5 min, so a flapping path never hammers Slack.
 const REFRESH_MS = 1_000;
+const HEALTHY_MS = 60_000;
+// While connected, whether this account is still the one that holds the socket is asked this often.
+const RECHECK_MS = 30_000;
 // How long Slack gets to close the socket after saying `disconnect`.
 const CLOSE_WAIT_MS = 30_000;
 
@@ -26,8 +30,6 @@ const Frame = z.looseObject({ type: z.string().optional(), envelope_id: z.string
 // What the host hands over for the socket's end.
 const Closed = z.object({ closed: z.string() });
 const ENVELOPES = new Set(["events_api", "slash_commands", "interactive"]);
-// Acked before they are stored: Slack shows the user an error after 3 s (legacy acked these first as well).
-const ACK_FIRST = new Set(["slash_commands", "interactive"]);
 
 const NOT_SET = `secret ${APP_TOKEN} is not set`;
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 300);
@@ -68,10 +70,13 @@ export async function listen(at: { account: string; position: string | null }, c
   const signal = ctx.call.signal;
   const sleep = (ms: number) =>
     new Promise<void>((resolve) => {
-      const t = setTimeout(resolve, ms);
-      signal.addEventListener("abort", () => (clearTimeout(t), resolve()), { once: true });
+      if (signal.aborted) return resolve();
+      const done = () => (clearTimeout(t), signal.removeEventListener("abort", done), resolve());
+      const t = setTimeout(done, ms);
+      signal.addEventListener("abort", done, { once: true });
     });
   let backoff = BACKOFF_MIN_MS;
+  let flaps = 0;
   const fail = async (err: unknown) => {
     console.error(`slack: socket mode of account ${at.account} could not run (retrying)`, errText(err));
     await sleep(err instanceof Retry ? err.afterMs : backoff);
@@ -101,6 +106,8 @@ export async function listen(at: { account: string; position: string | null }, c
     let hello = false;
     let refresh = false;
     let stuck = false;
+    let moved = false;
+    const started = Date.now();
 
     const ack = async (envelopeId: string) => {
       // A lost ack is Slack's redelivery, which stores nothing twice.
@@ -145,39 +152,55 @@ export async function listen(at: { account: string; position: string | null }, c
         // Slack closes the socket itself shortly; a new address is asked for once it has.
         refresh = true;
         const wait = setTimeout(() => ((stuck = true), ended("slack did not close the socket it asked to replace")), CLOSE_WAIT_MS);
-        signal.addEventListener("abort", () => clearTimeout(wait), { once: true });
         void closed.then(() => clearTimeout(wait));
         return;
       }
       if (!ENVELOPES.has(type) || !frame.envelope_id) return;
       const envelopeId = frame.envelope_id;
-      if (ACK_FIRST.has(type)) {
-        // A command's or press's ack must not wait behind earlier deliveries.
-        void ack(envelopeId);
-        chain = chain.then(async () => void (await store(type, frame.payload)));
-        return;
-      }
-      // Stored before it is acked: a push that did not commit leaves the envelope unacked, so Slack sends it again.
+      // Stored before it is acked, for every kind: a push that did not commit leaves the envelope unacked, so Slack sends
+      // it again. A commit is quick, well inside the 3 s Slack allows a command or a press.
       chain = chain.then(async () => {
         if (await store(type, frame.payload)) await ack(envelopeId);
       });
     };
 
+    // Another sign-in to the bot's workspace may become the one deliveries are bound to (a reconcile learns the team again):
+    // this socket then ends, so the app-level token never has two consumers for long.
+    const recheck = setInterval(() => {
+      void mine(ctx, at.account).then(
+        (still) => {
+          if (!still && !moved) ((moved = true), ended("this account no longer holds the socket"));
+        },
+        // A lookup that failed says nothing: the socket stays.
+        () => undefined,
+      );
+    }, RECHECK_MS);
+    const cancel = () => ended("cancelled");
+    signal.addEventListener("abort", cancel, { once: true });
     try {
       await ctx.stream.open({ url, kind: "websocket" }, onFrame);
-      await Promise.race([closed, new Promise<string>((resolve) => signal.addEventListener("abort", () => resolve("cancelled"), { once: true }))]);
+      await closed;
     } catch (err) {
       // The socket did not open; the address is single-use, so the next try asks Slack for a new one.
+      clearInterval(recheck);
+      signal.removeEventListener("abort", cancel);
       await chain.catch(() => undefined);
       if (!signal.aborted) await fail(new Error(`slack: the socket did not open: ${errText(err).replaceAll(url, "<address>")}`));
       continue;
     }
+    clearInterval(recheck);
+    signal.removeEventListener("abort", cancel);
     await chain.catch((err: unknown) => console.error("slack: a socket mode frame failed", errText(err)));
     if (signal.aborted) return;
+    // Ending the listen closes the socket this call still holds; the keeper starts it again, and it waits there.
+    if (moved) return;
     // The listen ends, and the lease keeper starts it again; the call's end closes the socket it still holds.
     if (stuck) throw new Error("slack did not close the socket it asked to replace");
-    // A connection that said hello and was refreshed or dropped is replaced at once; one that never said hello waits.
-    if (hello || refresh) await sleep(REFRESH_MS);
+    // A refresh Slack asked for, or a connection that lived, is replaced at once; one that dies young waits longer each time.
+    if (refresh || (hello && Date.now() - started >= HEALTHY_MS)) {
+      flaps = 0;
+      await sleep(REFRESH_MS);
+    } else if (hello) await sleep(Math.min(REFRESH_MS * 2 ** flaps++, BACKOFF_MAX_MS));
     else await fail(new Error("slack: the socket closed before it said hello"));
   }
 }

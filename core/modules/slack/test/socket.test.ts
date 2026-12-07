@@ -78,11 +78,11 @@ async function world(o: { conversations?: (auth: string | undefined, channel: st
       return reply({ ok: true, channels: [], response_metadata: { next_cursor: "" } });
     },
   };
-  h = await hostWorld({ dirs: { official }, net, http: true, credentials: { [`slack/${ACCOUNT}`]: { authorization: "Bearer user-token" }, "slack_bot/default": { authorization: "Bearer xoxb-bot-token" } } });
+  h = await hostWorld({ dirs: { official }, net, http: true, credentials: { [`slack/${ACCOUNT}`]: { authorization: "Bearer user-token" }, "slack_bot/default": { authorization: "Bearer xoxb-bot-token" }, [`slack_user/${ACCOUNT}`]: { authorization: "Bearer user-token" } } });
   h.vault.put("secrets/slack/slack_live_bot_token", "xoxb-bot-token");
   h.vault.put("secrets/slack/slack_live_app_token", APP_TOKEN);
   expect((await h.q("select state, why from core.modules where name = 'slack'"))[0]).toMatchObject({ state: "loaded" });
-  await h.db.owner.pool.query("update core.connections set status = 'connected' where workspace_id = $1 and name in ('slack', 'slack_bot')", [h.ws]);
+  await h.db.owner.pool.query("update core.connections set status = 'connected' where workspace_id = $1 and name in ('slack', 'slack_bot', 'slack_user')", [h.ws]);
   // The source's schema is applied a moment after its module loads; an account can only be added once it is.
   const early = h;
   await until("the Slack source is declared", async () => (await early.q("select 1 from core.source_schemas where source = 'slack'")).length === 1);
@@ -151,7 +151,7 @@ test("another workspace's payload is refused for good: nothing is stored, and it
   expect(await logged(x, "message")).toEqual([]);
 });
 
-test("the owner's cc of an agent is reacted to with 👀 by the bot, as a kernel receipt, and the summons is filed", async () => {
+test("the owner's cc of an agent is reacted to with 👀 as the owner, as a kernel receipt, and the summons is filed", async () => {
   const { h: x, api } = await world();
   await x.q("insert into core.agents (workspace_id, key, name, model) values ($1, 'ada', 'Ada', 'test')", [x.ws]);
   // The owner pairs over the socket itself: a code DM'd to the bot.
@@ -162,8 +162,8 @@ test("the owner's cc of an agent is reacted to with 👀 by the bot, as a kernel
   expect(JSON.stringify(await x.q("select body from events.log where source = 'slack'"))).not.toContain(minted.code);
   send(0, { type: "events_api", envelope_id: "cc", payload: message("1701000700.000100", "cc Ada can you check the invoice", "UOWNER") });
   await until("the reaction is sent", async () => api.reactions.length === 1, 20_000);
-  // The bot's own token, on the message, with the emoji the kernel names.
-  expect(api.reactions[0]).toEqual({ auth: "Bearer xoxb-bot-token", body: { channel: "C1", timestamp: "1701000700.000100", name: "eyes" } });
+  // The owner's own sign-in, on the message, with the emoji the kernel names.
+  expect(api.reactions[0]).toEqual({ auth: "Bearer user-token", body: { channel: "C1", timestamp: "1701000700.000100", name: "eyes" } });
   await until("the summons is filed", async () => (await x.q("select state, reacted_at is not null as reacted from core.summon_claims"))[0]?.state === "filed", 20_000);
   expect((await x.q("select reacted_at is not null as reacted from core.summon_claims"))[0]).toEqual({ reacted: true });
 });
@@ -178,4 +178,14 @@ test("a conversation the source cannot read is excluded: no reaction, no task", 
   send(0, { type: "events_api", envelope_id: "cc", payload: message("1701000700.000100", "cc Ada can you check the invoice", "UOWNER") });
   await until("the summons is released", async () => (await x.q("select state from core.summon_claims"))[0]?.state === "released", 20_000);
   expect(api.reactions).toEqual([]);
+});
+
+test("a message to the bot that names an agent is reacted to by the bot, in a conversation the owner is not in", async () => {
+  // Only the bot sees this DM: the owner's sign-in is refused it, as for a coworker's own chat with the bot.
+  const { h: x, api } = await world({ conversations: (auth, channel) => (channel === "D0" ? { ok: true, channel: { id: "D0", is_im: true, user: "UOWNER" } } : channel === "D5" && auth === "Bearer xoxb-bot-token" ? { ok: true, channel: { id: "D5", is_im: true, user: "U7PERSON" } } : { ok: false, error: "channel_not_found" }) });
+  await x.q("insert into core.agents (workspace_id, key, name, model) values ($1, 'ada', 'Ada', 'test')", [x.ws]);
+  send(0, { type: "events_api", envelope_id: "dm", payload: { type: "event_callback", team_id: TEAM, event_id: "EvDm", authorizations: [{ is_bot: true, user_id: "UBOT" }], event: { type: "message", channel: "D5", channel_type: "im", user: "U7PERSON", ts: "1701000800.000100", text: "cc Ada can you look at this" } } });
+  await until("the bot reacts", async () => api.reactions.length === 1, 20_000);
+  expect(api.reactions[0]).toEqual({ auth: "Bearer xoxb-bot-token", body: { channel: "D5", timestamp: "1701000800.000100", name: "eyes" } });
+  await until("the summons is filed", async () => (await x.q("select state from core.summon_claims"))[0]?.state === "filed", 20_000);
 });

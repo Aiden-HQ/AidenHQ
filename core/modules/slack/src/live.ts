@@ -8,6 +8,7 @@ export type Host = { http: Pick<HostApi["http"], "fetch">; db: Pick<HostApi["db"
 const API = "https://slack.com/api/";
 const BOT_VAULT_NAME = "slack_live_bot_token";
 const HOME_TTL_MS = 10 * 60_000;
+const NO_BOT = /^(invalid_auth|not_authed|account_inactive|token_revoked|token_expired|no_permission)$/;
 
 const parse = (body: string): Obj => {
   try {
@@ -43,8 +44,10 @@ const botOf = async (ctx: Host): Promise<{ team: string; user: string } | undefi
   } catch (err) {
     // No bot installed (the host refuses the unset secret) or its token is refused: there is no live workspace, and every
     // payload is a foreign one. Any other failure is a real one.
+    // Only a token Slack refuses is "no bot": an error of Slack's own (`internal_error`, a rate limit) says nothing of the
+    // installation, and treating it as one would call every workspace's events foreign while it lasts.
     const unset = err instanceof Error && err.message === `secret ${BOT_VAULT_NAME} is not set`;
-    if (!unset && !(err instanceof SlackError)) throw err;
+    if (!unset && !(err instanceof SlackError && NO_BOT.test(err.code))) throw err;
   }
   // Only a present bot is remembered: the owner may install it at any moment, and the next delivery must see it.
   if (found) homeCache = { bot: found, expires: Date.now() + HOME_TTL_MS };

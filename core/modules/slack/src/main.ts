@@ -151,6 +151,17 @@ const APP_INPUT = {
   },
 };
 
+const REACTION_INPUT = {
+  type: "object" as const,
+  required: ["message"],
+  properties: {
+    message: { type: "string", description: "the message id, <channel>:<ts>" },
+    emoji: { type: "string", description: "an emoji name, default eyes" },
+    conversation: { type: "string", description: "the summoned conversation (the kernel's key)" },
+    account: { type: "string", description: "the Slack sign-in the summons came through" },
+  },
+};
+
 const TOOLS = {
   slack_bot: {
     slack_post: {
@@ -169,17 +180,14 @@ const TOOLS = {
     },
     send_notice: { description: "A notice to the owner's own Slack DM with the bot (the kernel's notice queue sends these).", input_schema: NOTICE },
     add_reaction: {
-      description: "React on a Slack message as the instance's bot (the kernel's acknowledgement 👀 of a summons; the bot must be in the conversation). `message` is the message id, <channel>:<ts>.",
-      input_schema: {
-        type: "object",
-        required: ["message"],
-        properties: {
-          message: { type: "string", description: "the message id, <channel>:<ts>" },
-          emoji: { type: "string", description: "an emoji name, default eyes" },
-          conversation: { type: "string", description: "the summoned conversation (the kernel's key)" },
-          account: { type: "string", description: "the Slack sign-in the summons came through" },
-        },
-      },
+      description: "React on a Slack message as the instance's bot (the kernel's acknowledgement 👀 of a summons that came in through the bot; the bot must be in the conversation). `message` is the message id, <channel>:<ts>.",
+      input_schema: REACTION_INPUT,
+    },
+  },
+  slack_user: {
+    add_reaction: {
+      description: "React on a Slack message as the owner's own sign-in (the kernel's acknowledgement 👀 of a summons in the owner's own chat). `message` is the message id, <channel>:<ts>.",
+      input_schema: REACTION_INPUT,
     },
   },
   slack_config: {
@@ -224,6 +232,7 @@ export default defineModule({
   },
   plans: {
     slack_bot: { slack_post: slackPost, send_notice: sendNotice, add_reaction: addReaction },
+    slack_user: { add_reaction: addReaction },
     slack_config: { create_app: createApp, update_app: updateApp },
   },
   tools: {
