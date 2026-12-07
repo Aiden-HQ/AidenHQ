@@ -103,6 +103,7 @@ export function TaskPage({ refId, t, onClose, onSignIn, toast, mobile }: { refId
                 <div><dt>Assignee</dt><dd>{owner && open ? <AssignTrigger who={owner} open={!!assign} label={`Reassign, now ${shortName(owner)}`} onOpen={setAssign} /> : owner ? shortName(owner) : "Nobody"}</dd></div>
                 {issue.scheduled && <div><dt>Planned</dt><dd>{new Date(`${issue.scheduled.date}T12:00:00`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}</dd></div>}
                 <div><dt>Created</dt><dd>{when(issue.createdAt)}</dd></div>
+                {issue.lines.map((l) => <div key={l.id} className="tk-line-row"><dt>{l.label}</dt><dd className={l.tone ? `tk-line ${l.tone}` : undefined}>{l.text}</dd></div>)}
               </dl>
               {open && <Fields issue={issue} busy={busy} plan={(p) => run("save", () => tasksApi.plan(issue.id, p), "Saved")} />}
               {issue.decisions.length > 0 && (

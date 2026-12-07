@@ -23,6 +23,17 @@ migrations: true
 legacy_import:
   files: [data/modules/maintainer/maintainer/state.json]
 worker: { entry: src/worker.ts }
+# The board's page: the repos the Maintainer looks after and what it does on each. `maintainer_repos` is edited here alone (the
+# page only proposes: the owner's Save applies it).
+pages:
+  maintainer:
+    title: Maintainer
+    icon: shield
+    order: 20
+    connection: maintainer
+    view: ui://maintainer/page
+    tools: [maintainer_config, maintainer_configure]
+    settings: [maintainer_repos]
 # The subscriber reads each event's trust through the github tools, as the Maintainer, and files tasks only as keyed effects.
 calls:
   as: maintainer

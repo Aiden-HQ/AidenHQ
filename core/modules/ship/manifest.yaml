@@ -54,6 +54,17 @@ migrations: true
 legacy_import:
   files: [data/modules/ship/ship/state.json]
 worker: { entry: src/worker.ts }
+# The board's page: per-repo settings, the kill switch and the PRs on hold. `ship` and `ship_paused` are edited here alone (the
+# page only proposes: the owner's Save applies it, and a loosening is the owner's own save).
+pages:
+  ship:
+    title: Ship
+    icon: rocket
+    order: 10
+    connection: ship
+    view: ui://ship/page
+    tools: [ship_config, ship_configure, ship_status]
+    settings: [ship, ship_paused]
 # Ship's own calls outside an attempt. The merge is the code host's gated write (`tools.gated`): its merge rule at the head
 # Ship names is checked at intent and again right before sending, so it goes with no agent and no review.
 calls:

@@ -1,4 +1,5 @@
 import { defineModule, z } from "@aidenhq/core-sdk";
+import page from "./page.html" with { type: "text" };
 import { handle } from "./subscriber.ts";
 import { DESCRIPTIONS, designTools, Inputs, validate } from "./tools.ts";
 
@@ -9,6 +10,11 @@ export default defineModule({
   tools: { design: designTools },
   hooks: { tools: () => ({ design: declared }), validate },
   ops: {
+    // `page:ui-testing`, the board's page as an MCP Apps resource (the frame inlines the shared page kit at its markers).
+    page: (rest) => {
+      if (rest !== "ui-testing") throw new Error(`design has no page ${rest}`);
+      return { contents: [{ uri: "ui://design/page", mimeType: "text/html;profile=mcp-app", text: page }] };
+    },
     // `subscriber:design.<handler>`, the handler each `subscribes` entry names.
     subscriber: (rest, input, ctx) => handle(rest.startsWith("design.") ? rest.slice("design.".length) : rest, input, ctx),
   },

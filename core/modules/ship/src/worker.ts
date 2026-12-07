@@ -1,6 +1,7 @@
 import { defineModule, z } from "@aidenhq/core-sdk";
 import legacyImport from "./legacy-import.ts";
 import { onTick } from "./duties.ts";
+import page from "./page.html" with { type: "text" };
 import { handle } from "./subscriber.ts";
 import { checkArgs, shipTools, validateSettings } from "./tools.ts";
 
@@ -26,6 +27,11 @@ export default defineModule({
   hooks: { tools: () => DECLARED, args: checkArgs, validate: validateSettings },
   ops: {
     legacy_import: legacyImport,
+    // `page:ship`, the board's page as an MCP Apps resource (the frame inlines the shared page kit at its markers).
+    page: (rest) => {
+      if (rest !== "ship") throw new Error(`ship has no page ${rest}`);
+      return { contents: [{ uri: "ui://ship/page", mimeType: "text/html;profile=mcp-app", text: page }] };
+    },
     // `subscriber:ship.<handler>`, the handler the `subscribes` entry names.
     subscriber: (rest, input, ctx) => handle(rest.startsWith("ship.") ? rest.slice("ship.".length) : rest, input, ctx, { on_tick: onTick }),
     // The push gate's question (`codehost:facts`, kernel-routed to every module providing publish_facts): the adoption on

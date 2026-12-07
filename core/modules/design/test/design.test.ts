@@ -1,5 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { parseManifest, z } from "@aidenhq/core-sdk";
+import { parse } from "yaml";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { designWorld } from "./world.ts";
 
@@ -112,4 +115,29 @@ test("design's agents hold only the tools they need", async () => {
   expect(await granted("ui-designer")).toEqual([]);
   expect(await granted("ui-reviewer")).toContain("design.design_run_finish");
   expect(await granted("ui-reviewer")).not.toContain("design.design_configure");
+});
+
+test("the UI testing page is a served view over tools Design declares, with the sign-ins its secret allows", async () => {
+  h = await designWorld();
+  // The Board registers `page` with its page routes; this world has no Board.
+  h.host.registerOpNamespace("page", z.string().regex(/^[a-z][a-z0-9-]{0,30}$/));
+  const r = parseManifest(parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")), "official");
+  if (!r.ok) throw new Error(JSON.stringify(r));
+  const page = r.manifest.pages?.["ui-testing"];
+  expect(page).toMatchObject({ connection: "design", view: "ui://design/page", settings: ["ui_testing"] });
+  const tools = r.manifest.connections?.design?.tools;
+  for (const t of page?.tools ?? []) expect([...(tools?.read ?? []), ...(tools?.write ?? [])]).toContain(t);
+  // The sign-ins panel offers exactly the fields the secret's shape holds: a stored entry with any other field is refused.
+  const shape = r.manifest.secrets?.ui_logins?.shape?.fields?.map((f) => f.name).sort();
+  expect(page?.secret_maps?.[0]?.fields.map((f) => f.name).sort()).toEqual(shape);
+  const served = await h.host.workers.invoke("design", "page:ui-testing", {}, 20_000, {});
+  if (!("ok" in served)) throw new Error(served.why);
+  const view = served.value as { contents: { uri: string; mimeType: string; text: string }[] };
+  expect(view.contents[0]).toMatchObject({ uri: "ui://design/page", mimeType: "text/html;profile=mcp-app" });
+  expect(view.contents[0]?.text).toContain("/*kit:css*/");
+  expect(view.contents[0]?.text).toContain("/*kit:js*/");
+  // The page's reads: each app with its last run, and the recent runs.
+  await setting(h, "ui_testing", { apps: [APP] });
+  expect(await tool(h, "design_overview", {})).toMatchObject({ ok: { apps: [{ name: "acme" }] } });
+  expect(await tool(h, "design_runs", { limit: 12 })).toEqual({ ok: { runs: [] } });
 });

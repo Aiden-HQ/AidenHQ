@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { parseManifest } from "@aidenhq/core-sdk";
+import { parseManifest, z } from "@aidenhq/core-sdk";
 import { parse } from "yaml";
 import { conventionalTitle } from "../src/round.ts";
 import { effective } from "../src/settings.ts";
@@ -406,4 +406,33 @@ test("a merge waits for the code host's verdict and follows the tier's rule; the
   // Paused, a stop still lands: resuming finds the PR stopped.
   await feed(h, event("pull_request.labeled", { number: 30, label: "ship:stop", actor: "maya" }));
   expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("stopped");
+});
+
+test("the Ship page is a served view over tools and settings Ship declares, and its reads answer", async () => {
+  h = await shipWorld();
+  // The Board registers `page` with its page routes; this world has no Board.
+  h.host.registerOpNamespace("page", z.string().regex(/^[a-z][a-z0-9-]{0,30}$/));
+  const r = parseManifest(parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")), "official");
+  if (!r.ok) throw new Error(JSON.stringify(r));
+  const page = r.manifest.pages?.ship;
+  expect(page).toMatchObject({ connection: "ship", view: "ui://ship/page" });
+  const tools = r.manifest.connections?.ship?.tools;
+  for (const t of page?.tools ?? []) expect([...(tools?.read ?? []), ...(tools?.write ?? [])]).toContain(t);
+  for (const k of page?.settings ?? []) expect(Object.keys(r.manifest.settings ?? {})).toContain(k);
+  const view = (await op(h, "page:ship", {})) as { contents: { uri: string; mimeType: string; text: string }[] };
+  expect(view.contents[0]).toMatchObject({ uri: "ui://ship/page", mimeType: "text/html;profile=mcp-app" });
+  expect(view.contents[0]?.text).toContain("/*kit:css*/");
+  expect(view.contents[0]?.text).toContain("/*kit:js*/");
+  await expect(op(h, "page:nope", {})).rejects.toThrow("no page");
+  // The page's two reads: the repos' effective settings and what is on hold with why.
+  await h.setting("ship", ship);
+  const call = async (tool: string) => {
+    const x = await h!.host.workers.invoke("ship", `tool:ship.${tool}`, {}, 20_000, { bound: { connection: "ship", account: "default" } });
+    if (!("ok" in x)) throw new Error(x.why);
+    return x.value as Record<string, unknown>;
+  };
+  expect(await call("ship_config")).toMatchObject({ paused: false, problems: [], repos: { [REPO]: { enabled: true } } });
+  expect(await call("ship_status")).toEqual({ paused: false, holds: [] });
+  // The owner's page takes its last edit back with an empty call: the proposal clears.
+  expect(await call("ship_configure")).toEqual({ changes: [], _aidenhq: { settings_change: [] } });
 });
