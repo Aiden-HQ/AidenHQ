@@ -110,9 +110,12 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     return { endpoint: c.transport.url, ...(resource ? { resource } : {}), ...(tenant ? { tenant } : {}), ...(kind ? { auth: kind } : {}) };
   };
   // A token saved for another destination or auth kind reads as signed out: it never reaches an endpoint it wasn't
-  // issued for.
+  // issued for. So does a pasted key saved before keys had a floor: it could not be redacted from vendors' answers.
   const bound = (connection: string, t: StoredToken) => {
     const b = binding(connection);
+    const c = connOf(connection);
+    const auth = c ? authOf(c) : "none";
+    if (typeof auth === "object" && !("oauth" in auth) && tooShort(t.access_token)) return false;
     return t.endpoint === b.endpoint && t.resource === b.resource && t.tenant === b.tenant && t.auth === b.auth;
   };
 
@@ -200,8 +203,6 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       if (!t) return undefined;
     }
     const kind = "oauth" in auth ? "bearer" : "path_token" in auth ? "path_token" : "header";
-    // A pasted key saved before keys had a floor is not sent: it could not be redacted from the vendor's answers.
-    if (kind !== "bearer" && tooShort(t.access_token)) return undefined;
     return { kind, value: t.access_token, account: name, scopes: t.scope ? t.scope.split(/[\s,]+/).filter(Boolean) : [], ...(t.expires_at ? { expiresAt: new Date(t.expires_at) } : {}) };
   };
 

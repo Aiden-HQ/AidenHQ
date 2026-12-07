@@ -24,8 +24,6 @@ export type McpOutcome =
   | { kind: "session_ended" }
   | { kind: "not_sent"; why: string }
   | { kind: "lost"; why: string };
-// An HTTP error's body is kept whole on the wire and cut to this only once redacted, so a cut never splits a credential.
-const HTTP_BODY_MAX = 2000;
 function redactOutcome(r: McpOutcome, secrets: readonly string[]): McpOutcome {
   switch (r.kind) {
     case "ok":
@@ -33,7 +31,7 @@ function redactOutcome(r: McpOutcome, secrets: readonly string[]): McpOutcome {
     case "rpc_error":
       return { ...r, message: redactText(r.message, secrets) };
     case "http":
-      return { ...r, body: redactText(r.body, secrets).slice(0, HTTP_BODY_MAX) };
+      return { ...r, body: redactText(r.body, secrets) };
     case "not_sent":
     case "lost":
       return { ...r, why: redactText(r.why, secrets) };
@@ -332,7 +330,12 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
       if (!o.write && (r.kind === "session_ended" || r.kind === "lost")) r = await once();
       // A vendor that echoes the credential never hands it back, whatever it answered: redacted here, once, with the
       // headers this call sent, so a credential rotated during the call is still the one hidden.
-      return redactOutcome(r, secretsOf(auth));
+      try {
+        return redactOutcome(r, secretsOf(auth));
+      } catch {
+        // Nested past what can be walked: the answer can't be shown safely, and a write's outcome is not known.
+        return { kind: "lost", why: "the server's reply is nested too deeply to read" };
+      }
     },
     reset: (connection) => {
       for (const [k, s] of sessions) {

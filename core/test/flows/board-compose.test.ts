@@ -180,6 +180,11 @@ setup_flows:
   expect((await post("/api/secrets", { module: "kit", secret: "kit_bot_token", value: "abc" })).status).toBe(422);
   expect(h.vault.vault.get("secrets/kit/kit_bot_token")).toBeUndefined();
   expect(await h.host.credentials.get("kit_bot")).toBeUndefined();
+  // One saved before keys had a floor reads as signed out, so the owner is asked for a new one.
+  await h.host.credentials.put("kit_bot", "default", { access_token: "abc" });
+  expect(await h.host.credentials.get("kit_bot")).toBeUndefined();
+  expect(await h.host.credentials.unbound("kit_bot")).toBe(true);
+  await h.host.credentials.remove("kit_bot", "default");
   // A secret the module doesn't declare is never written.
   expect((await post("/api/secrets", { module: "kit", secret: "other_secret", value: "x" })).status).toBe(404);
   expect(h.vault.vault.get("secrets/kit/other_secret")).toBeUndefined();

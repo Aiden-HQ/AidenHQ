@@ -86,10 +86,8 @@ export async function loadBuild(state: string, b: Box): Promise<{ tag: string | 
   try {
     fd = openConfined(out, "image.tar");
   } catch (e) {
-    if (!(e instanceof Missing)) throw e;
-    // Imported before its marker moved here (a launcher upgrade): the tag only this launcher puts into Docker says so.
-    if ((await docker(["image", "inspect", b.tag])).exitCode === 0) return imported();
-    return { tag: null, why: "the build left no image" };
+    if (e instanceof Missing) return { tag: null, why: "the build left no image" };
+    throw e;
   }
   let l;
   try {

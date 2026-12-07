@@ -109,7 +109,6 @@ test("every vendor answer is redacted of the credential this call sent, the shor
   const r = await mcp.request("c", "default", "tools/call", call("search"), { write: false });
   expect(seen).toBe("Bearer k-8abcde");
   expect(r).toEqual({ kind: "rpc_error", code: -32000, message: expect.stringMatching(/bad key <redacted>$/) });
-  // Redacted before the error body is cut, so a credential across the cut is hidden too.
   echo((key) => ({ status: 401, body: `${"x".repeat(1990)}${encodeURIComponent(key)}` }));
   expect(await mcp.request("c", "default", "tools/call", call("search"), { write: true })).toEqual({ kind: "http", status: 401, body: `${"x".repeat(1990)}<redacted>` });
   echo((key) => ({ result: { content: [{ type: "text", text: `hello ${key}` }], structuredContent: { [key]: key } } }));
