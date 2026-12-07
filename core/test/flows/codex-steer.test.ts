@@ -391,4 +391,30 @@ test("the judge: no edit, commit or run for 35 minutes stops a run; waiting on C
   again.add([step(1, "Running cat a")]);
   for (let i = 0; i < 18; i++) again.add([step(1, "Running cat a")]);
   expect(again.check(t(2))).toBeUndefined();
+  // Only the latest distinct reads are kept; one that keeps coming back stays among them.
+  const kept = stallJudge({ start: t(0) });
+  let ms = t(1);
+  const read = (text: string) => ({ at: new Date(ms++).toISOString(), text });
+  kept.add([read("Running cat hot")]);
+  for (let i = 0; i < 480; i++) kept.add([read(`Running cat other-${i}`)]);
+  kept.add([read("Running cat hot")]);
+  for (let i = 0; i < 40; i++) kept.add([read(`Running cat later-${i}`)]);
+  for (let i = 0; i < 17; i++) kept.add([read("Running cat hot")]);
+  expect(kept.check(t(2))).toBeUndefined();
+  kept.add([read("Running cat hot")]);
+  expect(kept.check(t(2))).toContain("the same read repeated 20 times");
 });
+
+test("more than a batch of comments read in a run never keeps the next one from the turn", async () => {
+  const { l } = await codexWorld();
+  const aiden = await l.agent("aiden");
+  const task = await l.task(aiden, { title: "A busy thread" });
+  const b = await box(l, task);
+  const inbox = inboxOf(l);
+  const ids: string[] = [];
+  for (let i = 0; i < 25; i++) ids.push(await l.tx((x) => comment(x, task, { body: `comment ${i}`, by: l.owner })));
+  const first = (await inbox.next(await b.caller()))?.map((c) => c.id) ?? [];
+  expect(first).toEqual(ids.slice(0, 20));
+  expect(await inbox.read(await b.caller(), first)).toBe(20);
+  expect((await inbox.next(await b.caller()))?.map((c) => c.id)).toEqual(ids.slice(20));
+}, 40_000);

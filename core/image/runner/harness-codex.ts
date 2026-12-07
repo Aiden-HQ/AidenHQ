@@ -154,7 +154,7 @@ export const codex: Harness = {
           await flush();
         }
       })();
-      await Promise.race([settled, new Promise<void>((ok) => (giveUp = setTimeout(ok, 15_000)))]);
+      await Promise.race([settled, new Promise<void>((ok) => (giveUp = setTimeout(ok, 30_000)))]);
       clearTimeout(giveUp);
       proc.child.stdin?.end();
       killGroup(proc.child.pid, "SIGTERM");

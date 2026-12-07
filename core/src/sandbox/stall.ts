@@ -155,7 +155,10 @@ export function stallJudge({ start = Date.now(), windowMs = WINDOW_MS }: { start
           waited = 0;
           reads.clear();
         } else if (!(cmd && executes(text).some((s) => POLL.test(s)))) {
-          reads.set(text, (reads.get(text) ?? 0) + 1);
+          // Set again, so the cap below drops the read seen longest ago.
+          const n = (reads.get(text) ?? 0) + 1;
+          reads.delete(text);
+          reads.set(text, n);
           // A box's own words are all there is to remember: only the latest distinct reads are kept.
           if (reads.size > READS_KEPT) {
             const oldest = reads.keys().next();

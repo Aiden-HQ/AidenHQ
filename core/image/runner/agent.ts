@@ -56,7 +56,7 @@ export function kernelInbox(url: string, token: string): Inbox {
       return Comments.parse(await res.json()).comments;
     },
     async read(ids) {
-      const res = await fetch(`${url}/input/ack`, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ ids }), signal: AbortSignal.timeout(30_000) });
+      const res = await fetch(`${url}/input/ack`, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ ids }), signal: AbortSignal.timeout(5_000) });
       await res.body?.cancel();
       if (!res.ok) throw new Error(`the kernel answered ${res.status}`);
     },

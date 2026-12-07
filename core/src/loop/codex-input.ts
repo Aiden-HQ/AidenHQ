@@ -18,8 +18,9 @@ import { label, type Facts } from "./render.ts";
 // everyone else's are data, fenced with who said them. [R:core.fence-untrusted]
 
 const NOTICE_MAX = 6000;
-// How many a single ask may hand out.
+// How many a single ask may hand out, and how long a run of comments is looked at (those read already come first in it).
 const BATCH = 20;
+const RUN_MAX = 200;
 
 const Owed = z.object({ revision: z.coerce.bigint(), to_rev: z.coerce.bigint(), sender: Actor, authority: Authority, tools: z.array(z.string()).nullable(), comment_id: z.string().nullable(), body: z.string().nullable(), operator: z.boolean().nullable() });
 type Owed = z.infer<typeof Owed>;
@@ -36,7 +37,7 @@ async function owed(tx: Tx, c: Held): Promise<Owed[]> {
      left join core.comments c on c.workspace_id = n.workspace_id and c.id = n.comment_id
      where p.workspace_id = $1 and p.agent_id = $2 and p.task_id = $3 and p.item = $4 and p.live_run = $5
      order by n.revision limit $6`,
-    [c.ws, c.ref.agent, c.ref.task, c.item, c.ref.attempt, BATCH],
+    [c.ws, c.ref.agent, c.ref.task, c.item, c.ref.attempt, RUN_MAX],
   );
   const out: Owed[] = [];
   let want: bigint | undefined;
@@ -76,7 +77,7 @@ export function codexInbox(d: { store: Store; attests(connection: string): boole
         const held = await tx.query("select 1 from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3 and item = $4 and live_run = $5", [c.ws, c.ref.agent, c.ref.task, c.item, c.ref.attempt]);
         if (!held.rowCount) return undefined;
         const said = new Set(readIn(await boxOf(tx, c.ws, c.sandbox), c.gen));
-        const found = (await owed(tx, c)).filter((o) => o.comment_id !== null && !said.has(o.comment_id));
+        const found = (await owed(tx, c)).filter((o) => o.comment_id !== null && !said.has(o.comment_id)).slice(0, BATCH);
         if (!found.length) return [];
         const roles = new Map<string, "owner" | "member">(
           (await tx.query("select id, role from core.users where workspace_id = $1 and disabled_at is null", [c.ws])).rows.map((r) => [z.string().parse(r.id), z.enum(["owner", "member"]).parse(r.role)]),
