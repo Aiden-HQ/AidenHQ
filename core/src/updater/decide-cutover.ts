@@ -259,9 +259,9 @@ type CheckedFacts = {
 
 /** A legacy install has reached no core release, so a release that declares a checkpoint (`min_from`) is out of its reach: it moves
  * onto the new core only through that checkpoint, whose release carries the cutover. The checkpoint is whatever the manifest names. */
-export function checkpointRefusal(release: CoreManifest, legacyRoot: string): string | null {
+export function checkpointRefusal(release: CoreManifest): string | null {
   if (release.min_from === null) return null;
-  return `${release.release} needs ${release.min_from} installed first: a legacy install moves onto the new core through that checkpoint. Run: aidenhq-updater cutover --legacy-root ${legacyRoot} --release ${release.min_from}`;
+  return `${release.release} needs ${release.min_from} installed first: a legacy install moves onto the new core through that checkpoint. Run the same cutover command (same options, a dry run stays a dry run) with --release ${release.min_from}`;
 }
 
 /** The host-side reasons `checked` stops (the release and owner verdict comes from the importer). Empty: go on. */

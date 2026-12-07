@@ -289,7 +289,7 @@ const callIndex = (log: string[], name: string) => log.findIndex((l) => l === na
 
 describe("the checkpoint", () => {
   const PAST = manifest({ release: "core-2026.12.27", min_from: TARGET.release });
-  const needs = /core-2026\.12\.27 needs core-2026\.12\.20 installed first.*aidenhq-updater cutover --legacy-root \/home\/owner\/aidenhq --release core-2026\.12\.20/;
+  const needs = /core-2026\.12\.27 needs core-2026\.12\.20 installed first.*same cutover command.*with --release core-2026\.12\.20$/;
 
   test("a legacy install cannot cut over straight to a release past the checkpoint: nothing runs, the command to run is named", async () => {
     const t = setup();

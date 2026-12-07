@@ -324,7 +324,7 @@ export async function cutover(d: CutoverDeps, root: string, o: CutoverOpts): Pro
     }
   } else if (o.rollback) throw new Refused("no cutover is recorded: there is nothing to roll back");
   // A new attempt only: a resume or a rollback runs on the release it recorded.
-  const hop = checkpointRefusal(o.release, root);
+  const hop = checkpointRefusal(o.release);
   if (hop) throw new Refused(hop);
   const now = d.now ?? (() => new Date());
   const start: CutoverState = {
@@ -340,7 +340,7 @@ export async function cutover(d: CutoverDeps, root: string, o: CutoverOpts): Pro
  */
 export async function cutoverDryRun(d: FactsDeps & { core: Pick<CoreSide, "appsPlan" | "connectionsPlan" | "localPort">; legacy: Pick<LegacyHost, "connectionFacts" | "mounts">; store: CutoverStore; say(line: string): void }, root: string, release: CoreManifest): Promise<string[]> {
   const cur = await d.store.read();
-  const hop = checkpointRefusal(release, root);
+  const hop = checkpointRefusal(release);
   if (hop) throw new Refused(hop);
   const f = await facts(d, cur?.coreLeft ?? null, release);
   const problems = checkedProblems(f);
