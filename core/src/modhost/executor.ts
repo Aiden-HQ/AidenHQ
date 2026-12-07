@@ -362,7 +362,11 @@ export function createExecutor(d: Deps): Executor {
     });
     const a = "ok" in out ? StatusAnswer.safeParse(out.value) : undefined;
     if (!a?.success) return "unknown";
-    return a.data.state === "delivered" ? { state: "delivered", result: capped(a.data.result ?? null, r) } : a.data.state;
+    if (a.data.state !== "delivered") return a.data.state;
+    const result = capped(a.data.result ?? null, r);
+    // A proven write is told to its module like a confirmed one, whichever path proved it.
+    await delivered(r, m, result);
+    return { state: "delivered", result };
   }
 
   return {
@@ -396,7 +400,7 @@ export function createExecutor(d: Deps): Executor {
             // A lost answer the module can prove delivered (its own mark at the vendor) is delivered now. Anything else
             // stays unknown: a request just sent may still be landing, so "not there yet" proves nothing.
             const proof = await proven(r.effect_key, m).catch(() => "unknown" as const);
-            if (typeof proof === "object") out = { outcome: "delivered", result: proof.result };
+            if (typeof proof === "object") return { outcome: "delivered", result: proof.result };
           }
           if (out.outcome === "delivered" && m) await delivered(r, m, out.result);
           return out;

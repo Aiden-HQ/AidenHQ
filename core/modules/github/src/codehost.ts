@@ -47,9 +47,15 @@ function markOf(task: string, repo: string, number: number, head: string): strin
   return `AidenHQ-Merge: ${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
 }
 
+// An open's mark: plain hex, which the product repo's scrub passes (a uuid shape is owner data there).
+function openMark(task: string, repo: string, a: { head: string; base: string; title: string }): string {
+  return `AidenHQ-Open: ${createHash("sha256").update(JSON.stringify([task, repo.toLowerCase(), a.head, a.base, a.title])).digest("hex").slice(0, 32)}`;
+}
+const OPEN_MARK = /<!-- (AidenHQ-Open: [0-9a-f]{32}) -->/g;
+
 const BranchRef = z.looseObject({
   repository: z.looseObject({
-    ref: z.looseObject({ target: z.looseObject({ oid: z.string() }), associatedPullRequests: z.looseObject({ nodes: z.array(z.looseObject({ number: z.number(), baseRepository: z.looseObject({ nameWithOwner: z.string() }) })) }) }).nullable(),
+    ref: z.looseObject({ target: z.looseObject({ oid: z.string() }), associatedPullRequests: z.looseObject({ nodes: z.array(z.looseObject({ number: z.number(), url: z.string(), body: z.string(), baseRepository: z.looseObject({ nameWithOwner: z.string() }) })) }) }).nullable(),
   }).nullable(),
 });
 /** A branch's tip and its first open PR into any repository of the fork network; undefined when the branch doesn't exist. */
@@ -81,7 +87,8 @@ const openInput = z.object({
   head: branchArg.describe("The branch the PR publishes, in the same repository: agent/<task number>/<topic>"),
   base: branchArg.optional().describe("The branch it merges into; the repository's default branch when left out"),
   title: z.string().min(1).max(256),
-  body: z.string().min(1).max(60_000),
+  // Under GitHub's 65,536 with room for the open's mark and the signature, which the plan's parse counts.
+  body: z.string().min(1).max(65_000),
   draft: z.boolean().optional(),
 });
 const updateInput = z.object({
@@ -149,7 +156,10 @@ export const codehostWrites: Record<string, Write> = {
       // is someone's to verify, never this task's.
       const open = (await branchRef(gh, owner, name, a.head))?.associatedPullRequests.nodes[0];
       if (open) throw new Refused(`#${open.number} (${open.baseRepository.nameWithOwner}) is already open from \`${a.head}\`: push to it, or open from a new branch`);
-      return recheck ? a : { ...(await cleanText(ctx, repo, a)), repo, base };
+      if (recheck) return a;
+      // The open's own mark, in a comment GitHub doesn't render: how a lost answer is proved this write's PR.
+      const clean = await cleanText(ctx, repo, a);
+      return { ...clean, body: `${clean.body}\n\n<!-- ${openMark(ctx.call.ref?.task ?? "module", repo, { head: a.head, base, title: clean.title })} -->`, repo, base };
     },
   ),
   pr_update: write(
@@ -237,11 +247,22 @@ const Commit = z.looseObject({ sha: z.string(), commit: z.looseObject({ message:
 export type Proof = { state: "delivered"; result: unknown } | { state: "failed" | "unknown" };
 
 /**
- * What a write whose answer was lost did (`hook:status`). Only a merge can tell: the PR merged at its head with this
- * write's own mark in its merge commit is delivered; anything else (not merged yet, merged by anyone else, a commit that
- * can't be read) is unknown.
+ * What a write whose answer was lost did (`hook:status`).
+ * - An open: the PR open from its branch into its repository whose body carries this write's own mark.
+ * - A merge: the PR merged at its head with this write's own mark in its merge commit.
+ * Anything else (not there yet, merged by anyone else, a commit that can't be read) is unknown.
  */
 export async function proveWrite(tool: string, args: unknown, c: Ctx): Promise<Proof> {
+  if (tool === "pr_open") {
+    const a = Opened.safeParse(args);
+    // The mark appended last is this write's, whatever an earlier description copied in carries.
+    const mark = [...(a.data?.body.matchAll(OPEN_MARK) ?? [])].at(-1)?.[1];
+    if (!a.success || !mark) return { state: "unknown" };
+    const { owner, name } = splitRepo(a.data.repo);
+    const pr = (await branchRef(c.gh, owner, name, a.data.head))?.associatedPullRequests.nodes[0];
+    const ours = pr && pr.baseRepository.nameWithOwner.toLowerCase() === `${owner}/${name}`.toLowerCase() && pr.body.includes(mark);
+    return ours ? { state: "delivered", result: { number: pr.number, html_url: pr.url } } : { state: "unknown" };
+  }
   if (tool !== "pr_merge") return { state: "unknown" };
   const a = mergeInput.safeParse(args);
   if (!a.success || !a.data.mark) return { state: "unknown" };
@@ -260,7 +281,7 @@ export async function proveWrite(tool: string, args: unknown, c: Ctx): Promise<P
   return ours ? { state: "delivered", result: { merged: true, sha: commit.sha } } : { state: "unknown" };
 }
 
-const Opened = z.object({ repo: z.string(), head: z.string() });
+const Opened = z.object({ repo: z.string(), head: z.string(), body: z.string() });
 const Created = z.looseObject({ number: z.number().int().positive() });
 
 /** `hook:delivered`: a PR GitHub confirmed opening is recorded with its number and the task that opened it (the write's own,

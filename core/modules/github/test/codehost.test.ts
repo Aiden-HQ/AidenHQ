@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
+import { signedClean } from "../src/product.ts";
 import { TaskId, type AgentId } from "../../../src/kinds/index.ts";
 import type { CodeHost } from "../../../src/sandbox/index.ts";
 import { moduleFacts } from "../../../src/runtime/index.ts";
@@ -39,10 +40,10 @@ async function callIn(w: GithubWorld, tool: string, args: (n: number) => unknown
 }
 
 // GitHub's answer for a branch's tip and open PRs (graphql/branch_prs.graphql); `null` for no such branch.
-function branchPrs(r: Seen, prs: (branch: string) => { number: number; repo: string }[] | null, tip = "e".repeat(40)) {
+function branchPrs(r: Seen, prs: (branch: string) => { number: number; repo: string; body?: string }[] | null, tip = "e".repeat(40)) {
   const ref = z.object({ variables: z.object({ ref: z.string().startsWith("refs/heads/") }) }).parse(json(r)).variables.ref.slice("refs/heads/".length);
   const open = prs(ref);
-  return { status: 200, body: { data: { repository: { ref: open === null ? null : { target: { oid: tip }, associatedPullRequests: { nodes: open.map((p) => ({ number: p.number, baseRepository: { nameWithOwner: p.repo } })) } } } } } };
+  return { status: 200, body: { data: { repository: { ref: open === null ? null : { target: { oid: tip }, associatedPullRequests: { nodes: open.map((p) => ({ number: p.number, url: `https://github.com/${p.repo}/pull/${p.number}`, body: p.body ?? "", baseRepository: { nameWithOwner: p.repo } })) } } } } } };
 }
 const isBranchQuery = (r: Seen) => path(r) === "/graphql" && String(json(r).query).includes("associatedPullRequests");
 
@@ -90,7 +91,7 @@ test("a PR opens from the task's own branch, signed, and records its task once; 
   expect(first.result).toMatchObject({ kind: "ok", result: { number: 7 } });
   const [open] = sent(g);
   expect(path(open!)).toBe("/repos/acme/api/pulls");
-  expect(json(open)).toMatchObject({ title: "Fix", base: "main", body: `Fixes the thing.\n\n${SIGNATURE}` });
+  expect(json(open)).toMatchObject({ title: "Fix", base: "main", body: expect.stringMatching(new RegExp(`^Fixes the thing\\.\\n\\n<!-- AidenHQ-Open: [0-9a-f]{32} -->\\n\\n${SIGNATURE.replace(/[[\]().]/g, "\\$&")}$`)) });
   // Recorded once GitHub confirmed it, with its number.
   const rows = await until("the PR to be recorded", async () => (await g!.h.db.owner.pool.query("select repo, number, branch, task_id from mod_github.pr_tasks")).rows[0] && (await g!.h.db.owner.pool.query("select repo, number, branch, task_id from mod_github.pr_tasks")));
   expect(rows.rows).toEqual([{ repo: "acme/api", number: 7, branch: expect.stringMatching(/^agent\/\d+\/fix$/), task_id: first.task }]);
@@ -114,6 +115,29 @@ test("a PR opens from the task's own branch, signed, and records its task once; 
   expect(sent(g)).toHaveLength(1);
   expect((await g.h.db.owner.pool.query("select 1 from mod_github.pr_tasks")).rowCount).toBe(1);
 }, 90_000);
+
+test("an open whose answer was lost is proved by the PR now open from its branch, and recorded as the task's", async () => {
+  g = await githubWorld({ publish: {} });
+  // The PR GitHub made from this write carries its mark, which proves it.
+  let created: string | undefined;
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api") return { status: 200, body: { default_branch: "main" } };
+    if (p === "/repos/acme/api/pulls" && r.method === "POST") {
+      created = String(json(r).body);
+      return { drop: true };
+    }
+    if (isBranchQuery(r)) return branchPrs(r, () => (created === undefined ? [] : [{ number: 9, repo: "acme/api", body: created }]));
+    return { status: 404 };
+  };
+  const opened = await callIn(g, "pr_open", (n) => ({ repo: "acme/api", head: `agent/${n}/fix`, title: "Fix", body: "x" }));
+  expect(opened.result).toMatchObject({ kind: "ok", result: { number: 9, html_url: "https://github.com/acme/api/pull/9" } });
+  expect(sent(g).filter((r) => path(r) === "/repos/acme/api/pulls")).toHaveLength(1);
+  const rows = await until("the PR to be recorded", async () => (await g!.h.db.owner.pool.query("select number, task_id from mod_github.pr_tasks")).rows[0]);
+  expect(rows).toEqual({ number: 9, task_id: opened.task });
+  // The mark passes the product repo's owner-data check, so an open there is sent too.
+  expect(() => signedClean(created ?? "", [], "pull request")).not.toThrow();
+}, 60_000);
 
 test("with no publish settings no PR opens", async () => {
   g = await githubWorld();
