@@ -229,7 +229,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
       const psql = `psql -U ${USER} -d ${DB} -tAc`;
       // A failed first query is an error, never "absent": only an explicit `f` reads as schema 0.
       const r = await inPg(
-        `has=$(${psql} "select to_regclass('core_meta.migrations') is not null") || exit 1; if [ "$has" = t ]; then ${psql} "select coalesce(max(id), 0) from core_meta.migrations"; elif [ "$has" = f ]; then echo 0; else exit 1; fi`,
+        `has=$(${psql} "select to_regclass('core_meta.migrations') is not null") || exit 1; if [ "$has" = t ]; then ${psql} "select count(*) from core_meta.migrations"; elif [ "$has" = f ]; then echo 0; else exit 1; fi`,
         "reading the installed schema",
       );
       const n = Number(r.out.trim());

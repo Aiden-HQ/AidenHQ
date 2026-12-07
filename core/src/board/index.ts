@@ -1,15 +1,15 @@
 export { InputError, isRaw, isRefusal, NoInput, refusalBody, route, statusOf, type AnyRoute, type Ctx, type Method, type RawRoute, type Route, type RouteAuth, type Via } from "./route.ts";
 export { boardRoutes } from "./routes.ts";
 export { laneOf } from "./reads/tasks.ts";
-export type { AfterSetupPort, BoardDeps, BoardPorts, ModelsPort, PageKeysPort, SourcesPort, StatusFacts, StatusPort, TodayPort } from "./ports.ts";
+export type { AfterSetupPort, BoardDeps, BoardPorts, ModelsPort, PageKeysPort, RegistryPort, SourcesPort, StatusFacts, StatusPort, TodayPort } from "./ports.ts";
 export { boardEventOf, sseRoutes, startHub, type BoardEvent, type StreamBus } from "./sse.ts";
 export { authRoutes, type AuthDeps } from "./auth-routes.ts";
 export { DEVICE_HEADER, SECURITY_HEADERS, serveBoard, type Gate } from "./http.ts";
 export { boardListen, buildIdOf, mountBoard, type BoardMountDeps } from "./serve.ts";
 export { buildDoc, indexTask, queryVector, search, searchTasks, startSearchIndexer, type Embedded, type SearchPorts, type SearchRow } from "./search.ts";
-export { SearchResult, type WhyHit } from "./contract.ts";
+export { AgentPage, Agents, ModuleContents, Scorecard, SearchResult, Teammates, type WhyHit } from "./contract.ts";
 export { allowedKeysOf, pageRoutes, type PageDecl, type PagesDeps, type PagesPort, type SecretMapDecl, type SecretsPort } from "./pages.ts";
-export { OWNER_TOOLS, VIEW_MIME, ownerMcp, ownerTool, type ConnectPort, type ConnectRow, type McpPage, type McpPagesPort, type McpPorts, type LibraryRow, type ModuleRow, type ModulesPort, type OwnerMcpDeps, type OwnerTool, type OwnerToolName, type PageAnswer, type PageContent, type TeammateRow, type TeammatesPort, type ToolCtx, type ToolOut, type UpdaterPort } from "./mcp.ts";
+export { OWNER_TOOLS, VIEW_MIME, ownerMcp, ownerTool, type ConnectPort, type ConnectRow, type McpPage, type McpPagesPort, type McpPorts, type LibraryRow, type ModuleRow, type ModulesPort, type OwnerMcpDeps, type OwnerTool, type OwnerToolName, type PageAnswer, type PageContent, type ToolCtx, type ToolOut, type UpdaterPort } from "./mcp.ts";
 export { bannerRows, connectionRoutes, connectionStatusPort, connectionView, PROVIDER_CONNECTIONS, type ConnectionDecl, type ConnectionDeps, type ConnectionsPort, type ProviderInfo, type ProviderSignin, type SecretSavePort, type SetupPort, type SigninDecl, type SigninRoute } from "./connections.ts";
 export { CLAUDE_ACCOUNT, keyCheck, providerSignin, type ProviderSigninDeps } from "./provider-signin.ts";
 export { AddedTried, Connections, SigninRoutes } from "./contract.ts";

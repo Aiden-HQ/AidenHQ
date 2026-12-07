@@ -322,6 +322,14 @@ export const SettingRow = z.object({
 export type SettingRow = z.infer<typeof SettingRow>;
 
 // --- Agents ---
+/** Each agent field's settings revision (absent = 0): the `base` a save of that field sends. */
+export const AgentRevs = z.object({ enabled: z.number(), max_parallel: z.number(), models: z.number() });
+export type AgentRevs = z.infer<typeof AgentRevs>;
+/** A teammate's face: a face-kit spec from its manifest, or null (the web hashes features from the key). */
+const TeammateFace = z.object({ kit: z.record(z.string(), z.union([z.string(), z.number()])) }).nullable();
+/** An agent's `teammate:` block: what the owner meets it as. Hidden staff have none. */
+export const TeammateCard = z.object({ job: z.string(), sample: z.string(), face: TeammateFace, staff: z.array(z.string()) });
+export type TeammateCard = z.infer<typeof TeammateCard>;
 export const RosterAgent = z.object({
   id: Id,
   key: z.string(),
@@ -339,6 +347,9 @@ export const RosterAgent = z.object({
   lastRunAt: At.nullable(),
   lastRunStatus: z.string().nullable(),
   hasChat: z.boolean(),
+  /** Null for hidden staff, and when no module registry is wired. */
+  teammate: TeammateCard.nullable(),
+  revs: AgentRevs,
 });
 export type RosterAgent = z.infer<typeof RosterAgent>;
 /** A subscription that fell behind the log's retention: Resync gives it a fresh start. */
@@ -352,7 +363,8 @@ export const Attention = z.object({
 export type Attention = z.infer<typeof Attention>;
 export const Agents = z.object({ roster: z.array(RosterAgent), attention: Attention });
 export type Agents = z.infer<typeof Agents>;
-export const GrantConnection = z.object({ id: z.string(), tools: z.array(z.object({ name: z.string(), class: z.enum(["read", "write", "destructive"]), granted: z.boolean() })) });
+/** `rev`: the grant subject's revision, the `base` a save of it sends. */
+export const GrantConnection = z.object({ id: z.string(), rev: z.number(), tools: z.array(z.object({ name: z.string(), class: z.enum(["read", "write", "destructive"]), granted: z.boolean() })) });
 export type GrantConnection = z.infer<typeof GrantConnection>;
 export const TaskRow = z.object({ task: TaskRef, status: TaskStatus, updatedAt: At });
 export type TaskRow = z.infer<typeof TaskRow>;
@@ -373,6 +385,41 @@ export type AgentPage = z.infer<typeof AgentPage>;
 export const ChatRow = z.object({ task: TaskRef, open: z.boolean(), updatedAt: At });
 export type ChatRow = z.infer<typeof ChatRow>;
 export const Chats = z.object({ current: Id.nullable(), earlier: z.array(ChatRow) });
+
+// --- Agents door: teammates, memory, scorecard, stop now, a module page's contents ---
+/** `ref` is `<module>:<key>`, what start takes; `connections` are its module's connections not yet connected. */
+export const TeammateRow = z.object({ ref: z.string(), key: z.string(), name: z.string(), job: z.string(), sample: z.string(), module: z.string(), onTeam: z.boolean(), connections: z.array(z.string()), face: TeammateFace, staff: z.array(z.string()) });
+export type TeammateRow = z.infer<typeof TeammateRow>;
+/** `first`: the teammate Get started recommends. */
+export const Teammates = z.object({ rows: z.array(TeammateRow), first: z.string().nullable() });
+export type Teammates = z.infer<typeof Teammates>;
+/** Setting a teammate up resumed this many paused routines (its own and its staff's in its module). */
+export const TeammateStarted = z.object({ resumed: z.number() });
+/** The agent's live memory, newest first; `updated`: its last change (a note or a forget). */
+export const AgentMemory = z.object({ facts: z.array(z.object({ date: z.string(), src: z.string(), fact: z.string() })), updated: At.nullable() });
+export type AgentMemory = z.infer<typeof AgentMemory>;
+/** One agent's last 7 owner days against the 7 before. `cost.billed`: no charge in the week was an estimate or cut off. */
+export const Scorecard = z.object({
+  window: z.object({ from: z.string(), days: z.number() }),
+  done: z.object({ count: z.number(), prior: z.number(), tasks: z.array(TaskRef) }),
+  approvals: z.object({ filed: z.number(), rejected: z.number(), priorRejected: z.number() }),
+  runsFailed: z.number(),
+  cost: z.object({ usd: z.number(), prior: z.number(), perDone: z.number().nullable(), billed: z.boolean() }),
+  daily: z.array(z.object({ day: z.string(), done: z.number(), costUsd: z.number() })),
+});
+export type Scorecard = z.infer<typeof Scorecard>;
+/** Pause and stop now: `base` is the agent's `enabled` revision. */
+export const AgentStop = z.object({ base: z.number().int().min(0) });
+/** The pause's settings revision (Undo resumes) and how many running attempts were stopped. */
+export const AgentStopped = z.object({ revision: z.string(), stopped: z.number() });
+const ContentsRoutine = z.object({ id: Id, key: z.string(), title: z.string(), agent: FaceRef.nullable(), cron: z.string().nullable(), tz: z.string().nullable(), paused: z.boolean(), nextRunAt: At.nullable(), revs: z.object({ paused: z.number(), cron: z.number(), tz: z.number() }) });
+/** A module page's Contents: its connections, routines and README (null when the module isn't loaded or has none). */
+export const ModuleContents = z.object({
+  connections: z.array(z.object({ name: z.string(), status: z.enum(["connected", "needs_connect", "problem", "disabled"]), problem: z.string().nullable() })),
+  routines: z.array(ContentsRoutine),
+  readme: z.string().nullable(),
+});
+export type ModuleContents = z.infer<typeof ModuleContents>;
 
 // --- Decisions ---
 export const DecisionsList = z.object({ rows: z.array(DecisionRow) });
