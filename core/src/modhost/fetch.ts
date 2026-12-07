@@ -8,7 +8,7 @@ import { join, posix, relative } from "node:path";
 import { z } from "zod";
 import { MarketplacePin, PIN_URL, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
-import type { PinnedDir } from "./registry.ts";
+import { treeDigest, type PinnedDir } from "./registry.ts";
 
 /** A git repository (https URL or, for the owner's own, a local absolute path), a folder in it, a commit. `owned`: the owner's settings name this repository, so the credential helper and local paths are allowed. */
 export type Where = { url: string; path: string; sha: string; owned?: boolean };
@@ -22,7 +22,7 @@ export const SHA = /^[0-9a-f]{40}$/;
 const NAME = /^[a-z][a-z0-9-]{0,62}$/;
 // A marketplace's name as `core.marketplaces` allows it.
 const MARKET = /^[a-z0-9][a-z0-9_-]{0,62}$/;
-const AGENT_KEY = /^[a-z0-9][a-z0-9-]{0,62}$/;
+export const AGENT_KEY = /^[a-z0-9][a-z0-9-]{0,62}$/;
 /** Hosts a marketplace may point a module at: https only, never a local path, never the host's credentials. */
 export const THIRD_PARTY_HOSTS: readonly string[] = ["github.com"];
 const NET_MS = 120_000;
@@ -340,20 +340,21 @@ export async function browse(f: FetchOpts, marketplaces: Marketplace[], skip: Se
   return { listings, problems };
 }
 
-// A folder's identity: every file's relative path and bytes, in order; a link or special file anywhere refuses it.
+// A folder's identity (registry.ts `treeDigest`): every file's relative path and bytes; a link or special file anywhere
+// refuses it. The share export digests a local module's pinned files the same way (share.ts `pinDigest`).
 function digestOf(dir: string): string {
-  const h = createHash("sha256");
+  const files: { path: string; bytes: () => Buffer }[] = [];
   const walk = (d: string) => {
-    for (const name of readdirSync(d).sort()) {
+    for (const name of readdirSync(d)) {
       const p = join(d, name);
       const st = lstatSync(p);
       if (st.isDirectory()) walk(p);
-      else if (st.isFile()) h.update(relative(dir, p)).update("\0").update(readFileSync(p)).update("\0");
+      else if (st.isFile()) files.push({ path: relative(dir, p), bytes: () => readFileSync(p) });
       else throw new Error(`${relative(dir, p)} is not a plain file`);
     }
   };
   walk(dir);
-  return `sha256:${h.digest("hex")}`;
+  return `sha256:${treeDigest(files)}`;
 }
 
 /** The instance repository the local modules come from: the owner's own, so the credential helper applies. */

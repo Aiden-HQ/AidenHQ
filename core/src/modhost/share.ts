@@ -3,6 +3,7 @@ import type { TreeEntry, WorkspaceId } from "../kinds/index.ts";
 import { SECRET_SHAPES } from "../memory/index.ts";
 import type { Store } from "../store/index.ts";
 import type { Vault } from "./moddb.ts";
+import { AGENT_KEY } from "./fetch.ts";
 import { treeDigest, type LoadedModule } from "./registry.ts";
 import { HostRefused, type HostFn, type LiveCall } from "./workers.ts";
 
@@ -209,6 +210,31 @@ async function sensitive(d: ShareDeps, module: string, repo: string): Promise<Se
   };
 }
 
+/** The digest its pin recorded for a local module's folder (fetch.ts `fetchLocal`): the folder's every file under `module/`
+ *  and each declared agent's `agents/<key>.md` rules under `rules/`; undefined when a file's bytes weren't read. */
+async function pinDigest(repos: RepoTrees, repo: string, sha: string, entries: TreeEntry[]): Promise<string | undefined> {
+  const files: { path: string; bytes: Buffer }[] = [];
+  for (const e of entries) {
+    if (!e.bytes) return undefined;
+    files.push({ path: `module/${e.path}`, bytes: e.bytes });
+  }
+  let raw: unknown;
+  try {
+    raw = Bun.YAML.parse(entries.find((e) => e.path === "manifest.yaml")?.bytes?.toString("utf8") ?? "");
+  } catch {
+    raw = undefined;
+  }
+  const keys = Object.keys(ManifestRefs.safeParse(raw).data?.agents ?? {}).filter((k) => AGENT_KEY.test(k));
+  const rules = keys.length ? ((await repos.tree(repo, sha, "agents", READ_MAX)) ?? []) : [];
+  for (const key of keys) {
+    const rule = rules.find((e) => e.path === `${key}.md`);
+    if (!rule) continue;
+    if (!rule.bytes) return undefined;
+    files.push({ path: `rules/${key}.md`, bytes: rule.bytes });
+  }
+  return `sha256:${treeDigest(files)}`;
+}
+
 /** The library's host functions, declared only by a module with `hub: true` (product-only). */
 export function shareFns(d: ShareDeps): Map<string, HostFn> {
   const fns = new Map<string, HostFn>();
@@ -226,8 +252,8 @@ export function shareFns(d: ShareDeps): Map<string, HostFn> {
     const repos = d.repos ?? refuse("the instance repository is not readable on this install");
     const entries = (await repos.tree(pin.data.repo, pin.data.sha, pin.data.path, READ_MAX)) ?? refuse(`${pin.data.path} is not in the instance repository at ${pin.data.sha.slice(0, 12)}`);
     const r = exportTree(a.module, entries, await sensitive(d, a.module, pin.data.repo));
-    // The files are exactly the folder the install runs: their digest is the pin's.
-    if ("digest" in r && r.digest !== pin.data.digest) refuse(`${a.module}'s files at ${pin.data.sha.slice(0, 12)} are not the ones its pin was reviewed with`);
+    // The folder read is exactly the one the install runs: its digest is the pin's.
+    if ("digest" in r && (await pinDigest(repos, pin.data.repo, pin.data.sha, entries)) !== pin.data.digest) refuse(`${a.module}'s files at ${pin.data.sha.slice(0, 12)} are not the ones its pin was reviewed with`);
     return { module: a.module, sha: pin.data.sha, ...r };
   });
 
