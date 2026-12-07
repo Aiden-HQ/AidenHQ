@@ -3,16 +3,18 @@
 // module from the `module.changed` event, never from here.
 import { z } from "zod";
 import { errText, PIN_URL, refuse, type UserId, type WorkspaceId } from "../kinds/index.ts";
-import { browse, fetchListed, KERNEL_DIGEST, marketplacesOf, resolveRef, type FetchOpts, type Marketplace, type Registry } from "../modhost/index.ts";
+import { browse, fetchListed, KERNEL_DIGEST, listedAt, marketplacesOf, resolveRef, type FetchOpts, type Marketplace, type Registry } from "../modhost/index.ts";
 import { urlProblem, type Settings } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
-import { LibraryInstall, MarketplaceResolve, MarketplaceResolved, ModuleRow, ModulesList, ModuleToggle, SettingsSaved } from "./contract.ts";
+import { LibraryInstall, MarketplaceResolve, MarketplaceResolved, ModuleRow, ModulesList, ModuleToggle, ModuleUpdate, SettingsSaved } from "./contract.ts";
 import { NoInput, route, type Route } from "./route.ts";
 
 /** The module host as these routes read it, and the owner's marketplace list as their settings hold it (phase 3b's `marketplace` kind). */
 export type LibraryPort = {
   registry(ws: WorkspaceId): Registry | undefined;
   marketplaces(ws: WorkspaceId): Promise<unknown>;
+  /** The open advisories against installed modules (the module library's last check); none when it isn't running. */
+  advisories?(ws: WorkspaceId): Promise<unknown>;
 };
 type ModulesDeps = {
   store: Store;
@@ -23,6 +25,9 @@ type ModulesDeps = {
   root: string;
 };
 
+// The "newer version" hint reads each marketplace's index; one that can't be had in this long is no hint, so a slow remote never holds the page.
+const UPDATE_HINT_MS = 8_000;
+const Advisory = z.object({ id: z.string(), module: z.string(), severity: z.string(), summary: z.string(), url: z.string(), fixed: z.string() });
 const MarketSource = z.object({ marketplace: z.string(), url: z.string(), path: z.string(), sha: z.string() });
 const Row = z.object({ name: z.string(), tier: z.enum(["official", "local", "third-party"]), state: z.string(), why: z.string().nullable(), enabled: z.boolean(), source: z.unknown() });
 
@@ -53,21 +58,35 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
         const mods = rows.map((r) => Row.parse(r));
         const revs = new Map((await d.settings.read(ctx.ws, mods.map((m) => subject(m.name)))).map((r) => [r.key, r.rev]));
         const reg = d.modules.registry(ctx.ws);
-        const modules = mods.map((m) => {
-          const loaded = reg?.modules.get(m.name);
-          return ModuleRow.parse({
-            name: m.name,
-            title: loaded?.manifest.title ?? m.name,
-            description: loaded?.manifest.description ?? "",
-            tier: m.tier,
-            on: m.enabled,
-            running: loaded !== undefined,
-            why: m.state === "refused" ? m.why : null,
-            source: m.source ?? null,
-            rev: revs.get(`module:${m.name}`) ?? 0,
-          });
-        });
         const mkts = await marketplaces(ctx.ws);
+        const open = z.array(Advisory).catch([]).parse(await d.modules.advisories?.(ctx.ws).catch(() => []));
+        const enabled = new Set(mods.filter((m) => m.enabled).map((m) => m.name));
+        const needs = (name: string) => reg?.modules.get(name)?.manifest.requires ?? [];
+        const giveUp = new Promise<undefined>((resolve) => void setTimeout(resolve, UPDATE_HINT_MS, undefined).unref());
+        const modules = await Promise.all(
+          mods.map(async (m) => {
+            const loaded = reg?.modules.get(m.name);
+            const src = z.object({ marketplace: z.string(), url: z.string(), path: z.string(), sha: z.string() }).safeParse(m.source);
+            const market = src.success && Array.isArray(mkts) ? mkts.find((k) => k.name === src.data.marketplace) : undefined;
+            // Where its marketplace lists it now, at the marketplace's own pin (an index read from the warm cache).
+            const listed = market && src.success ? await Promise.race([listedAt(d.fetch, market, m.name), giveUp]) : undefined;
+            return ModuleRow.parse({
+              name: m.name,
+              title: loaded?.manifest.title ?? m.name,
+              description: loaded?.manifest.description ?? "",
+              tier: m.tier,
+              on: m.enabled,
+              running: loaded !== undefined,
+              why: m.state === "refused" ? m.why : null,
+              source: m.source ?? null,
+              rev: revs.get(`module:${m.name}`) ?? 0,
+              requires: needs(m.name),
+              neededBy: [...enabled].filter((n) => n !== m.name && needs(n).includes(m.name)).sort(),
+              advisories: open.filter((a) => a.module === m.name).map(({ id, severity, summary, url, fixed }) => ({ id, severity, summary, url, fixed })),
+              newer: listed !== undefined && !("refused" in listed) && src.success && (listed.sha !== src.data.sha || listed.url !== src.data.url || listed.path !== src.data.path) ? { url: listed.url, path: listed.path, sha: listed.sha } : null,
+            });
+          }),
+        );
         if (typeof mkts === "string") return { modules, library: [], problems: [`marketplaces: ${mkts}`] };
         const { listings, problems } = await browse(d.fetch, mkts, new Set(mods.map((m) => m.name)));
         return { modules, library: listings, problems };
@@ -114,10 +133,10 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
       method: "POST",
       path: "/api/modules/:name/update",
       auth: "session",
-      input: NoInput,
+      input: ModuleUpdate,
       output: SettingsSaved,
       // Moves an installed module to where its marketplace lists it now, keeping it on or off: one `module` save, so Undo works.
-      // A module already there answers `up_to_date`.
+      // The page names the pin it showed: a listing that moved since is refused (`moved`) before anything is fetched. A module already there answers `up_to_date`.
       async handle(ctx): Promise<unknown> {
         if (!ctx.user) return noOwner;
         const name = ctx.params.name ?? "";
@@ -127,6 +146,12 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
         if (!held.success) return refuse("not_updatable", `${name} is not installed from a marketplace: it has no pin to move`);
         const mkts = await marketplaces(ctx.ws);
         if (typeof mkts === "string") return refuse("invalid", `marketplaces: ${mkts}`);
+        const market = mkts.find((m) => m.name === held.data.source.marketplace);
+        if (!market) return refuse("fetch_refused", `there is no saved marketplace ${held.data.source.marketplace}`);
+        const now = await listedAt(d.fetch, market, name);
+        if ("refused" in now) return refuse("fetch_refused", now.refused);
+        const shown = ctx.input.pin;
+        if (now.url !== shown.url || now.path !== shown.path || now.sha !== shown.sha) return refuse("moved", `${name} changed while you were reading: its marketplace now lists another version. Read the update again.`);
         const got = await fetchListed(d.store, ctx.ws, { root: d.root, fetch: d.fetch, marketplaces: mkts }, held.data.source.marketplace, name);
         if ("refused" in got) return refuse("fetch_refused", got.refused);
         if (got.sha === held.data.source.sha && got.url === held.data.source.url && got.path === held.data.source.path) return refuse("up_to_date", `${name} is already at its marketplace's pin`);
@@ -143,6 +168,13 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
         if (!ctx.user) return noOwner;
         const mkts = await marketplaces(ctx.ws);
         if (typeof mkts === "string") return refuse("invalid", `marketplaces: ${mkts}`);
+        // The dialog showed one repository, folder and commit: a listing that moved since is read again, never installed unseen. Checked before the fetch records anything.
+        const pin = ctx.input.pin;
+        const market = mkts.find((m) => m.name === ctx.input.marketplace);
+        if (!market) return refuse("fetch_refused", `there is no saved marketplace ${ctx.input.marketplace}`);
+        const now = await listedAt(d.fetch, market, ctx.input.name);
+        if ("refused" in now) return refuse("fetch_refused", now.refused);
+        if (now.url !== pin.url || now.path !== pin.path || now.sha !== pin.sha) return refuse("moved", `${ctx.input.name} changed while you were reading: its marketplace now lists another version. Read the install again.`);
         const got = await fetchListed(d.store, ctx.ws, { root: d.root, fetch: d.fetch, marketplaces: mkts }, ctx.input.marketplace, ctx.input.name);
         if ("refused" in got) return refuse("fetch_refused", got.refused);
         const cur = await current(ctx.ws, ctx.input.name);

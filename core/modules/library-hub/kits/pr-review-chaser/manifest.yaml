@@ -1,0 +1,29 @@
+protocol: 2
+name: "kit"
+title: Review Chaser
+description: Chases pull requests waiting on review.
+requires: [chief-of-staff]
+agents:
+  kit:
+    name: Review Chaser
+    description: Chases pull requests waiting on a review in the owner's repositories and drafts nudges to the reviewers.
+    reports_to: chief-of-staff
+    skills: [tasks.delegate-work]
+    connections:
+      github?: read
+      # write: its reads plus slack_send_message_draft, so nudges are drafts the owner sends.
+      slack?: write
+      apps?: [web_view, app_view]
+    teammate:
+      job: Chases PR reviews
+      sample: "3 PRs wait on review; nudges drafted for 2 reviewers."
+      face: { hair: short, accessory: headset, body: none, skin: 6, hair_color: 0, palette: 5 }
+routines:
+  kit-sweep:
+    title: Chase waiting PR reviews
+    agent: kit
+    description: |
+      Today is {{date}}. Follow "Each run" in your instructions for pull requests waiting on review.
+    concurrency: skip_if_active
+    schedules:
+      - { schedule: "0 10 * * 1-5", timezone: "${settings.timezone}", label: "weekday morning" }

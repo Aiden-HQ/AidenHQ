@@ -53,8 +53,8 @@ async function rows(x: HostWorld) {
   };
 }
 
-test("a new module adds an agent, a tool, a setting and a routine with no kernel change", async () => {
-  if (!linux) return console.log("declarations: third-party module code runs only in the Linux sandbox; skipped on", process.platform);
+// Third-party module code runs only in the Linux sandbox.
+test.skipIf(!linux)("a new module adds an agent, a tool, a setting and a routine with no kernel change", async () => {
   // From a directory the kernel has never seen, as a third-party module in its own sandboxed worker.
   h = await world({ thirdParty: [join(root({ kit }), "kit")] });
   const m = mod(h, "kit");
@@ -74,7 +74,8 @@ test("a new module adds an agent, a tool, a setting and a routine with no kernel
   expect(await h.host.workers.invoke("kit", "tool:kit.kit_list", {}, 10_000, { bound: { connection: "kit", account: "default" } })).toEqual({ ok: true, value: ["first note"] });
 }, 120_000);
 
-test("a local module has every power an official one has", async () => {
+// Third-party module code runs only in the Linux sandbox.
+test.skipIf(!linux)("a local module has every power an official one has", async () => {
   const official = await world({ official: root({ kit }) });
   const asOfficial = await rows(official);
   await official.close();
@@ -166,7 +167,8 @@ test("needs holds a routine until its connection connects, and after_connect run
   expect(await tasks()).toBe(2);
 }, 60_000);
 
-test("after_setup runs once when Get started finishes, and a third-party routine starts paused", async () => {
+// Third-party module code runs only in the Linux sandbox.
+test.skipIf(!linux)("after_setup runs once when Get started finishes, and a third-party routine starts paused", async () => {
   h = await world({ local: root({ kit }) });
   const m = mod(h, "kit");
   const routine = m.manifest.routines?.["kit-daily"] ?? fail("no routine");
@@ -321,7 +323,8 @@ test("a failed reload leaves the previous revision whole", async () => {
   expect(await h.q("select 1 from core.schedules where key = 'kit.kit-daily'")).toHaveLength(0);
 }, 60_000);
 
-test("the untrusted ceiling holds after expansion", async () => {
+// Third-party module code runs only in the Linux sandbox.
+test.skipIf(!linux)("the untrusted ceiling holds after expansion", async () => {
   h = await world({ local: root({ kit, peer: join(decl, "peer") }) });
   // The core's own coding tools, as a kernel with computers installs them.
   const ws = h.ws;

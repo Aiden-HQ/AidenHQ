@@ -1,11 +1,16 @@
-// The agent page's Activity tab: what happened around this agent, newest first, each with the task it was about. Event kinds are
-// shown as plain words; agent text is never rendered as markdown.
+// The agent page's Activity tab: each run of this agent, newest first, as it ended: its task, outcome, how long it took, what it
+// cost, the error it stopped on and the writes it filed; Open run reads it step by step. A routine's run that found nothing is
+// left out. Agent text is shown as plain text, never as markdown.
+import { duration, usdMin } from "./format";
 import type { AgentPage } from "./kernel-agents";
+import { TONE } from "./Run";
 import { EmptyState, Section } from "./ui";
+import { StatusDot } from "./ui/StatusDot";
 import { clockOpts, stampOpts } from "./util";
 
-/** "task.assigned" → "Task assigned". */
-const words = (kind: string) => kind.replace(/[._-]+/g, " ").replace(/^./, (c) => c.toUpperCase());
+type RunRow = AgentPage["runs"][number];
+const OUTCOME: Record<string, string> = { running: "Running", done: "Done", failed: "Failed", refused: "Refused", superseded: "Stopped" };
+const TONES = { ...TONE, refused: "failed", superseded: "idle" } as const;
 
 const dayOf = (iso: string) => {
   const d = new Date(iso), today = new Date();
@@ -14,30 +19,46 @@ const dayOf = (iso: string) => {
 };
 
 export function AgentActivity({ page }: { page: AgentPage }) {
-  const info = "The latest events about this agent and its tasks.";
-  if (!page.activity.length) return <Section title="Activity" info={info}><EmptyState>Nothing yet. Each time it wakes up, what happened shows up here.</EmptyState></Section>;
-  const days: [string, AgentPage["activity"]][] = [];
-  for (const e of page.activity) {
-    const d = dayOf(e.at);
-    if (days.at(-1)?.[0] === d) days.at(-1)![1].push(e);
-    else days.push([d, [e]]);
+  const info = "Each time this agent woke up: what it did, how it ended and what it cost.";
+  if (!page.runs.length) return <Section title="Activity" info={info}><EmptyState>Nothing yet. Each time it wakes up, what happened shows up here.</EmptyState></Section>;
+  const days: [string, RunRow[]][] = [];
+  for (const r of page.runs) {
+    const d = dayOf(r.startedAt);
+    if (days.at(-1)?.[0] === d) days.at(-1)![1].push(r);
+    else days.push([d, [r]]);
   }
+  const spent = page.runs.reduce((n, r) => n + r.usd, 0);
+  const writes = page.runs.reduce((n, r) => n + r.writes.length, 0);
+  const failed = page.runs.filter((r) => r.state === "failed").length;
   return (
-    <Section title="Activity" count={page.activity.length} info={info}>
+    <Section title="Activity" count={page.runs.length} info={info}>
+      <p className="agp-note" aria-label="Summary of these runs">{usdMin(spent)} spent · {writes === 1 ? "1 write" : `${writes} writes`} · {failed ? `${failed} failed` : "none failed"}</p>
       <div className="tl">
         {days.map(([day, list]) => (
           <section key={day} className="tl-day" aria-label={day}>
             <h3 className="tl-day-head">{day}</h3>
             <ol className="tl-list">
-              {list.map((e, i) => (
-                <li key={`${e.at}${i}`} className="tl-item">
+              {list.map((r) => (
+                <li key={r.id} className="tl-item">
                   <span className="tl-node" aria-hidden />
                   <div className="tl-card">
                     <div className="tl-head">
-                      <time className="tl-time" title={new Date(e.at).toLocaleString(undefined, stampOpts())}>{new Date(e.at).toLocaleTimeString(undefined, clockOpts())}</time>
-                      <span className="tl-trigger">{words(e.kind)}</span>
-                      {e.task && <a className="tl-task" href={`#/t/${e.task.id}`} title={e.task.title}>{e.task.title}</a>}
+                      <time className="tl-time" title={new Date(r.startedAt).toLocaleString(undefined, stampOpts())}>{new Date(r.startedAt).toLocaleTimeString(undefined, clockOpts())}</time>
+                      <StatusDot tone={TONES[r.state as keyof typeof TONES] ?? "info"}>{OUTCOME[r.state] ?? r.state}</StatusDot>
+                      <a className="tl-task" href={`#/t/${r.task.id}`} title={r.task.title}>{r.task.title}</a>
                     </div>
+                    <p className="tl-meta">
+                      {r.durationMs !== null && <span>{duration(r.durationMs)}</span>}
+                      <span>{usdMin(r.usd)}</span>
+                      {r.writes.length > 0 && <span>{r.writes.length === 1 ? "1 write" : `${r.writes.length} writes`}</span>}
+                      <a href={`#/r/${r.id}`}>Open run</a>
+                    </p>
+                    {r.why && <p className={`tl-why${r.state === "failed" || r.state === "refused" ? " bad" : ""}`}>{r.why.text.slice(0, 300)}</p>}
+                    {r.writes.length > 0 && (
+                      <ul className="tl-writes">
+                        {r.writes.map((w) => <li key={w.id}><code>{w.connection}.{w.tool}</code> <span className="muted">{w.state.replace(/_/g, " ")}</span></li>)}
+                      </ul>
+                    )}
                   </div>
                 </li>
               ))}

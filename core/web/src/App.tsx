@@ -112,7 +112,6 @@ export const MOVED: { from: RegExp; to: (m: RegExpExecArray) => string; dropQuer
   // The legacy Board's Code review page was #/reviews[/…]; saved bookmarks open its module page.
   { from: /^reviews(\/.*)?$/, to: (m) => `agents/m/code-review${m[1] ?? ""}` },
   { from: /^settings\/modules$/, to: () => "agents/modules" },
-  { from: /^settings\/skills$/, to: () => "agents/library" },
   { from: /^setup\/([a-z0-9-]{1,63})$/, to: (m) => `connections/setup/${m[1]}` },
   { from: /^tasks\/sessions(?:\/[A-Za-z0-9-]{1,40})?$/, to: () => "agents", dropQuery: true },
   { from: /^apps(?:\/.*)?$/, to: () => "agents", dropQuery: true },
@@ -543,6 +542,7 @@ export function App() {
           { id: "t-mine", kind: "Go to", label: "My tasks", icon: "tasks", run: () => go("#/tasks?view=mine") },
           { id: "t-work", kind: "Go to", label: "Delegated", icon: "tasks", run: () => go("#/tasks?view=delegated") },
           { id: "t-all", kind: "Go to", label: "All tasks", icon: "tasks", run: () => go("#/tasks?view=all") },
+          ...(homeQ.data?.brief ? [{ id: "brief", kind: "Go to", label: "Today's brief", hint: "b", icon: "brief" as const, run: () => go("#/brief") }] : []),
         ]}
       />
       <div className="toasts" aria-live="polite">
@@ -598,7 +598,7 @@ function Help({ onClose }: { onClose: () => void }) {
             </div>
           ))}
         </dl>
-        <p className="muted small">In All, drag cards to rank them; Tomorrow moves into Today at the start of the next workday, below what's left over. Open a task to bring it back on a date or make it repeat.</p>
+        <p className="muted small">In All, drag a card to another column to move it; Tomorrow moves into Today at the start of the next workday, below what's left over. Open a task to bring it back on a date or make it repeat.</p>
         <PoweredBy />
       </div>
     </div>

@@ -66,7 +66,8 @@ export async function seedBoard(w: World, state: State, post: Post, stop: AbortS
   w.bodies.set(researcher, async (a: AttemptCtx) => {
     const [t] = await w.q("select title from core.tasks where id = $1", [a.task]);
     if (!/shortlist/i.test(String(t?.title))) return { reply: "Here is what I found, with sources." };
-    const answer = await a.ask("vendor", "Which vendor should we shortlist?");
+    // The marker carries the multiple-choice form: Needs you answers it on the row, the thread answers it on a tap.
+    const answer = await a.ask("vendor", 'Which vendor should we shortlist?\n<!-- aidenhq-questions:[{"question":"Which vendor should we shortlist?","options":["Northwind","Globex","Initech"]}] -->');
     return { reply: answer === "expired" ? "No answer came, so I left the shortlist open." : `Shortlisting ${answer.reply}.`, close: "done" };
   });
   const parent = await w.task(researcher, { title: "Draft the launch announcement" });

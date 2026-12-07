@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AccountsView } from "./Accounts";
 import { accountApi } from "./kernel-account";
 import { PoweredBy } from "./components";
@@ -7,7 +7,7 @@ import { SignInRequired } from "./kernel";
 import { pushApi } from "./kernel-push";
 import { PhoneApp } from "./PhoneApp";
 import { QUERIES, useQuery } from "./queries";
-import { AutonomyPage, SpendPage } from "./SettingsAgents";
+import { AutonomyPage, SkillsPage, SpendPage } from "./SettingsAgents";
 import { settingsApi } from "./kernel-settings";
 import { SettingsCard, History, pick, type RowOpts } from "./SettingsForm";
 import { ADVANCED_SETTINGS, CATEGORIES, PAGE_SETTINGS, type Category } from "./settings-layout";
@@ -95,6 +95,7 @@ function Pane({ cat, settings, onSignIn }: { cat: Category; settings: SettingsHo
   if (cat === "accounts") return session.data ? <AccountsView session={session.data} onSignIn={onSignIn} /> : null;
   if (cat === "model") return <ModelProviderPage owner={owner} models={models} settings={settings} onSignIn={onSignIn} />;
   if (cat === "autonomy") return <AutonomyPage settings={settings} onSignIn={onSignIn} />;
+  if (cat === "skills") return <SkillsPage settings={settings} onSignIn={onSignIn} />;
   if (cat === "spend") return <SpendPage settings={settings} spend={board.data?.spend ?? null} onSignIn={onSignIn} />;
   if (!data) return <Page title={title} sub="Loading…"><p className="muted">Loading…</p></Page>;
   const card = (page: keyof typeof PAGE_SETTINGS, opts?: Record<string, RowOpts>, extra?: Partial<React.ComponentProps<typeof SettingsCard>>) => (
@@ -144,8 +145,8 @@ function Pane({ cat, settings, onSignIn }: { cat: Category; settings: SettingsHo
       return (
         <Page title="Updates" sub="Whether new releases install by themselves.">
           {card("updates", { auto_update: { sub: "New releases install overnight; turn it off to install when you choose.", labels: { on: "On", off: "Off" } } })}
+          {owner && <VersionRow onSignIn={onSignIn} />}
           {owner && <RefusedUpdateRow onSignIn={onSignIn} />}
-          <p className="st-note">The running version and Update now come with the updater.</p>
           {history("updates")}
         </Page>
       );
@@ -265,6 +266,66 @@ function NotificationsPage({ core, owner, onSignIn }: { core: SettingsHook; owne
         </>
       )}
     </Page>
+  );
+}
+
+/** The running version, whether a newer one is available, and Update now (the owner's own request: whatever the hour, even with automatic updates off). */
+function VersionRow({ onSignIn }: { onSignIn: () => void }) {
+  const [status, setStatus] = useState<Awaited<ReturnType<typeof settingsApi.updateStatus>> | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  // After Update now is accepted the row reads the updater again until that run settles (finishes or fails): the outcome is the
+  // status, not the acknowledgment. `seen`: the run has been seen under way; one never seen within 30 s had already settled.
+  const run = useRef<{ seen: boolean; at: number } | undefined>(undefined);
+  const read = () =>
+    settingsApi.updateStatus().then(
+      (r) => {
+        setStatus(r);
+        setError(null);
+        const watching = run.current;
+        if (!watching) return;
+        if (r && !r.settled) watching.seen = true;
+        else if (watching.seen || Date.now() - watching.at > 30_000) (run.current = undefined, setSaid(null));
+      },
+      (e) => (e instanceof SignInRequired ? onSignIn() : setError((e as Error).message)),
+    );
+  useEffect(() => void read(), []);
+  useEffect(() => {
+    if (!said?.startsWith("updating")) return;
+    const timer = setInterval(() => void read(), 4_000);
+    // An update that neither settles nor shows in ten minutes stops being waited for.
+    const stop = setTimeout(() => (run.current = undefined, setSaid(null)), 600_000);
+    return () => (clearInterval(timer), clearTimeout(stop));
+  }, [said]);
+  if (status === undefined && !error) return null;
+  // No updater (a development build): nothing to say or press.
+  if (status === null) return null;
+  const go = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const asked = (await settingsApi.updateNow()).said;
+      run.current = asked.startsWith("updating") ? { seen: false, at: Date.now() } : undefined;
+      setSaid(asked);
+      await read();
+    } catch (e) {
+      if (e instanceof SignInRequired) return onSignIn();
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const help = error ?? said ?? (status?.error ? `The last update failed: ${status.error}` : status?.available ? `${status.available.release} is available${status.available.notes.length ? `: ${status.available.notes[0]}` : ""}.` : "You are up to date.");
+  return (
+    <section className="st-group">
+      <header className="st-group-head"><h2>Version</h2></header>
+      <div className="st-rows">
+        <FieldRow title={status?.running ?? "Not known yet"} help={help}>
+          <Button variant={status?.available ? "primary" : undefined} onClick={() => void go()} disabled={busy || !status}>{busy ? "Updating…" : "Update now"}</Button>
+        </FieldRow>
+      </div>
+    </section>
   );
 }
 

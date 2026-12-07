@@ -707,6 +707,8 @@ export const Manifest = z.strictObject({
   hub: z.literal(true).optional(),
   // The apps platform's host powers: run the declared apps on the launcher (start, stop, status, logs, images).
   apps_host: z.literal(true).optional(),
+  // Reads the owner's own comment a tool carries (`owner.words`): a tool that files something in the owner's words.
+  owner_words: z.literal(true).optional(),
   services: z.record(name, Service).optional(),
   // An official adapter's environment from its module's settings (`NAME: ${settings.<key>}`): the host-apply body carries the values and the updater puts them in the adapter's container (a chat exclusion list).
   adapter_env: z.record(z.string().regex(ENV_NAME, "an environment name is letters, digits and _"), z.string().regex(/^\$\{settings\.[A-Za-z0-9_.-]+\}$/, "a single ${settings.<key>}")).optional(),
@@ -834,6 +836,7 @@ export const PRODUCT_ONLY = [
   "publish_scope",
   "hub: true",
   "apps_host: true",
+  "owner_words: true",
   "local_repos: true",
   "checks.<name>.images: true",
   "prompts and default_grants entries that reach other modules' agents (open: when.fields.module is the module's own name)",
@@ -856,6 +859,7 @@ function productOnlyUses(m: Manifest): string[] {
   if (m.publish_scope !== undefined) out.push("publish_scope");
   if (m.hub) out.push("hub: true");
   if (m.apps_host) out.push("apps_host: true");
+  if (m.owner_words) out.push("owner_words: true");
   if (m.local_repos) out.push("local_repos: true");
   for (const [id, c] of Object.entries(m.checks ?? {})) if (c.images) out.push(`checks.${id}.images: true`);
   const own = (e: unknown) => isMap(e) && isMap(e.when) && isMap(e.when.fields) && e.when.fields.module === m.name;

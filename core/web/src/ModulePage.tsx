@@ -8,7 +8,7 @@ import { modulesApi, type ModuleContents } from "./kernel-modules";
 import { cronText } from "./settings-format";
 import { useEvents } from "./events";
 import { ModuleSettings } from "./module-settings";
-import { ModuleStatus, moduleState, pinned, publisher, useModuleSwitch } from "./ModuleParts";
+import { AdvisoryBanner, ModuleStatus, moduleState, pinned, publisher, useModuleSwitch } from "./ModuleParts";
 import { SavedReceipt, type useLiveSave } from "./live-save";
 import { QUERIES, useQuery } from "./queries";
 import { SkeletonLines } from "./Skeleton";
@@ -50,16 +50,20 @@ export function ModulePage({ name, tab, onSignIn }: { name: string; tab: ModuleT
   const s = moduleState(m);
   const mine = pages.filter((p) => p.module === m.name);
   const pin = pinned(m);
-  // Moves the module to where its marketplace lists it now; one already there is answered plainly.
+  // Moves the module to the pin the banner showed; a listing that moved since is read again, never installed unseen.
   const update = async () => {
+    if (!m.newer) return;
     setUpdating(true);
     setProblem("");
     try {
-      sw.live.adopt((await modulesApi.update(m.name)).revision);
+      sw.live.adopt((await modulesApi.update(m.name, m.newer)).revision);
       await q.reload();
     } catch (e) {
       if (e instanceof SignInRequired) onSignIn();
-      else setProblem(e instanceof HttpStatusError ? e.body.why : (e as Error).message);
+      else {
+        setProblem(e instanceof HttpStatusError ? e.body.why : (e as Error).message);
+        if (e instanceof HttpStatusError && e.code === "moved") await q.reload();
+      }
     } finally {
       setUpdating(false);
     }
@@ -76,6 +80,13 @@ export function ModulePage({ name, tab, onSignIn }: { name: string; tab: ModuleT
       />
       {sw.dialog}
       {m.why && <Banner tone="danger">{m.why}</Banner>}
+      {m.advisories.map((a) => <AdvisoryBanner key={a.id} m={m} a={a} />)}
+      {m.newer && (
+        <Banner action={<Button size="sm" variant="primary" disabled={updating} onClick={() => void update()}>{updating ? "Updating…" : "Update"}</Button>}>
+          A newer version of {m.title} is available from its marketplace, at commit <code>{m.newer.sha.slice(0, 10)}</code>. Updating keeps it {m.on ? "on" : "off"} and you can undo it for 30 seconds.
+          {problem && <span role="status"> {problem}</span>}
+        </Banner>
+      )}
       <div className="mod-saved"><SavedReceipt live={sw.live} /></div>
       <div>
         <Tabs<ModuleTab> label="Section" value={tab} tabs={TABS} href={(k) => `#/agents/modules/${m.name}${k === "overview" ? "" : `/${k}`}`} />
@@ -100,7 +111,13 @@ export function ModulePage({ name, tab, onSignIn }: { name: string; tab: ModuleT
           <div className="mod-side">
             <Card title="If you turn it off">
               <p>Its agents, routines and connections stop. Their tasks and the module's data are kept; turning it back on resumes.</p>
+              {m.neededBy.length > 0 && <p><b>Also stops:</b> {m.neededBy.map((n, i) => <span key={n}>{i > 0 && ", "}<a href={`#/agents/modules/${n}`}>{n}</a></span>)}, which {m.neededBy.length > 1 ? "need" : "needs"} it.</p>}
             </Card>
+            {m.requires.length > 0 && (
+              <Card title="Needs">
+                <p>{m.requires.map((n, i) => <span key={n}>{i > 0 && ", "}<a href={`#/agents/modules/${n}`}>{n}</a></span>)}: {m.requires.length > 1 ? "they have" : "it has"} to stay on for this one to work.</p>
+              </Card>
+            )}
             <Card title="Details">
               <Disclosure summary="Where it comes from">
                 <dl className="mod-facts">
@@ -110,12 +127,6 @@ export function ModulePage({ name, tab, onSignIn }: { name: string; tab: ModuleT
                   {m.source && "repo" in m.source && <><dt>Source</dt><dd className="mod-source">{m.source.repo}<br />{m.source.path}</dd></>}
                 </dl>
               </Disclosure>
-              {m.source && "marketplace" in m.source && (
-                <div className="mod-update">
-                  <Button size="sm" disabled={updating} onClick={() => void update()}>{updating ? "Checking…" : "Update to its marketplace's latest"}</Button>
-                  {problem && <p role="status">{problem}</p>}
-                </div>
-              )}
             </Card>
           </div>
         </div>

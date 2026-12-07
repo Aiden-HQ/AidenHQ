@@ -8,6 +8,7 @@ import { join, posix, relative } from "node:path";
 import { z } from "zod";
 import { errText, isMap, MarketplacePin, PIN_URL, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
+import { consentOf, type Consent } from "./consent.ts";
 import { treeDigest, type PinnedDir } from "./registry.ts";
 
 /** A git repository (https URL or, for the owner's own, a local absolute path), a folder in it, a commit. `owned`: the owner's settings name this repository, so the credential helper and local paths are allowed. */
@@ -164,15 +165,27 @@ async function repoAt(w: Where, f: FetchOpts, deadline?: number): Promise<string
   return repo;
 }
 
-/** A branch, tag or sha of the owner's repository as the commit it names now and that commit's date: what a marketplace is pinned at. Only the owner's own address comes here (their credential helper applies). */
-export async function resolveRef(f: FetchOpts, url: string, ref: string): Promise<{ sha: string; date: string } | Refused> {
+/** The least age of a commit a branch or tag may be pinned at (the supply-chain rule: no same-day commit); a sha the owner names is their own deliberate pin. */
+const MIN_PIN_AGE_MS = 7 * 24 * 3600_000;
+
+/**
+ * A branch, tag or sha of the owner's repository as the commit it names and that commit's date: what a marketplace is pinned at.
+ * A branch or tag resolves to its newest commit at least 7 days old; a repository with none refuses. Only the owner's own address
+ * comes here (their credential helper applies).
+ */
+export async function resolveRef(f: FetchOpts, url: string, ref: string, now: () => number = Date.now): Promise<{ sha: string; date: string } | Refused> {
   try {
     const repo = await bareRepo(url, f);
     // Into a ref of its own: FETCH_HEAD is shared by every fetch into this cache.
     const tmp = `refs/resolve/${randomBytes(8).toString("hex")}`;
     try {
       await git(f, repo, ["fetch", "-q", "--no-tags", "--no-recurse-submodules", "--", url, `${ref}:${tmp}`], { owned: true, timeoutMs: NET_MS });
-      const sha = (await git(f, repo, ["rev-parse", "--verify", `${tmp}^{commit}`])).toString().trim();
+      let sha = (await git(f, repo, ["rev-parse", "--verify", `${tmp}^{commit}`])).toString().trim();
+      if (!SHA.test(ref)) {
+        const old = (await git(f, repo, ["log", "-1", "--format=%H", `--before=${new Date(now() - MIN_PIN_AGE_MS).toISOString()}`, tmp])).toString().trim();
+        if (!old) return { refused: `${url} has no commit older than 7 days on ${ref} to pin` };
+        sha = old;
+      }
       const date = (await git(f, repo, ["log", "-1", "--format=%cI", sha])).toString().trim();
       return { sha, date: new Date(date).toISOString() };
     } finally {
@@ -290,7 +303,7 @@ async function entriesOf(f: FetchOpts, m: Marketplace, deadline?: number): Promi
 }
 
 /** Where a marketplace's listed module is at the marketplace's pin. */
-async function listedAt(f: FetchOpts, m: Marketplace, name: string): Promise<Where | Refused> {
+export async function listedAt(f: FetchOpts, m: Marketplace, name: string): Promise<Where | Refused> {
   try {
     const e = (await entriesOf(f, m)).find((x) => x.name === name);
     if (!e) return { refused: `marketplace ${m.name} lists no module ${name}` };
@@ -300,7 +313,8 @@ async function listedAt(f: FetchOpts, m: Marketplace, name: string): Promise<Whe
   }
 }
 
-export type Listing = { name: string; marketplace: string; title: string; description: string; sha: string };
+/** One module a marketplace lists: `sha` is the commit it is pinned at (the install checks it still is), `from` the source folder to read before trusting it, `consent` what installing hands out. */
+export type Listing = { name: string; marketplace: string; title: string; description: string; sha: string; from: { url: string; path: string }; consent: Consent };
 // The whole browse step across marketplaces, so a dead remote never holds a request.
 const BROWSE_MS = 90_000;
 
@@ -329,7 +343,7 @@ export async function browse(f: FetchOpts, marketplaces: Marketplace[], skip: Se
         const bad = named(dir, e.name);
         if (bad) throw new Error(bad);
         const man = manifestOf(dir) ?? {};
-        listings.push({ name: e.name, marketplace: m.name, title: plainText(man.title, 80) || e.name, description: plainText(man.description, 300), sha: w.sha });
+        listings.push({ name: e.name, marketplace: m.name, title: plainText(man.title, 80) || e.name, description: plainText(man.description, 300), sha: w.sha, from: { url: w.url, path: w.path }, consent: consentOf(man) });
       } catch (err) {
         problems.push(`marketplace ${m.name}: ${e.name} not listed: ${errText(err).slice(0, 200)}`);
       }
