@@ -140,7 +140,7 @@ describe("the apps service's Docker access", () => {
       const input = oneShotInput(dir, JSON.stringify({ url: `http://127.0.0.1:${port}/health`, method: "GET", headers: {} }), "send");
       const stat = statSync(input.path);
       expect(stat.mode & 0o777).toBe(0o444);
-      expect(statSync(join(dir, ".platform", ".one-shot")).mode & 0o777).toBe(0o711);
+      expect(statSync(join(dir, ".platform", ".one-shot")).mode & 0o777).toBe(0o700);
       // Async: the fake app answers on this process's event loop, which a blocking spawn would hold.
       const out = await new Promise<string>((ok, no) => execFile("node", ["-e", SEND_SCRIPT, input.path], { encoding: "utf8", timeout: 10_000 }, (err, stdout) => (err ? no(err) : ok(stdout))));
       expect(JSON.parse(out)).toMatchObject({ status: 200, body: JSON.stringify({ path: "/health" }) });

@@ -182,7 +182,7 @@ describe("the identity scan through the Docker client", () => {
 
   it("a Docker call that fails is a non-hard platform fault, never a failed deploy", async () => {
     const r = (await scan(async () => { throw Object.assign(new Error("docker ps failed: Cannot connect to the Docker daemon"), { stdout: "", code: 1, killed: false }); }))!;
-    expect(r.ok).toBe(true); // a warning, not a hard finding
+    expect(r.ok).toBe(false); // never a pass: no gate ran. Not hard either, and marked as a fault so `failed()` skips it.
     expect(r.findings).toEqual([{ hard: false, verdict: "fault", what: expect.stringContaining("not checked: the identity probe couldn't run") }]);
   });
 

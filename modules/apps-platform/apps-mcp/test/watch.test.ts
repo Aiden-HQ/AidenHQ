@@ -225,13 +225,13 @@ describe("post-deploy watch", () => {
     expect(store.lastDeploy("demo")).toMatchObject({ sha: FIX, status: "unknown", detail: expect.stringContaining("platform fault") });
     expect(raised).toEqual([]); // no incident for the fault
     expect(store.openIncident("demo")).toBeUndefined();
-    expect(st.running).toBe(FIX); // the app is up, not rolled back or stopped
+    expect(st.running).toBe(""); // fail closed: nothing verified FIX, so it did not stay up (no earlier deploy to restore)
     const rows = store.recentDeploys("demo").length;
     await reconcileTick(p, quiet); // settled: nothing redeploys the unknown commit
     expect(store.recentDeploys("demo")).toHaveLength(rows);
     expect(raised).toEqual([]);
     // A new commit still deploys (the fault does not wedge the app); once the gate runs again it is healthy.
-    expect(store.publishable("demo")).toBe(false); // withheld: nothing verified the unknown commit
+    expect(store.publishable("demo")).toBe(false); // withheld: nothing is running and nothing verified
     faulted = false;
     st.app = { ...st.app, pin: "g".repeat(40) };
     st.good.add("g".repeat(40));

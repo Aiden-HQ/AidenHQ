@@ -247,7 +247,9 @@ export function createEngine(d: Deps) {
    */
   const identity = (app: App): Promise<ProbeResult | undefined> =>
     (d.identity?.(app) ?? Promise.resolve(undefined)).catch((e) => e instanceof PlatformFault
-      ? probeResult("identity", "*", [{ hard: false, verdict: "fault", what: `not checked: ${String(e.message).slice(0, 160)}` }])
+      // Not a hard finding (the app isn't at fault), but not a pass either: `ok:false` keeps app_check from reading a probe
+      // that never ran as the gate having passed. `fault` is what the deploy and rollback paths key on.
+      ? { ...probeResult("identity", "*", [{ hard: false, verdict: "fault", what: `not checked: ${String(e.message).slice(0, 160)}` }]), ok: false, fault: String(e.message).slice(0, 160) }
       : probeResult("identity", "*", [{ hard: true, verdict: "unconfirmed", what: `couldn't confirm the app refuses requests without the platform's sign-in (${message(e)})` }]));
 
   /** The identity probe the platform couldn't run: non-hard, so the deploy isn't failed, but it proves nothing either way. */
@@ -349,11 +351,16 @@ export function createEngine(d: Deps) {
       // The app is up but the platform couldn't run the identity gate: that is no failure of the commit and no pass either.
       const gate = next.ok ? identityFault(checks?.find((c) => c.probe === "identity")) : undefined;
       if (next.ok && gate) {
-        const r: Result = { sha: next.sha, status: "unknown", images: next.images, checks };
-        // Nothing proves the new revision checks identity, so its routes stay withheld: it runs, but nothing is served until a
-        // deploy is recorded healthy (a later deploy, or app_deploy of this commit, re-checks it).
-        if (d.store.withhold(app.name, GATE_PENDING)) await d.expose?.(app).catch(() => {});
-        await record(app, r, o.by, `platform fault: ${gate.what}; routes withheld until a deploy is recorded healthy (a redeploy re-checks it)`);
+        // Fail closed: an unverified revision doesn't stay up. Withholding its edge routes is not enough, since an app that
+        // `connects` here reaches it on the shared network and a Service still selects it. Restore the previous verified
+        // commit (or stop a first deploy) so nothing unverified runs, and record the attempt `unknown`: the platform's fault,
+        // not the commit's, so no incident and the last healthy record for what now runs stands.
+        const back = prev ? await apply(app, prev.sha).catch(() => undefined) : undefined;
+        const restored = back?.built && back.ok;
+        if (!restored) await halt(app);
+        const r: Result = { sha: next.sha, status: "unknown", images: next.images, checks, ...(restored ? { previous: prev!.sha } : {}) };
+        if (!restored) if (d.store.withhold(app.name, GATE_PENDING)) await d.expose?.(app).catch(() => {});
+        await record(app, r, o.by, `platform fault: ${gate.what}; ${restored ? `restored ${prev!.sha.slice(0, 8)}, which is recorded healthy` : "stopped (no verified deploy to restore), routes withheld until a deploy is recorded healthy"}`);
         return r;
       }
       if (next.ok) {
@@ -525,7 +532,7 @@ export function createEngine(d: Deps) {
    * own name. No rollback, incident or other checks: nothing waits on a preview. One that doesn't come up healthy is stopped (its volumes kept
    * until remove).
    */
-  async function preview(app: App, sha: string): Promise<{ sha: string; ok: boolean; why?: string; stopped?: string }> {
+  async function preview(app: App, sha: string): Promise<{ sha: string; ok: boolean; why?: string; stopped?: string; fault?: string }> {
     if (!app.preview) throw new Error(`${app.name} is not a preview`);
     return exclusive(app, async () => {
       const next = await apply(app, sha);
@@ -533,11 +540,13 @@ export function createEngine(d: Deps) {
       const id = next.ok ? await identity(app) : undefined;
       const gate = identityFault(id);
       if (gate) Object.assign(next, { ok: false, err: `the identity gate couldn't be checked (${gate.what})` });
-      if (id && !id.ok) Object.assign(next, { ok: false, err: summary([id]) });
+      if (id && !id.ok && !gate) Object.assign(next, { ok: false, err: summary([id]) });
       const why = next.ok ? undefined : gate ? gate.what : id && !id.ok ? id.findings[0]!.what : !next.built ? "it didn't build or start" : next.err ?? "it wasn't healthy";
+      // A gate fault is not the revision's: the preview is stopped like any unhealthy one, but the row says `unknown` so the
+      // preview loop tries the same head again once the platform recovers (a `failed` row for this head is never retried).
       const left = next.ok ? undefined : await halt(app);
-      await record(app, { sha: next.sha, status: next.ok ? "healthy" : "failed", images: next.images }, `preview of #${app.preview!.pr}`, [next.err, left].filter(Boolean).join("; "));
-      return { sha: next.sha, ok: next.ok, ...(why || left ? { why: [why, left].filter(Boolean).join("; ") } : {}), ...(left ? { stopped: left } : {}) };
+      await record(app, { sha: next.sha, status: next.ok ? "healthy" : gate ? "unknown" : "failed", images: next.images }, `preview of #${app.preview!.pr}`, [next.err, left].filter(Boolean).join("; "));
+      return { sha: next.sha, ok: next.ok, ...(why || left ? { why: [why, left].filter(Boolean).join("; ") } : {}), ...(left ? { stopped: left } : {}), ...(gate ? { fault: gate.what } : {}) };
     });
   }
 

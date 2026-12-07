@@ -134,7 +134,7 @@ async function deployOne(d: PreviewDeps, app: App, pr: OpenPr): Promise<void> {
   const now = (d.now ?? Date.now)();
   const base: PreviewRow = { name, app: app.name, pr: pr.number, port, sha: pr.sha, status: "deploying", at: now, comment_id: row?.comment_id ?? null, reason: null };
   d.store.putPreview(base);
-  let r: { ok: boolean; why?: string };
+  let r: { ok: boolean; why?: string; fault?: string };
   try {
     // Every declared secret but the database URLs (the preview's own login writes those) gets a random placeholder.
     placeholders(d.secretsDir, pa);
@@ -142,10 +142,12 @@ async function deployOne(d: PreviewDeps, app: App, pr: OpenPr): Promise<void> {
   } catch (e) {
     r = { ok: false, why: `it couldn't be prepared (${short(e)})` };
   }
-  const done: PreviewRow = { ...base, status: r.ok ? "healthy" : "failed", reason: r.ok ? null : (r.why ?? NO_REASON) };
+  // A platform fault that kept the gate from running leaves the row `unknown`, not `failed`: the head is retried next tick
+  // once the platform recovers, instead of being settled until the PR is pushed again.
+  const done: PreviewRow = { ...base, status: r.ok ? "healthy" : r.fault ? "unknown" : "failed", reason: r.ok ? null : (r.why ?? NO_REASON) };
   d.store.putPreview(done);
   if (r.ok || row?.status === "healthy") await sync(d);
-  d.log.info({ app: app.name, pr: pr.number, sha: pr.sha, ok: r.ok }, "preview deployed");
+  d.log.info({ app: app.name, pr: pr.number, sha: pr.sha, ok: r.ok, ...(r.fault ? { fault: r.fault } : {}) }, "preview deployed");
   await say(d, app, pr, done, done.reason ?? undefined);
 }
 

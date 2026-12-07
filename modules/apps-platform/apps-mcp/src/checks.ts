@@ -387,7 +387,8 @@ export function identityProbeArgs(image: string, id: string, uid: number, input?
 }
 
 export const probeResult = (probe: Kind, path: string, findings: Finding[]): ProbeResult => ({ probe, path, ok: !findings.some((f) => f.hard), findings: findings.slice(0, 10) });
-export const failed = (rs: ProbeResult[]) => rs.filter((r) => !r.ok);
+/** The probes that failed. A `fault` (`ok:false` so a caller can't read it as a pass) is the platform's, not a failure. */
+export const failed = (rs: ProbeResult[]) => rs.filter((r) => !r.ok && !r.fault);
 
 /** Generated text only (no page samples): for deploy records, incidents and the webhook. */
 export function summary(rs: ProbeResult[]): string {

@@ -174,7 +174,7 @@ describe("deploy engine", () => {
   // The identity scan's Docker path broke (a one-shot the socket proxy couldn't carry). That is the platform's,
   // not the app's: the deploy is neither failed nor passed, no deploy_failed incident follows, and the rollback target is
   // not accepted as healthy on a probe that proved nothing.
-  it("a platform-faulted identity probe records unknown, opens no incident, and leaves the rollback target serving", async () => {
+  it("a platform-faulted identity probe records unknown, opens no incident, and does not leave the unverified commit serving", async () => {
     let faulted = false;
     const r0 = setup(["v1", "v2", "v3"], undefined, async () => {
       if (!faulted) return probeResult("identity", "/", []);
@@ -185,29 +185,31 @@ describe("deploy engine", () => {
     await r0.engine.deploy(app(), { sha: "v2", by: "t" });
     faulted = true;
     const r = await r0.engine.deploy(app(), { sha: "v3", by: "t" });
-    // v3 is up and its pages pass, but the security gate never ran: unknown, not healthy, and not a failed deploy.
-    expect(r).toMatchObject({ sha: "v3", status: "unknown" });
+    // v3 is up and its pages pass, but the security gate never ran. Fail closed: v3 did not stay running (an app that
+    // `connects` here reaches it on the shared network, behind any edge hold), and the previous verified commit is restored.
+    expect(r).toMatchObject({ sha: "v3", status: "unknown", previous: "v2" });
     const id = r.checks?.find((c) => c.probe === "identity");
-    expect(id?.ok).toBe(true);
+    expect(id?.ok).toBe(false); // never a pass
+    expect(id?.fault).toBeTruthy();
     expect(id?.findings).toEqual([{ hard: false, verdict: "fault", what: expect.stringContaining("not checked: the identity probe couldn't run") }]);
     expect(r0.store.openIncident("demo")).toBeUndefined(); // no deploy_failed (or any) incident for the fault
-    expect(r0.store.running("demo")).toBe("v3"); // the commit stays up: nothing was rolled back for the fault
-    // An unknown row is no healthy record: not a rollback target, no app.deployed.
+    expect(r0.store.running("demo")).toBe("v2"); // the verified commit runs, not the unverified one
+    // An unknown row is no healthy record of v3: not a rollback target, no app.deployed, and v2's healthy record stands.
     expect(r0.store.goodDeploys("demo").map((g) => g.sha)).toEqual(["v2", "v1"]);
     expect(r0.st.deployed.map((e) => e.sha)).toEqual(["v1", "v2"]);
-    // Nothing verified the new revision checks identity, so its routes are withheld: it runs, but it isn't served.
-    expect(r0.store.withheld("demo")).toBe(GATE_PENDING);
-    expect(r0.store.publishable("demo")).toBe(false);
+    expect(r0.store.withheld("demo")).toBeUndefined(); // v2, recorded healthy, is served
+    expect(r0.store.publishable("demo")).toBe(true);
 
-    // The rollback path sees the same fault: the target that passed health is not accepted as healthy on a probe that
-    // proved nothing, so nothing is recorded healthy for it; it is left running and the next attempt probes it again.
+    // The manual rollback path sees the same fault: the target that passed health is not accepted as healthy on a probe
+    // that proved nothing, so nothing is recorded healthy for it; it is left running for the next probe, still not
+    // disqualified. A historical healthy record says nothing about a revision that could predate the gate, so its routes are
+    // withheld meanwhile.
     const back = await r0.engine.rollback(app(), { by: "t" });
     expect(back.status).toBe("unknown");
     expect(back.stopped).toBeUndefined();
     expect(r0.store.running("demo")).toBe("v1"); // the target is left serving for the next probe
     expect(r0.store.goodDeploys("demo").find((g) => g.sha === "v1")?.disqualified).toBeFalsy();
     expect(r0.store.recentDeploys("demo").filter((d) => d.by === "auto-rollback")).toHaveLength(0); // never recorded healthy
-    // The target's historical healthy record doesn't vouch for a revision that could predate the gate: its routes stay withheld.
     expect(r0.store.withheld("demo")).toBe(GATE_PENDING);
     expect(r0.store.publishable("demo")).toBe(false);
   });
