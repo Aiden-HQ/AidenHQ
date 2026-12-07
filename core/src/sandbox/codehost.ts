@@ -93,10 +93,11 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
     const json: unknown = await res.json().catch(() => ({}));
     return { status: res.status, json };
   };
-  const installation = async (repo: string): Promise<{ id: number | null; permissions: Record<string, string> }> => {
+  // One App's credentials for a lookup and its mint, so a token is never labelled with an App that didn't make it.
+  type Creds = ReturnType<typeof creds>;
+  const installation = async (repo: string, c: Creds = creds()): Promise<{ id: number | null; permissions: Record<string, string> }> => {
     const [owner, name] = repoParts(repo);
     // Keyed by the App too, so a replaced App takes effect without a restart.
-    const c = creds();
     const k = `${c.id}:${repo.toLowerCase()}`;
     const hit = installs.get(k);
     if (hit && now() - hit.at < LOOKUP_MS) return hit;
@@ -109,11 +110,10 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
   };
   // A token narrowed to this one repository and these permissions; undefined where the installation is gone or GitHub
   // says it does not grant them (the cached lookup is dropped, so the next one reads it again).
-  const mint = async (repo: string, permissions: Record<string, string>): Promise<{ token: string; expiresAt: Date } | undefined> => {
+  const mint = async (repo: string, permissions: Record<string, string>, c: Creds = creds()): Promise<{ token: string; expiresAt: Date } | undefined> => {
     const [, name] = repoParts(repo);
-    const id = (await installation(repo)).id;
+    const id = (await installation(repo, c)).id;
     if (id === null) return undefined;
-    const c = creds();
     const k = `${c.id}:${repo.toLowerCase()}:${JSON.stringify(Object.entries(permissions).sort())}`;
     const hit = tokens.get(k);
     if (hit && hit.expiresAt.getTime() - now() > TOKEN_SLACK_MS) return hit;
@@ -146,10 +146,11 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
   const app: AppMint = {
     async token(repo, permissions) {
       try {
-        const inst = await installation(repo);
+        const c = creds();
+        const inst = await installation(repo, c);
         if (inst.id === null || Object.entries(permissions).some(([p, l]) => (LEVEL[inst.permissions[p] ?? ""] ?? 0) < (LEVEL[l] ?? 3))) return undefined;
-        const t = await mint(repo, permissions);
-        return t ? { token: t.token, app: creds().id } : undefined;
+        const t = await mint(repo, permissions, c);
+        return t ? { token: t.token, app: c.id } : undefined;
       } catch (err) {
         if (err instanceof NotSetUp) return undefined;
         throw err;

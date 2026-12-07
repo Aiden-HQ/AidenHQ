@@ -311,7 +311,8 @@ export function createExecutor(d: Deps): Executor {
   // The `http` arm: the stored requests, in order, with the credential, to the connection's own hosts. No worker runs
   // here, so what is sent is exactly what was reviewed. Nothing sent yet and a documented no-effect rejection of the first
   // request are `failed`; once any request has left, every other trouble is `unknown` and nothing is sent again.
-  async function http(r: Row, c: Connection): Promise<Outcome> {
+  // `observed`: the answers to the sign-in's own requests, told to the module after the plan, so telling it never spends the plan's time.
+  async function http(r: Row, c: Connection, observed: Parameters<typeof answered>[1][]): Promise<Outcome> {
     const rendered = Rendered.safeParse(r.rendered);
     if (!rendered.success || c.transport.kind !== "http") return failed(`${r.connection} sends a rendered request, and this write has none`);
     const auth = c.transport.auth;
@@ -411,7 +412,7 @@ export function createExecutor(d: Deps): Executor {
       sent.push(i);
       const text = res.body.toString("utf8");
       // An answer to the sign-in's own request may name or clear a need the module tracks; the App's answers are its own.
-      if (!app) await answered(r, { status: res.status, headers: Object.fromEntries(Object.entries(res.headers).map(([k, v]) => [k, redact(v)])), body: res.status >= 200 && res.status < 300 ? "" : redact(text).slice(0, 4000), path: planned });
+      if (!app) observed.push({ status: res.status, headers: Object.fromEntries(Object.entries(res.headers).map(([k, v]) => [k, redact(v)])), body: res.status >= 200 && res.status < 300 ? "" : redact(text).slice(0, 4000), path: planned });
       if (res.status < 200 || res.status > 299) {
         // Redacted before it is cut, so a token cut in two can't slip through.
         const shown = redact(text).slice(0, 300);
@@ -489,7 +490,9 @@ export function createExecutor(d: Deps): Executor {
             const bad = await recheck(r, m);
             if (bad) return failed(bad);
           }
-          let out = await http(r, o.c);
+          const observed: Parameters<typeof answered>[1][] = [];
+          let out = await http(r, o.c, observed);
+          for (const a of observed) await answered(r, a);
           if (out.outcome === "unknown" && m) {
             // A lost answer the module can prove delivered (its own mark at the vendor) is delivered now. Anything else
             // stays unknown: a request just sent may still be landing, so "not there yet" proves nothing.
