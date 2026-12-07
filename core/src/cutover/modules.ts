@@ -50,9 +50,15 @@ function snapshot(from: string, to: string, tables: string[] | "all"): void {
   const dest = new DatabaseSync(to);
   try {
     const defs = z.array(z.object({ name: z.string(), sql: z.string() })).parse(src.prepare("select name, sql from sqlite_master where type = 'table' and name not like 'sqlite_%'").all());
-    for (const t of defs.filter((d) => tables === "all" || tables.includes(d.name))) {
-      dest.exec(t.sql);
-      const rows = src.prepare(`select * from "${t.name}"`).all();
+    const chosen = defs.filter((d) => tables === "all" || tables.includes(d.name));
+    // Every table first and no foreign-key checks while rows go in, so a child created before its parent copies as it was.
+    dest.exec("pragma foreign_keys = off");
+    for (const t of chosen) dest.exec(t.sql);
+    for (const t of chosen) {
+      const read = src.prepare(`select * from "${t.name}"`);
+      // Integers beyond JavaScript's safe range copy exactly.
+      read.setReadBigInts(true);
+      const rows = read.all();
       const first = rows[0];
       if (!first) continue;
       const cols = Object.keys(first);
