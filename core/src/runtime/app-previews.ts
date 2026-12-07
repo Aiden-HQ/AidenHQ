@@ -136,10 +136,10 @@ export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {
       }
       if (d.identityKeys) all.AIDENHQ_IDENTITY_KEYS = await d.identityKeys();
       const spec = previewSpec(parent.decl, { image, name: row.name, url: `https://${previewHost(parent.host, row.pr)}`, secrets: all, startBy: Date.now() + START_WINDOW_MS });
+      // The generation it replaces is unrouted first: the new one is reached by nobody before its identity gate.
+      await q.query("update core.app_previews set address = null where workspace_id = $1 and name = $2", [d.ws, row.name]);
       started = gen;
       const first = await d.port.start(row.name, gen, spec);
-      // Cut over: the generation it replaced no longer answers.
-      await q.query("update core.app_previews set address = null where workspace_id = $1 and name = $2", [d.ws, row.name]);
       const liveness = !parent.decl.health?.url;
       const graceS = parent.decl.health?.grace_sec ?? DEFAULT_GRACE_S;
       const deadline = Date.now() + graceS * 1000;
@@ -154,6 +154,9 @@ export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {
       if (!proven(s) || !s?.address) throw new HostRefused(`it wasn't healthy after ${graceS}s (${s ? `${s.state}, restarts ${s.restarts}${s.oom ? ", out of memory" : ""}${s.exitCode !== null ? `, exit ${s.exitCode}` : ""}` : "no container"})`);
       const gate = await identityGate(row.name, gen);
       if (!gate.ok) throw gate.fault ? new GateFault(gate.why) : new HostRefused(gate.why ?? "its identity couldn't be confirmed");
+      // Routed only as checked: the same generation, still up (and healthy, by its health path) at the address probed.
+      const now = await d.port.status(row.name).catch(() => null);
+      if (now?.gen !== gen || now.state !== "running" || now.address !== s.address || !(liveness || now.healthy)) throw new HostRefused("it stopped running healthy before it was routed");
       await settle(row, { state: "healthy", address: s.address });
       // The preview's earlier heads' images go; this one stays while it serves.
       await d.images.keep(row.name, [image]).catch((e: unknown) => console.error(`apps: removing preview ${row.name}'s old images failed`, e));
