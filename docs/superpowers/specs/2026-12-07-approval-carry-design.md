@@ -82,9 +82,12 @@ kernel event log (pushes, reviews and their dismissals, retargets, `merge_group`
 2. **Per approval, from its own commit `A`:**
    - Head is `A`: covered.
    - `A` is no longer an ancestor of head (force-push) or the PR was retargeted: not covered.
-   - **Minimal protected list.** A change since `A` to `.github/workflows/`, `CODEOWNERS`, `.gitattributes` or
-     `.gitmodules`: not covered. Nothing else is protected, and there are no size or file limits **(owner)**: a fix may
-     need to touch other files.
+   - **Minimal protected list.** A path under `.github/workflows/`, or `CODEOWNERS`, `.gitattributes`, `.gitmodules`
+     (`p`) is not covered when the PR still differs from the base it contains at `p` (`H[p] != B'[p]`) and that
+     difference is not exactly the one the person approved (not: `H[p] == A[p]` and `B'[p] == M[p]`, with `M` the base
+     the person reviewed against). A change that came only from the base, or a PR edit later reverted to the base, is
+     not the PR's change; the judge still sees both diffs. Nothing else is protected, and there are no size or file
+     limits **(owner)**: a fix may need to touch other files.
    - **Clean update, no model.** Merge the current base into `A`; if it merges cleanly and equals head's tree: covered.
    - **Otherwise the judge rates the change since `A`:** `trivial`, `same_intent` or `different`. `trivial` or
      `same_intent`: covered. `different`: not covered.
@@ -135,9 +138,12 @@ check:
 ### 6. Binding, merge queue, failure, observe
 
 - **Bound to the merge.** A verdict is bound to the PR, head, target, base, the module's settings and the reviews it
-  read, and re-evaluated when any of them changes.
+  read, and re-evaluated when any of them changes. Ship recomputes that binding itself (a read of the module's verify
+  tool) right before every merge and every enqueue, so a green check that no longer matches the PR sends nothing.
 - **Merge queue.** On `merge_group` the check reports on the queue's commit: each member PR must hold a current pass at
-  its queued head. The queue's own CI runs as usual.
+  its queued head. A group stays active until the queue drops its commit, and is re-evaluated whenever a member's
+  verdict changes (pending to pass, pass to dismissed), not only when the group first appears. The queue's own CI runs
+  as usual.
 - **Fail-closed.** The check is required, so if the module is down the PR waits. Teardown order: stop requiring the
   check before turning the module off or removing the App.
 - **Observe mode first.** A newly enabled repo posts under a separate context (`aidenhq/approval-holds (observe)`, never
@@ -202,6 +208,22 @@ commands reproduced in a sandbox, other code hosts.
 6. **Ship's round.** Ship's facts include required base updates and unresolved required threads; actionable work is
    batched into one task; required conversations are resolved even when a neutral comment becomes a follow-up issue.
    Reuse the existing GitHub operations and the module settings page ([R:design.one-way], [R:design.generic-core]).
+
+## Plan-gate review fixes (Codex GPT Astra, high; designer's calls, 2026-12-07)
+
+1. **Approval base.** Each approval's base is captured from the review's own time (commit and PR timeline), never at
+   first poll, so a retarget before the first poll still fails; the protected rule above replaces the earlier
+   "H differs from the base" filter that could hide a reverted PR edit.
+2. **Verify at write time.** Ship's merge and enqueue both go through the module's verify read, including the queue
+   path where GitHub's BLOCKED state lets Ship proceed.
+3. **Groups follow verdicts, and Ship finishes the handoff.** Ship resolves unresolved required threads, a dismissal
+   is confirmed before a re-review is requested, a held PR resumes when a fresh approval lands at the same head, and a
+   judge outage reruns at the same binding instead of being remembered as a rating.
+4. **Observe and standalone are real.** The repo gets a feed from approval-carry alone (no Ship, no bulk ingestion),
+   every post-approval push is recorded (clean updates too), and observe never leads to a Ship repair, a dismissal or a
+   review request, across mode changes.
+5. **Proportion.** No length rejection of the judge's reason, paginated reads, the existing model client, and the
+   rollout stays sandbox, then observe and tune, then enforce.
 
 ## Left to the builder
 
