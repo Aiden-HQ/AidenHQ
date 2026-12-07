@@ -30,7 +30,7 @@ function validField(field: string, i: number): boolean {
     return a !== undefined && b !== undefined && a >= lo && b <= hi && a <= b;
   });
 }
-export const validCron = (cron: string): boolean => {
+const validCron = (cron: string): boolean => {
   const f = cron.trim().split(/\s+/);
   const alias = f.length === 1 && f[0]!.startsWith("@");
   if (!alias && (f.length !== 5 || !f.every((x, i) => validField(x, i)))) return false;
