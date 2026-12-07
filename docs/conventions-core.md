@@ -179,7 +179,7 @@ cite them) for any change under `core/`.
   The one exception is a login the owner supplied for a site, not a vendor connection: a module's box op
   (`/v1/jobtools/module/<m>/<op>`, `core/src/runtime/box-ops.ts`) may name one entry of its own `box: true` map secret,
   and the kernel releases that entry's declared fields to a trusted session only as the module decides from the kernel's
-  record of the attempt holding it and its task (Design's app login for its own running pass, owner 2026-12-07); the answer is never
+  record of the attempt holding it and its task, each op authorized as that attempt's `code.code_session` call (Design's app login for its own running pass, owner 2026-12-07); the answer is never
   logged, stored or a tool result. Enforced by: `core/test/flows/sandbox-gateway.test.ts`,
   `core/test/flows/code-push.test.ts`, `core/modules/design/test/design.test.ts`. See ADR 0022.
 - **[R:core.repo-declares-computer]** A repo's coding environment and evidence are declared in its own

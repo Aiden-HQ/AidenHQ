@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { AttemptRef } from "../kinds/index.ts";
 import type { ModuleHost, Vault } from "../modhost/index.ts";
+import { authorize, type LimitsOf } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 
 // A module's box ops (legacy's job tools): a session's box asks its module for something bound to the work it runs, such as
@@ -20,11 +21,27 @@ type Reply = { status: number; body: Record<string, unknown> };
 const no = (status: number, error: string): Reply => ({ status, body: { error } });
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
-export function bindBoxOps(host: ModuleHost, vault: Vault, store: Store) {
+// A box op acts under the grant that opened the box: authorized as the session's `code.code_session` call by the attempt that
+// holds the task, before the module is asked and again before its answer leaves, so a revocation meanwhile withholds it.
+const SESSION = { connection: "code", tool: "code_session" };
+
+export function bindBoxOps(host: ModuleHost, vault: Vault, store: Store, limits: LimitsOf) {
+  const allowed = (ref: AttemptRef) =>
+    store.tx(async (tx) => {
+      await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [ref.ws, ref.task]);
+      return authorize(tx, ref, SESSION, await limits(tx, ref.ws));
+    });
   host.registerOpNamespace("box", z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/));
   return async function boxOp(ref: AttemptRef, module: string, op: string, body: unknown): Promise<Reply> {
     const m = host.registry.modules.get(module);
     if (!m) return no(404, `no module ${module}`);
+    const before = await allowed(ref);
+    if (before.kind === "refused") return no(403, before.why);
+    const reply = await answer(ref, m, module, op, body);
+    const after = await allowed(ref);
+    return after.kind === "refused" ? no(403, after.why) : reply;
+  };
+  async function answer(ref: AttemptRef, m: NonNullable<ReturnType<ModuleHost["registry"]["modules"]["get"]>>, module: string, op: string, body: unknown): Promise<Reply> {
     // An agent's task_create may set any marker: only a task the system filed (a module's subscriber, a schedule) speaks by its markers.
     const { rows } = await store.pool.query(
       `select m.marker from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
@@ -53,5 +70,5 @@ export function bindBoxOps(host: ModuleHost, vault: Vault, store: Store) {
     if (!isMap(entry)) return no(403, `no ${secret} entry is set for ${key}`);
     const out = Object.fromEntries(fields.flatMap((f) => (typeof entry[f] === "string" && entry[f] ? [[f, entry[f]]] : [])));
     return Object.keys(out).length ? { status: 200, body: out } : no(403, `the ${secret} entry for ${key} is empty`);
-  };
+  }
 }
