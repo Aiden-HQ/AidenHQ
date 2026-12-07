@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { api } from "../src/api";
+import { appsApi } from "../src/modules/apps-platform/apps-api";
 import { readApps, readDeploys, readLogs, sharedUrl, whoOpens, writeFailure } from "../src/modules/apps-platform/data";
 import { RunControls } from "../src/modules/apps-platform/RunControls";
 import { Sharing } from "../src/modules/apps-platform/Sharing";
@@ -74,9 +74,9 @@ describe("the page's tool calls", () => {
         return failed(403, { code: "not_declared", why: "apps serves no tool app_logs" });
       }),
     );
-    expect((await api.apps()).apps).toHaveLength(3);
-    expect(await api.appRun("app_restart", "alpha", "11111111-2222")).toMatch(/no healthy generation/);
-    await expect(api.appLogs("alpha")).rejects.toThrow(/serves no tool/);
+    expect((await appsApi.list()).apps).toHaveLength(3);
+    expect(await appsApi.run("app_restart", "alpha", "11111111-2222")).toMatch(/no healthy generation/);
+    await expect(appsApi.logs("alpha")).rejects.toThrow(/serves no tool/);
     expect(sent.map((s) => s.path)).toEqual(["/api/pages/apps/tools/app_list", "/api/pages/apps/tools/app_restart", "/api/pages/apps/tools/app_logs"]);
     expect(sent[0]?.body).toEqual({ arguments: {} });
     expect(sent[1]?.body).toEqual({ arguments: { name: "alpha" }, request: "11111111-2222" });

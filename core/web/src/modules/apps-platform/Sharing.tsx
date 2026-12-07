@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { api } from "../../api";
-import { QUERIES, useQuery } from "../../queries";
+import { useQuery } from "../../queries";
+import { appsApi } from "./apps-api";
+import { APP_QUERIES } from "./hooks";
 import { Banner, Button, Card, Facts, Field, Input, Select, Tag, Tags } from "../../ui";
 import type { AppAccess } from "./data";
 
@@ -15,9 +16,9 @@ const DEFAULT_WORD: Record<string, string> = { blocked: "No one else", member: "
  * role of their own. The owner's own session writes these rows (the Board's /api/apps/:app/access); the gate reads them.
  */
 export function Sharing({ app, access, toast }: { app: string; access?: AppAccess; toast: (t: string) => void }) {
-  const { reload } = useQuery(QUERIES.appAccess);
+  const { reload } = useQuery(APP_QUERIES.access);
   // The app list carries each app's address: a new host changes it.
-  const { reload: reloadApps } = useQuery(QUERIES.apps);
+  const { reload: reloadApps } = useQuery(APP_QUERIES.apps);
   const [editing, setEditing] = useState(false);
   const shown: AppAccess = access ?? { app, host: null, aud: null, default_role: "blocked", roles: [] };
   const [host, setHost] = useState("");
@@ -73,7 +74,7 @@ export function Sharing({ app, access, toast }: { app: string; access?: AppAcces
             const next = host.trim() || null;
             const tag = aud.trim() || null;
             const moved = next !== shown.host && tag === shown.aud;
-            void write(() => api.setAppAccess(app, { host: next, ...(moved ? {} : { aud: tag }), default_role: role }), "Sharing saved").then((ok) => ok && setEditing(false));
+            void write(() => appsApi.setAccess(app, { host: next, ...(moved ? {} : { aud: tag }), default_role: role }), "Sharing saved").then((ok) => ok && setEditing(false));
           }}
         >
           <Field label="Address" help="The host people open it at, like tracker.example.com. Leave empty to share with no one.">{(id, note) => <Input id={id} aria-describedby={note} value={host} onChange={(e) => setHost(e.target.value)} placeholder="tracker.example.com" inputMode="url" autoCapitalize="none" spellCheck={false} />}</Field>
@@ -90,8 +91,8 @@ export function Sharing({ app, access, toast }: { app: string; access?: AppAcces
           {shown.roles.map((r) => (
             <div key={r.email} className="apps-person">
               <span>{r.email}</span>
-              <Select aria-label={`Role of ${r.email}`} value={r.role} options={PERSON_ROLES.some(([v]) => v === r.role) ? PERSON_ROLES : [...PERSON_ROLES, [r.role, r.role]]} disabled={busy} onChange={(v) => void write(() => api.setAppRole(app, r.email, v), `${r.email} is now ${v}`)} />
-              <Button size="sm" variant="quiet" disabled={busy} onClick={() => void write(() => api.setAppRole(app, r.email, null), `${r.email} removed`)} aria-label={`Remove ${r.email}`}>Remove</Button>
+              <Select aria-label={`Role of ${r.email}`} value={r.role} options={PERSON_ROLES.some(([v]) => v === r.role) ? PERSON_ROLES : [...PERSON_ROLES, [r.role, r.role]]} disabled={busy} onChange={(v) => void write(() => appsApi.setRole(app, r.email, v), `${r.email} is now ${v}`)} />
+              <Button size="sm" variant="quiet" disabled={busy} onClick={() => void write(() => appsApi.setRole(app, r.email, null), `${r.email} removed`)} aria-label={`Remove ${r.email}`}>Remove</Button>
             </div>
           ))}
           {editing && (
@@ -99,7 +100,7 @@ export function Sharing({ app, access, toast }: { app: string; access?: AppAcces
               className="apps-person apps-person-add"
               onSubmit={(e) => {
                 e.preventDefault();
-                void write(() => api.setAppRole(app, email, person), `${email.trim().toLowerCase()} added`).then((ok) => ok && setEmail(""));
+                void write(() => appsApi.setRole(app, email, person), `${email.trim().toLowerCase()} added`).then((ok) => ok && setEmail(""));
               }}
             >
               <Input type="email" aria-label="Email of the person to add" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@example.com" required />

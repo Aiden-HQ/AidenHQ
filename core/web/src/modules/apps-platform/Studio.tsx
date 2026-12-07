@@ -1,36 +1,37 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { api } from "../../api";
-import { Composer, Conversation } from "../../ChatPane";
-import { QUERIES, useQuery } from "../../queries";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { Composer, Conversation, type Mate } from "../../ChatPane";
+import { useQuery } from "../../queries";
+import { appsApi } from "./apps-api";
+import { isLocalDoor, keepsSecureCookies } from "./door";
+import { APP_QUERIES } from "./hooks";
 import { STAGES, STAGE_WORD, appStatus, buildWords, shownStages, titleOf, type Stage } from "./apps-model";
-import { sharedUrl, whoOpens, type AppAccess, type AppsData } from "./data";
+import { BUILDER_KEYS, sharedUrl, whoOpens, type AppAccess, type AppRow, type AppsData, type BuildRow } from "./data";
 import { RunControls } from "./RunControls";
 import { Sharing } from "./Sharing";
-import type { AppRow, Assignee, BuildRow } from "../../types";
 import { Banner, Button, Card, EmptyState, Facts, LinkButton, Meter, Monogram, Section, StatusDot, Tag, Tags, safeHref, type StatusTone } from "../../ui";
-import { agoLabel, isLocalDoor, keepsSecureCookies, stampOpts } from "../../util";
+import { agoLabel, stampOpts } from "../../util";
 import "./apps.css";
 
-// An app's Studio (#/apps/<name>): its stages across the top (Plan, Design, Build, Live), the App builder's thread on the left
+// An app's Studio (#/agents/m/apps/<name>): its stages across the top (Plan, Design, Build, Live), the App builder's thread on the left
 // (the build's request task, with the board's own conversation and composer), the stage's work on the right, and one primary
 // action for the stage. An app with no build record (built before records) opens at Live.
-// Hiring uses the same Studio (#/team/hire/<name>, kind "teammate"): the Agent Architect's thread and design review, and Live
+// Hiring uses the same Studio (#/agents/m/apps/hire/<name>, kind "teammate"): the Agent Architect's thread and design review, and Live
 // is the teammate's own page.
 
 /** What the thread on the left needs from the board's frame. */
-export type ThreadProps = { mobile: boolean; crew: Assignee[]; faces: Assignee[]; prefix: string; go: (h: string) => void; toast: (t: string) => void };
+export type ThreadProps = { mobile: boolean; mates: Mate[]; go: (h: string) => void; toast: (t: string) => void };
 type StudioKind = "app" | "teammate";
 
 /** What differs between an app's Studio and a hire's: where it sits, who builds it, and the words for it. */
 const KIND = {
   app: {
-    home: "#/apps", crumb: "Apps", what: "app", builder: "App builder", noun: "apps",
+    home: "#/agents/m/apps", crumb: "Apps", what: "app", builder: "App builder", noun: "apps",
     planEmpty: "The App builder is writing the plan. It opens here when it's ready; the UI designer starts drawing at the same time.",
     designEmpty: "The UI designer is drawing it. The options show here for you to pick one.", designFrom: "from the UI designer", designing: "Being drawn",
     checks: { code: "Code written to the design", review: "Checks and review", setup: "Set up on your server", live: "Checked live, link sent to you" },
   },
   teammate: {
-    home: "#/team", crumb: "Team", what: "teammate", builder: "Agent Architect", noun: "hires",
+    home: "#/agents", crumb: "Agents", what: "teammate", builder: "Agent Architect", noun: "hires",
     planEmpty: "The Agent Architect is writing the design review. It opens here when it's ready, and the options for how it should look and feel follow.",
     designEmpty: "The Agent Architect is preparing the options. They show here for you to pick one.", designFrom: "from the Agent Architect", designing: "Being prepared",
     checks: { code: "Teammate written to the design", review: "Checks and review", setup: "Added to your team", live: "Checked live, introduced to you" },
@@ -57,7 +58,7 @@ const signsIn = (url: string) => !url.startsWith("http:") || keepsSecureCookies(
 const copy = (text: string, toast: (t: string) => void, said: string) =>
   void navigator.clipboard?.writeText(text).then(() => toast(said), () => toast("Couldn't copy: your browser blocked it"));
 
-export function Studio({ kind = "app", name, data, error, access, here, onSignIn, reload, ...thread }: { kind?: StudioKind; name: string; data?: AppsData; error: string; access?: AppAccess; /** A hire: whether the teammate is on the team (its page opens); unknown while the roster loads. */ here?: boolean; onSignIn: () => void; reload: () => Promise<unknown> } & ThreadProps) {
+export function Studio({ kind = "app", name, data, error, access, here, onSignIn, ...thread }: { kind?: StudioKind; name: string; data?: AppsData; error: string; access?: AppAccess; /** A hire: whether the teammate is on the team (its page opens); unknown while the roster loads. */ here?: boolean; onSignIn: () => void } & ThreadProps) {
   const build = data?.builds.find((b) => b.name === name);
   const app = data?.apps.find((a) => a.name === name);
   const K = KIND[kind];
@@ -69,7 +70,6 @@ export function Studio({ kind = "app", name, data, error, access, here, onSignIn
   // The pick being sent or sent and not yet recorded (kept here, so switching stages never forgets it): the cards hold it until the designer records it.
   const [sent, setSent] = useState<string | undefined>();
   const [sending, setSending] = useState(false);
-  const sendIds = useRef<Record<string, string>>({});
   const [details, setDetails] = useState(false);
 
   if (!build && !app)
@@ -77,7 +77,7 @@ export function Studio({ kind = "app", name, data, error, access, here, onSignIn
       <main className="studio studio-missing" aria-label={name}>
         <nav className="ui-crumb"><a href={K.home}>{K.crumb}</a> / {name}</nav>
         {error && !data && <Banner tone="danger">Couldn't load {K.noun}: {error}</Banner>}
-        {data ? <EmptyState action={<LinkButton href={K.home}>{kind === "app" ? "All apps" : "Team"}</LinkButton>}>No {K.what} named {name} is here.</EmptyState> : !error && <div className="apps-skeleton" aria-busy="true" />}
+        {data ? <EmptyState action={<LinkButton href={K.home}>{kind === "app" ? "All apps" : "Agents"}</LinkButton>}>No {K.what} named {name} is here.</EmptyState> : !error && <div className="apps-skeleton" aria-busy="true" />}
       </main>
     );
 
@@ -99,8 +99,8 @@ export function Studio({ kind = "app", name, data, error, access, here, onSignIn
         <Stages shown={shownStages(kind, build)} at={STAGES.indexOf(at)} view={STAGES.indexOf(view)} live={kind === "app" && !!app} onView={(i) => (setView(STAGES[i]!), setDetails(false))} />
         <div className="studio-actions">
           {view === "plan" && build?.plan_url && <Button onClick={() => copy(build.plan_url!, thread.toast, "Plan link copied: whoever you share it with can comment in Primer")}>Share for comments</Button>}
-          {view === "design" && at === "design" && build && <UseDesign build={build} pick={chosen} sent={sent} onSent={setSent} sending={sending} setSending={setSending} sendIds={sendIds.current} toast={thread.toast} />}
-          {view === "live" && kind === "teammate" && here !== false && <LinkButton variant="primary" href={`#/team/${name}`}>Open {title}</LinkButton>}
+          {view === "design" && at === "design" && build && <UseDesign build={build} pick={chosen} sent={sent} onSent={setSent} sending={sending} setSending={setSending} toast={thread.toast} />}
+          {view === "live" && kind === "teammate" && here !== false && <LinkButton variant="primary" href={`#/agents/t/${name}`}>Open {title}</LinkButton>}
           {view === "live" && app && url && (
             <>
               <Button onClick={() => copy(url, thread.toast, "App link copied")}>Share</Button>
@@ -111,7 +111,7 @@ export function Studio({ kind = "app", name, data, error, access, here, onSignIn
       </header>
       <div className="studio-split">
         <section className="studio-thread" aria-label="Conversation">
-          <Thread kind={kind} name={name} title={title} task={build?.task} onSignIn={onSignIn} reload={reload} {...thread} />
+          <Thread kind={kind} name={name} title={title} task={build?.task} onSignIn={onSignIn} {...thread} />
         </section>
         <section className="studio-pane" aria-label={STAGE_WORD[view]}>
           {view === "plan" && build && <PlanPane build={build} kind={kind} />}
@@ -236,13 +236,13 @@ function DesignPane({ kind, build, chosen, choose, locked }: { kind: StudioKind;
 }
 
 /** Use this design: the owner's pick, posted on the UI designer's task as the owner's own words (the answer it waits for). */
-function UseDesign({ build, pick, sent, onSent, sending, setSending, sendIds, toast }: { build: BuildRow; pick?: string; sent?: string; onSent: (n: string) => void; sending: boolean; setSending: (on: boolean) => void; /** One id per pick, so a retry of a send that was stored never posts it twice. */ sendIds: Record<string, string>; toast: (t: string) => void }) {
+function UseDesign({ build, pick, sent, onSent, sending, setSending, toast }: { build: BuildRow; pick?: string; sent?: string; onSent: (n: string) => void; sending: boolean; setSending: (on: boolean) => void; toast: (t: string) => void }) {
   if (build.picked || !build.design_task || !build.designs?.length) return null;
   const go = async () => {
     if (!pick) return;
     setSending(true);
     try {
-      await api.comment(build.design_task!, `Use this design: ${pick}`, false, true, (sendIds[pick] ??= `pick-${Date.now()}`));
+      await appsApi.comment(build.design_task!, `Use this design: ${pick}`);
       onSent(pick);
       toast(`Sent: the UI designer hands “${pick}” to the engineer`);
     } catch (e) {
@@ -353,7 +353,7 @@ function LivePane({ app, url, who, access, toast, details, setDetails }: { app?:
                   ["State", s && <StatusDot key="s" tone={s.tone}>{s.word}</StatusDot>],
                   !!app.sha && ["Running", <span key="v"><code>{short(app.sha)}</code>, deployed {ago(app.deployed_at)}</span>],
                   ["Who can open it", who ?? <span key="n" className="ui-none">only you, until you share it</span>],
-                  !!app.owner && ["Looked after by", <a key="o" href={`#/team/${app.owner}`}>{app.owner}</a>],
+                  !!app.owner && ["Looked after by", <a key="o" href={`#/agents/t/${app.owner}`}>{app.owner}</a>],
                 ]}
               />
             </Card>
@@ -365,24 +365,24 @@ function LivePane({ app, url, who, access, toast, details, setDetails }: { app?:
 }
 
 /** The left pane: the build's request task; for an app with no build, a message to the App builder about it starts one. */
-function Thread({ kind, name, title, task, onSignIn, reload, mobile, crew, faces, prefix, go, toast }: { kind: StudioKind; name: string; title: string; task?: string; onSignIn: () => void; reload: () => Promise<unknown> } & ThreadProps) {
-  const { data: builders } = useQuery(QUERIES.builders, onSignIn);
+function Thread({ kind, name, title, task, onSignIn, mobile, mates, go, toast }: { kind: StudioKind; name: string; title: string; task?: string; onSignIn: () => void } & ThreadProps) {
+  const { data: builders } = useQuery(APP_QUERIES.builders, onSignIn);
   // A chat about an app with no build record is kept for the app in this browser, so coming back continues it.
   const kept = `studio:chat:${name}`;
   const [started, setStarted] = useState<string | undefined>(() => localStorage.getItem(kept) ?? undefined);
   const ref = task ?? started;
-  if (ref) return <Conversation key={ref} refId={ref} mobile={mobile} crew={crew} faces={faces} prefix={prefix} go={go} onSignIn={onSignIn} toast={toast} reloadList={reload} bare />;
   const builder = builders?.[kind];
-  if (!builder) return <p className="studio-thread-hint">No agent builds {KIND[kind].noun} here yet: add the {KIND[kind].builder} on Team to change this {KIND[kind].what}.</p>;
+  if (ref) return <Conversation key={ref} agent={builder ?? { key: BUILDER_KEYS[kind], name: KIND[kind].builder }} task={ref} live mobile={mobile} mates={mates} go={go} onSignIn={onSignIn} toast={toast} compact />;
+  if (!builder) return <p className="studio-thread-hint">No agent builds {KIND[kind].noun} here yet: hire the {KIND[kind].builder} under Agents to change this {KIND[kind].what}.</p>;
   const send = async (text: string) => {
-    const { identifier } = await api.newChat(`About the ${KIND[kind].what} “${title}” (${name}): ${text}`, builder.key);
+    const { identifier } = await appsApi.newChat(`About the ${KIND[kind].what} “${title}” (${name}): ${text}`, builder.key);
     localStorage.setItem(kept, identifier);
     setStarted(identifier);
   };
   return (
     <div className="studio-new ws-main">
       <p className="studio-thread-hint">Tell {builder.name} what to change. It plans the change with you here, then builds it.</p>
-      <Composer placeholder={`Message ${builder.name}`} draftKey={`draft:${kind}:${name}`} mobile={mobile} crew={crew} onSend={send} noFiles />
+      <Composer placeholder={`Message ${builder.name}`} draftKey={`draft:${kind}:${name}`} mobile={mobile} crew={mates} onSend={send} />
     </div>
   );
 }
@@ -395,7 +395,7 @@ function AppDetails({ a, access, toast }: { a: AppRow; access?: AppAccess; toast
   const none = <span className="ui-none">none declared</span>;
   const [deploys, setDeploys] = useState<AppRow["deploys"]>(a.deploys);
   const [deployError, setDeployError] = useState("");
-  const load = useCallback(() => api.appStatus(a.name).then((d) => (setDeploys(d), setDeployError("")), (e: Error) => setDeployError(e.message)), [a.name]);
+  const load = useCallback(() => appsApi.status(a.name).then((d) => (setDeploys(d), setDeployError("")), (e: Error) => setDeployError(e.message)), [a.name]);
   useEffect(() => void load(), [load]);
   return (
     <div className="ui-split studio-details">
@@ -404,7 +404,7 @@ function AppDetails({ a, access, toast }: { a: AppRow; access?: AppAccess; toast
           <Card>
             <Facts
               items={[
-                ["Looked after by", a.owner ? <a key="o" href={`#/team/${a.owner}`}>{a.owner}</a> : <span className="ui-none">no agent</span>],
+                ["Looked after by", a.owner ? <a key="o" href={`#/agents/t/${a.owner}`}>{a.owner}</a> : <span className="ui-none">no agent</span>],
                 ["Reads", a.sources?.length ? <Tags key="s">{a.sources.map((x) => <Tag key={x}>{x}</Tag>)}</Tags> : none],
                 ["Calls", calls.length ? <Tags key="c">{calls.flatMap(([c, tools]) => tools.map((t) => <Tag key={`${c}.${t}`}>{`${c}: ${t}`}</Tag>))}</Tags> : none],
                 ["Actions", a.actions?.length ? <ul key="x" className="apps-actions">{a.actions.map((x) => <li key={x.name}><b>{x.name}</b>: {x.does}</li>)}</ul> : none],
@@ -468,7 +468,7 @@ function RecentLogs({ name }: { name: string }) {
   const [error, setError] = useState("");
   useEffect(() => {
     let live = true;
-    api.appLogs(name).then((r) => live && setLogs(r.logs), (e: Error) => live && setError(e.message));
+    appsApi.logs(name).then((r) => live && setLogs(r), (e: Error) => live && setError(e.message));
     return () => {
       live = false;
     };

@@ -1,34 +1,33 @@
 import { useRef, useState } from "react";
-import { usePoll } from "../../settings-ui";
-import { useBuildInClaude } from "../../build-in-claude";
-import { api } from "../../api";
-import { QUERIES, useQuery } from "../../queries";
-import { LaunchBar, type LaunchSection } from "../../LaunchBar";
+import { useBuildInClaude } from "./build-in-claude";
+import { useQuery } from "../../queries";
+import { appsApi } from "./apps-api";
+import { APP_QUERIES, usePoll } from "./hooks";
+import { LaunchBar, type LaunchSection } from "./LaunchBar";
 import { appStatus, lately, matching, needsYou, openBuilds, titleOf } from "./apps-model";
-import { whoOpens, type AppAccess, type AppsData } from "./data";
+import { whoOpens, type AppAccess, type AppRow, type AppsData } from "./data";
 import { BuildCard } from "./BuildCard";
 import { Studio, type ThreadProps } from "./Studio";
-import type { AppRow } from "../../types";
 import { Banner, EmptyState, Monogram, Page, Tile } from "../../ui";
 import { agoLabel } from "../../util";
 import "./apps.css";
 
-// Apps (#/apps): a launcher. One bar opens an app or describes a new one; cards for the builds under way and the apps that
-// run; what changed lately; ideas to start from. Each app opens into its Studio (#/apps/<name>, Studio.tsx).
+// Apps (#/agents/m/apps): a launcher. One bar opens an app or describes a new one; cards for the builds under way and the apps that
+// run; what changed lately; ideas to start from. Each app opens into its Studio (#/agents/m/apps/<name>, Studio.tsx).
 
 const IDEAS: [string, number][] = [["Team velocity from GitHub", 0], ["Customer asks from Slack", 3], ["Hiring pipeline from email", 1], ["On-call load from incidents", 5]];
 
 export function AppsView({ app, onSignIn, ...thread }: { app?: string; onSignIn: () => void } & ThreadProps) {
-  const { data, error, reload } = useQuery(QUERIES.apps, onSignIn);
-  const { data: acc } = useQuery(QUERIES.appAccess, onSignIn);
+  const { data, error, reload } = useQuery(APP_QUERIES.apps, onSignIn);
+  const { data: acc } = useQuery(APP_QUERIES.access, onSignIn);
   usePoll(reload, 10_000);
   const access = (name: string) => acc?.find((x) => x.app === name);
-  if (app) return <Studio name={app} data={data} error={error} access={access(app)} onSignIn={onSignIn} reload={reload} {...thread} />;
+  if (app) return <Studio name={app} data={data} error={error} access={access(app)} onSignIn={onSignIn} {...thread} />;
   return <Launcher data={data} error={error} access={access} reload={reload} onSignIn={onSignIn} go={thread.go} />;
 }
 
 function Launcher({ data, error, access, reload, onSignIn, go }: { data?: AppsData; error: string; access: (name: string) => AppAccess | undefined; reload: () => Promise<unknown>; onSignIn: () => void; go: (h: string) => void }) {
-  const { data: builders } = useQuery(QUERIES.builders, onSignIn);
+  const { data: builders } = useQuery(APP_QUERIES.builders, onSignIn);
   const claude = useBuildInClaude("app");
   const [q, setQ] = useState("");
   const [filing, setFiling] = useState<"" | "busy" | string>("");
@@ -50,20 +49,20 @@ function Launcher({ data, error, access, reload, onSignIn, go }: { data?: AppsDa
     setFiling("busy");
     let identifier: string;
     try {
-      ({ identifier } = await api.newChat(`New app: ${text}`, builder.key));
+      ({ identifier } = await appsApi.newChat(`New app: ${text}`, builder.key));
     } catch (e) {
       return setFiling(`Couldn't ask the App builder: ${(e as Error).message}`);
     }
     // Filed: whatever the lookup says, the request is open, so the owner lands on it (its Studio once the record exists).
-    const fresh = await api.apps().then((r) => r.builds.find((b) => b.task === identifier), () => undefined);
+    const fresh = await appsApi.list().then((r) => r.builds.find((b) => b.task === identifier), () => undefined);
     void reload();
     setFiling("");
-    go(fresh ? `#/apps/${fresh.name}` : `#/t/${identifier}`);
+    go(fresh ? `#/agents/m/apps/${fresh.name}` : `#/t/${identifier}`);
   }
 
   const text = q.trim();
   const found = matching(q, apps, builds).slice(0, 5);
-  const open: LaunchSection = { label: "Open", rows: found.map((m) => ({ key: `open-${m.name}`, icon: <Monogram name={m.name} size={32} />, title: m.title, run: () => go(`#/apps/${m.name}`) })), empty: <>No app matches “{text}”.</> };
+  const open: LaunchSection = { label: "Open", rows: found.map((m) => ({ key: `open-${m.name}`, icon: <Monogram name={m.name} size={32} />, title: m.title, run: () => go(`#/agents/m/apps/${m.name}`) })), empty: <>No app matches “{text}”.</> };
   const busy = filing === "busy";
   const fresh: LaunchSection = {
     label: "New app",
@@ -96,7 +95,7 @@ function Launcher({ data, error, access, reload, onSignIn, go }: { data?: AppsDa
             <EmptyState>No apps yet. Describe one in the bar above, or start from an idea below.</EmptyState>
           ) : filtered.builds.length + filtered.apps.length ? (
             <div className="apps-cards">
-              {filtered.builds.map((b) => <BuildCard key={`b-${b.name}`} b={b} href={`#/apps/${b.name}`} />)}
+              {filtered.builds.map((b) => <BuildCard key={`b-${b.name}`} b={b} href={`#/agents/m/apps/${b.name}`} />)}
               {filtered.apps.map((a) => <AppCard key={a.name} a={a} who={whoOpens(access(a.name))} />)}
             </div>
           ) : null}
@@ -118,7 +117,7 @@ function Launcher({ data, error, access, reload, onSignIn, go }: { data?: AppsDa
             <ul>
               {recent.map((r) => (
                 <li key={r.key}>
-                  <a href={`#/apps/${r.name}`} className={r.needs ? "needs" : undefined}>
+                  <a href={`#/agents/m/apps/${r.name}`} className={r.needs ? "needs" : undefined}>
                     <i aria-hidden />
                     <span>
                       <span className="apps-lately-line"><b>{r.title}</b> {r.text}</span>
@@ -141,7 +140,7 @@ function AppCard({ a, who }: { a: AppRow; who?: string }) {
   return (
     <div className="apps-card">
       <Tile
-        href={`#/apps/${a.name}`}
+        href={`#/agents/m/apps/${a.name}`}
         name={a.name}
         title={titleOf(a)}
         face={<Monogram name={a.name} size={40} />}

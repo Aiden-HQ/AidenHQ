@@ -1,17 +1,60 @@
 // What the Apps pages read and write: the apps platform's module tools through its page (`POST /api/pages/apps/tools/<tool>`),
 // and who opens an app through the Board's own access routes. Everything the module answers is read once here, into the rows the
 // pages show; a tool that isn't there yet (the data tools land with the tools PR) answers an error the caller shows.
-import type { AppRow, BuildRow } from "../../types";
+import type { C, Of } from "../../kernel";
 
 export const APPS_PAGE = "apps";
-/** Module pages the Board draws itself, so the generic page frame and the sidebar list leave them out. */
+/** Module pages the Board draws itself, in place of the generic page frame. */
 export const NATIVE_PAGES: ReadonlySet<string> = new Set([APPS_PAGE]);
 /** The agents that build: the apps platform's own, and the agent builder's. */
 export const BUILDER_KEYS = { app: "app-maintainer", teammate: "architect" } as const;
 
+/** One app from app_list: the platform's fields, its newest deploy, and what its module declares. */
+export interface AppRow {
+  name: string;
+  healthy: boolean;
+  /** healthy, unhealthy, failed or not deployed. */
+  state: string;
+  sha?: string;
+  /** Epoch ms. */
+  deployed_at?: number;
+  repo?: string;
+  /** Newest first: the commit, what kind of start it was, and how it ended (healthy, failed, starting). */
+  deploys?: { sha: string; at: number; by: string; status: string }[];
+  owner?: string;
+  sources?: string[];
+  calls?: Record<string, string[]>;
+  actions?: { name: string; inputs?: string[]; does: string }[];
+  url?: string;
+  incident?: { opened_at: string; kind: string; detail: string };
+  stats?: { cpu_pct: number; mem_bytes: number; mem_limit_bytes: number };
+  title?: string;
+  does?: string;
+}
+
+/** A build record (an app, or a teammate being hired) as app_build_update keeps it. */
+export interface BuildRow {
+  name: string;
+  kind?: "app" | "teammate";
+  title: string;
+  does?: string;
+  /** The builder's request task (its identifier). */
+  task: string;
+  builder: "fleet" | "claude";
+  stage: "plan" | "design" | "build" | "live";
+  plan_url?: string;
+  designs?: { name: string; does: string; image: string }[];
+  design_task?: string;
+  picked?: string;
+  pr?: string;
+  checks?: { code: boolean; review: boolean; setup: boolean; live: boolean };
+  /** Epoch ms. */
+  updated_at: number;
+}
+
 export type AppsData = { apps: AppRow[]; builds: BuildRow[] };
 /** Who may open one app beyond the owner (core.app_access and core.app_roles, read by the gate). */
-export type AppAccess = { app: string; host: string | null; aud: string | null; default_role: string; roles: { email: string; role: string }[] };
+export type AppAccess = Of<typeof C.AppAccess>;
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);

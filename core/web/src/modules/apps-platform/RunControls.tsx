@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api } from "../../api";
+import { appsApi } from "./apps-api";
 import { Banner, Button } from "../../ui";
 
 type Run = "app_deploy" | "app_restart" | "app_rollback";
@@ -22,7 +22,7 @@ export function RunControls({ name, toast, onDone }: { name: string; toast: (t: 
     setError("");
     setSure(false);
     try {
-      const failure = await api.appRun(tool, name, crypto.randomUUID());
+      const failure = await appsApi.run(tool, name, crypto.randomUUID());
       if (failure) setError(failure);
       else toast(`${WORDS[tool].done} ${name}`);
     } catch (e) {

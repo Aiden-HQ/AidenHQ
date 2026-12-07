@@ -1,4 +1,4 @@
-import type { AppRow, BuildRow } from "../../types";
+import type { AppRow, BuildRow } from "./data";
 import type { StatusTone } from "../../ui";
 
 // What the Apps page and the Studio show, from the apps platform's app_list (data.ts): the apps and the build records, in one place.

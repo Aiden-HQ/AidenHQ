@@ -10,9 +10,9 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   `bun run boundaries` (dependency-cruiser). The pre-commit hook runs the staged `core/` checks.
 - Rules: [R:code.module-entries], [R:code.tests-through-entries] and `docs/conventions-core.md`; the conventions and the core design hold the rest.
 - `core/web/` is the Board web, copied once from `services/board/web` and ported in place onto the kernel's Board contract
-  (`core/web/PORTED.txt` lists every file that differs from the copy; `scripts/check-web-copy.ts` checks it). It has its own
+  (`core/src/board/contract.ts`, imported as types only; `core/web/src/kernel.ts` is its one fetch wrapper). It has its own
   package, lint config and tests: `cd core/web && bun run typecheck && bun run lint && bun run test`. `bun run dev:board`
-  (in `core/`) serves it on fixtures at http://localhost:5173 (`--state fresh|empty|full`, `--slow <ms>`).
+  (in `core/`) serves it on a real kernel with seeded fixtures (`scripts/seed-board.ts`) at http://localhost:5173 (`--state fresh|empty|full`, `--slow <ms>`).
 - `core/modules/<m>/manifest.yaml` is a protocol 2 module, side by side with the legacy `modules/<m>/module.yaml`. Port one with
   `bun core/scripts/port-module.ts <module>` (`--all`, `--check`, `--force`): it writes only under `core/modules/<m>/`, keeps a
   manifest you have edited, and prints every unmapped key, step left for a person (a `TODO(port):` value the loader refuses) and
@@ -29,6 +29,13 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   service `gate`. Its visitor door (:3130) is Caddy's target for app hosts; its app door (:3131) is the only way an app reaches
   the kernel (`/apps/v1/*`, with the gate secret). It holds no state: the route table, who a visitor is, handoffs and app
   sessions are the kernel's (`src/modhost/gate.ts`, every route behind the vault's `gate/secret`).
+- The apps platform's Board pages are React, in `core/web/src/modules/apps-platform/` (`pages: apps`, drawn by the Board itself in
+  place of a frame: `NATIVE_PAGES`). They read and run apps through the module's page tools (`app_list`, `app_status`, `app_logs`,
+  `app_deploy`, `app_restart`, `app_rollback`; a Board-owner call acts as `OWNER_CALL`, never as an agent) and write who may open an
+  app through the Board's own `/api/apps/:app/access` and `/roles` routes (`src/board/app-access.ts`: the gate's rows, owner session
+  only). `apps` and `build_guide` are owner tools (`src/board/apps-tools.ts`); the guide is assembled from the product's files. The
+  app starter and design system are kits copied from `modules/apps-platform/` (`starter/` has its own package, tests and CI area,
+  outside core's `bun test`).
 - Code review (`core/modules/code-review/`) keeps each watched PR's tier, review runs and findings in `mod_code-review`; its pure merge rubric (`src/rubric.ts`) answers the op `review:gate` (`{ repo, number, head }` to pass or wait with reasons) for the module that `provides: [review_gate]`; the merge rule reads it through the code host. It also sets each head's `aidenhq/review` commit status (`src/status.ts`: a state change announces the head, the module's own subscriber turns the verdict into a `github_commit_status` call). Its `recipe/` is the legacy review box program, carried with its legacy lint level (`scripts/lint/new-code-bans.ts` `legacyBox`). Its board page (`src/page.html`, `pages: code-review`) shows each watched repo's open PRs with the gate's verdict and open findings and proposes watch changes through `code_review_configure`; the option catalog (`catalog.json`, `src/catalog.ts`) feeds `code_review_catalog`, `code_review_available` and `code_review_audit`'s `options`. The AI reviewer module (`core/modules/ai-reviewer/`) is only the exit-test check over core's reviewer prompt; `evals/review.ts` is the code review eval's pass rule.
 - The fleet's settler: the one agent of the module declaring `provides: [fleet_ops]` (the Fleet Steward, `core/modules/fleet-steward/`)
   gets `core.agents.settler`. A question or failure nobody nearer answers (its delegator gone, or a schedule's or the system's

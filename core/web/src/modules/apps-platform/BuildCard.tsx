@@ -1,5 +1,5 @@
 import { STAGES, STAGE_WORD, buildWords, needsYou } from "./apps-model";
-import type { BuildRow } from "../../types";
+import type { BuildRow } from "./data";
 import { Monogram, Tile } from "../../ui";
 import "./apps.css";
 
