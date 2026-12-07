@@ -10,7 +10,7 @@ import { readSetting } from "./settings.ts";
 import { LINE, postOf } from "./post.ts";
 import { isCall, statusCall, type CallEffect } from "./status.ts";
 import { failRun, recordReview, type Tx } from "./state.ts";
-import { toldAsks, type Comment } from "./oneoff.ts";
+import { toldAsks, type Comment } from "./asks.ts";
 
 const CHECK = "code-review";
 // A run claimed but never given its check (the worker stopped between the two) is claimed again after this long.
@@ -186,6 +186,6 @@ export async function onCheckFinished(input: unknown, ctx: HostApi): Promise<(Ca
   }
   const last = events.at(-1) ? text(events.at(-1)?.position) || undefined : undefined;
   const started = await startQueued(ctx, last);
-  out.push(...started.posts, ...(await statusFor(ctx, started.heads, last)), ...(await toldAsks(ctx, last)));
+  out.push(...started.posts, ...(await statusFor(ctx, started.heads, last)), ...(await toldAsks(ctx, events.map((e) => text(e.position)).filter(Boolean))));
   return out;
 }

@@ -1,5 +1,5 @@
-// A one-off review of a pull request link (`code_review_run`), ported from the legacy engine's `oneoff`: any open or merged PR the
-// sign-in can read, by each combo asked (default the head's opening reviewers where its repo is watched and the head classified,
+// A one-off review of a pull request link (`code_review_run`), ported from the legacy engine's `oneoff`: any open PR the sign-in
+// can read (a merged one is refused: the github review write posts only to an open PR), by each combo asked (default the head's opening reviewers where its repo is watched and the head classified,
 // else one cheap review). Each run is the `code-review` check, posted to the PR like any review and never gating. The asker's task
 // hears one summary once every run of its ask has settled.
 import { randomBytes } from "node:crypto";
@@ -13,9 +13,7 @@ const PR_URL = /^https:\/\/github\.com\/([\w.-]{1,100}\/[\w.-]{1,100})\/pull\/(\
 // What a one-off runs where the head's tier names no opening reviewer: one cheap review, as advice.
 const ADVICE: Combo[] = PRESETS.standard.trivial.on_open.map((c) => ({ ...c, mandatory: false }));
 
-export type Comment = { position: string; kind: "comment"; task: string; body: string };
-
-/** The PR as GitHub has it now: its head, base branch and whether a review can still be posted (open, or merged for a backtest). */
+/** The PR as GitHub has it now: its head, base branch and state. */
 async function livePr(ctx: HostApi, repo: string, number: number): Promise<{ head: string; base_ref: string; open: boolean; merged: boolean }> {
   const r = await ctx.tools.call("github", "github_issue_read", { repo, number });
   const v = isMap(r) && r.kind === "ok" ? r.result : undefined;
@@ -26,12 +24,12 @@ async function livePr(ctx: HostApi, repo: string, number: number): Promise<{ hea
   return { head, base_ref: text(pr.base), open: v.state === "open", merged: pr.merged === true };
 }
 
-/** An agent's combo is one the presets or a watched repo already run, or a model role: any other model is the owner's to choose. */
+/** An agent's combo is an engine's offered model (a preset's, at any effort) or exactly a combo a watched repo runs: any other is the owner's to choose (legacy). */
 function agentMayRun(list: Combo[], watched: Combo[]): void {
-  const known = [...Object.values(PRESETS).flatMap((p) => Object.values(p).flatMap((t) => [...t.on_open, ...t.on_push])), ...watched];
+  const offered = Object.values(PRESETS).flatMap((p) => Object.values(p).flatMap((t) => [...t.on_open, ...t.on_push]));
   for (const c of list) {
-    if (c.model.startsWith("role:") || known.some((k) => k.engine === c.engine && k.model === c.model)) continue;
-    throw new Error(`${c.engine} with ${c.model} is the owner's to choose: ask for a model a preset or a watched repo already runs (${[...new Set(known.map((k) => k.model))].join(", ")}), or a role such as role:checker`);
+    if (offered.some((k) => k.engine === c.engine && k.model === c.model) || watched.some((k) => k.engine === c.engine && k.model === c.model && k.effort === c.effort)) continue;
+    throw new Error(`${c.engine} with ${c.model} is the owner's to choose: ask for an offered model (${[...new Set(offered.filter((k) => k.engine === c.engine).map((k) => k.model))].join(", ") || "none for this engine"}) or a combo a watched repo runs`);
   }
 }
 
@@ -48,13 +46,19 @@ export async function oneoff(input: unknown, ctx: HostApi) {
   const cfg = readConfig(await readSetting(ctx, "code_review"));
   if (asked && ctx.call.ref) agentMayRun(asked, cfg.repos.flatMap((r) => Object.values(r.tiers).flatMap((t) => [...t.on_open, ...t.on_push])));
   const pr = await livePr(ctx, repo, number);
-  if (!pr.open && !pr.merged) throw new Error("that PR was closed without merging");
+  // A review posts to an open PR only (the github write refuses any other).
+  if (!pr.open) throw new Error(pr.merged ? "that PR is merged: a one-off reviews an open pull request" : "that PR was closed without merging");
   const entry = cfg.repos.find((r) => r.repo === repo);
   const asker = ctx.call.ref?.task ?? null;
   const out = await ctx.db.tx(async (tx) => {
-    // A PR code review never saw gets its row, so the review knows its base; a watched PR's row stays the feed's.
-    await tx.query("insert into prs (repo, number, head, base_ref, open, merged) values ($1, $2, $3, $4, $5, $6) on conflict (repo, number) do nothing", [repo, number, pr.head, pr.base_ref, pr.open, pr.merged]);
-    const row = (await tx.query("select tier, tier_head, tier_config from prs where repo = $1 and number = $2", [repo, number])).rows[0];
+    // The PR's row gives the review its base: a watched PR's row is the feed's, any other is the live read's.
+    await tx.query(
+      `insert into prs (repo, number, head, base_ref, open, merged) values ($1, $2, $3, $4, $5, $6)
+       on conflict (repo, number) do update set head = excluded.head, base_ref = excluded.base_ref, open = excluded.open, merged = excluded.merged where not $7::boolean`,
+      [repo, number, pr.head, pr.base_ref, pr.open, pr.merged, entry !== undefined],
+    );
+    // Locked, so two identical asks at once find one run between them.
+    const row = (await tx.query("select tier, tier_head, tier_config from prs where repo = $1 and number = $2 for update", [repo, number])).rows[0];
     const tier = entry && row?.tier_head === pr.head && row.tier_config === entry.hash ? tierOf(entry, text(row.tier)) : undefined;
     const list = (asked ?? (tier?.cfg.on_open.length ? tier.cfg.on_open : ADVICE)).map((c) => ({ ...c, mandatory: false }));
     const ids: string[] = [];
@@ -80,31 +84,6 @@ export async function oneoff(input: unknown, ctx: HostApi) {
     runs: out.ids.map((id, i) => { const r = rows.find((x) => x.id === id); return { run: id, combo: label(out.combos[i] ?? ADVICE[0]!), status: text(r?.status), ...(r?.why ? { why: text(r.why) } : {}) }; }),
     note: asker ? "Each review posts to the pull request. One summary comes back to this task once every run has settled." : "Each review posts to the pull request.",
   };
-}
-
-const settled = (r: Record<string, unknown>) => r.status === "failed" || r.status === "skipped" || (r.status === "done" && (r.posted === "posted" || r.posted === "refused"));
-
-/** The summary each ask owes now that its runs have all settled, as a comment on the asker's task (claimed once, by `position`). */
-export async function toldAsks(ctx: HostApi, position: string | undefined): Promise<Comment[]> {
-  if (!position) return [];
-  const out: Comment[] = [];
-  const asks = (await ctx.db.query("select id, task, runs from asks where task is not null and (told_position is null or told_position = $1)", [position])).rows;
-  for (const a of asks) {
-    const ids = Array.isArray(a.runs) ? a.runs.filter((x): x is string => typeof x === "string") : [];
-    const runs = (await ctx.db.query("select id, repo, number, head, status, posted, why from runs where id = any($1) order by created_at", [ids])).rows;
-    if (!runs.length || !runs.every(settled)) continue;
-    const claim: unknown = (await ctx.db.query("update asks set told_position = coalesce(told_position, $2) where id = $1 returning told_position", [a.id, position])).rows[0]?.told_position;
-    if (claim !== position) continue;
-    const posted = runs.filter((r) => r.status === "done" && r.posted === "posted").length;
-    const refused = runs.filter((r) => r.status === "done" && r.posted === "refused");
-    const failed = runs.filter((r) => r.status === "failed");
-    const skipped = runs.filter((r) => r.status === "skipped");
-    const parts = [posted ? `${posted} posted` : "", refused.length ? `${refused.length} not posted (${text(refused[0]?.why).slice(0, 120)})` : "", failed.length ? `${failed.length} failed (${text(failed[0]?.why).slice(0, 120)})` : "", skipped.length ? `${skipped.length} skipped (${text(skipped[0]?.why).slice(0, 120)})` : ""].filter(Boolean);
-    const first = runs[0]!;
-    const fix = refused.length || failed.length ? " To fix it: run it again with code_review_run." : "";
-    out.push({ position, kind: "comment", task: text(a.task), body: `**One-off review settled:** ${text(first.repo)}#${Number(first.number)} at ${text(first.head).slice(0, 7)}: ${runs.length} ${runs.length === 1 ? "run" : "runs"}, ${parts.join(", ")}.${fix}` });
-  }
-  return out;
 }
 
 /** A PR's review runs, newest first: what each one reviewed and came to, with its findings by severity. */

@@ -10,7 +10,7 @@ import { readSetting } from "./settings.ts";
 import { LINE, postOf, unplacedOf } from "./post.ts";
 import { headOf, isCall, statusCall, type CallEffect } from "./status.ts";
 import { startQueued, statusFor } from "./runs.ts";
-import { toldAsks, type Comment } from "./oneoff.ts";
+import { toldAsks, type Comment } from "./asks.ts";
 import { pushRounds, reservedRounds, runHead, runId, settlePost, type Tx } from "./state.ts";
 
 const AGENT = "reviewer-manager";
@@ -315,8 +315,7 @@ export async function onPostOutcome(input: unknown, ctx: HostApi): Promise<(Call
     if (at && at.number > 0 && text(e.position)) out.push(...(await statusFor(ctx, current && current !== at.head ? [at, { ...at, head: current }] : [at], text(e.position))));
   }
   // A one-off ask whose last run this settled tells its asker.
-  const last = events.at(-1);
-  out.push(...(await toldAsks(ctx, isMap(last) ? text(last.position) || undefined : undefined)));
+  out.push(...(await toldAsks(ctx, events.map((e) => (isMap(e) ? text(e.position) : "")).filter(Boolean))));
   return out;
 }
 

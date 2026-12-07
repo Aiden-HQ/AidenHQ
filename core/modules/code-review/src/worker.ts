@@ -14,7 +14,7 @@ const COMBO = objectSchema({ engine: { enum: ["codex", "claude-code", "codegenie
 const DECLARED = {
   code_review: {
     code_review_run: {
-      description: "Review one pull request now: { pr_url, combos? (each { engine, model, effort } is its own review; default the repo's opening reviewers for the head's tier where the repo is watched, else one cheap review), focus? (what to look at, a short text) }. Any open or merged PR the sign-in can read. Each review posts to the PR like a watched repo's review and never gates its merge. Returns each run's id and status; one summary comes back to your task once every run has settled. A model no preset or watched repo runs is the owner's to choose; a role such as role:checker is fine.",
+      description: "Review one pull request now: { pr_url, combos? (each { engine, model, effort } is its own review; default the repo's opening reviewers for the head's tier where the repo is watched, else one cheap review), focus? (what to look at, a short text) }. Any open PR the sign-in can read. Each review posts to the PR like a watched repo's review and never gates its merge. Returns each run's id and status; one summary comes back to your task once every run has settled. Each combo's model is one the presets offer (any effort), or exactly a combo a watched repo runs: any other is the owner's to choose.",
       input_schema: objectSchema({ pr_url: { type: "string" }, combos: { type: "array", maxItems: 4, items: COMBO }, focus: { type: "string", maxLength: 300 } }, ["pr_url"]),
     },
     code_review_runs: {
