@@ -190,6 +190,14 @@ it("a fingerprint is normalised before it is filed: case and punctuation become 
   for (const bad of ["product-bug:", "product-bug:!!", "product-bug:ab"]) expect(() => normaliseFingerprint(bad)).toThrow(/product-bug:<slug>/);
   expect(normaliseFingerprint("product-bug:-abc")).toBe("product-bug:abc");
 });
+it("a fingerprint the old schema accepted keeps its exact form, trailing hyphen included", () => {
+  // `product-bug:runner-rebase-` was valid before this change: trimming its final hyphen would make status miss that issue.
+  expect(normaliseFingerprint("product-bug:runner-rebase-")).toBe("product-bug:runner-rebase-");
+  expect(normaliseFingerprint("product-bug:telegram-typing-indicator")).toBe("product-bug:telegram-typing-indicator");
+  // A form the old schema did not accept still normalises, and the fleet's own spelling still files.
+  expect(normaliseFingerprint("product-bug:Runner Rebase")).toBe("product-bug:runner-rebase");
+  expect(normaliseFingerprint("product-bug:--runner-rebase--")).toBe("product-bug:runner-rebase");
+});
 it("long fingerprints stay distinct: past the schema's length the cut carries a hash of the full slug", () => {
   const a = normaliseFingerprint(`product-bug:${"x".repeat(100)}a`);
   const b = normaliseFingerprint(`product-bug:${"x".repeat(100)}b`);
@@ -236,6 +244,29 @@ it("a private key in the report cannot swallow the origin, and the raw fingerpri
   expect(() => upstreamReport({ fingerprint: "product-bug:boot-loop", title: "t", body: "-----BEGIN RSA\u200bPRIVATE KEY-----\nMIIE", evidence }, origin, terms)).toThrow(/private key/);
 });
 
+it("a module whose slug is this instance's own name gets a schema-valid stand-in, not a prose marker", () => {
+  const terms = ownerTerms("dispatch", "upstream-org/product");
+  const origin = originIds("instance-origin-key-1", "fleet-ops");
+  const out = upstreamReport({ fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "It restarts.", evidence: { module: "dispatch", version: "a".repeat(40), reproduction: "1. run", log: "boom" } }, origin, terms);
+  expect(out.body).toContain("**Module:** redacted@");
+  expect(out.body).not.toContain("dispatch");
+});
+it("a rewrite that grows a field keeps it within its posting limit, and a trimmed link keeps its fingerprint", () => {
+  const terms = ownerTerms("Ada", "upstream-org/product");
+  const origin = originIds("instance-origin-key-1", "fleet-ops");
+  // A log right at the 8,000 limit grows when `Ada` becomes `[redacted]`; the field is cut back within it.
+  const log = `${"x".repeat(7_990)} Ada`;
+  const out = upstreamReport({ fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "It restarts.", evidence: { module: "kernel", version: "a".repeat(40), reproduction: "1. run", log } }, origin, terms);
+  expect(out.body).not.toMatch(/Ada/);
+  // The whole body carries the evidence; the evidence log itself stays within its limit (its heading and fence aside).
+  expect(out.body.length).toBeLessThan(8_000 + 400);
+  // A long log trims the link's report, never the fingerprint marker a later report dedupes on.
+  const long = { fingerprint: "product-bug:runner-rebase-asks", title: "runner", body: "b", evidence: { module: "kernel", version: "1.2.3", reproduction: "1. go", log: "y".repeat(8_000) } };
+  const link = issueLink("acme/product", long, []);
+  expect(link.trimmed).toBe(true);
+  expect(decodeURIComponent(link.url)).toContain("Fingerprint: product-bug:runner-rebase-asks");
+  expect(decodeURIComponent(link.url)).toContain("[trimmed to fit a link]");
+});
 it("a credential the scrubber cannot rewrite still refuses the report with the matches", () => {
   const terms = ownerTerms("acme-internal.example", "upstream-org/product");
   const evidence = { module: "kernel", version: "a".repeat(40), reproduction: "1. repro", log: "boom" };

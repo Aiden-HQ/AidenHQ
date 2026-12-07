@@ -28,6 +28,7 @@ import { gateMode } from "./gates.ts";
 import { identifierRefused } from "./task-identifier.ts";
 import { codeRefusal, ownerVeto } from "./review-loop.ts";
 import { withoutInstanceDetailsIn } from "../sdk/src/instance-details.ts";
+import { cutText, REPORT_MAX, scrubModule, scrubText } from "./public-issue-scrub.ts";
 import { colleagueReply } from "./colleague-reply.ts";
 import { AUTONOMY, RETRY_MS, retryWait, capText, computeTier, shadowed, type Autonomy, type Raise, type Cap, type Tier, type Verdict } from "./tier.ts";
 import { maxOf } from "./extent.ts";
@@ -102,31 +103,42 @@ const fail = (status: number, type: string, message: string, code?: string) => O
 
 /**
  * The owner-data literals the connector's public-issue scrub matches, from compile's `owner_terms`: the upstream's own org
- * and host are dropped (they name the product) and anything too short to match safely, exactly as github-mcp's ownerTerms does.
+ * and host are dropped (they name the product) and anything too short to match safely, exactly as the shared scrub's ownerTerms.
  */
 export function publicOwnerTerms(list: string, upstream: string): string[] {
   const org = upstream.split("/")[0]!.toLowerCase();
   return [...new Set(list.split(",").map((t) => t.trim()).filter((t) => t.length >= 3 && ![org, "github.com", "www.github.com"].includes(t.toLowerCase())))];
 }
 
-/** A literal this instance's own name or host scrub matches: whole words, any case, as github-mcp's scrubText does. */
-const termPattern = (term: string) => new RegExp(`(?<![A-Za-z0-9])${term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9])`, "gi");
 /**
  * github_product_issue's report with instance details and this instance's own names and hosts rewritten out of the text it
- * files, by the same scan github-mcp's public-issue scrub runs before it sends. That scrub runs only when the connector
- * executes the call; the kernel's instance-details refusal runs first and would lose a correct report that names this
- * instance, so the rewrite happens here, before the refusal, the record and the reviewer: what is stored, signed, reviewed
- * and forwarded is one text, the one that is filed. Each field is rewritten on its own (an unterminated key block runs to the
- * end of its input), `evidence.version` is left alone (a version is not an address), and everything the rewrite cannot reach
- * (a credential written so its header does not match) still refuses at the connector.
+ * files, by the same scrub github-mcp runs before it sends (public-issue-scrub.ts, one copy). That scrub runs only when the
+ * connector executes the call; the kernel's instance-details refusal runs first and would lose a correct report that names
+ * this instance, so the rewrite happens here, before the refusal, the record and the reviewer: what is stored, signed,
+ * reviewed and forwarded is one text, the one that is filed. Each field is rewritten on its own (an unterminated key block
+ * runs to the end of its input) and cut back to its schema limit where nothing signs them (a rewrite can grow a field past it), `evidence.version` is
+ * left alone (a version is not an address), and `evidence.module` is rewritten to a schema-valid stand-in rather than
+ * `[redacted]` when it names this instance (a structured field keeps its format, so the connector does not reject the
+ * approved call). Everything the rewrite cannot reach (a credential written so its header does not match) still refuses at the
+ * connector.
  */
 function scrubbedReport(args: unknown, terms: string[]): unknown {
   if (!args || typeof args !== "object" || Array.isArray(args)) return args;
-  const text = (v: unknown) => (typeof v === "string" ? terms.reduce((t, term) => t.replace(termPattern(term), "[redacted]"), withoutInstanceDetailsIn(v)) : v);
-  const field = ([k, v]: [string, unknown]): [string, unknown] => (k === "version" ? [k, v] : [k, text(v)]);
+  const field = (value: unknown, max: number): unknown => (typeof value === "string" ? cutText(scrubText(withoutInstanceDetailsIn(value), terms), max) : value);
   return Object.fromEntries(Object.entries(args).map(([k, v]) => {
-    if (k === "title" || k === "body") return [k, text(v)];
-    if (k === "evidence" && v && typeof v === "object" && !Array.isArray(v)) return [k, Object.fromEntries(Object.entries(v).map(field))];
+    // The body is not cut: the kernel signs it after this, so a cut at the schema's limit would only drop content and still
+    // leave the signed text over it. The fields that carry no signature are cut back within their own limits.
+    if (k === "title") return [k, field(v, REPORT_MAX.title)];
+    if (k === "body") return [k, typeof v === "string" ? scrubText(withoutInstanceDetailsIn(v), terms) : v];
+    if (k === "evidence" && v && typeof v === "object" && !Array.isArray(v)) {
+      return [k, Object.fromEntries(Object.entries(v).map(([e, x]) => {
+        if (e === "version") return [e, x];
+        if (e === "module") return [e, typeof x === "string" ? scrubModule(x, terms) : x];
+        if (e === "reproduction") return [e, field(x, REPORT_MAX.reproduction)];
+        if (e === "log") return [e, field(x, REPORT_MAX.log)];
+        return [e, x];
+      }))];
+    }
     return [k, v];
   }));
 }

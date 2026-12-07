@@ -368,6 +368,41 @@ test("a product-issue report's own instance details are rewritten before review,
   assert.notEqual(k.records.get(r.id).state, "rejected", "the review approved the scrubbed report");
 });
 
+test("the kernel rewrites a report with the connector's whole scrub, so the reviewer, the record and the filed text carry one text", async (t) => {
+  const mod = await reviewer(t);
+  const github = { module: "github", tools: { read: [], write: [], destructive: ["github_product_issue"], signed: { github_product_issue: "body" } } };
+  const k = await side(t, db(), mod, { connections: () => ({ github }), ownerTerms: () => ["acme-internal"] });
+  const ada = { kind: "run", agent: "ag-ada", key: "ada", name: "Ada", roles: [], tools: { github: ["github_product_issue"] } };
+  const token = `${"gh" + "p_"}${"x".repeat(36)}`;
+  const id = "3f2b1c4d-1111-4a2b-9c3d-0123456789ab";
+  const report = { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: `mail ops@acme.example and key ${token}`, evidence: { module: "kernel", version: "1.2.3.4", reproduction: "1. run", log: `agent ${id} on acme-internal` } };
+  const r = await k.writes.fileTool(ada, "github", "github_product_issue", report, "TASK-1");
+  void k.loop.tick();
+  await until(() => mod.seen.length === 1);
+  const shown = JSON.stringify(mod.seen[0].request);
+  // Not only instance details: an email, a token, a uuid and the owner's own name are rewritten before the reviewer too.
+  for (const leak of ["ops@acme.example", token, id, "acme-internal"]) assert.ok(!shown.includes(leak), `${leak} reaches the reviewer`);
+  // And what is stored (signed and forwarded) is exactly what the reviewer read: one text, not a second scrub at the connector.
+  assert.deepEqual(k.records.get(r.id).args.arguments, mod.seen[0].request.tool_call.arguments);
+});
+
+test("the rewrite keeps a structured field's format: a module whose name is this instance's is left a module slug, and a rewritten field stays within its posting limit", async (t) => {
+  const mod = await reviewer(t);
+  const github = { module: "github", tools: { read: [], write: [], destructive: ["github_product_issue"], signed: { github_product_issue: "body" } } };
+  // The instance's own name is also a module's slug: rewriting `evidence.module` to `[redacted]` would fail the tool's schema.
+  const k = await side(t, db(), mod, { connections: () => ({ github }), ownerTerms: () => ["dispatch"] });
+  const ada = { kind: "run", agent: "ag-ada", key: "ada", name: "Ada", roles: [], tools: { github: ["github_product_issue"] } };
+  // A log right at the 8,000 limit grows when `dispatch` becomes `[redacted]`; the rewrite keeps it inside the limit.
+  const log = `${"x".repeat(7_990)} dispatch`;
+  const r = await k.writes.fileTool(ada, "github", "github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "It restarts.", evidence: { module: "dispatch", version: "1.2.3.4", reproduction: "1. run", log } }, "TASK-1");
+  assert.deepEqual([r.tier, r.state], [1, "review"]);
+  const args = k.records.get(r.id).args.arguments;
+  assert.match(args.evidence.module, /^[a-z][a-z0-9-]{0,63}$/, "a module slug keeps its format");
+  assert.notEqual(args.evidence.module, "dispatch", "the instance's own name is rewritten out of it");
+  assert.ok(args.evidence.log.length <= 8_000, `the log is ${args.evidence.log.length} characters, over its 8,000 limit`);
+  assert.ok(!args.evidence.log.includes("dispatch"), "the name is still rewritten out of the log");
+});
+
 test("every other GitHub write still refuses instance details, and a product issue's content the rewrite cannot reach is left for the connector to refuse", async (t) => {
   const mod = await reviewer(t);
   const github = { module: "github", tools: { read: [], write: [], destructive: ["github_product_issue", "github_issue_comment"], signed: { github_product_issue: "body" } } };

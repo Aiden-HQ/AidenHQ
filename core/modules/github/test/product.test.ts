@@ -36,6 +36,16 @@ test("the fingerprint is lowercased and hyphenated before it is filed, and a hyp
   for (const bad of ["product-bug:", "product-bug:!!", "product-bug:ab"]) expect(() => normaliseFingerprint(bad)).toThrow(/product-bug:<slug>/);
 });
 
+test("a fingerprint the old schema accepted keeps its exact form, trailing hyphen included", () => {
+  // `product-bug:runner-rebase-` was valid before this change: trimming its final hyphen would make status miss the issue it
+  // opened and a follow-up open a duplicate.
+  expect(normaliseFingerprint("product-bug:runner-rebase-")).toBe("product-bug:runner-rebase-");
+  expect(normaliseFingerprint("product-bug:telegram-typing-indicator")).toBe("product-bug:telegram-typing-indicator");
+  // A form the old schema did not accept still normalises (its ends are trimmed), and the fleet's own spelling still files.
+  expect(normaliseFingerprint("product-bug:Runner Rebase")).toBe("product-bug:runner-rebase");
+  expect(normaliseFingerprint("product-bug:--runner-rebase--")).toBe("product-bug:runner-rebase");
+});
+
 test("long fingerprints that normalise close together stay distinct", () => {
   const long = (tail: string) => `product-bug:${"x".repeat(100)}${tail}`;
   const a = normaliseFingerprint(long("a"));
@@ -59,6 +69,28 @@ test("the args hook files the normalised fingerprint and scrubs this instance's 
   expect(body).toContain("GET https://[redacted]/health failed");
   expect(`${String(args.title)}\n${body}`).not.toMatch(/acme-internal|Alpha/);
   expect(body.endsWith("product-bug:runner-rebase-asks")).toBe(true);
+});
+
+test("a module whose slug is this instance's own name gets a schema-valid stand-in, not a prose marker", async () => {
+  const args = (await issue.args!({ fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "It restarts.", evidence: { ...EVIDENCE, module: "dispatch" } }, ctxOf({ terms: ["dispatch"] }), false)) as { evidence: { module: string } };
+  expect(args.evidence.module).toMatch(/^[a-z][a-z0-9-]{0,63}$/);
+  expect(args.evidence.module).not.toBe("dispatch");
+  // A module that is not an owner term is left as it is.
+  const kept = (await issue.args!({ fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "It restarts.", evidence: { ...EVIDENCE, module: "kernel" } }, ctxOf({ terms: ["dispatch"] }), false)) as { evidence: { module: string } };
+  expect(kept.evidence.module).toBe("kernel");
+});
+
+test("a rewrite that grows a field keeps it within its posting limit, so plan() does not refuse the approved call", async () => {
+  // A log right at the 8,000 limit grows when `Ada` (one owner term) becomes `[redacted]`: the args hook cuts it back.
+  const log = `${"x".repeat(7_990)} Ada`;
+  const args = (await issue.args!({ fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "It restarts.", evidence: { ...EVIDENCE, log } }, ctxOf({ terms: ["Ada"] }), false)) as { evidence: { log: string } };
+  expect(args.evidence.log.length).toBeLessThanOrEqual(8_000);
+  expect(args.evidence.log).not.toMatch(/Ada/);
+  // And plan() re-parses it without refusing: a near-limit log with an owner term still opens the issue.
+  const gh = { get: async () => ({ items: [] }) } as never;
+  const plan = await issue.plan(args, { gh, ctx: ctxOf({ terms: ["Ada"] }).ctx });
+  const [req] = (plan as { requests: { body: { body: string } }[] }).requests;
+  expect(String(req?.body.body)).toContain("It restarts.");
 });
 
 test("the posted report (signed after the hook) still carries its normalised fingerprint as the tool's marker", async () => {

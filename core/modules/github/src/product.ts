@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { noInstanceDetails, withoutInstanceDetails, z, type HostApi } from "@aidenhq/core-sdk";
 import { NAME, Refused, request, type GitHub } from "./client.ts";
-import { ownerTerms, productPublic, scrubProblems, scrubText } from "./scrub.ts";
+import { cutText, ownerTerms, productPublic, REPORT_MAX, scrubModule, scrubProblems, scrubText } from "./scrub.ts";
 import { read, write, type Read, type Write } from "./tool.ts";
 
 // The product-bug pipeline, ported from the legacy projects.ts: a report goes only to the owner's product repo (the
@@ -13,13 +13,19 @@ const FINGERPRINT = z.string().min(1).max(299).describe("product-bug:<slug>: the
 const MARK = "product-bug:";
 const SLUG_MAX = 80;
 
+/** The schema the tool accepted before this change: a slug that already matches it is left verbatim (a trailing hyphen
+ *  included), so an issue filed under it still dedupes instead of opening a duplicate. */
+const LEGACY = /^product-bug:[a-z0-9][a-z0-9-]{2,79}$/;
 /** The fingerprint as the tool files it: lowercased, every run outside `[a-z0-9-]` one hyphen, ends trimmed. A report written
  *  as the fleet naturally writes one (`product-bug:Runner Rebase`, `product bug:Runner_Rebase asks`) normalises to the issue
  *  its lowercase-hyphenated form files; a report that already is one is left as it is, so a slug with two hyphens in a row
- *  keeps them. A slug longer than the schema's length is cut with a hash of its full form, so two long slugs that share their
- *  first `SLUG_MAX` characters stay distinct issues; one that cannot be normalised is refused. */
+ *  keeps them, and one the old schema already accepted keeps its exact form (a trailing hyphen included). A slug longer than
+ *  the schema's length is cut with a hash of its full form, so two long slugs that share their first `SLUG_MAX` characters
+ *  stay distinct issues; one that cannot be normalised is refused. */
 export function normaliseFingerprint(raw: string): string {
-  const slug = raw.trim().replace(/^product[ _-]*bug[ _-]*:?[ _-]*/i, "").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+  const trimmed = raw.trim();
+  if (LEGACY.test(trimmed)) return trimmed;
+  const slug = trimmed.replace(/^product[ _-]*bug[ _-]*:?[ _-]*/i, "").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
   const capped = slug.length > SLUG_MAX ? `${slug.slice(0, SLUG_MAX - 9).replace(/-+$/, "")}-${createHash("sha256").update(slug).digest("hex").slice(0, 8)}` : slug;
   if (!/^[a-z0-9][a-z0-9-]{2,79}$/.test(capped)) throw new Refused(`fingerprint: expected product-bug:<slug> (the component and the symptom, a few words), got "${raw}": a slug is at least 3 characters of letters or digits`);
   return MARK + capped;
@@ -133,7 +139,7 @@ const TRIM_NOTE = "\n\n[trimmed to fit a link]";
 
 function issueLink(repo: string, a: Report, terms: string[]): { url: string; trimmed: boolean } {
   if (a.comments_on) throw new Refused("comments_on needs GitHub connected: a prefilled link can only open a new issue, never comment on an existing one; with GitHub connected, github_product_issue files it there");
-  const title = scrubText(a.title, terms);
+  const title = cutText(scrubText(a.title, terms), REPORT_MAX.title);
   const marker = `\n\nFingerprint: ${normaliseFingerprint(a.fingerprint)}`;
   const report = scrubText(reportBody(a), terms);
   const full = report + marker;
@@ -185,10 +191,13 @@ export const productWrites: Record<string, Write> = {
       const { repo, terms } = await product(ctx);
       const fingerprint = normaliseFingerprint(a.fingerprint);
       // Each field is scrubbed on its own: a key block the rewrite misses runs to the end of the text it is given, so
-      // scrubbing the report whole would take the other evidence with it. What is returned is what the reviewer reads.
-      const title = scrubText(a.title, terms);
-      const text = scrubText(a.body, terms);
-      const evidence = { ...a.evidence, reproduction: scrubText(a.evidence.reproduction, terms), log: scrubText(a.evidence.log, terms) };
+      // scrubbing the report whole would take the other evidence with it. What is returned is what the reviewer reads. A
+      // rewrite can grow a field past the limit its schema sets (`Ada` -> `[redacted]`), so each is cut back within it: a
+      // field over its limit is refused when `plan()` re-parses the arguments.
+      const title = cutText(scrubText(a.title, terms), REPORT_MAX.title);
+      const text = cutText(scrubText(a.body, terms), REPORT_MAX.body);
+      // `module` is a slug, not prose: a rewrite to `[redacted]` would fail its schema, so it gets a schema-valid stand-in.
+      const evidence = { ...a.evidence, module: scrubModule(a.evidence.module, terms), reproduction: cutText(scrubText(a.evidence.reproduction, terms), REPORT_MAX.reproduction), log: cutText(scrubText(a.evidence.log, terms), REPORT_MAX.log) };
       const report = reportBody({ ...a, title, body: text, evidence });
       const body = `${report}\n\nOrigin: ${await originOf(ctx)}\n\n${fingerprint}`;
       // The raw fingerprint too: normalising `product-bug:192.168.1.10-unreachable` would hide the address from the IP check.
