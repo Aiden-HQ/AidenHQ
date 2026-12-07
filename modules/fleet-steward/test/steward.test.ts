@@ -751,6 +751,20 @@ test("feedLag flags a routine reader behind and a skipped range", () => {
   assert.deepEqual(feedLag([{ reader: "module:ship:github", connection: "github", waiting: 3, oldest: minAgo(2), read_at: old, read: true, after: 9 }], NOW), []);
 });
 
+test("feedLag reports only the skips past a reader's last acknowledgement, keyed on the total so a later skip opens anew", () => {
+  const reader = (o) => ({ reader: "routine:slack-triage", connection: "slack", waiting: 0, oldest: null, read_at: NOW, read: true, after: 9, ...o });
+  const keys = (r) => feedLag([r], NOW).map((x) => x.key);
+  // The acknowledged skip recovers: nothing open, no incident.
+  assert.deepEqual(keys(reader({ skipped: 2, skipped_acked: 2 })), []);
+  // A skip after the acknowledged baseline opens an incident named on the total count.
+  assert.deepEqual(keys(reader({ skipped: 3, skipped_acked: 2 })), ["routine:slack-triage:skipped:3"]);
+  const [open] = feedLag([reader({ skipped: 3, skipped_acked: 2 })], NOW);
+  assert.match(open.reason, /skipped 1 slack event range after its tries/);
+  // A row that predates the baseline (absent, or 0) still reports every skip it counted.
+  assert.deepEqual(keys(reader({ skipped: 1 })), ["routine:slack-triage:skipped:1"]);
+  assert.deepEqual(keys(reader({ skipped: 1, skipped_acked: 0 })), ["routine:slack-triage:skipped:1"]);
+});
+
 test("feedLag holds a scheduled routine until its next fire, flags an overdue one and an event-driven one, and names the read position", () => {
   const reader = (o = {}) => ({ reader: "routine:security-scan", routine: "security-scan", routine_id: "r-security", connection: "github", waiting: 1, oldest: minAgo(120), read_at: minAgo(120), read: true, after: 412, ...o });
   const scheduled = (next, last = null) => [{ id: "r-security", title: "Security scan triage", status: "active", triggers: [{ kind: "schedule", enabled: true, label: "daily", nextRunAt: next, lastFiredAt: last }] }];

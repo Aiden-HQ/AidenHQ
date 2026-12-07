@@ -34,7 +34,7 @@ type RoutineReader = { key: string; agent: string; selector: Selector; live: boo
 export type GrantsTable = { agents?: Record<string, AgentGrant>; routine_events?: Record<string, RoutineReader> };
 type EventsConnection = Connection & { events?: { reads?: string[] } };
 type IngestAnswer = { results: ({ id: string; seq: number; held?: true } | { id: string; duplicate: true } | { index: number; refused: string })[] };
-type ReaderInfo = { reader: string; module?: string; routine?: string; routine_id?: string; live?: boolean; connection: string; seen_at?: string; connections: string[]; paused?: boolean; after: number; read_at: string | null; read: boolean; unknown: boolean; waiting: number; waiting_scanned_to: number; oldest: string | null; gap?: { at: string; why: string }; skipped: number };
+type ReaderInfo = { reader: string; module?: string; routine?: string; routine_id?: string; live?: boolean; connection: string; seen_at?: string; connections: string[]; paused?: boolean; after: number; read_at: string | null; read: boolean; unknown: boolean; waiting: number; waiting_scanned_to: number; oldest: string | null; gap?: { at: string; why: string }; skipped: number; skipped_acked: number };
 type Log = (msg: string, f?: Record<string, unknown>) => void;
 
 const DATA_KEYS = 20, DATA_BYTES = 2048;
@@ -557,7 +557,7 @@ export function createEvents(o: {
           ...(seen !== undefined || (cur.gap_at && cur.gap_why !== "retention") ? { seen_at: iso(seen ?? cur.gap_at!) } : {}),
           connections: conns, ...(st !== null ? { paused: st?.status !== "active" } : {}),
           after: cur.acked, read_at: cur.read_at ? iso(cur.read_at) : null, read: cur.read_at !== null && cur.read_at !== 0, unknown: cur.read_at === 0, waiting: w.n, waiting_scanned_to: w.scanned_to, oldest: w.oldest ? iso(w.oldest) : null,
-          ...(cur.gap_at ? { gap: { at: iso(cur.gap_at), why: cur.gap_why ?? "" } } : {}), skipped: cur.skipped,
+          ...(cur.gap_at ? { gap: { at: iso(cur.gap_at), why: cur.gap_why ?? "" } } : {}), skipped: cur.skipped, skipped_acked: cur.skipped_acked,
         });
       }
       return out;

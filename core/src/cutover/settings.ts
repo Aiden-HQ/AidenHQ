@@ -83,12 +83,20 @@ export const readJson = <T>(path: string, schema: z.ZodType<T>): T | undefined =
  * when it is not absolute (a staged copy names its own `instance` folder).
  */
 export function instanceDir(root: string): string | undefined {
-  const env = join(root, ".env");
-  if (!existsSync(env)) return undefined;
-  const m = /^\s*AIDENHQ_INSTANCE_DIR=(.*)$/m.exec(readFileSync(env, "utf8"));
-  const dir = m?.[1]?.replace(/^["']|["']$/g, "").trim();
+  const dir = legacyEnv(root, "AIDENHQ_INSTANCE_DIR");
   return dir ? resolve(root, dir) : undefined;
 }
+/** A value of the legacy root's `.env` (the last assignment, unquoted); undefined when unset or empty. */
+export function legacyEnv(root: string, name: string): string | undefined {
+  const env = join(root, ".env");
+  if (!existsSync(env)) return undefined;
+  const m = [...readFileSync(env, "utf8").matchAll(new RegExp(`^\\s*${name}=(.*)$`, "gm"))].pop();
+  return m?.[1]?.replace(/^["']|["']$/g, "").trim() || undefined;
+}
+/** The repositories legacy's kernel read from its `.env`, as the core's settings: the instance repo (`instance_repo`) and the
+ * product repo (`github_product_repo`, unless instance.yaml's `product_repo` already carries it). The agents org is
+ * `github_fleet_org`, carried with the instance's other settings. */
+export const ENV_REPO_SETTINGS: [setting: string, env: string, unless?: string][] = [["instance_repo", "AIDENHQ_INSTANCE_REPO"], ["github_product_repo", "AIDENHQ_PRODUCT_REPO", "product_repo"]];
 // ---- teams
 
 export const readInstance = (root: string) => {
@@ -226,6 +234,16 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
     const r = await saveIfDiffers(ctx, { kind: "setting", key }, HOST_CARRIED[key]?.(value) ?? value);
     if (r === "saved") counts.imported++;
     else if (typeof r === "object" && "refused" in r) list("setting", key, r.refused, "refused");
+  }
+
+  for (const [key, name, unless] of ENV_REPO_SETTINGS) {
+    const value = legacyEnv(src.root, name);
+    if (!value || (unless && legacySettings[unless] !== undefined)) continue;
+    counts.legacy++;
+    const r = await saveIfDiffers(ctx, { kind: "setting", key }, value);
+    if (r === "saved") counts.imported++;
+    else if (typeof r === "object" && "refused" in r) list("setting", key, `${name}: ${r.refused}`, "refused");
+    else if (typeof r === "object") list("setting", key, `${name}: no module declares this setting in the new core: not carried`, "unknown_key");
   }
 
   // The shared apps' front door: legacy kept it in `edge` (scripts/edge.ts), the new core in settings of its own. Legacy's

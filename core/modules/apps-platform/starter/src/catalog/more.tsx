@@ -1,6 +1,7 @@
 // The catalog's newer sections: presets and shells side by side (in frames), each component's variants, and the extra
 // blocks and components. Everything here is optional; apps import what they need.
 import * as React from "react"
+import presets from "../styles/presets.json"
 import { CopyIcon, FileTextIcon, FolderKanbanIcon, GitPullRequestIcon, HomeIcon, MailIcon, RocketIcon, SearchIcon, SettingsIcon, TrashIcon } from "lucide-react"
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion"
 import {
@@ -47,18 +48,8 @@ import { ColumnToggle, SelectionBar } from "@/components/blocks/table-toolbar"
 import { Timeline } from "@/components/blocks/timeline"
 import { Tracker } from "@/components/blocks/tracker"
 
-export const PRESETS = [
-  ["crisp", "Cool neutral, muted indigo, tight corners, compact (Linear-like)"],
-  ["polished", "Blurple with a gradient, navy sidebar, white on blue-grey (Stripe-like)"],
-  ["editorial", "Warm paper, terracotta, serif headings"],
-  ["dense", "High contrast, strong blue, small type, tight rows"],
-  ["ops", "Calm slate and teal"],
-  ["indigo", "Bold indigo, deep sidebar, rounder"],
-  ["soft", "Gentle violet, roomier, friendly"],
-  ["slate", "Slate and indigo (after tweakcn Clean Slate)"],
-  ["minimal", "White, near-black, clear blue (after tweakcn Modern Minimal)"],
-  ["graphite", "Monochrome greys (after tweakcn Graphite)"],
-] as const
+/** Every preset in presets.json, with its description. */
+export const PRESETS = Object.entries(presets).map(([id, p]) => [id, p.about] as const)
 
 export function Section({ title, note, children }: { title: string; note?: string; children: React.ReactNode }) {
   return (

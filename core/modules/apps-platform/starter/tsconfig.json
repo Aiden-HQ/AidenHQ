@@ -14,6 +14,7 @@
     "noUnusedParameters": true,
     "types": ["vite/client", "bun", "node"],
     "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
     "erasableSyntaxOnly": true,
     "paths": { "@/*": ["./src/*"] }
   },
