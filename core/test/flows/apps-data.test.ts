@@ -391,6 +391,16 @@ test("access requests and feedback reach the app builder, and roles change only 
   // Only the app's owner or the app builder reads or changes its roles; an app that is not shared has none.
   expect(await a.fails(() => a.read("app_roles", { name: "tracker" }, a.as("reader-bot")))).toContain("only tracker-bot (its owner)");
   expect(await a.fails(() => a.read("app_roles", { name: "ledger" }, a.as("app-maintainer", "apps-platform")))).toContain("isn't a shared app");
+  // The owner's own words, filed by the kernel as an admin's access request: no intake limit, the id fixed by the message, and the
+  // app builder's app_role_set works on it (the owner is an admin of every app).
+  const ownerAsk = { id: "req_0123456789ab", app: "tracker", email: "o@x.test", text: "tracker: make dev@x.test an admin" };
+  const filed = () => a.host.workers.invoke("apps-platform", "tool:apps.request_owner", ownerAsk, 60_000, { bound: { connection: "apps", account: "default" } });
+  expect(await filed()).toMatchObject({ value: { id: ownerAsk.id } });
+  expect(await filed()).toMatchObject({ value: { id: ownerAsk.id } });
+  expect(await a.mod("select kind, role, email, status from <m>.requests where id = $1", [ownerAsk.id])).toEqual([{ kind: "access", role: "admin", email: "o@x.test", status: "open" }]);
+  expect(await a.events("app.request")).toHaveLength(4);
+  expect(await a.host.workers.invoke("apps-platform", "tool:apps.request_owner", { ...ownerAsk, app: "ledger" }, 60_000, { bound: { connection: "apps", account: "default" } })).toMatchObject({ error: expect.anything() });
+  expect(await set(ownerAsk.id, "dev@x.test", "admin")).toEqual({ app: "tracker", email: "dev@x.test", role: "admin", was: null });
   // An owner's reply to an access request closes it for the list.
   expect(await a.write("app_request_reply", { name: "tracker", id: boss.body.id, status: "done", reply: "dev@x.test is a member now" })).toEqual({ id: boss.body.id, status: "done" });
   expect(String(await a.read("app_requests", { name: "tracker" }, a.as("tracker-bot")))).not.toContain(boss.body.id);

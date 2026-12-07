@@ -16,6 +16,7 @@ import { cap, fence } from "./fence.ts";
 import { parse, type ParseTurn } from "./parse.ts";
 import type { Item, ToolView } from "./render.ts";
 import type { CodeSession } from "../sandbox/index.ts";
+import type { AppRequestPort } from "./core-kit.ts";
 import type { StreamBus } from "./stream.ts";
 import { billingPorts, isLocalCore, refOf, runCore, sideCall, type BilledCall, type Status, type ToolEnv } from "./tools.ts";
 
@@ -41,6 +42,8 @@ type BodyDeps = ContextDeps & {
   // The coding tool, when the core runs a launcher: a granted tool whose call spans journal steps and a wait.
   code?: CodeSession;
   isolated?: IsolatedRun;
+  // Files the owner's access request for an app in the apps platform, when one is loaded.
+  appRequest?: AppRequestPort;
 };
 
 const AgentRow = z.object({ chat: z.boolean(), models: z.unknown(), skills: z.array(z.string()), standing: z.boolean() });
@@ -141,6 +144,7 @@ export function createBody(d: BodyDeps): AttemptBody {
         scope,
         ...(taskSince ? { taskSince } : {}),
         ...(d.isolated ? { isolated: d.isolated } : {}),
+        ...(d.appRequest ? { appRequest: d.appRequest } : {}),
         counters: { created: 0 },
       };
 

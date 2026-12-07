@@ -3,6 +3,7 @@ import { z } from "zod";
 import { AgentId, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import type { Http } from "../http/index.ts";
 import { whoIs, type GateDeps, type ModuleHost } from "../modhost/index.ts";
+import type { AppRequestPort } from "../loop/index.ts";
 import { comment, createTask, type WorkDeps } from "../work/index.ts";
 
 // What people in an app ask of it (phase 3b Task 9; the legacy board's `app-request` routes). The gate verifies the visitor and
@@ -29,6 +30,18 @@ const Made = z.union([z.object({ id: z.string(), status: z.string() }), z.object
 
 const DECL = z.object({ actions: z.array(z.object({ name: z.string(), inputs: z.array(z.string()).default([]), does: z.string() })).optional() });
 
+// The apps platform's worker, invoked outside any attempt as the apps connection: the module declaring `apps_host`.
+async function appsWorker(host: ModuleHost, op: string, input: unknown): Promise<unknown> {
+  const m = [...host.registry.modules.values()].find((x) => x.manifest.apps_host === true);
+  if (!m) throw new Error("no apps platform is loaded");
+  const r = await host.workers.invoke(m.name, `tool:apps.${op}`, input, 30_000, { bound: { connection: "apps", account: "default" } });
+  if ("error" in r) throw new Error(r.why);
+  return r.value;
+}
+
+/** The loop's port for the owner's access request (`app_request_from_owner`): stored by the apps platform, never by a task. */
+export const ownerAppRequest = (host: ModuleHost): AppRequestPort => async (a) => z.object({ id: z.string() }).parse(await appsWorker(host, "request_owner", a));
+
 type AppRequests = { fromGate(req: Request): boolean; gate: GateDeps; host: ModuleHost; work: WorkDeps };
 
 export function mountAppRequests(http: Http, d: AppRequests): void {
@@ -36,13 +49,7 @@ export function mountAppRequests(http: Http, d: AppRequests): void {
   const hidden = () => new Response("not found", { status: 404 });
   const ws: WorkspaceId = d.gate.ws;
   // The module that serves the apps platform's data (the one declaring `apps_host`), invoked outside any attempt.
-  const worker = async (op: string, input: unknown): Promise<unknown> => {
-    const m = [...d.host.registry.modules.values()].find((x) => x.manifest.apps_host === true);
-    if (!m) throw new Error("no apps platform is loaded");
-    const r = await d.host.workers.invoke(m.name, `tool:apps.${op}`, input, 30_000, { bound: { connection: "apps", account: "default" } });
-    if ("error" in r) throw new Error(r.why);
-    return r.value;
-  };
+  const worker = (op: string, input: unknown): Promise<unknown> => appsWorker(d.host, op, input);
   const visitor = async (v: z.infer<typeof Viewer>) => {
     if ((v.email === undefined) === (v.session === undefined)) return { status: 400 as const, why: "send host and one of email or session" };
     const w = await whoIs(d.gate, { host: v.host, ...(v.email !== undefined ? { email: v.email } : {}), ...(v.session !== undefined ? { session: v.session } : {}) });

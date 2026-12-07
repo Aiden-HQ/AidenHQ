@@ -9,10 +9,11 @@ import type { ContextDeps } from "./context.ts";
 import { createReviewer } from "./review.ts";
 import type { IsolatedRun } from "./pdf.ts";
 import { createStream, type StreamBus } from "./stream.ts";
+import type { AppRequestPort } from "./core-kit.ts";
 import { coreTools, type BilledCall } from "./tools.ts";
 
 // What the context reads from the module host, when the core runs one: the loaded modules and their skills.
-export type HostPorts = Pick<ContextDeps, "modules" | "skills">;
+export type HostPorts = Pick<ContextDeps, "modules" | "skills"> & { appRequest?: AppRequestPort };
 
 export type LoopDeps = Omit<ContextDeps, "coreTools"> & {
   models: Models;
