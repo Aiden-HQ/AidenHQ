@@ -3,7 +3,7 @@ import { refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/in
 import { Subject, whenActive, type Change } from "../settings/index.ts";
 import type { Tx } from "../store/index.ts";
 import { NoInput, route, type Route } from "./route.ts";
-import { Marketplaces, RevisionRow, Revisions, RevisionsQuery, SettingDeclWire, SettingRow, SettingsRead, SettingsSave, SettingsSaved, SettingsScope, SettingsUndo } from "./contract.ts";
+import { Marketplaces, RefusedUpdate, RevisionRow, Revisions, RevisionsQuery, SettingDeclWire, SettingRow, SettingsRead, SettingsSave, SettingsSaved, SettingsScope, SettingsUndo, UpdateRetried, UpdateRetry } from "./contract.ts";
 import type { BoardDeps } from "./ports.ts";
 
 type Revs = Awaited<ReturnType<BoardDeps["settings"]["revisions"]>>;
@@ -145,6 +145,34 @@ export function settingsRoutes(d: BoardDeps): Route[] {
         const user = ctx.user;
         const revs = await settings.revisions(ctx.ws, { ...(ctx.input.subject ? { subject: ctx.input.subject } : {}), limit: ctx.input.limit });
         return { revisions: await store.tx((tx) => revisionViews(tx, ctx.ws, user, revs)) };
+      },
+    }),
+    // The update the reviewer refused, for the Retry control beside the auto_update toggle: the exact release, never "newest".
+    route({
+      method: "GET",
+      path: "/api/settings/updates/refused",
+      auth: "session",
+      input: NoInput,
+      output: RefusedUpdate,
+      async handle(ctx) {
+        if (!owner(ctx.user)) return noOwner;
+        const port = d.ports?.updates;
+        const r = port ? await port.refused() : undefined;
+        return r ? { release: r.release, manifestSha256: r.manifestSha256, reason: r.reason, at: r.at } : null;
+      },
+    }),
+    // The owner's Retry: the loop re-runs that refused update through the review as the owner's own request (never a bypass).
+    route({
+      method: "POST",
+      path: "/api/settings/updates/retry",
+      auth: "session",
+      input: UpdateRetry,
+      output: UpdateRetried,
+      async handle(ctx) {
+        if (!owner(ctx.user)) return noOwner;
+        const port = d.ports?.updates;
+        if (!port) return refuse("not_wired", "the updater is not installed");
+        return { said: await port.retry(ctx.input.manifestSha256) };
       },
     }),
   ];

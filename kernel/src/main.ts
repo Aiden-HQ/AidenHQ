@@ -323,7 +323,7 @@ const hostedApply = hostedRuntime(env) ? kubeApply({ base: hostApplyBase, stateD
 const applyHost = hostedApply ?? hostApplyBase;
 const applies = createApply({ db: records.db, log, providerRefusal: (headText, baseText) => providerRemovalRefusal(headText, baseText, gw.provider().provider, providerModuleOf(gw.provider().provider)), ...applyHost });
 // Its planner (apply-tier.ts): the same code host read and the product checkout.
-const applyPlanner = hostPlanner({ repo, productRepo: baseRepos.product, instanceRepo: () => repos().instance, read: applyHost.codehost.read, verifyRelease: runVerify(repo), notes: (sha, requester, task) => routing.notes(sha, requester, task), sides: applySides({ product: repo, fetch: () => checkoutMain(instanceDir)([]), tree: checkoutTree(instanceDir), listed: () => listedTools(), startStamp: compilerStart, applying: applyLockStart }),
+const applyPlanner = hostPlanner({ repo, productRepo: baseRepos.product, instanceRepo: () => repos().instance, read: applyHost.codehost.read, verifyRelease: runVerify(repo), notes: (sha, requester, task) => routing.notes(sha, requester, task), generations: applyHost.generations, sides: applySides({ product: repo, fetch: () => checkoutMain(instanceDir)([]), tree: checkoutTree(instanceDir), listed: () => listedTools(), startStamp: compilerStart, applying: applyLockStart }),
   // Every product pin move compiles the instance with the target's own compiler before it is filed (compileCheck, below).
   // The instance checkout is fetched first: the commit's base is on the instance's main, which this checkout may not have yet.
   preflight: async (o) => (await checkoutMain(instanceDir)([]), compileCheck(o)),
