@@ -28,6 +28,8 @@ export type RunnerDeps = {
   mint(org: string): Promise<Mint>;
   /** Raises (or clears, with null) the GitHub card's line for one org's runners, told to the owner once. */
   need(org: string, need: RunnerNeed): Promise<void>;
+  /** Tells the fleet's operator (the `host.alert` event monitoring files a task from) that an org's runners are down or cannot register: legacy's CiRunnerBackoff and CiRunnersDown. `id` is per episode, so a repeat is a no-op. */
+  alert(id: string, text: string): Promise<void>;
   /** The orgs whose line is up now (an earlier kernel's included), read once at the first pass so a stale line is cleared. */
   raisedOrgs(): Promise<string[]>;
   whenOpen(): Promise<void>;
@@ -108,7 +110,10 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
     backoff.set(key, b);
     console.error(`runners: ${slot}: ${why}; the next attempt waits ${delay / 1000}s`);
     if (kind === "scope" || (!b.told && now - b.since >= TELL_AFTER_MS)) {
+      const first = !b.told;
       b.told = true;
+      const detail = kind === "scope" ? `the owner's GitHub sign-in cannot manage ${org}'s runners (admin:org)` : why.slice(0, 150);
+      if (first) await d.alert(`ci-runners-${org.toLowerCase()}-${b.since}`, `CI runners for ${org} are down or cannot register: ${detail}.`).catch((e: unknown) => console.error("runners: filing the alert failed", e instanceof Error ? e.message : e));
       await raise(org, kind === "scope" ? { label: `CI runners for ${org}`, value: `Reconnect GitHub and allow it to manage ${org}'s runners (admin:org); you must be an owner of ${org}.` } : { label: `CI runners for ${org}`, value: `No runner has stayed up for ten minutes: ${why.slice(0, 150)}` });
     }
   }

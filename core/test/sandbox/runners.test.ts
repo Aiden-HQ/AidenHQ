@@ -43,6 +43,7 @@ function world(o: { plan?: RunnerDeps["plan"]; mint?: (org: string) => Promise<M
   let clock = 1_000_000;
   const needs: { org: string; need: unknown }[] = [];
   const logs: string[] = [];
+  const alerts: { id: string; text: string }[] = [];
   let tokens = 0;
   const r = startRunners(
     {
@@ -52,13 +53,14 @@ function world(o: { plan?: RunnerDeps["plan"]; mint?: (org: string) => Promise<M
       orgs: async () => ORGS,
       mint: o.mint ?? (async () => ({ token: `TOKEN${++tokens}abcdefgh` })),
       need: async (org, need) => void needs.push({ org, need }),
+      alert: async (id, text) => void alerts.push({ id, text }),
       raisedOrgs: async () => [],
       whenOpen: async () => undefined,
       now: () => clock,
     },
     { backstopMs: 3_600_000 },
   );
-  return { l, r, needs, logs, advance: (ms: number) => (clock += ms) };
+  return { l, r, needs, alerts, logs, advance: (ms: number) => (clock += ms) };
 }
 
 test("each org's runners start with their own token, group and allow list; the fleet org's join its Default group", async () => {
@@ -148,8 +150,9 @@ test("a refused mint backs off 1 s doubling to a minute, tells the owner of a mi
     await w.r.pass();
     expect(asked).toBe(before + 1);
   }
-  // Told once, not on every refusal.
+  // Told once, not on every refusal; the fleet's operator too (a missing permission at once).
   expect(w.needs.length).toBe(1);
+  expect(w.alerts).toEqual([{ id: expect.stringContaining("ci-runners-aidenhq-alpha-"), text: expect.stringContaining("cannot manage aidenhq-alpha's runners") }]);
   refuse = undefined;
   w.advance(60_000);
   await w.r.pass();
@@ -158,6 +161,16 @@ test("a refused mint backs off 1 s doubling to a minute, tells the owner of a mi
   w.advance(10_000);
   await w.r.pass();
   expect(w.needs.at(-1)).toEqual({ org: "aidenhq-alpha", need: null });
+  await w.r.close();
+});
+
+test("a refusal that is not a missing permission alerts the operator after ten minutes, once", async () => {
+  const w = world({ plan: async () => ({ runners: [{ org: "aidenhq-alpha", slots: 1 }], group: "", repos: [] }), mint: async () => ({ refused: "other", why: "502: bad gateway" }) });
+  for (let i = 0; i < 12; i++) {
+    await w.r.pass();
+    w.advance(61_000);
+  }
+  expect(w.alerts).toEqual([{ id: expect.any(String), text: expect.stringContaining("502: bad gateway") }]);
   await w.r.close();
 });
 
