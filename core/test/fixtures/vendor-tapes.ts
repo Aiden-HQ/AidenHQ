@@ -101,7 +101,7 @@ export async function replayTape(t: { tape: string; meta: Meta }, impl: (now: ()
 const OutputSummary = z.object({ tables: z.record(z.string(), z.object({ rows: z.number(), keys: z.string() })), events: z.object({ count: z.number(), distinct: z.number(), ids: z.string() }) });
 const HttpMeta = z.object({
   module: z.string(), requires: z.array(z.string()), source: z.string(), account: z.string(), now: z.string(),
-  settings: z.record(z.string(), z.json()), passes: z.number(), gapMs: z.number(), summary: OutputSummary,
+  settings: z.record(z.string(), z.json()), passes: z.number(), gapMs: z.number(), summary: OutputSummary, kinds: z.record(z.string(), z.number()).default({}),
 });
 export type HttpMeta = z.infer<typeof HttpMeta>;
 

@@ -39,7 +39,7 @@ export type RunOpts = {
 };
 
 // Runs the source until every scope is live and polled once, then returns what it wrote and the tape's unused answers.
-export async function runPorted(o: RunOpts): Promise<{ output: Output; unused: string[] }> {
+export async function runPorted(o: RunOpts): Promise<{ output: Output; unused: string[]; kinds: Record<string, number> }> {
   const official = mkdtempSync(join(tmpdir(), "ahq-port-"));
   for (const d of [o.dir, ...(o.requires ?? [])]) cpSync(d, join(official, basename(d)), { recursive: true });
   const manifest = z.object({ name: z.string(), sources: z.record(z.string(), z.object({ connection: z.string() })) }).parse(parse(readFileSync(join(o.dir, "manifest.yaml"), "utf8")));
@@ -94,9 +94,11 @@ export async function runPorted(o: RunOpts): Promise<{ output: Output; unused: s
     }
     const tables = await tableRows(h.db.owner.pool, schemaOf(o.source), decl.tables.map((t) => ({ name: t.name, key: t.key })), h.ws);
     const output = { tables, events: await portedEvents(h.db.owner.pool, h.ws, connection) };
+    // How many events of each kind it wrote: what a tape exercised, without its text.
+    const kinds = Object.fromEntries((await h.q("select kind, count(*)::int as n from events.log where workspace_id = $1 and source = $2 group by kind order by kind", [h.ws, connection])).map((r) => [String(r.kind), Number(r.n)]));
     // Written only after a full pass: a failed recording never replaces a good tape.
     tape.close();
-    return { output, unused: tape.unused() };
+    return { output, unused: tape.unused(), kinds };
   } finally {
     await h.close();
     await dropModuleRoles(h.db.url);

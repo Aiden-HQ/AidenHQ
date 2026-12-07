@@ -5,7 +5,8 @@ import { Envelope, JsonSchema, type FetchFrom, type FetchResult, type Page, type
 // What a module's source implements, and the one adapter that serves it as the `source` ops the kernel invokes. A
 // source maps vendor answers to items; the kernel owns cursors, history, the store and events.
 
-// `now`: the kernel's clock for a `start` (the runner sends it, so a first cursor and the time scope `live_since` agree).
+// `now`: the kernel's clock for a `start` and a `fetch` (the runner sends it, so a first cursor and the time scope `live_since` agree,
+// and a replay reads at the time its tape was recorded).
 export type SourceScope = { account: string; scope: string; now?: Date };
 
 export type SourceImpl = {
@@ -72,7 +73,7 @@ export function sourceOps(sources: Record<string, SourceImpl>): NonNullable<Modu
       case "fetch": {
         const a = Fetch.parse(input);
         try {
-          return { page: await impl.fetch(a, a.from, a.mode, a.state, ctx) } satisfies FetchResult;
+          return { page: await impl.fetch({ account: a.account, scope: a.scope, ...(a.now === undefined ? {} : { now: new Date(a.now) }) }, a.from, a.mode, a.state, ctx) } satisfies FetchResult;
         } catch (err) {
           // A vendor that refuses the page token it handed out is a dead cursor, as the runner repairs it; any other failure retries.
           if ("page" in a.from && a.from.page !== undefined && err instanceof Error && REJECTED_TOKEN.test(err.message)) return { cursorInvalid: true } satisfies FetchResult;

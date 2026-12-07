@@ -65,7 +65,7 @@ const vendor: NetPolicy["request"] = async (url, o) => {
 };
 const at = (m: string) => new URL(`../modules/${m}`, import.meta.url).pathname;
 const r = await runPorted({ dir: at(values.module), requires: requires.map(at), source: values.source, account: values.account, tape: { record: out }, now, vendor, settings, passes, gapMs, credential: { [values.header]: auth }, timeoutMs: 30 * 60_000 });
-const meta: HttpMeta = { module: values.module, requires, source: values.source, account: values.account, now: now.toISOString(), settings, passes, gapMs, summary: outputSummary(r.output) };
+const meta: HttpMeta = { module: values.module, requires, source: values.source, account: values.account, now: now.toISOString(), settings, passes, gapMs, summary: outputSummary(r.output), kinds: r.kinds };
 writeFileSync(`${out}.json`, JSON.stringify(meta, null, 2), { mode: 0o600, flag: "wx" });
 // Aggregates only: the tape and its meta stay in the private folder.
-console.log(JSON.stringify({ tape: out, requests: sent, rows: Object.fromEntries(Object.entries(meta.summary.tables).map(([k, v]) => [k, v.rows])), events: meta.summary.events.count }));
+console.log(JSON.stringify({ tape: out, requests: sent, rows: Object.fromEntries(Object.entries(meta.summary.tables).map(([k, v]) => [k, v.rows])), events: meta.summary.events.count, kinds: r.kinds }));

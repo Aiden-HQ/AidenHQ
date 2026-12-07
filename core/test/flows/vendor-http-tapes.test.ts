@@ -14,6 +14,8 @@ for (const t of tapes) {
     expect(s.events.distinct).toBe(s.events.count);
     expect(r.unused).toEqual([]);
     expect(s).toEqual(t.meta.summary);
+    if (Object.keys(t.meta.kinds).length) expect(r.kinds).toEqual(t.meta.kinds);
+    if (process.env.TAPE_KINDS) console.log(JSON.stringify(r.kinds));
   }, 600_000);
 }
 test.skipIf(tapes.length > 0)("no recorded vendor HTTP tapes here", () => undefined);
