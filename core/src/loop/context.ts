@@ -9,6 +9,7 @@ import type { AttemptCtx } from "../work/index.ts";
 import type { Prompts } from "./prompts.ts";
 import { PromptApplies, render, ToolView, type Context, type Facts, type Item, type Line, type ModulePrompt } from "./render.ts";
 import type { SkillIndex } from "./skills.ts";
+import { GRANTED_TOOLS, SETTLER_TOOLS } from "./core-sets.ts";
 
 // The context shell: one read transaction loads what a work item's first attempt renders, and the rendered text is
 // persisted once per work item, so every attempt of the item (engine retries, P5, a contract successor) sends the same
@@ -17,8 +18,6 @@ import type { SkillIndex } from "./skills.ts";
 export const THREAD_MAX = 40;
 // The core tools a recipe run keeps whatever its scope names: how it reports and ends.
 export const OUTCOME_TOOLS: ReadonlySet<string> = new Set(["report", "task_close"]);
-// Core tools only the settler (the agent of the module providing fleet_ops) is offered; the tool checks it again.
-const SETTLER_TOOLS: ReadonlySet<string> = new Set(["fleet_status"]);
 export const CHAT_HISTORY = 20;
 const CHAT_WINDOW_MS = 86_400_000;
 
@@ -131,7 +130,10 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
   // A recipe run is offered what its scope names plus its outcome tools; owner chat is never offered a destructive tool or
   // the coding tool (that work goes to a self-task, so the chat never waits on a decision or a box). [R:core.no-chat-suspension]
   const waits = (t: ToolView) => t.access === "destructive" || (t.connection === "code" && t.tool === "code_session");
-  const tools = [...granted, ...d.coreTools().filter((t) => agent.settler || !SETTLER_TOOLS.has(t.tool))].filter(
+  // A granted local core tool comes with the grants above; the settler's own tools also come to the settler.
+  const held = new Set(granted.map((t) => `${t.connection}.${t.tool}`));
+  const local = d.coreTools().filter((t) => !GRANTED_TOOLS.has(t.tool) || (agent.settler && SETTLER_TOOLS.has(t.tool) && !held.has(`core.${t.tool}`)));
+  const tools = [...granted, ...local].filter(
     (t) => (scope === null || scope.includes(`${t.connection}.${t.tool}`) || (t.connection === "core" && OUTCOME_TOOLS.has(t.tool))) && !(chat && waits(t)),
   );
   const names = new Set<string>();

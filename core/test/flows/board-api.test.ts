@@ -277,7 +277,7 @@ test("a scoped task repeats with its tools, Run now keeps them, a schedule that 
   const filed = (await x.q("select tools, body, created_authority from core.tasks where id = $1", [run]))[0];
   expect(filed).toMatchObject({ tools: ["chat.read"], created_authority: "external" });
   // Run now renders the template as the scheduler does.
-  expect(filed?.body).toMatch(/^Report for \d{4}-\d{2}-\d{2}$/);
+  expect(filed?.body).toMatch(/^Definition: task #\d+\.\n\nReport for \d{4}-\d{2}-\d{2}$/);
   // A routine with only a one-off run has no cron: it isn't a recurring row, and the board still answers.
   await x.q("insert into core.schedules (workspace_id, agent_id, task_template, next_at, after_setup) values ($1, $2, $3, 'infinity', true)", [x.ws, agent, JSON.stringify({ title: "Welcome" })]);
   const board = await x.call("GET", "/api/board");

@@ -1,0 +1,7 @@
+/* Build in Claude's three steps (build-in-claude.tsx), shown where it was started. */
+.bic-steps { padding: var(--sp-4) var(--sp-5); background: var(--surface); border: 1px solid var(--border-strong); border-radius: 12px; }
+.bic-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); }
+.bic-steps ol { margin: var(--sp-2) 0 0; padding-left: 1.3em; display: grid; gap: var(--sp-2); color: var(--muted); }
+.bic-steps ol b { color: var(--text); font-weight: 600; }
+.bic-steps code { font-size: var(--text-sm); color: var(--text); overflow-wrap: anywhere; }
+.bic-text { display: block; width: 100%; margin-top: var(--sp-2); font: var(--text-sm) / 1.5 var(--font-mono, ui-monospace, monospace); color: var(--text); background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius); padding: var(--sp-2); }

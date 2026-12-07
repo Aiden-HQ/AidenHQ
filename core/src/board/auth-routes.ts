@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { createOidc, type Identity, type OidcSettings } from "../identity/index.ts";
 import { refuse, UserId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
-import type { LoginPolicy } from "../settings/index.ts";
+import { decisionText } from "../notify/index.ts";
+import { catalogOf, phoneDecides, type Catalog, type LoginPolicy } from "../settings/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { Writes } from "../writes/index.ts";
 import {
@@ -40,6 +41,8 @@ export type AuthDeps = {
   origin(): string;
   // Live settings (the coordinator binds `SettingsView.get`): `login` and `oidc_*` are read on every request.
   settingOf(ws: WorkspaceId, key: string): unknown;
+  // The declared settings (their writer tools), for the Phone approvals check; absent, the core's alone.
+  catalog?(ws: WorkspaceId): Catalog;
   // The same policy from its rows (`settings.login`), read again where a session is issued.
   login(tx: Tx, ws: WorkspaceId): Promise<LoginPolicy>;
   secret(name: string): string;
@@ -57,6 +60,8 @@ const PASSWORD_DOORS = new Set(["POST /api/sign-in", "POST /api/sign-in/enroll",
 // The provider returns here, or to a shared relay that forwards `code` and `state` here (docs/design/access.md).
 const OIDC_CALLBACK = "/auth/oidc/callback";
 const Str = z.string().min(1);
+const Shown = z.object({ args: z.unknown(), rendered: z.unknown(), account: z.string().nullable(), reason: z.string().nullable(), text: z.string() });
+const Known = z.object({ connection: z.string(), tool: z.string(), pending: z.boolean(), push: z.boolean() });
 
 // Cookie-header pairs from Better Auth as the browser keeps them; `Secure` is added by the gate over https.
 export const setCookies = (pairs: string, maxAge = SESSION_S) =>
@@ -319,11 +324,37 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       auth: "device",
       input: DeviceDecision,
       output: Decided,
+      // A paired device's decision (a phone's Approve or Reject tap): held to the owner's Phone approvals setting, then
+      // decided as that device on the digest it carried.
       handle: async ({ ws, device, params, input }) =>
         !z.uuid().safeParse(params.id).success
           ? refuse("not_found", "no such decision")
           : device
-          ? d.store.tx((tx) => d.writes.decide(tx, ws, params.id ?? "", { digest: input.digest, decision: input.decision, by: { device }, via: "device", ...(input.reason ? { reason: input.reason } : {}), ...(input.stale ? { stale: true } : {}) }))
+          ? d.store.tx(async (tx) => {
+              const id = params.id ?? "";
+              const known = await tx.query(
+                `select w.connection, w.tool, x.state = 'pending' as pending, exists (select 1 from core.push_subscriptions p where p.workspace_id = x.workspace_id and p.device_id = $3) as push
+                 from core.decisions x join core.writes w on w.workspace_id = x.workspace_id and w.id = x.write_id where x.workspace_id = $1 and x.id = $2`,
+                [ws, id, device],
+              );
+              const call = Known.safeParse(known.rows[0]);
+              if (!call.success) return refuse("not_found", "no such decision");
+              // A push device's key decides only beneath the kernel's own words for this decision, never a look-alike another
+              // push drew; its notice text and the request as `decisionText` composes them.
+              // (A decided one is refused by the decision itself: the write may have changed as it was sent.)
+              if (call.data.push && call.data.pending) {
+                const { rows } = await tx.query(
+                  `select w.args, w.rendered, w.account, n.text,
+                   (select e.body->>'reason' from events.log e where e.workspace_id = x.workspace_id and e.source = 'core' and e.source_id = 'decision.opened:' || x.id::text) as reason from core.decisions x join core.writes w on w.workspace_id = x.workspace_id and w.id = x.write_id
+                   join core.notices n on n.workspace_id = x.workspace_id and n.decision_id = x.id where x.workspace_id = $1 and x.id = $2`,
+                  [ws, id],
+                );
+                const seen = rows.map((r) => Shown.parse(r)).some((r) => { const v = decisionText(r.text, r); return v.whole && v.text === input.shown; });
+                if (!seen) return refuse("not_shown", "this tap wasn't made on the decision's own notification: decide it on the Board");
+              }
+              if (!(await phoneDecides(tx, ws, call.data, d.catalog?.(ws) ?? catalogOf([]).catalog))) return refuse("forbidden", "Phone approvals don't cover this decision: decide it on the Board");
+              return d.writes.decide(tx, ws, id, { digest: input.digest, decision: input.decision, by: { device }, via: "device", ...(input.reason ? { reason: input.reason } : {}), ...(input.stale ? { stale: true } : {}) });
+            })
           : refuse("not_owner", "a paired device decides here"),
     }),
 

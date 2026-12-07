@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { z } from "zod";
 
 // Where a session's repos come from: the install's GitHub App (the kernel's own mint, ported from legacy
-// `codehost.ts` appToken and `github-app.ts`), or the bare repos of org `local` for installs without GitHub. No token
-// ever leaves the kernel: bundles and pushes are made here, never in a box.
+// `codehost.ts` appToken and `github-app.ts`), or the bare repos of org `local` for installs without GitHub. Bundles and
+// pushes are made here, never in a box; a box's `gh` is handed only a read token (`pulls`), per call, by the kernel's `/sandbox/git-token`.
 export type CodeHost = {
   reach(repo: string): Promise<boolean>;
   defaultBranch(repo: string): Promise<string>;
