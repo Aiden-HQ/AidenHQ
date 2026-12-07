@@ -6,7 +6,7 @@ import { scheduleProblem } from "../settings/index.ts";
 import { facts } from "../memory/index.ts";
 import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, markRead, merge, plan, RECORD_DAYS, recur, reopen, retry, runNow, runTrial, seen, skipStep, snooze, stop, stopRun, type Plan, type W } from "../work/index.ts";
 import {
-  Agents, AgentPage as AgentPageOut, Board, ChatMessage, GetStartedSkip, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskMerge, TaskPlan, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
+  Agents, AgentPage as AgentPageOut, Assigned, Board, Bucket, Priority, ChatMessage, GetStartedSkip, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskMerge, TaskPlan, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
   NewChat, NewChatOut, TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
   AgentMemory, AgentStop, AgentStopped, ModuleContents, Scorecard, Teammates, TeammateStarted,
 } from "./contract.ts";
@@ -158,18 +158,21 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       path: "/api/tasks/:id/assign",
       auth: "session",
       input: TaskAssign,
-      output: Ok,
+      output: Assigned,
+      // Answers who held the task and where it sat, so the web's Undo hands it back without reading anything first.
       handle: (ctx) =>
         asOwner(ctx, async (tx, o) => {
           const t = await taskIn(tx, ctx.ws, ctx.params.id);
           if (!t) return notFound("task");
+          const was = (await tx.query("select assignee_agent_id, bucket, bucket_rank, labels, priority, bucket_since::text, plan_on::text from core.tasks where workspace_id = $1 and id = $2", [ctx.ws, t.id])).rows[0];
+          const held = z.object({ assignee_agent_id: z.string().nullable(), bucket: Bucket.nullable(), plan_on: z.string().nullable(), bucket_rank: z.coerce.number().nullable(), labels: z.array(z.string()), priority: Priority, bucket_since: z.string().nullable() }).parse(was);
           const agent = ctx.input.to === "me" ? undefined : AgentId.safeParse(ctx.input.to);
           if (agent && !(agent.success && (await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and enabled", [ctx.ws, agent.data])).rowCount)) return refuse("unknown_agent", "no such teammate");
           const x = w(tx, ctx.ws);
           // The reassignment stops the previous run (A7) first, so the note is input only for the new assignee.
           await assign(x, t.id, { to: agent?.success ? { agent: agent.data } : { user: o.user }, by: o.by, authority: await authorityFor(x, o.by) });
           if (ctx.input.note) await comment(x, t.id, { body: ctx.input.note, by: o.by });
-          return { ok: true as const };
+          return { ok: true as const, undo: { to: held.assignee_agent_id ?? "me", plan: held.assignee_agent_id === null && held.bucket ? { bucket: held.bucket, planOn: held.plan_on, rank: held.bucket_rank, labels: held.labels, priority: held.priority, since: held.bucket_since } : null } };
         }),
     }),
     route({
@@ -392,9 +395,13 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       input: ExplainQuery,
       output: Explanation,
       async handle(ctx) {
-        const id = uuid(ctx.params.id);
         if (!ctx.user) return noOwner;
-        return (id ? await store.tx((tx) => explain(tx, ctx.ws, id, ctx.input.full === "true")) : undefined) ?? notFound("write");
+        const raw = ctx.params.id ?? "";
+        // An imported write opens by its own id or by the legacy record's id it came from.
+        return (await store.tx(async (tx) => {
+          const id = uuid(raw) ?? uuid(String((await tx.query("select id from core.writes where workspace_id = $1 and origin->>'legacy' = $2 limit 1", [ctx.ws, raw])).rows[0]?.id));
+          return id ? explain(tx, ctx.ws, id, ctx.input.full === "true") : undefined;
+        })) ?? notFound("write");
       },
     }),
     route({
@@ -800,7 +807,11 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       output: Ok,
       handle: async (ctx) => {
         const replay = sources?.replay;
-        return !replay ? unwired : asOwner(ctx, async (tx, o) => (await replay(tx, ctx.ws, ctx.params.id ?? "", BigInt(ctx.input.position), o.by)) ?? { ok: true as const });
+        if (!replay) return unwired;
+        // The owner check commits first: a replay delivers the event in the consumer's own transactions.
+        const o = await asOwner(ctx, async (_tx, owner) => owner);
+        if ("kind" in o) return o;
+        return (await replay(ctx.ws, ctx.params.id ?? "", BigInt(ctx.input.position), o.by)) ?? { ok: true as const };
       },
     }),
   ];

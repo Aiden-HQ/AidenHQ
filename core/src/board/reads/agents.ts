@@ -185,7 +185,14 @@ export async function agentPageRest(tx: Tx, ws: WorkspaceId, key: string, reg?: 
     const e = z.object({ kind: z.string(), at: z.date(), id: z.string().nullable(), number: Num.nullable(), title: z.string().nullable() }).parse(x);
     return { at: iso(e.at), kind: e.kind, task: e.id && e.number !== null && e.title !== null ? { id: e.id, identifier: identifier(e.number), title: e.title } : null };
   });
-  const tasks = await tx.query("select id, number, title, status, updated_at from core.tasks where workspace_id = $1 and assignee_agent_id = $2 and merged_into is null order by updated_at desc limit 20", [ws, profile.id]);
+  // The page shows live work and finished work apart: each gets its own newest 20, so recent finished tasks never push open ones off.
+  const tasks = await tx.query(
+    `select id, number, title, status, updated_at from (
+       select id, number, title, status, updated_at, row_number() over (partition by status in ('done', 'cancelled') order by updated_at desc) as n
+       from core.tasks where workspace_id = $1 and assignee_agent_id = $2 and merged_into is null
+     ) x where n <= 20 order by updated_at desc`,
+    [ws, profile.id],
+  );
   return {
     profile,
     handbook: a.handbook,

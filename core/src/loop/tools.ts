@@ -10,7 +10,7 @@ import { holds, PolicyRefused, releaseUnstarted, stampGeneration, TASK_USD, type
 import type { Store, Tx } from "../store/index.ts";
 import { agentReview, fleetStatus, PRIORITIES, type AttemptCtx } from "../work/index.ts";
 import { toolView } from "./context.ts";
-import { cap, fence, stripHidden } from "./fence.ts";
+import { cap, fence, head, stripHidden } from "./fence.ts";
 import type { Prompts } from "./prompts.ts";
 import type { Facts, ToolView } from "./render.ts";
 import type { SkillIndex } from "./skills.ts";
@@ -31,6 +31,9 @@ export const CHECK_AFTER_MS = 30 * 60_000;
 const ADVICE_MAX_CHARS = 6_000;
 const FANOUT_RESULT_MAX = 2_000;
 const LIST_MAX = 50;
+// `task_attachment` reads a file as text only when its type says it is text, a page of this many characters at a time.
+const TEXT_MIME = /^(text\/|application\/(json|xml|yaml|x-yaml|toml|x-ndjson)\b|[^;]*\+(json|xml)\b)/i;
+const ATTACHMENT_PAGE = 8_000;
 
 export type BilledCall = <T>(ref: AttemptRef, step: string, o: BilledOpts<T>) => Promise<T>;
 export type Status = "done" | "cancelled";
@@ -79,6 +82,8 @@ const Schemas = {
   task_list: z.object({ mine: z.boolean().optional(), due: z.boolean().optional() }),
   task_get: z.object({ task: Num }),
   task_search: z.object({ marker: z.string().min(1).max(300), closed: z.boolean().optional() }),
+  // `file`: an attachment's name or id from the list this tool returns without it. `from`: where the next page of the list (an index) or of the file's text (a character offset) starts, as the last page said.
+  task_attachment: z.object({ task: Num, file: z.string().min(1).max(300).optional(), from: z.number().int().min(0).optional() }),
   task_close: z.object({ task: Num.optional(), status: z.enum(["done", "cancelled"]), note: z.string().max(4_000).optional() }),
   // A UTC instant with an offset, to the minute or finer, as the facts line shows them (2026-11-28T05:00Z).
   remind_at: z.object({ at: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/).refine((s) => !Number.isNaN(Date.parse(s)), "not a real instant"), note: z.string().min(1).max(1_000) }),
@@ -111,6 +116,7 @@ const DESCRIPTIONS: Record<Name, { text: string; access: "read" | "write"; fence
   task_list: { access: "read", fenced: true, text: "Open tasks: `mine` for those assigned to you, `due` for your own reminders and checks still to come." },
   task_get: { access: "read", fenced: true, text: "A task by number: its title, status, body and latest comments." },
   task_search: { access: "read", fenced: true, text: "Open tasks carrying a marker (such as source:<conversation>), whoever filed them; `closed: true` includes done and cancelled ones." },
+  task_attachment: { access: "read", fenced: true, text: "A task's attached files by task number: without `file` the list (name, type, size); with a file's name or id its text, when the file is text. A long list or text comes in pages: pass the `from` the last page names." },
   task_close: { access: "write", fenced: false, text: "Close a task (by number) as done or cancelled, with an optional note. Without a task it closes this one when your run ends; in a standing chat, your reply ends the turn instead." },
   remind_at: { access: "write", fenced: false, text: "Set a reminder: at the given UTC instant you run again on this task, with the note as your input. The chat stays free meanwhile." },
   memory_note: { access: "write", fenced: false, text: "Remember one fact or lesson as a plain statement (at most 500 characters), with its source (a task id or an https link)." },
@@ -380,6 +386,50 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
         ).rows.map((r) => `#${Number(r.number)} [${String(r.status)}] ${String(r.title)}`),
       );
       return ok(z.array(z.string()).parse(rows).join("\n") || (p.closed ? "No task carries that marker." : "No open task carries that marker."));
+    }
+    case "task_attachment": {
+      const p = Schemas.task_attachment.parse(raw);
+      const from = p.from ?? 0;
+      const out = await read(async (tx) => {
+        const t = await taskByNumber(tx, ws, p.task);
+        if (!t) return null;
+        const { rows } = await tx.query("select id, name, mime, octet_length(bytes) as size from core.attachments where workspace_id = $1 and task_id = $2 order by name, id", [ws, t.id]);
+        const files = z.array(z.object({ id: z.string(), name: z.string(), mime: z.string(), size: z.coerce.number() })).parse(rows);
+        if (p.file === undefined) return { files };
+        const hits = files.filter((f) => f.id === p.file || f.name === p.file);
+        const one = hits[0];
+        if (hits.length !== 1 || !one) return { files, unclear: hits.length };
+        if (!TEXT_MIME.test(one.mime)) return { files, binary: true };
+        const bytes = await tx.query("select bytes from core.attachments where workspace_id = $1 and id = $2", [ws, one.id]);
+        const text = stripHidden(Buffer.from(z.instanceof(Uint8Array).parse(bytes.rows[0]?.bytes)).toString("utf8"));
+        // Only the page is journaled with the step; a NUL (a UTF-16 file read as UTF-8) is no text Postgres can keep.
+        if (text.includes("\u0000")) return { files, binary: true };
+        const start = from > 0 && /[\uDC00-\uDFFF]/.test(text.charAt(from)) && /[\uD800-\uDBFF]/.test(text.charAt(from - 1)) ? -1 : from;
+        const body = start < 0 ? "" : head(text.slice(start), ATTACHMENT_PAGE);
+        return { files, page: { start, body, more: start >= 0 && start + body.length < text.length } };
+      });
+      const r = z.object({ files: z.array(z.object({ id: z.string(), name: z.string(), mime: z.string(), size: z.number() })), unclear: z.number().optional(), binary: z.boolean().optional(), page: z.object({ start: z.number(), body: z.string(), more: z.boolean() }).optional() }).nullable().parse(out);
+      if (!r) return error("unknown_task", `no task #${p.task}`);
+      if (p.file === undefined) {
+        // Whole entries up to the reply budget (names are the uploader's and may be long), at least one.
+        const lines: string[] = [];
+        let size = 0;
+        for (const f of r.files.slice(from, from + LIST_MAX)) {
+          const line = `- ${f.name} (${f.mime}, ${f.size} bytes, id ${f.id})`;
+          if (lines.length && size + line.length > ATTACHMENT_PAGE) break;
+          lines.push(line);
+          size += line.length + 1;
+        }
+        const next = from + lines.length;
+        return ok(`${lines.join("\n") || "No attachments."}${next < r.files.length ? `\n…more: call again with from=${next}` : ""}`);
+      }
+      // The reply names no attachment: its name and type are the uploader's words, which only the fenced list carries.
+      if (r.unclear !== undefined) return error("unknown_file", r.unclear === 0 ? "the task has no attachment by that name or id; call without file for the list" : "several attachments carry that name; use an id from the list");
+      if (r.binary) return error("not_text", "that attachment is not text, so it cannot be read here");
+      const pg = r.page;
+      if (!pg) return error("not_text", "that attachment is not text, so it cannot be read here");
+      if (pg.start < 0) return error("bad_offset", "from falls inside a character: use the from the last page named");
+      return ok(`${pg.body}${pg.more ? `\n…more: call again with from=${pg.start + pg.body.length}` : ""}`);
     }
     case "task_close": {
       const p = Schemas.task_close.parse(raw);
