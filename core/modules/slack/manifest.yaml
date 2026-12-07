@@ -231,8 +231,18 @@ connections:
       read: []
       write:
         - create_app
+        - update_app
       destructive: []
     sends:
+      update_app:
+        none: brings the owner's own Slack app up to the shipped manifest; it messages no one
+        keep: [ok, app_id]
+        verify:
+          format: json
+          routes:
+            - POST /api/apps\.manifest\.update
+          only:
+            body: [app_id, manifest]
       create_app:
         none: creates the owner's own Slack app from the shipped manifest; it messages no one
         # The answer also carries the new app's secrets: only these fields are recorded.
@@ -251,7 +261,11 @@ subscribes:
     filter: { kind: [slack.action, reply.outcome, slack.pair] }
 # The Web API, and a press's own response_url (the edit of the pressed message).
 http:
-  hosts: [slack.com, hooks.slack.com]
+  hosts: [hooks.slack.com, slack.com]
+  read_posts:
+    # Reads an app's own manifest for the owner's update, so the settings they chose stay.
+    - host: slack.com
+      path: /api/apps.manifest.export
 sources:
   slack:
     connection: slack
@@ -269,6 +283,13 @@ sources:
         secret: slack_signing_secret
       challenge: slack-url-verification
 settings:
+  slack_agent_apps:
+    title: Agents with their own Slack app
+    doc: One entry per agent that has its own Slack app, { agent }; its app and bot tokens are on the Slack page.
+    type: array
+    entry: agent
+    editable: true
+    default: []
   slack_events:
     title: Slack events
     doc: "Live Slack events (messages, button presses, slash commands) arrive at the Events API request URL, https://<your public address>/slack/events, so they need a public address for this instance. Socket Mode, which needs no public address, is coming. Without either, Slack is still read by the history sync every 15 minutes."
@@ -304,6 +325,12 @@ setup_flows:
         secret: slack_client_id
       - id: pair
         kind: wait
+  - id: slack-app-update
+    label: Update the Slack app
+    steps:
+      - id: update_app
+        kind: action
+        op: setup:slack_config.update_app
   - id: slack-bot
     label: Aiden's Slack bot
     steps:
@@ -322,6 +349,24 @@ prompts:
     when:
       tools:
         - slack_live.slack_channel_context
+pages:
+  slack:
+    title: Slack
+    icon: chat
+    order: 30
+    connection: slack_config
+    tools:
+      - create_app
+      - update_app
+    settings:
+      - slack_agent_apps
+      - slack_post_channels
+    secret_maps:
+      - secret: slack_agent_apps
+        keys_from: slack_agent_apps[].agent
+        fields:
+          - { name: app_token, label: App token, kind: password, maxLength: 400 }
+          - { name: bot_token, label: Bot token, kind: password, maxLength: 400 }
 contributes:
   intake.sources?:
     - connection: slack
@@ -335,6 +380,19 @@ contributes:
       setting: slack_agent_apps
       secret_map: slack_agent_apps
 secrets:
+  slack_agent_apps:
+    header: authorization
+    prefix: "Bearer "
+    hosts:
+      - slack.com
+    shape:
+      fields:
+        - name: app_token
+          pattern: ^xapp-[A-Za-z0-9-]{20,300}$
+          maxLength: 400
+        - name: bot_token
+          pattern: ^xoxb-[A-Za-z0-9-]{20,300}$
+          maxLength: 400
   slack_config_token:
     header: authorization
     prefix: "Bearer "

@@ -1,7 +1,7 @@
 // src_telegram: the owner's own Telegram account, read through the adapter's `telegram_updates` feed (a token cursor: the last seq the kernel
 // committed, which the adapter also takes as the acknowledgement) and, for the first backfill, its `telegram_history` walk (the position travels in
 // the history cursor's page). Reads touch no read state. Session notices (a sign-out Telegram made) are raised first on every read.
-import { feedPage, parseFeed, RateLimited, raiseNotices, readOwn, readSetting, readTool, toolObject, USERS, z, type Cursor, type HostApi, type Item, type Page, type SourceDecl, type SourceImpl, type Table } from "@aidenhq/core-sdk";
+import { callNow, feedPage, parseFeed, RateLimited, raiseNotices, readOwn, readSetting, readTool, toolObject, USERS, z, type Cursor, type HostApi, type Item, type Page, type SourceDecl, type SourceImpl, type Table } from "@aidenhq/core-sdk";
 import { items, stores, Update, type Muted } from "./map.ts";
 
 const CONNECTION = "telegram_account";
@@ -75,7 +75,7 @@ async function mapAll(ctx: HostApi, raw: unknown[], o: { muted: Muted; at: strin
   });
 }
 
-export function telegram(now: () => Date = () => new Date()): SourceImpl {
+export function telegram(now: () => Date = callNow): SourceImpl {
   return {
     decl,
     async scopes() {

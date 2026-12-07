@@ -25,6 +25,8 @@ import { defaultServiceUrl, serviceFns } from "./services.ts";
 import { pairing, pairingFns, type Pairing } from "./pairing.ts";
 import { signins, type Signin } from "./signin.ts";
 import { shareFns, type MarketplaceHeads, type RepoTrees } from "./share.ts";
+import { secretMaps, type SecretMaps } from "./secret-maps.ts";
+export { secretMaps, type SecretMaps };
 import { reportModuleStatus, reportStatus } from "./status.ts";
 import { createToolHost } from "./tools.ts";
 import { HostRefused, opNamespaces, startWorkers, type CallBy, type HostFn, type LiveCall, type Workers } from "./workers.ts";
@@ -43,7 +45,7 @@ export { mountSetup } from "./setup.ts";
 export { ceilingOf, seedGrants, WEB_SEARCH, writeHome, type DeclOpts, type Seed, type Subject } from "./declarations.ts";
 export { publishModule, treeDigest, type LoadedModule, type ModuleDirs, type PublishOpts, type Registry, type SettingsView } from "./registry.ts";
 export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
-export { KERNEL_DIGEST, loadModules, seedKernelModule, type PinnedDir } from "./registry.ts";
+export { KERNEL_DIGEST, loadModules, notReadOnly, seedKernelModule, type PinnedDir } from "./registry.ts";
 export { browse, fetchListed, fetchLocal, fetchThirdParty, libraryListings, listedAt, marketplacesOf, pinnedRoots, resolveRef, savedMarketplaces, SHA, sourceOf, THIRD_PARTY_HOSTS, type FetchOpts, type Instance, type Listing, type Marketplace, type Run, type Where } from "./fetch.ts";
 export { bwrapSandbox, detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 export { coincide, describeCron, isRefusal as isScheduleRefusal, parseSchedule } from "./schedule.ts";
@@ -112,6 +114,8 @@ export type ModuleHost = {
   // A setting changed: sessions to the old address end and every tool list is asked for again.
   settingsChanged(): Promise<void>;
   credentials: CredentialStore;
+  // The modules' JSON-map secrets: which keys are set (never a value) and the owner's write of one entry.
+  secretMaps: SecretMaps;
   signin: Signin;
   // The owner's own connections (an MCP server or an HTTP API), served as one kernel-owned module.
   added: Added;
@@ -666,6 +670,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       await reconcileBindings();
     },
     credentials: creds,
+    secretMaps: secretMaps(o.vault),
     signin,
     added,
     async saveSecret(module, name, value) {
