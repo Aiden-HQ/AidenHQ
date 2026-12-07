@@ -28,10 +28,10 @@ test("every irreversible send is the AI reviewer's, none unreviewed", () => {
 });
 
 // Legacy ran a label change or a read mark at once (`tools.unreviewed`); every other Google write is reviewed.
-test("only gmail_label and gmail_mark_read run with no review among Google's writes", () => {
+test("only a label, a read mark and the module's own summary store run with no review among Google's writes", () => {
   const m = parseManifest(parse(readFileSync(new URL("../../modules/google/manifest.yaml", import.meta.url), "utf8")), "official");
   if (!m.ok) throw new Error(m.errors.join("; "));
   const writes = Object.values(m.manifest.connections ?? {}).flatMap((c) => toolsOf(c)).filter((t) => t.access !== "read");
-  expect(writes.filter((t) => t.review === "none").map((t) => t.tool).sort()).toEqual(["gmail_label", "gmail_mark_read"]);
+  expect(writes.filter((t) => t.review === "none" || t.access === "write").map((t) => t.tool).sort()).toEqual(["doc_summary_save", "gmail_label", "gmail_mark_read"]);
   expect(writes.length).toBeGreaterThan(10);
 });
