@@ -5,6 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { AgentId, TaskId } from "../src/kinds/index.ts";
 import { close, createTask, recur, type AttemptCtx } from "../src/work/index.ts";
+import { channelChat } from "../test/chat-fixture.ts";
 import type { World } from "../test/fixture.ts";
 
 export const STATES = ["fresh", "empty", "full"] as const;
@@ -19,7 +20,7 @@ export async function seedBoard(w: World, state: State, post: Post, stop: AbortS
   const aiden = await agent("chief-of-staff");
   // Aiden's standing chat, as setup gives the front agent one: Ask Aiden's composer needs it in every state.
   const chat = await w.task(aiden, { title: "Chat with Aiden" });
-  await w.q("update core.agents set chat_task = $2 where id = $1", [aiden, chat]);
+  await channelChat(w.q, aiden, chat);
   if (state === "fresh") return;
   const researcher = await agent("assistant");
   const intake = await agent("inbox-agent");
@@ -72,6 +73,16 @@ export async function seedBoard(w: World, state: State, post: Post, stop: AbortS
   await w.tx((x) => createTask(x, { title: "Gather customer quotes", assignee: { agent: researcher }, parent, by: w.owner, authority: "owner" }));
   // An ask that waits on the owner.
   await w.task(researcher, { title: "Shortlist a vendor for the launch" });
+
+  // Chats beside Aiden's standing one: an active one, one settled, and a side chat about the stalled export.
+  w.bodies.set(aiden, async () => ({ reply: "Noted. I'll look into it and tell you what I find." }));
+  const offsite = z.object({ task: TaskId }).parse(await post("/api/chats", { agent: "chief-of-staff", text: "Where should the offsite be this spring?" }));
+  const budget = z.object({ task: TaskId }).parse(await post("/api/chats", { agent: "chief-of-staff", text: "Summarise last quarter's budget" }));
+  const stalled = z.object({ id: TaskId }).parse((await w.q("select id from core.tasks where workspace_id = $1 and title = 'Fix the invoice export timeout'", [w.ws]))[0]);
+  await post(`/api/tasks/${stalled.id}/aside`, { text: "Why is the export slow?" });
+  await w.settled(budget.task);
+  await w.settled(offsite.task);
+  await post(`/api/chats/${budget.task}/settle`, { settled: true });
 
   // No approval card: a reviewed write is planned with the vendor credential, which the dev loop never holds.
   // Schedules.
