@@ -49,8 +49,9 @@ const changesSchema = {
   },
 };
 
-// Compared with case and runs of white space ignored, so a quote survives the model's re-spacing but never its rewording.
-const plain = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
+// Compared with runs of white space ignored, so a quote survives the model's re-spacing but never its rewording or recasing
+// (what is saved is the agent's copy, so it must be theirs letter for letter).
+const plain = (s: string) => s.replace(/\s+/g, " ").trim();
 // The owner's own prose in a message: without hidden comments, fenced data, code blocks and quoted lines.
 const prose = (text: string) =>
   text
@@ -149,7 +150,8 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
     const ws = ref.ws;
     const d = DecisionIn.safeParse(args);
     if (!d.success) return refuse("bad_args", "pass { decision, replaces? }: decision is one line");
-    const words = d.data.decision.replace(/\s+\(\d{4}-\d{2}-\d{2}[^)]*\)\s*$/, "");
+    // Only the core's own date suffix (as `normalise` reads it) is dropped: a date that is part of what they said stays.
+    const words = d.data.decision.replace(/\s+\(\s*\d{4}-\d{1,2}-\d{1,2}\s*(,\s*[A-Za-z][A-Za-z0-9]*-\d+\s*)?\)\s*$/, "");
     if (!(await ownerSaid(tx, ref, words)))
       return refuse("not_owner_words", `\`decision\` must be the owner's own words, copied exactly from their own message this run answers (a phrase of ${OWNER_WORDS_MIN}+ characters, or their whole short message); record a decision only when the owner states it`);
     const ctx = ctxOf(ws, ports, now());

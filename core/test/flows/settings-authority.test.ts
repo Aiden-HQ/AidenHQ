@@ -379,16 +379,17 @@ test("record_decision merges one line of the owner's own words, dated", async ()
   const { x } = await open();
   const aiden = await agentWith(x);
   const day = new Date().toISOString().slice(0, 10);
-  const said = "From now on: prefer async updates. Also prefer calls for incidents.";
+  const said = "From now on: prefer async updates. Also Prefer calls for incidents.";
   const add = async (args: Record<string, unknown>) => (await callOn(x, aiden, "record_decision", args, said)).results[0];
   expect(await add({ decision: "prefer async updates" })).toMatchObject({ kind: "ok" });
   const first = `- prefer async updates (${day})`;
   expect(await x.value("owner_profile")).toBe(`## Owner decisions\n\n${first}\n`);
-  // The same words again (a date the agent added is the core's to add) are a duplicate.
-  expect(await add({ decision: "Prefer async updates (2026-12-01)" })).toMatchObject({ kind: "refused", code: "duplicate" });
-  expect(await add({ decision: "prefer   calls for incidents", replaces: first })).toMatchObject({ kind: "ok" });
+  // The same words again (a date the agent added is the core's to add) are a duplicate; recased words are not theirs.
+  expect(await add({ decision: "prefer async updates (2026-12-01)" })).toMatchObject({ kind: "refused", code: "duplicate" });
+  expect(await add({ decision: "Prefer Async Updates" })).toMatchObject({ kind: "refused", code: "not_owner_words" });
+  expect(await add({ decision: "Prefer   calls for incidents", replaces: first })).toMatchObject({ kind: "ok" });
   expect(await add({ decision: "One\n## Heading" })).toMatchObject({ kind: "refused", code: "bad_args" });
-  expect(await x.value("owner_profile")).toBe(`## Owner decisions\n\n- prefer   calls for incidents (${day})\n`);
+  expect(await x.value("owner_profile")).toBe(`## Owner decisions\n\n- Prefer   calls for incidents (${day})\n`);
   // Another tool on the profile is refused, naming its writer tool.
   const other = await call(x, aiden, "change_settings", { changes: [set("owner_profile", "x", 2)] });
   await x.settled(other.task);
@@ -410,7 +411,7 @@ test("record_decision records only the owner's own words from the run's input", 
   expect(await x.value("owner_profile")).toBe("");
   // Their own message carrying it, or a whole short one: recorded.
   expect(await decide$("backups stay off by default", "Decision: backups stay off by default.")).toMatchObject({ kind: "ok" });
-  expect(await decide$("Use UTC.", "use utc.")).toMatchObject({ kind: "ok" });
+  expect(await decide$("Use UTC.", "Use  UTC.")).toMatchObject({ kind: "ok" });
   expect(await x.value("owner_profile")).toContain("Use UTC.");
 });
 
