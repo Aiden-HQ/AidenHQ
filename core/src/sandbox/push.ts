@@ -11,7 +11,7 @@ import type { Executor, ToolCall } from "../writes/index.ts";
 import type { LauncherClient } from "./client.ts";
 import { repoScope, type CodeHost, type OpenPull } from "./codehost.ts";
 import type { GitCache } from "./git.ts";
-import { applyLibrary, filesOf, LIBRARY, LibraryArgs } from "./library.ts";
+import { applyLibrary, filesOf, LIBRARY, LibraryArgs, refused } from "./library.ts";
 import { proposeModule, ProposePrepared } from "./propose.ts";
 import { publishParts, type Branch, type Part, type Ship } from "./publish.ts";
 import { CODE, CodeResult } from "./session.ts";
@@ -233,7 +233,9 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
       const repo = d.scope.instanceRepo();
       if (!repo || !(await d.codeHost.reach(repo))) return refuse("no_instance_repo", "this install has no instance repository the kernel can reach");
       const { head } = await git.fetch(repo);
-      const built = applyLibrary(filesOf(await git.tree(repo, head, `modules/${LIBRARY}`, 2_000_000)), { key: String(who.key), module: typeof who.module === "string" ? who.module : null }, args.data);
+      const had = filesOf(await git.tree(repo, head, `modules/${LIBRARY}`, 2_000_000));
+      if (refused(had)) return had;
+      const built = applyLibrary(had, { key: String(who.key), module: typeof who.module === "string" ? who.module : null }, args.data);
       if ("kind" in built) return built;
       return await propose.prepare(c.ws, { name: LIBRARY, base: head, files: built.files, plan: built.plan });
     } catch (e) {

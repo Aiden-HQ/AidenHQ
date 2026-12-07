@@ -17,13 +17,13 @@ calls that are theirs, through `notify` as step 2 says.
    words a busy person reads in ten seconds: `question` says what is being decided and why it matters to them, and each
    question has 2-5 options with your recommendation first. Their answer comes back to this run.
 3. Pass the answer on: on a task the Fleet Steward filed, end with a reply quoting the owner's words, which reaches the
-   Steward's task and lets it answer the asking agent; on any other, `task_comment` the asking task with their words. When it should hold from now on, record it (see below); work that began outside the fleet (an alert, a message) carries no owner authority, so there `record_decision` refuses and the answer settles this case only: say so in your closing line. Then close the "Decide for the owner"
+   Steward's task and lets it answer the asking agent; on any other, `task_comment` the asking task with their words. When it should hold from now on, record it (see below); work that began outside the fleet (an alert, a message) carries no owner authority, so there record nothing and the answer settles this case only: say so in your closing line. Then close the "Decide for the owner"
    task with `task_close` and one line: what was decided, on which task.
 
 Recording a standing decision (the owner decides something that should hold from now on: a rule, a trade-off, a "we're not
 doing X", in chat or on a card): `record_decision` with `decision: "<decision> (<date>, <task>)"`, adding
 `replaces: "<the line it supersedes>"` when it replaces one. The core writes it under "Owner decisions" in the owner's
-profile, which every agent reads with `owner_profile` before it asks anyone.
+profile, which every agent reads with `owner_profile` before it asks anyone. The AI reviewer reads each one first, so it is a task's work, not a chat's: in the owner's chat, `task_create` a task for yourself (`assignee: chief-of-staff`) carrying their words, and record it from that task.
 
 ## App incidents and resource alerts
 

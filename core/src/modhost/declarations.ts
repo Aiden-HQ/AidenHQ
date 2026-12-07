@@ -119,7 +119,7 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
   await recheckPointEntries(tx, ws, m);
   const skills = skillsOf(all, m);
   // Skills other modules add to an agent by key (a local `library` module's `agent_skills`), alongside the agent's own module's list.
-  const adders = [...[...all.values()].filter((x) => x.name !== m.name), m];
+  const adders = [...[...admitted.values()].filter((x) => x.name !== m.name), m];
   const extraOf = (key: string): string[] => [...new Set(adders.flatMap((x) => x.manifest.agent_skills?.[key] ?? []))].filter((id) => skills.has(id));
 
   // (2) Agents. Handbook: the module's agents/<key>/AGENTS.md, then the instance's rules for the agent.
@@ -150,9 +150,9 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
   }
   // The agents of the other loaded modules take (or lose) what this revision adds to them: their own list, then the additions.
   for (const r of (await tx.query("select key, module, skills from core.agents where workspace_id = $1 and module is not null and module <> $2 and template is null", [ws, m.name])).rows) {
-    const base = all.get(String(r.module))?.manifest.agents?.[String(r.key)]?.skills;
-    if (!base) continue;
-    const next = [...new Set([...base, ...extraOf(String(r.key))])];
+    const declared = all.get(String(r.module))?.manifest.agents?.[String(r.key)];
+    if (!declared) continue;
+    const next = [...new Set([...(declared.skills ?? []), ...extraOf(String(r.key))])];
     if (JSON.stringify(next) !== JSON.stringify(r.skills)) await tx.query("update core.agents set skills = $3 where workspace_id = $1 and key = $2", [ws, String(r.key), next]);
   }
   // An agent this revision no longer declares stops; it keeps its key, so no other module takes its history.

@@ -452,6 +452,10 @@ test("a library change lands the local library module's files in one commit, on 
   expect(await git(r.dir, "--git-dir", inst, "rev-parse", `${landed}^`)).toBe(base);
   expect((await git(r.dir, "--git-dir", inst, "diff", "--name-only", base, landed)).split("\n").sort()).toEqual(["modules/library/PLAN.md", "modules/library/manifest.yaml", "modules/library/skills/owner-taste/SKILL.md"]);
   expect(await git(r.dir, "--git-dir", inst, "show", `${landed}:modules/library/manifest.yaml`)).toContain("library.owner-taste");
+  // The next change builds on the module as it landed, its generated PLAN.md left out of the input.
+  await p.push({ name: "again", tool: "library_change", args: { changes: [{ kind: "skills", remove: ["library.owner-taste"] }], why: "taste moved to the reviewer" } });
+  expect(code(p.got.get("again"))).toBe("ok");
+  expect(await git(r.dir, "--git-dir", inst, "show", `${await main()}:modules/library/manifest.yaml`)).not.toContain("agent_skills");
 }, 60_000);
 
 test("a module proposal writes only its module path at its base", async () => {

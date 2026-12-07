@@ -7,6 +7,8 @@ import { refuse, type Refusal, type TreeEntry } from "../kinds/index.ts";
 
 const SkillId = z.string().regex(/^[a-z0-9][a-z0-9_-]*\.[a-z0-9][a-z0-9-]*$/);
 export const LIBRARY = "library";
+/** Whether a snapshot came back as a refusal. */
+export const refused = (v: unknown): v is Refusal => z.object({ kind: z.literal("refused") }).safeParse(v).success;
 const SKILL_MAX = 20_000;
 const Change = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("skill"), name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,60}$/), text: z.string().min(1).max(SKILL_MAX) }),
@@ -18,10 +20,15 @@ const Frontmatter = z.looseObject({ name: z.string().optional(), description: z.
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** The module's regular files as text, by path inside it; undefined when it has none yet. */
-export function filesOf(entries: TreeEntry[] | undefined): Record<string, string> | undefined {
+export function filesOf(entries: TreeEntry[] | undefined): Record<string, string> | Refusal | undefined {
   if (!entries) return undefined;
   const out: Record<string, string> = {};
-  for (const e of entries) if (e.bytes) out[e.path] = e.bytes.toString("utf8");
+  for (const e of entries) {
+    // The proposal replaces the whole folder: a file left out here would be deleted, so a partial snapshot is refused.
+    if (!e.bytes) return refuse("library_unreadable", `modules/${LIBRARY}/${e.path} could not be read whole (not a regular file, or the folder is too large): fix it in the instance repository first`);
+    // The plan is generated into PLAN.md from each proposal's own text.
+    if (e.path !== "PLAN.md") out[e.path] = e.bytes.toString("utf8");
+  }
   return out;
 }
 
@@ -62,14 +69,12 @@ export function applyLibrary(existing: Record<string, string> | undefined, calle
       const full = `${caller.key}-${ch.key}`;
       const had = routines[full];
       if ((ch.delete === true) === (ch.routine !== undefined)) return refuse("bad_routine", "routine_def: a routine, or delete: true");
+      // A routine key another agent holds is that agent's, to update or to delete (hyphens make joined keys ambiguous).
+      if (had !== undefined && !(isMap(had) && had.agent === caller.key)) return refuse("bad_routine", `routine ${full} belongs to ${String(isMap(had) ? had.agent : "another agent")}`);
       if (ch.delete) {
         if (had === undefined) return refuse("bad_routine", `there is no routine ${full}`);
         delete routines[full];
-      } else {
-        // Its agent is the caller, whatever the definition says; a routine key another agent holds is that agent's.
-        if (isMap(had) && had.agent !== caller.key) return refuse("bad_routine", `routine ${full} belongs to ${String(isMap(had) ? had.agent : "another agent")}`);
-        routines[full] = { ...ch.routine, agent: caller.key };
-      }
+      } else routines[full] = { ...ch.routine, agent: caller.key };
       lines.push(`routine ${full}`);
     }
   }

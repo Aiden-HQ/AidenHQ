@@ -157,7 +157,7 @@ export async function runKernel(env: Env): Promise<void> {
   const dataDir = env.AIDENHQ_DATA_DIR ?? join(tmpdir(), "aidenhq-data");
   const computers = computersOpts(env, { vault, models, dataDir, agentsOrgs: () => (env.AIDENHQ_AGENTS_ORGS ?? "").split(",").map((o) => o.trim()).filter(Boolean) });
   // Fetched third-party modules land in `<data>/modules` (its git cache beside it): the Library lists and installs from it and the module host loads each pin from it.
-  const library = { root: join(dataDir, "modules"), fetch: { cacheDir: join(dataDir, "modules-cache") } };
+  const library = { root: join(dataDir, "modules"), fetch: { cacheDir: join(dataDir, "modules-cache") }, ...(env.AIDENHQ_INSTANCE_REPO ? { instance: { url: `https://github.com/${env.AIDENHQ_INSTANCE_REPO}` } } : {}) };
   const core = await startCore(cfg, {
     ...(computers ? { sandbox: computers } : {}),
     ...(updater ? { updater } : {}),
