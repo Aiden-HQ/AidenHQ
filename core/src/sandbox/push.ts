@@ -13,6 +13,7 @@ import { repoScope, type CodeHost, type OpenPull } from "./codehost.ts";
 import type { GitCache } from "./git.ts";
 import { applyLibrary, filesOf, LIBRARY, LibraryArgs, refused } from "./library.ts";
 import { proposeModule, ProposePrepared } from "./propose.ts";
+import { publishApp, PublishArgs, type OwnerTickets, type PublishDeps } from "./publish-app.ts";
 import { publishParts, type Branch, type Part, type Ship } from "./publish.ts";
 import { CODE, CodeResult } from "./session.ts";
 
@@ -38,7 +39,8 @@ export type PushScope = {
   holderTools(): string[];
 };
 // `pin`: puts the instance's local module at a landed commit (its pinned source), answering the problem when it can't.
-export type PushDeps = { store: Store; git: GitCache; codeHost: CodeHost; launcher: LauncherClient; facts: PublishFacts; scope: PushScope; pin?: (name: string, sha: string) => Promise<string | undefined> };
+// `app`: what an app's code from the owner's Claude (`code.publish_app`) needs besides the code host: the pull request side and the app starter.
+export type PushDeps = { store: Store; git: GitCache; codeHost: CodeHost; launcher: LauncherClient; facts: PublishFacts; scope: PushScope; pin?: (name: string, sha: string) => Promise<string | undefined>; app?: Pick<PublishDeps, "pulls" | "starter"> & { tickets: OwnerTickets } };
 const isProposal = (tool: string) => tool === "propose_module" || tool === "library_change";
 
 const MAX_DEPTH = 25;
@@ -200,6 +202,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
   };
 
   const propose = proposeModule({ store, git, codeHost: d.codeHost, instanceRepo: d.scope.instanceRepo });
+  const publish = d.app ? publishApp({ git, codeHost: d.codeHost, ...d.app, agentsOrgs: d.scope.agentsOrgs, productRepo: d.scope.productRepo, instanceRepo: d.scope.instanceRepo }) : undefined;
 
   // The stored request as authorized, by its id or its effect key: undefined when it is gone or no longer hashes to its
   // digest (a changed row is never sent and proves nothing).
@@ -251,6 +254,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     // A module proposal is the owner's (its owner tool, no task) or an agent's; an agent's task must be trusted.
     if (c.tool === "propose_module") return (ref && (await agentProposalRefusal(c.ws, ref.task))) ?? propose.prepare(c.ws, c.args);
     if (c.tool === "library_change") return libraryChange(ref, c);
+    if (c.tool === "publish_app") return publish ? publish.prepare(ref, c.args) : refuse("not_wired", "app code can't be published on this install (no GitHub code host)");
     if (!ref) return refuse("not_allowed", "a push is an agent's, from its own session");
     if (c.tool !== "push" && c.tool !== "push_reviewed") return refuse("unknown_tool", `no code tool ${c.tool}`);
     const args = PushArgs.safeParse(c.args);
@@ -312,6 +316,11 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
 
   const executor: Executor = {
     async execute(w) {
+      if (w.tool === "publish_app") {
+        const r = await stored(w.ws, { writeId: w.writeId }).catch(() => undefined);
+        const a = r && r.tool === w.tool && !r.task_id ? PublishArgs.safeParse(r.args) : undefined;
+        return a?.success && publish ? publish.execute(a.data) : { outcome: "failed", error: "the stored request no longer matches what was authorized" };
+      }
       if (isProposal(w.tool)) {
         const r = await stored(w.ws, { writeId: w.writeId }).catch(() => undefined);
         const p = r && r.tool === w.tool ? ProposePrepared.safeParse(r.args) : undefined;
@@ -383,6 +392,10 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     async status(w) {
       const row = await stored(w.ws, { effectKey: w.effectKey });
       if (!row) return "unknown";
+      if (row.tool === "publish_app") {
+        const q = PublishArgs.safeParse(row.args);
+        return q.success && publish ? publish.status(q.data) : "unknown";
+      }
       if (isProposal(row.tool)) {
         const q = ProposePrepared.safeParse(row.args);
         return q.success && (await propose.landed(q.data).catch(() => false)) ? { state: "delivered", result: { repo: q.data.repo, branch: q.data.branch, commit: q.data.expected } } : "unknown";

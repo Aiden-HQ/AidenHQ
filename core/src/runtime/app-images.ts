@@ -20,6 +20,8 @@ export type AppImages = {
   image(app: AppSource, sha?: string, o?: { waitMs?: number; retry?: boolean }): Promise<AppImage | Building>;
   // The full commit `image` would build, checked the same way, building nothing.
   commit(app: AppSource, sha?: string): Promise<string>;
+  // Whether the commit's message carries a `No-Auto-Rollback:` trailer (a security fix): the post-deploy watch only raises it.
+  noAutoRollback?(app: AppSource, sha: string): Promise<boolean>;
   // The build of `sha` as it stands, without starting one.
   state(app: AppSource, sha: string): Promise<BuildState>;
   // Removes the app's built images but `keep` (Docker keeps one a container still uses).
@@ -152,6 +154,13 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
       }
     },
     commit: async (raw, sha) => commitOf(sourceOf(raw), sha),
+    async noAutoRollback(raw, sha) {
+      const app = sourceOf(raw);
+      if (!/^[0-9a-f]{40}$/.test(sha)) return false;
+      const message = await d.git.message(app.repo, sha);
+      // A message that can't be read keeps the watch off (a security fix's opt-out must never be missed).
+      return message === undefined || /^No-Auto-Rollback:/im.test(message);
+    },
     async state(raw, sha) {
       const app = sourceOf(raw);
       if (!/^[0-9a-f]{40}$/.test(sha)) throw new HostRefused("sha is a full commit sha");

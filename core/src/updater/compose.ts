@@ -206,6 +206,8 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
     kernel: {
       image: m.images.aidenhq,
       command: ["kernel"],
+      // An init reaps what the kernel's watchdog restarts leave behind (a killed kernel's workers are reparented to PID 1).
+      init: true,
       restart: "unless-stopped",
       stop_grace_period: "30s",
       user: `${UID}:${UID}`,

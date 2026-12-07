@@ -1,6 +1,6 @@
 import { lookup as dnsLookup } from "node:dns/promises";
 import { z } from "zod";
-import { AppSpec, JOB_INPUT_MAX, type AppPort } from "../../launcher/protocol.ts";
+import { AppSpec, type AppStats, JOB_INPUT_MAX, type AppPort } from "../../launcher/protocol.ts";
 import type { JobPort } from "../sandbox/index.ts";
 import { agentSigner, IDENTITY_HEADER, READ_ONLY_MEMBER } from "./app-identity.ts";
 import { plainPath, publicUrl, type Lookup } from "./app-render.ts";
@@ -38,7 +38,8 @@ export type AppsHost = {
   // Every app's address, from one route table (a list asks once, not per app).
   appUrls?: () => Promise<Map<string, string>>;
   // Files a write as a module's own agent, outside any call (the deploy that waited on its build, once it is built).
-  moduleWrite?: (w: { module: string; agent: string; connection: string; tool: string; args: Record<string, unknown>; key: string }) => Promise<unknown>;
+  // `resumed`: a call the autonomy already let through (a deploy whose build outlasted its call), never held a second time.
+  moduleWrite?: (w: { module: string; agent: string; connection: string; tool: string; args: Record<string, unknown>; key: string; resumed: boolean }) => Promise<unknown>;
   /** Whether a module write under this key was ever recorded. */
   filed?: (module: string, key: string) => Promise<boolean>;
   // Pull request previews (app-previews.ts): the instance's agents orgs (an app's repository there gets previews) and a setting's value.
@@ -71,8 +72,22 @@ export const Decl = z.object({
   sources: z.array(z.string()).optional(),
   calls: z.record(z.string(), z.array(z.string())).optional(),
   limits: z.object({ memory: z.string(), cpus: z.number(), pids: z.number() }).optional(),
+  caps: z.array(z.string()).optional(),
+  isolation: z.enum(["trusted", "untrusted"]).optional(),
+  auto_deploy: z.boolean().optional(),
 });
 export type Decl = z.infer<typeof Decl>;
+/**
+ * How the launcher confines an app: its declared capabilities and isolation, from an official or local module. A third-party
+ * module's app is the sandboxed tier: it always runs untrusted, and declaring a capability refuses it.
+ */
+export function confinement(decl: Decl, tier: string | undefined): { caps?: string[]; untrusted?: true } {
+  if (tier === "third-party") {
+    if (decl.caps?.length) throw new HostRefused("a third-party module's app adds no capability: remove caps from its declaration");
+    return { untrusted: true };
+  }
+  return { ...(decl.caps?.length ? { caps: decl.caps } : {}), ...(decl.isolation === "untrusted" ? { untrusted: true as const } : {}) };
+}
 const DEFAULT_LIMITS = { memoryMb: 512, cpus: 1, pids: 256 };
 export const DEFAULT_GRACE_S = 60;
 // How long the health tick waits for one app's launcher status before it reads that app as unknown.
@@ -105,6 +120,13 @@ export function healthOf(d: Decl): { port: number; health: string } {
   if (d.port === undefined) throw new HostRefused("the app declares neither health.url nor port: say where it listens");
   return { port: d.port, health: "/" };
 }
+
+// One stalled launcher request never holds the health look (nor the tick's other work) past its own bound.
+const withTimeout = <T>(p: Promise<T>, who: string) => Promise.race([p, new Promise<never>((_, reject) => void setTimeout(() => reject(new Error(`${who} did not answer in ${HEALTH_LOOK_MS / 1000} s`)), HEALTH_LOOK_MS).unref())]);
+
+const deployBranches = (host: ModuleHost, list: () => Promise<{ repo: string; branch: string }[]>) => host.registerHostFn("codehost.deploy_branches", z.strictObject({}), list, (m) => m.tier !== "third-party");
+/** An install that runs no apps deploys none: the code hosts watch no branch for them. */
+export const bindNoAppHostFns = (host: ModuleHost): void => deployBranches(host, async () => []);
 
 export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
   bindLegacyGate(host, d);
@@ -166,7 +188,15 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
       };
     });
   });
-  add("apps.status", App, async (call, a) => (await live(call, a.name), d.port.status(a.name)));
+  // `stats`: with the app's CPU and memory (one `docker stats` read: app_status asks, a deploy's health wait never does).
+  add("apps.status", z.strictObject({ name: NAME, stats: z.boolean().optional() }), async (call, a) => {
+    await live(call, a.name);
+    const s = await d.port.status(a.name);
+    if (!a.stats || !s || !d.port.stats) return s;
+    const none: Record<string, AppStats> = {};
+    const used = (await d.port.stats().catch((err: unknown) => (console.error(`apps: reading ${a.name}'s CPU and memory failed`, err), none)))[a.name];
+    return used ? { ...s, stats: used } : s;
+  });
   // The periodic health tick's read: every enabled app's launcher status, for no agent (the module's own tick). A launcher that
   // cannot answer (Docker down, the socket gone) is the platform's fault, not the app's: it comes back as `fault`, never as an unhealthy app.
   add("apps.health", z.strictObject({}), async () => {
@@ -175,18 +205,22 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
        where a.workspace_id = $1 and a.enabled order by a.name`,
       [d.ws],
     );
-    return Promise.all(
+    // Every app's CPU and memory in one read, beside the status reads; a launcher that can't say them leaves them out (they
+    // decide no outage).
+    const stats = withTimeout(d.port.stats?.() ?? Promise.resolve({}), "the launcher's stats").catch((err: unknown) => (console.error("apps: reading the apps' CPU and memory failed", err), {}));
+    const looks = await Promise.all(
       rows.map(async (r) => {
         const decl = Decl.safeParse(r.decl);
-        const probe = { name: String(r.name), grace_sec: (decl.success ? decl.data.health?.grace_sec : undefined) ?? DEFAULT_GRACE_S, liveness: !(decl.success && decl.data.health?.url) };
+        const probe = { name: String(r.name), grace_sec: (decl.success ? decl.data.health?.grace_sec : undefined) ?? DEFAULT_GRACE_S, liveness: !(decl.success && decl.data.health?.url), stateful: decl.success && decl.data.stateful === true };
         try {
-          // One app's stalled launcher request never holds the others' looks (nor the tick's other work) past its own bound.
-          return { ...probe, status: await Promise.race([d.port.status(probe.name), new Promise<never>((_, reject) => void setTimeout(() => reject(new Error(`the launcher did not answer in ${HEALTH_LOOK_MS / 1000} s`)), HEALTH_LOOK_MS).unref())]) };
+          return { ...probe, status: await withTimeout(d.port.status(probe.name), "the launcher") };
         } catch (err) {
           return { ...probe, fault: (err instanceof Error ? err.message : String(err)).slice(0, 300) };
         }
       }),
     );
+    const used: Record<string, AppStats> = await stats;
+    return looks.map((l) => (used[l.name] ? { ...l, stats: used[l.name] } : l));
   });
   add("apps.logs", App, async (call, a) => (await live(call, a.name), { log: await d.port.logs(a.name) }));
   // The app's image built from its repository at `sha` (default: its branch's head). A build still running after `wait_s`
@@ -206,40 +240,76 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     const decl = await live(call, a.name);
     return { sha: await images().commit(await sourceOf(a.name, decl), a.sha) };
   });
-  // A deploy that waited on its build (the module's `pending_deploys` ask `req`): once the build has ended, the kernel files
-  // `app_deploy { waited }` as the module's own agent, in the background (never inside a module call, which a deploy's health
-  // wait would hold). One watch per hand-off (`attempt`); asking again re-arms it after a kernel restart, and its write key
-  // makes each hand-off file once.
+  // Whether the commit opts out of the post-deploy watch's rollback (a `No-Auto-Rollback:` trailer in its message).
+  add("apps.no_auto_rollback", z.strictObject({ name: NAME, sha: z.string().regex(/^[0-9a-f]{40}$/) }), async (call, a) => {
+    const decl = await live(call, a.name);
+    const check = images().noAutoRollback;
+    return { no_auto_rollback: check ? await check(await sourceOf(a.name, decl), a.sha) : false };
+  });
+  // The apps the platform's own reconcile pass deploys (for no agent), as legacy's reconcileTick: every enabled app with a
+  // repository to build from, not a third-party module's, with its repository (lowercase, as the change feed names it) and
+  // branch. `auto`: it deploys when its branch moves (`auto_deploy`, default unless stateful); `first`: it gets its first
+  // deploy once declared (every stateless app).
+  const autoDeploying = async () => {
+    const { rows } = await d.store.pool.query(
+      `select a.name, a.decl from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled and m.tier <> 'third-party'
+       where a.workspace_id = $1 and a.enabled order by a.name`,
+      [d.ws],
+    );
+    return rows.flatMap((r) => {
+      const decl = Decl.safeParse(r.decl);
+      const repo = decl.success ? (decl.data.own_repo ?? decl.data.repo) : undefined;
+      if (!decl.success || !repo) return [];
+      const auto = decl.data.auto_deploy ?? decl.data.stateful !== true;
+      const first = decl.data.stateful !== true;
+      return auto || first ? [{ app: String(r.name), repo: repo.toLowerCase(), branch: decl.data.branch ?? "main", auto, first }] : [];
+    });
+  };
+  add("apps.auto_deploying", z.strictObject({}), autoDeploying);
+  // The branches a code host announces moves of for the apps' auto-deploy (its `push` events), whatever repositories it
+  // watches otherwise: each auto-deploying app's repository and branch.
+  // The local code host announces its own merges: only the other repositories' branches are named.
+  deployBranches(host, async () => [...new Map((await autoDeploying()).filter((a) => a.auto && !a.repo.startsWith("local/")).map((a) => [`${a.repo}@${a.branch}`, { repo: a.repo, branch: a.branch }])).values()]);
+  // Files one of the module's own `apps` calls in the background, as its `calls.as` agent, once per key: a subscriber pass
+  // never waits on a deploy's build and health checks. Filed before and not in flight now: that filing ended, or a restart
+  // cut it off mid-send (never sent again).
   const watching = new Set<string>();
-  add("apps.deploy_when_built", z.strictObject({ name: NAME, sha: z.string().regex(/^[0-9a-f]{40}$/), req: z.string().regex(/^[0-9a-f-]{36}$/), attempt: z.number().int().positive(), grace_sec: z.number().int().positive().optional() }), async (call, a) => {
-    const as = call.module.manifest.calls?.as;
-    if (typeof as !== "string" || !d.moduleWrite) throw new HostRefused("this install files no deploy once its build ends");
-    const key = `deploy-built:${a.req}:${a.attempt}`;
+  const fileLater = async (call: { module: { name: string; manifest: { calls?: unknown } } }, tool: string, args: Record<string, unknown>, key: string, o: { resumed: boolean; before?: () => Promise<boolean> }) => {
+    const calls = z.object({ as: z.string(), apps: z.array(z.string()).optional() }).loose().safeParse(call.module.manifest.calls);
+    if (!calls.success || !calls.data.apps?.includes(tool) || !d.moduleWrite) throw new HostRefused(`module ${call.module.name} files no ${tool} of its own on this install`);
     if (watching.has(key)) return { watching: true };
-    // Filed before and not watched now: that filing ended, or a restart cut it off mid-send (never sent again), and the ask
-    // is still there, so it takes a new attempt.
     if (await d.filed?.(call.module.name, key)) return { filed: true };
     watching.add(key);
     const file = d.moduleWrite;
-    const decl = async () => (await d.store.pool.query("select decl from core.apps where workspace_id = $1 and name = $2 and enabled", [d.ws, a.name])).rows[0]?.decl;
+    const as = calls.data.as;
     void (async () => {
+      if ((o.before && !(await o.before())) || d.closed?.()) return;
+      const r = await file({ module: call.module.name, agent: as, connection: "apps", tool, args, key, resumed: o.resumed });
+      if (!(typeof r === "object" && r !== null && "kind" in r && r.kind === "ok")) console.error(`apps: ${tool} of ${String(args.name ?? args.app)} (${key}) was not run`, r);
+    })()
+      .catch((e: unknown) => console.error(`apps: ${tool} of ${String(args.name ?? args.app)} (${key}) failed`, e))
+      .finally(() => watching.delete(key));
+    return { watching: true };
+  };
+  // The pass's own deploys, rollbacks and incidents (reconcile.ts, health.ts), filed once per key.
+  add("apps.file", z.strictObject({ tool: z.enum(["app_deploy", "app_rollback", "app_incident"]), args: z.record(z.string(), z.unknown()), key: z.string().min(1).max(200) }), async (call, a) => fileLater(call, a.tool, a.args, a.key, { resumed: false }));
+  // A deploy that waited on its build (the module's `pending_deploys` ask `req`), filed as `waited` once the build has ended.
+  // One watch per hand-off (`attempt`); asking again re-arms it after a kernel restart.
+  add("apps.deploy_when_built", z.strictObject({ name: NAME, sha: z.string().regex(/^[0-9a-f]{40}$/), req: z.string().regex(/^[0-9a-f-]{36}$/), attempt: z.number().int().positive(), grace_sec: z.number().int().positive().optional() }), async (call, a) => {
+    const decl = async () => (await d.store.pool.query("select decl from core.apps where workspace_id = $1 and name = $2 and enabled", [d.ws, a.name])).rows[0]?.decl;
+    return fileLater(call, "app_deploy", { name: a.name, sha: a.sha, waited: true, req: a.req, ...(a.grace_sec ? { grace_sec: a.grace_sec } : {}) }, `deploy-built:${a.req}:${a.attempt}`, { resumed: true, before: async () => {
       // The launcher ends a build at 30 minutes: past this the deploy is filed whatever the build says, and decides itself.
       for (const end = Date.now() + WATCH_MAX_MS; Date.now() < end; ) {
-        if (d.closed?.()) return;
+        if (d.closed?.()) return false;
         const raw = await decl();
-        if (!raw) return;
+        if (!raw) return false;
         // ignore: a launcher that doesn't answer now is asked again on the next round
         const s = await images().state(await sourceOf(a.name, Decl.parse(raw)), a.sha).catch(() => ({ state: "building" as const }));
         if (s.state !== "building") break;
         await Bun.sleep(WATCH_MS);
       }
-      if (d.closed?.()) return;
-      const r = await file({ module: call.module.name, agent: as, connection: "apps", tool: "app_deploy", args: { name: a.name, sha: a.sha, waited: true, req: a.req, ...(a.grace_sec ? { grace_sec: a.grace_sec } : {}) }, key });
-      if (!(typeof r === "object" && r !== null && "kind" in r && r.kind === "ok")) console.error(`apps: the deploy of ${a.name} at ${a.sha.slice(0, 12)} once built was not run`, r);
-    })()
-      .catch((e: unknown) => console.error(`apps: the deploy of ${a.name} at ${a.sha.slice(0, 12)} once built failed`, e))
-      .finally(() => watching.delete(key));
-    return { watching: true };
+      return true;
+    } });
   });
   // `retry: false`: a build of this commit that already failed is the answer, not built again.
   add("apps.image", z.strictObject({ name: NAME, sha: Sha.optional(), wait_s: z.number().int().min(0).max(120).optional(), retry: z.boolean().optional() }), async (call, a) => {
@@ -290,7 +360,8 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     if (d.identityKeys) secrets.AIDENHQ_IDENTITY_KEYS = await d.identityKeys();
     const url = await d.appUrl?.(a.name);
     const env: Record<string, string> = { AIDENHQ_APP: a.name, ...(calls && d.toolsUrl ? { AIDENHQ_TOOLS_URL: d.toolsUrl } : {}), ...(url ? { AIDENHQ_APP_URL: url } : {}) };
-    const spec = AppSpec.parse({ image: a.image, ...healthOf(decl), limits: limitsOf(decl), stateful: decl.stateful === true, env, secrets, startBy });
+    const tier = (await d.store.pool.query("select m.tier from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module where a.workspace_id = $1 and a.name = $2", [d.ws, a.name])).rows[0]?.tier;
+    const spec = AppSpec.parse({ image: a.image, ...healthOf(decl), limits: limitsOf(decl), stateful: decl.stateful === true, env, secrets, startBy, ...confinement(decl, tier === undefined ? undefined : String(tier)) });
     // The launcher keeps the running generation serving through the pull and replaces it only at the cutover. A refused
     // or late start leaves it running and routed; only this generation's staged credential goes.
     const started = d.port.start(a.name, a.gen, spec);

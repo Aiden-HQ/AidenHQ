@@ -26,7 +26,7 @@ const KERNEL = "data/kernel/kernel.db";
 const write = (path: string, text: string) => (mkdirSync(join(path, ".."), { recursive: true }), writeFileSync(path, text));
 
 // A legacy root with its compiled config, the instance checkout its `.env` names, and an empty Paperclip snapshot.
-async function open(o: { env?: string; modules?: { name: string; enabled: boolean }[]; instance?: string; grants?: unknown; modulesFacts?: ReturnType<typeof moduleFacts>[] } = {}) {
+async function open(o: { env?: string; modules?: { name: string; enabled: boolean }[]; instance?: string; profile?: string; grants?: unknown; modulesFacts?: ReturnType<typeof moduleFacts>[] } = {}) {
   w = await settingsWorld();
   for (const m of o.modulesFacts ?? []) await w.addModule(m, true);
   mini = buildLegacyMini({ stores: [KERNEL] });
@@ -34,6 +34,7 @@ async function open(o: { env?: string; modules?: { name: string; enabled: boolea
   const inst = mkdtempSync(join(tmpdir(), "legacy-inst-"));
   write(join(root, ".env"), `AIDENHQ_INSTANCE_DIR=${inst}\n${o.env ?? ""}`);
   write(join(inst, "instance.yaml"), o.instance ?? "settings: {}\n");
+  if (o.profile !== undefined) write(join(inst, "owner/profile.md"), o.profile);
   write(join(root, "config/modules.json"), JSON.stringify(o.modules ?? []));
   if (o.grants) write(join(root, "config/grants/grants.json"), JSON.stringify(o.grants));
   await w.db.owner.tx((tx) => paperclipSnapshot(tx, "cutover_pc"));
@@ -69,6 +70,13 @@ test("settings import only differences", async () => {
   // A second run changes nothing.
   await x.run();
   expect((await x.w.q("select 1 from core.revisions")).length).toBe(2);
+});
+
+test("the owner's profile and decisions carry from the instance repo's owner/profile.md", async () => {
+  const profile = "## How the owner works\n\nShort answers.\n\n## Owner decisions\n\n- No Friday deploys. (2026-12-01)\n";
+  const x = await open({ profile });
+  await x.run();
+  expect(await x.w.value("owner_profile")).toBe(profile);
 });
 
 test("a numeric chat id a legacy list held unquoted is carried as text", async () => {

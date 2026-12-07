@@ -7,7 +7,8 @@ export type Supervised = {
   alive(): void;
   stop(): Promise<void>;
   kill(why: string): void;
-  on(ev: "up" | "down", f: (why: string) => void): void;
+  // `code`: the child's exit code, when it exited on its own (null when a signal ended it).
+  on(ev: "up" | "down", f: (why: string, code?: number | null) => void): void;
 };
 type SuperviseSpec = {
   name: string;
@@ -19,6 +20,8 @@ type SuperviseSpec = {
   backoff: { firstMs: number; maxMs: number };
   // "node": the child pings over Node IPC (`pingParent`). "socket": the owner pings over its own socket and calls `alive`.
   ipc: "node" | "socket";
+  // How long `stop` waits for the child to exit on SIGTERM before SIGKILL (a draining child needs longer than the default).
+  drainMs?: number;
 };
 
 // The `down` reason of a liveness kill.
@@ -47,6 +50,9 @@ const hookShutdown = () => {
   process.on("exit", killLiveGroups);
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     process.on(signal, () => {
+      // Another listener owns the shutdown (the kernel drains on SIGTERM, its workers still serving): it stops its children,
+      // and the exit hook reaps what is left.
+      if (process.listenerCount(signal) > 1) return;
       killLiveGroups();
       // Re-raise so the signal keeps its default meaning instead of being swallowed by this listener.
       process.removeAllListeners(signal);
@@ -58,7 +64,8 @@ const hookShutdown = () => {
 // A synchronously blocked event loop can't report itself, so liveness is judged from outside: silence for two
 // intervals kills the child's whole process group (grandchildren included), and an unexpected exit restarts it.
 export function supervise(spec: SuperviseSpec): Supervised {
-  const listeners = { up: new Set<(why: string) => void>(), down: new Set<(why: string) => void>() };
+  type Listener = (why: string, code?: number | null) => void;
+  const listeners = { up: new Set<Listener>(), down: new Set<Listener>() };
   let child: ChildProcess | undefined;
   let lastSeen = Date.now();
   let stopped = false;
@@ -67,8 +74,8 @@ export function supervise(spec: SuperviseSpec): Supervised {
   let reason: string | undefined;
   const exits = new WeakMap<ChildProcess, () => void>();
   let stopping: Promise<void> | undefined;
-  const emit = (ev: "up" | "down", why: string) => {
-    for (const f of listeners[ev]) f(why);
+  const emit = (ev: "up" | "down", why: string, code?: number | null) => {
+    for (const f of listeners[ev]) f(why, code);
   };
   const killGroup = (c: ChildProcess) => {
     if (c.pid === undefined || c.exitCode !== null || c.signalCode !== null) return;
@@ -121,7 +128,7 @@ export function supervise(spec: SuperviseSpec): Supervised {
     });
     // One way down for every end: an exit, or a spawn that failed (no exit follows a missing binary or cwd).
     let ended = false;
-    const down = (why: string) => {
+    const down = (why: string, code?: number | null) => {
       if (ended) return;
       ended = true;
       // The group may hold grandchildren after the leader exits.
@@ -137,14 +144,14 @@ export function supervise(spec: SuperviseSpec): Supervised {
       child = undefined;
       const said = reason ?? why;
       reason = undefined;
-      emit("down", said);
+      emit("down", said, code);
       again(startedAt);
     };
     c.on("error", (err) => {
       console.error(`proc ${spec.name}: ${err.message}`);
       if (c.pid === undefined) down(`could not start: ${err.message}`);
     });
-    c.on("exit", (code, signal) => down(signal ? `killed by ${signal}` : `exited with ${String(code)}`));
+    c.on("exit", (code, signal) => down(signal ? `killed by ${signal}` : `exited with ${String(code)}`, code));
     c.once("spawn", () => {
       if (child === c) emit("up", `started pid ${String(c.pid)}`);
     });
@@ -184,7 +191,7 @@ export function supervise(spec: SuperviseSpec): Supervised {
         const exited = new Promise<void>((resolve) => exits.set(c, resolve));
         reason = "stopped";
         c.kill("SIGTERM");
-        const hard = setTimeout(() => killGroup(c), 5_000);
+        const hard = setTimeout(() => killGroup(c), spec.drainMs ?? 5_000);
         await exited;
         clearTimeout(hard);
       })();

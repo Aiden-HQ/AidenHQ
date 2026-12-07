@@ -55,7 +55,8 @@ export type ToolEnv = {
   // The updater's view of the live deploy; absent where the install has no updater (a development run).
   deploy?: DeployPort;
   // Rebuilt in the same order on every replay, so they count what the journal holds.
-  counters: { created: number };
+  // Per run: tasks it created, and advisor answers it got (replayed calls count again, so a rerun counts the same).
+  counters: { created: number; advice: number };
 };
 // `error` marks the core's own typed error, which is never fenced; anything else a fenced tool returns is.
 // `images`: data URLs the model sees after this batch of calls (the Responses `input_image` part).

@@ -18,7 +18,7 @@ Only these files; a branch touching anything else can't be applied.
   `routines.<key>.{schedules, model}`; a routine's pause and resume are its live controls, never a file; models default to the
   provider's default; `role:default`, `role:checker` or `role:advisor` name its picks), and forks (skill `forks`).
 - Apps: an app is a module's `apps:` entry (fields: `modules/apps-platform/apps-mcp/src/registry.ts` in the product; a new app
-  is a local module from the `app` template, `modules/agent-builder/templates/app`); the owner's `share` and `panel` for it
+  is a local module from the `app` kit, `core/modules/library-hub/kits/app/`); the owner's `share` and `panel` for it
   go in `instance.yaml` `apps.<name>`, never in the module.
 - `agents/<key>.md`: rules added to a module agent's handbook ("Instance rules"); the owner's own instructions for a module agent go here; any other fix to its official text is a product issue.
 - `agents/<key>/AGENTS.md`: a module agent's handbook fork, with `overrides.agents.<key>.handbook_fork` in `instance.yaml`.

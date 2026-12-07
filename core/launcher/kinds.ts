@@ -118,10 +118,13 @@ export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): stri
   }
 
   if (spec.kind === "app") {
-    // The image's own user, no capability, its own network and nothing else of the host but its secrets and volume. The
-    // network's members (the gate, Postgres) are named by `hosts`.
+    // An untrusted app runs under gVisor or not at all (legacy `runtime: runsc` for `untrusted`).
+    if (spec.untrusted && c.runtime !== "runsc") throw new Refused("this app is untrusted: it runs only under gVisor (runsc), which this server lacks; install gVisor (see the install guide)");
+    // The image's own user, no capability but the ones it declares, its own network and nothing else of the host but its
+    // secrets and volume. The network's members (the gate, Postgres) are named by `hosts`.
     return [
       ...head(spec.limits, { user: null, network: appNetwork(id), shm: false, extra: { [EXTRA.port]: String(spec.port), [EXTRA.health]: spec.health } }), "--restart", "unless-stopped", "--cap-drop", "ALL",
+      ...(spec.caps ?? []).flatMap((cap) => ["--cap-add", cap]),
       // The local driver rotates by default, so an app that runs for months never fills the disk with its logs.
       "--log-driver", "local",
       ...(c.hosts ?? []).flatMap((h) => ["--add-host", h]),

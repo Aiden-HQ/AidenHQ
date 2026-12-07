@@ -80,7 +80,7 @@ export function sidebarOf(view: string, pages: PageRow[], page?: string): { labe
 }
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
-const paletteKey = isMac ? "⌘K" : "Ctrl K";
+export const paletteKey = isMac ? "⌘K" : "Ctrl K";
 export const askKey = isMac ? "⌘J" : "Ctrl J";
 
 /** The chief of staff's face, for Ask Aiden (the roster's front agent; seeded when it isn't loaded yet). */
