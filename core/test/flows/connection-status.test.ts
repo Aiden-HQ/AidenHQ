@@ -50,7 +50,7 @@ const jira: ConnectionDecl = { name: "jira", module: "jira", title: "Jira", kind
 
 async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w: Awaited<ReturnType<typeof world>>) => ProviderSignin } = {}) {
   const w = await world();
-  const status: StatusPort = connectionStatusPort(w.core.store);
+  const status: StatusPort = connectionStatusPort(w.core.store, w.core.settings);
   const saved: { module: string; secret: string; value: string }[] = [];
   const shared: { set: { module: string; secret: string; value: string }[]; unset: { module: string; secret: string }[] }[] = [];
   const signin = fakeSignin();
