@@ -149,19 +149,19 @@ export const appEffectKey = (app: string, request: string) => sha256(`app:${app}
 const event = (tx: Tx, ws: WorkspaceId, kind: string, id: string, actor: Actor, task: TaskId | null, body: unknown = {}) =>
   append(tx, ws, { source: "core", sourceId: `${kind}:${id}`, kind, actor, ...(task ? { taskId: task } : {}), body });
 
-// Every decision the owner is asked for is announced, once per opening. The notice holds only who asks what and why (agents
-// read notice history); the notice queue adds the request itself, and the buttons, when it hands the notice to a channel.
-const Announced = z.object({ reason: z.string().nullable(), expires_at: z.date(), connection: z.string(), tool: z.string(), name: z.string().nullable() });
+// Every decision the owner is asked for is announced, once per opening. The notice holds only who asks for what (agents read
+// notice history); the notice queue adds the reviewer's reason, the request and the buttons when it hands it to a channel.
+const Announced = z.object({ expires_at: z.date(), connection: z.string(), tool: z.string(), name: z.string().nullable() });
 async function announce(tx: Tx, ws: WorkspaceId, o: { decision: string; actor: Actor; task: TaskId }): Promise<void> {
   const { rows } = await tx.query(
-    `select d.reason, d.expires_at, w.connection, w.tool, g.name from core.decisions d
+    `select d.expires_at, w.connection, w.tool, g.name from core.decisions d
      join core.writes w on w.workspace_id = d.workspace_id and w.id = d.write_id
      left join core.agents g on g.workspace_id = w.workspace_id and g.id = w.agent_id
      where d.workspace_id = $1 and d.id = $2`,
     [ws, o.decision],
   );
   const r = Announced.parse(rows[0]);
-  const text = `${r.name ?? "An agent"} wants to ${r.tool} on ${r.connection}.${r.reason ? `\nWhy it needs you: ${r.reason.slice(0, 1_000)}` : ""}`;
+  const text = `${r.name ?? "An agent"} wants to ${r.tool} on ${r.connection}.`;
   // A carried approval that lapsed opens the same decision again, with a new deadline: a new notice.
   const key = `decision:${o.decision}:${r.expires_at.toISOString()}`;
   await recordNotice(tx, ws, { source: "core", key, actor: o.actor, task: o.task, notice: { kind: "decision", text, dedupe_key: key, decision: o.decision } });

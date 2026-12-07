@@ -60,8 +60,8 @@ const PASSWORD_DOORS = new Set(["POST /api/sign-in", "POST /api/sign-in/enroll",
 // The provider returns here, or to a shared relay that forwards `code` and `state` here (docs/design/access.md).
 const OIDC_CALLBACK = "/auth/oidc/callback";
 const Str = z.string().min(1);
-const Shown = z.object({ args: z.unknown(), rendered: z.unknown(), account: z.string().nullable(), text: z.string() });
-const Known = z.object({ connection: z.string(), tool: z.string(), push: z.boolean() });
+const Shown = z.object({ args: z.unknown(), rendered: z.unknown(), account: z.string().nullable(), reason: z.string().nullable(), text: z.string() });
+const Known = z.object({ connection: z.string(), tool: z.string(), pending: z.boolean(), push: z.boolean() });
 
 // Cookie-header pairs from Better Auth as the browser keeps them; `Secure` is added by the gate over https.
 export const setCookies = (pairs: string, maxAge = SESSION_S) =>
@@ -333,7 +333,7 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
           ? d.store.tx(async (tx) => {
               const id = params.id ?? "";
               const known = await tx.query(
-                `select w.connection, w.tool, exists (select 1 from core.push_subscriptions p where p.workspace_id = x.workspace_id and p.device_id = $3) as push
+                `select w.connection, w.tool, x.state = 'pending' as pending, exists (select 1 from core.push_subscriptions p where p.workspace_id = x.workspace_id and p.device_id = $3) as push
                  from core.decisions x join core.writes w on w.workspace_id = x.workspace_id and w.id = x.write_id where x.workspace_id = $1 and x.id = $2`,
                 [ws, id, device],
               );
@@ -341,9 +341,10 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
               if (!call.success) return refuse("not_found", "no such decision");
               // A push device's key decides only beneath the kernel's own words for this decision, never a look-alike another
               // push drew; its notice text and the request as `decisionText` composes them.
-              if (call.data.push) {
+              // (A decided one is refused by the decision itself: the write may have changed as it was sent.)
+              if (call.data.push && call.data.pending) {
                 const { rows } = await tx.query(
-                  `select w.args, w.rendered, w.account, n.text from core.decisions x join core.writes w on w.workspace_id = x.workspace_id and w.id = x.write_id
+                  `select w.args, w.rendered, w.account, x.reason, n.text from core.decisions x join core.writes w on w.workspace_id = x.workspace_id and w.id = x.write_id
                    join core.notices n on n.workspace_id = x.workspace_id and n.decision_id = x.id where x.workspace_id = $1 and x.id = $2`,
                   [ws, id],
                 );

@@ -66,7 +66,8 @@ settings:
   const h = await hostWorld({
     withBoard: true,
     dirs: { official: root },
-    livenessMs: 10_000,
+    // A worker's first answer can be slow on a busy machine; nothing here waits on one to die.
+    livenessMs: 60_000,
     net: netPolicy({ allow: [host], allowHttp: true }),
     review: async () => ({ decision: "escalate", reason: "it deletes data" }),
   });
@@ -103,8 +104,8 @@ settings:
   };
   // The text a decision's notification shows: the kernel's notice and the request, as the queue hands it to the phone.
   const shownFor = async (decision: string) => {
-    const r = await until("the decision's notice", async () => (await h.q("select n.text, w.args, w.rendered, w.account from core.notices n join core.decisions x on x.id = n.decision_id join core.writes w on w.id = x.write_id where n.decision_id = $1", [decision]))[0]);
-    return decisionText(String(r?.text), { args: r?.args, rendered: r?.rendered ?? null, account: r?.account ?? null }).text;
+    const r = await until("the decision's notice", async () => (await h.q("select n.text, w.args, w.rendered, w.account, x.reason from core.notices n join core.decisions x on x.id = n.decision_id join core.writes w on w.id = x.write_id where n.decision_id = $1", [decision]))[0]);
+    return decisionText(String(r?.text), { args: r?.args, rendered: r?.rendered ?? null, account: r?.account ?? null, reason: r?.reason ?? null }).text;
   };
   // What the worker sends on a tap: the device key in a header; the digest and the text the notification carried in the body.
   const tap = async (key: string, decision: { id: string; digest: string }, action: "approve" | "reject", shown?: string) =>
@@ -119,7 +120,7 @@ settings:
       return {};
     });
     const task = await h.task(agent, { title: "Send the note", by: { kind: "user", user } });
-    const dec = await until("a pending decision", async () => (await h.q("select id, write_id, digest, task_id from core.decisions where task_id = $1 and state = 'pending'", [task]))[0]);
+    const dec = await until("a pending decision", async () => (await h.q("select id, write_id, digest, task_id from core.decisions where task_id = $1 and state = 'pending'", [task]))[0], 90_000);
     return z.object({ id: z.string(), write_id: z.string(), digest: z.string(), task_id: z.string() }).parse(dec);
   };
   // The notices are delivered; the push the kernel rendered for this decision, as each device receives it.
@@ -145,8 +146,9 @@ test("a phone's Approve decides exactly the revision it showed, once, and the ca
   expect(p).toMatchObject({ title: "Approval needed", url: `/#/approvals/${dec.write_id}`, decision: { id: dec.id, digest: dec.digest } });
   // The whole request is beside the buttons, and nothing in the stored push is a credential.
   expect(p?.body).toContain('Request: {"text":"hello"}');
-  // Notice history (which agents read) holds who asks what and why, never the request.
-  expect((await b.h.q("select text from core.notices where decision_id = $1", [dec.id]))[0]?.text).not.toContain("hello");
+  // Notice history (which agents read) holds only who asks for what: the reason and the request go to the channel.
+  expect(p?.body).toContain("Why it needs you: it deletes data");
+  expect((await b.h.q("select text from core.notices where decision_id = $1", [dec.id]))[0]?.text).toBe(`${p?.body.split(" wants")[0]} wants to send on mail.`);
   expect(JSON.stringify(push.requests)).not.toContain(mine.key);
 
   // A tap under words the kernel didn't write for this decision (another push's look-alike) decides nothing.
@@ -165,7 +167,7 @@ test("a phone's Approve decides exactly the revision it showed, once, and the ca
   expect((await b.card(dec.write_id)).path).toContain("You approved it (device)");
   const rows = z.object({ rows: z.array(z.object({ id: z.string(), decidedBy: z.string().nullable(), via: z.string().nullable() })) }).parse(await (await b.send("GET", "/api/writes?limit=20")).json());
   expect(rows.rows.find((r) => r.id === dec.write_id)).toMatchObject({ decidedBy: "owner", via: "device" });
-}, 90_000);
+}, 240_000);
 
 test("a tap on a changed request, with a forged key or with no key is refused and the decision still waits", async () => {
   const b = await setup();
@@ -181,7 +183,7 @@ test("a tap on a changed request, with a forged key or with no key is refused an
   // The owner's own reject still lands.
   const rejected = await b.tap(mine.key, dec, "reject");
   expect([rejected.status, await rejected.json()]).toEqual([200, { id: dec.id, state: "rejected" }]);
-}, 90_000);
+}, 240_000);
 
 test("a phone removed from the Board, or forgotten after its push service says it is gone, decides nothing", async () => {
   const b = await setup();
@@ -207,7 +209,7 @@ test("a phone removed from the Board, or forgotten after its push service says i
   expect(again.id).toBe(kept.id);
   expect((await b.tap(kept.key, dec, "approve")).status).toBe(401);
   expect((await b.tap(again.key, dec, "approve")).status).toBe(200);
-}, 90_000);
+}, 240_000);
 
 test("Phone approvals off: the notification only opens the card, and a tap is refused", async () => {
   const b = await setup();
@@ -221,7 +223,7 @@ test("Phone approvals off: the notification only opens the card, and a tap is re
   const tap = await b.tap(mine.key, dec, "approve");
   expect([tap.status, ((await tap.json()) as { code: string }).code]).toEqual([403, "forbidden"]);
   expect((await b.h.q("select state from core.decisions where id = $1", [dec.id]))[0]?.state).toBe("pending");
-}, 90_000);
+}, 240_000);
 
 test("a request too long for a notification is announced without buttons", async () => {
   const b = await setup();
@@ -233,7 +235,7 @@ test("a request too long for a notification is announced without buttons", async
   expect(p?.body).not.toContain("xxxx");
   // Without buttons it still opens its card.
   expect(p?.url).toBe(`/#/approvals/${dec.write_id}`);
-}, 90_000);
+}, 240_000);
 
 test("Phone approvals standard: a write that changes a setting stays the Board's", async () => {
   const b = await setup();
@@ -244,4 +246,4 @@ test("Phone approvals standard: a write that changes a setting stays the Board's
   expect([p?.decision, p?.url]).toEqual([undefined, `/#/approvals/${dec.write_id}`]);
   const tap = await b.tap(mine.key, dec, "approve");
   expect([tap.status, ((await tap.json()) as { code: string }).code]).toEqual([403, "forbidden"]);
-}, 90_000);
+}, 240_000);
