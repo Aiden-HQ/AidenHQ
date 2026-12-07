@@ -146,10 +146,16 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   // app_check's agent probe: GET each probe path (agentProbes: from the declaration, never the caller) as the platform's own
   // `deploy-check`, never the caller, so any agent granted app_check gets a real signed answer without being one of the app's
   // api.callers. Bound to GET on that one path; only the status and whether the body was JSON come back, never the body.
-  add("apps.agent_probe", z.strictObject({ name: NAME }), async (call, a) => {
+  // `gen`: a candidate generation not routed yet (a deploy's checks run before the route): the launcher reaches it by generation,
+  // and only while it is the one running now.
+  add("apps.agent_probe", z.strictObject({ name: NAME, gen: z.number().int().positive().optional() }), async (call, a) => {
     const who = await whoOf(call);
     if (who.app !== undefined && who.app !== a.name) throw new HostRefused(`app ${who.app} looks only at itself, not at app ${a.name}`);
-    const app = await appOf(a.name);
+    let app = await appOf(a.name);
+    if (a.gen !== undefined) {
+      const now = await d.port.status(a.name);
+      app = now?.gen === a.gen && now.state === "running" && now.address ? { ...app, address: now.address, gen: a.gen } : { ...app, address: null };
+    }
     let probes: { path: string; declared: boolean }[];
     try {
       probes = agentProbes({ name: app.name, ...(app.api ? { api: app.api } : {}), ...(app.checks ? { checks: app.checks } : {}) });

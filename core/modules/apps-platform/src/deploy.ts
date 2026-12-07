@@ -140,24 +140,24 @@ async function run(ctx: HostApi, name: string, { image, sha, kind, checks, short
     s = await status(ctx, name).catch(() => null);
   }
   if (!proven(s)) return fail(`not healthy after ${graceS}s (${s ? `${s.state}, restarts ${s.restarts}${s.oom ? ", out of memory" : ""}${s.exitCode !== null ? `, exit ${s.exitCode}` : ""}` : "no container"})`);
-  try {
-    await ctx.host("apps.route", { name, gen, restarts: s?.restarts ?? 0 });
-  } catch (err) {
-    return fail(`healthy, but not routed: ${message(err)}`);
-  }
-  // Routed, so the checks can reach it (the renderer and the agent probe go to the routed address). A generation they refuse is
-  // recorded failed, never healthy, so it is never a rollback target.
-  const verdict = checks === "none" ? undefined : await postCheck(ctx, name, checks, endsAt - reserveS * 1000);
+  // Checked before it takes the public route (the renderer and the agent probe reach the candidate directly): an app that answers
+  // without sign-in is never publicly routed. A generation the checks refuse is recorded failed, never healthy, so it is never a
+  // rollback target.
+  const verdict = checks === "none" ? undefined : await postCheck(ctx, name, gen, checks, endsAt - reserveS * 1000);
   if (verdict && !verdict.ok) {
     // An image found open serves no more, however it came back: every healthy record of it goes, so neither the recovery after a
     // failed deploy nor a later restart picks it up unprobed.
     if (verdict.unsafe) {
       await ctx.db.query("update deploys set state = 'failed', detail = $3 where app = $1 and image = $2 and state = 'healthy'", [name, image, "answers without the platform's sign-in"]);
-      // A deploy found open stops serving now, not when the rollback's image has been pulled and cuts over (`apps.stop` withdraws the route
-      // first). A rollback target found open is stopped by `retire`.
+      // A deploy found open stops now, not when the rollback's image has been pulled and cuts over. A rollback target found open is stopped by `retire`.
       if (checks === "full") await ctx.host("apps.stop", { name, gen }).catch((err: unknown) => console.error(`apps: stopping ${name} generation ${gen} failed after its identity check failed`, err));
     }
     return fail(verdict.why, true, verdict.hold);
+  }
+  try {
+    await ctx.host("apps.route", { name, gen, restarts: s?.restarts ?? 0 });
+  } catch (err) {
+    return fail(`healthy, but not routed: ${message(err)}`);
   }
   await ctx.db.query("update deploys set state = 'healthy', detail = $3 where app = $1 and gen = $2", [name, gen, verdict?.note ?? null]);
   return { gen, image, healthy: true, started: true };
@@ -166,9 +166,9 @@ async function run(ctx: HostApi, name: string, { image, sha, kind, checks, short
 // `unsafe`: the identity gate found it answering without the platform's sign-in (or only with errors): its image is never a target again.
 type Verdict = { ok: true; note: string } | { ok: false; why: string; unsafe?: true; hold?: "unsafe" | "unconfirmed" };
 
-// The light post-deploy checks on the routed generation (app_check's: identity gate, front page, agent API; ported from
+// The light post-deploy checks on the candidate generation, before it is routed (app_check's: identity gate, front page, agent API; ported from
 // apps-mcp's verify). One attempt. Record text is generated (`summary`), never the page's or the app's own words.
-async function postCheck(ctx: HostApi, name: string, mode: "full" | "identity", until: number): Promise<Verdict> {
+async function postCheck(ctx: HostApi, name: string, gen: number, mode: "full" | "identity", until: number): Promise<Verdict> {
   const seconds = Math.min(CHECK_MAX_S, Math.floor((until - Date.now()) / 1000) - 5);
   if (seconds < CHECK_MIN_S) return { ok: true, note: "checks not run: no time left in this call" };
   let result: Awaited<ReturnType<typeof checkApp>>;
@@ -178,7 +178,7 @@ async function postCheck(ctx: HostApi, name: string, mode: "full" | "identity", 
     const late = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error(`the checks did not finish within ${seconds}s`)), seconds * 1000 + 3000);
     });
-    result = await Promise.race([checkApp(ctx, name, seconds, mode === "identity", Date.now() + seconds * 1000), late]);
+    result = await Promise.race([checkApp(ctx, name, seconds, mode === "identity", Date.now() + seconds * 1000, gen), late]);
   } catch (err) {
     // An install with no renderer has nothing to probe with; any other failure is a probe that could not run, which fails closed.
     if (err instanceof NoRenderer) return { ok: true, note: `checks not run: ${err.message}` };
