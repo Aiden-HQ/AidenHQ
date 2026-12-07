@@ -12,6 +12,9 @@ import "./listed-connections.css";
 
 const message = (e: unknown) => (e instanceof HttpStatusError ? e.body.why : e instanceof Error ? e.message : String(e));
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+/** The tools a save switches off or serves in another class (and `get` when Review every call turns on): the kernel takes their grants. */
+const changedTools = (was: ToolRow[], now: { name: string; class: string; on: boolean }[], dropsGet: boolean) =>
+  was.filter((t) => t.on && !now.some((n) => n.name === t.name && n.on && n.class === t.class)).map((t) => t.name).concat(dropsGet ? ["get"] : []);
 
 /** `primary`: Save changes is the dialog's one primary action only when the connection needs nothing else from the owner. */
 export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { tile: AddedTile; primary: boolean; reload: () => Promise<void>; onRemoved: () => void; onSignIn: () => void }) {
@@ -97,6 +100,7 @@ export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { ti
         seen,
         was,
         grants: picked,
+        changed: changedTools(origin.tools, list, def.kind === "http" && reviewAll && !def.reviewAll),
         replace: () =>
           addedApi.save({
             name,

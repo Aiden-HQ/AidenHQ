@@ -251,6 +251,17 @@ describe("An added connection's detail", () => {
     expect(again.sent.filter((s) => s.path === "/api/settings").map((s) => (s.body as { changes: { base: number }[] }).changes[0]!.base)).toEqual([2]);
   });
 
+  it("lets one save both reclassify a tool and change the same agent's access", async () => {
+    const state = { held: { a1: ["post", "search"] } as Record<string, string[]>, revs: { a1: 2 } as Record<string, number> };
+    const { sent } = await open(state);
+    await choose([...document.querySelectorAll<HTMLSelectElement>(".lc-tool-class")][1]!, "destructive");
+    await choose([...document.querySelectorAll<HTMLSelectElement>(".lc-who select")][0]!, "off");
+    await act(async () => button(document.body, "Save changes").click());
+    await settle();
+    expect(state.held.a1).toEqual([]);
+    expect(sent.filter((s) => s.method === "POST").map((s) => s.path)).toEqual(["/api/connections/added", "/api/settings"]);
+  });
+
   it("removes only after a confirm, naming the revision it read", async () => {
     const { sent } = await open({ held: {}, revs: {} });
     await act(async () => button(document.body, "Remove").click());

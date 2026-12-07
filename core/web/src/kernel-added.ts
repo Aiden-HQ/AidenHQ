@@ -79,8 +79,20 @@ export async function saveGrants(connection: string, grants: Grants): Promise<vo
  * serves it in another class, so no agent keeps access the owner never chose; then the agents the owner edited are saved on
  * the revisions the dialog showed (a change made elsewhere since is refused, not overwritten).
  */
-export async function saveAdded(o: { name: string; seen: Access[]; was: Grants; grants: Grants; replace: () => Promise<unknown> }): Promise<void> {
+export async function saveAdded(o: { name: string; seen: Access[]; was: Grants; grants: Grants; /** Tools this replace switches off or serves in another class. */ changed: string[]; replace: () => Promise<unknown> }): Promise<void> {
   await o.replace();
-  const changes = grantChanges(o.name, await accessOf(o.name), o.grants, o.was, new Map(o.seen.map((a) => [a.agent.id, a.rev])));
+  const now = await accessOf(o.name);
+  // An agent the replace itself took tools from has a newer revision: that one is ours, so it is the base, but only while the
+  // agent lost nothing but those tools and gained nothing (any other grant change is someone else's and is refused).
+  const base = new Map(
+    o.seen.map((a) => {
+      const was = new Set(a.tools.filter((t) => t.granted).map((t) => t.name));
+      const fresh = now.find((n) => n.agent.id === a.agent.id);
+      const left = new Set(fresh?.tools.filter((t) => t.granted).map((t) => t.name));
+      const ours = fresh !== undefined && [...left].every((n) => was.has(n)) && [...was].every((n) => left.has(n) || o.changed.includes(n));
+      return [a.agent.id, ours ? fresh.rev : a.rev] as const;
+    }),
+  );
+  const changes = grantChanges(o.name, now, o.grants, o.was, base);
   if (changes.length) await settingsApi.save(changes);
 }

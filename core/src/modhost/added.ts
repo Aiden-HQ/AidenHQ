@@ -213,6 +213,8 @@ export function addedConnections(d: Deps): Added {
         if (short) return refuse("invalid", short);
         const bad = badUrl(def.url, d.net.allowHttp);
         if (bad) return refuse("invalid", bad);
+        const names = def.tools.filter((t) => t.on).map((t) => t.name);
+        if (new Set(names).size !== names.length) return refuse("invalid", "a tool is listed twice: each tool has one class");
         const owner = await takenBy(name);
         if (owner) return refuse("taken", `${name} is already a connection of ${owner}: pick another name`);
         const all = await rows();
@@ -231,10 +233,12 @@ export function addedConnections(d: Deps): Added {
             const now = served(def);
             const gone = [...served(before)].filter(([tool, access]) => now.get(tool) !== access).map(([tool]) => tool);
             if (gone.length) {
-              const lost = await tx.query("delete from core.grants where workspace_id = $1 and connection = $2 and tool = any($3::text[]) returning agent_id", [d.ws, name, gone]);
-              // Each agent that lost one has a new grant revision, so an editor opened before can't put it back on the old base.
-              const keys = [...new Set(lost.rows.map((x) => `grant:${z.string().parse(x.agent_id)}:${name}`))];
+              // The counters first, in sorted order (as a settings save takes them), then the grant rows.
+              const holders = await tx.query("select distinct agent_id from core.grants where workspace_id = $1 and connection = $2 and tool = any($3::text[])", [d.ws, name, gone]);
+              const keys = holders.rows.map((x) => `grant:${z.string().parse(x.agent_id)}:${name}`).sort();
               await tx.query("insert into core.subject_revs (workspace_id, subject_key) select $1, k from unnest($2::text[]) k on conflict do nothing", [d.ws, keys]);
+              await tx.query("select 1 from core.subject_revs where workspace_id = $1 and subject_key = any($2::text[]) order by subject_key for update", [d.ws, keys]);
+              await tx.query("delete from core.grants where workspace_id = $1 and connection = $2 and tool = any($3::text[])", [d.ws, name, gone]);
               await tx.query("update core.subject_revs set rev = rev + 1 where workspace_id = $1 and subject_key = any($2::text[])", [d.ws, keys]);
             }
           }
