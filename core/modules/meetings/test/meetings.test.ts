@@ -426,3 +426,19 @@ test("an all-stopword title a later meeting shares never takes the earlier meeti
   expect(ms?.event_id).not.toBe("evt-sync");
   expect(["needs_review", "unmatched"]).toContain(String(ms?.status));
 }, 90_000);
+
+test("a file reused later the same day asks for the calendar around its edit, and without the calendar it waits instead of carrying", async () => {
+  h = await meetingsWorld();
+  const morning = { ...EVENT, id: "evt-morning", title: "Cascade session", start: "2026-12-06T09:00:00Z", end: "2026-12-06T10:00:00Z", attachments: attachedTo("doc-sameday") };
+  const [v1] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-sameday" } }]);
+  const [first] = await run(h, [
+    { tool: "meeting_match", args: { source_id: String(v1?.source_id), calendar_status: "ok", events: [morning] } },
+    { tool: "meeting_publish", args: { source_id: String(v1?.source_id), extraction: EXTRACTION } },
+  ]);
+  expect(first).toMatchObject({ status: "matched", event_id: "evt-morning" });
+  const [v2] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-sameday" } }]);
+  const w = (v2?.calendar_window ?? {}) as { start: string; end: string };
+  expect(Date.parse(w.end)).toBeGreaterThanOrEqual(Date.parse("2026-12-06T13:05:00Z"));
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(v2?.source_id), calendar_status: "unavailable", events: [] } }]);
+  expect(m).toMatchObject({ status: "pending" });
+}, 90_000);

@@ -65,9 +65,10 @@ function window(s: Source, cfg: MatchConfig): { start: string; end: string } {
   const ref = s.hints.start_hint ? Date.parse(s.hints.start_hint) : Date.parse(s.modified_at) - 30 * MINUTE;
   let start = ref - m.candidate_window_before_minutes * MINUTE;
   let end = ref + m.candidate_window_after_minutes * MINUTE;
-  // A reused document's title can keep an earlier occurrence's date while this revision was written for a later one.
+  // A reused document's title can keep an earlier occurrence's start while this revision was written for a later one, that day
+  // or another: the window reaches the edit time too.
   const revised = Date.parse(s.modified_at);
-  if (s.hints.start_hint && localParts(revised, cfg.timezone).date !== localParts(ref, cfg.timezone).date) {
+  if (s.hints.start_hint && (revised < start || revised > end)) {
     start = Math.min(start, revised - m.candidate_window_before_minutes * MINUTE);
     end = Math.max(end, revised + m.candidate_window_after_minutes * MINUTE);
   }
@@ -269,7 +270,8 @@ async function match(input: unknown, ctx: HostApi): Promise<Dict> {
     const fitsEdit = (e: { start: string; end: string }) => fitsWindow(edit, Date.parse(e.start), Date.parse(e.end), cfg);
     const sameMeeting = (e: CalendarEvent) => (carry?.series_id !== undefined && e.series_id === carry.series_id) || e.title.trim().toLowerCase() === carry?.title.trim().toLowerCase();
     const moved = carry && a.events.some((e) => e.id !== carry.id && !e.all_day && e.status !== "cancelled" && fitsEdit(e) && ((sameMeeting(e) && Date.parse(e.start) > Date.parse(carry.start)) || !fitsEdit(carry)));
-    if (carry && !moved) {
+    // Without the calendar, only a revision whose edit still fits that meeting carries; any other waits for the calendar.
+    if (carry && !moved && (a.calendar_status === "ok" || fitsEdit(carry))) {
       await link(q, s.id, carry.id);
       await saveDecision(q, { source_id: s.id, status: "matched", score: null, event_id: carry.id, candidates: [], explanation: `A later revision of the document of "${carry.title}", written while it still fits that meeting.`, decided_by: "matcher" });
       await setStatus(q, s.id, "matched", "carried forward from the document's earlier revision");

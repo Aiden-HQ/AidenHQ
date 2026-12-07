@@ -21,6 +21,7 @@ const GOOGLE_MAIN = `const T = ${JSON.stringify(TRANSCRIPT)};
 const half = Math.floor(T.length / 2);
 let revReads = 0;
 let reusedReads = 0;
+let samedayReads = 0;
 const file = (id, name) => ({ id, name, modifiedTime: "2026-12-07T06:50:00Z", webViewLink: "https://docs.example.test/" + id });
 const read = () => ({ events: [] });
 export default { tools: { google_workspace: {
@@ -47,6 +48,10 @@ export default { tools: { google_workspace: {
       return reusedReads === 1
         ? { file: { ...file("doc-reused", "Cascade session (2026-12-06 14:00 GMT+04:00) - Notes by Gemini"), modifiedTime: "2026-12-06T11:06:00Z" }, revision: "r1", text: "Cascade session notes: the rollout plan is agreed.", truncated: false }
         : { file: { ...file("doc-reused", "Cascade session (2026-12-06 14:00 GMT+04:00) - Notes by Gemini"), modifiedTime: "2026-12-07T10:10:00Z" }, revision: "r2", text: "Cascade session notes: the rollout plan is agreed.\\nTuesday notes.", truncated: false };
+    }
+    if (a.id === "doc-sameday") {
+      samedayReads++;
+      return { file: { ...file("doc-sameday", "Cascade session (2026-12-06 13:00 GMT+04:00) - Notes by Gemini"), modifiedTime: samedayReads === 1 ? "2026-12-06T10:06:00Z" : "2026-12-06T13:05:00Z" }, revision: "r" + samedayReads, text: samedayReads === 1 ? "Cascade session notes." : "Afternoon notes.", truncated: false };
     }
     if (a.id === "doc-sync") return { file: { ...file("doc-sync", "Weekly Sync (2026-12-06 14:00 GMT+04:00) - Notes by Gemini"), modifiedTime: "2026-12-07T10:00:00Z" }, revision: "r1", text: "Dana Example and Bob Example joined. Next day notes.", truncated: false };
     if (a.id === "doc-empty") return { file: file("doc-empty", "Untitled - Notes by Gemini"), revision: "r1", text: "", truncated: false };
