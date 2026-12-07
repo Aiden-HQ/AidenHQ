@@ -84,7 +84,7 @@ export const isLocalCore = (tool: string): boolean => isName(tool) || isTaskTool
 
 const DESCRIPTIONS: Record<Name, { text: string; access: "read" | "write"; fenced: boolean }> = {
   task_create: { access: "write", fenced: false, text: "Create a task for an agent (by key, yourself included) or the owner, with a clear title and what done looks like. `markers` (such as source:<conversation>) let a later run find it with task_search. `priority` (none, low, medium, high, urgent) only when it is known; left out, the task has none." },
-  task_comment: { access: "write", fenced: false, text: "Post a real comment on a task (by number; this task when omitted), once you have its words: the task's agent reads it as new input. It starts work there when you asked for that task, the owner or a fleet overseer; its answer says whether it did, so there is nothing to test first. A task's title, body and comments are read with task_get." },
+  task_comment: { access: "write", fenced: false, text: "Post a real comment on a task (by number; this task when omitted), once you have its words: the task's agent reads it as new input. Its answer tells you when your comment starts no work there (it does when you asked for that task, or you are the owner or a fleet overseer), so there is nothing to test first. A task's title, body and comments are read with task_get." },
   report: { access: "write", fenced: false, text: "Report on the task this one is part of (its parent), without waking anyone: how a reminder, check or follow-up delivers its note." },
   team: { access: "read", fenced: true, text: "The enabled agents, by key and name, each with what it does (as its module describes it)." },
   notify: {
