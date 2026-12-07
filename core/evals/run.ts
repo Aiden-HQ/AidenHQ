@@ -8,11 +8,11 @@ import { z } from "zod";
 import { fence, loadPrompts, loadSkills, PROMPTS_DIR, type SkillIndex } from "../src/loop/index.ts";
 import { createModels, createOpenRouter, ROLES, type Models, type Provider } from "../src/models/index.ts";
 import { action, effectful } from "./tool-map.ts";
-import { AGENTS, buildCases, readStore, vocabulary, type EvalCase, type Store, type Workload } from "./cases.ts";
+import { AGENTS, buildCases, coreUsed, readStore, vocabulary, type EvalCase, type Store, type Workload } from "./cases.ts";
 import { baselineOf, costOf, count, textFree, type Report } from "./report.ts";
 import { closedOnEvidence, MIN_DAYS, intakeReferences, outcomes, scoreAiden, scoreIntake, toJudge, type ItemRef, type JudgeVerdict } from "./score.ts";
-import { moduleTools, type ModuleTool } from "./schemas.ts";
-import { evalDatabases, replayAiden, replayIntake, type AidenReplay, type CaseRun, type OpenTask } from "./tape.ts";
+import { agentCoreTools, moduleTools, type ModuleTool } from "./schemas.ts";
+import { evalDatabases, replayAiden, storeReads, replayIntake, type AidenReplay, type CaseRun, type OpenTask } from "./tape.ts";
 
 // The recorded-task eval: `bun run eval --workload intake|aiden --from YYYY-MM-DD --to YYYY-MM-DD [--model <id|role>,…]
 // [--limit n]`. It runs only on the owner's Mac, from the private fixture store, on OpenRouter with ZDR and the capped eval
@@ -194,7 +194,8 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
   const skills = o.skills ?? loadSkills(readdirSync(SKILL_ROOTS).filter((m) => existsSync(join(SKILL_ROOTS, m, "skills"))).map((m) => ({ module: m, dir: join(SKILL_ROOTS, m) })));
   const databases = evalDatabases(o.adminUrl);
   const agent = AGENTS[o.workload];
-  const deps = { databases, skills, declared: o.declared ?? (await moduleTools(join(import.meta.dirname, "../modules"))), team: [...store.team].sort(), tools: vocabulary(store, agent), log };
+  const modulesDir = join(import.meta.dirname, "../modules");
+  const deps = { databases, skills, declared: o.declared ?? (await moduleTools(modulesDir)), core: [...new Set([...agentCoreTools(modulesDir, agent), ...coreUsed(store, agent)])], reads: storeReads(store.jobs), team: [...store.team].sort(), tools: vocabulary(store, agent), log };
   const prompts = Object.fromEntries([...Object.entries(loadPrompts(PROMPTS_DIR)).map(([k, v]) => [k, v.rev]), ["pairwise", PAIRWISE_REV]]);
 
   return Promise.all(

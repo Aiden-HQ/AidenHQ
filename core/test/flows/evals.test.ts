@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildCases, parsePrompt, readStore, vocabulary, type EvalCase } from "../../evals/cases.ts";
 import { textFree } from "../../evals/report.ts";
-import { moduleTools } from "../../evals/schemas.ts";
+import { agentCoreTools, moduleTools } from "../../evals/schemas.ts";
 import { evalModels, runEval } from "../../evals/run.ts";
 import { effectHolds, intakeReferences, scoreIntake, type ItemRef } from "../../evals/score.ts";
 import { evalDatabases, replayAiden, replayIntake, type IntakeReplay } from "../../evals/tape.ts";
@@ -245,7 +245,8 @@ test("the tool map and the prompt parser", () => {
   // Several reads in one entry: each tool it names answers once per read.
   expect(shell("gh pr view 1; gh issue view 2")).toEqual({ kind: "shell_read", reads: [...read("pull_request_read").reads, ...read("issue_read").reads] });
   expect(shell("for n in 1 2; do gh pr view $n; done; gh pr view 3")).toEqual({ kind: "shell_read", reads: [...read("pull_request_read").reads, ...read("pull_request_read").reads] });
-  expect(shell("gh run list")).toEqual({ kind: "unmapped", why: "shell:gh" });
+  expect(shell("gh run list")).toEqual(read("list_workflow_runs"));
+  expect(shell("gh run rerun 12")).toEqual({ kind: "unmapped", why: "shell:gh" });
   expect(shell("date; echo hi; cd /tmp")).toEqual({ kind: "none" });
   expect(shell("env GH_REPO=o/r gh pr list")).toEqual(read("list_pull_requests"));
   expect(shell("env GH_REPO=o/r gh pr merge 3")).toEqual({ kind: "unmapped", why: "shell:gh" });
@@ -257,8 +258,20 @@ test("the tool map and the prompt parser", () => {
   expect(shell("gh pr merge 3")).toEqual({ kind: "unmapped", why: "shell:gh" });
   expect(shell("cd /repo && gh pr view 1 && rg -n foo src")).toEqual({ kind: "unmapped", why: "shell:rg" });
   expect(toolMap("paperclip_tasks.task_cancel", {})).toEqual({ kind: "core", tool: "task_close" });
-  expect(toolMap("paperclip_tasks.fleet_catalog", {})).toEqual({ kind: "core", tool: "team" });
-  expect(toolMap("paperclip_tasks.fleet_status", {})).toEqual({ kind: "unmapped", why: "paperclip_tasks.fleet_status" });
+  // The task connection's fleet, schedule and settings tools are the core's ported ones; its memory is in the context.
+  for (const t of ["fleet_catalog", "fleet_status", "task_approvals", "task_schedule", "task_stale", "task_update", "self_change", "change_settings"]) expect(toolMap(`paperclip_tasks.${t}`, {})).toEqual({ kind: "core", tool: t });
+  expect(toolMap("paperclip_tasks.memory_read", {})).toEqual({ kind: "none" });
+  expect(toolMap("owner_channel.notify_recent", { limit: 5 })).toEqual({ kind: "core", tool: "notify_recent" });
+  expect(toolMap("get_goal", {})).toEqual({ kind: "none" });
+  expect(toolMap("get_weather", {})).toEqual({ kind: "unmapped", why: "bare" });
+  // Skill files however they are read: through a redirect, a pipe, a listing, or from inside the skill's folder.
+  for (const cmd of ["cat /h/skills/a/SKILL.md 2>/dev/null | head -5", "cd /work && cat /h/skills/a/x.md; echo ---; cat /h/skills/b/y.md", "ls /h/skills", "cd /h/skills/a/references && head -80 x.md y.md", "ls /h/skills/a && aidenhq 2>&1 | head"])
+    expect(shell(cmd)).toEqual({ kind: "core", tool: "skill_read" });
+  expect(shell("cd /work && cat notes.md")).toEqual({ kind: "unmapped", why: "shell:cat" });
+  expect(shell("which aidenhq; aidenhq task_list --mine 2>&1 | head")).toEqual({ kind: "none" });
+  expect(shell("aidenhq clone o/r")).toEqual({ kind: "unmapped", why: "shell:aidenhq" });
+  expect(shell("gh -R o/r run view 12 --log-failed | tail -20")).toEqual(read("github_job_log", "github"));
+  expect(shell("gh api orgs/o/repos --jq '.[].name'")).toEqual(read("search_repositories"));
   expect(coverage([{ tool: "shell", args: { cmd: "gh pr view 1" } }])).toEqual({ complete: true, unmapped: [] });
   expect(coverage([{ tool: "shell", args: { cmd: "gh pr merge 1" } }])).toEqual({ complete: false, unmapped: ["shell:gh"] });
   // A shell read is offered as the github tool, with no argument shapes of its own.
@@ -362,19 +375,56 @@ test("the modules' declared tools carry their real schemas", async () => {
   const decide = JSON.stringify(declared.get("intake.intake_decide")?.schema);
   expect(decide).toContain('"outcome"');
   expect(decide).toContain('"minItems"');
+  expect(agentCoreTools(new URL("../../modules/", import.meta.url).pathname, "chief-of-staff")).toContain("fleet_status");
 });
 
-test("an Intake batch is read inline, and an unrecorded rules read is still a tape miss", async () => {
-  const or = fakeServer({ models, route: (_h, body) => (outputs(body) === 0 ? { events: calls(call("a", "intake__intake_items", { after: "x" }), call("b", "intake__intake_rules", {})) } : { events: answer("NO_REPLY") }) });
+test("an Intake batch is read inline, a state read is served from the store, and a resized read matches", async () => {
+  const or = fakeServer({
+    models,
+    route: (_h, body) =>
+      outputs(body) === 0
+        ? { events: calls(call("a", "intake__intake_items", { after: "x" }), call("b", "intake__intake_rules", {}), call("c", "slack__slack_read_thread", { thread: "T9", limit: 50 }), call("d", "slack__slack_read_thread", { thread: "T10" })) }
+        : { events: answer("NO_REPLY") },
+  });
   const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "inline");
   try {
     const store = await readStore(files);
     // The tape's own reads are by a legacy batch id the new core never hands out: here no tape call matches either.
     const { cases } = buildCases(store, "intake", "2030-01-05", "2030-01-05");
-    const deps = { models: m, databases: evalDatabases(adminUrl), skills: new Map(), team: ["inbox-agent"], tools: new Map([["intake.intake_items", [{ batch: "b3" }]], ["intake.intake_rules", [{}]]]), log: () => undefined };
-    const r = await replayIntake(deps, cases, []);
-    expect(r.runs[0]?.misses).toEqual(["intake.intake_rules"]);
-    expect(text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {})).toContain("itm-four");
+    const c = cases[0];
+    if (!c) throw new Error("no case");
+    const withThread = { ...c, tape: [...c.tape, { i: 9, tool: "slack.slack_read_thread", args: { thread: "T9", limit: 5 }, result: "synthetic thread nine" }] };
+    // The rules as an earlier run read them, and as a later one did: the earlier is the state at this batch.
+    // Another batch read thread T10 only after this one: a later answer is never served.
+    const reads = new Map([
+      ["intake.intake_rules", [{ at: c.at - 1_000, args: "{}", result: "synthetic rules before" }, { at: c.at + 1_000, args: "{}", result: "synthetic rules after" }]],
+      ["slack.slack_read_thread", [{ at: c.at + 1_000, args: '{"thread":"T10"}', result: "synthetic later thread" }]],
+    ]);
+    const deps = { models: m, databases: evalDatabases(adminUrl), skills: new Map(), team: ["inbox-agent"], reads, tools: new Map([["intake.intake_items", [{ batch: "b3" }]], ["intake.intake_rules", [{}]], ["slack.slack_read_thread", [{ thread: "T" }]]]), log: () => undefined };
+    // The conversation's task open at the start, under its legacy number: the batch shows it as the item's open task.
+    const r = await replayIntake(deps, [withThread], [{ task: "WOR-40", markers: ["source:conv-gamma"], assignee: "owner", status: "open" }]);
+    // A thread the tape never read stays a miss.
+    expect(r.runs[0]?.misses).toEqual(["slack.slack_read_thread"]);
+    const second = text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {});
+    for (const seen of ["itm-four", "synthetic rules before", "synthetic thread nine"]) expect(second).toContain(seen);
+    expect(second).not.toContain("synthetic rules after");
+    expect(second).toMatch(/open_task\\+":\\+"40\\+"/);
+    expect(r.start.map((t) => t.number)).toEqual([40]);
+  } finally {
+    m.close();
+    await or.stop();
+  }
+}, 120_000);
+
+test("the agent's module grants its core tools in the replay", async () => {
+  const or = fakeServer({ models, route: (_h, body) => (outputs(body) === 0 ? { events: calls(call("a", "core__fleet_status", {})) } : { events: answer("Looked.") }) });
+  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "grants");
+  try {
+    const r = await replayAiden({ ...replayDeps(m), core: ["fleet_status"] }, syntheticCase());
+    expect(r.failed).toBeUndefined();
+    const first = text(or.requests.filter((q) => q.path === "/responses").at(0)?.body ?? {});
+    expect(first).toContain("core__fleet_status");
+    expect(text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {})).not.toContain("unknown_tool");
   } finally {
     m.close();
     await or.stop();

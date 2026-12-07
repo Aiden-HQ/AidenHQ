@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { parse } from "yaml";
 import { z } from "zod";
 
 // The tools the modules declare, with their real descriptions and input schemas, as the replayed agent should see them:
@@ -27,4 +28,19 @@ export async function moduleTools(modulesDir: string): Promise<Map<string, Modul
     }
   }
   return out;
+}
+
+const AgentConnections = z.looseObject({ agents: z.record(z.string(), z.looseObject({ connections: z.record(z.string(), z.unknown()).optional() })).optional() });
+
+/** The core tools an agent's module grants it (`connections: core:` or `core?:`), as its manifest names them: the replay offers it the same. */
+export function agentCoreTools(modulesDir: string, agent: string): string[] {
+  for (const m of readdirSync(modulesDir)) {
+    const manifest = join(modulesDir, m, "manifest.yaml");
+    if (!existsSync(manifest)) continue;
+    const parsed = AgentConnections.safeParse(parse(readFileSync(manifest, "utf8")));
+    const connections = parsed.data?.agents?.[agent]?.connections;
+    if (!connections) continue;
+    return z.array(z.string()).catch([]).parse(connections["core"] ?? connections["core?"]);
+  }
+  return [];
 }

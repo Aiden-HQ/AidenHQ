@@ -29,17 +29,26 @@ replay in parallel (`--concurrency`, default 4); Intake replays its window in or
 
 ## How a case is replayed
 
-- A connection read is served the recorded result for the same tool and arguments; anything else is `not_recorded` and
-  marks the case `tape_miss`. A write is recorded as an outcome and never sent. Core tools run for real.
-- The tools offered are those the agent was seen to call anywhere in the store, with argument schemas inferred from the
-  recorded calls; a tool name's verb decides read or write until phase 3a's manifests carry access tags.
+- A connection read is served the recorded result for the same tool and arguments, ignoring the ones that only size or
+  format the answer (`limit`, `response_format`). A read the case's own tape lacks is served the same read as the store
+  recorded it last at or before the case (another batch's read of that chat, Intake's rules); a read with no arguments
+  (a source's state) falls back to the first one after. Anything else is `not_recorded` and marks the case `tape_miss`.
+  A write is recorded as an outcome and never sent. Core tools run for real.
+- The tools offered are those the agent was seen to call anywhere in the store, with the module's declared schema when
+  one exists, else a schema inferred from the shape most recorded calls used; plus the core tools the agent's module
+  grants it (`fleet_status`, `change_settings`, …) and the ones its tapes map to (`self_change`). A tool name's verb
+  decides read or write until phase 3a's manifests carry access tags.
 - The legacy-to-core mapping is one table, `tool-map.ts`. `paperclip_tasks` calls map to the core task tools (`task_cancel`
-  to `task_close`, `fleet_catalog` to `team`). A `gh` read in a shell call (`gh pr view`, `gh api repos/…`) maps to the
-  github module's read tool for the same question: the new agent's call to that tool gets the recorded output, whatever its
-  arguments. Shell plumbing around it (`cd`, `date`, env assignments, `for` loops, pipes, redirects) is ignored.
-- A case whose tape needs a tool the new core lacks (`gh` writes, repository greps and `git` in a checkout, `fleet_status`,
-  `task_approvals`, `self_change`) is `tape_incomplete` and counts as uncovered, with the legacy tool named in `unmapped`.
-  So does a job with no tape or no handbook record.
+  to `task_close`; `fleet_status`, `fleet_catalog`, `task_approvals`, `task_schedule`, `task_update`, `task_stale`,
+  `self_change` and `change_settings` to the core tools of the same name; `memory_read` needs no call, the memory is in
+  the context). `owner_channel.notify_recent` is the core's. A `gh` read in a shell call (`gh pr view`, `gh run view
+  --log-failed`, `gh api repos/…`) maps to the github module's read tool for the same question: the new agent's call to
+  that tool gets the recorded output, whatever its arguments. A shell read of the agent's own skill files (by path, through
+  a redirect, or from inside the skill's folder) is `skill_read`, and the legacy CLI's task commands are the core task tools.
+  Shell plumbing around them (`cd`, `which`, `date`, env assignments, `for` loops, pipes, redirects) is ignored.
+- A case whose tape needs a tool the new core lacks (`gh` writes, repository greps, `git` and `curl` in a checkout) is
+  `tape_incomplete` and counts as uncovered, with the legacy tool named in `unmapped`. So does a job with no tape or no
+  handbook record.
 - Every legacy task the tape read (`task_get`, `task_comments`, `task_list`, `task_search`) is made in the replay world from the
   tape's own recorded answers, under its legacy number, and the case's own task takes its legacy number too.
 - A case whose attempt fails (or never settles) is reported `failed`, never waited on: core parks a failed attempt's input (the

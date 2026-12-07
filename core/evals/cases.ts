@@ -320,3 +320,16 @@ export function vocabulary(s: Store, agent: string): Map<string, unknown[]> {
   }
   return seen;
 }
+
+/** The core tools the agent's recorded calls map to: a crew agent's grants beyond its module's own (`self_change`). */
+export function coreUsed(s: Store, agent: string): Set<string> {
+  const used = new Set<string>();
+  for (const { rec } of s.jobs) {
+    if (rec.input.agent !== agent) continue;
+    for (const c of rec.expected.tape ?? []) {
+      const m = toolMap(c.tool, c.args);
+      if (m.kind === "core") used.add(m.tool);
+    }
+  }
+  return used;
+}
