@@ -100,7 +100,7 @@ function fixTask(e: Ev, n: number, at: { head: string; generation: number }, fix
     title: `Ship: fix ${fixes.join(" and ")} on ${e.repo}#${n}`,
     // Everything blocking at this moment is one task, so one push carries it. After Ship's own repair, the words say what it
     // left (they name the generated files too).
-    body: `Ship works ${url(e.repo, n)} (head ${head.slice(0, 12)}): ${parts.join(" Also, ")}${fixes.includes("review") && f.threads.length ? ` Review threads still open (root comment ids): ${f.threads.map((t) => `${t.comment}${t.path ? ` on ${t.path}` : ""}`).join(", ")}. Reply on each; Ship resolves them after your push.` : ""} Check the branch out and publish to that same branch with code_session; do not open a new PR. Follow your ship skill.${guard}`,
+    body: `Ship works ${url(e.repo, n)} (head ${head.slice(0, 12)}): ${parts.join(" Also, ")}${fixes.includes("review") && f.threads.length ? ` Review threads still open (root comment ids): ${f.threads.map((t) => t.comment).join(", ")}. Reply on each; Ship resolves them after your push.` : ""} Check the branch out and publish to that same branch with code_session; do not open a new PR. Follow your ship skill.${guard}`,
     markers: [markerOf(e.repo, n, at, fixes)],
   };
 }
@@ -233,7 +233,10 @@ const member = (r: Row) => r.via === "label" || r.via === "comment";
 export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Settings, cfg: Cfg, row: Row): Promise<Effect[]> {
   const repo = e.repo.toLowerCase();
   // Members' comments count from the hand-off; the PR author's own and the repo's automation accounts never do.
-  const f: Facts = await readFacts(ctx, e.repo, n, { since: new Date(row.handed_at).toISOString(), ...(row.author ? { author: row.author } : {}), ignore: s.ignore_authors });
+  const read: Facts = await readFacts(ctx, e.repo, n, { since: new Date(row.handed_at).toISOString(), ...(row.author ? { author: row.author } : {}), ignore: s.ignore_authors });
+  // A failed approval check that the module no longer enforces (turned off, observing, not installed: it says pass) is an old result, not work.
+  const retired = read.holds === "fail" && (await carryVerify(ctx, e.repo, n, read.head, { absentOk: true }).catch(() => ({ pass: false }))).pass;
+  const f: Facts = retired ? { ...read, holds: "absent", threads: [] } : read;
   let r = row;
   // The branch the PR is on and the task that opened it, for the push gate's `codehost:facts` question (asked by branch); its
   // author as GitHub says (who a hold assigns and whose comments ask nothing), never who handed it over.
@@ -282,17 +285,17 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   }
   // What the approval check says while it fails, and whether a review fix was already asked in this hand-off (its threads are then Ship's to resolve).
   const carry = f.holds === "fail" ? await carryWhy(ctx, e.repo, n, f.head).catch(() => null) : null;
-  // The threads a fix task was asked to answer: those of earlier heads' tasks are Ship's to resolve once their push landed; those asked at
-  // this head wait for their task.
+  // The threads a fix task was asked to answer: Ship resolves them once that task ended at an earlier head; until then they wait for it.
   const taken = (await q("select head, ended, threads from fixes where repo = $1 and number = $2 and generation = $3 and threads <> '[]'::jsonb", [repo, n, r.generation])).rows;
   const ids = (rs: Record<string, unknown>[]) => rs.flatMap((x) => z.array(z.number()).catch([]).parse(x.threads));
-  const here = taken.filter((x) => x.head === f.head);
+  // `waiting`: asked at this head, or by a task that has not ended (a push that came meanwhile is not its answer).
+  const waiting = taken.filter((x) => x.head === f.head || x.ended !== true);
   // A passing check ends the retry: the next failure gets its own smaller retry first.
   if (f.holds === "pass" && r.carry_head !== null) {
     await q("update adoptions set carry_head = null where repo = $1 and number = $2", [repo, n]);
     r = { ...r, carry_head: null };
   }
-  const partial = { carry, carryHead: r.carry_head, threads: { before: ids(taken.filter((x) => x.head !== f.head)), here: here.length ? { ids: ids(here), ended: here.every((x) => x.ended === true) } : null } };
+  const partial = { carry, carryHead: r.carry_head, threads: { before: ids(taken.filter((x) => x.head !== f.head && x.ended === true)), here: waiting.length ? { ids: ids(waiting), ended: waiting.every((x) => x.ended === true) } : null } };
   const wantedFixes = f.state === "open" ? wantedAll(s, leftover ? { ...f, dirty: true } : f, partial) : [];
   // A task asked at this head for any of what is wanted now: waited for, or ended with nothing pushed (a kind no task covers is asked for).
   const asked = wantedFixes.length ? (await q("select marker, ended from fixes where repo = $1 and number = $2 and head = $3 and generation = $4 and marker like 'ship:fix:%'", [repo, n, f.head, r.generation])).rows : [];

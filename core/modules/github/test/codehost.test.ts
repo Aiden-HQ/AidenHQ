@@ -741,3 +741,11 @@ test("pr_state says a writer approved even past the first page of opinions, and 
   g.vendor.state.answer = (r) => (path(r) === "/graphql" ? { status: 200, body: mergeState() } : { status: 404 });
   expect(await g.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ result: { approved: false, open_threads: [] } });
 });
+
+test("a failed or observing approval check never holds the merge rule: GitHub's required check and approval-carry's verdict judge it", async () => {
+  g = await githubWorld();
+  g.vendor.state.answer = (r) => (path(r) === "/graphql" ? { status: 200, body: mergeState({ checks: [{ name: "ci", conclusion: "SUCCESS" }, { name: "aidenhq/approval-holds", conclusion: "FAILURE" }, { name: "aidenhq/approval-holds (observe)", conclusion: "NEUTRAL" }] }) } : { status: 404 });
+  expect(await g.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: expect.stringMatching(/merge|wait/) }, checks: expect.arrayContaining([{ name: "aidenhq/approval-holds", status: "FAILURE" }]) } });
+  const state = (await g.call("pr_state", { repo: "acme/api", number: 7 })) as { result: { merge: { do: string; why?: string } } };
+  expect(state.result.merge.why ?? "").not.toContain("failed");
+});

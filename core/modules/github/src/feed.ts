@@ -33,6 +33,7 @@ type Head = z.infer<typeof Head>;
 // `reviews`: each review of an open PR as last read (per repo, not per head: a head change forgets the head's own reviews, and a
 // dismissal that came with a push must still be seen once). `groups`: the merge-queue commits last read, by commit.
 export const RepoState = z.object({
+  queue: z.string().nullable().default(null),
   reviews: z.record(z.string(), z.object({ n: z.number(), state: z.string() })).default({}),
   groups: z.record(z.string(), z.object({ base_ref: z.string() })).default({}),
   gen: z.string(), base: z.number(), pages: z.record(z.string(), Page), prs: z.record(z.string(), Pr), closed: z.array(z.number()), sent: z.record(z.string(), z.number()),
@@ -69,7 +70,7 @@ export function eventOf(e: FeedEvent): SourceEvent {
   return { ...rest, ...(data ? { data: defined(data) } : {}) };
 }
 
-export const emptyState = (t: number): RepoState => ({ reviews: {}, groups: {}, gen: t.toString(36), base: t, pages: {}, prs: {}, closed: [], sent: {}, k: {}, heads: {}, writers: {} });
+export const emptyState = (t: number): RepoState => ({ queue: null, reviews: {}, groups: {}, gen: t.toString(36), base: t, pages: {}, prs: {}, closed: [], sent: {}, k: {}, heads: {}, writers: {} });
 export const parseState = (v: unknown): RepoState | undefined => {
   const r = RepoState.safeParse(v);
   return r.success ? r.data : undefined;
@@ -77,8 +78,10 @@ export const parseState = (v: unknown): RepoState | undefined => {
 
 type Pass = { state: RepoState; events: FeedEvent[]; first: boolean; loss?: string };
 
-// `queue`: read the default branch's merge queue (only where approval-carry needs its groups). A repo it is off for forgets its groups, so turning it on announces what is queued then.
-export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefined, t: number, queue = false): Promise<Pass> {
+// `queue`: where approval-carry is on, a key that changes with its settings (null where it is off): the default branch's merge queue is read, and a change of the key
+// is announced as a resync, so the module judges the repo's open PRs again (a switch to enforce on a quiet repo needs no event of its own). A repo it is off for
+// forgets its groups, so turning it on announces what is queued then.
+export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefined, t: number, queue: string | null = null): Promise<Pass> {
   const first = saved === undefined;
   // A working copy: nothing is kept unless the whole pass succeeds.
   const rs: RepoState = saved ? structuredClone(saved) : emptyState(t);
@@ -380,8 +383,8 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   // 6b. The default branch's merge queue (GraphQL, the owner's sign-in): each queue entry's group commit is announced once with
   // every PR up to it, and a group commit the queue no longer lists is closed. Read in full (every page), and announced at the
   // baseline too: a group already queued still needs its check, and the source ids keep a repeat from doubling it.
-  if (!queue) rs.groups = {};
-  if (queue && rs.branch) {
+  if (queue === null) rs.groups = {};
+  if (queue !== null && rs.branch) {
     const [owner = "", name = ""] = repo.split("/");
     const entries: { oid: string; number: number; head: string }[] = [];
     for (let after: string | undefined; ; ) {
@@ -451,7 +454,8 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   for (const [k, at] of Object.entries(rs.sent)) if (t - at > KEEP_SENT_MS) delete rs.sent[k];
 
   // The baseline's open PRs ride on the resync (none is announced as opened), so a reader starts what each needs from now.
-  if (first) out.push({ resource: repo, id: `${repo}:resync:${isoZ(t)}`, kind: "github.resync", data: { open: Object.values(rs.prs).slice(0, RESYNC_OPEN).map((p) => ({ number: p.n, author: p.author, draft: p.draft })) } });
+  if (first || (queue !== null && queue !== rs.queue)) out.push({ resource: repo, id: `${repo}:resync:${isoZ(t)}`, kind: "github.resync", data: { open: Object.values(rs.prs).slice(0, RESYNC_OPEN).map((p) => ({ number: p.n, author: p.author, draft: p.draft })) } });
+  rs.queue = queue;
   rs.okAt = t;
   return { state: rs, events: out, first, ...(loss ? { loss } : {}) };
 }

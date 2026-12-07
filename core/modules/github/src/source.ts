@@ -91,7 +91,7 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
     if (kind !== "feed") throw new Error(`unknown scope ${scope}`);
     // A feed has no history: its first read is its baseline.
     if (r.mode === "history") return { page: { items: [], done: true } };
-    const queue = ((await deps.config.queued?.()) ?? []).some((q) => q.toLowerCase() === name.toLowerCase());
+    const queue = (await deps.config.queued?.())?.[name.toLowerCase()] ?? null;
     const pass = await feedPass(r.gh, name, parseState(r.state["feed"]), t, queue);
     // The time of the read, with its milliseconds: an event is news only when it is not before the scope started.
     const at = new Date(t).toISOString();

@@ -190,3 +190,31 @@ test("the feed also reads the repos approval-carry enabled, so the module receiv
   expect(scopes.map((s) => s.scope).sort()).toEqual(["feed:o/enabled", "feed:o/r"]);
   expect(scopes.every((s) => s.requiredBy?.includes("approval-carry"))).toBe(true);
 });
+
+test("a change of approval-carry's settings for a repo is announced as a resync, once, so the module judges its open PRs again", async () => {
+  const gh = fakeGithub();
+  const clock = { now: T0 };
+  let key: string | null = null;
+  const source = githubSource({ http: gh.http, now: () => clock.now, config: { ...config({ repos: ["o/r"] }), queued: async () => (key === null ? {} : { "o/r": key }) } });
+  const scope = scopeDriver(source, "feed:o/r");
+  gh.quietRepo("o/r", { pulls: [pr(1)] });
+  gh.head("o/r", "b".repeat(40), 1);
+  gh.head("o/r", "a".repeat(40), 0);
+  gh.gql("merge_queue", () => ({ data: { repository: { mergeQueue: null } } }));
+  await scope.pass();
+  const resyncs = async () => kinds(await scope.pass()).filter((k) => k === "github.resync");
+  clock.now += 30_000;
+  expect(await resyncs()).toEqual([]);
+  // Switched on in observe, then to enforce: each is one resync; unchanged, none; switched off, none.
+  key = "observe:m";
+  clock.now += 30_000;
+  expect(await resyncs()).toEqual(["github.resync"]);
+  clock.now += 30_000;
+  expect(await resyncs()).toEqual([]);
+  key = "enforce:m";
+  clock.now += 30_000;
+  expect(await resyncs()).toEqual(["github.resync"]);
+  key = null;
+  clock.now += 30_000;
+  expect(await resyncs()).toEqual([]);
+});
