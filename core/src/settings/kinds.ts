@@ -3,7 +3,7 @@ import { z } from "zod";
 import { refuse, type AgentId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { AgentModels } from "../models/index.ts";
 import type { Tx } from "../store/index.ts";
-import { resumeRoutineSubscriptions, teamProblems } from "../work/index.ts";
+import { resumeRoutineSubscriptions, teamsProblems } from "../work/index.ts";
 import type { Catalog, ModuleFacts } from "./catalog.ts";
 import { MarketplaceValue, ModuleValue, validateValue, type Subject } from "./decide.ts";
 
@@ -71,13 +71,12 @@ const setting: SubjectKind = {
 // (or plain agents an import left, which the team adopts).
 async function teamsProblem(tx: Tx, ws: WorkspaceId, after: unknown): Promise<Refusal | undefined> {
   if (after === null || after === undefined) return undefined;
-  const teams = z.record(z.string(), z.unknown()).safeParse(after);
-  if (!teams.success) return refuse("invalid", "teams: a map of team names");
-  const problems = Object.entries(teams.data).flatMap(([name, t]) => teamProblems(name, t));
+  const problems = teamsProblems(after);
   if (problems.length) return refuse("invalid", problems.join("; "));
+  const teams = z.record(z.string(), z.unknown()).parse(after);
   const Shape = z.object({ template: z.string(), members: z.record(z.string(), z.unknown()) });
   const seen = new Map<string, string>();
-  for (const [name, raw] of Object.entries(teams.data)) {
+  for (const [name, raw] of Object.entries(teams)) {
     const t = Shape.parse(raw);
     const [module = "", key = ""] = t.template.split(".");
     if (seen.has(t.template)) return refuse("invalid", `teams.${name}.template: ${t.template} is already team ${seen.get(t.template)}'s`);

@@ -27,7 +27,8 @@ const isMap = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof
 function memberProblems(where: string, m: unknown, named: boolean): string[] {
   if (!isMap(m)) return [`${where}: a map of ${MEMBER_FIELDS.join(", ")}`];
   const out: string[] = [];
-  for (const f of Object.keys(m)) if (!MEMBER_FIELDS.some((x) => x === f) || (!named && f === "name")) out.push(`${where}: unknown field ${f}`);
+  for (const f of Object.keys(m)) if (!MEMBER_FIELDS.some((x) => x === f)) out.push(`${where}: unknown field ${f}`);
+  if (!named && m.name != null) out.push(`${where}: unknown field name`);
   if (named && (typeof m.name !== "string" || !NAME.test(m.name))) out.push(`${where}.name: a short name (letters, spaces, . ' -; at most 30)`);
   if (m.repos != null && (!Array.isArray(m.repos) || m.repos.length > REPOS_MAX || m.repos.some((r) => typeof r !== "string" || !PATTERN.test(r)))) out.push(`${where}.repos: a list of at most ${REPOS_MAX} owner/name patterns (either part may be *)`);
   if (m.model != null && (typeof m.model !== "string" || !m.model.trim())) out.push(`${where}.model: a model id`);
@@ -38,7 +39,7 @@ function memberProblems(where: string, m: unknown, named: boolean): string[] {
 }
 
 /** What is wrong with one `teams.<name>` entry (empty: nothing). */
-export function teamProblems(name: string, t: unknown): string[] {
+function teamProblems(name: string, t: unknown): string[] {
   const at = `teams.${name}`;
   if (!KEY.test(name)) return [`${at}: a team's name is lowercase letters, digits and -`];
   if (!isMap(t)) return [`${at}: a map of ${TEAM_FIELDS.join(", ")}`];
@@ -61,14 +62,31 @@ export function teamProblems(name: string, t: unknown): string[] {
   return out;
 }
 
-const Member = z.object({ name: z.string().optional(), repos: z.array(z.string()).optional(), model: z.string().optional(), reasoning_effort: z.string().optional(), max_parallel: z.number().optional(), handbook: z.string().optional() });
-const Team = z.object({
+// A null field reads as one left out, as legacy read it.
+const Member = z.strictObject({ name: z.string().nullish(), repos: z.array(z.string()).nullish(), model: z.string().nullish(), reasoning_effort: z.string().nullish(), max_parallel: z.number().nullish(), handbook: z.string().nullish() });
+const Team = z.strictObject({
   template: z.string(),
   members: z.record(z.string(), Member),
-  defaults: Member.optional(),
-  routing: z.object({ weights: z.object({ repo: z.number().optional(), continuity: z.number().optional(), load: z.number().optional() }).optional() }).optional(),
+  defaults: Member.nullish(),
+  routing: z.strictObject({ weights: z.strictObject({ repo: z.number().nullish(), continuity: z.number().nullish(), load: z.number().nullish() }).nullish() }).nullish(),
 });
 type Team = z.infer<typeof Team>;
+
+/** Every problem of a whole `teams` value: each team's, then the one shape the router reads (no nulls), then member keys used twice. */
+export function teamsProblems(v: unknown): string[] {
+  if (!isMap(v)) return ["teams: a map of team names"];
+  const out = Object.entries(v).flatMap(([name, t]) => teamProblems(name, t));
+  if (out.length) return out;
+  const parsed = z.record(z.string(), Team).safeParse(v);
+  if (!parsed.success) return [`teams: ${parsed.error.issues[0]?.path.join(".") ?? ""} is malformed`];
+  const seen = new Set<string>();
+  for (const [name, t] of Object.entries(parsed.data))
+    for (const k of Object.keys(t.members)) {
+      if (seen.has(k)) out.push(`teams.${name}.members.${k}: another team already has a member ${k}`);
+      seen.add(k);
+    }
+  return out;
+}
 
 /** The install's teams, as saved (the setting's check refused anything malformed). */
 export async function readTeams(tx: Tx, ws: WorkspaceId): Promise<Record<string, Team>> {
@@ -144,7 +162,7 @@ export async function routeTo(tx: Tx, ws: WorkspaceId, agent: AgentId, t: { titl
      from core.agents m where m.workspace_id = $1 and m.template = $2 and m.module = $3 and m.enabled order by m.key`,
     [ws, a.key, a.module, t.parent, t.task ?? null, repos, CONTINUITY_DAYS],
   );
-  const candidates = rows.map((r) => {
+  const candidates = rows.filter((r) => Object.hasOwn(team.members, String(r.key))).map((r) => {
     const m = z.object({ id: AgentId, key: z.string(), max_parallel: z.coerce.number(), open: z.coerce.number(), continuity: z.boolean() }).parse(r);
     return { id: m.id, key: m.key, repos: [...(team.members[m.key]?.repos ?? team.defaults?.repos ?? [])], maxParallel: m.max_parallel, open: m.open, continuity: m.continuity };
   });

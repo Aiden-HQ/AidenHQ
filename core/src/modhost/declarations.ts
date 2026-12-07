@@ -5,6 +5,7 @@ import { toolsOf, type AgentDecl, type Manifest } from "@aidenhq/core-sdk";
 import { coincide, isRefusal, parseSchedule, refusalText } from "./schedule.ts";
 import { z } from "zod";
 import { AgentId, type WorkspaceId } from "../kinds/index.ts";
+import { AgentModels } from "../models/index.ts";
 import { applies, loadSkills, type SkillIndex } from "../loop/index.ts";
 import type { Tx } from "../store/index.ts";
 import { readTeams, retractRoutineSubscriptions, Selector, syncRoutineSubscription } from "../work/index.ts";
@@ -146,8 +147,6 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
   }
   // An agent this revision no longer declares stops; it keeps its key, so no other module takes its history.
   await tx.query("update core.agents set enabled = false where workspace_id = $1 and module = $2 and not (key = any($3)) and template is null", [ws, m.name, keys]);
-  // Team members copied from this module's agents (the `teams` setting).
-  await syncTeams(tx, ws, o.seed, m.name);
   // `provides: [fleet_ops]`: the module's one agent is the fleet's settler (work/requester.ts); one module provides it.
   const settles = man.provides?.includes("fleet_ops") === true;
   if (settles && keys.length !== 1) refuse(`provides fleet_ops makes the module's one agent the settler: module ${m.name} declares ${keys.length} agents`);
@@ -174,6 +173,8 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
   // (6) Every module agent's grants, (7) the skills this module's agents list can reach their tools, (8) routines, whose
   // recipe tools resolve against their agent's grants.
   await seedGrants(c, o.seed, m);
+  // Team members copied from this module's agents (the `teams` setting), with the grants those agents now hold.
+  await syncTeams(tx, ws, o.seed, m.name);
   for (const [key, a] of agents) await checkSkillTools(c, key, a, skills);
   await writeRoutines(c, m, o);
   await refreshRecipes(c, m);
@@ -525,8 +526,9 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
   const desired = new Map<string, string[]>();
   const modules = [...admitted.keys()].sort();
   for (const a of rows) {
-    // A team member holds its template's grants.
-    const decl = admitted.get(a.module)?.manifest.agents?.[a.template ?? a.key];
+    // A team member holds what its template holds now (syncTeams), not what a declaration names.
+    if (a.template) continue;
+    const decl = admitted.get(a.module)?.manifest.agents?.[a.key];
     if (!decl) continue;
     const mine = publishing?.name === a.module;
     const held = new Map<string, Set<string>>();
@@ -666,16 +668,26 @@ export async function syncTeams(tx: Tx, ws: WorkspaceId, seed: Seed, module?: st
            module = excluded.module, template = excluded.template
          where (core.agents.module = excluded.module and core.agents.template = excluded.template) or (core.agents.module is null and core.agents.template is null)
          returning id`,
-        [ws, k, own.name ?? k, own.model ?? tpl.model, own.reasoning_effort ?? tpl.effort, tpl.skills, tpl.module, tpl.description, tpl.key],
+        [ws, k, own.name ?? k, tpl.model, tpl.effort, tpl.skills, tpl.module, tpl.description, tpl.key],
       );
       const row = up.rows[0];
       if (!row) continue;
       const id = AgentId.parse(row.id);
       const handbook = [tpl.handbook, own.handbook?.trim()].filter(Boolean).join("\n\n");
-      for (const [field, value] of [["name", own.name ?? k], ["models", tpl.models ?? {}], ["enabled", tpl.enabled], ["handbook", handbook], ["max_parallel", own.max_parallel ?? tpl.max_parallel]] as const)
+      // A member's own model or effort (as legacy's teams took them) is its OpenRouter pick over the template's.
+      const models = AgentModels.parse(tpl.models ?? {});
+      const or = models.openrouter;
+      const picks =
+        own.model || own.reasoning_effort
+          ? { ...models, openrouter: { model: (own.model ?? or?.model ?? tpl.model).replace(/^openrouter\//, ""), effort: own.reasoning_effort ?? or?.effort ?? tpl.effort ?? "high" } }
+          : models;
+      for (const [field, value] of [["name", own.name ?? k], ["models", picks], ["enabled", tpl.enabled], ["handbook", handbook], ["max_parallel", own.max_parallel ?? tpl.max_parallel]] as const)
         await seed(tx, ws, { kind: "agent", agent: id, field }, value);
       await tx.query("update core.agents set reports_to = $3 where workspace_id = $1 and id = $2", [ws, id, tpl.reports_to]);
       for (const g of grants) await seed(tx, ws, { kind: "grant", agent: id, connection: g.connection }, g.tools);
+      // Nothing beyond its template's connections: an adopted agent's own grants go.
+      const held = (await tx.query("select distinct connection from core.grants where workspace_id = $1 and agent_id = $2", [ws, id])).rows.map((r) => String(r.connection));
+      for (const c of held.filter((x) => !grants.some((g) => g.connection === x))) await seed(tx, ws, { kind: "grant", agent: id, connection: c }, []);
     }
   }
   // A member of a team that no longer lists it, or of a team that is gone, stops (it keeps its key and history).

@@ -75,10 +75,23 @@ export async function teamsFinal(ctx: StepCtx): Promise<Counts> {
   const teams = readInstance(ctx.src.root)?.teams;
   if (!teams) return counts;
   counts.legacy = Object.keys(teams).length;
-  // Legacy's `caps` is gone (one install spend limit); everything else carries as written.
-  const value = Object.fromEntries(Object.entries(teams).map(([k, t]) => [k, t && typeof t === "object" && !Array.isArray(t) ? Object.fromEntries(Object.entries(t).filter(([f]) => f !== "caps")) : t]));
+  // A team whose template no new-core module declares is listed and left out; the rest carry. Legacy's `caps` is gone
+  // (one install spend limit).
+  const value: Record<string, unknown> = {};
+  for (const [name, raw] of Object.entries(teams)) {
+    const t = z.object({ template: z.string() }).loose().safeParse(raw);
+    const [module = "", key = ""] = t.success ? t.data.template.split(".") : [];
+    const found = t.success && (await ctx.owner.pool.query("select 1 from core.agents where workspace_id = $1 and key = $2 and module = $3 and template is null", [ctx.ws, key, module])).rowCount;
+    if (!t.success || !found) {
+      await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, { kind: "team", ref: name, why: "its template is no new-core module agent: not carried" }));
+      dropped(counts, "no_template");
+      continue;
+    }
+    value[name] = Object.fromEntries(Object.entries(t.data).filter(([f]) => f !== "caps"));
+  }
+  if (!Object.keys(value).length) return counts;
   const r = await saveIfDiffers(ctx, { kind: "setting", key: "teams" }, value);
-  if (r === "saved" || r === "same") counts.imported = counts.legacy;
+  if (r === "saved" || r === "same") counts.imported = Object.keys(value).length;
   else {
     const why = "refused" in r ? r.refused : "the core declares no teams setting";
     await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, { kind: "setting", ref: "teams", why }));

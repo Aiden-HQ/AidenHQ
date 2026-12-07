@@ -3,7 +3,7 @@ export { serialPass } from "./loop.ts";
 export { attemptHandler, itemOwner, stopRun, type AttemptBody, type AttemptCtx, type AttemptDeps, type Outcome } from "./attempt.ts";
 export { pendingStep, spawnKey, taskStep, type PendingEvent, type PendingState, type Requester, type TaskEvent, type TaskState, type WaitOn } from "./decide.ts";
 export { agentReview, fleetStatus, type FleetStatus } from "./fleet.ts";
-export { readTeams, routeTo, teamProblems } from "./teams.ts";
+export { readTeams, routeTo, teamsProblems } from "./teams.ts";
 export { requesterOf } from "./requester.ts";
 export { partitionUpkeep, RECORD_DAYS, runAfterSetup, runNow, runTrial, startScheduler } from "./scheduler.ts";
 export { matches, Selector, type SelectedEvent } from "./selector.ts";

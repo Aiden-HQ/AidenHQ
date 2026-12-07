@@ -117,6 +117,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
           if (i.parent !== undefined && !parent) return notFound("parent task");
           const x = w(tx, ctx.ws);
           const id = await createTask(x, {
+            route: true,
             title: i.title,
             ...(i.body ? { body: i.body } : {}),
             assignee: agent?.success ? { agent: agent.data } : { user: o.user },
@@ -480,7 +481,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
           if (!agent.success) return refuse("unknown_agent", "no such teammate");
           const x = w(tx, ctx.ws);
           const first = ctx.input.text.split("\n")[0] ?? ctx.input.text;
-          const id = await createTask(x, { title: first.length > 120 ? `${first.slice(0, 117)}...` : first, body: ctx.input.text, assignee: { agent: agent.data }, by: o.by, authority: await authorityFor(x, o.by) });
+          const id = await createTask(x, { title: first.length > 120 ? `${first.slice(0, 117)}...` : first, body: ctx.input.text, assignee: { agent: agent.data }, by: o.by, authority: await authorityFor(x, o.by), route: true });
           const { rows } = await tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ctx.ws, id]);
           return { identifier: identifier(Num.parse(rows[0]?.number)) };
         }),

@@ -577,6 +577,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           break;
         }
         await createTask(w, {
+          route: true,
           title: e.title,
           ...(e.body === undefined ? {} : { body: e.body }),
           assignee: { agent },

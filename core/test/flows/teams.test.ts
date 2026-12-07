@@ -63,6 +63,13 @@ test("saving a team makes its members agents copied from the template, kept thro
   expect((await agentRow(x, "amara"))?.enabled).toBe(false);
   // A key another module's agent holds is never a member.
   expect(await saveTeams(x.core.settings, x.ws, ENGINEERING({ "chief-of-staff": { name: "Aiden" } }))).toMatchObject({ code: "invalid" });
+  // A null field reads as left out; a member in two teams is refused, never half-saved.
+  expect(await saveTeams(x.core.settings, x.ws, ENGINEERING({ kenji: { name: "Kenji", repos: null } }))).toMatchObject({ revision: expect.any(String) });
+  expect(await saveTeams(x.core.settings, x.ws, { ...ENGINEERING({ kenji: { name: "Kenji" } }), research: { template: "chief-of-staff.assistant", members: { kenji: { name: "Kenji" } } } })).toMatchObject({ code: "invalid" });
+  expect((await agentRow(x, "kenji"))?.enabled).toBe(true);
+  // A member's own model is its pick over the template's.
+  expect(await saveTeams(x.core.settings, x.ws, ENGINEERING({ kenji: { name: "Kenji", model: "x/y", reasoning_effort: "low" } }))).toMatchObject({ revision: expect.any(String) });
+  expect((await x.q("select models from core.agents where key = 'kenji'"))[0]?.models).toMatchObject({ openrouter: { model: "x/y", effort: "low" } });
 }, 180_000);
 
 test("work given to the team goes to the repo's owner, else the member with continuity on the parent, else the least loaded", async () => {
@@ -70,8 +77,10 @@ test("work given to the team goes to the repo's owner, else the member with cont
   const x = w;
   const settings = createSettings(x.core.store, NO_MODULES);
   const engineer = await x.agent("engineer", false, "engineering");
+  // Work delegated to the engineer (a task filed for it, a routine's run).
+  const delegate = (title: string, parent?: TaskId) => x.tx((t) => createTask(t, { title, assignee: { agent: engineer }, by: system, authority: "owner", route: true, ...(parent ? { parent } : {}) }));
   // No team names it: the engineer takes its own work.
-  const solo = await x.task(engineer, { title: "solo" });
+  const solo = await delegate("solo");
   expect(await assignee(x, solo)).toBe(engineer);
 
   await x.q("insert into core.projects (workspace_id, name, repos) values ($1, 'Product', '{acme/api,acme/web}')", [x.ws]);
@@ -80,24 +89,25 @@ test("work given to the team goes to the repo's owner, else the member with cont
   const [kenji, amara, tomas] = [await id("kenji"), await id("amara"), await id("tomas")];
 
   // Repo: the task names acme/api, which Kenji owns.
-  const repo = await x.task(engineer, { title: "Fix the login bug in acme/api" });
+  const repo = await delegate("Fix the login bug in acme/api");
   expect(await assignee(x, repo)).toBe(kenji);
   expect((await x.q("select body from core.comments where task_id = $1 and kind = 'notice'", [repo]))[0]?.body).toContain("**Routed to kenji** (team engineering).");
 
   // Continuity: Tomas finished a part of this parent, so its next part goes to him.
-  const parent = await x.task(engineer, { title: "Ship the redesign" });
+  const parent = await delegate("Ship the redesign");
   const first = await x.tx((t) => createTask(t, { title: "part one", parent, assignee: { agent: AgentId.parse(tomas) }, by: system, authority: "owner" }));
   await x.tx((t) => close(t, first, "done", system));
-  const next = await x.tx((t) => createTask(t, { title: "part two", parent, assignee: { agent: engineer }, by: system, authority: "owner" }));
+  const next = await delegate("part two", parent);
   expect(await assignee(x, next)).toBe(tomas);
 
   // Load: no repo and no parent, so the member with the fewest open tasks (Amara holds the redesign, Kenji the bug, Tomas
   // part two; Amara's redesign closes) takes it.
   await x.tx((t) => close(t, parent, "done", system));
-  const plain = await x.task(engineer, { title: "Tidy the docs" });
+  const plain = await delegate("Tidy the docs");
   expect(await assignee(x, plain)).toBe(amara);
 
-  // The address's own chat stays its own.
+  // The address's own chat, and a task not delegated (a self-task), stay its own.
+  expect(await assignee(x, await x.task(engineer, { title: "a check" }))).toBe(engineer);
   const chat = await x.tx((t) => chatTask(t, engineer, system));
   expect(chat && (await assignee(x, chat))).toBe(engineer);
 
