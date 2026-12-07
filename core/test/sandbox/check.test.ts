@@ -161,7 +161,7 @@ test("a check sees only its snapshot and judge", async () => {
   expect((await x.events("check.finished")).map((e) => e.body)).toEqual([expect.objectContaining({ sandbox: id, verdict: "pass" })]);
 }, 300_000);
 
-test("a check gets its spec and the trees it names, and a model check's token opens only the model routes", async () => {
+test("a check gets its spec and the trees it names (a branch read from the code host as the check is laid), and a model check's token opens only the model routes", async () => {
   const x = await kernel();
   const checks = x.core.sandbox?.checks;
   if (!checks) throw new Error("no sandbox wired");
@@ -175,7 +175,7 @@ test("a check gets its spec and the trees it names, and a model check's token op
   ].join("\n"));
   const script = "cp \"$AIDENHQ_SPEC\" /aidenhq-out/spec-copy.txt; ls -A /aidenhq-out/base > /aidenhq-out/base.txt; node /aidenhq-judge/probe.js";
   const id = await checks.run({
-    ws: x.ws, module: "demo", repo: "local/demo", sha: head, run: "review", spec: { base: head, note: "hello" },
+    ws: x.ws, module: "demo", repo: "local/demo", sha: head, run: "review", spec: { base: "main", note: "hello" },
     recipe: { command: ["sh", "-c", script], timeoutMs: 120_000, readOnly: false, hash: "recipe-hash", judgeDir: dir, model: true, kinds: { base: "merge_base", note: "text" } },
   });
   const view = await until(`check ${id} to finish`, async () => {

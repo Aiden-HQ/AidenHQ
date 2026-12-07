@@ -23,6 +23,7 @@ export {
 export { verifySandboxToken, type SandboxCaller } from "./token.ts";
 export { codeHostFor, githubCodeHost, localCodeHost, repoScope, type CodeHost, type OpenPull } from "./codehost.ts";
 export { gitCache, type GitCache } from "./git.ts";
+export { globRe, KeptEntry, REPAIR_LOCKS, type RepairAsk, type RepairMerge } from "./repair.ts";
 export { type GatewayDeps } from "./gateway.ts";
 export { readTools, type ReadTool, type ReadTools } from "./tools.ts";
 export { launcherApps } from "./apps.ts";

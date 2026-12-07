@@ -12,7 +12,7 @@ export { eventsTail, routingTail } from "./events.ts";
 export { readerPositions, sourceScopes } from "./cursors.ts";
 export { hostImports, importModuleStores, legacyImportOp, registerLegacyImport } from "./modules.ts";
 export { AppsRequest, askKernel, controlSocket, credentialsCheck, heldAppsPlan, ImportRequest, kernelRunDir, runStage, serveCutover, signinCheck, type ControlDeps } from "./control.ts";
-export { stageCopy } from "./copy.ts";
+export { EDITED_NOTES, stageCopy } from "./copy.ts";
 export { accountsLive, postReport } from "./finish.ts";
 export type { CredentialsPort, ModuleImports } from "./step.ts";
 export { importSourceState, type SourceScopeState, type SourceState } from "./cursors.ts";

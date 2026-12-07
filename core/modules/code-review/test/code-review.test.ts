@@ -209,6 +209,37 @@ test("each review's post carries the findings it reported, even ones a later rev
   expect(await ids(pushed[0]!)).toEqual(["f1", "f2"]);
 });
 
+test("a review diffs against the PR's base branch as it stands when the check is laid, never a base an old event carried", async () => {
+  h = await reviewWorld({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  await deliver(h, event("pull_request.opened", A));
+  // The check names the base branch: the kernel reads its tip from the code host when it lays the check (merge_base).
+  expect((await h.core.store.pool.query("select spec->'spec'->>'base' as base from core.sandboxes where kind = 'check'")).rows).toEqual([{ base: "main" }]);
+});
+
+test("a post GitHub can't place on the diff goes once more with every finding in its body; any other refusal is final", async () => {
+  h = await reviewWorld({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const run = (await deliver(h, event("pull_request.opened", A)))[0]!.markers[0]!.replace("review:", "");
+  await finishCheck(h, run, { findings: [imp("f1")] });
+  const outcome = (ref: string, o: string, why?: string) => op(h!, "subscriber:code-review.on_post_outcome", { events: [{ position: String(pos++), kind: "call.outcome", body: { ref, connection: "github", tool: "github_pr_review", outcome: o, ...(why ? { why } : {}) } }] }) as Promise<{ tool?: string; ref?: string; args?: { body: string; comments?: unknown[] } }[]>;
+  const unplaced = 'the vendor refused the write: 422 {"message":"Unprocessable Entity","errors":["Path could not be resolved"]}';
+  const resent = (await outcome(run, "failed", unplaced)).filter((e) => e.tool === "github_pr_review");
+  expect(resent).toHaveLength(1);
+  expect(resent[0]).toMatchObject({ ref: `${run}:body` });
+  expect(resent[0]!.args!.comments).toBeUndefined();
+  expect(resent[0]!.args!.body).toContain("bug f1");
+  expect(await rows(h, `select posted from ${T}.runs where id = '${run}'`)).toEqual([{ posted: "pending" }]);
+  // The body-only post refused too is final: the run is refused and nothing goes a third time.
+  expect((await outcome(`${run}:body`, "failed", unplaced)).filter((e) => e.tool === "github_pr_review")).toEqual([]);
+  expect(await rows(h, `select posted from ${T}.runs where id = '${run}'`)).toEqual([{ posted: "refused" }]);
+  // Any other 4xx is refused at once, never resent.
+  await h.close();
+  h = await reviewWorld({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const run2 = (await deliver(h, event("pull_request.opened", A)))[0]!.markers[0]!.replace("review:", "");
+  await finishCheck(h, run2, { findings: [imp("f1")] });
+  expect((await outcome(run2, "failed", "the vendor refused the write: 403 Resource not accessible")).filter((e) => e.tool === "github_pr_review")).toEqual([]);
+  expect(await rows(h, `select posted from ${T}.runs where id = '${run2}'`)).toEqual([{ posted: "refused" }]);
+});
+
 test("the reviewer reads the PR's title and description as data", async () => {
   h = await reviewWorld({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   const e = event("pull_request.opened", A);

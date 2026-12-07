@@ -74,6 +74,8 @@ connections:
         - github_job_log
         - github_pr_files
         - pr_state
+        # What Ship's conflict repair check needs: the PR, its base's live tip and the generated paths found on that base.
+        - pr_repair_plan
         - branch_sweep
         - github_pr_threads
         - github_product_issue_status
@@ -92,6 +94,8 @@ connections:
         - github_commit_status
       destructive:
         - pr_merge
+        # Ship's conflict repair: one merge commit of the head and the base's tip with the repair check's generated files.
+        - pr_apply_repair
         - pr_close
         - branch_delete
         - github_issue_comment
@@ -117,6 +121,9 @@ connections:
       # merges with no agent and no review.
       gated:
         - pr_merge
+        # Its own check (the kernel's merge with the check's files on generated paths and conflicted lockfiles only, the PR
+        # still at the head it names and on its own repository) is its gate: Ship repairs with no agent and no review.
+        - pr_apply_repair
       # No AI review (owner, 2026-12-07: "reduce the red tape"): a close reopens, a thread resolve carries no text, and a
       # post (comment, issue, review, reply) is signed, with the instance's details and any credential taken out in code
       # before it goes. They stay destructive so only a grant that names one reaches it. branch_delete, rerun_failed (a
@@ -147,6 +154,11 @@ connections:
       - status: [422]
         error: No commits between|A pull request already exists
         doc: https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request
+      # A review GitHub won't create because a line comment is off the diff ("Path could not be resolved", "Line could not be
+      # resolved") creates nothing: the review is refused whole.
+      - status: [422]
+        error: could not be resolved
+        doc: https://docs.github.com/en/rest/pulls/reviews#create-a-review-for-a-pull-request
       # A GraphQL write GitHub refused whole answers 200 with only errors; a compare-and-delete whose branch moved or is gone
       # answers 200 with a null updateRefs. Either changed nothing.
       - status: [200]
@@ -197,6 +209,25 @@ connections:
             /merge_method: [squash, merge, rebase]
             /commit_message: ["AidenHQ-Merge: [0-9a-f-]{36}"]
             /merge_action: [merge_queue]
+      pr_apply_repair:
+        recheck: true
+        none: writes a merge of a pull request's base into its branch, with the generated files and lockfiles Ship's repair regenerated; its commit message is fixed words
+        verify:
+          format: json
+          routes:
+            - POST /repos/[^/]+/[^/]+/git/blobs
+            - POST /repos/[^/]+/[^/]+/git/trees
+            - POST /repos/[^/]+/[^/]+/git/commits
+            - PATCH /repos/[^/]+/[^/]+/git/refs/heads/.+
+          member:
+            - { arg: base_tree, at: /base_tree, required: true, route: "POST /repos/[^/]+/[^/]+/git/trees" }
+            - { arg: tree, at: /tree, required: true, route: "POST /repos/[^/]+/[^/]+/git/commits" }
+            - { arg: message, at: /message, required: true, route: "POST /repos/[^/]+/[^/]+/git/commits" }
+          only: { body: [content, encoding, base_tree, tree, message, parents, sha, force] }
+          allowed:
+            /parents: ["[0-9a-f]{40}"]
+            /encoding: [base64]
+            /force: ["false"]
       pr_retarget:
         recheck: true
         none: moves a pull request onto the repository's default branch; it carries no text

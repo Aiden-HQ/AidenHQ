@@ -12,8 +12,11 @@ async function run(input: unknown, ctx: HostApi) {
   const frames: unknown[] = [];
   for (const s of steps) {
     try {
-      if (isMap(s.stream)) await ctx.stream.open(s.stream as never, (f) => frames.push(f));
-      else if ("send" in s) await ctx.stream.send(s.send);
+      if (isMap(s.stream)) {
+        // A named stream's frames are recorded with its name, so a test sees which stream each came on.
+        const name = typeof s.stream.name === "string" ? s.stream.name : undefined;
+        await ctx.stream.open(s.stream as never, (f) => frames.push(name === undefined ? f : { stream: name, frame: f }));
+      } else if ("send" in s) await ctx.stream.send(s.send, typeof s.name === "string" ? s.name : undefined);
       // Waits until `frames` frames have arrived, then records them all.
       else if (typeof s.frames === "number") {
         const until = Date.now() + 5_000;

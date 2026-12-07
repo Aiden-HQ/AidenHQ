@@ -81,7 +81,7 @@ export function render(r: { repo: string; number: number; head: string; run: str
     ...(smaller ? ["", `${smaller} smaller ${smaller === 1 ? "note" : "notes"} on the board's Reviews page, not posted here.`] : []),
     ...(r.partial ? ["", `> **Partial review:** ${plain(r.partial, 300)}. Comment \`aiden review\` to review it again.`] : []),
     ...loose.slice(0, LISTED_MAX).flatMap((f) => ["", block(f)]),
-    ...(loose.length > LISTED_MAX ? ["", `${loose.length - LISTED_MAX} more: ${loose.slice(LISTED_MAX, LISTED_MAX + 20).map((f) => `${plain(f.title, 100)} ${code(`${f.path}:${f.line}`)}`).join(" · ")}`] : []),
+    ...(loose.length > LISTED_MAX ? ["", `${loose.length - LISTED_MAX} more: ${loose.slice(LISTED_MAX, LISTED_MAX + 20).map((f) => `${plain(f.title, 100)} ${code(`${f.path}:${f.line}`)}`).join(" · ")}${loose.length > LISTED_MAX + 20 ? `, and ${loose.length - LISTED_MAX - 20} more on the board's Reviews page` : ""}`] : []),
     "",
     `<sub>${code(r.head.slice(0, 7))}</sub>`,
   ].join("\n").slice(0, BODY_MAX);
@@ -106,8 +106,8 @@ async function changedLines(ctx: HostApi, repo: string, number: number): Promise
   return out;
 }
 
-/** The post a finished PR review owes, read from the run's own rows (undefined for an audit or an unknown run). */
-export async function postOf(ctx: HostApi, run: string, position: string): Promise<CallEffect | undefined> {
+/** The post a finished PR review owes, read from the run's own rows (undefined for an audit or an unknown run); `inBody` puts every finding in the body. */
+export async function postOf(ctx: HostApi, run: string, position: string, o: { inBody?: boolean } = {}): Promise<CallEffect | undefined> {
   const got = await ctx.db.tx(async (tx) => ({
     r: (await tx.query("select repo, number, head, partial, mandatory from runs where id = $1", [run])).rows[0],
     rows: (await tx.query("select id, severity, path, line, title, why, evidence from run_findings where run = $1 order by id", [run])).rows,
@@ -116,6 +116,6 @@ export async function postOf(ctx: HostApi, run: string, position: string): Promi
   if (!r || Number(r.number) < 1) return undefined;
   const repo = text(r.repo), number = Number(r.number), head = text(r.head);
   const findings = rows.map((x): Stored => ({ id: text(x.id), severity: x.severity === "nit" || x.severity === "pre_existing" ? x.severity : "important", path: text(x.path), line: Number(x.line), title: text(x.title), why: text(x.why), evidence: text(x.evidence) }));
-  const lines = findings.some((f) => f.severity === "important") ? await changedLines(ctx, repo, number) : new Map<string, Set<number>>();
+  const lines = !o.inBody && findings.some((f) => f.severity === "important") ? await changedLines(ctx, repo, number) : new Map<string, Set<number>>();
   return { position, kind: "call", connection: "github", tool: "github_pr_review", ref: run, args: render({ repo, number, head, run, partial: typeof r.partial === "string" ? r.partial : null, gated: r.mandatory === true }, findings, lines) };
 }

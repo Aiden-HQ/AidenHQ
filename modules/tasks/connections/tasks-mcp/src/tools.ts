@@ -1371,7 +1371,8 @@ const TOOLS: Record<string, Tool> = {
       if (!COMPANY()) throw new Error("no company for this agent");
       const { reports } = await reportsOf();
       const row = (a: Json) => ({ key: keyOf(a), name: a.name, title: a.title, description: dirAgents()[a.id]?.description ?? a.title, roles: dirAgents()[a.id]?.roles ?? [] });
-      return { reports: reports.filter((a) => !isRunner(a)).map(row), engineers: reports.filter(isRunner).map((a) => ({ key: keyOf(a), name: a.name, title: a.title, engine: engineOf(a) })) };
+      // Runner Engineers carry their description too: it is how a delegator picks which one fits (an instance overrides it).
+      return { reports: reports.filter((a) => !isRunner(a)).map(row), engineers: reports.filter(isRunner).map((a) => ({ key: keyOf(a), name: a.name, title: a.title, description: dirAgents()[a.id]?.description ?? a.title, engine: engineOf(a) })) };
     },
   }),
   task_delegate: tool({

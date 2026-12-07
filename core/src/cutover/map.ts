@@ -156,6 +156,8 @@ export const JSON_STATE: Record<string, Fate> = {
   "data/modules/maintainer/maintainer/state.json": mod("maintainer"),
   "data/modules/ship/ship/state.json": mod("ship"),
   "data/modules/fleet-steward/steward/state.json": mod("fleet-steward"),
+  // Written by the stage-copy, never by legacy: the notes the owner edited by hand in the notes vault (core/src/cutover/copy.ts).
+  "data/modules/meetings/notes/state.json": mod("meetings"),
 };
 
 /**

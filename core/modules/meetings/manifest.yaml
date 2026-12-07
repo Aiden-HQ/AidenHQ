@@ -31,7 +31,7 @@ calls:
 migrations: true
 worker: { entry: src/worker.ts }
 legacy_import:
-  files: [data/modules/meetings/ops-mcp/state.sqlite]
+  files: [data/modules/meetings/ops-mcp/state.sqlite, data/modules/meetings/notes/state.json]
 sources:
   meetings: { connection: meetings, reads: [meeting_actions] }
 agents:

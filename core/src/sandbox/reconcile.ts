@@ -15,7 +15,7 @@ import { BUILDKIT_IMAGE } from "../../launcher/protocol.ts";
 import { CheckSpec } from "./check.ts";
 import { BUILD_MS, BuildSpec } from "./prebuild.ts";
 import { checkVerdict, desiredRun, queuedExpiryMs, sandboxStep, type Completion, type ItemOwner, type SandboxEffect, type SandboxState, type StopReason } from "./decide.ts";
-import type { GitCache } from "./git.ts";
+import { SHA, type GitCache } from "./git.ts";
 import { resultHash, signReceipt, type Receipt } from "./receipts.ts";
 
 // The one mover of sandboxes: it drives the launcher toward what each row and its work item want. Launcher hints and
@@ -463,8 +463,8 @@ function completion(kind: Row["kind"], raw: unknown): Completion | null {
 }
 
 // The snapshot's tar file with the pinned `judge/` folder (the kernel's own tar of the module's files) appended, and `out/`:
-// the spec at `out/spec.json` (with the repo and head, each `merge_base` field resolved to the merge base of it and the
-// head) and each commit the spec names laid once, as `out/<field>/` of the first field naming it (legacy `checkjobs.ts` inBox),
+// the spec at `out/spec.json` (with the repo and head, each `merge_base` field resolved to the merge base of it, or of its
+// branch's tip read now, and the head) and each commit the spec names laid once, as `out/<field>/` of the first field naming it (legacy `checkjobs.ts` inBox),
 // which start in the box's out folder. A commit the repo can't give is no snapshot: the check ends with no receipt.
 async function checkContext(git: GitCache, spec: CheckSpec, judge: Buffer | null): Promise<{ file: string; done(): void }> {
   const tree = await git.archive(spec.repo, spec.sha, "ws/");
@@ -478,11 +478,16 @@ async function checkContext(git: GitCache, spec: CheckSpec, judge: Buffer | null
     const values = { ...spec.spec };
     mkdirSync(join(root, "out"));
     const laid = new Set<string>();
+    const tips = new Map<string, string | null | undefined>();
     for (const [field, kind] of Object.entries(spec.recipe.kinds ?? {})) {
       if (kind !== "sha" && kind !== "merge_base") continue;
       const given = values[field] ?? "";
-      const sha = kind === "merge_base" ? await git.commonBase(spec.repo, given, spec.sha) : given;
-      if (!sha) throw new Error(`${spec.repo} has no merge base of ${given.slice(0, 12)} and the head`);
+      // A branch is read from the code host now, at the check's start: a PR's base as it stands, never as an old event had it.
+      // Read once per check: two fields naming one branch get the same tip.
+      const from = kind === "merge_base" && !SHA.test(given) ? (tips.get(given) ?? tips.set(given, await git.remoteTip(spec.repo, given)).get(given)) : given;
+      if (!from) throw new Error(`${spec.repo} has no branch ${given.slice(0, 200)}`);
+      const sha = kind === "merge_base" ? await git.commonBase(spec.repo, from, spec.sha) : from;
+      if (!sha) throw new Error(`${spec.repo} has no merge base of ${from.slice(0, 12)} and the head`);
       values[field] = sha;
       // Each commit once, under the first field naming it (legacy): a recipe compares the spec's shas to find the others.
       if (laid.has(sha)) continue;

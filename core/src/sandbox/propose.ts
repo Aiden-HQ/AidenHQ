@@ -32,7 +32,7 @@ type ProposeDeps = { store: Store; git: GitCache; codeHost: CodeHost; instanceRe
 
 // The manifest fields that name a vault secret (in the SDK's grammar for one) or an OAuth endpoint, by path; `*` is any map
 // key or list item.
-const NAMES_AT = ["connections.*.transport.auth.secret", "connections.*.transport.auth.path_token", "connections.*.transport.auth.oauth.client.id_secret", "connections.*.transport.auth.oauth.client.secret_secret", "sources.*.webhook.verify.secret", "setup_flows.*.steps.*.secret", "contributes.*.*.secret_map", "pages.*.secret_maps.*.secret"].map((p) => p.split("."));
+const NAMES_AT = ["connections.*.transport.auth.secret", "connections.*.transport.auth.secret_map", "connections.*.transport.auth.path_token", "connections.*.transport.auth.oauth.client.id_secret", "connections.*.transport.auth.oauth.client.secret_secret", "sources.*.webhook.verify.secret", "setup_flows.*.steps.*.secret", "contributes.*.*.secret_map", "pages.*.secret_maps.*.secret"].map((p) => p.split("."));
 const ENDPOINT_AT = "connections.*.transport.auth.oauth.endpoints.token".split(".");
 const SECRET_NAME = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/;
 const ENDPOINT = /^https:\/\/[^\s@?#]+$/;

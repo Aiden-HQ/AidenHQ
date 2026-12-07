@@ -56,7 +56,8 @@ async function sent(env: Record<string, string>, args: string[]): Promise<string
 }
 
 const box = ["--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--disable-slash-commands"];
-const workload = ["--tools", "Bash,Read,Skill", "--strict-mcp-config", "--setting-sources", "user", "--permission-mode", "bypassPermissions"];
+// The Claude harness's own tools and setting sources (core/image/runner/harness-claude.ts): its skills are listed from the config folder.
+const workload = ["--tools", "Task,Bash,Read,Edit,Write,NotebookEdit,Glob,Grep,Skill,ToolSearch,TodoWrite", "--strict-mcp-config", "--setting-sources", "user", "--permission-mode", "bypassPermissions"];
 const plan = { CLAUDE_CODE_OAUTH_TOKEN: "check" }, gateway = { ANTHROPIC_AUTH_TOKEN: "check" };
 // Without the flag the file goes in, in each setup: the check can tell.
 if (!(await sent(plan, box)).includes(FILE)) fail("the claude box attached no @path even without its flag: this check no longer measures anything");
@@ -65,6 +66,8 @@ if ((await sent({ ...plan, CLAUDE_CODE_DISABLE_ATTACHMENTS: "1" }, box)).include
 const work = await sent({ ...gateway, CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1" }, workload);
 if (work.includes(FILE)) fail("CLAUDE_CODE_DISABLE_FILE_MENTIONS no longer keeps an @path out of a call");
 if (!work.includes(SKILL)) fail("CLAUDE_CODE_DISABLE_FILE_MENTIONS drops the skill list");
+// With no setting sources the config folder's skills are not listed: this is what the harness once passed, and why its agent had none.
+if ((await sent({ ...gateway, CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1" }, workload.map((a) => (a === "user" ? "" : a)))).includes(SKILL)) fail("an empty --setting-sources lists skills now: the harness's choice of \"user\" needs revisiting");
 
 // The plan session's setup (harness-claude.ts claudeEnv with a plan): only the login folder, and a proxy that records where the
 // CLI dials and refuses every tunnel. The login is fresh, so the CLI has no reason to refresh it, and the file stays as it was.
@@ -86,7 +89,7 @@ const port = (() => {
   const creds = JSON.stringify({ claudeAiOauth: { accessToken: "sk-ant-oat01-check", refreshToken: "sk-ant-ort01-check", expiresAt: Date.now() + 3_600_000, scopes: ["user:inference", "user:profile"], subscriptionType: "max" } });
   writeFileSync(join(login, ".credentials.json"), creds, { mode: 0o600 });
   bodies.length = 0;
-  const p = Bun.spawn(["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--model", "sonnet", ...workload], {
+  const p = Bun.spawn(["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--model", "sonnet", ...workload.map((a) => (a === "user" ? "" : a))], {
     cwd: login,
     env: { PATH: process.env.PATH ?? "", HOME: login, CLAUDE_CONFIG_DIR: login, HTTPS_PROXY: `http://127.0.0.1:${port}`, HTTP_PROXY: `http://127.0.0.1:${port}`, CLAUDE_CODE_MAX_RETRIES: "0", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1", IS_SANDBOX: "1", CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1" },
     stdin: "pipe",

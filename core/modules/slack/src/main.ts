@@ -2,8 +2,9 @@ import { defineModule, z, type HostApi, type PlanResult } from "@aidenhq/core-sd
 import { toSlackMrkdwn } from "./mrkdwn.ts";
 import { argsOf, isMap, Refused, str } from "./args.ts";
 import page from "./page.html" with { type: "text" };
-import { ownerOf, sourceOp } from "./live.ts";
+import { appApi, ownerOf, sourceOp } from "./live.ts";
 import legacyImport from "./legacy-import.ts";
+import { APP_ENTRY } from "./map.ts";
 import { listen } from "./socket.ts";
 import { handle } from "./owner.ts";
 import { createApp, updateApp } from "./slack-apps.ts";
@@ -22,7 +23,8 @@ const NOTICE_SECTION_MAX = 2900;
 
 // An agent's post goes out exactly as signed: Slack reads the agent's markdown as mrkdwn, and a special mention
 // (`<!here>`, `<!channel>`, a user group) is refused rather than rewritten, so an agent never pages a whole channel.
-function slackPost(input: unknown): PlanResult {
+// What a post names, checked: the channel, the text and the thread.
+function postArgs(input: unknown): { channel: string; text: string; thread: string | undefined } {
   const a = argsOf(input);
   const channel = str(a, "channel") ?? "";
   const text = str(a, "text") ?? "";
@@ -32,6 +34,11 @@ function slackPost(input: unknown): PlanResult {
   if (text.length > POST_MAX + 500) throw new Refused(`the message is over ${POST_MAX} characters`);
   if (/<!/.test(text)) throw new Refused("the message holds a special mention (<!here>, <!channel>, <!everyone> or a user group): agents never page a whole channel; write the names instead");
   if (thread !== undefined && !/^\d{1,12}\.\d{1,8}$/.test(thread)) throw new Refused("thread_ts is a message timestamp, e.g. 1712345678.123456");
+  return { channel, text, thread };
+}
+
+function slackPost(input: unknown): PlanResult {
+  const { channel, text, thread } = postArgs(input);
   const json = { "content-type": "application/json; charset=utf-8" };
   const post = (to: unknown) => ({ method: "POST", path: "/chat.postMessage", headers: json, body: { channel: to, text, unfurl_links: false, ...(thread ? { thread_ts: thread } : {}) } });
   // A user id: Slack opens (or finds) the bot's DM with that person when the write is sent, after review, and the post
@@ -45,15 +52,58 @@ const TS = /^\d{1,12}\.\d{1,8}$/;
 // The summons' acknowledgement (the router's call: `message` is the event id `<channel>:<ts>`, a workspace-namespaced id
 // carries the team in front): the bot reacts on the message. An emoji already there is as good as added (the write's
 // `delivered` pattern reads Slack's `already_reacted` as done).
-function addReaction(input: unknown): PlanResult {
-  const a = argsOf(input);
+function reactionOf(a: Record<string, unknown>): { channel: string; timestamp: string; name: string } {
   const parts = (str(a, "message") ?? "").split(":");
   const [channel, timestamp] = [parts.at(-2) ?? "", parts.at(-1) ?? ""];
   const name = (str(a, "emoji") ?? "eyes").replace(/^:|:$/g, "");
   if (!/^[CGD][A-Z0-9]+$/.test(channel)) throw new Refused("message is a message id, <channel>:<ts>");
   if (!TS.test(timestamp)) throw new Refused("message is a message id, <channel>:<ts>");
   if (!REACTION.test(name)) throw new Refused("emoji is an emoji name, e.g. eyes");
-  return { requests: [{ method: "POST", path: "/reactions.add", headers: { "content-type": "application/json; charset=utf-8" }, body: { channel, timestamp, name } }] };
+  return { channel, timestamp, name };
+}
+function addReaction(input: unknown): PlanResult {
+  return { requests: [{ method: "POST", path: "/reactions.add", headers: { "content-type": "application/json; charset=utf-8" }, body: reactionOf(argsOf(input)) }] };
+}
+
+// --- An agent's own Slack app: its bot reacts and posts as itself, through the `slack_app` connection. The account of a write is
+// the agent's entry of the secret `slack_agent_apps` (its bot token, sent by the kernel); this hook pins it from who is asking.
+// The kernel runs it when the write is decided and again right before it is sent.
+const entryOf = (conversation: string) => conversation.split("|")[4] ?? "";
+async function appArgs(input: unknown, ctx: HostApi) {
+  const i = isMap(input) ? input : {};
+  if (i.connection !== "slack_app") return undefined;
+  const refuse = (why: string) => ({ refuse: why });
+  const given: Record<string, unknown> = isMap(i.args) ? i.args : {};
+  // The account is never one the caller names.
+  const { account: _named, ...args } = given;
+  let agent: string | undefined;
+  if (i.tool === "add_reaction") {
+    // The summons' acknowledgement is the kernel's, for the conversation it came in through: an agent never reacts as an app,
+    // and the message is in the very conversation whose app is chosen.
+    if (ctx.call.ref) return refuse("the kernel sends this acknowledgement; an agent does not");
+    const conversation = str(args, "conversation") ?? "";
+    const entry = entryOf(conversation);
+    const row = entry.startsWith(APP_ENTRY) ? (await ctx.db.query("select agent from agent_apps where app_id = $1 and state = 'connected'", [entry.slice(APP_ENTRY.length)])).rows[0] : undefined;
+    agent = typeof row?.agent === "string" ? row.agent : undefined;
+    if (!agent) return refuse("that conversation did not come in through an agent's own Slack app");
+    if ((conversation.split("|")[2] ?? "").split(":").at(-1) !== (str(args, "message") ?? "").split(":").at(-2)) return refuse("that message is not in the conversation");
+  } else {
+    const who = z.object({ key: z.string() }).safeParse(await ctx.host("agent.key", {}).catch(() => undefined));
+    if (!who.success) return refuse("only an agent's own call posts as its Slack app");
+    agent = who.data.key;
+  }
+  const row = (await ctx.db.query("select bot_user from agent_apps where agent = $1 and state = 'connected'", [agent])).rows[0];
+  const proven = typeof row?.bot_user === "string" ? row.bot_user : undefined;
+  if (!proven) return refuse("you have no Slack app of your own that is connected: post through the instance's bot (slack_post)");
+  // The write goes as the bot that was proven when it was decided (`as_bot`, recorded with it), and the token the kernel will send
+  // is that bot's: a pair replaced with another bot's, even a proven one, sends nothing already approved.
+  if (i.recheck === true) {
+    if (i.account !== agent) return refuse("this write was filed for another Slack app");
+    if (args.as_bot !== proven) return refuse("the Slack app is not the bot this write was approved to go as");
+  }
+  const now = await appApi(ctx, agent, "auth.test").catch(() => undefined);
+  if (str(now ?? {}, "user_id") !== proven) return refuse("the Slack app's bot token is not the one proven for it: the app is checked again shortly");
+  return { args: i.recheck === true ? args : { ...args, as_bot: proven }, account: agent };
 }
 
 const alertBlocks = (text: string) => [
@@ -191,6 +241,26 @@ const TOOLS = {
       input_schema: REACTION_INPUT,
     },
   },
+  slack_app: {
+    add_reaction: {
+      description: "React on a Slack message as an agent's own Slack app (the kernel's acknowledgement 👀 of a summons that came in through that app). `message` is the message id, <channel>:<ts>; `conversation` is the summoned conversation's key.",
+      input_schema: REACTION_INPUT,
+    },
+    post: {
+      description:
+        "Post a message to a Slack channel or a DM as your own Slack app (the bot people reach you through), signed as you: a channel id (C… or G…), a DM conversation id (D…), or a user id (U…), which your app opens a DM with. The AI reviewer reads every post first. Never @channel/@here. Use slack_post instead when you have no app of your own.",
+      input_schema: {
+        type: "object",
+        required: ["channel", "text"],
+        additionalProperties: false,
+        properties: {
+          channel: { type: "string", pattern: "^[CGDU][A-Z0-9]{6,}$", description: "channel id (C…, G…), DM conversation id (D…) or user id (U…)" },
+          text: { type: "string", minLength: 1, maxLength: POST_MAX, description: "Slack mrkdwn" },
+          thread_ts: { type: "string", description: "reply in this thread" },
+        },
+      },
+    },
+  },
   slack_config: {
     create_app: {
       description: "Create a Slack app from the shipped manifest (the owner's setup action): the instance's app (part) or an agent's own (agent).",
@@ -219,7 +289,7 @@ const TOOLS = {
 const LIVE_BOT = "slack_live_bot_token";
 
 export default defineModule({
-  hooks: { tools: () => TOOLS },
+  hooks: { tools: () => TOOLS, args: appArgs },
   ops: {
     // `subscriber:slack.<handler>`, the handler the `subscribes` entry names (the owner's presses, src/owner.ts).
     // `page:slack`, the Slack page as an MCP Apps resource.
@@ -235,6 +305,7 @@ export default defineModule({
   plans: {
     slack_bot: { slack_post: slackPost, send_notice: sendNotice, add_reaction: addReaction },
     slack_user: { add_reaction: addReaction },
+    slack_app: { post: slackPost, add_reaction: addReaction },
     slack_config: { create_app: createApp, update_app: updateApp },
   },
   tools: {

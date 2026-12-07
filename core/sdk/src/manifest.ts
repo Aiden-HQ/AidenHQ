@@ -71,6 +71,9 @@ const Auth = z.union([
   }),
   // The prefix ends with a space, so the key is the header's last word and is redacted on its own when a vendor echoes it.
   z.strictObject({ header: text, secret: text, prefix: z.string().regex(/ $/, "a prefix ends with a space, like \"Bearer \"").optional() }),
+  // One entry of a module's JSON-map secret (`secrets.<name>.shape.fields`), sent as a header: the account names the entry (an
+  // agent's own app, by its key), `field` the value. Nothing is signed in to; a write is a plan the kernel sends with it.
+  z.strictObject({ header: text, secret_map: secretName, field: text, prefix: z.string().regex(/ $/, "a prefix ends with a space, like \"Bearer \"").optional() }),
   // `reads`: the methods module code may read with the token (`<base>/bot<token>/<method>`, e.g. getUpdates); every other
   // call is a planned write, since a token API may act on a plain GET. `files`: module code may also download a file the
   // vendor names (`<base>/file/bot<token>/<file path>`, a GET answered in bytes).
@@ -554,7 +557,8 @@ const LATER_KEYS = Object.keys({ pages: Pages, ...laterShape, ...portShape });
 
 // How a check's spec field is written (legacy `checkjobs.ts` KINDS): a commit, a repo, a policy hash, a folder in the
 // workspace, a whole number, dollars, short text, a JSON object, an uploaded input's sha256. `merge_base`: a commit the head
-// is compared against; the kernel lays the merge base of it and the head (a branch tip stands for its PR's base).
+// is compared against, or a branch (its tip read from the code host when the check is laid, so a PR's base is never stale);
+// the kernel lays the merge base of it and the head.
 export const CHECK_SPEC_KINDS = ["sha", "merge_base", "slug", "policy", "dir", "int", "usd", "text", "json", "input"] as const;
 export type CheckSpecKind = (typeof CHECK_SPEC_KINDS)[number];
 // A check recipe the kernel runs in a credential-free box (phase 6's `runCheck`), started through the host function `checks.run`:
@@ -562,7 +566,7 @@ export type CheckSpecKind = (typeof CHECK_SPEC_KINDS)[number];
 // $AIDENHQ_SPEC (every field always given, beside the run's own `repo` and `head`). `model`: a model credential for this check alone, billed to its own envelope;
 // `result`: the recipe writes one JSON object to $AIDENHQ_RESULT, whose sha256 the receipt binds; `cwd_from`: the `dir` field
 // naming the folder it runs in; `images` (product-only): the box also reads an SBOM of every running image; `keep`: one file
-// the recipe leaves for its module (not served yet).
+// the recipe leaves at /aidenhq-out/keep, served once the run finished to its own module only (`checks.kept`).
 export const CheckRecipe = z.strictObject({
   recipe: z.string().regex(/^[\w.-]+(\/[\w.-]+)*$/, "a folder inside the module").refine((d) => !d.split("/").includes(".."), "a folder inside the module"),
   argv: z.array(text).min(1),
@@ -670,10 +674,29 @@ export const Manifest = z.strictObject({
   }
   for (const [c, def] of Object.entries(m.connections ?? {})) {
     const t = def.transport;
+    if ((t.kind === "mcp" || t.kind === "http") && typeof t.auth === "object" && "secret_map" in t.auth) {
+      const field = t.auth.field;
+      if (t.kind !== "http") fail(["connections", c, "transport", "auth", "secret_map"], "a secret map's entries are sent by an http connection, whose writes are plans the kernel sends");
+      // The secret goes only where it was declared to: this connection's destination is one of the secret's own hosts.
+      const hosts = m.secrets?.[t.auth.secret_map]?.hosts ?? [];
+      const to = t.kind === "http" && URL.canParse(t.base) ? new URL(t.base) : undefined;
+      // The kernel's own matching of a secret's hosts: a named port must be the one used, a wildcard is one leading label.
+      const matches = (pattern: string) => {
+        const [p = "", port] = pattern.toLowerCase().split(":");
+        if (!to || (port !== undefined && port !== to.port)) return false;
+        const rest = p.slice(1);
+        return p.startsWith("*.") ? to.hostname.endsWith(rest) && !to.hostname.slice(0, -rest.length).includes(".") && to.hostname.length > rest.length : p === to.hostname;
+      };
+      // Every origin the connection may reach is one of the secret's own, not only its base.
+      for (const extra of def.hosts ?? []) if (!hosts.some((h) => h.toLowerCase() === extra.toLowerCase())) fail(["connections", c, "hosts"], `${extra} is not one of the hosts ${t.auth.secret_map} is declared for (${hosts.join(", ")})`);
+      if (!hosts.some(matches)) fail(["connections", c, "transport", "base"], `${t.auth.secret_map} is declared for ${hosts.join(", ")}: this connection's address is none of them`);
+      if (!m.secrets?.[t.auth.secret_map]?.shape?.fields?.some((f) => f.name === field)) fail(["connections", c, "transport", "auth", "secret_map"], `${t.auth.secret_map} is not a map secret of this module with a field ${field}`);
+      if (def.accounts !== "many") fail(["connections", c, "accounts"], "a connection that sends a secret map's entries has one account per entry: set accounts: many");
+    }
     if ((t.kind !== "mcp" && t.kind !== "http") || typeof t.auth !== "object" || !("credential" in t.auth)) continue;
     const from = m.connections?.[t.auth.credential]?.transport;
     // A bearer or header credential, the kinds a request header carries to the borrower's own destination.
-    const lends = from && (from.kind === "mcp" || from.kind === "http") && typeof from.auth === "object" && ("oauth" in from.auth || "header" in from.auth);
+    const lends = from && (from.kind === "mcp" || from.kind === "http") && typeof from.auth === "object" && ("oauth" in from.auth || ("header" in from.auth && !("secret_map" in from.auth)));
     if (!lends) fail(["connections", c, "transport", "auth", "credential"], `${t.auth.credential} is not another connection of this module with an OAuth sign-in or header key of its own`);
   }
   once("apps", (m.apps ?? []).map((a) => a.name));

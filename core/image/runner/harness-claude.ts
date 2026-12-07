@@ -1,17 +1,22 @@
 import { join } from "node:path";
-import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { PLAN_LOGIN, type SessionSpec } from "../../launcher/protocol.ts";
 import { saveSession, startProcess, type Harness, type HarnessOpts, type HarnessResult } from "./harness.ts";
 
 // Claude Code's scheduling, worktree, messaging and remote tools stay off: the kernel owns those.
 const TOOLS = ["Task", "Bash", "Read", "Edit", "Write", "NotebookEdit", "Glob", "Grep", "Skill", "ToolSearch", "TodoWrite"];
+// `user` is the config folder (CLAUDE_CONFIG_DIR, the agent's state), where its skills are installed and the only place Claude Code
+// lists them from. The repo's own .claude/settings.json (untrusted) stays unread; nothing in the folder sets permissions or tools.
+// On the plan the config folder is the shared login folder, whose settings no session may set for another: no source is read
+// there, and the skills come as a plugin.
+const settingSources = (spec: SessionSpec) => (spec.plan ? "" : "user");
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 
 // The prompt goes on stdin as a stream-json user line (the protocol that also takes steering messages mid-turn, which
 // `--replay-user-messages` acknowledges when consumed). The MCP config names the token by its env var, so no token is
 // written to disk.
 export function claudeArgv(spec: SessionSpec, mcpConfig: string, resume: string | null, plugin?: string): string[] {
-  return ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--replay-user-messages", "--verbose", "--mcp-config", mcpConfig, "--strict-mcp-config", "--setting-sources", "",
+  return ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--replay-user-messages", "--verbose", "--mcp-config", mcpConfig, "--strict-mcp-config", "--setting-sources", settingSources(spec),
     "--tools", TOOLS.join(","), "--permission-mode", "bypassPermissions", "--model", spec.model, ...(EFFORTS.includes(spec.effort) ? ["--effort", spec.effort] : []), ...(resume ? ["--resume", resume] : []),
     ...(spec.plan ? ["--max-budget-usd", String(spec.plan.budgetUsd)] : []), ...(plugin ? ["--plugin-dir", plugin] : [])];
 }
@@ -38,6 +43,9 @@ type Event = { type?: string; subtype?: string; session_id?: string; result?: st
 export const claude: Harness = {
   name: "claude",
   async run(spec: SessionSpec, o: HarnessOpts): Promise<HarnessResult> {
+    // The `user` source also reads settings.json (hooks, env, permissions). The folder is writable by the session and checkpointed, so
+    // a file left there never carries into a turn: the settings of a turn are the flags and env above, and the folder holds skills.
+    rmSync(join(o.stateDir, "settings.json"), { force: true });
     const mcp = join(o.stateDir, "mcp.json");
     writeFileSync(mcp, JSON.stringify({ mcpServers: { aidenhq: { type: "http", url: `${spec.kernelUrl}/mcp`, headers: { Authorization: "Bearer ${AIDENHQ_SANDBOX_TOKEN}" } } } }), { mode: 0o600 });
     const env = claudeEnv(process.env, spec, o.stateDir, o.token);

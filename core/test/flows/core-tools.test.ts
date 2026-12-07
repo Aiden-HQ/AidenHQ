@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AgentId, TaskId } from "../../src/kinds/index.ts";
+import { AgentId, AttemptId, TaskId } from "../../src/kinds/index.ts";
 import { loadSkills } from "../../src/loop/index.ts";
 import { forget, note } from "../../src/memory/index.ts";
 import { close, comment, createTask, enqueue } from "../../src/work/index.ts";
@@ -138,14 +138,14 @@ test("a recipe run's core tools are its uses", async () => {
       await x.tx.query("update core.tasks set tools = $2 where id = $1", [id, tools]);
       return id;
     });
-  w.replyAs(agent, { events: calls(call("c1", "core__task_create", { title: "child", assignee: { agent: "recipe" } })) }, { events: answer("NO_REPLY") });
+  w.replyAs(agent, { events: calls(call("c1", "core__task_create", { title: "child", body: "Do it.", assignee: { agent: "recipe" } })) }, { events: answer("NO_REPLY") });
   const narrow = TaskId.parse(await scoped("narrow", ["core.report"]));
   await w.settled(narrow);
   expect(outputs(w.bodies().at(-1))[0]).toStartWith("error: unknown_tool");
   expect(await childrenOf(w, narrow)).toEqual([]);
   expect(JSON.stringify(w.bodies()[0]?.["tools"])).toContain("core__task_close");
 
-  w.replyAs(agent, { events: calls(call("c1", "core__task_create", { title: "child", assignee: { agent: "recipe" } })) }, { events: answer("NO_REPLY") });
+  w.replyAs(agent, { events: calls(call("c1", "core__task_create", { title: "child", body: "Do it.", assignee: { agent: "recipe" } })) }, { events: answer("NO_REPLY") });
   const wide = TaskId.parse(await scoped("wide", ["core.task_create", "slack.read"]));
   await w.settled(wide);
   const [child] = await childrenOf(w, wide);
@@ -162,7 +162,8 @@ test("recipe scope reaches work on an existing task", async () => {
   const standing = await w.task(agent, { title: "feed" });
   await w.settled(standing);
   w.replyAs(reader, { events: answer("NO_REPLY") });
-  const other = await w.task(reader, { title: "other" });
+  // The intake agent asked for it, so its comment starts the reader's work.
+  const other = await w.task(reader, { title: "other", by: { kind: "agent", agent, attempt: AttemptId.parse("earlier") } });
   await w.settled(other);
   const otherNumber = Number((await w.q("select number from core.tasks where id = $1", [other]))[0]?.number);
   w.replyAs(agent, { events: calls(call("c1", "core__task_comment", { task: otherNumber, body: "look" })) }, { events: answer("NO_REPLY") });
@@ -337,6 +338,24 @@ test("an agent's notices about one task stop at five until the owner writes ther
   w.replyAs(agent, { events: calls(notice(8, "info")) }, { events: answer("NO_REPLY") });
   await say(w, task, "Got it.");
   await until("the next notice", async () => ((await told()).includes("Update 8") ? true : undefined));
+});
+
+test("an operator-marked comment is not the owner writing: it never reopens the notice brake", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("noisy2");
+  const notice = (n: number) => call(`m${n}`, "core__notify", { kind: "info", text: `Update ${n}` });
+  w.replyAs(agent, { events: calls(...[1, 2, 3, 4, 5].map(notice)) }, { events: answer("NO_REPLY") });
+  const task = await w.task(agent, { title: "loop" });
+  await w.settled(task);
+  const told = async () => (await w!.events("notice.owner")).map((e) => (e.body as { text: string }).text);
+  expect(await told()).toHaveLength(5);
+  w.replyAs(agent, { events: calls(notice(6)) }, { events: answer("NO_REPLY") });
+  await w.tx((x) => comment(x, task, { body: "Status?\n\n<!-- aidenhq-from:operator -->", by: w!.owner }));
+  await w.settled(task, 2);
+  expect(await told()).toHaveLength(5);
+  w.replyAs(agent, { events: calls(notice(7)) }, { events: answer("NO_REPLY") });
+  await say(w, task, "Got it.");
+  await until("the notice after the owner's own word", async () => ((await told()).includes("Update 7") ? true : undefined));
 });
 
 test("an agent lists a task's attachments and reads a text one, and a binary one is refused", async () => {

@@ -146,8 +146,8 @@ Outside the product, what a module hands out is literal (never `${settings.…}`
 `isolation` and `jobcaps`, its `isolation`, its prompts' and default grants' `when`, `unless` and `tools`, and its services'
 `join`. The authority diff reads them unsubstituted, so a settings-only apply can't change them unseen. At most one agent
 holds `kernel.ops-key` (ops-mcp acts as it).
-Instance overrides can't add one: `overrides` sets models, engines, schedules, skills and grants only, and `writes:` only raises
-a floor. A fork of an official module is an ordinary module: it gets none of these, nor the product copy's legacy wiring or role ids. The
+Instance overrides can't add one: `overrides` sets models, engines, schedules, skills and grants, and an agent's `title` and
+`description` (the text others route work to it by), only, and `writes:` only raises a floor. A fork of an official module is an ordinary module: it gets none of these, nor the product copy's legacy wiring or role ids. The
 rest (connections, services, secrets, settings, sign-ins, setup flows, warehouse sources, apps, engines, executors, job tools,
 board pages, event routines and the other kernel roles) is open to every module. A module may not declare a role a product
 module declares.
@@ -196,7 +196,8 @@ outcomes:
   profile`, the whole file), replacing a superseded decision in place (git keeps the history).
 
 - **Overrides** change a fixed set of fields on things that exist: agents (`model`, `reasoning_effort`, `timeout_sec`,
-  `computer`, `max_parallel` for a bigger host) and routines (`schedules`, `status`, `model`, `autonomy`). Anything else is refused.
+  `computer`, `max_parallel` for a bigger host, and the routing text `title` and `description`: how other agents describe the
+  agent and route work to it) and routines (`schedules`, `status`, `model`, `autonomy`). Anything else is refused.
 - **Waiting for connections:** `needs: [<connection>, ...]` on a routine: its schedules fire only while each connection is ready (its `/healthz` answers ok, or `state: "expired"`; `missing` or `empty` waits). The kernel alone switches those schedule triggers (`kernel/src/routine-needs.ts`): setup creates them off, the kernel turns them on (Paperclip moves the next run to the next tick from now) at start, every 10 minutes and on the board's Connect. The module page shows the routine as "Waits for <connection>". Compile warns about a connection that isn't installed. Design: `docs/design/featureful-start.md`.
 - **A first run after onboarding:** `after_setup: true` on a routine that is not a trial: the board runs it once through Paperclip's `/run` with the fixed key `aidenhq-after-setup:<routine>` when the owner finishes onboarding (Get started's finish) and a model is connected. E.g. the chief of staff's `daily-brief`.
 - **A first run after Connect:** `after_connect: <connection>` on a routine (any schedule or event stays): the kernel runs it once, the first time that connection connects (the board's Connect, `connection-state.ts`), through Paperclip's `/run` with the fixed key `after_connect:<routine>`; only a connect (the board's Connect) starts it, never a successful call's self-heal; a start Paperclip refused is retried on the next connect and every 10 minutes until it answers. A name no installed connection has never fires. E.g. the chief of staff's `daily-brief` after `google_workspace`.

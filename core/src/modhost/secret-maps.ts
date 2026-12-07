@@ -1,4 +1,35 @@
+import { z } from "zod";
 import type { Vault } from "./moddb.ts";
+
+// A map secret's file as JSON: entries by key, each a record of string fields; anything else reads as no entries.
+const MapFile = z.record(z.string(), z.unknown());
+const Entry = z.record(z.string(), z.unknown());
+/** One entry's field, from a map secret's file text: undefined unless the entry exists (as its own key) and the field is a non-empty string. */
+export function entryField(raw: string | undefined, key: string, field: string): string | undefined {
+  let json: unknown;
+  try {
+    json = raw ? JSON.parse(raw) : {};
+  } catch {
+    return undefined;
+  }
+  const map = MapFile.safeParse(json);
+  if (!map.success || !Object.hasOwn(map.data, key)) return undefined;
+  // Each entry stands alone: a malformed sibling takes nothing from this one.
+  const entry = Entry.safeParse(map.data[key]);
+  const v = entry.success ? entry.data[field] : undefined;
+  return typeof v === "string" && v !== "" ? v : undefined;
+}
+/** The keys of a map secret's file text that have `field`, sorted. */
+export function entryKeys(raw: string | undefined, field: string): string[] {
+  let json: unknown;
+  try {
+    json = raw ? JSON.parse(raw) : {};
+  } catch {
+    return [];
+  }
+  const map = MapFile.safeParse(json);
+  return map.success ? Object.keys(map.data).filter((k) => entryField(raw, k, field) !== undefined).sort() : [];
+}
 
 // A module's JSON-map secret (one entry per key, such as an agent's own app tokens) in the vault file
 // `secrets/<module>/<secret>`: which keys are set, never a value, and one key's whole entry written or cleared. The

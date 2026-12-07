@@ -315,7 +315,7 @@ tests:
 
   # With aidenhq_unit_declared absent from the whole scrape the declared operand is empty, so the rule is silent for every
   # unit, a genuinely missing one included: this case pins that gap, so closing it becomes a failing test instead of a silent
-  # alert. Only a dead or stale units.prom fires HostMetricsExporterStale, so this state is otherwise unannounced.
+  # alert.
   - name: with the declared metric entirely absent the rule is silent
     interval: 1m
     input_series:

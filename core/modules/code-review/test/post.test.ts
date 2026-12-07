@@ -36,4 +36,6 @@ test("one review is one post: a path or body over the tool's limits stays out of
   const out = render(R, [f("f1", { path: long }), ...Array.from({ length: 60 }, (_, i) => f(`g${i}`, { line: 99, title: "t".repeat(190) }))], new Map([[long, new Set([3])]]));
   expect(out.comments).toBeUndefined();
   expect(out.body.length).toBeLessThanOrEqual(60_000);
+  // Findings past the listed ones are counted, so none drops out of the post unsaid.
+  expect(out.body).toContain("and 37 more on the board's Reviews page");
 });

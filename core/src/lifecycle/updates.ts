@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
-import { recordNotice } from "../events/index.ts";
+import { append, recordNotice } from "../events/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
 import { modelCall, type Models } from "../models/index.ts";
@@ -30,6 +30,19 @@ export function ownerNotice(store: Store, ws: WorkspaceId): OwnerNotice {
 
     async once(id, text) {
       await store.tx((tx) => recordNotice(tx, ws, { source: "core", key: `notice:${id}`, actor: { kind: "system" }, notice: { kind: "alert", text } }));
+    },
+  };
+}
+
+/** A stopped service as the kernel's own event, once per episode (its source id is the alert's): monitoring files the task. */
+function hostAlert(store: Store, ws: WorkspaceId, now: () => Date) {
+  return {
+    /** Answers whether a module subscribes to it (monitoring on): with none, nobody files the task and the owner is told instead. */
+    async alert(id: string, text: string, core: boolean): Promise<boolean> {
+      return store.tx(async (tx) => {
+        await append(tx, ws, { source: "core", sourceId: `host.alert:${id}`, kind: "host.alert", actor: { kind: "system" }, body: { id, text, severity: core ? "critical" : "warning", at: now().toISOString() } });
+        return (await tx.query(`select 1 from core.subscriptions where workspace_id = $1 and owner_kind = 'module' and state = 'active' and filter->>'connection' = 'core' and filter->'kind' @> '"host.alert"'::jsonb limit 1`, [ws])).rowCount === 1;
+      });
     },
   };
 }
@@ -75,6 +88,7 @@ export function startUpdates(d: Deps) {
     client: d.client,
     review,
     owner: ownerNotice(d.store, d.ws),
+    host: hostAlert(d.store, d.ws, d.now ?? (() => new Date())),
     refusals: updateRefusals(d.store, d.ws),
     autoUpdate: () => d.view.get(d.ws, "auto_update") !== false && d.view.get(d.ws, "auto_update") !== "off",
     timezone: () => String(d.view.get(d.ws, "timezone") ?? "UTC"),

@@ -175,6 +175,10 @@ subscribes:
   monitoring:
     handler: on_alert
     filter: { kind: [monitoring.alert] }
+  # A host service that stayed stopped (the updater's health loop, through the kernel): one task for the operator like any alert.
+  core:
+    handler: on_host_alert
+    filter: { kind: [host.alert] }
 services:
   prometheus:
     image: ghcr.io/aiden-hq/monitoring-prometheus@sha256:99ce6eca8c46c3bc4eb67336a7315de8ad28c944e154c0faf49d38d9cae21ff0
