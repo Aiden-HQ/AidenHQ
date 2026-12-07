@@ -1,0 +1,96 @@
+import type { FetchFrom, HttpRequest, HttpResponse, Json } from "@aidenhq/core-sdk";
+import { dig, isRec, str } from "./json.ts";
+
+// What the module reaches GitHub through: the host's `http.fetch` (credential injected by the kernel for the bound account),
+// injected so a test serves recorded or synthetic answers.
+export type Http = (req: HttpRequest) => Promise<HttpResponse>;
+export type Deps = { http: Http; now(): number; config: Config; warn?: (message: string) => void };
+// What to cover. Read from the module's settings by the worker (settings.read); a test passes lists.
+export type Config = { orgs(): Promise<string[]>; coverage(): Promise<string[]>; repos(): Promise<string[]> };
+
+export class RateLimited extends Error {
+  retryAfterMs: number | undefined;
+  constructor(retryAfterMs: number | undefined, why: string) {
+    super(why);
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+// A GraphQL or REST cursor GitHub no longer accepts (the item it pointed at moved, or the page is gone).
+export class CursorRejected extends Error {}
+
+const API = "https://api.github.com";
+const REST_HEADERS = { accept: "application/vnd.github+json", "user-agent": "aidenhq", "x-github-api-version": "2022-11-28" };
+// A background read leaves this share of GitHub's hourly allowance to the readers that wait on an answer (legacy client.ts:
+// the 20% rate reserve). The host's http call has no such option, so the walk pauses its scope instead (`pause`).
+const RESERVE = 0.2;
+const REST_REJECTED = /INVALID_CURSOR_ARGUMENTS|does not appear to be a valid cursor/i;
+
+type Answer = { status: number; body: unknown; headers: Record<string, string>; etag: string };
+
+export function client(deps: Pick<Deps, "http" | "now">) {
+  let low: number | undefined;
+  const note = (h: Record<string, string>) => {
+    const limit = Number(h["x-ratelimit-limit"]);
+    const left = Number(h["x-ratelimit-remaining"]);
+    const reset = Number(h["x-ratelimit-reset"]);
+    if (Number.isFinite(limit) && limit > 0 && Number.isFinite(left) && Number.isFinite(reset) && left / limit < RESERVE) low = Math.max(low ?? 0, Math.max(0, reset * 1000 - deps.now()));
+  };
+  const refused = (status: number, h: Record<string, string>, body: unknown): RateLimited | undefined => {
+    const message = str(dig(body, "message"));
+    const retry = Number(h["retry-after"]);
+    const reset = Number(h["x-ratelimit-reset"]);
+    const limited = status === 429 || (status === 403 && (h["x-ratelimit-remaining"] === "0" || Number.isFinite(retry) || /rate limit|abuse/i.test(message)));
+    if (!limited) return undefined;
+    const ms = Number.isFinite(retry) ? retry * 1000 : Number.isFinite(reset) ? Math.max(0, reset * 1000 - deps.now()) : undefined;
+    return new RateLimited(ms, `GitHub rate limit: ${status} ${message.slice(0, 120)}`.trim());
+  };
+  const parse = (r: HttpResponse): unknown => {
+    if (!r.body) return null;
+    try {
+      return JSON.parse(r.body);
+    } catch {
+      return { message: r.body.slice(0, 200) };
+    }
+  };
+  const done = (r: HttpResponse): Answer => {
+    const body = parse(r);
+    note(r.headers);
+    const limited = refused(r.status, r.headers, body);
+    if (limited) throw limited;
+    return { status: r.status, body, headers: r.headers, etag: r.headers["etag"] ?? "" };
+  };
+  const read = async (path: string, etag?: string): Promise<Answer> => done(await deps.http({ url: `${API}${path}`, credential: true, headers: { ...REST_HEADERS, ...(etag ? { "if-none-match": etag } : {}) } }));
+  return {
+    // A read of the REST API whatever GitHub answers (a rate limit apart): for a caller that decides what a 403 or 404 means.
+    read,
+    // A conditional read of the REST API: 304 and 410 are answers, any other failure throws.
+    async get(path: string, etag?: string): Promise<Answer> {
+      const r = await read(path, etag);
+      if (r.status >= 300 && r.status !== 304 && r.status !== 410) throw new Error(`GitHub GET ${path.split("?")[0]}: ${r.status} ${str(dig(r.body, "message")).slice(0, 120)}`.trim());
+      return r;
+    },
+    // A named query document (graphql/<name>.graphql) with its variables. A cursor GitHub rejects is CursorRejected; any
+    // other error GitHub answers with fails the read, except errors that name single nodes (`partial`), which the caller reads.
+    async graphql(document: string, variables: Record<string, unknown>, o: { partial?: boolean } = {}): Promise<{ data: unknown; errors: unknown[] }> {
+      const r = done(await deps.http({ url: `${API}/graphql`, credential: true, graphql: { document, variables }, headers: { "user-agent": "aidenhq" } }));
+      if (r.status >= 300) throw new Error(`GitHub GraphQL ${document}: ${r.status} ${str(dig(r.body, "message")).slice(0, 120)}`.trim());
+      const errors = isRec(r.body) && Array.isArray(r.body["errors"]) ? r.body["errors"] : [];
+      const text = JSON.stringify(errors).slice(0, 400);
+      if (errors.some((e) => str(dig(e, "type")) === "RATE_LIMITED")) throw new RateLimited(undefined, `GitHub rate limit: ${text.slice(0, 120)}`);
+      if (REST_REJECTED.test(text)) throw new CursorRejected(text);
+      if (errors.length && !o.partial) throw new Error(`GitHub answered with errors: ${text.slice(0, 300)}`);
+      return { data: isRec(r.body) ? r.body["data"] : null, errors };
+    },
+    // How long a background scope waits before its next page, once the reserve is reached (none otherwise).
+    pause: (): number | undefined => low,
+  };
+}
+export type Gh = ReturnType<typeof client>;
+
+// What one fetch reads: where the host says to read from, the walk, the scope's module state and the time.
+export type Read = { gh: Gh; from: FetchFrom; mode: "live" | "history"; state: Record<string, Json>; now: number };
+
+// Sizes a test may shrink so a walk covers its page and window limits with a few items.
+export type Tuning = { page?: number; window?: number; searchPage?: number; searchPages?: number };
+// A time as GitHub's search qualifiers and ours spell it: whole seconds.
+export const sec = (t: string): string => t.replace(/\.\d+Z$/, "Z");

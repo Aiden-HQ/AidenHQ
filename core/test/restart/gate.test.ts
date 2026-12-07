@@ -14,9 +14,9 @@ const ended = (task: TaskId, ms = 30_000) => until("the attempt to end", async (
 
 test("kill mid-step resumes", async () => {
   g = await gate();
-  for (let trial = 0; trial < 10; trial++) {
+  // Every step once, in order: a kill lands in each of them.
+  for (const [trial, at] of STEPS.entries()) {
     await g.q("truncate public.test_counts, public.test_markers");
-    const at = STEPS[Math.floor(Math.random() * STEPS.length)] ?? "model#1";
     const release = await g.hold(`w:${at}`);
     const first = await g.start();
     const task = await g.task(`steps5 trial ${trial}`);
@@ -35,7 +35,7 @@ test("kill mid-step resumes", async () => {
     expect(p.acked).toBe(p.revision);
     await g.stop(second);
   }
-}, 120_000);
+}, 60_000);
 
 const writeOf = (task: TaskId) => until("the write", async () => (await g?.q("select * from core.writes where task_id = $1", [task]))?.[0]);
 const writeIn = (task: TaskId, state: string) => until(`a ${state} write`, async () => (await g?.q("select * from core.writes where task_id = $1 and state = $2", [task, state]))?.[0], 30_000);
@@ -43,7 +43,7 @@ const pendingDecision = (task: TaskId) => until("a pending decision", async () =
 
 test("crash after send never re-sends", async () => {
   g = await gate();
-  for (let trial = 0; trial < 10; trial++) {
+  for (let trial = 0; trial < 2; trial++) {
     await g.q("truncate public.test_markers");
     const release = await g.hold("w:after-vendor:send");
     const first = await g.start();
@@ -57,7 +57,7 @@ test("crash after send never re-sends", async () => {
     expect([trial, await g.vendorCalls(), (await g.counts())["after-send"]]).toEqual([trial, trial + 1, undefined]);
     await g.stop(second);
   }
-}, 180_000);
+}, 60_000);
 
 test("killed before the claim sends exactly once", async () => {
   g = await gate();

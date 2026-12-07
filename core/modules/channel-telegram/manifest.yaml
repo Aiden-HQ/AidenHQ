@@ -9,6 +9,8 @@ worker:
   entry: src/worker.ts
 connections:
   telegram_bot:
+    title: Telegram bot
+    why: Lets you chat with Aiden in Telegram; paste the token BotFather gave you to turn it on.
     transport:
       kind: http
       base: https://api.telegram.org

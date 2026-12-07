@@ -1,0 +1,50 @@
+# Pull requests of one repo changed in a window (search syntax in $q), oldest change first, with what velocity reads of each:
+# size, reviews, timeline, the head's checks, comments, review threads and files. Node ids, not databaseId: GraphQL's Int is 32-bit.
+query PrWindow($q: String!, $first: Int!, $after: String) {
+  search(query: $q, type: ISSUE, first: $first, after: $after) {
+    issueCount
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      __typename
+      ... on PullRequest {
+        number url title body state isDraft createdAt updatedAt mergedAt closedAt additions deletions changedFiles headRefOid baseRefName mergeCommit { oid }
+        author { login __typename ... on User { databaseId } } mergedBy { login } labels(first: 20) { nodes { name } }
+        fc: commits(first: 1) { totalCount nodes { commit { authoredDate committedDate } } }
+        hc: commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { pageInfo { hasNextPage endCursor } nodes {
+          __typename
+          ... on CheckRun { id name status conclusion startedAt completedAt checkSuite { app { name } } }
+          ... on StatusContext { context state createdAt }
+        } } } } } }
+        reviews(first: 100) { pageInfo { hasNextPage endCursor } nodes { id state submittedAt author { login __typename ... on User { databaseId } } commit { oid } } }
+        timelineItems(first: 100, itemTypes: [REVIEW_REQUESTED_EVENT, READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, MERGED_EVENT, CLOSED_EVENT, REOPENED_EVENT, HEAD_REF_FORCE_PUSHED_EVENT, LABELED_EVENT, UNLABELED_EVENT, REVIEW_DISMISSED_EVENT, ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT, AUTO_MERGE_ENABLED_EVENT, BASE_REF_CHANGED_EVENT, ASSIGNED_EVENT]) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            __typename
+            ... on ReviewRequestedEvent { id createdAt actor { login } requestedReviewer { __typename ... on User { login } ... on Team { slug } } }
+            ... on ReadyForReviewEvent { id createdAt actor { login } }
+            ... on ConvertToDraftEvent { id createdAt actor { login } }
+            ... on MergedEvent { id createdAt actor { login } }
+            ... on ClosedEvent { id createdAt actor { login } }
+            ... on ReopenedEvent { id createdAt actor { login } }
+            ... on HeadRefForcePushedEvent { id createdAt actor { login } afterCommit { oid } }
+            ... on LabeledEvent { id createdAt actor { login } label { name } }
+            ... on UnlabeledEvent { id createdAt actor { login } label { name } }
+            ... on ReviewDismissedEvent { id createdAt actor { login } review { author { login } } }
+            ... on AddedToMergeQueueEvent { id createdAt actor { login } }
+            ... on RemovedFromMergeQueueEvent { id createdAt actor { login } }
+            ... on AutoMergeEnabledEvent { id createdAt actor { login } }
+            ... on BaseRefChangedEvent { id createdAt actor { login } previousRefName currentRefName }
+            ... on AssignedEvent { id createdAt actor { login } assignee { ... on User { login } ... on Bot { login } ... on Mannequin { login } } }
+          }
+        }
+        comments(first: 100) { pageInfo { hasNextPage endCursor } nodes { id createdAt author { login __typename } } }
+        reviewThreads(first: 20) {
+          pageInfo { hasNextPage endCursor }
+          nodes { id isResolved isOutdated path resolvedBy { login } comments(first: 10) { totalCount nodes { id createdAt path author { login __typename } replyTo { id } pullRequestReview { id } } } }
+        }
+        files(first: 100) { pageInfo { hasNextPage endCursor } nodes { path additions deletions changeType } }
+      }
+    }
+  }
+  rateLimit { cost remaining }
+}
