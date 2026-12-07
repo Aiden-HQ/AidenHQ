@@ -104,11 +104,13 @@ test("archive acts on exactly the messages read, and a thread that changed since
   expect(writes(g)).toHaveLength(1);
 }, 60_000);
 
-test("restore-to-Inbox adds INBOX to exactly the messages read, and a thread that changed since is refused with nothing sent", async () => {
+test("restore-to-Inbox adds INBOX to exactly the messages read, reads the thread back, and a thread that changed since is refused with nothing sent", async () => {
   g = await googleWorld();
   let current = thread;
   g.vendor.state.answer = (r) => {
     if (path(r).endsWith("/messages") && r.method === "GET") return { status: 200, body: { messages: current.messages } };
+    // The thread read back: one message in the Inbox is the thread back in it; Gmail leaves out the labels of a message that has none.
+    if (r.method === "GET" && r.path.includes("format=minimal")) return { status: 200, body: { ...current, messages: current.messages.map((m) => (m.id === "m1" ? { ...m, labelIds: ["INBOX"] } : m)) } };
     if (r.method === "GET") return { status: 200, body: current };
     return { status: 204 };
   };
@@ -116,9 +118,26 @@ test("restore-to-Inbox adds INBOX to exactly the messages read, and a thread tha
   const [modify] = writes(g);
   expect(path(modify!)).toBe("/gmail/v1/users/me/messages/batchModify");
   expect(json(modify)).toEqual({ ids: ["m1", "m2"], addLabelIds: ["INBOX"] });
+  // The read-back is the thread's own messages and labels.
+  const seen = g.vendor.seen;
+  expect(seen.slice(seen.indexOf(modify!) + 1).filter((r) => r.method === "GET" && path(r) === "/gmail/v1/users/me/threads/t-0001" && r.path.includes("format=minimal"))).toHaveLength(1);
   current = { ...thread, messages: [...thread.messages, { id: "m3", threadId: "t-0001" }] };
   expect(await g.call("gmail_restore_to_inbox", { thread_id: "t-0001", message_ids: ["m1", "m2"] })).toMatchObject({ kind: "refused" });
   expect(writes(g)).toHaveLength(1);
+}, 60_000);
+
+test("restore-to-Inbox fails when Gmail's 200 left the thread archived, never reporting success", async () => {
+  g = await googleWorld();
+  g.vendor.state.answer = (r) => {
+    if (path(r).endsWith("/messages") && r.method === "GET") return { status: 200, body: { messages: thread.messages } };
+    // Every message still archived (one with its other labels, one with none at all: Gmail leaves an empty label list out).
+    if (r.method === "GET" && r.path.includes("format=minimal")) return { status: 200, body: { ...thread, messages: [{ id: "m1", labelIds: ["UNREAD"] }, { id: "m2" }] } };
+    if (r.method === "GET") return { status: 200, body: thread };
+    return { status: 204 };
+  };
+  const r = await g.call("gmail_restore_to_inbox", { thread_id: "t-0001", message_ids: ["m1", "m2"] });
+  expect(r.kind).toBe("failed");
+  expect(JSON.stringify(r)).toContain("Gmail did not put the thread back in the Inbox");
 }, 60_000);
 
 test("a share mails no one: a person's grant carries sendNotificationEmail=false", async () => {
@@ -150,4 +169,22 @@ test("a whole tab read by name continues where its page stopped", async () => {
   const page = r.kind === "ok" ? (r.result as { values: string[][]; next_range?: string; truncated: boolean }) : undefined;
   expect(page?.truncated).toBe(true);
   expect(page?.next_range).toBe(`'Pricing'!A${(page?.values.length ?? 0) + 1}:B3000`);
+}, 60_000);
+
+test("restore-to-Inbox stays unknown when its read-back answers nothing readable: an answer that proves nothing is not a failure", async () => {
+  g = await googleWorld();
+  g.vendor.state.answer = (r) => {
+    if (path(r).endsWith("/messages") && r.method === "GET") return { status: 200, body: { messages: thread.messages } };
+    if (r.method === "GET" && r.path.includes("format=minimal")) return { status: 200, body: { id: "t-0001" } };
+    if (r.method === "GET") return { status: 200, body: thread };
+    return { status: 204 };
+  };
+  const gw = g;
+  gw.h.bodies.set(gw.agent, async (a) => (await a.tool("restore", { connection: "google_workspace", tool: "gmail_restore_to_inbox", args: { thread_id: "t-0001", message_ids: ["m1", "m2"] } }), {}));
+  await gw.h.task(gw.agent);
+  const row = await until("the write to settle", async () => {
+    const state = (await gw.h.q("select state from core.writes where tool = 'gmail_restore_to_inbox'"))[0]?.state;
+    return typeof state === "string" && ["unknown", "delivered", "failed"].includes(state) ? state : undefined;
+  });
+  expect(row).toBe("unknown");
 }, 60_000);

@@ -42,7 +42,8 @@ export async function reportStatus(tx: Tx, ws: WorkspaceId, connection: string, 
   const at = s.at ?? new Date();
   const next = {
     status: s.status,
-    problem: s.status === "problem" ? (s.problem?.slice(0, 500) || "it failed its last check") : null,
+    // A sign-in that no longer fits says why (`unbound` with a reason); only a failed check carries a default one.
+    problem: s.status === "problem" ? (s.problem?.slice(0, 500) || "it failed its last check") : s.unbound && s.problem ? s.problem.slice(0, 500) : null,
     account: s.account === undefined ? was.account : s.account,
     lines: s.lines === undefined ? was.lines : s.lines,
     accounts: s.accounts === undefined ? was.accounts : s.accounts,
