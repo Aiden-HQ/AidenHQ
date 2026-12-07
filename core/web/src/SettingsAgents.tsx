@@ -1,8 +1,12 @@
 // Settings › Agents: Autonomy (how much the AI reviewer decides) and Spend (the install's limits, with what has been used
 // beside each). Both are settings cards: one draft, one Save, a receipt with Undo.
+import { useEffect, useState } from "react";
+import { SignInRequired } from "./kernel";
+import { settingsApi } from "./kernel-settings";
+import { SavedReceipt, useLiveSave } from "./live-save";
 import { SettingsCard, History, pick } from "./SettingsForm";
 import { Page, type SettingsHook } from "./settings-ui";
-import { Banner, Meter } from "./ui";
+import { Banner, Button, Meter } from "./ui";
 import type { C, Of } from "./kernel";
 
 const usd = (n: number) => `$${n.toLocaleString("en-US", { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 })}`;
@@ -93,6 +97,56 @@ export function SpendPage({ settings: { data, error, reload }, spend, onSignIn }
         />
       ) : <p className="muted">Loading…</p>}
       {data && <History rows={rows} revisions={data.revisions} reload={reload} onSignIn={onSignIn} />}
+    </Page>
+  );
+}
+
+/** Settings › Skills: the skills every agent gets beside its own list, such as a brand kit or a writing style. One save, with Undo. */
+export function SkillsPage({ settings: { data, error, reload }, onSignIn }: { settings: SettingsHook; onSignIn: () => void }) {
+  const row = pick(data?.rows ?? [], ["agent_skills_all"])[0];
+  const held = Array.isArray(row?.value) ? (row.value as unknown[]).filter((x): x is string => typeof x === "string") : [];
+  const [offered, setOffered] = useState<{ id: string; summary: string }[] | null>(null);
+  const [problem, setProblem] = useState("");
+  useEffect(() => {
+    let live = true;
+    settingsApi.skills().then(
+      (r) => live && setOffered(r.skills),
+      (e) => (e instanceof SignInRequired ? onSignIn() : live && setProblem((e as Error).message)),
+    );
+    return () => void (live = false);
+  }, [onSignIn]);
+  const live = useLiveSave(reload, onSignIn);
+  // The owner's ticks against the saved list, so a refresh never turns an untouched box into a pending change.
+  const [want, setWant] = useState<Record<string, boolean>>({});
+  // A skill saved earlier whose module is off or gone stays listed so it can be taken off.
+  const rows = [...(offered ?? []), ...held.filter((id) => !offered?.some((s) => s.id === id)).map((id) => ({ id, summary: "Its module is off or gone: untick to take it off the list." }))];
+  const picked = rows.map((s) => s.id).filter((id) => want[id] ?? held.includes(id));
+  const dirty = picked.length !== held.length || picked.some((id) => !held.includes(id));
+  return (
+    <Page title="Skills" sub="Skills every agent gets, such as a brand kit or a writing style. A skill's own description tells an agent when it applies. An agent's own list stays on its page.">
+      {(error || problem) && <Banner tone="danger">Couldn't load this page: {error || problem}.</Banner>}
+      {data && offered ? (
+        <section className="st-group">
+          <header className="st-group-head"><h2>Every agent</h2></header>
+          {rows.length ? (
+            <ul className="st-skills">
+              {rows.map((s) => (
+                <li key={s.id}>
+                  <label>
+                    <input type="checkbox" disabled={live.busy || !row} checked={picked.includes(s.id)} onChange={(e) => setWant((w) => ({ ...w, [s.id]: e.target.checked }))} /> <code>{s.id}</code>
+                  </label>
+                  <span className="muted"> {s.summary}</span>
+                </li>
+              ))}
+            </ul>
+          ) : <p className="muted">No module offers a skill yet.</p>}
+          <div className="st-save-bar">
+            <Button variant="primary" disabled={live.busy || !row || !dirty} onClick={() => row && void live.save([{ subject: row.subject, value: picked, base: row.rev }]).then((ok) => ok && setWant({}))}>Save</Button>
+            <SavedReceipt live={live} />
+          </div>
+        </section>
+      ) : !error && !problem ? <p className="muted">Loading…</p> : null}
+      {data && row && <History rows={[row]} revisions={data.revisions} reload={reload} onSignIn={onSignIn} />}
     </Page>
   );
 }

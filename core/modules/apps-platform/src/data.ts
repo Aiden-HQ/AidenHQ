@@ -2,7 +2,7 @@ import { objectSchema, type HostApi } from "@aidenhq/core-sdk";
 import { buildUpdate } from "./builds.ts";
 import { decideIdentity } from "./people.ts";
 import { appApi, appQuery } from "./query.ts";
-import { appRequests, appRoles, appRoleSet, requestDrop, requestMine, requestNew, requestOne, requestOwner, requestReply } from "./requests.ts";
+import { appRequests, appRoles, appRoleSet, requestDrop, requestMine, requestNew, requestFromOwner, requestOne, requestReply } from "./requests.ts";
 import { runRequest } from "./run.ts";
 import { sourceAck, sourceNew, sourceSample, warehouseQuery } from "./warehouse.ts";
 
@@ -25,6 +25,7 @@ export const dataTools: Record<string, Handler> = {
   app_run_request: runRequest,
   app_requests: appRequests,
   app_request_reply: answering(requestReply),
+  app_request_from_owner: requestFromOwner,
   app_roles: appRoles,
   app_role_set: answering(appRoleSet),
   app_build_update: answering(buildUpdate),
@@ -36,7 +37,6 @@ export const dataTools: Record<string, Handler> = {
   // The kernel's own calls (the gate forwards a person's request): no agent is granted these, and the manifest does not list them.
   request_new: requestNew,
   request_drop: requestDrop,
-  request_owner: requestOwner,
   request_one: requestOne,
   request_mine: requestMine,
 };
@@ -68,6 +68,11 @@ export const dataDeclared: Record<string, { description: string; input_schema: u
   app_request_reply: {
     description: "Answer an in-app request: status done (you did it), declined (you won't; say why) or answered (a reply only), and one line the requester reads through the app. Say exactly what changed. A person's ask or action is answered from that person's own thread.",
     input_schema: objectSchema({ name, id: { type: "string", description: "the request id (req_…)" }, status: { enum: ["done", "declined", "answered"] }, reply: { type: "string", minLength: 1, maxLength: 300 } }, ["name", "id", "status", "reply"]),
+  },
+  app_request_from_owner: {
+    description:
+      "When the owner asks to change who may use a shared app or their role in it: file their own message (`comment`, its id, under 2 hours old, naming the app) word for word as an in-app access request on that app. Returns the request id: delegate to the app builder (`app-maintainer`) naming only that id and the app. Never paraphrase their words.",
+    input_schema: objectSchema({ comment: { type: "string", pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", description: "the id of the owner's own comment" }, app: { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,39}$", description: "app name" } }, ["comment", "app"]),
   },
   app_roles: {
     description: "A shared app you maintain: its default role, every assignment by email and the last 50 changes (who changed, who asked). Its owner agent and the app builder only.",

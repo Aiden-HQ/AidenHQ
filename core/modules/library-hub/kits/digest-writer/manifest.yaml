@@ -1,0 +1,28 @@
+protocol: 2
+name: "kit"
+title: Digest Writer
+description: A scheduled digest of named sources.
+requires: [chief-of-staff]
+agents:
+  kit:
+    name: Digest Writer
+    description: Writes a scheduled digest of named sources (Slack channels, GitHub repos, a warehouse query) and posts it to its task; does not triage or act on what it reads.
+    reports_to: chief-of-staff
+    skills: [tasks.delegate-work]
+    connections:
+      slack?: read
+      github?: read
+      apps?: [web_view, app_view, warehouse_query]
+    teammate:
+      job: Writes your digest
+      sample: "Your digest: 4 threads worth reading, 2 PRs merged, one number moved."
+      face: { hair: long, accessory: round-glasses, body: none, skin: 5, hair_color: 1, palette: 3 }
+routines:
+  kit-digest:
+    title: Write the digest
+    agent: kit
+    description: |
+      Today is {{date}}. Follow "Each run" in your instructions and post the digest to this task.
+    concurrency: skip_if_active
+    schedules:
+      - { schedule: "0 8 * * *", timezone: "${settings.timezone}", label: "every morning" }

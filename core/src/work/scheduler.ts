@@ -155,7 +155,40 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
   let lastRetention = 0;
   let lastReconcile = 0;
   let lastStale = 0;
+  let lastBeat = 0;
   let reconciling: Promise<void> | undefined;
+  // The kernel's own liveness, one row per workspace at most a minute apart: `boot` and `uptime_ms` let a fleet read see a
+  // suspend (wall time grew while monotonic time did not) or a restart past the gap it is explaining. The two hours of
+  // `events` keep that evidence for a gap the Steward reads late, after a later restart moved `boot` on.
+  const boot = new Date(deps.now().getTime() - process.uptime() * 1000);
+  const beat = async () => {
+    const now = deps.now();
+    if (now.getTime() - lastBeat < 60_000) return;
+    lastBeat = now.getTime();
+    const uptime = Math.round(process.uptime() * 1000);
+    await store.pool.query(
+      `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events)
+       select w.id, $1::timestamptz, $2::timestamptz, $3::bigint, jsonb_build_array(jsonb_build_object('at', $1::timestamptz, 'kind', 'boot'))
+       from core.workspaces w
+       on conflict (workspace_id) do update set at = excluded.at, boot = excluded.boot, uptime_ms = excluded.uptime_ms,
+         events = (
+           with kept as (select e from jsonb_array_elements(core.kernel_heartbeat.events) e where (e->>'at')::timestamptz > excluded.at - interval '2 hours'),
+                added as (select jsonb_build_object('at', excluded.at, 'kind', 'boot') as e
+                          -- A restart is the one thing that sends the monotonic clock back down: process.uptime() is
+                          -- CLOCK_MONOTONIC and does not move while the host sleeps, so a sleep never drops it.
+                          where excluded.uptime_ms < core.kernel_heartbeat.uptime_ms
+                          union all
+                          -- A sleep (or a clock the host set back) moves boot forward by the time the monotonic clock did
+                          -- not see; wall time outrunning uptime by more than clock jitter is that same fact.
+                          select jsonb_build_object('at', excluded.at, 'kind', 'suspend')
+                          where excluded.boot > core.kernel_heartbeat.boot + interval '1 minute'
+                             or (excluded.at - core.kernel_heartbeat.at) - make_interval(secs => ((excluded.uptime_ms - core.kernel_heartbeat.uptime_ms) / 1000.0)::double precision) > interval '2 minutes')
+           select coalesce(jsonb_agg(e order by e->>'at'), '[]'::jsonb) from (select e from kept union all select e from added) u
+         )
+       where core.kernel_heartbeat.at < excluded.at - interval '1 minute'`,
+      [now, boot, uptime],
+    );
+  };
 
   const due = async () => {
     const now = deps.now();
@@ -358,6 +391,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
       await due();
       await schedules();
       await ticks();
+      await beat();
       if (Date.now() - lastStale >= 3_600_000) {
         lastStale = Date.now();
         await stale();

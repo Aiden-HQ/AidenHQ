@@ -217,8 +217,8 @@ describe("module page", () => {
 
 // ------------------------------------------------------------------ Modules
 
-const mod = (name: string, over: Record<string, unknown> = {}) => ({ name, title: name.toUpperCase(), description: `${name} module`, tier: "official", on: true, running: true, why: null, source: null, rev: 3, ...over });
-const listing = { name: "extra", marketplace: "acme-market", title: "Extra", description: "An extra module", sha: "0123456789abcdef0123456789abcdef01234567" };
+const mod = (name: string, over: Record<string, unknown> = {}) => ({ name, title: name.toUpperCase(), description: `${name} module`, tier: "official", on: true, running: true, why: null, source: null, rev: 3, requires: [], neededBy: [], advisories: [], newer: null, ...over });
+const listing = { name: "extra", marketplace: "acme-market", title: "Extra", description: "An extra module", sha: "0123456789abcdef0123456789abcdef01234567", from: { url: "https://github.com/acme/mods", path: "extra" }, consent: { lines: [{ text: "Extra can read and change github", class: "serious" }], needs: ["github"], settings: [], sample: "", recipe: false } };
 
 describe("Agents › Modules", () => {
   it("turns a module on at once with Undo, and asks before turning one off", async () => {
@@ -258,9 +258,18 @@ describe("Agents › Modules", () => {
     const el = await mount(createElement(LibraryView, { onSignIn: () => {}, entry: "extra@acme-market" }));
     await settle();
     expect(document.body.textContent).toContain("Install Extra");
-    await act(async () => button(document.body as unknown as Element, "Install and turn on").click());
+    // The consent: what it can do (serious first), what it needs, the source to read; a source the owner added asks for a tick.
+    expect(document.body.textContent).toContain("Extra can read and change github");
+    expect(document.body.textContent).toContain("Serious");
+    expect(document.body.textContent).toContain("From a source you added");
+    expect(document.body.querySelector("a[href='https://github.com/acme/mods/tree/0123456789abcdef0123456789abcdef01234567/extra']")).not.toBeNull();
+    const install = button(document.body as unknown as Element, "Install and turn on") as HTMLButtonElement;
+    expect(install.disabled).toBe(true);
+    await act(async () => document.body.querySelector<HTMLInputElement>(".lib-understand input")!.click());
+    expect(install.disabled).toBe(false);
+    await act(async () => install.click());
     await settle();
-    expect(sent.find((s) => s.path === "/api/library/install")!.body).toEqual({ marketplace: "acme-market", name: "extra" });
+    expect(sent.find((s) => s.path === "/api/library/install")!.body).toEqual({ marketplace: "acme-market", name: "extra", pin: { url: "https://github.com/acme/mods", path: "extra", sha: "0123456789abcdef0123456789abcdef01234567" } });
     expect(el.textContent).toContain("Saved");
   });
 });
@@ -363,22 +372,25 @@ describe("module page Contents", () => {
 });
 
 describe("module page update", () => {
-  it("updates a marketplace module to its marketplace's latest, and says plainly when it is already there", async () => {
+  it("offers the update the marketplace lists, names the commit it shows, and says when the listing moved meanwhile", async () => {
     const from = { marketplace: "acme", url: "https://github.com/acme/mods", path: "gadget", sha: "a".repeat(40) };
+    const newer = { url: from.url, path: from.path, sha: "b".repeat(40) };
     let calls = 0;
     const sent = kernel((p, m) => {
-      if (p === "/api/modules") return { modules: [mod("gadget", { tier: "third-party", source: from })], library: [], problems: [] };
+      if (p === "/api/modules") return { modules: [mod("gadget", { tier: "third-party", source: from, newer })], library: [], problems: [] };
       if (p === "/api/pages") return { pages: [] };
-      if (p === "/api/modules/gadget/update" && m === "POST") return calls++ === 0 ? { revision: "rev-u", rev: {} } : answer({ code: "up_to_date", why: "gadget is already at its marketplace's pin" }, 422);
+      if (p === "/api/modules/gadget/update" && m === "POST") return calls++ === 0 ? answer({ code: "moved", why: "gadget changed while you were reading: its marketplace now lists another version. Read the update again." }, 409) : { revision: "rev-u", rev: {} };
       return undefined;
     });
     const el = await mount(createElement(ModulePage, { name: "gadget", tab: "overview", onSignIn: () => {} }));
-    await act(async () => button(el, "Update to its marketplace's latest").click());
+    expect(el.textContent).toContain(`at commit ${"b".repeat(10)}`);
+    await act(async () => button(el, "Update").click());
     await settle();
-    expect(sent.filter((s) => s.method === "POST").map((s) => s.path)).toEqual(["/api/modules/gadget/update"]);
-    await act(async () => button(el, "Update to its marketplace's latest").click());
+    expect(sent.find((s) => s.path === "/api/modules/gadget/update")!.body).toEqual({ pin: newer });
+    expect(el.textContent).toContain("changed while you were reading");
+    await act(async () => button(el, "Update").click());
     await settle();
-    expect(el.textContent).toContain("already at its marketplace's pin");
+    expect(sent.filter((s) => s.method === "POST").map((s) => s.path)).toEqual(["/api/modules/gadget/update", "/api/modules/gadget/update"]);
   });
 });
 

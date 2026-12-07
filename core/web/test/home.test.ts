@@ -204,6 +204,19 @@ describe("Home", () => {
     expect(post(sent, "/api/tasks/t2/comments")[0]?.body).toEqual({ body: "Last week", wait: "w-t2" });
   });
 
+  it("answers a single-choice ask on its row with one tap, the first option being the agent's recommendation", async () => {
+    const asks: Home = { ...base, needs: { total: 1, rows: [{ kind: "answer", id: "t2", wait: "w-t2", since: "2026-12-07T07:00:00Z", task: task(2, "Digest"), agent: { key: "rhea", name: "Rhea" }, question: { text: "Which week?", untrusted: true }, options: ["This week", "Next week", "Skip it", "A fourth"], questions: [{ question: "Which week?", options: ["This week", "Next week", "Skip it", "A fourth"] }] }] } };
+    const { el, sent } = await mount(() => undefined, () => asks);
+    const row = el.querySelector<HTMLElement>("#need-answer-t2")!;
+    const buttons = [...row.querySelectorAll<HTMLButtonElement>(".ui-digest-actions button")].map((b) => b.textContent);
+    // The first three options, then "Other…" for the drawer; the first is the one filled button.
+    expect(buttons.slice(0, 4)).toEqual(["This week", "Next week", "Skip it", "Other…"]);
+    expect(row.querySelector(".ui-digest-actions .btn.primary")?.textContent).toBe("This week");
+    await act(async () => [...row.querySelectorAll<HTMLButtonElement>(".ui-digest-actions button")].find((b) => b.textContent === "Next week")!.click());
+    await settle();
+    expect(post(sent, "/api/tasks/t2/comments")[0]?.body).toEqual({ body: "Next week", wait: "w-t2" });
+  });
+
   it("says a replaced question changed and reads Home again, keeping the typed answer", async () => {
     const { el, sent, toasts } = await mount((path, method) => (path === "/api/tasks/t2/comments" && method === "POST" ? answer({ code: "stale", why: "the task no longer waits on that" }, 409) : undefined));
     await act(async () => el.querySelector<HTMLElement>("#need-answer-t2 .ui-digest-open")!.click());

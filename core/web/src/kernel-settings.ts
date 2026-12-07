@@ -18,6 +18,12 @@ export const settingsApi = {
   revisions: (subject?: string, limit = 30) => kernel.get<Of<typeof C.Revisions>>("/api/settings/revisions", { subject, limit }),
   /** The update the reviewer refused (Settings › Updates' Retry), or null when nothing was refused. */
   refusedUpdate: () => kernel.get<Of<typeof C.RefusedUpdate>>("/api/settings/updates/refused"),
+  /** What runs, what the updater found and its last error (null without an updater). */
+  updateStatus: () => kernel.get<Of<typeof C.UpdateStatus>>("/api/settings/updates/status"),
+  /** Update now: the loop checks at once and starts the newest approved release, whatever the hour. */
+  updateNow: () => kernel.post<Of<typeof C.UpdateRetried>>("/api/settings/updates/now"),
+  /** Every skill the loaded modules offer, for the every-agent list. */
+  skills: () => kernel.get<Of<typeof C.SkillList>>("/api/skills"),
   /** Retry that refused update (named by its manifest, the one shown): the loop re-runs it through the review as the owner's own request. */
   retryUpdate: (manifestSha256: string) => kernel.post<Of<typeof C.UpdateRetried>>("/api/settings/updates/retry", { manifestSha256 } satisfies In<typeof C.UpdateRetry>),
   /** A module's on/off is its `module` setting: the route keeps the pinned source with it. */

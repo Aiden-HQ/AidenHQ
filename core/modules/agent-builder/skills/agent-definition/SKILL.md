@@ -5,10 +5,11 @@ description: "What an agent's design contains: its definition, grants, handbook 
 
 # Designing the agent
 
-Start from the closest template in `modules/agent-builder/templates/` (its `README.md` lists them; each is a complete
-`module.yaml` and handbook the Engineer can copy) and the closest agents in `team`. The design has:
+Start from the closest build kit (`modules/agent-builder/templates/README.md` lists the teammate templates; each is a folder under
+`core/modules/library-hub/kits/<kind>/` in the product, a complete protocol 2 module (`manifest.yaml`) and handbook the
+Engineer can copy) and the closest agents in `team`. The design has:
 
-- **Definition**: a local module, `modules/<key>/module.yaml` in the instance repo, with `name: <key>`, a one-line module
+- **Definition**: a local module, `modules/<key>/manifest.yaml` (protocol 2; an instance not yet cut over to the core still has `module.yaml`) in the instance repo, with `name: <key>`, a one-line module
   `description`, and the agent under `agents: { <key>: … }`: `name`; `description` (one sentence: the routing contract, what
   it owns, when to hand it work, what it does not do; `team` shows this line to agents choosing
   whom to hand work to); `reports_to` (its real manager: `chief-of-staff` unless the person says otherwise); no `model:`
