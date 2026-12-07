@@ -301,6 +301,8 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
     const wss = await store.pool.query("select id from core.workspaces");
     for (const ws of wss.rows.map((r) => WorkspaceId.parse(r.id))) {
       await prune(store, ws, events);
+      // Flow's churn keeps the window its read needs (30 days of maturing and 30 of rewrites) and a margin.
+      await store.pool.query("delete from core.flow_churn where workspace_id = $1 and merged_at < $2", [ws, new Date(now - 120 * DAY)]);
       // A file staged for a message that never landed (its reply refused) goes after a day.
       await store.pool.query("delete from core.staged_files where workspace_id = $1 and created_at < $2", [ws, new Date(now - DAY)]);
       await inWs(ws, async (w) => {

@@ -172,6 +172,20 @@ test("a module's declared journey reads as subjects in progress and finished, ov
   ]);
 });
 
+test("churn reads the pass's rows by the mature cohort: PRs merged over 30 days ago, and lines rewritten by three PRs or more", async () => {
+  const x = await open();
+  const flowOf = async () => (await x.call("GET", "/api/flow", { input: { days: 1 } })).body as { churn: { added: number; rewritten: number; share30d: number | null; hotLines: number } | null };
+  expect((await flowOf()).churn).toBeNull();
+  const put = (kind: string, pr: string, by_pr: string | null, lines: number, days: number | null, mergedAt: string) =>
+    x.q("insert into core.flow_churn (workspace_id, key, kind, pr, by_pr, lines, days, merged_at) values ($1, $2, $3, $4, $5, $6, $7, $8)", [x.ws, `${kind}:${pr}:${by_pr ?? ""}`, kind, pr, by_pr, lines, days, mergedAt]);
+  const old = new Date(Date.now() - 40 * 86_400_000).toISOString();
+  const recent = new Date(Date.now() - 3 * 86_400_000).toISOString();
+  await put("added", "acme/api#1", null, 100, null, old);
+  await put("added", "acme/api#2", null, 50, null, recent);
+  for (const by of ["acme/api#2", "acme/api#3", "acme/api#4"]) await put("rewritten", "acme/api#1", by, 20, 10, recent);
+  expect((await flowOf()).churn).toEqual({ added: 150, rewritten: 60, share30d: 0.6, hotLines: 60 });
+});
+
 test("Home asks the open question, an FYI says its notice, and module labels reach the board", async () => {
   const x = await open();
   const asker = await x.agent("asker");
