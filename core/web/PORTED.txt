@@ -1,3 +1,4 @@
+src/Accounts.tsx
 src/AddConnection.tsx
 src/agent-work.css
 src/AgentActivity.tsx
