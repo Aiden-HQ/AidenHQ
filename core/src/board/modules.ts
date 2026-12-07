@@ -3,10 +3,10 @@
 // module from the `module.changed` event, never from here.
 import { z } from "zod";
 import { refuse, type UserId, type WorkspaceId } from "../kinds/index.ts";
-import { browse, fetchListed, KERNEL_DIGEST, marketplacesOf, type FetchOpts, type Marketplace, type Registry } from "../modhost/index.ts";
-import type { Settings } from "../settings/index.ts";
+import { browse, fetchListed, KERNEL_DIGEST, marketplacesOf, resolveRef, type FetchOpts, type Marketplace, type Registry } from "../modhost/index.ts";
+import { urlProblem, type Settings } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
-import { LibraryInstall, ModuleRow, ModulesList, ModuleToggle, SettingsSaved } from "./contract.ts";
+import { LibraryInstall, MarketplaceResolve, MarketplaceResolved, ModuleRow, ModulesList, ModuleToggle, SettingsSaved } from "./contract.ts";
 import { NoInput, route, type Route } from "./route.ts";
 
 /** The module host as these routes read it, and the owner's marketplace list as their settings hold it (phase 3b's `marketplace` kind). */
@@ -87,6 +87,22 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
         const source = z.object({ source: z.unknown() }).safeParse(cur.value);
         const value = { on: ctx.input.on, ...(source.success && source.data.source !== undefined ? { source: source.data.source } : {}) };
         return save(ctx.ws, ctx.user, name, value, ctx.input.base ?? cur.rev, ctx.via);
+      },
+    }),
+    route({
+      method: "POST",
+      path: "/api/marketplaces/resolve",
+      auth: "session",
+      input: MarketplaceResolve,
+      output: MarketplaceResolved,
+      // A saved marketplace is pinned at a commit, never a ref: this turns the owner's branch or tag into that commit and
+      // its date, the way a save checks the address.
+      async handle(ctx): Promise<unknown> {
+        if (!ctx.user) return noOwner;
+        const bad = urlProblem(ctx.input.url);
+        if (bad || !ctx.input.url) return refuse("invalid", `url: ${bad ?? "an address starting https://"}`);
+        const got = await resolveRef(d.fetch, ctx.input.url, ctx.input.ref);
+        return "refused" in got ? refuse("fetch_refused", got.refused) : got;
       },
     }),
     route({

@@ -140,15 +140,20 @@ export function marketplaceEntries(json: unknown, where: string): { name: string
 
 const cacheRepo = (url: string, f: FetchOpts) => join(f.cacheDir, "git", `${short(url)}.git`);
 
-/** The bare cache repository of `w.url`, holding `w.sha` (fetched by sha, else every branch) and checked to be that commit. */
-async function repoAt(w: Where, f: FetchOpts, deadline?: number): Promise<string> {
-  if (!SHA.test(w.sha)) throw new Error(`${w.url}: ${JSON.stringify(w.sha)} is not a 40-character sha (a ref is refused)`);
-  const repo = cacheRepo(w.url, f);
-  // A repository cut off mid-init has no HEAD: it is initialised again.
+// The bare cache repository of `url`; one cut off mid-init has no HEAD and is initialised again.
+async function bareRepo(url: string, f: FetchOpts): Promise<string> {
+  const repo = cacheRepo(url, f);
   if (!existsSync(join(repo, "HEAD"))) {
     mkdirSync(repo, { recursive: true });
     await (f.run ?? spawnRun)(["git", "init", "-q", "--bare", repo], { timeoutMs: 30_000, env: gitEnv() });
   }
+  return repo;
+}
+
+/** The bare cache repository of `w.url`, holding `w.sha` (fetched by sha, else every branch) and checked to be that commit. */
+async function repoAt(w: Where, f: FetchOpts, deadline?: number): Promise<string> {
+  if (!SHA.test(w.sha)) throw new Error(`${w.url}: ${JSON.stringify(w.sha)} is not a 40-character sha (a ref is refused)`);
+  const repo = await bareRepo(w.url, f);
   if (!(await has(f, repo, w.sha))) {
     const net = () => ({ owned: w.owned === true, timeoutMs: netMs(deadline) });
     try {
@@ -159,6 +164,19 @@ async function repoAt(w: Where, f: FetchOpts, deadline?: number): Promise<string
   }
   if (!(await has(f, repo, w.sha)) || (await git(f, repo, ["rev-parse", "--verify", `${w.sha}^{commit}`])).toString().trim() !== w.sha) throw new Error(`${w.url} has no commit ${w.sha}`);
   return repo;
+}
+
+/** A branch, tag or sha of the owner's repository as the commit it names now and that commit's date: what a marketplace is pinned at. Only the owner's own address comes here (their credential helper applies). */
+export async function resolveRef(f: FetchOpts, url: string, ref: string): Promise<{ sha: string; date: string } | Refused> {
+  try {
+    const repo = await bareRepo(url, f);
+    await git(f, repo, ["fetch", "-q", "--no-tags", "--no-recurse-submodules", "--", url, ref], { owned: true, timeoutMs: NET_MS });
+    const sha = (await git(f, repo, ["rev-parse", "--verify", "FETCH_HEAD^{commit}"])).toString().trim();
+    const date = (await git(f, repo, ["log", "-1", "--format=%cI", sha])).toString().trim();
+    return { sha, date: new Date(date).toISOString() };
+  } catch (e) {
+    return { refused: message(e) };
+  }
 }
 
 /** Extracts the tree at `w` into the new folder `into`. Symlinks, submodules and any path that leaves the folder are refused before a byte is written. */

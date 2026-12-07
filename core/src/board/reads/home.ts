@@ -71,6 +71,11 @@ export async function needs(tx: Tx, ws: WorkspaceId, user: UserId, now: Date, pa
   const { rows } = await tx.query(NEEDS, [ws, user, now, page.offset, page.limit]);
   const list = rows.map((r) => NeedsRow.parse(r));
   const cards = new Map((await decisionRows(tx, ws, { ids: list.filter((r) => r.kind === "approval" && r.extra).map((r) => z.string().parse(r.extra)), limit: page.limit })).map((d) => [d.id, d]));
+  // The wait each ask is on, so an answer to a replaced or answered one is refused as stale.
+  const asks = list.filter((r) => r.kind === "answer").map((r) => r.id);
+  const waits = new Map(
+    (asks.length ? (await tx.query("select id::text as id, waiting_on->>'wait' as wait from core.tasks where workspace_id = $1 and id::text = any($2)", [ws, asks])).rows : []).map((r) => [String(r.id), String(r.wait)]),
+  );
   const out: NeedRow[] = [];
   for (const r of list) {
     const task = r.task_id && r.number !== null && r.title !== null ? { id: r.task_id, identifier: identifier(r.number), title: r.title } : null;
@@ -81,7 +86,7 @@ export async function needs(tx: Tx, ws: WorkspaceId, user: UserId, now: Date, pa
       if (decision) out.push({ kind: "approval", id: r.id, since, task, agent, decision });
     } else if (task && r.kind === "answer") {
       const form = askForm(r.extra ?? "");
-      out.push({ kind: "answer", id: r.id, since, task, agent, question: { text: form.text, untrusted: true }, options: form.options, questions: form.questions });
+      out.push({ kind: "answer", id: r.id, wait: waits.get(r.id) ?? "", since, task, agent, question: { text: form.text, untrusted: true }, options: form.options, questions: form.questions });
     }
     else if (task && r.kind === "open") out.push({ kind: "open", id: r.id, since, task, agent });
     else if (task && agent && r.kind === "failed") out.push({ kind: "failed", id: r.id, since, task, agent, why: r.extra ? { text: r.extra, untrusted: true } : null });

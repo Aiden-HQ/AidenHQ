@@ -24,7 +24,7 @@ const hostMatches = (host: string, pattern: string) => {
 };
 
 /** Why `value` can't be this URL setting, or null (ported from kernel/sdk/src/url-setting.ts). Empty means not set. */
-function urlProblem(value: unknown, host?: string): string | null {
+export function urlProblem(value: unknown, host?: string): string | null {
   if (value === "" || value == null) return null;
   if (typeof value !== "string") return "a URL is text";
   if (value.length > 500) return "at most 500 characters";

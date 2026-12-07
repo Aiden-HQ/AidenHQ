@@ -570,6 +570,72 @@ test("the owner adds a member, who enrols, signs in, and is shown nothing the bo
   expect(await b.w.core.identity.session(theirs)).toBeUndefined();
 });
 
+// A member added by the owner, enrolled and signed in; `theirs` is their session cookie.
+async function member(b: Board, who = { email: "sam@example.com", name: "Sam", password: "another long password" }) {
+  const owned = await b.signIn();
+  expect((await b.post("/api/people", owned, who)).status).toBe(200);
+  const json = { "content-type": "application/json" };
+  const { uri } = (await (await b.at("/api/sign-in/enroll", { method: "POST", headers: json, body: JSON.stringify({ email: who.email, password: who.password }) })).json()) as { uri: string };
+  const totp = await createOTP(base32.decode(new URL(uri).searchParams.get("secret") ?? "")).totp();
+  const signed = await b.at("/api/sign-in", { method: "POST", headers: json, body: JSON.stringify({ email: who.email, password: who.password, totp }) });
+  expect(signed.status).toBe(200);
+  const people = (await (await b.at("/api/people", { headers: { cookie: owned } })).json()) as { people: { id: string; email: string }[] };
+  return { owned, theirs: cookieOf(signed), id: people.people.find((p) => p.email === who.email)?.id ?? "", who };
+}
+
+test("the owner disables and re-enables a member, and can't disable themselves", async () => {
+  const b = await setup();
+  const m = await member(b);
+  expect((await b.post(`/api/people/${m.id}`, m.owned, { disabled: true })).status).toBe(200);
+  expect(await b.w.core.identity.session(m.theirs)).toBeUndefined();
+  expect((await b.post(`/api/people/${m.id}`, m.owned, { disabled: false })).status).toBe(200);
+  expect(await b.w.core.identity.session(m.theirs)).toMatchObject({ role: "member" });
+  const owned = await b.w.core.store.pool.query("select id from core.users where role = 'owner'");
+  const own = await b.post(`/api/people/${owned.rows[0].id}`, m.owned, { disabled: true });
+  expect([own.status, (await own.json()).code]).toEqual([403, "forbidden"]);
+  expect((await b.post(`/api/people/${crypto.randomUUID()}`, m.owned, { disabled: true })).status).toBe(404);
+  expect((await b.post(`/api/people/${m.id}`, m.owned, {})).status).toBe(400);
+  expect((await b.post(`/api/people/${m.id}`, m.theirs, { disabled: true })).status).toBe(403);
+});
+
+test("making a member the owner hands the one owner role over", async () => {
+  const b = await setup();
+  const m = await member(b);
+  expect((await b.post(`/api/people/${m.id}`, m.owned, { role: "owner" })).status).toBe(200);
+  const roles = (await b.w.core.store.pool.query("select email, role from core.users order by email")).rows.map((r) => [r.email, r.role]);
+  expect(roles).toEqual([[owner.email, "member"], [m.who.email, "owner"]]);
+  // The old owner is a member now: the board is no longer theirs.
+  expect((await b.at("/api/people", { headers: { cookie: m.owned } })).status).toBe(403);
+  expect((await b.at("/api/people", { headers: { cookie: m.theirs } })).status).toBe(200);
+});
+
+test("an invitation link is one person's, once, and expires", async () => {
+  const b = await setup();
+  const cookie = await b.signIn();
+  const made = await b.post("/api/invites", cookie, { email: "Pat@Example.com" });
+  expect(made.status).toBe(200);
+  const { link, expires } = (await made.json()) as { link: string; expires: string };
+  expect(new Date(expires).getTime()).toBeGreaterThan(Date.now() + 71 * 3600_000);
+  const code = decodeURIComponent(link.split("#/invite/")[1] ?? "");
+  expect(link.startsWith(b.base)).toBe(true);
+  expect((await b.post("/api/invites", "", { email: "x@example.com" })).status).toBe(401);
+  const pat = { code, name: "Pat", password: "pat chose this one" };
+  const accepted = await b.post("/api/invites/accept", "", pat);
+  expect(accepted.status).toBe(200);
+  const people = (await b.w.core.store.pool.query("select email, role from core.users order by email")).rows.map((r) => [r.email, r.role]);
+  expect(people).toContainEqual(["pat@example.com", "member"]);
+  // Spent: the address has its account.
+  expect((await b.post("/api/invites/accept", "", pat)).status).toBe(422);
+  expect((await b.post("/api/invites/accept", "", { ...pat, code: `${code}x` })).status).toBe(422);
+  const old = b.w.core.identity.invite(b.w.ws, "late@example.com", Date.now() - 4 * 86_400_000);
+  if ("kind" in old) throw new Error(old.why);
+  const late = await b.post("/api/invites/accept", "", { ...pat, code: old.code });
+  expect([late.status, (await late.json()).code]).toEqual([422, "invalid_invite"]);
+  // Pat then enrols and signs in as any member does.
+  const json = { "content-type": "application/json" };
+  expect((await b.at("/api/sign-in/enroll", { method: "POST", headers: json, body: JSON.stringify({ email: "pat@example.com", password: pat.password }) })).status).toBe(200);
+});
+
 test("sessions mark this browser, the session names its build, and a new password ends other sessions", async () => {
   const b = await setup();
   const first = await b.signIn();
@@ -583,7 +649,9 @@ test("sessions mark this browser, the session names its build, and a new passwor
   expect(await list(first)).toEqual([true, false]);
   expect(await (await b.at("/api/session", { headers: { cookie: first } })).json()).toMatchObject({ build: "" });
 
-  expect((await b.post("/api/password", first, { current: "not it at all", password: "a brand new password" })).status).toBe(401);
+  // A wrong current password is not "signed out": the web reads every 401 that way.
+  const wrong = await b.post("/api/password", first, { current: "not it at all", password: "a brand new password" });
+  expect([wrong.status, await wrong.json()]).toEqual([422, expect.objectContaining({ error: "wrong_password" })]);
   expect((await b.post("/api/password", first, { current: owner.password, password: "short" })).status).toBe(400);
   const changed = await b.post("/api/password", first, { current: owner.password, password: "a brand new password" });
   expect(changed.status).toBe(200);
