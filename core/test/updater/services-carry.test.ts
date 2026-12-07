@@ -87,7 +87,7 @@ test.skipIf(!docker)("a fixture legacy Primer database carries over and opens", 
       await Bun.sleep(500);
     }
     await Bun.sleep(1000);
-    must(["docker", "exec", name, "psql", "-h", "127.0.0.1", "-U", "primer", "-d", "primer", "-c", "create table documents (title text); insert into documents values ('carried design doc')"]);
+    must(["docker", "exec", "-e", "PGPASSWORD=legacy-pw", name, "psql", "-h", "127.0.0.1", "-U", "primer", "-d", "primer", "-c", "create table documents (title text); insert into documents values ('carried design doc')"]);
     must(["docker", "stop", name]);
     must(["docker", "rm", name]);
     const vault = mkdtempSync(join(tmpdir(), "ahq-vault-"));

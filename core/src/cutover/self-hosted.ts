@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { serviceName } from "../kinds/index.ts";
 import { CARRIED_ACCOUNT } from "./connections.ts";
 import { carried, saved } from "./credentials.ts";
-import { listed } from "./idmap.ts";
+import { KIND, listed } from "./idmap.ts";
 import { LEGACY_DEFAULTS, readInstance, saveIfDiffers } from "./settings.ts";
 import type { Counts, StepCtx } from "./step.ts";
 
@@ -64,6 +64,9 @@ export async function importSelfHosted(ctx: StepCtx): Promise<Counts> {
     return counts;
   }
   counts.imported++;
+  // Legacy ran its own Primer, so a hosted Primer's old sign-in the sign-ins step carried to the same account is replaced: the account
+  // is this token's alone, in the id map too.
+  await ctx.owner.tx((tx) => tx.query("delete from cutover.idmap where workspace_id = $1 and kind = $2 and new_id = $3 and legacy_id <> $4", [ctx.ws, KIND.credential, `${MODULE}/${CARRIED_ACCOUNT}`, TOKEN]));
   await carried(ctx, TOKEN, `${MODULE}/${CARRIED_ACCOUNT}`);
   // Its server starts only once the new core is open, so verification can't read it yet: named, so a refused probe is not a failure,
   // and checked by the sign-in check after open like every connection.

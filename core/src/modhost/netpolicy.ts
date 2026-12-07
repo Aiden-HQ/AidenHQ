@@ -77,6 +77,15 @@ export function netPolicy(o: { allow?: string[]; lookup?(host: string): Promise<
       (a) => (opts.all ? cb(null, a) : cb(null, a[0]?.address ?? "", a[0]?.family)),
       (err: unknown) => cb(err instanceof Error ? err : new Error(String(err)), ""),
     );
+  // The inverse check, for an own service only: every address the name resolves to is private.
+  const privateOnly = (port: number) => (host: string, opts: { all?: boolean | undefined }, cb: (err: Error | null, address: string | LookupAddress[], family?: number) => void) =>
+    (o.lookup ? o.lookup(host) : new Promise<LookupAddress[]>((res, rej) => dnsLookup(host, { all: true }, (err, a) => (err ? rej(err) : res(a))))).then(
+      (a) => {
+        if (!a.length || a.some((x) => !blocked(x.address, port))) return cb(new Error(`refused ${host}: a module's own service is on its private network, and this name resolves elsewhere`), "");
+        return opts.all ? cb(null, a) : cb(null, a[0]?.address ?? "", a[0]?.family);
+      },
+      (err: unknown) => cb(err instanceof Error ? err : new Error(String(err)), ""),
+    );
   return {
     allowHttp: o.allowHttp ?? false,
     resolve,
@@ -144,8 +153,10 @@ export function netPolicy(o: { allow?: string[]; lookup?(host: string): Promise<
             method: r.method,
             // Some vendors refuse a request with no User-Agent (GitHub does); a module's own read may name its own.
             headers: Object.keys(r.headers).some((k) => k.toLowerCase() === "user-agent") ? r.headers : { ...r.headers, "user-agent": "AidenHQ" },
-            // An own-service request never shares a pooled socket: another connection's request to that name must not ride on it.
-            ...(r.own ? { agent: false } : { lookup: pinned(port) }),
+            // An own-service request never shares a pooled socket (another connection's request to that name must not ride on it), and
+            // its name must resolve to a private address, as a container on the module's network does: a name a DNS search domain
+            // answers from outside is refused, so its credential never leaves this host.
+            ...(r.own ? { agent: false, lookup: privateOnly(port) } : { lookup: pinned(port) }),
           },
           (res) => {
             response = res;

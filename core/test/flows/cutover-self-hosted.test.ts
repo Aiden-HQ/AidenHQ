@@ -69,6 +69,8 @@ const tokenOf = (i: Imported) => JSON.parse(i.vault.get(`${connectionDir(i.w.ws,
 test("legacy's own Primer (its default mode) is the release's: the address and the seeded token carry, and nothing prints the token", async () => {
   const logged = spyOn(console, "error");
   const { i, values, go } = await run({});
+  // A hosted Primer's old sign-in the sign-ins step already carried to the same account: legacy ran its own, so this one replaces it.
+  await i.owner.pool.query("insert into cutover.idmap (workspace_id, kind, legacy_id, new_id) values ($1, 'credential', 'modules/primer/token.json#default', 'primer/default')", [i.w.ws]);
   await go();
   expect(values.get("primer_mcp_url")).toBe(ADDRESS);
   expect(tokenOf(i)).toMatchObject({ access_token: `primer_pat_${SECRET}`, endpoint: ADDRESS });
