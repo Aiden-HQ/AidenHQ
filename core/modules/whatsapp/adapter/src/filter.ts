@@ -23,10 +23,13 @@ export const kindOf = (jid: string): ChatKind => (server(jid) === "g.us" ? "grou
 export interface Aliases {
   canon(jid: string): string;
   learn(a?: string, b?: string): void;
+  /** The LIDs a phone JID went by before the pair was known. */
+  lidsOf(phone: string): string[];
 }
 
 export function aliases(store: Pick<Store, "db" | "tx">): Aliases {
   const get = store.db.prepare(`SELECT phone FROM alias WHERE lid = ?`);
+  const lids = store.db.prepare(`SELECT lid FROM alias WHERE phone = ?`);
   const put = store.db.prepare(`INSERT OR REPLACE INTO alias (lid, phone) VALUES (?, ?)`);
   // Rows written under the LID before the pair was known: reads canonicalise to the phone JID, so they move to it (a row that would
   // collide with one already under the phone JID stays behind, unread).
@@ -45,6 +48,7 @@ export function aliases(store: Pick<Store, "db" | "tx">): Aliases {
   };
   return {
     canon,
+    lidsOf: (phone) => (lids.all(phone) as { lid: string }[]).map((r) => r.lid), // as: the column selected
     learn(a, b) {
       if (!a || !b) return;
       const x = stripDevice(a);

@@ -1,0 +1,19 @@
+import { defineModule } from "@aidenhq/core-sdk";
+import { handle } from "./chat.ts";
+import { DECL, listen, webhook } from "./updates.ts";
+
+export default defineModule({
+  ops: {
+    // `source:telegram_bot.<op>`: a pushed source, never polled.
+    source: (rest, input, ctx) => {
+      const op = rest.slice(rest.indexOf(".") + 1);
+      if (op === "decl") return { decl: DECL, listen: true };
+      if (op === "scopes") return [];
+      if (op === "listen") return listen(input, ctx);
+      if (op === "webhook") return webhook(input, ctx);
+      throw new Error(`the bot's updates are pushed: no ${op}`);
+    },
+    // `subscriber:channel-telegram.<handler>`.
+    subscriber: (rest, input) => handle(rest.slice(rest.indexOf(".") + 1), input),
+  },
+});
