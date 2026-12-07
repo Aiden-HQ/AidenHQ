@@ -209,6 +209,15 @@ test("settings: a page reads the keys it may propose, with their revisions", asy
   await expect(x.call("GET", "/api/settings", { input: { scope: "core", page: "nope" } })).resolves.toMatchObject({ status: 422, body: { code: "unknown_page" } });
 });
 
+test("a task's detail carries the lines modules add to it, asked for by the task's number", async () => {
+  const asked: number[] = [];
+  const x = await open({ ports: { taskLines: { lines: async (_ws, n) => (asked.push(n), [{ id: "grading.grade", label: "Check", text: "Met: done.", tone: "ok" as const }]) } } });
+  const made = z.object({ id: z.string() }).parse((await x.call("POST", "/api/tasks", { input: { title: "Lined", assignee: "me" } })).body);
+  const [row] = await x.q("select number from core.tasks where id = $1", [made.id]);
+  expect((await x.call("GET", "/api/tasks/:id", { params: { id: made.id } })).body).toMatchObject({ lines: [{ id: "grading.grade", label: "Check", text: "Met: done.", tone: "ok" }] });
+  expect(asked).toEqual([Number(row?.number)]);
+});
+
 test("a scope's history and host state survive activity on other settings", async () => {
   const x = await open();
   const saved = await x.call("POST", "/api/settings", { input: { changes: [{ subject: { kind: "setting", key: "timezone" }, value: "Asia/Dubai", base: 0 }] } });
@@ -476,7 +485,7 @@ test("task mutations: create, comment, close, reopen, attach, retry, chat; only 
   const dl = await (raw && "raw" in raw ? raw.raw(new Request("http://t/"), { ws: x.ws, user: x.ownerId, via: "board", params: { id: id.id, file: att.id }, req: new Request("http://t/") }) : Promise.reject(new Error("no download route")));
   expect([dl.status, await dl.text(), dl.headers.get("content-disposition")?.startsWith("attachment")]).toEqual([200, "hello", true]);
   const issue = await x.call("GET", "/api/tasks/:id", { params: { id: id.id } });
-  expect(issue.body).toMatchObject({ labels: [{ name: "trip" }], priority: "high", comments: [{ body: "Start with venues", author: { kind: "me" }, untrusted: false }], files: [{ name: "a.txt", size: 5 }] });
+  expect(issue.body).toMatchObject({ lines: [], labels: [{ name: "trip" }], priority: "high", comments: [{ body: "Start with venues", author: { kind: "me" }, untrusted: false }], files: [{ name: "a.txt", size: 5 }] });
 
   await x.settled(id.id as TaskId);
   expect((await x.call("POST", "/api/tasks/:id/close", { params: { id: id.id }, input: { as: "done" } })).status).toBe(200);

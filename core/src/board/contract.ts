@@ -202,6 +202,8 @@ export const IssueView = Card.extend({
   /** The side chat about this task, and (on a side chat) the task it is about. */
   aside: TaskRef.nullable(),
   asideOf: TaskRef.nullable(),
+  /** One line per module read declared under `board.task_lines` that has something to say about this task. */
+  lines: z.array(z.object({ id: z.string(), label: z.string(), text: z.string(), tone: z.enum(["ok", "bad", "warn"]).optional() })),
 });
 export type IssueView = z.infer<typeof IssueView>;
 

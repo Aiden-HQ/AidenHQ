@@ -7,10 +7,12 @@ const task = (v: unknown): number => {
 };
 
 /** The task drawer's line for one task: null while it has no grade. */
-export async function gradingLine(input: unknown, ctx: HostApi): Promise<{ verdict: string; reason: string; at: string } | null> {
+export async function gradingLine(input: unknown, ctx: HostApi): Promise<{ text: string; tone: "ok" | "bad"; verdict: string; reason: string; at: string } | null> {
   const n = task(isMap(input) ? input.task : undefined);
   const r = (await ctx.db.query("select verdict, reason, at from grades where task = $1", [n])).rows[0];
-  return r ? { verdict: String(r.verdict), reason: String(r.reason), at: new Date(String(r.at)).toISOString() } : null;
+  if (!r) return null;
+  const met = r.verdict === "met";
+  return { text: `${met ? "Met" : "Not met"}: ${String(r.reason)}`, tone: met ? "ok" : "bad", verdict: String(r.verdict), reason: String(r.reason), at: new Date(String(r.at)).toISOString() };
 }
 
 /** One grade per task: the first call wins, so a replayed run (effect key `grade:<task>`) records nothing new. */

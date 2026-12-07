@@ -25,7 +25,7 @@ points:
     schema: schemas/setup_flows.json
   pages:
     schema: schemas/pages.json
-  reads:
-    schema: schemas/reads.json
+  task_lines:
+    schema: schemas/task_lines.json
   reach:
     schema: schemas/reach.json
