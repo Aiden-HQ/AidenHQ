@@ -123,7 +123,7 @@ describe("module page", () => {
   });
 
   it("answers the frame's tool call as the MCP result its kit reads: the kernel's structured answer as structuredContent", async () => {
-    const { fake, fromFrame } = await mountView((p) => (p === "/api/pages/m-test/tools/maintainer_config" ? { result: { repos: [{ repo: "acme/api" }] } } : p === "/api/pages/m-test/tools/note" ? { result: "plain words" } : p === "/api/pages/m-test/tools/notes" ? { result: { content: ["first note"], total: 1 } } : undefined));
+    const { fake, fromFrame } = await mountView((p) => (p === "/api/pages/m-test/tools/maintainer_config" ? { result: { repos: [{ repo: "acme/api" }] } } : p === "/api/pages/m-test/tools/note" ? { result: "plain words" } : p === "/api/pages/m-test/tools/notes" ? { result: { content: [] } } : undefined));
     await act(async () => fromFrame({ jsonrpc: "2.0", id: 1, method: "ui/initialize", params: {} }));
     await settle();
     await act(async () => fromFrame({ jsonrpc: "2.0", id: "r1", method: "tools/call", params: { name: "maintainer_config", arguments: {} } }));
@@ -135,7 +135,7 @@ describe("module page", () => {
     // A tool's own data with a `content` field is data, not an MCP envelope.
     await act(async () => fromFrame({ jsonrpc: "2.0", id: "r3", method: "tools/call", params: { name: "notes", arguments: {} } }));
     await settle();
-    expect(answer("r3").structuredContent).toEqual({ content: ["first note"], total: 1 });
+    expect(answer("r3").structuredContent).toEqual({ content: [] });
   });
 
   it("hands a view's message to Ask Aiden as its own words only (the composer appends it to the draft)", async () => {

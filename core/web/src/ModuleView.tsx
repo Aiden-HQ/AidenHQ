@@ -24,10 +24,12 @@ const proposalOf = (items: unknown[]): Proposal["changes"] =>
 const plain = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v, null, 2));
 /** What the kernel's page route answers (the tool's structured answer, or its text) as the MCP CallToolResult the frame's kit reads. */
 const ENVELOPE_KEYS = new Set(["content", "structuredContent", "isError", "_meta"]);
-/** An upstream MCP CallToolResult: its content is typed parts and it has no other keys. A tool's own data that happens to have a `content` field is not one. */
+const PART_TYPES = new Set(["text", "image", "audio", "resource", "resource_link"]);
+/** An upstream MCP CallToolResult: MCP part types in `content`, a structured answer or an error flag, and no other keys. A tool's own data with a `content` field is not one. */
 const isEnvelope = (v: unknown): boolean =>
   typeof v === "object" && v !== null && !Array.isArray(v) && "content" in v && Array.isArray(v.content)
-  && v.content.every((c) => typeof c === "object" && c !== null && typeof (c as { type?: unknown }).type === "string") && Object.keys(v).every((k) => ENVELOPE_KEYS.has(k));
+  && v.content.every((c) => typeof c === "object" && c !== null && PART_TYPES.has(String((c as { type?: unknown }).type)))
+  && ("structuredContent" in v || "isError" in v || v.content.length > 0) && Object.keys(v).every((k) => ENVELOPE_KEYS.has(k));
 const callResult = (v: unknown) =>
   isEnvelope(v)
     ? v

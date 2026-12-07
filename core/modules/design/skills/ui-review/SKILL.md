@@ -17,7 +17,7 @@ You have no shell of your own: the engine runs in a coding session's computer (`
 
 - **No repo, or no `code_session` here:** no computer. Review the public pages with `web_view` (an AidenHQ app's with
   `app_view`, as a member that may only read): no clicking, route check or rendered fix; say so in the notes.
-  With no session, write the `report` object yourself from what `web_view` or `app_view` showed (pages, improvements as text, notes) and `design_run_finish { run, report }`; a pass skips its evidence and issue steps.
+  With no session, `design_run_start` still claims the run; write the `report` object yourself from what `web_view` or `app_view` showed (pages, improvements as text, notes) and `design_run_finish { run, report }`; a pass skips its evidence and issue steps.
 
 ## Run the app
 
