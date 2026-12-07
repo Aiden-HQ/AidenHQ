@@ -36,7 +36,7 @@ test("the launcher's address and key, the box address, the image, the model key 
 });
 
 test("an agent's prompt facts carry the fleet org the settings hold, live", async () => {
-  const { kernelFacts } = await import("../src/lifecycle/facts.ts");
+  const { kernelFacts } = await import("../src/lifecycle/index.ts");
   const { repoSettings } = await import("../src/runtime/index.ts");
   const held: Record<string, string> = {};
   const facts = kernelFacts({}, repoSettings((k) => held[k]));
