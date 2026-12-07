@@ -22,7 +22,7 @@ const Head = z.object({ position: z.coerce.bigint(), pruned_through: z.coerce.bi
 /**
  * What an agent, a module or the kernel tells the owner. `decision` needs their call, `alert` something wrong now and
  * `report` one they scheduled; these go at once. `done` (a finished result) and `info` (news) wait for their digest.
- * `dedupe_key`: one notice per key within 10 minutes (default: the same words about the same task). `questions`: options
+ * `dedupe_key`: one notice per key on the same task within 10 minutes (default: the same words about the same task). `questions`: options
  * the owner may pick from, which a channel may render.
  */
 /** The one event kind an owner notice is; only `recordNotice` writes it, so module code can never forge one. */

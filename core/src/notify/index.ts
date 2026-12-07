@@ -111,9 +111,10 @@ export function createNotices(d: Deps) {
   const now = d.now ?? (() => new Date());
 
   // Records a notice once per source: queued for delivery, held for the digest (routine), muted (an info notice while the owner
-  // mutes them) or a duplicate (the same key, by default the same words about the same task, within 10 minutes).
+  // mutes them) or a duplicate (the same key on the same task, by default the same words, within 10 minutes).
   async function record(tx: Tx, n: Notice, last: string | null, all: Channel[]): Promise<void> {
-    const key = n.dedupe_key ?? sha256(`${n.task ?? ""}\n${n.text}`);
+    // Within one task: the same key (or, without one, the same words) on another task is a different notice.
+    const key = sha256(`${n.task ?? ""}\n${n.dedupe_key === undefined ? `text:${n.text}` : `key:${n.dedupe_key}`}`);
     // One writer per key at a time, so two notices with the same words can't both pass the dedupe.
     await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`core.notices:${d.ws}:${key}`]);
     const muted = n.kind === "info" && d.setting("notify_fyi") === "mute";
