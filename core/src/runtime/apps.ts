@@ -241,12 +241,14 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
   // The app's image built from its repository at `sha` (default: its branch's head). A build still running after `wait_s`
   // answers `building` with the commit; it carries on, and asking again joins it.
   const images = () => d.images ?? (() => { throw new HostRefused("this install builds no app images (no computers launcher): deploy a digest-pinned image"); })();
-  // What an app builds from, and whether it runs untrusted (every third-party module's app does, under gVisor).
+  // What an app builds from, and whether it runs untrusted (every third-party module's app does, under gVisor, and reads its
+  // source anonymously: the install's private repositories never reach a third-party module's image).
   const sourceOf = async (name: string, decl: Decl) => {
     const { rows } = await d.store.pool.query("select m.tier from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module where a.workspace_id = $1 and a.name = $2", [d.ws, name]);
     const repo = decl.own_repo ?? decl.repo;
-    const { untrusted } = confinement(decl, rows[0]?.tier === undefined ? undefined : String(rows[0].tier));
-    return { name, ...(repo ? { repo } : {}), ...(decl.path ? { path: decl.path } : {}), ...(decl.branch ? { branch: decl.branch } : {}), ...(decl.compose ? { compose: decl.compose } : {}), ...(untrusted ? { untrusted } : {}) };
+    const tier = rows[0]?.tier === undefined ? undefined : String(rows[0].tier);
+    const { untrusted } = confinement(decl, tier);
+    return { name, ...(repo ? { repo } : {}), ...(decl.path ? { path: decl.path } : {}), ...(decl.branch ? { branch: decl.branch } : {}), ...(decl.compose ? { compose: decl.compose } : {}), ...(untrusted ? { untrusted } : {}), ...(tier === "third-party" ? { thirdParty: true } : {}) };
   };
   const Sha = z.string().regex(/^[0-9a-f]{7,40}$/);
   // The full commit a deploy of `sha` (default: the branch's head) builds, building nothing.

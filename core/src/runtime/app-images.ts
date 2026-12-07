@@ -13,7 +13,8 @@ import type { GitCache } from "../sandbox/index.ts";
 
 // `untrusted`: the app runs only under gVisor, so it may build from any repository (legacy checkOrg). `compose`: its compose
 // file's name in the folder (legacy's registry default, compose.yaml).
-export type AppSource = { name: string; repo?: string; path?: string; branch?: string; pr?: number; untrusted?: boolean; compose?: string };
+// `thirdParty`: a third-party module's app, which never reads with the install's credential (only public source builds).
+export type AppSource = { name: string; repo?: string; path?: string; branch?: string; pr?: number; untrusted?: boolean; thirdParty?: boolean; compose?: string };
 // `run`: the compose file's settings for the container, resolved at the commit and kept with the generation.
 export type AppImage = { image: string; sha: string; run?: ComposeRun };
 export type Building = { building: true; sha: string };
@@ -80,7 +81,8 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
     // The instance repo changes only through apply, and no app builds from it (legacy `reach`).
     if (d.never?.(repo)) throw new HostRefused(`app ${app.name} may not build from ${repo}: it is the instance repository`);
     // Outside the install's orgs only an untrusted app builds, read anonymously (never with the install's credential).
-    const anonymous = !d.buildable(repo);
+    if (app.thirdParty && repo.toLowerCase().startsWith("local/")) throw new HostRefused(`app ${app.name} is a third-party module's: it builds only from a public repository, not ${repo}`);
+    const anonymous = app.thirdParty === true || !d.buildable(repo);
     if (anonymous && !app.untrusted) throw new HostRefused(`app ${app.name}'s repository ${repo} is outside the orgs this install builds trusted apps from (the agents orgs, the synced github_orgs and local/*): add its org to github_orgs, or declare the app isolation: untrusted`);
     const path = (app.path ?? ".").replace(/^\.\/|\/$/g, "") || ".";
     if (path !== "." && !inside(path)) throw new HostRefused(`app ${app.name}'s path ${app.path} is not a folder inside its repository`);

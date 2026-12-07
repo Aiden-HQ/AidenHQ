@@ -214,6 +214,9 @@ test("a build reaches no Docker socket, launcher state or entitlement, and a fai
   expect(String(linked)).toContain("Dockerfile is not a regular file");
   expect(String(linked)).not.toContain(KEY);
 
+  // A third-party module's app never reads the install's own repositories.
+  expect(String(await images().image({ ...app, thirdParty: true, untrusted: true }, undefined, { waitMs: 60_000 }).catch((e: unknown) => e))).toContain("only from a public repository");
+
   // No such folder at the commit.
   expect(String(await images().image({ ...app, path: "nowhere" }, undefined, { waitMs: 60_000 }).catch((e: unknown) => e))).toContain("has no folder nowhere");
 }, 900_000);
