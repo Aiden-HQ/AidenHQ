@@ -79,7 +79,7 @@ RUN case "$(dpkg --print-architecture)" in \
  && mkdir -p /usr/share/licenses/mailpit && tar -xzf /tmp/mailpit.tgz -C /tmp mailpit LICENSE \
  && mv /tmp/mailpit /usr/local/bin/mailpit && mv /tmp/LICENSE /usr/share/licenses/mailpit/LICENSE && rm /tmp/mailpit.tgz \
  && chmod 755 /usr/local/bin/mailpit && mailpit version | grep -q 'v1\.34\.0'
-# gh 2.105.0 (the checksummed release .deb), for reading: bin/gh (below) hands it a read token per call. No login, config or token is stored.
+# gh 2.105.0 (the checksummed release .deb), for reading: bin/gh (/usr/local/bin/gh) hands it a read token per call (/usr/local/bin/gh comes before /usr/bin/gh on every PATH). No login, config or token is stored.
 RUN case "$(dpkg --print-architecture)" in \
       amd64) sum=1dac939af3e84fb3861927c984b357531341be9403b889e4aa86e8822145a09d ;; \
       arm64) sum=d17e9b089ce0356679c9fa1898f3a7d38dccf943d529acaa94c24e8a4584e0ae ;; \
@@ -166,7 +166,7 @@ RUN cd /opt/aidenhq && bun install --frozen-lockfile --ignore-scripts && bun pm 
 # ---- The files that change often ----
 COPY services/computer/image/ui-review /opt/aidenhq/ui-review
 COPY --chmod=755 core/image/bin/sleep core/image/bin/aidenhq-browse /opt/aidenhq/bin/
-COPY --chmod=755 core/image/bin/gh /opt/aidenhq/bin/gh
+COPY --chmod=755 core/image/bin/gh /usr/local/bin/gh
 # On the image's own PATH: a check's entrypoint resolves there, not through a login shell.
 COPY --chmod=755 core/image/bin/aidenhq-sbom /usr/local/bin/aidenhq-sbom
 # The product's supply-chain checks, run by a local change's check (codehost-local `checks/tests.sh`) from copies the change can't edit.

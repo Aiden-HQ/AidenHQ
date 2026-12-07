@@ -29,7 +29,7 @@ RUN case "$(dpkg --print-architecture)" in \
 ENV AGENT_BROWSER_EXECUTABLE_PATH=/opt/chrome/chrome
 # The box's own `chromium` wrapper, as core/image/Dockerfile writes it.
 RUN mkdir -p /opt/aidenhq/bin && printf '#!/bin/sh\nexec /opt/chrome/chrome --headless=new --disable-dev-shm-usage --disable-gpu "$@"\n' > /opt/aidenhq/bin/chromium && chmod 755 /opt/aidenhq/bin/chromium
-COPY --chmod=755 core/image/bin/gh /opt/aidenhq/bin/gh
+COPY --chmod=755 core/image/bin/gh /usr/local/bin/gh
 ENV PATH=/opt/aidenhq/bin:$PATH
 RUN mkdir -m 1777 /workspace /aidenhq-out
 WORKDIR /workspace
