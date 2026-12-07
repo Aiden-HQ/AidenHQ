@@ -171,10 +171,21 @@ test("leaving public removes the rule the updater added, and only that one", asy
 test("a failed ufw delete keeps the marker, so the next switch tries again", async () => {
   const w = world({ ufw: "Status: active\n22/tcp ALLOW Anywhere" });
   await applyExposure(w.ops, modes.public!);
-  const stuck: ExposureOps = { ...w.ops, run: async (argv) => (argv[1] === "delete" ? { code: 1, out: "", err: "boom" } : argv[0] === "ufw" ? { code: 0, out: "Status: active\n443/tcp ALLOW Anywhere", err: "" } : { code: 0, out: "", err: "" }) };
+  const stuck: ExposureOps = { ...w.ops, run: async (argv) => (argv[1] === "delete" ? { code: 1, out: "", err: "boom" } : argv[1] === "show" ? { code: 0, out: "ufw allow 443/tcp\n", err: "" } : argv[0] === "ufw" ? { code: 0, out: "Status: active\n443/tcp ALLOW Anywhere", err: "" } : { code: 0, out: "", err: "" }) };
   await expect(applyExposure(stuck, modes.local!)).rejects.toThrow("removing the 443 rule");
   expect(existsSync(join(w.opt, "ufw-443-added"))).toBe(true);
   await applyExposure(w.ops, modes.local!);
+  expect(existsSync(join(w.opt, "ufw-443-added"))).toBe(false);
+});
+
+test("leaving public while ufw is disabled still deletes the rule ufw keeps, or keeps the marker", async () => {
+  const w = world({ ufw: "Status: active\n22/tcp ALLOW Anywhere" });
+  await applyExposure(w.ops, modes.public!);
+  const disabled = (deleteCode: number, added = "ufw allow 443/tcp\n"): ExposureOps => ({ ...w.ops, run: async (argv) => (argv[1] === "delete" ? { code: deleteCode, out: "", err: "boom" } : argv[1] === "show" ? { code: 0, out: added, err: "" } : argv[0] === "ufw" ? { code: 0, out: "Status: inactive", err: "" } : { code: 0, out: "", err: "" }) });
+  await applyExposure(disabled(1), modes.local!);
+  expect(existsSync(join(w.opt, "ufw-443-added"))).toBe(true);
+  // The delete fails because the rule is already gone: nothing is left to remove, so the marker goes.
+  await applyExposure(disabled(1, ""), modes.local!);
   expect(existsSync(join(w.opt, "ufw-443-added"))).toBe(false);
 });
 

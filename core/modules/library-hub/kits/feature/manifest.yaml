@@ -23,7 +23,7 @@ routines:
     agent: kit-bot
     description: Write today's kit note.
     schedules:
-      - { schedule: "every weekday at 9:00", timezone: "UTC" }
+      - { schedule: "0 9 * * 1-5", timezone: "UTC" }
 prompts:
   - { id: kit-voice, file: prompts/voice.md, when: { fields: { module: "kit" } } }
 labels:

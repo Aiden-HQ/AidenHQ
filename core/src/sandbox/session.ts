@@ -20,7 +20,7 @@ export const CODE = "code";
 const EXITED_MEANWHILE = Symbol("exited meanwhile");
 // Stable across retries, contract successors and every restart: it comes from the work item and the step, never the run.
 export const sandboxIdOf = (workItem: string, step: string): SandboxId => SandboxId.parse(`sbx_${effectKey(workItem, step).slice(0, 24)}`);
-export const CodeSessionArgs = z
+const CodeSessionArgs = z
   .object({
     repo: z.string().min(1).max(200),
     branch: z.string().min(1).max(200),
@@ -31,7 +31,7 @@ export const CodeSessionArgs = z
     timeoutMin: z.number().int().min(1).max(120).optional(),
   })
   .strict();
-export type CodeSessionArgs = z.infer<typeof CodeSessionArgs>;
+type CodeSessionArgs = z.infer<typeof CodeSessionArgs>;
 const DESCRIPTION =
   "Run a coding harness in a full dev environment on a repo branch: it edits, commits and runs the repo's declared checks, and returns the commits, a summary and the evidence. It never pushes (code.push does). `continue` resumes an earlier session of this task with its context.";
 
@@ -58,7 +58,7 @@ export type CodeResult = z.infer<typeof CodeResult>;
 // What the session runs: the harness, its model and effort, and the models it may call. `provider` is where its calls go:
 // OpenRouter through the box gateway, or `claude`, the owner's Claude plan, which the unmodified CLI calls itself.
 export type SessionHarness = { harness: "codex" | "claude"; model: string; effort: string; models: string[]; provider: "openrouter" | "claude" };
-export type SessionDeps = {
+type SessionDeps = {
   store: Store;
   codeHost: CodeHost;
   git: GitCache;
@@ -80,14 +80,14 @@ export type SessionDeps = {
 
 // Codex stays the default until a valid coding-eval run decides (`core/evals/coding/README.md`, ADR 0022), on the agent's own
 // OpenRouter pick, else OpenRouter's default (DeepSeek Flash at high effort).
-export function openRouterHarness(agent: { models: unknown }): SessionHarness {
+function openRouterHarness(agent: { models: unknown }): SessionHarness {
   const pick = AgentModels.safeParse(agent.models).data?.openrouter ?? OPENROUTER_PICKS.default;
   return { harness: "codex", model: pick.model, effort: pick.effort || "high", models: [pick.model], provider: "openrouter" };
 }
 
 // On the owner's Claude plan (the install's model provider is Claude, as legacy engine-claude chose it): Claude Code on the
 // agent's own Claude pick, else the plan's default.
-export function planHarness(agent: { models: unknown }): SessionHarness {
+function planHarness(agent: { models: unknown }): SessionHarness {
   const pick = AgentModels.safeParse(agent.models).data?.claude ?? CLAUDE_PICKS.default;
   return { harness: "claude", model: pick.model, effort: pick.effort || CLAUDE_PICKS.default.effort, models: [pick.model], provider: "claude" };
 }

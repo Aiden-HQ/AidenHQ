@@ -37,13 +37,13 @@ async function testUserNow(d: Db): Promise<TestUser | undefined> {
   return TestUser.optional().catch(undefined).parse(rows[0]?.value ?? undefined);
 }
 
-export type TestMode = "read" | "test-write";
+type TestMode = "read" | "test-write";
 type Db = { store: Store; ws: WorkspaceId };
 type Deps = Db;
 type Live = { email: string; app: string; expires: string; mode: TestMode };
 
 /** Why a test user's email can't be used: it is an account's (the owner's or a member's). */
-export async function accountEmail(d: Db, email: string): Promise<boolean> {
+async function accountEmail(d: Db, email: string): Promise<boolean> {
   return Boolean((await d.store.pool.query("select 1 from core.users where workspace_id = $1 and lower(email) = $2", [d.ws, email.toLowerCase()])).rowCount);
 }
 

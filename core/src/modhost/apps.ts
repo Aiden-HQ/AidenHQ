@@ -72,7 +72,7 @@ export async function appSources(tx: Tx, ws: WorkspaceId): Promise<string[]> {
 // ---- Access: logins, source grants, credentials ----
 
 export type Apps = ReturnType<typeof appsAccess>;
-export type AppCaller = { app: string; module: string; owner: string; ownerModule: string; calls: Record<string, string[]> };
+type AppCaller = { app: string; module: string; owner: string; ownerModule: string; calls: Record<string, string[]> };
 
 export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceId; vault: Vault }) {
   let tag: string | undefined;
@@ -304,7 +304,7 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
 
 // ---- The caller route (`/apps/v1/*` on the kernel's listener) ----
 
-export type AppCalls = {
+type AppCalls = {
   apps: Apps;
   // Whether the request came through the gate's app door (it carries the gate secret): no public host reaches these routes.
   fromGate(req: Request): boolean;

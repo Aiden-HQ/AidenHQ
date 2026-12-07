@@ -290,7 +290,7 @@ export async function reconcileSpend(store: Store, trueUp?: TrueUp): Promise<voi
 // item (or to a check), not to an attempt. Envelope sizes are reservation steps, never caps: an envelope extends until
 // the install's day or month limit, or the task's cap, refuses.
 export const envelopeUsd = 5;
-export const envelopeStepUsd = 5;
+const envelopeStepUsd = 5;
 export type EnvelopeOwner = { workItem: string; attempt: AttemptRef } | { ws: WorkspaceId; check: string };
 // A spend row, always named with its workspace.
 export type SpendRef = { ws: WorkspaceId; id: string };

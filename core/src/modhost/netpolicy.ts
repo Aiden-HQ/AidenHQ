@@ -4,6 +4,7 @@ import https from "node:https";
 import { BlockList, isIP } from "node:net";
 import { networkInterfaces } from "node:os";
 import WebSocket from "ws";
+import { errText } from "../kinds/index.ts";
 
 // Ported from services/remote-mcp/src/policy.ts. Module HTTP may reach the wider world, never this host, private or
 // link-local networks or metadata addresses. The check runs on the resolved address as the socket opens, so a second
@@ -122,7 +123,7 @@ export function netPolicy(o: { allow?: string[]; lookup?(host: string): Promise<
       try {
         sock = new WebSocket(url, { headers: r.headers, lookup: pinned(port), maxPayload: r.maxBytes, followRedirects: false, handshakeTimeout: 30_000 });
       } catch (err) {
-        queueMicrotask(() => end(err instanceof Error ? err.message : String(err)));
+        queueMicrotask(() => end(errText(err)));
         return { send: () => Promise.reject(new Error("the socket is not open")), close: () => undefined };
       }
       let heard = true;

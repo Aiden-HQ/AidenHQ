@@ -13,10 +13,10 @@ import kernelUpdatesScript from "./kernel-updates.sh" with { type: "text" };
 const PIN_KEYS = ["docker", "tailscale", "gvisor"] as const;
 /** The new core's vault unit. Every name it writes is its own (`aidenhq-core-vault*`), never legacy's `aidenhq-vault*`: a cutover lays
  * the new core out beside a running legacy install, whose vault unit, sealed password and Docker drop-in must stay as they are. */
-export const VAULT_SERVICE = "aidenhq-core-vault.service";
+const VAULT_SERVICE = "aidenhq-core-vault.service";
 /** Where the setup writes: `etc` for /etc, `home` for root's home, `run` for the tmpfs the vault's password passes through (tests
  * point each at a temp dir). */
-export type Roots = { etc: string; home: string; run: string };
+type Roots = { etc: string; home: string; run: string };
 const ROOTS: Roots = { etc: "/etc", home: "/root", run: "/run" };
 
 const VAULT_UNIT = (p: Paths, sealed: string) => `# AidenHQ secret vault: the plaintext view of the encrypted secrets (gocryptfs) at ${p.secrets}, owned by uid ${UID}.
