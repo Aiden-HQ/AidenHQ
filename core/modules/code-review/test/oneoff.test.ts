@@ -47,6 +47,8 @@ test("a PR link is reviewed once per ask, posted, never gating, and its asker he
   expect(await newRuns(h)).toHaveLength(1);
   expect(await h.db.owner.pool.query(`select kind, mandatory, focus, base_ref from ${T}.runs`).then((r) => r.rows)).toEqual([{ kind: "oneoff", mandatory: false, focus: "the retry loop", base_ref: "main" }]);
   expect((await h.core.store.pool.query("select spec->'spec'->>'focus' as focus from core.sandboxes where kind = 'check'")).rows).toEqual([{ focus: "the retry loop" }]);
+  // A review bound to a head the PR has left is refused; one bound to its head runs.
+  expect(await tool(h, "code_review_run", { pr_url: URL, head: "f".repeat(40) })).toMatchObject({ error: expect.stringContaining("not ffffffffffff") });
   // The same ask while its run is going is that run.
   const again = (await tool(h, "code_review_run", { pr_url: URL, focus: "the retry loop" })) as { task: string; ok: { runs: { run: string }[] } };
   expect(again.ok.runs.map((r) => r.run)).toEqual([run]);
@@ -65,6 +67,25 @@ test("a PR link is reviewed once per ask, posted, never gating, and its asker he
   expect((await op(h, "subscriber:code-review.on_post_outcome", { events: [{ position: "501", kind: "call.outcome", body: { ref: run, connection: "github", tool: "github_pr_review", outcome: "delivered" } }] })).filter((e) => e.kind === "comment")).toEqual([]);
   const runs = (await tool(h, "code_review_runs", { repo: "acme/app", number: 7 })) as { ok: { runs: { id: string; kind: string; posted: string; important: number }[] } };
   expect(runs.ok.runs).toMatchObject([{ id: run, kind: "oneoff", posted: "posted", important: 1 }]);
+});
+
+test("a merged PR is reviewed against the base it merged onto, posted like any review (a backtest)", async () => {
+  const PARENT = "b".repeat(40);
+  h = await reviewWorld({ code_review: { repos: [] } }, [{ filename: "src/a.ts", additions: 2, deletions: 0 }], { state: "closed", pull_request: { head_sha: A, base: "main", merged: true, merge_commit_sha: "c".repeat(40), merge_parent: PARENT } });
+  const got = (await tool(h, "code_review_run", { pr_url: URL })) as { ok: { runs: { run: string; status: string }[] } };
+  expect(got.ok.runs).toMatchObject([{ status: "running" }]);
+  const run = got.ok.runs[0]!.run;
+  // The check diffs the head against the merge commit's first parent (its merge base with the head), never the branch's tip now.
+  expect((await h.core.store.pool.query("select spec->'spec'->>'base' as base, spec->>'sha' as sha from core.sandboxes where kind = 'check'")).rows).toEqual([{ base: PARENT, sha: A }]);
+  const filed = (await finishCheck(h, run, { findings: [{ id: "f1", severity: "important", path: "src/a.ts", line: 3, title: "bug", why: "w", evidence: "e" }] })) as { tool?: string }[];
+  expect(filed.some((e) => e.tool === "github_pr_review")).toBe(true);
+  expect(await h.db.owner.pool.query(`select kind, status, base_ref from ${T}.runs`).then((r) => r.rows)).toEqual([{ kind: "oneoff", status: "done", base_ref: PARENT }]);
+});
+
+test("a merged PR whose merge commit can't be read has no base to review against", async () => {
+  h = await reviewWorld({ code_review: { repos: [] } }, [], { state: "closed", pull_request: { head_sha: A, base: "main", merged: true } });
+  expect(await tool(h, "code_review_run", { pr_url: URL })).toMatchObject({ error: expect.stringContaining("merge commit can't be read") });
+  expect((await h.db.owner.pool.query(`select count(*)::int as n from ${T}.runs`)).rows).toEqual([{ n: 0 }]);
 });
 
 test("a one-off refuses a bad link, a PR closed unmerged, and a model only the owner may pick", async () => {

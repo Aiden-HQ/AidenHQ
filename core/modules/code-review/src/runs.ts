@@ -5,8 +5,8 @@
 import { createHash } from "node:crypto";
 import { text, type HostApi, isMap } from "@aidenhq/core-sdk";
 import { LENSES } from "../recipe/catalog.ts";
-import { readConfig } from "./config.ts";
-import { readSetting } from "./settings.ts";
+import { entryOf } from "./config.ts";
+import { loadConfig } from "./settings.ts";
 import { LINE, postOf } from "./post.ts";
 import { isCall, statusCall, type CallEffect } from "./status.ts";
 import { failRun, recordReview, type Tx } from "./state.ts";
@@ -45,10 +45,11 @@ async function specOf(tx: Tx, ctx: HostApi, r: RunRow): Promise<Record<string, s
   const tree = r.number === 0;
   // A PR's base is its base branch, read fresh from the code host when the check is laid: a base merged into since the
   // PR's last event (Ship merging main) still gives the PR's current merge base. The recorded sha serves a PR without one,
-  // or one whose name the feed clipped at 200 characters.
+  // or one whose name the feed clipped at 200 characters. A merged PR's one-off carries the commit it merged onto (the merge
+  // commit's first parent), whose merge base with the head is what the PR changed.
   const base = tree ? r.head : r.base_ref && r.base_ref.length < 200 ? r.base_ref : r.base_sha;
   if (!base) throw new Error("the pull request's base is not known yet: its next event records it");
-  const entry = readConfig(await readSetting(ctx, "code_review")).repos.find((x) => x.repo === r.repo);
+  const entry = entryOf(await loadConfig(ctx), r.repo);
   const target = tree && r.why?.startsWith("audit:") ? r.why.slice("audit:".length) : "";
   const lens = LENSES.find((l) => l === target) ?? "";
   // deepsec's own spend cap (its catalog option's) and, while a setup PR it opened waits for its merge, that branch's small files.
@@ -78,8 +79,8 @@ type Head = { repo: string; number: number; head: string };
 export async function statusFor(ctx: HostApi, heads: Head[], position: string | undefined): Promise<CallEffect[]> {
   const prs = heads.filter((x) => x.number > 0);
   if (!position || !prs.length) return [];
-  const cfg = readConfig(await readSetting(ctx, "code_review"));
-  return ctx.db.tx(async (tx) => (await Promise.all(prs.map((x) => statusCall(tx, cfg.repos.find((r) => r.repo === x.repo), x, position)))).flat());
+  const cfg = await loadConfig(ctx);
+  return ctx.db.tx(async (tx) => (await Promise.all(prs.map((x) => statusCall(tx, entryOf(cfg, x.repo), x, position)))).flat());
 }
 
 /** Starts every queued run as its check: claimed first, so two workers never start one twice; a run the kernel refuses fails with
@@ -106,7 +107,9 @@ export async function startQueued(ctx: HostApi, position?: string): Promise<{ he
       const started = await ctx.host("checks.run", { check: CHECK, repo: r.repo, sha: r.head, spec });
       if (!isMap(started) || typeof started.id !== "string" || typeof started.hash !== "string") throw new Error("the kernel did not start the check");
       check = { id: started.id, hash: started.hash };
-      await ctx.db.tx((tx) => tx.query("update runs set check_id = $2, check_hash = $3 where id = $1", [r.id, check.id, check.hash]));
+      const linked = await ctx.db.tx((tx) => tx.query("update runs set check_id = $2, check_hash = $3 where id = $1 returning status", [r.id, check.id, check.hash]));
+      // A newer head superseded this run while its box was being laid: nobody will read it, so it stops now.
+      if (linked.rows[0]?.status === "skipped") await ctx.host("checks.stop", { id: check.id });
     } catch (e) {
       await ctx.db.tx((tx) => failRun(tx, r.id, `the review could not start: ${e instanceof Error ? e.message : String(e)}`));
       heads.push(r);

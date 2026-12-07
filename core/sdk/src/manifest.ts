@@ -245,7 +245,10 @@ const Connection = z
     // `typing`: the tool that shows the owner an answer is being written (no input), sent when a chat run starts on the
     // owner's word from this connection. `unpaired`: the tool that tells a chat that isn't the owner's this channel is
     // private (`{ chat_id }`), sent for each `unpaired` event the connection logs (its module limits how often).
-    channel: z.strictObject({ send: text, silent: z.boolean().optional(), typing: text.optional(), unpaired: text.optional() }).optional(),
+    // `by_entry`: a notice into a thread that came in through another of the module's identities sends through that one
+    // (`slack:app:<id>`: the agent's own app, the only bot in that DM), named `<connection>.<tool>`: it is a write tool of
+    // the module, and its plan routes to the credential that identity's own account names.
+    channel: z.strictObject({ send: text, silent: z.boolean().optional(), typing: text.optional(), unpaired: text.optional(), by_entry: z.record(text, text).optional() }).optional(),
     // A vendor that answers every call with a success status and says in the body whether it acted (Slack's `"ok":
     // true`): a 2xx answer whose body does not match is not proof of delivery, so it is `unknown` unless a `no_effect`
     // entry names it.
@@ -427,6 +430,9 @@ const SourceEntry = z.strictObject({
   // `by_entry`: the reaction for conversations that came in through a named entry point (Slack's `slack:bot`: the instance's bot
   // received it, so only the bot can react), in place of `react`.
   summon: z.strictObject({ react: text.optional(), by_entry: z.record(text, text).optional() }).optional(),
+  // `chats`: a conversation's messages are one chat with the agent, so each source thread (a Slack thread) opens its own chat
+  // and the answer goes back there. A source without it (mail) files an ordinary task, whatever thread its `resource` names.
+  chats: z.boolean().optional(),
 });
 
 // A module's grant on one connection: `read` (its read tools), `write` (reads and writes) or a list of tools; named and
@@ -753,6 +759,14 @@ export const Manifest = z.strictObject({
   // A module is one channel in the owner's `channels` order, so it names one connection to deliver through.
   const channels = Object.entries(m.connections ?? {}).filter(([, c]) => c.channel).map(([n]) => n);
   if (channels.length > 1) fail(["connections", channels[1] ?? ""], "a module has at most one channel connection");
+  // An entry's own transport is a write tool of another connection of the module: it exists, or the module is refused.
+  for (const [c, def] of Object.entries(m.connections ?? {})) {
+    for (const [entry, tool] of Object.entries(def.channel?.by_entry ?? {})) {
+      const dot = tool.indexOf(".");
+      if (dot <= 0) fail(["connections", c, "channel", "by_entry", entry], `${tool} names no connection: write <connection>.<tool>`);
+      else if (!m.connections?.[tool.slice(0, dot)]?.tools.write.includes(tool.slice(dot + 1))) fail(["connections", c, "channel", "by_entry", entry], `${tool} is not a write tool of a connection of this module`);
+    }
+  }
   for (const [id, pg] of Object.entries(m.pages ?? {})) if (!Object.hasOwn(m.connections ?? {}, pg.connection)) fail(["pages", id, "connection"], `page ${id} names ${pg.connection}, which is not one of this module's connections`);
   for (const [key, a] of Object.entries(m.agents ?? {})) {
     if (a.reports_to === key) fail(["agents", key, "reports_to"], "an agent does not report to itself");
