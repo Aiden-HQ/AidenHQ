@@ -55,9 +55,7 @@ export function maskSecrets(text: string, found?: (original: string) => void): s
 // `api_key: config.apiKey`, `token = page.nextPageToken`, `Token: z.string().optional()`.
 const PLACEHOLDER = /^(?:(?:\$\{[^{}]*\}|\\[nrt]|[^\w\s${}])+$|\$[A-Z_][A-Z0-9_]*$|\$\(|%[A-Za-z_]\w*%|\{\{|<[^<>]*>$)/;
 const PROPERTY = /^[A-Za-z_$][\w$]*(?:\([^()]*\))*(?:\??\.[A-Za-z_$][\w$]*(?:\([^()]*\))*)+(?:\(.*)?$/;
-// An unquoted value that opens a call or a bracket (`normalizeTokens(ev.title`, `[...hints`) is code: a literal is quoted or bare.
-const CALL = /^(?:[A-Za-z_$][\w$]*\(|[[{(])/;
-const isReference = (value: string) => (/^["'`]/.test(value) ? PLACEHOLDER.test(value.slice(1, -1)) : PLACEHOLDER.test(value) || PROPERTY.test(value) || CALL.test(value));
+const isReference = (value: string) => (/^["'`]/.test(value) ? PLACEHOLDER.test(value.slice(1, -1)) : PLACEHOLDER.test(value) || PROPERTY.test(value));
 
 // ASSIGNMENT's matches, found in linear time on agent-supplied text: one attempt per name run that holds a credential word
 // (ASSIGNMENT itself retries its leading class at every word boundary of a run, which is quadratic).
