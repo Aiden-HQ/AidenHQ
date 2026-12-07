@@ -1,7 +1,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { append } from "../events/index.ts";
+import { recordNotice, type OwnerNotice } from "../events/index.ts";
 import type { AttemptRef, Authority, Refusal, WorkspaceId } from "../kinds/index.ts";
 import { authorize, authorizeAgent, holds, type LimitsOf } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
@@ -9,13 +9,13 @@ import type { Executor, ReviewHook, ToolPorts, ToolResult } from "../writes/inde
 import { appsAccess, type Apps } from "./apps.ts";
 import { credentialStore, type CredentialStore } from "./credentials.ts";
 import { createExecutor } from "./executor.ts";
-import { hostFns, type Credentials } from "./host-api.ts";
+import { hostFns, ownSourceRead, type Credentials } from "./host-api.ts";
 import { createMcp } from "./mcp.ts";
 import { modDb, type Vault } from "./moddb.ts";
 import { netPolicy, type NetPolicy } from "./netpolicy.ts";
 import { loadSkills, type SkillIndex } from "../loop/index.ts";
 import { pointEntries, writeHome, type Seed } from "./declarations.ts";
-import { loadModules, publishModule, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
+import { codeRefused, loadModules, refuseModule, publishModule, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
 import { marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type Instance, type Marketplace } from "./fetch.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { defaultServiceUrl, serviceFns } from "./services.ts";
@@ -59,10 +59,11 @@ export type ModuleHostOpts = {
   board?: string;
   net?: NetPolicy;
   livenessMs?: number;
-  // Delivers an owner notice once it is recorded (Task 11 binds the owner's channels).
-  deliver?(ws: WorkspaceId, n: { text: string; urgency: string; task: string }): Promise<void>;
+  // Delivers an owner notice once it is recorded (Task 11 binds the owner's channels). `id` is its idempotency key: the
+  // same notice may be handed over again after a crash, and reaches the owner once.
+  deliver?(ws: WorkspaceId, n: OwnerNotice & { id: string; task: string }): Promise<void>;
   // The foreign-runtime adapters' client (Task 8); absent, adapter writes fail before anything is sent.
-  adapter?: Executor;
+  adapter?: Executor & { account?(connection: string): Promise<string | undefined> };
   // How the loader writes a manifest value the owner may change; default: the home row (phase 5 binds `seedDefault`).
   seed?: Seed;
   // The instance's own rules per agent key (its `agents/<key>.md`), appended to that agent's handbook.
@@ -111,6 +112,8 @@ export type ModuleHost = {
   apps: Apps;
   // A read as one module's agent outside any attempt, through its grants (a module's `calls.as`, an app's owner).
   readAs(by: { module: string; agent: string }, c: { connection: string; tool: string; args: unknown }, authority: Authority): Promise<ToolResult | Refusal>;
+  // The owner's own read outside any attempt (a module page's read tool), through the tool host's read path.
+  readOwner(c: { connection: string; tool: string; args: unknown }): Promise<ToolResult>;
   stop(): Promise<void>;
 };
 
@@ -238,21 +241,43 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // Each loaded module's skills loaded at its publish, so the whole index builds.
   const skillIndex = () => loadSkills([...registry.modules.values()].map((m) => ({ module: m.name, dir: m.dir })));
   let skills = skillIndex();
-  // Revisions publish one at a time, each against the live revisions, and a published one replaces its predecessor
-  // in the registry and the skill index (a refused one changes nothing). Restarting its worker on the new bundle is
-  // phase 5's `module.changed` handling.
+  // Revisions publish one at a time, each against the live revisions. A revision's code is running in a worker before
+  // its rows commit, and a published one replaces its predecessor in the registry, the worker's routing and the skill
+  // index; a refused one, or one whose code does not start, changes nothing.
   let publishing: Promise<unknown> = Promise.resolve();
   const publish = (m: LoadedModule) => {
-    const run = publishing.then(async () => {
-      const r = await publishModule(store, o.ws, m, { ...decl, all: registry.modules, admitted: registry.modules, settled: true });
-      if ("ok" in r) {
-        registry.modules.set(m.name, m);
-        skills = skillIndex();
-        await apps.provision(m.name);
-        await apps.reconcile();
-        // A revision may move a connection's endpoint: its saved accounts are checked against the new destination.
-        await reconcileBindings();
+    const run = publishing.then(async (): Promise<{ ok: true } | { refused: string }> => {
+      const refused = m.bundle ? codeRefused(m.tier, sandbox) : undefined;
+      if (refused) return { refused };
+      const code = await workers.stage(m);
+      if ("refused" in code) return code;
+      let r: Awaited<ReturnType<typeof publishModule>> | undefined;
+      try {
+        const opts = { ...decl, all: registry.modules, admitted: registry.modules, settled: true };
+        const published = await publishModule(store, o.ws, m, opts);
+        // Its own schema is migrated before its code can be reached, as at load. A migration that fails puts the
+        // previous revision's rows back, so its running code keeps its own declarations; a first revision is refused
+        // as the loader refuses one.
+        r = "refused" in published ? published : await db.provision(m);
+        if ("refused" in r && !("refused" in published)) {
+          const before = registry.modules.get(m.name);
+          if (before) await publishModule(store, o.ws, before, opts);
+          else await refuseModule(store, o.ws, m.name, m.tier, r.refused, m.digest);
+        }
+      } finally {
+        if (!r || !("ok" in r)) await code.abort();
       }
+      if (!("ok" in r)) return r;
+      code.commit();
+      registry.modules.set(m.name, m);
+      skills = skillIndex();
+      await apps.provision(m.name);
+      await apps.reconcile();
+      // A revision may move a connection's endpoint: its saved accounts are checked against the new destination.
+      await reconcileBindings();
+      // The revision's worker declares its own tools: the catalog reads them before the publish answers (vendors' lists
+      // stay on the background refresh).
+      await toolHost.refresh({ live: true, module: m.name });
       return r;
     });
     publishing = run.catch(() => undefined);
@@ -285,21 +310,26 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       const after = await store.tx(async (tx) => authorize(tx, ref, c, await o.limits(tx, ref.ws)));
       return after.kind === "refused" ? after : r;
     }
+    // A source's read of its own connection runs as the module itself (checked by host-api's `ownSourceRead`).
+    // The account is the invocation's own, whatever the worker's arguments name.
+    if (ownSourceRead(registry, call, c) && call.bound) {
+      return toolHost.readFor(undefined, { ...c, account: call.bound.account, uncapped: true }, call);
+    }
     const as = call.module.manifest.calls?.as;
     if (typeof as !== "string") return { kind: "refused", code: "no_identity", why: `module ${call.module.name} declares no calls.as agent for calls outside an attempt` };
     return readAs({ module: call.module.name, agent: as }, c, "external", call);
   };
 
-  const notify = async (ref: AttemptRef, n: { text: string; urgency: "low" | "normal" | "high"; module: string }) => {
-    const key = `${ref.attempt}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
-    // Recorded only while the attempt still holds its task, in the same transaction, and delivered only if recorded.
-    const held = await store.tx(async (tx) => {
-      if (!(await holds(tx, ref))) return false;
-      await append(tx, ref.ws, { source: n.module, sourceId: `notice:${key}`, kind: "notice.owner", actor: { kind: "agent", agent: ref.agent, attempt: ref.attempt }, taskId: ref.task, body: { text: n.text, urgency: n.urgency } });
-      return true;
-    });
-    if (!held) throw new HostRefused("this attempt no longer holds its task");
-    await o.deliver?.(ref.ws, { text: n.text, urgency: n.urgency, task: ref.task });
+  const notify = async (ref: AttemptRef, n: { key: string; notice: OwnerNotice; module: string }) => {
+    // Recorded only while the attempt still holds its task, under the module's key on that task, so a retry records
+    // nothing new; handed to delivery after the commit, a retry included, so a crash between the two loses nothing.
+    const recorded = await store.tx(async (tx) =>
+      (await holds(tx, ref))
+        ? recordNotice(tx, ref.ws, { source: n.module, key: `notice:${ref.task}:${n.key}`, actor: { kind: "agent", agent: ref.agent, attempt: ref.attempt }, task: ref.task, notice: n.notice })
+        : undefined,
+    );
+    if (recorded === undefined) throw new HostRefused("this attempt no longer holds its task");
+    await o.deliver?.(ref.ws, { id: recorded.id, task: ref.task, ...recorded.notice });
   };
 
   const net = o.net ?? netPolicy();
@@ -349,6 +379,40 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     },
   });
 
+  // The workspace's team directory, for module code that routes work: each agent's key, name, description and whether
+  // it is enabled, with the asked connections whose events it may read. A connection with a declared source is read
+  // through that source's designated read tools; one without, through any of its read tools.
+  const Directory = z.object({ connections: z.array(z.string().min(1)).max(50).default([]) });
+  fns.set("agents.directory", {
+    args: Directory,
+    declared: (m) => m.manifest.agents !== undefined || m.manifest.calls !== undefined,
+    run: async (_call, a) => {
+      const { connections } = Directory.parse(a);
+      const designated = (c: string): string[] | null => {
+        const owner = [...registry.modules.values()].find((x) => x.manifest.connections?.[c]);
+        const entries = Object.values(owner?.manifest.sources ?? {}).filter((e) => e.connection === c);
+        return entries.length ? entries.flatMap((e) => e.reads) : null;
+      };
+      const { rows } = await store.pool.query(
+        `select a.key, a.name, a.description, a.enabled, coalesce(array_agg(distinct g.connection || '.' || g.tool) filter (where g.tool is not null and t.access = 'read' and t.drift is null), '{}') as reads
+         from core.agents a left join core.grants g on g.workspace_id = a.workspace_id and g.agent_id = a.id and g.connection = any($2)
+         left join core.tools t on t.workspace_id = g.workspace_id and t.connection = g.connection and t.tool = g.tool
+         where a.workspace_id = $1 group by a.workspace_id, a.id order by a.key`,
+        [o.ws, connections],
+      );
+      const Agent = z.object({ key: z.string(), name: z.string(), description: z.string(), enabled: z.boolean(), reads: z.array(z.string()) });
+      return rows.map((r) => {
+        const x = Agent.parse(r);
+        const may = connections.filter((c) => {
+          const held = x.reads.filter((t) => t.startsWith(`${c}.`)).map((t) => t.slice(c.length + 1));
+          const d = designated(c);
+          return d === null ? held.length > 0 : held.some((t) => d.includes(t));
+        });
+        return { key: x.key, name: x.name, description: x.description, enabled: x.enabled, reads: may };
+      });
+    },
+  });
+
   // Where the sandbox can't start, the registry refused every module with code, so no worker is spawned at all.
   const workers = startWorkers({
     registry,
@@ -378,7 +442,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   });
   // A tool is callable only while a loaded module of this workspace serves its connection: a module removed or refused
   // since its rows were written serves nothing.
-  const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, timeoutOf });
+  const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, timeoutOf, ...(o.adapter?.account ? { adapterAccount: o.adapter.account } : {}) });
   const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, vault: o.vault, timeoutOf, ...(o.adapter ? { adapter: o.adapter } : {}) });
   // A drift found before applies at once; the vendors are asked again in the background, then every 10 minutes.
   await toolHost.refresh({ live: false });
@@ -429,6 +493,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     },
     apps,
     readAs: (by, c, authority) => readAs(by, c, authority),
+    readOwner: (c) => toolHost.readFor(undefined, c),
     registerOpNamespace(prefix, rest) {
       if (ops.has(prefix)) throw new Error(`op namespace ${prefix} is already registered`);
       ops.set(prefix, rest);

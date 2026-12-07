@@ -49,7 +49,7 @@ const TaskRow = z.object({
   live_run: z.string().nullable(),
 });
 
-export async function emit(w: W, kind: string, o: { actor?: Actor; task?: TaskId; body?: unknown; sourceId?: string } = {}) {
+export async function emit(w: Pick<W, "tx" | "ws">, kind: string, o: { actor?: Actor; task?: TaskId; body?: unknown; sourceId?: string } = {}) {
   await append(w.tx, w.ws, {
     source: "core",
     sourceId: o.sourceId ?? `${kind}:${randomUUID()}`,
@@ -61,7 +61,7 @@ export async function emit(w: W, kind: string, o: { actor?: Actor; task?: TaskId
 }
 
 // Claims a local step's effect key; on a rerun returns the recorded reference instead, so the step acts once.
-export async function claimEffect(w: W, key: string, item: string, kind: string): Promise<{ fresh: true } | { fresh: false; ref: string; result: unknown }> {
+export async function claimEffect(w: Pick<W, "tx" | "ws">, key: string, item: string, kind: string): Promise<{ fresh: true } | { fresh: false; ref: string; result: unknown }> {
   const ins = await w.tx.query(
     "insert into core.effects (workspace_id, effect_key, work_item, kind) values ($1, $2, $3, $4) on conflict do nothing",
     [w.ws, key, item, kind],
@@ -70,8 +70,18 @@ export async function claimEffect(w: W, key: string, item: string, kind: string)
   const { rows } = await w.tx.query("select ref_id, result from core.effects where workspace_id = $1 and effect_key = $2", [w.ws, key]);
   return { fresh: false, ref: z.string().parse(rows[0]?.ref_id), result: rows[0]?.result };
 }
-export const recordEffect = (w: W, key: string, ref: string, result: unknown = null) =>
+export const recordEffect = (w: Pick<W, "tx" | "ws">, key: string, ref: string, result: unknown = null) =>
   w.tx.query("update core.effects set ref_id = $3, result = $4 where workspace_id = $1 and effect_key = $2", [w.ws, key, ref, JSON.stringify(result)]);
+
+// Files attached to a task once per effect key (`attach` for each): a replay returns the ids the first call stored.
+export async function attachOnce(w: Pick<W, "tx" | "ws">, task: TaskId, files: { name: string; mime: string; bytes: Uint8Array }[], o: { key: string; item: string; by: Actor }): Promise<string[]> {
+  const claim = await claimEffect(w, o.key, o.item, "attach");
+  if (!claim.fresh) return z.array(z.string()).parse(claim.result);
+  const ids: string[] = [];
+  for (const f of files) ids.push(await attach(w, task, { name: f.name, mime: f.mime, bytes: Buffer.from(f.bytes), by: o.by }));
+  await recordEffect(w, o.key, task, ids);
+  return ids;
+}
 
 async function loadPending(w: W, agent: AgentId, task: TaskId): Promise<PendingState> {
   // One lock order everywhere: the event head, then the pending row, because most pending transitions emit an event.
@@ -87,8 +97,8 @@ async function loadPending(w: W, agent: AgentId, task: TaskId): Promise<PendingS
   // run parked on a reply, decision, delivery or timer is sleeping and holds none, as a waiting job held none before.
   // Every spawn transition holds the event head (above), so this count and the spawn it allows are serialised.
   const cap = await w.tx.query(
-    `select (select count(*) from core.pending p join absurd.t_runs r on r.task_id::text = p.live_run
-             where p.workspace_id = $1 and p.agent_id = $2 and p.task_id <> $3 and r.state in ('pending', 'running'))
+    `select (select count(*) from core.pending p join core.engine_runs r on r.run = p.live_run
+             where p.workspace_id = $1 and p.agent_id = $2 and p.task_id <> $3 and r.holds_slot)
             >= (select max_parallel from core.agents where workspace_id = $1 and id = $2) as at_cap`,
     [w.ws, agent, task],
   );
@@ -263,8 +273,13 @@ async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor
 const isWaitName = (w: string): w is `${string}:${string}` => w.includes(":");
 
 // A7: whether or not the run has started, it is cancelled with its open decisions and parked writes.
-async function supersede(w: W, run: string) {
-  await w.tx.query("update core.attempts set state = 'superseded', waiting = null, ended_at = $3, why = 'reassigned or closed' where workspace_id = $1 and id = $2 and state = 'running'", [w.ws, run, w.now()]);
+async function supersede(w: W, run: string, why = "reassigned or closed") {
+  await w.tx.query("update core.attempts set state = 'superseded', waiting = null, ended_at = $3, why = $4 where workspace_id = $1 and id = $2 and state = 'running'", [w.ws, run, w.now(), why]);
+  await cancelRun(w, run);
+}
+
+/** Cancels a run's engine task, its pending decisions and its parked writes (a supersede, the owner's Stop). */
+export async function cancelRun(w: W, run: string) {
   await w.engine.cancel(w.tx, run);
   await w.tx.query(
     "update core.decisions d set state = 'cancelled' from core.writes x where d.workspace_id = $1 and x.workspace_id = $1 and x.id = d.write_id and x.attempt_id = $2 and d.state = 'pending' and x.wait_task is null",
@@ -272,6 +287,52 @@ async function supersede(w: W, run: string) {
   );
   // A decision a self-task holds outlives the run that made the write: the owner still decides it there.
   await w.tx.query("update core.writes set state = 'cancelled', updated_at = now() where workspace_id = $1 and attempt_id = $2 and state = 'awaiting_decision' and wait_task is null", [w.ws, run]);
+}
+
+/**
+ * The owner stops the task's live run: it ends as superseded (A7, with its open decisions and parked writes), its wait on
+ * the owner goes with it, and the input it was handling is acked. Input that arrived during the run stays owed and runs
+ * next; with none, nothing runs until new input (the owner's next word).
+ * Its in-flight spend settles the way every superseded run's does. False when nothing was running; refused while the
+ * run waits on a delivery.
+ */
+export async function stop(w: W, task: TaskId, by: Actor): Promise<boolean | Refusal> {
+  const t = await loadTask(w, task);
+  const agent = agentOf(t.assignee);
+  if (!agent) return false;
+  // The run is read again under the pending row's lock (after the event head, the usual order): an engine replacement
+  // moves `live_run` under that lock, so the run stopped is the one that owns the row now.
+  await lockHead(w.tx, w.ws);
+  const held = await w.tx.query("select live_run from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3 for no key update", [w.ws, agent, task]);
+  const run = z.string().nullable().catch(null).parse(held.rows[0]?.live_run);
+  if (!run) return false;
+  // A delivery the run waits on is the owner's to resolve first: stopping would hide a send whose outcome is unknown.
+  if (t.waiting?.kind === "delivery") return refuse("delivery_pending", "resolve the delivery this task waits on first");
+  await supersede(w, run, "stopped by the owner");
+  // Its question to the owner goes with it (a decision's card is cancelled with the run).
+  await w.tx.query(
+    // A wait an engine replacement left naming the predecessor run is the stopped run's too: no live run can answer it.
+    `update core.tasks set waiting_on = null, status = case when status = 'waiting_owner' then 'open' else status end, updated_at = now()
+     where workspace_id = $1 and id = $2 and waiting_on->>'kind' in ('reply', 'decision') and waiting_on ? 'run'
+       and (waiting_on->>'run' = $3 or not exists (select 1 from core.attempts a where a.workspace_id = $1 and a.id = waiting_on->>'run' and a.state = 'running'))`,
+    [w.ws, task, run],
+  );
+  await applyPending(w, { agent, task }, { kind: "stopped", run, now: w.now() });
+  await emit(w, "attempt.stopped", { actor: by, task, body: { agent }, sourceId: `attempt.stopped:${run}` });
+  return true;
+}
+const agentOf = (a: Assignee): AgentId | undefined => ("agent" in a ? a.agent : undefined);
+
+/** "Not right": the owner's word on the task (which wakes its agent, or reopens it) and a correction the evals read, tied to the reply it corrects. */
+export async function correct(w: W, task: TaskId, b: { text: string; reply?: string; user: UserId }): Promise<string | Refusal> {
+  if (b.reply) {
+    const r = await w.tx.query("select 1 from core.comments where workspace_id = $1 and id = $2 and task_id = $3 and author->>'kind' = 'agent'", [w.ws, b.reply, task]);
+    if (!r.rowCount) return refuse("not_found", "no such agent reply on this task");
+  }
+  const by: Actor = { kind: "user", user: b.user };
+  const id = await comment(w, task, { body: `Not right: ${b.text}`, by });
+  await w.tx.query("insert into core.corrections (workspace_id, task_id, reply_id, comment_id, body, by_user) values ($1, $2, $3, $4, $5, $6)", [w.ws, task, b.reply ?? null, id, b.text, b.user]);
+  return id;
 }
 
 // `due` delays the assignee's first input (a reminder); `markers` let a source conversation find the task later; `tools`
@@ -595,7 +656,7 @@ export async function importHistory(tx: Tx, ws: WorkspaceId, h: HistoricalTask):
 }
 
 // A file on a task, kept in Postgres (at most 25 MB, the column's check).
-export async function attach(w: W, task: TaskId, b: { name: string; mime: string; bytes: Buffer; by: Actor }): Promise<string> {
+export async function attach(w: Pick<W, "tx" | "ws">, task: TaskId, b: { name: string; mime: string; bytes: Buffer; by: Actor }): Promise<string> {
   const { rows } = await w.tx.query(
     "insert into core.attachments (workspace_id, task_id, name, mime, bytes, sha256) values ($1, $2, $3, $4, $5, $6) returning id",
     [w.ws, task, b.name, b.mime, b.bytes, createHash("sha256").update(b.bytes).digest("hex")],

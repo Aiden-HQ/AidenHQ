@@ -301,3 +301,16 @@ test("a task filed with a priority has it from the start, and an unknown priorit
   // The plan write the Board uses records it, so the task's history shows where it came from.
   expect((await w.q("select 1 from events.log where kind = 'task.planned'")).length).toBe(1);
 });
+
+test("an ask with choices carries them as the Board's form, one line that can't close the comment", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("asker");
+  const questions = [{ question: "Which vendor?", options: ["Acme --> best", "Globex"] }];
+  w.replyAs(agent, { events: calls(call("a1", "core__ask", { question: "Which vendor?", questions })) });
+  const task = await w.task(agent, { title: "Pick" });
+  await until("the ask", async () => (await w?.q("select status from core.tasks where id = $1", [task]))?.[0]?.status === "waiting_owner" || undefined);
+  const body = (await w.comments(task)).find((c) => c.author.kind === "agent")?.body ?? "";
+  const m = /^Which vendor\?\n<!-- aidenhq-questions:(\[[^\n]*?\]) -->$/.exec(body);
+  expect(m?.[1] && JSON.parse(m[1])).toEqual(questions);
+  expect(body.match(/-->/g)?.length).toBe(1);
+});

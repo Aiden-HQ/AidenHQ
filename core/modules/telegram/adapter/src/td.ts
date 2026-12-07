@@ -44,7 +44,7 @@ export type Me = { user_id: number; usernames: string[]; name: string };
 
 let configured = false;
 
-export function openTd(o: { apiId: number; apiHash: string; dir: string; key: string; version: string }): TdClient {
+export function openTd(o: { apiId: number; apiHash: string; dir: string; key: string }): TdClient {
   const require = createRequire(import.meta.url);
   const tdl = require("tdl") as typeof import("tdl"); // as: require is untyped; the package is loaded lazily so tests never load libtdjson
   if (!configured) {
@@ -64,9 +64,9 @@ export function openTd(o: { apiId: number; apiHash: string; dir: string; key: st
       use_chat_info_database: true,
       use_file_database: false,
       use_secret_chats: false,
-      device_model: "AidenHQ",
+      // No device model, system or application version of our own: an unusual client string is what an anti-abuse check notices
+      // (Telegram limited the owner's account on 2026-12-06), so TDLib reports its ordinary desktop defaults.
       system_language_code: "en",
-      application_version: o.version,
     },
   });
   const listeners: ((u: TdUpdate) => void)[] = [];

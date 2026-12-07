@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-export { handler, isEngineControl, RunSpec, startEngine, type Engine, type EngineOpts, type Handler, type Json, type StepCtx, type WaitKind } from "./bind.ts";
+export { handler, isEngineControl, RunSpec, startEngine, waitName, type Engine, type EngineOpts, type Handler, type Json, type StepCtx, type WaitKind } from "./bind.ts";
 export { pingParent } from "../proc/index.ts";
 export { supervise } from "./supervisor.ts";
 

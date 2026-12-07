@@ -12,16 +12,30 @@ export const SignInOptions = z.object({ login: Login, issuer: z.string().nullabl
 const Credentials = z.object({ email: z.string().max(320), password: z.string().max(1024) });
 // The second step: the authenticator's code, or one of the owner's single-use backup codes.
 export const SignInInput = z.union([Credentials.extend({ totp: z.string().regex(/^\d{6}$/) }), Credentials.extend({ backupCode: z.string().min(1).max(64) })]);
-export const SessionView = z.object({ user: z.string(), name: z.string(), role: z.enum(["owner", "member"]), ready: z.boolean(), login: Login });
-export const SessionRow = z.object({ id: z.string(), created: z.string(), seen: z.string(), expires: z.string(), agent: z.string().nullable() });
+/** `build`: the running web build (its hashed entry script's name, "" when unknown); a tab on another build reloads. */
+export const SessionView = z.object({ user: z.string(), name: z.string(), role: z.enum(["owner", "member"]), ready: z.boolean(), login: Login, build: z.string() });
+/** `current`: the session this request came with ("This browser"). */
+export const SessionRow = z.object({ id: z.string(), created: z.string(), seen: z.string(), expires: z.string(), agent: z.string().nullable(), current: z.boolean() });
 export const Sessions = z.object({ sessions: z.array(SessionRow) });
 export const McpClient = z.object({ id: z.string(), client: z.string(), name: z.string(), lastUsed: z.string().nullable() });
 export const McpClients = z.object({ clients: z.array(McpClient) });
 export const BackupCodesInput = z.object({ password: z.string().max(1024) });
 export const BackupCodes = z.object({ codes: z.array(z.string()) });
-export const DeviceDecision = z.object({ digest: z.string(), decision: z.enum(["approve", "reject"]), reason: z.string().max(2000).optional() });
+// `stale`: a reject clearing a stale or duplicate decision, which never counts as the owner's veto.
+export const DeviceDecision = z.object({ digest: z.string(), decision: z.enum(["approve", "reject"]), reason: z.string().max(2000).optional(), stale: z.boolean().optional() });
 export const Decided = z.object({ id: z.string(), state: z.enum(["approved", "rejected"]) });
 export const ConsentInput = z.object({ accept: z.boolean(), oauth_query: z.string() });
+// Enrolment: an account's first authenticator, before its first sign-in. Refused once one is confirmed.
+export const EnrollInput = Credentials;
+export const Enrolled = z.object({ uri: z.string() });
+export const PasswordChange = z.object({ current: z.string().max(1024), password: z.string().max(1024) });
+
+// --- People ---
+export const Person = z.object({ id: z.string(), email: z.string(), name: z.string(), role: z.enum(["owner", "member"]), disabled: z.boolean() });
+export const People = z.object({ people: z.array(Person) });
+// A second person, as a member: they enrol an authenticator, then sign in with the password and its code.
+export const PersonAdd = z.object({ email: z.string().max(320), name: z.string().trim().min(1).max(100), password: z.string().max(1024) });
+export const PersonAdded = z.object({ id: z.string() });
 
 // --- Tasks: fields, search (Task 5) and the board (Task 7) ---
 
@@ -95,7 +109,12 @@ export type Card = z.infer<typeof Card>;
 /** One agent task in its lane; `failed` marks work that stopped on an error and waits for a retry. */
 export const WorkCard = Card.extend({ lane: Lane, failed: z.boolean(), openChildren: z.number(), closedAt: At.nullable() });
 export type WorkCard = z.infer<typeof WorkCard>;
-export const SpendNow = z.object({ day: z.object({ spent: z.number(), cap: z.number() }), month: z.object({ spent: z.number(), cap: z.number() }) });
+/** `task`: the per-task cap (`task_usd`) and the open tasks that have spent the most against it. */
+export const SpendNow = z.object({
+  day: z.object({ spent: z.number(), cap: z.number() }),
+  month: z.object({ spent: z.number(), cap: z.number() }),
+  task: z.object({ cap: z.number(), tasks: z.array(z.object({ task: TaskRef, spent: z.number() })) }),
+});
 export type SpendNow = z.infer<typeof SpendNow>;
 export const ScheduledRow = z.object({ id: Id, agent: FaceRef, title: z.string(), cron: z.string(), tz: z.string(), nextRunAt: At.nullable(), lastRunAt: At.nullable(), paused: z.boolean(), task: Id.nullable(), revs: z.object({ paused: z.number(), cron: z.number(), tz: z.number() }) });
 export type ScheduledRow = z.infer<typeof ScheduledRow>;
@@ -138,7 +157,8 @@ export const WriteState = z.enum(["intent", "awaiting_decision", "sending", "del
 export const DecisionRow = z.object({
   /** The write's id. */
   id: Id,
-  decision: z.object({ id: Id, state: DecisionState, digest: z.string(), expiresAt: At }).nullable(),
+  /** `stale`: rejected only to clear a stale or duplicate card, never the owner's veto. */
+  decision: z.object({ id: Id, state: DecisionState, digest: z.string(), expiresAt: At, stale: z.boolean() }).nullable(),
   task: TaskRef.nullable(),
   agent: FaceRef.nullable(),
   connection: z.string(),
@@ -189,14 +209,22 @@ export const TaskRecurring = z.object({ cron: z.string().min(1).max(100), tz: z.
 export const WriteResolve = z.object({ outcome: z.enum(["delivered", "failed"]) });
 export const DecisionDecide = DeviceDecision;
 export const ScheduleRun = z.object({ request: z.uuid() });
-export const ChatMessage = z.object({ body: z.string().trim().min(1).max(20_000) });
+// `request` is made once per send and resent on a retry: a repeat returns the message already posted.
+export const ChatMessage = z.object({ body: z.string().trim().min(1).max(20_000), request: z.uuid().optional() });
+// What was not right, tied to the agent reply it corrects (a comment on the task) when the owner names one.
+export const NotRight = z.object({ text: z.string().trim().min(1).max(500), reply: z.uuid().optional() });
+export const Stopped = z.object({ stopped: z.boolean() });
 export const Posted = z.object({ task: Id, comment: Id });
 export const Resolved = z.object({ id: Id });
 export const RunStarted = z.object({ task: Id });
 export const RecurringSet = z.object({ schedule: Id });
 
+/** A multiple-choice question an agent asks (its recommended option first); the owner may always answer in their own words. */
+export const Question = z.object({ question: z.string(), options: z.array(z.string()), multi: z.boolean().optional() });
+export type Question = z.infer<typeof Question>;
 export const NeedRow = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("answer"), id: Id, since: At, task: TaskRef, agent: FaceRef.nullable(), question: Fenced }),
+  // `options` are the first question's, for one-tap answers; `questions` is the whole form (one typed question when the ask offered none).
+  z.object({ kind: z.literal("answer"), id: Id, since: At, task: TaskRef, agent: FaceRef.nullable(), question: Fenced, options: z.array(z.string()), questions: z.array(Question) }),
   z.object({ kind: z.literal("approval"), id: Id, since: At, task: TaskRef.nullable(), agent: FaceRef.nullable(), decision: DecisionRow }),
   z.object({ kind: z.literal("open"), id: Id, since: At, task: TaskRef, agent: FaceRef.nullable() }),
   z.object({ kind: z.literal("failed"), id: Id, since: At, task: TaskRef, agent: FaceRef, why: Fenced.nullable() }),
@@ -205,7 +233,8 @@ export const NeedRow = z.discriminatedUnion("kind", [
 export type NeedRow = z.infer<typeof NeedRow>;
 export const Waiting = z.object({ id: Id, task: TaskRef, ageDays: z.number(), quietDays: z.number() });
 export type Waiting = z.infer<typeof Waiting>;
-export const SinceItem = z.object({ text: Fenced, at: At, task: TaskRef.nullable(), agent: FaceRef.nullable(), kind: z.enum(["done", "closed", "fyi"]) });
+/** `reopen`: an agent closed one of the owner's tasks and it is still closed, so the owner may reopen it. */
+export const SinceItem = z.object({ text: Fenced, at: At, task: TaskRef.nullable(), agent: FaceRef.nullable(), kind: z.enum(["done", "closed", "fyi"]), reopen: z.literal(true).optional() });
 export type SinceItem = z.infer<typeof SinceItem>;
 export const AgentState = z.enum(["working", "queued", "waiting", "idle", "failing", "paused"]);
 export type AgentState = z.infer<typeof AgentState>;
@@ -213,9 +242,10 @@ export const Today = z.object({ timezone: z.string(), events: z.array(z.object({
 export type Today = z.infer<typeof Today>;
 export const GetStarted = z.object({
   phase: z.enum(["open", "done"]),
-  steps: z.array(z.object({ id: z.enum(["model", "teammate", "reach"]), state: z.enum(["todo", "done"]) })),
+  steps: z.array(z.object({ id: z.enum(["model", "teammate", "reach"]), state: z.enum(["todo", "done", "skipped"]) })),
   model: z.object({ ready: z.boolean(), state: z.enum(["ready", "quota", "auth"]) }),
-  teammate: FaceRef.nullable(),
+  /** `look`: the recommended teammate's first look (its latest run). */
+  teammate: FaceRef.extend({ look: z.enum(["none", "running", "done", "failed"]) }).nullable(),
   reach: z.object({ set: z.boolean(), transports: z.array(z.string()) }),
 });
 export type GetStarted = z.infer<typeof GetStarted>;
@@ -223,6 +253,8 @@ export const Home = z.object({
   asOf: At,
   greeting: z.object({ needs: z.number() }),
   needs: z.object({ total: z.number(), rows: z.array(NeedRow) }),
+  /** Today's brief, for the brief overlay. */
+  brief: z.object({ task: Id, identifier: z.string() }).optional(),
   waiting: z.object({ total: z.number(), rows: z.array(Waiting) }),
   /** Past the retention watermark `clamped` is true and `from` is that watermark: the window began earlier than the log reaches, and `total` is null. */
   since: z.object({ position: z.string(), from: z.string(), clamped: z.boolean(), total: z.number().nullable(), items: z.array(SinceItem) }),
@@ -234,6 +266,10 @@ export const Home = z.object({
 export type Home = z.infer<typeof Home>;
 // `ref` is task:<id> or decision:<id>; `until: null` wakes it at once.
 export const HomeSnooze = z.object({ ref: z.string().max(80), until: z.iso.datetime({ offset: true }).nullable() });
+export const Needs = z.object({ total: z.number(), rows: z.array(NeedRow) });
+export const NeedsPage = z.object({ offset: z.coerce.number().int().min(0).default(0), limit: z.coerce.number().int().min(1).max(100).default(50) });
+// The model step can't be skipped: nothing runs without one.
+export const GetStartedSkip = z.object({ step: z.enum(["teammate", "reach"]), skipped: z.boolean().default(true) });
 // The newest event position the owner has seen.
 export const HomeSeen = z.object({ position: z.string().regex(/^\d{1,18}$/) });
 
@@ -280,10 +316,20 @@ export const SettingRow = z.object({
   /** False while a `when` condition is unmet. */
   active: z.boolean(),
   host: z.enum(["pending", "applied", "failed", "waiting_updater"]).optional(),
+  /** Why the host apply failed, when it did. */
+  hostDetail: z.string().optional(),
 });
 export type SettingRow = z.infer<typeof SettingRow>;
 
 // --- Agents ---
+/** Each agent field's settings revision (absent = 0): the `base` a save of that field sends. */
+export const AgentRevs = z.object({ enabled: z.number(), max_parallel: z.number(), models: z.number() });
+export type AgentRevs = z.infer<typeof AgentRevs>;
+/** A teammate's face: a face-kit spec from its manifest, or null (the web hashes features from the key). */
+const TeammateFace = z.object({ kit: z.record(z.string(), z.union([z.string(), z.number()])) }).nullable();
+/** An agent's `teammate:` block: what the owner meets it as. Hidden staff have none. */
+export const TeammateCard = z.object({ job: z.string(), sample: z.string(), face: TeammateFace, staff: z.array(z.string()) });
+export type TeammateCard = z.infer<typeof TeammateCard>;
 export const RosterAgent = z.object({
   id: Id,
   key: z.string(),
@@ -301,6 +347,9 @@ export const RosterAgent = z.object({
   lastRunAt: At.nullable(),
   lastRunStatus: z.string().nullable(),
   hasChat: z.boolean(),
+  /** Null for hidden staff, and when no module registry is wired. */
+  teammate: TeammateCard.nullable(),
+  revs: AgentRevs,
 });
 export type RosterAgent = z.infer<typeof RosterAgent>;
 /** A subscription that fell behind the log's retention: Resync gives it a fresh start. */
@@ -314,7 +363,8 @@ export const Attention = z.object({
 export type Attention = z.infer<typeof Attention>;
 export const Agents = z.object({ roster: z.array(RosterAgent), attention: Attention });
 export type Agents = z.infer<typeof Agents>;
-export const GrantConnection = z.object({ id: z.string(), tools: z.array(z.object({ name: z.string(), class: z.enum(["read", "write", "destructive"]), granted: z.boolean() })) });
+/** `rev`: the grant subject's revision, the `base` a save of it sends. */
+export const GrantConnection = z.object({ id: z.string(), rev: z.number(), tools: z.array(z.object({ name: z.string(), class: z.enum(["read", "write", "destructive"]), granted: z.boolean() })) });
 export type GrantConnection = z.infer<typeof GrantConnection>;
 export const TaskRow = z.object({ task: TaskRef, status: TaskStatus, updatedAt: At });
 export type TaskRow = z.infer<typeof TaskRow>;
@@ -335,6 +385,41 @@ export type AgentPage = z.infer<typeof AgentPage>;
 export const ChatRow = z.object({ task: TaskRef, open: z.boolean(), updatedAt: At });
 export type ChatRow = z.infer<typeof ChatRow>;
 export const Chats = z.object({ current: Id.nullable(), earlier: z.array(ChatRow) });
+
+// --- Agents door: teammates, memory, scorecard, stop now, a module page's contents ---
+/** `ref` is `<module>:<key>`, what start takes; `connections` are its module's connections not yet connected. */
+export const TeammateRow = z.object({ ref: z.string(), key: z.string(), name: z.string(), job: z.string(), sample: z.string(), module: z.string(), onTeam: z.boolean(), connections: z.array(z.string()), face: TeammateFace, staff: z.array(z.string()) });
+export type TeammateRow = z.infer<typeof TeammateRow>;
+/** `first`: the teammate Get started recommends. */
+export const Teammates = z.object({ rows: z.array(TeammateRow), first: z.string().nullable() });
+export type Teammates = z.infer<typeof Teammates>;
+/** Setting a teammate up resumed this many paused routines (its own and its staff's in its module). */
+export const TeammateStarted = z.object({ resumed: z.number() });
+/** The agent's live memory, newest first; `updated`: its last change (a note or a forget). */
+export const AgentMemory = z.object({ facts: z.array(z.object({ date: z.string(), src: z.string(), fact: z.string() })), updated: At.nullable() });
+export type AgentMemory = z.infer<typeof AgentMemory>;
+/** One agent's last 7 owner days against the 7 before. `cost.billed`: no charge in the week was an estimate or cut off. */
+export const Scorecard = z.object({
+  window: z.object({ from: z.string(), days: z.number() }),
+  done: z.object({ count: z.number(), prior: z.number(), tasks: z.array(TaskRef) }),
+  approvals: z.object({ filed: z.number(), rejected: z.number(), priorRejected: z.number() }),
+  runsFailed: z.number(),
+  cost: z.object({ usd: z.number(), prior: z.number(), perDone: z.number().nullable(), billed: z.boolean() }),
+  daily: z.array(z.object({ day: z.string(), done: z.number(), costUsd: z.number() })),
+});
+export type Scorecard = z.infer<typeof Scorecard>;
+/** Pause and stop now: `base` is the agent's `enabled` revision. */
+export const AgentStop = z.object({ base: z.number().int().min(0) });
+/** The pause's settings revision (Undo resumes) and how many running attempts were stopped. */
+export const AgentStopped = z.object({ revision: z.string(), stopped: z.number() });
+const ContentsRoutine = z.object({ id: Id, key: z.string(), title: z.string(), agent: FaceRef.nullable(), cron: z.string().nullable(), tz: z.string().nullable(), paused: z.boolean(), nextRunAt: At.nullable(), revs: z.object({ paused: z.number(), cron: z.number(), tz: z.number() }) });
+/** A module page's Contents: its connections, routines and README (null when the module isn't loaded or has none). */
+export const ModuleContents = z.object({
+  connections: z.array(z.object({ name: z.string(), status: z.enum(["connected", "needs_connect", "problem", "disabled"]), problem: z.string().nullable() })),
+  routines: z.array(ContentsRoutine),
+  readme: z.string().nullable(),
+});
+export type ModuleContents = z.infer<typeof ModuleContents>;
 
 // --- Decisions ---
 export const DecisionsList = z.object({ rows: z.array(DecisionRow) });
@@ -372,6 +457,8 @@ export const CostLedger = z.object({
   models: z.array(LedgerMetrics.extend({ model: z.string() })),
   agents: z.array(LedgerMetrics.extend({ agentId: Id, name: z.string(), model: z.string().nullable(), today: z.number() })),
   features: z.array(LedgerMetrics.extend({ feature: z.string() })),
+  /** The costliest tasks in the window. */
+  tasks: z.array(z.object({ task: TaskRef, usd: z.number(), calls: z.number() })),
   series: z.array(z.object({ t: z.string(), model: z.string(), usd: z.number(), calls: z.number() })),
 });
 export type CostLedger = z.infer<typeof CostLedger>;
@@ -452,13 +539,38 @@ export const SettingsUndo = z.object({ revision: z.uuid() });
 export const RevisionsQuery = z.object({ subject: z.string().optional(), limit: z.coerce.number().int().min(1).max(200).default(30) });
 export const Revisions = z.object({ revisions: z.array(RevisionRow) });
 
+// --- Module pages (Task 10) ---
+
+// `request`: the client's id for one press, so a retried write applies once.
+export const PageToolInput = z.object({ arguments: z.record(z.string(), z.unknown()).default({}), request: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/).optional() });
+// `proposal`: the tool's settings change, shown on the bar outside the frame and saved only by the owner's click.
+export const PageToolAnswer = z.object({ result: z.unknown(), proposal: z.array(z.unknown()).optional() });
+const SecretField = z.object({ name: z.string(), label: z.string(), kind: z.enum(["text", "password", "key", "totp"]), maxLength: z.number().int().positive().optional() });
+export const SecretMaps = z.object({
+  maps: z.array(z.object({ secret: z.string(), fields: z.array(SecretField), keys: z.array(z.object({ key: z.string(), set: z.boolean(), listed: z.boolean() })) })),
+});
+// `values` null clears the key; otherwise it is the whole entry (Set and Replace are the same write).
+export const SecretMapInput = z.object({
+  secret: z.string().regex(/^[a-z][a-z0-9_]{1,63}$/),
+  key: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/),
+  values: z.record(z.string().max(64), z.string().max(65536)).nullable(),
+});
+// --- Models: the active provider's catalog, for the role picker (USD per million tokens; `output` the most a reply may write) ---
+export const ModelCatalog = z.object({ provider: z.string(), models: z.array(z.object({ id: z.string(), in: z.number(), cachedIn: z.number(), out: z.number(), output: z.number() })) });
+
+// --- Marketplaces: the owner's saved sources (settings subject `marketplace`; save and remove through /api/settings) ---
+export const MarketplaceRow = z.object({ name: z.string(), url: z.string(), sha: z.string(), rev: z.number(), usedBy: z.array(z.string()) });
+export const Marketplaces = z.object({ marketplaces: z.array(MarketplaceRow) });
+
 export const Ok = z.object({ ok: z.literal(true) });
+/** A disconnect: `revoked` is whether the vendor took the revoke (absent when it has no revocation endpoint); the disconnect stands either way. */
+export const Disconnected = Ok.extend({ revoked: z.boolean().optional() });
 
 // --- Modules and the Library (Task 7) ---
 
 const ModuleName = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/);
 const ModuleSource = z.union([
-  z.object({ marketplace: z.string(), sha: z.string() }),
+  z.object({ marketplace: z.string(), url: z.string(), path: z.string(), sha: z.string() }),
   z.object({ repo: z.string(), path: z.string(), sha: z.string(), digest: z.string() }),
 ]);
 /** One module as Agents › Modules shows it: on/off is the `module` setting (`rev` is its base), `running` whether the host loaded it now. */

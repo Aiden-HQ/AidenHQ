@@ -22,4 +22,10 @@ const tag = `aidenhq-computer:${hash.digest("hex").slice(0, 12)}`;
 const started = Date.now();
 const build = Bun.spawn(["docker", "build", "-f", join(ROOT, "core/image/Dockerfile"), "-t", tag, ROOT], { stdout: "inherit", stderr: "inherit" });
 if ((await build.exited) !== 0) process.exit(1);
+// The launcher passes no command, so the built image's default invocation must be the runner (the build checks it resolves).
+const cmd = Bun.spawnSync(["docker", "image", "inspect", "--format", "{{json .Config.Cmd}}", tag]).stdout.toString().trim();
+if (cmd !== '["aidenhq-session"]') {
+  console.error(`${tag} runs ${cmd || "nothing"} by default, not aidenhq-session`);
+  process.exit(1);
+}
 console.log(`${tag} built in ${Math.round((Date.now() - started) / 1000)}s`);

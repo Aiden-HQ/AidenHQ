@@ -176,6 +176,12 @@ describe("manifest", () => {
     const marked = base({ agents: { agent: { name: "Agent" } }, routines: { daily: { ...routine, webhook: "TODO(port): bind it" } } });
     expect(errorsOf(marked).join("\n")).toContain("routines.daily.webhook: unfinished port step");
     expect(errorsOf(base({ agents: { agent: { name: "Agent" } }, routines: { daily: { title: "Daily", agent: "agent", description: "x", concurrency: 3 } } })).join("\n")).toContain("routines.daily.concurrency");
+    expect(errorsOf(base({ agents: { agent: { name: "Agent" } }, routines: { daily: { title: "Daily", agent: "agent", description: "x", concurrency: "queue" } } })).join("\n")).toContain("routines.daily.concurrency");
+  });
+
+  test("an agent key can't be one of the board's page names", () => {
+    for (const key of ["agents", "all", "library", "costs", "flow", "decisions", "hire", "modules", "m"]) expect(errorsOf(base({ agents: { [key]: { name: "Agent" } } })).join("\n")).toContain("page names");
+    expect(errorsOf(base({ agents: { "mailer": { name: "Agent" } } }))).toEqual([]);
   });
 
   test("an agent's models are the per-provider picks, not a legacy allow-list", () => {

@@ -275,8 +275,8 @@ test("an affected module shows one advisory and nothing changes", async () => {
   const notices = await w.events("notice.owner");
   expect(notices).toHaveLength(1);
   expect(notices[0]?.body).toEqual({
+    kind: "alert",
     text: "Advisory acme-market:ADV-1 (high) affects the installed acme: Leaks notes to logs https://example.test/adv-1. The fix is an ordinary update to a newer pin; nothing changed on its own.",
-    urgency: "high",
   });
   // A second check tells nobody again, and the module itself is never touched.
   expect(await check()).toEqual({ kind: "ok", result: { open: ["acme-market:ADV-1"], unread: [] } });

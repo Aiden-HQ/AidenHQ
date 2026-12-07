@@ -20,3 +20,15 @@ export function workdaysBetween(from: string, to: string): number {
 export function dayIn(tz: string, at: Date): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
 }
+
+/** SQL for one subject's settings revisions by field (`prefix` is an SQL expression such as `'agent:' || g.id`): a JSON
+ * object, with a field never saved absent. Ids print in lowercase, as `subjectKey` keys them. */
+export const revsSql = (ws: string, prefix: string, fields: readonly string[]) =>
+  `(select jsonb_object_agg(split_part(r.subject_key, ':', 3), r.rev) from core.subject_revs r where r.workspace_id = ${ws} and r.subject_key = any(array[${fields.map((f) => `${prefix} || ':${f}'`).join(", ")}]))`;
+/** Parses `revsSql`'s object: a field never saved is at revision 0. */
+export const revsOf = <K extends string>(fields: readonly K[]) =>
+  z
+    .record(z.string(), Num)
+    .nullable()
+    // as: fromEntries over exactly `fields` builds every key of the record.
+    .transform((r) => Object.fromEntries(fields.map((f) => [f, r?.[f] ?? 0])) as Record<K, number>);

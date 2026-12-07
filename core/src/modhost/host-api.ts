@@ -1,8 +1,9 @@
 import { createHmac, createSign, randomUUID } from "node:crypto";
 import { createParser } from "eventsource-parser";
 import type pg from "pg";
+import { opParts } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { append } from "../events/index.ts";
+import { append, OwnerNotice } from "../events/index.ts";
 import type { AttemptRef, WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import type { ModDb, Vault } from "./moddb.ts";
@@ -20,8 +21,8 @@ type HostDeps = {
   vault: Vault;
   net: NetPolicy;
   credentials: Credentials;
-  // Appends the owner notice as the attempt and delivers it (Task 11 binds delivery).
-  notify(ref: AttemptRef, n: { text: string; urgency: "low" | "normal" | "high"; module: string }): Promise<void>;
+  // Records the owner notice as the attempt under the module's key and delivers it (Task 11 binds delivery).
+  notify(ref: AttemptRef, n: { key: string; notice: OwnerNotice; module: string }): Promise<void>;
   // A tool call module code makes, already checked against the module's `calls`.
   callTool(call: LiveCall, c: { connection: string; tool: string; args: unknown }): Promise<unknown>;
 };
@@ -38,6 +39,14 @@ const FORBIDDEN_HEADERS = new Set(["authorization", "proxy-authorization", "cook
 const refuse = (why: string): never => {
   throw new HostRefused(why);
 };
+// A source's own invocation reading its own module's connection: the module acting as itself, on a read tool it
+// declares, with no attempt and so no agent grants. Only the connection and account the invocation is bound to: a pass
+// for one account never reads another's records under its own cursor.
+export function ownSourceRead(registry: Registry, call: LiveCall, c: { connection: string; tool: string }): boolean {
+  if (call.ref || opParts(call.op)?.ns !== "source" || call.bound?.connection !== c.connection) return false;
+  const owner = registry.ownerOf(c.connection);
+  return owner?.name === call.module.name && owner.manifest.connections?.[c.connection]?.tools.read.includes(c.tool) === true;
+}
 const remaining = (c: LiveCall) => Math.max(1, c.deadline - Date.now());
 
 // `*.example.com` covers exactly one more label; a port, when written, must match too.
@@ -311,14 +320,18 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
     return `${input}.${createSign("SHA256").update(input).sign({ key, dsaEncoding: "ieee-p1363" }).toString("base64url")}`;
   });
 
-  add("notify", z.strictObject({ text: z.string().min(1).max(4000), urgency: z.enum(["low", "normal", "high"]).default("normal") }), () => true, async (call, a) => {
+  add("notify", OwnerNotice.extend({ kind: OwnerNotice.shape.kind.default("info"), key: z.string().min(1).max(200) }), () => true, async (call, a) => {
     if (!call.ref) refuse("notify runs only as an attempt: this call carries none");
-    await d.notify(call.ref ?? refuse("unreachable"), { text: a.text, urgency: a.urgency, module: call.module.name });
+    await d.notify(call.ref ?? refuse("unreachable"), { key: a.key, notice: { kind: a.kind, text: a.text }, module: call.module.name });
     return null;
   });
 
-  add("tools.call", z.strictObject({ connection: z.string(), tool: z.string(), args: z.unknown() }), (m) => Boolean(m.manifest.calls), async (call, a) => {
+  add("tools.call", z.strictObject({ connection: z.string(), tool: z.string(), args: z.unknown() }), (m) => Boolean(m.manifest.calls) || Object.keys(m.manifest.sources ?? {}).length > 0, async (call, a) => {
     if (call.preReview) refuse("a hook that runs before review may not call tools");
+    if (opParts(call.op)?.ns === "source" && !call.ref) {
+      if (!ownSourceRead(d.registry, call, a)) refuse(`a source reads only the connection its invocation is bound to, and only its read tools: ${a.connection} ${a.tool} is not one`);
+      return d.callTool(call, a);
+    }
     const listed = call.module.manifest.calls && Object.hasOwn(call.module.manifest.calls, a.connection) && a.connection !== "as" ? call.module.manifest.calls[a.connection] : undefined;
     if (!Array.isArray(listed) || !listed.includes(a.tool)) refuse(`${a.connection} ${a.tool} is not in module ${call.module.name}'s calls`);
     return d.callTool(call, a);

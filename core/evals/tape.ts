@@ -1,3 +1,4 @@
+import { canonicalJson } from "@aidenhq/core-sdk";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import pg from "pg";
@@ -11,7 +12,7 @@ import { migrate, openStore } from "../src/store/index.ts";
 import { assign, comment, createAgent, createTask, enqueue, type W } from "../src/work/index.ts";
 import type { Executor, ToolPorts } from "../src/writes/index.ts";
 import type { EvalCase, TapeCall } from "./cases.ts";
-import { action, canonicalJSON, toolMap, writes } from "./tool-map.ts";
+import { action, toolMap, writes } from "./tool-map.ts";
 
 // Tape replay: the real loop on a disposable Postgres through `startCore`, with connection reads served from the
 // recorded tape and connection writes recorded as outcomes, never sent. Core tools run for real on the replay's tasks.
@@ -121,11 +122,11 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   // A recorded call serves once, in tape order: a repeated read gets the next recording, then is a miss.
   const current: { tape: TapeCall[]; used: Set<number>; writes: Recorded[]; misses: string[] } = { tape: [], used: new Set(), writes: [], misses: [] };
   const served = (connection: string, tool: string, args: unknown) => {
-    const want = canonicalJSON(args);
+    const want = canonicalJson(args ?? null);
     const at = current.tape.findIndex((c, i) => {
       if (current.used.has(i)) return false;
       const m = toolMap(c.tool, c.args);
-      return m.kind === "connection" && m.connection === connection && m.tool === tool && canonicalJSON(c.args) === want;
+      return m.kind === "connection" && m.connection === connection && m.tool === tool && canonicalJson(c.args ?? null) === want;
     });
     if (at < 0) return undefined;
     current.used.add(at);

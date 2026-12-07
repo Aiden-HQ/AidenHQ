@@ -92,13 +92,13 @@ function sourcesOpts(pusher: ReturnType<typeof fakePusher>) {
     ],
     calls: pusher.calls,
     vault,
-    needs: { bulkIngest: async () => true, enabled: async () => ({ features: [], appSources: [] }) },
   };
 }
+const allNeeds = { bulkIngest: async () => true, enabled: async () => ({ features: [], appSources: [] }) };
 
 async function setup() {
   const pusher = fakePusher();
-  const w = await world({ sources: sourcesOpts(pusher), http: { port: 0 } });
+  const w = await world({ sources: sourcesOpts(pusher), sourceNeeds: allNeeds, http: { port: 0 } });
   await w.db.owner.tx(async (tx) => {
     await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'test', 'official', 'd', 'loaded')", [w.ws]);
     await tx.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'test', 'test', '{}', 'connected')", [w.ws]);
@@ -397,6 +397,7 @@ test("one lease holder", async () => {
     now: () => new Date(Date.now() + clock.offsetMs),
     limits: () => ({ dayUsd: 100, monthUsd: 1000 }),
     sources: { ...sourcesOpts(other), ws: s.w.ws },
+    sourceNeeds: allNeeds,
   });
   try {
     const api2 = second.sources;
