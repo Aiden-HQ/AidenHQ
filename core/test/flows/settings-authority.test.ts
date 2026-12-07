@@ -94,6 +94,17 @@ test("agent grant widening goes to the AI reviewer, not the owner", async () => 
   expect(await x.value("spend_day_usd")).toBe(50);
 });
 
+test("message channels go to the AI reviewer, not the owner", async () => {
+  const { x, box } = await open();
+  const agent = await agentWith(x);
+  const { task, results } = await call(x, agent, "change_authority", { changes: [set("channels", ["slack"])] });
+  await x.settled(task);
+  expect(results[0]).toMatchObject({ kind: "ok" });
+  expect(box.seen).toHaveLength(1);
+  expect(await x.q("select * from core.decisions")).toEqual([]);
+  expect(await x.value("channels")).toEqual(["slack"]);
+});
+
 test("owner-only change escalates after approve", async () => {
   const { x } = await open();
   const agent = await agentWith(x);
