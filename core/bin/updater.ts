@@ -38,12 +38,15 @@ if (cmd === "selftest") {
   const { SelfUpdated } = await import("../src/updater/wire.ts");
   const { withLock } = await import("../src/updater/state.ts");
   const { mkdirSync } = await import("node:fs");
-  mkdirSync(w.dir, { recursive: true, mode: 0o700 });
-  // The installer holds the updater's one lock for every mutation, so it never overlaps the service's own update or settings push.
-  const code = await withLock(w.dir, () => install(
+  const dryRun = args.includes("--dry-run");
+  const run = () => install(
     w.installDeps({ ...(release ? { release } : {}), ...(openrouterKey ? { openrouterKey } : {}), tailscale: !args.includes("--no-tailscale") }),
-    { exposure, ...(domain ? { domain } : {}), oneClick, ...(hash ? { setupTokenHash: hash } : {}), dryRun: args.includes("--dry-run"), ...(email ? { ownerEmail: email } : {}), uninstall: args.includes("--uninstall"), ...(release ? { release } : {}) },
-  )).catch((e: unknown) => {
+    { exposure, ...(domain ? { domain } : {}), oneClick, ...(hash ? { setupTokenHash: hash } : {}), dryRun, ...(email ? { ownerEmail: email } : {}), uninstall: args.includes("--uninstall"), ...(release ? { release } : {}) },
+  );
+  // The installer holds the updater's one lock for every mutation, so it never overlaps the service's own update or settings push. A
+  // dry run changes nothing, so it takes no lock and leaves no state directory behind.
+  if (!dryRun) mkdirSync(w.dir, { recursive: true, mode: 0o700 });
+  const code = await (dryRun ? run() : withLock(w.dir, run)).catch((e: unknown) => {
     // The new updater binary is on disk and the run is recorded: it carries on from there, with the same arguments.
     if (e instanceof Restart || e instanceof SelfUpdated) return Bun.spawnSync([process.execPath, ...process.argv.slice(2)], { stdio: ["inherit", "inherit", "inherit"] }).exitCode;
     throw e;

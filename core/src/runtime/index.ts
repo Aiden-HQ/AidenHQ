@@ -19,6 +19,7 @@ import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
 import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptBody, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
 import { consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
+import type { SandboxOpts } from "./computers.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
 import { startModuleConvergence } from "./modules-live.ts";
 import { seedProviders, startBoard, type BoardOpts } from "./board.ts";
@@ -28,32 +29,6 @@ export { workerSourceCalls } from "./sources.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
 type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined> };
-// The coding computers: the launcher, the code host the install has, and legacy's repo scope. The box routes mount on the
-// kernel listener (`http`), and the reconciler starts with the engine.
-type SandboxOpts = {
-  launcher: { url: string; key(): string; boxUrl: string };
-  codeHost: CodeHost;
-  // The kernel's git cache lives here.
-  dataDir: string;
-  // The repos sessions may reach (the agents orgs, the product repo, the Maintainer's and Ship's listed repos, `local/*`;
-  // never the instance repo) and the agents orgs. Default deny.
-  scope: Pick<PushScope, "listed" | "agentsOrgs">;
-  // The publish rules' facts: the product and instance repos, the platform role and where security fixes open PRs.
-  // Absent, sessions run and nothing is pushed: pushes need the install's protected repos named.
-  publish?: Omit<PushScope, "listed" | "agentsOrgs">;
-  // Who owns a branch's open PRs (3b's code host and Ship); absent, any open PR refuses the push.
-  facts?: PublishFacts;
-  price: GatewayDeps["price"];
-  openrouterKey(): string | undefined;
-  image(): string;
-  skillDir?(ws: WorkspaceId, id: string): string | undefined;
-  harness?(agent: { models: unknown }): SessionHarness;
-  // Phase 5's live `computers_max`; absent, the settings view's value, else the host's memory in GB / 1.5 within 4..64.
-  computersMax?(ws: WorkspaceId): number;
-  upstream?: string;
-  backstopMs?: number;
-  prebuildEveryMs?: number;
-};
 // Check runs, for module workers through the host API (phase 3b): run a recipe, read its record, verify a receipt.
 type Checks = {
   run(b: CheckRequest): Promise<SandboxId>;
@@ -691,4 +666,4 @@ function computersMaxOf(v: unknown): number {
   if (typeof v === "number" && Number.isInteger(v) && v >= 1) return Math.min(64, v);
   return Math.max(4, Math.min(64, Math.floor(totalmem() / 1024 ** 3 / 1.5)));
 }
-export { computersOpts, type Sandbox } from "./computers.ts";
+export { computersOpts, type SandboxOpts } from "./computers.ts";

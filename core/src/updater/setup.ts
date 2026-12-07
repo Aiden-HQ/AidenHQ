@@ -197,7 +197,9 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
     async unit(bin: string, start: boolean): Promise<void> {
       writeFileSync("/etc/systemd/system/aidenhq-updater.service", UPDATER_UNIT(bin));
       await ok(["systemctl", "daemon-reload"], "reloading systemd");
-      await ok(["systemctl", "enable", ...(start ? ["--now"] : []), "aidenhq-updater.service"], "enabling the updater");
+      await ok(["systemctl", "enable", "aidenhq-updater.service"], "enabling the updater");
+      // A restart, not `enable --now`: a running service keeps the binary it started from, and an install may have just replaced it.
+      if (start) await ok(["systemctl", "restart", "aidenhq-updater.service"], "starting the updater");
     },
 
     async removeUnit(): Promise<void> {

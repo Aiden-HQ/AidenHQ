@@ -1,0 +1,197 @@
+// The Caddyfile and cloudflared config for each exposure mode (plan p7 Task 4), and the checks nothing a name or an address carries
+// passes without. A leaf both the host's render and the exposure switch use.
+import { isIPv4 } from "node:net";
+import type { Exposure } from "./compose.ts";
+
+const dashes = (ip: string) => ip.replaceAll(".", "-");
+/** The name a vendor that refuses an IP as its redirect host returns to: `0-signin.<ip-dashes>.sslip.io`. */
+export const signinHost = (ip: string) => `0-signin.${dashes(ip)}.sslip.io`;
+export const KERNEL = "kernel:3000";
+// The apps gate is its own official container: app and door hosts, the loopback 3130 and the certificate question go to it.
+export const GATE = "gate:3130";
+export const CLOUDFLARE_PORT = 8080;
+
+// A DNS name: dot-separated labels of 1 to 63 letters, digits and inner hyphens, 253 characters at most.
+const isHostname = (h: string) => h.length <= 253 && h.split(".").every((l) => /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(l));
+const HOST = { test: isHostname };
+const bad = (what: string, v: string) => new Error(`${what} ${JSON.stringify(v)} is not valid`);
+
+/** The reason an address is not a public unicast IPv4 (private, carrier-grade NAT, loopback, multicast), or null. */
+export function publicIPv4Problem(ip: string): string | null {
+  if (!isIPv4(ip)) return `${ip} is not an IPv4 address`;
+  const [a = 0, b = 0] = ip.split(".").map(Number);
+  if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) return `${ip} is a private address: the host is behind NAT`;
+  if (a === 100 && b >= 64 && b <= 127) return `${ip} is a carrier-grade NAT address`;
+  if (a === 127 || a === 0 || (a === 169 && b === 254) || a >= 224) return `${ip} is not a public unicast address`;
+  return null;
+}
+
+// Nothing a name or an address carries reaches a config file unchecked.
+export function checked(e: Exposure): Exposure {
+  if (e.mode === "public") {
+    const p = publicIPv4Problem(e.ip);
+    if (p) throw new Error(p);
+  }
+  if (e.mode === "tailscale") {
+    if (!HOST.test(e.name)) throw bad("tailnet name", e.name);
+    if (!isIPv4(e.ip)) throw bad("tailnet address", e.ip);
+  }
+  if (e.mode === "local" && e.lan && !isIPv4(e.ip)) throw bad("LAN address", e.ip);
+  if (e.mode === "cloudflare" && !HOST.test(e.domain)) throw bad("domain", e.domain);
+  return e;
+}
+
+const GLOBAL = `{
+	admin off
+	persist_config off
+	auto_https disable_redirects
+	servers {
+		protocols h1 h2
+		timeouts {
+			read_header 10s
+			read_body 60s
+			idle 2m
+		}
+		max_header_size 64KB
+	}
+}
+# What reaches the kernel carries no forwarding claim of its own: Caddy names the scheme once.
+(strip) {
+	header_up -Forwarded
+	header_up -X-Real-IP
+	header_up -X-Forwarded-Port
+	header_up -X-Forwarded-Server
+	header_up -X-Forwarded-Prefix
+	header_up -Tailscale-User-Login
+	header_up -Tailscale-User-Name
+	header_up -Tailscale-User-Profile-Pic
+	# Only the gate and the kernel share the gate secret: a visitor's copy of this header is never passed on.
+	header_up -X-Aidenhq-Gate
+}
+(upstream) {
+	reverse_proxy ${KERNEL} {
+		import strip
+		header_up X-Forwarded-Proto {scheme}
+	}
+}
+# From outside (a public name, the tailnet, the tunnel) the probe header is dropped; the loopback sites keep it, for the updater.
+(outside) {
+	reverse_proxy ${KERNEL} {
+		import strip
+		header_up -X-Aidenhq-Probe
+		header_up X-Forwarded-Proto {scheme}
+	}
+}
+# The apps gate: the same hygiene as the kernel's snippets; from outside the probe header is dropped here too.
+(gate_loop) {
+	reverse_proxy ${GATE} {
+		import strip
+		header_up X-Forwarded-Proto {scheme}
+	}
+}
+(gate_outside) {
+	reverse_proxy ${GATE} {
+		import strip
+		header_up -X-Aidenhq-Probe
+		header_up X-Forwarded-Proto {scheme}
+	}
+}
+(response) {
+	header {
+		Strict-Transport-Security "max-age=86400"
+		X-Content-Type-Options nosniff
+		-Server
+		-Via
+	}
+	header >Referrer-Policy no-referrer
+}
+`;
+
+// The loopback sites every mode keeps: 3121 is the board and the sign-in callbacks (the kernel), 3130 the apps (the gate).
+const LOOPBACK = `http://:3121 {
+	import upstream
+}
+http://:3130 {
+	import gate_loop
+}
+`;
+
+const HEAD = "# written by aidenhq-updater; edits are replaced\n";
+const off = (global: string) => global.replace("auto_https disable_redirects", "auto_https off");
+
+/** The Caddyfile for one mode. Every site forwards to the one kernel listener with the Host header kept. */
+export function renderCaddy(e: Exposure): string {
+  checked(e);
+  switch (e.mode) {
+    case "local":
+      return `${HEAD}${off(GLOBAL)}${LOOPBACK}`;
+    case "public": {
+      const tls = `	tls {
+		issuer acme {
+			profile shortlived
+			disable_http_challenge
+		}
+	}
+`;
+      const global = GLOBAL.replace("	servers {", `	default_sni ${e.ip}\n	on_demand_tls {\n		ask http://${GATE}/.aidenhq/door-ask\n	}\n	servers {`);
+      // An app's door is one label under the sslip name; its certificate is ordered at the first handshake, only if the kernel says an app lives there.
+      return `${HEAD}${global}${LOOPBACK}https://${e.ip} {
+${tls}	import outside
+	import response
+}
+https://${signinHost(e.ip)} {
+${tls}	import outside
+	import response
+	header Cache-Control no-store
+}
+https://*.${dashes(e.ip)}.sslip.io {
+	tls {
+		on_demand
+		issuer acme {
+			disable_http_challenge
+		}
+	}
+	import gate_outside
+	import response
+}
+`;
+    }
+    case "tailscale":
+      // Caddy takes a `*.ts.net` certificate from the mounted tailscaled socket by itself.
+      return `${HEAD}${GLOBAL}${LOOPBACK}https://${e.name} {
+	import outside
+	import response
+}
+`;
+    case "cloudflare":
+      // The tunnel reaches Caddy over the compose network: no inbound port, and the Host the visitor used is what the upstream sees.
+      // The board and sign-in names go to the kernel; apps, doors and every other name under the domain go to the gate.
+      return `${HEAD}${off(GLOBAL)}${LOOPBACK}http://:${CLOUDFLARE_PORT} {
+	@kernel host board.${e.domain} signin.${e.domain}
+	handle @kernel {
+		import outside
+	}
+	handle {
+		import gate_outside
+	}
+	import response
+}
+`;
+  }
+}
+
+/** cloudflared's config for a domain: every public name goes to Caddy. The tunnel id comes from the credentials the owner linked. */
+export function renderCloudflared(domain: string, tunnelId: string): string {
+  if (!HOST.test(domain)) throw bad("domain", domain);
+  if (!/^[0-9a-f-]{36}$/.test(tunnelId)) throw bad("tunnel id", tunnelId);
+  const rule = (hostname: string) => `  - hostname: ${hostname}\n    service: http://caddy:${CLOUDFLARE_PORT}\n`;
+  return [
+    `tunnel: ${tunnelId}`,
+    "credentials-file: /etc/cloudflared/credentials.json",
+    "ingress:",
+    ...["board", "signin", "apps", "door"].map((n) => rule(`${n}.${domain}`).trimEnd()),
+    rule(`"*.${domain}"`).trimEnd(),
+    "  - service: http_status:404",
+    "",
+  ].join("\n");
+}

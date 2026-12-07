@@ -140,7 +140,9 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     // Relative to what is installed (a fresh host: anything), and the installer performs a `manual` upgrade itself.
     const run = await running();
     const running_ = run?.release;
-    const pick = chooseRelease(ok.map((x) => x.manifest), run ?? { release: "core-0" });
+    // A fresh host installs the newest verified release: an upgrade prerequisite (`min_from`) is about a running release it does not have.
+    const fresh = forInstall && !run ? ok[0]?.manifest : undefined;
+    const pick = fresh ?? chooseRelease(ok.map((x) => x.manifest), run ?? { release: "core-0" });
     const manifest = pick && "manual" in pick ? pick.manual : pick;
     const stay = forInstall && !manifest ? ok.find((x) => x.manifest.release === (running_ ?? "")) : undefined;
     const found = ok.find((x) => x.manifest.release === manifest?.release) ?? stay;

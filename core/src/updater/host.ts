@@ -8,7 +8,7 @@ import { z } from "zod";
 import { mergeDaemon } from "./daemon.ts";
 import { CoreManifest } from "./decide.ts";
 import { HEADER, PROJECT, Paths, UID, provisionPlan, renderCompose, type Exposure } from "./compose.ts";
-import { renderCaddy } from "./exposure.ts";
+import { renderCaddy } from "./caddy.ts";
 import apparmor from "./profiles/aidenhq-kernel.apparmor" with { type: "text" };
 import seccomp from "./profiles/kernel.seccomp" with { type: "text" };
 import computerNetScript from "../../launcher/computer-net.sh" with { type: "text" };

@@ -3,15 +3,40 @@
 // release, none of it is wired and `code_session` refuses `not_wired`.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { codeHostFor, githubCodeHost, localCodeHost } from "../sandbox/index.ts";
+import { codeHostFor, githubCodeHost, localCodeHost, type CodeHost, type GatewayDeps, type PublishFacts, type PushScope, type SessionHarness } from "../sandbox/index.ts";
+import type { WorkspaceId } from "../kinds/index.ts";
 import { fileVault } from "../modhost/index.ts";
 import type { Models } from "../models/index.ts";
-import type { startCore } from "./index.ts";
 
 type Env = Record<string, string | undefined>;
-export type Sandbox = NonNullable<Parameters<typeof startCore>[1]["sandbox"]>;
+// The coding computers: the launcher, the code host the install has, and legacy's repo scope. The box routes mount on the
+// kernel listener (`http`), and the reconciler starts with the engine.
+export type SandboxOpts = {
+  launcher: { url: string; key(): string; boxUrl: string };
+  codeHost: CodeHost;
+  // The kernel's git cache lives here.
+  dataDir: string;
+  // The repos sessions may reach (the agents orgs, the product repo, the Maintainer's and Ship's listed repos, `local/*`;
+  // never the instance repo) and the agents orgs. Default deny.
+  scope: Pick<PushScope, "listed" | "agentsOrgs">;
+  // The publish rules' facts: the product and instance repos, the platform role and where security fixes open PRs.
+  // Absent, sessions run and nothing is pushed: pushes need the install's protected repos named.
+  publish?: Omit<PushScope, "listed" | "agentsOrgs">;
+  // Who owns a branch's open PRs (3b's code host and Ship); absent, any open PR refuses the push.
+  facts?: PublishFacts;
+  price: GatewayDeps["price"];
+  openrouterKey(): string | undefined;
+  image(): string;
+  skillDir?(ws: WorkspaceId, id: string): string | undefined;
+  harness?(agent: { models: unknown }): SessionHarness;
+  // Phase 5's live `computers_max`; absent, the settings view's value, else the host's memory in GB / 1.5 within 4..64.
+  computersMax?(ws: WorkspaceId): number;
+  upstream?: string;
+  backstopMs?: number;
+  prebuildEveryMs?: number;
+};
 
-export function computersOpts(env: Env, o: { vault: ReturnType<typeof fileVault>; models: Models; dataDir: string; agentsOrgs(): string[] }): Sandbox | undefined {
+export function computersOpts(env: Env, o: { vault: ReturnType<typeof fileVault>; models: Models; dataDir: string; agentsOrgs(): string[] }): SandboxOpts | undefined {
   const image = env.AIDENHQ_COMPUTER_IMAGE;
   const url = env.AIDENHQ_LAUNCHER_URL;
   const boxUrl = env.AIDENHQ_LAUNCHER_BOX_URL;
