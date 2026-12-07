@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { census, checkLegacy, importLegacy, transcript } from "../../src/cutover/index.ts";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { census, checkLegacy, importLegacy, stageCopy, transcript, verifyImport } from "../../src/cutover/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { importedWorld, KERNEL, type Imported } from "../cutover-world.ts";
 
@@ -35,6 +37,11 @@ describe("run history and the vault map", () => {
     const runs = await open.q("select state, why from core.attempts where id like 'import-pc-%'");
     expect(runs).toEqual([{ state: "failed", why: "boom" }]);
     expect(await open.q("select output->>'text' as text from core.model_outputs m join core.attempts a on a.work_item = m.work_item where a.id like 'import-pc-%'")).toEqual([{ text: "said this" }]);
+    // Verification names a finished Paperclip run that was not carried.
+    await open.q("delete from core.model_outputs where work_item like 'import-pc-%'");
+    await open.q("delete from core.attempts where id like 'import-pc-%'");
+    const report = await verifyImport(open.owner, open.src, { vault: open.vault });
+    expect(report.checks.find((c) => c.name === "runs")?.detail).toContain("paperclip run");
   });
 
   test("the vault map carries what the new core reads by name and lists the rest", async () => {
@@ -62,6 +69,22 @@ describe("run history and the vault map", () => {
     open.mini.insert(KERNEL, "jobs", { id: "j-nolog", module: "dispatch", agent: open.pc.eng, task: open.pc.issue, engine: "codex-openrouter", pid: 0, log: "", dir: "", at: Date.now() - 60_000, jobcaps: "[]", observing: 0, live_input: 0, state: "cancelled", final: "" });
     await importLegacy(open.w.core.store, open.owner, open.src, "tail", { now: () => new Date(), settings: createSettings(open.w.core.store, NO_MODULES), runnerLogs: open.deps.logs, only: ["runs"] });
     expect(await open.q("select state, why, outcome->>'transcript' as t from core.attempts where id = 'import-run-j-nolog'")).toEqual([{ state: "failed", why: "cancelled", t: "missing" }]);
+  });
+
+  test("a run carried before its log was staged gets its whole transcript later", async () => {
+    open = await importedWorld();
+    open.mini.insert(KERNEL, "jobs", { id: "j-late", module: "dispatch", agent: open.pc.eng, task: open.pc.issue, engine: "codex-openrouter", pid: 0, log: "/x/WOR-9-9.log", dir: "", at: Date.now() - 60_000, jobcaps: "[]", observing: 0, live_input: 0, state: "done", final: "the end" });
+    const run = () => importLegacy(open!.w.core.store, open!.owner, open!.src, "tail", { now: () => new Date(), settings: createSettings(open!.w.core.store, NO_MODULES), runnerLogs: open!.deps.logs, only: ["runs"] });
+    await run();
+    writeFileSync(join(open.deps.logs, "WOR-9-9.log"), `${JSON.stringify({ method: "item/completed", params: { item: { type: "agentMessage", id: "a", text: "first", completedAtMs: Date.now() - 50_000 } } })}\n`);
+    await run();
+    expect((await open.q("select output->>'text' as text from core.model_outputs where work_item = 'import-run-j-late' order by at, step")).map((r) => r.text)).toEqual(["first", "the end"]);
+    expect(await open.q("select outcome->>'transcript' as t from core.attempts where id = 'import-run-j-late'")).toEqual([{ t: "carried" }]);
+  });
+
+  test("a copy that lands in the checkout is refused before anything is touched", async () => {
+    open = await importedWorld();
+    await expect(stageCopy({ from: open.mini.root, to: join(open.mini.root, "data"), now: new Date() })).rejects.toThrow("overlaps");
   });
 
   test("a codex log's items become outputs; another log keeps its tail", () => {

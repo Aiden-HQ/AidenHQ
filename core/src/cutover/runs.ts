@@ -151,6 +151,8 @@ async function writeRun(tx: Tx, ws: WorkspaceId, r: Run): Promise<void> {
     if (i === HEAD - 1 && omitted) rows.push({ step: `${step(i)}:omitted`, output: { kind: "imported", type: "omitted", text: `${omitted} items left out` }, at: new Date(last).toISOString() });
   }
   if (r.ledger.length) rows.push({ step: "import:ledger", output: { kind: "imported", type: "ledger", calls: r.ledger.map(({ run_id: _r, ...c }) => c) }, at: r.ended.toISOString() });
+  // A run carried before its log was staged gets its whole transcript now, not merged with the outputs it had.
+  await tx.query("delete from core.model_outputs where workspace_id = $1 and work_item = $2", [ws, r.id]);
   await tx.query(
     `insert into core.model_outputs (workspace_id, work_item, step, output, at)
      select $1, $2, x.step, x.output, x.at from jsonb_to_recordset($3::jsonb) as x(step text, output jsonb, at timestamptz) on conflict do nothing`,
@@ -263,13 +265,20 @@ export async function importRuns(ctx: StepCtx): Promise<Counts> {
 }
 
 /** Every finished legacy job in the window has its attempt, or was listed as not carried (verification's `runs` check). */
-export async function runProblems(store: Store, ws: WorkspaceId, root: string): Promise<string[]> {
+export async function runProblems(store: Store, ws: WorkspaceId, root: string, pcSchema: string): Promise<string[]> {
   const cutoff = await runCutoff(store, ws);
   if (!cutoff) return ["runs: no final stage ran"];
   const jobs = await withSqlite(root, [KERNEL], async (dbs) => dbs.get(KERNEL)?.rows(z.object({ id: z.string(), state: z.string() }), "select id, state from jobs where at >= ?", cutoff.getTime()) ?? []);
   const have = new Set((await store.pool.query("select id from core.attempts where workspace_id = $1 and id like 'import-run-%'", [ws])).rows.map((r) => String(r.id)));
   const dropped = new Set((await store.pool.query("select ref from cutover.report where workspace_id = $1 and kind = 'run'", [ws])).rows.map((r) => String(r.ref)));
   const problems = jobs.filter((j) => JOB_STATES[j.state] !== "owed" && !have.has(`import-run-${j.id}`) && !dropped.has(j.id)).map((j) => `run ${j.id}: not imported`);
+  const pc = await store.pool.query("select 1 from information_schema.tables where table_schema = $1 and table_name = 'heartbeat_runs'", [pcSchema]);
+  if (pc.rowCount) {
+    const { rows } = await store.pool.query(`select id::text as id, status from "${pcSchema}".heartbeat_runs where created_at >= $1`, [cutoff]);
+    const carried = new Set((await store.pool.query("select id from core.attempts where workspace_id = $1 and id like 'import-pc-%'", [ws])).rows.map((r) => String(r.id)));
+    for (const r of rows.map((x) => z.object({ id: z.string(), status: z.string() }).parse(x)))
+      if (!PC_OWED.has(r.status) && !carried.has(`import-pc-${r.id}`) && !dropped.has(`paperclip:${r.id}`)) problems.push(`paperclip run ${r.id}: not imported`);
+  }
   const live = await store.pool.query("select a.id from core.attempts a join core.work_items w on w.workspace_id = a.workspace_id and w.id = a.work_item where a.workspace_id = $1 and a.id like 'import-%' and (a.state = 'running' or w.ended_at is null)", [ws]);
   problems.push(...live.rows.map((r) => `run ${String(r.id)}: imported as still running`));
   return problems;

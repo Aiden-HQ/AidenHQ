@@ -305,7 +305,7 @@ const credentials: Check = async (c) => {
 };
 
 // Every finished legacy run in the window is an attempt (or listed as not carried), and none of them is still running.
-const runs: Check = async (c) => runProblems(c.store, c.ws, c.src.root);
+const runs: Check = async (c) => runProblems(c.store, c.ws, c.src.root, c.src.pcSchema);
 
 const CHECKS: [string, Check][] = [["counts", counts], ["references", references], ["permissions", permissions], ["history", history], ["obligations", obligations], ["offsets", offsets], ["warehouse", warehouse], ["credentials", credentials], ["runs", runs]];
 

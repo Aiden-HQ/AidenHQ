@@ -1,5 +1,5 @@
 import { copyFileSync, cpSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { z } from "zod";
 import { readOnlySqlite, sqliteFiles, stateFiles, withSqlite } from "./legacy.ts";
 import { STORE_PREFIXES } from "./map.ts";
@@ -33,6 +33,10 @@ function copy(from: string, to: string) {
 type CopyOpts = { from: string; to: string; logsFrom?: string; logsTo?: string; now: Date };
 
 export async function stageCopy(o: CopyOpts): Promise<{ stores: number; files: number; logs: number }> {
+  // A copy that lands in (or holds) the checkout would replace legacy's own stores: refuse before touching anything.
+  const inside = (a: string, b: string) => a === b || a.startsWith(b + sep);
+  for (const [a, b] of [[o.to, o.from], [o.from, o.to], ...(o.logsTo && o.logsFrom ? [[o.logsTo, o.logsFrom], [o.logsTo, o.from]] : [])] as const)
+    if (inside(resolve(a), resolve(b))) throw new Error(`the copy's destination ${a} overlaps ${b}`);
   // The copy holds legacy's private stores: nothing in it is readable by anyone but its owner (the verb hands it to the kernel).
   process.umask(0o077);
   const out = { stores: 0, files: 0, logs: 0 };
