@@ -296,3 +296,16 @@ test("a PR that returns to an earlier binding posts that verdict again", async (
   await x.pr({ head: A, base_ref: "main" });
   expect(await x.github("pull_request.edited", { number: 7, changed: "base", base_ref: "main" })).toEqual([check("success", A)]);
 });
+
+test("a failure while checking a merge group stores no verdict, so the retry still posts the PR's check run", async () => {
+  const { x, A8, G, group } = await queue();
+  await group([{ number: 7, head: A }, { number: 8, head: A8 }]);
+  await x.reviews([{ id: 1, commit: A }, { id: 12, commit: A, reviewer: "lee", state: "CHANGES_REQUESTED" }]);
+  await x.db.owner.pool.query("delete from mod_github.answers where k = 'pr:8'");
+  const event = () => x.github("pull_request_review.submitted", { number: 7, state: "CHANGES_REQUESTED", head: A }, { author: "lee" });
+  await expect(event()).rejects.toThrow();
+  const before = (await rows(x, 'select 1 from "mod_approval-carry".verdicts where number = 7')).length;
+  await x.pr({ head: A8 }, 8);
+  expect(await event()).toEqual([check("failure", A), check("failure", G)]);
+  expect((await rows(x, 'select 1 from "mod_approval-carry".verdicts where number = 7')).length).toBe(before + 1);
+});
