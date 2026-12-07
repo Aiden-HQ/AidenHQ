@@ -836,8 +836,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       linkBase: async (connection, tool) => {
         const m = registry.ownerOf(connection);
         const r = await toolHost.readFor(undefined, { connection, tool, args: {} }, undefined, m ? { module: m.name, agent: OWNER_CALL } : undefined);
-        const link = r.kind === "ok" && typeof r.result === "object" && r.result !== null ? (r.result as { link?: unknown }).link : undefined;
-        return typeof link === "string" ? link : undefined;
+        const got = r.kind === "ok" ? z.object({ link: z.string() }).safeParse(r.result) : undefined;
+        return got?.success ? got.data.link : undefined;
       },
     }),
     review: (inner) => async (r) => {

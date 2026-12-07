@@ -814,7 +814,7 @@ export const ConnectionTestInput = z.object({ code: z.string().max(4096).optiona
 /** `account`: which account of a connection holding several; absent, the default one. */
 export const DisconnectInput = z.object({ account: z.string().max(200).optional() });
 // A one-time pairing code: the owner sends it from their own account (Telegram's `/start <code>`) within 15 minutes.
-export const PairCode = z.object({ code: z.string(), expires_at: z.string(), link: z.string().optional() });
+export const PairCode = z.object({ code: z.string(), expires_at: z.string(), link: z.string().optional(), command: z.string().optional() });
 export const OwnerPaired = z.object({ paired: z.boolean(), paired_at: z.string().optional() });
 /** `ended`: a device sign-in attempt that expired or was denied (`problem` says which). */
 export const ConnectionTested = z.object({ state: z.enum(["pending", "connected", "checked", "ended"]), status: z.string().optional(), account: z.string().optional(), problem: z.string().nullable().optional() });

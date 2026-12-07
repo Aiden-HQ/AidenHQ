@@ -308,6 +308,7 @@ test("the board's pairing shows whether the owner is paired, and the module answ
   const r = await x.host.pairing.mint("telegram_bot");
   if ("kind" in r) throw new Error(r.why);
   expect(r.link).toBeUndefined();
+  expect(r.command).toBe(`/start ${r.code}`);
   await message(x, { text: `/start ${r.code}` });
   expect(await x.host.pairing.status("telegram_bot")).toMatchObject({ paired: true, paired_at: expect.any(String) });
   // The link is the bot's own address with the code as /start's argument (the board appends it).

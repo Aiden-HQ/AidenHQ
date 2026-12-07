@@ -209,6 +209,8 @@ const Connection = z
     // With `attests`: a read tool that answers `{ link }`, the address the owner opens to send the pairing code from their own account
     // (Telegram's `https://t.me/<bot>?start=`); the Board shows it with the code appended, and as a QR code.
     pair_link: text.optional(),
+    // With `attests`: the message the owner sends from their own account to pair, `{code}` filled in (Telegram's `/start {code}`); shown when no link can be made.
+    pair_command: text.regex(/\{code\}/).optional(),
     health: z.strictObject({ tool: text, args: z.record(z.string(), z.unknown()).optional() }).optional(),
     // The install's code-host App as this connection's account `app` (docs/design/github-identity.md): a request whose path
     // under the base names a `target` (its one capture group, whole match) and a `routes` entry (the first whose `path`

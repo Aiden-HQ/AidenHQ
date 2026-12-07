@@ -139,11 +139,12 @@ function StepCard({ module, flow, step, n, state, onDone, onSignIn }: { module: 
   // The wait is over once one of this module's connections reads connected after a `connections` event (any event: a burst
   // keeps only its last one, and a problem or another module's change must not count as a sign-in).
   useEffect(() => {
-    if (step.kind !== "wait" || state !== "open") return;
+    // A pairing step ends when its own pairing lands: a connection event (the token just saved) must not end it.
+    if (step.kind !== "wait" || step.pairs || state !== "open") return;
     return subscribe(["connections"], () =>
       void connectionsApi.list().then((c) => c.tiles.some((t) => t.module === module && t.view.state === "connected") && onDone(), () => {}),
     );
-  }, [step.kind, state, module, onDone]);
+  }, [step.kind, step.pairs, state, module, onDone]);
   return (
     <Step n={n} title={step.title ?? words(step.id)} state={state}>
       {step.text && (state === "open" || names(step, requestedStep())) && <Steps text={step.text} />}
@@ -176,7 +177,7 @@ function StepCard({ module, flow, step, n, state, onDone, onSignIn }: { module: 
  * replaced by a button. A pairing that was there before this code only counts when it changed.
  */
 function OwnerPairing({ connection, onDone }: { connection: string; onDone: () => void }) {
-  const [pair, setPair] = useState<{ code: string; link?: string; ends: number; before?: string } | null>(null);
+  const [pair, setPair] = useState<{ code: string; link?: string; ends: number; command?: string; before?: string } | null>(null);
   const [expired, setExpired] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -187,7 +188,7 @@ function OwnerPairing({ connection, onDone }: { connection: string; onDone: () =
       const before = (await connectionsApi.ownerPaired(connection)).paired_at;
       const r = await connectionsApi.ownerPairMint(connection);
       setExpired(false);
-      setPair({ code: r.code, ...(r.link ? { link: r.link } : {}), ends: Date.parse(r.expires_at), ...(before ? { before } : {}) });
+      setPair({ code: r.code, ...(r.link ? { link: r.link } : {}), ...(r.command ? { command: r.command } : {}), ends: Date.parse(r.expires_at), ...(before ? { before } : {}) });
     } catch (e) {
       setError(message(e));
     } finally {
@@ -221,9 +222,9 @@ function OwnerPairing({ connection, onDone }: { connection: string; onDone: () =
           </div>
         </div>
       ) : (
-        <p className="setup-hint">Send this code to the bot from your own account:</p>
+        <p className="setup-hint">{pair.command ? "Send this message to the bot from your own account:" : "Send this code to the bot from your own account:"}</p>
       )}
-      <div className="setup-code">{pair.code}</div>
+      <div className="setup-code">{pair.link ? pair.code : (pair.command ?? pair.code)}</div>
       <p className="devsign-wait" role="status"><span className="devsign-pulse" aria-hidden /> Waiting for you to pair. The code works once, for 15 minutes.</p>
     </div>
   );

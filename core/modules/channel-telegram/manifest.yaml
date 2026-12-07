@@ -76,6 +76,7 @@ connections:
     attests: true
     # The link the Board's pairing step opens in Telegram: the bot's own address, with the code as its `/start` argument.
     pair_link: bot_link
+    pair_command: "/start {code}"
 # The bot's updates: `listen` long-polls getUpdates and pushes each one; the owner's messages reach the subscriber, which
 # hands them to an agent's chat (src/chat.ts). Pairing codes are redeemed in the same mapping.
 sources:

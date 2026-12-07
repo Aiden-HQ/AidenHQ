@@ -14,7 +14,7 @@ const hash = (code: string) => createHash("sha256").update(code).digest("hex");
 
 export type Pairing = {
   /** `link`: the address that opens the pairing from the owner's phone, when the connection declares `pair_link`. */
-  mint(connection: string): Promise<{ code: string; expires_at: string; link?: string } | Refusal>;
+  mint(connection: string): Promise<{ code: string; expires_at: string; link?: string; command?: string } | Refusal>;
   /** Whether the owner is paired on the connection, and when they last were. */
   status(connection: string): Promise<{ paired: boolean; paired_at?: string } | Refusal>;
 };
@@ -33,9 +33,9 @@ export function pairing(d: { store: Store; ws: WorkspaceId; registry: Registry; 
         [d.ws, hash(code), connection, expires],
       );
       // A link that can't be made (the bot's token is not saved yet) leaves the code alone: the owner can still send it by hand.
-      const tool = d.registry.ownerOf(connection)?.manifest.connections?.[connection]?.pair_link;
-      const base = tool ? await d.linkBase?.(connection, tool).catch(() => undefined) : undefined;
-      return { code, expires_at: expires.toISOString(), ...(base ? { link: `${base}${code}` } : {}) };
+      const decl = d.registry.ownerOf(connection)?.manifest.connections?.[connection];
+      const base = decl?.pair_link ? await d.linkBase?.(connection, decl.pair_link).catch(() => undefined) : undefined;
+      return { code, expires_at: expires.toISOString(), ...(base ? { link: `${base}${code}` } : {}), ...(decl?.pair_command ? { command: decl.pair_command.replaceAll("{code}", code) } : {}) };
     },
     async status(connection) {
       if (!d.registry.ownerOf(connection)) return refuse("unknown_connection", `no loaded module serves ${connection}`);

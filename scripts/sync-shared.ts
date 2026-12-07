@@ -22,7 +22,7 @@
 //   modules/engine-opencode/{plugins.json,package.json,bun.lock,bunfig.toml}  opencode's curated, locked plugin set, in the computer image
 //   modules/github/checks/{tests,history}.sh  a change's tests, in codehost-local's `change` check job
 //   node scripts/sync-shared.ts
-import { copyFileSync, existsSync, mkdirSync, readdirSync, type Dirent } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -80,7 +80,7 @@ function sharedCopies(root = repo) {
   "services/shared/review-files.ts": ["modules/ai-reviewer/service/src/review-files.ts", "modules/github/service/src/review-files.ts"],
   // The app CI template (the workflow and the supply-chain checks every app repo starts from) in the new core: the module carries its own copy, so it stands once the legacy tree is gone.
   ...Object.fromEntries(
-    (readdirSync(join(root, "modules/ci/template"), { recursive: true, withFileTypes: true }) as Dirent[])
+    (existsSync(join(root, "modules/ci/template")) ? readdirSync(join(root, "modules/ci/template"), { recursive: true, withFileTypes: true }) : [])
       .filter((d) => d.isFile())
       .map((d) => relative(root, join(d.parentPath, d.name)))
       .map((f) => [f, [`core/${f}`]]),

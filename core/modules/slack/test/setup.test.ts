@@ -21,7 +21,7 @@ test("the Slack app steps ask for the board's sign-in address as the callback, a
   if (!parsed.ok) throw new Error(parsed.errors.join("; "));
   const steps = (parsed.manifest.setup_flows ?? []).flatMap((f) => f.steps.filter((s) => s.kind === "action"));
   expect(steps.map((s) => s.args?.board_url)).toEqual(["{signin_url}", "{signin_url}"]);
-  expect(setupArgs(steps[0]?.args, new URL("https://95.216.21.102"))).toEqual({ part: "basic", board_url: "https://0-signin.95-216-21-102.sslip.io" });
+  expect(setupArgs(steps[0]?.args, new URL("https://203.0.113.5"))).toEqual({ part: "basic", board_url: "https://0-signin.203-0-113-5.sslip.io" });
   expect(setupArgs(steps[0]?.args, new URL("https://board.example.com"))).toEqual({ part: "basic", board_url: "https://board.example.com" });
   expect(setupArgs(steps[0]?.args, undefined)).toEqual({ part: "basic" });
 });
