@@ -50,7 +50,7 @@ afterEach(async () => {
 
 // The warehouse container's own database is the scratch one: POSTGRES_DB is what legacy-host's psql reads.
 const intoScratch: Exec = (argv, o) => exec(argv[0] === "docker" && argv[1] === "exec" ? ["docker", "exec", "-e", `POSTGRES_DB=${db}`, ...argv.slice(2)] : argv, o);
-const rec = (): LegacyRecord => ({ units: [], containers: [{ id: container, name: "app-warehouse-postgres-1", project: "app-warehouse", service: "postgres", running: true }] });
+const rec = (): LegacyRecord => ({ units: [], containers: [{ id: container, name: "app-warehouse-postgres-1", project: "app-warehouse", service: "postgres", running: true, restart: "unless-stopped" }] });
 
 test("quiesce makes the warehouse read-only and ends other sessions; reset undoes it from a fresh session", async () => {
   const host = legacyHost({ root: "/nonexistent", exec: intoScratch, sleep: async () => undefined });

@@ -1,7 +1,7 @@
 // The legacy install as the cutover sees it (plan p8 Task 9): its units, its containers, the freeze, the drain, Paperclip's dump,
 // the warehouse's quiesce, and the rollback that starts it again. Nothing here deletes legacy state before `good`, and every
 // method is idempotent, so a resumed or repeated step converges. Every method throws on failure; the state machine decides.
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { type LegacyContainer, type LegacyUnit, isLegacyUnit } from "./decide-cutover.ts";
@@ -17,8 +17,8 @@ export interface LegacyHost {
   /** The checkout, its vault and its warehouse container, which the importer reads read-only. */
   readonly root: string;
   vaultDir(): Promise<string>;
-  /** Where legacy keeps its data (`AIDENHQ_DATA_DIR` in its `.env`, else `<checkout>/data`). */
-  dataDir(): Promise<string>;
+  /** Where legacy keeps its data when that is not `<checkout>/data` (`AIDENHQ_DATA_DIR` in its `.env`), resolved; else null. */
+  dataElsewhere(): Promise<string | null>;
   /** The warehouse database's default is already read-only (a fresh session there is read-only). */
   warehouseReadOnly(): Promise<boolean>;
   /** Every legacy unit found in either scope (names only, for the unknown-unit check). */
@@ -37,12 +37,18 @@ export interface LegacyHost {
   /** Ids of the jobs the legacy kernel holds admitted or running. */
   runningJobs(): Promise<string[]>;
   /** Stops every legacy container that acts on what it reads, keeping the push transports, Paperclip, the warehouse and the agents' computers. */
-  stopWriters(rec: LegacyRecord): Promise<void>;
-  /** `pg_dump -Fc` of Paperclip's database (started if a reboot stopped it) with `image`'s pg_dump, to `file`. */
+  stopWriters(): Promise<void>;
+  /** Paperclip's database read-only and its other sessions ended (its UI and API take no write the dump would miss), with
+   * `image`'s psql; Paperclip is started first if a reboot stopped it. */
+  quiescePaperclip(rec: LegacyRecord, image: string): Promise<void>;
+  /** Undoes that quiesce; a no-op without Paperclip. */
+  resetPaperclip(rec: LegacyRecord, image: string): Promise<void>;
+  /** `pg_dump -Fc` of the quiesced Paperclip database with `image`'s pg_dump, to `file`. */
   dumpPaperclip(rec: LegacyRecord, image: string, file: string): Promise<void>;
   stopPaperclip(rec: LegacyRecord): Promise<void>;
-  /** Stops every legacy unit and container except the warehouse's Postgres (nothing is disabled), and returns once the legacy
-   * kernel's process itself has exited (its unit's main process only signals it to drain). */
+  /** Stops and disables every legacy unit and stops every legacy container (restart policy off, so a reboot does not bring them
+   * back) except the warehouse's Postgres, and returns once the legacy kernel's process itself has exited (its unit's main
+   * process only signals it to drain). Rollback re-enables exactly what `checked` recorded. */
   stopAllButWarehouse(rec: LegacyRecord): Promise<void>;
   /** With the legacy kernel stopped: ends every job still admitted or running whose process is still that job's run (its process
    * group, as the kernel does); returns their ids. */
@@ -56,7 +62,8 @@ export interface LegacyHost {
   disable(rec: LegacyRecord): Promise<void>;
   /** `good`: the unit files and the containers go; `data/` stays as the read-only archive. */
   delete(rec: LegacyRecord): Promise<void>;
-  /** Rollback: the units enabled and started and the containers started exactly as `checked` found them. */
+  /** Rollback: the units enabled and started, and the containers given back their restart policy and started, exactly as
+   * `checked` found them. */
   restore(rec: LegacyRecord): Promise<void>;
 }
 
@@ -66,9 +73,6 @@ const INGRESS = new Set(["slack-live", "telegram-live", "channel-telegram-telegr
 const isWarehouse = (c: LegacyContainer) => c.project === "app-warehouse" && c.service === "postgres";
 const isPaperclip = (c: LegacyContainer) => c.project === "aidenhq" && c.service === "paperclip";
 const isComputer = (c: LegacyContainer) => c.project === "";
-// The public firewall filters inbound traffic to the host and to published ports: it stays up until `good`, after the new
-// core's route is up, so no step leaves the host unfiltered while either install serves.
-const isFirewall = (unit: string) => unit.startsWith("aidenhq-public-fw");
 
 /** The warehouse quiesce and its reset, as SQL on the warehouse's own database (named by the session, never quoted by hand). */
 export const QUIESCE_SQL = "DO $$BEGIN EXECUTE format('ALTER DATABASE %I SET default_transaction_read_only = on', current_database()); END$$";
@@ -80,6 +84,7 @@ export const WRITABLE_SESSION = "-c default_transaction_read_only=off";
 
 const DRAIN_KILL_GRACE_MS = 10_000;
 const KERNEL_EXIT_MS = 10 * 60_000;
+const PC_PG = ["-h", "127.0.0.1", "-p", "54329", "-U", "paperclip", "-d", "paperclip"];
 
 type LegacyHostOpts = { root: string; exec?: Exec; sleep?(ms: number): Promise<void> };
 
@@ -96,7 +101,9 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
   const dataDir = () => {
     const env = existsSync(join(root, ".env")) ? readFileSync(join(root, ".env"), "utf8") : "";
     const set = [...env.matchAll(/^\s*AIDENHQ_DATA_DIR=["']?([^"'\n]*)["']?\s*$/gm)].pop()?.[1]?.trim() || "data";
-    return isAbsolute(set) ? set : join(root, set);
+    const path = isAbsolute(set) ? set : join(root, set);
+    // A symlinked data dir is where the data really is (its size and its place).
+    return existsSync(path) ? realpathSync(path) : path;
   };
   const data = dataDir();
   // The checkout's owner runs the legacy user units, the kernel and its stores.
@@ -138,16 +145,13 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
     for (const line of r.out.split("\n").filter(Boolean)) {
       const [id = "", cname = "", state = "", project = "", service = "", files = ""] = line.split("\t");
       const ours = files.split(",").some((f) => f.startsWith(`${root}/`)) || (!project && cname.startsWith("aidenhq-computer-"));
-      if (ours) out.push({ id, name: cname, project, service, running: state === "running" });
+      if (ours) out.push({ id, name: cname, project, service, running: state === "running", restart: "" });
     }
-    return out;
+    if (!out.length) return out;
+    const policies = await ok(["docker", "inspect", "--format", "{{.Id}}\t{{.HostConfig.RestartPolicy.Name}}", ...out.map((c) => c.id)], "reading restart policies");
+    const policy = new Map(policies.out.split("\n").filter(Boolean).map((l) => l.split("\t") as [string, string]));
+    return out.map((c) => ({ ...c, restart: policy.get(c.id) ?? "" }));
   }
-  // The snapshot (for what rollback restores) and whatever legacy made since (a computer a job started, a recreated service).
-  const current = async (rec: LegacyRecord) => {
-    const live = await containers();
-    const ids = new Set(live.map((c) => c.id));
-    return [...live, ...rec.containers.filter((c) => !ids.has(c.id))];
-  };
 
   const warehouse = (rec: LegacyRecord) => {
     const w = rec.containers.find(isWarehouse);
@@ -167,6 +171,20 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
     }
   };
 
+  // Paperclip's embedded Postgres listens inside its container (ops/compact-stores.sh): reached from `image` on its network.
+  const pcRun = (pc: LegacyContainer, image: string, options = "") => ["docker", "run", "--rm", "--network", `container:${pc.id}`, "-e", "PGPASSWORD=paperclip", ...(options ? ["-e", `PGOPTIONS=${options}`] : []), image];
+  const inPaperclip = (pc: LegacyContainer, image: string, sql: string, what: string, options = "") => ok([...pcRun(pc, image, options), "psql", "-v", "ON_ERROR_STOP=1", ...PC_PG, "-tAc", sql], what);
+  const paperclipUp = async (rec: LegacyRecord, image: string) => {
+    const pc = rec.containers.find(isPaperclip);
+    if (!pc) throw new Error("legacy has no Paperclip container");
+    await ok(["docker", "start", pc.id], "starting Paperclip");
+    for (let i = 0; (await run([...pcRun(pc, image), "pg_isready", ...PC_PG])).code !== 0; i++) {
+      if (i >= 60) throw new Error("Paperclip's database did not answer within 2 minutes");
+      await sleep(2_000);
+    }
+    return pc;
+  };
+
   const stop = async (ids: string[]) => {
     if (ids.length) await ok(["docker", "stop", ...ids], "stopping legacy containers");
   };
@@ -180,7 +198,10 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       const set = [...env.matchAll(/^\s*AIDENHQ_SECRETS_DIR=["']?([^"'\n]+)["']?\s*$/gm)].pop()?.[1];
       return set ?? join("/home", await userName(), ".config", "aidenhq");
     },
-    dataDir: async () => data,
+    dataElsewhere: async () => {
+      const home = join(root, "data");
+      return data === (existsSync(home) ? realpathSync(home) : home) ? null : data;
+    },
     // Read only: a stopped warehouse is reported (the query fails), never started.
     async warehouseReadOnly() {
       const rec = { units: [], containers: await containers() };
@@ -222,23 +243,29 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
     freeze: (on) => freezeCli(on ? "on" : "off"),
     status: () => freezeCli("status"),
     runningJobs: async () => (await jobs()).map((j) => j.id),
-    async stopWriters(rec) {
-      await stop((await current(rec)).filter((c) => c.running && !INGRESS.has(c.service) && !isWarehouse(c) && !isPaperclip(c) && !isComputer(c)).map((c) => c.id));
+    async stopWriters() {
+      await stop((await containers()).filter((c) => c.running && !INGRESS.has(c.service) && !isWarehouse(c) && !isPaperclip(c) && !isComputer(c)).map((c) => c.id));
     },
-    async dumpPaperclip(rec, image, file) {
-      const pc = rec.containers.find(isPaperclip);
-      if (!pc) throw new Error("legacy has no Paperclip container");
-      await ok(["docker", "start", pc.id], "starting Paperclip for its dump");
-      const pg = ["-h", "127.0.0.1", "-p", "54329", "-U", "paperclip", "-d", "paperclip"];
-      const base = ["docker", "run", "--rm", "--network", `container:${pc.id}`, "-e", "PGPASSWORD=paperclip", image];
-      for (let i = 0; (await run([...base, "pg_isready", ...pg])).code !== 0; i++) {
-        if (i >= 60) throw new Error("Paperclip's database did not answer within 2 minutes");
+    async quiescePaperclip(rec, image) {
+      const pc = await paperclipUp(rec, image);
+      await inPaperclip(pc, image, QUIESCE_SQL, "making Paperclip's database read-only", WRITABLE_SESSION);
+      for (let i = 0; ; i++) {
+        await inPaperclip(pc, image, TERMINATE_SQL, "ending Paperclip's other sessions");
+        if (Number((await inPaperclip(pc, image, OPEN_SQL, "reading Paperclip's open sessions")).out.trim()) === 0) return;
+        if (i >= 30) throw new Error("Paperclip's database still has open sessions after a minute");
         await sleep(2_000);
       }
+    },
+    async resetPaperclip(rec, image) {
+      if (!rec.containers.some(isPaperclip)) return;
+      await inPaperclip(await paperclipUp(rec, image), image, RESET_SQL, "resetting Paperclip's read-only default", WRITABLE_SESSION);
+    },
+    async dumpPaperclip(rec, image, file) {
+      const pc = await paperclipUp(rec, image);
       mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
       const partial = `${file}.partial`;
       rmSync(partial, { force: true });
-      await ok([...base, "pg_dump", ...pg, "-Fc", "--no-owner", "--no-privileges"], "dumping Paperclip", { stdoutFile: partial });
+      await ok([...pcRun(pc, image), "pg_dump", ...PC_PG, "-Fc", "--no-owner", "--no-privileges"], "dumping Paperclip", { stdoutFile: partial });
       if (statSync(partial).size === 0) throw new Error("pg_dump of Paperclip wrote nothing");
       renameSync(partial, file);
     },
@@ -247,10 +274,12 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
     },
     async stopAllButWarehouse(rec) {
       for (const scope of scopes) {
-        const names = unitsBy(rec, scope, (u) => !isFirewall(u.name));
-        if (names.length) await ok([...(await ctl(scope)), "stop", ...names], `stopping legacy ${scope} units`);
+        const names = unitsBy(rec, scope);
+        if (names.length) await ok([...(await ctl(scope)), "disable", "--now", ...names], `stopping legacy ${scope} units`);
       }
-      await stop((await current(rec)).filter((c) => c.running && !isWarehouse(c)).map((c) => c.id));
+      const ids = (await containers()).filter((c) => !isWarehouse(c)).map((c) => c.id);
+      if (ids.length) await ok(["docker", "update", "--restart=no", ...ids], "turning legacy restart policies off");
+      await stop(ids);
       // The unit stops when its wrapper exits; the kernel itself drains its writes first. The tail reads its stores after that.
       for (let waited = 0; await kernelRunning(); waited += 2_000) {
         if (waited >= KERNEL_EXIT_MS) throw new Error("the legacy kernel is still draining after 10 minutes");
@@ -287,14 +316,12 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
     },
     async disable(rec) {
       for (const scope of scopes) {
-        const names = unitsBy(rec, scope, (u) => !isFirewall(u.name));
+        const names = unitsBy(rec, scope);
         if (names.length) await ok([...(await ctl(scope)), "disable", "--now", ...names], `disabling legacy ${scope} units`);
       }
       // A legacy apply queued behind the lock this process holds would run once it exits: end it now.
       await ok([...(await ctl("user")), "stop", "aidenhq-apply-*"], "ending queued legacy applies");
-      const ids = (await current(rec)).map((c) => c.id);
-      const present = new Set((await containers()).map((c) => c.id));
-      const still = ids.filter((id) => present.has(id));
+      const still = (await containers()).map((c) => c.id);
       if (still.length) {
         await ok(["docker", "update", "--restart=no", ...still], "removing legacy restart policies");
         await stop(still);
@@ -311,13 +338,12 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
         for (const n of new Set(names.map((n) => n.replace(/@[^.]+\./, "@.")))) rmSync(join(dir, n), { force: true });
         await ok([...c, "daemon-reload"], `reloading ${scope} units`);
       }
-      const gone = (await current(rec)).map((c) => c.id);
-      const present = new Set((await containers()).map((c) => c.id));
-      const ids = gone.filter((id) => present.has(id));
+      const ids = (await containers()).map((c) => c.id);
       if (ids.length) await ok(["docker", "rm", "-f", ...ids], "removing legacy containers");
     },
     async restore(rec) {
       const present = new Set((await containers()).map((c) => c.id));
+      for (const c of rec.containers.filter((c) => present.has(c.id) && c.restart)) await ok(["docker", "update", `--restart=${c.restart}`, c.id], `restoring ${c.name}'s restart policy`);
       const start = rec.containers.filter((c) => c.running && present.has(c.id)).map((c) => c.id);
       if (start.length) await ok(["docker", "start", ...start], "starting legacy containers");
       for (const scope of scopes) {

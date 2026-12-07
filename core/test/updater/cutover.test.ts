@@ -11,7 +11,7 @@ const DIR = "/var/lib/aidenhq/updater";
 const SECRET = "legacy-auth-secret\n";
 
 type Unit = LegacyUnit & { present: boolean };
-type Box = LegacyContainer & { restart: boolean; present: boolean };
+type Box = LegacyContainer & { present: boolean };
 type World = {
   log: string[];
   fail: Partial<Record<string, string>>;
@@ -22,7 +22,7 @@ type World = {
   clock: number;
   legacy: {
     units: Unit[]; extraUnits: string[]; containers: Box[]; frozen: boolean; locked: boolean;
-    warehouseRO: boolean; warehouseOthers: number; claimed: number; vault: Map<string, string>; jobs: { id: string; running: boolean }[]; killed: string[];
+    warehouseRO: boolean; warehouseOthers: number; claimed: number; paperclipRO: boolean; vault: Map<string, string>; jobs: { id: string; running: boolean }[]; killed: string[];
   };
   core: { installed: boolean; running: Set<string>; vault: Map<string, string>; live: boolean; routed: number; opened: Set<string>; adopted: string | null; started: number; layouts: number; discards: number };
   /** What the warehouse looked like when `import --stage tail` was called. */
@@ -31,7 +31,7 @@ type World = {
 };
 
 const unit = (name: string, scope: "user" | "system", enabled = true, active = true): Unit => ({ name, scope, enabled, active, present: true });
-const box = (id: string, project: string, service: string, running = true): Box => ({ id, name: `${project}-${service}-1`, project, service, running, restart: true, present: true });
+const box = (id: string, project: string, service: string, running = true): Box => ({ id, name: `${project}-${service}-1`, project, service, running, restart: "unless-stopped", present: true });
 
 function world(): World {
   let die = () => undefined as void;
@@ -42,7 +42,7 @@ function world(): World {
       units: [unit("aidenhq-kernel.service", "user"), unit("aidenhq-computers.service", "user"), unit("prune-docker.timer", "user"), unit("aidenhq-backup.timer", "user", false, false), unit("aidenhq-ci-runner@1.service", "user"), unit("aidenhq-computer-net.service", "system")],
       extraUnits: [],
       containers: [box("c-board", "aidenhq", "board"), box("c-pc", "aidenhq", "paperclip"), box("c-slack", "aidenhq", "slack-live"), box("c-intake", "aidenhq", "intake-intake"), box("c-gate", "aidenhq", "gate"), box("c-wh", "app-warehouse", "postgres"), box("c-old", "aidenhq", "notion-sync", false)],
-      frozen: false, locked: false, warehouseRO: false, warehouseOthers: 3, claimed: 0, vault: new Map([["slack_bot_token", "xoxb"]]), jobs: [], killed: [],
+      frozen: false, locked: false, warehouseRO: false, warehouseOthers: 3, claimed: 0, paperclipRO: false, vault: new Map([["slack_bot_token", "xoxb"]]), jobs: [], killed: [],
     },
     core: { installed: false, running: new Set(), vault: new Map(), live: false, routed: 0, opened: new Set(), adopted: null, started: 0, layouts: 0, discards: 0 },
     tailSaw: null, verifySaw: null,
@@ -68,12 +68,12 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
   const rec = (r: { units: LegacyUnit[]; containers: LegacyContainer[] }) => r;
   const L = w.legacy;
   const byId = (id: string) => L.containers.find((c) => c.id === id);
-  const live = () => L.containers.filter((c) => c.present).map(({ restart: _r, present: _p, ...c }) => c);
+  const live = () => L.containers.filter((c) => c.present).map(({ present: _p, ...c }) => c);
   const status = () => ({ frozen: L.frozen, running_jobs: L.jobs.filter((j) => j.running).length, running_checks: 0, claimed_records: L.claimed, event_head: 9 });
   const legacy: LegacyHost = {
     root: ROOT,
     vaultDir: async () => "/home/owner/.config/aidenhq",
-    dataDir: async () => `${ROOT}/data`,
+    dataElsewhere: async () => null,
     warehouseReadOnly: () => call("legacy.warehouseReadOnly", () => L.warehouseRO),
     unitNames: () => call("legacy.unitNames", () => [...L.units.filter((u) => u.present).map((u) => u.name), ...L.extraUnits, ...KEPT_UNITS]),
     units: () => call("legacy.units", () => L.units.filter((u) => u.present).map(({ present: _p, ...u }) => u)),
@@ -84,14 +84,16 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
     freeze: (on) => call(`legacy.freeze ${on ? "on" : "off"}`, () => ((L.frozen = on), status())),
     status: () => call("legacy.status", status),
     runningJobs: () => call("legacy.runningJobs", () => L.jobs.filter((j) => j.running).map((j) => j.id)),
-    stopWriters: (r) => call("legacy.stopWriters", () => {
-      for (const c of rec(r).containers) if (!["slack-live", "paperclip"].includes(c.service) && c.project !== "app-warehouse") byId(c.id)!.running = false;
+    stopWriters: () => call("legacy.stopWriters", () => {
+      for (const c of L.containers) if (!["slack-live", "paperclip"].includes(c.service) && c.project !== "app-warehouse") c.running = false;
     }),
+    quiescePaperclip: () => call("legacy.quiescePaperclip", () => void (L.paperclipRO = true)),
+    resetPaperclip: () => call("legacy.resetPaperclip", () => void (L.paperclipRO = false)),
     dumpPaperclip: (r) => call("legacy.dumpPaperclip", () => void (byId(rec(r).containers.find((c) => c.service === "paperclip")!.id)!.running = true)),
     stopPaperclip: () => call("legacy.stopPaperclip", () => void (byId("c-pc")!.running = false)),
     stopAllButWarehouse: () => call("legacy.stopAllButWarehouse", () => {
-      for (const u of L.units) u.active = false;
-      for (const c of L.containers) if (c.id !== "c-wh") c.running = false;
+      for (const u of L.units) (u.active = false), (u.enabled = false);
+      for (const c of L.containers) if (c.id !== "c-wh") (c.running = false), (c.restart = "no");
     }),
     killJobs: () => call("legacy.killJobs", () => {
       // Only after the legacy kernel stopped: a live kernel would settle a killed run as failed.
@@ -108,7 +110,7 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
     resetWarehouse: () => call("legacy.resetWarehouse", () => void (L.warehouseRO = false)),
     disable: (r) => call("legacy.disable", () => {
       for (const u of L.units) if (rec(r).units.some((x) => x.name === u.name)) (u.enabled = false), (u.active = false);
-      for (const c of L.containers) if (rec(r).containers.some((x) => x.id === c.id)) (c.restart = false), (c.running = false);
+      for (const c of L.containers) if (rec(r).containers.some((x) => x.id === c.id)) (c.restart = "no"), (c.running = false);
     }),
     delete: (r) => call("legacy.delete", () => {
       for (const u of L.units) if (rec(r).units.some((x) => x.name === u.name)) u.present = false;
@@ -120,7 +122,10 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
         if (x.enabled) u.enabled = true;
         if (x.active) u.active = true;
       }
-      for (const x of rec(r).containers) if (x.running) byId(x.id)!.running = true;
+      for (const x of rec(r).containers) {
+        byId(x.id)!.restart = x.restart;
+        if (x.running) byId(x.id)!.running = true;
+      }
     }),
   };
   const C = w.core;
@@ -186,7 +191,7 @@ function setup(w = world()) {
 }
 const opts = { release: TARGET, manifestSha256: h("9"), owner: "owner@example.com" };
 // The calls `checked` and the dry run make that only read.
-const READS = /^(legacy\.(containers|unitNames|sizes|status|warehouseReadOnly)|core\.(disk|installed))$/;
+const READS = /^(legacy\.(containers|unitNames|sizes|status|warehouseReadOnly)|core\.(disk|installed|vaultRead cutover_layout))$/;
 const PHASES_BEFORE = ["installed", "precopied", "frozen", "imported", "ingress_stopped", "verified"] as const;
 // The call each phase makes that a test fails to force a rollback from that phase.
 const FAIL_IN: Record<(typeof PHASES_BEFORE)[number], string> = {
@@ -201,9 +206,10 @@ const FAIL_IN: Record<(typeof PHASES_BEFORE)[number], string> = {
 function expectLegacyAsBefore(w: World) {
   const L = w.legacy;
   expect(L.units.filter((u) => u.present).map((u) => [u.name, u.enabled, u.active])).toEqual(world().legacy.units.map((u) => [u.name, u.enabled, u.active]));
-  expect(L.containers.map((c) => [c.id, c.running, c.restart, c.present])).toEqual(world().legacy.containers.map((c) => [c.id, c.running, true, true]));
+  expect(L.containers.map((c) => [c.id, c.running, c.restart, c.present])).toEqual(world().legacy.containers.map((c) => [c.id, c.running, "unless-stopped", true]));
   expect(L.frozen).toBe(false);
   expect(L.warehouseRO).toBe(false);
+  expect(L.paperclipRO).toBe(false);
   expect([...L.vault]).toEqual([["slack_bot_token", "xoxb"]]);
 }
 // A call log entry may carry a trailing argument (the vault path): match on its start.
@@ -221,6 +227,7 @@ describe("cutover", () => {
     expect(legacy.units.every((u) => !u.present)).toBe(true);
     expect(legacy.containers.every((c) => !c.present)).toBe(true);
     expect(await t.alerts()).toEqual(["good"]);
+    expect(callIndex(t.w.log, "legacy.quiescePaperclip")).toBeLessThan(callIndex(t.w.log, "legacy.dumpPaperclip"));
     // The importer runs its own check, then each stage once, with the owner passed through.
     expect(t.w.log.filter((l) => l.startsWith("kernel "))).toEqual([
       "kernel import --check --owner owner@example.com",
@@ -255,7 +262,7 @@ describe("cutover", () => {
       expect(t.w.core.live).toBe(false);
       expect(t.w.log).not.toContain("legacy.disable");
       expect(t.w.log).not.toContain("legacy.delete");
-      expect(t.w.log.slice(-4)).toEqual(["core.stop", "legacy.resetWarehouse", "legacy.freeze off", "legacy.restore"]);
+      expect(t.w.log.slice(-5)).toEqual(["core.stop", "legacy.resetWarehouse", "legacy.resetPaperclip", "legacy.freeze off", "legacy.restore"]);
       expect(await t.alerts()).toEqual(["rolled_back"]);
     });
   }
@@ -424,9 +431,11 @@ describe("cutover", () => {
     t.w.hangAfter = "kernel verify";
     void cutover(t.deps(), ROOT, opts);
     await t.w.died;
-    // The reboot: enabled legacy units and containers with a restart policy are back.
+    // The reboot: enabled legacy units and containers with a restart policy come back; `ingress_stopped` left only the warehouse so.
     for (const u of t.w.legacy.units) u.active = u.enabled;
-    for (const c of t.w.legacy.containers) c.running = c.restart && c.id !== "c-old";
+    for (const c of t.w.legacy.containers) c.running = c.restart !== "no" && c.id !== "c-old";
+    expect(t.w.legacy.units.some((u) => u.active)).toBe(false);
+    expect(t.w.legacy.containers.filter((c) => c.running).map((c) => c.id)).toEqual(["c-wh"]);
     const before = t.w.log.length;
     const s = await cutover(t.deps(), ROOT, opts);
     expect(s.phase).toBe("good");
@@ -445,6 +454,19 @@ describe("cutover", () => {
     const s = await cutover(t.deps(), ROOT, opts);
     expect(s).toMatchObject({ phase: "good", settled: true });
     expect(t.w.core.discards).toBe(1);
+  });
+
+  test("a core this cutover did not lay out is never discarded", async () => {
+    const t = setup();
+    t.w.fail["core.prepared"] = "gate closed";
+    await cutover(t.deps(), ROOT, opts);
+    delete t.w.fail["core.prepared"];
+    // After the rollback someone replaced the leftover with an install of their own.
+    t.w.core.vault.set("cutover_layout", "someone else");
+    const s = await cutover(t.deps(), ROOT, opts);
+    expect(s.phase).toBe("failed");
+    expect(s.why).toContain("a new-core install already runs");
+    expect(t.w.core.discards).toBe(0);
   });
 
   test("--dry-run reads the host and changes nothing", async () => {
@@ -471,7 +493,7 @@ describe("cutover", () => {
 
 describe("cutoverResume", () => {
   const base = (phase: CutoverState["phase"], o: Partial<CutoverState> = {}): CutoverState => ({
-    phase, legacyRoot: ROOT, owner: null, to: TARGET, manifestSha256: h("9"), attempt: "a", legacy: { units: [], containers: [] }, interrupted: [], coreLeft: true, settled: false, last: null, why: null, at: "", ...o,
+    phase, legacyRoot: ROOT, owner: null, to: TARGET, manifestSha256: h("9"), attempt: "a", legacy: { units: [], containers: [] }, interrupted: [], coreLeft: "a", settled: false, last: null, why: null, at: "", ...o,
   });
   test("before reopen it continues, or rolls back on --rollback", () => {
     expect(cutoverResume(base("precopied"), { rollback: false })).toEqual({ run: base("precopied") });
@@ -488,8 +510,8 @@ describe("cutoverResume", () => {
     for (const p of ["reopening", "good", "failed_forward"] as const) expect(cutoverResume(base(p), { rollback: true })).toHaveProperty("refused");
   });
   test("nothing rolls back before checked passed", () => {
-    expect(cutoverResume(base("failed", { legacy: null, coreLeft: false }), { rollback: true })).toHaveProperty("done");
-    expect(cutoverResume(base("checked", { legacy: null, coreLeft: false }), { rollback: true })).toMatchObject({ run: { phase: "failed" } });
+    expect(cutoverResume(base("failed", { legacy: null, coreLeft: null }), { rollback: true })).toHaveProperty("done");
+    expect(cutoverResume(base("checked", { legacy: null, coreLeft: null }), { rollback: true })).toMatchObject({ run: { phase: "failed" } });
   });
   test("a failed rollback runs again on --rollback", () => {
     expect(cutoverResume(base("failed_hard"), { rollback: true })).toMatchObject({ run: { phase: "rolled_back" } });
@@ -513,20 +535,26 @@ describe("legacy host commands", () => {
       calls.push(argv);
       if (argv[0] === "id") return { code: 0, out: "owner\n", err: "" };
       if (argv[0] === "pgrep") return { code: 1, out: "", err: "" };
+      if (argv[0] === "docker" && argv[1] === "inspect") return { code: 0, out: "c-wh\tunless-stopped\n", err: "" };
       if (argv[0] === "docker" && argv[1] === "ps") return { code: 0, out: `c-wh\tapp-warehouse-postgres-1\trunning\tapp-warehouse\tpostgres\t${tmpdir()}/data/apps/warehouse.json\n`, err: "" };
       return { code: 0, out: "", err: "" };
     };
     return { calls, host: legacyHost({ root: tmpdir(), exec, sleep: async () => undefined }) };
   }
-  const rec = { units: [unit("aidenhq-kernel.service", "user"), unit("aidenhq-public-fw.service", "system"), unit("aidenhq-public-fw.path", "system"), unit("aidenhq-thp.service", "system")], containers: [] };
+  const rec = { units: [unit("aidenhq-kernel.service", "user"), unit("aidenhq-thp.service", "system")], containers: [] };
 
-  test("the public firewall keeps filtering through the stop and the reopen", async () => {
+  test("the public firewall is kept: never recorded, so never stopped, disabled or deleted", () => {
+    for (const n of ["aidenhq-public-fw.service", "aidenhq-public-fw.path", "aidenhq-public-fw-reload.service"]) {
+      expect(KEPT_UNITS).toContain(n);
+      expect(LEGACY_UNITS).not.toContain(n);
+    }
+  });
+
+  test("the stop survives a reboot: units disabled and restart policies off, the warehouse untouched", async () => {
     const r = recorded();
     await r.host.stopAllButWarehouse(rec);
-    await r.host.disable(rec);
-    const touched = r.calls.filter((c) => c[0] === "systemctl" && (c.includes("stop") || c.includes("disable"))).flat();
-    expect(touched).toContain("aidenhq-thp.service");
-    expect(touched.some((a) => a.startsWith("aidenhq-public-fw"))).toBe(false);
+    expect(r.calls.some((c) => c[0] === "systemctl" && c.includes("disable") && c.includes("aidenhq-thp.service"))).toBe(true);
+    expect(r.calls.some((c) => c[1] === "update" && c.includes("--restart=no") && c.includes("c-wh"))).toBe(false);
   });
 
   test("a dry run's read of the warehouse never starts it", async () => {

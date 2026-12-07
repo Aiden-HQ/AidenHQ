@@ -13,7 +13,7 @@ export type CutoverPhase = z.infer<typeof CutoverPhase>;
 export const LegacyUnit = z.object({ name: z.string(), scope: z.enum(["user", "system"]), enabled: z.boolean(), active: z.boolean() });
 export type LegacyUnit = z.infer<typeof LegacyUnit>;
 /** A legacy container by id: names are not stable (the new core's `gate` takes legacy's `aidenhq-gate-1` at reopen). */
-export const LegacyContainer = z.object({ id: z.string(), name: z.string(), project: z.string(), service: z.string(), running: z.boolean() });
+export const LegacyContainer = z.object({ id: z.string(), name: z.string(), project: z.string(), service: z.string(), running: z.boolean(), restart: z.string() });
 export type LegacyContainer = z.infer<typeof LegacyContainer>;
 
 export const CutoverState = z.object({
@@ -28,9 +28,9 @@ export const CutoverState = z.object({
   legacy: z.object({ units: z.array(LegacyUnit), containers: z.array(LegacyContainer) }).nullable(),
   /** Legacy jobs still running when the drain's bound passed: killed once the legacy kernel is stopped, imported as interrupted. */
   interrupted: z.array(z.string()),
-  /** A cutover attempt laid out the new core on this host and nothing has removed it since: the next attempt drops it first.
-   * Carried from attempt to attempt, so only a core this verb made is ever discarded. */
-  coreLeft: z.boolean(),
+  /** The attempt that laid out the new core on this host (also written into that core's vault as `cutover_layout`): only a
+   * core carrying this id is ever discarded. Carried from attempt to attempt. */
+  coreLeft: z.string().nullable(),
   /** `good` and `rolled_back` are steps of their own: settled once they ran to the end. */
   settled: z.boolean(),
   /** The phase whose failure settled or started the rollback. */
@@ -75,8 +75,8 @@ export function cutoverStep(s: CutoverState, r: CutoverResult): CutoverState {
     if (s.phase === "checked") return { ...s, phase: "failed", why: why(r), last: "checked" };
     return { ...s, phase: "rolled_back", settled: false, why: why(r), last: s.phase };
   }
-  // From `installed` on (written before its step runs) the host may hold a core this verb made.
-  const coreLeft = s.coreLeft || s.phase === "checked";
+  // Once `installed` has laid the core out and marked it, it is this attempt's.
+  const coreLeft = s.phase === "installed" ? s.attempt : s.coreLeft;
   return { ...s, phase: FORWARD[s.phase], coreLeft, ...(r.legacy ? { legacy: r.legacy } : {}), ...(r.interrupted ? { interrupted: r.interrupted } : {}) };
 }
 
@@ -139,9 +139,6 @@ export const LEGACY_UNITS: readonly string[] = [
   "prune-docker.timer",
   "aidenhq-host-setup.path",
   "aidenhq-host-setup.service",
-  "aidenhq-public-fw.path",
-  "aidenhq-public-fw.service",
-  "aidenhq-public-fw-reload.service",
   "aidenhq-transcripts.path",
   "aidenhq-transcripts.service",
   "aidenhq-ci-runner@.service",
@@ -149,10 +146,18 @@ export const LEGACY_UNITS: readonly string[] = [
 ];
 
 /**
- * Units the cutover never touches: the vault and the updater (kept by phase 7) and the distro's graduation VM
- * (`/usr/local/bin/aidenhq-graduation`, a release-testing host's own unit, not part of the legacy install).
+ * Units the cutover never touches: the vault and the updater (kept by phase 7); the public firewall, which filters every host
+ * port and stays until an equivalent replaces it; and the distro's graduation VM (`/usr/local/bin/aidenhq-graduation`, a
+ * release-testing host's own unit, not part of the legacy install).
  */
-export const KEPT_UNITS: readonly string[] = ["aidenhq-vault.service", "aidenhq-updater.service", "aidenhq-graduation-vm.service"];
+export const KEPT_UNITS: readonly string[] = [
+  "aidenhq-vault.service",
+  "aidenhq-updater.service",
+  "aidenhq-public-fw.path",
+  "aidenhq-public-fw.service",
+  "aidenhq-public-fw-reload.service",
+  "aidenhq-graduation-vm.service",
+];
 
 /** The table's name for a found unit: a template's instance (`aidenhq-ci-runner@3.service`) is its template. */
 const template = (name: string) => name.replace(/@[^.]+\./, "@.");
@@ -173,7 +178,7 @@ type CheckedFacts = {
   disk: { free: number; total: number };
   /** Bytes the import copies: the warehouse, Paperclip's database and legacy `data/`. */
   sizes: { warehouse: number; paperclip: number; data: number };
-  /** A new-core install already holds this host and no earlier attempt of this cutover made it. */
+  /** New-core data on this host that no attempt of this cutover made. */
   coreInstalled: boolean;
   /** Legacy keeps its data outside the checkout (`AIDENHQ_DATA_DIR`): the importer reads `<checkout>/data`. */
   dataElsewhere: string | null;
