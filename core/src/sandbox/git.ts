@@ -478,7 +478,8 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
     async blob(repo, sha, path, max) {
       if (!SHA.test(sha) || path.startsWith("-") || path.includes("\0")) throw new Error(`${path.slice(0, 80)} is not a plain path`);
       if (!(await has(repo, sha))) throw new Error(`${repo} has no commit ${sha.slice(0, 12)} in the cache: fetch it first`);
-      const entry = (await ok(repo, ["ls-tree", "--full-tree", sha, "--", path])).split("\n").find((l) => l.endsWith(`\t${path}`));
+      // NUL-separated and literal: a path git would quote, or one with glob characters, is matched as written.
+      const entry = (await ok(repo, ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", sha, "--", path])).split("\0").find((l) => l.endsWith(`\t${path}`));
       if (!entry) return "absent";
       const [mode = "", type = "", oid = ""] = entry.split("\t")[0]?.split(" ") ?? [];
       if (type !== "blob" || !(mode === "100644" || mode === "100755")) throw new Error(`${path} is not a regular file at ${sha.slice(0, 12)}`);

@@ -11,7 +11,8 @@ import { HostRefused } from "../modhost/index.ts";
 
 type ComposeBuild = { context: string; dockerfile?: string; target?: string; args: Record<string, string> };
 export const ComposeRun = z.strictObject({
-  env: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/), z.string()),
+  // The platform's own AIDENHQ_* values are never the file's (AIDENHQ_ANONYMOUS would open the app to unsigned callers).
+  env: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/).refine((k) => !k.startsWith("AIDENHQ_"), "an AIDENHQ_ variable is the platform's"), z.string()),
   read_only: z.literal(true).optional(),
   tmpfs: z.array(z.string().regex(/^\/[A-Za-z0-9._/-]{0,200}(:[a-z0-9=,]{1,100})?$/)).max(8).optional(),
   // Absent: the image's own; an empty list clears it.
@@ -79,12 +80,15 @@ function argv(v: unknown, what: string): string[] {
   return out;
 }
 
-// A map or a KEY=VALUE list. A key with no value takes the host's, which is unset here: left out.
-const pairs = (v: unknown, what: string): Record<string, string> => {
-  const out: Record<string, string> = {};
+// A map or a KEY=VALUE list. A key with no value takes the host's, which is unset here: null (it unsets an env_file's value).
+const pairs = (v: unknown, what: string): Record<string, string | null> => {
+  const out: Record<string, string | null> = {};
   const put = (k: string, x: unknown) => {
     if (!ENV_NAME.test(k)) refuse(`${what} ${k.slice(0, 40)} is not a variable name`);
-    if (x === null || x === undefined) return;
+    if (x === null || x === undefined) {
+      out[k] = null;
+      return;
+    }
     if (typeof x !== "string" && typeof x !== "number" && typeof x !== "boolean") refuse(`${what} ${k} is not a plain value`);
     out[k] = String(x);
   };
@@ -122,17 +126,16 @@ function envFile(text: string, what: string): Record<string, string> {
 
 /** A path relative to `from` inside the repository: never absolute, never out of it. Returns it relative to the repo root. */
 function inRepo(from: string, p: string, what: string): string {
-  if (posix.isAbsolute(p) || /[\0\n\r\\]/.test(p) || p.startsWith("~") || p.includes("$")) refuse(`${what} ${p.slice(0, 80)} must be a plain relative path`);
+  if (posix.isAbsolute(p) || /[\0\n\r\\]/.test(p) || p.startsWith("~") || p.includes("$") || p.split("/").includes("..")) refuse(`${what} ${p.slice(0, 80)} must be a plain relative path`);
   const n = posix.normalize(posix.join(from, p)).replace(/\/$/, "") || ".";
-  if (n === ".." || n.startsWith("../")) refuse(`${what} ${p.slice(0, 80)} is outside the repository`);
   return n;
 }
 
 /**
  * The app's one service, from its compose file at `dir` (relative to the repository root). `read` gives an env file's text at
- * the same commit. More than one service is a multi-service app, not run here yet.
+ * the same commit (undefined: no such file). More than one service is a multi-service app, not run here yet.
  */
-export async function parseCompose(text: string, dir: string, read: (path: string) => Promise<string>): Promise<Compose> {
+export async function parseCompose(text: string, dir: string, read: (path: string) => Promise<string | undefined>): Promise<Compose> {
   const raw = z.record(z.string(), z.unknown()).catch({}).parse(parse(text, { merge: true }) ?? {});
   for (const k of ["include", "secrets", "configs"]) if (raw[k] !== undefined) refuse(`top-level \`${k}\` is not supported: use one compose file and the app's secrets`);
   const services = z.record(z.string(), z.record(z.string(), z.unknown())).catch({}).parse(raw.services ?? {});
@@ -144,11 +147,13 @@ export async function parseCompose(text: string, dir: string, read: (path: strin
   for (const k of Object.keys(declared)) if (!PORTED.has(k) && !PLATFORM.has(k)) refuse(`${name}: \`${k}\` is not supported`);
   // env_file paths are taken as written (legacy refused interpolated ones), every other value interpolated.
   const files = declared.env_file === undefined ? [] : (Array.isArray(declared.env_file) ? declared.env_file : [declared.env_file]).map((f) => {
-    const e = z.union([z.string(), z.object({ path: z.string() }).loose()]).safeParse(f);
-    return e.success ? (typeof e.data === "string" ? e.data : e.data.path) : refuse("env_file is not a path");
+    const e = z.union([z.string(), z.object({ path: z.string(), required: z.boolean().optional() }).loose()]).safeParse(f);
+    return e.success ? (typeof e.data === "string" ? { path: e.data, required: true } : { path: e.data.path, required: e.data.required !== false }) : refuse("env_file is not a path");
   });
   const svc = z.record(z.string(), z.unknown()).parse(interpolated(declared));
 
+  // A service that only names an image runs no build of this folder; deploy a digest-pinned image instead.
+  if (svc.build === undefined && svc.image !== undefined) refuse(`${name} names an image and no build: deploy the image digest-pinned (app_deploy image), or give the service a build`);
   let build: ComposeBuild | undefined;
   if (typeof svc.build === "string") build = { context: inRepo(dir, svc.build, "build context"), args: {} };
   else if (svc.build !== undefined) {
@@ -162,14 +167,25 @@ export async function parseCompose(text: string, dir: string, read: (path: strin
     if (dockerfile !== undefined && (dockerfile === "" || dockerfile.startsWith(".."))) refuse("the dockerfile must be inside the build context");
     const target = b.target === undefined ? undefined : String(b.target);
     if (target !== undefined && !TARGET.test(target)) refuse(`build target ${target.slice(0, 40)} is not a plain stage name`);
-    build = { context, ...(dockerfile && dockerfile !== "Dockerfile" ? { dockerfile } : {}), ...(target ? { target } : {}), args: pairs(b.args, "build arg") };
+    build = { context, ...(dockerfile && dockerfile !== "Dockerfile" ? { dockerfile } : {}), ...(target ? { target } : {}), args: Object.fromEntries(Object.entries(pairs(b.args, "build arg")).filter((e): e is [string, string] => e[1] !== null)) };
   }
 
   const env: Record<string, string> = {};
-  for (const f of files) Object.assign(env, envFile(await read(inRepo(dir, f, "env_file")), `env_file ${f}`));
-  Object.assign(env, pairs(svc.environment, "environment"));
+  for (const f of files) {
+    const text = await read(inRepo(dir, f.path, "env_file"));
+    if (text === undefined && f.required) refuse(`env_file ${f.path} is not in the repository`);
+    if (text !== undefined) Object.assign(env, envFile(text, `env_file ${f.path}`));
+  }
+  for (const [k, v] of Object.entries(pairs(svc.environment, "environment"))) {
+    if (v === null) delete env[k];
+    else env[k] = v;
+  }
+  for (const k of Object.keys(env)) if (k.startsWith("AIDENHQ_")) delete env[k];
   const run: ComposeRun = { env };
-  if (svc.read_only === true) run.read_only = true;
+  // Compose reads an interpolated "true" as true.
+  const ro = svc.read_only;
+  if (ro === true || ro === "true") run.read_only = true;
+  else if (ro !== undefined && ro !== false && ro !== "false") refuse("read_only is not true or false");
   if (svc.tmpfs !== undefined) {
     run.tmpfs = (Array.isArray(svc.tmpfs) ? svc.tmpfs : [svc.tmpfs]).map((t) => {
       const [path = "", opts] = String(t).split(":");
@@ -179,6 +195,8 @@ export async function parseCompose(text: string, dir: string, read: (path: strin
   }
   // `null` leaves the image's own, as compose reads it; an empty one clears it.
   if (svc.command !== undefined && svc.command !== null) run.command = argv(svc.command, "command");
+  // docker run can't clear an image's CMD: an empty command fails here rather than run the image's own.
+  if (run.command?.length === 0) refuse("an empty command is not supported: name the command to run");
   if (svc.entrypoint !== undefined && svc.entrypoint !== null) run.entrypoint = argv(svc.entrypoint, "entrypoint");
   if (svc.user !== undefined) run.user = String(svc.user);
   if (svc.working_dir !== undefined) run.working_dir = String(svc.working_dir);

@@ -63,9 +63,13 @@ const status = async (ctx: HostApi, name: string) => statusOf(await ctx.host("ap
 const rowOf = (r: Record<string, unknown>): Deploy => ({ gen: num(r.gen), image: String(r.image), sha: strOrNull(r.sha), kind: String(r.kind), state: String(r.state), detail: strOrNull(r.detail), at: String(r.at), run: r.run ?? null });
 const COLS = "gen, image, sha, kind, state, detail, at::text as at, run";
 
-async function history(ctx: HostApi, name: string): Promise<Deploy[]> {
+// What app_status and app_list show: never a generation's compose settings (its environment is the app's own configuration).
+async function history(ctx: HostApi, name: string): Promise<Omit<Deploy, "run">[]> {
   const { rows } = await ctx.db.query(`select ${COLS} from deploys where app = $1 order by gen desc limit 10`, [name]);
-  return rows.map(rowOf);
+  return rows.map((r) => {
+    const { run: _run, ...d } = rowOf(r);
+    return d;
+  });
 }
 // The newest healthy generation below `before`, and (given `not`) with another image.
 async function healthy(ctx: HostApi, name: string, before?: number, not?: string): Promise<Deploy | undefined> {

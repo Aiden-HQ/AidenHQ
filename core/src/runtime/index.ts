@@ -364,7 +364,7 @@ export async function startCore(
       const orgs = [...(sb?.scope.agentsOrgs() ?? []), ...[view.get(host.registry.ws, "github_orgs")].flat().filter((o): o is string => typeof o === "string")].map((o) => o.toLowerCase());
       return ownerOf(repo) === "local" || orgs.includes(ownerOf(repo));
     };
-    const images = deps.apps.images ?? (sb && git ? appImages({ ws: host.registry.ws, git, builds: launcherBuilds({ url: sb.launcher.url, key: sb.launcher.key }), buildable }) : undefined);
+    const images = deps.apps.images ?? (sb && git ? appImages({ ws: host.registry.ws, git, builds: launcherBuilds({ url: sb.launcher.url, key: sb.launcher.key }), buildable, never: (repo) => repo.toLowerCase() === sb.publish?.instanceRepo()?.toLowerCase() }) : undefined);
     const ws = host.registry.ws;
     // `writes` is set once the engine starts; a deploy filed before then is refused and filed again on the next tick.
     const moduleWrite: AppsHost["moduleWrite"] = async (w) => (writes ? writes.moduleWrite(ws, { ...w, authority: "external" }) : Promise.reject(new Error("the kernel's writes are not up yet")));

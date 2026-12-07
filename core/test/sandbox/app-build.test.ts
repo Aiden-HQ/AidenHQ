@@ -202,7 +202,7 @@ test("a build reaches no Docker socket, launcher state or entitlement, and a fai
   expect(String(refusedStart)).toContain("carries the label aidenhq.sandbox");
   await port.start(`${RUN}-composed`, 1, spec(labelled("com.docker.compose.project=aidenhq", `aidenhq-app/${RUN}-composed:t`))).catch(() => undefined);
   const project = sh("docker", ["ps", "-a", "--filter", `name=${RUN}-composed`, "--format", '{{.Names}}|{{.Label "com.docker.compose.project"}}']).trim();
-  expect(project).toBe(`aidenhq-sbx-${RUN}-composed-g1|`);
+  expect(project).toBe(`aidenhq-sbx-app-${RUN}-composed-g1|`);
 
   // The Dockerfile buildx reads itself must be the commit's own file, never a link (to the launcher's key, say).
   mkdirSync(join(work, "linked"), { recursive: true });
@@ -233,7 +233,7 @@ test("an app's compose file builds its stage with its args and runs its one serv
     "      args:",
     '        VERSION: "${VERSION:-1.2}"',
     "    restart: unless-stopped",
-    "    env_file: [app.env]",
+    "    env_file: [app.env, { path: missing.env, required: false }]",
     "    environment:",
     '      PORT: "8080"',
     "      FROM_FILE: env-wins",
@@ -241,9 +241,11 @@ test("an app's compose file builds its stage with its args and runs its one serv
     "      UNSET: ${NOPE:-}",
     "      ALT: ${NOPE:+alt}",
     "      SKIPPED:",
+    "      EXPORTED:",
+    "      AIDENHQ_ANONYMOUS: tailnet",
     "      DATABASE_URL_FILE: /run/secrets/DATABASE_URL",
     '    ports: ["127.0.0.1:9999:8080"]',
-    "    read_only: true",
+    '    read_only: "${READ_ONLY:-true}"',
     "    tmpfs: [/tmp]",
     `    command: bun "/app/server.ts" --flag='a b'`,
     '    user: "1000:1000"',
@@ -256,11 +258,11 @@ test("an app's compose file builds its stage with its args and runs its one serv
   const img = await built({ ...app, name: `${RUN}-web`, path: "composed" });
 
   // Legacy's own reading (`docker compose config --env-file /dev/null`, nothing in the environment) is the oracle; its JSON
-  // keeps `$$` escaped and lists a value-less key as null (the container gets neither).
+  // keeps `$$` escaped and lists a value-less key as null (the container gets neither). The platform's AIDENHQ_* are its own.
   const oracle = JSON.parse(execFileSync("docker", ["compose", "-f", join(work, "composed/compose.yaml"), "--env-file", "/dev/null", "config", "--format", "json"], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" } })) as { services: { web: Record<string, unknown> } };
   const web = oracle.services.web as { environment: Record<string, string | null>; command: string[]; user: string; working_dir: string; read_only: boolean; tmpfs: string[]; ports: { target: number }[] };
   expect(img.run).toEqual({
-    env: Object.fromEntries(Object.entries(web.environment).filter(([, v]) => v !== null).map(([k, v]) => [k, String(v).replaceAll("$$", "$")])),
+    env: Object.fromEntries(Object.entries(web.environment).filter(([k, v]) => v !== null && !k.startsWith("AIDENHQ_")).map(([k, v]) => [k, String(v).replaceAll("$$", "$")])),
     command: web.command, user: web.user, working_dir: web.working_dir, read_only: web.read_only ? true : undefined, tmpfs: web.tmpfs, port: web.ports[0]?.target,
   });
   // The stage the file names, with its build arg.

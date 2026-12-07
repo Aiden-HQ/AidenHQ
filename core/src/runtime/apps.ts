@@ -123,7 +123,10 @@ export function healthOf(d: Decl, run?: ComposeRun | null): { port: number; heal
     const u = new URL(d.health.url);
     // The launcher probes over plain http inside the app's own network.
     if (u.protocol !== "http:") throw new HostRefused(`health.url must be an http:// address inside the container (got ${u.protocol}//)`);
-    return { port: Number(u.port || 80), health: `${u.pathname}${u.search}` };
+    const port = Number(u.port || 80);
+    // One port is probed and routed: a compose service serving on another than its health listener is refused, never misrouted.
+    if (run?.port !== undefined && run.port !== port) throw new HostRefused(`health.url listens on ${port} but the compose service serves on ${run.port}: an app is probed and served on one port`);
+    return { port, health: `${u.pathname}${u.search}` };
   }
   // `port:` is the host side; the container listens on its compose file's published target when it names one (legacy).
   const port = run?.port ?? d.port;

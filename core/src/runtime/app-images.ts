@@ -72,11 +72,13 @@ const buildId = (ws: WorkspaceId, app: AppSource & { repo: string }, context: st
   `ab-${createHash("sha256").update([ws, app.name, app.repo, context, sha, JSON.stringify(opts)].join("\n")).digest("hex").slice(0, 40)}`;
 const COMPOSE_MAX = 256 * 1024;
 
-export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherBuilds; buildable(repo: string): boolean; now?: () => number }): AppImages {
+export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherBuilds; buildable(repo: string): boolean; never?(repo: string): boolean; now?: () => number }): AppImages {
   const now = d.now ?? Date.now;
   const sourceOf = (app: AppSource) => {
     const repo = app.repo;
     if (!repo) throw new HostRefused(`app ${app.name} names no repository to build from: deploy a digest-pinned image`);
+    // The instance repo changes only through apply, and no app builds from it (legacy `reach`).
+    if (d.never?.(repo)) throw new HostRefused(`app ${app.name} may not build from ${repo}: it is the instance repository`);
     // Outside the install's orgs only an untrusted app builds, read anonymously (never with the install's credential).
     const anonymous = !d.buildable(repo);
     if (anonymous && !app.untrusted) throw new HostRefused(`app ${app.name}'s repository ${repo} is outside the orgs this install builds trusted apps from (the agents orgs, the synced github_orgs and local/*): add its org to github_orgs, or declare the app isolation: untrusted`);
@@ -113,16 +115,16 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
   async function planOf(app: AppSource & { repo: string; path: string }, full: string) {
     const named = app.compose ?? "compose.yaml";
     const file = app.path === "." ? named : `${app.path}/${named}`;
+    // A file at the commit, undefined when there is none; a link, a folder or one too big is refused.
     const read = async (p: string) => {
       const b = await d.git.blob(app.repo, full, p, COMPOSE_MAX).catch((e: unknown) => {
         throw new HostRefused(`app ${app.name}'s ${p} at ${full.slice(0, 12)}: ${e instanceof Error ? e.message : String(e)}`);
       });
-      if (b === "absent") throw new HostRefused(`app ${app.name}'s ${p} is not in ${app.repo} at ${full.slice(0, 12)}`);
-      return b.toString("utf8");
+      return b === "absent" ? undefined : b.toString("utf8");
     };
-    const text = app.compose === undefined ? await d.git.blob(app.repo, full, file, COMPOSE_MAX).then((b) => (b === "absent" ? undefined : b.toString("utf8")), (e: unknown) => {
-      throw new HostRefused(`app ${app.name}'s ${file} at ${full.slice(0, 12)}: ${e instanceof Error ? e.message : String(e)}`);
-    }) : await read(file);
+    // No compose file at the default name: the folder's Dockerfile, with no settings. One the app names must be there.
+    const text = await read(file);
+    if (text === undefined && app.compose !== undefined) throw new HostRefused(`app ${app.name}'s ${file} is not in ${app.repo} at ${full.slice(0, 12)}`);
     const c = text === undefined ? { run: { env: {} } } : await parseCompose(text, app.path, read);
     const context = c.build?.context ?? app.path;
     const opts: AppBuildOptions = { ...(c.build?.dockerfile ? { dockerfile: c.build.dockerfile } : {}), ...(c.build?.target ? { target: c.build.target } : {}), args: c.build?.args ?? {} };
