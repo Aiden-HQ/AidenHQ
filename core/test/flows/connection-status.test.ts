@@ -28,7 +28,7 @@ import { declsOf } from "../../src/runtime/index.ts";
 import { refuse, type UserId } from "../../src/kinds/index.ts";
 import { reportStatus, type Signin } from "../../src/modhost/index.ts";
 import { createChatGPT, createClaude, createModels, createOpenRouter, type Provider } from "../../src/models/index.ts";
-import { Subject } from "../../src/settings/index.ts";
+import { NO_MODULES, Subject } from "../../src/settings/index.ts";
 import { world } from "../fixture.ts";
 import type { ClaudeRun } from "../../launcher/protocol.ts";
 import { fakeBox, success } from "../fake-claude-box.ts";
@@ -56,10 +56,16 @@ const glean: ConnectionDecl = {
 const jira: ConnectionDecl = { name: "jira", module: "jira", title: "Jira", kind: "connection", signin: { id: "jira", label: "Jira", callbackPath: "/jira/callback", mode: "redirect", route: { via: "loopback", origin: "http://localhost:3121", why: "an ssh tunnel" } } };
 
 async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w: Awaited<ReturnType<typeof world>>) => ProviderSignin; setup?: SetupPort } = {}) {
-  const w = await world();
+  const shared: { set: { module: string; secret: string; value: string }[]; unset: { module: string; secret: string }[] }[] = [];
+  const w = await world({
+    settings: {
+      ...NO_MODULES,
+      organisations: () => orgs,
+      shareSecrets: async (set, unset) => (set.some((c) => c.value === "refused") ? { kind: "refused", code: "invalid", why: "jira_client_id is not a client id" } : (shared.push({ set, unset }), { ok: true })),
+    },
+  });
   const status: StatusPort = connectionStatusPort(w.core.store, w.core.settings);
   const saved: { module: string; secret: string; value: string }[] = [];
-  const shared: { set: { module: string; secret: string; value: string }[]; unset: { module: string; secret: string }[] }[] = [];
   const signin = fakeSignin();
   const names = new Set(decls.map((d) => d.module).concat("models"));
   await w.db.owner.tx(async (tx) => {
@@ -77,9 +83,7 @@ async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w
       { id: "chatgpt", label: "ChatGPT", terms: "Runs under your own plan's terms." },
       { id: "claude", label: "Claude", terms: "Runs under your own plan's terms." },
     ],
-    secrets: { save: async (_ws, module, secret, value) => (value === "refused" ? { kind: "refused", code: "invalid", why: `${secret} is not a client id` } : (saved.push({ module, secret, value }), { ok: true })),
-      share: async (_ws, set, unset) => (set.some((c) => c.value === "refused") ? { kind: "refused", code: "invalid", why: "jira_client_id is not a client id" } : (shared.push({ set, unset }), { ok: true })),
-    },
+    secrets: { save: async (_ws, module, secret, value) => (value === "refused" ? { kind: "refused", code: "invalid", why: `${secret} is not a client id` } : (saved.push({ module, secret, value }), { ok: true })) },
     setup: o.setup ?? { flows: (_ws, module) => (module === "glean" ? [{ id: "app", label: "App", steps: [{ id: "id", kind: "paste", secret: "client_id" }] }] : undefined), run: async () => ({ ok: true, value: { done: true } }) },
     ...(o.provider ? { provider: o.provider(w) } : {}),
   });

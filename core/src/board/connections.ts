@@ -39,8 +39,8 @@ export type ConnectionDecl = {
   signin?: SigninDecl;
   setup?: { flow: string; done: boolean };
 };
-/** An organisation that runs shared sign-in apps (a marketplace's `organisations`): each client is a module secret's public value. */
-export type Organisation = { id: string; name: string; domains: string[]; clients: { module: string; secret: string; value: string }[] };
+import type { Organisation } from "../settings/kinds.ts";
+export type { Organisation };
 /** Phase 3a's registry as the Connections door reads it: each connection's declaration, and the organisations' shared apps. */
 export type ConnectionsPort = { decls(ws: WorkspaceId): ConnectionDecl[]; organisations?(ws: WorkspaceId): Organisation[] };
 /** Setup flows through 3a's `Workers.invoke(setup:<flow>.<step>)`. */
@@ -53,8 +53,6 @@ export type SetupPort = {
 /** An empty `value` clears the secret. */
 export type SecretSavePort = {
   save(ws: WorkspaceId, module: string, secret: string, value: string): Promise<{ ok: true } | Refusal>;
-  /** An organisation's shared values over the owner's own, all or nothing; `unset` brings the owner's own back. */
-  share(ws: WorkspaceId, set: { module: string; secret: string; value: string }[], unset: { module: string; secret: string }[]): Promise<{ ok: true } | Refusal>;
 };
 export type ProviderSignin = {
   connect(ws: WorkspaceId, id: "chatgpt" | "claude"): Promise<z.infer<typeof ConnectStarted> | Refusal>;
@@ -534,10 +532,8 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     },
   });
 
-  // Choosing an organisation makes its shared apps the sign-in clients, written all or nothing over the owner's own
-  // values (kept aside), and the previous organisation's values it doesn't replace give way to the owner's own again;
-  // the choice is recorded once the write landed. `null` returns to the owner's own apps. Only the catalogue's values
-  // reach the vault, never anything from the request but the id.
+  // Choosing an organisation is a save of the `organisation` setting: the settings service swaps the sign-in clients'
+  // secrets (the one switch every change runs). `null` returns to the owner's own apps.
   const organisation = route({
     method: "POST",
     path: "/api/connections/organisation",
@@ -551,15 +547,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const org = id === null ? undefined : orgs.find((o) => o.id === id);
       if (id !== null && !org) return refuse("not_found", `no organisation ${id}`);
       const [cur] = await d.settings.read(ctx.ws, [ORGANISATION]);
-      const prev = orgs.find((o) => o.id === cur?.value && o.id !== id);
-      const replaced = (c: Organisation["clients"][number]) => (org?.clients ?? []).some((n) => n.module === c.module && n.secret === c.secret);
       const set = org?.clients ?? [];
-      const unset = (prev?.clients ?? []).filter((c) => !replaced(c)).map((c) => ({ module: c.module, secret: c.secret }));
-      if (set.length || unset.length) {
-        if (!d.secrets) return notWired("secret storage");
-        const r = await d.secrets.share(ctx.ws, set, unset);
-        if ("kind" in r) return r;
-      }
       const saved = await d.settings.ownerSave(ctx.ws, ctx.user, [{ subject: ORGANISATION, value: id ?? "", base: cur?.rev ?? 0 }], "board");
       if ("kind" in saved) return saved;
       return { ok: true, results: set.map((c) => ({ module: c.module, secret: c.secret, ok: true })) };

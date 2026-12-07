@@ -1,5 +1,5 @@
 import type { AgentId } from "../src/kinds/index.ts";
-import { type ModuleFacts, type SettingsPorts, type UpdaterClient } from "../src/settings/index.ts";
+import { type ModuleFacts, type Organisation, type SettingsPorts, type UpdaterClient } from "../src/settings/index.ts";
 import type { Executor, ReviewHook, SendGate } from "../src/writes/index.ts";
 import { world } from "./fixture.ts";
 
@@ -24,7 +24,7 @@ export const moduleFacts = (name: string, o: Partial<ModuleFacts> = {}): ModuleF
  * `core.modules`), ceilings are per agent, and the module's own check is a
  * function the test sets. The runtime installed the core tools at start.
  */
-export async function settingsWorld(o: { modules?: ModuleFacts[]; review?: ReviewHook; executor?: Executor; updater?: UpdaterClient; attempts?: number; gate?: SendGate } = {}) {
+export async function settingsWorld(o: { modules?: ModuleFacts[]; review?: ReviewHook; executor?: Executor; updater?: UpdaterClient; attempts?: number; gate?: SendGate; ports?: Partial<SettingsPorts> } = {}) {
   const facts: ModuleFacts[] = [...(o.modules ?? [])];
   const ceilings = new Map<string, Set<string>>();
   const validateCalls: { module: string; input: unknown }[] = [];
@@ -36,6 +36,7 @@ export async function settingsWorld(o: { modules?: ModuleFacts[]; review?: Revie
       return c ? tools.filter((t) => c.has(t)) : tools;
     },
     validate: async (ws, module, input) => (validateCalls.push({ module, input }), validator(ws, module, input)),
+    ...o.ports,
   };
   const w = await world({ settings: ports, ...(o.review ? { review: o.review } : {}), ...(o.executor ? { executor: o.executor } : {}), ...(o.updater ? { updater: o.updater } : {}), ...(o.attempts ? { attempts: o.attempts } : {}), ...(o.gate ? { gate: o.gate } : {}) });
   const s = w.core.settings;
@@ -67,3 +68,34 @@ export async function settingsWorld(o: { modules?: ModuleFacts[]; review?: Revie
   };
 }
 export type SettingsWorld = Awaited<ReturnType<typeof settingsWorld>>;
+
+export const ORGS: Organisation[] = [
+  { id: "acme", name: "Acme", domains: [], clients: [{ module: "glean", secret: "glean_client_id", value: "acme-glean" }, { module: "jira", secret: "jira_client_id", value: "acme-jira" }] },
+  { id: "beta", name: "Beta", domains: [], clients: [{ module: "glean", secret: "glean_client_id", value: "beta-glean" }] },
+];
+export const OWN = { glean_client_id: "own-glean", jira_client_id: "own-jira" };
+
+// A vault that behaves as `shareSecrets` does: `set` keeps the owner's value aside once, `unset` puts it back.
+export function fakeVault() {
+  const values: Record<string, string> = { ...OWN };
+  const aside = new Map<string, string>();
+  return {
+    values,
+    share: async (set: { secret: string; value: string }[], unset: { secret: string }[]) => {
+      for (const c of set) {
+        if (!aside.has(c.secret)) aside.set(c.secret, values[c.secret] ?? "");
+        values[c.secret] = c.value;
+      }
+      for (const c of unset) {
+        const a = aside.get(c.secret);
+        if (a === undefined) continue;
+        values[c.secret] = a;
+        aside.delete(c.secret);
+      }
+      return { ok: true as const };
+    },
+  };
+}
+
+
+export const orgPorts = (vault: ReturnType<typeof fakeVault>) => ({ organisations: () => ORGS, shareSecrets: (set: { secret: string; value: string }[], unset: { secret: string }[]) => vault.share(set, unset) });
