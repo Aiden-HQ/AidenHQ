@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import type { AttemptRef } from "../kinds/index.ts";
+import type { AttemptRef, SandboxId } from "../kinds/index.ts";
 import { BOX_BODY_MAX, Hint, LAUNCHER_HEADER, SessionSpec } from "../../launcher/protocol.ts";
 import type { Identity } from "../identity/index.ts";
 import type { Store } from "../store/index.ts";
@@ -14,7 +14,7 @@ import { serveMcp, type ReadTools, type RenderResult } from "./tools.ts";
 // token against the row in its own transaction (else 401, with no detail). [R:core.box-token]
 
 export type SandboxRoute = {
-  method: "GET" | "POST";
+  method: "GET" | "HEAD" | "POST";
   pattern: string;
   handler(req: Request, params: Record<string, string>): Promise<Response>;
   maxBody?: number;
@@ -34,7 +34,9 @@ export type SandboxDeps = {
   // Wakes the reconciler (a launcher's exit hint).
   wake(): void;
   // A module's box op asked by a session's box, as the attempt that holds its work item now (runtime/box-ops.ts).
-  boxOp?(ref: AttemptRef, module: string, op: string, body: unknown): Promise<{ status: number; body: Record<string, unknown> }>;
+  boxOp?(ref: AttemptRef, module: string, op: string, body: unknown, session: { sandbox: SandboxId; gen: number; repo: string; defaultBase: boolean }): Promise<{ status: number; body: Record<string, unknown> }>;
+  // A box's browser at an app it holds a session for (runtime/app-sessions.ts), as the launcher's box listener sends it.
+  appRelay?(req: Request, app: string, path: string): Promise<Response>;
 };
 
 const MCP_MAX = 1024 * 1024;
@@ -160,15 +162,29 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     const name = params["op"] ?? "";
     if (!MODULE.test(module) || !OP.test(name)) return status(404, "no such op");
     const body: unknown = await req.json().catch(() => undefined);
-    const r = await op(s.c.ref, module, name, body);
+    const r = await op(s.c.ref, module, name, body, { sandbox: s.c.sandbox, gen: s.c.gen, repo: s.spec.repo, defaultBase: s.spec.base === s.spec.computerFrom });
     // The box is read again before the answer leaves: a session ended, relaunched or marked untrusted meanwhile gets nothing.
     const again = await caller(req);
     if (!again || again.c.kind !== "session" || again.c.untrusted || again.c.ref?.attempt !== s.c.ref.attempt) return status(403, "forbidden");
     return Response.json(r.body, { status: r.status, headers: { "cache-control": "no-store" } });
   });
 
+  // A box's browser at an app (<app>.app-session.localhost at the box listener): only the launcher sends it, and the session's
+  // own cookie, re-checked on every request, says which box it is. No box token comes with a browser's request.
+  const appRelay = async (req: Request, params: Record<string, string>) => {
+    if (!fromLauncher(req)) return status(403, "forbidden");
+    if (!d.appRelay) return status(404, "no app sessions here");
+    const app = params["app"] ?? "";
+    if (!/^[a-z][a-z0-9-]{1,30}$/.test(app)) return status(404, "not found");
+    return d.appRelay(req, app, params["*"] ?? "");
+  };
+
   return [
     ...models,
+    ...(["GET", "HEAD"] as const).flatMap((method) => [
+      { method, pattern: "/sandbox/app-session/:app", stream: true, handler: appRelay },
+      { method, pattern: "/sandbox/app-session/:app/*", stream: true, handler: appRelay },
+    ]),
     { method: "POST", pattern: "/sandbox/v1/jobtools/module/:module/:op", maxBody: BOX_OP_MAX, handler: boxOp },
     {
       method: "GET",

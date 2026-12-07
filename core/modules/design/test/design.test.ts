@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { codeHostFor, localCodeHost } from "../../../src/sandbox/index.ts";
+import { codeHostFor, localCodeHost, type JobPort } from "../../../src/sandbox/index.ts";
 import { readFileSync } from "node:fs";
 import { parseManifest, z } from "@aidenhq/core-sdk";
 import { parse } from "yaml";
@@ -88,6 +88,10 @@ test("a secret's format is checked without the worker seeing it", async () => {
   const bad = await x.core.settings.checkSecret(x.ws, { module: "design", name: "ui_logins", key: "acme", op: "set", value: { login_url: "not a url", username: "u", password: "p" } });
   expect(bad).toMatchObject({ code: "invalid", errors: [{ field: "login_url" }] });
   expect(await x.core.settings.checkSecret(x.ws, { module: "design", name: "ui_logins", key: "acme", op: "set", value: { login_url: "https://acme.example.com/login", username: "u", password: "hunter2-secret" } })).toBeUndefined();
+  // A TOTP seed is optional, and base32 when given.
+  const check = (totp_secret: string) => x.core.settings.checkSecret(x.ws, { module: "design", name: "ui_logins", key: "acme", op: "set", value: { login_url: "https://acme.example.com/login", username: "u", password: "p", totp_secret } });
+  expect(await check("JBSW Y3DP EHPK 3PXP")).toBeUndefined();
+  expect(await check("not-a-seed!")).toMatchObject({ code: "invalid", errors: [{ field: "totp_secret" }] });
   // The module's own hook gets the secret's name and operation only; its answer holds no value.
   const r = await x.host.workers.invoke("design", "hook:validate", { secret: { name: "ui_logins", op: "set", key: "acme" } }, 10_000);
   expect(r).toMatchObject({ ok: true, value: { ok: true } });
@@ -127,8 +131,6 @@ test("design's agents hold only the tools they need", async () => {
   expect(await granted("ui-reviewer")).not.toContain("design.design_configure");
 });
 
-// Supplied logins switched on in the module's copy (src/box.ts ships them off).
-const loginsOn = { "src/box.ts": (t: string) => t.replace("const SUPPLIED_LOGINS = false;", "const SUPPLIED_LOGINS = true;") };
 // Computers wired (a launcher nobody answers): the code connection's tools exist, so the UI Reviewer holds code_session.
 function computers() {
   const dir = mkdtempSync(join(tmpdir(), "ahq-design-code-"));
@@ -143,15 +145,17 @@ function computers() {
     backstopMs: 60_000,
   };
 }
-// A pass's task as the subscriber files it (by the system, with its markers) or as an agent's task_create could, held by a
+// A pass's task as a subscriber (`filer`'s) files it (by the system, with its markers) or as an agent's task_create could, held by a
 // live attempt of `agent` as a session's work item is.
-async function heldTask(x: HostWorld, agent: string, by: unknown, markers: string[]) {
+async function heldTask(x: HostWorld, agent: string, by: unknown, markers: string[], filer = "design") {
   const task = String((await x.db.owner.pool.query("insert into core.tasks (workspace_id, number, title, assignee_agent_id, created_by, created_authority) values ($1, (select coalesce(max(number), 0) + 1 from core.tasks where workspace_id = $1), 'pass', $2, $3, 'owner') returning id", [x.ws, agent, JSON.stringify(by)])).rows[0]?.id);
   for (const m of markers) await x.db.owner.pool.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3)", [x.ws, m, task]);
   const item = `w-${task}`;
   const attempt = `run-${task}`;
   await x.db.owner.pool.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, $2, $3, $4, 0, 1, $2)", [x.ws, item, agent, task]);
   await x.db.owner.pool.query("insert into core.pending (workspace_id, agent_id, task_id, revision, item, live_run) values ($1, $2, $3, 1, $4, $5)", [x.ws, agent, task, item, attempt]);
+  // The task's first input, as a subscriber's create_task records it: which module's subscriber filed it.
+  await x.db.owner.pool.query("insert into core.inputs (workspace_id, agent_id, task_id, revision, key, sender, authority, body) values ($1, $2, $3, 1, $4, '{\"kind\":\"system\"}', 'owner', $5)", [x.ws, agent, task, `in-${task}`, JSON.stringify({ kind: "subscriber", module: filer, position: "1" })]);
   await x.db.owner.pool.query("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence) values ($1, $2, $3, $4, $2, $5, 'owner', 1)", [x.ws, attempt, agent, task, item]);
   return { ws: x.ws, agent, task, attempt, fence: 1, authority: "owner" };
 }
@@ -162,72 +166,189 @@ test("with computers wired, the UI Reviewer opens coding sessions from the first
   expect(got.map((r) => r.tool)).toEqual(["code_session"]);
 });
 
-test("a pass's session gets its app's supplied login only while it runs that pass, and the login is stored nowhere", async () => {
-  h = await designWorld({ code: computers(), edit: loginsOn });
+// The kernel's one-shot jobs: each run's input kept, and the answer `reply` gives (a sign-in job's result file).
+function fakeJobs(reply: (input: Record<string, string>) => { output: unknown; log?: string }) {
+  const ran: { image: string; command: string[]; input: Record<string, string>; network: unknown }[] = [];
+  const jobs: JobPort = {
+    async run(j) {
+      const input = JSON.parse(j.input) as Record<string, string>;
+      ran.push({ image: j.image, command: j.command, input, network: j.network });
+      const r = reply(input);
+      return { exitCode: 0, timedOut: false, output: JSON.stringify(r.output), log: r.log ?? "" };
+    },
+  };
+  return { jobs, ran };
+}
+// The box asking: its session on the app's repo, from its default branch's head unless said otherwise.
+const box = (o: { repo?: string; defaultBase?: boolean } = {}) => ({ sandbox: "sbx_0123456789abcdef01234567" as never, gen: 1, repo: o.repo ?? "acme/web", defaultBase: o.defaultBase ?? true });
+// A password a JSON or URL encoder changes, so every form of it is looked for.
+const PASSWORD = 'pw-7f3c9a "quoted" \\ never-shown';
+const SEED = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+const signedInState = (extra: { cookies?: unknown[]; origins?: unknown[] } = {}) => ({
+  state: {
+    cookies: [
+      { name: "sid", value: "s-1", domain: "acme.example.com", path: "/", expires: -1, httpOnly: true, secure: true, sameSite: "Lax" },
+      { name: "pref", value: "p", domain: ".example.com", path: "/", expires: -1, httpOnly: false, secure: true, sameSite: "Lax" },
+      { name: "track", value: "t", domain: "idp.other.test", path: "/", expires: -1, httpOnly: false, secure: true, sameSite: "None" },
+      ...(extra.cookies ?? []),
+    ],
+    origins: [{ origin: "https://acme.example.com", localStorage: [{ name: "user", value: "reviewer@acme.example.com" }] }, { origin: "https://idp.other.test", localStorage: [] }, ...(extra.origins ?? [])],
+  },
+  login: { loginPath: "/login", loginTitle: "Sign in", origin: "https://acme.example.com" },
+});
+
+test("a pass's session signs in through the kernel, which hands its box only the app's session and never the login", async () => {
+  const logged: string[] = [];
+  const spy = (orig: (...a: unknown[]) => void) => (...a: unknown[]) => (logged.push(a.map(String).join(" ")), orig(...a));
+  const [log, err, warn] = [console.log, console.error, console.warn];
+  console.log = spy(log);
+  console.error = spy(err);
+  console.warn = spy(warn);
+  let reply: (i: Record<string, string>) => { output: unknown; log?: string } = () => ({ output: signedInState(), log: `typed ${PASSWORD} into #password` });
+  const fake = fakeJobs((i) => reply(i));
+  try {
+    h = await designWorld({ code: computers(), jobs: fake.jobs });
+    const x = h;
+    const boxOp = x.core.boxOp;
+    if (!boxOp) throw new Error("the kernel has no box ops");
+    await setting(x, "ui_testing", { apps: [APP, { name: "board-app", url: "https://board-app.example.com", aidenhq_app: true }] });
+    const login = { login_url: "https://acme.example.com/login", username: "reviewer@acme.example.com", password: PASSWORD, totp_secret: SEED };
+    x.vault.put("secrets/design/ui_logins", JSON.stringify({ acme: { ...login, extra: "not a declared field" }, "board-app": login }));
+    const reviewer = String((await rows(x, "select id from core.agents where key = 'ui-reviewer'"))[0]?.id);
+    const pass = await heldTask(x, reviewer, { kind: "system" }, ["design:pass:acme:r-pass", "design:pass:board-app:r-board"]);
+    const forged = await heldTask(x, reviewer, { kind: "agent", agent: reviewer }, ["design:pass:acme:r-pass"]);
+    const foreign = await heldTask(x, reviewer, { kind: "system" }, ["design:pass:acme:r-pass"], "github");
+    const insert = (id: string, app: string, depth: string, t = pass.task) =>
+      x.db.owner.pool.query("insert into mod_design.runs (id, target, kind, app, task, agent, model, status, depth, slot) values ($1, 't', 'pass', $2, $3, $4, 'm', 'running', $5, 1)", [id, app, t, pass.agent, depth]);
+    await insert("r-pass", "acme", "tester");
+    const ask = (r: typeof pass, app: string, op = "login", b = box()) => boxOp(r as never, "design", op, { app }, b);
+
+    // The kernel signs in with the declared fields of the app's entry, in the computer image's engine, on the boxes network.
+    const got = await ask(pass, "acme");
+    expect(fake.ran).toEqual([{ image: "aidenhq-computer:test", command: ["node", "/opt/aidenhq/ui-review/main.ts", "login", "job"], input: login, network: "boxes" }]);
+    // The box gets the session cut to the login's own site: its cookies (the host and a domain it lies in) and its storage.
+    const want = signedInState();
+    expect(got).toEqual({ status: 200, body: { state: { cookies: want.state.cookies.slice(0, 2), origins: want.state.origins.slice(0, 1) }, login: want.login } });
+
+    // Another task or agent (a second session, another agent's job) is refused, as is an unknown app or op.
+    expect(await ask(await heldTask(x, reviewer, { kind: "system" }, []), "acme")).toEqual({ status: 403, body: { error: expect.stringContaining("isn't acme's running pass") } });
+    expect(await ask({ ...pass, agent: randomUUID() }, "acme")).toMatchObject({ status: 403 });
+    expect(await ask(pass, "nope")).toMatchObject({ status: 403 });
+    expect(await ask(pass, "acme", "nope")).toMatchObject({ status: 403 });
+    // A task whose pass marker an agent wrote itself, or another module's subscriber filed, gets nothing.
+    for (const t of [forged, foreign]) {
+      await x.db.owner.pool.query("update mod_design.runs set task = $1 where id = 'r-pass'", [t.task]);
+      expect(await ask(t, "acme")).toEqual({ status: 403, body: { error: expect.stringContaining("isn't acme's running pass") } });
+    }
+    await x.db.owner.pool.query("update mod_design.runs set task = $1 where id = 'r-pass'", [pass.task]);
+    // A session on another repo, or one that didn't start at its default branch's head (a PR head), gets nothing.
+    expect(await ask(pass, "acme", "login", box({ repo: "evil/fork" }))).toEqual({ status: 403, body: { error: expect.stringContaining("not acme's repo") } });
+    expect(await ask(pass, "acme", "login", box({ defaultBase: false }))).toEqual({ status: 403, body: { error: expect.stringContaining("default branch") } });
+    // A revoked code_session grant stops it: the box acts under the grant that opened it.
+    await x.db.owner.pool.query("delete from core.grants where agent_id = $1 and connection = 'code' and tool = 'code_session'", [reviewer]);
+    expect(await ask(pass, "acme")).toMatchObject({ status: 403 });
+    await x.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'code', 'code_session')", [x.ws, reviewer]);
+    // An AidenHQ app is read-only: it is never signed in with a supplied login, even with an entry set and a pass running.
+    await insert("r-board", "board-app", "tester");
+    expect(await ask(pass, "board-app")).toEqual({ status: 403, body: { error: expect.stringContaining("AidenHQ app") } });
+    expect(fake.ran).toHaveLength(1);
+
+    // An app that keeps the login itself in its session (a password in localStorage, a TOTP seed in a cookie), in any
+    // encoding: the whole session is refused, and the refusal names no part of the login.
+    for (const leak of [
+      { origins: [{ origin: "https://acme.example.com", localStorage: [{ name: "pw", value: PASSWORD }] }] },
+      { cookies: [{ name: "pw", value: encodeURIComponent(PASSWORD), domain: "acme.example.com", path: "/" }] },
+      { cookies: [{ name: "seed", value: SEED, domain: "acme.example.com", path: "/" }] },
+    ]) {
+      reply = () => ({ output: signedInState(leak) });
+      const r = await ask(pass, "acme");
+      expect(r).toEqual({ status: 403, body: { error: expect.stringContaining("keeps the login itself") } });
+    }
+    // A failed sign-in says the engine's own reason, with anything of the login in it blanked; the job's log never leaves.
+    reply = () => ({ output: { error: `the sign-in was refused for ${login.username} with ${PASSWORD}` }, log: PASSWORD });
+    const refused = await ask(pass, "acme");
+    expect(refused).toEqual({ status: 403, body: { error: "the sign-in was refused for *** with ***" } });
+    reply = () => ({ output: "not a session", log: PASSWORD });
+    expect(await ask(pass, "acme")).toEqual({ status: 502, body: { error: "the sign-in gave no answer" } });
+
+    // A scan doesn't sign in; a finished or stopped pass gets nothing.
+    reply = () => ({ output: signedInState() });
+    await x.db.owner.pool.query("update mod_design.runs set depth = 'scan' where id = 'r-pass'");
+    expect(await ask(pass, "acme")).toMatchObject({ status: 403 });
+    await x.db.owner.pool.query("update mod_design.runs set depth = 'tester', status = 'done', slot = null where id = 'r-pass'");
+    expect(await ask(pass, "acme")).toMatchObject({ status: 403 });
+
+    // The login is in no table the kernel or the module writes (events, journals, runs, call logs) and in no log line.
+    const tables = await rows(x, "select table_schema as s, table_name as t from information_schema.tables where table_type = 'BASE TABLE' and table_schema not in ('pg_catalog', 'information_schema')");
+    for (const { s, t } of tables) {
+      const hit = await rows(x, `select 1 from "${String(s)}"."${String(t)}" as r where r::text like '%7f3c9a%' or r::text like '%JBSWY3DP%' limit 1`);
+      expect(`${String(s)}.${String(t)}: ${hit.length}`).toBe(`${String(s)}.${String(t)}: 0`);
+    }
+    expect(logged.filter((l) => l.includes("7f3c9a") || l.includes("JBSWY3DP"))).toEqual([]);
+  } finally {
+    [console.log, console.error, console.warn] = [log, err, warn];
+  }
+});
+
+test("an AidenHQ app's pass gets a read-only session for its box, never a supplied login", async () => {
+  h = await designWorld({ code: computers(), jobs: fakeJobs(() => ({ output: {} })).jobs });
   const x = h;
   const boxOp = x.core.boxOp;
   if (!boxOp) throw new Error("the kernel has no box ops");
   await setting(x, "ui_testing", { apps: [APP, { name: "board-app", url: "https://board-app.example.com", aidenhq_app: true }] });
-  const login = { login_url: "https://acme.example.com/login", username: "reviewer@acme.example.com", password: "pw-7f3c9a-never-shown" };
-  x.vault.put("secrets/design/ui_logins", JSON.stringify({ acme: { ...login, extra: "not a declared field" }, "board-app": login }));
   const reviewer = String((await rows(x, "select id from core.agents where key = 'ui-reviewer'"))[0]?.id);
-  const pass = await heldTask(x, reviewer, { kind: "system" }, ["design:pass:acme:r-pass", "design:pass:board-app:r-board"]);
-  const forged = await heldTask(x, reviewer, { kind: "agent", agent: reviewer }, ["design:pass:acme:r-pass"]);
-  const insert = (id: string, app: string, depth: string, t = pass.task) =>
-    x.db.owner.pool.query("insert into mod_design.runs (id, target, kind, app, task, agent, model, status, depth, slot) values ($1, 't', 'pass', $2, $3, $4, 'm', 'running', $5, 1)", [id, app, t, pass.agent, depth]);
-  await insert("r-pass", "acme", "tester");
-  const ask = (r: typeof pass, app: string, op = "login") => boxOp(r as never, "design", op, { app });
-
-  // The pass's own attempt gets the declared fields of its app's entry, nothing more.
-  expect(await ask(pass, "acme")).toEqual({ status: 200, body: login });
-  // Another task or agent (a second session, another agent's job) is refused, as is an unknown app or op.
-  expect(await ask(await heldTask(x, reviewer, { kind: "system" }, []), "acme")).toEqual({ status: 403, body: { error: expect.stringContaining("isn't acme's running pass") } });
-  expect(await ask({ ...pass, agent: randomUUID() }, "acme")).toMatchObject({ status: 403 });
-  // A run claimed from a task whose pass marker an agent wrote itself gets nothing.
-  await x.db.owner.pool.query("update mod_design.runs set task = $1 where id = 'r-pass'", [forged.task]);
-  expect(await ask(forged, "acme")).toMatchObject({ status: 403 });
-  await x.db.owner.pool.query("update mod_design.runs set task = $1 where id = 'r-pass'", [pass.task]);
-  expect(await ask(pass, "nope")).toMatchObject({ status: 403 });
-  expect(await ask(pass, "acme", "app-session")).toMatchObject({ status: 403 });
-  // The pass's evidence goes onto its own run from the box; another agent's box can't write to it.
-  const put = (r: typeof pass) => boxOp(r as never, "design", "evidence-put", { run: "r-pass", files: [{ name: "home.png", data: "aGVsbG8=" }] });
-  expect(await put(pass)).toEqual({ status: 200, body: { stored: 1 } });
-  expect(await put({ ...pass, agent: randomUUID() })).toMatchObject({ status: 403 });
-  expect(await put(forged)).toEqual({ status: 403, body: { error: expect.stringContaining("isn't this task's") } });
-  // A revoked code_session grant stops both: the box acts under the grant that opened it.
-  await x.db.owner.pool.query("delete from core.grants where agent_id = $1 and connection = 'code' and tool = 'code_session'", [reviewer]);
-  expect(await ask(pass, "acme")).toMatchObject({ status: 403 });
-  expect(await put(pass)).toMatchObject({ status: 403 });
-  await x.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'code', 'code_session')", [x.ws, reviewer]);
-  expect(await ask(pass, "acme")).toEqual({ status: 200, body: login });
-  // An AidenHQ app is read-only: it is never signed in with a supplied login, even with an entry set and a pass running.
-  await insert("r-board", "board-app", "tester");
-  expect(await ask(pass, "board-app")).toEqual({ status: 403, body: { error: expect.stringContaining("AidenHQ app") } });
-  // A scan doesn't sign in; a finished or stopped pass gets nothing.
-  await x.db.owner.pool.query("update mod_design.runs set depth = 'scan' where id = 'r-pass'");
-  expect(await ask(pass, "acme")).toMatchObject({ status: 403 });
-  await x.db.owner.pool.query("update mod_design.runs set depth = 'tester', status = 'done', slot = null where id = 'r-pass'");
-  expect(await ask(pass, "acme")).toMatchObject({ status: 403 });
-
-  // Released only in the answer: no table the kernel or the module writes holds it (events, journals, runs, logs of calls).
-  const tables = await rows(x, "select table_schema as s, table_name as t from information_schema.tables where table_type = 'BASE TABLE' and table_schema not in ('pg_catalog', 'information_schema')");
-  for (const { s, t } of tables) {
-    const hit = await rows(x, `select 1 from "${String(s)}"."${String(t)}" as r where r::text like '%pw-7f3c9a%' limit 1`);
-    expect(`${String(s)}.${String(t)}: ${hit.length}`).toBe(`${String(s)}.${String(t)}: 0`);
+  const pass = await heldTask(x, reviewer, { kind: "system" }, ["design:pass:board-app:r-board", "design:pass:acme:r-pass"]);
+  for (const [id, app] of [["r-board", "board-app"], ["r-pass", "acme"]]) {
+    await x.db.owner.pool.query("insert into mod_design.runs (id, target, kind, app, task, agent, model, status, depth, slot) values ($1, 't', 'pass', $2, $3, $4, 'm', 'running', 'signed-in', 1)", [id, app, pass.task, reviewer]);
   }
+  const ask = (app: string, b = box({ repo: "any/repo" })) => boxOp(pass as never, "design", "app-session", { app }, b);
+  // Not an AidenHQ app: its session comes from a supplied login or the ladder's other rungs.
+  expect(await ask("acme", box())).toEqual({ status: 403, body: { error: expect.stringContaining("isn't an AidenHQ app") } });
+  // The pass's app must be one the apps platform runs.
+  expect(await ask("board-app")).toEqual({ status: 403, body: { error: "no enabled app board-app" } });
+  await x.db.owner.pool.query("insert into core.apps (workspace_id, name, module, owner, decl, address) values ($1, 'board-app', 'apps', 'ui-reviewer', '{}', '10.232.0.2:8080')", [x.ws]);
+  const got = await ask("board-app");
+  expect(got).toEqual({ status: 200, body: { app: "board-app", cookie: { name: "aidenhq-app-session", value: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/), expires: expect.any(String) } } });
+  // Only an agent that may look at apps with app_view gets one.
+  await x.db.owner.pool.query("delete from core.grants where agent_id = $1 and connection = 'apps' and tool = 'app_view'", [reviewer]);
+  expect(await ask("board-app")).toMatchObject({ status: 403 });
+  // A session that didn't start at its default branch's head gets none.
+  await x.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'apps', 'app_view')", [x.ws, reviewer]);
+  expect(await ask("board-app", box({ repo: "any/repo", defaultBase: false }))).toMatchObject({ status: 403 });
 });
 
-test("the kernel releases only a secret the module marks for boxes", async () => {
-  h = await designWorld({ code: computers(), edit: { ...loginsOn, "manifest.yaml": (t) => t.replace("    box: true\n", "") } });
+test("the box puts its own run's files and reads any run's, as bytes", async () => {
+  h = await designWorld({ code: computers() });
+  const x = h;
+  const reviewer = String((await rows(x, "select id from core.agents where key = 'ui-reviewer'"))[0]?.id);
+  const pass = await heldTask(x, reviewer, { kind: "system" }, []);
+  await x.db.owner.pool.query("insert into mod_design.runs (id, target, kind, app, task, agent, model, status) values ('r-pass', 't', 'pass', 'acme', $1, $2, 'm', 'running')", [pass.task, reviewer]);
+  await x.db.owner.pool.query("insert into mod_design.runs (id, target, kind, app, task, agent, model, status) values ('r-old', 't', 'pass', 'acme', null, 'someone', 'm', 'done')");
+  const op = (r: typeof pass, name: string, body: unknown) => x.core.boxOp?.(r as never, "design", name, body, box());
+  // The pass's evidence goes onto its own run; another agent's box can't write to it.
+  expect(await op(pass, "evidence-put", { run: "r-pass", files: [{ name: "queue.json", data: Buffer.from('{"a":"é"}').toString("base64") }] })).toEqual({ status: 200, body: { stored: 1 } });
+  expect(await op({ ...pass, agent: randomUUID() }, "evidence-put", { run: "r-pass", files: [{ name: "a.png", data: "aGVsbG8=" }] })).toMatchObject({ status: 403 });
+  expect(await op(pass, "evidence-put", { run: "r-old", files: [{ name: "a.png", data: "aGVsbG8=" }] })).toEqual({ status: 403, body: { error: expect.stringContaining("isn't this task's") } });
+  // Reading is byte-exact, a text file too, cut wherever the part ends; an earlier run's queue restores the same way.
+  expect(await op(pass, "evidence-get", { run: "r-pass", name: "queue.json", offset: 0, length: 7 })).toEqual({ status: 200, body: { data: Buffer.from('{"a":"é"}').subarray(0, 7).toString("base64"), type: "application/json", size: 10 } });
+  await x.db.owner.pool.query("insert into mod_design.evidence (run, name, data) values ('r-old', 'queue.json', 'W10=')");
+  expect(await op(pass, "evidence-get", { run: "r-old", name: "queue.json", offset: 0, length: 600000 })).toEqual({ status: 200, body: { data: "W10=", type: "application/json", size: 2 } });
+  expect(await op(pass, "evidence-get", { run: "r-old", name: "nope.json", offset: 0, length: 10 })).toMatchObject({ status: 403 });
+  expect(await op(pass, "evidence-get", { run: "r-old" })).toEqual({ status: 403, body: { error: "send { run, name, offset, length }" } });
+});
+
+test("the kernel signs in only with a secret the module marks for boxes", async () => {
+  const fake = fakeJobs(() => ({ output: signedInState() }));
+  h = await designWorld({ code: computers(), jobs: fake.jobs, edit: { "manifest.yaml": (t) => t.replace("    box: true\n", "") } });
   const x = h;
   await setting(x, "ui_testing", { apps: [APP] });
   x.vault.put("secrets/design/ui_logins", JSON.stringify({ acme: { login_url: "https://acme.example.com/login", username: "u", password: "pw-unmarked" } }));
   const reviewer = String((await rows(x, "select id from core.agents where key = 'ui-reviewer'"))[0]?.id);
   const held = await heldTask(x, reviewer, { kind: "system" }, ["design:pass:acme:r-pass"]);
-  const task = held.task;
-  await x.db.owner.pool.query("insert into mod_design.runs (id, target, kind, app, task, agent, model, status, depth, slot) values ('r-pass', 't', 'pass', 'acme', $1, $2, 'm', 'running', 'tester', 1)", [task, reviewer]);
-  const r = await x.core.boxOp?.(held as never, "design", "login", { app: "acme" });
+  await x.db.owner.pool.query("insert into mod_design.runs (id, target, kind, app, task, agent, model, status, depth, slot) values ('r-pass', 't', 'pass', 'acme', $1, $2, 'm', 'running', 'tester', 1)", [held.task, reviewer]);
+  const r = await x.core.boxOp?.(held as never, "design", "login", { app: "acme" }, box());
   expect(r).toEqual({ status: 502, body: { error: expect.stringContaining("doesn't declare as a box map") } });
+  expect(fake.ran).toEqual([]);
 });
 
 test("the UI testing page is a served view over tools Design declares, with the sign-ins its secret allows", async () => {
@@ -253,16 +374,4 @@ test("the UI testing page is a served view over tools Design declares, with the 
   await setting(h, "ui_testing", { apps: [APP] });
   expect(await tool(h, "design_overview", {})).toMatchObject({ ok: { apps: [{ name: "acme" }] } });
   expect(await tool(h, "design_runs", { limit: 12 })).toEqual({ ok: { runs: [] } });
-});
-
-test("as shipped, supplied logins are saved but never released: passes run signed out", async () => {
-  h = await designWorld({ code: computers() });
-  const x = h;
-  await setting(x, "ui_testing", { apps: [APP] });
-  x.vault.put("secrets/design/ui_logins", JSON.stringify({ acme: { login_url: "https://acme.example.com/login", username: "u", password: "pw-off" } }));
-  const reviewer = String((await rows(x, "select id from core.agents where key = 'ui-reviewer'"))[0]?.id);
-  const held = await heldTask(x, reviewer, { kind: "system" }, ["design:pass:acme:r-pass"]);
-  await x.db.owner.pool.query("insert into mod_design.runs (id, target, kind, app, task, agent, model, status, depth, slot) values ('r-pass', 't', 'pass', 'acme', $1, $2, 'm', 'running', 'tester', 1)", [held.task, reviewer]);
-  expect(await x.core.boxOp?.(held as never, "design", "login", { app: "acme" })).toEqual({ status: 403, body: { error: expect.stringContaining("not used yet") } });
-  expect(await x.core.boxOp?.(held as never, "design", "evidence-put", { run: "r-pass", files: [{ name: "home.png", data: "aGVsbG8=" }] })).toEqual({ status: 200, body: { stored: 1 } });
 });

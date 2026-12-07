@@ -1,6 +1,6 @@
 *
 !core/image
 !core/launcher/protocol.ts
-!services/computer/image/ui-review
 **/node_modules
 core/image/Dockerfile*
+core/image/ui-review/test

@@ -20,7 +20,7 @@ export {
   type Synthesized,
 } from "./decide.ts";
 
-export { verifySandboxToken, type SandboxCaller } from "./token.ts";
+export { sandboxCaller, verifySandboxToken, type SandboxCaller } from "./token.ts";
 export { codeHostFor, githubCodeHost, localCodeHost, repoScope, type CodeHost, type OpenPull } from "./codehost.ts";
 export { gitCache, type GitCache } from "./git.ts";
 export { type GatewayDeps } from "./gateway.ts";

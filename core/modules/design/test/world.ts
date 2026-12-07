@@ -3,10 +3,14 @@
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { AppPort } from "../../../launcher/protocol.ts";
 import type { SandboxOpts } from "../../../src/runtime/index.ts";
+import type { JobPort } from "../../../src/sandbox/index.ts";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 
 const here = new URL("..", import.meta.url).pathname;
+// No app runs here: the apps platform's port answers that nothing is running.
+const idlePort: AppPort = { start: async () => { throw new Error("no apps in this world"); }, stop: async () => {}, status: async () => null, logs: async () => "" };
 
 const STUBS: Record<string, { manifest: string; skills?: string[]; agent?: string }> = {
   "chief-of-staff": { manifest: `agents:\n  chief-of-staff: { name: Aiden }`, agent: "chief-of-staff" },
@@ -54,8 +58,10 @@ function root(edit: Record<string, (text: string) => string> = {}): string {
   return dir;
 }
 
-export async function designWorld(o: { code?: SandboxOpts; edit?: Record<string, (text: string) => string> } = {}): Promise<HostWorld> {
-  const h = await hostWorld({ dirs: { official: root(o.edit) }, livenessMs: 5_000, ...(o.code ? { code: o.code } : {}) });
+// `jobs`: the kernel's one-shot jobs (a sign-in runs as one), with the computer image they run.
+export async function designWorld(o: { code?: SandboxOpts; edit?: Record<string, (text: string) => string>; jobs?: JobPort } = {}): Promise<HostWorld> {
+  const apps = o.jobs ? { apps: { port: idlePort, jobs: o.jobs, renderImage: "aidenhq-computer:test" } } : {};
+  const h = await hostWorld({ dirs: { official: root(o.edit) }, livenessMs: 5_000, ...(o.code ? { code: o.code } : {}), ...apps });
   const refused = h.host.registry.refused.get("design");
   if (refused || h.host.registry.refused.size || !h.host.registry.modules.has("design")) throw new Error(`design did not load: ${refused ?? "absent"}; ${JSON.stringify([...h.host.registry.refused])}`);
   return h;

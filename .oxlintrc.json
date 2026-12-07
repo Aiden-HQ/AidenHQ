@@ -20,6 +20,7 @@
     { "files": ["**/*.test.ts", "**/*.test.tsx", "**/test/**", "**/fixtures/**"], "rules": { "aidenhq/no-test-env": "off", "aidenhq/no-legacy-names": "off", "aidenhq/no-silent-catch": "off", "max-params": "off" } },
     { "files": ["core/**/*.test.ts", "core/test/**"], "rules": { "typescript/no-explicit-any": "off", "aidenhq/no-as-assertion": "off" } },
     { "files": ["core/modules/code-review/recipe/**", "core/modules/code-review/test/recipe/**"], "rules": { "typescript/no-explicit-any": "off", "aidenhq/no-as-assertion": "off" } },
+    { "files": ["core/image/ui-review/**"], "rules": { "typescript/no-explicit-any": "off", "aidenhq/no-as-assertion": "off" } },
     { "files": ["core/modules/engineering/skills/supply-chain/best-version.ts"], "rules": { "typescript/no-explicit-any": "off", "aidenhq/no-as-assertion": "off" } },
     { "files": ["modules/apps-platform/starter/src/components/ui/**"], "rules": { "aidenhq/no-legacy-names": "off" } }
   ],

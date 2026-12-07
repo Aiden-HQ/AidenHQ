@@ -39,10 +39,11 @@ const Host = text.superRefine((h, ctx) => {
 
 const Shape = z.strictObject({
   pattern: Regex.optional(),
-  fields: z.array(z.strictObject({ name: text, pattern: Regex.optional(), maxLength: z.number().int().positive().optional() })).optional(),
+  // `optional`: an entry may leave the field out (a TOTP seed); every other field must be filled in.
+  fields: z.array(z.strictObject({ name: text, pattern: Regex.optional(), maxLength: z.number().int().positive().optional(), optional: z.literal(true).optional() })).optional(),
 });
 // `box`: a map of logins the owner supplied for sites (never a vendor connection's credential), whose entries the module's box
-// op may have the kernel release to a session's box (core/src/runtime/box-ops.ts).
+// op may have the kernel sign in with for a session's box, which gets only the signed-in session (core/src/runtime/box-ops.ts).
 const Secret = z.strictObject({ header: text, prefix: z.string().optional(), hosts: z.array(Host).min(1), shape: Shape.optional(), box: z.literal(true).optional() });
 
 const Auth = z.union([

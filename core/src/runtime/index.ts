@@ -27,6 +27,7 @@ import { bindAppDataHostFns } from "./apps-data.ts";
 import { mountAppRequests } from "./app-requests.ts";
 import { startModuleConvergence } from "./modules-live.ts";
 import { seedProviders, startBoard, type BoardOpts } from "./board.ts";
+import { boxAppSessions } from "./app-sessions.ts";
 import { bindBoxOps } from "./box-ops.ts";
 import { bindCodeHostFns, moduleFacts, securityPrsFrom } from "./codehost.ts";
 
@@ -246,7 +247,11 @@ export async function startCore(
   // Without the install's publish settings (the protected repos) no PR opens, as no push lands.
   // A maintained repo's `security_prs` entry decides where security fixes open PRs; the install's list covers the rest.
   const publish = sb?.publish ? { ...sb.publish, securityPrs: securityPrsFrom(host, sb.publish.securityPrs) } : undefined;
-  const boxOp = host && deps.modules ? bindBoxOps(host, deps.modules.vault, store, limits) : undefined;
+  const appSessions = host && deps.modules ? boxAppSessions({ store, vault: deps.modules.vault }) : undefined;
+  const boxOp =
+    host && deps.modules
+      ? bindBoxOps(host, deps.modules.vault, store, limits, { ...(deps.apps?.jobs ? { jobs: deps.apps.jobs } : {}), ...(deps.apps?.renderImage ? { image: deps.apps.renderImage } : {}), ...(appSessions ? { appSessions } : {}) })
+      : undefined;
   if (host) bindCodeHostFns(host, store, host.registry.ws, publish && sb ? { ...publish, holderTools, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs } : undefined);
   const git = sb ? gitCache(sb.dataDir, sb.codeHost) : undefined;
   const launcher = sb ? launcherClient({ url: sb.launcher.url, key: sb.launcher.key }) : undefined;
@@ -657,6 +662,7 @@ export async function startCore(
       gateway: { limits, price: sb.price, openrouterKey: sb.openrouterKey, ...(deps.trueUp ? { trueUp: deps.trueUp } : {}), ...(sb.upstream ? { upstream: sb.upstream } : {}) },
       wake: reconciler.wake,
       ...(boxOp ? { boxOp } : {}),
+      ...(appSessions ? { appRelay: appSessions.relay } : {}),
     });
     // The listener's reopen gate answers 503 before it is open: nothing bills spend from a held kernel, and the harness retries.
     for (const r of routes) http.route(r.method, r.pattern, r.handler, { ...(r.maxBody ? { maxBody: r.maxBody } : {}), ...(r.stream ? { stream: true } : {}) });

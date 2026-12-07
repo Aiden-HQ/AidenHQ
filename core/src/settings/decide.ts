@@ -143,7 +143,7 @@ export const whenActive = (d: SettingDecl, valueOf: (key: string) => unknown): b
 
 export const SecretShape = z.strictObject({
   pattern: z.string().optional(),
-  fields: z.array(z.strictObject({ name: z.string().min(1), pattern: z.string().optional(), maxLength: z.number().int().positive().optional() })).optional(),
+  fields: z.array(z.strictObject({ name: z.string().min(1), pattern: z.string().optional(), maxLength: z.number().int().positive().optional(), optional: z.literal(true).optional() })).optional(),
 });
 export type SecretShape = z.infer<typeof SecretShape>;
 
@@ -161,6 +161,7 @@ export function shapeProblem(name: string, shape: SecretShape | undefined, value
   if (extra !== undefined) return bad(extra.slice(0, 40), "isn't a field of this secret");
   for (const f of shape.fields) {
     const v = value[f.name];
+    if (v === undefined && f.optional) continue;
     if (typeof v !== "string" || !v) return bad(f.name, "is empty");
     if (f.maxLength !== undefined && v.length > f.maxLength) return bad(f.name, `is longer than ${f.maxLength} characters`);
     if (f.pattern && !new RegExp(f.pattern).test(v)) return bad(f.name, "doesn't have the expected format");
