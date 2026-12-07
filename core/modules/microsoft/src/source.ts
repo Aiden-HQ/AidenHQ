@@ -175,7 +175,14 @@ function microsoftFns(http: Http, { now }: Deps) {
   }
 
   return {
+    // OneDrive alone is a valid connection: Outlook's scopes exist only while the token can read mail (Graph answers 403 without it).
     async scopes() {
+      try {
+        await get(z.looseObject({}), "/me/mailFolders/inbox?$select=id");
+      } catch (err) {
+        if (err instanceof GraphError && err.status === 403) return scopes.filter((s) => s.scope === "drive");
+        throw err;
+      }
       return scopes;
     },
     async start(_account: string, scope: string, since: Date | "now", at?: Date): Promise<StartResult> {

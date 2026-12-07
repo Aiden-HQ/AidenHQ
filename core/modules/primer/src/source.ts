@@ -30,6 +30,14 @@ function typed(frame: z.infer<typeof Frame>, event?: string): { type: string; da
   return { type, data: { ...(frame.documentId === undefined ? {} : { document_id: frame.documentId }), ...(frame.payload ?? frame) } };
 }
 
+const timeOf = (p: Record<string, unknown>): string | undefined => {
+  for (const k of ["created_at", "createdAt", "occurred_at", "occurredAt", "at"]) {
+    const v = p[k];
+    if (typeof v === "string" && Number.isFinite(Date.parse(v))) return new Date(v).toISOString();
+  }
+  return undefined;
+};
+
 function eventOf(type: string, p: Record<string, unknown>): SourceEvent | undefined {
   const doc = id(p.document_id);
   if (!doc) return undefined;
@@ -67,7 +75,8 @@ export function primerSource({ now }: Deps) {
       if (!p.success) throw new Error("a primer delivery names its account and carries a frame");
       const { type, data } = typed(p.data.frame, p.data.event);
       const event = eventOf(type, data);
-      const items: Item[] = event ? [{ at: now().toISOString(), events: [event] }] : [];
+      // The event's own time when the frame carries one, so a stream replayed after downtime is not news twice over.
+      const items: Item[] = event ? [{ at: timeOf(data) ?? now().toISOString(), events: [event] }] : [];
       // The stream's own `id:` is the resume point; a row that carries one in its data does the same.
       const position = positionOf(p.data.id, p.data.frame);
       return { account: p.data.account, scope: "events", items, ...(position ? { position } : {}) };
@@ -107,7 +116,14 @@ export function primerSource({ now }: Deps) {
             if (!parsed.success) return;
             const envelope: Envelope = { type: "primer.event", payload: { account, frame, ...(sse.data.event ? { event: sse.data.event } : {}), ...(sse.data.id ? { id: sse.data.id } : {}) } };
             // A frame that did not commit stops the listen: the next holder resumes from the last committed position, never past it.
-            const pushed = z.object({ committed: z.literal(true) }).safeParse(await ctx.host("sources.push", envelope));
+            let answer: unknown;
+            try {
+              answer = await ctx.host("sources.push", envelope);
+            } catch (err) {
+              // The host refused the push (a lost lease, a closed call): the same stop as a push that did not commit.
+              answer = { refused: err instanceof Error ? err.message : String(err) };
+            }
+            const pushed = z.object({ committed: z.literal(true) }).safeParse(answer);
             if (!pushed.success) {
               failure = new Error("a primer frame did not commit");
               ended("a frame did not commit");

@@ -113,3 +113,10 @@ test("microsoft: an account with no `mail` is named by its sign-in address", asy
     await s.close();
   }
 }, 30_000);
+
+test("microsoft: a OneDrive-only connection polls no Outlook folder", () =>
+  graph("graph-no-mail", undefined, async (s) => {
+    await s.connect();
+    await s.settle();
+    expect((await s.scopes()).map((r) => r.scope)).toEqual(["drive"]);
+  }), 30_000);

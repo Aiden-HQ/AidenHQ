@@ -431,7 +431,9 @@ function docsFns(g: Google, { now }: Deps) {
         // files.list lags behind Drive, so a late file can predate the feed's token: the last two hours are re-listed now
         // and then; unchanged rows are no-ops.
         if (done && now().getTime() - (typeof state.relistedAt === "string" ? Date.parse(state.relistedAt) : 0) >= RELIST_EVERY_MS) {
-          items.push(...(await everyModifiedSince(iso(now().getTime() - RELIST_WINDOW_MS))));
+          // A lagging listing never overrides what this page's changes just said about a file.
+          const changed = new Set((r.changes ?? []).flatMap((c) => (c.file ? [c.file.id] : [])));
+          items.push(...(await everyModifiedSince(iso(now().getTime() - RELIST_WINDOW_MS))).filter((i) => !changed.has(String(i.row?.doc_id))));
           patch.relistedAt = iso(now().getTime());
         }
         const next = done ? { kind: "token" as const, token: r.newStartPageToken ?? from.token } : { kind: "token" as const, token: from.token, page: r.nextPageToken };
