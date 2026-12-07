@@ -9,6 +9,7 @@ import { AgentId, TaskId } from "../../../src/kinds/index.ts";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 import { until } from "../../../test/until.ts";
 import { chat } from "../src/chat.ts";
+import { FILE_FAILED, FILE_TOO_BIG, IMAGE_FORMAT, NOT_HEARD, VOICE_OFF } from "../src/media.ts";
 import { listen, type ListenHost } from "../src/updates.ts";
 
 const here = new URL("..", import.meta.url).pathname;
@@ -193,3 +194,96 @@ test("listen stops at an update that did not commit, so the lease resumes from t
   await expect(listen({ account: "default", position: "3" }, ctx)).rejects.toThrow("update 4 did not commit");
   expect(urls.length).toBe(1);
 });
+
+test("listen fetches a file or voice note only from the owner's chat, and every failure is the owner's line, never a stop", async () => {
+  const ctrl = new AbortController();
+  const urls: string[] = [];
+  const pushed: unknown[] = [];
+  const staged: unknown[] = [];
+  const voice = { mode: "off" as "off" | "on" | "silent" };
+  const big = 11 * 1024 * 1024;
+  const updates = [
+    { update_id: 1, message: { message_id: 1, chat: { id: OWNER_CHAT, type: "private" }, caption: "the receipt", photo: [{ file_id: "small", file_size: 10 }, { file_id: "large", file_size: 20 }] } },
+    { update_id: 2, message: { message_id: 2, chat: { id: 999, type: "private" }, photo: [{ file_id: "strangers", file_size: 10 }] } },
+    { update_id: 3, message: { message_id: 3, chat: { id: OWNER_CHAT, type: "private" }, voice: { file_id: "v1" } } },
+    { update_id: 4, message: { message_id: 4, chat: { id: OWNER_CHAT, type: "private" }, voice: { file_id: "v2" }, forward_origin: { type: "user", sender_user: { first_name: "Dana" } } } },
+    { update_id: 5, message: { message_id: 5, chat: { id: OWNER_CHAT, type: "private" }, document: { file_id: "huge", file_name: "deck.pdf", mime_type: "application/pdf", file_size: big } } },
+    { update_id: 6, message: { message_id: 6, chat: { id: OWNER_CHAT, type: "private" }, document: { file_id: "svg", file_name: "logo.svg", mime_type: "image/svg+xml", file_size: 10 } } },
+    { update_id: 7, message: { message_id: 7, chat: { id: OWNER_CHAT, type: "private" }, voice: { file_id: "v3" } } },
+    { update_id: 8, message: { message_id: 8, chat: { id: OWNER_CHAT, type: "private" }, document: { file_id: "gone", file_name: "a/b:c.txt", mime_type: "text/plain", file_size: 10 } } },
+  ];
+  let polled = false;
+  const ctx: ListenHost = {
+    call: { signal: ctrl.signal },
+    http: {
+      fetch: async (r) => {
+        urls.push(r.url);
+        if (r.url.includes("/getUpdates")) {
+          if (polled) ctrl.abort();
+          const result = polled ? [] : updates;
+          polled = true;
+          return { status: 200, headers: {}, body: JSON.stringify({ ok: true, result }) };
+        }
+        const id = new URL(r.url.replace("<token>", "T")).searchParams.get("file_id");
+        if (id) return { status: 200, headers: {}, body: JSON.stringify(id === "gone" ? { ok: false, description: "file is gone" } : { ok: true, result: { file_path: `files/${id}.bin`, file_size: 20 } }) };
+        if (r.answer !== "base64") throw new Error("a download asks for bytes");
+        return { status: 200, headers: {}, body: "", body_base64: Buffer.from(`bytes of ${r.url}`).toString("base64") };
+      },
+    },
+    host: async (fn, args) => {
+      if (fn === "pairing.owner") return { identity: String(OWNER_CHAT) };
+      if (fn === "files.stage") return (staged.push(args), { key: (args as { key: string }).key });
+      if (fn === "tools.call") {
+        if (voice.mode === "off") return (voice.mode = "on", { kind: "refused", code: "unavailable", why: "no loaded module serves voice" });
+        return { kind: "ok", result: { text: voice.mode === "silent" ? "" : "  call Dana at five " } };
+      }
+      pushed.push((args as { payload: unknown }).payload);
+      if ((args as { payload: { update: { update_id: number } } }).payload.update.update_id === 3) voice.mode = "silent";
+      return { committed: true };
+    },
+  };
+  await listen({ account: "default", position: "1" }, ctx);
+  const media = pushed.map((p) => (p as { media?: unknown }).media);
+  expect(media).toEqual([
+    { files: [{ key: "message:1:0", name: "photo-1.jpg" }] },
+    undefined,
+    { say: VOICE_OFF },
+    undefined,
+    { say: FILE_TOO_BIG },
+    { say: IMAGE_FORMAT },
+    { say: NOT_HEARD },
+    { say: FILE_FAILED },
+  ]);
+  // The largest photo size was fetched; the stranger's, the forwarded voice note's, the huge and the unviewable file never were.
+  expect(urls.filter((u) => !u.includes("getUpdates"))).toEqual([
+    "https://api.telegram.org/bot<token>/getFile?file_id=large",
+    "https://api.telegram.org/file/bot<token>/files/large.bin",
+    "https://api.telegram.org/bot<token>/getFile?file_id=v1",
+    "https://api.telegram.org/file/bot<token>/files/v1.bin",
+    "https://api.telegram.org/bot<token>/getFile?file_id=v3",
+    "https://api.telegram.org/file/bot<token>/files/v3.bin",
+    "https://api.telegram.org/bot<token>/getFile?file_id=gone",
+  ]);
+  expect(staged).toEqual([{ key: "message:1:0", name: "photo-1.jpg", mime: "image/jpeg", data_base64: Buffer.from("bytes of https://api.telegram.org/file/bot<token>/files/large.bin").toString("base64") }]);
+});
+
+test("the owner's photo lands on Aiden's chat with its caption and the file; a voice note is echoed, then delivered; a failure is said", async () => {
+  h = await botWorld();
+  const x = h;
+  const aidenChat = await chatOf(x, "chief-of-staff");
+  await message(x, { text: `/start ${await pair(x)}` });
+  const api = x.core.sources;
+  if (!api) throw new Error("the bot's source did not load");
+  const push = (update_id: number, extra: Record<string, unknown>, media: unknown) =>
+    api.push(x.ws, { source: "telegram_bot", account: "default" }, { type: "update", payload: { account: "default", update: { update_id, message: { message_id: update_id, date: 1765000000, chat: { id: OWNER_CHAT, type: "private" }, from: { id: OWNER_CHAT }, ...extra } }, media } }, { via: "replay" });
+  await x.q("insert into core.staged_files (workspace_id, module, key, name, mime, bytes) values ($1, 'channel-telegram', 'message:901:0', 'photo-901.jpg', 'image/jpeg', convert_to('jpeg bytes', 'UTF8'))", [x.ws]);
+  expect(await push(901, { caption: "the receipt" }, { files: [{ key: "message:901:0", name: "photo-901.jpg" }] })).toEqual({ committed: true });
+  expect(await push(902, {}, { heard: "call Dana at five" })).toEqual({ committed: true });
+  expect(await push(903, {}, { say: VOICE_OFF })).toEqual({ committed: true });
+  await settle(x, "the photo and the voice note land", async () => (await said(x, await aidenChat())).length === 2);
+  const task = await aidenChat();
+  expect((await said(x, task)).map((c) => c.body)).toEqual(["the receipt\n\nAttached: `photo-901.jpg`", "(voice note, transcribed) call Dana at five"]);
+  expect(await x.q("select name, convert_from(bytes, 'UTF8') as text from core.attachments where task_id = $1", [task])).toEqual([{ name: "photo-901.jpg", text: "jpeg bytes" }]);
+  expect(await x.q("select 1 from core.staged_files")).toEqual([]);
+  expect((await x.q("select body->>'text' as text from events.log where kind = 'notice.owner' order by position")).map((r) => r.text)).toEqual(['🎙 Heard: "call Dana at five"', VOICE_OFF]);
+}, 60_000);

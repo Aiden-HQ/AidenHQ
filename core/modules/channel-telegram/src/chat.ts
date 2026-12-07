@@ -2,12 +2,15 @@
 // `agent`): `@<agent key> …` starts with that agent, anything else goes to Aiden. A forward's text is someone else's: it
 // lands as passed-on text, fenced with who sent it, before the owner's fixed line. `/stop` (or `/stop @<agent key>`) stops the
 // live run on that agent's chat (the `stop` effect), Aiden's by default. A reply to one of the bot's notices goes to that
-// notice's task.
+// notice's task. A photo or file the owner sent rides with the message (`files`, staged when the update was read) and is
+// named in its words; a voice note's words are echoed back first (`say`), so a misheard word is seen; a file or voice note
+// that couldn't be had is the line the owner hears instead.
 type Delivered = { position: string; kind: string; actor: unknown; body: unknown };
 type Effect =
-  | { kind: "reply"; position: string; agent: string; body: string; passed?: string }
-  | { kind: "reply"; position: string; task: string; wait?: string; body: string }
-  | { kind: "stop"; position: string; agent: string };
+  | { kind: "reply"; position: string; agent: string; body: string; passed?: string; files?: string[] }
+  | { kind: "reply"; position: string; task: string; wait?: string; body: string; files?: string[] }
+  | { kind: "stop"; position: string; agent: string }
+  | { kind: "say"; position: string; text: string };
 
 const AIDEN = "chief-of-staff";
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -16,12 +19,22 @@ const isDelivered = (v: unknown): v is Delivered => isMap(v) && typeof v.positio
 export function chat(events: Delivered[]): Effect[] {
   const out: Effect[] = [];
   for (const e of events) {
-    if (e.kind !== "message" || !isMap(e.actor) || e.actor.attestedOwner !== true || !isMap(e.body) || typeof e.body.text !== "string" || !e.body.text.trim()) continue;
-    const text = e.body.text.trim();
+    if (e.kind !== "message" || !isMap(e.actor) || e.actor.attestedOwner !== true || !isMap(e.body)) continue;
     const data = isMap(e.body.data) ? e.body.data : {};
+    const caption = typeof e.body.text === "string" ? e.body.text.trim() : "";
+    const files = Array.isArray(data.files) ? data.files.filter(isMap).filter((f) => typeof f.key === "string" && typeof f.name === "string") : [];
+    const keys = files.map((f) => String(f.key));
+    const heard = typeof data.heard === "string" ? data.heard.trim() : "";
+    if (typeof data.say === "string" && data.say) out.push({ kind: "say", position: e.position, text: data.say });
+    if (heard) out.push({ kind: "say", position: e.position, text: `🎙 Heard: "${heard}"` });
+    // The words, then the files named, as the Board's chat posts a message with files.
+    const named = files.length ? `${caption ? `${caption}\n\n` : ""}${files.map((f) => `Attached: \`${String(f.name)}\``).join("\n")}` : caption;
+    const text = heard ? `${named ? `${named}\n\n` : ""}(voice note, transcribed) ${heard}` : named;
+    if (!text) continue;
+    const more = keys.length ? { files: keys } : {};
     if (typeof data.forwarded_from === "string") {
       // Who sent it first is someone else's words too: it stays inside the fenced text, and the owner's line is fixed.
-      out.push({ kind: "reply", position: e.position, agent: AIDEN, body: "I forwarded you the message above.", passed: `Forwarded from ${data.forwarded_from}:\n\n${text}` });
+      out.push({ kind: "reply", position: e.position, agent: AIDEN, body: "I forwarded you the message above.", passed: `Forwarded from ${data.forwarded_from}:\n\n${text}`, ...more });
       continue;
     }
     // Only the bare command stops: `/stop@some_bot` names a bot this one can't tell is itself, so it does nothing at all.
@@ -34,11 +47,11 @@ export function chat(events: Delivered[]): Effect[] {
     // A reply to one of the bot's notices goes to that notice's task, answering its question when it asks one.
     const thread = isMap(data.reply_to) && typeof data.reply_to.task === "string" ? data.reply_to : undefined;
     if (thread && typeof thread.task === "string") {
-      out.push({ kind: "reply", position: e.position, task: thread.task, ...(typeof thread.wait === "string" ? { wait: thread.wait } : {}), body: text });
+      out.push({ kind: "reply", position: e.position, task: thread.task, ...(typeof thread.wait === "string" ? { wait: thread.wait } : {}), body: text, ...more });
       continue;
     }
     const to = /^@([a-z0-9][a-z0-9_-]{0,63})(?:\s+([\s\S]*))?$/.exec(text);
-    out.push({ kind: "reply", position: e.position, agent: to?.[1] ?? AIDEN, body: to?.[2]?.trim() || text });
+    out.push({ kind: "reply", position: e.position, agent: to?.[1] ?? AIDEN, body: to?.[2]?.trim() || text, ...more });
   }
   return out;
 }

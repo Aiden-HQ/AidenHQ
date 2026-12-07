@@ -2,6 +2,7 @@ import { createHmac, createSign, randomUUID } from "node:crypto";
 import { createParser } from "eventsource-parser";
 import type pg from "pg";
 import { opParts } from "@aidenhq/core-sdk";
+import { STAGED_MAX } from "./staged.ts";
 import { z } from "zod";
 import { AgentNotice, append, NOTICE_EVENT, type OwnerNotice } from "../events/index.ts";
 import type { AttemptRef, WorkspaceId } from "../kinds/index.ts";
@@ -37,6 +38,8 @@ type HostDeps = {
 
 // A response body fits one protocol frame with room for JSON escaping.
 const MAX_BODY = 6 * 1024 * 1024;
+// A file answered in bytes: what a staged file holds.
+const FILE_MAX = STAGED_MAX;
 // Headers a credentialed read may carry: content negotiation (OData's `prefer` too: Graph's id type, body format and
 // time zone), caching, a stream's resume point (`last-event-id`) and API versions, never routing or method overrides a
 // vendor might act on.
@@ -55,6 +58,20 @@ export function ownSourceRead(registry: Registry, call: LiveCall, c: { connectio
   if (call.ref || opParts(call.op)?.ns !== "source" || call.bound?.connection !== c.connection) return false;
   const owner = registry.ownerOf(c.connection);
   return owner?.name === call.module.name && owner.manifest.connections?.[c.connection]?.tools.read.includes(c.tool) === true;
+}
+// The one read a source run may make outside its own connection: a tool the module lists in `calls` on a module that only
+// computes on this server (official, every connection a worker's own, no http hosts, no secrets, no calls of its own),
+// so what the source hands it (a voice note's audio) stays here. Both modules are official or the owner's local ones.
+// Undefined when the target connection is not loaded (the caller hears "unavailable"), false when the read is not allowed.
+export function localComputeRead(registry: Registry, call: LiveCall, c: { connection: string; tool: string }): boolean | undefined {
+  if (call.ref || opParts(call.op)?.ns !== "source" || !call.bound || call.module.tier === "third-party") return false;
+  const listed = call.module.manifest.calls && c.connection !== "as" && Object.hasOwn(call.module.manifest.calls, c.connection) ? call.module.manifest.calls[c.connection] : undefined;
+  if (!Array.isArray(listed) || !listed.includes(c.tool)) return false;
+  const target = registry.ownerOf(c.connection);
+  if (!target) return undefined;
+  const conns = Object.values(target.manifest.connections ?? {});
+  const local = target.name !== call.module.name && target.tier !== "third-party" && !target.manifest.http && !Object.keys(target.manifest.secrets ?? {}).length && !target.manifest.calls && conns.every((x) => x.transport.kind === "worker");
+  return local && target.manifest.connections?.[c.connection]?.tools.read.includes(c.tool) === true;
 }
 const remaining = (c: LiveCall) => Math.max(1, c.deadline - Date.now());
 
@@ -88,6 +105,8 @@ const Fetch = z.strictObject({
   body_base64: z.string().optional(),
   credential: z.literal(true).optional(),
   secret: z.string().optional(),
+  // `base64`: a 2xx answer's body as bytes (`body_base64`, up to FILE_MAX), for a file; anything else is text.
+  answer: z.enum(["text", "base64"]).optional(),
   graphql: z.object({ document: z.string(), variables: z.record(z.string(), z.unknown()).optional() }).optional(),
 });
 type FetchArgs = z.infer<typeof Fetch>;
@@ -95,7 +114,7 @@ type FetchArgs = z.infer<typeof Fetch>;
 // Builds the request a module asked for, with the injection the live invoke allows and nothing more. Credentials come
 // only from the kernel's record of the call (its bound connection and account), never from the worker's arguments;
 // a request carrying one may read (GET, HEAD, a declared read POST or a named query), never write.
-async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ url: URL; method: string; headers: Record<string, string>; body?: Buffer; token?: string }> {
+async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ url: URL; method: string; headers: Record<string, string>; body?: Buffer; token?: string; download?: true }> {
   const m = call.module.manifest;
   // The module's own connection with its settings resolved: the worker's copy of the manifest still holds placeholders.
   const ownConnection = (name: string) => {
@@ -125,6 +144,7 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ ur
   const method = a.graphql ? "POST" : (a.method ?? "GET");
   let injected = false;
   let token: string | undefined;
+  let download = false;
   if (a.credential) {
     if (!call.bound) refuse("this call is bound to no connection, so it carries no credential");
     const bound = call.bound ?? refuse("unreachable");
@@ -134,10 +154,18 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ ur
     if (conn.transport.kind === "http" && conn.transport.auth !== "none" && "path_token" in conn.transport.auth) {
       // The token goes only into the path's `<token>` slot (`/bot<token>/getUpdates`), filled after every check, never
       // seen by the worker, and only for a method the connection declares a read.
-      const [, method, ...more] = url.pathname.split(TOKEN_SLOT);
-      if (method === undefined || more.length) refuse(`a request on ${bound.connection} names its token once, as <token> in the path`);
-      if (!(conn.transport.auth.reads ?? []).includes((method ?? "").replace(/^\//, ""))) refuse(`${bound.connection} declares no read ${method ?? ""}: a token call that is not a declared read is a planned write`);
-      if ((a.method !== undefined && a.method !== "GET") || a.graphql) refuse(`a read on ${bound.connection} is a GET`);
+      const [before, after, ...more] = url.pathname.split(TOKEN_SLOT);
+      if (after === undefined || more.length) refuse(`a request on ${bound.connection} names its token once, as <token> in the path`);
+      // Exactly `/bot<token>/<declared read>`, or, where the connection declares `files`, `/file/bot<token>/<file path>`
+      // (a file path the vendor gave, in plain segments).
+      if (before === "/file/bot") {
+        if (conn.transport.auth.files !== true) refuse(`${bound.connection} declares no file downloads`);
+        if (!/^(\/[A-Za-z0-9_.-]{1,200}){1,4}$/.test(after ?? "") || (after ?? "").split("/").some((x) => x === "." || x === "..")) refuse(`${after ?? ""} is not a plain file path`);
+        download = true;
+      } else if (before !== "/bot" || !(conn.transport.auth.reads ?? []).includes((after ?? "").replace(/^\//, ""))) {
+        refuse(`${bound.connection} declares no read ${after ?? ""}: a token call that is not a declared read is a planned write`);
+      }
+      if ((a.method !== undefined && a.method !== "GET") || a.graphql || a.body !== undefined || a.body_base64 !== undefined) refuse(`a read on ${bound.connection} is a GET`);
       // A third-party module's own word that a token call only reads isn't enough to send it with the token.
       if (call.module.tier === "third-party") refuse(`a third-party module's token calls are planned, so the kernel sends them`);
       token = (await d.credentials.pathToken?.(bound)) ?? missing();
@@ -176,7 +204,9 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ ur
   const body = a.body_base64 !== undefined ? Buffer.from(a.body_base64, "base64") : a.body !== undefined ? Buffer.from(a.body) : undefined;
   // The same spelling the executor sends: the token's `:` stays literal, as Telegram expects.
   if (token) url.pathname = url.pathname.split(TOKEN_SLOT).join(encodeURIComponent(token).replace(/%3A/gi, ":"));
-  return { url, method, headers, ...(body ? { body } : {}), ...(token ? { token } : {}) };
+  // A token request answers in bytes only from a file download: any other answer is text, redacted of the token.
+  if (token && a.answer === "base64" && !download) refuse("only a file download answers in bytes on a path-token connection");
+  return { url, method, headers, ...(body ? { body } : {}), ...(token ? { token } : {}), ...(download ? { download: true as const } : {}) };
 }
 
 export function hostFns(d: HostDeps): Map<string, HostFn> {
@@ -261,9 +291,13 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
       // A vendor's answer, or a failure, may echo the path, and with it a path token.
       const token = r.token;
       const clean = (t: string) => (token ? t.split(token).join("<redacted>").split(encodeURIComponent(token)).join("<redacted>") : t);
-      const res = await d.net.request(r.url, { method: r.method, headers: r.headers, ...(r.body ? { body: r.body } : {}), timeoutMs: remaining(call), maxBytes: MAX_BODY, signal: e.ctrl.signal }).catch((err: unknown) => {
+      const bytes = a.answer === "base64";
+      const res = await d.net.request(r.url, { method: r.method, headers: r.headers, ...(r.body ? { body: r.body } : {}), timeoutMs: remaining(call), maxBytes: bytes ? FILE_MAX : MAX_BODY, signal: e.ctrl.signal }).catch((err: unknown) => {
         throw new Error(clean(err instanceof Error ? err.message : String(err)));
       });
+      // Bytes can't be redacted: a file answer that carries the token is refused whole.
+      if (bytes && res.status >= 200 && res.status < 300 && token && (res.body.includes(token) || res.body.includes(encodeURIComponent(token)))) refuse("the file answer carries the connection's token");
+      if (bytes && res.status >= 200 && res.status < 300) return { status: res.status, headers: token ? Object.fromEntries(Object.entries(res.headers).map(([k, v]) => [k, clean(v)])) : res.headers, body: "", body_base64: res.body.toString("base64") };
       const text = res.body.toString("utf8");
       return { status: res.status, headers: token ? Object.fromEntries(Object.entries(res.headers).map(([k, v]) => [k, clean(v)])) : res.headers, body: clean(text) };
     } finally {
@@ -405,7 +439,9 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
   add("tools.call", z.strictObject({ connection: z.string(), tool: z.string(), args: z.unknown() }), (m) => Boolean(m.manifest.calls) || Object.keys(m.manifest.sources ?? {}).length > 0, async (call, a) => {
     if (call.preReview) refuse("a hook that runs before review may not call tools");
     if (opParts(call.op)?.ns === "source" && !call.ref) {
-      if (!ownSourceRead(d.registry, call, a)) refuse(`a source reads only the connection its invocation is bound to, and only its read tools: ${a.connection} ${a.tool} is not one`);
+      const local = localComputeRead(d.registry, call, a);
+      if (local === undefined) return { kind: "refused", code: "unavailable", why: `no loaded module serves ${a.connection}` };
+      if (!ownSourceRead(d.registry, call, a) && !local) refuse(`a source reads only the connection its invocation is bound to (and a local tool its calls list): ${a.connection} ${a.tool} is not one`);
       return d.callTool(call, a);
     }
     const listed = call.module.manifest.calls && Object.hasOwn(call.module.manifest.calls, a.connection) && a.connection !== "as" ? call.module.manifest.calls[a.connection] : undefined;
