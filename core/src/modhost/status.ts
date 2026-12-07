@@ -65,7 +65,6 @@ export async function reportModuleStatus(tx: Tx, ws: WorkspaceId, module: string
   for (const r of rows) await reportStatus(tx, ws, z.string().parse(r.name), s);
 }
 
-const MAX_NEEDS = 20;
 /**
  * A need of one part of a working connection (an organization's single sign-on): a warning line under `key`, never
  * `problem`, since the rest still works. The owner is told when it appears; `null` clears it. Returns the keys
@@ -82,7 +81,6 @@ export async function reportNeed(tx: Tx, ws: WorkspaceId, connection: string, ke
   if (was.status === "disabled") return { keys: keysOf(lines) };
   const keys = keysOf(next);
   if (need ? same(had, next.at(-1)) : !had) return { keys };
-  if (need && !had && lines.length >= MAX_NEEDS) return refuse("too_many_needs", `${connection} already shows ${MAX_NEEDS} needs`);
   const r = await reportStatus(tx, ws, connection, { status: was.status, ...(was.problem ? { problem: was.problem } : {}), lines: next.length ? next : null, ...(was.last_ok_at ? { at: was.last_ok_at } : {}) });
   if ("kind" in r) return r;
   // Once a day at most per need, however often it comes and goes (a public repo's answer clears what a private one raised).
