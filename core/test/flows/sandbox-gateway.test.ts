@@ -648,6 +648,8 @@ test("a box's app session browses its app read-only through the gate, as the att
     // The app's own cookie comes back; neither a cookie named like an AidenHQ credential nor the identity header ever does.
     expect(r.headers.getSetCookie()).toEqual(["theme=dark; Path=/"]);
     expect(r.headers.get("x-aidenhq-identity")).toBeNull();
+    // Never cached: each load meets the per-request check.
+    expect(r.headers.get("cache-control")).toBe("no-store");
     expect(seen[0]).toMatchObject({ method: "GET", url: "/plans?week=2", host: "roadmap.app-session.internal", token: m.cookie.value, cookie: "theme=light" });
     // The kernel's own read-only member identity, as the attempt's agent: the box never holds it.
     const claims = JSON.parse(Buffer.from((seen[0]?.identity ?? "").split(".")[1] ?? "", "base64url").toString());

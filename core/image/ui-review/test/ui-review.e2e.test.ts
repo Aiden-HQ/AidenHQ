@@ -177,6 +177,11 @@ describe("signed in and guarded", chrome, () => {
       const r = JSON.parse(readFileSync(result, "utf8")) as { error?: string };
       assert.match(r.error ?? "", why, page);
     }
+    // The page's own beacon to another origin carries no login: it is stopped, and the sign-in still goes through.
+    writeFileSync(input, JSON.stringify({ login_url: fx("/login-beacon"), username: SIGN_IN.user, password: SIGN_IN.password, totp_secret: SIGN_IN.totp }));
+    assert.equal((await login("job", { in: input, result })).code, 0);
+    const beacon = JSON.parse(readFileSync(result, "utf8")) as { error?: string; state?: { cookies: unknown[] } };
+    assert.equal(beacon.error, undefined); assert.ok((beacon.state?.cookies.length ?? 0) > 0);
   });
 
   test("an AidenHQ app signs in through the kernel's relay, read-only, and signs in again when its session dies", async () => {

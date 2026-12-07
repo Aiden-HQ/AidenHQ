@@ -55,20 +55,25 @@ const visible = async (page: PwPage, sel: string) => { const l = page.locator(se
  * While the login is typed and sent: every request of the page and its popups, each redirect hop included (Chrome's own Fetch
  * domain pauses every hop, which Playwright's routes don't), is stopped before it leaves when it would carry the login away:
  * anything but a GET or HEAD to another origin, any request to another origin with an Authorization header, and any address
- * holding the password. The rest goes on unchanged, on Chrome's own network path.
+ * holding the password. The rest goes on unchanged, on Chrome's own network path. Only a stopped request that carried the login
+ * (the password in its address or body, an Authorization header, or a body Chrome didn't hand over) fails the sign-in: a page's
+ * own beacon to another origin is stopped and the sign-in goes on.
  */
 async function guardCredentials(page: PwPage, own: string, password: string) {
   const spelled = [password, encodeURIComponent(password), new URLSearchParams({ p: password }).toString().slice(2)].filter((v) => v.length >= 4);
+  const inBody = [...spelled, JSON.stringify(password).slice(1, -1), Buffer.from(password).toString("base64")].filter((v) => v.length >= 4);
   let leaked = "";
   const attach = async (p: PwPage) => {
     const cdp = await p.context().newCDPSession(p);
-    cdp.on("Fetch.requestPaused", (e: { requestId: string; request: { url: string; method: string; headers: Record<string, string> } }) => {
+    cdp.on("Fetch.requestPaused", (e: { requestId: string; request: { url: string; method: string; headers: Record<string, string>; postData?: string; hasPostData?: boolean } }) => {
       const r = e.request, origin = (() => { try { return new URL(r.url).origin; } catch { return ""; } })();
       const away = origin !== own && /^https?:/.test(r.url);
       const auth = Object.keys(r.headers).some((h) => h.toLowerCase() === "authorization");
       const params = (() => { try { return [...new URL(r.url).searchParams.values()]; } catch { return []; } })();
       const why = spelled.some((v) => r.url.includes(v)) || params.includes(password) ? "in an address" : away && (!["GET", "HEAD"].includes(r.method) || auth) ? `to ${origin}` : "";
-      if (why) leaked ||= why;
+      const body = r.postData ?? "";
+      const carried = why === "in an address" || auth || (r.hasPostData === true && !body) || (password.length < 4 ? body.includes(password) && password.length > 0 : inBody.some((v) => body.includes(v)));
+      if (why && carried) leaked ||= why;
       // ignore: the page closed under a paused request
       void cdp.send(why ? "Fetch.failRequest" : "Fetch.continueRequest", why ? { requestId: e.requestId, errorReason: "BlockedByClient" } : { requestId: e.requestId }).catch(() => {});
     });

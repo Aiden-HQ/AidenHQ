@@ -145,6 +145,8 @@ export function boxAppSessions(d: { store: Store; vault: Pick<Vault, "get" | "pu
       const out = new Headers();
       for (const [k, v] of r.headers) if (!HOP.has(k) && !k.startsWith("x-aidenhq-") && k !== "set-cookie" && k !== "content-encoding") out.set(k, v);
       for (const sc of r.headers.getSetCookie()) if (!AUTH_COOKIE.test(sc.split("=")[0]?.trim() ?? "")) out.append("set-cookie", sc);
+      // Never from the browser's cache: every load reaches the per-request check, so a revoked session sees nothing more.
+      out.set("cache-control", "no-store");
       if (req.method === "HEAD" || !r.body) {
         done();
         return new Response(null, { status: r.status, headers: out });
