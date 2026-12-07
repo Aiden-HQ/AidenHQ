@@ -503,7 +503,7 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
   await emit(w, "comment.added", { actor: b.by, task, body: { comment: id }, sourceId: `comment:${id}` });
   const fromTask = b.by.kind === "agent" ? await attemptTask(w, b.by.attempt) : undefined;
   const starts = b.by.kind !== "agent" || (await startsWork(w, task, b.by.agent));
-  await applyTask(w, task, { kind: "comment", id, from: b.by, ...(fromTask ? { fromTask } : {}), authority, ownerPrincipal, body, ...(starts ? {} : { starts: false }) }, b.by, b.due, b.hold);
+  await applyTask(w, task, { kind: "comment", id, from: b.by, ...(fromTask ? { fromTask } : {}), ...(fromTask && fromTask !== task ? { elsewhere: true } : {}), authority, ownerPrincipal, body, ...(starts ? {} : { starts: false }) }, b.by, b.due, b.hold);
   if (b.effect) await recordEffect(w, b.effect.key, id);
   return id;
 }

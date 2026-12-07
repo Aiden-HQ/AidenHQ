@@ -23,6 +23,9 @@ describe("who starts work (reducer)", () => {
     expect(taskStep({ ...open, status: "done" }, say(B, false)).effects).toEqual([]);
     expect(taskStep({ ...open, status: "done" }, say(B, true)).effects.map((e) => e.kind)).toContain("enqueue");
   });
+  test("the assignee's words from another of its tasks (its heartbeat) are new input there", () => {
+    expect(taskStep(open, { ...say(A), elsewhere: true }).effects.map((e) => e.kind)).toEqual(["enqueue"]);
+  });
 });
 
 describe("dispatch rules (shells)", () => {
