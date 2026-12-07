@@ -1,7 +1,7 @@
 // Route verification (plan p7 Task 4): no URL is printed that was not verified on its real route. Probes run from the host over the real
 // route, and every failure names the hop that failed. The only external dependency is the route itself: no hosted check.
 import type { Exposure } from "./compose.ts";
-import { signinHost } from "./exposure.ts";
+import { signinHost } from "./caddy.ts";
 
 export type Reply = { status: number; body: string } | { error: string };
 /** What the checks read from the machine; tests fake it, `hostProbe` is the real one. */
