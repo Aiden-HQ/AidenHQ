@@ -136,7 +136,8 @@ export class Identities {
 export const tokenOf = (key: string, at: number) => createHash("sha256").update(`${key}:${at}`).digest("hex").slice(0, 32);
 /** The key of a gmail_send: the same call again is the same send. A send through `draft_id` is its own call, distinct from a plain send of the same body. */
 export const mailKey = (account: string, m: { to: string[]; cc?: string[]; bcc?: string[]; subject?: string; body: string; thread_id?: string; draft_id?: string }) =>
-  createHash("sha256").update(JSON.stringify([account, m.to, m.cc ?? [], m.bcc ?? [], m.subject ?? "", m.thread_id ?? "", m.draft_id ?? "", m.body])).digest("hex");
+  // draft_id is appended only when present: a plain send's key stays byte-identical to before, so an in-flight plain send still reconciles.
+  createHash("sha256").update(JSON.stringify([account, m.to, m.cc ?? [], m.bcc ?? [], m.subject ?? "", m.thread_id ?? "", m.body, ...(m.draft_id !== undefined ? [m.draft_id] : [])])).digest("hex");
 
 /** A failure that may have sent the message anyway (the answer lost, a timeout, a 5xx): every other failure proves nothing was sent. */
 export function ambiguous(err: unknown): boolean {

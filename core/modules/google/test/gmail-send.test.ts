@@ -15,13 +15,23 @@ const api: Api = { ...GOOGLE };
 const gmail = `${api.gmail}/gmail/v1/users/me`;
 
 /** A fake Google: `get` answers the draft (its thread and subject); every request is recorded, never sent. */
-function fake(draft: { threadId: string; subject?: string } | undefined) {
+function fake(draft: { threadId: string; subject?: string; inReplyTo?: string; references?: string } | undefined) {
   const calls: { method: string; url: string }[] = [];
   const g: Google = {
     api,
     get: async (schema, url) => {
       calls.push({ method: "GET", url: String(url) });
-      return schema.parse(draft ? { message: { threadId: draft.threadId, payload: { headers: draft.subject === undefined ? [] : [{ name: "Subject", value: draft.subject }] } } } : { message: undefined });
+      const sent = draft && {
+        threadId: draft.threadId,
+        payload: {
+          headers: [
+            ...(draft.subject === undefined ? [] : [{ name: "Subject", value: draft.subject }]),
+            ...(draft.inReplyTo === undefined ? [] : [{ name: "In-Reply-To", value: draft.inReplyTo }]),
+            ...(draft.references === undefined ? [] : [{ name: "References", value: draft.references }]),
+          ],
+        },
+      };
+      return schema.parse(draft ? { message: sent } : { message: undefined });
     },
     getText: async () => ({ text: "", truncated: false }),
     readPost: async () => ({}) as never,
@@ -39,6 +49,15 @@ test("a plain gmail_send plans messages/send with the approved body, unchanged",
   const body = (plan as { requests: { body: { raw: string; threadId?: string } }[] }).requests[0]!.body;
   expect(body.threadId).toBeUndefined();
   expect(Buffer.from(body.raw, "base64url").toString("utf8")).toContain("To: dana@example.com\r\n");
+});
+
+test("a draft written as a reply keeps its own In-Reply-To and References when sent through draft_id", async () => {
+  const { g } = fake({ threadId: "t-0009", subject: "Agenda", inReplyTo: "<a@x>", references: "<a@x>" });
+  const plan = await gmailWrites.gmail_send!.plan({ to: ["dana@example.com"], body: "Yes.", draft_id: "d-9" }, ctx(g));
+  const raw = (plan as { requests: { body: { message: { raw: string } } }[] }).requests[0]!.body.message.raw;
+  const text = Buffer.from(raw, "base64url").toString("utf8");
+  expect(text).toContain("In-Reply-To: <a@x>\r\n");
+  expect(text).toContain("References: <a@x>\r\n");
 });
 
 test("a gmail_send with a draft_id plans drafts/send: the draft's id, its thread, and the approved text under its own subject", async () => {

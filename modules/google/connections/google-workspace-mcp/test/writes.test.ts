@@ -230,7 +230,8 @@ describe("Gmail writes", () => {
   });
 
   it("sends a plain gmail_send to messages/send, and a draft_id send through drafts/send so Gmail consumes the draft", async () => {
-    const held = { message: { threadId: "t9", payload: { headers: [{ name: "Subject", value: "Agenda" }, { name: "Message-ID", value: "<d@x>" }] } } };
+    // The draft was written as a reply: its own In-Reply-To/References are kept in the sent message.
+    const held = { message: { threadId: "t9", payload: { headers: [{ name: "Subject", value: "Agenda" }, { name: "Message-ID", value: "<d@x>" }, { name: "In-Reply-To", value: "<a@x>" }, { name: "References", value: "<a@x>" }] } } };
     const g = google({ [`POST ${GM}/messages/send`]: { id: "s1", threadId: "t1" }, [`GET ${GM}/drafts/d9`]: held, [`POST ${GM}/drafts/send`]: { id: "s9", threadId: "t9" } });
     const ws = new MultiWorkspace(creds(), "primary", g.impl);
 
@@ -250,6 +251,8 @@ describe("Gmail writes", () => {
     // The sent message carries the approved text under the draft's own subject.
     const text = mime(sent.message.raw);
     expect(text).toContain("Subject: Agenda\r\n");
+    expect(text).toContain("In-Reply-To: <a@x>\r\n");
+    expect(text).toContain("References: <a@x>\r\n");
     expect(Buffer.from(text.split("\r\n\r\n")[1]!, "base64").toString("utf8")).toBe("Yes, Thursday works.");
   });
 

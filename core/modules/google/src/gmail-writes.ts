@@ -140,10 +140,12 @@ export const gmailWrites: Record<string, Write> = {
       if (!held) throw new Refused(`draft ${a.draft_id} has no message: nothing was sent`);
       if (a.thread_id !== undefined && a.thread_id !== held.threadId) throw new Refused(`draft ${a.draft_id} is in thread ${held.threadId}, not ${a.thread_id}: nothing was sent`);
       if (a.subject !== undefined) throw new Refused("a send through draft_id keeps the draft's own subject: leave subject out");
-      const subject = held.payload?.headers?.find((h) => h.name.toLowerCase() === "subject")?.value;
+      const heldHeader = (name: string) => held.payload?.headers?.find((h) => h.name.toLowerCase() === name)?.value;
+      const subject = heldHeader("subject");
       if (!subject) throw new Refused(`draft ${a.draft_id} has no subject: nothing was sent`);
-      // No reply anchor is written: the draft's own thread keeps the message in its conversation (matching subject, threadId).
-      const raw = mimeMessage({ to: a.to, cc: a.cc, bcc: a.bcc, subject, body: a.body });
+      // The draft's own reply headers are kept, so a draft written as a reply still quotes the message it answers.
+      const inReplyTo = heldHeader("in-reply-to"), references = heldHeader("references");
+      const raw = mimeMessage({ to: a.to, cc: a.cc, bcc: a.bcc, subject, body: a.body, ...(inReplyTo ? { inReplyTo } : {}), ...(references ? { references } : {}) });
       return { requests: [request("POST", `${gmail(c.g)}/drafts/send`, { body: { id: a.draft_id, message: { raw, threadId: held.threadId } } })] };
     },
   ),

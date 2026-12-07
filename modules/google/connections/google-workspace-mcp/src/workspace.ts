@@ -762,9 +762,12 @@ export class Workspace {
       if (!held) throw new Error(`draft ${m.draft_id} has no message: nothing was sent`);
       if (m.thread_id !== undefined && m.thread_id !== held.threadId) throw new Error(`draft ${m.draft_id} is in thread ${held.threadId ?? "(none)"}, not ${m.thread_id}: nothing was sent`);
       if (m.subject !== undefined) throw new Error("a send through draft_id keeps the draft's own subject: leave subject out");
-      const subject = held.payload?.headers?.find((h) => h.name.toLowerCase() === "subject")?.value;
+      const heldHeader = (name: string) => held.payload?.headers?.find((h) => h.name.toLowerCase() === name)?.value;
+      const subject = heldHeader("subject");
       if (!subject) throw new Error(`draft ${m.draft_id} has no subject: nothing was sent`);
-      const raw = mimeMessage({ to: m.to, cc: m.cc, bcc: m.bcc, subject, body: mailText(m.body), ...(token ? { token } : {}) });
+      // The draft's own reply headers are kept, so a draft written as a reply still quotes the message it answers.
+      const inReplyTo = heldHeader("in-reply-to"), references = heldHeader("references");
+      const raw = mimeMessage({ to: m.to, cc: m.cc, bcc: m.bcc, subject, body: mailText(m.body), ...(inReplyTo ? { inReplyTo } : {}), ...(references ? { references } : {}), ...(token ? { token } : {}) });
       const sent = await this.g.request<{ id: string; threadId: string }>("POST", `${GMAIL}/drafts/send`, {}, { id: m.draft_id, message: { raw, ...(held.threadId ? { threadId: held.threadId } : {}) } });
       return { message_id: sent.id, thread_id: sent.threadId };
     }
