@@ -1,7 +1,8 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { z } from "zod";
 import { append, prune } from "../../src/events/index.ts";
-import { TaskId, type AgentId } from "../../src/kinds/index.ts";
+import { TaskId, type AgentId, type WorkspaceId } from "../../src/kinds/index.ts";
+import type { Tx } from "../../src/store/index.ts";
 import { whyNot } from "../../src/sources/index.ts";
 import { assign, close, matches, resync, Selector, syncModuleSubscriptions, syncRoutineSubscription, type Delivered } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
@@ -28,12 +29,15 @@ async function setup() {
       callsOf: () => ref.calls,
     },
   });
-  const post = (m: { id: string; text?: string; owner?: boolean; connection?: string }) =>
-    w.tx((x) => {
-      const connection = m.connection ?? CONN;
-      const body = { id: m.id, kind: "message", resource: "C1", text: m.text ?? m.id, author: m.owner ? "UOWNER" : "U9", connection, ...(m.owner === undefined ? {} : { from_owner: m.owner }) };
-      return append(x.tx, x.ws, { source: connection, sourceId: m.id, kind: "message", actor: { kind: "connector", connection, externalId: body.author, attestedOwner: m.owner === true && connection === CONN }, body });
-    });
+  type Post = { id: string; text?: string; owner?: boolean; connection?: string };
+  const one = (tx: Tx, ws: WorkspaceId, m: Post) => {
+    const connection = m.connection ?? CONN;
+    const body = { id: m.id, kind: "message", resource: "C1", text: m.text ?? m.id, author: m.owner ? "UOWNER" : "U9", connection, ...(m.owner === undefined ? {} : { from_owner: m.owner }) };
+    return append(tx, ws, { source: connection, sourceId: m.id, kind: "message", actor: { kind: "connector", connection, externalId: body.author, attestedOwner: m.owner === true && connection === CONN }, body });
+  };
+  const post = (m: Post) => w.tx((x) => one(x.tx, x.ws, m));
+  // Several events in one commit, so one pass reads them as one batch.
+  const postAll = (ms: Post[]) => w.tx(async (x) => { for (const m of ms) await one(x.tx, x.ws, m); });
   const position = async (id: string) => BigInt((await w.q("select position from events.log where source_id = $1", [id]))[0].position);
   const sub = async () => {
     await w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_chat", filter: { connection: CONN, resource: "*" } }]));
@@ -41,7 +45,7 @@ async function setup() {
   };
   const subRow = async (id: string) => (await w.q("select position, state, tries from core.subscriptions where id = $1", [id]))[0];
   const head = async () => BigInt((await w.q("select position from events.heads"))[0].position);
-  return { w, sent, handled, ref, post, position, sub, subRow, head };
+  return { w, sent, handled, ref, post, postAll, position, sub, subRow, head };
 }
 type S = Awaited<ReturnType<typeof setup>>;
 async function run(fn: (s: S) => Promise<void>) {
@@ -554,9 +558,9 @@ test("a stop batched after the owner's message stops the run that message starts
         return text === "/stop" ? { kind: "stop", position: e.position, agent: "aide" } : { kind: "reply", position: e.position, agent: "aide", body: text };
       });
     // Both in one batch: the message's run starts before the stop is applied, so the stop ends it.
-    await s.post({ id: "b1", text: "start something", owner: true });
-    await s.post({ id: "b2", text: "/stop", owner: true });
+    await s.postAll([{ id: "b1", text: "start something", owner: true }, { id: "b2", text: "/stop", owner: true }]);
     await drained(s, sub);
+    expect(s.handled.some((b) => ids(b).join(",") === "b1,b2")).toBe(true);
     const chat = TaskId.parse((await s.w.q("select chat_task from core.agents where id = $1", [agent]))[0]?.chat_task);
     expect((await s.w.q("select body from events.log where kind = 'stop.outcome'")).map((r) => r.body.outcome)).toEqual(["stopped"]);
     // Stopped before it ran: no run is live, and none runs after.

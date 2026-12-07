@@ -148,7 +148,7 @@ test("/stop maps to a stop effect for Aiden or the named agent; a forwarded /sto
   expect(chat([ev("/stop @engineer")])).toEqual([{ kind: "stop", position: "1", agent: "engineer" }]);
   expect(chat([ev("/stop", { forwarded_from: "Dana" })])[0]).toMatchObject({ kind: "reply" });
   expect(chat([ev("/stopping now")])[0]).toMatchObject({ kind: "reply" });
-  expect(chat([ev("/stop@another_bot")])[0]).toMatchObject({ kind: "reply" });
+  expect(chat([ev("/stop@another_bot")])).toEqual([]);
 });
 
 test("listen long-polls, pushes each update with its account and confirms only a committed batch, until its lease ends", async () => {
