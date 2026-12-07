@@ -395,10 +395,8 @@ export class ReviewPoster {
     }
     // The review is on the PR from here on: a later failing step must not report it as not posted or drop the comments made. Each step is tried on its own, what it made is kept, unfinished ones are named in the outcome.
     const made: { id: number; url: string; finding?: string }[] = [];
-    // This run's earlier attempt (a retry after a lost answer) already made some threads, found by the run's marker that a standalone comment now carries: line ones are reported as what the patch shows, every one is skipped so nothing is made twice.
+    // This run's earlier attempt (a retry after a lost answer) already made some threads, found by the run's marker that a standalone comment now carries: every one is skipped so nothing is made twice. A marker is not proof of ownership (an agent posting as the App can write our markers into a thread it made), so `made` names only the ids this attempt's writes answered with; an earlier attempt's threads are still linked from the marker alone.
     const runThreads = threads.filter((t) => t.finding && t.run === a.run && isWho(who, { login: t.author, type: t.bot ? "Bot" : "User" }));
-    const lineIds = new Set([...place].filter(([id, a]) => a !== "file" && shown.has(id)).map(([id]) => id));
-    for (const t of runThreads) if (lineIds.has(t.finding!)) made.push({ id: t.comment, url: t.url, finding: t.finding! });
     // A finding whose line comment GitHub refuses (a 422 on its anchor) is unplaced, so the body carries it instead.
     const unplaced = new Set<string>();
     // One request per line comment: a path or line GitHub can't resolve refuses that comment alone, never the review. A retry whose thread read failed posts none: without that record it can't know what it already made.
@@ -428,7 +426,7 @@ export class ReviewPoster {
     const links = new Map<string, string>([...runThreads.map((t) => [t.finding!, t.url] as const), ...made.filter((m) => m.finding).map((m) => [m.finding!, m.url] as const)]);
     const placed = new Map([...place].filter(([id]) => !unthreaded.has(id) && !unplaced.has(id)));
     // The review's own body already says all there is when no finding got a thread link: the PUT is only for a body that changes.
-    const linked = withFooter(renderReview(r, a.run, { place: placed, earlier, links, gated: a.gated, scale, tier: a.tier, tier_why: a.tier_why, first: a.first }).summary, AGENT);
+    const linked = withFooter(renderReview(r, a.run, { place: placed, earlier, links, detail: unplaced, gated: a.gated, scale, tier: a.tier, tier_why: a.tier_why, first: a.first }).summary, AGENT);
     if (linked !== review.body) await tryTo("summary links", () => w.gh.request("PUT", `${api(ref)}/pulls/${ref.number}/reviews/${review!.id}`, { body: { body: linked } }));
     // A missing finding isn't proof of a fix: only threads the state service recorded as its own posts (`own`) for findings the review no longer reports, and its recheck confirmed, are resolved, and only for the PR's current head (an older head's review leaves them to the newer review).
     const present = new Set(r.findings.map((f) => f.id));

@@ -310,6 +310,32 @@ describe("posting", () => {
     expect(all.state.reviews[0]!.body).toContain("The amount is never validated.");
   });
 
+  it("reports only the comment ids this attempt's writes answered with, never a thread's, even when it carries the run's marker", async () => {
+    // Another agent can post as the App (or the owner) and write our run and finding markers into a thread it made. A marker is
+    // not proof that this post created the thread, so its id must not be reported as ours: the service would later resolve it.
+    const w = world({ threads: [{ ...thread("T_stranger", "f_on_line1", "owner1", 41), comments: { nodes: [{ fullDatabaseId: "41", url: "u", body: "<!-- aidenhq-review-run: run-1 -->\n<!-- aidenhq-finding: f_on_line1 -->", author: { login: "owner1" } }] } }] });
+    const out = JSON.parse((await poster(w).execute("post", postArgs(review([finding("f_on_line1", "src/pay.ts", 2)])))).text);
+    expect(out.comments).toEqual([]);
+    expect(out.review).toMatch(/pullrequestreview-1/);
+  });
+
+  it("keeps the reasoning of every refused inline finding in the body, past the four-block limit", async () => {
+    // GitHub refuses five or more anchors: each refused finding's body block is the only place its reasoning is posted, so all of
+    // them keep it, not just the first four.
+    const w = world();
+    w.state.refused = () => true;
+    const r = review(Array.from({ length: 6 }, (_, i) => finding(`f_refused_${i}`, "src/pay.ts", 2, { title: `Refused anchor ${i}` })));
+    const done = JSON.parse((await poster(w).execute("post", postArgs(r))).text);
+    expect(done).toMatchObject({ inline: 0, listed: 6 });
+    const body = w.state.reviews[0]!.body;
+    for (let i = 0; i < 6; i++) {
+      expect(body).toContain(`Refused anchor ${i}`);
+      expect(body.split(`Refused anchor ${i}`).length - 1).toBe(1);
+    }
+    expect(body.match(/The amount is never validated\./g)).toHaveLength(6); // each one's reasoning
+    expect(body.match(/\*\*Fix brief:\*\*/g)).toHaveLength(6);
+  });
+
   it("refuses a review that names another repo, pull request or head than the caller's target", async () => {
     const w = world();
     const p = poster(w);
