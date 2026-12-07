@@ -1,3 +1,4 @@
+import { until } from "../until.ts";
 import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -315,7 +316,8 @@ test("the key the owner pastes is checked and reported once saved; a recovery th
   const t = await w.totp(token);
   const done = await w.finish(token, await code(String(t.body.uri)));
   expect(done.status).toBe(200);
-  // The key was in the vault before it was checked.
+  // The key was in the vault before it was checked (the check runs after the answer).
+  await until("the key check runs", async () => (kept.length ? true : undefined));
   expect(kept).toEqual([1]);
   expect(await w.identity.resetAuthenticator(EMAIL)).toBe(true);
   const user = (await w.owners())[0]?.id;

@@ -220,8 +220,8 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
         return { ok: true as const };
       });
       if ("kind" in r) return no(r.code === "setup_link_used" ? 410 : r.code === "invalid_credentials" ? 401 : r.code === "rate_limited" ? 429 : r.code === "oidc_only" ? 403 : 422, r);
-      // After the token is spent and the owner is in: a failure here never undoes a finished first run.
-      if (b.openrouter_key !== undefined) await d.keyKept?.().catch((e: unknown) => console.error("first run: the model key's check failed:", e instanceof Error ? e.message : e));
+      // After the token is spent and the owner is in, off the response (the check may take a minute): a failure never undoes a finished first run.
+      if (b.openrouter_key !== undefined) void d.keyKept?.().catch((e: unknown) => console.error("first run: the model key's check failed:", e instanceof Error ? e.message : e));
       return json(200, { ok: true }, setCookies(cookie));
     },
   };

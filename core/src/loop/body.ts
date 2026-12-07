@@ -268,7 +268,12 @@ export function createBody(d: BodyDeps): AttemptBody {
       for (;;) {
         const stalled = progress.check();
         if (stalled) throw new Error(stalled);
-        const turn = await call(label);
+        // A refused key ends the run, keeping a close this run already asked for.
+        const turn = await call(label).catch((e: unknown) => {
+          if (e instanceof AuthEnd) return { ended: { reply: AUTH_STOPPED, ...(close ? { close } : {}) } };
+          throw e;
+        });
+        if ("ended" in turn) return turn.ended;
         const action = next(state, parse(turn, offered));
         switch (action.kind) {
           case "run_tools": {
@@ -378,9 +383,6 @@ export function createBody(d: BodyDeps): AttemptBody {
           }
         }
       }
-    } catch (e) {
-      if (e instanceof AuthEnd) return { reply: AUTH_STOPPED };
-      throw e;
     } finally {
       clearTimeout(ack);
       d.stream.done(a);
