@@ -132,11 +132,15 @@ test("a chat whose run fails is told so in the chat, and an untrusted task's com
   expect(said).toEqual(["**Failed**: codex app-server exited (1) Say **continue** to pick up where it stopped."]);
 
   await l.tool(agent, "web", "search");
+  // The first run is trusted and searches; once the task is marked untrusted, its next run's computer asks for no search.
   const task = await l.task(agent, { title: "From a fork" });
+  const trusted = await box(l, task, 1);
+  expect(trusted.spec.web).toBe(true);
+  await ends(l, trusted, { exit: "done", final: "Looked.", harnessSession: "t" });
+  await l.settled(task);
   await l.q("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [l.ws, task]);
   await l.tx((x) => comment(x, task, { body: "go on", by: l.owner }));
-  const u = await box(l, task, (await l.q("select count(*)::int as n from core.sandboxes where task_id = $1", [task]))[0]?.n === 0 ? 1 : 2);
-  expect(u.spec.web).toBe(false);
+  expect((await box(l, task, 2)).spec.web).toBe(false);
 }, 30_000);
 
 test("legacy's outcome: NO_REPLY posts nothing, a trailing NO_REPLY line is a note, and a run that stopped says how", () => {

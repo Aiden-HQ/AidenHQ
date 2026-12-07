@@ -10,7 +10,7 @@ import { startHttp, type Http } from "../../src/http/index.ts";
 import { createIdentity } from "../../src/identity/index.ts";
 import { resultText } from "../../src/loop/index.ts";
 import { AgentId, AttemptId, SandboxId, TaskId, WorkspaceId, type AttemptRef } from "../../src/kinds/index.ts";
-import { OPENROUTER_WEB_SEARCH, OPENROUTER_WEB_SEARCH_USD, ZDR_ROUTING, type CatalogModel } from "../../src/models/index.ts";
+import { OPENROUTER_WEB_SEARCH, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ZDR_ROUTING, type CatalogModel } from "../../src/models/index.ts";
 import { reserveEnvelope } from "../../src/policy/index.ts";
 import { boxAppSessions } from "../../src/runtime/index.ts";
 import { codeHostFor, gitCache, githubCodeHost, localCodeHost, readTools, repoScope, sandboxRoutes, type AgentCalls, type CodeHost } from "../../src/sandbox/index.ts";
@@ -257,7 +257,7 @@ test("an agent box searches the web as its agent may: OpenRouter's bounded searc
   // Its reservation held the searches' most cost beside the model's.
   const plain = (Math.ceil(Buffer.byteLength(JSON.stringify({ model: MODEL, input: "a", tools: [{ type: "function", name: "f" }, { type: "web_search" }] })) / 3) * PRICE.in + PRICE.output * PRICE.out) / 1e6;
   const held = await w.db.store.pool.query("select reserved_usd::float8 as r from core.spend where workspace_id = $1 and parent_id is not null order by at limit 1", [w.ws]);
-  expect(held.rows[0]?.r).toBeCloseTo(plain + OPENROUTER_WEB_SEARCH_USD, 9);
+  expect(held.rows[0]?.r).toBeCloseTo(plain + OPENROUTER_WEB_SEARCH_USD + (OPENROUTER_WEB_SEARCH_TOKENS * PRICE.in) / 1e6, 9);
   // On an untrusted task, or for an agent without the web, the vendor's search is refused.
   await w.db.owner.tx((tx) => tx.query("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [w.ws, w.task]));
   expect((await w.post("/api/v1/responses", { model: MODEL, input: "a", tools: [{ type: "web_search" }] })).status).toBe(403);

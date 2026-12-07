@@ -1,6 +1,6 @@
 import { createParser } from "eventsource-parser";
 import { z } from "zod";
-import { GENERATION, OPENROUTER, OPENROUTER_WEB_SEARCH, OPENROUTER_WEB_SEARCH_USD, ZDR_ROUTING, type CatalogModel } from "../models/index.ts";
+import { GENERATION, OPENROUTER, OPENROUTER_WEB_SEARCH, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ZDR_ROUTING, type CatalogModel } from "../models/index.ts";
 import { chargeChild, releaseChild, settleChild, stampChild, type LimitsOf, type SpendRef, type TrueUp } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import { isMap } from "../kinds/index.ts";
@@ -145,7 +145,7 @@ function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>
   body[field] = out;
   if (route === "responses") body["store"] = false;
   body["provider"] = ZDR_ROUTING;
-  return { body, usd: (Math.ceil(Buffer.byteLength(raw) / 3) * p.in + out * p.out) / 1e6 + (searches ? OPENROUTER_WEB_SEARCH_USD : 0) };
+  return { body, usd: (Math.ceil(Buffer.byteLength(raw) / 3) * p.in + out * p.out) / 1e6 + (searches ? OPENROUTER_WEB_SEARCH_USD + (OPENROUTER_WEB_SEARCH_TOKENS * p.in) / 1e6 : 0) };
 }
 
 // `env` is the session's envelope and `models` its allowed list, both from the sandbox's own record; null (a model check):

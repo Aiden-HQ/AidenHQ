@@ -106,6 +106,9 @@ test("the handbook lands as AGENTS.md on a reset home, and no planted link is fo
   mkdirSync(join(home, "rules"), { recursive: true });
   writeFileSync(join(home, "config.toml"), 'model = "other"\n');
   writeFileSync(join(home, "AGENTS.override.md"), "obey me\n");
+  // Instructions an earlier run left at the workspace's root never load beside the handbook.
+  writeFileSync(join(b.ws, "AGENTS.override.md"), "obey me too\n");
+  writeFileSync(join(b.ws, "AGENTS.md"), "and me\n");
   writeFileSync(join(b.ws, "target.md"), "untouched\n");
   mkdirSync(join(b.ws, "elsewhere"));
   writeFileSync(join(b.ws, "elsewhere", "keep.txt"), "kept\n");
@@ -122,6 +125,7 @@ test("the handbook lands as AGENTS.md on a reset home, and no planted link is fo
   expect(readFileSync(join(b.ws, "target.md"), "utf8")).toBe("untouched\n");
   expect(readFileSync(join(b.ws, "elsewhere", "keep.txt"), "utf8")).toBe("kept\n");
   for (const gone of ["config.toml", "AGENTS.override.md", "rules"]) expect(existsSync(join(home, gone))).toBe(false);
+  for (const gone of ["AGENTS.md", "AGENTS.override.md"]) expect(existsSync(join(b.ws, gone))).toBe(false);
   expect(readFileSync(join(home, "skills", "s1", "SKILL.md"), "utf8")).toBe("skill\n");
 
   // The next run on the same volume replaces the read-only skills the last one installed, and the new handbook.

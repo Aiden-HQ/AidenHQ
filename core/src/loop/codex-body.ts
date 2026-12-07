@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { isEngineControl } from "../engine/index.ts";
-import { SandboxId, WriteId } from "../kinds/index.ts";
+import { refuse, SandboxId, WriteId } from "../kinds/index.ts";
 import { AgentModels } from "../models/index.ts";
 import type { AgentRunAsk, AgentRunEnd, AgentRuns } from "../sandbox/index.ts";
 import type { AttemptBody, AttemptCtx } from "../work/index.ts";
@@ -92,14 +92,6 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
 
     await contextStep(a, store, d);
     const ctx = await store.tx((tx) => readContext(tx, a));
-    // A computer's model calls go through the box gateway, which serves OpenRouter only (as legacy's Codex did): another
-    // provider's pick would fail its first call, so the run says so instead.
-    if (models.provider() !== "openrouter") {
-      const said = `**Couldn't start:** agent computers call models through OpenRouter, and this install uses ${models.provider()}. ${AGAIN}`;
-      if (chat) return { reply: said };
-      await a.notice("provider", said);
-      return {};
-    }
     const own = models.resolveAgent(AgentModels.parse(row.models ?? {}), chat ? "chat" : "default");
     // A model or effort the owner set on this task wins over its agent's pick, on the provider it was picked for.
     const ex = row.executor && (!row.executor.provider || row.executor.provider === models.provider()) ? row.executor : undefined;
@@ -157,7 +149,14 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
 
   // Launch, the durable wait on the box (and on its late stop past the deadline), then how it ended: each a step.
   async function run(a: AttemptCtx, name: string, ask: AgentRunAsk): Promise<z.infer<typeof End>> {
-    const launched = Launched.parse(await a.step(`${name}:launch`, () => d.runs.launch(a, ask, name)));
+    // A computer's model calls go through the box gateway, which serves OpenRouter only (as legacy's Codex did): another
+    // provider's pick would fail its first call, so the launch is refused. Inside the step, so a run already launched is
+    // collected whatever the provider is now.
+    const launched = Launched.parse(
+      await a.step(`${name}:launch`, () =>
+        models.provider() === "openrouter" ? d.runs.launch(a, ask, name) : Promise.resolve(refuse("provider", `agent computers call models through OpenRouter, and this install uses ${models.provider()}`)),
+      ),
+    );
     if ("kind" in launched) return launched;
     const id = launched.id;
     const deadline = new Date(launched.deadline).getTime();

@@ -156,6 +156,9 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
   let why: string | undefined;
   try {
     prepareHome(home, spec.handbook, join(o.in, "skills"), spec.skills);
+    // Codex runs in the workspace, which is no repository: instructions left at its root (by an earlier run) would load
+    // beside the frozen handbook, so none stays there. A repo's own AGENTS.md, in its folder, applies as Codex means it to.
+    for (const f of ["AGENTS.md", "AGENTS.override.md"]) removeEntry(join(o.ws, f));
     const notes: string[] = [];
     for (const repo of spec.repos) {
       o.progress(`bringing ${repo}`);
