@@ -131,6 +131,12 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     when: { app_login: "header-jwt" },
     writers: ["owner"],
   },
+  my_apps: {
+    title: "My apps",
+    doc: "The shared host that lists the apps a signed-in person can open, as { host, aud? } (host: a lowercase DNS name, such as aidenhq-apps.app.example.com; aud: its audience under Cloudflare Access or the front door, needed with app_login access or header-jwt). Signing in is the same as on an app's host. Unset: no My apps page.",
+    type: "object",
+    writers: ["owner"],
+  },
   app_front: {
     title: "Front door address",
     doc: "app_login header-jwt: where the front door reaches the apps gate, as <tailnet IPv4>:<port> (such as 100.64.0.1:8445). The server listens there, on its tailnet address only, in every exposure mode; the front door sends each shared host's name and its signed identity header (app_identity). Unset: no front door listener.",

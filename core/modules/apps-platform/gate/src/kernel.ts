@@ -18,6 +18,8 @@ export const Table = z.object({
   signin: z.string(),
   access: z.object({ issuer: z.string(), certs_url: z.string() }).optional(),
   identity: z.object({ header: z.string(), issuer: z.string(), jwks_url: z.string(), auth_method: z.string().optional() }).optional(),
+  // The My apps host (setting my_apps), absent when none is set.
+  my_apps: z.object({ host: z.string(), aud: z.string().optional() }).optional(),
   hosts: z.record(z.string(), Site),
   // Every enabled app's launcher address (`ip:port` on its own network), null while it isn't running.
   apps: z.record(z.string(), z.object({ address: z.string().nullable() })),
@@ -29,6 +31,8 @@ const Who = z.object({ email: z.string(), name: z.string(), role: z.string(), ap
 export type Who = z.infer<typeof Who>;
 const Refused = z.object({ why: z.string() }).catch({ why: "forbidden" });
 type WhoAnswer = Who | { status: 401 | 403; why: string };
+const Mine = z.object({ email: z.string(), name: z.string(), apps: z.array(z.object({ host: z.string(), app: z.string(), role: z.string() })) });
+export type Mine = z.infer<typeof Mine>;
 const AppSession = z.object({ email: z.string(), name: z.string(), role: z.string(), origin: z.string(), until: z.number() });
 export type AppSession = z.infer<typeof AppSession>;
 
@@ -85,6 +89,13 @@ export function kernelClient(o: { url: string; secret: () => string; fetch?: typ
       if (whos.size >= WHO_MAX) whos.clear();
       whos.set(key, { at: now(), answer });
       return answer;
+    },
+    /** The apps the visitor on the My apps host may open, with their role; named like `who`, by a verified email or the gate's session. Not cached. */
+    async mine(q: { host: string; email?: string; session?: string }): Promise<Mine | { status: 401 | 403; why: string }> {
+      const r = await call("POST", "/v1/gate/mine", q);
+      if (r.status === 401 || r.status === 403) return { status: r.status, why: Refused.parse(await r.json().catch(() => ({}))).why };
+      if (!r.ok) throw new KernelUnavailable(`mine answered ${r.status}`);
+      return Mine.parse(await r.json());
     },
     /** A one-time handoff code, redeemed in the browser that started it, for this host's session token; undefined when refused. */
     async redeem(q: { code: string; host: string; state: string }): Promise<string | undefined> {
