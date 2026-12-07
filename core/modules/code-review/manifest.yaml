@@ -103,12 +103,6 @@ subscribes:
     filter:
       kind:
         - code_review.head_changed
-  # A change to settings.code_review queues the opening reviews a head newly owes, so no head waits for its next push.
-  core:
-    handler: on_settings
-    filter:
-      kind:
-        - settings.changed
   github:
     handler: on_pull_request
     filter:
@@ -218,6 +212,7 @@ agents:
         - code_review_audit
       github:
         - github_pr_files
+        - github_issue_read
         - github_pr_threads
         - github_pr_review
         - github_issue_comment

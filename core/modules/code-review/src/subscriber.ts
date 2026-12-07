@@ -73,7 +73,7 @@ async function patchPrint(ctx: HostApi, p: Pr): Promise<string | null> {
     const got = await readTool(ctx, "github", "github_pr_files", { repo: p.repo, number: p.number, patches: true, offset });
     const files = isMap(got) && Array.isArray(got.files) ? got.files : [];
     for (const f of files) {
-      if (!isMap(f) || typeof f.filename !== "string" || f.patch_clipped !== undefined || (typeof f.patch !== "string" || (!f.patch && (Number(f.additions) || 0) + (Number(f.deletions) || 0) > 0))) return null;
+      if (!isMap(f) || typeof f.filename !== "string" || f.patch_clipped !== undefined || f.status === "renamed" || typeof f.patch !== "string" || !f.patch) return null;
       parts.push([f.filename, text(f.status), f.patch]);
     }
     if (!isMap(got) || typeof got.more !== "string" || !files.length) return createHash("sha256").update(JSON.stringify(parts.sort())).digest("hex");
@@ -83,7 +83,10 @@ async function patchPrint(ctx: HostApi, p: Pr): Promise<string | null> {
 }
 
 /** The earlier head's finished, posted mandatory reviews, recorded again at this head: its change is the same, so they still stand and no round is spent. */
-async function carry(tx: Tx, p: Pr, from: string): Promise<void> {
+async function carry(tx: Tx, p: Pr, from: string): Promise<boolean> {
+  // Only a head whose mandatory reviews are all finished and posted can stand for this one: else this head is reviewed on its own.
+  const open = (await tx.query("select 1 from runs where repo = $1 and number = $2 and head = $3 and mandatory and kind <> 'oneoff' and not (status = 'done' and posted = 'posted') limit 1", [p.repo, p.number, from])).rowCount;
+  if (open) return false;
   const { rows } = await tx.query("select id, moment, engine, model, effort from runs where repo = $1 and number = $2 and head = $3 and mandatory and status = 'done' and posted = 'posted' and kind <> 'oneoff'", [p.repo, p.number, from]);
   for (const r of rows) {
     const combo = { engine: text(r.engine), model: text(r.model), effort: text(r.effort) };
@@ -93,6 +96,7 @@ async function carry(tx: Tx, p: Pr, from: string): Promise<void> {
       [id, p.repo, p.number, p.head, text(r.moment), combo.engine, combo.model, combo.effort],
     );
   }
+  return rows.length > 0;
 }
 
 /** The combos this head is owed at this moment: the opening review the PR has never had, and each push round the tier allows. */
@@ -110,7 +114,7 @@ async function owed(tx: Tx, cfg: TierCfg, p: Pr, moment: Moment): Promise<{ comb
   return [...opening, ...push];
 }
 
-async function queue(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivered): Promise<Effect[]> {
+async function queue(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: boolean): Promise<Effect[]> {
   const p = prOf(e.body, e.kind);
   if (!p || !entry) return [];
   await tx.query(
@@ -130,12 +134,12 @@ async function queue(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivere
   const moment: Moment | undefined = e.kind === "pull_request.synchronize" ? "push" : OPENS.has(e.kind) ? "open" : undefined;
   if (!moment) return [];
   // A push whose own change is the earlier head's (a rebase, a base merge, a deploy commit) is not re-reviewed and spends no push round.
-  const print = await patchPrint(ctx, p);
+  // The diff is read live, so an event another push has already overtaken (a later event for this PR in the same batch) is never fingerprinted.
+  const print = overtaken ? null : await patchPrint(ctx, p);
   const prev = (await tx.query("select patch_head, patch_id from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0];
   await tx.query("update prs set patch_head = $3, patch_id = $4 where repo = $1 and number = $2", [p.repo, p.number, p.head, print]);
   if (moment === "push" && print && prev?.patch_id === print && typeof prev.patch_head === "string" && prev.patch_head !== p.head) {
-    await carry(tx, p, prev.patch_head);
-    return [];
+    if (await carry(tx, p, prev.patch_head)) return [];
   }
   return queueRuns(tx, p, await owed(tx, found.cfg, p, moment), "auto", e.position);
 }
@@ -199,8 +203,8 @@ const asWork = (x: unknown): Effect[] =>
     : [];
 
 /** The PR's rows, its owed reviews as work, and its head's status (pending while a review is to come). */
-async function onEvent(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivered): Promise<(Effect | CallEffect)[]> {
-  const work = await queue(ctx, tx, entry, e);
+async function onEvent(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: boolean): Promise<(Effect | CallEffect)[]> {
+  const work = await queue(ctx, tx, entry, e, overtaken);
   const p = prOf(e.body, e.kind);
   const status = p?.open ? await statusCall(tx, entry, p, e.position) : [];
   return [...work, ...status];
@@ -219,7 +223,7 @@ export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effe
       }
       const repo = COMMENTS.has(e.kind) ? (isMap(e.body) ? text(e.body.resource).toLowerCase() : "") : prOf(e.body, e.kind)?.repo;
       const entry = cfg.repos.find((r) => r.repo === repo);
-      const mine = COMMENTS.has(e.kind) ? await onComment(tx, entry, e) : await onEvent(ctx, tx, entry, e);
+      const mine = COMMENTS.has(e.kind) ? await onComment(tx, entry, e) : await onEvent(ctx, tx, entry, e, events.slice(events.indexOf(e) + 1).some((later) => prOf(later.body, later.kind)?.number === prOf(e.body, e.kind)?.number && prOf(later.body, later.kind)?.repo === prOf(e.body, e.kind)?.repo));
       await tx.query("insert into deliveries (position, effects) values ($1, $2)", [e.position, JSON.stringify(mine)]);
       out.push(...mine);
     }
@@ -227,32 +231,35 @@ export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effe
   });
 }
 
-/**
- * A change to settings.code_review: each open PR's head is owed the mandatory opening reviews the new combos name that it never
- * had (and only those: reviews it has stand, and push rounds are not reset), so a settings edit never strands a head until its next push.
- */
-export async function onSettings(input: unknown, ctx: HostApi): Promise<(Effect | CallEffect)[]> {
-  const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
-  const touched = events.some((e) => !isMap(e.body) || !Array.isArray(e.body.subjects) || e.body.subjects.some((k: unknown) => k === "code_review"));
-  const last = events.at(-1);
-  if (!last || !touched) return [];
+/** The mandatory opening reviews this open head's tier names that the PR never had: a settings change adds them, and nothing else would queue them before the next push. */
+async function queueOwedOpening(tx: Tx, entry: Entry | undefined, at: { repo: string; number: number; head: string }, position: string): Promise<Effect[]> {
+  if (!entry) return [];
+  const r = (await tx.query("select head, open, draft, fork, tier, tier_head, tier_config from prs where repo = $1 and number = $2", [at.repo, at.number])).rows[0];
+  const found = r && r.open === true && r.head === at.head && r.tier_head === at.head && r.tier_config === entry.hash ? tierOf(entry, text(r.tier)) : undefined;
+  if (!found || (r?.draft === true && !entry.drafts) || (r?.fork === true && entry.forks === "manual")) return [];
+  const pr = { ...at, base_ref: "", draft: false, fork: false, author: "", association: "", own: false, open: true, merged: false };
+  return queueRuns(tx, pr, (await owed(tx, found.cfg, pr, "open")).filter((o) => o.combo.mandatory), "auto", position);
+}
+
+export async function onHeadChanged(input: unknown, ctx: HostApi): Promise<(Effect | CallEffect)[]> {
+  const events = isMap(input) && Array.isArray(input.events) ? input.events : [];
   const cfg = readConfig(await readSetting(ctx, "code_review"));
   return ctx.db.tx(async (tx) => {
-    const prior = (await tx.query("select effects from deliveries where position = $1", [last.position])).rows[0];
-    if (prior) return Array.isArray(prior.effects) ? prior.effects.flatMap(asEffect) : [];
     const out: (Effect | CallEffect)[] = [];
-    for (const entry of cfg.repos) {
-      const { rows } = await tx.query("select number, head, tier, tier_head, tier_config, draft, fork from prs where repo = $1 and open", [entry.repo]);
-      for (const r of rows) {
-        const at = { repo: entry.repo, number: Number(r.number), head: text(r.head) };
-        const found = r.tier_head === r.head && r.tier_config === entry.hash ? tierOf(entry, text(r.tier)) : undefined;
-        if (!found || (r.draft === true && !entry.drafts) || (r.fork === true && entry.forks === "manual")) continue;
-        const pr = { ...at, base_ref: "", draft: false, fork: false, author: "", association: "", own: false, open: true, merged: false };
-        out.push(...(await queueRuns(tx, pr, (await owed(tx, found.cfg, pr, "open")).filter((o) => o.combo.mandatory), "auto", last.position)));
-        out.push(...(await statusCall(tx, entry, at, last.position)));
-      }
+    for (const e of events) {
+      const position = isMap(e) ? text(e.position) : "";
+      const d = isMap(e) && isMap(e.body) && isMap(e.body.data) ? e.body.data : undefined;
+      if (!position || !d || typeof d.number !== "number") continue;
+      const at = { repo: text(d.repo).toLowerCase(), number: d.number, head: text(d.head) };
+      const prior = (await tx.query("select effects from deliveries where position = $1", [position])).rows[0];
+      const entry = cfg.repos.find((r) => r.repo === at.repo);
+      // The opening reviews the head newly owes (a combo the owner added since) are queued first, so its status says they are to come.
+      const mine: (Effect | CallEffect)[] = prior ? [] : [...(await queueOwedOpening(tx, entry, at, position)), ...(await statusCall(tx, entry, at, position))];
+      if (prior) out.push(...(Array.isArray(prior.effects) ? prior.effects.flatMap(asEffect) : []));
+      else await tx.query("insert into deliveries (position, effects) values ($1, $2)", [position, JSON.stringify(mine)]);
+      out.push(...mine);
     }
-    await tx.query("insert into deliveries (position, effects) values ($1, $2)", [last.position, JSON.stringify(out)]);
     return out;
   });
 }
+

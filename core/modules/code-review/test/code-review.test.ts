@@ -254,8 +254,6 @@ test("watching a repo is proposed to the owner's Save bar, whole and valid, neve
   expect(await tool(h, "code_review_configure", {}, "owner")).toMatchObject({ error: expect.stringContaining("say what to change") });
 });
 
-const settingsEvent = (subject: string) => ({ position: String(pos++), kind: "settings.changed", body: { revision: 1, subjects: [subject] } });
-
 test("a combo change after the opening review queues only the newly owed opening review, and re-buys nothing", async () => {
   h = await reviewWorld({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   const [first] = await deliver(h, event("pull_request.opened", A));
@@ -267,13 +265,14 @@ test("a combo change after the opening review queues only the newly owed opening
   const rev = (await h.core.settings.read(h.ws, [{ kind: "setting", key: "code_review" }]))[0]?.rev ?? 0;
   const saved = await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject: { kind: "setting", key: "code_review" }, value: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { on_open: [keep, second], push_rounds: 1 } } }] }, base: rev }], "board");
   expect("code" in saved).toBe(false);
-  // The head would otherwise wait for its next push: the change queues the missing review at once, and only that one.
-  const out = (await op(h, "subscriber:code-review.on_settings", { events: [settingsEvent("code_review")] })) as Effects;
-  expect(out.filter((e) => e.kind === "create_task")).toHaveLength(1);
-  expect((await gate(h, A)).ok).toMatchObject({ verdict: "wait" });
+  // The head would otherwise wait for its next push: the gate, asked for it, announces the head and the module queues the missing review, and only that one.
+  expect((await gate(h, A)).ok.verdict).toBe("wait");
+  await until("the new opening review is queued", async () => (await rows(h!, `select 1 from ${T}.runs where engine = 'claude-code'`)).length === 1 || undefined);
   expect(await rows(h, `select engine, moment from ${T}.runs order by created_at`)).toEqual([{ engine: "codex", moment: "open" }, { engine: "claude-code", moment: "open" }]);
-  // A change to another setting asks for nothing, and the same delivery returns what it returned.
-  expect(await op(h, "subscriber:code-review.on_settings", { events: [settingsEvent("timezone")] })).toEqual([]);
+  // Asking again queues nothing more.
+  await gate(h, A);
+  await Bun.sleep(300);
+  expect(await rows(h, `select count(*)::int as n from ${T}.runs`)).toEqual([{ n: 2 }]);
 });
 
 test("aiden recheck works like aiden review, and the gate's advice names a command that exists", async () => {
@@ -308,4 +307,15 @@ test("a push that only merges the base is not re-reviewed and spends no push rou
   expect(await deliver(h, event("pull_request.synchronize", B))).toEqual([]);
   expect((await gate(h, B)).ok.verdict).toBe("pass");
   expect(await rows(h, `select kind, count(*)::int as n from ${T}.runs group by kind order by kind`)).toEqual([{ kind: "auto", n: 1 }, { kind: "carried", n: 1 }]);
+});
+
+test("two pushes in one batch are never fingerprinted by the diff the first was overtaken by", async () => {
+  const change = [{ filename: "src/a.ts", additions: 20, deletions: 5, patch: "@@ -1,3 +1,4 @@\n+const a = 1;" }];
+  h = await reviewWorld({ code_review: WATCHED }, change);
+  const [first] = await deliver(h, event("pull_request.opened", A));
+  await finish(h, first!.markers[0]!.replace("review:", ""), []);
+  // B was overtaken by C inside the batch: its diff read is C's, so B is reviewed on its own rather than carried.
+  const out = await deliver(h, event("pull_request.synchronize", B), event("pull_request.synchronize", C));
+  expect(out).toHaveLength(1);
+  expect(await rows(h, `select head, kind from ${T}.runs where kind = 'carried'`)).toEqual([]);
 });

@@ -3,9 +3,9 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
 import { CATALOG, described, detect, whyNot, type Mode } from "./catalog.ts";
-import { ENGINES, readConfig, type Entry } from "./config.ts";
+import { ENGINES, label, readConfig, type Entry } from "./config.ts";
 import { answer, dismiss, FINDING_ID, SLUG } from "./findings.ts";
-import { verdict } from "./rubric.ts";
+import { verdict, waitsOn } from "./rubric.ts";
 import { readSetting } from "./settings.ts";
 import { announce, headOf } from "./status.ts";
 import { factsFor, failRun, recordReview, runHead, settlePost } from "./state.ts";
@@ -36,7 +36,13 @@ export async function gate(input: unknown, ctx: HostApi) {
   if (!/^[0-9a-f]{7,64}$/.test(head)) throw new Error("give the head's sha");
   const cfg = await config(ctx);
   const entry: Entry | undefined = cfg.repos.find((r) => r.repo === at.repo);
-  return ctx.db.tx(async (tx) => verdict(await factsFor(tx, entry, at, head, cfg.errors)));
+  const facts = await ctx.db.tx((tx) => factsFor(tx, entry, at, head, cfg.errors));
+  // An opening review the head owes but nobody queued (a combo added since) is queued by announcing the head: the gate's advice, "it starts by itself", then holds.
+  if (ctx.call.bound && facts.watched && facts.seen === head && facts.tier) {
+    const missing = waitsOn(facts.tier.cfg, facts.rounds, facts.runs, head).missing;
+    if (missing.length) await announce(ctx, { ...at, head }, `owed:${missing.map(label).join(",")}`);
+  }
+  return verdict(facts);
 }
 
 export const codeReviewConfig = async (_a: unknown, ctx: HostApi) => {
