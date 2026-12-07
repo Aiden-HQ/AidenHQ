@@ -1,3 +1,4 @@
+import { open, rm } from "node:fs/promises";
 import { z } from "zod";
 import { PutRun, RunResult, RunView } from "../../launcher/protocol.ts";
 
@@ -15,6 +16,8 @@ export type LauncherClient = {
   result(id: string, gen?: number): Promise<RunResult | undefined>;
   // At most `max` bytes: a larger file reads as absent, and is never buffered whole.
   file(id: string, path: string, max: number): Promise<Uint8Array | undefined>;
+  // The same file streamed into `dest`: false when absent or larger than `max` (the partial file is removed).
+  save(id: string, path: string, max: number, dest: string): Promise<boolean>;
 };
 
 const TIMEOUT_MS = 60_000;
@@ -66,6 +69,29 @@ export function launcherClient(o: { url: string; key(): string; fetchImpl?: type
       if (res.status === 404) return undefined;
       if (!res.ok) return fail(`GET /runs/${id}/result`, res);
       return RunResult.parse(await res.json());
+    },
+    async save(id, rel, max, dest) {
+      const res = await call("GET", `${path(id)}/files/${rel.split("/").map(encodeURIComponent).join("/")}`);
+      if (res.status === 404) return false;
+      if (!res.ok) return fail(`GET /runs/${id}/files`, res);
+      const fh = await open(dest, "w", 0o600);
+      let size = 0;
+      try {
+        if (res.body) {
+          for await (const c of res.body) {
+            size += c.byteLength;
+            if (size > max) {
+              await res.body.cancel().catch(() => undefined);
+              break;
+            }
+            await fh.write(c);
+          }
+        }
+      } finally {
+        await fh.close();
+      }
+      if (size > max) await rm(dest, { force: true });
+      return size <= max;
     },
     async file(id, rel, max) {
       const res = await call("GET", `${path(id)}/files/${rel.split("/").map(encodeURIComponent).join("/")}`);

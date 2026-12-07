@@ -176,6 +176,7 @@ describe("manifest", () => {
     const marked = base({ agents: { agent: { name: "Agent" } }, routines: { daily: { ...routine, webhook: "TODO(port): bind it" } } });
     expect(errorsOf(marked).join("\n")).toContain("routines.daily.webhook: unfinished port step");
     expect(errorsOf(base({ agents: { agent: { name: "Agent" } }, routines: { daily: { title: "Daily", agent: "agent", description: "x", concurrency: 3 } } })).join("\n")).toContain("routines.daily.concurrency");
+    expect(errorsOf(base({ agents: { agent: { name: "Agent" } }, routines: { daily: { title: "Daily", agent: "agent", description: "x", concurrency: "queue" } } })).join("\n")).toContain("routines.daily.concurrency");
   });
 
   test("an agent key can't be one of the board's page names", () => {

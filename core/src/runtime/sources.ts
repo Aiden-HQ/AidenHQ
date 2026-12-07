@@ -32,12 +32,14 @@ const ok = (what: string, r: Awaited<ReturnType<ModuleHost["workers"]["invoke"]>
   throw new Error(`${what}: ${r.error}: ${r.why}`);
 };
 
+// The kernel's `now` goes with every `start`: a module times "now" by it, never by its own clock, so a replay at another
+// time sends the requests its tape holds.
 export function workerSourceCalls(host: ModuleHost): SourceCalls {
   const call = async (src: LoadedSource, op: (typeof SOURCE_OPS)[number], input: unknown, deadlineMs: number, account?: string) =>
     ok(`source ${src.decl.name}.${op}`, await host.workers.invoke(src.module, `source:${src.decl.name}.${op}`, input, deadlineMs, account === undefined ? {} : { bound: { connection: src.connection, account } }));
   return {
     scopes: (src, account, ms) => call(src, "scopes", { account }, ms, account),
-    start: (src, account, scope, since, ms) => call(src, "start", { account, scope, since: since === "now" ? "now" : since.toISOString() }, ms, account),
+    start: (src, account, scope, since, ms, now) => call(src, "start", { account, scope, since: since === "now" ? "now" : since.toISOString(), now: now.toISOString() }, ms, account),
     fetch: (src, account, scope, from, mode, state, ms) => call(src, "fetch", { account, scope, from, mode, state }, ms, account),
     // A webhook names its account in its answer, so the call is bound to none.
     webhook: (src, envelope, ms) => call(src, "webhook", { envelope }, ms),

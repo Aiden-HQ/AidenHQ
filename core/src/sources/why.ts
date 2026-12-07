@@ -26,7 +26,7 @@ export async function whyNot(tx: Tx, ws: WorkspaceId, q: string, o: { since?: Da
             case when s.state is null then null else jsonb_build_object('state', s.state, 'last_error', s.last_error) end as scope
      from core.dispositions d
      left join events.log l on l.workspace_id = d.workspace_id and l.position = d.position
-     left join core.source_scopes s on d.subject_kind = 'source' and s.workspace_id = d.workspace_id and d.subject = s.source || '/' || s.account || '/' || s.scope
+     left join core.source_scopes s on d.subject_kind = 'source' and s.workspace_id = d.workspace_id and s.source = d.source and s.account = d.account and s.scope = d.scope
      where d.workspace_id = $1 and d.tsv @@ plainto_tsquery('simple', $2) and ($3::timestamptz is null or d.at >= $3)
      order by d.at desc limit $4`,
     [ws, q, o.since ?? null, Math.min(Math.max(o.limit, 1), 500)],

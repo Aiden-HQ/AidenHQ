@@ -207,6 +207,9 @@ export async function publishModule(store: Store, ws: WorkspaceId, m: LoadedModu
   }
 }
 
+// `core` (settings, settings/executor.ts) and `code` (the coding tools, sandbox/session.ts) are served by the core.
+const BUILT_IN_CONNECTIONS = new Set(["core", "code"]);
+
 // Revisions of one workspace publish one at a time: each seeds every module agent's grants.
 const lockDeclarations = (tx: Tx, ws: WorkspaceId) => tx.query("select pg_advisory_xact_lock(hashtext('core.declarations:' || $1))", [ws]);
 
@@ -216,6 +219,9 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpt
     // In name order, the order `reportModuleStatus` locks a module's rows in.
     const declared = Object.entries(m.manifest.connections ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
     const names = declared.map(([n]) => n);
+    // The core's own connections (settings changes, the coding tools): no module publishes tools under their names.
+    const builtIn = names.find((n) => BUILT_IN_CONNECTIONS.has(n));
+    if (builtIn) return { refused: `connection ${builtIn} is the core's own` };
     const taken = await tx.query("select name, module from core.connections where workspace_id = $1 and name = any($2) and module <> $3", [ws, names, m.name]);
     if (taken.rows[0]) return { refused: `connection ${String(taken.rows[0].name)} belongs to module ${String(taken.rows[0].module)}` };
     await upsertModule(tx, ws, m.name, { tier: m.tier, digest: m.digest, why: null, later: m.later, services: m.manifest.services ?? {} });
