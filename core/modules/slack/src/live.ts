@@ -1,6 +1,5 @@
-import { defineModule, Envelope, z, type HostApi } from "@aidenhq/core-sdk";
+import { Envelope, z, type HostApi } from "@aidenhq/core-sdk";
 import { isObj, str, type Obj } from "./map.ts";
-import { handle } from "./owner.ts";
 import { decl, fetchScope, RateLimited, scopes, SlackError, start, summonCheck, webhook, type Env, type Paired, type Push } from "./source.ts";
 
 // What the Slack calls use of the host.
@@ -85,13 +84,19 @@ export function envFor(ctx: Host, account: string): Env {
   };
 }
 
-// The paired owner is the kernel's (pairing.owner on `slack`); their command DM is the one they paired in.
+// The paired owner is the kernel's (pairing.owner on `slack`); their command DM is the one they paired in. No Slack call,
+// so a plan (which sends nothing itself) can read it too.
+export async function ownerOf(ctx: Pick<Host, "db" | "host">): Promise<{ user?: string; channel?: string }> {
+  const user = str(field(await ctx.host("pairing.owner", { connection: "slack" }), "identity"));
+  if (!user) return {};
+  const channel = str((await ctx.db.query("select channel from mod_slack.owner_dm where owner = $1", [user])).rows[0]?.channel);
+  return { user, ...(channel ? { channel } : {}) };
+}
+
+// The owner with the bot's own user id, for the source.
 async function pairedOwner(ctx: Host): Promise<Paired> {
   const bot = (await botOf(ctx))?.user;
-  const user = str(field(await ctx.host("pairing.owner", { connection: "slack" }), "identity"));
-  if (!user) return bot ? { bot } : {};
-  const channel = str((await ctx.db.query("select channel from mod_slack.owner_dm where owner = $1", [user])).rows[0]?.channel);
-  return { user, ...(channel ? { channel } : {}), ...(bot ? { bot } : {}) };
+  return { ...(await ownerOf(ctx)), ...(bot ? { bot } : {}) };
 }
 
 export const pushFor = (ctx: Host): Push => ({
@@ -119,23 +124,18 @@ const fail = (why: string): never => {
 const FetchInput = z.object({ scope: z.string(), from: z.object({ since: z.string(), until: z.string().optional(), page: z.string().optional() }), state: z.record(z.string(), z.unknown()).default({}) });
 const field = (o: unknown, k: string): unknown => (isObj(o) ? o[k] : undefined);
 
-export default defineModule({
-  ops: {
-    // `subscriber:slack.<handler>`, the handler the `subscribes` entry names.
-    subscriber: (rest, input, ctx) => handle(rest.startsWith("slack.") ? rest.slice("slack.".length) : rest, input, ctx),
-    source: (rest, input, ctx) => {
-      const op = rest.slice(rest.indexOf(".") + 1);
-      const account = str(field(input, "account")) ?? "";
-      if (op === "decl") return { decl, listen: false };
-      if (op === "scopes") return scopes(envFor(ctx, account));
-      if (op === "start") return start(field(input, "since") === "now" ? "now" : new Date(String(field(input, "since"))), Date.now());
-      if (op === "fetch") {
-        const a = FetchInput.parse(input);
-        return fetchScope(envFor(ctx, account), a.scope, a.from, a.state);
-      }
-      if (op === "webhook") return webhook(pushFor(ctx), Envelope.parse(field(input, "envelope")));
-      if (op === "summon_check") return summonCheck(envFor(ctx, account), String(field(input, "conversation")));
-      throw new Error(`slack has no source op ${op}`);
-    },
-  },
-});
+// `source:slack.<op>`: the Slack source on the runner (src/source.ts).
+export function sourceOp(rest: string, input: unknown, ctx: HostApi): unknown {
+  const op = rest.slice(rest.indexOf(".") + 1);
+  const account = str(field(input, "account")) ?? "";
+  if (op === "decl") return { decl, listen: false };
+  if (op === "scopes") return scopes(envFor(ctx, account));
+  if (op === "start") return start(field(input, "since") === "now" ? "now" : new Date(String(field(input, "since"))), Date.now());
+  if (op === "fetch") {
+    const a = FetchInput.parse(input);
+    return fetchScope(envFor(ctx, account), a.scope, a.from, a.state);
+  }
+  if (op === "webhook") return webhook(pushFor(ctx), Envelope.parse(field(input, "envelope")));
+  if (op === "summon_check") return summonCheck(envFor(ctx, account), String(field(input, "conversation")));
+  throw new Error(`slack has no source op ${op}`);
+}

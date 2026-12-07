@@ -27,3 +27,10 @@ test("the mail, drive, Microsoft and Primer sources declare themselves, and Grap
   const start = await h.host.workers.invoke("microsoft", "source:microsoft.start", { account: "acct", scope: "mail:inbox", since: "now", now: at }, 10_000);
   expect(start).toMatchObject({ ok: true, value: { kind: "token", token: expect.stringContaining(encodeURIComponent(at)) } });
 }, 60_000);
+
+test("the Gmail source declares a summon with no reaction, so mail to an agent's address opens a task", async () => {
+  h = await hostWorld({ dirs: { official: modules } });
+  const sources = h.host.registry.modules.get("google")?.manifest.sources;
+  expect(sources?.gmail?.summon).toEqual({});
+  expect(sources?.docs?.summon).toBeUndefined();
+}, 60_000);

@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { z } from "@aidenhq/core-sdk";
-import { bot, envFor, forgetBot, pushFor, type Host } from "../src/worker.ts";
+import { bot, envFor, forgetBot, pushFor, type Host } from "../src/live.ts";
 
 // The worker's own host calls, against a scripted host: the bot is optional, and the owner's command DM is learned when
 // they pair, never opened from a read.
