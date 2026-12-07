@@ -263,7 +263,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             void (await local(`comment:${name}`, (w) => comment(w, on ?? i.task, { body: text, by: actor, effect: key(`comment:${name}`) }))),
           createTask: (name, { priority, ...b }) =>
             local(`createTask:${name}`, async (w) => {
-              const id = await createTask(w, { ...b, parent: i.task, by: actor, authority: ref.authority, effect: key(`createTask:${name}`) });
+              const id = await createTask(w, { ...b, parent: i.task, by: actor, authority: ref.authority, effect: key(`createTask:${name}`), route: true });
               if (priority) {
                 const r = await plan(w, id, { priority }, actor);
                 if ("code" in r) throw new Error(`task ${id}: ${r.why}`);

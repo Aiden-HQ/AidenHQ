@@ -68,7 +68,7 @@ export const STORES: Record<string, Record<string, Fate>> = {
     channel_kv: drop("the old channel layer's own bookkeeping (offsets, last-seen markers); the new channels keep theirs"),
     // A message still queued is owed to the owner: carried as an owner notice (importObligations).
     channel_outbox: imp("obligations"),
-    team_routes: { fate: "retired", why: "the routing tuner that read it is retired (2026-12-06)" },
+    team_routes: { fate: "retired", why: "routing reads load and continuity from the tasks themselves; the routing tuner that read it is retired (2026-12-06)" },
     calls: imp("spend"),
     spend_day: imp("spend"),
     spend_task: imp("spend"),
