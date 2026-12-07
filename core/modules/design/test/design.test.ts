@@ -42,9 +42,11 @@ test("a deployed ui_testing app gets one review", async () => {
   expect(await deliver(h, "on_apps", [first])).toHaveLength(1);
   expect(await rows(h, "select app, status, slot from mod_design.runs")).toEqual([{ app: "acme", status: "running", slot: 1 }]);
   // The reviewer's run is that pass; finishing it frees the app for the next deploy.
-  const run = await tool(h, "design_run_start", { target: "https://acme.example.com", kind: "pass", model: "m", app: "acme" }, true);
-  expect(await rows(h, "select count(*)::int as n from mod_design.runs")).toEqual([{ n: 1 }]);
-  expect(run).toEqual({ ok: { run: expect.any(String) } });
+  const waiting = String((await rows(h, "select id from mod_design.runs"))[0]?.id);
+  expect(await tool(h, "design_run_start", { target: "t", kind: "pass", model: "m", app: "acme", run: "r-other" }, true)).toEqual({ error: expect.stringContaining("not a waiting pass") });
+  expect(await tool(h, "design_run_start", { target: "t", kind: "review", model: "m", app: "acme" }, true)).toEqual({ ok: { run: expect.not.stringMatching(waiting) } });
+  expect(await tool(h, "design_run_start", { target: "https://acme.example.com", kind: "pass", model: "m", app: "acme", run: waiting }, true)).toEqual({ ok: { run: waiting } });
+  expect(await tool(h, "design_run_start", { target: "t", kind: "pass", model: "m", app: "acme", run: waiting }, true)).toEqual({ error: expect.stringContaining("not a waiting pass") });
   expect(await tool(h, "design_run_finish", { run: "x", report: {} }, true)).toEqual({ error: expect.stringContaining("no run") });
 });
 
@@ -58,6 +60,11 @@ test("a push to an app's repo reviews it, a requested pass goes through the same
   expect(await tool(h, "design_pass_start", { app: "acme", depth: "scan" })).toEqual({ ok: { requested: "acme" } });
   const asked = await rows(h, "select body from events.log where kind = 'design.pass'");
   expect(asked).toHaveLength(1);
+  // A later manual request is a new event, not a duplicate of the first.
+  await rows(h, "update mod_design.runs set slot = null, status = 'done' where app = 'acme'");
+  expect(await tool(h, "design_pass_start", { app: "acme" })).toEqual({ ok: { requested: "acme" } });
+  expect(await rows(h, "select 1 from events.log where kind = 'design.pass'")).toHaveLength(2);
+  await rows(h, "delete from mod_design.runs");
   expect(await deliver(h, "on_pass", [{ ...event("design.pass", "acme", "design"), body: asked[0]?.body }])).toEqual([expect.objectContaining({ kind: "create_task", body: expect.stringContaining("Depth scan") })]);
 });
 

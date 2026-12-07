@@ -12,7 +12,7 @@ import { goSumOrder, repair } from "../recipe/repair.ts";
 test("ship-repair: generated conflicts regenerated into the files on top of the head; a source conflict is left over", { timeout: 120_000 }, () => {
   const root = mkdtempSync(join(tmpdir(), "ship-recipe-"));
   const origin = join(root, "origin");
-  const git = (...a: string[]) => execFileSync("git", ["-C", origin, "-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { encoding: "utf8" }).trim();
+  const git = (...a: string[]) => execFileSync("git", ["-C", origin, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...a], { encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } }).trim();
   const put = (p: string, text: string) => { mkdirSync(dirname(join(origin, p)), { recursive: true }); writeFileSync(join(origin, p), text); };
   const regen = () => execFileSync("sh", ["-c", "cat src/*.txt > gen/out.txt"], { cwd: origin });
   execFileSync("git", ["init", "-q", "-b", "main", origin]);
@@ -69,7 +69,7 @@ test("ship-repair: generated conflicts regenerated into the files on top of the 
 test("ship-repair: a conflicted go.sum keeps both sides' lines and no command runs (go.mod stays as merged)", { timeout: 120_000 }, () => {
   const root = mkdtempSync(join(tmpdir(), "ship-gosum-"));
   const origin = join(root, "origin");
-  const git = (...a: string[]) => execFileSync("git", ["-C", origin, "-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { encoding: "utf8" }).trim();
+  const git = (...a: string[]) => execFileSync("git", ["-C", origin, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...a], { encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } }).trim();
   execFileSync("git", ["init", "-q", "-b", "main", origin]);
   writeFileSync(join(origin, "go.sum"), "a v1 h1:a\n");
   git("add", "-A"); git("commit", "-qm", "init");
@@ -89,7 +89,7 @@ test("ship-repair: a conflicted go.sum keeps both sides' lines and no command ru
 test("ship-repair, the repo's CI regenerating: a conflicted lockfile its globs name takes the base's blob and no package manager runs", { timeout: 120_000 }, () => {
   const root = mkdtempSync(join(tmpdir(), "ship-cilock-"));
   const origin = join(root, "origin");
-  const git = (...a: string[]) => execFileSync("git", ["-C", origin, "-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { encoding: "utf8" }).trim();
+  const git = (...a: string[]) => execFileSync("git", ["-C", origin, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...a], { encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } }).trim();
   execFileSync("git", ["init", "-q", "-b", "main", origin]);
   writeFileSync(join(origin, "package-lock.json"), '{ "v": 0 }\n');
   git("add", "-A"); git("commit", "-qm", "init");

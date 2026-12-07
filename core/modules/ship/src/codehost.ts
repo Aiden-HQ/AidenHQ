@@ -9,11 +9,15 @@ import { z, type HostApi } from "@aidenhq/core-sdk";
 export const AGENT = "ship";
 const FACTS = { connection: "github", tool: "pr_facts" } as const;
 export const MERGE = { connection: "github", tool: "pr_merge" } as const;
+/** The quiet-PR close: the code host's own PR close (`github.pr_close({ repo, number })`, destructive); an issue update refuses PRs. */
+export const CLOSE = { connection: "github", tool: "pr_close" } as const;
 
 export const Facts = z.object({
   state: z.enum(["open", "closed", "merged"]),
   head: z.string().min(1),
   draft: z.boolean().default(false),
+  /** The head lives in another repository: Ship files no repair work for it. */
+  fork: z.boolean().default(false),
   labels: z.array(z.string()).default([]),
   /** GitHub cannot merge it as it stands: a conflict with the base. */
   dirty: z.boolean().default(false),

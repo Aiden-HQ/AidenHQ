@@ -29,7 +29,8 @@ type PassOpts = { trigger: string; depth?: Depth | undefined; mode?: Mode | unde
 /** One pass of `app` for `trigger`: its task, or nothing when a pass already holds the app's slot. */
 async function passEffects(q: Query, position: string, a: App, o: PassOpts): Promise<Effect[]> {
   const depth = o.depth ?? depthOf(a);
-  const mode = o.mode ?? ceiling(a);
+  // The app's current ceiling bounds what a queued request asked for.
+  const mode = o.mode !== undefined && MODES.indexOf(o.mode) < MODES.indexOf(ceiling(a)) ? o.mode : ceiling(a);
   const trigger = o.trigger;
   const model = o.model ?? a.models.design ?? "role:advisor";
   const target = a.url;

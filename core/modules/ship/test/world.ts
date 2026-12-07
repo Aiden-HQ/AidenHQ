@@ -16,12 +16,12 @@ const stubs = (files: { facts: string; merges: string }): Record<string, { manif
     tools:
       read: [pr_facts, github_issue_read]
       write: []
-      destructive: [pr_merge, github_issue_comment, github_issue_update, github_branch_sweep]
-      review: { pr_merge: none, github_issue_comment: none, github_issue_update: none, github_branch_sweep: none }
+      destructive: [pr_merge, pr_close, github_issue_comment, github_branch_sweep]
+      review: { pr_merge: none, pr_close: none, github_issue_comment: none, github_branch_sweep: none }
     sends:
       pr_merge: { none: "merges a reviewed PR" }
       github_issue_comment: { none: "posts a comment on a PR" }
-      github_issue_update: { none: "updates an issue or PR" }
+      pr_close: { none: "closes a PR" }
       github_branch_sweep: { none: "deletes merged branches" }
 worker: { entry: src/main.ts }`,
     main: `import { appendFileSync, readFileSync } from "node:fs";
@@ -29,7 +29,7 @@ export default { tools: { github: {
   pr_facts: () => JSON.parse(readFileSync(${JSON.stringify(files.facts)}, "utf8")),
   github_issue_read: () => ({}),
   pr_merge: (a) => { appendFileSync(${JSON.stringify(files.merges)}, JSON.stringify(a) + "\\n"); return { merged: true }; },
-  github_issue_comment: () => ({}), github_issue_update: () => ({}), github_branch_sweep: () => ({ deleted: 0 }),
+  github_issue_comment: () => ({}), pr_close: () => ({}), github_branch_sweep: () => ({ deleted: 0 }),
 } } };`,
   },
   github_official: {
@@ -47,7 +47,7 @@ worker: { entry: src/main.ts }`,
   "chief-of-staff": { manifest: `agents:\n  chief-of-staff: { name: Aiden }`, agent: "chief-of-staff" },
 });
 
-const FACTS_OK: Facts = { state: "open", head: "h1", draft: false, labels: [], dirty: false, checks: { state: "green", failing: 0 }, tier: "standard", review: { passed: true, open_findings: 0 }, member_comments: 0 };
+const FACTS_OK: Facts = { state: "open", head: "h1", draft: false, fork: false, labels: [], dirty: false, checks: { state: "green", failing: 0 }, tier: "standard", review: { passed: true, open_findings: 0 }, member_comments: 0 };
 
 export type ShipWorld = HostWorld & { facts(f: Partial<Facts>): void; merges(): Record<string, unknown>[]; setting(key: string, value: unknown): Promise<void> };
 

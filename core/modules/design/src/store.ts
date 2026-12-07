@@ -18,13 +18,15 @@ const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object
 const iso = (v: unknown) => (v instanceof Date ? v.toISOString() : v === null || v === undefined ? null : String(v));
 const head = (r: Record<string, unknown>) => ({ ...r, started: iso(r.started), ended: iso(r.ended) });
 
-/** A review an agent starts. An app's pass waiting for its reviewer (filed, no agent yet) is claimed instead of a second run. */
-export async function startRun(q: Query, a: { target: string; kind: string; model: string; app?: string; task?: string; agent: string }): Promise<{ run: string }> {
+/** A review an agent starts. A pass's reviewer names that pass's run (its task says which): the run is claimed exactly or the call fails, never a second run. */
+export async function startRun(q: Query, a: { target: string; kind: string; model: string; app?: string; run?: string; task?: string; agent: string }): Promise<{ run: string }> {
   if (!a.target || !a.model) throw new Error("target and model are required");
   if (!KINDS.includes(a.kind)) throw new Error(`kind is one of ${KINDS.join(", ")}`);
-  if (a.app) {
-    const bound = await q("update runs set agent = $2, task = $3, model = $4, target = $5 where kind = 'pass' and slot = 1 and app = $1 and agent = '' returning id", [a.app, a.agent, a.task ?? null, a.model, a.target]);
-    if (bound.rowCount) return { run: String(bound.rows[0]?.id) };
+  if (a.kind === "pass") {
+    if (!a.app || !a.run) throw new Error("a pass's run is the one its task names: pass app and run");
+    const bound = await q("update runs set agent = $3, task = $4, model = $5, target = $6 where id = $1 and kind = 'pass' and slot = 1 and app = $2 and agent = '' returning id", [a.run, a.app, a.agent, a.task ?? null, a.model, a.target]);
+    if (!bound.rowCount) throw new Error(`run ${a.run} is not a waiting pass of ${a.app}: it was stopped, is taken or is stale`);
+    return { run: a.run };
   }
   const id = newId();
   await q("insert into runs (id, target, kind, app, task, agent, model, status) values ($1,$2,$3,$4,$5,$6,$7,'running')", [id, a.target, a.kind, a.app ?? null, a.task ?? null, a.agent, a.model]);

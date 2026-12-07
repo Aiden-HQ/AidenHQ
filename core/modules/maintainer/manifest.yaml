@@ -52,7 +52,7 @@ agents:
         - github_repo_tree
         - github_repo_file
         - github_release_graduate
-      apps:
+      apps?:
         - app_status
         - app_logs
         - app_view
@@ -119,18 +119,6 @@ routines:
       - schedule: 0 8 * * 1
         timezone: ${settings.timezone}
         label: Monday morning
-pages:
-  maintainer:
-    title: Maintainer
-    icon: shield
-    order: 20
-    connection: maintainer
-    view: ui://maintainer/page
-    tools:
-      - maintainer_config
-      - maintainer_configure
-    settings:
-      - maintainer_repos
 # Every repo's issue events reach the handler, which keeps the repos `maintainer_repos` lists (the runtime binds no setting
 # to a selector yet).
 subscribes:

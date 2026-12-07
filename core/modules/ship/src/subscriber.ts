@@ -9,7 +9,7 @@ import type { HostApi } from "@aidenhq/core-sdk";
 import { z } from "@aidenhq/core-sdk";
 import { isMember, MERGE, readFacts, type Facts } from "./codehost.ts";
 import { parseEvent, prsOf, type Ev } from "./events.ts";
-import { decide, type Book, type Fix } from "./round.ts";
+import { decide, wanted, type Book, type Fix } from "./round.ts";
 import { effective, type Settings } from "./settings.ts";
 
 type Query = HostApi["db"]["query"];
@@ -23,19 +23,25 @@ const Stored = z.array(z.union([
   z.object({ position: z.string(), kind: z.literal("call"), connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()) }),
 ]));
 
-const Value = z.object({ value: z.unknown() }).optional();
-export async function readConfig(ctx: HostApi): Promise<{ raw: unknown; paused: boolean; fleet: string[] }> {
+const Value = z.object({ value: z.unknown(), rev: z.number().optional() }).optional();
+/** Ship's settings from one read: the values, and the revisions they are at (a change computed from them is pinned to those). */
+export async function readConfig(ctx: HostApi): Promise<{ raw: unknown; paused: boolean; fleet: string[]; revs: Record<string, number> }> {
   const got = z.record(z.string(), Value).parse(await ctx.host("settings.read", { keys: ["ship", "ship_paused", "ship_fleet"] }));
-  return { raw: got.ship?.value, paused: got.ship_paused?.value === true, fleet: z.array(z.string()).catch([]).parse(got.ship_fleet?.value) };
+  return { raw: got.ship?.value, paused: got.ship_paused?.value === true, fleet: z.array(z.string()).catch([]).parse(got.ship_fleet?.value), revs: Object.fromEntries(Object.entries(got).map(([k, v]) => [k, v?.rev ?? 0])) };
 }
 
-type Row = { state: Book["state"]; via: string; head: string; generation: number; wakes: number; rounds: number; merge_asked: string | null };
+type Row = { state: Book["state"]; via: string; head: string; generation: number; wakes: number; rounds: number; merge_asked: string | null; merge_recent: boolean; fork: boolean };
+// A merge asked this recently is waited for; after it the ask is made again at the same head (a refusal such as a pending gate is
+// definite and must not skip the PR for good, and the code host's merge is bound to the head, so a repeat after a merge does nothing).
+const MERGE_WAIT = "10 minutes";
 async function adoption(q: Query, repo: string, number: number): Promise<Row | undefined> {
-  const r = (await q("select state, via, head, generation, wakes, rounds, merge_asked from adoptions where repo = $1 and number = $2", [repo, number])).rows[0];
+  const r = (await q(`select state, via, head, generation, wakes, rounds, merge_asked, coalesce(merge_asked_at > now() - interval '${MERGE_WAIT}', false) as merge_recent, fork from adoptions where repo = $1 and number = $2`, [repo, number])).rows[0];
   if (!r) return undefined;
-  return z.object({ state: z.enum(["active", "stopped", "held", "closed"]), via: z.string(), head: z.string(), generation: z.number(), wakes: z.number(), rounds: z.number(), merge_asked: z.string().nullable() }).parse(r);
+  return z.object({ state: z.enum(["active", "stopped", "held", "closed"]), via: z.string(), head: z.string(), generation: z.number(), wakes: z.number(), rounds: z.number(), merge_asked: z.string().nullable(), merge_recent: z.boolean(), fork: z.boolean() }).parse(r);
 }
 
+/** One fix per head, kind and hand-off generation: a new hand-off may ask again. */
+const markerOf = (repo: string, n: number, at: { head: string; generation: number }, fix: Fix) => `ship:fix:${repo.toLowerCase()}#${n}:${at.head}:g${at.generation}:${fix}`;
 const url = (repo: string, n: number) => `https://github.com/${repo}/pull/${n}`;
 const WORDS: Record<Fix, string> = {
   conflicts: "it conflicts with its base branch: merge the base in and resolve the conflicts",
@@ -43,7 +49,8 @@ const WORDS: Record<Fix, string> = {
   review: "members' review comments or code review's findings are unanswered: address each and reply",
 };
 
-function fixTask(e: Ev, n: number, head: string, fix: Fix, s: Settings): Effect {
+function fixTask(e: Ev, n: number, at: { head: string; generation: number }, fix: Fix, s: Settings): Effect {
+  const { head, generation } = at;
   const guard = s.protected.length ? ` Do not change these paths: ${s.protected.join(", ")}.` : "";
   return {
     position: e.position,
@@ -51,12 +58,14 @@ function fixTask(e: Ev, n: number, head: string, fix: Fix, s: Settings): Effect 
     agent: ENGINEER,
     title: `Ship: fix ${fix} on ${e.repo}#${n}`,
     body: `Ship works ${url(e.repo, n)} (head ${head.slice(0, 12)}): ${WORDS[fix]}. Check the branch out and publish to that same branch with code_session; do not open a new PR. Follow your ship skill.${guard}`,
-    markers: [`ship:fix:${e.repo.toLowerCase()}#${n}:${head}:${fix}`],
+    markers: [markerOf(e.repo, n, at, fix)],
   };
 }
 
 /** Hand a PR to Ship: a new generation, with its counters reset. */
 async function adopt(q: Query, e: Ev, n: number, via: string, by: string | null): Promise<void> {
+  // A fork's head is another account's repository: Ship files no repair work for it, so it adopts nothing.
+  if (e.data.fork === true) return;
   await q(
     `insert into adoptions (repo, number, state, via, head, handed_by) values ($1, $2, 'active', $3, $4, $5)
      on conflict (repo, number) do update set state = 'active', via = excluded.via, handed_by = excluded.handed_by, generation = adoptions.generation + 1,
@@ -88,9 +97,11 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg): Promise
   await watch(q, e, n);
   if (cfg.paused) return [];
   const s = effective(cfg.raw, e.repo, cfg.fleet);
-  if (!s) return [];
+  // A repo Ship is off for records nothing and files nothing (the quiet-PR watch above still runs).
+  if (!s?.enabled) return [];
   const repo = e.repo.toLowerCase();
   const out: Effect[] = [];
+  if (e.data.fork === true) await q("update adoptions set fork = true where repo = $1 and number = $2", [repo, n]);
   let row = await adoption(q, repo, n);
   const stopLabel = s.stop_label;
   switch (e.kind) {
@@ -141,13 +152,26 @@ async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Settings, cfg:
   const repo = e.repo.toLowerCase();
   const f: Facts = await readFacts(ctx, e.repo, n);
   let r = row;
-  // A new head starts its own counters; a stop that its own cause lifted (a draft made ready) is read from the facts.
-  if (f.head !== r.head) {
-    await q("update adoptions set head = $3, wakes = 0, merge_asked = null where repo = $1 and number = $2", [repo, n, f.head]);
-    r = { ...r, head: f.head, wakes: 0, merge_asked: null };
+  // A fork's head is another account's repository: remembered on the row, so later events keep it, and never repaired by Ship.
+  if (f.fork && !r.fork) {
+    await q("update adoptions set fork = true where repo = $1 and number = $2", [repo, n]);
+    r = { ...r, fork: true };
   }
-  const ci = (await q("select count(*)::int as n from fixes where repo = $1 and number = $2 and marker like '%:ci'", [repo, n])).rows[0];
-  const book: Book = { state: r.state, head: r.head, wakes: r.wakes, rounds: r.rounds, mergeAsked: r.merge_asked, ciRounds: z.number().catch(0).parse(ci?.n) };
+  // A new head starts its own counters.
+  if (f.head !== r.head) {
+    await q("update adoptions set head = $3, wakes = 0, merge_asked = null, merge_asked_at = null where repo = $1 and number = $2", [repo, n, f.head]);
+    r = { ...r, head: f.head, wakes: 0, merge_asked: null, merge_recent: false };
+  }
+  if (r.fork) {
+    if (f.state !== "open") await q("update adoptions set state = 'closed' where repo = $1 and number = $2", [repo, n]);
+    return [];
+  }
+  const at = { head: f.head, generation: r.generation };
+  // A fix already asked at this head and generation is waited for: the caps judge new requests only.
+  const wantedFix = f.state === "open" ? wanted(s, f) : undefined;
+  if (wantedFix && (await q("select 1 from fixes where marker = $1", [markerOf(e.repo, n, at, wantedFix)])).rowCount) return [];
+  const ci = (await q("select count(*)::int as n from fixes where repo = $1 and number = $2 and generation = $3 and marker like '%:ci'", [repo, n, r.generation])).rows[0];
+  const book: Book = { state: r.state, head: r.head, wakes: r.wakes, rounds: r.rounds, mergeAsked: r.merge_recent ? r.merge_asked : null, ciRounds: z.number().catch(0).parse(ci?.n) };
   const d = decide(s, book, f, cfg.paused);
   if (d.kind === "done") {
     await q("update adoptions set state = 'closed' where repo = $1 and number = $2", [repo, n]);
@@ -158,13 +182,14 @@ async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Settings, cfg:
     return [];
   }
   if (d.kind === "merge") {
-    await q("update adoptions set merge_asked = $3 where repo = $1 and number = $2", [repo, n, f.head]);
+    await q("update adoptions set merge_asked = $3, merge_asked_at = now() where repo = $1 and number = $2", [repo, n, f.head]);
     return [{ position: e.position, kind: "call", connection: MERGE.connection, tool: MERGE.tool, args: { repo: e.repo, number: n, head_sha: f.head } }];
   }
   if (d.kind === "fix") {
-    const task = fixTask(e, n, f.head, d.fix, s);
-    const first = task.kind === "create_task" ? await q("insert into fixes (marker, repo, number, head) values ($1, $2, $3, $4) on conflict do nothing returning marker", [task.markers[0], repo, n, f.head]) : undefined;
-    if (!first?.rowCount) return [];
+    const task = fixTask(e, n, at, d.fix, s);
+    if (task.kind !== "create_task") return [];
+    const first = await q("insert into fixes (marker, repo, number, head, generation) values ($1, $2, $3, $4, $5) on conflict do nothing returning marker", [task.markers[0], repo, n, f.head, r.generation]);
+    if (!first.rowCount) return [];
     await q("update adoptions set wakes = wakes + 1, rounds = rounds + 1 where repo = $1 and number = $2", [repo, n]);
     return [task];
   }

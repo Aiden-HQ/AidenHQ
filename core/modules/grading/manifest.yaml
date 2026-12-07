@@ -34,7 +34,7 @@ routines:
     concurrency: skip_if_active
     wake: live
     description: |
-      Each input is a task that just closed (`task.done`, its number in the event). Read it with core__task_get. Skip it, recording nothing, when the owner
-      held it (assigned to the owner) or when it has no report. Otherwise follow your handbook: call grading_record once with the task's number, a verdict
+      Each input is a task that just closed (`task.done`, its number in the event). Read it with core__task_get. Skip it, recording nothing, when it has no
+      comments (there is no report to read). Otherwise follow your handbook: call grading_record once with the task's number, a verdict
       and one sentence. Finish with a count line.
     event: { connection: core, resource: "*", kind: [task.done] }

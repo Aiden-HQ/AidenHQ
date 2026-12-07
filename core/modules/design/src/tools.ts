@@ -7,7 +7,7 @@ import { finishRun, image, noteIssue, putEvidence, runOf, runs, startRun, stopPa
 
 const str = z.string().min(1).max(1000);
 export const Inputs = {
-  design_run_start: z.object({ target: str, kind: z.enum(["review", "scan", "pass"]), model: str, app: str.optional() }),
+  design_run_start: z.object({ target: str, kind: z.enum(["review", "scan", "pass"]), model: str, app: str.optional(), run: str.optional() }),
   design_evidence_put: z.object({ run: str, files: z.array(z.object({ name: str, data: z.string() })).min(1).max(50) }),
   design_run_finish: z.object({ run: str, report: z.record(z.string(), z.unknown()) }),
   design_runs: z.object({ app: str.optional(), limit: z.number().int().min(1).max(200).optional() }),
@@ -21,7 +21,7 @@ export const Inputs = {
   design_image: z.object({ run: str, name: str, offset: z.number().int().min(0).optional(), length: z.number().int().min(0).optional() }),
 };
 export const DESCRIPTIONS: Record<keyof typeof Inputs, string> = {
-  design_run_start: "Start a design run of a target (a URL or repo@commit) for the calling task and agent; returns its run id. For an app with a pass waiting, it is that pass's run. Put its evidence with design_evidence_put, then finish it.",
+  design_run_start: "Start a design run of a target (a URL or repo@commit) for the calling task and agent; returns its run id. For a pass, give its app and the run id the task names (kind pass): that run is yours. Put its evidence with design_evidence_put, then finish it.",
   design_evidence_put: "Store files for your run: { name, data (base64) }, at most 8 MB per call; names are letters, digits, . _ - ending .png .jpg .webp .json .md .diff or .webm.",
   design_run_finish: "Finish your run with its report (the ui-review report.json object); returns the run's board url.",
   design_runs: "Recent design runs, newest first, optionally of one app.",
@@ -43,7 +43,7 @@ export const designTools: Record<string, (input: unknown, ctx: HostApi) => Promi
   design_run_start: async (i, ctx) => {
     const a = Inputs.design_run_start.parse(i);
     const q = ctx.db.query;
-    return startRun(q, { target: a.target, kind: a.kind, model: a.model, ...(a.app ? { app: a.app } : {}), ...(ctx.call.ref ? { task: ctx.call.ref.task } : {}), agent: needAgent(ctx) });
+    return startRun(q, { target: a.target, kind: a.kind, model: a.model, ...(a.app ? { app: a.app } : {}), ...(a.run ? { run: a.run } : {}), ...(ctx.call.ref ? { task: ctx.call.ref.task } : {}), agent: needAgent(ctx) });
   },
   design_evidence_put: async (i, ctx) => {
     const a = Inputs.design_evidence_put.parse(i);
@@ -94,7 +94,7 @@ export const designTools: Record<string, (input: unknown, ctx: HostApi) => Promi
     if (a.mode && rank(a.mode) > rank(ceiling(app))) throw new Error(`Refused: mode may only narrow the app's live_mode (${ceiling(app)}).`);
     const active = (await ctx.db.query("select id from runs where kind = 'pass' and slot = 1 and app = $1 and started > now() - interval '2 hours'", [app.name])).rows[0];
     if (active) throw new Error(`Refused: already running: ${String(active.id)}.`);
-    await ctx.events.append({ kind: "design.pass", sourceId: `pass:${app.name}`, externalId: `${app.name}:${crypto.randomUUID()}`, body: { resource: app.name, kind: "design.pass", data: { ...(a.depth ? { depth: a.depth } : {}), ...(a.mode ? { mode: a.mode } : {}), ...(a.model ? { model: a.model } : {}) } } });
+    await ctx.events.append({ kind: "design.pass", sourceId: `pass:${app.name}:${ctx.call.id}`, externalId: `${app.name}:${crypto.randomUUID()}`, body: { resource: app.name, kind: "design.pass", data: { ...(a.depth ? { depth: a.depth } : {}), ...(a.mode ? { mode: a.mode } : {}), ...(a.model ? { model: a.model } : {}) } } });
     return { requested: app.name };
   },
   design_pass_stop: async (i, ctx) => {

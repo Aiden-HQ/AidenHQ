@@ -5,6 +5,7 @@ import type { Facts } from "./codehost.ts";
 import type { Settings } from "./settings.ts";
 
 export type Fix = "conflicts" | "ci" | "review";
+/** `mergeAsked`: the head a merge was asked at, while that ask is recent; an older one is asked again (its answer was a refusal or was lost). */
 export type Book = { state: "active" | "stopped" | "held" | "closed"; head: string; wakes: number; rounds: number; mergeAsked: string | null; ciRounds: number };
 export type Decision =
   | { kind: "idle"; why: string }
@@ -14,7 +15,7 @@ export type Decision =
   | { kind: "hold"; why: string };
 
 /** Whether a fix kind is asked of the Engineer now, and which comes first: a conflict hides the checks, checks hide comments. */
-function wanted(s: Settings, f: Facts): Fix | undefined {
+export function wanted(s: Settings, f: Facts): Fix | undefined {
   if (f.dirty && s.fix.includes("conflicts")) return "conflicts";
   if (f.checks.state === "red" && s.fix.includes("ci")) return "ci";
   if ((f.member_comments > 0 || f.review.open_findings > 0) && s.fix.includes("review")) return "review";

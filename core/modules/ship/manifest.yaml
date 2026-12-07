@@ -64,7 +64,7 @@ agents:
     skills: []
     connections:
       ship: [ship_config, ship_status, ship_configure, ship_quiet, ship_quiet_done]
-      github: [github_issue_read, github_issue_comment, github_issue_update, pr_facts, pr_merge, github_branch_sweep]
+      github: [github_issue_read, github_issue_comment, pr_close, pr_facts, pr_merge, github_branch_sweep]
       github_official: [list_repository_collaborators]
       apps: [app_view, web_view]
     teammate:
@@ -78,7 +78,7 @@ routines:
     title: Quiet pull requests
     agent: ship
     description: |
-      Today is {{date}}. Read `ship_quiet`. For each PR under `nudge`, comment on it with `github_issue_comment` in these words (fill the blanks): "This pull request has been quiet for <quiet_days> days. It will be closed in <close_after_days> more days unless there is new activity from <author>." then call `ship_quiet_done` with action nudged. For each PR under `close`, comment "Closing: no activity since the reminder. Reopen it any time." and close it with `github_issue_update` (state closed, reason not_planned), then call `ship_quiet_done` with action closed. Say nothing else on a PR and never write anything of your own into a comment: the words above are the whole text. Close this task with a count line.
+      Today is {{date}}. Read `ship_quiet`. For each PR under `nudge`, comment on it with `github_issue_comment` in these words (fill the blanks): "This pull request has been quiet for <quiet_days> days. It will be closed in <close_after_days> more days unless there is new activity from <author>." then call `ship_quiet_done` with action nudged. For each PR under `close`, comment "Closing: no activity since the reminder. Reopen it any time." and close it with `pr_close` (repo and number), and only once that succeeded call `ship_quiet_done` with action closed. Say nothing else on a PR and never write anything of your own into a comment: the words above are the whole text. Close this task with a count line.
     concurrency: skip_if_active
     needs: [github]
     schedules:

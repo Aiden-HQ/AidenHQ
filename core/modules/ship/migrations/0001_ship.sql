@@ -17,6 +17,8 @@ create table adoptions (
   handed_by text,
   held_why text,
   merge_asked text,
+  merge_asked_at timestamptz,
+  fork boolean not null default false,
   wakes integer not null default 0,
   rounds integer not null default 0,
   at timestamptz not null default now(),
@@ -29,6 +31,7 @@ create table fixes (
   repo text not null,
   number integer not null,
   head text not null,
+  generation integer not null default 1,
   at timestamptz not null default now()
 );
 

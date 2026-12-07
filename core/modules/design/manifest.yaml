@@ -86,7 +86,7 @@ agents:
       - engineering.write-code
       - tasks.delegate-work
     connections:
-      apps:
+      apps?:
         - app_list
         - app_status
         - app_view
@@ -112,7 +112,7 @@ agents:
       - engineering.write-code
       - tasks.delegate-work
     connections:
-      apps:
+      apps?:
         - app_list
         - app_status
         - app_view
@@ -137,36 +137,6 @@ agents:
         - github_issue_update
     max_parallel: 2
     effort: medium
-pages:
-  ui-testing:
-    title: UI testing
-    icon: palette
-    order: 6
-    connection: design
-    view: ui://design/page
-    tools:
-      - design_overview
-      - design_runs
-      - design_run
-      - design_image
-      - design_configure
-      - design_pass_start
-      - design_pass_stop
-    settings:
-      - ui_testing
-    secret_maps:
-      - secret: ui_logins
-        keys_from: ui_testing.apps[].name
-        fields:
-          - name: login_url
-            label: Login URL
-            kind: text
-          - name: username
-            label: Username
-            kind: text
-          - name: password
-            label: Password
-            kind: password
 # The handlers match each event against settings.ui_testing themselves: a resource filter naming a setting is not bound by the runtime yet.
 subscribes:
   apps:

@@ -11,6 +11,7 @@ import { HttpError, Refused, request, type GitHub } from "./client.ts";
 // Then the plan makes the release full and latest with a notes line naming the failed run, closes the issues it settles and
 // publishes the product repo's release. Ported from the legacy github-mcp graduate.ts; a repeat call finishes what is missing.
 
+const MAX_REQUESTS = 10;
 const NAME = /^v?\d{4}\.\d{1,2}(\.\d+){0,2}$/;
 const REJECTED = /^graduation: failed\b/m;
 const BY_HAND = /^graduated by hand: (\S+)/m;
@@ -149,7 +150,10 @@ export async function graduate(gh: GitHub, repo: string, tag: string, product: s
   // A repeat call after a newer release took over leaves that release's issues alone.
   const stillLatest = !handRun || (await get(gh, `/repos/${repo}/releases/latest`, Release)).tag_name === tag;
   if (stillLatest) {
-    for (const i of closable(await get(gh, `/repos/${repo}/issues`, z.array(Issue), { state: "open", creator: "github-actions[bot]", per_page: 100 }), tag)) {
+    // One write holds at most ten requests: the release and its mirror come first, and the issues it settles are closed as
+    // many as fit (a repeat call finishes the rest, as it finishes anything missing).
+    const room = Math.max(0, Math.floor((MAX_REQUESTS - requests.length - (mirror.page ? 0 : 1)) / 2));
+    for (const i of closable(await get(gh, `/repos/${repo}/issues`, z.array(Issue), { state: "open", creator: "github-actions[bot]", per_page: 100 }), tag).slice(0, room)) {
       requests.push(request("POST", `/repos/${repo}/issues/${i.number}/comments`, { body: `${tag} graduated by hand: ${run}` }), request("PATCH", `/repos/${repo}/issues/${i.number}`, { state: "closed", state_reason: "completed" }));
     }
   }

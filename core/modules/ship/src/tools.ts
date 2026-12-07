@@ -92,14 +92,17 @@ export const shipTools = {
   },
 
   ship_quiet: async (_input: unknown, ctx: HostApi) => {
-    const { raw, fleet } = await readConfig(ctx);
+    const { raw, fleet, paused } = await readConfig(ctx);
+    // Nothing is acted on while Ship is paused, and a repo Ship is off for is left alone.
+    if (paused) return { nudge: [], close: [] };
     const { rows } = await ctx.db.query("select repo, number, author, draft, activity, nudged_at from watched order by activity");
     const now = Date.now();
     const nudge: Dict[] = [];
     const close: Dict[] = [];
     for (const r of rows) {
-      const days = effective(raw, String(r.repo), fleet)?.quiet_pr_days ?? null;
-      if (days === null) continue;
+      const s = effective(raw, String(r.repo), fleet);
+      const days = s?.enabled ? s.quiet_pr_days : null;
+      if (days === null || days === undefined) continue;
       // A draft waits twice as long; the close comes as many days after the nudge as the nudge came after the activity.
       const window = days * DAY * (r.draft === true ? 2 : 1);
       const last = new Date(String(r.activity)).getTime();
@@ -125,12 +128,12 @@ export async function checkArgs(input: unknown, ctx: HostApi): Promise<{ refuse:
   const c = isMap(input) ? input : {};
   if (c.connection !== "ship" || c.tool !== "ship_configure" || !ctx.call.ref) return undefined;
   try {
-    const { raw, paused, fleet } = await readConfig(ctx);
+    // One settings snapshot: the change is computed from these values and pinned to these revisions.
+    const { raw, paused, fleet, revs } = await readConfig(ctx);
     const p = plan(c.args, raw, paused, fleet);
     if (p.problems.length) return { refuse: `that setting wouldn't work: ${p.problems.join("; ")}` };
     if (p.loosened.length) return { refuse: `that change loosens ${p.loosened.join(", ")}: the owner's to approve; ask them to make it from the Fleet page` };
-    const got = z.record(z.string(), z.object({ rev: z.number().optional() }).optional()).parse(await ctx.host("settings.read", { keys: Object.keys(p.changes) }));
-    return { args: { settings: p.changes, base: Object.fromEntries(Object.keys(p.changes).map((k) => [k, got[k]?.rev ?? 0])) } };
+    return { args: { settings: p.changes, base: Object.fromEntries(Object.keys(p.changes).map((k) => [k, revs[k] ?? 0])) } };
   } catch (err) {
     return { refuse: err instanceof Error ? err.message : String(err) };
   }
