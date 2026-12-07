@@ -110,10 +110,6 @@ test("a shared app's newest three same-repository PRs into its branch preview at
   expect(await a.rows()).toEqual([]);
   await a.share("dash", "dash.example.com", "aud-dash");
   await a.setting("app_previews", true);
-  // Before the feed's baseline the repository's PRs are unknown: nothing starts.
-  await a.tick();
-  expect(await a.rows()).toEqual([]);
-  await a.resync([{ number: 1, head: sha("1") }]);
   await until("previews on", async () => (await a.tick(), (await a.rows()).length > 0));
   await a.upNow(["dash-pr-1"]);
 
@@ -236,3 +232,17 @@ test("a preview that fails says why on its PR and never holds up a production de
   expect((await a.take()).map((x) => x.args.number)).toEqual([12]);
   expect(a.built.length).toBe(builds);
 }, 90_000);
+
+test("a note carried from legacy waits for its repository's baseline, then rewrites legacy's comment", async () => {
+  const a = await previewWorld();
+  h = a;
+  await a.share("dash", "dash.example.com");
+  await a.setting("app_previews", true);
+  await a.db.owner.pool.query(`insert into "mod_apps-platform".previews (name, app, pr, said, comment) values ('dash-pr-4', 'dash', 4, $1, 4242)`, [`${sha("4")}:carried`]);
+  // Before the feed's first read nothing says PR 4 closed: the note stays.
+  expect(await a.take()).toEqual([]);
+  expect((await a.db.owner.pool.query(`select name from "mod_apps-platform".previews`)).rows).toEqual([{ name: "dash-pr-4" }]);
+  // The baseline has it closed: legacy's own comment says the preview is gone.
+  await a.resync();
+  expect((await a.take()).map((x) => [x.args.number, x.args.comment, x.args.body])).toEqual([[4, 4242, "<!-- aidenhq-preview-dash -->\n**Preview** of `444444444444` removed."]]);
+}, 60_000);

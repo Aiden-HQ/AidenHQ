@@ -8,11 +8,11 @@ create table prs (
   fork boolean not null default false,
   primary key (repo, number)
 );
--- The repositories whose open PRs are known whole (the feed's baseline, `github.resync`, was seen): until then a repository's
--- previews are neither started nor removed, since an empty `prs` there means unknown, never "all closed".
+-- The repositories whose open PRs are known whole (the feed's baseline, `github.resync`, was seen): until then a note carried
+-- from legacy is kept, since an empty `prs` there means unknown, never "all closed".
 create table prs_known (repo text primary key);
 
--- Each preview's PR note: what it last said (`<sha>:<state>:<url>`, null: nothing yet, or say it again) and, for a preview carried
+-- Each preview's PR note: what it last said (`<sha>:<state>:<address digest>`, null: nothing yet, or say it again) and, for a preview carried
 -- from legacy, the comment legacy posted (rewritten in place, so a PR keeps one note).
 create table previews (
   name text primary key,

@@ -33,6 +33,12 @@ export function noteBody(o: { app: string; sha: string; state: "healthy" | "fail
   if (o.state === "failed") return `**Preview** of ${at} didn't come up: ${o.reason ?? "it didn't build, start or get healthy"}. The next push tries again. Nothing waits on it.`;
   return `**Preview** of ${at}: ${o.url ?? "(no address yet)"}\n\nSame access as \`${o.app}\`. It has its own empty database (never the live data), placeholder secrets and no connections to other apps. It follows every push and is removed when this PR closes. Nothing waits on it.`;
 }
+/** A short stand-in for an address in a note's key (the key rides in a call's `ref`, at most 200 characters): FNV-1a, 32 bits. */
+const digest = (t: string) => {
+  let h = 0x811c9dc5;
+  for (const c of t) h = Math.imul(h ^ (c.codePointAt(0) ?? 0), 0x01000193) >>> 0;
+  return h.toString(16).padStart(8, "0");
+};
 const marker = (app: string) => `aidenhq-preview-${app}`;
 const name = (app: string, pr: number) => `${app}-pr-${pr}`;
 
@@ -67,11 +73,10 @@ async function pass(q: Query, ctx: HostApi, position: string): Promise<Effect[]>
   const { apps } = Previewable.parse(await ctx.host("apps.previewable", {}));
   const { previews: live } = Live.parse(await ctx.host("apps.previews", {}));
   const want = new Map<string, { app: string; pr: number; sha: string; repo: string }>();
-  // An app whose repository's open PRs aren't known yet keeps what it has, and starts nothing.
+  // A note carried from legacy waits for its repository's baseline: until then an empty `prs` there means unknown, not closed.
   const known = new Set((await q("select repo from prs_known")).rows.map((r) => String(r.repo)));
-  const kept = new Set(apps.filter((a) => !known.has(a.repo.toLowerCase())).map((a) => a.app));
+  const repoOf = new Map(apps.map((a) => [a.app, a.repo]));
   for (const a of apps) {
-    if (kept.has(a.app)) continue;
     const { rows } = await q("select number, head from prs where repo = $1 and base_ref = $2 and not fork and head is not null order by number desc limit $3", [a.repo.toLowerCase(), a.branch, PER_APP]);
     for (const r of rows) want.set(name(a.app, Number(r.number)), { app: a.app, pr: Number(r.number), sha: String(r.head), repo: a.repo });
   }
@@ -81,9 +86,11 @@ async function pass(q: Query, ctx: HostApi, position: string): Promise<Effect[]>
     out.push({ position, kind: "call", ...NOTE, args: { repo: n.repo, number: n.pr, marker: marker(n.app), body: `<!-- ${marker(n.app)} -->\n${body}`, ...(typeof n.comment === "string" || typeof n.comment === "number" ? { comment: Number(n.comment) } : {}) }, ...(ref ? { ref } : {}) });
 
   // Gone: its PR closed or merged, fell out of the newest, or its app no longer gets previews. Its note says so once.
-  for (const p of live) if (!want.has(p.name) && !kept.has(p.app) && p.state !== "removing") await ctx.host("apps.preview_remove", { app: p.app, pr: p.pr });
+  for (const p of live) if (!want.has(p.name) && p.state !== "removing") await ctx.host("apps.preview_remove", { app: p.app, pr: p.pr });
   for (const [n, row] of notes) {
-    if (want.has(n) || kept.has(String(row.app))) continue;
+    if (want.has(n)) continue;
+    const at = repoOf.get(String(row.app));
+    if (typeof row.said === "string" && row.said.endsWith(":carried") && at && !known.has(at.toLowerCase())) continue;
     const repo = typeof row.repo === "string" ? row.repo : apps.find((a) => a.app === row.app)?.repo;
     const sha = live.find((p) => p.name === n)?.sha ?? (typeof row.said === "string" ? row.said.split(":")[0] : undefined);
     if (repo && sha && (row.said !== null || row.comment !== null)) say({ app: String(row.app), pr: Number(row.pr), repo, comment: row.comment }, noteBody({ app: String(row.app), sha, state: "removed" }));
@@ -100,7 +107,7 @@ async function pass(q: Query, ctx: HostApi, position: string): Promise<Effect[]>
     // The note follows what the kernel last reported for this head: its address once healthy, or why it failed.
     const p = live.find((x) => x.name === n && x.sha === w.sha && (x.state === "healthy" || x.state === "failed"));
     // Its address is part of what was said: a host the owner moved is said again.
-    const key = p ? `${w.sha}:${p.state}:${p.url ?? ""}` : undefined;
+    const key = p ? `${w.sha}:${p.state}:${digest(p.url ?? "")}` : undefined;
     const note = notes.get(n);
     if (!p || !key || note?.said === key) continue;
     say({ ...w, comment: note?.comment }, noteBody({ app: w.app, sha: w.sha, state: p.state === "healthy" ? "healthy" : "failed", url: p.url, reason: p.reason }), `preview:${n}:${key}`);
@@ -146,7 +153,7 @@ export const onPreviews = (input: unknown, ctx: HostApi) =>
   once(ctx, input, async (q, events) => {
     for (const e of events) {
       const o = e.kind === "call.outcome" ? Outcome.safeParse(e.body) : undefined;
-      const m = o?.success && o.data.outcome === "failed" ? /^preview:([a-z][a-z0-9-]*-pr-[0-9]+):([0-9a-f]{40}:.+)$/.exec(o.data.ref) : null;
+      const m = o?.success && o.data.outcome === "failed" ? /^preview:([a-z][a-z0-9-]*-pr-[0-9]+):([0-9a-f]{40}:\w+:[0-9a-f]{8})$/.exec(o.data.ref) : null;
       if (m) await q("update previews set said = null where name = $1 and said = $2", [m[1], m[2]]);
     }
     const tick = events.findLast((e) => e.kind.endsWith(".tick"));
