@@ -23,6 +23,11 @@ const SLOW = [
   { path: /^\/(?:api\/sign-in\/oidc|auth\/oidc\/callback)$/, seconds: 45 },
   // A model sign-in's test call (90 s), a Library browse (90 s) and an install's two pinned git fetches (120 s each).
   { path: /^\/api\/connections\/[^/]+\/test$/, seconds: 100 },
+  // A provider key's test call (90 s), and an owner-added connection's try, save and refresh (one vendor's tool list, 60 s).
+  { path: /^\/api\/models\/providers\/[^/]+\/key$/, seconds: 100 },
+  // A setup step's worker op (30 s).
+  { path: /^\/api\/connections\/setup\/[^/]+$/, seconds: 40 },
+  { path: /^\/api\/connections\/added(?:\/try|\/[^/]+\/refresh)?$/, seconds: 100 },
   // An adapter's pairing: starting waits for the vendor's first step and signing out for its logout, each each up to 60 s after a 60 s session setup, behind a status read of the same size.
   { path: /^\/api\/connections\/[^/]+\/(?:connect|disconnect)$/, seconds: 250 },
   { path: /^\/api\/modules$/, seconds: 100 },

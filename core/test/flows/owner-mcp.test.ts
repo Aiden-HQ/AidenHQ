@@ -131,7 +131,7 @@ function fakes() {
   };
   const board: BoardPorts = {
     // The agents door reads teammates from the loaded modules' manifests: `kit` declares the `helper` the team fixture makes live.
-    modules: { registry: (ws) => ({ ws, modules: new Map([["kit", { name: "kit", tier: "official", dir: "/nonexistent", digest: "d", manifest: { agents: { helper: { name: "Helper", teammate: { job: "Helps" } } } }, later: {}, graphql: new Map() } as never]]), refused: new Map(), off: new Map(), parked: new Map(), folders: new Map(), attests: () => false, ownerOf: () => undefined }) },
+    modules: { registry: (ws) => ({ ws, modules: new Map([["kit", { name: "kit", tier: "official", dir: "/nonexistent", digest: "d", manifest: { agents: { helper: { name: "Helper", teammate: { job: "Helps" } } } }, later: {}, graphql: new Map() } as never]]), refused: new Map(), attests: () => false, ownerOf: () => undefined }) },
     status: { facts: async () => ({ model: { ready: true, state: "ready" }, reach: { set: false, transports: [] }, connected: [] }) },
     // 3a's runAfterSetup, counted: each call would enqueue one run of each after_setup routine.
     afterSetup: {

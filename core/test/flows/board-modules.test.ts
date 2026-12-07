@@ -114,11 +114,11 @@ test("a local module loads from the instance sha", async () => {
   expect(reg.modules.get("kit")?.dir).toBe(first.dir);
   expect(await w.tools("kit")).toEqual(["items"]);
 
-  // Off, it isn't started; its rows stay (policy refuses them while it is off); on again, it is back at its pin.
+  // Off, it isn't started and nothing still recorded reaches it; on again, it is back at its pin.
   expect((await w.call("POST", "/api/modules/:name", { on: false }, { name: "kit" })).status).toBe(200);
   reg = await w.reload(instance);
   expect(reg.modules.has("kit")).toBe(false);
-  expect(await w.tools("kit")).toEqual(["items"]);
+  expect(await w.tools("kit")).toEqual([]);
   expect((await w.call("POST", "/api/modules/:name", { on: true }, { name: "kit" })).status).toBe(200);
   reg = await w.reload(instance);
   expect(reg.modules.get("kit")?.dir).toBe(first.dir);
@@ -147,7 +147,7 @@ test("a local module loads from the instance sha", async () => {
   expect(await w.tools("kit")).toEqual([]);
 });
 
-test("a pin claims its name before an unpinned folder, and a module turned off keeps its rows", async () => {
+test("a pin claims its name before an unpinned folder, and a module turned off keeps no agent", async () => {
   const w = await modulesWorld();
   const repo = fakeRepo();
   const instance = { url: repo.dir };
@@ -169,10 +169,9 @@ test("a pin claims its name before an unpinned folder, and a module turned off k
   expect((await w.call("POST", "/api/modules/:name", { on: false }, { name: "kit" })).status).toBe(200);
   const off = await w.load({ local, pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: [], instance }) });
   expect(off.modules.has("kit")).toBe(false);
-  // Its agent and tool rows stay as they are; policy refuses both while the module is off.
-  expect(await enabled()).toBe(true);
-  expect(await w.tools("kit")).toEqual(["items"]);
-  // On again: the pinned revision's agent and tools serve again.
+  expect(await enabled()).toBe(false);
+  expect(await w.tools("kit")).toEqual([]);
+  // On again: the pinned revision's agent and tools come back.
   expect((await w.call("POST", "/api/modules/:name", { on: true }, { name: "kit" })).status).toBe(200);
   await w.load({ local, pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: [], instance }) });
   expect(await enabled()).toBe(true);

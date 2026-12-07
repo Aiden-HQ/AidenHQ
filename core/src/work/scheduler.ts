@@ -5,7 +5,6 @@ import { prune } from "../events/index.ts";
 import { AgentId, AttemptId, Authority, TaskId, WorkspaceId, type Actor } from "../kinds/index.ts";
 import { lowest } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
-import { agentOn } from "../policy/index.ts";
 import { end } from "./attempt.ts";
 import { serialPass } from "./loop.ts";
 import { plan } from "./board.ts";
@@ -106,11 +105,6 @@ const filedSql = (why: Why) =>
   `exists (select 1 from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
      where m.workspace_id = s.workspace_id and m.marker = 'run:${why}:' || s.key and t.created_by->>'kind' = 'schedule')`;
 
-// A schedule whose module is switched off files nothing (its rows stay, so switching the module on resumes it).
-const MODULE_ON = "not exists (select 1 from core.modules m where m.workspace_id = s.workspace_id and m.name = s.module and not m.enabled)";
-// A connection whose module is switched off is not met, whatever its own status.
-const CONN_ON = "not exists (select 1 from core.modules m where m.workspace_id = c.workspace_id and m.name = c.module and not m.enabled)";
-
 // Taken before any schedule row is read or locked, by owing and filing alike.
 const lockDeclarations = (w: W) => w.tx.query("select pg_advisory_xact_lock(hashtext('core.declarations:' || $1))", [w.ws]);
 
@@ -123,9 +117,8 @@ async function fileOwed(w: W): Promise<number> {
   await lockDeclarations(w);
   const { rows } = await w.tx.query(
     `select id, agent_id, key, task_template, tz, owed from core.schedules s where workspace_id = $1 and cardinality(owed) > 0 and not paused
-       and exists (select 1 from core.agents a where a.workspace_id = s.workspace_id and a.id = s.agent_id and ${agentOn("a")}) and ${MODULE_ON}
-       and not exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.name = s.after_connect and not ${CONN_ON})
-       and not exists (select 1 from unnest(s.needs) n where not exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.name = n and c.status = 'connected' and ${CONN_ON}))
+       and exists (select 1 from core.agents a where a.workspace_id = s.workspace_id and a.id = s.agent_id and a.enabled)
+       and not exists (select 1 from unnest(s.needs) n where not exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.name = n and c.status = 'connected'))
      order by id for update`,
     [w.ws],
   );
@@ -190,7 +183,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
   };
 
   // Every missed slot fires once: the schedule row is locked, each slot files one task, and the cursor moves with it.
-  // A slot passes without a task while the schedule is paused, its agent or module is off, or any connection the routine
+  // A slot passes without a task while the schedule is paused, its agent is disabled, or any connection the routine
   // needs is not connected: catch-up covers downtime, never time the routine was turned off.
   const schedules = async () => {
     const now = deps.now();
@@ -200,8 +193,8 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
         const locked = await w.tx.query("select * from core.schedules where workspace_id = $1 and id = $2 and next_at <= $3 for update skip locked", [w.ws, r.id, now]);
         if (!locked.rowCount) return;
         const s = Schedule.parse(locked.rows[0]);
-        const unmet = await w.tx.query(`select 1 from unnest($2::text[]) n where not exists (select 1 from core.connections c where c.workspace_id = $1 and c.name = n and c.status = 'connected' and ${CONN_ON})`, [w.ws, s.needs]);
-        const enabled = await w.tx.query(`select 1 from core.agents a, core.schedules s where a.workspace_id = $1 and a.id = $2 and ${agentOn("a")} and s.workspace_id = $1 and s.id = $3 and ${MODULE_ON}`, [w.ws, s.agent_id, s.id]);
+        const unmet = await w.tx.query("select 1 from unnest($2::text[]) n where not exists (select 1 from core.connections c where c.workspace_id = $1 and c.name = n and c.status = 'connected')", [w.ws, s.needs]);
+        const enabled = await w.tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and enabled", [w.ws, s.agent_id]);
         const files = !s.paused && !unmet.rowCount && Boolean(enabled.rowCount);
         // Day fields match the way the schedule parser writes them: a day of the month AND a weekday both.
         const cron = new Cron(s.cron, { timezone: s.tz, domAndDow: true });
@@ -223,7 +216,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
       });
     }
     // A routine's run is owed the first time its after_connect connection is connected; owed runs file once eligible.
-    const connectedSql = `exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.name = s.after_connect and c.status = 'connected' and ${CONN_ON})`;
+    const connectedSql = "exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.name = s.after_connect and c.status = 'connected')";
     const owing = await store.pool.query(
       `select distinct workspace_id from core.schedules s where cardinality(owed) > 0 or (${connectedSql} and not ${filedSql("after_connect")})`,
     );

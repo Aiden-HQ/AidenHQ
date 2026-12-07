@@ -258,10 +258,6 @@ test("module calls use an independently granted identity", async () => {
   await h.db.owner.pool.query("update core.connections set status = 'disabled' where workspace_id = $1 and name = 'probe'", [h.ws]);
   expect(await results(probe(h, [call("peek")]))).toEqual([{ ok: expect.objectContaining({ kind: "refused", why: "the owner disabled this connection" }) }]);
   await h.db.owner.pool.query("update core.connections set status = 'connected' where workspace_id = $1 and name = 'probe'", [h.ws]);
-  // A module switched off makes no calls, even while its worker still runs (the host has not reconciled yet).
-  await h.db.owner.pool.query("update core.modules set enabled = false where workspace_id = $1 and name = 'probe'", [h.ws]);
-  expect(await results(probe(h, [call("peek")]))).toEqual([{ ok: expect.objectContaining({ kind: "refused", why: "module probe is switched off, so it makes no calls" }) }]);
-  await h.db.owner.pool.query("update core.modules set enabled = true where workspace_id = $1 and name = 'probe'", [h.ws]);
   await grant("note");
   expect(await results(probe(h, [call("note")]))).toEqual([{ ok: expect.objectContaining({ kind: "refused", code: "returned_effect" }) }]);
   // A subscriber's returned call effect (phase 4) goes through the write record once, as the module's agent.

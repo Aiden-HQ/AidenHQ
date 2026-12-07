@@ -160,13 +160,12 @@ cite them) for any change under `core/`.
   order and checks its base before its first write; undo is a new revision, and undoing a change to an inherited value
   makes it inherit again. Defaults are never stored, and the loader writes manifest values only through `seedDefault`.
   An agent's change is rated from the effective change read under those locks, the rating is bound into the write's
-  digest and rechecked at execute; no agent tool refuses a request for its sender, except `record_decision`. A module
-  runs only while its switch is on, and the module host applies a switch or source change live. Reads that gate money or authority (spend limits, autonomy) read the row in their own
+  digest and rechecked at execute; no agent tool refuses a request for its sender, except `record_decision`. Reads that gate money or authority (spend limits, autonomy) read the row in their own
   transaction, never the in-memory view. Enforced by: `core/test/flows/settings-revisions.test.ts`,
-  `core/test/flows/settings-authority.test.ts`, `core/test/flows/settings-live.test.ts`, `core/test/flows/autonomy.test.ts`, `core/test/flows/modhost.test.ts`.
+  `core/test/flows/settings-authority.test.ts`, `core/test/flows/settings-live.test.ts`, `core/test/flows/autonomy.test.ts`.
 - **[R:core.sandbox-one-record]** A sandbox's state lives only in `core.sandboxes`. The launcher keeps none: container
-  names and labels (sandbox id and generation) are its only memory, and its run folders hold runner output and an app's
-  secrets only. After any restart a sandbox is found by its id, never by a remembered process. The committed row is the
+  names and labels (sandbox id and generation) are its only memory, and its run folders hold runner output, an app's
+  secrets, a check's image SBOMs and a build's base only. After any restart a sandbox is found by its id, never by a remembered process. The committed row is the
   launch intent: only the reconciler starts, stops and removes boxes. Enforced by: `core/test/flows/sandbox-decide.test.ts`,
   `core/test/sandbox/code-session.test.ts`, `.dependency-cruiser.mjs` (`launcher-standalone`, `sandbox-launcher-protocol-only`).
 - **[R:core.box-token]** A box's one credential is its sandbox token, bound to its sandbox id and generation and

@@ -20,11 +20,6 @@ export type Registry = {
   ws: WorkspaceId;
   modules: Map<string, LoadedModule>;
   refused: Map<string, string>;
-  // Modules read whose switch is off (`core.modules.enabled`); modules read but refused at publish (a missing dependency,
-  // perhaps), retried when another module changes; and every module folder with the digest last read there.
-  off: Map<string, LoadedModule>;
-  parked: Map<string, LoadedModule>;
-  folders: Map<string, { dir: string; tier: Tier; digest: string }>;
   // Only a connection an official module declares `attests: true` can carry owner authority.
   attests(connection: string): boolean;
   ownerOf(connection: string): LoadedModule | undefined;
@@ -301,106 +296,11 @@ export async function refuseModule(store: Store, ws: WorkspaceId, name: string, 
   });
 }
 
-// A module switched off keeps its rows (schedules, agents, grants, connections, tools with their drift holds) and
-// serves nothing: policy refuses its connections and agents, its schedules file nothing, and its prompts, labels and
-// contributions go until switching it on publishes them again.
-async function switchOff(tx: Tx, ws: WorkspaceId, name: string) {
-  await tx.query("delete from core.module_prompts where workspace_id = $1 and module = $2", [ws, name]);
-  await tx.query("delete from core.module_labels where workspace_id = $1 and module = $2", [ws, name]);
-  await tx.query("delete from core.module_contributions where workspace_id = $1 and contributor = $2", [ws, name]);
-}
-
-// What a folder holds now, as the switches compare it: its digest, or why it has none.
-function folderDigest(dir: string): string {
-  try {
-    const d = digestOf(dir);
-    return typeof d === "string" ? d : `refused:${d.refused}`;
-  } catch (err) {
-    return `refused:${err instanceof Error ? err.message : String(err)}`;
-  }
-}
-
-const Switch = z.object({ name: z.string(), enabled: z.boolean() });
-const switches = async (store: Store, ws: WorkspaceId) =>
-  (await store.pool.query("select name, enabled from core.modules where workspace_id = $1", [ws])).rows.map((r) => Switch.parse(r));
-
-/**
- * Makes the running modules match each module's switch and folder (the host's answer to `module.changed`): one switched
- * off stops serving; one switched on, or one whose folder's digest changed (a new source the updater put there), is read
- * again and published in dependency order, or refused like at load. Returns the modules that changed.
- */
-export async function applySwitches(store: Store, reg: Registry, o: LoadOpts): Promise<string[]> {
-  const ws = reg.ws;
-  const changed: string[] = [];
-  const rows = await switches(store, ws);
-  for (const r of rows) {
-    const running = reg.modules.get(r.name);
-    // A parked module switched off waits as off, so switching it on publishes it again.
-    const parked = reg.parked.get(r.name);
-    if (!r.enabled && parked) {
-      reg.parked.delete(r.name);
-      reg.off.set(r.name, parked);
-    }
-    if (r.enabled || !running) continue;
-    reg.modules.delete(r.name);
-    reg.off.set(r.name, running);
-    await store.tx((tx) => switchOff(tx, ws, r.name));
-    changed.push(r.name);
-  }
-  const refuse = async (name: string, tier: Tier, why: string, digest: string, read?: LoadedModule) => {
-    reg.modules.delete(name);
-    reg.off.delete(name);
-    if (read) reg.parked.set(name, read);
-    else reg.parked.delete(name);
-    reg.refused.set(name, why);
-    await refuseModule(store, ws, name, tier, why, digest);
-  };
-  const fresh: LoadedModule[] = [];
-  for (const r of rows) {
-    const f = reg.folders.get(r.name);
-    if (!r.enabled || !f) continue;
-    const digest = folderDigest(f.dir);
-    const running = reg.modules.get(r.name);
-    const off = reg.off.get(r.name);
-    if (running ? running.digest === digest : !off && f.digest === digest) continue;
-    changed.push(r.name);
-    reg.parked.delete(r.name);
-    let m: LoadedModule | Refused;
-    try {
-      m = off && off.digest === digest ? off : await readModule(f.dir, f.tier, o.bundles, o.sandbox);
-    } catch (err) {
-      m = { refused: err instanceof Error ? err.message : String(err) };
-    }
-    f.digest = digest;
-    if ("refused" in m) await refuse(r.name, f.tier, m.refused, digest);
-    else if (m.name !== r.name) await refuse(r.name, f.tier, `manifest name ${m.name} differs from module ${r.name}`, digest);
-    else fresh.push(m);
-  }
-  // A change may bring back what a parked module needed: it publishes again with the batch.
-  if (changed.length) for (const r of rows) {
-    const p = reg.parked.get(r.name);
-    if (r.enabled && p && !fresh.some((m) => m.name === p.name)) fresh.push(p);
-  }
-  const all = new Map([...reg.modules, ...fresh.map((m) => [m.name, m] as const)]);
-  for (const m of publishOrder(fresh)) {
-    const pub = await publishModule(store, ws, m, { ...o.decl, all, admitted: reg.modules, settled: true });
-    const prep = "refused" in pub ? pub : o.prepare ? await o.prepare(m) : pub;
-    if ("refused" in prep) await refuse(m.name, m.tier, prep.refused, m.digest, m);
-    else {
-      reg.parked.delete(m.name);
-      reg.off.delete(m.name);
-      reg.refused.delete(m.name);
-      reg.modules.set(m.name, m);
-    }
-  }
-  return changed;
-}
-
 // The order modules publish in: a module after the ones it names (requires, a routine's or manager's agent, a grant's
 // connection, a contribution's point), names in order otherwise; a cycle falls back to name order.
 const TIER_RANK: Record<Tier, number> = { official: 0, local: 1, "third-party": 2 };
 
-function publishOrder(mods: LoadedModule[]): LoadedModule[] {
+export function publishOrder(mods: LoadedModule[]): LoadedModule[] {
   const owner = new Map<string, string>();
   for (const m of mods) {
     for (const k of Object.keys(m.manifest.agents ?? {})) owner.set(`agent:${k}`, m.name);
@@ -466,7 +366,7 @@ function withSettings(m: LoadedModule, view: SettingsView): LoadedModule {
   return { ...m, manifest: { ...m.manifest, connections } };
 }
 
-export type LoadOpts = {
+type LoadOpts = {
   settings: SettingsView;
   bundles: Bundles;
   sandbox: Sandbox | { unavailable: string };
@@ -492,56 +392,84 @@ export async function seedKernelModule(store: Store, ws: WorkspaceId, name: stri
   });
 }
 
+type Folder = ReturnType<typeof folders>[number];
+type ReadOpts = Pick<LoadOpts, "bundles" | "sandbox">;
+// One folder read under the loader's rules: the name it claims, and its module or why it is refused. Reading touches
+// only its own files, so any error there is that module's refusal.
+async function readFolder(f: Folder, o: ReadOpts, kernel: Set<string>): Promise<{ name: string; tier: Tier; digest: string; module?: LoadedModule; why?: string }> {
+  const folder = f.dir.split("/").pop() ?? f.dir;
+  let r: LoadedModule | Refused;
+  try {
+    r = f.refused !== undefined ? { refused: f.refused } : await readModule(f.dir, f.tier, o.bundles, o.sandbox);
+  } catch (err) {
+    r = { refused: err instanceof Error ? err.message : String(err) };
+  }
+  if ("refused" in r) return { name: f.pin ?? folder, tier: f.tier, digest: sha256(f.dir || (f.pin ?? folder)), why: r.refused };
+  const at = { name: r.name, tier: f.tier, digest: r.digest };
+  if (f.pin !== undefined && r.name !== f.pin) return { ...at, why: `manifest name ${r.name} differs from its pin ${f.pin}` };
+  if (f.pin === undefined && r.name !== folder && f.tier !== "third-party") return { ...at, why: `manifest name ${r.name} differs from its folder ${folder}` };
+  if (kernel.has(r.name)) return { ...at, why: `the kernel's own connections use the name ${r.name}` };
+  return { ...at, module: r };
+}
+
+/**
+ * One module read the way a load finds it, for a module turned on while the host runs: the first folder claiming the
+ * name (official, then its pin, then local, then third-party) decides, so a refused pin refuses the module and an
+ * unpinned folder of the same name never stands in for it. Undefined: no folder holds it.
+ */
+export async function readNamed(store: Store, ws: WorkspaceId, dirs: ModuleDirs, name: string, o: ReadOpts) {
+  const kernel = new Set((await store.pool.query("select name from core.modules where workspace_id = $1 and digest = $2", [ws, KERNEL_DIGEST])).rows.map((r) => String(r.name)));
+  for (const f of folders(dirs)) {
+    // An official or local folder claims its folder's name, a pin its own: only a third-party folder must be read.
+    const claims = f.pin ?? (f.tier === "third-party" ? undefined : (f.dir.split("/").pop() ?? f.dir));
+    if (claims !== undefined && claims !== name) continue;
+    const got = await readFolder(f, o, kernel);
+    // The folder that claims the name decides, even when its manifest names another module.
+    if (claims === name) return got.name === name ? got : { ...got, name, why: got.why ?? `its folder holds module ${got.name}` };
+    if (got.name === name) return got;
+  }
+  return undefined;
+}
+
+/** Every module agent's grants and the recipes seeded again against the modules running now: none reach a module that left. */
+export async function settleDeclarations(store: Store, ws: WorkspaceId, modules: Map<string, LoadedModule>, seed: DeclOpts["seed"]): Promise<void> {
+  await store.tx(async (tx) => {
+    await lockDeclarations(tx, ws);
+    const settled = { tx, ws, all: modules, admitted: modules, settled: true };
+    await seedGrants(settled, seed);
+    await refreshRecipes(settled);
+  });
+}
+
+/** A module turned off keeps nothing that reaches it: no tools, schedules, prompts or agents. */
+export async function retractModule(tx: Tx, ws: WorkspaceId, name: string): Promise<void> {
+  await tx.query("delete from core.tools t using core.connections c where c.workspace_id = $1 and c.module = $2 and t.workspace_id = c.workspace_id and t.connection = c.name", [ws, name]);
+  await retractDeclarations(tx, ws, name);
+}
+
 export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDirs, o: LoadOpts): Promise<Registry> {
   const modules = new Map<string, LoadedModule>();
   const refused = new Map<string, string>();
   const kernel = new Set((await store.pool.query("select name from core.modules where workspace_id = $1 and digest = $2", [ws, KERNEL_DIGEST])).rows.map((r) => String(r.name)));
-  // Reading a module touches only its own files, so any error there is that module's refusal; database failures
-  // (publishing, provisioning) still stop the load, and a failed migration is already a refusal.
-  const own = async (f: () => Promise<LoadedModule | Refused>): Promise<LoadedModule | Refused> => {
-    try {
-      return await f();
-    } catch (err) {
-      return { refused: err instanceof Error ? err.message : String(err) };
-    }
-  };
+  // A module turned off (the settings `module` subject) is not started; its tools are retracted below.
+  const off = new Set((await store.pool.query("select name from core.modules where workspace_id = $1 and not enabled", [ws])).rows.map((r) => String(r.name)));
   const read = new Map<string, LoadedModule>();
-  const folderOf = new Map<string, { dir: string; tier: Tier; digest: string }>();
-  const parked = new Map<string, LoadedModule>();
   const refuse = async (name: string, tier: Tier, why: string, digest: string) => {
     refused.set(name, why);
-    const m = read.get(name);
-    if (m) parked.set(name, m);
     read.delete(name);
     // The kernel's row keeps its connections: the refusal is only reported.
     if (!kernel.has(name)) await refuseModule(store, ws, name, tier, why, digest);
   };
   for (const f of folders(dirs)) {
-    const folder = f.dir.split("/").pop() ?? f.dir;
-    const r = f.refused !== undefined ? { refused: f.refused } : await own(() => readModule(f.dir, f.tier, o.bundles, o.sandbox));
-    const name = "refused" in r ? (f.pin ?? folder) : r.name;
-    let why = "refused" in r ? r.refused : undefined;
-    if (!why && "name" in r && f.pin !== undefined && r.name !== f.pin) why = `manifest name ${r.name} differs from its pin ${f.pin}`;
-    if (!why && "name" in r && f.pin === undefined && r.name !== folder && f.tier !== "third-party") why = `manifest name ${r.name} differs from its folder ${folder}`;
-    if (!why && kernel.has(name)) why = `the kernel's own connections use the name ${name}`;
+    const { name, tier, digest, module, why } = await readFolder(f, o, kernel);
     // A later folder claiming a name already taken, readable or not, is skipped: the first (official before local before
     // third-party) keeps it.
     if (read.has(name) || refused.has(name)) {
       console.error(`modhost: ${f.dir} is not loaded: another module is already named ${name}`);
       continue;
     }
-    folderOf.set(name, { dir: f.dir, tier: f.tier, digest: "name" in r ? r.digest : folderDigest(f.dir) });
-    if (why) await refuse(name, f.tier, why, "name" in r ? r.digest : sha256(f.dir || name));
-    else if ("name" in r) read.set(name, r);
-  }
-  // A module whose switch is off is read (so switching it on needs no restart) but never published or run.
-  const off = new Map<string, LoadedModule>();
-  for (const r of await switches(store, ws)) {
-    const m = read.get(r.name);
-    if (r.enabled || !m) continue;
-    off.set(r.name, m);
-    read.delete(r.name);
-    await store.tx((tx) => switchOff(tx, ws, r.name));
+    if (why) await refuse(name, tier, why, digest);
+    else if (module && !off.has(name)) read.set(name, module);
   }
   // A connection or agent key two modules of this load declare goes to the more trusted one (official, then local,
   // then third-party; names in order within a tier), whatever order dependencies publish them in.
@@ -569,6 +497,10 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
     if ("refused" in prep) await refuse(m.name, m.tier, prep.refused, m.digest);
     else modules.set(m.name, m);
   }
+  // Nothing still recorded reaches a module that is off, wherever its folder is: no tools, schedules, prompts or agents.
+  await store.tx(async (tx) => {
+    for (const name of off) await retractModule(tx, ws, name);
+  });
   // A module loaded before whose folder is gone is refused too, so its connections and tools show it.
   const { rows } = await store.pool.query("select name, tier from core.modules where workspace_id = $1 and state = 'loaded' and enabled and digest <> $2", [ws, KERNEL_DIGEST]);
   for (const row of rows) {
@@ -578,15 +510,7 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
     await refuseModule(store, ws, name, TierName.parse(row.tier), "its folder is gone");
   }
   // Grants seeded while a module that later refused was still in the load are retracted here.
-  await store.tx(async (tx) => {
-    await lockDeclarations(tx, ws);
-    // A switched-off module's agents keep their grants: its agents still count here, its default grants for others don't.
-    const kept = new Map<string, LoadedModule>(modules);
-    for (const [n, m] of off) kept.set(n, { ...m, manifest: { ...m.manifest, default_grants: [] } });
-    const settled = { tx, ws, all: kept, admitted: kept, settled: true };
-    await seedGrants(settled, o.decl.seed);
-    await refreshRecipes(settled);
-  });
+  await settleDeclarations(store, ws, modules, o.decl.seed);
   // Read from the live map, so a published revision's connections are served at once.
   const ownerOf = (c: string) => {
     const m = [...modules.values()].find((x) => x.manifest.connections && Object.hasOwn(x.manifest.connections, c));
@@ -596,9 +520,6 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
     ws,
     modules,
     refused,
-    off,
-    parked,
-    folders: folderOf,
     attests: (c) => {
       const m = ownerOf(c);
       return m?.tier === "official" && m.manifest.connections?.[c]?.attests === true;

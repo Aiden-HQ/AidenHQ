@@ -134,7 +134,7 @@ async function setup() {
   });
   const routes = connectionRoutes({
     store: w.core.store,
-    settings: { read: (ws, x) => w.core.settings.read(ws, x), checkSecret: async () => undefined },
+    settings: { read: (ws, x) => w.core.settings.read(ws, x), checkSecret: async () => undefined, ownerSave: (...a) => w.core.settings.ownerSave(...a) },
     signin: w.host.signin,
     connections: { decls: () => [decl("pair_tg", "pair-tg", false), decl("pair_wa", "pair-wa", true)] },
     providers: [],

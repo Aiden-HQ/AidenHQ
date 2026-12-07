@@ -47,14 +47,15 @@ export type HostFn = {
   run(call: LiveCall, args: unknown): Promise<unknown>;
 };
 export type Workers = {
+  // Where the cutover stages a module's legacy files: a directory only that module's worker slot reads (read-only), and the
+  // path the worker sees it at.
+  legacyFor(module: string): { dir: string; at: string } | undefined;
   invoke(module: string, op: string, input: unknown, deadlineMs: number, o?: InvokeOpts): Promise<InvokeResult>;
   // The one path a host call takes, from the worker's socket or a test.
   dispatch(worker: string, msg: HostCall): Promise<{ ok: unknown } | { error: { code: number; message: string } }>;
   pid(worker: string): number | undefined;
   token(worker: string): string | undefined;
   workerOf(module: string): string | undefined;
-  // Restarts each worker whose modules changed in the registry, starts new ones and stops those left with none.
-  sync(): Promise<void>;
   /**
    * Readies a revision's code before it is published: a worker serving its bundle answers for it, while the previous
    * revision keeps serving. `commit` routes calls to it; `abort` (its publish refused) leaves the previous one.
@@ -104,6 +105,8 @@ export function opNamespaces(): Map<string, z.ZodType> {
 }
 
 export function startWorkers(d: WorkersDeps): Workers {
+  const legacyRoot = join(d.runDir, "legacy-import");
+  const legacySlot = (id: string) => join(legacyRoot, id.replaceAll(/[^A-Za-z0-9_.-]/g, "_"));
   const live = new Map<CallId, LiveCall & { resolve(r: InvokeResult): void; timer?: ReturnType<typeof setTimeout>; renewTimer?: ReturnType<typeof setInterval> }>();
   const workers = new Map<string, Worker>();
   const byModule = new Map<string, Worker>();
@@ -248,6 +251,8 @@ export function startWorkers(d: WorkersDeps): Workers {
     const libDir = { from: d.lib, to: "/lib-aidenhq" };
     const sock = { from: sockDir, to: "/s" };
     const files = modules.map((m, i) => ({ from: m.bundle ?? "", to: `/m/${i}.js` }));
+    const legacy = { from: legacySlot(id), to: "/legacy" };
+    mkdirSync(legacy.from, { recursive: true, mode: 0o700 });
     const at = d.sandbox.at;
     const run = () =>
       d.sandbox.spawnArgs({
@@ -257,7 +262,7 @@ export function startWorkers(d: WorkersDeps): Workers {
           AIDENHQ_MODULES: JSON.stringify(modules.map((m, i) => ({ name: m.name, file: at(files[i] ?? bun) }))),
         },
         argv: [at(bun), `${at(libDir)}/main.js`],
-        ro: [bun, libDir, ...files],
+        ro: [bun, libDir, legacy, ...files],
         rw: [sock],
         memoryBytes,
       });
@@ -313,17 +318,10 @@ export function startWorkers(d: WorkersDeps): Workers {
     return "error" in res && res.error.code !== ERR.none ? res.error.message : undefined;
   };
 
-  // One worker for the official and local modules with code, one per third-party module.
-  const wanted = () => {
-    const withCode = [...d.registry.modules.values()].filter((m) => m.bundle);
-    const trusted = withCode.filter((m) => m.tier !== "third-party");
-    const want = new Map<string, LoadedModule[]>();
-    if (trusted.length) want.set("official", trusted);
-    for (const m of withCode) if (m.tier === "third-party") want.set(slotOf(m), [m]);
-    return want;
-  };
-  const same = (a: LoadedModule[], b: LoadedModule[]) => a.length === b.length && a.every((m, i) => m.name === b[i]?.name && m.digest === b[i]?.digest && m.bundle === b[i]?.bundle);
-  for (const [id, modules] of wanted()) route(spawnWorker(id, modules));
+  const withCode = [...d.registry.modules.values()].filter((m) => m.bundle);
+  const trusted = withCode.filter((m) => m.tier !== "third-party");
+  if (trusted.length) route(spawnWorker("official", trusted));
+  for (const m of withCode.filter((x) => x.tier === "third-party")) route(spawnWorker(slotOf(m), [m]));
 
   // Liveness: a ping from the kernel each half interval; an answer marks the worker alive, silence gets it killed.
   const pinger = setInterval(() => {
@@ -348,6 +346,10 @@ export function startWorkers(d: WorkersDeps): Workers {
   };
 
   return {
+    legacyFor(module) {
+      const w = byModule.get(module);
+      return w ? { dir: legacySlot(w.id), at: d.sandbox.at({ from: legacySlot(w.id), to: "/legacy" }) } : undefined;
+    },
     invoke(module, op, input, deadlineMs, o = {}) {
       // The revision the worker serves, so a call always runs as the code it reaches.
       const w = byModule.get(module);
@@ -431,17 +433,6 @@ export function startWorkers(d: WorkersDeps): Workers {
       return w ? d.mint(tokenId(w), w.gen) : undefined;
     },
     workerOf: (module) => byModule.get(module)?.id,
-    async sync() {
-      const want = wanted();
-      for (const w of [...workers.values()]) {
-        const modules = want.get(w.id);
-        if (modules && same(w.modules, modules)) continue;
-        workers.delete(w.id);
-        for (const m of w.modules) if (byModule.get(m.name) === w) byModule.delete(m.name);
-        void drain(w);
-      }
-      for (const [id, modules] of want) if (!workers.has(id)) route(spawnWorker(id, modules));
-    },
     async stage(m) {
       const prev = byModule.get(m.name);
       // The same bundle in the same slot: the worker already runs this code.

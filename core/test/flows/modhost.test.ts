@@ -31,46 +31,6 @@ test("one bad manifest never stops the others", async () => {
   expect(await probe(h, [])).toEqual({ ok: true, value: [] });
 }, 30_000);
 
-// The settings save writes the switch and notifies; here the row and the notify stand in for it.
-const turn = async (x: HostWorld, name: string, on: boolean) =>
-  x.db.owner.tx(async (tx) => {
-    await tx.query("update core.modules set enabled = $3 where workspace_id = $1 and name = $2", [x.ws, name, on]);
-    await tx.query("select pg_notify('core_settings', $1)", [x.ws]);
-  });
-const probeTools = (x: HostWorld) => x.q("select tool from core.tools where connection = 'probe'");
-
-test("a module switched off stops serving, and switched on serves again", async () => {
-  h = await hostWorld();
-  const x = h;
-  expect(await probe(x, [])).toEqual({ ok: true, value: [] });
-  const tools = await probeTools(x);
-  expect(tools.length).toBeGreaterThan(0);
-  await turn(x, "probe", false);
-  await until("the host stops the module", async () => !x.host.loaded().includes("probe"));
-  await x.host.reconcile();
-  expect(x.host.workers.workerOf("probe")).toBeUndefined();
-  expect(await probe(x, [])).toMatchObject({ error: "refused" });
-  // Its tool rows (and their drift holds) stay; policy refuses its connection while it is off.
-  expect(await probeTools(x)).toEqual(tools);
-  // Its own rows stay: switching it on publishes it again on its folder.
-  expect(await x.q("select state, enabled from core.modules where name = 'probe'")).toEqual([{ state: "loaded", enabled: false }]);
-  await turn(x, "probe", true);
-  await until("the host starts the module", async () => x.host.loaded().includes("probe"));
-  await x.host.reconcile();
-  expect(await probe(x, [])).toEqual({ ok: true, value: [] });
-  expect(await probeTools(x)).toEqual(tools);
-}, 60_000);
-
-test("a module switched off before the start never runs", async () => {
-  h = await hostWorld({ off: ["probe"] });
-  expect(h.host.loaded()).not.toContain("probe");
-  expect(h.host.workers.workerOf("probe")).toBeUndefined();
-  expect(await h.q("select state, enabled from core.modules where name = 'probe'")).toEqual([{ state: "loaded", enabled: false }]);
-  await h.db.owner.tx((tx) => tx.query("update core.modules set enabled = true where workspace_id = $1 and name = 'probe'", [h?.ws]));
-  await h.host.reconcile();
-  expect(await probe(h, [])).toEqual({ ok: true, value: [] });
-}, 60_000);
-
 test("a published revision's code answers once its worker runs it, and code that does not start changes nothing", async () => {
   h = await hostWorld();
   const m = h.host.registry.modules.get("probe");

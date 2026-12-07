@@ -27,7 +27,7 @@ function testVault() {
 }
 
 export async function hostWorld(
-  o: { restart?: WorldOpts["restart"]; dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; pathTokens?: Record<string, string>; attempts?: number; executor?: Executor; review?: ReviewHook; seed?: Seed; instance?: { agentRules: Record<string, string> }; http?: boolean; probeKey?: string; board?: string; serviceUrl?: (module: string, service: string, port: number) => string; settings?: SettingsView; withBoard?: boolean; sources?: WorldOpts["sources"]; sourceNeeds?: WorldOpts["sourceNeeds"]; repos?: RepoTrees; marketplaces?: MarketplaceHeads; deliver?: ModuleHostOpts["deliver"]; adapter?: ModuleHostOpts["adapter"]; off?: string[] } = {},
+  o: { restart?: WorldOpts["restart"]; dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; pathTokens?: Record<string, string>; attempts?: number; executor?: Executor; review?: ReviewHook; seed?: Seed; instance?: { agentRules: Record<string, string> }; http?: boolean; probeKey?: string; board?: string; serviceUrl?: (module: string, service: string, port: number) => string; settings?: SettingsView; withBoard?: boolean; sources?: WorldOpts["sources"]; sourceNeeds?: WorldOpts["sourceNeeds"]; repos?: RepoTrees; marketplaces?: MarketplaceHeads; deliver?: ModuleHostOpts["deliver"]; adapter?: ModuleHostOpts["adapter"] } = {},
 ) {
   const v = testVault();
   const runDir = mkdtempSync(join(tmpdir(), "ahq-run-"));
@@ -38,7 +38,6 @@ export async function hostWorld(
     ...(o.review ? { review: o.review } : {}),
     ...(o.http ? { http: { port: 0 } } : {}),
     ...(o.probeKey ? { probeKey: o.probeKey } : {}),
-    ...(o.off ? { before: async (tx, ws) => void (await tx.query("insert into core.modules (workspace_id, name, tier, digest, state, enabled) select $1, n, 'official', '', 'loaded', false from unnest($2::text[]) n", [ws, o.off])) } : {}),
     ...(o.withBoard ? { board: { listen: { port: 0 } } } : {}),
     ...(o.sources ? { sources: o.sources } : {}),
     ...(o.sourceNeeds ? { sourceNeeds: o.sourceNeeds } : {}),

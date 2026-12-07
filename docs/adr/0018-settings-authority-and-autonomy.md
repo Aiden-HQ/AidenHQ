@@ -20,8 +20,6 @@ remove a safeguard; the owner keeps `autonomy` (`off`, `tier0`, `full`) to gate 
   recomputed at execute; any difference refuses. Local modules and settings declaring `authority: true` (the timezone)
   rate `authority` (AI review, no owner tap); `writers: [owner]` settings, grant additions, third-party code and
   safeguard removals rate `owner_only`.
-- A module's switch (`core.modules.enabled`) decides whether it runs: the loader starts only enabled modules, and the
-  module host follows every `module.changed` (on, off, a new source) without a restart.
 - `autonomy` routes each write at intent (run, review, or review then owner) and is read again in the claim's transaction
   for every write the owner did not approve, so lowering it holds writes already in flight.
 - Host settings are pushed to the updater one revision at a time; a failed apply is undone only while it is current.

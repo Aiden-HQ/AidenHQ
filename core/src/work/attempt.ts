@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { effectKey, handler, isEngineControl, waitName, type Handler, type StepCtx } from "../engine/index.ts";
 import { AgentId, AttemptId, Authority, Input, TaskId, type Actor, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
-import { admit, agentOn, holds, lowest, PolicyRefused, type ModelAttempt, type ModelStep } from "../policy/index.ts";
+import { admit, holds, lowest, PolicyRefused, type ModelAttempt, type ModelStep } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { plan, type Priority } from "./board.ts";
 import type { ToolAttempt, ToolStep } from "../writes/index.ts";
@@ -101,7 +101,7 @@ async function auth(tx: Tx, ref: AttemptRef): Promise<void> {
     `select 1 from core.attempts a join core.tasks t on t.workspace_id = a.workspace_id and t.id = a.task_id
      join core.agents g on g.workspace_id = a.workspace_id and g.id = a.agent_id
      where a.workspace_id = $1 and a.id = $2 and a.state = 'running' and a.fence = $3
-       and t.assignee_agent_id = a.agent_id and t.status not in ('done', 'cancelled') and ${agentOn("g")}`,
+       and t.assignee_agent_id = a.agent_id and t.status not in ('done', 'cancelled') and g.enabled`,
     [ref.ws, ref.attempt, ref.fence],
   );
   if (!rowCount) throw new Stale("stale_authority");
@@ -199,7 +199,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
         }
         ref.authority = Authority.parse(up.rows[0]?.authority);
         const { rows } = await w.tx.query(
-          `select t.status, t.assignee_agent_id, ${agentOn("g")} as enabled, g.name from core.tasks t, core.agents g
+          `select t.status, t.assignee_agent_id, g.enabled, g.name from core.tasks t, core.agents g
            where t.workspace_id = $1 and t.id = $2 and g.workspace_id = $1 and g.id = $3`,
           [w.ws, i.task, i.agent],
         );
@@ -380,7 +380,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
                from core.tasks t, core.agents g
                where a.workspace_id = $1 and a.id = $2 and a.state = 'running' and a.fence = $3
                  and t.workspace_id = a.workspace_id and t.id = a.task_id and t.assignee_agent_id = a.agent_id and t.status not in ('done', 'cancelled')
-                 and g.workspace_id = a.workspace_id and g.id = a.agent_id and ${agentOn("g")}`,
+                 and g.workspace_id = a.workspace_id and g.id = a.agent_id and g.enabled`,
               [w.ws, ref.attempt, ref.fence, w.now()],
             );
             if (!done.rowCount) return (await superseded(w, ref)) ? { kind: "refused", code: "superseded", why: "a newer run owns this attempt" } : end(w, ref, { state: "refused", why: "stale_authority", actor });
@@ -424,7 +424,7 @@ async function superseded(w: W, ref: AttemptRef): Promise<boolean> {
 export async function itemOwner(tx: Tx, ws: WorkspaceId, item: string): Promise<{ live: boolean; ref: AttemptRef | null }> {
   const { rows } = await tx.query(
     `select p.live_run, a.id as attempt, a.fence, a.authority, a.agent_id, a.task_id,
-            (t.assignee_agent_id = p.agent_id and t.status not in ('done', 'cancelled') and ${agentOn("g")}) as holds
+            (t.assignee_agent_id = p.agent_id and t.status not in ('done', 'cancelled') and g.enabled) as holds
      from core.pending p
      join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id
      join core.agents g on g.workspace_id = p.workspace_id and g.id = p.agent_id

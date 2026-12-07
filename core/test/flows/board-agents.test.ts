@@ -22,7 +22,7 @@ const open = async (ports?: BoardPorts) => (w = await boardWorld(ports ? { ports
 // The module host's registry as the Board reads it: one loaded module with its manifest's agents.
 function registryOf(ws: WorkspaceId, mods: { name: string; dir?: string; agents: Record<string, { name: string; teammate?: unknown }> }[]): Registry {
   const modules = new Map(mods.map((m) => [m.name, { name: m.name, tier: "official", dir: m.dir ?? "/nonexistent", digest: "d", manifest: { agents: m.agents }, later: {}, graphql: new Map() } as unknown as LoadedModule]));
-  return { ws, modules, refused: new Map(), off: new Map(), parked: new Map(), folders: new Map(), attests: () => false, ownerOf: () => undefined };
+  return { ws, modules, refused: new Map(), attests: () => false, ownerOf: () => undefined };
 }
 const moduleRow = (x: BoardWorld, name: string) => x.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, $2, 'official', 'd', 'loaded') on conflict do nothing", [x.ws, name]);
 

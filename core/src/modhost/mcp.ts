@@ -28,10 +28,8 @@ export type Mcp = {
   // `write`: a lost request is never sent again; a read is retried once on a new session.
   // `timeoutMs` and `signal` bound the whole request (a caller's own deadline); the connection's timeout otherwise.
   request(connection: string, account: string, method: string, params: unknown, o: { write: boolean; timeoutMs?: number; signal?: AbortSignal }): Promise<McpOutcome>;
-  // Drops every session, so the next request starts a new one.
-  reset(): void;
-  // Drops these connections' sessions for new requests; requests already sent finish on their session, closed later.
-  retire(connections: string[]): void;
+  // Drops every session (or one connection's), so the next request starts a new one.
+  reset(connection?: string): void;
 };
 
 // A reply over this is the vendor's answer all the same; the caller says so instead of passing it on.
@@ -64,9 +62,6 @@ type Session = { client: Client; transport: StreamableHTTPClientTransport };
 
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const ok = (status: number) => status >= 200 && status <= 299;
-
-// How long a retired session stays open for the requests already sent on it.
-const RETIRE_MS = 120_000;
 
 export function createMcp(d: { target(connection: string): McpTarget | undefined; credentials: Credentials; net: NetPolicy }): Mcp {
   const sessions = new Map<string, Promise<Session>>();
@@ -234,8 +229,7 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
         if (!h) return { kind: "not_sent", why: `${connection} has no credential for account ${account}: connect it in Settings → Connections` };
         auth = h;
       }
-      // Bound to the endpoint, so a revision that moves it never reuses a session to the old one.
-      const key = `${connection}\0${account}\0${target.url}`;
+      const key = `${connection}\0${account}`;
       // A fresh wire record per attempt, ended by the call's deadline or end, or by its answer ending without a reply.
       const attempt = async <T>(withMethod: string | undefined, run: (w: Wire) => Promise<T>): Promise<{ w: Wire; value?: T; error?: unknown }> => {
         const ctrl = new AbortController();
@@ -314,17 +308,11 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
       if (!o.write && (r.kind === "session_ended" || r.kind === "lost")) r = await once();
       return r;
     },
-    reset: () => {
-      for (const s of sessions.values()) void s.then((v) => v.client.close()).catch(() => undefined);
-      sessions.clear();
-    },
-    retire: (connections) => {
-      for (const [key, s] of [...sessions]) {
-        if (!connections.includes(key.slice(0, key.indexOf("\0")))) continue;
-        sessions.delete(key);
-        // Open past the connection's own deadline, so a request already sent gets its reply.
-        const wait = Math.max(RETIRE_MS, (d.target(key.slice(0, key.indexOf("\0")))?.timeoutMs ?? 0) + 5_000);
-        setTimeout(() => void s.then((v) => v.client.close()).catch(() => undefined), wait).unref();
+    reset: (connection) => {
+      for (const [k, s] of sessions) {
+        if (connection !== undefined && !k.startsWith(`${connection}\0`)) continue;
+        void s.then((v) => v.client.close()).catch(() => undefined);
+        sessions.delete(k);
       }
     },
   };

@@ -178,6 +178,12 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     writers: ["owner"],
     apply: "host",
   },
+  organisation: {
+    title: "Organisation",
+    doc: "The organisation whose shared sign-in apps the connections use (an organisation id from the marketplace); empty = your own apps.",
+    default: "",
+    writers: ["owner"],
+  },
   model_provider: {
     title: "Model provider",
     doc: "Which provider runs the agents: openrouter, chatgpt or claude.",
