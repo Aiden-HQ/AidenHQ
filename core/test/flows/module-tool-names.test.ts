@@ -58,6 +58,11 @@ const OWED: Record<string, string> = {
   "engineer skill engineering.engineering-standards: record_decision": "the core conventions reference describes the tool for people changing core code, not an instruction to the agent",
   "ui-designer skill engineering.engineering-standards: record_decision": "the core conventions reference describes the tool for people changing core code, not an instruction to the agent",
   "ui-reviewer skill engineering.engineering-standards: record_decision": "the core conventions reference describes the tool for people changing core code, not an instruction to the agent",
+  "app-maintainer skill engineering.engineering-standards: ci_runners": "the core conventions reference names the setting for people changing core code, not an instruction to the agent",
+  "architect skill engineering.engineering-standards: ci_runners": "the core conventions reference names the setting for people changing core code, not an instruction to the agent",
+  "engineer skill engineering.engineering-standards: ci_runners": "the core conventions reference names the setting for people changing core code, not an instruction to the agent",
+  "ui-designer skill engineering.engineering-standards: ci_runners": "the core conventions reference names the setting for people changing core code, not an instruction to the agent",
+  "ui-reviewer skill engineering.engineering-standards: ci_runners": "the core conventions reference names the setting for people changing core code, not an instruction to the agent",
   // The shared Google skills name every Gmail and Drive write; each agent holds the ones legacy granted it.
   "aria skill google.gmail-writes: gmail_archive": "Aria sends and drafts only (legacy granted the same)",
   "aria skill google.gmail-writes: gmail_label": "Aria sends and drafts only (legacy granted the same)",

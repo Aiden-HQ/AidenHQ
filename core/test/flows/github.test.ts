@@ -21,7 +21,7 @@ const writes = (w: GithubWorld) => w.vendor.seen.filter((r) => r.method !== "GET
 test("every tool is described, every write declares a checked send, and a Maintainer tool refuses a repo nobody listed", async () => {
   g = await githubWorld();
   const rows = await g.h.q("select tool, access, sends from core.tools where connection = $1", [CONN]);
-  expect(rows).toHaveLength(43);
+  expect(rows).toHaveLength(45);
   for (const r of rows) if (r.access !== "read") expect((r.sends as { verify?: unknown }).verify).toBeDefined();
   // Only the irreversible ones are AI-reviewed; the merge and the repair are gated by their own rules, and the rest go with no review.
   const reviewed = await g.h.q("select tool, review from core.tools where connection = $1 and access = 'destructive' and review <> 'none' order by tool", [CONN]);
