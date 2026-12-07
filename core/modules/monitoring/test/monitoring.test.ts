@@ -37,7 +37,7 @@ test("an alert files one task and a critical one notifies once", async () => {
   const crit = announced(firing("c1", "critical"));
   const first = (await call(h, "subscriber:monitoring.on_alert", { events: [warn, crit] }, false)) as Record<string, unknown>[];
   expect(first.map((e) => e.kind)).toEqual(["create_task", "create_task", "call"]);
-  expect(first[0]).toMatchObject({ position: warn.position, agent: "chief-of-staff", markers: ["alert:w1:2026-12-06T10:00:00.000Z"] });
+  expect(first[0]).toMatchObject({ position: warn.position, agent: "chief-of-staff", prefer: "fleet_ops", markers: ["alert:w1:2026-12-06T10:00:00.000Z"] });
   expect(first[1]).toMatchObject({ position: crit.position, markers: ["alert:c1:2026-12-06T10:00:00.000Z"] });
   expect(first[2]).toMatchObject({ position: crit.position, connection: "core", tool: "notify", args: { urgency: "high" } });
   // The same batch delivered again (a crash before the checkpoint) returns the same effects, so a claimed alert never loses its task.

@@ -371,7 +371,7 @@ const CORE_GRANTED: Record<string, string> = { change_settings: "change_settings
 // `uses.core` would let the run close other tasks.
 const CORE_IMPLIED = new Set(["task_finish"]);
 // Connections of retired modules (the roadmap's phase 9 list): nothing serves them on the new core.
-const RETIRED_CONNECTIONS: Record<string, string> = { fleet_steward: "the Fleet Steward is retired (roadmap)", chat_lane: "the chat lane is retired (phase 2)" };
+const RETIRED_CONNECTIONS: Record<string, string> = { fleet_steward: "the Fleet Steward's service is retired: its agent reads the core's own state (owner, 2026-12-07)", chat_lane: "the chat lane is retired (phase 2)" };
 
 /** A selector's tool `<connection>.<tool>` with a built-in connection names the core tool, or a step for a person. */
 const coreToolRef = (t: string): string => {
@@ -392,7 +392,7 @@ function selector(sel: unknown, at: (string | number)[], f: Findings): unknown {
 
 // Names a legacy `requires` may hold that nothing on the new core is: retired modules and the legacy provider capabilities.
 const GONE_REQUIRES: Record<string, string> = {
-  "owner-channel": "the owner channel is core notify now (phase 2)", "fleet-steward": "the Fleet Steward is retired (roadmap)", dispatch: "dispatch is retired (roadmap)",
+  "owner-channel": "the owner channel is core notify now (phase 2)", dispatch: "dispatch is retired (roadmap)",
   "chat-lane": "the chat lane is retired (phase 2)", sessions: "Sessions are retired (owner decision 1)", "engine-opencode": "opencode is retired (owner decision 1)",
   warehouse: "the warehouse is the one Postgres now (spec 11.5)", engine: "a provider capability: there is one executor, code_session (phase 6)", codehost: "a provider capability: the code host is core (phase 6)",
 };
@@ -642,9 +642,8 @@ function mapApp(a: Obj, at: (string | number)[], f: Findings): Obj {
 }
 
 function mapMisc(L: Obj, f: Findings, out: Obj): void {
-  // Legacy roles (`codehost`, `engine`) have no protocol 2 counterpart: the code host is the github module's
-  // `publish_facts`, written by hand.
-  if (L.provides !== undefined) f.note(["provides"], `provides ${JSON.stringify(L.provides)} is a legacy role: protocol 2 provides only publish_facts`, "declare provides: [publish_facts] by hand on the module that answers codehost:facts");
+  // Legacy roles (`codehost`, `engine`) have no protocol 2 counterpart: protocol 2 `provides` is written by hand.
+  if (L.provides !== undefined) f.note(["provides"], `provides ${JSON.stringify(L.provides)} is a legacy role: protocol 2 provides only publish_facts, review_gate and fleet_ops`, "declare provides by hand on the module that answers it");
   for (const k of ["journeys", "codehost", "isolation", "summon", "apps", "kind", "needs", "uses", "web_search", "group", "sample", "labels", "points", "default_grants", "calls"]) {
     if (k === "uses" && isObj(L.uses)) out.uses = coreUses(L.uses, f);
     else if (L[k] !== undefined) out[k] = k === "default_grants" ? list(L[k]).map((g, i) => (isObj(g) ? { ...g, ...(g.when === undefined ? {} : { when: selector(g.when, ["default_grants", i, "when"], f) }), ...(g.unless === undefined ? {} : { unless: selector(g.unless, ["default_grants", i, "unless"], f) }) } : g)) : L[k];
