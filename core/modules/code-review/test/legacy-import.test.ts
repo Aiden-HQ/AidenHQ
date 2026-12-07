@@ -55,6 +55,10 @@ function legacy(): LegacyMini {
   finding("cr-push", "f2", { outcome: "dismissed", outcome_at: "2026-12-01T11:00:00.000Z" });
   finding("cr-open", "f3", { outcome: "fixed", outcome_at: "2026-12-01T11:00:00.000Z" });
   finding("cr-live", "f4");
+  // An unposted copy of an answered finding never reopens it.
+  finding("cr-unposted", "f2");
+  // An opening review legacy never posted at an older head is not carried: the head's own review replaces it.
+  run("cr-oldopen", { head: B, engine: OPEN!.engine, model: OPEN!.model, effort: "high", status: "done", posted: "pending", moment: "open", created: 8 });
   m.insert(CODE_REVIEW_DB, "dispositions", { finding: "f3", repo: REPO, number: 7, head: A, state: "fixed", reason: "guarded the null", by: `agent:${AGENT_LEGACY}`, at: "2026-12-01T11:00:00.000Z" });
   m.insert(CODE_REVIEW_DB, "findings", { run: "cr-8", id: "f9", repo: REPO, number: 8, severity: "important", path: "x", line: 1, title: "old", outcome: "open_at_merge" });
   return m;

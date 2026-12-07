@@ -223,7 +223,8 @@ function overtaken(events: Delivered[], e: Delivered): boolean {
 }
 
 export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effect | CallEffect)[]> {
-  const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered).filter((e) => KINDS.has(e.kind)) : [];
+  const delivered = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
+  const events = delivered.filter((e) => KINDS.has(e.kind));
   const cfg = readConfig(await readSetting(ctx, "code_review"));
   const out = await ctx.db.tx(async (tx) => {
     const out: (Effect | CallEffect)[] = [];
@@ -241,8 +242,10 @@ export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effe
     }
     return out;
   });
-  const started = await startQueued(ctx, events.at(-1)?.position);
-  out.push(...started.posts, ...(await statusFor(ctx, started.heads, events.at(-1)?.position)));
+  // The batch's last position, a resync's too: the reviews it starts report their outcome on it.
+  const last = delivered.at(-1)?.position;
+  const started = await startQueued(ctx, last);
+  out.push(...started.posts, ...(await statusFor(ctx, started.heads, last)));
   return out;
 }
 

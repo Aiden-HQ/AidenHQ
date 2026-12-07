@@ -30,8 +30,8 @@ type Run = { id: string; status: "queued" | "done" | "failed"; posted: "posted" 
  * the PR's opening review, where legacy counted only a finished one, so a skipped one would stand for a review that never ran. A
  * run still to do at the PR's head is queued again under a new id (the core posts only a review it recorded from a verified receipt,
  * as its migration 0003 does for its own), so the findings of a review legacy never posted never gate through its replacement. A
- * finished review whose post legacy had not made at an older head stands as refused there: it holds nothing, the head's own
- * review replaces it, and a push round it spent stays spent. One still to run at an older head is not carried.
+ * finished push review whose post legacy had not made at an older head stands as refused there: it holds nothing, the head's own
+ * review replaces it, and a push round it spent stays spent. Any other review still to run or post at an older head is not carried.
  */
 function runOf(r: Record<string, unknown>, head: string): Run | { skip: string } {
   const id = str(r.id);
@@ -42,7 +42,8 @@ function runOf(r: Record<string, unknown>, head: string): Run | { skip: string }
   const unposted = status === "done" && posted !== "posted" && posted !== "carried" && posted !== "refused";
   if (str(r.head) === head && (status === "queued" || status === "running" || unposted)) return { id: `${id}-again`, status: "queued", posted: null, kind: str(r.kind) };
   if (status === "queued" || status === "running") return { skip: "unfinished at an older head" };
-  if (unposted) return { id, status: "done", posted: "refused", kind: str(r.kind), why: "the cutover stopped its post: the review of the PR's head replaces it" };
+  if (unposted && str(r.moment) === "push") return { id, status: "done", posted: "refused", kind: str(r.kind), why: "the cutover stopped its post: the review of the PR's head replaces it" };
+  if (unposted) return { skip: "unposted at an older head" };
   if (status === "done") return { id, status: "done", posted: posted === "refused" ? "refused" : "posted", kind: posted === "carried" ? "carried" : str(r.kind) };
   if (status === "failed") return { id, status: "failed", posted: posted === "refused" ? "refused" : null, kind: str(r.kind) };
   return { skip: `status ${status}` };
@@ -96,8 +97,9 @@ export default legacyImport("code-review", async (run) => {
           [m.id, repo, number, str(r.head), str(r.moment) === "push" ? "push" : "open", m.kind, str(r.engine), str(r.model), str(r.effort), Number(r.mandatory) === 1, m.status, m.status === "queued" ? null : (m.why ?? opt(r.why))?.slice(0, 500) ?? null, m.posted, partial?.slice(0, 500) ?? null, iso(r.created) ?? new Date(0).toISOString(), m.status === "queued" ? null : iso(r.started), m.status === "queued" ? null : iso(r.ended)],
         );
         counts.runs += n.rowCount;
-        // A run queued again reviews afresh: the findings legacy filed under it are not its own.
-        if (m.status !== "queued") carried.add(str(r.id));
+        // A finding comes only from a review legacy posted (as its gate read it): a run queued again reviews afresh, and an unposted
+        // copy never reopens what a posted review's finding closed.
+        if (m.status === "done" && m.posted === "posted") carried.add(str(r.id));
       }
       // One finding per id, from the run legacy's gate read it by: a mandatory, posted run's report first (an important one first),
       // then the newest. Open while any of its reports is open (legacy's own reading); else the outcome and the answer it closed with.
