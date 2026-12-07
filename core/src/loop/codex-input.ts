@@ -75,15 +75,19 @@ export function codexInbox(d: { store: Store; attests(connection: string): boole
     const { rows } = await tx.query("select run_state from core.sandboxes where workspace_id = $1 and work_item = $2 and id <> $3 and spec->>'mode' = 'agent'", [c.ws, c.item, c.sandbox]);
     return rows.flatMap((r) => RunState.parse(r.run_state ?? {}).read?.ids ?? []);
   };
+  // What the box's thread holds of the run's comments: its own turn's reads, and an earlier turn's when the thread is the same. A turn
+  // on a fresh thread (the first, or one that rotated) has none of what the earlier turns read.
+  const readSoFar = async (tx: Tx, c: { ws: string; item: string; sandbox: string }, gen: number) => {
+    const box = await boxOf(tx, c.ws, c.sandbox);
+    return new Set([...readIn(box, gen), ...(box?.fresh ? [] : await readBefore(tx, c))]);
+  };
   return {
     async next(c) {
       return store.tx(async (tx): Promise<AgentInput[] | undefined> => {
         if (!c.item) return undefined;
         const held = await tx.query("select 1 from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3 and item = $4 and live_run = $5", [c.ws, c.ref.agent, c.ref.task, c.item, c.ref.attempt]);
         if (!held.rowCount) return undefined;
-        const box = await boxOf(tx, c.ws, c.sandbox);
-        // A turn on a fresh thread (the first, or one that rotated) has none of what the earlier turns read.
-        const said = new Set([...readIn(box, c.gen), ...(box?.fresh ? [] : await readBefore(tx, { ws: c.ws, item: c.item, sandbox: c.sandbox }))]);
+        const said = await readSoFar(tx, { ws: c.ws, item: c.item, sandbox: c.sandbox }, c.gen);
         const found = (await owed(tx, c)).filter((o) => o.comment_id !== null && !said.has(o.comment_id)).slice(0, BATCH);
         if (!found.length) return [];
         const roles = new Map<string, "owner" | "member">(
@@ -124,7 +128,7 @@ export function codexInbox(d: { store: Store; attests(connection: string): boole
         await lock(tx, c);
         const box = await boxOf(tx, a.ws, sandbox);
         if (!box) return 0;
-        const said = new Set(readIn(box, box.gen));
+        const said = await readSoFar(tx, c, box.gen);
         // The unbroken run from the item's end that the turn read: the item grows to cover it, never past a comment it did not read.
         const found = await owed(tx, c);
         const taken: Owed[] = [];

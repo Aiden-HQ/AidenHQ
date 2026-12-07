@@ -449,3 +449,23 @@ test("a continuation turn on the same thread is not handed the comments an earli
   await l.q("update core.sandboxes set spec = '{\"mode\":\"agent\",\"fresh\":true}' where id = 'sbx_0123456789abcdef01234567'");
   expect((await inboxOf(l).next({ ...second, ref: second.ref }))?.map((c) => c.id)).toEqual([said]);
 }, 30_000);
+
+test("what an earlier turn of the run read counts as answered when a later turn on its thread finishes", async () => {
+  const { l } = await codexWorld();
+  const aiden = await l.agent("aiden");
+  const made = await l.tx((x) => startChat(x, aiden, l.owner, "what changed today?"));
+  if ("code" in made) throw new Error(made.why);
+  const b1 = await box(l, made.task);
+  const said = await l.tx((x) => comment(x, made.task, { body: "and yesterday?", by: l.owner }));
+  expect(await inboxOf(l).read(await b1.caller(), [said])).toBe(1);
+  const item = String((await l.q("select item from core.pending where task_id = $1", [made.task]))[0]?.item);
+  await l.q("insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, state, spec) values ($1, $2, 'session', $3, 'x', $4, $5, 'running', '{\"mode\":\"agent\"}')", [l.ws, "sbx_0123456789abcdef01234567", item, aiden, made.task]);
+  const attempt = String((await l.q("select id from core.attempts where task_id = $1 and state = 'running'", [made.task]))[0]?.id);
+  const settle = l.core.agentInbox && "settle" in l.core.agentInbox ? l.core.agentInbox.settle : undefined;
+  if (typeof settle !== "function") throw new Error("the inbox settles nothing");
+  const a = { ws: l.ws, agent: aiden, task: made.task, attempt, item, authority: "owner" };
+  const before = (await l.q("select to_rev from core.work_items where id = $1", [item]))[0]?.to_rev;
+  // The second turn read nothing itself; the thread it resumed holds the comment the first read.
+  expect(await settle(a, "sbx_0123456789abcdef01234567")).toBe(1);
+  expect(Number((await l.q("select to_rev from core.work_items where id = $1", [item]))[0]?.to_rev) - Number(before)).toBe(1);
+}, 30_000);
