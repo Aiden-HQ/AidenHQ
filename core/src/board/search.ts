@@ -330,7 +330,7 @@ export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs
 }
 
 const Hit = z.object({ id: TaskId, identifier: z.string(), title: z.string(), status: z.string(), own: z.boolean(), lex: z.number().nullable(), cos: z.number().nullable() });
-export type SearchRow = { id: TaskId; identifier: string; title: string; status: string };
+type SearchRow = { id: TaskId; identifier: string; title: string; status: string };
 
 // The query: every typed term ANDed, each term's words as a phrase and the last term's as prefixes (so `kernel/src/jo`
 // and `dispat` match as typed), OR cosine ≥ the threshold over embedded rows. Each side brings its best 50 and the

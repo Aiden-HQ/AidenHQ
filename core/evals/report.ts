@@ -4,7 +4,7 @@ import type { AidenScore, IntakeScore } from "./score.ts";
 // instance repo's baselines), so `textFree` checks it before it is written or printed.
 
 export type Report = {
-  workload: "intake" | "aiden";
+  workload: string;
   window: { from: string; to: string; days: number };
   model: string;
   effort: string;

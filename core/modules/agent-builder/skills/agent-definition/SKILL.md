@@ -63,7 +63,7 @@ Start from the closest template in `modules/agent-builder/templates/` (its `READ
 - **Builder:** an agent that builds or designs software, apps or agents lists `engineering.engineering-standards`,
   `engineering.write-code` (and `engineering.supply-chain`) in `skills:`.
 - **Schedules** (the module's `routines:`), only if the job is periodic: each keyed `<key>-<name>`, with `agent: <key>`, a
-  title no other routine has, a plain-English schedule in the owner's timezone (`schedule: "every weekday at 8am"`) and a description of what to do this period. No schedule that wakes it to find nothing most
+  title no other routine has, a five-field cron schedule in the owner's timezone (`schedule: "0 8 * * 1-5"` for every weekday at 8:00) and a description of what to do this period. No schedule that wakes it to find nothing most
   of the time.
 - **Test cases**: the examples, each as input and what a good result contains, at the end of the handbook under "Examples".
 - **An app** only if the job truly needs a page people use. Its code lives in its own private repo in the agents org

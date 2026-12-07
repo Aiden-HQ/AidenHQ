@@ -37,7 +37,7 @@ routines:
     # Paused until the core can serve it: it finds waiting-on tasks by label, and task_list has no label read until phase 2 adds it.
     status: paused
     schedules:
-      - schedule: every weekday at 10:00
+      - schedule: "0 10 * * 1-5"
     description: |
       Today is {{date}}, now {{timestamp}}. Summarise what others owe the owner and draft a nudge for each overdue item. You only draft: nothing is sent, no task is created or changed, and Open Loops stays the owner of every item and of every chase draft it files.
 

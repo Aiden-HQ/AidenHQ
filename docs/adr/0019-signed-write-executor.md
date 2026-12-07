@@ -29,7 +29,7 @@ with no attempt). Phase 3a fills them from the module host.
     write from it after a restart, and a receipt already there is the result.
   - `adapter`: the foreign-runtime adapters' client (Task 8), injected; absent, the write fails before sending.
   - `http`: planned requests. The module's `plan:` turns the signed logical args into requests (or a `webpush`); the
-    kernel's `render-check.ts` decodes each with the tool's declared `verify.format` (json, form, MIME through
+    kernel's `plan-check.ts` decodes each with the tool's declared `verify.format` (json, form, MIME through
     `postal-mime`, or the `webpush` rendering) and checks recipient, content and fixed fields against the signed args, the
     header allow-list and the connection's hosts. A mismatch is a `Refusal` and nothing is stored. At effect time the
     executor sends the stored requests in order with the credential, no worker involved. A `$ref` (`"<index>#<pointer>"`)

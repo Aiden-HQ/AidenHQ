@@ -20,6 +20,6 @@ routines:
     agent: chief-of-staff
     description: Call library_hub.advisories_check once. It records the open advisories against the installed modules and tells the owner about each new one itself; nothing is updated. Then close this task.
     schedules:
-      - { schedule: "every day at 6:00" }
+      - { schedule: "0 6 * * *" }
 default_grants:
   - { id: advisories-check, tools: [library_hub.advisories_check], when: { fields: { key: chief-of-staff } } }

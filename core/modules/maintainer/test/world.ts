@@ -18,7 +18,8 @@ export default {
   hooks: { validate: () => ({ ok: true }) },
 };`;
 
-export async function maintainerWorld(): Promise<HostWorld> {
+/** `github`: the github stand-in's source (default GITHUB above); the evals' replay passes one answering from recorded traffic. */
+export async function maintainerWorld(github = GITHUB): Promise<HostWorld> {
   const dir = mkdtempSync(join(tmpdir(), "ahq-maintainer-"));
   cpSync(here, join(dir, "maintainer"), { recursive: true, filter: (p) => !p.includes("/test") });
   const stub = (name: string, manifest: string, extra: (d: string) => void = () => undefined) => {
@@ -53,7 +54,7 @@ export async function maintainerWorld(): Promise<HostWorld> {
       github_issue_state: { none: "a stand-in write that sends nothing" }
       github_release_graduate: { none: "a stand-in write that sends nothing" }
 worker: { entry: src/main.ts }`,
-    (d) => writeFileSync(join(d, "src", "main.ts"), GITHUB),
+    (d) => writeFileSync(join(d, "src", "main.ts"), github),
   );
   const h = await hostWorld({ dirs: { official: dir }, livenessMs: 5_000 });
   if (h.host.registry.refused.size || !h.host.registry.modules.has("maintainer")) throw new Error(`maintainer did not load: ${JSON.stringify([...h.host.registry.refused])}`);

@@ -1,4 +1,5 @@
 import { DESTRUCTIVE_NAME, PORT_TODO } from "@aidenhq/core-sdk";
+import { cronProblem } from "../src/schedule/index.ts";
 
 // The pure half of the port codemod: one legacy `module.yaml` (parsed) in, a protocol 2 manifest object, the files to
 // copy and a list of findings out. Nothing is dropped silently: a legacy key either maps, retires with its reason (a
@@ -576,6 +577,9 @@ function mapRoutines(L: Obj, f: Findings, out: Obj): void {
     if (!isObj(r)) continue;
     f.closed(["routines", key], r, ROUTINE_KEYS);
     const copy: Obj = { ...r };
+    // A schedule is a cron line: a legacy one in words is left for a person to write as cron.
+    if (Array.isArray(r.schedules))
+      copy.schedules = r.schedules.map((s) => (isObj(s) && typeof s.schedule === "string" && cronProblem(s.schedule) ? { ...s, schedule: todo(`write "${s.schedule}" as a five-field cron line (minute hour day month weekday)`) } : s));
     if (r.webhook !== undefined) {
       copy.webhook = todo(`declare the webhook as a source and replace this routine's webhook with an event`);
     }

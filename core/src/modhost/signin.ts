@@ -4,7 +4,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import type { Handler, Http } from "../http/index.ts";
 import type { Session } from "../identity/index.ts";
-import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { errText, type Refusal, refuse, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolResult } from "../writes/index.ts";
 import { ADDED_CALLBACK } from "./added.ts";
@@ -61,7 +61,7 @@ export type Signin = {
 // How long an ended device attempt stays readable to the dialogs waiting on it.
 const ENDED_KEPT_MS = 10 * 60_000;
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
-const words = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 300);
+const words = (err: unknown) => errText(err).slice(0, 300);
 const pathOf = (d: Decl) => d.callback_path ?? `/${d.id}/callback`;
 // A same-origin path only, so a finished sign-in never sends the browser to another site.
 const RETURN_TO = /^\/(?![/\\])[^\s\\]*$/;

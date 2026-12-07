@@ -12,6 +12,7 @@ import { refresh, SignInUnavailable, StoredToken } from "./oauth.ts";
 import { tooShort } from "./redact.ts";
 import { hasSettingRef, type Registry } from "./registry.ts";
 import { reportStatus } from "./status.ts";
+import { errText } from "../kinds/index.ts";
 
 // The one credential store (spec 4.13). Tokens are vault files `connections/<connection>/<account>.json` (0600, written
 // in place); which accounts exist, and the one default, are `core.connection_accounts` rows. Only the kernel reads them.
@@ -195,7 +196,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
           next = await refresh({ net: d.net, vendor: vendorOf(connection), ...(d.wait ? { wait: d.wait } : {}), retry }, t, oauth?.token_in);
         } catch (err) {
           // A vendor outage leaves the sign-in alone and is passed on; a token not yet expired is used meanwhile.
-          if (!(err instanceof SignInUnavailable)) console.error(`credentials: refreshing ${connection}/${account} failed: ${err instanceof Error ? err.message : String(err)}`);
+          if (!(err instanceof SignInUnavailable)) console.error(`credentials: refreshing ${connection}/${account} failed: ${errText(err)}`);
           if (t.expires_at > Date.now()) return t;
           if (err instanceof SignInUnavailable) throw err;
           return undefined;

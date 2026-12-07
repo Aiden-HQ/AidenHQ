@@ -13,7 +13,7 @@ import { ctxOf, hostStates, read, revisions, save, undo, type Change, type SaveI
 export { reviewWrapper } from "./authority.ts";
 export { catalogOf, type Catalog, type ModuleFacts } from "./catalog.ts";
 export { CORE_SETTINGS } from "./core-settings.ts";
-export { classify, gateOf, numberProblem, SettingDecl, shapeProblem, Subject, subjectKey, urlProblem, validateValue, whenActive, withDecision, type Autonomy, type Rating } from "./decide.ts";
+export { classify, gateOf, numberProblem, SettingDecl, Subject, subjectKey, urlProblem, whenActive, type Autonomy, type Rating } from "./decide.ts";
 export { CORE_CONNECTION, installCoreTools } from "./executor.ts";
 export { HostConfig, HostResult, startHostApply, type UpdaterClient } from "./host-apply.ts";
 export { scheduleProblem, type Organisation, type SettingsPorts } from "./kinds.ts";

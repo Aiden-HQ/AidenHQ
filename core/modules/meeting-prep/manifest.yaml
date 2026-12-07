@@ -29,7 +29,7 @@ routines:
     title: Meeting prep
     agent: assistant
     schedules:
-      - schedule: every 2 hours on weekdays between 8:00 and 18:00
+      - schedule: "0 8-16/2 * * 1-5"
     description: |
       Today is {{date}}, now {{timestamp}}. Prepare a one-pager for the owner's meetings that start in the next 2 hours (the schedule's own gap, so each meeting is prepared once).
 

@@ -3,7 +3,7 @@ import type { Refusal, UserId, WorkspaceId } from "../kinds/index.ts";
 
 // Who may call a route, each checked its own way (Decision 12): the owner's session cookie (plus the CSRF check on
 // mutations), the owner MCP's OAuth bearer, a paired device key, or nothing (the route checks its own single-use state).
-export type RouteAuth = "session" | "bearer" | "device" | "none";
+type RouteAuth = "session" | "bearer" | "device" | "none";
 export type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 export type Via = "board" | "mcp";
 

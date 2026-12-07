@@ -3,7 +3,7 @@
 // outcome is a `reportStatus` on the provider's connection, so the Settings screen and the banner read one record.
 import { z } from "zod";
 import { type ClaudeRun, LOGIN_CODE } from "../../launcher/protocol.ts";
-import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { errText, type Refusal, refuse, type WorkspaceId } from "../kinds/index.ts";
 import {
   CHATGPT_CLIENT_ID,
   CHATGPT_TOKENS,
@@ -26,14 +26,14 @@ import type { ConnectionTested, ConnectStarted } from "./contract.ts";
 
 const ISSUER = "https://auth.openai.com";
 const DEVICE_MS = 15 * 60_000;
-export const CLAUDE_ACCOUNT = "claude_account";
+const CLAUDE_ACCOUNT = "claude_account";
 const PENDING_MS = 600_000;
 const DEVICE_HELP = "Turn on device code sign-in in ChatGPT's settings (Settings → Security); on a Business workspace, ask an admin to grant Workspace permissions.";
 const SEAT = "This Claude account's seat doesn't include Claude Code. On a Team or Enterprise plan, ask your admin for a seat with Claude Code, or choose another provider.";
 
 type Connected = { state: "connected"; account: string };
 
-export type ProviderSigninDeps = {
+type ProviderSigninDeps = {
   store: Store;
   /** The vault: `chatgpt_tokens` (the plan login) and `claude_account` (only the account's address). */
   credentials: SaveSecretPort;
@@ -74,7 +74,7 @@ async function probe(p: Provider, model: string): Promise<true | { kind: ModelEr
     res = await p.send({ model, input: [{ role: "user", content: [{ type: "input_text", text: "Reply with: ok" }] }], stream: true }, { signal: AbortSignal.timeout(90_000), affinity: "signin" });
     text = await res.text();
   } catch (e) {
-    return { kind: "transient", message: `the test call didn't finish (${e instanceof Error ? e.message : String(e)})` };
+    return { kind: "transient", message: `the test call didn't finish (${errText(e)})` };
   }
   if (!res.ok) {
     const c = p.classify(res.status, text);
