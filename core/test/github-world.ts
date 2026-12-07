@@ -21,7 +21,7 @@ export const CONN = "github";
 // the folder of the local code host's bare repos (`local/<name>` is `<repos>/<name>.git`), which the kernel's git cache fetches.
 // `review`: the AI reviewer, run between a destructive write's intent and its send (default: approve).
 // `app`: the install's GitHub App, minted against the fake's address.
-export async function githubWorld(o: { stubs?: Record<string, { manifest: string; main?: string; agent?: string }>; publish?: { instanceRepo?: string; listed?: (repo: string) => boolean; repos?: string }; review?: () => Promise<void>; app?: (api: string) => AppMint } = {}) {
+export async function githubWorld(o: { stubs?: Record<string, { manifest: string; main?: string; agent?: string }>; localStubs?: Record<string, { manifest: string; main?: string; agent?: string }>; publish?: { instanceRepo?: string; listed?: (repo: string) => boolean; repos?: string }; review?: () => Promise<void>; app?: (api: string) => AppMint } = {}) {
   const vendor = await fakeHttp();
   const host = `127.0.0.1:${vendor.port}`;
   const root = mkdtempSync(join(tmpdir(), "ahq-github-"));
@@ -33,18 +33,22 @@ export async function githubWorld(o: { stubs?: Record<string, { manifest: string
     .replace("host: api.github.com", `host: "${host}"`)
     .replace(/\nhttp:\n {2}hosts:\n(?: {4}- .+\n)+/, `\nhttp:\n  hosts:\n    - "${host}"\n`);
   writeFileSync(join(dir, "manifest.yaml"), manifest);
-  for (const [name, stub] of Object.entries(o.stubs ?? {})) {
-    mkdirSync(join(root, name, "src"), { recursive: true });
-    writeFileSync(join(root, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${stub.manifest}\n`);
-    if (stub.main) writeFileSync(join(root, name, "src", "main.ts"), stub.main);
-    if (stub.agent) {
-      mkdirSync(join(root, name, "agents", stub.agent), { recursive: true });
-      writeFileSync(join(root, name, "agents", stub.agent, "AGENTS.md"), "A stand-in agent.\n");
+  // `localStubs`: the same, as the install's own (local) modules.
+  const local = join(root, ".local");
+  for (const [at, stubs] of [[root, o.stubs ?? {}], [local, o.localStubs ?? {}]] as const) {
+    for (const [name, stub] of Object.entries(stubs)) {
+      mkdirSync(join(at, name, "src"), { recursive: true });
+      writeFileSync(join(at, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${stub.manifest}\n`);
+      if (stub.main) writeFileSync(join(at, name, "src", "main.ts"), stub.main);
+      if (stub.agent) {
+        mkdirSync(join(at, name, "agents", stub.agent), { recursive: true });
+        writeFileSync(join(at, name, "agents", stub.agent, "AGENTS.md"), "A stand-in agent.\n");
+      }
     }
   }
   writeFileSync(join(dir, "src", "test-main.ts"), `import { github } from "./main.ts";\nexport default github({ rest: ${JSON.stringify(vendor.url)} });\n`);
   const h = await hostWorld({
-    dirs: { official: root },
+    dirs: { official: root, ...(o.localStubs ? { local } : {}) },
     livenessMs: 10_000,
     // The AI reviewer approves every destructive write here: what reaches GitHub is under test, not the review.
     review: async () => (await o.review?.(), { decision: "approve", reason: "test" }),

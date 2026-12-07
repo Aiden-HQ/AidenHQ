@@ -25,9 +25,10 @@ export type Checks = {
   kept(id: SandboxId, max: number): Promise<Uint8Array | undefined>;
 };
 
-// The most a kept file may be: it goes back whole in one host reply, which the worker protocol caps at 16 MiB encoded. Over it
-// there is none, as legacy kept none past its own cap.
-const KEPT_MAX = 12 * 1024 * 1024;
+// A kept file goes back whole in one host reply, which the worker protocol caps at 16 MiB encoded: what it reads is cut there,
+// and a reply over REPLY_MAX once encoded (room for the frame) is none, as legacy kept none past its own cap.
+const KEPT_MAX = 16 * 1024 * 1024;
+const REPLY_MAX = 15 * 1024 * 1024;
 
 const Repo = z.string().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/, "owner/name");
 const Sha = z.string().regex(/^[0-9a-f]{40}$/, "a full commit sha");
@@ -133,7 +134,8 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
       });
       if (got === undefined) return { none: true };
       try {
-        return { kept: utf8.decode(got) };
+        const kept = utf8.decode(got);
+        return Buffer.byteLength(JSON.stringify(kept)) > REPLY_MAX ? { none: true } : { kept };
       } catch {
         throw new HostRefused(`check ${id} kept a file that isn't UTF-8 text`);
       }

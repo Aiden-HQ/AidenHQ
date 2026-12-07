@@ -202,19 +202,16 @@ connections:
             - POST /repos/[^/]+/[^/]+/git/blobs
             - POST /repos/[^/]+/[^/]+/git/trees
             - POST /repos/[^/]+/[^/]+/git/commits
-            - POST /graphql
+            - PATCH /repos/[^/]+/[^/]+/git/refs/heads/.+
           member:
             - { arg: base_tree, at: /base_tree, required: true, route: "POST /repos/[^/]+/[^/]+/git/trees" }
             - { arg: tree, at: /tree, required: true, route: "POST /repos/[^/]+/[^/]+/git/commits" }
             - { arg: message, at: /message, required: true, route: "POST /repos/[^/]+/[^/]+/git/commits" }
-            - { arg: head, at: /variables/before, required: true, route: "POST /graphql" }
-            - { arg: repo_id, at: /variables/repo, required: true, route: "POST /graphql" }
-          only: { body: [content, encoding, base_tree, tree, message, parents, query, variables] }
+          only: { body: [content, encoding, base_tree, tree, message, parents, sha, force] }
           allowed:
             /parents: ["[0-9a-f]{40}"]
             /encoding: [base64]
-            /query: ['mutation\(\$repo: ID!, \$ref: GitRefname!, \$before: GitObjectID!, \$after: GitObjectID!\) \{ updateRefs\(input: \{ repositoryId: \$repo, refUpdates: \[\{ name: \$ref, beforeOid: \$before, afterOid: \$after \}\] \}\) \{ clientMutationId \} \}']
-            /variables/ref: ["refs/heads/.+"]
+            /force: ["false"]
       pr_retarget:
         recheck: true
         none: moves a pull request onto the repository's default branch; it carries no text

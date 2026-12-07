@@ -100,8 +100,9 @@ export async function repairConflict(q: Query, ctx: HostApi, pr: RepairPr & { di
     );
     return { kind: "wait", why: "ship's repair check is running" };
   };
-  // A run that didn't finish (nothing kept) is asked for once more at this head while it still conflicts; a second holds the PR.
-  const again = async (r: Row, why: string): Promise<Repair> => (r.attempt >= 2 ? hold(`ship's repair didn't finish twice at this head (${why})`) : pr.dirty ? start(2) : (await set("phase = 'done'"), { kind: "wait", why: "the PR doesn't conflict with its base" }));
+  // A run that didn't finish (nothing kept) is asked for once more at this head; on a clean read the retry waits for the next
+  // conflicting one. A second holds the PR.
+  const again = async (r: Row, why: string): Promise<Repair> => (r.attempt >= 2 ? hold(`ship's repair didn't finish twice at this head (${why})`) : pr.dirty ? start(2) : { kind: "wait", why: "the PR doesn't conflict with its base now: the retry waits for a conflicting read" });
 
   // Nothing under way: a repair starts only while the PR conflicts.
   if (!pr.dirty && (!row || row.phase === "done" || row.phase === "noop")) return { kind: "wait", why: "the PR doesn't conflict with its base" };

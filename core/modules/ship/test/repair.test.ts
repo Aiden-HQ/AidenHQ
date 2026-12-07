@@ -189,3 +189,14 @@ test("a plan over the check's input limit holds the PR with what to change", asy
   expect(await repairConflict(q, ctx, pr(), settings())).toMatchObject({ kind: "hold", why: expect.stringContaining("generated.globs") });
   expect(w.runs).toHaveLength(0);
 });
+
+test("a run that ended with nothing on a clean read keeps its retry for the next conflicting read", async () => {
+  const { w, ctx } = world();
+  const p = pr();
+  await repairConflict(q, ctx, p, settings());
+  w.view = { state: "exited", result: null, receipt: null };
+  expect((await repairConflict(q, ctx, { ...p, dirty: false }, settings())).kind).toBe("wait");
+  expect(w.runs).toHaveLength(1);
+  await repairConflict(q, ctx, p, settings());
+  expect(w.runs.map((r) => (r["spec"] as Record<string, unknown>)["attempt"])).toEqual(["1", "2"]);
+});

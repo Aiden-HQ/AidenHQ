@@ -82,9 +82,13 @@ export async function repairMerge(git: GitRun, tmp: string, a: RepairAsk): Promi
       if (!plain(e.path)) return refuse("kept a path that isn't a plain repo path");
       if (e.sha !== null && !["100644", "100755", "120000"].includes(e.mode)) return refuse(`kept \`${e.path}\` as mode ${e.mode} (only files and symlinks)`);
       const { mode, sha } = inMerge.get(e.path) ?? {};
-      // The check's box holds a symlink or submodule as a file (its target, or `Subproject commit`): it can't say anything
-      // about one, so git's merge stands there (a conflict on one is left over below).
-      if ((mode === "120000" || mode === "160000") && !(e.sha === sha && e.mode === mode)) continue;
+      // The check's box holds a symlink as a file of its target and a submodule as a file `Subproject commit <sha>`: that
+      // file as it was laid is no change, so git's merge stands there. Any other change to a submodule can't be written.
+      if (mode === "120000" && e.sha === sha && e.mode === "100644") continue;
+      if (mode === "160000") {
+        if (e.content !== undefined && Buffer.from(e.content, "base64").toString("utf8") === `Subproject commit ${sha}\n`) continue;
+        if (!(e.sha === sha && e.mode === mode)) return refuse(`changed the submodule \`${e.path}\``);
+      }
       // As git's merge has it: nothing to write, but on a generated path or a lockfile it is the repair's decision (a conflict
       // it resolved to that same side).
       if (e.sha === (sha ?? null) && (e.sha === null || e.mode === mode)) {
