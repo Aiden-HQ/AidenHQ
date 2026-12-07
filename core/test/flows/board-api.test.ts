@@ -516,6 +516,7 @@ test("every route's output parses with its contract", async () => {
   const write = (await x.q("select id from core.writes where task_id = $1", [task]))[0].id;
   await x.q("insert into core.attachments (workspace_id, task_id, name, mime, bytes, sha256) values ($1, $2, 'f', 'text/plain', 'x', 'h')", [x.ws, task]);
 
+  await x.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'probe', 'official', 'd', 'loaded')", [x.ws]);
   // Every GET route, with its seed; the guard below fails when a GET route has no row here.
   const table: [string, { input?: unknown; params?: Record<string, string> }][] = [
     ["/api/home", {}],
@@ -524,6 +525,10 @@ test("every route's output parses with its contract", async () => {
     ["/api/agents", {}],
     ["/api/agents/:key", { params: { key: "mailer" } }],
     ["/api/agents/:key/chats", { params: { key: "mailer" } }],
+    ["/api/agents/:key/memory", { params: { key: "mailer" } }],
+    ["/api/agents/:key/scorecard", { params: { key: "mailer" } }],
+    ["/api/teammates", {}],
+    ["/api/modules/:name/contents", { params: { name: "probe" } }],
     ["/api/writes", {}],
     ["/api/writes/:id", { params: { id: write } }],
     ["/api/costs", {}],

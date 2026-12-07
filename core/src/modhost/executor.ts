@@ -328,7 +328,7 @@ export function createExecutor(d: Deps): Executor {
       if (!o) return failed(`no loaded module serves ${r.connection}`);
       const bad = unsound(r) ?? (await accountGone(r));
       if (bad) return failed(bad);
-      const call = { writeId: w.writeId, connection: r.connection, tool: r.tool, ...(r.account ? { account: r.account } : {}), args: r.args, ...(r.rendered !== null ? { rendered: r.rendered } : {}), effectKey: r.effect_key };
+      const call = { ws: w.ws, writeId: w.writeId, connection: r.connection, tool: r.tool, ...(r.account ? { account: r.account } : {}), args: r.args, ...(r.rendered !== null ? { rendered: r.rendered } : {}), effectKey: r.effect_key };
       switch (o.c.transport.kind) {
         case "mcp":
         {
