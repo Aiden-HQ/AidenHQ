@@ -110,7 +110,7 @@ export function defaultGrants(modulesDir: string, fields: Record<string, unknown
 }
 
 /** Each connection's tools as its module's manifest tags them (read, write, destructive; named ones come only by name). */
-export type TaggedTool = { tool: string; access: "read" | "write" | "destructive"; named: boolean };
+type TaggedTool = { tool: string; access: "read" | "write" | "destructive"; named: boolean };
 export function connectionTools(modulesDir: string): Map<string, TaggedTool[]> {
   const out = new Map<string, TaggedTool[]>();
   for (const m of manifests(modulesDir))
