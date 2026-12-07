@@ -76,14 +76,23 @@ let reads = 0;
 // Reads the relay refused (not a read, not granted, or past the cap): a source may catch one and still end clean, so a recording
 // holding any is not written.
 let refused = 0;
+// Reads per tool: where a recording's budget went.
+const perTool = new Map<string, number>();
+// Why the relay refused them (its own words, never a vendor's): each reason once.
+const refusals = new Set<string>();
 const live: ToolRead = (c, tool, args) =>
   new Promise((resolve, reject) => {
     if (gone) return reject(gone);
     const id = ++ids;
     reads++;
+    perTool.set(tool, (perTool.get(tool) ?? 0) + 1);
     waiting.set(id, {
       resolve(answer) {
-        if (z.object({ kind: z.literal("refused") }).safeParse(answer).success) refused++;
+        const r = z.object({ kind: z.literal("refused"), why: z.string() }).safeParse(answer);
+        if (r.success) {
+          refused++;
+          refusals.add(r.data.why);
+        }
         resolve(answer);
       },
       reject,
@@ -95,7 +104,7 @@ const tape = openTape({ record: out });
 try {
   const summary = await tapeRun({ module, connection, impl, tools: withToolTape(live, tape), at, historyDays, settings, settleMs: 30 * 60_000 });
   if (refused > 0) {
-    console.error(`record-legacy-tape: not written; the relay refused ${refused} read(s) (not a granted read, or past --max)`);
+    console.error(`record-legacy-tape: not written; the relay refused ${refused} read(s) (not a granted read, or past --max): ${[...refusals].join("; ")}; reads per tool: ${JSON.stringify(Object.fromEntries(perTool))}`);
     process.exitCode = 1;
   } else if (!clean(summary)) {
     // The vendor's error text can name the instance's own sites: it goes to the private folder, the terminal gets the scopes.
