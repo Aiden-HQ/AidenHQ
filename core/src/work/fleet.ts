@@ -222,62 +222,73 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
        order by l.source, l.scope`,
       [ws, before(INCOMPLETE_MS)],
     ),
-    // One row per all-sources stop: a connected, enabled source has been overdue its own poll by 10 minutes (so a 15-minute
-    // cadence is not read as silence) and no connected source finished an error-free pass for 10 minutes, or such a gap closed
-    // within the last two hours (the hourly Steward reads it; the row then leaves). The kernel's own heartbeat says whether the
-    // host slept or restarted through the gap, which makes it a note rather than an incident; a kernel that ticked straight
-    // through leaves `expected` false. Passes count whoever ran them, so a source disconnected after the gap still explains it.
-    // `applied_at` is the latest apply the kernel opened inside the gap (`core_meta.reopened`), evidence only.
-    // A workspace with no source schema (no source ever connected) reads no silence, as the failing-source join already leaves it out.
+    // One row per all-sources stop: no pass for ten minutes while a connected, enabled scope is ten minutes past the poll it
+    // scheduled (so a rate limit's own delay is not a stall), or a pass failed inside the silence (so a retry's backoff does not
+    // clear it); and a gap that closed within two hours, for the hourly Steward to read. Each source's own cadence decides a
+    // closed gap, and only a scope that was active across that gap counts, so a faster source added later does not rewrite
+    // history. `passes` counts every finished error-free pass, retired scopes included: the fleet's timeline is what happened.
+    // The kernel's own heartbeat says whether the host slept or restarted through the gap, which makes it a note, not an
+    // incident; a kernel that ticked straight through leaves `expected` false. `applied_at` is the latest apply the kernel
+    // opened inside the gap (`core_meta.reopened`), evidence only.
     all_sources_silent: (await tx.query("select to_regclass('src_meta.ingest_run') is not null as present")).rows[0]?.present
       ? await list(
       tx,
       Silent,
       `with hb as (select at, boot, coalesce(events, '[]'::jsonb) as events from core.kernel_heartbeat where workspace_id = $1),
-       retired as (select source, scope, max(finished_at) as at from src_meta.ingest_run where workspace_id = $1 and status = 'retired' group by source, scope),
-       passes as (select i.source, i.scope, i.finished_at from src_meta.ingest_run i left join retired x on x.source = i.source and x.scope = i.scope
-                  where i.workspace_id = $1 and i.status is null and i.error is null and i.finished is true and i.finished_at > coalesce(x.at, '-infinity')),
-       last_scope as (select source, scope, max(finished_at) as at from passes group by source, scope),
-       eligible as (select s.source, s.account, s.scope, s.every_ms,
-                           greatest(coalesce(l.at, '-infinity'), coalesce(s.live_since, a.live_since)) as base
+       passes as (select i.source, i.scope, i.finished_at from src_meta.ingest_run i
+                  where i.workspace_id = $1 and i.status is null and i.error is null and i.finished is true),
+       eligible as (select s.source, s.account || '/' || s.scope as run_scope, s.every_ms, s.next_at, s.live_run,
+                           coalesce(s.live_since, a.live_since) as start_at
                     from core.source_scopes s
                     join core.source_accounts a on a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account
                     join core.source_schemas ss on ss.workspace_id = s.workspace_id and ss.source = s.source
                     join core.modules m on m.workspace_id = ss.workspace_id and m.name = ss.module and m.state = 'loaded' and m.enabled
-                    left join last_scope l on l.source = s.source and l.scope = s.account || '/' || s.scope
                     where s.workspace_id = $1 and s.state in ('starting', 'history', 'live', 'needs_authorization')
                       and s.every_ms > 0 and a.live and a.disconnected_at is null
                       and exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.module = ss.module and c.status = 'connected')),
        last as (select max(finished_at) as at from passes),
-       cadence as (select min(every_ms) as every_ms, min(base) as first_at from eligible),
-       gaps as (select coalesce(l.at, c.first_at) as starts, null::timestamptz as ends from last l, cadence c
-                  where c.every_ms is not null and coalesce(l.at, c.first_at) is not null
-                    and coalesce(l.at, c.first_at) <= $3::timestamptz
-                    and exists (select 1 from eligible e where $2::timestamptz >= e.base + make_interval(secs => e.every_ms::double precision / 1000.0) + make_interval(secs => $4::double precision))
-                union all
-                select p.starts, p.ends from (select lag(finished_at) over (order by finished_at) as starts, finished_at as ends from passes) p, cadence c
-                  where p.starts is not null and c.every_ms is not null and p.ends > $2::timestamptz - make_interval(secs => $5::double precision)
-                    and p.ends - p.starts >= make_interval(secs => c.every_ms::double precision / 1000.0 + $4::double precision)),
+       first as (select min(e.start_at) as at from eligible e),
+       gaps as (
+         select coalesce(l.at, f.at) as starts, null::timestamptz as ends from last l, first f
+         where coalesce(l.at, f.at) is not null and coalesce(l.at, f.at) <= $3
+           and (exists (select 1 from eligible e where e.live_run is null
+                          and $2 >= coalesce(e.next_at, e.start_at + make_interval(secs => e.every_ms::double precision / 1000.0)) + make_interval(secs => $4))
+                or (coalesce(l.at, f.at) <= $2 - make_interval(secs => $4)
+                    and exists (select 1 from src_meta.ingest_run i join eligible e on e.run_scope = i.scope and e.source = i.source
+                                where i.workspace_id = $1 and i.finished_at > coalesce(l.at, f.at) and i.finished_at <= $2
+                                  and (i.error is not null or i.finished is not true))))
+         union all
+         select p.starts, p.ends from (select lag(q.finished_at) over (order by q.finished_at) as starts, q.finished_at as ends
+                                       from (select distinct finished_at from passes) q) p
+         where p.starts is not null and p.ends > $2 - make_interval(secs => $5)
+           and p.ends - p.starts >= make_interval(secs => $4)
+           and exists (select 1 from eligible e
+                       where exists (select 1 from passes q1 where q1.source = e.source and q1.scope = e.run_scope and q1.finished_at <= p.starts)
+                         and exists (select 1 from passes q2 where q2.source = e.source and q2.scope = e.run_scope and q2.finished_at >= p.ends)
+                         and p.ends - p.starts >= make_interval(secs => e.every_ms::double precision / 1000.0 + $4))),
        pg as (select pg_postmaster_start_time() as started),
        marks as (select (e->>'at')::timestamptz as at, e->>'kind' as kind from hb cross join lateral jsonb_array_elements(hb.events) e),
        stop as (select g.starts, g.ends,
-                       exists (select 1 from marks m where m.kind = 'boot' and m.at between g.starts and coalesce(g.ends, $2::timestamptz)) as booted,
-                       exists (select 1 from marks m where m.kind = 'suspend' and m.at between g.starts and coalesce(g.ends, $2::timestamptz)) as slept,
-                       h.boot between g.starts and coalesce(g.ends, $2::timestamptz) as boot_now,
-                       pg.started between g.starts and coalesce(g.ends, $2::timestamptz) as pg_now,
-                       g.ends is null and (h.at is null or h.at < $2::timestamptz - interval '2 minutes') as stuck,
+                       (g.ends is not null and h.boot between g.starts and g.ends) or (g.ends is null and h.boot between g.starts and $2 and h.boot >= $2 - interval '10 minutes') as boot_now,
+                       (g.ends is not null and pg.started between g.starts and g.ends) or (g.ends is null and pg.started between g.starts and $2 and pg.started >= $2 - interval '10 minutes') as pg_now,
+                       exists (select 1 from marks m where m.kind = 'boot' and m.at between g.starts and coalesce(g.ends, $2)
+                              and (g.ends is not null or m.at >= $2 - interval '10 minutes')) as booted,
+                       exists (select 1 from marks m where m.kind = 'suspend' and m.at between g.starts and coalesce(g.ends, $2)
+                              and (g.ends is not null or m.at >= $2 - interval '10 minutes')) as slept,
+                       g.ends is null and (h.at is null or h.at < $2 - interval '2 minutes') as stuck,
                        g.ends is null and (h.at is null or h.at < g.starts) as unheard
                 from gaps g left join hb h on true cross join pg)
-       select s.starts as since, s.ends as until, floor(extract(epoch from coalesce(s.ends, $2::timestamptz) - s.starts) * 1000)::bigint as gap_ms,
-         s.stuck or s.unheard or s.pg_now or s.boot_now or s.booted or s.slept as expected,
-         case when s.stuck then 'the kernel is not ticking: the host is down or asleep'
-              when s.unheard then 'no kernel heartbeat through the gap'
-              when s.pg_now then 'postgres started inside the gap'
-              when s.boot_now or s.booted then 'the kernel started inside the gap'
-              when s.slept then 'the host was suspended: the kernel saw wall time pass that its monotonic clock did not'
+       select s.starts as since, s.ends as until, floor(extract(epoch from coalesce(s.ends, $2) - s.starts) * 1000)::bigint as gap_ms,
+         coalesce(s.stuck, false) or coalesce(s.unheard, false) or coalesce(s.pg_now, false) or coalesce(s.boot_now, false)
+           or coalesce(s.booted, false) or coalesce(s.slept, false) as expected,
+         case when coalesce(s.stuck, false) then 'the kernel is not ticking: the host is down or asleep'
+              when coalesce(s.unheard, false) then 'no kernel heartbeat through the gap'
+              when coalesce(s.pg_now, false) then 'postgres started inside the gap'
+              when coalesce(s.boot_now, false) or coalesce(s.booted, false) then 'the kernel started inside the gap'
+              when coalesce(s.slept, false) then 'the host was suspended: the kernel saw wall time pass that its monotonic clock did not'
               else null end as reason,
          h.boot as kernel_boot, h.at as heartbeat_at, pg.started as postgres_started_at,
-         (select max(r.at) from core_meta.reopened r where r.at between s.starts and coalesce(s.ends, $2::timestamptz)) as applied_at
+         (select max(r.at) from core_meta.reopened r where r.at between s.starts and coalesce(s.ends, $2)) as applied_at
        from stop s left join hb h on true cross join pg
        order by s.starts`,
       [ws, now, before(SILENT_MS), SILENT_MS / 1000, GAP_KEEP_MS / 1000],
