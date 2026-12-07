@@ -270,6 +270,8 @@ settings:
     title: Agents with their own Slack app
     doc: One entry per agent that has its own Slack app, { agent }; its app and bot tokens are on the Slack page.
     type: array
+    entry: agent
+    editable: true
     default: []
   slack_events:
     title: Slack events
@@ -306,6 +308,12 @@ setup_flows:
         secret: slack_client_id
       - id: pair
         kind: wait
+  - id: slack-app-update
+    label: Update the Slack app
+    steps:
+      - id: update_app
+        kind: action
+        op: setup:slack_config.update_app
   - id: slack-bot
     label: Aiden's Slack bot
     steps:

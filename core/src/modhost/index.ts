@@ -25,6 +25,7 @@ import { pairing, pairingFns, type Pairing } from "./pairing.ts";
 import { signins, type Signin } from "./signin.ts";
 import { shareFns, type MarketplaceHeads, type RepoTrees } from "./share.ts";
 import { secretMaps, type SecretMaps } from "./secret-maps.ts";
+export { secretMaps, type SecretMaps };
 import { reportModuleStatus, reportStatus } from "./status.ts";
 import { createToolHost } from "./tools.ts";
 import { HostRefused, opNamespaces, startWorkers, type HostFn, type LiveCall, type Workers } from "./workers.ts";

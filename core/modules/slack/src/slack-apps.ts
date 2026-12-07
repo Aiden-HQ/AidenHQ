@@ -57,9 +57,17 @@ export function onto(theirs: unknown, ours: unknown, key = ""): unknown {
   if (key === "display_information" && isMap(theirs)) return theirs;
   if (isMap(theirs) && isMap(ours)) return Object.fromEntries([...new Set([...Object.keys(theirs), ...Object.keys(ours)])].map((k) => [k, k in ours ? (k in theirs ? onto(theirs[k], ours[k], k) : ours[k]) : theirs[k]]));
   if (Array.isArray(theirs) && Array.isArray(ours)) {
+    // A slash command is matched by name and merged, so a Request URL the owner set stays when ours names none.
     const id = (x: unknown) => (isMap(x) && typeof x.command === "string" ? x.command : JSON.stringify(x));
-    const mine = new Set(ours.map(id));
-    return [...theirs.filter((x) => !mine.has(id(x))), ...ours];
+    const mine = new Map(ours.map((x) => [id(x), x]));
+    const kept = new Set<string>();
+    const merged = theirs.map((x) => {
+      const k = id(x);
+      if (!mine.has(k)) return x;
+      kept.add(k);
+      return isMap(x) ? onto(x, mine.get(k)) : mine.get(k);
+    });
+    return [...merged, ...ours.filter((x) => !kept.has(id(x)))];
   }
   return ours;
 }

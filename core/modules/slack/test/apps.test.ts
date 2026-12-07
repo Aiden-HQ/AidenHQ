@@ -35,5 +35,5 @@ test("an update says why when Slack won't share the app's manifest, and refuses 
 });
 
 test("lists keep the app's entries and add ours; a slash command is matched by name", () => {
-  expect(onto([{ command: "/aiden", url: "old" }, { command: "/mine" }], [{ command: "/aiden", url: "new" }])).toEqual([{ command: "/mine" }, { command: "/aiden", url: "new" }]);
+  expect(onto([{ command: "/aiden", url: "old" }, { command: "/mine" }], [{ command: "/aiden", usage_hint: "new" }, { command: "/other" }])).toEqual([{ command: "/aiden", url: "old", usage_hint: "new" }, { command: "/mine" }, { command: "/other" }]);
 });

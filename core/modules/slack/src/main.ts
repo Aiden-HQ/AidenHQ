@@ -192,7 +192,7 @@ export default defineModule({
     // `page:slack`, the Slack page as an MCP Apps resource.
     page: (rest) => {
       if (rest !== "slack") throw new Refused(`slack has no page ${rest}`);
-      return { uri: "ui://slack/page", mimeType: "text/html;profile=mcp-app", text: page };
+      return { contents: [{ uri: "ui://slack/page", mimeType: "text/html;profile=mcp-app", text: page }] };
     },
     subscriber: (rest, input, ctx) => handle(rest.startsWith("slack.") ? rest.slice("slack.".length) : rest, input, ctx),
   },
