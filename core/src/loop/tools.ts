@@ -205,7 +205,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   }),
   task_get: coreTool({
     access: "read", fenced: true, status: true,
-    text: "A task by number (this task when omitted): its title, status, the task it is part of, its body and latest comments (the latest 10, or `limit` of them, at most 100; the reply is cut near 16,000 characters, so ask for fewer when they are long), each with its id and who wrote it.",
+    text: "A task by number (this task when omitted): its title, status, the task it is part of, its body and latest comments (the latest 10, or `limit` of them, at most 100; the oldest drop first when the reply would pass about 14,000 characters), each with its id and who wrote it.",
     schema: z.object({ task: Num.optional(), limit: z.number().int().min(1).max(100).optional() }),
     run: async ({ a, ws, read }, p) => {
       const out = await read(async (tx) => {
@@ -241,7 +241,15 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       });
       const t = z.object({ head: z.string(), body: z.string(), comments: z.array(z.string()) }).nullable().parse(out);
       if (!t) return error("unknown_task", `no task #${p.task}`);
-      return ok([t.head, t.body, ...t.comments.map((c) => `---\n${c}`)].join("\n\n"));
+      // The newest comments win the reply budget: older ones drop first, never the latest.
+      let room = 14_000 - t.head.length - t.body.length;
+      const kept: string[] = [];
+      for (const c of [...t.comments].reverse()) {
+        room -= c.length + 6;
+        if (room < 0 && kept.length) break;
+        kept.push(c);
+      }
+      return ok([t.head, t.body, ...kept.reverse().map((c) => `---\n${c}`)].join("\n\n"));
     },
   }),
   task_search: coreTool({
